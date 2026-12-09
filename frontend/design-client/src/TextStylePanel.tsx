@@ -1,4 +1,12 @@
 import { usePropertyText, translateProperty } from './property-interface-messages'
+import {
+  clampListLevel,
+  listLevelPreviewMarker,
+  MAX_LIST_LEVEL,
+  OPENTYPE_GROUPS,
+  openTypeFeatureState,
+  toggleOpenTypeFeature,
+} from './typography-advanced'
 import { UnitNumberField } from './UnitNumberField'
 import { propertyUnits, styleUnitDescription } from './property-units'
 import { SystemFontPicker } from './SystemFontPicker'
@@ -441,7 +449,7 @@ export function TextStylePanel({
             <UnitNumberField unitDescription={styleDescription} historyLabel="段落间距" diagnosticFamily={2} unit="length" unitScale={units.style} label={tr("段落间距")} caption={uiMode === 'figma' ? '¶' : undefined} value={style.paragraphSpacing||0} min={0} max={10000} onChange={paragraphSpacing=>update({paragraphSpacing})}/>
             <UnitNumberField unitDescription={styleDescription} historyLabel="首行缩进" diagnosticFamily={2} unit="number" unitScale={units.style} label={tr("首行缩进")} caption={uiMode === 'figma' ? '⇥' : undefined} value={style.paragraphIndent||0} min={-10000} max={10000} onChange={paragraphIndent=>update({paragraphIndent})}/>
           </div>
-          {uiMode === 'figma' && <>
+          <>
             <label className="labeled-select">{tr('列表样式')}<select aria-label={tr('列表样式')} value={style.list ?? ''}
               onChange={event => update({ list: (event.target.value || undefined) as TextStyle['list'],
                 listLevel: event.target.value ? style.listLevel : undefined })}>
@@ -449,10 +457,50 @@ export function TextStylePanel({
               <option value="bullet">{tr('项目符号列表')}</option>
               <option value="ordered">{tr('编号列表')}</option>
             </select></label>
-            <UnitNumberField unitDescription={styleDescription} historyLabel="列表间距" diagnosticFamily={2} unit="length"
-              unitScale={units.style} label={tr('列表间距')} caption={locale === 'en' ? 'List' : '列距'} value={style.listSpacing ?? 0} min={0} max={10000}
-              onChange={listSpacing => update({ listSpacing })} />
-          </>}
+            {style.list && (() => {
+              const level = clampListLevel(style.listLevel ?? 0)
+              return (
+                <div className="list-indent-controls" data-testid="list-indent-controls">
+                  <span className="list-indent-label">
+                    {locale === 'en'
+                      ? `Nest level ${level + 1} (${listLevelPreviewMarker(style.list, level)})`
+                      : `嵌套层级 ${level + 1}（${listLevelPreviewMarker(style.list, level)}）`}
+                  </span>
+                  <div className="list-indent-buttons">
+                    <button
+                      type="button"
+                      aria-label={locale === 'en' ? 'Decrease list indent' : '减少列表缩进'}
+                      title={locale === 'en' ? 'Decrease indent (Shift+Tab)' : '减少缩进 (Shift+Tab)'}
+                      disabled={level <= 0}
+                      onClick={() => {
+                        const next = clampListLevel(level - 1)
+                        update({ list: style.list, listLevel: next === 0 ? undefined : next })
+                      }}
+                    >
+                      ⇤
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={locale === 'en' ? 'Increase list indent' : '增加列表缩进'}
+                      title={locale === 'en' ? 'Increase indent (Tab)' : '增加缩进 (Tab)'}
+                      disabled={level >= MAX_LIST_LEVEL}
+                      onClick={() => {
+                        const next = clampListLevel(level + 1)
+                        update({ list: style.list, listLevel: next })
+                      }}
+                    >
+                      ⇥
+                    </button>
+                  </div>
+                </div>
+              )
+            })()}
+            {(uiMode === 'figma' || style.list) && (
+              <UnitNumberField unitDescription={styleDescription} historyLabel="列表间距" diagnosticFamily={2} unit="length"
+                unitScale={units.style} label={tr('列表间距')} caption={locale === 'en' ? 'List' : '列距'} value={style.listSpacing ?? 0} min={0} max={10000}
+                onChange={listSpacing => update({ listSpacing })} />
+            )}
+          </>
           {paragraphs.length > 0 && <details><summary>{tr('分段样式')}</summary>
             <label>{tr('段落')}<select aria-label={tr('选择段落')} value={Math.min(paragraphIndex,paragraphs.length-1)} onChange={e=>setParagraphIndex(Number(e.target.value))}>
               {paragraphs.map((p,i)=><option key={p.start} value={i}>{i+1} · {p.text.trim().slice(0,24) || tr('空段落')}</option>)}
@@ -460,6 +508,53 @@ export function TextStylePanel({
             <label>{tr('对齐')}<select aria-label={tr('段落对齐')} value={paragraph.align} onChange={e=>updateParagraph({align:e.target.value as TextParagraph['align']})}>
               <option value="start">{tr('起始')}</option><option value="center">{tr('居中')}</option><option value="end">{tr('末尾')}</option><option value="justify">{tr('两端对齐')}</option>
             </select></label>
+            <label>{locale === 'en' ? 'Paragraph list' : '本段列表'}<select
+              aria-label={locale === 'en' ? 'Paragraph list style' : '本段列表样式'}
+              value={paragraph.list ?? ''}
+              onChange={e => {
+                const raw = e.currentTarget.value
+                if (!raw) updateParagraph({ list: undefined, listLevel: undefined })
+                else if (raw === 'none') updateParagraph({ list: 'none', listLevel: undefined })
+                else updateParagraph({ list: raw as 'bullet' | 'ordered', listLevel: paragraph.listLevel })
+              }}
+            >
+              <option value="">{locale === 'en' ? 'Inherit layer' : '继承图层'}</option>
+              <option value="none">{tr('无')}</option>
+              <option value="bullet">{tr('项目符号列表')}</option>
+              <option value="ordered">{tr('编号列表')}</option>
+            </select></label>
+            {(() => {
+              const effectiveList = paragraph.list === 'none' ? undefined : (paragraph.list ?? style.list)
+              if (!effectiveList) return null
+              const pLevel = clampListLevel(paragraph.listLevel ?? style.listLevel ?? 0)
+              return (
+                <div className="list-indent-controls" data-testid="paragraph-list-indent-controls">
+                  <span className="list-indent-label">
+                    {locale === 'en'
+                      ? `Paragraph level ${pLevel + 1} (${listLevelPreviewMarker(effectiveList, pLevel)})`
+                      : `本段层级 ${pLevel + 1}（${listLevelPreviewMarker(effectiveList, pLevel)}）`}
+                  </span>
+                  <div className="list-indent-buttons">
+                    <button
+                      type="button"
+                      aria-label={locale === 'en' ? 'Decrease paragraph list indent' : '减少本段缩进'}
+                      disabled={pLevel <= 0}
+                      onClick={() => updateParagraph({ list: effectiveList, listLevel: clampListLevel(pLevel - 1) })}
+                    >
+                      ⇤
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={locale === 'en' ? 'Increase paragraph list indent' : '增加本段缩进'}
+                      disabled={pLevel >= MAX_LIST_LEVEL}
+                      onClick={() => updateParagraph({ list: effectiveList, listLevel: clampListLevel(pLevel + 1) })}
+                    >
+                      ⇥
+                    </button>
+                  </div>
+                </div>
+              )
+            })()}
             <NumberField label="段落最小行高" value={paragraph.minimumLineHeight} min={0} max={paragraph.maximumLineHeight || 10000} onChange={minimumLineHeight=>updateParagraph({minimumLineHeight})}/>
             <NumberField label="段落最大行高" value={paragraph.maximumLineHeight} min={0} max={10000} onChange={maximumLineHeight=>updateParagraph({maximumLineHeight})}/>
             <small>{tr('行高为文档单位，0 表示不限制。')}</small>
@@ -504,6 +599,40 @@ export function TextStylePanel({
               <option value="vertical">{tr("竖排")}</option>
             </select>
           </label>
+          <div className="opentype-visual-panel" data-testid="opentype-visual-panel">
+            <div className="opentype-visual-header">
+              <span>{locale === 'en' ? 'OpenType features' : 'OpenType 特性面板'}</span>
+            </div>
+            {OPENTYPE_GROUPS.map(group => (
+              <div className="opentype-group" key={group.id}>
+                <span className="opentype-group-title">{locale === 'en' ? group.en : group.zh}</span>
+                <div className="opentype-chip-grid" role="group" aria-label={locale === 'en' ? group.en : group.zh}>
+                  {group.items.map(spec => {
+                    const active = openTypeFeatureState(style.features, spec.tag, !!spec.defaultOn)
+                    const name = locale === 'en' ? spec.en : spec.zh
+                    return (
+                      <button
+                        key={spec.tag}
+                        type="button"
+                        className="opentype-chip"
+                        data-opentype-tag={spec.tag}
+                        aria-pressed={active}
+                        title={`${name} (${spec.tag})`}
+                        onClick={() => {
+                          const next = toggleOpenTypeFeature(style.features, spec)
+                          setFeaturesDraft((next ?? []).join(','))
+                          update({ features: next })
+                        }}
+                      >
+                        <span className="opentype-chip-sample" aria-hidden="true">{spec.sample}</span>
+                        <span className="opentype-chip-label">{name}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
           <label>{tr("OpenType 特性")}<input
               aria-label={tr("OpenType 特性")}
               type="text"

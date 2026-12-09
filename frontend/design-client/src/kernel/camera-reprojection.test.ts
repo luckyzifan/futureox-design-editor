@@ -354,7 +354,7 @@ test('stage chrome projects from its own SVG camera CSS variables without double
   expect(first.view).toEqual(view)
   expect(f.canvas.style.transform).toBe('translate(-60px, -60px) scale(2)')
   expect(stage.style.transform).toBe(
-    'translate(calc(-40px - var(--canvas-chrome-x) * 2 / var(--canvas-chrome-zoom)), calc(-20px - var(--canvas-chrome-y) * 2 / var(--canvas-chrome-zoom))) scale(calc(2 / var(--canvas-chrome-zoom)))',
+    'translate(calc(-40px - var(--canvas-chrome-x) * 1), calc(-20px - var(--canvas-chrome-y) * 1)) scale(1)',
   )
   // Repeating the identical camera/backing skips redundant DOM attribute mutations.
   const second = f.projection.update(f.backing, view, 100, 80, true)
@@ -393,5 +393,66 @@ test('a wider panBacking restores its CSS dimensions even when a layout effect r
   expect(f.projection.update(wide, view, 100, 80, true)).toMatchObject({ active: true, changed: false })
   expect(f.canvas.style.width).toBe('324px')
   expect(f.canvas.style.height).toBe('176px')
+  f.projection.dispose()
+})
+
+test('discrete commandCamera jump holds displayed camera across partial tile history and follow-up pans until destination covers', () => {
+  const f = fixture()
+  const bounds = { x: 0, y: 0, width: 2000, height: 1000 }
+  const start = { ...f.backing, view: { x: 0, y: 0, zoom: 1 }, navigationBackingBytes: NAVIGATION_BACKING_BYTES }
+  f.projection.history.bind({})
+  vi.spyOn(f.projection.history, 'canProject').mockReturnValue(true)
+  const covers = vi.spyOn(f.projection.history, 'coversPage').mockReturnValue(false)
+
+  f.projection.update(start, start.view, 100, 80, true, bounds, false, false)
+  expect(f.canvas.style.transform).toBe('')
+
+  const jumpTarget = { x: -1200, y: -400, zoom: 1 }
+  const jumped = f.projection.update(start, jumpTarget, 100, 80, true, bounds, false, true)
+  expect(jumped).toEqual({ active: false, changed: false, view: start.view })
+  expect(f.projection.holdingCommandJump).toBe(true)
+  expect(f.canvas.style.transform).toBe('')
+  expect([...f.host.querySelectorAll('div')].filter(el => el.style.display === 'block')).toHaveLength(0)
+
+  const panned = f.projection.update(start, { x: -1185, y: -390, zoom: 1 }, 100, 80, true, bounds, false, false)
+  expect(panned.view).toEqual({ x: 15, y: 10, zoom: 1 })
+  expect(f.projection.holdingCommandJump).toBe(true)
+
+  covers.mockRestore()
+  const arrived = { ...start, view: { x: -1185, y: -390, zoom: 1 } }
+  const settled = f.projection.update(arrived, arrived.view, 100, 80, true, bounds, false, false)
+  expect(settled.view).toEqual(arrived.view)
+  expect(f.projection.holdingCommandJump).toBe(false)
+  expect(f.canvas.style.transform).toBe('')
+  f.projection.dispose()
+})
+
+test('continuous wheel zoom-out past 2x with cold history holds without shrinking into gaps or snapping back on intermediate frames', () => {
+  const f = fixture()
+  const bounds = { x: 0, y: 0, width: 2000, height: 2000 }
+  const high = { ...f.backing, view: { x: -200, y: -160, zoom: 2 } }
+  f.projection.update(high, high.view, 100, 80, true, bounds)
+
+  expect(f.projection.update(high, { x: -160, y: -120, zoom: 1.5 }, 100, 80, true, bounds).view).toEqual(high.view)
+  expect(f.projection.update(high, { x: -60, y: -40, zoom: 0.8 }, 100, 80, true, bounds).view).toEqual(high.view)
+  expect(f.canvas.style.transform).toBe('')
+
+  const mid = { ...f.backing, view: { x: -80, y: -50, zoom: 1.3 } }
+  expect(f.projection.update(mid, { x: -60, y: -40, zoom: 0.8 }, 100, 80, true, bounds).view).toEqual(mid.view)
+  expect(f.projection.update(mid, { x: -20, y: -10, zoom: 0.5 }, 100, 80, true, bounds).view).toEqual(mid.view)
+
+  const finalFrame = { ...f.backing, view: { x: -20, y: -10, zoom: 0.5 } }
+  const done = f.projection.update(finalFrame, finalFrame.view, 100, 80, true, bounds)
+  expect(done.view).toEqual(finalFrame.view)
+  expect(f.canvas.style.transform).toBe('')
+  f.projection.dispose()
+})
+
+test('fractional DPR odd viewports keep 1:1 physical CSS canvas size without rescaling', () => {
+  const f = fixture()
+  const fractional = { ...f.backing, width: 905, height: 861, dpr: 1.5 }
+  f.projection.update(fractional, fractional.view, 905, 861, true)
+  expect(f.canvas.style.width).toBe(`${1358 / 1.5}px`)
+  expect(f.canvas.style.height).toBe(`${1292 / 1.5}px`)
   f.projection.dispose()
 })

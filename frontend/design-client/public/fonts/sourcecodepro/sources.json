@@ -1,0 +1,53 @@
+{
+  "family": "Source Code Pro",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/sourcecodepro",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/sourcecodepro/OFL.txt",
+      "bytes": 4622,
+      "sha1": "689c1517e0db480765a3c35f13a7d942779d7e5e",
+      "sha256": "cb30d3086a8b3ce0b9e3690bf48d6620402b61160bc658076f95180ccd9e9dae"
+    },
+    {
+      "file": "SourceCodePro-Variable.ttf",
+      "upstreamFile": "SourceCodePro[wght].ttf",
+      "style": "Regular",
+      "postscript": "SourceCodePro-ExtraLight",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          200,
+          200,
+          900
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/sourcecodepro/SourceCodePro%5Bwght%5D.ttf",
+      "bytes": 212340,
+      "sha1": "e75c8953e11133730fe2c1ef9314465031f95f91",
+      "sha256": "b400fc584e10aff25d0e775ce181b4fc1c5ea1b5dc37b81aeb2084375b945790"
+    },
+    {
+      "file": "SourceCodePro-Italic.ttf",
+      "upstreamFile": "SourceCodePro-Italic[wght].ttf",
+      "style": "Italic",
+      "postscript": "SourceCodePro-ExtraLightItalic",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          200,
+          200,
+          900
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/sourcecodepro/SourceCodePro-Italic%5Bwght%5D.ttf",
+      "bytes": 174852,
+      "sha1": "cda0341eecae0f881380870d15303aedb4f3bbed",
+      "sha256": "6db77d25aa7b30eff449305b5c998e475694c74d398421127ea5a60f536413cd"
+    }
+  ]
+}

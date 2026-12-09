@@ -7,10 +7,11 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { electronAppDirectory } from '../scripts/lib/electron-app-path.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 import * as builds from '../scripts/build-inputs.mjs'
 
-const desktop = fileURLToPath(new URL('..', import.meta.url))
+const desktop = electronAppDirectory(import.meta.url)
 const client = createRequire(path.join(desktop, '../design-client/package.json'))
 const { zipSync, strToU8 } = client('fflate')
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')

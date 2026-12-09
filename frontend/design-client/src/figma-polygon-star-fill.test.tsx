@@ -189,6 +189,11 @@ test('Issue #1459: dragging polygon and negative-Y star in Figma mode renders #d
     points: 3,
   })
   expect(polygonNode.fills).toMatchObject([{ kind: 'solid', color: '#d9d9d9', visible: true, opacity: 1 }])
+  await act(async () => editor.set({ tool: 'select' }))
+  const frame = globalThis.requestAnimationFrame
+  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { fn(0); return 1 })
+  await act(async () => pointer('pointermove', 291, 130))
+  vi.stubGlobal('requestAnimationFrame', frame)
   expect(mount.querySelector(`[data-testid="shape-points-handle"][data-node-id="${polygonId}"]`)).not.toBeNull()
   expect(mount.querySelector(`[data-testid="shape-cornerRadius-handle"][data-node-id="${polygonId}"]`)).not.toBeNull()
 
@@ -221,6 +226,8 @@ test('Issue #1459: dragging polygon and negative-Y star in Figma mode renders #d
   expect(starNode.width).toBe(143)
   expect(starNode.height).toBe(142)
   expect(starNode.points).toBe(5)
+  await act(async () => editor.set({ tool: 'select' }))
+  await act(async () => editor.hoverLayer(starId, 'canvas'))
   expect(mount.querySelector(`[data-testid="shape-points-handle"][data-node-id="${starId}"]`)).not.toBeNull()
   expect(mount.querySelector(`[data-testid="shape-cornerRadius-handle"][data-node-id="${starId}"]`)).not.toBeNull()
   expect(mount.querySelector(`[data-testid="shape-innerRadius-handle"][data-node-id="${starId}"]`)).not.toBeNull()

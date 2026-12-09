@@ -229,9 +229,10 @@ impl PluginStorage {
             .await
             .map_err(database)?;
         if !journal.eq_ignore_ascii_case("wal") {
+            pool.close().await;
             return Err(BackendError::new(
-                "PLUGIN_STORAGE_FAILED",
-                "Plugin storage requires WAL",
+                "PLUGIN_STORAGE_JOURNAL_UNAVAILABLE",
+                "This location cannot provide the write-ahead journal plugin storage requires. Use a local disk.",
             ));
         }
         Ok(Self { pool })

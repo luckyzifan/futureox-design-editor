@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto'
 import {mkdir,readFile,writeFile} from 'node:fs/promises'
 import {createRequire} from 'node:module'
 import path from 'node:path'
-import {fileURLToPath} from 'node:url'
+import {electronAppDirectory} from '../scripts/lib/electron-app-path.mjs'
 import {closeTestElectron,createTestScratch} from '../../../scripts/lib/test-scratch.mjs'
 import {execFileSync} from 'node:child_process'
 import {libraryA,libraryB,remoteId,localLibraries} from '../../design-client/scripts/parity-library-fixture.ts'
@@ -12,7 +12,7 @@ import {initSync,forma_decode_json} from '../../design-client/src/generated/desi
 import {variantId as id} from '../../design-client/scripts/ghent-variant-fixture.ts'
 import * as builds from '../scripts/build-inputs.mjs'
 
-const desktop=fileURLToPath(new URL('..',import.meta.url))
+const desktop=electronAppDirectory(import.meta.url)
 const manifest=await readFile(path.join(desktop,'dist/build-manifest.json'))
 if(builds.assertCurrentDesktopBuild) await builds.assertCurrentDesktopBuild(desktop)
 else assert.deepEqual(JSON.parse(manifest).sources,await builds.buildInputs(path.resolve(desktop,'../..')))

@@ -5,11 +5,12 @@ import { createServer } from 'vite'
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { blank, node, paint, defaultImageAdjust, defaultPatternTile, type DesignDocument } from '../src/model'
 import { emptySystem } from '../src/design-system'
 
 const output = await mkdtemp(join(tmpdir(), 'design-canvas-repair-'))
-const server = await createServer({ root: new URL('..', import.meta.url).pathname,
+const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)),
   server: { host: '127.0.0.1', port: 0, strictPort: true } })
 let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined, page: Page | undefined
 const checks: unknown[] = [], errors: string[] = []

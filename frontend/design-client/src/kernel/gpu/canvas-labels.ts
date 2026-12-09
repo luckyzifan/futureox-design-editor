@@ -7,8 +7,10 @@ import { CANVAS_CHROME_FONT } from '../../page-frame-chrome'
 export type CanvasLabel = {
   anchor: Point; offset: Point; text: string; size: number; color: string
   basis?: [number, number, number, number]; centered?: boolean; halo?: boolean; owners?: string[]
-  /** Paper chip behind a selection name. The size chip is selection blue. Distance chips are the spacing red. */
+  /** Paper chip behind a selection name. The size chip is the mode accent. Distance chips are the spacing red. */
   frame?: 'pill' | 'accent' | 'measure'
+  /** Accent chip fill. Sketch uses its selection color; Figma stays selection blue. */
+  accent?: string
   /** DOM/GPU identity only. The resident wire copy does not require this field. */
   kind?: 'frame-title' | 'section-title' | 'selection-name' | 'selection-size' | 'measurement'
   /** Section title chip. Absent for ordinary frame names. */
@@ -60,7 +62,7 @@ function rasterLabel(label:CanvasLabel,density:number,metrics:ReturnType<typeof 
     context.arcTo(inset,cssH-inset,inset,inset,radius)
     context.arcTo(inset,inset,cssW-inset,inset,radius)
     context.closePath()
-    context.fillStyle=label.frame==='accent'?SELECTION_BLUE:label.frame==='measure'?SPACING_RED:'#fffcf9';context.fill()
+    context.fillStyle=label.frame==='accent'?(label.accent||SELECTION_BLUE):label.frame==='measure'?SPACING_RED:'#fffcf9';context.fill()
     if(label.frame==='pill'){context.strokeStyle='#e4ddd3';context.lineWidth=1;context.stroke()}
   }
   context.fillStyle=label.color
@@ -108,7 +110,7 @@ struct V { @builtin(position) p:vec4<f32>, @location(0) uv:vec2<f32> }
         color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } } }] } })
   }
   private entry(label: CanvasLabel, density: number, protectedKeys: Set<string>) {
-    const key = JSON.stringify([label.text,label.size,label.color,!!label.halo,label.chip||'',label.frame||'',density,!!label.bold])
+    const key = JSON.stringify([label.text,label.size,label.color,!!label.halo,label.chip||'',label.frame||'',label.accent||'',density,!!label.bold])
     const existing = this.entries.get(key)
     if (existing) { this.entries.delete(key); this.entries.set(key,existing); protectedKeys.add(key); return existing }
     const metrics=measureLabel(label,density,this.measure),{width,height,left,top,advance}=metrics,bytes=width*height*4

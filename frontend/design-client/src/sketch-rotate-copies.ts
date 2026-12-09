@@ -83,15 +83,16 @@ export function rotateCopiesTargetIsCurrent(editor: Editor, target: SketchRotate
 }
 
 /** One undoable edit. Each step copies the same admitted roots and applies a
- * world rotation around the captured center; duplicated copies become the
- * selection so the inspector shows the generated layers. */
-export function applySketchRotateCopies(editor: Editor, target: SketchRotateCopiesTarget, copies: number) {
+ * world rotation around the pivot (the captured selection center unless the
+ * live preview moved it). Duplicated copies become the selection. */
+export function applySketchRotateCopies(editor: Editor, target: SketchRotateCopiesTarget, copies: number, center: Point = target.center) {
   if (!rotateCopiesTargetIsCurrent(editor, target) || !validRotateCopies(copies)) return
+  if (!Number.isFinite(center.x) || !Number.isFinite(center.y)) return
   const step = 360 / (copies + 1)
   const selection: string[] = []
   return editor.change('旋转副本', draft => {
     for (let index = 1; index <= copies; index++) {
-      const transforms = new Map(target.roots.map(id => [id, around(target.center, rotate(step * index))]))
+      const transforms = new Map(target.roots.map(id => [id, around(center, rotate(step * index))]))
       const created = duplicateGraph(draft, target.content, { transforms, wrapAnimated: true })
       selection.push(...created.roots)
     }

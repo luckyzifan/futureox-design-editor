@@ -1207,10 +1207,24 @@ impl crate::Engine {
                     .map(|(key, value)| (key.clone(), value.clone())).collect(),
             );
             let compile_started = packet_clock();
-            let scene = self.compile_gpu_request_value(compiler_fields)?;
+            let mut scene = self.compile_gpu_request_value(compiler_fields)?;
             accept(&scene)?;
             let compile_ms = packet_millis(compile_started);
             let encode_started = packet_clock();
+            let omit_images = fields.get("frameResources")
+                .and_then(|v| v.get("omitImages"))
+                .and_then(serde_json::Value::as_bool) == Some(true);
+            if omit_images {
+                let sentinel: Arc<str> = Arc::from("__pose_leaf_img__");
+                for node in scene.nodes.values_mut() {
+                    for fill in &mut node.fills {
+                        if fill.paint.image.is_some() { fill.paint.image = Some(sentinel.clone()); }
+                    }
+                    for stroke in &mut node.strokes {
+                        if stroke.paint.paint.image.is_some() { stroke.paint.paint.image = Some(sentinel.clone()); }
+                    }
+                }
+            }
             let raw = scene.into_packet()?;
             return self.deliver_scene_packet(&fields, raw, compile_ms, packet_millis(encode_started));
         }

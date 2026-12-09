@@ -13,6 +13,7 @@ import { hostedByteImageSource, imageCoordinateSource } from '../src/kernel/gpu/
 import { imageResolveStepWgsl } from '../src/kernel/gpu/image-resolve-step'
 import { scalarCoverageSource } from '../src/kernel/gpu/scalar-coverage'
 import { straightImageUploadRows } from '../src/kernel/gpu/source-bitmap-grid'
+import { chromePath } from './lib/resolve-tools'
 
 const root = resolve(import.meta.dir, '../../..')
 const sampling = readFileSync(resolve(root, 'design-studio/crates/design-kernel/shaders/sampling.wgsl'), 'utf8')
@@ -235,7 +236,7 @@ async function main() {
     const timer = setTimeout(() => reject(Error('WebGPU byte-image check timed out')), 120000)
     server.once('result', text => { clearTimeout(timer); resolveResult(text) })
   })
-  const chrome = spawn('/opt/google/chrome/chrome', [
+  const chrome = spawn(chromePath(), [
     '--no-sandbox', '--disable-dev-shm-usage', '--no-first-run', '--disable-gpu-sandbox', '--disable-extensions',
     `--user-data-dir=/tmp/chrome-hosted-byte-${process.pid}`,
     '--enable-unsafe-webgpu', '--enable-blink-features=WebGPU', '--enable-features=WebGPU',

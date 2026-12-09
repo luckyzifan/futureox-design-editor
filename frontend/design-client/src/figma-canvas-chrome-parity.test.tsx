@@ -16,7 +16,7 @@ import { interfacePreference } from './interface-preference'
 import { crispOutlinePath } from './kernel/gpu/canvas-overlay'
 import { boxPoints, multiply, rotate, scene, translate, unionBounds } from './geometry'
 import { selectionMemberCorners, sharedRotationFrame } from './selection-outline'
-import { HOVER_BLUE, HOVER_STROKE_PX, MARQUEE_FILL, SELECTION_BLUE, SELECTION_UNION_STROKE_PX } from './selection-blue'
+import { HOVER_BLUE, HOVER_STROKE_PX, MARQUEE_FILL, SELECTION_BLUE, SELECTION_UNION_STROKE_PX, SKETCH_SELECTION } from './selection-blue'
 import { SPACING_RED } from './canvas-measurements'
 import { resetFigmaDevMode } from './figma-dev-mode'
 import { kernelTextLayout } from './kernel/picking'
@@ -242,9 +242,15 @@ test('a selected layer shows the blue box, white corner handles, and a blue size
   expect(pill?.textContent).toBe('80 × 40')
   expect(pill?.querySelector('text')?.getAttribute('fill')).toBe('#ffffff')
   expect(mount.querySelector('[data-testid="rotate-handle-0"]')).toBeNull()
-  // This is the rounding control, separate from the white resize handles.
-  // A sharp rectangle needs it to start a corner drag at radius zero.
-  expect(mount.querySelector('[data-testid="corner-radius-0"]')?.tagName).toBe('circle')
+  // Equal corners stay hidden until the pointer is over the shape, then all four appear.
+  expect(mount.querySelector('[data-testid="corner-radius-0"]')).toBeNull()
+  await act(async () => pointer('pointermove', 80, 70))
+  await flush()
+  const corners = [...mount.querySelectorAll('[data-testid^="corner-radius-"]')]
+  expect(corners.map(corner => corner.getAttribute('data-testid'))).toEqual([
+    'corner-radius-0', 'corner-radius-1', 'corner-radius-2', 'corner-radius-3',
+  ])
+  expect(corners.every(corner => corner.tagName === 'circle' && corner.getAttribute('stroke') === SELECTION_BLUE)).toBe(true)
   expect(editor.state.doc.nodes[rect.id].radii).toEqual([0, 0, 0, 0])
   expect(mount.querySelector('[data-testid="canvas-selection-outline"]')?.getAttribute('shape-rendering')).toBe('crispEdges')
   expect(mount.querySelector('[data-testid="canvas-hover-outline"]')).toBeNull()
@@ -903,4 +909,80 @@ test.each([
   expect(network.edges[1]).toMatchObject({ from: 'a', to: id })
   await act(async () => editor.undo())
   expect(editor.authoredDocument).toEqual(before)
+})
+
+test('a closed ellipse shows one arc point on hover and three separated points after it opens', async () => {
+  const ellipse = node('ellipse', 40, 50, 160, 100)
+  await render([ellipse])
+  await act(async () => editor.select([ellipse.id]))
+  expect(mount.querySelector('[data-testid^="shape-arc"]')).toBeNull()
+  await act(async () => pointer('pointermove', 120, 100))
+  await flush()
+  const closed = [...mount.querySelectorAll('[data-testid^="shape-arc"]')]
+  expect(closed.map(handle => handle.getAttribute('data-testid'))).toEqual(['shape-arcSweep-handle'])
+  expect(closed[0].getAttribute('stroke')).toBe(SELECTION_BLUE)
+  expect(Number(closed[0].getAttribute('cx'))).toBeCloseTo(200, 4)
+  expect(Number(closed[0].getAttribute('cy'))).toBeCloseTo(100, 4)
+  await act(async () => pointer('pointerdown', 200, 100, {}, closed[0]))
+  await act(async () => pointer('pointermove', 120, 40, {}, closed[0]))
+  await flush()
+  const opened = [...mount.querySelectorAll('[data-testid^="shape-arc"]')].map(handle => handle.getAttribute('data-testid'))
+  expect(opened).toEqual(['shape-arcStart-handle', 'shape-arcSweep-handle', 'shape-arcInner-handle'])
+  const points = ['shape-arcStart-handle', 'shape-arcSweep-handle', 'shape-arcInner-handle'].map(id => {
+    const handle = mount.querySelector(`[data-testid="${id}"]`)!
+    return { x: Number(handle.getAttribute('cx')), y: Number(handle.getAttribute('cy')) }
+  })
+  for (let i = 0; i < points.length; i++) for (let j = i + 1; j < points.length; j++)
+    expect(Math.hypot(points[i].x - points[j].x, points[i].y - points[j].y)).toBeGreaterThanOrEqual(14)
+  expect(mount.querySelector('[data-testid="shape-parameter-readout"]')?.textContent).toMatch(/扫过|Sweep/)
+  await act(async () => pointer('pointerup', 120, 40, {}, closed[0]))
+})
+
+test('polygon and star handles appear on hover and publish a live caption while dragging', async () => {
+  const polygon = node('polygon', 40, 40, 100, 80)
+  const star = node('star', 220, 40, 100, 100)
+  await render([polygon, star])
+  await act(async () => editor.select([polygon.id]))
+  expect(mount.querySelector('[data-testid="shape-points-handle"]')).toBeNull()
+  await act(async () => pointer('pointermove', 90, 80))
+  await flush()
+  const count = mount.querySelector('[data-testid="shape-points-handle"]')!
+  expect(count).not.toBeNull()
+  const x = Number(count.getAttribute('cx')), y = Number(count.getAttribute('cy'))
+  await act(async () => pointer('pointerdown', x, y, {}, count))
+  await act(async () => pointer('pointermove', x, y - 24, {}, count))
+  await flush()
+  expect(editor.state.doc.nodes[polygon.id].points).toBe(5)
+  expect(mount.querySelector('[data-testid="shape-parameter-readout"]')?.textContent).toBe('数量 5')
+  await act(async () => pointer('pointerup', x, y - 24, {}, count))
+  await act(async () => editor.select([star.id]))
+  expect(mount.querySelector('[data-testid="shape-innerRadius-handle"]')).toBeNull()
+  await act(async () => pointer('pointermove', 270, 90))
+  await flush()
+  expect(mount.querySelector('[data-testid="shape-innerRadius-handle"]')?.getAttribute('stroke')).toBe(SELECTION_BLUE)
+})
+
+test('sketch selection draws eight circular handles and a sketch-colored size chip', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const ellipse = node('ellipse', 40, 50, 120, 80)
+  await render([ellipse])
+  await act(async () => editor.select([ellipse.id]))
+  const handles = [...mount.querySelectorAll('[data-testid^="resize-"]')].filter(item => /^resize-\d+$/.test(item.getAttribute('data-testid') || ''))
+  expect(handles.map(handle => handle.getAttribute('data-testid'))).toEqual(['resize-0', 'resize-4', 'resize-1', 'resize-5', 'resize-2', 'resize-6', 'resize-3', 'resize-7'])
+  expect(handles.every(handle => handle.tagName === 'circle' && handle.getAttribute('fill') === '#ffffff')).toBe(true)
+  expect(mount.querySelector('[data-selection-resize-inset="4"]')?.getAttribute('fill')).toBe(SKETCH_SELECTION)
+  expect(mount.querySelector('[data-testid="canvas-selection-size"] rect')?.getAttribute('style')).toContain(SKETCH_SELECTION)
+  expect(mount.querySelector('[data-testid="shape-arcSweep-handle"]')).toBeNull()
+  await act(async () => pointer('pointermove', 100, 90))
+  await flush()
+  expect(mount.querySelector('[data-testid="shape-arcSweep-handle"]')?.getAttribute('stroke')).toBe(SKETCH_SELECTION)
+  expect(mount.querySelector('[data-testid="shape-arcStart-handle"]')).toBeNull()
+  const edge = mount.querySelector('[data-testid="resize-5"]')!
+  const ex = Number(edge.getAttribute('cx')), ey = Number(edge.getAttribute('cy'))
+  await act(async () => pointer('pointerdown', ex, ey, {}, edge))
+  await act(async () => pointer('pointermove', ex + 30, ey, {}, edge))
+  await flush()
+  expect(editor.state.doc.nodes[ellipse.id].width).toBeGreaterThan(120)
+  expect(editor.state.doc.nodes[ellipse.id].height).toBeCloseTo(80, 4)
+  await act(async () => pointer('pointerup', ex + 30, ey, {}, edge))
 })

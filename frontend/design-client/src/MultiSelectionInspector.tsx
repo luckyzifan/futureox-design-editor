@@ -21,6 +21,20 @@ import { MixedNumberField } from './MixedNumberField'
 import { TextSizingControls } from './TextSizingControls'
 import { useInterfacePreferences } from './interface-preference'
 import { canAutoPinChild } from './layout-constraints'
+import { commitPendingEdits } from './pending-edits'
+import {
+  applySketchExportPreset,
+  defaultLayerExportSetting,
+  readSketchExportSize,
+  setSketchExportSize,
+  type SketchExportPresetId,
+} from './export-metadata'
+import {
+  FIGMA_EXPORT_SCALE_PRESETS,
+  exportScalePresetId,
+  nextFigmaExportSuffix,
+} from './layer-export-choices'
+import { isEffectivelyLocked } from './layer-lock'
 import { dispatchEditorCommand } from './editor-commands'
 import { LayoutTemplate } from 'lucide-react'
 import { LayerVariableModes } from './LayerVariableModes'
@@ -29,6 +43,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   const { locale, tr } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
   const sketch = uiMode === 'sketch'
+  const en = locale === 'en'
   const [booleanMenu, setBooleanMenu] = useState<{ left: number; top: number } | null>(null)
   const booleanOpen = !!booleanMenu
   const booleanTriggerRef = useRef<HTMLButtonElement>(null)
@@ -75,7 +90,10 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       resizeNodeDimension(node, field, value, doc, resolved, pins)
     }
   })
-  const smartIds = editor.topSelection()
+  const parents = editor.parentMap()
+  const anyLocked = nodes.some(node => isEffectivelyLocked(editor.state.doc, node.id, parents))
+  const structureDisabled = editor.state.busy || editor.interactionActive || anyLocked
+  const smartIds = anyLocked ? [] : editor.topSelection()
   const smart = smartIds.length >= 2 && smartIds.length <= 256
     ? smartSelection(editor.state.doc, editor.state.page, smartIds, editor.entries(), sketch)
     : null
@@ -87,6 +105,8 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         label={tr(label)} value={smart.unevenAxis === axis ? undefined : axis === 'x' ? smart.gapX : smart.gapY}
         onChange={value => {
           const doc = editor.state.doc
+          const map = editor.parentMap(doc)
+          if (editor.state.selection.some(id => isEffectivelyLocked(doc, id, map))) return
           const current = smartSelection(doc, editor.state.page, editor.topSelection(), editor.entries(), sketch)
           if (!current || current[axis].length < 2) return
           const patches = smartSpacing(doc, current, axis, value)
@@ -126,7 +146,8 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   const textSizing = textNodes.length === nodes.length && <TextSizingControls editor={editor} nodes={textNodes} sketch={sketch} />
   const roundedLayers = !sketch && nodes.every(node => ['rectangle', 'frame', 'section'].includes(node.kind))
   const cornerRadius = roundedLayers ? commonValue(nodes.map(node => commonValue(node.radii.map(radius => radius * readUnits(node.id).style)))) : undefined
-  return <aside className="inspector" aria-label={tr("多选属性")} data-geometry-mode={uiMode}>
+  return <aside className="inspector" aria-label={tr("多选属性")} data-geometry-mode={uiMode} data-sketch-locked={sketch && anyLocked || undefined}>
+    <fieldset className="inspector-edit-scope" disabled={sketch && anyLocked} data-testid="inspector-edit-scope">
     {sketch && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact />
       {spacingBesideTidy && spacingFields}</div>}
     <div className={sketch ? 'panel-tabs' : 'panel-tabs property-selection-context'}>
@@ -138,7 +159,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           <button
             type="button"
             data-testid="figma-quick-create-component"
-            disabled={editor.state.busy || editor.interactionActive || locked === true}
+            disabled={structureDisabled}
             aria-label={tr('创建组件')}
             title={tr('创建组件')}
             onClick={() => void dispatchEditorCommand(editor, 'create-component')}
@@ -148,7 +169,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           <button
             type="button"
             data-testid="figma-quick-mask"
-            disabled={editor.state.busy || editor.interactionActive || locked === true}
+            disabled={structureDisabled}
             aria-label={tr('用作蒙版')}
             title={tr('用作蒙版')}
             onClick={() => void dispatchEditorCommand(editor, 'mask-selection')}
@@ -161,7 +182,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
                 ref={booleanTriggerRef}
                 type="button"
                 data-testid="figma-quick-boolean"
-                disabled={editor.state.busy || editor.interactionActive || locked === true}
+                disabled={structureDisabled}
                 aria-label={locale === 'en' ? 'Boolean groups' : '布尔组合'}
                 title={locale === 'en' ? 'Boolean groups' : '布尔组合'}
                 aria-haspopup="menu"
@@ -224,6 +245,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
     </div>
     <div className="inspector-scroll">
       {styleDescription && <p role="note" className="property-unit-notice">{tr('＊ 最大缩放系数换算。')}{tr(styleDescription)}</p>}
+      <fieldset className="inspector-edit-scope" disabled={!sketch && anyLocked}>
       <section className="geometry-position-section" data-property-section="position">
         {!sketch && <><h3>{tr('位置')}</h3><AlignmentControls editor={editor} compact /></>}
         {position}
@@ -232,11 +254,12 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         </div>}
       </section>
       {!sketch && <section className="layout-panel" data-property-section="layout">
-        <h3>{tr('布局')}<button type="button" disabled={editor.state.busy || editor.interactionActive}
+        <h3>{tr('布局')}<button type="button" disabled={structureDisabled}
           aria-label={tr('添加自动布局')} title={tr('添加自动布局')}
           onClick={() => void dispatchEditorCommand(editor, 'auto-layout')}><LayoutTemplate size={15} /></button></h3>
         {dimensions}{textSizing}
       </section>}
+      </fieldset>
       <section data-property-section="appearance">
         <h3>{tr('外观')}</h3>
         {uiMode === 'figma' && <LayerVariableModes editor={editor} ids={ids} />}
@@ -272,13 +295,69 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       </section>}
       {(['fills', 'strokes', 'effects'] as const).map(field => <MultiStylePanel key={field} editor={editor} nodes={nodes} field={field} readUnits={readUnits}/>)}
       <section><h3>{tr("布局与组件")}</h3><div className="selection-actions">
-        {sketch && <button type="button" onClick={() => editor.autoLayout()}>{tr("添加自动布局")}</button>}
-        <button type="button" data-testid="suggest-nested-auto-layout" onClick={() => editor.autoLayout()}>{tr("建议自动布局")}</button>
-        {nodes.some(n => n.repeat !== undefined) && <button type="button" onClick={() => editor.bakeSelectionRepeats()}>{tr("烘焙重复变换")}</button>}
-        <button type="button" onClick={() => editor.group()}>{tr("编组")}</button>
-        <button type="button" onClick={() => editor.createComponent()}>{tr("创建组件")}</button>
-        {nodes.every((node) => node.component) && <button type="button" onClick={() => editor.combineVariants()}>{tr("组合为变体")}</button>}
+        {sketch && <button type="button" disabled={structureDisabled} onClick={() => editor.autoLayout()}>{tr("添加自动布局")}</button>}
+        <button type="button" data-testid="suggest-nested-auto-layout" disabled={structureDisabled} onClick={() => editor.autoLayout()}>{tr("建议自动布局")}</button>
+        {nodes.some(n => n.repeat !== undefined) && <button type="button" disabled={structureDisabled} onClick={() => editor.bakeSelectionRepeats()}>{tr("烘焙重复变换")}</button>}
+        <button type="button" disabled={structureDisabled} onClick={() => editor.group()}>{tr("编组")}</button>
+        <button type="button" disabled={structureDisabled} onClick={() => editor.createComponent()}>{tr("创建组件")}</button>
+        {nodes.every((node) => node.component) && <button type="button" disabled={structureDisabled} onClick={() => editor.combineVariants()}>{tr("组合为变体")}</button>}
       </div></section>
+      <section aria-label={tr('图层导出设置')} data-property-section="export">
+        <h3>{tr('导出')}</h3>
+        <div className="selection-actions">
+          {sketch && <select
+            aria-label={en ? 'Export presets for selection' : '所选图层导出预设'}
+            value=""
+            onChange={event => {
+              const preset = event.currentTarget.value as SketchExportPresetId | ''
+              if (!preset || !commitPendingEdits(editor)) return
+              editor.updateProperties(ids, (node, doc) => applySketchExportPreset(doc, node, preset), '应用导出预设')
+            }}
+          >
+            <option value="">{en ? 'Presets…' : '预设…'}</option>
+            <option value="ios">iOS (@1x/@2x/@3x)</option>
+            <option value="android">Android (mdpi–xxxhdpi)</option>
+            <option value="web">Web (1x/2x)</option>
+          </select>}
+          <select
+            aria-label={en ? 'Export scale for selection' : '所选图层导出倍率'}
+            value=""
+            onChange={event => {
+              const preset = FIGMA_EXPORT_SCALE_PRESETS.find(item => exportScalePresetId(item) === event.currentTarget.value)
+              if (!preset || !commitPendingEdits(editor)) return
+              editor.updateProperties(ids, (node, doc) => {
+                node.exportSettings ??= []
+                if (!node.exportSettings.length) node.exportSettings.push(defaultLayerExportSetting())
+                const previous = readSketchExportSize(doc, node, 0)
+                setSketchExportSize(doc, node, 0, preset)
+                if (!sketch) {
+                  const item = node.exportSettings[0]
+                  if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset)
+                }
+              }, '修改图层导出设置')
+            }}
+          >
+            <option value="">{en ? 'Scale…' : '倍率…'}</option>
+            {FIGMA_EXPORT_SCALE_PRESETS.map(preset => {
+              const id = exportScalePresetId(preset)
+              return <option key={id} value={id}>{id}</option>
+            })}
+          </select>
+          <button
+            type="button"
+            aria-label={en ? 'Add export setting to selection' : '为所选图层添加导出设置'}
+            disabled={!nodes.some(node => (node.exportSettings?.length ?? 0) < 16)}
+            onClick={() => {
+              if (!commitPendingEdits(editor)) return
+              editor.updateProperties(ids, node => {
+                node.exportSettings ??= []
+                if (node.exportSettings.length < 16) node.exportSettings.push(defaultLayerExportSetting())
+              }, '添加图层导出设置')
+            }}
+          >＋</button>
+        </div>
+      </section>
     </div>
+    </fieldset>
   </aside>
 }

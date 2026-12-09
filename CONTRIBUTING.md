@@ -11,7 +11,7 @@
 ## 找到一个合适的起点
 
 - 在 [Issues](https://github.com/luckyzifan/futureox-design-editor/issues) 查找已有讨论，避免重复报告。
-- [路线图](docs/ROADMAP.md)说明当前重点；[问题索引 #91](https://github.com/luckyzifan/futureox-design-editor/issues/91)汇总近期已知问题。
+- [路线图](docs/ROADMAP.md)说明当前重点。[2026-12-08 对照](docs/verification/ISSUE_INDEX_91_20261208.zh-CN.md)列出索引 [#91](https://github.com/luckyzifan/futureox-design-editor/issues/91) 在当前 main 上仍开放和已关闭的条目。
 - 认领前可以在 Issue 中说明你的思路。较大的功能、依赖或架构调整，先讨论方向。
 - 不必修改代码：清晰的复现步骤、原创最小样例和文档修正同样有帮助。
 
@@ -67,7 +67,7 @@ Rust 修改后，重建本次源码的 WASM／受影响原生程序再引用前�
 
 Thank you for helping build Futureox Design. Code, design feedback, reproductions, documentation, and translations are all welcome. Keep discussions respectful, specific, and focused on the work.
 
-Start with the [open issues](https://github.com/luckyzifan/futureox-design-editor/issues), [roadmap](docs/ROADMAP.md#english), and [current issue index](https://github.com/luckyzifan/futureox-design-editor/issues/91). Describe your approach before a substantial feature or architecture change. A clear reproduction or an original minimal fixture is a useful contribution on its own.
+Start with the [open issues](https://github.com/luckyzifan/futureox-design-editor/issues), [roadmap](docs/ROADMAP.md#english), and the [8 Dec 2026 reading](docs/verification/ISSUE_INDEX_91_20261208.zh-CN.md) of [issue index #91](https://github.com/luckyzifan/futureox-design-editor/issues/91). Describe your approach before a substantial feature or architecture change. A clear reproduction or an original minimal fixture is a useful contribution on its own.
 
 Follow the [quick start](README.md#quick-start). Use the pinned Rust toolchain and `wasm-bindgen-cli 0.2.130`; install each frontend package from its own lockfile. See the [desktop guide](frontend/design-desktop/README.md#develop-and-test) for Electron.
 

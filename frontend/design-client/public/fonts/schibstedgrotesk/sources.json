@@ -1,0 +1,53 @@
+{
+  "family": "Schibsted Grotesk",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/schibstedgrotesk",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/schibstedgrotesk/OFL.txt",
+      "bytes": 4406,
+      "sha1": "7beccaf8bc6a3184cd14185ceb409f70498a528f",
+      "sha256": "3b4f3063b6ac7c1e403e2c4a5e8ef3a58190ff83ed7b15af66511858699139ce"
+    },
+    {
+      "file": "SchibstedGrotesk-Variable.ttf",
+      "upstreamFile": "SchibstedGrotesk[wght].ttf",
+      "style": "Regular",
+      "postscript": "SchibstedGrotesk-Regular",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          400,
+          400,
+          900
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/schibstedgrotesk/SchibstedGrotesk%5Bwght%5D.ttf",
+      "bytes": 176068,
+      "sha1": "0e38c6be15eb1e9eaf67724b99d4b4e3c502f769",
+      "sha256": "6ceeadf6be8e1fd7687011c7fa38ed0edd1abe967a0b73d97caec183552e823d"
+    },
+    {
+      "file": "SchibstedGrotesk-Italic.ttf",
+      "upstreamFile": "SchibstedGrotesk-Italic[wght].ttf",
+      "style": "Italic",
+      "postscript": "SchibstedGrotesk-Italic",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          400,
+          400,
+          900
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/schibstedgrotesk/SchibstedGrotesk-Italic%5Bwght%5D.ttf",
+      "bytes": 181440,
+      "sha1": "686be2077cdd0679fe453757b0894ba5ccbcd844",
+      "sha256": "b49fedb6f3a2ff9b43e13351888641505dc8e5f300941e597eecbc3f52ba357b"
+    }
+  ]
+}

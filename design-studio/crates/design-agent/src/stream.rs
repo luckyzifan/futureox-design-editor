@@ -602,7 +602,7 @@ async fn run_provider_events(
     tx: mpsc::Sender<StreamEvent>,
 ) {
     let resolved = if provider.kind == ProviderKind::CcSwitch {
-        let candidates = crate::ccswitch::candidate_providers(&provider, &switch_db);
+        let candidates = crate::ccswitch::candidate_providers(&provider, &switch_db).await;
         match candidates.into_iter().next() {
             Some(candidate) => candidate,
             None => {

@@ -380,9 +380,13 @@ struct LocalFonts {
     /// Ordered host-installed faces used as general shaping fallbacks for
     /// glyphs the authored fonts do not cover (Windows UI/CJK/symbol faces).
     /// Only the trusted host installs these; document names never populate it.
-    #[cfg(windows)]
+    /// The list is platform-independent so the WASM renderer can consume the
+    /// same host-resolved faces through `install_local_fonts_json`.
     platform_fallbacks: Vec<String>,
     total_bytes: usize,
+    /// Separate byte accounting for host-installed platform fallback faces so
+    /// large OS fallback sets (~60 MiB on Windows) never starve document fonts.
+    platform_bytes: usize,
 }
 
 fn host_font_id(digest: [u8; 32], index: u32) -> String {
@@ -727,6 +731,10 @@ struct LocalFontInput {
     index: u32,
     #[serde(default)]
     sketch_system_fallback: bool,
+    /// Host-resolved platform fallback face carried to the WASM renderer.
+    /// The entry joins the general shaping fallback chain in payload order.
+    #[serde(default)]
+    platform_fallback: bool,
 }
 #[cfg(windows)]
 #[derive(serde::Deserialize)]
@@ -750,6 +758,18 @@ const HOST_FONT_ID_PREFIX: &str = "\0host:";
 const MAX_HOST_FONT_BYTES: usize = 20 * 1024 * 1024;
 const MAX_HOST_FONTS: usize = 16;
 const MAX_HOST_FONT_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+/// One-shot transfer budget for host platform fallback faces. It matches the
+/// resident host-font budget, so a WASM lane receives exactly the face set the
+/// native lane installed and its install cannot exceed the wasm budget.
+const MAX_PLATFORM_PAYLOAD_BYTES: usize = MAX_HOST_FONT_TOTAL_BYTES;
+
+/// Outcome of one bounded platform fallback transfer to the WASM renderer.
+pub(crate) struct PlatformFontPayload {
+    pub json: String,
+    pub faces: usize,
+    pub dropped: usize,
+    pub bytes: usize,
+}
 
 #[cfg(target_os = "macos")]
 fn system_sketch_ui_face(id: &str) -> Option<&'static FontData> {
@@ -1199,7 +1219,6 @@ pub(crate) struct FontSourceStamp {
     named: BTreeMap<String, ([u8; 32], u32)>,
     local: BTreeMap<String, ([u8; 32], u32)>,
     sketch_system_fallbacks: Vec<String>,
-    #[cfg(windows)]
     platform_fallbacks: Vec<String>,
     quantized: bool,
     local_sketch_ui: bool,
@@ -2080,6 +2099,12 @@ impl Fonts {
         for id in &self.local.sketch_system_fallbacks {
             push_str(&mut hasher, id);
         }
+        hasher.update([0xfe]);
+        // Fallback priority is shaping order, so the retained host list is part
+        // of the resource identity on every lane (native and WASM).
+        for id in &self.local.platform_fallbacks {
+            push_str(&mut hasher, id);
+        }
         self.resources_stamp = hasher.finalize().into();
     }
     fn font_is_pingfang_sc(&self, id: &str) -> bool {
@@ -2151,7 +2176,6 @@ impl Fonts {
         FontSourceStamp { default:self.data_digest, quantized:self.quantize_glyph_origins, local_sketch_ui: self.local_sketch_ui,
             local_source_fonts: self.local_source_fonts,
             sketch_system_fallbacks: self.local.sketch_system_fallbacks.clone(),
-            #[cfg(windows)]
             platform_fallbacks: self.local.platform_fallbacks.clone(),
             local:self.local.faces.iter().map(|(id,font)|(id.clone(),(font.digest,font.index))).collect(),
             named:self.named.iter().map(|(id,font)|(id.clone(),(font.digest,font.index))).collect() }
@@ -2227,20 +2251,39 @@ impl Fonts {
                     keys.insert(key);
                 }
             }
-            prepared.push((Arc::new(bytes), input.index, keys, input.sketch_system_fallback));
+            prepared.push((
+                Arc::new(bytes),
+                input.index,
+                keys,
+                input.sketch_system_fallback,
+                input.platform_fallback,
+            ));
         }
-        self.local = LocalFonts::default();
+        // Document faces are replaced, but the host-owned platform fallback set
+        // belongs to the renderer session: every later document payload keeps
+        // it, so the host transfers those faces once instead of per document.
+        let previous_source = self.local_source_fonts;
+        let previous = std::mem::take(&mut self.local);
+        self.local = Self::platform_fallbacks_from(&previous);
         self.clear_derived_path_caches();
         if prepared.is_empty() {
             self.refresh_resources_stamp();
-            return Ok(0);
+            return Ok(self.local.faces.len());
         }
         self.local_source_fonts = true;
-        for (bytes, index, keys, system_fallback) in prepared {
-            if system_fallback {
-                self.install_sketch_system_fallback_face(bytes, index)?;
+        for (bytes, index, keys, system_fallback, platform_fallback) in prepared {
+            let installed = if system_fallback {
+                self.install_sketch_system_fallback_face(bytes, index)
+            } else if platform_fallback {
+                self.install_platform_fallback_face(bytes, index, keys)
             } else {
-                self.install_local_face(bytes, index, keys)?;
+                self.install_local_face(bytes, index, keys)
+            };
+            if let Err(error) = installed {
+                self.local = previous;
+                self.local_source_fonts = previous_source;
+                self.refresh_resources_stamp();
+                return Err(error);
             }
         }
         self.refresh_resources_stamp();
@@ -2330,20 +2373,58 @@ impl Fonts {
         self.refresh_resources_stamp();
         Ok(id)
     }
-    #[cfg(windows)]
     fn install_platform_fallback_face(
         &mut self,
         bytes: Arc<Vec<u8>>,
         index: u32,
         keys: BTreeSet<String>,
     ) -> Result<String, String> {
-        let id = self.install_local_face(bytes, index, keys)?;
+        if keys.is_empty() {
+            return Err("Host font has no usable name".into());
+        }
+        self.local_source_fonts = true;
+        let digest: [u8; 32] = Sha256::digest(bytes.as_slice()).into();
+        let id = host_font_id(digest, index);
+        if !self.local.faces.contains_key(&id) {
+            if self.local.faces.len() >= MAX_HOST_FONTS {
+                return Err(format!("At most {MAX_HOST_FONTS} host fonts are supported"));
+            }
+            let platform_total = self
+                .local
+                .platform_bytes
+                .checked_add(bytes.len())
+                .ok_or_else(|| "Platform font budget overflow".to_string())?;
+            if platform_total > MAX_PLATFORM_PAYLOAD_BYTES {
+                return Err("Platform fallback fonts exceed their total byte budget".into());
+            }
+            self.local.platform_bytes = platform_total;
+            self.local
+                .faces
+                .insert(id.clone(), FontData::new(bytes, digest, index, None));
+        }
+        for key in keys {
+            self.local.names.entry(key).or_insert_with(|| id.clone());
+        }
         if !self.local.platform_fallbacks.iter().any(|existing| existing == &id) {
             self.local.platform_fallbacks.push(id.clone());
-            self.clear_derived_path_caches();
-            self.refresh_resources_stamp();
         }
+        self.clear_derived_path_caches();
+        self.refresh_resources_stamp();
         Ok(id)
+    }
+    /// Drop document-scoped host faces and keep the host-installed platform
+    /// fallback set with its priority order. `install_local_fonts_json` calls
+    /// this for every new document payload, on native and WASM lanes alike.
+    fn platform_fallbacks_from(previous: &LocalFonts) -> LocalFonts {
+        let mut kept = LocalFonts::default();
+        for id in &previous.platform_fallbacks {
+            if let Some(face) = previous.faces.get(id) {
+                kept.platform_bytes += face.bytes.len();
+                kept.faces.insert(id.clone(), face.clone());
+                kept.platform_fallbacks.push(id.clone());
+            }
+        }
+        kept
     }
     /// Copy this document's retained Sketch source names. When the set changes,
     /// native hosts drop the previous document's faces and resolve the new
@@ -2365,7 +2446,7 @@ impl Fonts {
                 let mut local = LocalFonts::default();
                 for id in &platform_fallbacks {
                     if let Some(face) = self.local.faces.remove(id) {
-                        local.total_bytes += face.bytes.len();
+                        local.platform_bytes += face.bytes.len();
                         local.faces.insert(id.clone(), face);
                     }
                 }
@@ -2495,6 +2576,71 @@ impl Fonts {
         }
         serde_json::to_string(&entries).unwrap_or_else(|_| "[]".into())
     }
+    /// Host-resolved platform fallback faces for the WASM renderer. The order
+    /// is the host's priority list, so the WASM lane reproduces the native
+    /// fallback chain instead of replacing every uncovered glyph with the
+    /// embedded Noto Sans SC face. Faces that do not fit the transfer budget
+    /// are counted in `dropped`; hosts report that instead of truncating
+    /// silently. This payload is session-scoped: the renderer installs it once
+    /// and `install_local_fonts_json` keeps it across document payloads.
+    pub(crate) fn host_platform_font_payload_json(&self) -> PlatformFontPayload {
+        self.host_platform_font_payload_json_within(MAX_PLATFORM_PAYLOAD_BYTES)
+    }
+    fn host_platform_font_payload_json_within(&self, limit: usize) -> PlatformFontPayload {
+        let mut report = PlatformFontPayload { json: "[]".into(), faces: 0, dropped: 0, bytes: 0 };
+        if !self.local_source_fonts || self.local.platform_fallbacks.is_empty() {
+            return report;
+        }
+        let mut entries = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut total = 0usize;
+        for id in &self.local.platform_fallbacks {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let Some(face) = self.local.faces.get(id) else {
+                report.dropped += 1;
+                continue;
+            };
+            if entries.len() >= MAX_HOST_FONTS
+                || face.bytes.len() > MAX_HOST_FONT_BYTES
+                || total + face.bytes.len() > limit
+            {
+                report.dropped += 1;
+                continue;
+            }
+            let Ok(parsed) = ttf_parser::Face::parse(&face.bytes, face.index) else {
+                report.dropped += 1;
+                continue;
+            };
+            let family = face_name_value(
+                &parsed,
+                &[ttf_parser::name_id::TYPOGRAPHIC_FAMILY, ttf_parser::name_id::FAMILY],
+            )
+            .unwrap_or_else(|| "System Font".into());
+            let postscript = face_name_value(&parsed, &[ttf_parser::name_id::POST_SCRIPT_NAME]);
+            let mut entry = serde_json::Map::new();
+            entry.insert("family".into(), serde_json::json!(family));
+            if let Some(postscript) = postscript {
+                entry.insert("postscript".into(), serde_json::json!(postscript));
+            }
+            entry.insert(
+                "data".into(),
+                serde_json::json!(base64::engine::general_purpose::STANDARD.encode(face.bytes.as_slice())),
+            );
+            entry.insert("index".into(), serde_json::json!(face.index));
+            entry.insert("platformFallback".into(), serde_json::json!(true));
+            total += face.bytes.len();
+            entries.push(serde_json::Value::Object(entry));
+        }
+        report.json = serde_json::to_string(&entries).unwrap_or_else(|_| "[]".into());
+        report.faces = entries.len();
+        report.bytes = total;
+        if report.faces == 0 {
+            report.json = "[]".into();
+        }
+        report
+    }
     #[cfg(not(target_arch = "wasm32"))]
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn resolve_sketch_source_fonts_from_dirs(&mut self, dirs: &[std::path::PathBuf]) -> usize {
@@ -2617,7 +2763,7 @@ impl Fonts {
     fn install_source_candidates_mode(
         &mut self,
         candidates: Vec<(String, std::path::PathBuf)>,
-        _platform_fallback: bool,
+        platform_fallback: bool,
     ) -> usize {
         const READ_BUDGET: usize = 64 * 1024 * 1024;
         let mut read_bytes = 0usize;
@@ -2680,14 +2826,11 @@ impl Fonts {
         let mut installed = 0usize;
         for (_, choice) in best {
             let Some(data) = files.get(&choice.path).cloned() else { continue };
-            #[cfg(windows)]
-            let installed_face = if _platform_fallback {
+            let installed_face = if platform_fallback {
                 self.install_platform_fallback_face(data, choice.index, choice.keys)
             } else {
                 self.install_local_face(data, choice.index, choice.keys)
             };
-            #[cfg(not(windows))]
-            let installed_face = self.install_local_face(data, choice.index, choice.keys);
             if installed_face.is_ok() {
                 installed += 1;
             }
@@ -3837,7 +3980,8 @@ impl Fonts {
                 }
                 chain.push(font_id);
                 chain.extend(style.fallbacks.iter().map(String::as_str));
-                #[cfg(windows)]
+                // Host-resolved platform faces serve uncovered glyphs on the
+                // native and WASM lanes alike; the embedded default stays last.
                 if self.local_source_fonts {
                     chain.extend(self.local.platform_fallbacks.iter().map(String::as_str));
                 }
@@ -8034,7 +8178,6 @@ mod fig_text_flow_tests {
         assert_ne!(short_layout.glyphs.last().unwrap().id, ellipsis.0);
     }
 
-    #[cfg(windows)]
     fn platform_fallback_document(text: &str) -> String {
         serde_json::json!({
             "schemaVersion": 16, "id": "platform-fallbacks", "name": "platform fallbacks",
@@ -8088,6 +8231,185 @@ mod fig_text_flow_tests {
         let node = engine.doc.as_ref().unwrap().nodes.get("t").unwrap();
         let latin = engine.fonts.node_measure(node, None).unwrap();
         assert!(latin.glyphs.iter().all(|glyph| glyph.font_id == "default"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn platform_face_entry(family: &str, bytes: &[u8], platform_fallback: bool) -> serde_json::Value {
+        let mut entry = serde_json::Map::new();
+        entry.insert("family".into(), serde_json::json!(family));
+        entry.insert(
+            "data".into(),
+            serde_json::json!(base64::engine::general_purpose::STANDARD.encode(bytes)),
+        );
+        entry.insert("index".into(), serde_json::json!(0));
+        if platform_fallback {
+            entry.insert("platformFallback".into(), serde_json::json!(true));
+        }
+        serde_json::Value::Object(entry)
+    }
+
+    fn render_pair(engine: &mut crate::Engine) -> (Vec<u8>, Vec<u8>) {
+        let options = engine.parse_options(serde_json::json!({
+            "pageId":"p","width":160,"height":72,
+            "view":{"x":0.0,"y":0.0,"zoom":1.0},"rasterProfile":"analytic"
+        })).unwrap();
+        (engine.render(&options).unwrap(), engine.render_png(&options).unwrap())
+    }
+    fn strong_differences(left: &[u8], right: &[u8]) -> usize {
+        assert_eq!(left.len(), right.len());
+        left.chunks(4).zip(right.chunks(4)).filter(|(a, b)| {
+            a.iter().zip(*b).any(|(left, right)| left.abs_diff(*right) > 16)
+        }).count()
+    }
+    fn fallback_test_fonts() -> (Vec<u8>, Vec<u8>) {
+        let abeezee = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"
+        )).unwrap();
+        let noto = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+        )).unwrap();
+        (abeezee, noto)
+    }
+
+    /// The WASM renderer receives host fallback faces through
+    /// `install_local_fonts`. This is the lane the default canvas uses, so the
+    /// payload path must reproduce the native fallback chain and keep its
+    /// faces when a later document payload replaces document-scoped faces.
+    #[test]
+    fn wasm_platform_payload_repairs_uncovered_glyphs_and_survives_document_payloads() {
+        let (abeezee, noto) = fallback_test_fonts();
+        let payload = serde_json::Value::Array(vec![platform_face_entry("Noto Sans SC", &noto, true)]).to_string();
+        let mut wasm = crate::Engine::new();
+        wasm.load_font(&abeezee).unwrap();
+        wasm.load_document(&platform_fallback_document("你")).unwrap();
+        let (before_rgba, before_png) = render_pair(&mut wasm);
+        let node = wasm.doc.as_ref().unwrap().nodes.get("t").unwrap();
+        assert!(wasm.fonts.node_measure(node, None).unwrap().glyphs.iter().all(|glyph| glyph.font_id == "default"));
+
+        // `Engine::install_local_fonts` is the WASM binding entry point; it also
+        // invalidates resolved layout so the next frame uses the host face.
+        assert_eq!(wasm.install_local_fonts(&payload).unwrap(), 1);
+        let node = wasm.doc.as_ref().unwrap().nodes.get("t").unwrap();
+        let after = wasm.fonts.node_measure(node, None).unwrap();
+        assert!(
+            after.glyphs.iter().all(|glyph| glyph.font_id.starts_with(HOST_FONT_ID_PREFIX)),
+            "WASM payload faces did not join the fallback chain: {:?}",
+            after.glyphs.iter().map(|glyph| &glyph.font_id).collect::<Vec<_>>()
+        );
+        let (host_rgba, host_png) = render_pair(&mut wasm);
+        let diff = strong_differences(&before_rgba, &host_rgba);
+        assert!(diff > 20, "platform fallback did not change pixels: {diff}");
+        assert_ne!(before_png, host_png);
+
+        // The transfer report is what the host installs in every lane.
+        let report = wasm.fonts.host_platform_font_payload_json();
+        assert_eq!((report.faces, report.dropped), (1, 0));
+        assert!(report.bytes >= noto.len());
+        assert!(report.json.contains("\"platformFallback\":true"));
+        let mut second_lane = crate::Engine::new();
+        second_lane.load_font(&abeezee).unwrap();
+        second_lane.load_document(&platform_fallback_document("你")).unwrap();
+        assert_eq!(second_lane.install_local_fonts(&report.json).unwrap(), 1);
+        let (lane_rgba, lane_png) = render_pair(&mut second_lane);
+        assert_eq!(lane_rgba, host_rgba, "WASM payload lane differed from the host lane");
+        assert_eq!(lane_png, host_png);
+
+        // A new document payload replaces document faces only.
+        assert_eq!(wasm.install_local_fonts("[]").unwrap(), 1);
+        let node = wasm.doc.as_ref().unwrap().nodes.get("t").unwrap();
+        assert!(wasm.fonts.node_measure(node, None).unwrap().glyphs.iter().all(|glyph| glyph.font_id.starts_with(HOST_FONT_ID_PREFIX)));
+        wasm.load_document(&platform_fallback_document("A")).unwrap();
+        let node = wasm.doc.as_ref().unwrap().nodes.get("t").unwrap();
+        assert!(wasm.fonts.node_measure(node, None).unwrap().glyphs.iter().all(|glyph| glyph.font_id == "default"));
+    }
+
+    #[test]
+    fn platform_payload_reports_faces_the_transfer_budget_cannot_carry() {
+        let (abeezee, noto) = fallback_test_fonts();
+        let payload = serde_json::Value::Array(vec![
+            platform_face_entry("ABeeZee", &abeezee, true),
+            platform_face_entry("Noto Sans SC", &noto, true),
+        ]).to_string();
+        let mut fonts = Fonts::new();
+        fonts.load(&abeezee).unwrap();
+        assert_eq!(fonts.install_local_fonts_json(&payload).unwrap(), 2);
+        let full = fonts.host_platform_font_payload_json();
+        assert_eq!((full.faces, full.dropped), (2, 0));
+        assert_eq!(full.bytes, abeezee.len() + noto.len());
+
+        // One byte short of both faces: the tail is dropped and counted, never
+        // truncated silently, and host priority order is preserved.
+        let limit = abeezee.len() + noto.len() - 1;
+        let tight = fonts.host_platform_font_payload_json_within(limit);
+        assert_eq!((tight.faces, tight.dropped), (1, 1));
+        assert!(tight.bytes <= limit);
+        let entries: serde_json::Value = serde_json::from_str(&tight.json).unwrap();
+        assert_eq!(entries.as_array().unwrap().len(), 1);
+        assert_eq!(entries[0]["family"], "ABeeZee");
+    }
+
+    #[test]
+    fn rejected_document_faces_preserve_the_installed_face_set() {
+        let (abeezee, _) = fallback_test_fonts();
+        let entry = |variant: usize, fallback: bool| {
+            let mut bytes = abeezee.clone();
+            bytes.extend_from_slice(&variant.to_le_bytes());
+            platform_face_entry(&format!("ABeeZee {variant}"), &bytes, fallback)
+        };
+        let mut fonts = Fonts::new();
+        fonts.load(&abeezee).unwrap();
+        let mut original: Vec<_> = (0..MAX_HOST_FONTS - 1)
+            .map(|variant| entry(variant, true))
+            .collect();
+        original.push(entry(MAX_HOST_FONTS - 1, false));
+        assert_eq!(
+            fonts.install_local_fonts_json(&serde_json::Value::Array(original).to_string()).unwrap(),
+            MAX_HOST_FONTS,
+        );
+        let before = fonts.resources_stamp;
+        let oversized = serde_json::json!([entry(MAX_HOST_FONTS, false), entry(MAX_HOST_FONTS + 1, false)]);
+
+        assert!(fonts.install_local_fonts_json(&oversized.to_string()).is_err());
+        assert_eq!(fonts.resources_stamp, before);
+        assert_eq!(fonts.local.faces.len(), MAX_HOST_FONTS);
+        assert_eq!(fonts.local.platform_fallbacks.len(), MAX_HOST_FONTS - 1);
+    }
+
+    /// Native and WASM fallback frames must agree once the host has resolved
+    /// its platform faces from trusted directories.
+    #[cfg(windows)]
+    #[test]
+    fn wasm_platform_payload_reproduces_native_platform_fallback_frames() {
+        let (abeezee, noto) = fallback_test_fonts();
+        let dir = std::env::temp_dir().join(format!(
+            "futureox-wasm-platform-fallback-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("fallback-cjk.ttf"), &noto).unwrap();
+        let spec = serde_json::json!({
+            "dirs": [dir],
+            "families": ["Noto Sans SC"]
+        }).to_string();
+
+        let mut native = crate::Engine::new();
+        native.load_font(&abeezee).unwrap();
+        native.load_document(&platform_fallback_document("你")).unwrap();
+        assert_eq!(native.fonts.install_platform_fallbacks_json(&spec), 1);
+        let report = native.fonts.host_platform_font_payload_json();
+        assert_eq!((report.faces, report.dropped), (1, 0));
+        let (native_rgba, native_png) = render_pair(&mut native);
+
+        let mut wasm = crate::Engine::new();
+        wasm.load_font(&abeezee).unwrap();
+        wasm.load_document(&platform_fallback_document("你")).unwrap();
+        assert_eq!(wasm.install_local_fonts(&report.json).unwrap(), 1);
+        let (wasm_rgba, wasm_png) = render_pair(&mut wasm);
+        assert_eq!(wasm_rgba, native_rgba, "WASM platform payload RGBA differed from native");
+        assert_eq!(wasm_png, native_png, "WASM platform payload PNG differed from native");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

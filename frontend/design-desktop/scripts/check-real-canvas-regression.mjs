@@ -5,13 +5,13 @@ import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
+import { electronAppDirectory, normalizeElectronAppPath } from './lib/electron-app-path.mjs'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 import { acceptExactCpuFallback, assertNativeZoomFrame, exactFrameTimeoutMs, waitForNativeZoomFrame } from './lib/high-zoom-contract.mjs'
 import { measureWorkspaceRevisits, readWorkspaceRow } from './lib/workspace-tab-revisit.mjs'
 
-const desktop = fileURLToPath(new URL('..', import.meta.url))
+const desktop = electronAppDirectory(import.meta.url)
 const args = process.argv.slice(2)
 if (args.includes('--help')) {
   console.log('node scripts/check-real-canvas-regression.mjs --fixture=/absolute/design.fig [--application=/absolute/desktop] [--output=/new/directory] [--layer=exact-root-name] [--material=exact-source-material-name] [--measure-board-release] [--verify-compositor-pixels] [--open-only] [--workspace-cycle-fixture=/absolute/second.fig] [--measure-workspace-revisit] [--wfp-export] [--accept-cpu-fallback]')
@@ -19,7 +19,7 @@ if (args.includes('--help')) {
 }
 for (const arg of args) assert.match(arg, /^(?:--open-only|--measure-board-release|--measure-workspace-revisit|--verify-compositor-pixels|--wfp-export|--accept-cpu-fallback|--(?:fixture|application|output|layer|material|workspace-cycle-fixture)=.+)$/)
 const option = name => args.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3)
-const fixture = option('fixture'), application = option('application') ?? desktop
+const fixture = option('fixture'), application = normalizeElectronAppPath(option('application') ?? desktop)
 const requestedOutput = option('output')
 const openOnly = args.includes('--open-only')
 const measureBoardRelease = args.includes('--measure-board-release')
@@ -519,8 +519,8 @@ try {
       await expect(page.locator('.save-status-label')).toHaveText('已自动保存到工作副本', { timeout: 45000 })
       await expect.poll(async () => (await sourceStatus())?.revision ?? 0, { timeout: 30000 }).toBeGreaterThan(0)
       const saved = await sourceStatus()
-      await page.getByRole('button', { name: '返回完整画板', exact: true }).click()
-      await expect(page.getByRole('button', { name: '返回完整画板', exact: true })).toHaveCount(0, { timeout: 60000 })
+      await page.locator('.source-page-item[aria-current="page"]').click()
+      await expect(page.locator('.source-board-navigation')).toHaveAttribute('data-has-canvas', 'false', { timeout: 60000 })
       await openMaterial()
       await expect.poll(async () => {
         const current = await node()

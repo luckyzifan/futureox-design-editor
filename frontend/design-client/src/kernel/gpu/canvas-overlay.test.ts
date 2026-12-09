@@ -124,6 +124,22 @@ test('the selection box uses the same blue as the DOM chrome', () => {
   expect(SELECTION_BLUE).toBe('#4597f7')
 })
 
+test('sketch selections draw circular handles on corners and edge midpoints', () => {
+  const corners = [{ x: 10, y: 10 }, { x: 60, y: 10 }, { x: 60, y: 50 }, { x: 10, y: 50 }]
+  const sketch = overlayVertices({ pixelGrid: false, selection: { corners, handles: true, uiMode: 'sketch' } }, { x: 0, y: 0, zoom: 1 }, 200, 200)
+  const figma = overlayVertices({ pixelGrid: false, selection: { corners, handles: true } }, { x: 0, y: 0, zoom: 1 }, 200, 200)
+  const hits = (data: Float32Array, x: number, y: number) => {
+    let count = 0
+    for (let index = 0; index < data.length; index += 8)
+      if (Math.abs(data[index] - x) < 1e-4 && Math.abs(data[index + 1] - y) < 1e-4) count += 1
+    return count
+  }
+  expect(hits(sketch, 35, 10)).toBeGreaterThan(0)
+  expect(hits(sketch, 60, 30)).toBeGreaterThan(0)
+  expect(hits(figma, 35, 10)).toBe(0)
+  expect(hits(figma, 60, 30)).toBe(0)
+})
+
 test('zero-size selections retain visible finite resize handles', () => {
   const data=overlayVertices({pixelGrid:false,selection:{corners:Array.from({length:4},()=>({x:10,y:20})),handles:true}}, {x:0,y:0,zoom:1}, 800,600)
   const xs=Array.from({length:data.length/8},(_,i)=>data[i*8]), ys=Array.from({length:data.length/8},(_,i)=>data[i*8+1])
