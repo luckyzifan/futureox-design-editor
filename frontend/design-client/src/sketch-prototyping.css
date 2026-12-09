@@ -4,20 +4,13 @@
   pointer-events: auto;
   cursor: crosshair;
 }
-.editor-shell[data-ui-mode="sketch"] .sketch-prototype-popup {
-  position: absolute;
-  right: 10px;
-  top: 64px;
-  z-index: 24;
-  width: min(247px, calc(100% - 24px));
-  max-height: calc(100% - 76px);
-  overflow: auto;
+.editor-shell[data-ui-mode="sketch"] .properties-content > .sketch-prototype-inspector {
+  width: 100%;
+  min-width: 0;
   padding: 13px 16px 15px;
   box-sizing: border-box;
-  border-radius: 16px;
   color: var(--workspace-text);
   background: var(--workspace-panel, white);
-  box-shadow: 0 6px 26px #0002, 0 1px 4px #0001;
   font: 12px -apple-system, BlinkMacSystemFont, sans-serif;
 }
 .sketch-prototype-popup header { display: flex; align-items: center; gap: 6px; min-height: 24px; }

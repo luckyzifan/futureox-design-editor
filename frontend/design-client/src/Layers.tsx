@@ -189,10 +189,10 @@ function subscribeWindowFocus(update: () => void) {
   }
 }
 
-export function Layers({ editor, section, onSection, showPages=true, documentTitle, documents, openSketchSidebar, sketchLayersAction, rememberDisclosures, drawThumbnails = false, railNavigation = false, onOpenLibraries }: {
-  editor: Editor; section?: WorkspaceSection; onSection?: (section: WorkspaceSection) => void
+export function Layers({ editor, section, onSection, showPages=true, documentTitle, documents, openSketchSidebar, sketchLayersAction, rememberDisclosures, drawThumbnails = false, expandPages = false, onOpenLibraries, toolsContent }: {
+  editor: Editor; section?: WorkspaceSection; onSection?: (section: WorkspaceSection) => void | boolean
   showPages?: boolean; documentTitle?: ReactNode; documents?: ReactNode; openSketchSidebar?: () => void; sketchLayersAction?: { current: ((action: SketchLayerAction) => void) | undefined }; rememberDisclosures?: {current: LayerDisclosures | undefined}; drawThumbnails?: boolean
-  railNavigation?: boolean; onOpenLibraries?: () => void
+  expandPages?: boolean; onOpenLibraries?: () => void; toolsContent?: ReactNode
 }) {
   const text = useInterfaceText()
   const { uiMode, locale } = useInterfacePreferences()
@@ -208,6 +208,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   const rawTab = section || localTab, tabId = useId()
   const tab: WorkspaceSection = uiMode === 'sketch' ? 'layers' : rawTab
   const setTab = (next: WorkspaceSection) => {
+    if (section && onSection) return onSection(next) !== false
     if (next === rawTab) return true
     if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return false
     setLocalTab(next); onSection?.(next)
@@ -742,13 +743,14 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   const relatedLabel = locale === 'en' ? 'Show only selected and related layers' : '仅显示所选内容及相关图层'
   const filterLabel = locale === 'en' ? 'Filter layers' : '筛选图层'
   const clearLabel = locale === 'en' ? 'Clear layer filters' : '清除图层筛选'
+  const pages = showPages && <PageList editor={editor} onRename={renameIntendedPage}
+    layerDropPage={layerDropPage} defaultExpanded={expandPages} hidden={tab === 'assets' || !!toolsContent} />
   return (
     <aside ref={panel} className="layers-panel" data-window-inactive={uiMode === 'sketch' && !windowFocused || undefined}
       aria-label={tab === 'assets' ? text.componentAssetsLabel : text.pagesAndLayersLabel}>
       {documents}
       {showPages && uiMode === 'figma' && <div className="layers-document-title" title={s.doc.name}>{documentTitle || s.doc.name}</div>}
-      {showPages && <PageList editor={editor} onRename={renameIntendedPage} layerDropPage={layerDropPage}
-        hidden={railNavigation && tab === 'assets'} defaultExpanded={railNavigation} />}
+      {uiMode === 'sketch' && pages}
       {uiMode === 'sketch' && <div className="sketch-layers-heading">
         <span>{locale === 'en' ? 'Layers' : '图层'}</span>
         <button type="button" title={collapseTitle} aria-label={text.collapseAllLayers}
@@ -768,10 +770,9 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
         </label>}
       </div>}
       {uiMode === 'figma' && <div className="layer-heading">
-        {railNavigation ? <h2>{tab === 'layers' ? text.layerTree : (locale === 'en' ? 'Assets' : '资源')}</h2>
-          : <div role="tablist" aria-label={text.sidebarContent} className="layer-tabs">
+        <div role="tablist" aria-label={text.sidebarContent} className="layer-tabs">
           {(['layers', 'assets'] as const).map((name, index) => <button key={name} type="button"
-            id={`${tabId}-${name}-tab`} role="tab" aria-selected={tab === name} aria-pressed={tab === name}
+            id={`${tabId}-${name}-tab`} role="tab" aria-selected={!toolsContent && tab === name} aria-pressed={!toolsContent && tab === name}
             aria-controls={`${tabId}-${name}-panel`} tabIndex={tab === name ? 0 : -1}
             onClick={() => setTab(name)} onKeyDown={event => {
               if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
@@ -781,21 +782,23 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
               event.preventDefault(); event.stopPropagation()
               if (setTab(next)) document.getElementById(`${tabId}-${next}-tab`)?.focus()
             }}>{name === 'layers' ? text.layerTree : text.componentsTab}</button>)}
-        </div>}
-        {tab === 'layers' && <button type="button" ref={searchToggle} aria-label={text.searchLayers}
+        </div>
+        {!toolsContent && tab === 'layers' && <button type="button" ref={searchToggle} aria-label={text.searchLayers}
           title={text.searchLayers} aria-expanded={findOpen} onClick={() => {
             if (findOpen) closeLayerFind()
             else requestLayerFind(searchToggle.current)
           }}><Search size={14} /></button>}
-        {tab === 'layers' && <button type="button" title={collapseTitle} aria-label={text.collapseAllLayers}
+        {!toolsContent && tab === 'layers' && <button type="button" title={collapseTitle} aria-label={text.collapseAllLayers}
           onClick={collapseAllLayers}><ChevronDown size={13} /></button>}
       </div>}
-      <div id={`${tabId}-assets-panel`} role={railNavigation ? 'region' : 'tabpanel'} className="layers-tabpanel" hidden={tab !== 'assets'}
-        aria-label={railNavigation ? text.componentAssetsLabel : undefined} aria-labelledby={railNavigation ? undefined : `${tabId}-assets-tab`}>
-        {tab === 'assets' && <AssetsPanel editor={editor} onOpenLibraries={onOpenLibraries} />}
+      {uiMode === 'figma' && pages}
+      {toolsContent}
+      <div id={`${tabId}-assets-panel`} role="tabpanel" className="layers-tabpanel" hidden={tab !== 'assets' || !!toolsContent}
+        aria-labelledby={`${tabId}-assets-tab`}>
+        {tab === 'assets' && !toolsContent && <AssetsPanel editor={editor} onOpenLibraries={onOpenLibraries} />}
       </div>
-      <div id={`${tabId}-layers-panel`} role={railNavigation ? 'region' : 'tabpanel'} className="layers-tabpanel" hidden={tab !== 'layers'}
-        aria-label={railNavigation || uiMode === 'sketch' ? text.layerTree : undefined} aria-labelledby={railNavigation || uiMode === 'sketch' ? undefined : `${tabId}-layers-tab`}>
+      <div id={`${tabId}-layers-panel`} role={uiMode === 'sketch' ? 'region' : 'tabpanel'} className="layers-tabpanel" hidden={tab !== 'layers' || !!toolsContent}
+        aria-label={uiMode === 'sketch' ? text.layerTree : undefined} aria-labelledby={uiMode === 'sketch' ? undefined : `${tabId}-layers-tab`}>
       {devMode && <ReadyForDevelopment editor={editor} document={s.doc} page={s.page} locale={locale} />}
       {findOpen ? <LayerFindPanel editor={editor} generation={findGeneration} refocus={findRefocus} /> : <div
         className="layer-list"

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
 import { blank, node } from './model'
 import { CanvasContextMenu } from './CanvasContextMenu'
-import { DesignToolbar, WorkspaceRail } from './EditorChrome'
+import { DesignToolbar, WorkspaceSidebarActions } from './EditorChrome'
 import { canvasMenuItems } from './canvas-menu-model'
 import { commandSearchEntries, runCommandSearch } from './command-search'
 import { interfacePreference } from './interface-preference'
@@ -78,35 +78,38 @@ test('open menu reclamps after longer translation without resetting focus, ident
   expect(layers.textContent).toContain('用户图层 Copy')
 })
 
-test('workspace rail switches accessible labels in place and keeps section/action routing', async () => {
-  const onSection = vi.fn(), onFiles = vi.fn(), onTools = vi.fn(), onVariables = vi.fn()
-  await act(async () => root.render(<WorkspaceRail section="layers" onSection={onSection} onFiles={onFiles} onTools={onTools} onVariables={onVariables} toolsOpen={false} />))
-  const nav = document.querySelector('nav')!, buttons = [...nav.querySelectorAll('button')]
-  buttons[2].focus()
-  await switchLocale('en')
-  expect(document.querySelector('nav')).toBe(nav); expect(document.activeElement).toBe(buttons[2])
-  expect(nav.getAttribute('aria-label')).toBe('Workspace navigation')
-  expect(buttons.map(button => button.textContent)).toEqual(['Files', 'Layers', 'Assets', 'Tools', 'Variables'])
-  await act(async () => { buttons[0].click(); buttons[2].click(); buttons[3].click(); buttons[4].click() })
-  expect(onFiles).toHaveBeenCalledTimes(1); expect(onSection).toHaveBeenCalledWith('assets')
-  expect(onTools).toHaveBeenCalledTimes(1); expect(onVariables).toHaveBeenCalledTimes(1)
-})
-
-test('omitting the rail file action removes that control and its divider without shifting the other sections', async () => {
-  const onSection = vi.fn(), onTools = vi.fn(), onVariables = vi.fn()
-  await act(async () => root.render(<WorkspaceRail section="layers" onSection={onSection} onTools={onTools} onVariables={onVariables} toolsOpen={false} />))
-  const nav = document.querySelector('nav')!
-  expect(nav.querySelector('[title="本机设计文件"]')).toBeNull()
-  expect(nav.querySelector('.workspace-rail-divider')).toBeNull()
-  const buttons = [...nav.querySelectorAll('button')]
-  expect(buttons.map(button => button.textContent)).toEqual(['图层', '资源', '工具', '变量'])
+test('sidebar tools switch accessible labels in place and keep action routing', async () => {
+  const onFiles = vi.fn(), onTools = vi.fn(), onVariables = vi.fn()
+  await act(async () => root.render(<WorkspaceSidebarActions onFiles={onFiles} onTools={onTools}
+    onVariables={onVariables} toolsOpen={false} />))
+  const actions = document.querySelector('.workspace-sidebar-actions')!
+  const buttons = [...actions.querySelectorAll('button')]
   buttons[1].focus()
   await switchLocale('en')
+  expect(document.querySelector('.workspace-sidebar-actions')).toBe(actions)
   expect(document.activeElement).toBe(buttons[1])
-  expect(buttons.map(button => button.textContent)).toEqual(['Layers', 'Assets', 'Tools', 'Variables'])
-  await act(async () => buttons[1].click())
-  expect(onSection).toHaveBeenCalledWith('assets')
-  expect(onTools).not.toHaveBeenCalled()
+  expect(actions.getAttribute('aria-label')).toBe('Workspace navigation')
+  expect(buttons.map(button => button.textContent)).toEqual(['Files', 'Tools', 'Variables'])
+  await act(async () => { buttons[0].click(); buttons[1].click(); buttons[2].click() })
+  expect(onFiles).toHaveBeenCalledTimes(1)
+  expect(onTools).toHaveBeenCalledTimes(1)
+  expect(onVariables).toHaveBeenCalledTimes(1)
+})
+
+test('the sidebar omits Files when the window already has a library entry', async () => {
+  const onTools = vi.fn(), onVariables = vi.fn()
+  await act(async () => root.render(<WorkspaceSidebarActions onTools={onTools} onVariables={onVariables} toolsOpen={false} />))
+  const actions = document.querySelector('.workspace-sidebar-actions')!
+  expect(actions.querySelector('[title="本机设计文件"]')).toBeNull()
+  const buttons = [...actions.querySelectorAll('button')]
+  expect(buttons.map(button => button.textContent)).toEqual(['工具', '变量'])
+  buttons[0].focus()
+  await switchLocale('en')
+  expect(document.activeElement).toBe(buttons[0])
+  expect(buttons.map(button => button.textContent)).toEqual(['Tools', 'Variables'])
+  await act(async () => buttons[0].click())
+  expect(onTools).toHaveBeenCalledOnce()
+  expect(onVariables).not.toHaveBeenCalled()
 })
 
 test('tool presentation lookup preserves registry ids, shortcuts and command mapping', () => {

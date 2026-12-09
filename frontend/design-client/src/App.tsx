@@ -109,7 +109,7 @@ import { VariablesWorkspace } from './VariablesWorkspace'
 import { sketchPreviewStart } from './sketch-prototype-actions'
 import { SketchPrototypePopup } from './SketchPrototypePopup'
 import { bindExportSelectedRequest } from './export-request'
-import { WorkspaceRail, DesignToolbar, ToolPopover, type WorkspaceSection } from './EditorChrome'
+import { WorkspaceSidebarActions, DesignToolbar, ToolPopover, type WorkspaceSection } from './EditorChrome'
 import { WorkspaceTools, type WorkspaceToolGroup } from './WorkspaceTools'
 import { SketchDesktopPreview } from './SketchDesktopPreview'
 import { PrototypePlayer } from './PrototypePlayer'
@@ -275,7 +275,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [showTools, setShowTools] = useState<DesignToolsTab | false>(false)
   const openLibraries = useCallback(() => setShowTools('libraries'), [])
   const [showToolPanel, setShowToolPanel] = useState(false)
-  const toolsRailTrigger = useRef<HTMLButtonElement>(null)
+  const toolsSidebarTrigger = useRef<HTMLButtonElement>(null)
   const [showPresentationMenu, setShowPresentationMenu] = useState(false)
   const [variableWorkspace, setVariableWorkspace] = useState<'expanded' | 'floating' | null>(null)
   const variablesTrigger = useRef<HTMLButtonElement>(null)
@@ -331,12 +331,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [sketchInsertion, setSketchInsertion] = useState<SketchInsertionAnchor | null>(null)
   const [sketchSymbol, setSketchSymbol] = useState<SketchSymbolTarget | null>(null)
   const [showDrawing, setShowDrawing] = useState(false)
-  const [showUtility, setShowUtility] = useState(false)
   const [lastShapeTool, setLastShapeTool] = useState<Tool>('rectangle')
   const [lastMoveTool, setLastMoveTool] = useState<Tool>('select')
   const [lastRegionTool, setLastRegionTool] = useState<Tool>('frame')
   const [lastDrawingTool, setLastDrawingTool] = useState<Tool>('pen')
-  const [lastUtilityTool, setLastUtilityTool] = useState<Tool>('eraser')
   const [showColor, setShowColor] = useState(false)
   const [showExport, setShowExport] = useState(false)
   const [exportEntry, setExportEntry] = useState<'merged' | 'assets' | 'selection-presets'>('merged')
@@ -362,7 +360,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const active = document.activeElement
     const canvas = document.querySelector<HTMLElement>('[data-testid="canvas"]')
     if (!(active instanceof HTMLElement) || !canvas || active === canvas || canvas.contains(active)) return
-    if (active.closest('.editor-header, .properties-workspace, .adaptive-layers-shell, .floating-toolbar, .canvas-panel-toggles, .workspace-rail, nav[data-workspace-tabs]'))
+    if (active.closest('.editor-header, .properties-workspace, .adaptive-layers-shell, .floating-toolbar, .canvas-panel-toggles, nav[data-workspace-tabs]'))
       canvas.focus({ preventScroll: true })
   }, [uiHidden])
   const showInspector = adaptivePanels.rightOpen
@@ -880,7 +878,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (['frame', 'section', 'slice'].includes(s.tool)) setLastRegionTool(s.tool)
     if (['rectangle', 'line', 'arrow', 'ellipse', 'polygon', 'star'].includes(s.tool)) setLastShapeTool(s.tool)
     if (['pen', 'pencil', 'brush', 'marker', 'washi-tape'].includes(s.tool)) setLastDrawingTool(s.tool)
-    if (utilityTools.some(({ id }) => id === s.tool)) setLastUtilityTool(s.tool)
   }, [s.tool])
   useEffect(() => {
     const minimize = (event: KeyboardEvent) => {
@@ -942,7 +939,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     chromeMode.current = uiMode
     setMenu(false)
     setShowCommands(false); setShowMove(false); setShowShapes(false); setShowRegions(false)
-    setShowDrawing(false); setShowUtility(false)
+    setShowDrawing(false)
     closeCommandSearch()
     closeShortcutReference(false)
   }, [uiMode])
@@ -1932,7 +1929,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }
   function enterHome() {
     if (!ready || switching || desktopStatus.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
-    setMenu(false); setShowMove(false); setShowRegions(false); setShowShapes(false); setShowDrawing(false); setShowUtility(false)
+    setMenu(false); setShowMove(false); setShowRegions(false); setShowShapes(false); setShowDrawing(false)
     if(source){void source.leave();return false}
     setHomeImportError(''); setShowHome(true)
     return true
@@ -2008,10 +2005,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }
   const focusCanvas = () => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
   const chooseTool = (tool: Tool) => { void activateTool(editor,tool);focusCanvas() }
-  const openToolbarMenu = (name: 'move' | 'regions' | 'shapes' | 'drawing' | 'commands' | 'utility', open: boolean) => {
+  const openToolbarMenu = (name: 'move' | 'regions' | 'shapes' | 'drawing' | 'commands', open: boolean) => {
     setShowMove(open && name === 'move')
     setShowRegions(open && name === 'regions'); setShowShapes(open && name === 'shapes'); setShowDrawing(open && name === 'drawing'); setShowCommands(open && name === 'commands')
-    setShowUtility(open && name === 'utility')
   }
   const actionLabels: Record<string, string> = { '撤销': toolbarText.undo, '重做': toolbarText.redo, '左对齐': toolbarText.alignLeft, '水平居中': toolbarText.alignCenter, '右对齐': toolbarText.alignRight, '顶部对齐': toolbarText.alignTop, '垂直居中': toolbarText.alignMiddle, '底部对齐': toolbarText.alignBottom, '水平等距': toolbarText.distributeHorizontal, '垂直等距': toolbarText.distributeVertical }
   const action = (label: string, Icon: GlyphIcon, fn: () => void, disabled = false, menuItem = false) => (
@@ -2030,9 +2026,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     !figmaDesignTools && figmaDrawPaintTools.has(id))
   const drawingTool = drawingTools.find(({ id }) => id === s.tool) ||
     drawingTools.find(({ id }) => id === lastDrawingTool) || drawingTools[0]
-  const utilityTool = utilityTools.find(({ id }) => id === s.tool) || utilityTools.find(({ id }) => id === lastUtilityTool)!
   const MoveIcon = moveTool.icon, RegionIcon = regionTool.icon, ShapeIcon = shapeTool.icon, DrawingIcon = drawingTool.icon
-  const UtilityIcon = utilityTool.icon
   const alignment = alignmentAvailability(editor)
   const toolbarCommands = showCommands || showDrawing ? canvasMenuItems(editor) : []
   const commandDisabled = (command: EditorCommand) => {
@@ -2083,10 +2077,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const toolbarDisabled = !ready || switching || desktopStatus.transitioning || !!source?.nativeCanvas ||
     !!source?.openingPreview || (editor.interactionActive && !editor.propertyPreviewActive)
   const switchWorkspaceSection = (section: WorkspaceSection) => {
-    if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
+    if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return false
     setVariableWorkspace(null)
     setShowToolPanel(false)
     setWorkspaceSection(section); setShowLayers(true); setUiMinimized(false)
+    return true
   }
   const agentLauncher = <DesignAgentLauncher editor={editor} desktop={desktop} disabled={!ready || switching || s.busy}
     onImport={(file, mode) => void importDesignFile(file, mode)} />
@@ -2133,6 +2128,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             aria-pressed={chromeCollapsed} onClick={toggleShownChrome}>
             {chromeCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
           </button>
+  const figmaFileMenuButton = <button type="button" ref={fileMenuTrigger} className="brand" aria-label={panelText.fileMenu}
+    aria-expanded={menu} onClick={() => setMenu(!menu)}>
+    <img className="brand-mark" src={webPath('/branding/futureox-desgin.svg')} width="28" height="28" alt="" />
+    <ChevronDown size={13} aria-hidden="true" />
+  </button>
+  const figmaSidebarTitle = figmaNameInSidebar ? <>{figmaFileMenuButton}{documentNameField}{uiCollapseButton}</> : undefined
   const canPreviewPrototype = uiMode === 'figma' && prototypePlaybackReady(s.doc, s.page)
   const previewPrototype = uiMode === 'figma' && <button type="button" className="prototype-preview-button" aria-label={locale === 'en' ? 'Preview prototype' : '预览原型'} title={locale === 'en' ? 'Preview prototype' : '预览原型'}
             disabled={!canPreviewPrototype} onClick={() => setShowPrototype({ kind: 'inline' })}><Play size={16} /><span>{locale === 'en' ? 'Preview' : '预览'}</span></button>
@@ -2169,6 +2170,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       label: item.label, icon: item.icon, shortcut: item.key, disabled: toolbarDisabled || figmaDev,
       activate: () => chooseTool(item.id),
     })).concat([{ label: resourcesLabel, icon: Component, shortcut: 'Shift+I', disabled: toolbarDisabled || figmaDev, activate: insertResource }]) },
+    { label: toolbarText.utilityTools, items: [
+      ...utilityTools.map(({ id, label, icon, key }) => ({
+        label, icon, shortcut: key, disabled: toolbarDisabled || figmaDev, activate: () => chooseTool(id),
+      })),
+      { label: codeToolLabel, icon: Braces, shortcut: codeToolKey, disabled: toolbarDisabled || figmaDev, activate: () => chooseTool('code-block') },
+    ] },
     { label: english ? 'Document' : '文档', items: [
       { label: english ? 'Styles' : '样式', icon: Palette, activate: () => setShowTools('styles') },
       { label: english ? 'Libraries' : '资源库', icon: LibraryBig, activate: openLibraries },
@@ -2176,6 +2183,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       { label: english ? 'Plugins' : '插件', icon: Puzzle, disabled: !!source || !!largeDocument, activate: () => setShowPlugins(true) },
     ] },
   ]
+  const workspaceToolsContent = uiMode === 'figma' && showToolPanel ? <WorkspaceTools groups={toolGroups} onClose={() => {
+    setShowToolPanel(false)
+    toolsSidebarTrigger.current?.focus({ preventScroll: true })
+  }} /> : null
   const propertyHost = {
     panelRef: rightPanel, label: menuText.propertiesWorkspace,
     resize: <PanelResizeHandle side="right" blocked={editor.interactionActive || hasPendingEdits(editor)} canResize={() => !editor.interactionActive && !hasPendingEdits(editor)} />,
@@ -2279,18 +2290,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 </>}
               </ToolPopover>
               <button type="button" data-tooltip={`${localizedToolLabel('text', locale, '文字')}${toolShortcutLabel('text', shortcutContext) ? ` (${toolShortcutLabel('text', shortcutContext)})` : ''}`} aria-label={localizedToolLabel('text', locale, '文字')} aria-pressed={s.tool === 'text'} className={s.tool === 'text' ? 'active' : ''} onClick={() => chooseTool('text')}><toolGlyph.text size={18} /></button>
-              {!figmaDraw && <button type="button" aria-label={codeToolLabel}
-                data-tooltip={codeToolKey ? `${codeToolLabel} (${codeToolKey})` : codeToolLabel}
-                aria-keyshortcuts={codeToolKey || undefined} aria-pressed={s.tool === 'code-block'}
-                className={s.tool === 'code-block' ? 'active' : ''}
-                onClick={() => chooseTool('code-block')}><Braces size={17} aria-hidden="true" /></button>}
               <button type="button" data-tooltip={`${localizedToolLabel('comments', locale, '评论')}${toolShortcutLabel('comments', shortcutContext) ? ` (${toolShortcutLabel('comments', shortcutContext)})` : ''}`} aria-label={localizedToolLabel('comments', locale, '评论')} aria-pressed={s.tool==='comments'} className={s.tool === 'comments' ? 'active' : ''} onClick={()=>chooseTool('comments')}><toolGlyph.comments size={18} /></button>
-              <ToolPopover label={toolbarText.utilityTools} icon={<UtilityIcon size={18} />} open={showUtility} onOpenChange={open => openToolbarMenu('utility', open)}
-                primary={{ label: utilityTool.label, title: `${utilityTool.label}${utilityTool.key ? ` (${utilityTool.key})` : ''}`, active: s.tool === utilityTool.id, onClick: () => chooseTool(utilityTool.id) }}>
-                {utilityTools.map(({ id, label, key, icon: Icon }) => (
-                  <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={utilityTool.id === id} onClick={() => { chooseTool(id); setShowUtility(false) }}><Icon size={16} /><span>{label}</span>{key ? <kbd>{key}</kbd> : null}</button>
-                ))}
-              </ToolPopover>
             </div>
             <i />
             <div className="tool-group">
@@ -2524,11 +2524,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </button>
         </div>}
         {uiMode === 'figma' && <div className="document-title">
-          <button ref={fileMenuTrigger} className="brand" aria-label={panelText.fileMenu} aria-expanded={menu} onClick={() => setMenu(!menu)}>
-            <img className="brand-mark" src={webPath('/branding/futureox-desgin.svg')} width="28" height="28" alt="" aria-hidden="true" />
-            <strong>Futureox Design</strong>
-            <ChevronDown size={13} />
-          </button>
+          {!figmaNameInSidebar && figmaFileMenuButton}
           <button type="button" className="document-location" title={desktopSession?.supportsWorkspace ? menuText.openLibrary : undefined}
             aria-haspopup={desktopSession?.supportsWorkspace ? 'dialog' : undefined} onClick={openPersistentLibrary}>{desktopSession ? menuText.localDesign : menuText.myDesigns}</button>
           <b>/</b>
@@ -2556,7 +2552,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               disabled={toolbarDisabled || !sketchStart}
               onClick={() => requestSketchPreview()}><Play size={18} /></button>
             <button type="button" id="sketch-show-prototype" aria-label={panelText.prototype}
-              aria-pressed={activeProperties === 'prototype'} disabled={toolbarDisabled}
+              aria-pressed={activeProperties === 'prototype'} disabled={toolbarDisabled || !!source}
               title={activeProperties === 'prototype' ? panelText.design + ' · ⇧⌘1' : panelText.prototype + ' · ⇧⌘2'}
               onClick={() => {
                 if (switchSketchProperties(activeProperties === 'prototype' ? 'design' : 'prototype')) {
@@ -2895,9 +2891,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             if (switchSketchWorkspace(false)) editor.insertComponent(id)
           }} />}
         <WorkspaceLayers panelRef={leftPanel} inactive={variablesExpanded}
-          rail={<WorkspaceRail section={workspaceSection} onSection={switchWorkspaceSection}
+          actions={<WorkspaceSidebarActions
             onFiles={libraryRailVisible(uiMode, libraryHostKind(desktopSession)) ? openPersistentLibrary : undefined}
-            agents={agentLauncher} toolsTrigger={toolsRailTrigger} onTools={() => {
+            agents={agentLauncher} toolsTrigger={toolsSidebarTrigger} onTools={() => {
               if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
               setVariableWorkspace(null)
               setShowToolPanel(value => !value)
@@ -2913,19 +2909,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             }} />}
           navigation={<>{source && !source.showLayers && sketchDocuments}{source?.navigation}</>}
           resize={<PanelResizeHandle side="left" blocked={editor.interactionActive || hasPendingEdits(editor)} canResize={() => !editor.interactionActive && !hasPendingEdits(editor)} />}>
-          {uiMode === 'figma' && showToolPanel ? <WorkspaceTools
-            title={figmaNameInSidebar && <div className="layers-document-title">{documentNameField}{uiCollapseButton}</div>}
-            groups={toolGroups} onClose={() => {
-              setShowToolPanel(false)
-              toolsRailTrigger.current?.focus({ preventScroll: true })
-            }} /> : (!source || source.showLayers) && <Layers editor={editor} section={workspaceSection} onSection={setWorkspaceSection} showPages={!source}
+          {(!source || source.showLayers) ? <Layers editor={editor} section={workspaceSection}
+            onSection={uiMode === 'figma' ? switchWorkspaceSection : setWorkspaceSection} showPages={!source}
             sketchLayersAction={sketchLayersAction} rememberDisclosures={layerDisclosures} documents={sketchDocuments} openSketchSidebar={() => {
               if (uiMinimized) setUiMinimized(false)
               if (!showLayers) setShowLayers(true)
             }} drawThumbnails={uiMode === 'figma' && figmaDraw}
-            railNavigation={uiMode === 'figma' && !source}
+            expandPages={uiMode === 'figma' && !source}
+            toolsContent={workspaceToolsContent}
             onOpenLibraries={uiMode === 'figma' && !source ? openLibraries : undefined}
-            documentTitle={figmaNameInSidebar ? <>{documentNameField}{uiCollapseButton}</> : undefined} />}
+            documentTitle={figmaSidebarTitle} /> : workspaceToolsContent}
         </WorkspaceLayers>
         <div className="canvas-workspace" ref={source?.canvas} inert={variablesExpanded}>
           {!showHome&&!uiMinimized&&!figmaChromeHidden&&<div className="canvas-panel-toggles" onKeyDown={event=>event.stopPropagation()}>
@@ -2978,7 +2971,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               {inspectorContent}
             </FigmaPropertiesWorkspace>
           : <SketchPropertiesWorkspace {...propertyHost} documentView={sketchDocumentInspector} titles={panelText}
-              tab={sketchPropertiesTab} onTab={switchSketchProperties}
+              tab={sketchPropertiesTab} onTab={source ? undefined : switchSketchProperties}
               prototype={!sketchDocumentInspector && activeProperties === 'prototype' && !showHome && !source && !uiMinimized
                 ? <SketchPrototypePopup key={s.selection.join(',')} editor={editor} armed={sketchHotspotArmed} english={english}
                     preview={sketchStart ? () => requestSketchPreview() : undefined} close={() => switchSketchProperties('design')} />

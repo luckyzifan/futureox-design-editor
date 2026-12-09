@@ -2220,8 +2220,8 @@ test('native undo finalizes only the owned keyboard nudge, while modal text comm
 test('mounted App workspace rail preserves section on pending-input veto, busy state and active interaction', async () => {
   const { registerPendingEdit } = await import('./pending-edits')
   await render(); expect(editor).toBeDefined()
-  const assets = () => document.querySelector<HTMLButtonElement>('.workspace-rail [title="组件与资源"]')!
-  const layers = () => document.querySelector<HTMLButtonElement>('.workspace-rail [title="页面与图层"]')!
+  const assets = () => document.querySelector<HTMLButtonElement>('.layer-tabs [role="tab"][aria-controls$="-assets-panel"]')!
+  const layers = () => document.querySelector<HTMLButtonElement>('.layer-tabs [role="tab"][aria-controls$="-layers-panel"]')!
   let valid = false, dirty = true
   const commit = vi.fn(() => { if (valid) dirty = false; return valid })
   const unregister = registerPendingEdit(editor!, { dirty: () => dirty, commit })
@@ -2556,7 +2556,7 @@ test('layout round trip replaces the chrome hosts while keeping the canvas, page
   expect(before).toHaveLength(3)
   await key('ß', { code: 'KeyS', altKey: true, metaKey: true })
   expect(document.querySelector('.figma-file-menu')).toBeNull()
-  expect(document.querySelector('.workspace-rail')).toBeNull()
+  expect(document.querySelector('.workspace-sidebar-actions')).toBeNull()
   expect(document.querySelector('[data-workspace-host="sketch-layers"]')).not.toBeNull()
   expect(document.querySelector('[data-workspace-host="sketch-inspector"]')).not.toBeNull()
   expect(before.every(host => !host.isConnected)).toBe(true)
@@ -2571,7 +2571,7 @@ test('layout round trip replaces the chrome hosts while keeping the canvas, page
   expect(document.querySelector('.sketch-file-menu')).toBeNull()
   expect(document.querySelector('[data-workspace-host="figma-layers"]')).not.toBeNull()
   expect(document.querySelector('[data-workspace-host="figma-inspector"]')).not.toBeNull()
-  expect(document.querySelector('.workspace-rail')).not.toBeNull()
+  expect(document.querySelector('[data-workspace-host="figma-layers"] .workspace-sidebar-actions')).not.toBeNull()
   expect(canvas()).toBe(originalCanvas)
   expect(current.authoredDocument).toBe(initial)
   expect(current.state.version).toBe(version)

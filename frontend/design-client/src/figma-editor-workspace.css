@@ -87,46 +87,55 @@
 .editor-shell[data-ui-mode="figma"] :is(.adaptive-layers-shell, .properties-workspace) {
   background: var(--workspace-panel);
 }
+.editor-shell[data-ui-mode="figma"] [data-workspace-host="figma-layers"] {
+  flex-direction: column;
+}
+/* Give the former navigation column to the sidebar and keep the canvas size
+   stable for every saved panel width. Compact windows still overlay panels. */
 @media (min-width: 901px) {
-  .editor-shell[data-ui-mode="figma"]:not(.chrome-hide-layers, .chrome-hidden, .chrome-minimized) {
-    grid-template-columns: 54px max-content minmax(0, 1fr) var(--workspace-inspector-width);
+  .editor-shell[data-ui-mode="figma"]:not(.chrome-hide-layers, .chrome-hidden, .chrome-minimized) [data-workspace-host="figma-layers"] {
+    --workspace-sidebar-width-offset: 54px;
+    width: calc(var(--workspace-layers-width, 240px) + var(--workspace-sidebar-width-offset));
   }
-  .editor-shell[data-ui-mode="figma"].chrome-hide-inspector:not(.chrome-hide-layers, .chrome-hidden, .chrome-minimized) {
-    grid-template-columns: 54px max-content minmax(0, 1fr) 0;
-  }
-  .editor-shell[data-ui-mode="figma"]:not(.chrome-hide-layers, .chrome-hidden, .chrome-minimized) .workspace-rail {
-    width: 54px;
-    padding: 8px 2px;
-    background: #f5f5f5;
-    border-color: var(--workspace-border);
+  .editor-shell[data-ui-mode="figma"][data-source-document="true"]:not(.chrome-hide-layers, .chrome-hidden, .chrome-minimized) [data-workspace-host="figma-layers"] {
+    width: calc(max(300px, var(--workspace-layers-width, 240px)) + var(--workspace-sidebar-width-offset));
   }
 }
-.editor-shell[data-ui-mode="figma"] .workspace-rail {
-  background: #f5f5f5;
-  border-color: var(--workspace-border);
+.workspace-sidebar-content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
 }
-.editor-shell[data-ui-mode="figma"] .workspace-rail button {
-  border-radius: 8px;
-  min-height: 38px;
-  padding: 4px 1px;
-  font-size: 9px;
-  letter-spacing: -0.01em;
-  line-height: 1.15;
+.workspace-sidebar-content > :is(.layers-panel, .workspace-tool-panel) {
+  flex: 1 1 auto;
+  min-height: 0;
 }
-.editor-shell[data-ui-mode="figma"] .workspace-rail button span,
-.editor-shell[data-ui-mode="figma"] .workspace-rail .design-agent-toggle span {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 100%;
-  font-size: 9px;
-  letter-spacing: -0.01em;
-  line-height: 1.15;
+.workspace-sidebar-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 7px;
+  border-top: 1px solid var(--workspace-border);
 }
-.editor-shell[data-ui-mode="figma"] .workspace-rail button[aria-pressed="true"] {
+.workspace-sidebar-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 3px 6px;
+  color: var(--workspace-muted);
+  font-size: 11px;
+}
+.workspace-sidebar-actions button:hover {
+  color: var(--workspace-text);
+  background: var(--workspace-hover);
+}
+.workspace-sidebar-actions button[aria-pressed="true"] {
   color: var(--workspace-selected-ink);
   background: var(--workspace-selected);
-  box-shadow: none;
 }
 .editor-shell[data-ui-mode="figma"] .layers-pages[hidden] { display: none; }
 .editor-shell[data-ui-mode="figma"] .layer-heading {
@@ -165,6 +174,16 @@
   min-width: 0;
   font-weight: 650;
   font-size: 12px;
+}
+.editor-shell[data-ui-mode="figma"] .layers-document-title > .brand {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 3px;
+}
+.editor-shell[data-ui-mode="figma"] .layers-document-title .brand-mark {
+  width: 20px;
+  height: 20px;
 }
 .editor-shell[data-ui-mode="figma"] .layers-document-title .ui-collapse-toggle {
   flex: none;
@@ -248,7 +267,8 @@
 }
 
 .editor-shell[data-ui-mode="figma"] .workspace-tool-panel {
-  height: 100%;
+  flex: 1 1 auto;
+  height: auto;
   min-height: 0;
   display: flex;
   flex-direction: column;

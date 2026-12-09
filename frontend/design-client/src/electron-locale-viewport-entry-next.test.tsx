@@ -205,7 +205,7 @@ test('L05 an invalid compact Inspector edit blocks layer navigation and the tran
  expect(await pointerActivate(a)).toBe(true)
  expect(new Set(editor!.state.selection)).toEqual(new Set([h.id,h.other]))
  await viewport(1200)
- const assets = [...document.querySelectorAll<HTMLButtonElement>('.workspace-rail button')].find(button => button.textContent === 'Assets')!
+ const assets = [...document.querySelectorAll<HTMLButtonElement>('.layer-tabs [role="tab"]')].find(button => button.textContent === 'Assets')!
  expect(assets).toBeDefined()
  expect(await pointerActivate(assets)).toBe(true)
  expect(assets.getAttribute('aria-pressed')).toBe('false')

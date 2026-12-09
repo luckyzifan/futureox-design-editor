@@ -3,12 +3,13 @@ import { createPortal } from 'react-dom'
 import { AnchoredMenu } from './anchored-menu'
 import type { PropertiesTab } from './prototype-chrome'
 
-type LeftPanel = { panelRef: Ref<HTMLDivElement>; rail: ReactNode; navigation: ReactNode; resize: ReactNode; children: ReactNode; inactive?: boolean }
+type LeftPanel = { panelRef: Ref<HTMLDivElement>; actions: ReactNode; navigation: ReactNode; resize: ReactNode; children: ReactNode; inactive?: boolean }
 
-function FigmaLayersWorkspace({ panelRef, rail, navigation, resize, children, inactive }: LeftPanel) {
-  return <>{rail}<div ref={panelRef} className="adaptive-layers-shell" data-workspace-host="figma-layers" inert={inactive}>
-    {navigation}{children}{resize}
-  </div></>
+function FigmaLayersWorkspace({ panelRef, actions, navigation, resize, children, inactive }: LeftPanel) {
+  return <div ref={panelRef} className="adaptive-layers-shell" data-workspace-host="figma-layers">
+    <div className="workspace-sidebar-content" inert={inactive}>{navigation}{children}</div>
+    {actions}{resize}
+  </div>
 }
 
 function SketchLayersWorkspace({ panelRef, navigation, resize, children }: LeftPanel) {
@@ -77,8 +78,9 @@ export function SketchPropertiesWorkspace({ panelRef, label, resize, children, a
     {layered && onTab && <div className="properties-tabs">
       <PropertyTabs label={label} tab={tab} onTab={onTab} titles={titles} />
     </div>}
-    {layered && tab === 'prototype' ? prototype : <div className="properties-content" role="region" id={documentView ? undefined : 'design-properties'}
-      aria-label={documentView ? label : titles.design}>{children}</div>}
+    {layered
+      ? <PropertyTabContent tab={tab}>{tab === 'prototype' ? prototype : children}</PropertyTabContent>
+      : <div className="properties-content" role="region" aria-label={documentView ? label : titles.design}>{children}</div>}
     {agent}
   </div>
 }
