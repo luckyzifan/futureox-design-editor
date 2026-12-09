@@ -2820,6 +2820,14 @@ export class Editor {
       if (roots.includes(ancestor)) { this.notify('不能将图层放入自身的后代'); return }
       ancestor = parents.get(ancestor)
     }
+    if (roots.every(id => parents.get(id) === parent)) {
+      const current = d.nodes[parent]?.children || d.pages.find(p => p.id === parent)!.children
+      const moved = new Set(roots)
+      const after = current.filter(id => !moved.has(id))
+      const insertAt = before ? after.indexOf(before) : -1
+      after.splice(insertAt < 0 ? after.length : insertAt, 0, ...roots)
+      if (after.length === current.length && after.every((id, index) => id === current[index])) return
+    }
     const transforms = new Map(roots.map(id => [id, worldMatrix(d, id)])), pm = inverse(worldMatrix(d, parent))
     return this.change('移动图层层级', next => {
       for (const id of roots) {

@@ -194,7 +194,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
 }) {
   const text = useInterfaceText()
   const { uiMode, locale } = useInterfacePreferences()
-  const windowFocused = useSyncExternalStore(subscribeWindowFocus, () => document.hasFocus(), () => true)
+  const windowFocused = useSyncExternalStore(subscribeWindowFocus, () => (typeof document !== 'undefined' ? document.hasFocus() : true), () => true)
   const devMode = useFigmaDevMode() && uiMode === 'figma'
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   rememberDocumentEditor(editor)
@@ -239,7 +239,8 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       return { ...old, [uiMode]: overrides }
     })
   }
-  const list = useRef<HTMLDivElement>(null), panel = useRef<HTMLElement>(null)
+  const list = useRef<HTMLDivElement>(null), innerList = useRef<HTMLDivElement>(null), panel = useRef<HTMLElement>(null)
+  const rowsRef = useRef<{ id: string; depth: number; context: boolean }[]>([])
   const renaming = s.renamingLayer, setRenaming = (id: string | null) => editor.set({ renamingLayer: id })
   const restoreFocusAfterRename = (targetId: string) => {
     requestAnimationFrame(() => {
@@ -262,6 +263,25 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     range?: { initial: string[]; rows: string[] };
     plan?: {parent:string;before?:string}; targetPage?: string } | null>(null)
   const suppressClick = useRef(false), clickReset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const trailingClickCleanup = useRef<(() => void) | null>(null)
+  const clearTrailingClickSuppression = () => {
+    trailingClickCleanup.current?.()
+    trailingClickCleanup.current = null
+    if (clickReset.current) { clearTimeout(clickReset.current); clickReset.current = undefined }
+    suppressClick.current = false
+  }
+  const armTrailingClickSuppression = () => {
+    clearTrailingClickSuppression()
+    suppressClick.current = true
+    const swallow = (clickEvent: MouseEvent) => {
+      clickEvent.preventDefault()
+      clickEvent.stopImmediatePropagation()
+      clearTrailingClickSuppression()
+    }
+    window.addEventListener('click', swallow, true)
+    trailingClickCleanup.current = () => window.removeEventListener('click', swallow, true)
+    clickReset.current = setTimeout(clearTrailingClickSuppression, 120)
+  }
   const cancelPointerDrag = (keepRange = false) => {
     const active = pointerDrag.current, payload = dragged.current
     pointerDrag.current = null; dragged.current = null; setDrop(null)
@@ -272,7 +292,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
         payload.document === editor.state.doc.id && payload.revision === editor.state.version)
       editor.select(active.range.initial)
   }
-  useEffect(() => () => { if (clickReset.current) clearTimeout(clickReset.current) }, [])
+  useEffect(() => () => { clearTrailingClickSuppression() }, [])
   useEffect(() => {
     const cancel = () => cancelPointerDrag()
     const key = (event: KeyboardEvent) => { if (event.key === 'Escape' && pointerDrag.current) { event.preventDefault(); event.stopImmediatePropagation(); cancel() } }
@@ -280,7 +300,34 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     window.addEventListener('keydown', key, true)
     return () => { window.removeEventListener('blur', cancel); window.removeEventListener('keydown', key, true) }
   }, [])
-  const moveLayerPointer = (event: React.PointerEvent) => {
+  const resolvePointerRowDrop = (host: HTMLDivElement, bounds: DOMRect, clientX: number, clientY: number) => {
+    const underPointer = document.elementFromPoint?.(clientX, clientY)
+    const hitRow = underPointer?.closest<HTMLElement>('[data-layer-id]')
+    if (hitRow && host.contains(hitRow)) {
+      const target = hitRow.dataset.layerId!
+      const rect = hitRow.getBoundingClientRect()
+      const node = editor.state.doc.nodes[target]
+      if (node && rect.height > 0) {
+        const fraction = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height))
+        return { target, position: layerDropPosition(container(node), fraction) }
+      }
+    }
+    const currentRows = rowsRef.current
+    if (currentRows.length > 0 && rowHeight > 0) {
+      const contentTop = innerList.current ? innerList.current.getBoundingClientRect().top : bounds.top - host.scrollTop
+      const relY = clientY - contentTop
+      if (relY < 0) return { target: currentRows[0].id, position: 'above' as LayerDropPosition }
+      const idx = Math.floor(relY / rowHeight)
+      if (idx >= 0 && idx < currentRows.length) {
+        const target = currentRows[idx].id
+        const node = editor.state.doc.nodes[target]
+        const fraction = Math.max(0, Math.min(1, (relY - idx * rowHeight) / rowHeight))
+        return { target, position: node ? layerDropPosition(container(node), fraction) : ('below' as LayerDropPosition) }
+      }
+    }
+    return { target: null as string | null, position: 'below' as LayerDropPosition }
+  }
+  const updateLayerPointer = (event: React.PointerEvent, allowScroll: boolean) => {
     const active = pointerDrag.current, payload = dragged.current
     if (!active || !payload || event.pointerId !== active.pointer) return
     if (payload.session !== editor.sessionGeneration || payload.page !== editor.state.page || payload.document !== editor.state.doc.id) { cancelPointerDrag(); return }
@@ -300,7 +347,8 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       }
       return
     }
-    if (!active.moved) editor.select(payload.pageSelection ?? payload.ids)
+    const wasMoved = active.moved
+    if (!wasMoved) editor.select(payload.pageSelection ?? payload.ids)
     active.moved = true
     const pageRow = uiMode === 'sketch' ? underPointer?.closest<HTMLElement>('[data-layer-drop-page]') : undefined
     active.targetPage = undefined
@@ -319,30 +367,29 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) {
       active.plan = undefined; setDrop(null); return
     }
-    if (event.clientY < bounds.top + 20) host.scrollTop -= 12
-    else if (event.clientY > bounds.bottom - 20) host.scrollTop += 12
-    const row = underPointer?.closest<HTMLElement>('[data-layer-id]')
-    const target = row && host.contains(row) ? row.dataset.layerId! : null
-    const rect = row?.getBoundingClientRect(), node = target ? editor.state.doc.nodes[target] : undefined
-    const position = node && rect ? layerDropPosition(container(node), (event.clientY - rect.top) / rect.height) : 'below'
+    if (allowScroll && wasMoved && host.scrollHeight > host.clientHeight) {
+      if (event.clientY < bounds.top + 20 && host.scrollTop > 0) host.scrollTop -= 12
+      else if (event.clientY > bounds.bottom - 20 && host.scrollTop + host.clientHeight < host.scrollHeight) host.scrollTop += 12
+    }
+    const { target, position } = resolvePointerRowDrop(host, bounds, event.clientX, event.clientY)
     active.plan = layerDropPlan(editor.state.doc, editor.state.page, payload.ids, target, position, editor.parentMap(), visualFlow)
     setDrop(active.plan ? { id: target, position } : null)
   }
+  const moveLayerPointer = (event: React.PointerEvent) => updateLayerPointer(event, true)
   const endLayerPointer = (event: React.PointerEvent) => {
     const active = pointerDrag.current, payload = dragged.current
     if (!active || !payload || event.pointerId !== active.pointer) return
-    moveLayerPointer(event)
+    updateLayerPointer(event, false)
     if (pointerDrag.current !== active) return
     const plan = active.plan
     if (active.moved) {
       suppressClick.current = true
-      if (clickReset.current) clearTimeout(clickReset.current)
-      clickReset.current = setTimeout(() => { suppressClick.current = false }, 0)
       if (active.range) selectionAnchor.current = active.id
       else if (active.targetPage && payload.pageSelection) editor.moveLayersToPage(active.targetPage, payload.pageSelection)
       else if (plan && payload.session === editor.sessionGeneration && payload.page === editor.state.page && commitPendingEdits(editor))
         editor.reparentMany(payload.ids, plan.parent, plan.before)
       else if (!active.range) notifyLockedDrag(payload.ids)
+      armTrailingClickSuppression()
     }
     cancelPointerDrag(true)
   }
@@ -518,6 +565,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       return false
     })
   }, [allRows, editor, filterRelated, s.doc, s.selection])
+  rowsRef.current = rows
   const sections = useMemo(() => {
     const result: {id: string; name: string}[] = []
     const visit = (ids: string[], path: string) => {
@@ -747,7 +795,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
           dragged.current = null; setDrop(null)
         }}
       >
-        <div style={{ height: rows.length * rowHeight, position: 'relative' }}>
+        <div ref={innerList} style={{ height: rows.length * rowHeight, position: 'relative' }}>
           {rows.slice(start, end).map(({ id, depth }, offset) => {
             const n = s.doc.nodes[id],
               layerParents = editor.parentMap(s.doc),
