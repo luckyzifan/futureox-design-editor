@@ -5,8 +5,29 @@ import { propertyExpression, propertyUnit, type NumericUnit } from './numeric-ex
 import { useContext, useEffect, useMemo, useRef } from 'react'
 import { PendingEditContext } from './pending-edit-context'
 import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
-import { interfacePreference } from './interface-preference'
-import { shortcutPlatform } from './shortcut-profiles'
+
+// A single window pair tracks the Option/Alt scrub cursor for every field; the
+// attribute ships the intent to CSS without per-input key listeners.
+let altScrubUsers = 0
+const syncAltScrub = (event: KeyboardEvent) => {
+  document.documentElement.toggleAttribute('data-alt-scrub', event.altKey)
+}
+const clearAltScrub = () => { document.documentElement.removeAttribute('data-alt-scrub') }
+function retainAltScrub() {
+  if (altScrubUsers++ === 0) {
+    window.addEventListener('keydown', syncAltScrub, true)
+    window.addEventListener('keyup', syncAltScrub, true)
+    window.addEventListener('blur', clearAltScrub)
+  }
+  return () => {
+    if (--altScrubUsers === 0) {
+      window.removeEventListener('keydown', syncAltScrub, true)
+      window.removeEventListener('keyup', syncAltScrub, true)
+      window.removeEventListener('blur', clearAltScrub)
+      clearAltScrub()
+    }
+  }
+}
 export function CalculatedDimension({ label, value }: { label: 'W' | 'H'; value: number | undefined }) {
   const { tr } = usePropertyText()
   return <label className="number-field calculated-dimension"><span>{label}</span>
@@ -15,7 +36,7 @@ export function CalculatedDimension({ label, value }: { label: 'W' | 'H'; value:
   </label>
 }
 
-export function NumberField({ label, value, onChange, resolveInput, min = -1e6, max = 1e6, clampMinimum = false, step = 1, unit = propertyUnit(label), unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, placeholder }: {
+export function NumberField({ label, value, onChange, resolveInput, min = -1e6, max = 1e6, clampMinimum = false, step = 1, unit = propertyUnit(label), unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, placeholder, onSubmit }: {
   label: string
   value: number
   onChange: (v: number) => void
@@ -35,6 +56,8 @@ export function NumberField({ label, value, onChange, resolveInput, min = -1e6, 
   caption?: string
   sliderLabel?: string
   placeholder?: string
+  /** Enter committed a valid value; hosts use this to close menus and refocus. */
+  onSubmit?: () => void
 }) {
   const { locale, tr } = usePropertyText()
   const editor = useContext(PendingEditContext)
@@ -139,23 +162,104 @@ export function NumberField({ label, value, onChange, resolveInput, min = -1e6, 
   }
   const formatRef = useRef(formatValue)
   formatRef.current = formatValue
-  const scrub = useRef<{ pointer: number; x: number; base: number; session?: number; moved?: boolean } | null>(null)
-  const applyScrub = (event: { pointerId: number; clientX: number; altKey: boolean; shiftKey: boolean }) => {
+  const scrub = useRef<{ pointer: number; x: number; base: number; session?: number; moved?: boolean; locked?: boolean; delta?: number } | null>(null)
+  useEffect(() => retainAltScrub(), [])
+  const applyScrub = (event: { pointerId: number; clientX: number; movementX?: number; target?: EventTarget | null }) => {
     const owner = scrub.current
     if (!owner || owner.pointer !== event.pointerId || (editor && editor.sessionGeneration !== owner.session)) return
-    const delta = event.clientX - owner.x
+    const lockTarget = typeof document !== 'undefined' ? document.pointerLockElement : null
+    owner.locked = !!lockTarget && lockTarget === event.target
+    // Pointer lock keeps reporting movementX after the system cursor hits the
+    // display edge, so right-edge inspectors scrub without a physical wall.
+    if (owner.locked) owner.delta = (owner.delta ?? 0) + (event.movementX ?? 0)
+    else owner.delta = event.clientX - owner.x
+    const delta = owner.delta ?? 0
     owner.moved ||= delta !== 0
     if (!owner.moved) return
-    const next = delta === 0 ? owner.base : Math.min(max, Math.max(min, owner.base + delta * step * (event.altKey ? .1 : event.shiftKey ? 10 : 1)))
+    const next = delta === 0 ? owner.base : Math.min(max, Math.max(min, owner.base + delta * step * (scrubModifiers.current.altKey ? .1 : scrubModifiers.current.shiftKey ? 10 : 1)))
     onChange(next)
     if (input.current) input.current.value = shown(next)
   }
-  const stopScrub = (cancel: boolean) => {
-    const owner = scrub.current; scrub.current = null
-    if (owner && editor && editor.sessionGeneration === owner.session) {
-      if (cancel) editor.cancel(); else editor.commit()
-    }
+  // Pointer-move events under pointer lock may not carry modifier state on the
+  // element; track the last observed modifiers from the originating gesture.
+  const scrubModifiers = useRef({ altKey: false, shiftKey: false })
+  const trackScrubModifiers = (event: { altKey: boolean; shiftKey: boolean }) => {
+    scrubModifiers.current = { altKey: event.altKey, shiftKey: event.shiftKey }
   }
+  const finishScrub = (cancel: boolean) => {
+    const owner = scrub.current
+    scrub.current = null
+    if (typeof document !== 'undefined' && document.pointerLockElement && typeof document.exitPointerLock === 'function') {
+      try { document.exitPointerLock() } catch { /* Hosts without pointer lock fall back to capture. */ }
+    }
+    if (!owner) return
+    if (owner.session !== undefined && editor && editor.sessionGeneration !== owner.session) return
+    if (cancel) {
+      if (editor && editor.sessionGeneration === owner.session) editor.cancel()
+      draft.current = String(owner.base); dirty.current = false
+      if (input.current) input.current.value = shown(owner.base)
+    } else if (editor && editor.sessionGeneration === owner.session) editor.commit()
+  }
+  const startScrub = (event: { button: number; isPrimary: boolean; pointerId: number; clientX: number; altKey: boolean; shiftKey: boolean; currentTarget: HTMLElement; preventDefault(): void; stopPropagation(): void }) => {
+    if (event.button !== 0 || !event.isPrimary || composing.current || !finish() || editor?.interactionActive) return false
+    event.preventDefault(); event.stopPropagation()
+    trackScrubModifiers(event)
+    scrub.current = { pointer: event.pointerId, x: event.clientX, base: original.current, session: editor?.sessionGeneration, delta: 0 }
+    editor?.begin(`调整 ${historyLabel}`)
+    diagnostic.event(InputPhase.scrub)
+    const target = event.currentTarget
+    target.setPointerCapture?.(event.pointerId)
+    const lockable = target as HTMLElement & { requestPointerLock?: () => unknown }
+    try { lockable.requestPointerLock?.() } catch { /* Capture remains the fallback. */ }
+    return true
+  }
+  const stopScrub = (cancel: boolean) => finishScrub(cancel)
+  const applyScrubRef = useRef(applyScrub)
+  applyScrubRef.current = applyScrub
+  const stopScrubRef = useRef(stopScrub)
+  stopScrubRef.current = stopScrub
+  useEffect(() => {
+    const cancel = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !scrub.current) return
+      event.preventDefault(); event.stopPropagation()
+      stopScrubRef.current(true)
+    }
+    const move = (event: PointerEvent) => {
+      const owner = scrub.current
+      if (!owner || owner.pointer !== event.pointerId) return
+      // Pointer lock keeps delivering movementX; modifiers ride along on moves.
+      scrubModifiers.current = { altKey: event.altKey, shiftKey: event.shiftKey }
+      applyScrubRef.current({ pointerId: event.pointerId, clientX: event.clientX, movementX: event.movementX, target: event.target })
+    }
+    const up = (event: PointerEvent) => {
+      const owner = scrub.current
+      if (!owner || owner.pointer !== event.pointerId) return
+      applyScrubRef.current({ pointerId: event.pointerId, clientX: event.clientX, movementX: event.movementX, target: event.target })
+      stopScrubRef.current(false)
+    }
+    const cancelMove = (event: PointerEvent) => {
+      const owner = scrub.current
+      if (!owner || owner.pointer !== event.pointerId) return
+      stopScrubRef.current(true)
+    }
+    const lockChange = () => {
+      // Esc exits pointer lock before the platform delivers a keydown; losing
+      // the lock mid-gesture is the cancel signal.
+      if (scrub.current && !document.pointerLockElement) stopScrubRef.current(true)
+    }
+    window.addEventListener('keydown', cancel, true)
+    document.addEventListener('pointermove', move, true)
+    document.addEventListener('pointerup', up, true)
+    document.addEventListener('pointercancel', cancelMove, true)
+    document.addEventListener('pointerlockchange', lockChange)
+    return () => {
+      window.removeEventListener('keydown', cancel, true)
+      document.removeEventListener('pointermove', move, true)
+      document.removeEventListener('pointerup', up, true)
+      document.removeEventListener('pointercancel', cancelMove, true)
+      document.removeEventListener('pointerlockchange', lockChange)
+    }
+  }, [])
   useEffect(() => () => stopScrub(true), [editor])
   const commit = useRef(finish); commit.current = finish
   useEffect(() => editor ? registerPendingEdit(editor, {
@@ -178,23 +282,19 @@ export function NumberField({ label, value, onChange, resolveInput, min = -1e6, 
   const field = <label className="number-field">
     <span className="number-scrub" title={`${shownLabel}: ${scrubHelp}`} tabIndex={0} role="button" aria-label={locale === 'en' ? `Adjust ${shownLabel} by dragging` : `拖动调整 ${shownLabel}`} aria-description={shownUnit ? `${scrubHelp}；${shownUnit}` : undefined}
       onPointerDown={event => {
-        if (event.button !== 0 || !event.isPrimary || composing.current || !finish() || editor?.interactionActive) return
-        event.preventDefault(); event.stopPropagation(); event.currentTarget.focus(); event.currentTarget.setPointerCapture(event.pointerId)
-        scrub.current = { pointer: event.pointerId, x: event.clientX, base: original.current, session: editor?.sessionGeneration }
-        editor?.begin(`调整 ${historyLabel}`)
-        diagnostic.event(InputPhase.scrub)
+        if (startScrub(event)) event.currentTarget.focus()
       }}
-      onPointerMove={applyScrub}
-      onPointerUp={event => {
-        if (scrub.current?.pointer !== event.pointerId) return
-        applyScrub(event)
-        stopScrub(false)
-        if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
-      }} onPointerCancel={() => stopScrub(true)} onLostPointerCapture={() => stopScrub(true)}
       onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); stopScrub(true) } }}
     >{shownCaption}{shownUnit && <small title={shownUnit}>＊</small>}</span>
     <input ref={input} placeholder={placeholder} aria-label={shownLabel} aria-description={shownUnit} type="text" inputMode={resolveInput ? 'text' : 'decimal'} role="spinbutton" aria-valuenow={value} aria-valuemin={min} aria-valuemax={max} title={shownUnit ? `${value}；${shownUnit}` : String(value)} defaultValue={shown(value)}
       onFocus={(e) => { diagnostic.event(InputPhase.focus); if (!dirty.current) e.currentTarget.select() }}
+      onPointerDown={event => {
+        if (event.button !== 0 || !event.isPrimary) return
+        // Option/Alt over the input body scrubs like the caption handle; a plain
+        // click still focuses and edits text (Figma UI3 muscle memory).
+        if (!(event.altKey || event.getModifierState?.('Alt'))) return
+        startScrub(event)
+      }}
       onChange={(e) => { startDraft(); draftRevision.current++; diagnostic.start(); draft.current = e.currentTarget.value; dirty.current = true; setValidity(''); changed() }}
       onCompositionStart={() => { startDraft(); draftRevision.current++; diagnostic.start(); diagnostic.event(InputPhase.compositionStart); composing.current = true; changed() }}
       onCompositionEnd={(e) => { if (!composing.current) return; draftRevision.current++; diagnostic.event(InputPhase.compositionEnd); composing.current = false; draft.current = e.currentTarget.value; dirty.current = true; changed() }}
@@ -207,7 +307,7 @@ export function NumberField({ label, value, onChange, resolveInput, min = -1e6, 
           draftRevision.current++
           diagnostic.start()
           try {
-            const fineStep = e.altKey && (interfacePreference.getSnapshot().uiMode !== 'figma' || shortcutPlatform() !== 'mac')
+            const fineStep = e.altKey
             const next = Math.min(max, Math.max(min, propertyExpression(draft.current, original.current, unit) + (e.key === 'ArrowUp' ? 1 : -1) * step * (e.shiftKey ? 10 : fineStep ? .1 : 1)))
             draft.current = shown(next); dirty.current = true; e.currentTarget.value = draft.current; changed()
           } catch { setValidity('请先修正数值表达式') }
@@ -216,7 +316,7 @@ export function NumberField({ label, value, onChange, resolveInput, min = -1e6, 
           e.preventDefault(); diagnostic.cancel(); original.current = value; draft.current = String(value); dirty.current = false
           e.currentTarget.value = shown(value); setValidity(''); changed()
         }
-        if (e.key === 'Enter' && finish()) e.currentTarget.blur()
+        if (e.key === 'Enter' && finish()) { onSubmit?.(); e.currentTarget.blur() }
       }}
     />
     {unit === 'percent' && <span className="number-unit" aria-hidden="true">%</span>}

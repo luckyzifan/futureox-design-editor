@@ -80,9 +80,13 @@ export function useAdaptivePanels(macDesktop = false) {
   return { preferences, density, dockedSketch, leftOpen, rightOpen, setLeftOpen: (value: boolean | ((current: boolean) => boolean)) => setter('left', value), setRightOpen: (value: boolean | ((current: boolean) => boolean)) => setter('right', value),
     style: { '--workspace-layers-width': `min(${preferences.leftWidths[preferences.uiMode]}px, var(--workspace-panel-cap, max(260px, 26vw)))`, '--workspace-inspector-width': `min(${preferences.rightWidth}px, var(--workspace-panel-cap, max(260px, 26vw)))` } as CSSProperties }
 }
-export function PanelResizeHandle({ side, blocked = false, canResize = () => true }: { side: 'left' | 'right'; blocked?: boolean; canResize?: () => boolean }) {
+export function PanelResizeHandle({ side, blocked = false, canResize = () => true, onCollapse }: { side: 'left' | 'right'; blocked?: boolean; canResize?: () => boolean; onCollapse?: () => void }) {
   const preferences = useInterfacePreferences(), text = interfaceText[preferences.locale], width = side === 'left' ? preferences.leftWidth : preferences.rightWidth
-  const drag = useRef<{ id: number; x: number; width: number; visibleWidth: number; next: number } | null>(null)
+  const drag = useRef<{ id: number; x: number; width: number; visibleWidth: number; next: number; raw: number } | null>(null)
+  const defaultWidth = () => side === 'left' ? DEFAULT_LAYERS_WIDTHS[preferences.uiMode] : OFFICIAL_INSPECTOR_WIDTHS[preferences.uiMode]
+  // Dragging past the collapse threshold toward the window edge closes the panel,
+  // matching Figma UI3 instead of hard-stopping at the minimum width.
+  const PANEL_COLLAPSE_AT = 168
   const [preview, setPreview] = useState<number | null>(null)
   const handle = useRef<HTMLDivElement>(null)
   // Stored width is a large-screen preference, not necessarily the width under
@@ -111,9 +115,15 @@ export function PanelResizeHandle({ side, blocked = false, canResize = () => tru
   const commit = (value: number) => interfacePreference.set(side === 'left' ? { leftWidth: value } : { rightWidth: value })
   return <div ref={handle} className={`panel-resize-handle panel-resize-${side}`} role="separator" tabIndex={blocked ? -1 : 0} aria-disabled={blocked || undefined}
     aria-label={`${text.resize}: ${text[side]}`} aria-orientation="vertical" aria-valuemin={side === 'left' ? 208 : RIGHT_PANEL_MIN} aria-valuemax={480} aria-valuenow={Math.round(preview ?? measuredWidth ?? width)}
-    onPointerDown={event => { if (blocked || !canResize() || event.button !== 0) return; event.preventDefault(); event.stopPropagation(); event.currentTarget.setPointerCapture?.(event.pointerId); drag.current = { id: event.pointerId, x: event.clientX, width, visibleWidth: visibleWidth(), next: width } }}
-    onPointerMove={event => { const start = drag.current; if (!start || start.id !== event.pointerId) return; start.next = panelWidth(start.visibleWidth + (event.clientX - start.x) * (side === 'left' ? 1 : -1), side); event.currentTarget.setAttribute('aria-valuenow', String(Math.round(start.next))); const shell = event.currentTarget.closest<HTMLElement>('.editor-shell'); shell?.style.setProperty(side === 'left' ? '--workspace-layers-width' : '--workspace-inspector-width', `min(${start.next}px, var(--workspace-panel-cap, max(260px, 26vw)))`) }}
-    onPointerUp={event => { const start = drag.current; if (!start || start.id !== event.pointerId) return; drag.current = null; setPreview(null); setMeasuredWidth(start.next); commit(start.next); event.currentTarget.releasePointerCapture?.(event.pointerId) }}
+    onPointerDown={event => { if (blocked || !canResize() || event.button !== 0) return; event.preventDefault(); event.stopPropagation(); event.currentTarget.setPointerCapture?.(event.pointerId); drag.current = { id: event.pointerId, x: event.clientX, width, visibleWidth: visibleWidth(), next: width, raw: width } }}
+    onPointerMove={event => { const start = drag.current; if (!start || start.id !== event.pointerId) return; start.raw = start.visibleWidth + (event.clientX - start.x) * (side === 'left' ? 1 : -1); start.next = panelWidth(start.raw, side); event.currentTarget.setAttribute('aria-valuenow', String(Math.round(start.raw < PANEL_COLLAPSE_AT && onCollapse ? 0 : start.next))); const shell = event.currentTarget.closest<HTMLElement>('.editor-shell'); shell?.style.setProperty(side === 'left' ? '--workspace-layers-width' : '--workspace-inspector-width', `min(${start.next}px, var(--workspace-panel-cap, max(260px, 26vw)))`) }}
+    onPointerUp={event => { const start = drag.current; if (!start || start.id !== event.pointerId) return; drag.current = null; setPreview(null); event.currentTarget.releasePointerCapture?.(event.pointerId)
+      if (onCollapse && start.raw < PANEL_COLLAPSE_AT) {
+        // Restore the default width so reopening starts from the standard panel size.
+        commit(defaultWidth()); onCollapse(); setMeasuredWidth(null); return
+      }
+      setMeasuredWidth(start.next); commit(start.next) }}
+    onDoubleClick={() => { if (blocked || !canResize()) return; commit(defaultWidth()); setPreview(null); setMeasuredWidth(null) }}
     onLostPointerCapture={event => { if (!drag.current) return; drag.current = null; setPreview(null); event.currentTarget.closest<HTMLElement>('.editor-shell')?.style.setProperty(side === 'left' ? '--workspace-layers-width' : '--workspace-inspector-width', `min(${width}px, var(--workspace-panel-cap, max(260px, 26vw)))`) }}
     onPointerCancel={event => { drag.current = null; setPreview(null); event.currentTarget.closest<HTMLElement>('.editor-shell')?.style.setProperty(side === 'left' ? '--workspace-layers-width' : '--workspace-inspector-width', `min(${width}px, var(--workspace-panel-cap, max(260px, 26vw)))`) }}
     onKeyDown={event => { if (blocked || !canResize() || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); event.stopPropagation(); commit(event.key === 'Home' ? (side === 'left' ? 208 : RIGHT_PANEL_MIN) : event.key === 'End' ? 480 : panelWidth(visibleWidth() + (event.key === 'ArrowRight' ? 1 : -1) * (side === 'left' ? 1 : -1) * (event.shiftKey ? 32 : 8), side)) }} />

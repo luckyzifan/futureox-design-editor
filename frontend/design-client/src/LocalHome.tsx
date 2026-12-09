@@ -99,7 +99,14 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  const continueName=onContinue&&entries.length?entries[0].name:currentName
  const continueLabel = locale === 'en' ? `Continue editing · ${continueName}` : `继续编辑 · ${continueName}`
  const savedWhere = source.kind === 'web-local' ? text.savedInBrowser : text.savedOnComputer
- return <section ref={root} className="local-home" aria-label={text.localDesignHome} aria-busy={loading||working||!ready} onKeyUp={e=>e.stopPropagation()} onClick={e=>{if(menuFor&&!(e.target instanceof Element&&e.target.closest('.local-home-entry')))setMenuFor(null)}} onKeyDown={e=>{e.stopPropagation();if(e.key==='Escape'&&!disabled){e.preventDefault();if(renaming){setRenaming(null);return}if(menuFor){setMenuFor(null);return}continueEditing()}}}>
+ return <section ref={root} className="local-home" aria-label={text.localDesignHome} aria-busy={loading||working||!ready} onKeyUp={e=>e.stopPropagation()} onClick={e=>{if(menuFor&&!(e.target instanceof Element&&e.target.closest('.local-home-entry')))setMenuFor(null)}} onKeyDown={e=>{
+   // Keep tab-strip chords alive: the workspace tabs own ⌃Tab and ⌘1..⌘9 even
+   // while a Home route has focus (new-design chooser or file browser).
+   const tabChord = !e.altKey && (
+     (e.ctrlKey && !e.metaKey && e.key === 'Tab') ||
+     ((e.metaKey || e.ctrlKey) && (e.code === 'BracketLeft' || e.code === 'BracketRight' || /^Digit[1-9]$/.test(e.code))))
+   if (tabChord) return
+   e.stopPropagation();if(e.key==='Escape'&&!disabled){e.preventDefault();if(renaming){setRenaming(null);return}if(menuFor){setMenuFor(null);return}continueEditing()}}}>
   <aside className="local-home-sidebar"><div className="local-home-brand"><img className="brand-mark" src={webPath('/branding/futureox-desgin.svg')} width="28" height="28" alt="" /><strong>Futureox Design</strong></div><div className="local-home-identity"><span aria-hidden="true">a</span><div><strong>admin</strong><small>{text.localWorkspace}</small></div></div>
    <nav aria-label={text.homeSections}><button type="button" aria-current="page"><File size={16}/>{text.designRecentFiles}</button>
     {onServerWorkspace&&<button type="button" disabled={disabled} onClick={onServerWorkspace}><FolderOpen size={16}/>{locale==='en'?'Server workspace':'服务器工作区'}</button>}
@@ -133,10 +140,12 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
      </span></>
     return <div className="local-home-entry" key={entry.id} onContextMenu={e=>{if(!latest.current.ops||disabled)return;e.preventDefault();setRenaming(null);setMenuFor(entry.id)}}>
     {editing ? <div className="local-home-file">{card}</div> :
-      <button type="button" className="local-home-file" disabled={disabled} onClick={()=>void run(()=>latest.current.open(entry.id))}>{card}</button>}
+      <button type="button" className="local-home-file" disabled={disabled} onClick={()=>void run(()=>latest.current.open(entry.id))}
+        onAuxClick={e=>{if(e.button!==1)return;e.preventDefault();void run(()=>latest.current.open(entry.id))}}>{card}</button>}
     {latest.current.ops&&!disabled&&<button type="button" className="local-home-entry-menu" aria-label={`${text.designEntryActions} · ${entry.name}`} aria-haspopup="menu" aria-expanded={menuFor===entry.id} onClick={()=>{setRenaming(null);setMenuFor(menuFor===entry.id?null:entry.id)}}><MoreVertical size={16}/></button>}
     {menuFor===entry.id&&<div role="menu" className="local-home-entry-actions" aria-label={`${text.designEntryActions} · ${entry.name}`}>
      <button type="button" role="menuitem" onClick={()=>{setMenuFor(null);void run(()=>latest.current.open(entry.id))}}>{text.openDesignEntry}</button>
+     <button type="button" role="menuitem" data-home-command="open-new-tab" onClick={()=>{setMenuFor(null);void run(()=>latest.current.open(entry.id))}}>{locale==='en'?'Open in New Tab':'在新标签页中打开'}</button>
      <button type="button" role="menuitem" onClick={()=>{setRenaming({id:entry.id,name:entry.name});setMenuFor(null)}}>{text.renameDesignEntry}</button>
      <button type="button" role="menuitem" onClick={()=>{setMenuFor(null);void operate(()=>latest.current.ops!.duplicate(entry.id))}}>{text.duplicateDesignEntry}</button>
      <button type="button" role="menuitem" onClick={()=>{setMenuFor(null);void operate(()=>latest.current.ops!.trash(entry.id,entry.revision))}}>{text.trashDesignEntry}</button>

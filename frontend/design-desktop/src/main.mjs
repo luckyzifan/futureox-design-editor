@@ -2013,10 +2013,18 @@ async function buildWindow() {
           ] : []),
           { label: 'Recover unsaved design…', click: () => sendCommand('recover') },
           { type: 'separator' },
-          (figmaMenu || sketchMenu) ? { label: sketchMenu ? 'Close Document' : 'Close Window', accelerator: 'CmdOrCtrl+W', click: (_item, focusedWindow) => {
-            if (focusedWindow === ownedWindow && rendererReady && !permitClose) requestRendererClose('tab')
-            else focusedWindow?.close()
-          } } : { role: 'close' },
+          // Figma/Sketch workspaces are tab hosts: ⌘W closes the active tab and
+          // only the last tab (or ⇧⌘W) reaches the window close handshake.
+          ...((figmaMenu || sketchMenu) ? [
+            { label: sketchMenu ? 'Close Document' : 'Close Tab', accelerator: 'CmdOrCtrl+W', click: (_item, focusedWindow) => {
+              if (focusedWindow === ownedWindow && rendererReady && !permitClose) requestRendererClose('tab')
+              else focusedWindow?.close()
+            } },
+            { label: 'Close Window', accelerator: 'CmdOrCtrl+Shift+W', click: (_item, focusedWindow) => {
+              if (focusedWindow === ownedWindow && rendererReady && !permitClose) requestRendererClose()
+              else focusedWindow?.close()
+            } },
+          ] : [{ role: 'close' }]),
         ],
       },
       { label: 'Edit', submenu: [

@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { UnitNumberField } from './UnitNumberField'
+import { useInterfacePreferences } from './interface-preference'
 import type { DesignNode } from './model'
 
 const cornerLabels = ['左上', '右上', '右下', '左下'] as const
@@ -25,10 +26,13 @@ export function CornerRadiusFields({ nodeId, radii, tr, update, unitDescription,
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const expanded = expandedId === nodeId
   const independent = expanded || !radiiAreUniform(radii)
+  const preferences = useInterfacePreferences()
+  const showPropertyLabels = preferences.uiMode === 'figma' && preferences.figmaPropertyLabels
   const toggleBtn = (
     <button type="button" className="corner-independence" aria-pressed={independent} aria-label={tr('独立圆角')} title={tr('独立圆角')}
       onClick={() => { if (radiiAreUniform(radii)) setExpandedId(expanded ? null : nodeId) }}>
       <span /><span /><span /><span />
+      {showPropertyLabels && <small className="property-control-caption" aria-hidden="true">{tr('独立圆角')}</small>}
     </button>
   )
   const uniformInput = (

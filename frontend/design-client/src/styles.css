@@ -1919,6 +1919,7 @@ footer button {
 /* Page actions share the editor's compact panel/menu rhythm. */
 .page-row { display:flex; align-items:center; position:relative; }
 .page-row .page { flex:1; min-width:0; }
+.page-row.selected .page { background: var(--workspace-selected); }
 .page-row[data-layer-drop-target="true"] .page { box-shadow: inset 0 0 0 2px var(--workspace-accent); }
 .page-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .page-options { width:24px; height:28px; flex:none; }
@@ -2211,7 +2212,11 @@ footer button {
 .editor-shell.chrome-minimized.chrome-hide-inspector { grid-template-columns: 0 0 minmax(0, 1fr) 0; }
 .editor-shell.chrome-hide-layers .document-title { width: auto; margin: 0; border: 0; border-radius: 0; }
 .editor-shell.chrome-hide-inspector .header-right { margin: 0; border-radius: 0; background: transparent; }
-.editor-shell.chrome-minimized .brand { display: none; }
+.editor-shell.chrome-minimized .brand { display: inline-flex; }
+/* Minimized UI keeps the main file menu, document name and expand control on
+   the compact left capsule; the AI launcher stays reachable on the right. */
+.editor-shell.chrome-minimized > .editor-header { border-bottom-color: transparent; }
+.editor-shell.chrome-minimized .design-agent-toggle span { display: none; }
 .editor-shell.chrome-minimized > footer { left: 12px; }
 .editor-shell.chrome-hide-inspector .canvas-workspace .canvas-controls { top: auto; right: auto; bottom: 72px; left: 12px; }
 .editor-shell.chrome-hide-inspector .canvas-workspace .view-menu-body { top: auto; bottom: calc(100% + 8px); left: 0; right: auto; }
@@ -2235,6 +2240,15 @@ footer button {
 .layout-flow button { flex: 1; height: 28px; padding: 4px; color: var(--workspace-muted); transition: background-color 120ms ease, color 120ms ease; }
 .layout-flow button:not([aria-checked=true]):hover:not(:disabled) { background: color-mix(in srgb, var(--workspace-text) 7%, transparent); color: var(--workspace-text); }
 .layout-flow button[aria-checked=true] { background: var(--workspace-panel); color: var(--workspace-accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--workspace-accent) 40%, var(--workspace-border)); }
+/* Property labels keep icon controls on one compact row instead of collapsing. */
+.layout-flow button:has(.property-control-caption),
+.figma-text-alignment button:has(.property-control-caption) {
+  flex: 0 1 auto; width: auto; height: auto; min-height: 26px; display: inline-flex; align-items: center; gap: 4px; padding: 3px 5px; white-space: nowrap;
+}
+.corner-independence:has(.property-control-caption) {
+  width: auto; height: auto; min-height: 28px; display: inline-flex; align-items: center; gap: 5px; padding: 4px 6px;
+}
+.corner-independence:has(.property-control-caption) .property-control-caption { font-style: normal; }
 .layout-guide-row { display: flex; align-items: center; gap: 3px; min-height: 30px; }
 .layout-guide-row button { padding: 4px; }
 .layout-guide-row .layout-guide-trigger { display: flex; align-items: center; flex: 1; gap: 8px; min-width: 0; text-align: start; }
@@ -2494,6 +2508,9 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
 .editor-shell.chrome-hide-layers .adaptive-layers-shell { display: none; }
 .editor-shell .properties-workspace { position: relative; min-width: 0; }
 .panel-resize-handle { position: absolute; top: 0; bottom: 0; width: 8px; z-index: 40; touch-action: none; cursor: col-resize; }
+.panel-resize-handle:hover, .panel-resize-handle:focus-visible { background: #0d99ff66; }
+/* Option/Alt turns any numeric input body into a horizontal scrub surface. */
+[data-alt-scrub] .number-field input { cursor: ew-resize; }
 .panel-resize-left { right: -4px; }
 .panel-resize-right { left: -4px; }
 .panel-resize-handle:hover, .panel-resize-handle:focus-visible { background: var(--workspace-selected); outline: 1px solid var(--workspace-accent); }
@@ -3736,7 +3753,7 @@ html[data-reduced-motion=true] .animation-modal * {
 .alignment-controls[data-property-labels] svg,
 .geometry-actions button:has(.property-control-caption) svg { flex-shrink: 0; }
 .alignment-controls[data-property-labels] .alignment-more > div { right: auto; left: 0; width: max-content; max-width: 190px; flex-wrap: wrap; }
-.geometry-rotation:has(.property-control-caption) { grid-template-columns: minmax(0, 1fr); }
+.geometry-rotation:has(.property-control-caption) { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: start; }
 .geometry-actions:has(.property-control-caption) { flex-wrap: wrap; white-space: normal; }
 .alignment-controls[data-property-labels] .alignment-more { flex-basis: 100%; }
 .frame-adjacent-button {
