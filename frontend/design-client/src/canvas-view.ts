@@ -63,6 +63,11 @@ export function rotateNode(n: DesignNode, degrees: number, b = localBounds(n)) {
   const center = apply(n.transform, { x: b.x + b.width / 2, y: b.y + b.height / 2 })
   n.transform = multiply(around(center, rotate(degrees - rotationDegrees(n))), n.transform)
 }
+/** Set the panel angle while turning around a world pivot. The custom
+ * rotation origin uses this so typed angles and canvas drags agree. */
+export function rotateNodeAround(n: DesignNode, degrees: number, pivot: Point) {
+  n.transform = multiply(around(pivot, rotate(degrees - rotationDegrees(n))), n.transform)
+}
 /** Pixel-grid snap for a vector point. Control suspends it only once the
  * pixel grid is drawn at this zoom. Layer move and resize keep their own rule
  * and do not use this vector exception. */

@@ -170,6 +170,9 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       { command: 'text-align-center', combo: 'Mod+Shift+|', physicalCode: 'Backslash' },
       { command: 'text-align-right', combo: 'Mod+Shift+}', physicalCode: 'BracketRight' },
     )
+    if (platform === 'mac') bindings.push(
+      { command: 'toggle-rotation-origin', combo: 'Ctrl+Mod+R', physicalCode: 'KeyR' },
+    )
     if (sketchMacSelection) bindings.push(
       { command: 'select-all-force', combo: 'Ctrl+Mod+A' },
       { command: 'select-all-top-level', combo: 'Mod+Shift+A' },

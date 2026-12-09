@@ -348,6 +348,9 @@ type Drag = {
   /** Live pointer cursor for a transform gesture. The captured host keeps it
    * while the pointer is over the canvas, and it follows the pointer angle. */
   gestureCursor?: string
+  /** Shared orientation of a multi-selection rotation. Shift aligns the
+   * resulting world angle to 15° steps instead of the relative delta. */
+  initialRotation?: number
 }
 type Pen = PenDraft & {
   session: number
@@ -355,6 +358,7 @@ type Pen = PenDraft & {
   id?: string
 }
 const emptyBox = { x: 0, y: 0, width: 0, height: 0 }
+const DEFAULT_SELECTION_PIVOT: { point: Point; visible: boolean } = { visible: false, point: { x: .5, y: .5 } }
 /** Presentation signal: progressive tile commits that keep the camera,
  * document, page and epoch stable (idle refinement) must not re-render the
  * whole canvas tree — only meaningful display changes notify subscribers,
@@ -1245,10 +1249,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       }
     })
   }
-  const origin = useRef({visible:false,point:{x:.5,y:.5}})
-  const [,refreshOrigin] = useState(0)
-  const setOrigin=(point:Point,visible=origin.current.visible)=>{origin.current={point,visible};refreshOrigin(v=>v+1)}
-  useLayoutEffect(()=>{setOrigin({x:.5,y:.5},false)},[editor.sessionGeneration,state.page,state.selection.join(',')])
+  /** The rotation origin is selection session state shared with the panels and
+   * the 90° commands. The canvas edits it; a selection change resets it. */
+  const storedPivot = useSyncExternalStore(editor.subscribeSelectionPivot, () => editor.selectionPivot)
+  const origin = storedPivot ?? DEFAULT_SELECTION_PIVOT
+  const setOrigin = (point: Point, visible = origin.visible) => {
+    editor.setSelectionPivot({ point: { x: point.x, y: point.y }, visible })
+  }
+  useLayoutEffect(() => { editor.setSelectionPivot(null) }, [editor.sessionGeneration, state.page, state.selection.join(',')])
   const pencil = useRef<{
     actionToken?: number
     actionRevision?: number
@@ -1859,12 +1867,24 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     : selectionScaleFrame(editor.state.doc, editor.state.page, editor.topSelection(), editor.parentMap())
   const originWorld = () => {
     const frame = selectionPivotFrame()
-    return apply(frame.basis, { x: frame.box.x + frame.box.width * origin.current.point.x, y: frame.box.y + frame.box.height * origin.current.point.y })
+    return apply(frame.basis, { x: frame.box.x + frame.box.width * origin.point.x, y: frame.box.y + frame.box.height * origin.point.y })
   }
   const originFromWorld = (p: Point) => {
     const frame = selectionPivotFrame()
     const local = apply(inverse(frame.basis), p)
     return { x: (local.x - frame.box.x) / Math.max(frame.box.width, 1e-10), y: (local.y - frame.box.y) / Math.max(frame.box.height, 1e-10) }
+  }
+  /** A dragged rotation origin snaps to the nine selection anchors. */
+  const PIVOT_SNAP_PX = 6
+  const snappedPivotPoint = (p: Point, zoomLevel: number) => {
+    const frame = selectionPivotFrame()
+    let best = p, bestDistance = Infinity
+    for (const u of [0, .5, 1]) for (const v of [0, .5, 1]) {
+      const anchor = apply(frame.basis, { x: frame.box.x + frame.box.width * u, y: frame.box.y + frame.box.height * v })
+      const distance = Math.hypot(anchor.x - p.x, anchor.y - p.y) * zoomLevel
+      if (distance < bestDistance) { bestDistance = distance; best = anchor }
+    }
+    return bestDistance <= PIVOT_SNAP_PX ? best : p
   }
   const blurWarmNode = progressiveBlurCanvas ? state.selection[0] : undefined
   const progressiveBlurWarm = useMemo(() => blurWarmNode && selectionBox.width > 0 && selectionBox.height > 0 ? {
@@ -2549,7 +2569,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         editor.set({ rulers: !editor.state.rulers })
         return
       }
-      if(e.altKey&&!mod&&e.code==='KeyR'&&!drag.current&&editor.topSelection().length){e.preventDefault();setOrigin(origin.current.point,!origin.current.visible);return}
+      if(e.altKey&&!mod&&e.code==='KeyR'&&!drag.current&&editor.topSelection().length){e.preventDefault();setOrigin(origin.point,!origin.visible);return}
       const creation = drag.current
       if (creation?.kind === 'create' && creation.creationSeed) {
         if (['Shift', 'Alt'].includes(e.key)) {
@@ -3541,7 +3561,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       basis: dragBasis,
       localBox: dragLocal,
       handle,
-      ...(['rotate','pivot'].includes(dragKind)?{rotationCenter:originWorld(),originalPivot:{...origin.current.point}}:{}),
+      ...(['rotate','pivot'].includes(dragKind)?{rotationCenter:originWorld(),originalPivot:{...origin.point}}:{}),
+      ...(dragKind === 'rotate' && ids.length > 1 && dragBasis ? { initialRotation: figmaRotationDegrees(dragBasis) } : {}),
       node: nodeId ? { ...structuredClone(s.doc.nodes[nodeId]), ...(['vertex', 'handle'].includes(dragKind) ? { network: editablePointNetwork(s.doc.nodes[nodeId], uiMode === 'sketch') } : {}) } : undefined,
       vertex,
       vertices:vertex?(s.editingVertices?.includes(vertex)?[...s.editingVertices]:e.shiftKey?[...new Set([...(s.editingVertices||[]),vertex])]:[vertex]):undefined,
@@ -3766,7 +3787,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       const parent = single ? d.parentMatrices?.[single] : undefined
       const worldStart = single ? d.matrices[single] : undefined
       const snapLocal = e.shiftKey && !!parent && !!worldStart
-      const rotation = selectionRotation(center, d.start, p, 0, e.shiftKey && !snapLocal)
+      // A shared multi-selection orientation snaps like a single layer: to the
+      // absolute 15° grid, not to a relative delta from zero.
+      const rotation = selectionRotation(center, d.start, p, d.initialRotation ?? 0, e.shiftKey && !snapLocal)
       let matrix = rotation.matrix
       if (snapLocal) matrix = snapLocalClockwise(parent, worldStart, matrix, center)
       const samples = d.ids.flatMap(id => {
@@ -4117,7 +4140,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       clearMoveGuides()
       return
     }
-    if(d.kind==='pivot'){setOrigin(originFromWorld(p),true);return}
+    if(d.kind==='pivot'){setOrigin(originFromWorld(snappedPivotPoint(p, d.view.zoom)),true);return}
     if (d.kind === 'parameter' && d.node) {
       if (!d.sampledMovement) return
       if (d.textPath && d.node.textPath) {
@@ -6080,7 +6103,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                   event.stopPropagation()
                   start(event, 'resize', index)
                 }} />}
-              {zoom <= 16 && showTransformHandles&&origin.current.visible&&(()=>{const p=drag.current?.kind==='rotate'?drag.current.rotationCenter!:originWorld();return <g
+              {zoom <= 16 && showTransformHandles&&origin.visible&&(()=>{const p=drag.current?.kind==='rotate'?drag.current.rotationCenter!:originWorld();return <g
                 data-testid="rotation-origin" style={{cursor:'move'}}
                 onPointerDown={e=>{e.stopPropagation();start(e,'pivot')}} onDoubleClick={e=>{e.stopPropagation();setOrigin({x:.5,y:.5},true)}}>
                 <g transform={`translate(${p.x} ${p.y}) scale(${1/zoom})`}>
@@ -6409,7 +6432,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                   event.stopPropagation()
                   start(event, 'resize', index)
                 }} />}
-              {showTransformHandles&&origin.current.visible&&(()=>{const p=toScreen(drag.current?.kind==='rotate'?drag.current.rotationCenter!:originWorld());return <g
+              {showTransformHandles&&origin.visible&&(()=>{const p=toScreen(drag.current?.kind==='rotate'?drag.current.rotationCenter!:originWorld());return <g
                 data-testid="rotation-origin" transform={`translate(${p.x} ${p.y})`} style={{cursor:'move'}}
                 onPointerDown={e=>{e.stopPropagation();start(e,'pivot')}} onDoubleClick={e=>{e.stopPropagation();setOrigin({x:.5,y:.5},true)}}>
                 <circle r={10} fill="transparent" pointerEvents="all"/><circle r={5} fill="white" stroke={SELECTION_BLUE} strokeWidth={1}/>
