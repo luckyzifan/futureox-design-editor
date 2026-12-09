@@ -2172,9 +2172,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     })).concat([{ label: resourcesLabel, icon: Component, shortcut: 'Shift+I', disabled: toolbarDisabled || figmaDev, activate: insertResource }]) },
     { label: toolbarText.utilityTools, items: [
       ...utilityTools.map(({ id, label, icon, key }) => ({
-        label, icon, shortcut: key, disabled: toolbarDisabled || figmaDev, activate: () => chooseTool(id),
+        label, icon, shortcut: key, active: s.tool === id, disabled: toolbarDisabled || figmaDev, activate: () => chooseTool(id),
       })),
-      { label: codeToolLabel, icon: Braces, shortcut: codeToolKey, disabled: toolbarDisabled || figmaDev, activate: () => chooseTool('code-block') },
+      ...(!figmaDraw ? [{ label: codeToolLabel, icon: Braces, shortcut: codeToolKey, active: s.tool === 'code-block',
+        disabled: toolbarDisabled || figmaDev, activate: () => chooseTool('code-block') }] : []),
     ] },
     { label: english ? 'Document' : '文档', items: [
       { label: english ? 'Styles' : '样式', icon: Palette, activate: () => setShowTools('styles') },
@@ -2625,7 +2626,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         onOpenNewTab={source ? undefined : openFigmaNewTab} />}
       {menu && <WorkspaceFileMenu anchor={fileMenuTrigger.current} close={() => setMenu(false)}>
             <button type="button" onClick={enterHome}><FolderOpen size={15} />{menuText.localHome}</button>
-            {uiMode === 'sketch' && <button type="button" className="compact-library-entry" onClick={() => { setMenu(false); openPersistentLibrary() }}>
+            {uiMode === 'sketch' && <button type="button" onClick={() => { setMenu(false); openPersistentLibrary() }}>
               {desktopSession ? menuText.localDesign : menuText.myDesigns}
             </button>}
             <button type="button" onClick={openSettings}><SettingsIcon size={15} />{panelText.settingsTitle}</button>

@@ -3395,9 +3395,7 @@ html[data-reduced-motion=true] .animation-modal * {
   box-shadow: none;
   overflow: visible;
 }
-.file-menu .compact-library-entry { display: none; }
 @media (max-width: 1520px) {
-  .file-menu .compact-library-entry { display: flex; }
   .editor-shell[data-ui-mode="sketch"] .editor-header .document-title { flex: 0 1 156px; max-width: 156px; }
   .editor-shell[data-ui-mode="sketch"][data-window-controls="inset"] .editor-header .document-title { flex: 0 1 132px; max-width: 132px; }
   .editor-shell[data-ui-mode="sketch"] .editor-header .document-title .document-location { display: none; }

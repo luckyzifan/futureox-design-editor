@@ -5,7 +5,7 @@ import { useInterfacePreferences } from './interface-preference'
 
 export type WorkspaceToolGroup = {
   label: string
-  items: { label: string; icon: GlyphIcon; shortcut?: string; disabled?: boolean; activate: () => void }[]
+  items: { label: string; icon: GlyphIcon; shortcut?: string; active?: boolean; disabled?: boolean; activate: () => void }[]
 }
 
 export function WorkspaceTools({ groups, onClose }: {
@@ -42,8 +42,8 @@ export function WorkspaceTools({ groups, onClose }: {
     <div className="workspace-tool-list">
       {filtered.map(group => <section key={group.label} aria-label={group.label}>
         <h3>{group.label}</h3>
-        {group.items.map(({ label, icon: Icon, shortcut, disabled, activate }) =>
-          <button key={label} type="button" aria-label={label} disabled={disabled} onClick={activate}>
+        {group.items.map(({ label, icon: Icon, shortcut, active, disabled, activate }) =>
+          <button key={label} type="button" aria-label={label} aria-pressed={active} disabled={disabled} onClick={activate}>
             <Icon size={16} aria-hidden="true" />
             <span>{label}</span>
             {shortcut ? <kbd>{shortcut}</kbd> : <ArrowUpRight size={13} aria-hidden="true" />}

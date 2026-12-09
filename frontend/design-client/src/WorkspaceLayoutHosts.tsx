@@ -1,4 +1,4 @@
-import type { ReactNode, Ref } from 'react'
+import { useEffect, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { AnchoredMenu } from './anchored-menu'
 import type { PropertiesTab } from './prototype-chrome'
@@ -87,6 +87,17 @@ export function SketchPropertiesWorkspace({ panelRef, label, resize, children, a
 
 type FileMenuProps = { anchor: HTMLElement | null; close: () => void; children: ReactNode }
 function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & { className: string }) {
+  useEffect(() => {
+    function dismissOnEscape(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return
+      event.preventDefault()
+      event.stopPropagation()
+      close()
+      if (anchor?.isConnected) anchor.focus({ preventScroll: true })
+    }
+    window.addEventListener('keydown', dismissOnEscape, true)
+    return () => window.removeEventListener('keydown', dismissOnEscape, true)
+  }, [anchor, close])
   return createPortal(<>
     <div className="menu-scrim" onClick={close} />
     <AnchoredMenu anchor={anchor} className={`file-menu ${className}`} prefer="below">{children}</AnchoredMenu>

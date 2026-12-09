@@ -781,7 +781,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
               if (!next) return
               event.preventDefault(); event.stopPropagation()
               if (setTab(next)) document.getElementById(`${tabId}-${next}-tab`)?.focus()
-            }}>{name === 'layers' ? text.layerTree : text.componentsTab}</button>)}
+            }}>{name === 'layers' ? text.layerTree : (locale === 'en' ? 'Assets' : '资源')}</button>)}
         </div>
         {!toolsContent && tab === 'layers' && <button type="button" ref={searchToggle} aria-label={text.searchLayers}
           title={text.searchLayers} aria-expanded={findOpen} onClick={() => {

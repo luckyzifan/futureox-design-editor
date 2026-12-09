@@ -295,15 +295,21 @@ test('Design B selects the code tool, Draw B keeps the brush, and text fields ke
   const current = editor!
   await act(async () => { current.load(blank('Code shortcut')); canvas().focus() })
   const before = current.authoredDocument
-  const codeButton = () => document.querySelector<HTMLButtonElement>('.figma-workspace-tools button[aria-label="代码块"]')
+  const codeButton = () => document.querySelector<HTMLButtonElement>('.workspace-tool-panel button[aria-label="代码块"]')
+  const openTools = async () => {
+    if (document.querySelector('.workspace-tool-panel')) return
+    const button = document.querySelector<HTMLButtonElement>('.workspace-sidebar-actions button[title="设计工具"]')!
+    await act(async () => button.click())
+  }
   const brushButton = () => document.querySelector<HTMLButtonElement>('.figma-workspace-tools button[aria-label="画笔"]')
   const name = () => document.querySelector<HTMLInputElement>('input[aria-label="文档名称"]')!
   const reference = () => document.querySelector<HTMLElement>('.shortcut-reference')
   const shortcutRow = (command: string) => reference()?.querySelector(`[data-shortcut-command="${command}"] kbd`)
   const mode = (label: string) => document.querySelector<HTMLButtonElement>(`.figma-toolbelt-mode [aria-label="${label}"]`)!
 
-  expect(codeButton()?.getAttribute('data-tooltip')).toBe('代码块 (B)')
-  expect(codeButton()?.getAttribute('aria-keyshortcuts')).toBe('B')
+  expect(document.querySelector('.figma-workspace-tools button[aria-label="代码块"]')).toBeNull()
+  await openTools()
+  expect(codeButton()?.querySelector('kbd')?.textContent).toBe('B')
   expect(codeButton()?.getAttribute('aria-pressed')).toBe('false')
   expect(brushButton()).toBeNull()
 
@@ -352,7 +358,8 @@ test('Design B selects the code tool, Draw B keeps the brush, and text fields ke
 
   await act(async () => mode('设计').click())
   expect(current.state.tool).toBe('select')
-  expect(codeButton()?.getAttribute('data-tooltip')).toBe('代码块 (B)')
+  await openTools()
+  expect(codeButton()?.querySelector('kbd')?.textContent).toBe('B')
   expect(brushButton()).toBeNull()
   await press(canvas(), 'b', { code: 'KeyB' })
   expect(current.state.tool).toBe('code-block')
