@@ -1,0 +1,34 @@
+{
+  "family": "Lexend",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/lexend",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/lexend/OFL.txt",
+      "bytes": 4436,
+      "sha1": "8d8371dae3948cc6d6e16781d5ee8a2981fb72b3",
+      "sha256": "5da8505887d0fa7fe963445fd58852707fda34adfeb65af25c99d152bab285bd"
+    },
+    {
+      "file": "Lexend-Variable.ttf",
+      "upstreamFile": "Lexend[wght].ttf",
+      "style": "Regular",
+      "postscript": "Lexend-Regular",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100,
+          400,
+          900
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/lexend/Lexend%5Bwght%5D.ttf",
+      "bytes": 175756,
+      "sha1": "2dce6e8f7f6bbe0d481e89995b7db53a8dc8d77a",
+      "sha256": "3add53e641fbc81da64da4bb254285e2831b52b029527bc0714e2b9610832ee6"
+    }
+  ]
+}

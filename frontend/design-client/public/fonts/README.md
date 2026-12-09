@@ -1,6 +1,6 @@
 # 捆绑字体
 
-这些文件是可再分发的开源字体，用来在 Fig 导入后按家族名匹配。没有把整套商业字体放进仓库。
+这些文件是可再分发的开源字体，用来在 Fig / Sketch 导入后按家族名自动匹配，并在字体选择器中开箱即用。没有把商业或受限字体放进仓库。
 
 | 家族 | 文件 | 许可 | 来源 |
 | --- | --- | --- | --- |
@@ -25,12 +25,32 @@
 | Work Sans | `worksans/WorkSans-{Variable,Italic}.ttf` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/worksans （可变字重 100–900，校验见 `worksans/sources.json`） |
 | Manrope | `manrope/Manrope-Variable.ttf` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/manrope （可变字重 200–800，校验见 `manrope/sources.json`） |
 | Raleway | `raleway/Raleway-{Variable,Italic}.ttf` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/raleway （可变字重 100–900，校验见 `raleway/sources.json`） |
+| Barlow | `barlow/{Barlow-Regular.ttf, Barlow-Medium.ttf, Barlow-SemiBold.ttf, Barlow-Bold.ttf, Barlow-Italic.ttf, Barlow-MediumItalic.ttf, Barlow-SemiBoldItalic.ttf, Barlow-BoldItalic.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/barlow （8 字重，校验见 `barlow/sources.json`） |
+| IBM Plex Sans | `ibmplexsans/{IBMPlexSans-Variable.ttf, IBMPlexSans-Italic.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ibmplexsans （可变字重 100–700，校验见 `ibmplexsans/sources.json`） |
+| IBM Plex Serif | `ibmplexserif/{IBMPlexSerif-Light.ttf, IBMPlexSerif-Regular.ttf, IBMPlexSerif-Medium.ttf, IBMPlexSerif-SemiBold.ttf, IBMPlexSerif-Bold.ttf, IBMPlexSerif-Italic.ttf, IBMPlexSerif-BoldItalic.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ibmplexserif （7 字重，校验见 `ibmplexserif/sources.json`） |
+| Schibsted Grotesk | `schibstedgrotesk/{SchibstedGrotesk-Variable.ttf, SchibstedGrotesk-Italic.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/schibstedgrotesk （可变字重 400–900，校验见 `schibstedgrotesk/sources.json`） |
+| Cinzel | `cinzel/{Cinzel-Variable.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/cinzel （可变字重 400–900，校验见 `cinzel/sources.json`） |
+| Lato | `lato/{Lato-Light.ttf, Lato-Regular.ttf, Lato-Bold.ttf, Lato-Italic.ttf, Lato-BoldItalic.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/lato （5 字重，校验见 `lato/sources.json`） |
+| Rubik | `rubik/{Rubik-Variable.ttf, Rubik-Italic.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/rubik （可变字重 300–900，校验见 `rubik/sources.json`） |
+| Mulish | `mulish/{Mulish-Variable.ttf, Mulish-Italic.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/mulish （可变字重 200–1000，校验见 `mulish/sources.json`） |
+| Karla | `karla/{Karla-Variable.ttf, Karla-Italic.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/karla （可变字重 200–800，校验见 `karla/sources.json`） |
+| Fira Sans | `firasans/{FiraSans-Light.ttf, FiraSans-Regular.ttf, FiraSans-Medium.ttf, FiraSans-SemiBold.ttf, FiraSans-Bold.ttf, FiraSans-Italic.ttf, FiraSans-BoldItalic.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/firasans （7 字重，校验见 `firasans/sources.json`） |
+| Source Code Pro | `sourcecodepro/{SourceCodePro-Variable.ttf, SourceCodePro-Italic.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/sourcecodepro （可变字重 200–900，校验见 `sourcecodepro/sources.json`） |
+| Space Grotesk | `spacegrotesk/{SpaceGrotesk-Variable.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/spacegrotesk （可变字重 300–700，校验见 `spacegrotesk/sources.json`） |
+| Outfit | `outfit/{Outfit-Variable.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/outfit （可变字重 100–900，校验见 `outfit/sources.json`） |
+| Figtree | `figtree/{Figtree-Variable.ttf, Figtree-Italic.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/figtree （可变字重 300–900，校验见 `figtree/sources.json`） |
+| Sora | `sora/{Sora-Variable.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/sora （可变字重 100–800，校验见 `sora/sources.json`） |
+| Lexend | `lexend/{Lexend-Variable.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/lexend （可变字重 100–900，校验见 `lexend/sources.json`） |
+| Archivo | `archivo/{Archivo-Variable.ttf, Archivo-Italic.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/archivo （可变字重 100–900，校验见 `archivo/sources.json`） |
+| Public Sans | `publicsans/{PublicSans-Variable.ttf, PublicSans-Italic.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/publicsans （可变字重 100–900，校验见 `publicsans/sources.json`） |
+| PT Sans | `ptsans/{PTSans-Regular.ttf, PTSans-Bold.ttf, PTSans-Italic.ttf, PTSans-BoldItalic.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ptsans （4 字重，校验见 `ptsans/sources.json`） |
+| PT Serif | `ptserif/{PTSerif-Regular.ttf, PTSerif-Bold.ttf, PTSerif-Italic.ttf, PTSerif-BoldItalic.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ptserif （4 字重，校验见 `ptserif/sources.json`） |
+| Arimo | `arimo/{Arimo-Variable.ttf, Arimo-Italic.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/arimo （可变字重 400–700，Arial 度量兼容，校验见 `arimo/sources.json`） |
+| Cousine | `cousine/{Cousine-Regular.ttf, Cousine-Bold.ttf, Cousine-Italic.ttf, Cousine-BoldItalic.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/cousine （4 字重，Courier New 度量兼容，校验见 `cousine/sources.json`） |
+| Bebas Neue | `bebasneue/{BebasNeue-Regular.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/bebasneue （1 字重，校验见 `bebasneue/sources.json`） |
+| DM Mono | `dmmono/{DMMono-Light.ttf, DMMono-Regular.ttf, DMMono-Medium.ttf, DMMono-Italic.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/dmmono （4 字重，校验见 `dmmono/sources.json`） |
+| Noto Sans | `notosans/{NotoSans-Variable.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/notosans （可变字重 100–900，校验见 `notosans/sources.json`） |
+| Noto Serif | `notoserif/{NotoSerif-Variable.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/notoserif （可变字重 100–900，校验见 `notoserif/sources.json`） |
 | Noto Sans SC | `NotoSansSC.ttf` | OFL-1.1 | 画布中文渲染已经使用。约 17MB，不复制进每一份导入文档。上游：https://github.com/notofonts/noto-cjk |
 
-还没打进仓库、但可以自行下载的家族：
-
-- Roboto，Apache-2.0：https://github.com/googlefonts/roboto/releases
-- Source Sans 3，OFL-1.1：https://github.com/adobe-fonts/source-sans/releases
-- Noto Sans，OFL-1.1：https://github.com/notofonts/latin-greek-cyrillic/releases
-
-导入匹配不到捆绑文件时，警告里带上述链接。未列出的家族只保留文字，并说明没有捆绑文件。
+上述 47 套开源字体家族（46 套按需嵌入 + 1 套默认 CJK `Noto Sans SC`）均随包携带并经过 SHA-256 与 WASM 字体表校验。未随包携带的斜体或特定历史版本摘要（如 `Noto Sans Italic` 或其他上游发行版）仍会在导入提示中保留下载链接与原始字体身份，不会静默猜测替代。

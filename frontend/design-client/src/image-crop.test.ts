@@ -1,6 +1,14 @@
 import { describe, expect, test } from 'vitest'
-import { apply, inverse } from './geometry'
-import { cropImageNode, imageUvTransform } from './image-crop'
+import { apply, inverse } from './commands/affine'
+import {
+  cropImageNode,
+  imageFrameSize,
+  imagePixelMatrix,
+  imageUvTransform,
+  materializedImageTransform,
+  panImageTransform,
+  resizeImageTransform,
+} from './image-crop'
 import type { Matrix } from './model'
 
 const stretch = { fit: 'stretch' as const }
@@ -53,6 +61,42 @@ describe('image crop math (kernel ImageCoordinates convention)', () => {
     const result = cropImageNode({ width: 100, height: 100, transform: [1, 0, 0, 1, 0, 0] }, fill, { x: 0, y: 0, width: 50, height: 100 })
     // inverse([0.5,0,0,1,0,0]) · transform = [2,0,0,1,0,0] · [2,0,0,2,0.1,0.2]
     expect(result.fillTransform).toEqual([4, 0, 0, 2, 0.2, 0.2])
+  })
+
+  test('cover placement extends outside a wide frame and pan moves only the image', () => {
+    const transform = materializedImageTransform({ fit: 'cover' }, 200, 100, { width: 100, height: 100 })
+    expect(transform).toEqual([1, 0, 0, 2, 0, -0.5])
+    const pixels = imagePixelMatrix(transform, 200, 100)
+    expect(pixels[5]).toBeCloseTo(-50)
+    expect(imageFrameSize(transform, 200, 100)).toEqual({ width: 200, height: 200 })
+    const panned = panImageTransform(transform, 0, 10, 200, 100)
+    expect(panned[5]).toBeCloseTo(-0.4)
+    expect(panned[0]).toBe(transform[0])
+    expect(panned[3]).toBe(transform[3])
+    expect(imagePixelMatrix(panned, 200, 100)[5]).toBeCloseTo(-40)
+  })
+
+  test('edge and corner drags keep the opposite side fixed and do not resize the frame', () => {
+    const full: Matrix = [1, 0, 0, 1, 0, 0]
+    const east = resizeImageTransform(full, 'e', 25, 0, 100, 100, false)
+    expect(east[4]).toBeCloseTo(0)
+    expect(east[0]).toBeCloseTo(1.25)
+    const west = resizeImageTransform(full, 'w', -20, 0, 100, 100, false)
+    expect(west[0]).toBeCloseTo(1.2)
+    expect(west[4]).toBeCloseTo(-0.2)
+    expect(west[4] + west[0]).toBeCloseTo(1)
+    const north = resizeImageTransform(full, 'n', 0, -10, 100, 100, false)
+    expect(north[3]).toBeCloseTo(1.1)
+    expect(north[5]).toBeCloseTo(-0.1)
+    expect(north[5] + north[3]).toBeCloseTo(1)
+    const corner = resizeImageTransform(full, 'se', 10, 0, 100, 100, true)
+    expect(corner[0]).toBeCloseTo(1.05)
+    expect(corner[3]).toBeCloseTo(1.05)
+    expect(corner[4]).toBeCloseTo(0)
+    expect(corner[5]).toBeCloseTo(0)
+    const free = resizeImageTransform(full, 'se', 20, -10, 100, 100, false)
+    expect(free[0]).toBeCloseTo(1.2)
+    expect(free[3]).toBeCloseTo(0.9)
   })
 
   test('crop outside the node is rejected', () => {

@@ -1,14 +1,18 @@
-import { inverse, multiply, translate } from './geometry'
+import { inverse, multiply, translate } from './commands/affine'
 import type { Bounds, Matrix, Paint } from './model'
 
 /**
- * Image crop math for the crop tool. The kernel maps image UV space through
- * `paint.transform` into the node's unit square (paint.rs ImageCoordinates
- * samples with the inverse of the authored transform), so
- * `uv_node = transform · uv_image`; when no transform is authored, `fit`
- * defines an implicit affine mapping that depends on the image's natural
- * size. Cropping rewrites both the node frame and the fill transform so the
- * displayed pixels stay exactly stationary — only the visible window moves.
+ * Image crop math. The kernel maps image UV space through `paint.transform`
+ * into the node's unit square (paint.rs ImageCoordinates samples with the
+ * inverse of the authored transform), so `uv_node = transform · uv_image`.
+ * When no transform is authored, `fit` defines an implicit affine mapping
+ * that depends on the image's natural size.
+ *
+ * The crop tool (`cropImageNode`) rewrites the node frame and the fill
+ * transform so surviving pixels stay stationary. Fill-mode Crop leaves the
+ * node frame fixed and edits only the image transform: dragging inside pans
+ * the image, and the handles scale it. Parts of the image outside the frame
+ * are the overflow preview.
  */
 
 /** Image-UV → normalized node-space (0..1) transform of an image fill. */
@@ -72,6 +76,162 @@ export function cropImageNode(
     height: rect.height,
     fillTransform: multiply(inverse(window), uv),
   }
+}
+
+const MIN_IMAGE_EDGE = 1
+
+/** Node-pixel matrix of an image-UV → node-UV fill transform. */
+export function imagePixelMatrix(transform: Matrix, width: number, height: number): Matrix {
+  return [
+    transform[0] * width,
+    transform[1] * height,
+    transform[2] * width,
+    transform[3] * height,
+    transform[4] * width,
+    transform[5] * height,
+  ]
+}
+
+function transformFromImagePixels(pixels: Matrix, width: number, height: number): Matrix {
+  return [
+    pixels[0] / width,
+    pixels[1] / height,
+    pixels[2] / width,
+    pixels[3] / height,
+    pixels[4] / width,
+    pixels[5] / height,
+  ]
+}
+
+function finiteMatrix(candidate: Matrix, fallback: Matrix): Matrix {
+  return candidate.every(value => Number.isFinite(value)) ? candidate : fallback
+}
+
+/** Explicit transform for the current fill, including implicit Fill/Fit/Stretch. */
+export function materializedImageTransform(
+  fill: Pick<Paint, 'transform' | 'fit'>,
+  width: number,
+  height: number,
+  natural?: { width: number; height: number },
+): Matrix {
+  if (!(width > 0) || !(height > 0)) throw new Error('裁切区域必须位于图层内部')
+  if (fill.transform) return fill.transform
+  if (fill.fit === 'stretch') return [1, 0, 0, 1, 0, 0]
+  return imageUvTransform({ fit: fill.fit === 'contain' ? 'contain' : 'cover' }, width, height, natural)
+}
+
+/** Width and height of the image rectangle in node pixels. */
+export function imageFrameSize(transform: Matrix, width: number, height: number): { width: number; height: number } {
+  const pixels = imagePixelMatrix(transform, width, height)
+  return { width: Math.hypot(pixels[0], pixels[1]), height: Math.hypot(pixels[2], pixels[3]) }
+}
+
+/** Pan the image by node-pixel `dx`/`dy` without changing its scale. */
+export function panImageTransform(
+  transform: Matrix,
+  dx: number,
+  dy: number,
+  width: number,
+  height: number,
+): Matrix {
+  if (!(width > 0) || !(height > 0) || !Number.isFinite(dx) || !Number.isFinite(dy)) return transform
+  const pixels = imagePixelMatrix(transform, width, height)
+  pixels[4] += dx
+  pixels[5] += dy
+  return finiteMatrix(transformFromImagePixels(pixels, width, height), transform)
+}
+
+const HANDLE_EDGE: Record<Exclude<CropHandleName, 'move'>, { u: -1 | 0 | 1; v: -1 | 0 | 1 }> = {
+  e: { u: 1, v: 0 },
+  w: { u: -1, v: 0 },
+  n: { u: 0, v: -1 },
+  s: { u: 0, v: 1 },
+  ne: { u: 1, v: -1 },
+  nw: { u: -1, v: -1 },
+  se: { u: 1, v: 1 },
+  sw: { u: -1, v: 1 },
+}
+
+type CropHandleName = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'move'
+
+function mapPixel(pixels: Matrix, u: number, v: number) {
+  return {
+    x: pixels[0] * u + pixels[2] * v + pixels[4],
+    y: pixels[1] * u + pixels[3] * v + pixels[5],
+  }
+}
+
+function scaleColumn(column: { x: number; y: number }, delta: { x: number; y: number }, edge: -1 | 1) {
+  const length = Math.hypot(column.x, column.y)
+  if (!(length > 1e-8)) return column
+  const dirX = column.x / length
+  const dirY = column.y / length
+  const amount = (delta.x * dirX + delta.y * dirY) * edge
+  const next = Math.max(MIN_IMAGE_EDGE, length + amount)
+  return { x: dirX * next, y: dirY * next }
+}
+
+function withColumns(
+  anchor: { x: number; y: number },
+  anchorU: number,
+  anchorV: number,
+  columnU: { x: number; y: number },
+  columnV: { x: number; y: number },
+): Matrix {
+  return [
+    columnU.x,
+    columnU.y,
+    columnV.x,
+    columnV.y,
+    anchor.x - columnU.x * anchorU - columnV.x * anchorV,
+    anchor.y - columnU.y * anchorU - columnV.y * anchorV,
+  ]
+}
+
+/**
+ * Scale the image from a corner or edge. The opposite edge stays fixed.
+ * Corner drags keep the image aspect unless `lockAspect` is false.
+ * The node frame is not part of this transform.
+ */
+export function resizeImageTransform(
+  transform: Matrix,
+  handle: Exclude<CropHandleName, 'move'>,
+  dx: number,
+  dy: number,
+  width: number,
+  height: number,
+  lockAspect: boolean,
+): Matrix {
+  if (!(width > 0) || !(height > 0) || !Number.isFinite(dx) || !Number.isFinite(dy)) return transform
+  const pixels = imagePixelMatrix(transform, width, height)
+  const spec = HANDLE_EDGE[handle]
+  const anchorU = spec.u === -1 ? 1 : 0
+  const anchorV = spec.v === -1 ? 1 : 0
+  const anchor = mapPixel(pixels, anchorU, anchorV)
+  if (lockAspect && spec.u !== 0 && spec.v !== 0) {
+    const corner = mapPixel(pixels, spec.u === 1 ? 1 : 0, spec.v === 1 ? 1 : 0)
+    const vx = corner.x - anchor.x
+    const vy = corner.y - anchor.y
+    const length2 = vx * vx + vy * vy
+    if (!(length2 > 1e-8)) return transform
+    let scale = ((vx + dx) * vx + (vy + dy) * vy) / length2
+    const minScale = MIN_IMAGE_EDGE / Math.hypot(vx, vy)
+    if (scale < minScale) scale = minScale
+    return finiteMatrix(transformFromImagePixels(withColumns(
+      anchor,
+      anchorU,
+      anchorV,
+      { x: pixels[0] * scale, y: pixels[1] * scale },
+      { x: pixels[2] * scale, y: pixels[3] * scale },
+    ), width, height), transform)
+  }
+  const columnU = spec.u === 0
+    ? { x: pixels[0], y: pixels[1] }
+    : scaleColumn({ x: pixels[0], y: pixels[1] }, { x: dx, y: dy }, spec.u)
+  const columnV = spec.v === 0
+    ? { x: pixels[2], y: pixels[3] }
+    : scaleColumn({ x: pixels[2], y: pixels[3] }, { x: dx, y: dy }, spec.v)
+  return finiteMatrix(transformFromImagePixels(withColumns(anchor, anchorU, anchorV, columnU, columnV), width, height), transform)
 }
 
 /** Decode the natural pixel size of a stored data-URL image fill. */

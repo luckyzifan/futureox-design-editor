@@ -15,7 +15,7 @@ try {
   const input = await response.json(), document = (input.document || input) as DesignDocument
   if (!document.colorManagement) throw Error('A color-managed fixture is required')
   const root = document.nodes[document.pages[0].children[0]], center = { x: root.transform[4] + root.width / 2, y: root.transform[5] + root.height / 2 }
-  presenter = await ColorPresenter.create(canvas)
+  presenter = await ColorPresenter.create(canvas, renderExecutionPolicy.hdrCompositing)
   for (const zoom of [2, 4]) {
     const options = { pageId: document.pages[0].id, width: 64, height: 64, view: { x: 32 - center.x * zoom, y: 32 - center.y * zoom, zoom },
       grid: false, transparent: false, rasterProfile: 'figma' as const, renderIntent: 'settled' as const }

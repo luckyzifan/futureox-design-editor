@@ -5,3 +5,61 @@ export function figmaStatusClearance(bottomPx: number, heightPx: number, gap = 8
   if (!Number.isFinite(bottomPx) || !Number.isFinite(heightPx) || heightPx <= 0 || bottomPx < 0) return 0
   return Math.ceil(bottomPx + heightPx + gap)
 }
+
+/** Height of a bottom chrome band (the animation timeline) that sits under
+ * the canvas. The status toast is positioned from the shell, so this height
+ * has to be added or the toast stays on top of that band. */
+export function editorBottomChrome(heightPx: number): number {
+  if (!Number.isFinite(heightPx) || heightPx <= 0.5) return 0
+  return Math.ceil(heightPx)
+}
+
+export type LayoutBox = { left: number; top: number; right: number; bottom: number; width: number; height: number }
+
+/** CSS `right`/`bottom` for the floating zoom capsule, relative to the
+ * bottom-center tool pill. Prefer the canvas corner; lift or slide only when
+ * that corner would meet the pill. */
+export function figmaViewCapsuleOffset(
+  canvas: LayoutBox,
+  toolbar: LayoutBox,
+  capsule: { width: number; height: number },
+  margin = 16,
+  gap = 16,
+): { right: number; bottom: number } | null {
+  const values = [canvas.left, canvas.top, canvas.right, canvas.bottom, canvas.width, canvas.height,
+    toolbar.left, toolbar.top, toolbar.right, toolbar.bottom, toolbar.width, toolbar.height,
+    capsule.width, capsule.height, margin, gap]
+  if (values.some(value => !Number.isFinite(value)) || canvas.width < 64 || canvas.height < 64
+    || toolbar.width <= 0 || toolbar.height <= 0 || capsule.width <= 0 || capsule.height <= 0
+    || margin < 0 || gap < 0) return null
+  const toolLeft = toolbar.left - canvas.left
+  const toolRight = toolbar.right - canvas.left
+  const toolTop = toolbar.top - canvas.top
+  const toolBottom = toolbar.bottom - canvas.top
+  let capsuleRight = canvas.width - margin
+  let capsuleBottom = canvas.height - margin
+  const overlaps = (right: number, bottom: number) => {
+    const left = right - capsule.width
+    const top = bottom - capsule.height
+    return left < toolRight + gap && right > toolLeft - gap && top < toolBottom + gap && bottom > toolTop - gap
+  }
+  if (overlaps(capsuleRight, capsuleBottom)) {
+    const lifted = toolTop - gap
+    if (lifted >= capsule.height + margin) capsuleBottom = lifted
+    else {
+      const beside = toolRight + gap + capsule.width
+      if (beside <= canvas.width - margin) capsuleRight = beside
+      else {
+        const leftPark = toolLeft - gap
+        if (leftPark >= capsule.width + margin) capsuleRight = leftPark
+        else return null
+      }
+    }
+  }
+  if (overlaps(capsuleRight, capsuleBottom)) return null
+  if (capsuleRight < capsule.width || capsuleBottom < capsule.height) return null
+  return {
+    right: Math.round(toolRight - capsuleRight),
+    bottom: Math.round(toolBottom - capsuleBottom),
+  }
+}

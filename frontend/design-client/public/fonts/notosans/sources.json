@@ -1,0 +1,40 @@
+{
+  "family": "Noto Sans",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/notosans",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/notosans/OFL.txt",
+      "bytes": 4396,
+      "sha1": "af866b5e74511e0227cb84a1d9da497f13f582f7",
+      "sha256": "cee9892f9f0cc8fe882c9e9537ee6a89621d86ee7ceaf70b02e2b2b1c25c061a"
+    },
+    {
+      "file": "NotoSans-Variable.ttf",
+      "upstreamFile": "NotoSans[wdth,wght].ttf",
+      "style": "Regular",
+      "postscript": "NotoSans-Regular",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100,
+          400,
+          900
+        ],
+        [
+          "wdth",
+          62.5,
+          100,
+          100
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/notosans/NotoSans%5Bwdth%2Cwght%5D.ttf",
+      "bytes": 2049096,
+      "sha1": "e1487b2a5a5bc85de552d839e069ddb5fba43b21",
+      "sha256": "bfb7bb691513f12e734dc346c03a03f784912432d7e3fa8e56efcf906fe86b3d"
+    }
+  ]
+}

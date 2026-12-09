@@ -97,10 +97,14 @@ test('cross-display drag updates minimum without snapping intermediate bounds ba
   assert.match(source, /ownedWindow\.on\('move', \(\) => constrainEditorWindow\(ownedWindow, \{ fitBounds: false \}\)\)/)
 })
 
-test('only Sketch admits a compact window on a larger display', () => {
+test('Sketch keeps an 800 floor and Figma can narrow to the 860 split-screen floor', () => {
   const saved = { version: 1, bounds: { x: 60, y: 55, width: 840, height: 690 } }
   assert.equal(fitWindowState(saved, [primary], primary, { layout: 'sketch' }).bounds.width, 840)
-  assert.equal(fitWindowState(saved, [primary], primary, { layout: 'figma' }).bounds.width, 1000)
+  const figma = fitWindowState(saved, [primary], primary, { layout: 'figma' })
+  assert.equal(figma.minWidth, 860)
+  assert.equal(figma.bounds.width, 860)
+  const split = { version: 1, bounds: { x: 40, y: 20, width: 860, height: 640 } }
+  assert.equal(fitWindowState(split, [primary], primary, { layout: 'figma' }).bounds.width, 860)
   assert.equal(fitWindowState(saved, [primary], primary, { layout: 'figma', preferredWidth: 1120 }).bounds.width, 1120)
   const small = { workArea: { x: 40, y: 20, width: 760, height: 600 } }
   const fitted = fitWindowState(saved, [small], small, { layout: 'sketch' })

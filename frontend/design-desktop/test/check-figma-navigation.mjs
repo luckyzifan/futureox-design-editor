@@ -39,7 +39,7 @@ await withGhentWindow(async ({page,app,expect,canvas,row,press,camera}) => {
   await expect(filter).toBeFocused()
   await press('Alt+1')
   await selected()
-  // Figma layout has a 1000-pixel minimum on Mac.
+  // Figma's Mac floor is 860; these widths stay above it.
   for (const width of [1000,1280]) {
     const actual = await app.evaluate(({BrowserWindow},width) => {
       const win = BrowserWindow.getAllWindows()[0]

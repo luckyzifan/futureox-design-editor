@@ -18,7 +18,7 @@ export function ffmpegExecutableName(platform = process.platform) {
 }
 
 export function requiresBundledFfmpeg(platform, arch, env = process.env) {
-  if (platform === 'win32' && env.FUTUREOX_FFMPEG_REQUIRED === '1') return true
+  if (platform === 'win32' && (env.FUTUREOX_FFMPEG_REQUIRED === '1' || env.FUTUREOX_RELEASE_PACKAGING === '1')) return true
   return platform === 'linux' && arch === 'x64'
 }
 

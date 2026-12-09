@@ -32,7 +32,7 @@ test('a Sketch library admission failure stays an error with the repair, not a r
 })
 
 test('native rendering progress is not labelled as a ready file',()=>{
- const source={error:'',notice:'正在绘制完整画板 1 / 20…',busy:false,warnings:[],nativeCanvas:{status:{phase:'refining',done:1,total:20}}} as unknown as SourceWorkspace
+ const source={error:'',notice:'正在绘制画布 1 / 20…',busy:false,warnings:[],nativeCanvas:{status:{phase:'refining',done:1,total:20}}} as unknown as SourceWorkspace
  const html=renderToStaticMarkup(<SourceDocumentStatus source={source}/>)
  expect(html).toContain('正在绘制');expect(html).not.toContain('文件已就绪')
 })
@@ -42,10 +42,10 @@ test('a conversion-window reject names the fixed limit, keeps the original text,
  const html=renderToStaticMarkup(<SourceDocumentStatus source={{error,notice:'',busy:false,warnings:[],failureStage:'refine',stageReport:{
   directory:{status:'ready',detail:'目录：2 页 / 3 个素材'},
   preview:{status:'ready',detail:'预览：3/3 张缩略图'},
-  refine:{status:'rejected',detail:'完整精修：超过固定转换窗口，尚未完成'},
+  refine:{status:'rejected',detail:'画布精修：超过固定转换窗口，尚未完成'},
   edit:{status:'idle',detail:'编辑尚未开始'},
  }} as unknown as SourceWorkspace}/>)
- expect(html).toContain('完整精修未完成')
+ expect(html).toContain('画布精修未完成')
  expect(html).toContain('固定转换窗口')
  expect(html).toContain('选择较小页面、素材或子树')
  expect(html).toContain('无需退出其他应用')
@@ -64,4 +64,20 @@ test('background viewport refinement does not reopen the file loading card',()=>
  const source={error:'',notice:'正在准备画板',busy:true,warnings:[],navigatingMaterials:true} as unknown as SourceWorkspace
  expect(renderToStaticMarkup(<SourceDocumentStatus source={source}/>)).not.toContain('source-status-card')
  expect(renderToStaticMarkup(<SourceDocumentStatus source={{...source,error:'读取失败'}}/>)).toContain('role="alert"')
+})
+
+test('active document opening overlay suppresses the floating source status card while preserving errors',()=>{
+ const source={error:'',notice:'正在绘制完整画板 1 / 20…',busy:true,warnings:[],openingOverlayActive:true,nativeCanvas:{status:{phase:'refining',done:1,total:20}}} as unknown as SourceWorkspace
+ expect(renderToStaticMarkup(<SourceDocumentStatus source={source}/>)).not.toContain('source-status-card')
+ expect(renderToStaticMarkup(<SourceDocumentStatus source={{...source,error:'读取失败'}}/>)).toContain('role="alert"')
+})
+
+test('routine internal Sketch compatibility diagnostics do not pop up a floating compatibility card',()=>{
+ const source={error:'',notice:'',busy:false,warnings:[
+  'Sketch: operand boolean flags remain source metadata',
+  'Sketch: zero-sized layers use a minimum selection box',
+ ]} as unknown as SourceWorkspace
+ expect(renderToStaticMarkup(<SourceDocumentStatus source={source}/>)).toBe('')
+ const withActionable={...source,warnings:[...source.warnings,'Sketch extended RGB fills']} as unknown as SourceWorkspace
+ expect(renderToStaticMarkup(<SourceDocumentStatus source={withActionable}/>)).toContain('source-compatibility-card')
 })

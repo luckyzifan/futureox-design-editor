@@ -30,6 +30,9 @@ const PLATFORM_TREES = [
   { id: 'x86_64-unknown-linux-gnu', target: 'x86_64-unknown-linux-gnu', crates: SHIPPED_CRATES },
   { id: 'aarch64-apple-darwin', target: 'aarch64-apple-darwin', crates: SHIPPED_CRATES },
   { id: 'x86_64-pc-windows-msvc', target: 'x86_64-pc-windows-msvc', crates: SHIPPED_CRATES },
+  // The arm64 Windows build chain ships the same crates; i686 is unsupported and
+  // deliberately absent so an x86 release cannot be described by this inventory.
+  { id: 'aarch64-pc-windows-msvc', target: 'aarch64-pc-windows-msvc', crates: SHIPPED_CRATES },
   WASM_TREE,
 ]
 const NATIVE_BINARIES = [

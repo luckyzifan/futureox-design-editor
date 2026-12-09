@@ -3,7 +3,9 @@ import { PassThrough } from 'node:stream'
 import { readFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import { performance } from 'node:perf_hooks'
+import { pythonCommand } from '../../scripts/lib/resolve-tools'
 import { Editor } from '../engine'
 import { blank, node, paint } from '../model'
 import { createEditorDesignAutomation } from './index'
@@ -110,7 +112,7 @@ it('three original font families survive MCP authoring, multipage mixed runs, re
   const evidence = retained || await mkdtemp(join(tmpdir(), 'core-multifont-'))
   if (retained) await mkdir(evidence, { recursive: true })
   else onTestFinished(() => rm(evidence, { recursive: true, force: true }))
-  execFileSync(process.env.PYTHON || 'python3', [new URL('../../../../testing/generate-multifont-fixtures.py', import.meta.url).pathname, join(evidence, 'fonts')])
+  execFileSync(pythonCommand(), [fileURLToPath(new URL('../../../../testing/generate-multifont-fixtures.py', import.meta.url)), join(evidence, 'fonts')])
   const f = await fixture()
   for (let i = 0; i < 3; i++) {
     const data = (await readFile(join(evidence, 'fonts', `font-${i}.ttf`))).toString('base64')
