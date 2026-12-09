@@ -190,6 +190,7 @@ import {
 } from './pen-geometry'
 import { ERASER_SCREEN_PX } from './vector-eraser'
 import { dragThresholdPassed, selectedGroupDragIntent, selectedChildDragIntent, selectedOwnedDragIntent, selectionPointerDown, frameTitleHit } from './canvas-pointer-intent'
+import { isInnerShadowFill } from './kernel/interaction-patch-transforms'
 import { moveCanvasFeedback, concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 import { mountGestureFollow, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, type GestureFollowLayer } from './gesture-follow'
 import { groupDragDeviceOffset, groupDragFits, groupDragPreviewPlan, isGroupDragLayer, mountGroupDragPreview, type GroupDragPreviewPlan } from './group-drag-preview'
@@ -1207,6 +1208,17 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         const visual = gestureVisualMatrix(active, event, at, screen)
         if (visual) placeGroupDrag(active, visual.matrix, screen)
       } catch { /* Follow is a preview. The gesture itself still runs below. */ }
+    }
+    // Start the first native capture as soon as this move passes the drag
+    // threshold. It can run while the browser waits to paint the next frame.
+    // Later inputs still share the bounded frame queue.
+    if (active?.kind === 'move' && !active.moved && !event.altKey && active.ids.length === 1 &&
+        residentWebgpuEditSync && !presented.preview && state.doc.rasterProfile === 'analytic' &&
+        active.view.zoom >= 2 && isInnerShadowFill(editor.state.doc.nodes[active.ids[0]]) &&
+        dragThresholdPassed(active.screen, screenPoint(event), false)) {
+      cancelQueuedMove()
+      moveCallback.current(event)
+      return
     }
     const session = editor.sessionGeneration, page = editor.state.page
     queuedMove.current = { event, at: performance.now() }

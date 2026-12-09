@@ -12,7 +12,7 @@ import { allowsResidentSdr, usesDesktopDisplay, usesProgressiveNativeRepair } fr
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { SurfaceProps, PresentedFrame } from './Surface'
 import { KernelClient, renderExecutionPolicy, type TileDamage, type TileResult } from './client'
-import { takeWarmFigCanvas } from './fig-canvas-warmup'
+import { takeWarmImportCanvas } from './import-canvas-warmup'
 import { paintDamageIntersects } from './paint-damage'
 import { computeLocalizedDocumentDamage, tileOutsideDamage } from './tile-damage-reuse'
 import { recordRenderDiagnostic, renderDiagnosticError, renderDiagnostics } from './render-diagnostics'
@@ -1171,7 +1171,7 @@ export function ProgressiveSurfaceImpl(
     }
   }).current
   useEffect(() => {
-    client.current = takeWarmFigCanvas(props.navigationInputOwner, doc.id) ?? new KernelClient()
+    client.current = takeWarmImportCanvas(props.navigationInputOwner, doc.id) ?? new KernelClient()
     previewDevice.current = { client: client.current }
     navigationIntentOwner.reset(client.current)
     setRasterClient(client.current)
