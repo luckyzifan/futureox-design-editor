@@ -1,14 +1,14 @@
-import { afterEach, describe, expect, test, vi } from 'vitest'
+import { describe, expect, test } from 'vitest'
 import { planTiles, TILE_SIDE, type RasterTile } from './tile-cache'
 import { planTileFrame } from './gpu/tile-frame'
-import { prioritizeTileFill } from './tile-scheduler'
+import { createTileSchedulePolicy, prioritizeTileFill } from './tile-scheduler'
 import {
   DEFAULT_TILE_PREFETCH_RINGS,
   MAX_TILE_PREFETCH_RINGS,
   clipAlignedTile,
   planTilesAligned,
   planTilesWithPrefetchRim,
-  tilePrefetchRingsFromHost,
+  tilePrefetchRings,
 } from './tile-plan-aligned'
 
 test('cold edge crops keep their fractional lattice and filtering gutter', () => {
@@ -142,27 +142,24 @@ describe('prefetch rim planning', () => {
 })
 
 describe('prefetch rim host configuration', () => {
-  afterEach(() => vi.unstubAllGlobals())
-  test('defaults to viewport-height expansion without storage', () => {
+  test('defaults to viewport-height expansion without a host value', () => {
     expect(DEFAULT_TILE_PREFETCH_RINGS).toBe(1)
-    expect(tilePrefetchRingsFromHost()).toBeUndefined()
+    expect(tilePrefetchRings()).toBeUndefined()
+    expect(tilePrefetchRings(undefined)).toBeUndefined()
+    expect(tilePrefetchRings({})).toBeUndefined()
+    expect(tilePrefetchRings(createTileSchedulePolicy({ displayFrequencyHz: 120 }))).toBeUndefined()
   })
-  test('reads whole ring counts from forma.render.tilePrefetchRings, 0 disables', () => {
-    const store: Record<string, string> = {}
-    vi.stubGlobal('localStorage', {
-      getItem: (key: string) => store[key] ?? null,
-      setItem: (key: string, value: string) => { store[key] = value },
-    })
-    store['forma.render.tilePrefetchRings'] = '0'
-    expect(tilePrefetchRingsFromHost()).toBe(0)
-    store['forma.render.tilePrefetchRings'] = '3'
-    expect(tilePrefetchRingsFromHost()).toBe(3)
-    // Clamped to the bounded enumeration maximum; invalid values fall back.
-    store['forma.render.tilePrefetchRings'] = '99'
-    expect(tilePrefetchRingsFromHost()).toBe(MAX_TILE_PREFETCH_RINGS)
-    for (const invalid of ['abc', '-2', '1.5', '']) {
-      store['forma.render.tilePrefetchRings'] = invalid
-      expect(tilePrefetchRingsFromHost()).toBeUndefined()
-    }
+  test('the whole ring count comes from the host policy alone, 0 disables', () => {
+    expect(tilePrefetchRings(createTileSchedulePolicy({ tilePrefetchRings: 0 }))).toBe(0)
+    expect(tilePrefetchRings(createTileSchedulePolicy({ tilePrefetchRings: 3 }))).toBe(3)
+    expect(tilePrefetchRings(createTileSchedulePolicy({ tilePrefetchRings: MAX_TILE_PREFETCH_RINGS })))
+      .toBe(MAX_TILE_PREFETCH_RINGS)
+  })
+  test('out-of-range or malformed host values fail closed at policy construction', () => {
+    // The old localStorage override silently clamped 99 rings to the maximum;
+    // a trusted host value must instead be rejected: there is no renderer
+    // fallback that could widen or guess the rim.
+    for (const rings of [-1, MAX_TILE_PREFETCH_RINGS + 1, 2.5, '3', NaN, Infinity])
+      expect(() => createTileSchedulePolicy({ tilePrefetchRings: rings })).toThrow(/prefetch rings/)
   })
 })

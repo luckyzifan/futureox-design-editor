@@ -11,7 +11,7 @@ import { isRecoverablePreviewBudget } from './preview-budget-recovery'
 import { allowsResidentSdr, usesDesktopDisplay, usesProgressiveNativeRepair } from './render-policy'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { SurfaceProps, PresentedFrame } from './Surface'
-import { KernelClient, RETAINED_DOCUMENT_RELEASE_MS, renderExecutionPolicy, type TileDamage, type TileResult } from './client'
+import { KernelClient, RETAINED_DOCUMENT_RELEASE_MS, currentTileSchedulePolicy, renderExecutionPolicy, type TileDamage, type TileResult } from './client'
 import { takeWarmImportCanvas } from './import-canvas-warmup'
 import { paintDamageIntersects } from './paint-damage'
 import { computeLocalizedDocumentDamage, tileOutsideDamage } from './tile-damage-reuse'
@@ -20,7 +20,7 @@ import type { BackendPreference } from './gpu/types'
 import type { ColorPresenter } from './color-presenter'
 import { FloatDisplayError, floatDisplayFailureReason } from './float-canvas-configuration'
 import { TILE_SIDE, budgetTileLimit, displayTileBudget, lodBucketScale, tilesCoverBounds, type RasterTile } from './tile-cache'
-import { clipAlignedTile, planTilesAligned, planTilesWithPrefetchRim, tilePrefetchRingsFromHost } from './tile-plan-aligned'
+import { clipAlignedTile, planTilesAligned, planTilesWithPrefetchRim, tilePrefetchRings } from './tile-plan-aligned'
 import { preservesNativePanPhase, canvasLodScale, canvasRasterPlan, canvasRasterPhaseMatches, canvasSamplingScale, motionRasterScale, nativeTileMotionScale, gestureRasterScale, gestureViewportCapture } from './canvas-raster-plan'
 import { pageHasFilteredContent } from './canvas-effect-sampling'
 import { frameTransform, presentationMatches, useDevicePixelRatio, useDisplayCapability } from './presentation'
@@ -71,7 +71,7 @@ import {
   prioritizeTileFill,
   rafTileFrameDriver,
   TileFillScheduler,
-  tileFrameBudgetOptionsFromHost,
+  tileFrameBudgetOptions,
   type TileFillCounters,
 } from './tile-scheduler'
 import { patternCameraPeriod, snapPatternAxis, tileComputationDependsOnCamera, tileComputationKey } from './tile-computation-key'
@@ -2259,7 +2259,7 @@ export function ProgressiveSurfaceImpl(
             await submitChunk(ordered.slice(i, i + batch))
         },
         viewport,
-        budget: tileFrameBudgetOptionsFromHost(),
+        budget: tileFrameBudgetOptions(currentTileSchedulePolicy()),
         onCutoff: (reason, counters) => {
           scheduleCounters.current = base ? {
             frames: base.frames + counters.frames,
@@ -3212,7 +3212,7 @@ export function ProgressiveSurfaceImpl(
         // completion; rim tiles ride the same request as budget-gated
         // off-screen work. rings=0 reproduces the pre-rim plan byte-for-byte.
         const planCurrentTiles = ()=>planTilesWithPrefetchRim(viewport, renderScale, budgetTileLimit(
-          budget, hdrCompositing && !!doc.colorManagement), renderPhase, tilePrefetchRingsFromHost())
+          budget, hdrCompositing && !!doc.colorManagement), renderPhase, tilePrefetchRings(currentTileSchedulePolicy()))
         const planned = c.traceMainThread?.(41,planCurrentTiles) ?? planCurrentTiles()
         // Stable world samples reuse pixels within a density level; native
         // pixel/chrome paths retain their explicit camera phase.
@@ -4245,7 +4245,7 @@ export function ProgressiveSurfaceImpl(
         data-tile-budget-completions={scheduleCounters.current?.cutoffs.completedScreenTiles ?? 0}
         data-tile-budget-cache-cutoffs={scheduleCounters.current?.cutoffs.offscreenHitCacheLimit ?? 0}
         data-tile-cache-skipped-tiles={scheduleCounters.current?.cacheSkippedTiles ?? 0}
-        data-tile-prefetch-rings={tilePrefetchRingsFromHost()}
+        data-tile-prefetch-rings={tilePrefetchRings(currentTileSchedulePolicy())}
         data-resident-bytes={estimatedTileResidencyBytes(visible)}
         data-resident-budget={residencyBudget}
         data-active-resident-budget={displayBudget}

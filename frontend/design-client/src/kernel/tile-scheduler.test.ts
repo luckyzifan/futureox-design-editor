@@ -1,13 +1,24 @@
 import { describe, expect, test, vi } from 'vitest'
+import { readdirSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import { planTiles, type RasterTile } from './tile-cache'
 import {
   DEFAULT_TILE_FRAME_TIME_BUDGET_MS,
   DEFAULT_TILE_FRAME_TILE_RENDER_BUDGET,
+  MAX_DISPLAY_FREQUENCY_HZ,
+  MAX_TILE_FRAME_BUDGET_MS,
+  MAX_TILE_PREFETCH_RINGS,
+  MIN_DISPLAY_FREQUENCY_HZ,
+  createTileSchedulePolicy,
   prioritizeTileFill,
   rafTileFrameDriver,
   TileFillScheduler,
   TileFrameBudget,
+  tileFrameBudgetOptions,
+  tileFrameTimeBudgetMs,
   tileOverlapsViewport,
+  validDisplayFrequencyHz,
   tileViewportDistance,
   type TileBudgetCutoffReason,
   type TileFrameDriver,
@@ -413,5 +424,79 @@ describe('prefetch rim scheduling', () => {
     expect(chunks).toHaveLength(1)
     await done
     expect(scheduler.counters.offScreenSubmitted).toBe(0)
+  })
+})
+
+describe('host-owned frame budget policy', () => {
+  test('no host policy keeps the exact product defaults', () => {
+    expect(tileFrameBudgetOptions()).toEqual({ timeBudgetMs: DEFAULT_TILE_FRAME_TIME_BUDGET_MS })
+    // The off-screen rasterization count has no runtime source any more; only
+    // the product default applies.
+    expect(Object.hasOwn(tileFrameBudgetOptions(), 'tileRenderBudget')).toBe(false)
+    expect(tileFrameTimeBudgetMs(undefined)).toBe(DEFAULT_TILE_FRAME_TIME_BUDGET_MS)
+    expect(tileFrameTimeBudgetMs({})).toBe(DEFAULT_TILE_FRAME_TIME_BUDGET_MS)
+  })
+
+  test('60 Hz and unknown or malformed frequencies keep the 16 ms default exactly', () => {
+    for (const hz of [undefined, 60, 59, MIN_DISPLAY_FREQUENCY_HZ])
+      expect(tileFrameTimeBudgetMs(createTileSchedulePolicy({ displayFrequencyHz: hz })))
+        .toBe(DEFAULT_TILE_FRAME_TIME_BUDGET_MS)
+    // A policy-shaped object that skipped the fail-closed constructor falls
+    // back to the conservative default instead of producing a bogus budget.
+    expect(tileFrameTimeBudgetMs({ displayFrequencyHz: -500 })).toBe(DEFAULT_TILE_FRAME_TIME_BUDGET_MS)
+  })
+
+  test('higher refresh rates derive one display frame capped at the product default', () => {
+    expect(tileFrameTimeBudgetMs(createTileSchedulePolicy({ displayFrequencyHz: 120 }))).toBeCloseTo(1000 / 120, 10)
+    expect(tileFrameTimeBudgetMs(createTileSchedulePolicy({ displayFrequencyHz: 90 }))).toBeCloseTo(1000 / 90, 10)
+    expect(tileFrameTimeBudgetMs(createTileSchedulePolicy({ displayFrequencyHz: 144 }))).toBeCloseTo(1000 / 144, 10)
+    expect(tileFrameTimeBudgetMs(createTileSchedulePolicy({ displayFrequencyHz: MAX_DISPLAY_FREQUENCY_HZ })))
+      .toBeCloseTo(1, 10)
+    // 61 Hz derives ~16.39 ms, which the product default still caps.
+    expect(tileFrameTimeBudgetMs(createTileSchedulePolicy({ displayFrequencyHz: 61 })))
+      .toBe(DEFAULT_TILE_FRAME_TIME_BUDGET_MS)
+  })
+
+  test('a host launch pin fixes the budget for A/B measurement over the derivation', () => {
+    expect(tileFrameTimeBudgetMs(createTileSchedulePolicy({ tileFrameBudgetMs: MAX_TILE_FRAME_BUDGET_MS })))
+      .toBe(MAX_TILE_FRAME_BUDGET_MS)
+    expect(tileFrameTimeBudgetMs(createTileSchedulePolicy({ displayFrequencyHz: 120, tileFrameBudgetMs: 16 })))
+      .toBe(DEFAULT_TILE_FRAME_TIME_BUDGET_MS)
+    // The derived value still feeds the scheduler through the same options.
+    const options = tileFrameBudgetOptions(createTileSchedulePolicy({ displayFrequencyHz: 120 }))
+    expect(new TileFrameBudget(options).timeBudgetMs).toBeCloseTo(1000 / 120, 10)
+    expect(new TileFrameBudget(options).tileRenderBudget).toBe(DEFAULT_TILE_FRAME_TILE_RENDER_BUDGET)
+  })
+
+  test('policy construction is fail closed, frozen and keeps only supplied fields', () => {
+    for (const hz of [0, 1001, -60, 119.5, NaN, Infinity, '120', null, true])
+      expect(() => createTileSchedulePolicy({ displayFrequencyHz: hz })).toThrow(/display frequency/)
+    for (const budget of [0, MAX_TILE_FRAME_BUDGET_MS + 1, -8, 8.5, NaN, '8', null, true])
+      expect(() => createTileSchedulePolicy({ tileFrameBudgetMs: budget })).toThrow(/tile frame budget/)
+    for (const rings of [-1, MAX_TILE_PREFETCH_RINGS + 1, 2.5, '3', NaN])
+      expect(() => createTileSchedulePolicy({ tilePrefetchRings: rings })).toThrow(/prefetch rings/)
+    const policy = createTileSchedulePolicy({ displayFrequencyHz: 120 })
+    expect(Object.isFrozen(policy)).toBe(true)
+    expect(Object.keys(policy)).toEqual(['displayFrequencyHz'])
+    expect(Object.hasOwn(createTileSchedulePolicy({}), 'displayFrequencyHz')).toBe(false)
+    expect(validDisplayFrequencyHz(MIN_DISPLAY_FREQUENCY_HZ)).toBe(true)
+    expect(validDisplayFrequencyHz(MAX_DISPLAY_FREQUENCY_HZ)).toBe(true)
+    expect(validDisplayFrequencyHz(0)).toBe(false)
+    expect(validDisplayFrequencyHz('120')).toBe(false)
+  })
+
+  test('renderer runtime code no longer reads the removed localStorage budget keys', () => {
+    // §6 rule 2 negative control: renderer storage is not a budget source. The
+    // deleted keys must stay absent from every runtime source file under src.
+    const banned = /forma\.render\.tileFrameMs|forma\.render\.tileFrameTiles|forma\.render\.tilePrefetchRings/
+    const sources = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+        const path = join(dir, entry.name)
+        return entry.isDirectory() ? sources(path)
+          : /\.(ts|tsx|mjs|js)$/.test(entry.name) && !entry.name.includes('.test.') ? [path] : []
+      })
+    const offenders = sources(fileURLToPath(new URL('../', import.meta.url)))
+      .filter((path) => banned.test(readFileSync(path, 'utf8')))
+    expect(offenders).toEqual([])
   })
 })

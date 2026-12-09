@@ -204,6 +204,34 @@ Chromium's larger shader cache for compiled programs. `auto`, `off`, and an
 unset value keep Chromium's normal cache policy. The setting applies before
 the first window and respects an explicit Chromium feature disable.
 
+### Refresh-rate-aware tile frame budget
+
+The background tile fill scheduler paces off-screen rasterizations with a
+per-frame time budget. The host owns this budget: the main process reads the
+refresh rate of the display that owns the editor window
+(`screen.getDisplayMatching(window.getBounds()).displayFrequency`) and
+forwards it to the preload as `--desktop-display-frequency=<Hz>` (integer,
+1–1000; unknown or out-of-range values are not forwarded). The renderer
+derives `min(16 ms, 1000/Hz)` from it, so a 60 Hz display keeps the exact
+16 ms product default while 120 Hz paces to ~8.33 ms. When the window moves
+to another display, or a display's metrics change, the host re-sends the
+validated frequency over the `design-desktop:display-frequency` channel; the
+next fill uses it. Renderer storage, documents and render requests can never
+set this budget, and a web (non-Electron) host always keeps the 16 ms
+default.
+
+For A/B measurement the derived value can be pinned at launch:
+
+```sh
+CORE_TILE_FRAME_BUDGET_MS=8 npm start    # pin 8 ms instead of the derivation
+CORE_TILE_FRAME_BUDGET_MS=auto npm start # keep the refresh-rate derivation
+```
+
+The value accepts `auto` (or unset) or a decimal integer from 1 through 34 ms;
+invalid values fail with a clear launch error. This is a measurement pin only:
+it changes scheduling pace, never pixels, and exports, PNG, readback and
+reference output do not pass through it.
+
 ## Native render loop (design-render serve mode)
 
 `bun run build` also compiles `futureox-design-gpu`'s `design-render` binary, stages it

@@ -18,6 +18,7 @@ import type { DesignDocument } from '../model'
 import type { BackendPreference } from './gpu/types'
 import type { TextureAttribution } from './gpu/resource-ledger'
 import { hostRenderPolicy, effectiveBackend, allowsResidentSdr } from './render-policy'
+import { createTileSchedulePolicy, validDisplayFrequencyHz, type TileSchedulePolicy } from './tile-scheduler'
 import { hdrCompositingSetting as hostHdrCompositingSetting } from './host-display-policy'
 import { PREVIEW_SILENCE_MS, RetiredWorkerQuiesce, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, gpuColdStartReferenceEnabled as launchGpuColdStartReferenceEnabled, previewSilenceMs } from './gpu-cold-start'
 import {residentFrameMessage} from './gpu/resident-frame'
@@ -153,6 +154,27 @@ export const renderExecutionPolicy = hostRenderPolicy(
   import.meta.env.VITE_DESIGN_DESKTOP_DISPLAY !== '0',
   desktopHost?.renderPolicy?.gpuWorkingBudgetMiB,
 )
+// Tile schedule budgets are execution policy (host-owned, never renderer or
+// document derived). The desktop bridge supplies the window display's refresh
+// rate plus an optional launch pin; a web host without a bridge keeps the
+// exact product defaults. The worker-pinned renderExecutionPolicy deliberately
+// stays free of the frequency bit: the host re-reports it when the window
+// moves to another display, and only this mutable main-thread policy follows.
+let tileSchedulePolicy = createTileSchedulePolicy({
+  displayFrequencyHz: desktopHost?.displayFrequencyHz,
+  tileFrameBudgetMs: desktopHost?.tileFrameBudgetMs,
+})
+desktopHost?.onDisplayFrequency?.((hz) => {
+  // The preload forwards only validated integers (or undefined). Anything
+  // else keeps the last trusted policy instead of applying unverified data.
+  if (hz === undefined || validDisplayFrequencyHz(hz))
+    tileSchedulePolicy = createTileSchedulePolicy({ ...tileSchedulePolicy, displayFrequencyHz: hz })
+})
+/** Current trusted host tile schedule policy, read per fill/plan so a
+ * cross-display move takes effect on the next fill without a reload. */
+export function currentTileSchedulePolicy(): TileSchedulePolicy {
+  return tileSchedulePolicy
+}
 export function backendPreference(): BackendPreference {
   // One product renderer. Legacy per-browser choices must not silently put a
   // returning document on another backend. Trusted CPU-only hosts and explicit
