@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { WebGpuDriver } from './webgpu'
-import type { Effect, GpuNode, GpuScene, PathMesh } from './types'
+import type { Effect } from '../../model'
+import type { GpuNode, GpuScene, PathMesh, SourceFilterField } from './types'
 import { gaussianPrefixDemand } from './gaussian-selection'
 import { resetSceneEffectScanCount, sceneEffectScan, sceneEffectScanCount } from './scene-effect-scan'
 
@@ -94,7 +95,7 @@ function deriveFromScan(s: GpuScene, device: Device) {
   }
 }
 
-const sourceField = (masks: number, additional = 0) => ({
+const sourceField = (masks: number, additional = 0): SourceFilterField => ({
   factor: 1, effectIndex: 0, sharpHalo: 0, radius: 8, gaussian: true,
   input: { x: 0, y: 0, w: 8, h: 8 }, output: { x: 0, y: 0, w: 8, h: 8 },
   masks: Array.from({ length: masks }, () => ({ path: path({ first: 7 }), opacity: 1 })),
@@ -190,7 +191,7 @@ function fixture() {
   return { driver, raw }
 }
 
-const derivedDriverFlags = (driver: WebGpuDriver) => ({
+const derivedDriverFlags = (driver: ReturnType<typeof fixture>['raw']) => ({
   fullDensityRegionalGaussian: driver.fullDensityRegionalGaussian,
   gaussianPrefixRequested: driver.gaussianPrefixRequested,
   requiresExactBoxFilters: driver.requiresExactBoxFilters,
@@ -201,29 +202,29 @@ const derivedDriverFlags = (driver: WebGpuDriver) => ({
 })
 
 test('repeated prepareScene on one scene derives identical flags with a single scan', async () => {
-  const { driver } = fixture()
+  const { driver, raw } = fixture()
   const s = scene({ a: node({ effects: [effect({ kind: 'gaussian-blur', radius: 40 })] }) })
   resetSceneEffectScanCount()
   await driver.prepareScene(s, true)
-  const first = derivedDriverFlags(driver)
+  const first = derivedDriverFlags(raw)
   expect(sceneEffectScanCount()).toBe(1)
   await driver.prepareScene(s, true)
-  expect(derivedDriverFlags(driver)).toStrictEqual(first)
-  expect(driver.requiresExactBoxFilters).toBe(true)
+  expect(derivedDriverFlags(raw)).toStrictEqual(first)
+  expect(raw.requiresExactBoxFilters).toBe(true)
   expect(sceneEffectScanCount()).toBe(1)
 })
 
 test('a distinct equal-content scene rescans and derives the same flags as the memo hit', async () => {
-  const { driver } = fixture()
+  const { driver, raw } = fixture()
   const s = scene({ a: node({ rect: { x: 0, y: 0, w: 128, h: 128 }, effects: [effect({ kind: 'gaussian-blur', radius: 40 })] }),
     b: node({ effects: [effect({ kind: 'background-blur', radius: 8, gradientBlur: { start: [0, 0], end: [1, 1], startCount: 2, endCount: 2, smooth: true } })] }) })
   const copy = JSON.parse(JSON.stringify(s)) as GpuScene
   resetSceneEffectScanCount()
   await driver.prepareScene(s, true)
-  const memoized = derivedDriverFlags(driver)
+  const memoized = derivedDriverFlags(raw)
   expect(sceneEffectScanCount()).toBe(1)
   await driver.prepareScene(copy, true)
-  expect(derivedDriverFlags(driver)).toStrictEqual(memoized)
+  expect(derivedDriverFlags(raw)).toStrictEqual(memoized)
   expect(sceneEffectScanCount()).toBe(2)
 })
 
@@ -246,17 +247,17 @@ test('memo hits still answer live device gates: hdr and managed flips match a fr
   const derived: ReturnType<typeof derivedDriverFlags>[] = []
   for (const config of configurations) {
     driver.hdr = config.hdr
-    ;(raw as { managed: boolean }).managed = config.managed
+    raw.managed = config.managed
     const scansBefore = sceneEffectScanCount()
     await driver.prepareScene(s, true)
     // Every configuration after the first must hit the memo; the first visit
     // of the scene is the only one allowed to scan.
     expect(sceneEffectScanCount()).toBe(derived.length === 0 ? scansBefore + 1 : scansBefore)
-    const memoized = derivedDriverFlags(driver)
+    const memoized = derivedDriverFlags(raw)
     derived.push(memoized)
     const copy = JSON.parse(JSON.stringify(s)) as GpuScene
     await driver.prepareScene(copy, true)
-    expect(derivedDriverFlags(driver), JSON.stringify(config)).toStrictEqual(memoized)
+    expect(derivedDriverFlags(raw), JSON.stringify(config)).toStrictEqual(memoized)
   }
   expect(sceneEffectScanCount()).toBe(1 + configurations.length)
   expect(derived[0].fullDensityRegionalGaussian).toBe(true)
