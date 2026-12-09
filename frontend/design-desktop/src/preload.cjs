@@ -24,6 +24,14 @@ if (gpuColdStartArguments.length) {
   gpuColdStartFallbackMs = Number(raw)
   if (!Number.isSafeInteger(gpuColdStartFallbackMs) || String(gpuColdStartFallbackMs) !== raw || gpuColdStartFallbackMs < 1000 || gpuColdStartFallbackMs > 29000) throw invalid()
 }
+function exactBareHostSwitch(flag) {
+  const matches = process.argv.filter(value => value === flag || value.startsWith(`${flag}=`))
+  if (matches.length > 1 || (matches.length === 1 && matches[0] !== flag))
+    throw new TypeError(`${flag} must occur at most once without a value`)
+  return matches.length === 1
+}
+const gpuColdStartReference = exactBareHostSwitch('--core-gpu-cold-start-reference')
+const gpuColdStartPrograms = exactBareHostSwitch('--core-gpu-cold-start-programs')
 const documentBudgetPrefix = '--core-document-memory-bytes='
 const documentBudgetArguments = process.argv.filter(value => value.startsWith(documentBudgetPrefix))
 let documentMemoryBytes
@@ -271,6 +279,8 @@ contextBridge.exposeInMainWorld(
     // Launch budget, not an execution policy: it only bounds how long the
     // first canvas waits for GPU programs before exact CPU presentation.
     ...(gpuColdStartFallbackMs === undefined ? {} : { gpuColdStartFallbackMs }),
+    ...(gpuColdStartReference ? { gpuColdStartReference: true } : {}),
+    ...(gpuColdStartPrograms ? { gpuColdStartPrograms: true } : {}),
     preparation: Object.freeze({
       terminalPortV1: typeof window !== 'undefined' && typeof ipcRenderer.postMessage === 'function',
       canvasPatchPortV1: typeof window !== 'undefined' && typeof ipcRenderer.postMessage === 'function',
@@ -400,7 +410,7 @@ contextBridge.exposeInMainWorld(
       /^blob:design-app:\/\/app\/[0-9a-f-]{36}$/.test(value.url) && typeof value.completed === 'boolean'),
     onCommand: (callback) =>
       subscribe('design-desktop:command', callback, (value) =>
-        ['settings', 'automation-settings', 'plugins', 'new', 'new-page', 'open', 'openPending', 'save', 'saveAs', 'duplicate-document', 'export-all-assets', 'export-png', 'recover', 'zoomIn', 'zoomOut', 'zoom100', 'undo', 'redo', 'cut', 'copy', 'paste', 'copy-properties','paste-properties','select-matching','select-inverse', 'copy-as-png', 'copy-as-svg', 'paste-to-replace', 'paste-over-selection', 'paste-in-place', 'select-all', 'duplicate', 'duplicate-behind', 'group', 'frame-selection', 'ungroup', 'delete', 'zoom-fit', 'zoom-selection', 'center-selection', 'zoom-next-frame', 'zoom-previous-frame',
+        ['settings', 'automation-settings', 'plugins', 'new', 'new-page', 'open', 'openPending', 'save', 'saveAs', 'duplicate-document', 'export-all-assets', 'export-frames-pdf', 'export-png', 'recover', 'zoomIn', 'zoomOut', 'zoom100', 'undo', 'redo', 'cut', 'copy', 'paste', 'copy-properties','paste-properties','select-matching','select-inverse', 'copy-as-png', 'copy-as-svg', 'paste-to-replace', 'paste-over-selection', 'paste-in-place', 'select-all', 'duplicate', 'duplicate-behind', 'group', 'frame-selection', 'ungroup', 'delete', 'zoom-fit', 'zoom-selection', 'center-selection', 'zoom-next-frame', 'zoom-previous-frame',
           'align-left', 'align-horizontal-center', 'align-right', 'align-top', 'align-vertical-center', 'align-bottom', 'distribute-horizontal', 'distribute-vertical',
           'align-left-in-frame', 'align-horizontal-center-in-frame', 'align-right-in-frame', 'align-top-in-frame', 'align-vertical-center-in-frame', 'align-bottom-in-frame', 'graphic-selection',
           'fit-frame-content', 'set-tool-section', 'section-selection', 'sketch-container-section', 'set-tool-frame', 'set-tool-graphic', 'set-tool-rectangle', 'insert-rounded-rectangle', 'set-tool-ellipse', 'insert-triangle', 'set-tool-regular-polygon', 'set-tool-star', 'set-tool-line', 'set-tool-arrow',

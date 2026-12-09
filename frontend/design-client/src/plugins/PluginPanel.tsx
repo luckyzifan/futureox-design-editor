@@ -18,7 +18,7 @@ import './plugin-panel.css'
 
 const copy = {
   'zh-CN': {
-    title: 'Figma 插件',
+    title: '插件',
     close: '关闭',
     sample: '运行示例插件',
     load: '加载插件文件夹…',
@@ -39,7 +39,7 @@ const copy = {
     missing: '当前编辑模式无法运行这个本机插件。',
   },
   en: {
-    title: 'Figma plugins',
+    title: 'Plugins',
     close: 'Close',
     sample: 'Run sample plugin',
     load: 'Load plugin folder…',

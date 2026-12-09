@@ -384,6 +384,9 @@ struct LocalFonts {
     /// same host-resolved faces through `install_local_fonts_json`.
     platform_fallbacks: Vec<String>,
     total_bytes: usize,
+    /// Separate byte accounting for host-installed platform fallback faces so
+    /// large OS fallback sets (~60 MiB on Windows) never starve document fonts.
+    platform_bytes: usize,
 }
 
 fn host_font_id(digest: [u8; 32], index: u32) -> String {
@@ -2376,12 +2379,37 @@ impl Fonts {
         index: u32,
         keys: BTreeSet<String>,
     ) -> Result<String, String> {
-        let id = self.install_local_face(bytes, index, keys)?;
+        if keys.is_empty() {
+            return Err("Host font has no usable name".into());
+        }
+        self.local_source_fonts = true;
+        let digest: [u8; 32] = Sha256::digest(bytes.as_slice()).into();
+        let id = host_font_id(digest, index);
+        if !self.local.faces.contains_key(&id) {
+            if self.local.faces.len() >= MAX_HOST_FONTS {
+                return Err(format!("At most {MAX_HOST_FONTS} host fonts are supported"));
+            }
+            let platform_total = self
+                .local
+                .platform_bytes
+                .checked_add(bytes.len())
+                .ok_or_else(|| "Platform font budget overflow".to_string())?;
+            if platform_total > MAX_PLATFORM_PAYLOAD_BYTES {
+                return Err("Platform fallback fonts exceed their total byte budget".into());
+            }
+            self.local.platform_bytes = platform_total;
+            self.local
+                .faces
+                .insert(id.clone(), FontData::new(bytes, digest, index, None));
+        }
+        for key in keys {
+            self.local.names.entry(key).or_insert_with(|| id.clone());
+        }
         if !self.local.platform_fallbacks.iter().any(|existing| existing == &id) {
             self.local.platform_fallbacks.push(id.clone());
-            self.clear_derived_path_caches();
-            self.refresh_resources_stamp();
         }
+        self.clear_derived_path_caches();
+        self.refresh_resources_stamp();
         Ok(id)
     }
     /// Drop document-scoped host faces and keep the host-installed platform
@@ -2391,7 +2419,7 @@ impl Fonts {
         let mut kept = LocalFonts::default();
         for id in &previous.platform_fallbacks {
             if let Some(face) = previous.faces.get(id) {
-                kept.total_bytes += face.bytes.len();
+                kept.platform_bytes += face.bytes.len();
                 kept.faces.insert(id.clone(), face.clone());
                 kept.platform_fallbacks.push(id.clone());
             }
@@ -2418,7 +2446,7 @@ impl Fonts {
                 let mut local = LocalFonts::default();
                 for id in &platform_fallbacks {
                     if let Some(face) = self.local.faces.remove(id) {
-                        local.total_bytes += face.bytes.len();
+                        local.platform_bytes += face.bytes.len();
                         local.faces.insert(id.clone(), face);
                     }
                 }

@@ -650,6 +650,7 @@ private queuedNativeInteractionPresentation = false
   private compositorModule!: GPUShaderModule
   gestureSoftEffects = false
   sourceSoftEffects = false
+  displayPyramidBlur = false
   private sourceImageSampling=false
   private straightSources=new WeakSet<Texture>()
   private straightTable?:Uint8Array<ArrayBuffer>
@@ -1541,12 +1542,15 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.gestureSoftEffects = displayOnly && this.captureDisplay && this.managed && !this.hdr &&
       !this.displayMath && !scene.softwareRaster && scene.gestureSoftEffects === true
     this.sourceSoftEffects=import.meta.env.VITE_DESIGN_SOURCE_FILTER_LOD!=='0' && displayOnly && this.managed && !this.hdr &&
-      !this.displayMath && !scene.softwareRaster && scene.sourceDetailTile===true && scene.colorManagement?.documentSpace==='srgb' &&
+      !this.displayMath && !scene.softwareRaster && scene.sourceDetailTile===true && (!scene.colorManagement || scene.colorManagement.documentSpace==='srgb') &&
+      hasSoftEffects
+    this.displayPyramidBlur=import.meta.env.VITE_DESIGN_SOURCE_FILTER_LOD!=='0' && displayOnly && this.managed && !this.hdr &&
+      !this.displayMath && !scene.softwareRaster && (!scene.colorManagement || scene.colorManagement.documentSpace==='srgb') &&
       hasSoftEffects
     this.sourceImageSampling=import.meta.env.VITE_DESIGN_SOURCE_IMAGE_MATH!=='0' && displayOnly && this.managed &&
-      !this.hdr && !this.displayMath && !scene.softwareRaster && scene.sourceDetailTile===true && scene.colorManagement?.documentSpace==='srgb'
-    if (this.gestureSoftEffects||this.sourceSoftEffects) { modes.add(74); modes.add(75) }
-    if(displayOnly && this.canvasBlurRequested && scene.sourceDetailTile && hasSourceFilters)modes.add(74)
+      !this.hdr && !this.displayMath && !scene.softwareRaster && scene.sourceDetailTile===true && (!scene.colorManagement || scene.colorManagement.documentSpace==='srgb')
+    if (this.gestureSoftEffects||this.sourceSoftEffects||this.displayPyramidBlur) { modes.add(74); modes.add(75) }
+    if(displayOnly && this.canvasBlurRequested && hasSourceFilters)modes.add(74)
     if(displayOnly&&scene.sourceDetailTile||sourceSolidLayerDisplay(scene,this,displayOnly))await this.prepareSourceLayers()
     if (displayOnly && scene.densePaint) {
       await this.prepareDensePaint()
@@ -2528,7 +2532,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         GPUTextureUsage.RENDER_ATTACHMENT |
         GPUTextureUsage.COPY_SRC |
         GPUTextureUsage.COPY_DST |
-        (variableFilterStorage || format === 'rgba32float' ? GPUTextureUsage.STORAGE_BINDING : 0),
+        (variableFilterStorage ? GPUTextureUsage.STORAGE_BINDING : 0),
     })
     const t = {
       width,
@@ -4158,10 +4162,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         (!this.nativeInteractionPresentation || import.meta.env.VITE_DESIGN_NATIVE_PIPELINE !== '1') ? 'interaction' :
         ++this.presentationSubmissions >= 4 ? 'periodic' : undefined
     // Counters do not authorize pixels: each GPU line already selects its
-    // certified result or exact fallback. HDR reads the counters only for
-    // enabled diagnostics and keeps the same completion fence.
+    // certified result or exact fallback. Both SDR and HDR read counters only
+    // when GPU diagnostics are enabled, preserving the exact completion fence.
     const prefixCounterBoundary = !!this.prefix?.scratchBytes && !!waitReason
-    const readPrefixCounters = prefixCounterBoundary && (!this.hdr || gpuDiagnosticsEnabled())
+    const readPrefixCounters = prefixCounterBoundary && gpuDiagnosticsEnabled()
     if (readPrefixCounters) this.prefix!.encodeCountersReadback(this.encoder)
     this.uploadUniforms()
     this.submitEncoder()

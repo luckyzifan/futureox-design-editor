@@ -1,5 +1,5 @@
 import type { Editor } from './engine'
-import { apply, around, boxPoints, edgeD, inverse, lerp, rotate, worldMatrix } from './geometry'
+import { allParents, apply, around, boxPoints, edgeD, inverse, lerp, rotate, worldMatrix } from './geometry'
 import { editableNetwork, editablePointNetwork, applyEditableNetwork } from './editable-network'
 import { vector_fill_region_json, vector_tool_json } from './generated/design-kernel/design_kernel'
 import { commitPendingEdits } from './pending-edits'
@@ -156,6 +156,56 @@ export type ScissorsHoverHit = {
   parameter: number
 }
 
+type LocalBounds = { minX: number; minY: number; maxX: number; maxY: number }
+type CachedVectorProbe = {
+  network: Network
+  bounds: LocalBounds | null
+  probeJson: string
+  edgesById: Map<string, Network['edges'][number]>
+  verticesById: Map<string, Network['vertices'][number]>
+}
+
+const vectorProbeCache = new WeakMap<DesignNode, CachedVectorProbe>()
+const rotateCopiesBaseCache = new WeakMap<SketchRotateCopiesTarget, Point[][]>()
+
+function computeNetworkBounds(network: Network): LocalBounds | null {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  for (const v of network.vertices) {
+    if (v.x < minX) minX = v.x
+    if (v.y < minY) minY = v.y
+    if (v.x > maxX) maxX = v.x
+    if (v.y > maxY) maxY = v.y
+  }
+  for (const e of network.edges) {
+    for (const c of [e.c1, e.c2]) {
+      if (!c) continue
+      if (c.x < minX) minX = c.x
+      if (c.y < minY) minY = c.y
+      if (c.x > maxX) maxX = c.x
+      if (c.y > maxY) maxY = c.y
+    }
+  }
+  return Number.isFinite(minX) ? { minX, minY, maxX, maxY } : null
+}
+
+function cachedVectorProbe(node: DesignNode): CachedVectorProbe {
+  const hit = vectorProbeCache.get(node)
+  if (hit) return hit
+  const network = editableNetwork(node)
+  const bounds = computeNetworkBounds(network)
+  const stripped: Network = { ...network }
+  delete stripped.filledFaces
+  const entry: CachedVectorProbe = {
+    network,
+    bounds,
+    probeJson: JSON.stringify(stripped),
+    edgesById: new Map(network.edges.map(edge => [edge.id, edge])),
+    verticesById: new Map(network.vertices.map(vertex => [vertex.id, vertex])),
+  }
+  vectorProbeCache.set(node, entry)
+  return entry
+}
+
 /** Same nearest-edge query and 8px screen tolerance the cut click commits. */
 export function findScissorsHoverSegment(
   node: DesignNode,
@@ -166,17 +216,31 @@ export function findScissorsHoverSegment(
   if (!isVectorEditableNode(node) || !matrix.every(Number.isFinite) || !Number.isFinite(zoom) || zoom <= 0) return null
   try {
     const local = apply(inverse(matrix), worldPoint)
+    const cached = cachedVectorProbe(node)
+    const tol = 8 / zoom
+    if (cached.bounds) {
+      // Account for matrix scale when comparing local coordinates against world tolerance.
+      const scaleX = Math.hypot(matrix[0], matrix[1]) || 1
+      const scaleY = Math.hypot(matrix[2], matrix[3]) || 1
+      const localTol = tol / Math.min(scaleX, scaleY) + 1
+      if (
+        local.x < cached.bounds.minX - localTol || local.x > cached.bounds.maxX + localTol ||
+        local.y < cached.bounds.minY - localTol || local.y > cached.bounds.maxY + localTol
+      ) {
+        return null
+      }
+    }
     const picked = JSON.parse(vector_tool_json(JSON.stringify({
-      network: editableNetwork(node),
+      network: cached.network,
       action: 'nearest',
       point: local,
     }))) as { network: Network; edge: string; parameter: number; distance: number }
-    if (!(picked.distance <= 8 / zoom)) return null
-    const network = picked.network
-    const edge = network.edges.find(item => item.id === picked.edge)
+    if (!(picked.distance <= tol)) return null
+    const network = picked.network ?? cached.network
+    const edge = cached.edgesById.get(picked.edge) ?? network.edges.find(item => item.id === picked.edge)
     if (!edge || !Number.isFinite(picked.parameter)) return null
-    const start = network.vertices.find(vertex => vertex.id === edge.from)
-    const end = network.vertices.find(vertex => vertex.id === edge.to)
+    const start = cached.verticesById.get(edge.from) ?? network.vertices.find(vertex => vertex.id === edge.from)
+    const end = cached.verticesById.get(edge.to) ?? network.vertices.find(vertex => vertex.id === edge.to)
     if (!start || !end) return null
     const parameter = Math.min(1, Math.max(0, picked.parameter))
     const cutPointLocal = edge.c1 || edge.c2
@@ -207,17 +271,28 @@ export function findPaintBucketHoverFace(
   node: DesignNode,
   matrix: Matrix,
   worldPoint: Point,
+  zoom = 1,
 ): PaintBucketHover | null {
   if (!isVectorEditableNode(node) || !matrix.every(Number.isFinite)) return null
   if (['frame', 'section', 'group', 'text', 'slice'].includes(node.kind)) return null
   try {
     const local = apply(inverse(matrix), worldPoint)
-    const current = editableNetwork(node)
+    const cached = cachedVectorProbe(node)
+    if (cached.bounds) {
+      const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1
+      const scaleX = Math.hypot(matrix[0], matrix[1]) || 1
+      const scaleY = Math.hypot(matrix[2], matrix[3]) || 1
+      const pad = 2 / (safeZoom * Math.min(scaleX, scaleY))
+      if (
+        local.x < cached.bounds.minX - pad || local.x > cached.bounds.maxX + pad ||
+        local.y < cached.bounds.minY - pad || local.y > cached.bounds.maxY + pad
+      ) {
+        return null
+      }
+    }
     // Ask which closed face contains the pointer, independent of whether that
     // face is already filled. The click still toggles the real fill state.
-    const probe = structuredClone(current)
-    delete probe.filledFaces
-    const next = JSON.parse(vector_fill_region_json(JSON.stringify(probe), local.x, local.y, false)) as Network
+    const next = JSON.parse(vector_fill_region_json(cached.probeJson, local.x, local.y, false)) as Network
     if (!next?.edges || next.edges.length > 4096) return null
     const face = next.filledFaces?.[0]
     if (!face || face.length === 0 || face.length > 256) return null
@@ -249,13 +324,18 @@ export function computeRotateCopyPreviewOutlines(
 ): RotateCopyPreviewItem[] {
   if (!validRotateCopies(copies) || !Number.isFinite(center.x) || !Number.isFinite(center.y)) return []
   const step = 360 / (copies + 1)
-  const basePolygons = target.roots.flatMap(id => {
-    const node = target.document.nodes[id]
-    if (!node || ![node.width, node.height].every(Number.isFinite)) return []
-    const matrix = worldMatrix(target.document, id)
-    if (!matrix.every(Number.isFinite)) return []
-    return [boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map(point => apply(matrix, point))]
-  })
+  let basePolygons = rotateCopiesBaseCache.get(target)
+  if (!basePolygons) {
+    const parents = allParents(target.document)
+    basePolygons = target.roots.flatMap(id => {
+      const node = target.document.nodes[id]
+      if (!node || ![node.width, node.height].every(Number.isFinite)) return []
+      const matrix = worldMatrix(target.document, id, parents)
+      if (!matrix.every(Number.isFinite)) return []
+      return [boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map(point => apply(matrix, point))]
+    })
+    rotateCopiesBaseCache.set(target, basePolygons)
+  }
   if (!basePolygons.length) return []
   const items: RotateCopyPreviewItem[] = []
   for (let index = 1; index <= copies; index++) {

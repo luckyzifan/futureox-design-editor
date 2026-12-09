@@ -58,7 +58,7 @@ import { snapshotSurfaceLedger, surfaceAllocationTag, SurfaceAllocationSite, typ
 import { markRenderFailure, renderFailureFields, renderFailureThrownKind } from '../render-failure-telemetry'
 import { backdropEffect, backdropRadius, classifyCompiledSourceReuse, evaluatedGlass } from '../render-dependency'
 import { prefixRationalUnsupported } from './prefix-preflight'
-import { renderErrorWithBudget, sanitizeRenderBudget, type RenderBudgetDiagnostic } from '../render-diagnostics'
+import { renderBudgetDiagnostic, renderErrorWithBudget, sanitizeRenderBudget, type RenderBudgetDiagnostic } from '../render-diagnostics'
 import { textureByteLength } from './texture-byte-length'
 import { movingBackdropKey, staticBackdropKey } from './static-backdrop'
 import { DEFAULT_GPU_WORKING_BUDGET_BYTES, workingSetBudget, usesNativeNavigationWorkingBudget } from './working-set-budget'
@@ -3675,7 +3675,8 @@ export class GpuRenderer {
           throw error
         const retained = this.busy.has(mask.texture) && !this.materialFields.has(mask.texture) ? [this.retain(mask)] : []
         this.admissionPins.set(mask.texture, (this.admissionPins.get(mask.texture) || 0) + 1)
-        return this.reclaimScratch(Math.min(this.frameBudget, 64 * 1024 * 1024)).then(() => {
+        const neededBytes = renderBudgetDiagnostic(error)?.requestedBytes ?? 256 * 1024 * 1024
+        return this.reclaimScratch(Math.min(this.frameBudget, Math.max(64 * 1024 * 1024, neededBytes))).then(() => {
           this.checkFrameCurrent()
           const retried = this.sourceImagePaint(n, p)
           if (retried) return this.paint(n, p, mask, retried.image, true, retried.field)
@@ -4005,7 +4006,8 @@ export class GpuRenderer {
             throw error
           const retained = this.busy.has(mask.texture) && !this.materialFields.has(mask.texture) ? [this.retain(mask)] : []
           this.admissionPins.set(mask.texture, (this.admissionPins.get(mask.texture) || 0) + 1)
-          return this.reclaimScratch(Math.min(this.frameBudget, 64 * 1024 * 1024)).then(() => {
+          const neededBytes = renderBudgetDiagnostic(error)?.requestedBytes ?? 256 * 1024 * 1024
+          return this.reclaimScratch(Math.min(this.frameBudget, Math.max(64 * 1024 * 1024, neededBytes))).then(() => {
             this.checkFrameCurrent()
             const retried = this.sourceImagePaint(n, p)
             windowedImage = !!(material || external || retried)
@@ -4817,7 +4819,7 @@ export class GpuRenderer {
   private boundedSampleShadow(n: GpuNode, fx: Effect) {
     if (this.driver.name !== 'webgpu' || !this.driver.managed || !this.scene.coherentSamples || !this.scene.integratedBlur ||
         this.scene.nodes[n.id] !== n || this.scene.densePaint?.sources?.[n.id] !== undefined ||
-        this.scene.interactionRetained || this.driver.sourceSoftEffects || this.driver.gestureSoftEffects ||
+        this.scene.interactionRetained || this.driver.sourceSoftEffects || this.driver.displayPyramidBlur || this.driver.gestureSoftEffects ||
         n.effects.length !== 1 || n.fills.length !== 1 || n.strokes.length || n.tint || n.previewSource ||
         !n.fill.area || !n.fills[0].visible || n.fills[0].constantColor && n.fills[0].constantColor !== n.fills[0].color ||
         fx.shadowKnockout || fx.spread !== 0 || fx.gradientBlur || (fx.blend ?? 'normal') !== 'normal') return false
@@ -7571,7 +7573,7 @@ export class GpuRenderer {
   }
   private sourceShadowField(n:GpuNode,fx:Effect){
     const first=n.sourceFilterField
-    if(!first||!this.scene.sourceDetailTile||fx.kind!=='shadow'&&fx.kind!=='inner-shadow')return
+    if(!first||fx.kind!=='shadow'&&fx.kind!=='inner-shadow')return
     const index=n.effects.indexOf(fx)
     return first.effectIndex===index?first:first.additional?.find(f=>f.effectIndex===index)
   }
@@ -7593,6 +7595,21 @@ export class GpuRenderer {
           p.stops.length>=2 && p.stops.every(stop=>this.alpha(stop.color)===1))){
       const levels=Math.max(1,Math.min(8,Math.floor(Math.log2(sigma/32))))
       return this.halfResolutionBlur(input,sigma,alphaOnly,forceGaussian,levels)
+    }
+    const pixels = input.rect.w * input.rect.h
+    if (this.driver.displayPyramidBlur && this.outputFrame?.present === true && !this.outputFrame.readback &&
+        !this.interactionCapturing && !input.logicalBounds && !fx.gradientBlur && !fx.zoomBlur &&
+        !input.texture.uniformColor && !input.texture.transparentZero && !input.texture.binaryCoverage &&
+        input.texture.width === input.rect.w && input.texture.height === input.rect.h && exactBlendLattice([input.rect]) &&
+        sigma <= 65536 &&
+        (sigma >= 64 && pixels >= 131_072 ||
+          sigma > 512 ||
+          !forceGaussian && this.scene.integratedBlur && sigma * 2 > 512 ||
+          sigma >= 24 && pixels >= 32_768 && this.workingBytes + pixels * 32 > this.frameBudget * 0.7)) {
+      const targetSigma = sigma > 512 ? 128 : 32
+      const minForTent = !forceGaussian && this.scene.integratedBlur && sigma * 2 > 512 ? Math.ceil(Math.log2((sigma * 2) / 256)) : 1
+      const levels = Math.max(minForTent, Math.min(8, Math.max(1, Math.floor(Math.log2(Math.max(2, sigma / targetSigma))))))
+      return this.halfResolutionBlur(input, sigma, alphaOnly, forceGaussian, levels)
     }
     if (this.driver.gestureSoftEffects && this.scene.gestureSoftEffects && !this.interactionCapturing &&
         this.scene.interactionSelection?.includes(n.id) && !fx.gradientBlur && !fx.zoomBlur &&
@@ -7632,10 +7649,12 @@ export class GpuRenderer {
     }
     const raster=async(channels:typeof plan.masks,preceding:Effect[])=>{
       let planes:Surface[]=[],accumulator:Surface|undefined
-      const silhouette=!colour && !preceding.length && channels.length===1 && !channels[0].paint && channels[0].opacity===1
+      const coherent=!!this.scene.coherentSamples
+      const phases=coherent?4:1
+      const silhouette=coherent && !colour && !preceding.length && channels.length===1 && !channels[0].paint && channels[0].opacity===1
       try{
-        for(let phase=0;phase<4;phase++){
-          this.sampleIndex=phase
+        for(let phase=0;phase<phases;phase++){
+          this.sampleIndex=coherent?phase:undefined
           let layer:Surface|undefined
           try{
             if(silhouette){
@@ -7650,15 +7669,16 @@ export class GpuRenderer {
               layer=this.empty(plan.input)
               for(const channel of channels){
                 await this.reclaimForSurface(plan.input,2);this.checkFrameCurrent()
-                const mask=this.acquire(plan.input,true)
+                const mask=this.acquire(plan.input,coherent)
                 try{
-                  this.driver.mask(channel.path,mask.texture,phase,plan.input)
+                  this.driver.mask(channel.path,mask.texture,coherent?phase:undefined,plan.input)
                   const paint:GpuPaint=channel.paint||{id:'',kind:'solid',color:'#ffffff',visible:true,blend:'normal',opacity:channel.opacity,angle:0,stops:[],fit:'cover'}
                   layer=await this.paintOver({...low,fill:channel.path},paint,mask,layer!,undefined,true)
                 }finally{this.release(mask)}
               }
             }
             if(preceding.length){planes.push(layer!);layer=undefined}
+            else if(!coherent){accumulator=layer!;layer=undefined}
             else{
               const next=this.run(48,plan.input,accumulator?[layer!,accumulator]:[layer!],u=>{u[17]=phase})
               this.release(accumulator);accumulator=next
@@ -7667,7 +7687,7 @@ export class GpuRenderer {
         }
         if(preceding.length){
           planes=await this.applySampleEffects({...low,effects:preceding},planes,{})
-          accumulator=this.run(23,plan.input,planes)
+          accumulator=coherent?this.run(23,plan.input,planes):this.retain(planes[0])
           this.release(...planes);planes=[]
         }
         const output=accumulator!;accumulator=undefined;return output
@@ -7676,11 +7696,17 @@ export class GpuRenderer {
     this.interactionCapturing=true
     try{
       if(plan.groupRoots?.length){
-        let layers=Array.from({length:4},()=>this.empty(plan.input))
-        try{
-          layers=await this.drawBundle(plan.groupRoots,layers)
-          resolved=this.run(23,plan.input,layers)
-        }finally{this.release(...layers)}
+        if(this.scene.coherentSamples){
+          let layers=Array.from({length:4},()=>this.empty(plan.input))
+          try{
+            layers=await this.drawBundle(plan.groupRoots,layers)
+            resolved=this.run(23,plan.input,layers)
+          }finally{this.release(...layers)}
+        }else{
+          let target=this.empty(plan.input)
+          for(const childId of plan.groupRoots)target=await this.drawNode(childId,target)
+          resolved=target
+        }
       }else resolved=await raster(plan.masks,prefix)
       const effect=n.effects[plan.effectIndex]
       const spread=Math.round(Math.round(Math.abs(effect.spread*scale(n.matrix)))/plan.factor)
@@ -7690,7 +7716,7 @@ export class GpuRenderer {
       return this.run(74,plan.output,[filtered],u=>{u[36]=plan.factor;u[37]=Number(!!filtered!.texture.scalarCoverage)})
     }finally{this.release(filtered!==resolved&&filtered!==spreadAlpha?filtered:undefined,spreadAlpha,resolved);this.sampleIndex=sample;this.interactionCapturing=previous}
   }
-  private async halfResolutionBlur(input: Surface, sigma: number, alphaOnly: boolean, forceGaussian: boolean,levels=1): Promise<Surface> {
+  private async halfResolutionBlur(input: Surface, sigma: number, alphaOnly: boolean, forceGaussian: boolean,levels=1, clampEdges=false): Promise<Surface> {
     const r = input.rect
     let small: Surface | undefined, filtered: Surface | undefined
     // Render the reduced grid in its own coordinates, then reconstruct with
@@ -7707,7 +7733,7 @@ export class GpuRenderer {
         this.release(small);small=next
       }
       const factor=2**levels
-      filtered = await this.blur(small!, sigma / factor, false, alphaOnly, false, true, true, forceGaussian)
+      filtered = await this.blur(small!, sigma / factor, clampEdges, alphaOnly, false, true, true, forceGaussian)
       await this.reclaimForSurface(r)
       this.checkFrameCurrent()
       this.gestureBlurPixels += small!.rect.w * small!.rect.h
@@ -8628,6 +8654,13 @@ export class GpuRenderer {
       if (authoredRadius > 512) {
         const exact = largeExactSourceAllowed && this.blurLargeExact(input, authoredRadius, clampEdges, alphaOnly, admit)
         if (exact) return exact
+        if (admit && this.driver.displayPyramidBlur && this.outputFrame?.present === true && !this.outputFrame.readback &&
+            !this.interactionCapturing && !input.logicalBounds && !input.texture.binaryCoverage &&
+            input.texture.width === input.rect.w && input.texture.height === input.rect.h &&
+            exactBlendLattice([input.rect]) && Number.isFinite(authoredRadius) && authoredRadius <= 65536) {
+          const levels = Math.max(1, Math.min(8, Math.ceil(Math.log2(authoredRadius / 256))))
+          return this.halfResolutionBlur(input, sigma, alphaOnly, forceGaussian, levels, clampEdges)
+        }
         throw new Error('GPU 积分模糊半径超过 512 像素')
       }
       // The original whole-filter guard must inspect the original radius:
@@ -8664,6 +8697,13 @@ export class GpuRenderer {
         if (pending) return pending
       }
       return this.runCanvasGaussian(input, sigma, Boolean(clampEdges && forceGaussian), alphaOnly, !!scalarAlpha)
+    }
+    if (admit && sigma > 512 && this.driver.displayPyramidBlur && this.outputFrame?.present === true && !this.outputFrame.readback &&
+        !this.interactionCapturing && !input.logicalBounds && !input.texture.binaryCoverage &&
+        input.texture.width === input.rect.w && input.texture.height === input.rect.h &&
+        exactBlendLattice([input.rect]) && Number.isFinite(sigma) && sigma <= 65536) {
+      const levels = Math.max(1, Math.min(8, Math.ceil(Math.log2(sigma / 128))))
+      return this.halfResolutionBlur(input, sigma, alphaOnly, forceGaussian, levels, clampEdges)
     }
     const activeRadii = gaussianRadii(sigma).filter(r => r > 0)
     // Backwards-shrunk exact box bounds when downstream only reads a strict
@@ -9987,6 +10027,10 @@ export class GpuRenderer {
     // source for sigma in (512, 1024]; the normal blur asks the whole-surface
     // cap and fails the frame.
     if (!skipEffects && n.gaussianRegion && !this.scene.coherentSamples) return this.streamedGaussian(n)
+    if (!skipEffects && !this.scene.coherentSamples && n.sourceFilterField &&
+        n.effects.some(e => e.visible && (e.kind === 'gaussian-blur' || e.kind === 'blur'))) {
+      return this.sampleSourceFilter(n, n.sourceFilterField)
+    }
     let fill: Surface | undefined
     const background = skipEffects ? undefined : backdropEffect(n.effects)
     const rotatedSketchProgressive = !!background && background.radius > 0 &&
