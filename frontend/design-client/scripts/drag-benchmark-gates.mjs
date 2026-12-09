@@ -196,7 +196,7 @@ export function buildDragScenario({ variant, count }) {
     : variant === 'cross-parent' ? [doc(crossDx, crossDy), doc(-crossDx, -crossDy), doc(crossDx, crossDy)]
     : variant === 'flow-dragout' ? [doc(flowExitDx), doc(-flowExitDx / 2), doc(flowExitDx)]
     : [screen(40), screen(-40), screen(40)]
-  const fitAll = variant === 'cross-parent' || variant === 'hand-pan'
+  const fitAll = variant === 'hand-pan'
   return Object.freeze({
     variant, count,
     frames: 10,
@@ -211,14 +211,14 @@ export function buildDragScenario({ variant, count }) {
     // Which view-fit button to press after the programmatic selection. The
     // drag-out frame sits far left of frame 0, so its variant must fit the
     // layout frame itself or the child would be dragged off-screen.
-    fit: layout ? 'layout-frame' : fitAll ? 'all' : 'selection',
+    fit: layout ? 'layout-frame' : variant === 'cross-parent' ? 'frame-pair' : fitAll ? 'all' : 'selection',
     fitAll,
     focusCanvas: variant === 'hand-pan',
     modifierKey: variant === 'alt-copy' ? 'Alt' : null,
     holdKey: variant === 'hand-pan' ? 'Space' : null,
     grab: variant.startsWith('multi-') ? 'selection-member' : variant === 'resize' ? 'resize-handle-2'
       : variant === 'hand-pan' ? 'canvas-center' : 'selection-outline',
-    minGrabPx: variant === 'hand-pan' ? 150 : variant === 'cross-parent' ? 4 : 40,
+    minGrabPx: variant === 'hand-pan' ? 150 : variant === 'cross-parent' ? 20 : 40,
     postcondition: variant === 'single' || variant.startsWith('multi-') ? 'move-delta'
       : variant === 'alt-copy' ? 'duplicate-count' : variant === 'cross-parent' ? 'reparent-chain'
       : variant === 'flow-dragout' ? 'layout-exit' : variant === 'resize' ? 'resize-axes' : 'view-pan',
@@ -267,8 +267,8 @@ const PLAYBOOK = Object.freeze({
   }),
   'cross-parent': Object.freeze({
     document: 'same density as single; the first mark is a direct child of frame 0',
-    selection: 'the first mark; view fits all frames',
-    interaction: '3 rounds × 24 pointer steps with the placement modifier held, from mark center to frame 1 center and back',
+    selection: 'the first mark; view fits the source and target frames',
+    interaction: '3 rounds × 24 pointer steps from mark center to frame 1 center and back',
     postcondition: 'drop into frame 1 reparents the mark, drop back over frame 0 reparents it home; selection preserved',
   }),
   'resize': Object.freeze({

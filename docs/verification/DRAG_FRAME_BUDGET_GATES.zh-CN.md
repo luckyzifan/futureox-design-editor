@@ -47,7 +47,7 @@ bun frontend/design-client/scripts/benchmark-nested-drag.mjs <checkout> {300|300
 | `multi-10` / `multi-100` / `multi-500` | 同 `single`；程序化选中首画板编组内 1 标记 + N−1 填充 | 3 轮 × 24 步拖动选区 | 选区整体位移、选择保持 |
 | `flow-dragout` | 额外一个独立竖排 Auto Layout 画框（96×260，4 子项），先选中画框做「适合选择」，再程序化选中最后一个子项 | 3 轮把子项推出画框左缘并拖回 | 退出轮子项离开布局流（绝对定位或重新挂父），回拖轮回到布局流 |
 | `alt-copy` | 同 `single` | 按住 Alt 进行 3 轮 Option 复制拖拽 | 每轮节点数恰好 +1、选中跟随副本、原件不动 |
-| `cross-parent` | 节点密度同 `single`，标记直接属于画板 0。「适合全部」显示全部画板 | 拾取后按住 ⌘（macOS）或 Ctrl，3 轮把标记拖到画板 1 中心再拖回 | 落点在画板 1 时挂入画板 1、拖回时回到画板 0 |
+| `cross-parent` | 节点密度同 `single`，标记直接属于画板 0。视口适合起点和目标画板 | 3 轮把标记拖到画板 1 中心再拖回 | 落点在画板 1 时挂入画板 1、拖回时回到画板 0 |
 | `resize` | 同 `single` | 3 轮拖动右下缩放手柄（对角 [40, −40, 40] 屏幕像素） | 宽高随拖拽方向增减 |
 | `hand-pan` | 同 `single`（大文件建议 20000 节点）；无选择、画布聚焦 | 按住空格 3 轮 × 24 步平移 | 相机视角变化；松手计时到精确帧 |
 
@@ -68,10 +68,12 @@ bun frontend/design-client/scripts/benchmark-nested-drag.mjs <checkout> {300|300
 
 ```bash
 node frontend/design-desktop/scripts/build.mjs --fast   # 若 dist 与源码指纹不一致
-for variant in single multi-10 multi-100 multi-500 flow-dragout alt-copy cross-parent resize hand-pan; do
+for variant in single multi-10 multi-100 flow-dragout alt-copy cross-parent resize hand-pan; do
   bun frontend/design-client/scripts/benchmark-nested-drag.mjs <checkout> 3000 \
     --variant=$variant --thresholds=report --json-out=/abs/path/drag-3000-$variant.json
 done
+bun frontend/design-client/scripts/benchmark-nested-drag.mjs <checkout> 20000 \
+  --variant=multi-500 --thresholds=report --json-out=/abs/path/drag-20000-multi-500.json
 bun frontend/design-client/scripts/benchmark-nested-drag.mjs <checkout> 20000 \
   --variant=hand-pan --thresholds=strict --json-out=/abs/path/drag-20000-hand-pan.json
 ```

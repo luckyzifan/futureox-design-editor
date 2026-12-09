@@ -95,7 +95,8 @@ const probeId = plan.postcondition === 'view-pan' ? null
   : plan.postcondition === 'layout-exit' ? dragChildId : target
 // The view fit runs on a different selection than the gesture itself when the
 // variant needs a frame (not its child) to fill the viewport first.
-const fitSelectionIds = plan.fit === 'layout-frame' ? [layoutFrameId] : selectionIds
+const fitSelectionIds = plan.fit === 'layout-frame' ? [layoutFrameId]
+  : plan.fit === 'frame-pair' ? frameIds.slice(0, 2) : selectionIds
 
 const bytes = encodeDocumentBinary(doc)
 const scratch = await createTestScratch('nested-drag-')
@@ -123,6 +124,7 @@ try {
   })
   assert.equal(host.webgpu, 'enabled')
   await page.locator('.app-shell[data-editor-ready="true"]').waitFor()
+  await page.locator('.local-home').getByRole('button', { name: 'Figma', exact: true }).click()
   await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixture)
   const canvas = page.getByTestId('canvas')
   await page.getByTestId('layer-' + doc.pages[0].children[0]).waitFor({ timeout: 90000 })
@@ -158,13 +160,13 @@ try {
   await page.getByRole('button', { name: plan.fit === 'all' ? /适合全部/ : /适合选择/ }).click()
   let revision = await ready()
   if (plan.postcondition === 'layout-exit') await page.evaluate(id => window.selectIds([id]), dragChildId)
+  if (plan.postcondition === 'reparent-chain') await page.evaluate(id => window.selectIds([id]), target)
   if (plan.focusCanvas) await canvas.focus()
   const grabTargetBox = async () => plan.grab === 'canvas-center' ? await canvas.boundingBox()
     : plan.grab === 'selection-member' ? await page.locator(`[data-testid="canvas-selection-member"][data-node-id="${target}"]`).boundingBox()
     : plan.grab === 'resize-handle-2' ? await page.getByTestId('resize-2').boundingBox()
     : await page.getByTestId('canvas-selection-outline').boundingBox()
   const rows = []
-  const placementKey = plan.postcondition === 'reparent-chain' ? (process.platform === 'darwin' ? 'Meta' : 'Control') : null
   for (const round of plan.rounds) {
     const box = await grabTargetBox()
     assert.ok(box?.width > plan.minGrabPx && box.height > plan.minGrabPx, 'Gesture target is not visible')
@@ -205,11 +207,9 @@ try {
     if (plan.modifierKey) await page.keyboard.down(plan.modifierKey)
     if (plan.holdKey) await page.keyboard.down(plan.holdKey)
     await page.mouse.down()
-    if (placementKey) await page.keyboard.down(placementKey)
     for (let i = 1; i <= plan.steps; i++) await page.mouse.move(gx + moveX * i / plan.steps, gy + moveY * i / plan.steps)
     const released = performance.now()
     await page.mouse.up()
-    if (placementKey) await page.keyboard.up(placementKey)
     if (plan.modifierKey) await page.keyboard.up(plan.modifierKey)
     if (plan.holdKey) await page.keyboard.up(plan.holdKey)
     const probe = await page.evaluate(() => window.endProbe())
@@ -231,7 +231,10 @@ try {
     } else if (plan.postcondition === 'reparent-chain') {
       assert.deepEqual(after.selection, [target])
       assert.ok(moveX > 0 ? after.chain.includes(frameIds[1]) : after.chain.includes(frameIds[0]),
-        `Cross-frame drop failed in round ${rows.length + 1}: ${after.chain.join(' < ')}`)
+        `Cross-frame drop failed in round ${rows.length + 1}: ${JSON.stringify({
+          zoom: before.view.zoom, destination: [gx + moveX, gy + moveY],
+          before: before.transform, after: after.transform, chain: after.chain,
+        })}`)
     } else if (plan.postcondition === 'layout-exit') {
       const exited = !after.chain.includes(layoutFrameId) || after.absolute
       assert.equal(exited, moveX < 0,
