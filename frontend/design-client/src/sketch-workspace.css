@@ -210,6 +210,17 @@
   .inspector .number-field { padding-inline: 7px; gap: 2px; }
   .inspector .number-field input { text-align: right; font-size: 11.5px; }
   .inspector .number-field:focus-within { outline: 2px solid var(--workspace-accent); background: #fff; }
+  /* The border weight capsule shares its row with the position select. Keep the
+     full 粗细 label and let the editable value take the remaining width. */
+  .inspector .sketch-border-main .number-field { gap: 4px; }
+  .inspector .sketch-border-main .number-field > .number-scrub {
+    flex: none; min-width: max-content; overflow: visible; text-overflow: clip;
+  }
+  .inspector .sketch-border-main .number-field input { min-width: 16px; flex: 1 1 auto; }
+  /* A 25px row with the shared 7px select padding clipped 无 at the bottom. */
+  .inspector .sketch-smart-layout-editor select {
+    height: var(--sketch-row); padding-block: 0; line-height: calc(var(--sketch-row) - 2px);
+  }
   .inspector-scroll > section:has(.sketch-position-fields) {
     display: grid; grid-template-columns: minmax(0, 1fr) var(--sketch-pin); gap: 10px; align-items: start; padding-top: 6px;
   }
