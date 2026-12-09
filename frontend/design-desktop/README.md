@@ -158,6 +158,14 @@ compiler:
   Dawn stack translates WGSL through Tint to HLSL and compiles it with its own
   DX compiler and the display driver.
 
+Two further Rust-side switches are diagnostics/throughput opt-ins and stay off by
+default. `FUTUREOX_GPU_TIMESTAMPS=1` requests timestamp queries when the adapter
+supports them and prints one bounded `gpu_timings encode_us=… copy_us=… readback_us=…`
+line; without support it logs `gpu_timings unavailable=adapter` once.
+`FUTUREOX_PIPELINED_READBACK=1` overlaps the next band's GPU copy with the current
+band's CPU mapping when a frame needs multiple readback bands. Neither switch
+changes returned pixels, and an unset value keeps the previous code path exactly.
+
 The budget below is measured on the browser canvas path. On a cold program cache
 the first program took 74–155 s in the measured runs, and four programs of the
 first frame did not finish within eight minutes. The canvas worker is silent
