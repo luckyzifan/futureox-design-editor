@@ -77,7 +77,7 @@ export function sketchPickerRows(hits: readonly CanvasLayerCandidate[], parents:
 type OpenBranch = { name: MenuBranch; anchor: HTMLButtonElement; focus: boolean }
 
 function menuButtons(menu: HTMLElement) {
-  return [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')]
+  return [...menu.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]:not(:disabled)')]
 }
 
 export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.state.selection.length ? 'canvas' : 'empty-canvas',
@@ -252,7 +252,8 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   const pluginPicker = branchButton('plugins', state.busy || editor.interactionActive)
   const pagePicker = (disabled: boolean) => branchButton('pages', !send && disabled)
   function menuCommand(item: (typeof items)[number]) {
-    return <button type="button" role="menuitem" key={item.command} data-menu-command={item.command} aria-label={item.label}
+    const role = typeof item.checked === 'boolean' ? 'menuitemcheckbox' : 'menuitem'
+    return <button type="button" role={role} key={item.command} data-menu-command={item.command} aria-label={item.label}
       aria-checked={item.checked} disabled={item.disabled}
       className={item.danger ? 'context-danger' : undefined}
       onPointerEnter={event => {
@@ -373,13 +374,11 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
             {item.command === 'move-to-page' ? pagePicker(!!item.disabled) : menuCommand(item)}
           </div>
         })}
-        {empty && (figma || onToggleUi) && <>
+        {empty && figma && <>
           <div role="separator" />
           {onToggleUi && <button type="button" role="menuitem" onClick={() => { close.current(); onToggleUi() }}>{text.toggleUi}</button>}
-          {figma && <>
-            <button type="button" role="menuitem" onClick={() => { close.current(); requestCommandSearch(previousFocus.current) }}>{commandSearchCopy(uiMode, locale).label}</button>
-            {pluginPicker}
-          </>}
+          <button type="button" role="menuitem" onClick={() => { close.current(); requestCommandSearch(previousFocus.current) }}>{commandSearchCopy(uiMode, locale).label}</button>
+          {pluginPicker}
         </>}
       </>}
     </div>

@@ -276,12 +276,34 @@ export function FigmaFontPicker({
     [filtered, visibleLimit],
   )
 
-  // Load CSS @font-face previews lazily only when the font picker popover is actually open,
-  // avoiding startup decode/network overhead across all 21+ bundled families on app boot.
+  // Load CSS @font-face previews lazily ONLY for rows intersecting (or just outside)
+  // the visible scroll viewport instead of firing 45+ concurrent TTF fetches (~34 MiB) on open.
   useEffect(() => {
     if (!open) return
     ensureLiveFontPreviews(docFonts, draftFonts)
-    ensureBundledFamilyPreviews(visibleFamilies)
+    const list = listRef.current
+    if (!list || typeof IntersectionObserver !== 'function') {
+      ensureBundledFamilyPreviews(visibleFamilies.slice(0, 14))
+      return
+    }
+    const byKey = new Map<string, UnifiedFontFamily>()
+    for (const family of visibleFamilies) byKey.set(family.key, family)
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entering: UnifiedFontFamily[] = []
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue
+          const key = (entry.target as HTMLElement).dataset.familyKey
+          const family = key ? byKey.get(key) : undefined
+          if (family) entering.push(family)
+          observer.unobserve(entry.target)
+        }
+        if (entering.length) ensureBundledFamilyPreviews(entering)
+      },
+      { root: list, rootMargin: '80px 0px', threshold: 0.01 },
+    )
+    list.querySelectorAll<HTMLElement>('[data-family-key]').forEach((row) => observer.observe(row))
+    return () => observer.disconnect()
   }, [open, docFonts, draftFonts, visibleFamilies])
 
   const loadLocalCatalog = useCallback(
