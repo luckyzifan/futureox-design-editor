@@ -10,6 +10,7 @@ import { dormantVariantSet, renameSketchVariantAxis, setSketchVariantValue, sket
 import { SketchVariantEditor } from './SketchVariantEditor'
 import { VariantPropertyButton } from './SketchVariantProperty'
 import { useInterfacePreferences } from './interface-preference'
+import { isEffectivelyLocked } from './layer-lock'
 import { usePropertyText } from './property-interface-messages'
 function ValueInput({
   label,
@@ -74,6 +75,8 @@ export function ComponentPanel({
   const { locale, tr } = usePropertyText()
   const {uiMode,sketchPreserveInstanceSize} = useInterfacePreferences()
   const sketch = uiMode === 'sketch'
+  const parents = editor.parentMap(d)
+  const locked = isEffectivelyLocked(d, n.id, parents)
   const [propertyName, setPropertyName] = useState(''),
     [axisName, setAxisName] = useState('')
   const listScope = useId()
@@ -109,11 +112,11 @@ export function ComponentPanel({
   const list = (axis:string) => listScope+'-'+encodeURIComponent(axis)
   const variantAxis = (axis: string, value?: string) => <div key={axis} className="sketch-variant-axis">
     <DraftInput editor={editor} value={axis} aria-label={locale === 'en' ? 'Property name' : '属性名称'}
-      disabled={!editableSet || n.locked} normalize={input => input.trim()}
+      disabled={!editableSet || locked} normalize={input => input.trim()}
       onCommit={next => editableSet && renameSketchVariantAxis(editor, editableSet.id, axis, next)} />
     {value === undefined
       ? <span>{choices(axis).join(', ')}</span>
-      : <DraftInput editor={editor} value={value} list={list(axis)} disabled={n.locked} normalize={input => input.trim()}
+      : <DraftInput editor={editor} value={value} list={list(axis)} disabled={locked} normalize={input => input.trim()}
           aria-label={locale === 'en' ? `Variant value ${axis}` : `变体值 ${axis}`}
           onCommit={next => setSketchVariantValue(editor, n.id, axis, next)} />}
     {editableSet && <VariantPropertyButton editor={editor} owner={editableSet} axis={axis} value={value}/>}
@@ -129,7 +132,7 @@ export function ComponentPanel({
           : tr(sketch && (n.component || n.componentSet) ? '组件' : n.componentSet ? '组件集' : n.component ? '主组件' : owner ? '组件实例' : '组件图层')}
       </h3>}
       {sketch && (n.component || n.componentSet) && <DraftInput editor={editor} value={(sourceSet || n).name}
-        aria-label={locale === 'en' ? 'Component name' : '组件名称'} disabled={n.locked || sourceSet?.locked}
+        aria-label={locale === 'en' ? 'Component name' : '组件名称'} disabled={locked || (!!sourceSet && isEffectivelyLocked(d, sourceSet.id, parents))}
         validate={name => !!name.trim()} onCommit={name => editor.updateProperties([(sourceSet || n).id], { name }, '重命名组件')} />}
       {sketch && editableSet && <SketchVariantEditor key={editableSet.id} editor={editor} owner={editableSet} />}
       {sketch && editableSet && <VariantPropertyButton editor={editor} owner={editableSet}/>}
@@ -201,7 +204,7 @@ export function ComponentPanel({
       )}
       {n.componentSet && (
         <>
-          {sketch && <button type="button" disabled={n.locked || !members.length || d.nodes[members[0]].locked}
+          {sketch && <button type="button" disabled={locked || !members.length || isEffectivelyLocked(d, members[0], parents)}
             onClick={() => editor.addVariant(members[0])}>{tr('添加变体')}</button>}
           {sketch && variantAxisOrder(d,n,d.nodes[members[0]]?.component?.variants ?? {}).map(axis => variantAxis(axis))}
           <p className="muted">{locale === 'en' ? `${members.length} ${members.length === 1 ? 'variant' : 'variants'}` : `${members.length} 个变体`}</p>

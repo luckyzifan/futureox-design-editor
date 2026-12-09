@@ -1,4 +1,5 @@
 import { createMain, definitionOwner, insertInstance, instanceOwner } from './components'
+import { lowestCommonParent } from './commands/selection-command'
 import { userPages } from './fig-document'
 import { cloneValue } from './draft'
 import type { Editor } from './engine'
@@ -10,8 +11,7 @@ export function sketchSymbolSelection(editor: Editor) {
   const ids = editor.topSelection()
   if (!ids.length || ids.length !== editor.topSelection(true).length) return []
   const doc = editor.state.doc, parents = editor.parentMap(doc)
-  const parent = parents.get(ids[0])
-  if (ids.some(id => parents.get(id) !== parent || instanceOwner(doc, id) || definitionOwner(doc, id, parents))) return []
+  if (ids.some(id => !parents.get(id) || instanceOwner(doc, id) || definitionOwner(doc, id, parents))) return []
   return ids
 }
 
@@ -27,11 +27,20 @@ export function componentsPage(doc: DesignDocument) {
 
 export function createSketchSymbol(doc: DesignDocument, ids: string[], pageId: string, name: string, destination: string, defaultPageName: string) {
   const inPlace = sketchSourceInPlace(doc, ids)
-  const parents = allParents(doc), parent = parents.get(ids[0]) || pageId
+  const parents = allParents(doc), parent = lowestCommonParent(doc, ids, parents, pageId)
   const page = doc.pages.find(item => item.id === pageId)!
   const siblings = doc.nodes[parent]?.children ?? page.children
   const selected = new Set(ids)
-  const sourceId = createMain(doc, siblings.filter(id => selected.has(id)), pageId)
+  const ordered: string[] = []
+  const visit = (list: readonly string[]) => {
+    for (const id of list) {
+      if (selected.has(id)) ordered.push(id)
+      const node = doc.nodes[id]
+      if (node?.children.length) visit(node.children)
+    }
+  }
+  visit(siblings)
+  const sourceId = createMain(doc, ordered, pageId)
   const source = doc.nodes[sourceId]
   source.name = name
 

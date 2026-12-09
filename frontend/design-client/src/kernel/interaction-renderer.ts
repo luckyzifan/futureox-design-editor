@@ -186,8 +186,18 @@ export class InteractionRenderer {
   }
   private layersFit(plan: InteractionPlan, viewZoom: number, dpr: number) {
     if (allowsReducedSampling(viewZoom)) return true
-    const limit = 8_388_608 / Math.max(1, plan.layers.length)
-    return !plan.layers.some(layer => layer.bounds.width * layer.bounds.height * (viewZoom * dpr) ** 2 > limit)
+    const scale = viewZoom * dpr
+    // Track the actual allocation of uneven layers under the original budget.
+    const totalLimit = 8_388_608
+    let total = 0
+    for (const layer of plan.layers) {
+      const w = layer.bounds.width * scale, h = layer.bounds.height * scale
+      const pixels = w * h
+      if (!Number.isFinite(pixels) || w > 8192 || h > 8192) return false
+      total += pixels
+      if (total > totalLimit) return false
+    }
+    return true
   }
   private settledViewport?: { document:DesignDocument; pageId:string; epoch:number;
     view:CanvasCamera; width:number; height:number; dpr:number; profile:KernelOptions['rasterProfile']; backend:BackendPreference }
@@ -684,6 +694,15 @@ export class InteractionRenderer {
       !resident.affine && !resident.tiles.length && this.settledViewportMatches(resident.plan.document, viewport.view)
   }
 
+  private isColdOverviewVectorPose(resident: ResidentInteraction) {
+    const viewport = this.viewport, id = resident.plan.ids[0]
+    return import.meta.env.VITE_DESIGN_COLD_FIRST_MOVED_CAPTURE !== '0' &&
+      this.profile === 'analytic' && this.backend === 'webgpu' &&
+      !!this.sharedClient && !!viewport && viewport.view.zoom < 1 && resident.scale < 2 &&
+      !resident.tiles.length && resident.shortTravelBounds?.has(id) === true && !resident.fixedBounds?.has(id) &&
+      this.usesCanonicalOpticalRelease(resident) && this.settledViewportMatches(resident.plan.document, viewport.view)
+  }
+
   private usesCanonicalOpticalRelease(resident: ResidentInteraction) {
     if (import.meta.env.VITE_DESIGN_CANONICAL_OPTICAL_DAMAGE === '0' || this.profile !== 'analytic' ||
         resident.affine || resident.plan.ids.length !== 1 || !resident.foregroundExclusions?.length) return false
@@ -1065,8 +1084,7 @@ export class InteractionRenderer {
           width:size.width/view.zoom+2*pad,height:size.height/view.zoom+2*pad}
         let plan=this.layerPlanner.plan(props.document,pageId,props.selection,capture,
           {neutralPageGroup:true,scene:props.scene,epoch:props.epoch})
-        if(plan&&!allowsReducedSampling(view.zoom)&&plan.layers.some(layer=>
-          layer.bounds.width*layer.bounds.height*(view.zoom*dpr)**2>8_388_608/Math.max(1,plan!.layers.length)))plan=null
+        if(plan&&!this.layersFit(plan,view.zoom,dpr))plan=null
         cached={viewportRevision:this.viewportRevision,plan};this.neutralPageCandidates.set(idle,cached)
       }
       if(cached.plan){
@@ -1195,7 +1213,10 @@ export class InteractionRenderer {
       r.active = true
       this.liveAuthored = props.document
       const candidate = this.latestPatch?.document === props.document ? this.candidateDocument() : undefined
-      if (!candidate && this.waitForColdInnerShadowPose(r)) return
+      // The exact canvas already covers the authored pose. Defer the native
+      // capture until a valid pointer sample.
+      if (!candidate && (this.waitForColdInnerShadowPose(r) ||
+          props.gestureKind === 'move' && this.isColdOverviewVectorPose(r))) return
       this.renderLive(candidate || props.document)
       return
     }
@@ -1282,7 +1303,11 @@ export class InteractionRenderer {
       if (!r.live && offsets && !this.retainedOffsetsReusable(r, offsets) && r.tiles.length) {
         this.promoteRetained(candidate || props.document); return
       }
-      if (offsets && r.active && settledDocument !== props.document && !needsDensity && !needsViewport) { r.offsets = offsets; return }
+      if (offsets && (r.active || props.active && this.warming && !r.live) && settledDocument !== props.document && !needsDensity && !needsViewport) {
+        r.offsets = offsets
+        if (props.active) r.active = true
+        return
+      }
       const inlineRetired = r.live && this.inlineDisabled && !props.active && !r.active && settledDocument === props.document
       if (!inlineRetired && r.plan.document === props.document && !needsDensity && !needsViewport) {
         // A boolean/dependency capture may adopt the committed document after
@@ -1334,6 +1359,15 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
     const managedBytes = props.document.colorManagement && !this.sharedClient
     let plan = contentGesture || props.clippedBoardHandoff || managedBytes
       ? null : this.layerPlanner.plan(props.document, pageId, props.selection, captureViewport, layerOptions)
+    // Sibling-interval drags keep the camera fixed, so stationary below/above
+    // layers only need a small gutter around the viewport instead of a 128px
+    // pan margin (which otherwise inflates Retina layers past the per-layer cap).
+    if (plan && viewport && plan.layers.some(layer => layer.interval)) {
+      const tightPad = 16 / view.zoom
+      const tightViewport = { x: viewport.x - tightPad, y: viewport.y - tightPad,
+        width: viewport.width + 2 * tightPad, height: viewport.height + 2 * tightPad }
+      plan = this.layerPlanner.plan(props.document, pageId, props.selection, tightViewport, layerOptions)
+    }
     if (plan && !this.layersFit(plan, view.zoom, dpr)) plan = null
     // A zoom-blur center edit is not a transform, so it used to drop the
     // scoped layer plan and compile the whole page. That page preview is the
@@ -1407,7 +1441,10 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
                   this.props?.document === props.document && this.props.active &&
                   !this.endedDocument && !this.liveRunning && !this.livePending) this.renderLive(props.document)
             })
-          } else if (!this.waitForColdInnerShadowPose(this.resident)) this.renderLive(props.document)
+          } else if (!this.waitForColdInnerShadowPose(this.resident) &&
+              !(props.gestureKind === 'move' && this.isColdOverviewVectorPose(this.resident))) {
+            this.renderLive(props.document)
+          }
         } else { this.liveDeferred = true; this.scheduleIdleWarm() }
       } else { this.releaseClient() }
       props.onReady(); this.changed(); return
@@ -1840,6 +1877,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
             resident.shortTravelBounds?.has(resident.plan.ids[0]) === true &&
             !resident.fixedBounds?.has(resident.plan.ids[0])
           const coldInnerShadow = boundedAnalyticLeaf && this.waitForColdInnerShadowPose(resident)
+          const coldOverviewVector = boundedAnalyticLeaf && this.isColdOverviewVectorPose(resident)
           this.liveCapture={resident,generation:token,foreground:foregroundSafe}
           if (resident.foregroundExclusions && foregroundSafe !== resident.foregroundCaptureBounds) {
             resident.captureBounds = undefined; resident.foregroundCaptureBounds = foregroundSafe
@@ -1986,10 +2024,13 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
             const localizedDesktop = !!(this.viewport && this.allowIdleWarm && this.sharedClient &&
               this.profile === 'figmaSubpixel' && resident.plan.ids.every(id => resident.localizedBounds?.has(id) && !resident.fixedBounds?.has(id)))
             const shortTravel = this.profile === 'analytic' && resident.plan.ids.every(id => resident.shortTravelBounds?.has(id))
+            // The cold vector only reserves a short continuation. The
+            // swept bounds and dependency pad still cover the actual move.
             let guard = maskedRotation || bitmapViewport ? pad :
               localizedContentEdit && this.viewport ? pad + Math.max(24 / this.viewport.view.zoom, bounds.width * .05, bounds.height * .05) :
               coldInnerShadow && this.viewport ? pad + 4 / this.viewport.view.zoom :
-              boundedAnalyticLeaf && this.viewport ? pad + Math.max(96 / this.viewport.view.zoom, bounds.width * .05, bounds.height * .05) :
+              boundedAnalyticLeaf && this.viewport ?
+                pad + Math.max((coldOverviewVector ? 72 : 96) / this.viewport.view.zoom, bounds.width * .05, bounds.height * .05) :
               shortTravel && this.viewport ? pad + Math.max(16 / this.viewport.view.zoom, bounds.width * .05, bounds.height * .05) :
               finalForeground ? pad + Math.max(32 / this.viewport!.view.zoom, bounds.width * .05) :
               localizedDesktop ? pad + Math.max(48 / this.viewport!.view.zoom, bounds.width * .05, bounds.height * .05) :
@@ -2005,7 +2046,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
               // A bounded vector can keep its native lease through a larger
               // change of direction at overview zoom. The expanded window
               // must fit the existing queued-gesture surface limit.
-              const travel = pad + 120 / this.viewport.view.zoom
+              const travel = pad + (coldOverviewVector ? 72 : 120) / this.viewport.view.zoom
               const rasterWidth = Math.ceil((bounds.width + travel * 2) * resident.scale) + 1
               const rasterHeight = Math.ceil((bounds.height + travel * 2) * resident.scale) + 1
               if (travel > guard && rasterWidth * rasterHeight <= 524288) guard = travel
@@ -2158,8 +2199,12 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
                 }
               }
               causePhase=2;causeBranch=3
+              // The pointer sample can arrive before React publishes gesture
+              // props. A sequenced input can claim direct preparation for
+              // this exact native capture as soon as it arrives.
               const firstMovedCapture = import.meta.env.VITE_DESIGN_COLD_FIRST_MOVED_CAPTURE !== '0' &&
-                coldInnerShadow && nativeDensity && !!captureViewport && input.sequence > 0 && !resident.held
+                nativeDensity && !!captureViewport && input.sequence > 0 && !resident.held &&
+                (coldInnerShadow || coldOverviewVector)
               const options: KernelOptions = { pageId: resident.plan.pageId, width, height,
                 view:captureCamera,transparent:false,grid:false,...(bitmapViewport||exactInnerShadowGesture(resident)||boundedAnalyticLeaf?{checkerboard:false}:{}),
                 ...(captureViewport?{captureViewport}:{}),

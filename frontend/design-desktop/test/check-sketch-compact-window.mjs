@@ -12,18 +12,20 @@ await withGhentWindow(async ({ page, app, expect, row, canvas, press, shot, came
   const assetsButton = shell.locator('.sketch-asset-switch')
   const mode = name => expect(shell).toHaveAttribute('data-ui-mode', name)
   const measures = []
+  const figmaMinimum = 860
+  const compactFigma = []
 
   const placement = () => app.evaluate(({ BrowserWindow }) => {
     const win = BrowserWindow.getAllWindows()[0]
     return { size: win.getContentSize(), min: win.getMinimumSize()[0] }
   })
-  async function size(width, min) {
-    await expect.poll(placement).toEqual({ size: [width, 660], min })
-    await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([width, 660])
+  async function size(width, min, height = 660) {
+    await expect.poll(placement).toEqual({ size: [width, height], min })
+    await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([width, height])
   }
-  async function resize(width, min) {
-    await app.evaluate(({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0].setContentSize(width, 660), width)
-    await size(width, min)
+  async function resize(width, min, height = 660) {
+    await app.evaluate(({ BrowserWindow }, { width, height }) => BrowserWindow.getAllWindows()[0].setContentSize(width, height), { width, height })
+    await size(width, min, height)
   }
   const selected = () => expect(row(10)).toHaveAttribute('aria-selected', 'true')
   async function hittable(control) {
@@ -43,8 +45,29 @@ await withGhentWindow(async ({ page, app, expect, row, canvas, press, shot, came
   await row(10).click()
   await press('Meta+Alt+Shift+f')
   await mode('figma')
-  await expect.poll(async () => (await placement()).min).toBe(1000)
-  await resize(1120, 1000)
+  await expect.poll(async () => (await placement()).min).toBe(figmaMinimum)
+  const floating = shell.locator('.figma-workspace-tools.floating-toolbar')
+  for (const width of [1000, 901, figmaMinimum]) {
+    await resize(width, figmaMinimum, 640)
+    await expect(floating).toBeVisible()
+    const toolbar = await floating.evaluate(root => {
+      const box = root.getBoundingClientRect()
+      const buttons = [...root.querySelectorAll('.tool-group > button, .tool-popover > button, .figma-toolbelt-mode > button')]
+        .filter(button => button.clientWidth && button.clientHeight && getComputedStyle(button).visibility === 'visible')
+      const hit = buttons.every(button => {
+        const rect = button.getBoundingClientRect()
+        return rect.left >= box.left - 1 && rect.right <= box.right + 1 &&
+          button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
+      })
+      const canvasBottom = root.closest('.canvas-workspace').getBoundingClientRect().bottom
+      return { height: box.height, bottomInset: canvasBottom - box.bottom, count: buttons.length, hit }
+    })
+    compactFigma.push({ width, ...toolbar })
+    const maxHeight = width === 901 ? 96 : 44
+    assert.ok(toolbar.count >= 4 && toolbar.hit && toolbar.height <= maxHeight && toolbar.bottomInset >= 16, JSON.stringify({ width, ...toolbar }))
+    await hittable(shell.getByTestId('figma-help-trigger'))
+  }
+  await resize(1120, figmaMinimum)
   await expect(shell).toHaveAttribute('data-density', 'desk')
   const figmaWidths = await panelWidths()
   await selected()
@@ -88,7 +111,7 @@ await withGhentWindow(async ({ page, app, expect, row, canvas, press, shot, came
   await hittable(switchButton)
   await switchButton.click()
   await mode('figma')
-  await size(1120, 1000)
+  await size(1120, figmaMinimum)
   await selected()
   assert.deepEqual(await panelWidths(), figmaWidths)
   await press('Meta+Alt+s')
@@ -105,6 +128,6 @@ await withGhentWindow(async ({ page, app, expect, row, canvas, press, shot, came
     return [saved.layout, saved.bounds.width, saved.layoutWidths]
   }
   await expect.poll(readLayout).toEqual(['sketch', 800, { sketch: 800, figma: 1120 }])
-  console.log(JSON.stringify({ measures, figmaWidths }))
+  console.log(JSON.stringify({ compactFigma, measures, figmaWidths }))
   console.log('PASS compact Sketch docking, native minimum, clickable toolbar, assets, individual window widths and selection')
 })

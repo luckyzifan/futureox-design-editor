@@ -39,6 +39,12 @@ export type OverlayPosition = {
   y?: number
   padding: number
   background: boolean
+  /** `#rrggbb`. Absent keeps the historical `#0005` scrim. */
+  backgroundColor?: string
+  /** Scrim opacity from 0 to 1. Absent with no color keeps `#0005`. */
+  backgroundOpacity?: number
+  /** Close the top overlay when the backdrop itself is clicked. Absent does not. */
+  closeOnOutsideClick?: boolean
 }
 /** Media command enum; mirrors the kernel's valid_media_action closed set. */
 export type PrototypeMediaAction =
@@ -184,6 +190,53 @@ export function hasSchemaExtras(a: PrototypeAction): boolean {
     a.transitionEasingVar
   )
 }
+const OVERLAY_COLOR = /^#[0-9a-f]{6}$/i
+
+export function overlayBackdropPaint(position: OverlayPosition | undefined): string {
+  if (!position || position.background === false) return 'transparent'
+  if (position.backgroundColor === undefined && position.backgroundOpacity === undefined) return '#0005'
+  const color = position.backgroundColor && OVERLAY_COLOR.test(position.backgroundColor) ? position.backgroundColor : '#000000'
+  const opacity = position.backgroundOpacity === undefined ? 0.333 : Math.max(0, Math.min(1, position.backgroundOpacity))
+  const r = parseInt(color.slice(1, 3), 16)
+  const g = parseInt(color.slice(3, 5), 16)
+  const b = parseInt(color.slice(5, 7), 16)
+  return `rgba(${r}, ${g}, ${b}, ${Math.round(opacity * 1000) / 1000})`
+}
+
+export function overlayPositionHasBackdropExtras(position: OverlayPosition | undefined): boolean {
+  return !!position && (position.backgroundColor !== undefined || position.backgroundOpacity !== undefined || position.closeOnOutsideClick !== undefined)
+}
+
+function actionsHaveBackdropExtras(actions: PrototypeAction[] | undefined): boolean {
+  return !!actions?.some(action => overlayPositionHasBackdropExtras(action.overlayPosition) ||
+    actionsHaveBackdropExtras(action.thenActions) || actionsHaveBackdropExtras(action.elseActions))
+}
+
+/** Sticky scroll and custom overlay scrims need schema 39. */
+export function prototypeNeedsSchema39(doc: DesignDocument): boolean {
+  if (Object.values(doc.nodes).some(node => node.stickyScroll !== undefined)) return true
+  return Object.values(doc.prototype?.interactions || {}).some(events =>
+    events.some(event => actionsHaveBackdropExtras(event.actions) || actionsHaveBackdropExtras(event.endActions)))
+}
+
+export type PrototypeScrollBehavior = 'scroll' | 'fixed' | 'sticky'
+
+export function readPrototypeScrollBehavior(node: { fixedToViewport?: boolean; stickyScroll?: boolean } | undefined): PrototypeScrollBehavior {
+  if (node?.stickyScroll === true) return 'sticky'
+  if (node?.fixedToViewport === true) return 'fixed'
+  return 'scroll'
+}
+
+export function assignPrototypeScrollBehavior(node: DesignNode, behavior: PrototypeScrollBehavior) {
+  if (behavior === 'sticky') {
+    assignFixedToViewport(node, false)
+    node.stickyScroll = true
+    return
+  }
+  delete node.stickyScroll
+  assignFixedToViewport(node, behavior === 'fixed')
+}
+
 /** Easing curves, overlay placement, and schema extras need schema 12 before the kernel will admit them. */
 export function prototypeNeedsSchema12(doc: DesignDocument): boolean {
   const walk = (actions: PrototypeAction[]): boolean => actions.some(action =>

@@ -2,7 +2,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
 import { dispatchEditorShortcut } from './editor-shortcuts'
 import { interfaceLayoutFromShortcut } from './interface-layout'
-import { adjacentLayerFindResult, layerFindResults, layerFindType, locateLayerFindResult, type LayerFindOptions } from './layer-find'
+import { adjacentLayerFindResult, layerFindResults, layerFindType, locateLayerFindResult, replaceLayerFindText, type LayerFindOptions } from './layer-find'
 import { topPerformanceFindDocument } from './layer-find-fixture'
 import { closeLayerFind, layerFindRefocus, layerFindSnapshot } from './layer-find-session'
 import { blank, node, paint, type DesignDocument } from './model'
@@ -169,4 +169,31 @@ test('desktop figma Mod+F opens find and does not edit; browser, sketch, text, a
   expect(layerFindSnapshot()).toBe(0)
   expect(editor.state.doc).toBe(before)
   editor.cancel()
+})
+
+test('replace rewrites every text match in one undo and skips locked copy', () => {
+  const fixture = topPerformanceFindDocument()
+  fixture.doc.nodes[fixture.textId].text = 'Top and Top'
+  fixture.doc.nodes[fixture.textId].textRuns = [{ start: 0, end: 11, color: '#ff00aa' }]
+  fixture.doc.nodes[fixture.otherTextId].locked = true
+  const editor = editorFor(fixture.doc)
+  const pageHits = layerFindResults(fixture.doc, options(fixture.doc, { query: 'Top', textOnly: true }))
+  expect(pageHits.map(hit => hit.id)).toEqual([fixture.textId])
+  const changed = replaceLayerFindText(editor, pageHits, 'Top', 'Best', false, false)
+  expect(changed).toBe(1)
+  expect(editor.state.doc.nodes[fixture.textId].text).toBe('Best and Best')
+  expect(editor.state.doc.nodes[fixture.textId].textRuns?.[0]).toMatchObject({ start: 0, color: '#ff00aa' })
+  expect(editor.state.doc.nodes[fixture.otherTextId].text).toBe('Top Performance')
+  const fileHits = layerFindResults(editor.state.doc, options(fixture.doc, { query: 'Top', scope: 'file', textOnly: true }))
+  expect(fileHits.map(hit => hit.id)).toEqual([fixture.otherTextId])
+  editor.undo()
+  expect(editor.state.doc.nodes[fixture.textId].text).toBe('Top and Top')
+  expect(editor.canUndo).toBe(false)
+  expect(replaceLayerFindText(editor, pageHits, 'Top', 'Best', false, false, 'one')).toBe(1)
+  expect(editor.state.doc.nodes[fixture.textId].text).toBe('Best and Top')
+  editor.undo()
+  const locked = replaceLayerFindText(editor, [{ id: fixture.otherTextId }], 'Top', 'Best', false, false)
+  expect(locked).toBe(0)
+  expect(editor.state.doc.nodes[fixture.otherTextId].text).toBe('Top Performance')
+  expect(editor.canUndo).toBe(false)
 })

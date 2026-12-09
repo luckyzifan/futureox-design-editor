@@ -10,11 +10,12 @@ import {
   sha256,
 } from './exact-prefix-proof-utils'
 import { wideGpuVectors } from './exact-prefix-division-vectors'
+import { pythonCommand } from './lib/resolve-tools'
 const generator = join(repository, 'design-studio/scripts/generate-prefix-vectors.py')
 const oracle = join(repository, 'design-studio/scripts/generate-precision-vectors.py')
 await runProof('forma-prefix-math', [generator, oracle, join(project,'scripts/exact-prefix-division-vectors.ts')], async (proof) => {
   const vectors = join(proof.output, 'vectors')
-  await command('python3', [generator, '--output', vectors])
+  await command(pythonCommand(), [generator, '--output', vectors])
   const fixture = JSON.parse(await readFile(join(vectors, 'helper-vectors.json'), 'utf8'))
   const wide = wideGpuVectors()
   await proof.write('wide-division-vectors.json',wide)

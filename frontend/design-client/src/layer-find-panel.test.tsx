@@ -213,3 +213,49 @@ test('canvas Mod+F opens find and text editing keeps the shortcut', async () => 
   expect(editor.canUndo).toBe(false)
   delete (window as { coreDesktop?: unknown }).coreDesktop
 })
+
+test('replace mode edits the selected text and replace-all covers the current results in one undo', async () => {
+  await renderLayers()
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="搜索图层"]')!.click())
+  const input = document.querySelector<HTMLInputElement>('.layer-find .layer-search input')!
+  const icon = input.parentElement!.querySelector('svg')!
+  expect(icon.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  await typeQuery('Top Performance')
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-find-mode="replace"]')!.click())
+  expect(hits().map(hit => hit.dataset.findType)).toEqual(['text'])
+  await act(async () => button('全部页面').click())
+  expect(hits()).toHaveLength(2)
+  const field = document.querySelector<HTMLInputElement>('[aria-label="替换为"]')!
+  await act(async () => {
+    field.focus()
+    const tracker = (field as HTMLInputElement & { _valueTracker?: { setValue(value: string): void } })._valueTracker
+    tracker?.setValue('')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Best')
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    field.dispatchEvent(new KeyboardEvent('keyup', { key: 'p', bubbles: true }))
+  })
+  expect(field.value).toBe('Best')
+  const before = editor.state.doc
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-find-action="replace-all"]')!.click())
+  expect(editor.state.doc.nodes[ids().pageText.id].text).toBe('Best')
+  expect(editor.state.doc.nodes[ids().other.id].text).toBe('Best')
+  expect(editor.state.doc.nodes[ids().group.id].name).toBe('Top Performance')
+  editor.undo()
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.canUndo).toBe(false)
+})
+
+test('Option+L collapses an expanded frame without a document edit', async () => {
+  await renderLayers()
+  const frame = ids().frame
+  await act(async () => document.querySelector<HTMLButtonElement>(`[aria-label="展开 ${frame.name}"]`)!.click())
+  expect(document.querySelector(`[data-testid="layer-${ids().group.id}"]`)).not.toBeNull()
+  const before = editor.state.doc
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', code: 'KeyL', altKey: true, bubbles: true, cancelable: true }))
+  })
+  expect(document.querySelector(`[data-testid="layer-${ids().group.id}"]`)).toBeNull()
+  expect(document.querySelector(`[data-testid="layer-${frame.id}"]`)).not.toBeNull()
+  expect(editor.state.doc).toBe(before)
+  expect(editor.canUndo).toBe(false)
+})

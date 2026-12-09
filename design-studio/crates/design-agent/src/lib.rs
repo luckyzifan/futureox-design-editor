@@ -469,7 +469,7 @@ async fn hydrate_usage(State(core): State<AgentCore>, Json(req): Json<UsageHydra
 }
 
 async fn ccswitch_handler() -> Json<CcSwitchSnapshot> {
-    Json(ccswitch::load_catalog(&ccswitch::default_db()).snapshot())
+    Json(ccswitch::load_catalog(&ccswitch::default_db()).await.snapshot())
 }
 
 struct ApiError(String);

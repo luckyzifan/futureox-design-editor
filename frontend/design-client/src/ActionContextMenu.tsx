@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { clampContextMenu } from './canvas-menu-model'
+import { useInterfacePreferences } from './interface-preference'
 
 export function ActionContextMenu({ point, label, className, returnFocus, onClose, children }: {
   point: { x: number; y: number }
@@ -10,6 +11,7 @@ export function ActionContextMenu({ point, label, className, returnFocus, onClos
   onClose: () => void
   children: ReactNode
 }) {
+  const { uiMode } = useInterfacePreferences()
   const root = useRef<HTMLDivElement>(null)
   const close = useRef(onClose)
   const restore = useRef(false)
@@ -22,7 +24,7 @@ export function ActionContextMenu({ point, label, className, returnFocus, onClos
     setPosition(clampContextMenu(point, menu.getBoundingClientRect(), {
       width: window.innerWidth, height: window.innerHeight,
     }))
-    const first = menu.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? menu
+    const first = menu.querySelector<HTMLElement>('[role^="menuitem"]:not(:disabled)') ?? menu
     first.focus({ preventScroll: true })
   }, [point.x, point.y])
 
@@ -43,6 +45,7 @@ export function ActionContextMenu({ point, label, className, returnFocus, onClos
   }, [returnFocus])
 
   return createPortal(<div ref={root} role="menu" tabIndex={-1} aria-label={label}
+    data-ui-mode={uiMode}
     className={['canvas-context-menu', className].filter(Boolean).join(' ')}
     style={{ left: position.x, top: position.y }}
     onPointerDown={event => event.stopPropagation()}
@@ -58,7 +61,7 @@ export function ActionContextMenu({ point, label, className, returnFocus, onClos
       if (event.key === 'Tab') { close.current(); return }
       if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return
       event.preventDefault()
-      const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)')]
+      const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)')]
       if (!items.length) return
       const index = items.indexOf(document.activeElement as HTMLElement)
       const step = event.key === 'ArrowDown' ? 1 : -1

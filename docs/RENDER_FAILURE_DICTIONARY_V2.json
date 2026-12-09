@@ -1,7 +1,7 @@
 {
   "version": 2,
   "source": "frontend/design-client/src/kernel/render-failure-telemetry.ts",
-  "sourceSha256": "c1ef660b8801dbd450b234c30afeddcbb4a40aab93d8896abaad23109c3ee1b5",
+  "sourceSha256": "acdd8411c3b215f7acd2b4f6dfa2cd0f1e2f259427f5202b2600a95321ba0a27",
   "categories": {
     "0": "unknown",
     "1": "cancellation",
@@ -622,6 +622,11 @@
       "code": 135,
       "category": 6,
       "exactMessage": "Scene sequence exhausted"
+    },
+    {
+      "code": 147,
+      "category": 3,
+      "exactMessage": "Preparation response exceeds 128 MiB"
     }
   ],
   "otherCodes": {

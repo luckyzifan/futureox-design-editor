@@ -19,8 +19,8 @@ import {
 } from './design-system'
 import { importFileInWorker } from './import-file-worker'
 import { download } from './persistence'
-import type { Interaction, PrototypeAction, PrototypeOverflow } from './prototype'
-import { hasSchemaExtras } from './prototype'
+import type { Interaction, PrototypeAction, PrototypeOverflow, PrototypeScrollBehavior } from './prototype'
+import { assignPrototypeScrollBehavior, hasSchemaExtras, readPrototypeScrollBehavior } from './prototype'
 import { PrototypePlayer } from './PrototypePlayer'
 import { PrototypeFlowsPanel } from './PrototypeFlowsPanel'
 import { addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
@@ -333,6 +333,18 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                       <option value="horizontal">{tr('水平滚动')}</option>
                       <option value="vertical">{tr('垂直滚动')}</option>
                       <option value="both">{tr('双向滚动')}</option>
+                    </select>
+                  </label>}
+                  {selection.length === 1 && outerPrototypeFrame(doc, n.id) && outerPrototypeFrame(doc, n.id) !== n.id && <label className="labeled-select">
+                    {locale === 'en' ? 'Scroll behavior' : '滚动定位'}
+                    <select aria-label={locale === 'en' ? 'Scroll behavior' : '滚动定位'} data-testid="prototype-scroll-behavior" value={readPrototypeScrollBehavior(n)} disabled={n.locked}
+                      onChange={event => {
+                        const behavior = event.target.value as PrototypeScrollBehavior
+                        editor.updateProperties([n.id], layer => { assignPrototypeScrollBehavior(layer, behavior) }, '设置滚动定位行为')
+                      }}>
+                      <option value="scroll">{locale === 'en' ? 'Scroll with parent' : '随内容滚动'}</option>
+                      <option value="fixed">{locale === 'en' ? 'Fixed' : '固定位置'}</option>
+                      <option value="sticky">{locale === 'en' ? 'Sticky' : '吸顶'}</option>
                     </select>
                   </label>}
                   <h3>{interactionsHeading(n.name, locale)}</h3>
@@ -679,12 +691,14 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                     const origin = ev.target.value as NonNullable<
                                       NonNullable<PrototypeAction['overlayPosition']>['origin']
                                     >
+                                    const previous = a.overlayPosition
                                     e.actions[j].overlayPosition = {
+                                      ...previous,
                                       origin,
-                                      x: origin === 'manual' ? (a.overlayPosition?.x ?? 0) : undefined,
-                                      y: origin === 'manual' ? (a.overlayPosition?.y ?? 0) : undefined,
-                                      padding: a.overlayPosition?.padding ?? 24,
-                                      background: a.overlayPosition?.background ?? true,
+                                      x: origin === 'manual' ? (previous?.x ?? 0) : undefined,
+                                      y: origin === 'manual' ? (previous?.y ?? 0) : undefined,
+                                      padding: previous?.padding ?? 24,
+                                      background: previous?.background ?? true,
                                     }
                                   })
                                 }
@@ -747,6 +761,38 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   }
                                 />
                                 {tr('背景遮罩')}
+                              </label>
+                              {(a.overlayPosition?.background ?? true) && <div className="overlay-backdrop-row">
+                                <label>
+                                  {locale === 'en' ? 'Backdrop' : '遮罩色'}
+                                  <input type="color" aria-label={locale === 'en' ? 'Overlay backdrop color' : '浮层遮罩颜色'}
+                                    value={a.overlayPosition?.backgroundColor ?? '#000000'}
+                                    onChange={ev => interaction(i, e => {
+                                      e.actions[j].overlayPosition ??= { origin: 'center', padding: 24, background: true }
+                                      e.actions[j].overlayPosition.backgroundColor = ev.target.value
+                                      if (e.actions[j].overlayPosition.backgroundOpacity === undefined) e.actions[j].overlayPosition.backgroundOpacity = 0.333
+                                    })} />
+                                </label>
+                                <label>
+                                  {locale === 'en' ? 'Opacity %' : '透明度 %'}
+                                  <input type="number" min={0} max={100} step={1} aria-label={locale === 'en' ? 'Overlay backdrop opacity' : '浮层遮罩透明度'}
+                                    value={Math.round((a.overlayPosition?.backgroundOpacity ?? 0.333) * 100)}
+                                    onChange={ev => interaction(i, e => {
+                                      e.actions[j].overlayPosition ??= { origin: 'center', padding: 24, background: true }
+                                      const opacity = Number(ev.target.value) / 100
+                                      e.actions[j].overlayPosition.backgroundOpacity = Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : 0.333
+                                    })} />
+                                </label>
+                              </div>}
+                              <label className="check-row">
+                                <input type="checkbox" aria-label={locale === 'en' ? 'Close when clicking outside' : '点击外部关闭浮层'}
+                                  checked={a.overlayPosition?.closeOnOutsideClick === true}
+                                  onChange={ev => interaction(i, e => {
+                                    e.actions[j].overlayPosition ??= { origin: 'center', padding: 24, background: true }
+                                    if (ev.target.checked) e.actions[j].overlayPosition.closeOnOutsideClick = true
+                                    else delete e.actions[j].overlayPosition.closeOnOutsideClick
+                                  })} />
+                                {locale === 'en' ? 'Close when clicking outside' : '点击外部关闭'}
                               </label>
                             </div>
                           )}

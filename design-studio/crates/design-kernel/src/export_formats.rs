@@ -14,6 +14,20 @@ const COLOR_TAG_ERROR: &str =
     "JPEG/WebP/PDF/TIFF/HEIC can tag sRGB or Display P3. Export PNG for other color spaces.";
 
 pub fn transcode(png: &[u8], format: &str, scale: f64) -> Result<Vec<u8>, String> {
+    transcode_with_quality(png, format, scale, None)
+}
+
+pub fn transcode_with_quality(
+    png: &[u8],
+    format: &str,
+    scale: f64,
+    quality: Option<u8>,
+) -> Result<Vec<u8>, String> {
+    if let Some(q) = quality
+        && !(1..=100).contains(&q)
+    {
+        return Err("Export quality must be between 1 and 100".into());
+    }
     if png.len() > 64 * 1024 * 1024 || !png.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err("Expected bounded PNG input".into());
     }
@@ -76,7 +90,7 @@ pub fn transcode(png: &[u8], format: &str, scale: f64) -> Result<Vec<u8>, String
                         .map(|c| ((u32::from(c) * a + 255 * (255 - a) + 127) / 255) as u8)
                 })
                 .collect();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 100)
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality.unwrap_or(100))
                 .encode(&rgb, w, h, image::ExtendedColorType::Rgb8)
                 .map_err(|e| e.to_string())?;
             bytes = tag_jpeg_srgb(&bytes, &profile)?;
@@ -710,5 +724,26 @@ mod tests {
             tiff::decoder::DecodingResult::U8(samples) => (width, height, samples),
             _ => panic!("TIFF decoder did not return 8-bit samples"),
         }
+    }
+
+    #[test]
+    fn jpeg_quality_controls_compression_and_fails_closed_out_of_range() {
+        let mut png = Vec::new();
+        let mut pixels = Vec::with_capacity(32 * 32 * 4);
+        for y in 0..32u8 {
+            for x in 0..32u8 {
+                pixels.extend_from_slice(&[x.wrapping_mul(7), y.wrapping_mul(11), (x ^ y).wrapping_mul(5), 255]);
+            }
+        }
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&pixels, 32, 32, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let q100 = transcode_with_quality(&png, "jpeg", 1.0, Some(100)).unwrap();
+        let q55 = transcode_with_quality(&png, "jpeg", 1.0, Some(55)).unwrap();
+        assert_eq!(q100, transcode(&png, "jpeg", 1.0).unwrap());
+        assert!(q55.len() < q100.len(), "q55 ({}) < q100 ({})", q55.len(), q100.len());
+        assert!(q55.windows(11).any(|w| w == b"ICC_PROFILE"));
+        assert!(transcode_with_quality(&png, "jpeg", 1.0, Some(0)).is_err());
+        assert!(transcode_with_quality(&png, "jpeg", 1.0, Some(101)).is_err());
     }
 }

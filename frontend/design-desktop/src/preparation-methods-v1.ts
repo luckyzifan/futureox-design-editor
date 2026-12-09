@@ -20,7 +20,8 @@ export const preparationProtocol = {
     { "name": "source_hit", "code": 17, "dispatch": "native", "browser": false, "host": "renderer" },
     { "name": "interaction_pose_damage", "code": 18, "dispatch": "all", "browser": true, "host": "renderer" },
     { "name": "host_fonts_v1", "code": 19, "dispatch": "native", "browser": false, "host": "renderer" },
-    { "name": "reset_interaction_document", "code": 20, "dispatch": "all", "browser": true, "host": "renderer" }
+    { "name": "reset_interaction_document", "code": 20, "dispatch": "all", "browser": true, "host": "renderer" },
+    { "name": "host_platform_fonts_v1", "code": 21, "dispatch": "native", "browser": false, "host": "renderer" }
   ],
   "codecMethods": ["serialize", "serialize_delta", "parse"]
 } as const

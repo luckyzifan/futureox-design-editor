@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { windowsDocumentChildEnvironment } from './document-capacity.mjs'
+import { killProcessTree } from './process-tree.mjs'
 
 const fail = (error, code = error?.code || 'AGENT') => ({
   status: 'error',
@@ -38,7 +39,7 @@ function classifyExit(info, stderr, port) {
   return Object.assign(new Error(`设计助手已退出。${why}`), { code: 'AGENT_EXIT' })
 }
 
-export function createDesignAgentHost({ bin, port = 3927, storePath, configPath, usagePath, fetchImpl = globalThis.fetch, env = windowsDocumentChildEnvironment(process.env), readyTimeoutMs = 8000, pollMs = 40 } = {}) {
+export function createDesignAgentHost({ bin, port = 3927, storePath, configPath, usagePath, fetchImpl = globalThis.fetch, env = windowsDocumentChildEnvironment(process.env), readyTimeoutMs = 8000, pollMs = 40, platform = process.platform, killTree = killProcessTree } = {}) {
   let child = null
   let base = ''
   let starting = null
@@ -56,7 +57,10 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
   }
 
   function stop(proc) {
-    if (proc && proc.exitCode == null && proc.signalCode == null) proc.kill()
+    if (proc && proc.exitCode == null && proc.signalCode == null) {
+      if (platform === 'win32' && Number.isInteger(proc.pid)) void killTree(proc.pid).catch(() => {})
+      proc.kill()
+    }
   }
 
   async function waitUntilReady(read) {
@@ -101,7 +105,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
   async function start() {
     const token = generation
     if (!bin) throw Object.assign(new Error('未找到设计助手程序。请重新构建桌面版。'), { code: 'AGENT_BIN' })
-    const proc = spawn(bin, ['serve', '--bind', `127.0.0.1:${port}`], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const proc = spawn(bin, ['serve', '--bind', `127.0.0.1:${port}`], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
     child = proc
     let stderr = ''
     let spawnError = null
