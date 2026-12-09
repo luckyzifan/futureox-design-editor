@@ -42,7 +42,7 @@ test('CSS copy includes only the selected appearance, corners and stroke with a 
     expect(sketchCssAttributes(editor.state.doc,editor.state.page,[a.id,b.id]).text).toContain('Unused')
   }finally{editor.dispose()}
 })
-test('the CSS command does not change document or history, and is inert in Figma',async()=>{
+test('the CSS command does not change document or history, and also copies in Figma',async()=>{
   const {editor}=setup()
   const writeText=vi.fn()
   vi.stubGlobal('navigator',{clipboard:{writeText}})
@@ -56,6 +56,22 @@ test('the CSS command does not change document or history, and is inert in Figma
     expect(editor.canUndo).toBe(false)
     interfacePreference.set({uiMode:'figma'})
     await dispatchEditorCommand(editor,'sketch-copy-css')
-    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(writeText).toHaveBeenCalledTimes(2)
+    expect(editor.authoredDocument).toBe(before)
   }finally{editor.dispose()}
+})
+test('copied CSS keeps a rotated layer orientation and drops world translation',()=>{
+  const d=blank('Rotated CSS')
+  d.schemaVersion=38
+  const angle=30*Math.PI/180, cos=Math.cos(angle), sin=Math.sin(angle)
+  const rect=node('rectangle',200,120,100,50)
+  rect.fills=[paint('#e11d48')]
+  rect.transform=[cos,sin,-sin,cos,200,120]
+  d.nodes={[rect.id]:rect}
+  d.pages[0].children=[rect.id]
+  const css=sketchCssAttributes(d,d.pages[0].id,[rect.id]).text
+  // Sketch keeps `transform: rotate(30deg)` on the copied appearance; the
+  // authored world placement stays out of the clipboard declaration.
+  expect(css).toContain('transform: rotate(30deg);')
+  expect(css).not.toMatch(/matrix|translate|200px|120px/)
 })

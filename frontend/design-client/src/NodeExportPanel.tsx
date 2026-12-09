@@ -7,6 +7,7 @@ import {
   defaultLayerExportSetting,
   formatLayerExportStem,
   fitSketchExport,
+  nextLayerExportSetting,
   readSketchExportSize,
   setSketchExportSize,
   sketchExportScale,
@@ -24,6 +25,7 @@ import {
   setSketchFrameFillIncludedInExport,
   sketchGroupPngBounds,
   sliceExportTarget,
+  exportPathStem,
   subtreeNeedsExplicitColorEncoding,
   type ExportAffixMode,
   type SketchExportPresetId,
@@ -104,7 +106,12 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
         : undefined
   )
   const vector = hasVectorPreset || !!p3Svg || extendedPreview && node.exportSettings?.some(s=>s.format==='svg')
-  const blocked = busy || (explicit && !selected) || (!!vector && !!colorNotice) || (svgMode!=='none' && !approximate)
+  // Figma's PDF is the vector writer, but extended sRGB components have no
+  // lossless PDF representation; keep that combination fail-closed and say
+  // why instead of failing when the bytes are requested.
+  const figmaVectorBlocked = figmaMode && hasSettings && extendedPreview
+  const blocked = busy || (explicit && !selected) || (!!vector && !!colorNotice) ||
+    (figmaVectorBlocked && hasVectorPreset) || (svgMode!=='none' && !approximate)
   const release=()=>{for(const url of urls.current)URL.revokeObjectURL(url);urls.current=[]}
   useEffect(()=>{mounted.current=true;const manager=owner.current;manager.activate(editor);return()=>{mounted.current=false;manager.dispose();release()}},[editor,node.id])
   useEffect(()=>{setEncoding(explicit?'':'srgb')},[node.id,explicit])
@@ -177,7 +184,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
       // Wide-gamut, HDR and negative channels stay blocked until that choice
       // is made; the working space is not an implicit uint16 conversion.
       const colorOutput=layerExportColorOutput(request.document,node.id,selected)
-      const {exportImage,compatibleSketchSvg,targetBounds,filename}=await import('./export')
+      const {exportImage,compatibleSketchSvg,targetBounds}=await import('./export')
       const bounds=targetBounds(request.document,request.page,target)
       const pngBounds=sketchGroupPngBounds(request.document,target,bounds)
       const batch = settings.map((setting, i) => {
@@ -222,7 +229,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
         if(!request.isCurrent())throw new Error('导出已取消：图层或文档已变化')
         const affixMode = readSketchExportAffixMode(request.document, layer, settingIndex)
         const naming = size.unit === 'x' ? setting : { ...setting, scale: 1 }
-        const name=filename(formatLayerExportStem(layer.name,naming,affixMode))+'.'+(setting.format==='jpeg'?'jpg':setting.format==='pdf-vector'?'pdf':setting.format)
+        const name=exportPathStem(formatLayerExportStem(layer.name,naming,affixMode))+'.'+(setting.format==='jpeg'?'jpg':setting.format==='pdf-vector'?'pdf':setting.format)
         if(save){
           download(name,asset.blob)
           desktopPet.event('export')
@@ -272,7 +279,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
             {en ? 'Slice' : '创建切片'}
           </button>
         )}
-        <button type="button" aria-label={tr('添加图层导出设置')} disabled={busy || (node.exportSettings?.length||0)>=16} onClick={()=>{if(commitPendingEdits(editor))update(s=>s.push(defaultLayerExportSetting()))}}>＋</button>
+        <button type="button" aria-label={tr('添加图层导出设置')} disabled={busy || (node.exportSettings?.length||0)>=16} onClick={()=>{if(commitPendingEdits(editor))update(s=>s.push(nextLayerExportSetting(s)))}}>＋</button>
       </span>
     </div>
     {!figmaMode && node.kind === 'frame' && !node.graphic && (
@@ -366,7 +373,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
           validate={v=>v.length<=80&&!exportSuffixHasForbiddenCharacters(v)}
           onCommit={value=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.suffix=value})}
         />
-        <select aria-label={indexed('导出格式', 'Export format', i)} value={setting.format} onChange={event=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.format=event.target.value as ExportSetting['format']})}>{layerExportFormatOptions(figmaMode, setting.format).map(format => <option key={format} value={format} disabled={format === 'pdf-vector' && (vectorIssues.length > 0 || !!colorNotice)}>{layerExportFormatLabel(format, figmaMode, tr)}</option>)}</select>
+        <select aria-label={indexed('导出格式', 'Export format', i)} value={setting.format} onChange={event=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.format=event.target.value as ExportSetting['format']})}>{layerExportFormatOptions(figmaMode, setting.format).map(format => <option key={format} value={format} disabled={format === 'pdf-vector' && (figmaMode ? extendedPreview : (vectorIssues.length > 0 || !!colorNotice))}>{layerExportFormatLabel(format, figmaMode, tr)}</option>)}</select>
         <button type="button" aria-label={indexed('删除导出设置', 'Remove export setting', i)} onClick={()=>{
           if(commitPendingEdits(editor))update((s,target,doc)=>{
             const idx=s.findIndex(item=>item.id===setting.id)
@@ -431,10 +438,13 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     {node.exportSettings?.some(s=>s.format==='jpeg')&&<p className="muted">{tr('JPEG 使用质量 100，透明区域填充为白色。')}</p>}
     {node.exportSettings?.some(s=>s.format==='webp')&&<p className="muted">{tr('WebP 使用无损编码。')}</p>}
     {colorNotice && <p role="note" className="muted">{colorNotice}</p>}
+    {figmaVectorBlocked && <p role="note" className="muted">{en
+      ? 'Extended sRGB components have no lossless PDF form. Export PNG or SVG, or keep this layer in Sketch.'
+      : '扩展 sRGB 分量无法无损写入 PDF。请导出 PNG 或 SVG，或保留此图层的 Sketch 文件。'}</p>}
     {p3Svg && svgMode==='none' && !colorNotice && <p role="note" className="muted">{en
       ? 'SVG preserves Display P3 values. Use a viewer that supports CSS Color 4.'
       : 'SVG 保留 Display P3 分量。请使用支持 CSS Color 4 的查看器。'}</p>}
-    {hasVectorPreset && !colorNotice && <p className="muted">{locale === 'en'
+    {hasVectorPreset && !colorNotice && !figmaVectorBlocked && <p className="muted">{locale === 'en'
       ? `Vector PDF writes paths, gradients and text outlines as native PDF objects, independent of scale${vectorIssues.length ? `; this layer includes ${vectorIssues.map(issue => tr(issue)).join(', ')}, and falls back to a bitmap PDF` : ''}.`
       : `矢量 PDF 把路径、渐变与文字轮廓写为原生 PDF 对象，与倍率无关${vectorIssues.length?`；当前图层包含${vectorIssues.join('、')}，将回退为位图 PDF`:''}。`}</p>}
     {message&&<p role="status">{present(message)}</p>}

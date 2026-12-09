@@ -130,7 +130,11 @@ function assertAssetBundle(files) {
     if (!item || typeof item.path !== 'string') reject('bundle')
     if (item.status !== 'delivered') continue
     const name = item.path.normalize('NFC').toLowerCase()
-    if (name === 'manifest.json' || item.path.includes('/') || names.has(name)) reject('entries')
+    // Layer names use `/` as a folder separator, so an asset entry may carry
+    // nested relative segments. They were already admitted by decodeName;
+    // re-check them here because the manifest is the authoritative list.
+    const parts = item.path.split('/')
+    if (name === 'manifest.json' || parts.some(part => part === '' || part === '.' || part === '..') || names.has(name)) reject('entries')
     const extension = Object.hasOwn(ASSET_EXPORT_EXTENSIONS, item.format) ? ASSET_EXPORT_EXTENSIONS[item.format] : null
     const data = files.get(item.path)
     if (!extension || !item.path.endsWith('.' + extension) || !data?.length || data.length !== item.bytes ||

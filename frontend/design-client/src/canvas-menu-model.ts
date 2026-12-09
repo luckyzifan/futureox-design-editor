@@ -60,6 +60,7 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     { command:'copy-effects',label:'复制效果',group:'copy-as',disabled:nodes.length!==1||busy },
     { command: 'copy-as-png', label: '复制为 PNG', group: 'copy-as', disabled: busy || editor.interactionActive },
     { command: 'copy-as-svg', label: '复制为 SVG', group: 'copy-as', disabled: busy || editor.interactionActive },
+    { command: 'sketch-copy-css', label: '复制为 CSS', group: 'copy-as', disabled: busy || editor.interactionActive },
     { command: 'bring-to-front', label: '置于顶层', group: 'order', disabled: !mutable },
     { command: 'bring-forward', label: '向上一层', group: 'order', disabled: !mutable },
     { command: 'send-backward', label: '向下一层', group: 'order', disabled: !mutable },
@@ -217,7 +218,7 @@ export function sketchSelectionCommands(editor: Editor) {
  * Plugins are appended after this list. */
 const contextOrder: EditorCommand[] = [
   'copy', 'paste', 'paste-to-replace',
-  'copy-as-svg', 'copy-as-png', 'copy-link', 'copy-properties', 'paste-properties',
+  'copy-as-svg', 'copy-as-png', 'sketch-copy-css', 'copy-link', 'copy-properties', 'paste-properties',
   'bring-to-front', 'bring-forward', 'send-backward', 'send-to-back',
   'group', 'frame-selection', 'ungroup', 'rename', 'convert-section',
   'auto-layout', 'remove-auto-layout', 'suggest-auto-layout',

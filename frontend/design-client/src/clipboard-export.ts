@@ -8,7 +8,6 @@ const active = new WeakMap<Editor, ExportOwner>()
 export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'css') {
   if (!commitExportEdits(editor)) return
   if (!editor.state.selection.length) throw new Error('请选择要复制的图层')
-  if (format === 'png' && editor.state.doc.colorManagement) throw new Error('系统图像剪贴板不能保证 HDR/广色域原始颜色；请使用保留色彩配置的 PNG 导出')
   active.get(editor)?.dispose()
   const owner=new ExportOwner();active.set(editor,owner);owner.activate(editor)
   const request=owner.begin(editor,`clipboard:${format}`)
@@ -16,7 +15,7 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
   try {
     if (format === 'css') {
       const { sketchCssAttributes } = await import('./automation/export')
-      const current = () => request.isCurrent() && interfacePreference.getSnapshot().uiMode === 'sketch'
+      const current = () => request.isCurrent()
       const en = interfacePreference.getSnapshot().locale === 'en'
       if (!current()) return
       const {text,warnings} = sketchCssAttributes(request.document,request.page,[...request.selection])
@@ -34,7 +33,14 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
       return
     }
     const {exportImage}=await import('./export')
-    const asset=await exportImage(request.document,request.page,format,format==='png'?2:1,undefined,request.signal,request.selection.length===1&&request.document.nodes[request.selection[0]].kind==='slice'?sliceExportTarget(request.document,request.selection[0]):{kind:'selection',nodeIds:[...request.selection]})
+    // A managed document keeps its profile on the clipboard PNG (Display P3)
+    // or converts explicitly to sRGB with clip; ⇧⌘C must not be blocked.
+    const management=request.document.colorManagement
+    const wideGamut=!!management&&(management.compositingSpace==='display-p3'||management.documentSpace==='display-p3')
+    const colorOutput=format==='png'&&management
+      ? {space:wideGamut?'display-p3' as const:'srgb' as const,toneMap:'clip' as const}
+      : undefined
+    const asset=await exportImage(request.document,request.page,format,format==='png'?2:1,colorOutput,request.signal,request.selection.length===1&&request.document.nodes[request.selection[0]].kind==='slice'?sliceExportTarget(request.document,request.selection[0]):{kind:'selection',nodeIds:[...request.selection]})
     const payload=format==='svg'?{svg:await asset.blob.text(),text:await asset.blob.text()}:{image:await dataUrl(asset.blob)}
     if(!request.isCurrent()) throw new Error('复制已取消：文档或选区已变化')
     const native=desktopBridge()?.clipboard

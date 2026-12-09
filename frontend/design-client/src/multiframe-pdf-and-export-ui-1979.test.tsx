@@ -15,6 +15,20 @@ import { kernelTranscodeExportPngWithQuality } from './kernel/picking'
 import { blank, node, paint } from './model'
 import * as persistence from './persistence'
 
+// React DOM snapshots input-event feature support at module load; without a
+// window it falls back to the legacy selectionchange polyfill and controlled
+// search inputs never fire onChange. Install jsdom before the imports run.
+const bootstrap = await vi.hoisted(async () => {
+  // @ts-expect-error jsdom is a test-only runtime dependency.
+  const { JSDOM } = await import('jsdom')
+  const dom = new JSDOM('<!doctype html><html><body></body></html>')
+  for (const name of ['window', 'document', 'navigator']) {
+    vi.stubGlobal(name, name === 'window' ? dom.window : (dom.window as unknown as Record<string, unknown>)[name])
+  }
+  return dom
+})
+bootstrap.window.close()
+
 let dom: JSDOM, root: Root, mount: HTMLElement, editor: Editor
 
 beforeEach(() => {
@@ -174,4 +188,27 @@ test('ExportFramesPdfDialog exports checked frames into a downloadable multi-pag
   expect(downloads.length).toBe(1)
   expect(downloads[0].name).toMatch(/\.pdf$/)
   expect(downloads[0].blob.size).toBeGreaterThan(200)
+})
+
+test('ExportFramesPdfDialog filters by frame name and offers page order, drag handles and quality (#2183)', async () => {
+  await act(async () => {
+    root.render(<ExportFramesPdfDialog editor={editor} onClose={() => {}} />)
+  })
+  const rows = () => [...document.querySelectorAll('[role="group"][aria-label="Frames to export"] label')]
+  expect(rows()).toHaveLength(3)
+  const search = document.querySelector<HTMLInputElement>('input[aria-label="Search frames"]')!
+  await act(async () => {
+    search.focus()
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(search, 'slide 2')
+    search.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+  })
+  expect(rows()).toHaveLength(1)
+  expect(rows()[0].textContent).toContain('Slide 2')
+  expect(rows()[0].textContent).toContain('Vector')
+  expect(rows()[0].getAttribute('draggable')).toBe('true')
+  const quality = document.querySelector<HTMLSelectElement>('select[aria-label="PDF image quality"]')!
+  expect([...quality.options].map(option => option.value)).toEqual(['high', 'medium', 'low'])
+  expect(quality.value).toBe('medium')
+  // The checkbox keeps its intrinsic size instead of stretching the row.
+  expect(rows()[0].querySelector<HTMLInputElement>('input[type="checkbox"]')!.style.width).toBe('14px')
 })

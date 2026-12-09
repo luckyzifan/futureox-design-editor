@@ -248,7 +248,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           setStatus(tx('已生成含完整字体的 SVG；宿主可能忽略字体，外部显示仍可能不同。大型文件通过受限 SVG 字体文件通道导入。', 'Generated an SVG with the full fonts. The host may ignore them, and external display can still differ. Large files import through the restricted SVG font channel.'))
           return
         }
-        const result = svgSource(document, page, target, options.scale, options.precision, options.textMode, options.fontMode, options.fontEmbeddingAllowed)
+        const result = svgSource(document, page, target, options.scale, options.precision, options.textMode, options.fontMode, options.fontEmbeddingAllowed, 4 * 1024 * 1024, undefined, target.kind !== 'page')
         if (result.issues.length) throw new Error(`SVG 无法保留这些效果：${result.issues.join('、')}；请选择原生文件或位图导出`)
         const bytes = svgFileBytes(result.source, options.compression)
         const url = URL.createObjectURL(new Blob([new Uint8Array(bytes).buffer], { type: 'image/svg+xml' }))
