@@ -1897,27 +1897,27 @@ fn planeReplace(srcTex:texture_2d<f32>,snapTex:texture_2d<f32>,maskTex:texture_2
  return planeFinish(value);
 }
 @fragment fn fragmentPlanesCopy(@builtin(position) p:vec4<f32>)->PlaneOutputs{
- let q=p.xy;var out:PlaneOutputs;
+ let q=p.xy+u(0).xy;var out:PlaneOutputs;
  out.plane0=planeCopy(sourceA,q);out.plane1=planeCopy(sourceB,q);out.plane2=planeCopy(sourceC,q);out.plane3=planeCopy(sourceD,q);
  return out;
 }
 @fragment fn fragmentPlanesMerge15(@builtin(position) p:vec4<f32>)->PlaneOutputs{
- let q=p.xy;var out:PlaneOutputs;
+ let q=p.xy+u(0).xy;var out:PlaneOutputs;
  out.plane0=planeMerge15(sourceA,planeA0,q);out.plane1=planeMerge15(sourceB,planeA1,q);out.plane2=planeMerge15(sourceC,planeA2,q);out.plane3=planeMerge15(sourceD,planeA3,q);
  return out;
 }
 @fragment fn fragmentPlanesSolidOver(@builtin(position) p:vec4<f32>)->PlaneOutputs{
- let q=p.xy;var out:PlaneOutputs;
+ let q=p.xy+u(0).xy;var out:PlaneOutputs;
  out.plane0=planeSolidOver(sourceA,planeA0,q);out.plane1=planeSolidOver(sourceB,planeA1,q);out.plane2=planeSolidOver(sourceC,planeA2,q);out.plane3=planeSolidOver(sourceD,planeA3,q);
  return out;
 }
 @fragment fn fragmentPlanesCompose3(@builtin(position) p:vec4<f32>)->PlaneOutputs{
- let q=p.xy;var out:PlaneOutputs;
+ let q=p.xy+u(0).xy;var out:PlaneOutputs;
  out.plane0=planeCompose3(sourceA,planeA0,planeB0,q);out.plane1=planeCompose3(sourceB,planeA1,planeB1,q);out.plane2=planeCompose3(sourceC,planeA2,planeB2,q);out.plane3=planeCompose3(sourceD,planeA3,planeB3,q);
  return out;
 }
 @fragment fn fragmentPlanesReplace(@builtin(position) p:vec4<f32>)->PlaneOutputs{
- let q=p.xy;var out:PlaneOutputs;
+ let q=p.xy+u(0).xy;var out:PlaneOutputs;
  out.plane0=planeReplace(sourceA,planeA0,planeB0,q);out.plane1=planeReplace(sourceB,planeA1,planeB1,q);out.plane2=planeReplace(sourceC,planeA2,planeB2,q);out.plane3=planeReplace(sourceD,planeA3,planeB3,q);
  return out;
 }

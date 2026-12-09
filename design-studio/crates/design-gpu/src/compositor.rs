@@ -2741,12 +2741,20 @@ impl Compositor<'_, '_, '_> {
                     layers[i] = filled;
                 }
                 self.frame.release(&[background]);
-                coverage = Some(
+                coverage = Some(if self.plane_fusion() && !scene.float_compositing {
+                    match Self::plane_set(&masks) {
+                        Some(planes) => self.frame.copy_planes(planes, n.rect)?.to_vec(),
+                        None => masks
+                            .iter()
+                            .map(|m| self.copy(*m, n.rect))
+                            .collect::<Result<Vec<_>, _>>()?,
+                    }
+                } else {
                     masks
                         .iter()
                         .map(|m| self.copy(*m, n.rect))
-                        .collect::<Result<Vec<_>, _>>()?,
-                );
+                        .collect::<Result<Vec<_>, _>>()?
+                });
             }
             let visible_fills: Vec<&GpuPaint> =
                 n.fills.iter().filter(|paint| paint.visible).collect();
@@ -2783,9 +2791,13 @@ impl Compositor<'_, '_, '_> {
                 }
             }
             if let Some(mask_id) = mask_id {
-                let empties = (0..4)
-                    .map(|_| self.frame.empty(n.rect))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let empties = if self.plane_fusion() && !scene.float_compositing {
+                    self.frame.empty_planes(n.rect)?.to_vec()
+                } else {
+                    (0..4)
+                        .map(|_| self.frame.empty(n.rect))
+                        .collect::<Result<Vec<_>, _>>()?
+                };
                 let mut mask_targets =
                     self.draw_list(std::slice::from_ref(mask_id), empties, None, depth + 1)?;
                 if self
@@ -2800,7 +2812,7 @@ impl Compositor<'_, '_, '_> {
                         *target = next;
                     }
                 }
-                let content = if self.plane_fusion() && layers.len() == 4 {
+                let content = if self.plane_fusion() && !scene.float_compositing && layers.len() == 4 {
                     if n.passthrough {
                         match Self::plane_set(&layers) {
                             Some(planes) => self.frame.copy_planes(planes, n.rect)?.to_vec(),

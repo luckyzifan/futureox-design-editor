@@ -281,7 +281,9 @@ async fn clipped_fractional_rectangles_batch_with_identical_bytes() {
 /// The layer-assembly classes the fused coherent-plane programs replace: an
 /// in-place clipped frame fill, a plain group, a translucent group (mode 29),
 /// a multiply group (mode 3), a pass-through group (mode 0 copy + mode 28),
-/// general-paint leaves (mode 2) and an empty group (no-op cull).
+/// general-paint leaves (mode 2), a group that carries its own constant fill
+/// (mode 35 inside the layer path), a masked group (content clear + mode-3
+/// combine through the mask) and an empty group (no-op cull).
 fn fused_layer_scene() -> (Value, Value) {
     let mut nodes = serde_json::Map::new();
     let mut roots = Vec::new();
@@ -360,6 +362,38 @@ fn fused_layer_scene() -> (Value, Value) {
         json!({"id":"empty","kind":"group","transform":[1,0,0,1,210,320],
             "width":44.,"height":30.,"children":[]}),
     );
+    // A group with a constant fill and one child: the fill goes through the
+    // fused mode-35 MRT inside the layer path (not the in-place frame branch),
+    // then through the fused merge. A masked group: its content clear plus the
+    // mode-3 combine read the drawn mask targets. The children pushed below
+    // are removed from `roots` afterwards so only their parent renders them
+    // and the mask node is never painted standalone.
+    let base = roots.len();
+    push("maskedmask", {
+        let mut mask = solid("maskedmask", 214., 284., 70., 40., "#ffffff");
+        mask["mask"] = json!(true);
+        mask
+    });
+    push(
+        "maskedchild",
+        solid("maskedchild", 218., 288., 50., 28., "#227799"),
+    );
+    push(
+        "masked",
+        json!({"id":"masked","kind":"group","transform":[1,0,0,1,210,280],
+            "width":100.,"height":60.,"children":["maskedmask","maskedchild"]}),
+    );
+    push("filledchild", solid("filledchild", 220., 360., 40., 20., "#227755"));
+    push(
+        "filled",
+        json!({"id":"filled","kind":"group","transform":[1,0,0,1,210,350],
+            "width":100.,"height":60.,
+            "fills":[{"kind":"solid","color":"#774411","opacity":0.8}],
+            "children":["filledchild"]}),
+    );
+    roots.remove(base);
+    roots.remove(base);
+    roots.remove(base + 1);
     (Value::Object(nodes), Value::Array(roots))
 }
 
@@ -405,58 +439,84 @@ async fn fused_plane_programs_match_the_per_plane_bytes() {
         "fusion must cut draws: {} vs {}",
         fused.draw_calls, old.draw_calls
     );
+    // Secondary evidence only: wall time on a shared, heavily loaded host is
+    // not a stable gate, so report five fused samples and their median.
+    let mut samples = Vec::new();
+    for _ in 0..5 {
+        samples.push(gpu.render(&scene).unwrap().render_ms);
+    }
+    samples.sort_by(f64::total_cmp);
+    println!(
+        "fused layers render_ms samples={samples:?} p50={:.2} (host load dependent)",
+        samples[2]
+    );
 }
 
 #[tokio::test]
 async fn empty_leaf_costs_no_passes() {
     let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
     let opts = options(200, 160);
-    let mut nodes = serde_json::Map::new();
-    let mut roots = Vec::new();
-    nodes.insert(
-        "a".into(),
-        solid("a", 8., 8., 60., 40., "#336699"),
-    );
-    roots.push(json!("a"));
-    for i in 0..4 {
-        let id = format!("empty{i}");
-        nodes.insert(
-            id.clone(),
-            json!({"id":id,"kind":"group","transform":[1,0,0,1,8,60],"width":60.,
-                "height":40.,"children":[]}),
-        );
-        roots.push(json!(id));
-    }
-    nodes.insert(
-        "b".into(),
-        solid("b", 80., 60., 60., 40., "#cc5533"),
-    );
-    roots.push(json!("b"));
-    let mut engine = Engine::new();
-    engine
-        .load_document(&document(nodes.into(), roots.into()))
-        .unwrap();
-    let scene = engine.compile_gpu(&opts).unwrap();
+    let build = |with_empties: bool| {
+        let mut nodes = serde_json::Map::new();
+        let mut roots = Vec::new();
+        nodes.insert("a".into(), solid("a", 8., 8., 60., 40., "#336699"));
+        roots.push(json!("a"));
+        if with_empties {
+            for i in 0..4 {
+                let id = format!("empty{i}");
+                nodes.insert(
+                    id.clone(),
+                    json!({"id":id,"kind":"group","transform":[1,0,0,1,8,60],"width":60.,
+                        "height":40.,"children":[]}),
+                );
+                roots.push(json!(id));
+            }
+        }
+        nodes.insert("b".into(), solid("b", 80., 60., 60., 40., "#cc5533"));
+        roots.push(json!("b"));
+        document(nodes.into(), roots.into())
+    };
+    let render_doc = |gpu: &mut NativeGpu, doc: &str| {
+        let mut engine = Engine::new();
+        engine.load_document(doc).unwrap();
+        let scene = engine.compile_gpu(&opts).unwrap();
+        (
+            gpu.render(&scene).unwrap(),
+            gpu.last_render_passes(),
+            scene.nodes.len(),
+        )
+    };
+    // Negative control: with fusion off the empty groups keep their twelve
+    // passes, which proves the scene really carries them into the compositor.
     gpu.set_plane_fusion(false);
-    let old = gpu.render(&scene).unwrap();
-    let old_passes = gpu.last_render_passes();
-    gpu.set_plane_fusion(true);
-    let culled = gpu.render(&scene).unwrap();
-    let culled_passes = gpu.last_render_passes();
-    println!(
-        "4 empty groups: old passes={old_passes} draws={}; culled passes={culled_passes} draws={}",
-        old.draw_calls, culled.draw_calls,
-    );
-    assert_eq!(differ(&old.rgba, &culled.rgba), 0, "empty leaves changed bytes");
-    // Each empty group still paid a snapshot copy and a replace draw on every
-    // plane: four copies plus four replaces, and at least the four clears.
-    assert_eq!(
-        old.draw_calls - culled.draw_calls,
-        4 * 8,
-        "each empty group must drop its eight draws"
+    let (old_with, old_with_passes, old_nodes) = render_doc(&mut gpu, &build(true));
+    let (old_without, old_without_passes, without_nodes) = render_doc(&mut gpu, &build(false));
+    assert!(
+        old_nodes > without_nodes,
+        "empty groups must survive compilation ({old_nodes} vs {without_nodes} nodes)"
     );
     assert!(
-        old_passes - culled_passes >= 4 * 8,
-        "each empty group must drop at least eight passes"
+        old_with_passes > old_without_passes,
+        "the no-op groups must cost passes on the old path ({} vs {old_without_passes})",
+        old_with_passes
+    );
+    // With fusion on the exact no-op skip must make the groups invisible: the
+    // scene with them renders the same bytes at the same pass and draw counts.
+    gpu.set_plane_fusion(true);
+    let (with, with_passes, _) = render_doc(&mut gpu, &build(true));
+    let (without, without_passes, _) = render_doc(&mut gpu, &build(false));
+    println!(
+        "empty groups: old passes={old_with_passes}; fused with/without passes={with_passes}/{without_passes}; draws={}/{}",
+        with.draw_calls, without.draw_calls,
+    );
+    assert_eq!(differ(&with.rgba, &without.rgba), 0, "empty leaves changed bytes");
+    assert_eq!(differ(&old_with.rgba, &old_without.rgba), 0, "old path bytes");
+    assert_eq!(
+        with_passes, without_passes,
+        "a no-op group must cost no pass once fused"
+    );
+    assert_eq!(
+        with.draw_calls, without.draw_calls,
+        "a no-op group must cost no draw once fused"
     );
 }

@@ -3176,6 +3176,19 @@ impl<'a> Frame<'a> {
         {
             return Err("GPU texture feedback loop".into());
         }
+        // The fused fragments carry the byte path's terminal rounding, which
+        // only matches the single-plane pipelines on byte surfaces.
+        let byte = |set: &[Surface; 4]| {
+            set.iter()
+                .all(|s| self.textures.get(s.id).is_some_and(|t| !t.floating))
+        };
+        if !byte(primary)
+            || !byte(&targets)
+            || secondary.is_some_and(|s| !byte(s))
+            || tertiary.is_some_and(|s| !byte(s))
+        {
+            return Err("Fused sample planes require byte surfaces".into());
+        }
         let pipeline = self.gpu.plane_program(program)?;
         u[240] = f32::from(self.floating);
         u[253] = f32::from(self.software_raster);
