@@ -55,6 +55,29 @@
 }
 .prototype-player[data-sketch-preview] header select { width: auto; max-width: 175px; }
 .prototype-player[data-sketch-preview] header { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.prototype-sketch-backdrop { padding: 20px; }
+.prototype-sketch-backdrop .prototype-player[data-sketch-preview] {
+  max-width: calc(100vw - 40px);
+  max-height: calc(100vh - 40px);
+  padding: 0;
+  background: #ececee;
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.prototype-sketch-backdrop .prototype-player[data-sketch-preview] > header {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 8px 12px;
+  background: #f6f6f7;
+  border-bottom: 1px solid #e2e2e6;
+}
+.prototype-sketch-backdrop .prototype-player[data-sketch-preview] > .prototype-frame-stage {
+  margin: 12px;
+}
 .sketch-start-point { display: flex; align-items: center; gap: 4px; }
 .sketch-start-point button { display: flex; align-items: center; gap: 6px; min-height: 26px; }
 .sketch-start-point button:first-child { min-width: 0; flex: 1; justify-content: start; }
