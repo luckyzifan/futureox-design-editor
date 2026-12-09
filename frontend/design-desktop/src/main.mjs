@@ -812,9 +812,22 @@ function publicDirectory(entry, directory) {
     displayName: path.basename(directory.path), directoryHandle: entry?.handle,
     requiresReselection: !entry }
 }
-// Workspace IDs are logical identities; native paths never cross this API.
+// These identities mirror the Rust trust boundary exactly: document ids are
+// UUIDs, mutation ids are short ASCII tokens, and font ids are 64 hex chars.
+// A wider IPC contract only defers the rejection to an opaque backend error.
+const WORKSPACE_ID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
+const MUTATION_ID = /^[A-Za-z0-9_-]{1,128}$/
+const FONT_ID = /^[0-9a-fA-F]{64}$/
 function workspaceIdentity(value) {
-  if (typeof value !== 'string' || !value || value.length > 256 || /[\x00-\x1f]/.test(value)) throw new Error('Invalid workspace identity')
+  if (typeof value !== 'string' || !WORKSPACE_ID.test(value)) throw new Error('Invalid workspace identity')
+  return value
+}
+function mutationIdentity(value) {
+  if (typeof value !== 'string' || !MUTATION_ID.test(value)) throw new Error('Invalid mutation identity')
+  return value
+}
+function fontIdentity(value) {
+  if (typeof value !== 'string' || !FONT_ID.test(value)) throw new Error('Invalid font identity')
   return value
 }
 function workspaceRevision(value, nullable = false) {
@@ -938,20 +951,20 @@ async function requestDocumentWrite(method, { documentJson, documentDeflate }, p
 }
 register('workspace-commit', async (value) => {
   const r = record(value, ['documentJson', 'documentDeflate', 'expectedRevision', 'mutationId'])
-  workspaceRevision(r.expectedRevision, true); workspaceIdentity(r.mutationId)
+  workspaceRevision(r.expectedRevision, true); mutationIdentity(r.mutationId)
   return workspacePublic(await requestDocumentWrite('workspace.commit', r, {
     expectedRevision: r.expectedRevision, mutationId: r.mutationId,
   }))
 })
 register('workspace-commit-delta', async (value) => {
   const r = record(value, ['id', 'expectedRevision', 'mutationId', 'delta'])
-  workspaceIdentity(r.id); workspaceRevision(r.expectedRevision); workspaceIdentity(r.mutationId)
+  workspaceIdentity(r.id); workspaceRevision(r.expectedRevision); mutationIdentity(r.mutationId)
   assertDocumentSerialization(r.delta, 256 * 1024)
   return workspacePublic(await backend.request('workspace.commitDelta', r))
 })
 register('workspace-trash', async (value) => {
   const r = record(value, ['id', 'expectedRevision', 'mutationId', 'deleted'])
-  workspaceIdentity(r.id); workspaceIdentity(r.mutationId); workspaceRevision(r.expectedRevision)
+  workspaceIdentity(r.id); mutationIdentity(r.mutationId); workspaceRevision(r.expectedRevision)
   if (r.deleted !== undefined && typeof r.deleted !== 'boolean') throw new Error('Invalid trash state')
   return workspacePublic(await backend.request('workspace.trash', r))
 })
@@ -963,7 +976,7 @@ register('workspace-revisions', async (value) => {
 }, false)
 register('workspace-restore', async (value) => {
   const r = record(value, ['id', 'revision', 'expectedRevision', 'mutationId'])
-  workspaceIdentity(r.id); workspaceIdentity(r.mutationId); workspaceRevision(r.revision); workspaceRevision(r.expectedRevision)
+  workspaceIdentity(r.id); mutationIdentity(r.mutationId); workspaceRevision(r.revision); workspaceRevision(r.expectedRevision)
   return workspacePublic(await backend.request('workspace.restore', r))
 })
 register('workspace-reveal', async (value) => {
@@ -987,7 +1000,7 @@ register('fonts-list', async (value) => {
   return { status: 'ok', ...await fontListing }
 }, false)
 register('fonts-read', async (value) => {
-  const r = record(value, ['id']); workspaceIdentity(r.id)
+  const r = record(value, ['id']); fontIdentity(r.id)
   try { return { status: 'ok', ...await backend.request('fonts.read', r) } }
   catch (error) { if (['FONT_CHANGED', 'FONT_NOT_FOUND'].includes(error.code)) fontListing = undefined; throw error }
 }, false)

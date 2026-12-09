@@ -189,9 +189,18 @@ fn parse_schema(data: &[u8]) -> Result<Vec<TypeDef>, Error> {
             .ok_or_else(|| Error::Malformed("FIG schema total field count exceeds limit".into()))?;
         let mut fields = Vec::with_capacity(field_count.min(256));
         for _ in 0..field_count {
+            let name = r.string()?;
+            let type_id = r.int()?;
+            // Reject out-of-range schema ids while parsing. Negative ids name
+            // kiwi builtins; non-negative ids must fit this file's type table.
+            // Converting an arbitrary positive i64 to usize at lookup would
+            // truncate on wasm32 and resolve a different TypeDef.
+            if type_id >= 0 && (type_id as u64) >= count as u64 {
+                return Err(Error::Malformed("FIG schema type id out of range".into()));
+            }
             fields.push(FieldDef {
-                name: r.string()?,
-                type_id: r.int()?,
+                name,
+                type_id,
                 array: r.byte()? != 0,
                 ordinal: r.uint()?,
             });
@@ -334,10 +343,10 @@ fn decode_array(
         r.p = end;
         return Ok(Value::Array(items));
     }
-    let message = type_id >= 0
-        && types
-            .get(type_id as usize)
-            .is_some_and(|ty| ty.kind != 0 && ty.kind != 1);
+    let message = usize::try_from(type_id)
+        .ok()
+        .and_then(|index| types.get(index))
+        .is_some_and(|ty| ty.kind != 0 && ty.kind != 1);
     let mut items = Vec::with_capacity(count.min(1 << 20));
     for _ in 0..count {
         if !message {
@@ -604,8 +613,9 @@ fn encode_value(
         }
         return Ok(());
     }
-    let ty = types
-        .get(type_id as usize)
+    let ty = usize::try_from(type_id)
+        .ok()
+        .and_then(|index| types.get(index))
         .ok_or_else(|| Error::Malformed(format!("type {type_id} out of range")))?;
     if strict_fields && ty.kind != 0 {
         let fields = v.as_object().ok_or_else(|| Error::Malformed(format!("expected {}", ty.name)))?;
@@ -8631,6 +8641,42 @@ mod tests {
                 matches!(err, Error::Malformed(_)),
                 "expected Malformed for huge field count, got {err:?}"
             );
+        }
+
+        #[test]
+        fn issue_r13_schema_type_id_never_truncates_on_32_bit() {
+            fn varint(mut value: u64, out: &mut Vec<u8>) {
+                loop {
+                    let mut byte = (value & 0x7f) as u8;
+                    value >>= 7;
+                    if value != 0 { byte |= 0x80 }
+                    out.push(byte);
+                    if value == 0 { break }
+                }
+            }
+            // One STRUCT type with one field; the field type is a zigzag varint.
+            fn schema_with_encoded_type(encoded: u64) -> Vec<u8> {
+                let mut bytes = vec![1u8, b'A', 0, 1];
+                varint(1, &mut bytes);
+                bytes.extend_from_slice(b"x\0");
+                varint(encoded, &mut bytes);
+                bytes.push(0);
+                varint(1, &mut bytes);
+                bytes
+            }
+            let valid = parse_schema(&schema_with_encoded_type(0));
+            assert!(valid.is_ok(), "valid schema rejected: {valid:?}");
+            // 9 decodes to -5, a kiwi builtin (float), which must stay legal.
+            let builtin = parse_schema(&schema_with_encoded_type(9));
+            assert!(builtin.is_ok(), "builtin schema rejected: {builtin:?}");
+            for encoded in [2, (u64::from(u32::MAX) + 4) << 1] {
+                let err = parse_schema(&schema_with_encoded_type(encoded))
+                    .expect_err("out-of-range schema type id must fail closed");
+                assert!(
+                    matches!(err, Error::Malformed(_)),
+                    "expected Malformed for encoded type id {encoded}, got {err:?}"
+                );
+            }
         }
 
         #[test]

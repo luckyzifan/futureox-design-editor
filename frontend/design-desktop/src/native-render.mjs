@@ -20,6 +20,11 @@ import { DEFAULT_NATIVE_RENDER_TIMEOUT_MS } from './gpu-preference.mjs'
 
 export const NATIVE_RENDER_MAX_PENDING = 8
 export const NATIVE_RENDER_MAX_PENDING_BYTES = 96 * 1024 * 1024
+// A JSON-mode frame inlines base64 pixels: the maximum RGBA payload (48 MiB)
+// encodes to exactly 64 MiB before the JSON wrapper, leaving no room under
+// MAX_FRAME_BYTES. Keep the request cap unchanged and allow bounded reply
+// metadata headroom instead of tearing the child down on a legal frame.
+export const NATIVE_RENDER_RESPONSE_BYTES = MAX_FRAME_BYTES + 2 * 1024 * 1024
 
 let warnedFrameTransport = false
 
@@ -149,7 +154,7 @@ export class NativeRenderProcess {
       const newline = chunk.indexOf(10, offset)
       const end = newline < 0 ? chunk.length : newline
       const part = chunk.subarray(offset, end)
-      if (this.bufferBytes + part.length > MAX_FRAME_BYTES) {
+      if (this.bufferBytes + part.length > NATIVE_RENDER_RESPONSE_BYTES) {
         void this.stop(new Error('Native render response exceeded limit')); return
       }
       this.parts.push(part); this.bufferBytes += part.length
@@ -199,8 +204,16 @@ export class NativeRenderProcess {
     const command = this.protocol === 'frb1' ? { ...msg, session: this.sessionId, id } : msg
     const frame = JSON.stringify(command) + '\n'
     const bytes = Buffer.byteLength(frame)
-    if (bytes - 1 > MAX_FRAME_BYTES || this.pendingBytes + bytes > NATIVE_RENDER_MAX_PENDING_BYTES)
-      return Promise.reject(new Error('Native render request byte budget exceeded'))
+    if (bytes - 1 > MAX_FRAME_BYTES)
+      return Promise.reject(Object.assign(
+        new Error('Native render request exceeds the 64 MiB bridge limit; large documents stay on the WASM renderer'),
+        { code: 'NATIVE_RENDER_TOO_LARGE' },
+      ))
+    if (this.pendingBytes + bytes > NATIVE_RENDER_MAX_PENDING_BYTES)
+      return Promise.reject(Object.assign(
+        new Error('Native render request byte budget exceeded'),
+        { code: 'NATIVE_RENDER_BUSY' },
+      ))
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { void this.stop(new Error('Native render timed out')) }, this.timeoutMs)
       this.pendingBytes += bytes
