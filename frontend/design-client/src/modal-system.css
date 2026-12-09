@@ -2,7 +2,10 @@
    Applies consistent human-first hierarchy, compact controls, and clean spacing
    across all Electron and shared editor dialogs, including body-portaled modals. */
 
-body:has(.editor-shell[data-ui-mode="figma"]) :is(
+/* The shell mirrors data-ui-mode / data-window-controls / data-color-picking
+   onto <body> (useBodyWorkspaceState), so these rules stay attribute-local
+   instead of re-resolving document-wide body:has(...) on every recalc. */
+body[data-ui-mode="figma"] :is(
   .modal-backdrop,
   .settings-backdrop,
   .feature-backdrop,
@@ -26,7 +29,7 @@ body:has(.editor-shell[data-ui-mode="figma"]) :is(
   --workspace-shadow: 0 12px 32px rgba(15, 23, 42, 0.14), 0 1px 3px rgba(15, 23, 42, 0.08);
 }
 
-:root:not([data-sketch-appearance=dark]) body:has(.editor-shell[data-ui-mode="sketch"]) :is(
+:root:not([data-sketch-appearance=dark]) body[data-ui-mode="sketch"] :is(
   .modal-backdrop,
   .settings-backdrop,
   .feature-backdrop,
@@ -103,7 +106,7 @@ body:has(.editor-shell[data-ui-mode="figma"]) :is(
   -webkit-app-region: drag;
 }
 
-body:has(.editor-shell[data-window-controls="inset"]) :is(.modal-backdrop, .settings-backdrop, .feature-backdrop) {
+body[data-window-controls="inset"] :is(.modal-backdrop, .settings-backdrop, .feature-backdrop) {
   padding-top: 42px;
 }
 
