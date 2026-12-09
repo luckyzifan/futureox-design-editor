@@ -78,6 +78,24 @@ prints each excluded suite (or single excluded case) with its measured reason in
 
 The smoke test starts with its own hidden window and the normal Chromium sandbox. It opens a new design from Home, waits for a completed WASM-backed CPU canvas frame, checks the preload API and Rust health, and prints the frame result. The test wrapper removes the isolated profile and screenshot when it exits. Host unit tests exercise the package's Node paths. Run packaged GUI and GPU checks separately. [Local test commands](../../testing/README.md) · Package acceptance
 
+### Renderer heap ceiling
+
+Windows launches derive a V8 `--max-old-space-size` ceiling from the startup
+memory sample (one third of the available physical memory, clamped to
+1024–4096 MiB) and pass it to Chromium through `js-flags`. Other platforms keep
+their previous launch unchanged unless the host sets the ceiling explicitly:
+
+```sh
+CORE_RENDERER_MAX_OLD_SPACE_MB=2048 npm start
+```
+
+The host-only setting accepts `auto` or a decimal integer from 512 through 8192
+MiB and fails closed on anything else. Documents, renderer settings and MCP
+cannot change it. An unset value keeps the Windows default derived above and
+adds no switch elsewhere. If the renderer still reaches its limit, Chromium
+reports an `oom` exit and the host offers one explicit reload instead of
+leaving a half-cleared window.
+
 ### Optional GPU working-set ceiling
 
 For an existing build, launch from the repository's `frontend/design-desktop` directory:

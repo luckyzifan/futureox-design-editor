@@ -64,6 +64,7 @@ import { planLegacyUserDataMigration, runLegacyUserDataMigration } from './legac
 import { renderCheckConfig, renderCheckHandler } from './render-check.mjs'
 import { WorkspaceRoots, workspaceRootError } from './workspace-roots.mjs'
 import { selectGpuWorkingBudgetMiB } from './gpu-working-budget.mjs'
+import { rendererJsFlags, selectRendererMaxOldSpaceMb } from './renderer-memory-policy.mjs'
 import {
   applyWindowsShaderCacheFeatures,
   gpuPreferenceSwitches,
@@ -98,6 +99,8 @@ const cpuOnly = process.argv.includes('--core-cpu-only') || smoke
 if (smoke && process.platform === 'darwin') app.setActivationPolicy('accessory')
 const gpuWorkingBudgetMiB = selectGpuWorkingBudgetMiB(process.env.CORE_GPU_WORKING_BUDGET_MIB,
   { platform: process.platform, arch: process.arch, ...STARTUP_MEMORY })
+const rendererMaxOldSpaceMb = selectRendererMaxOldSpaceMb(process.env.CORE_RENDERER_MAX_OLD_SPACE_MB,
+  { platform: process.platform, ...STARTUP_MEMORY })
 const guiTest = process.argv.includes('--desktop-gui-test')
 // Manual/native UI validation uses its own catalog/recovery without running
 // the scripted GUI test menu or touching a developer's regular profile.
@@ -132,6 +135,10 @@ if (cpuOnly) {
   for (const name of gpuPreferenceSwitches(gpuPreference)) app.commandLine.appendSwitch(name)
 }
 applyWindowsShaderCacheFeatures(app.commandLine, process.env.CORE_GPU_SHADER_CACHE_LIMITS, { platform: process.platform, cpuOnly })
+// Host-owned V8 heap ceiling. Unset on non-Windows keeps the previous launch
+// byte-identical; invalid values fail closed above.
+const rendererFlags = rendererJsFlags(rendererMaxOldSpaceMb)
+if (rendererFlags.length) app.commandLine.appendSwitch('js-flags', rendererFlags.join(' '))
 const applicationName = app.isPackaged ? app.getName() : desktopProductName(process.platform)
 app.setName(applicationName)
 // Windows taskbar identity. It is set before any window exists so the first
@@ -1773,11 +1780,25 @@ async function buildWindow() {
       void automationBridge.close()
     }
   })
-  window.webContents.on('render-process-gone', () => {
+  let oomRecoveryPrompted = false
+  window.webContents.on('render-process-gone', (_event, details) => {
     prototypeWindow.close()
     void automationBridge.close()
     pluginStorage.clear()
     dirty = true
+    // OOM used to leave a half-cleared window with a dead canvas. Offer one
+    // explicit reload instead of silently keeping it; other crash reasons keep
+    // their existing behavior.
+    if (details.reason !== 'oom' || oomRecoveryPrompted || quitRequested || permitClose ||
+        smoke || inactiveAcceptance || renderCheck) return
+    oomRecoveryPrompted = true
+    const text = desktopText[interfaceLocale]
+    const choice = dialog.showMessageBoxSync(window, {
+      type: 'warning', buttons: [text.reload, text.closeWindow], defaultId: 0, cancelId: 1, noLink: true,
+      message: text.rendererOutOfMemoryMessage, detail: text.rendererOutOfMemoryDetail,
+      title: text.rendererOutOfMemoryTitle,
+    })
+    if (choice === 0) window.webContents.reload()
   })
   window.once('ready-to-show', () => {
     if (smoke || inactiveAcceptance) return

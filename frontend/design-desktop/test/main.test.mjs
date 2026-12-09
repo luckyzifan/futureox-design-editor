@@ -54,6 +54,11 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   })
   const app = new EventEmitter()
   Object.assign(app, {
+    commandLine: {
+      switches: [],
+      appendSwitch(name, value) { this.switches.push([name, value]) },
+      getSwitchValue() { return '' },
+    },
     setName() {},
     setAppUserModelId() {},
     enableSandbox() {},
