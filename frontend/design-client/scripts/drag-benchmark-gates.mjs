@@ -268,7 +268,7 @@ const PLAYBOOK = Object.freeze({
   'cross-parent': Object.freeze({
     document: 'same density as single; the first mark is a direct child of frame 0',
     selection: 'the first mark; view fits all frames',
-    interaction: '3 rounds × 24 pointer steps dragging mark center to frame 1 center and back',
+    interaction: '3 rounds × 24 pointer steps with the placement modifier held, from mark center to frame 1 center and back',
     postcondition: 'drop into frame 1 reparents the mark, drop back over frame 0 reparents it home; selection preserved',
   }),
   'resize': Object.freeze({

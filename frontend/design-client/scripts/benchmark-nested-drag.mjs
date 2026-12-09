@@ -164,6 +164,7 @@ try {
     : plan.grab === 'resize-handle-2' ? await page.getByTestId('resize-2').boundingBox()
     : await page.getByTestId('canvas-selection-outline').boundingBox()
   const rows = []
+  const placementKey = plan.postcondition === 'reparent-chain' ? (process.platform === 'darwin' ? 'Meta' : 'Control') : null
   for (const round of plan.rounds) {
     const box = await grabTargetBox()
     assert.ok(box?.width > plan.minGrabPx && box.height > plan.minGrabPx, 'Gesture target is not visible')
@@ -204,9 +205,11 @@ try {
     if (plan.modifierKey) await page.keyboard.down(plan.modifierKey)
     if (plan.holdKey) await page.keyboard.down(plan.holdKey)
     await page.mouse.down()
+    if (placementKey) await page.keyboard.down(placementKey)
     for (let i = 1; i <= plan.steps; i++) await page.mouse.move(gx + moveX * i / plan.steps, gy + moveY * i / plan.steps)
     const released = performance.now()
     await page.mouse.up()
+    if (placementKey) await page.keyboard.up(placementKey)
     if (plan.modifierKey) await page.keyboard.up(plan.modifierKey)
     if (plan.holdKey) await page.keyboard.up(plan.holdKey)
     const probe = await page.evaluate(() => window.endProbe())
@@ -228,7 +231,7 @@ try {
     } else if (plan.postcondition === 'reparent-chain') {
       assert.deepEqual(after.selection, [target])
       assert.ok(moveX > 0 ? after.chain.includes(frameIds[1]) : after.chain.includes(frameIds[0]),
-        `Drop did not land in the expected frame: ${after.chain.join(' < ')}`)
+        `Cross-frame drop failed in round ${rows.length + 1}: ${after.chain.join(' < ')}`)
     } else if (plan.postcondition === 'layout-exit') {
       const exited = !after.chain.includes(layoutFrameId) || after.absolute
       assert.equal(exited, moveX < 0,
