@@ -33,12 +33,29 @@ function measurePanelViewport() {
 /** Document-independent shell preferences: never change editor history or input drafts. */
 export function useAdaptivePanels(macDesktop = false) {
   const preferences = useInterfacePreferences()
-  const { dark } = useSketchAppearance()
+  const { sketchDark, figmaDark } = useSketchAppearance()
   useLayoutEffect(() => {
     const root = document.documentElement
-    if (dark) root.setAttribute('data-sketch-appearance', 'dark')
-    return () => { root.removeAttribute('data-sketch-appearance') }
-  }, [dark])
+    if (sketchDark) root.setAttribute('data-sketch-appearance', 'dark')
+    else root.removeAttribute('data-sketch-appearance')
+    if (figmaDark) root.setAttribute('data-figma-appearance', 'dark')
+    else root.removeAttribute('data-figma-appearance')
+    return () => {
+      root.removeAttribute('data-sketch-appearance')
+      root.removeAttribute('data-figma-appearance')
+    }
+  }, [sketchDark, figmaDark])
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    const scale = preferences.interfaceScale ?? 1
+    root.style.setProperty('--workspace-ui-scale', String(scale))
+    if (scale !== 1) root.setAttribute('data-interface-scale', String(scale))
+    else root.removeAttribute('data-interface-scale')
+    return () => {
+      root.style.removeProperty('--workspace-ui-scale')
+      root.removeAttribute('data-interface-scale')
+    }
+  }, [preferences.interfaceScale])
   const [viewport, setViewport] = useState(measurePanelViewport)
   const { density, canDockSketch } = viewport
   const dockedSketch = density === 'narrow' && macDesktop && canDockSketch && preferences.uiMode === 'sketch'
@@ -124,7 +141,7 @@ export function InterfaceSettings() {
   return <div className="interface-settings settings-card"><h3>{text.interface}</h3>
     <label>{text.language}<select value={preferences.locale} onChange={event => interfacePreference.set({ locale: event.target.value === 'en' ? 'en' : 'zh-CN' })}><option value="zh-CN">简体中文</option><option value="en">English</option></select></label>
     <p className="settings-help">{text.languageHelp}</p>
-    {preferences.uiMode === 'sketch' && (['sketchAppearance','sketchCanvas'] as const).map(setting => {
+    {(['sketchAppearance', ...(preferences.uiMode === 'sketch' ? ['sketchCanvas'] as const : [])] as const).map(setting => {
       const ui = setting === 'sketchAppearance', en = preferences.locale === 'en'
       const name = ui ? (en ? 'Appearance' : '外观') : (en ? 'Canvas' : '画布')
       return <label key={setting}>{name}
@@ -136,6 +153,19 @@ export function InterfaceSettings() {
         </select>
       </label>
     })}
+    <label>
+      {preferences.locale === 'en' ? 'Interface scale' : '界面缩放'}
+      <select
+        data-testid="interface-scale-select"
+        aria-label={preferences.locale === 'en' ? 'Interface scale' : '界面缩放'}
+        value={String(preferences.interfaceScale ?? 1)}
+        onChange={event => interfacePreference.set({ interfaceScale: Number(event.target.value) })}
+      >
+        {[0.75, 0.9, 1, 1.1, 1.25, 1.5].map(scale => (
+          <option key={scale} value={String(scale)}>{Math.round(scale * 100)}%</option>
+        ))}
+      </select>
+    </label>
     <label className="settings-toggle"><input type="checkbox" checked={preferences.reducedMotion} onChange={event => interfacePreference.set({ reducedMotion: event.target.checked })} /><span>{text.motion}</span></label>
     <p className="settings-help">{text.motionHelp}</p>
     <label className="settings-toggle"><input type="checkbox" checked={preferences.rememberViewport} onChange={event => interfacePreference.set({ rememberViewport: event.target.checked })} /><span>{text.rememberViewport}</span></label>

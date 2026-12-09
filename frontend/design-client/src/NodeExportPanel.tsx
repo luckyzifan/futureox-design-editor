@@ -195,7 +195,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
       if (remaining < 0) throw new Error('批量导出总尺寸超过 6400 万像素，请拆分设置')
       const next:Preview[]=[]
       for (const [settingIndex, {setting, size, scale, pixels}] of batch.entries()) {
-        const format=(setting.format==='jpg'?'jpeg':setting.format) as 'png'|'svg'|'jpeg'|'webp'|'pdf'|'pdf-vector'|'tiff'|'heic'
+        const format=(setting.format==='jpg'?'jpeg':setting.format) as 'png'|'svg'|'jpeg'|'webp'|'avif'|'pdf'|'pdf-vector'|'tiff'|'heic'
         const { document: source } = request
         const layer = source.nodes[node.id]
         let document = source

@@ -19,8 +19,8 @@ import {
 } from './design-system'
 import { importFileInWorker } from './import-file-worker'
 import { download } from './persistence'
-import type { Interaction, PrototypeAction, PrototypeOverflow, PrototypeScrollBehavior } from './prototype'
-import { assignPrototypeScrollBehavior, hasSchemaExtras, readPrototypeScrollBehavior } from './prototype'
+import type { Interaction, PrototypeAction, PrototypeEasing, PrototypeOverflow, PrototypeScrollBehavior, SpringPreset } from './prototype'
+import { assignPrototypeScrollBehavior, hasSchemaExtras, parseBezierEasing, readPrototypeScrollBehavior, SPRING_PRESETS } from './prototype'
 import { PrototypePlayer } from './PrototypePlayer'
 import { PrototypeFlowsPanel } from './PrototypeFlowsPanel'
 import { addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
@@ -533,21 +533,54 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         <div className="feature-row" key={j}>
                           <select
                             aria-label={tr('交互动作')}
-                            value={a.kind}
+                            value={
+                              a.kind === 'set-variable' && !a.target && !a.targetVariable && !!a.targetVariableSetId
+                                ? 'set-variable-mode'
+                                : a.kind
+                            }
                             onChange={(ev) =>
                               interaction(i, (e) => {
+                                const selected = ev.target.value
+                                if (selected === 'set-variable-mode') {
+                                  const firstEntry = Object.entries(system.collections)[0]
+                                  e.actions[j] = {
+                                    kind: 'set-variable',
+                                    targetVariableSetId: firstEntry?.[0],
+                                    targetVariableModeId: firstEntry?.[1]?.modes[0],
+                                  }
+                                  return
+                                }
+                                if (selected === 'open-link') {
+                                  e.actions[j] = {
+                                    kind: 'open-link',
+                                    url: 'https://example.com',
+                                    openInNewTab: true,
+                                  }
+                                  return
+                                }
+                                if (selected === 'change-to') {
+                                  const firstComp = Object.values(doc.nodes).find((x) => !!x.component && x.id !== n.id) ?? Object.values(doc.nodes).find((x) => !!x.component)
+                                  e.actions[j] = {
+                                    kind: 'change-to',
+                                    target: firstComp?.id,
+                                  }
+                                  return
+                                }
                                 e.actions[j] = {
-                                  kind: ev.target.value as PrototypeAction['kind'],
+                                  kind: selected as PrototypeAction['kind'],
                                   target:
-                                    ev.target.value === 'set-variable'
+                                    selected === 'set-variable'
                                       ? Object.keys(system.variables)[0]
-                                      : n.id,
-                                  ...(ev.target.value === 'media' ? { mediaAction: 'toggle' as const } : {}),
+                                      : ['back', 'close-overlay'].includes(selected)
+                                        ? undefined
+                                        : n.id,
+                                  ...(selected === 'media' ? { mediaAction: 'toggle' as const } : {}),
+                                  ...(selected === 'swap-overlay' ? { overlayPosition: { origin: 'center' as const, padding: 24, background: true } } : {}),
                                   value:
-                                    ev.target.value === 'set-variable' &&
+                                    selected === 'set-variable' &&
                                     Object.keys(system.variables).length
                                       ? variableValue(system, Object.keys(system.variables)[0])
-                                      : ev.target.value === 'set-visibility'
+                                      : selected === 'set-visibility'
                                         ? 'toggle'
                                         : undefined,
                                 }
@@ -557,17 +590,85 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             {[
                               ['navigate', '跳转到'],
                               ['overlay', '打开浮层'],
+                              ['swap-overlay', '替换浮层'],
+                              ['change-to', '切换变体'],
+                              ['open-link', '打开链接'],
                               ['back', '返回'],
                               ['close-overlay', '关闭浮层'],
                               ['scroll-to', '滚动到'],
                               ['set-variable', '设置变量'],
+                              ['set-variable-mode', '设置变量模式'],
                               ['set-visibility', '图层显隐'],
                               ['media', '媒体控制'],
                             ].map(([k, label]) => (
                               <option key={k} value={k}>{tr(label)}</option>
                             ))}
                           </select>
-                          {!['back', 'close-overlay'].includes(a.kind) && (
+                          {a.kind === 'open-link' && (
+                            <div className="prototype-open-link-editor">
+                              <input
+                                type="url"
+                                data-testid="prototype-open-link-url"
+                                aria-label={locale === 'en' ? 'External URL' : '外部链接地址'}
+                                placeholder="https://example.com"
+                                value={a.url || ''}
+                                onChange={(ev) =>
+                                  interaction(i, (e) => {
+                                    e.actions[j].url = ev.target.value
+                                  })
+                                }
+                              />
+                              <label className="check-row">
+                                <input
+                                  type="checkbox"
+                                  data-testid="prototype-open-link-new-tab"
+                                  checked={a.openInNewTab !== false}
+                                  onChange={(ev) =>
+                                    interaction(i, (e) => {
+                                      e.actions[j].openInNewTab = ev.target.checked
+                                    })
+                                  }
+                                />
+                                {locale === 'en' ? 'Open in new tab' : '新标签页打开'}
+                              </label>
+                            </div>
+                          )}
+                          {a.kind === 'set-variable' && !a.target && !a.targetVariable && !!a.targetVariableSetId && (
+                            <div className="prototype-var-mode-editor">
+                              <select
+                                data-testid="prototype-var-mode-collection"
+                                aria-label={locale === 'en' ? 'Variable collection' : '变量集合'}
+                                value={a.targetVariableSetId || ''}
+                                onChange={(ev) =>
+                                  interaction(i, (e) => {
+                                    const col = system.collections[ev.target.value]
+                                    e.actions[j].targetVariableSetId = ev.target.value
+                                    e.actions[j].targetVariableModeId = col?.modes[0]
+                                  })
+                                }
+                              >
+                                {Object.entries(system.collections).map(([colId, col]) => (
+                                  <option key={colId} value={colId}>{col.name}</option>
+                                ))}
+                              </select>
+                              <select
+                                data-testid="prototype-var-mode-select"
+                                aria-label={locale === 'en' ? 'Variable mode' : '变量模式'}
+                                value={a.targetVariableModeId || ''}
+                                onChange={(ev) =>
+                                  interaction(i, (e) => {
+                                    e.actions[j].targetVariableModeId = ev.target.value
+                                  })
+                                }
+                              >
+                                {(system.collections[a.targetVariableSetId]?.modes || []).map((mode) => (
+                                  <option key={mode} value={mode}>{mode}</option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                          {!['back', 'close-overlay', 'open-link'].includes(a.kind) &&
+                            !(a.kind === 'set-variable' && !a.target && !a.targetVariable && !!a.targetVariableSetId) && (
                             <select
                               aria-label={tr('动作目标')}
                               value={a.target || ''}
@@ -585,22 +686,31 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                       {v.name}
                                     </option>
                                   ))
-                                : Object.values(doc.nodes)
-                                    .filter(
-                                      (x) =>
-                                        !x.instanceOrigin &&
-                                        (x.kind === 'frame' ||
-                                          x.id === n.id ||
-                                          ['scroll-to', 'set-visibility', 'media'].includes(a.kind)),
-                                    )
-                                    .map((x) => (
-                                      <option key={x.id} value={x.id}>
-                                        {x.name}
-                                      </option>
-                                    ))}
+                                : a.kind === 'change-to'
+                                  ? Object.values(doc.nodes)
+                                      .filter((x) => !!x.component && !x.instanceOrigin)
+                                      .map((x) => (
+                                        <option key={x.id} value={x.id}>
+                                          {x.name}
+                                        </option>
+                                      ))
+                                  : Object.values(doc.nodes)
+                                      .filter(
+                                        (x) =>
+                                          !x.instanceOrigin &&
+                                          (x.kind === 'frame' ||
+                                            (a.kind === 'navigate' && x.kind === 'section') ||
+                                            x.id === n.id ||
+                                            ['scroll-to', 'set-visibility', 'media'].includes(a.kind)),
+                                      )
+                                      .map((x) => (
+                                        <option key={x.id} value={x.id}>
+                                          {x.kind === 'section' ? `[Section] ${x.name}` : x.name}
+                                        </option>
+                                      ))}
                             </select>
                           )}
-                          {['navigate', 'overlay', 'scroll-to'].includes(a.kind) && a.target && doc.nodes[a.target] && (
+                          {['navigate', 'overlay', 'swap-overlay', 'scroll-to'].includes(a.kind) && a.target && doc.nodes[a.target] && (
                             <button type="button" aria-label={tr('跳转到目标')} onClick={() => {
                               const host = document.querySelector('[data-testid=canvas]')
                               jumpToNode(editor, a.target!, { width: host?.clientWidth || 800, height: host?.clientHeight || 600 })
@@ -635,8 +745,30 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               }
                             />
                           )}
-                          {['navigate','back'].includes(a.kind) && <select aria-label={tr('过渡方式')} value={a.transitionStyle ?? ''} onChange={ev=>action(i,j,x=>{x.transitionStyle=(ev.target.value || undefined) as PrototypeAction['transitionStyle']})}>
-                            <option value="">{tr('智能动画')}</option><option value="dissolve">{tr('溶解（透明度）')}</option><option value="none">{locale === 'en' ? 'Instant' : '即时'}</option><option value="slide-left">{tr('从左滑入')}</option><option value="slide-right">{tr('从右滑入')}</option><option value="slide-top">{tr('从上滑入')}</option><option value="slide-bottom">{tr('从下滑入')}</option>
+                          {['navigate', 'back', 'swap-overlay'].includes(a.kind) && <select aria-label={tr('过渡方式')} value={a.transitionStyle ?? ''} onChange={ev=>action(i,j,x=>{x.transitionStyle=(ev.target.value || undefined) as PrototypeAction['transitionStyle']})}>
+                            <option value="">{tr('智能动画')}</option>
+                            <option value="dissolve">{tr('溶解（透明度）')}</option>
+                            <option value="none">{locale === 'en' ? 'Instant' : '即时'}</option>
+                            <option value="move-in-left">{locale === 'en' ? 'Move in left' : '向左移入'}</option>
+                            <option value="move-in-right">{locale === 'en' ? 'Move in right' : '向右移入'}</option>
+                            <option value="move-in-top">{locale === 'en' ? 'Move in top' : '向上移入'}</option>
+                            <option value="move-in-bottom">{locale === 'en' ? 'Move in bottom' : '向下移入'}</option>
+                            <option value="move-out-left">{locale === 'en' ? 'Move out left' : '向左移出'}</option>
+                            <option value="move-out-right">{locale === 'en' ? 'Move out right' : '向右移出'}</option>
+                            <option value="move-out-top">{locale === 'en' ? 'Move out top' : '向上移出'}</option>
+                            <option value="move-out-bottom">{locale === 'en' ? 'Move out bottom' : '向下移出'}</option>
+                            <option value="push-left">{locale === 'en' ? 'Push left' : '向左推入'}</option>
+                            <option value="push-right">{locale === 'en' ? 'Push right' : '向右推入'}</option>
+                            <option value="push-top">{locale === 'en' ? 'Push top' : '向上推入'}</option>
+                            <option value="push-bottom">{locale === 'en' ? 'Push bottom' : '向下推入'}</option>
+                            <option value="slide-left">{tr('从左滑入')}</option>
+                            <option value="slide-right">{tr('从右滑入')}</option>
+                            <option value="slide-top">{tr('从上滑入')}</option>
+                            <option value="slide-bottom">{tr('从下滑入')}</option>
+                            <option value="slide-out-left">{locale === 'en' ? 'Slide out left' : '向左滑出'}</option>
+                            <option value="slide-out-right">{locale === 'en' ? 'Slide out right' : '向右滑出'}</option>
+                            <option value="slide-out-top">{locale === 'en' ? 'Slide out top' : '向上滑出'}</option>
+                            <option value="slide-out-bottom">{locale === 'en' ? 'Slide out bottom' : '向下滑出'}</option>
                           </select>}
                           <input
                             aria-label={tr('过渡毫秒')}
@@ -653,12 +785,29 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           />
                           <select
                             aria-label={tr('过渡曲线')}
-                            value={a.easingCurve || ''}
+                            value={parseBezierEasing(a.easingCurve || '') ? 'custom-bezier' : (a.easingCurve || '')}
                             disabled={a.transitionStyle === 'none' || !!a.transitionEasingVar}
                             onChange={(ev) =>
                               interaction(i, (e) => {
-                                e.actions[j].easingCurve =
-                                  (ev.target.value || undefined) as PrototypeAction['easingCurve']
+                                const val = ev.target.value
+                                if (val === 'custom-bezier') {
+                                  e.actions[j].easingCurve = 'cubic-bezier(0.25, 0.1, 0.25, 1)'
+                                  delete e.actions[j].springPreset
+                                  delete e.actions[j].springParams
+                                  return
+                                }
+                                e.actions[j].easingCurve = (val || undefined) as PrototypeEasing | undefined
+                                if (val === 'gentle-spring' || val === 'quick-spring' || val === 'bouncy-spring' || val === 'slow-spring') {
+                                  const preset = val.replace('-spring', '') as Exclude<SpringPreset, 'custom'>
+                                  e.actions[j].springPreset = preset
+                                  e.actions[j].springParams = { ...SPRING_PRESETS[preset] }
+                                } else if (val === 'spring' || val === 'custom-spring') {
+                                  e.actions[j].springPreset = 'custom'
+                                  e.actions[j].springParams ??= { mass: 1, stiffness: 170, damping: 18 }
+                                } else {
+                                  delete e.actions[j].springPreset
+                                  delete e.actions[j].springParams
+                                }
                               })
                             }
                           >
@@ -667,8 +816,74 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             <option value="ease-out">{tr('缓出')}</option>
                             <option value="ease-in-out">{tr('缓入缓出')}</option>
                             <option value="spring">{tr('弹簧')}</option>
+                            <option value="gentle-spring">{locale === 'en' ? 'Gentle spring' : '柔和弹簧'}</option>
+                            <option value="quick-spring">{locale === 'en' ? 'Quick spring' : '快速弹簧'}</option>
+                            <option value="bouncy-spring">{locale === 'en' ? 'Bouncy spring' : '弹性弹簧'}</option>
+                            <option value="slow-spring">{locale === 'en' ? 'Slow spring' : '舒缓弹簧'}</option>
+                            <option value="custom-spring">{locale === 'en' ? 'Custom spring' : '自定义弹簧'}</option>
+                            <option value="custom-bezier">{locale === 'en' ? 'Custom cubic-bezier' : '自定义贝塞尔'}</option>
                           </select>
-                          {a.transitionStyle !== 'none' && ['navigate', 'back', 'overlay', 'scroll-to'].includes(a.kind) &&
+                          {a.easingCurve && (a.easingCurve === 'spring' || a.easingCurve.endsWith('-spring')) && (
+                            <div className="prototype-spring-editor" data-testid="prototype-spring-editor">
+                              {(['mass', 'stiffness', 'damping'] as const).map((field) => {
+                                const sp = a.springParams ?? (a.springPreset && a.springPreset !== 'custom' ? SPRING_PRESETS[a.springPreset] : { mass: 1, stiffness: 170, damping: 18 })
+                                const bounds = field === 'mass' ? { min: 0.01, max: 100, step: 0.1 } : field === 'stiffness' ? { min: 1, max: 10000, step: 10 } : { min: 0.1, max: 1000, step: 1 }
+                                return (
+                                  <label key={field}>
+                                    <span>{field}</span>
+                                    <input
+                                      type="number"
+                                      data-testid={`prototype-spring-${field}`}
+                                      aria-label={field}
+                                      min={bounds.min}
+                                      max={bounds.max}
+                                      step={bounds.step}
+                                      value={sp[field]}
+                                      onChange={(ev) => {
+                                        const num = Number(ev.target.value)
+                                        if (!Number.isFinite(num) || num < bounds.min || num > bounds.max) return
+                                        interaction(i, (e) => {
+                                          e.actions[j].springPreset = 'custom'
+                                          e.actions[j].springParams = { ...sp, [field]: num }
+                                        })
+                                      }}
+                                    />
+                                  </label>
+                                )
+                              })}
+                            </div>
+                          )}
+                          {a.easingCurve && !!parseBezierEasing(a.easingCurve) && (
+                            <div className="prototype-bezier-editor" data-testid="prototype-bezier-editor">
+                              {(['x1', 'y1', 'x2', 'y2'] as const).map((coord, ci) => {
+                                const pts = parseBezierEasing(a.easingCurve!) ?? [0.25, 0.1, 0.25, 1]
+                                return (
+                                  <label key={coord}>
+                                    <span>{coord}</span>
+                                    <input
+                                      type="number"
+                                      data-testid={`prototype-bezier-${coord}`}
+                                      aria-label={coord}
+                                      step={0.05}
+                                      min={ci % 2 === 0 ? 0 : -10}
+                                      max={ci % 2 === 0 ? 1 : 10}
+                                      value={pts[ci]}
+                                      onChange={(ev) => {
+                                        const val = Number(ev.target.value)
+                                        if (!Number.isFinite(val)) return
+                                        const nextPts = [...pts] as [number, number, number, number]
+                                        nextPts[ci] = ci % 2 === 0 ? Math.max(0, Math.min(1, val)) : Math.max(-10, Math.min(10, val))
+                                        interaction(i, (e) => {
+                                          e.actions[j].easingCurve = `cubic-bezier(${nextPts.join(', ')})`
+                                        })
+                                      }}
+                                    />
+                                  </label>
+                                )
+                              })}
+                            </div>
+                          )}
+                          {a.transitionStyle !== 'none' && ['navigate', 'back', 'overlay', 'swap-overlay', 'scroll-to'].includes(a.kind) &&
                             ([
                               ['timing', 'transitionDurationVar', locale === 'en' ? 'Timing variable' : '时长变量'],
                               ['easing', 'transitionEasingVar', locale === 'en' ? 'Easing variable' : '缓动变量'],
@@ -681,7 +896,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                 {compatible.map(([id, variable]) => <option key={id} value={id}>{variable.name}</option>)}
                               </select>
                             })}
-                          {a.kind === 'overlay' && (
+                          {(a.kind === 'overlay' || a.kind === 'swap-overlay') && (
                             <div className="overlay-position-editor">
                               <select
                                 aria-label={tr('浮层位置')}

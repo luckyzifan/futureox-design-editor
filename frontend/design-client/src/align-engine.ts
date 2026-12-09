@@ -5,6 +5,7 @@ import type { Bounds, DesignDocument, Matrix, Point } from './model'
 import { identity } from './model'
 import { allParents, inverse, multiply, scene, translate, unionBounds, worldMatrix } from './geometry'
 import { smartGuidesSnapWorld, type SmartGuideSegment, type SmartSnapResult } from './canvas-smart-guides'
+import { isMultiFrameSelection, multiFrameAlignPatches } from './multi-edit'
 
 export type AlignCommand =
   | 'align-left'
@@ -231,6 +232,9 @@ export function arrangePatches(
   command: ArrangeCommand,
 ): Record<string, { transform: Matrix }> | null {
   if (command !== 'tidy') {
+    if (command !== 'distribute-horizontal' && command !== 'distribute-vertical' && isMultiFrameSelection(doc, ids)) {
+      return multiFrameAlignPatches(doc, page, ids, command)
+    }
     try {
       const target = command === 'distribute-horizontal' ? { axis: 'x' as const, mode: 'distribute' as const } :
         command === 'distribute-vertical' ? { axis: 'y' as const, mode: 'distribute' as const } : ALIGN_TARGETS[command]

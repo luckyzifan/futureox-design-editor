@@ -22,7 +22,7 @@ import { componentSourceId } from './component-navigation'
 import { useSketchLibraryWorkspace } from './SketchLibraryWorkspace'
 import { SketchComponentsView, sketchComponentCategories, type SketchComponentCategory } from './SketchComponentsView'
 import { DrawPencilToolbar, FigmaDevModeToggle, FigmaToolbeltMode } from './FigmaDrawTools'
-import { useFigmaDevMode } from './figma-dev-mode'
+import { figmaDevMode, setFigmaDevMode, useFigmaDevMode } from './figma-dev-mode'
 import { setFigmaDrawMode, useFigmaDrawMode } from './figma-toolbelt'
 import { DevInspector } from './DevInspector'
 import { frameSizePresetGate } from './frame-presets'
@@ -162,6 +162,8 @@ import { desktopBridge, type DesktopCloudStatus, type DesktopResult, type LargeD
 import { renderExecutionPolicy } from './kernel/client'
 import { PluginPanel } from './plugins/PluginPanel'
 import { OPEN_PLUGINS_EVENT, pluginLaunchGrant } from './plugins/open-plugins'
+import { OPEN_PANEL_EVENT, type CommandPanelTarget } from './command-search'
+import { requestReopenClosedTab } from './WorkspaceTabs'
 import { DesktopCatalog } from './DesktopCatalog'
 import { DesktopLeaveDialog } from './DesktopLeaveDialog'
 import { DesktopSession, type DesktopStatus, type LeaveDecision, type LeaveReason } from './desktop-session'
@@ -963,6 +965,22 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     window.addEventListener(OPEN_PLUGINS_EVENT, open)
     return () => window.removeEventListener(OPEN_PLUGINS_EVENT, open)
   }, [largeDocument, source])
+  useEffect(() => {
+    const onPanel = (event: Event) => {
+      if (largeDocument || source) return
+      const panel = (event as CustomEvent<{ panel?: CommandPanelTarget }>).detail?.panel
+      if (panel === 'variables') { setShowTools('variables') }
+      else if (panel === 'history') { setShowHistory(true) }
+      else if (panel === 'export') { setShowExport(true) }
+      else if (panel === 'dev-mode') { setFigmaDevMode(!figmaDevMode()) }
+      else if (panel === 'toggle-ui') {
+        if (uiMode === 'figma') setUiHidden(v => !v)
+        else setUiMinimized(v => !v)
+      }
+    }
+    window.addEventListener(OPEN_PANEL_EVENT, onPanel)
+    return () => window.removeEventListener(OPEN_PANEL_EVENT, onPanel)
+  }, [largeDocument, source, uiMode])
   const [startupPreview, setStartupPreview] = useState<StartupPreview>()
   const [localFiles, setLocalFiles] = useState<LocalEntry[] | null>(null)
   const [switching, setSwitching] = useState(false)
@@ -1742,7 +1760,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         else editor.selectSibling(name === 'sketch-select-next' ? 1 : -1)
       }
       else if (name === 'toggle-left-sidebar' || name === 'toggle-right-inspector') {
-        if (uiMode === 'sketch' && !shortcutTargetOwnsKeyboard(document.activeElement))
+        if (!shortcutTargetOwnsKeyboard(document.activeElement))
           togglePanel(name === 'toggle-left-sidebar' ? 'left' : 'right')
       }
       else if (name === 'toggle-ui') {
@@ -1750,6 +1768,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           if (uiMode === 'figma') setUiHidden(value => !value)
           else setUiMinimized(value => !value)
         }
+      }
+      else if (name === 'reopen-closed-tab') {
+        requestReopenClosedTab()
+      }
+      else if (name === 'interface-scale-in' || name === 'interface-scale-out' || name === 'interface-scale-reset') {
+        const cur = interfacePreference.getSnapshot().interfaceScale ?? 1
+        const next = name === 'interface-scale-reset' ? 1 : name === 'interface-scale-in' ? cur + 0.1 : cur - 0.1
+        interfacePreference.set({ interfaceScale: next })
       }
       else {
         const command = resolveDesktopEditorCommand(name)

@@ -259,7 +259,13 @@ export function PrototypePlayer({
   const transition = state.transition
   const lightweight = !!state.transitionFallback || (!!transition && framesNeedLightweightMotion(snapshot.current, transition.from, transition.to))
   useLayoutEffect(() => {
-    const crossfade = lightweight || state.transitionStyle === 'dissolve' || !!state.transitionStyle?.startsWith('slide-')
+    const isDirectional = !!state.transitionStyle && (
+      state.transitionStyle.startsWith('slide-') ||
+      state.transitionStyle.startsWith('move-in-') ||
+      state.transitionStyle.startsWith('move-out-') ||
+      state.transitionStyle.startsWith('push-')
+    )
+    const crossfade = lightweight || state.transitionStyle === 'dissolve' || isDirectional
     if ((!transition && !crossfade) || !state.transitionMs || reducedMotionRequested()) { setProgress(1); return }
     setProgress(0)
     return startTransitionClock(state.transitionMs, setProgress)
@@ -475,9 +481,36 @@ export function PrototypePlayer({
       for (const name of touchTypes) host.removeEventListener(name, touch)
     }
   }, [nested, nestedOffsets, entries, blocked, frame.x, frame.y, height, zoom])
-  const slideProgress = prototypeEase(state.transitionEasing, progress)
-  const slideOffset = state.transitionStyle?.startsWith('slide-') && progress < 1
-    ? `${state.transitionStyle==='slide-left'?-(1-slideProgress)*100:state.transitionStyle==='slide-right'?(1-slideProgress)*100:0}%,${state.transitionStyle==='slide-top'?-(1-slideProgress)*100:state.transitionStyle==='slide-bottom'?(1-slideProgress)*100:0}%` : '0%,0%'
+  const slideProgress = prototypeEase(state.transitionEasing, progress, state.transitionSpringParams)
+  const directionalTransition = !!state.transitionStyle && (
+    state.transitionStyle.startsWith('slide-') ||
+    state.transitionStyle.startsWith('move-in-') ||
+    state.transitionStyle.startsWith('move-out-') ||
+    state.transitionStyle.startsWith('push-')
+  )
+  const transitionDir = (style: string | undefined): 'left' | 'right' | 'top' | 'bottom' | undefined => {
+    if (!style) return undefined
+    if (style.endsWith('-left')) return 'left'
+    if (style.endsWith('-right')) return 'right'
+    if (style.endsWith('-top')) return 'top'
+    if (style.endsWith('-bottom')) return 'bottom'
+    return undefined
+  }
+  const dirVec = (dir: 'left' | 'right' | 'top' | 'bottom' | undefined, frac: number): string => {
+    if (!dir) return '0%,0%'
+    const x = dir === 'left' ? -frac * 100 : dir === 'right' ? frac * 100 : 0
+    const y = dir === 'top' ? -frac * 100 : dir === 'bottom' ? frac * 100 : 0
+    return `${x}%,${y}%`
+  }
+  const dir = transitionDir(state.transitionStyle)
+  const isOutOnly = !!state.transitionStyle && (state.transitionStyle.startsWith('move-out-') || state.transitionStyle.startsWith('slide-out-'))
+  const isPush = !!state.transitionStyle?.startsWith('push-')
+  const slideOffset = directionalTransition && progress < 1 && !isOutOnly
+    ? dirVec(dir, 1 - slideProgress)
+    : '0%,0%'
+  const previousOffset = directionalTransition && progress < 1 && (isOutOnly || isPush)
+    ? dirVec(dir, isPush ? -slideProgress : slideProgress)
+    : '0%,0%'
   const previous = useMemo(()=> {
     if (state.transitionFrom && settled.nodes[state.transitionFrom]) {
       const view = prototypeFrameView(settled, state.transitionFrom)
@@ -1099,7 +1132,7 @@ export function PrototypePlayer({
             background: 'transparent',
           }}
         >
-          {previous?.entry && progress < 1 && (lightweight || state.transitionStyle?.startsWith('slide-') || state.transitionStyle === 'dissolve') && <div key={previous.key} aria-hidden="true" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', opacity: state.transitionStyle === 'dissolve' ? 1 - slideProgress : lightweight ? 1 - progress : 1 }}>
+          {previous?.entry && progress < 1 && (lightweight || directionalTransition || state.transitionStyle === 'dissolve') && <div key={previous.key} aria-hidden="true" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: isOutOnly ? 2 : 0, transform: `translate(${previousOffset})`, opacity: state.transitionStyle === 'dissolve' ? 1 - slideProgress : lightweight ? 1 - progress : 1 }}>
             <StillFrame document={previous.document} pageId={previous.pageId} width={sketch ? width : Math.ceil(frame.width * zoom)} height={sketch ? height : Math.ceil(frame.height * zoom)} x={-previous.entry.bounds.x * zoom} y={-previous.entry.bounds.y * zoom} zoom={zoom} />
           </div>}
           <div
@@ -1146,6 +1179,38 @@ export function PrototypePlayer({
                       height={Math.max(1, e.bounds.height * zoom)}
                       radii={node.radii.map(r => r * zoom) as [number, number, number, number]}
                       runtime={state.mediaRuntime?.[e.id]}
+                      settings={fill.videoSettings}
+                    />
+                  )
+                })}
+              {entries
+                .filter((e) => {
+                  if (!descendants.has(e.id) || fixedIds.has(e.id)) return false
+                  const node = doc.nodes[e.id]
+                  return !!node?.visible && node.fills.some((f) => f.visible && !f.video && typeof f.image === 'string' && f.image.startsWith('data:image/gif;base64,'))
+                })
+                .map((e) => {
+                  const node = doc.nodes[e.id]
+                  const fill = node.fills.find((f) => f.visible && !f.video && typeof f.image === 'string' && f.image.startsWith('data:image/gif;base64,'))!
+                  const objectFit = fill.fit === 'contain' ? 'contain' : fill.fit === 'stretch' ? 'fill' : 'cover'
+                  return (
+                    <img
+                      key={`gif-${e.id}`}
+                      data-testid={`prototype-gif-${e.id}`}
+                      src={fill.image!}
+                      alt=""
+                      aria-hidden="true"
+                      style={{
+                        position: 'absolute',
+                        left: (e.bounds.x - frame.x) * zoom,
+                        top: (e.bounds.y - frame.y) * zoom,
+                        width: Math.max(1, e.bounds.width * zoom),
+                        height: Math.max(1, e.bounds.height * zoom),
+                        objectFit,
+                        borderRadius: `${node.radii[0] * zoom}px ${node.radii[1] * zoom}px ${node.radii[2] * zoom}px ${node.radii[3] * zoom}px`,
+                        pointerEvents: 'none',
+                        zIndex: 1,
+                      }}
                     />
                   )
                 })}
@@ -1332,7 +1397,7 @@ export function PrototypePlayer({
         data-transition-progress={progress}
         data-transition-ms={state.transitionMs}
         data-transition-easing={state.transitionEasing || 'linear'}
-        data-transition-kind={transition ? 'smart' : lightweight ? 'fade' : state.transitionStyle === 'dissolve' ? 'dissolve' : state.transitionStyle?.startsWith('slide-') ? 'slide' : 'none'}
+        data-transition-kind={transition ? 'smart' : lightweight ? 'fade' : state.transitionStyle === 'dissolve' ? 'dissolve' : directionalTransition ? (isPush ? 'push' : state.transitionStyle?.startsWith('move-') ? 'move' : 'slide') : 'none'}
         data-animation-plan={lightweight ? 'opacity' : transition ? (bakeSession ? "kernel-baked" : "kernel") : "none"}
         role="dialog"
         aria-modal={inline ? undefined : true}
@@ -1765,6 +1830,7 @@ function PrototypeVideoLayer({
   height,
   radii,
   runtime,
+  settings,
 }: {
   nodeId: string
   src: string
@@ -1776,8 +1842,15 @@ function PrototypeVideoLayer({
   height: number
   radii: [number, number, number, number]
   runtime?: PrototypeMediaRuntime
+  settings?: import('./model').VideoPlaybackSettings
 }) {
   const ref = useRef<HTMLVideoElement>(null)
+  const effectivePlaying = runtime ? runtime.playing : !!settings?.autoplay
+  const effectiveMuted = runtime ? runtime.muted : (settings?.muted ?? !!settings?.autoplay)
+  const effectiveLoop = settings?.loop ?? false
+  const trimStart = settings?.trimStart ?? 0
+  const trimEnd = settings?.trimEnd
+
   useEffect(() => {
     const video = ref.current!
     video.src = src
@@ -1791,34 +1864,56 @@ function PrototypeVideoLayer({
   useEffect(() => {
     const video = ref.current!
     const seek = () => {
-      const time = runtime?.currentTime ?? 0
-      if (Math.abs(video.currentTime - time) > 0.05) video.currentTime = time
+      const baseTime = runtime?.currentTime ?? trimStart
+      const clamped = trimEnd !== undefined ? Math.min(Math.max(baseTime, trimStart), trimEnd) : Math.max(baseTime, trimStart)
+      if (Math.abs(video.currentTime - clamped) > 0.05) video.currentTime = clamped
     }
     if (video.readyState >= video.HAVE_METADATA) seek()
     // Some media engines apply a pre-metadata seek only once metadata is ready.
     video.addEventListener('loadedmetadata', seek)
     return () => video.removeEventListener('loadedmetadata', seek)
-  }, [src, runtime?.currentTime, runtime?.seekSerial])
+  }, [src, runtime?.currentTime, runtime?.seekSerial, trimStart, trimEnd])
 
   useEffect(() => {
     const video = ref.current!
-    if (runtime?.playing) {
+    if (trimStart <= 0 && trimEnd === undefined) return
+    const onTimeUpdate = () => {
+      if (trimEnd !== undefined && video.currentTime >= trimEnd) {
+        if (effectiveLoop) {
+          video.currentTime = trimStart
+          void video.play()?.catch(() => {})
+        } else {
+          video.pause()
+          video.currentTime = trimEnd
+        }
+      }
+    }
+    video.addEventListener('timeupdate', onTimeUpdate)
+    return () => video.removeEventListener('timeupdate', onTimeUpdate)
+  }, [trimStart, trimEnd, effectiveLoop])
+
+  useEffect(() => {
+    const video = ref.current!
+    if (effectivePlaying) {
       void video.play()?.catch(() => { /* Playback may require a user gesture. */ })
     } else {
       video.pause()
     }
-  }, [src, runtime?.playing])
+  }, [src, effectivePlaying])
 
   const objectFit = fit === 'contain' ? 'contain' : fit === 'stretch' ? 'fill' : 'cover'
   return (
     <video
       ref={ref}
       data-testid={`prototype-video-${nodeId}`}
-      data-playing={String(!!runtime?.playing)}
-      data-current-time={String(runtime?.currentTime ?? 0)}
-      data-muted={String(!!runtime?.muted)}
+      data-playing={String(effectivePlaying)}
+      data-current-time={String(runtime?.currentTime ?? trimStart)}
+      data-muted={String(effectiveMuted)}
+      data-loop={String(effectiveLoop)}
       poster={poster}
-      muted={runtime?.muted ?? false}
+      autoPlay={!!settings?.autoplay}
+      loop={effectiveLoop}
+      muted={effectiveMuted}
       playsInline
       style={{
         position: 'absolute',

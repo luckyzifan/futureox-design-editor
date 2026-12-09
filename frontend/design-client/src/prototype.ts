@@ -8,8 +8,27 @@ import { variableValue } from './design-system'
 import { evaluate, tick, validateLogicActions, type Expr } from './prototype-logic'
 import { defaultPrototypeStart, invalidatedFlowStarts, type PrototypeFlow } from './prototype-flows'
 import { interactionMatches, type PrototypeTrigger } from './prototype-triggers'
-export type PrototypeEasing = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out' | 'spring' |
-  import('./animation').NamedEasing | `cubic-bezier(${string})`
+export type SpringPreset = 'gentle' | 'quick' | 'bouncy' | 'slow' | 'custom'
+export type SpringParams = { mass: number; stiffness: number; damping: number }
+export const SPRING_PRESETS: Record<Exclude<SpringPreset, 'custom'>, SpringParams> = {
+  gentle: { mass: 1, stiffness: 100, damping: 15 },
+  quick: { mass: 1, stiffness: 300, damping: 20 },
+  bouncy: { mass: 1, stiffness: 600, damping: 15 },
+  slow: { mass: 1, stiffness: 80, damping: 20 },
+}
+export type PrototypeEasing =
+  | 'linear'
+  | 'ease-in'
+  | 'ease-out'
+  | 'ease-in-out'
+  | 'spring'
+  | 'gentle-spring'
+  | 'quick-spring'
+  | 'bouncy-spring'
+  | 'slow-spring'
+  | 'custom-spring'
+  | import('./animation').NamedEasing
+  | `cubic-bezier(${string})`
 export function parseBezierEasing(input: string): [number, number, number, number] | undefined {
   const match = /^cubic-bezier\(([^)]+)\)$/.exec(input)
   if (!match) return
@@ -20,7 +39,7 @@ export function parseBezierEasing(input: string): [number, number, number, numbe
     (index % 2 ? Math.abs(value) <= 10 : value >= 0 && value <= 1))) return values as [number, number, number, number]
 }
 export function isPrototypeEasing(value: unknown): value is PrototypeEasing {
-  return typeof value === 'string' && (/^(linear|ease-in|ease-out|ease-in-out|spring)$/.test(value) ||
+  return typeof value === 'string' && (/^(linear|ease-in|ease-out|ease-in-out|spring|gentle-spring|quick-spring|bouncy-spring|slow-spring|custom-spring)$/.test(value) ||
     /^ease-(in|out|in-out)-(sine|quad|cubic|quart|quint|expo|circ)$/.test(value) || !!parseBezierEasing(value))
 }
 export type OverlayPosition = {
@@ -67,7 +86,53 @@ export type PrototypeMediaRuntime = {
   muted: boolean
   serial: number
 }
-export type PrototypeTransitionStyle = 'none'|'dissolve'|'slide-left'|'slide-right'|'slide-top'|'slide-bottom'
+export type PrototypeTransitionStyle =
+  | 'none'
+  | 'dissolve'
+  | 'slide-left'
+  | 'slide-right'
+  | 'slide-top'
+  | 'slide-bottom'
+  | 'slide-out-left'
+  | 'slide-out-right'
+  | 'slide-out-top'
+  | 'slide-out-bottom'
+  | 'move-in-left'
+  | 'move-in-right'
+  | 'move-in-top'
+  | 'move-in-bottom'
+  | 'move-out-left'
+  | 'move-out-right'
+  | 'move-out-top'
+  | 'move-out-bottom'
+  | 'push-left'
+  | 'push-right'
+  | 'push-top'
+  | 'push-bottom'
+export const PROTOTYPE_TRANSITION_STYLES: readonly PrototypeTransitionStyle[] = [
+  'none',
+  'dissolve',
+  'slide-left',
+  'slide-right',
+  'slide-top',
+  'slide-bottom',
+  'slide-out-left',
+  'slide-out-right',
+  'slide-out-top',
+  'slide-out-bottom',
+  'move-in-left',
+  'move-in-right',
+  'move-in-top',
+  'move-in-bottom',
+  'move-out-left',
+  'move-out-right',
+  'move-out-top',
+  'move-out-bottom',
+  'push-left',
+  'push-right',
+  'push-top',
+  'push-bottom',
+] as const
 export type PrototypeAction = {
   transitionStyle?: PrototypeTransitionStyle
   kind:
@@ -91,6 +156,10 @@ export type PrototypeAction = {
   durationMs?: number
   /** Transition easing, shared with the animation module's curve set. */
   easingCurve?: PrototypeEasing
+  /** Named spring preset (`gentle`, `quick`, `bouncy`, `slow`, `custom`). */
+  springPreset?: SpringPreset
+  /** Custom spring physics (`mass`, `stiffness`, `damping`). */
+  springParams?: SpringParams
   /** Overlay placement for overlay and swap-overlay actions (kiwi OverlayPositionType). */
   overlayPosition?: OverlayPosition
   /** Safe external link URL (`https:`, `http:`, `mailto:`) for `open-link`. */
@@ -348,8 +417,12 @@ export type PrototypeState = {
   transitionFrom?: string
   transitionSerial?: number
   transitionMs: number
+  /** Stateful section navigation memory: sectionId -> last visited frameId inside that section. */
+  sectionHistory?: Record<string, string>
   /** Easing of the in-flight transition (kernel curve-name set). */
   transitionEasing?: PrototypeEasing
+  /** Spring physics parameters for the in-flight transition, if spring-based. */
+  transitionSpringParams?: SpringParams
   /** Animation plan for the in-flight frame transition: decoded from the
    * kernel's plan tree (magic-move matches, dissolve sides, frame delta). */
   transition?: {
@@ -365,7 +438,21 @@ export type PrototypeState = {
  * reaches the kernel's plan sampler (which takes raw progress). The cubic
  * anchors mirror the animation module's canonical eases; "spring" is the
  * same underdamped solver family with the default animation spring. */
-export function prototypeEase(kind: PrototypeEasing | undefined, t: number): number {
+function springParamsForEasing(kind: PrototypeEasing, override?: SpringParams): SpringParams | undefined {
+  if (override && Number.isFinite(override.mass) && override.mass > 0 && Number.isFinite(override.stiffness) && override.stiffness > 0 && Number.isFinite(override.damping) && override.damping > 0) {
+    return override
+  }
+  switch (kind) {
+    case 'spring': return { mass: 1, stiffness: 170, damping: 18 }
+    case 'gentle-spring': return SPRING_PRESETS.gentle
+    case 'quick-spring': return SPRING_PRESETS.quick
+    case 'bouncy-spring': return SPRING_PRESETS.bouncy
+    case 'slow-spring': return SPRING_PRESETS.slow
+    case 'custom-spring': return { mass: 1, stiffness: 170, damping: 18 }
+    default: return undefined
+  }
+}
+export function prototypeEase(kind: PrototypeEasing | undefined, t: number, springParams?: SpringParams): number {
   if (t <= 0) return 0
   if (t >= 1) return 1
   if (!kind || kind === 'linear') return t
@@ -385,11 +472,13 @@ export function prototypeEase(kind: PrototypeEasing | undefined, t: number): num
     return named[1] === 'in' ? inward(t) : named[1] === 'out' ? 1 - inward(1-t) :
       t < .5 ? inward(2*t)/2 : 1-inward(2-2*t)/2
   }
-  if (kind === 'spring') {
-    // m*x'' + c*x' + k*(x-1) = 0, mass 1 / stiffness 170 / damping 18
-    const omega = Math.sqrt(170),
-      zeta = 18 / (2 * Math.sqrt(170)),
-      time = t
+  const sp = springParamsForEasing(kind, springParams)
+  if (sp) {
+    // m*x'' + c*x' + k*(x-1) = 0
+    const mass = Math.max(0.01, sp.mass)
+    const omega = Math.sqrt(sp.stiffness / mass)
+    const zeta = sp.damping / (2 * Math.sqrt(sp.stiffness * mass))
+    const time = t
     if (Math.abs(zeta - 1) < 1e-7) return 1 - (1 + omega * time) * Math.exp(-omega * time)
     if (zeta < 1) {
       const wo = omega * Math.sqrt(1 - zeta * zeta)
@@ -942,14 +1031,40 @@ export function prototypeEvent(
         next.transitionMs = motion.durationMs
         next.transitionEasing = motion.easing
       }
-      const navigate = (target: string, style = a.transitionStyle) => {
+      const findAncestorSection = (nodeId: string): string | undefined => {
+        for (const [candidateId, candidate] of Object.entries(doc.nodes)) {
+          if (candidate.kind === 'section' && candidate.children.includes(nodeId)) return candidateId
+        }
+        return undefined
+      }
+      const resolveSectionTarget = (targetId: string): string => {
+        const targetNode = doc.nodes[targetId]
+        if (!targetNode || targetNode.kind !== 'section') return targetId
+        const remembered = next.sectionHistory?.[targetId]
+        if (remembered && doc.nodes[remembered] && targetNode.children.includes(remembered)) {
+          return remembered
+        }
+        const firstFrame = targetNode.children.find((cid) => doc.nodes[cid]?.kind === 'frame')
+        return firstFrame ?? targetId
+      }
+      const navigate = (rawTarget: string, style = a.transitionStyle) => {
+        const target = resolveSectionTarget(rawTarget)
         const departing = next.current
+        const departingSection = findAncestorSection(departing)
+        if (departingSection && departing !== target) {
+          ;(next.sectionHistory ??= {})[departingSection] = departing
+        }
+        const targetSection = doc.nodes[rawTarget]?.kind === 'section' ? rawTarget : findAncestorSection(target)
+        if (targetSection && doc.nodes[target]?.kind === 'frame') {
+          ;(next.sectionHistory ??= {})[targetSection] = target
+        }
         if (a.transitionResetInteractiveComponents === true) {
           resetFrameInteractiveStates(doc, next, [departing, target])
         }
         next.transitionFrom = departing
         next.changeToTransition = undefined
         next.transitionStyle = style
+        next.transitionSpringParams = a.springParams ?? (a.springPreset && a.springPreset !== 'custom' ? SPRING_PRESETS[a.springPreset] : undefined)
         next.transitionSerial = (next.transitionSerial ?? 0) + 1
         if (style === 'none') next.transitionMs = 0
         next.transitionFallback = undefined
@@ -1030,7 +1145,14 @@ export function prototypeEvent(
           if (next.history.length) {
             const target = next.history.pop()!
             const previous = next.historyTransitions?.pop()
-            const reverse: Partial<Record<PrototypeTransitionStyle,PrototypeTransitionStyle>> = {'slide-left':'slide-right','slide-right':'slide-left','slide-top':'slide-bottom','slide-bottom':'slide-top',none:'none',dissolve:'dissolve'}
+            const reverse: Partial<Record<PrototypeTransitionStyle,PrototypeTransitionStyle>> = {
+              'slide-left': 'slide-right', 'slide-right': 'slide-left', 'slide-top': 'slide-bottom', 'slide-bottom': 'slide-top',
+              'slide-out-left': 'slide-left', 'slide-out-right': 'slide-right', 'slide-out-top': 'slide-top', 'slide-out-bottom': 'slide-bottom',
+              'move-in-left': 'move-out-right', 'move-in-right': 'move-out-left', 'move-in-top': 'move-out-bottom', 'move-in-bottom': 'move-out-top',
+              'move-out-left': 'move-in-right', 'move-out-right': 'move-in-left', 'move-out-top': 'move-in-bottom', 'move-out-bottom': 'move-in-top',
+              'push-left': 'push-right', 'push-right': 'push-left', 'push-top': 'push-bottom', 'push-bottom': 'push-top',
+              none: 'none', dissolve: 'dissolve',
+            }
             if (previous && a.durationMs === undefined) next.transitionMs=previous.duration
             if (previous && a.easingCurve === undefined) next.transitionEasing=previous.easing
             navigate(target,a.transitionStyle ?? (previous?.style ? reverse[previous.style] : undefined))

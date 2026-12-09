@@ -3,7 +3,7 @@ import { current, isDraft, type Draft } from 'immer'
 import { createClip, promoteLayoutSpacingSchema, recordKeyframe, type AnimationClip, type Easing } from '../animation'
 import { hasExtendedPrototypeTriggers, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA, uid, validatePrototypeFlows, type DesignDocument, type LocalReview } from '../model'
 import { isPrototypeTrigger, normalizePrototypeKey } from '../prototype-triggers'
-import { type Prototype, isPrototypeEasing, isSafePrototypeUrl, hasSchemaExtras } from '../prototype'
+import { type Prototype, isPrototypeEasing, isSafePrototypeUrl, hasSchemaExtras, PROTOTYPE_TRANSITION_STYLES } from '../prototype'
 import { hasLogic, validateLogicActions } from '../prototype-logic'
 import type { AutomationExtension } from './types'
 
@@ -85,7 +85,7 @@ export function validatePrototype(d:DesignDocument, value:unknown): Prototype {
       while(pending.length){
         const rawAction=pending.pop()!
         const a=obj(rawAction)
-        const keys=['url','openInNewTab','transitionStyle','expression','thenActions','elseActions','kind','target','value','durationMs','easingCurve','overlayPosition','targetVariable','targetVariableModeId','targetVariableSetId','targetVariableSetKey','targetVariableData','mediaAction','mediaSkipByAmount','mediaSkipToTime','transitionShouldSmartAnimate','transitionOverridesEnabled','transitionPreserveScroll','transitionResetScrollPosition','transitionResetInteractiveComponents','transitionDurationVar','transitionEasingVar']
+        const keys=['url','openInNewTab','transitionStyle','springPreset','springParams','expression','thenActions','elseActions','kind','target','value','durationMs','easingCurve','overlayPosition','targetVariable','targetVariableModeId','targetVariableSetId','targetVariableSetKey','targetVariableData','mediaAction','mediaSkipByAmount','mediaSkipToTime','transitionShouldSmartAnimate','transitionOverridesEnabled','transitionPreserveScroll','transitionResetScrollPosition','transitionResetInteractiveComponents','transitionDurationVar','transitionEasingVar']
         if(Object.keys(a).some(k=>!keys.includes(k)))throw new Error('Unknown prototype action field')
         if(!['if','navigate','overlay','swap-overlay','change-to','open-link','media','set-visibility','back','close-overlay','scroll-to','set-variable'].includes(String(a.kind)))throw new Error('Unsupported prototype action')
         if(['navigate','overlay','swap-overlay','change-to','scroll-to','set-visibility'].includes(String(a.kind))&&!d.nodes[String(a.target)])throw new Error('Action target not found')
@@ -93,8 +93,19 @@ export function validatePrototype(d:DesignDocument, value:unknown): Prototype {
         if(a.kind!=='open-link' && (a.url!==undefined || a.openInNewTab!==undefined))throw new Error('URL fields require an open-link action')
         if(a.kind==='media'&&a.target!==undefined&&!d.nodes[String(a.target)])throw new Error('Action target not found')
         if(a.kind==='set-visibility'&&a.value!==undefined&&typeof a.value!=='boolean'&&!['show','hide','toggle'].includes(String(a.value)))throw new Error('Invalid visibility mode')
-        if(a.transitionStyle!==undefined && (!['none','dissolve','slide-left','slide-right','slide-top','slide-bottom'].includes(String(a.transitionStyle)) || !['navigate','back','change-to','swap-overlay'].includes(String(a.kind)))) throw new Error('Invalid directional transition')
-        if(a.kind==='set-variable'&&!d.designSystem?.variables?.[String(a.targetVariable||(a.targetVariableData as {id?:string}|undefined)?.id||a.target)])throw new Error('Action variable not found')
+        if(a.transitionStyle!==undefined && (!(PROTOTYPE_TRANSITION_STYLES as readonly string[]).includes(String(a.transitionStyle)) || !['navigate','back','change-to','swap-overlay'].includes(String(a.kind)))) throw new Error('Invalid directional transition')
+        if(a.kind==='set-variable'){
+          const varId = a.targetVariable || (a.targetVariableData as {id?:string}|undefined)?.id || a.target
+          const modeId = a.targetVariableModeId || (a.targetVariableData as {modeId?:string}|undefined)?.modeId
+          const setId = a.targetVariableSetId || a.targetVariableSetKey
+          const isModeSwitch = !varId && a.value === undefined && !!modeId && !!setId
+          if (isModeSwitch) {
+            const col = d.designSystem?.collections?.[String(setId)]
+            if (!col || !col.modes.includes(String(modeId))) throw new Error('Action variable mode not found')
+          } else if (!d.designSystem?.variables?.[String(varId)]) {
+            throw new Error('Action variable not found')
+          }
+        }
         if(a.kind==='if')pending.push(...a.thenActions as unknown[],...a.elseActions as unknown[])
         if(a.durationMs!==undefined)num(a.durationMs,'durationMs',0,1e6)
         if(a.easingCurve!==undefined&&!isPrototypeEasing(a.easingCurve))throw new Error('Invalid prototype easing')

@@ -1894,6 +1894,41 @@ async function buildWindow() {
       { label: 'Zoom In', accelerator: 'CmdOrCtrl+Plus', click: () => sendCommand('zoomIn') },
       { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', click: () => sendCommand('zoomOut') },
       { type: 'separator' },
+      {
+        label: 'Interface Scale',
+        submenu: [
+          {
+            label: 'Make Bigger',
+            click: () => {
+              if (window && !window.isDestroyed() && typeof window.webContents?.getZoomFactor === 'function' && typeof window.webContents?.setZoomFactor === 'function') {
+                const next = Math.min(1.5, Math.round((window.webContents.getZoomFactor() + 0.1) * 100) / 100)
+                window.webContents.setZoomFactor(next)
+              }
+              sendCommand('interface-scale-in')
+            },
+          },
+          {
+            label: 'Make Smaller',
+            click: () => {
+              if (window && !window.isDestroyed() && typeof window.webContents?.getZoomFactor === 'function' && typeof window.webContents?.setZoomFactor === 'function') {
+                const next = Math.max(0.75, Math.round((window.webContents.getZoomFactor() - 0.1) * 100) / 100)
+                window.webContents.setZoomFactor(next)
+              }
+              sendCommand('interface-scale-out')
+            },
+          },
+          {
+            label: 'Reset to Default',
+            click: () => {
+              if (window && !window.isDestroyed() && typeof window.webContents?.setZoomFactor === 'function') {
+                window.webContents.setZoomFactor(1)
+              }
+              sendCommand('interface-scale-reset')
+            },
+          },
+        ],
+      },
+      { type: 'separator' },
       { role: 'togglefullscreen' },
     ],
   }
@@ -1926,6 +1961,7 @@ async function buildWindow() {
             { label: 'Document Settings…', accelerator: 'Shift+Command+,', click: () => sendCommand('sketch-document-settings') },
           ] : []),
           { label: 'Open…', accelerator: sketchMenu ? 'Shift+Command+O' : 'CmdOrCtrl+O', click: () => { void openFromFileMenu().catch(reportWindowError) } },
+          { label: 'Reopen Closed Tab', accelerator: 'CmdOrCtrl+Shift+T', registerAccelerator: false, click: () => sendCommand('reopen-closed-tab') },
           { label: 'Open Pending Finder File', click: () => sendCommand('openPending') },
           ...(process.platform === 'darwin' ? [{ role: 'recentDocuments', submenu: [
             { label: 'Clear Recent', role: 'clearRecentDocuments' },
@@ -2320,9 +2356,18 @@ async function buildWindow() {
           { label: 'Minimize', role: 'minimize' },
           { label: 'Zoom', role: 'zoom' },
           { type: 'separator' },
+          { label: 'Move Tab to New Window', click: () => sendCommand('detach-tab-window') },
+          { label: 'Merge All Windows', click: () => sendCommand('merge-all-windows') },
+          { type: 'separator' },
           { label: 'Bring All to Front', role: 'front' },
         ],
-      }] : []),
+      }] : [{
+        label: 'Window',
+        submenu: [
+          { label: 'Move Tab to New Window', click: () => sendCommand('detach-tab-window') },
+          { label: 'Merge All Windows', click: () => sendCommand('merge-all-windows') },
+        ],
+      }]),
       ...(sketchMenu ? [{
         label: 'Help',
         submenu: [

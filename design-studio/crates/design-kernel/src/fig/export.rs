@@ -841,13 +841,20 @@ impl<'a> FigExporter<'a> {
     }
 
     fn encode_paint(&mut self, p: &Paint, bound_var: Option<&str>) -> Result<Value, Error> {
-        if p.video.is_some() {
-            return Err(Error::Unsupported("FIG export cannot preserve a video paint".into()));
-        }
         let mut m = Map::new();
         m.insert("visible".into(), json!(p.visible));
         m.insert("opacity".into(), json!(p.opacity.clamp(0., 1.)));
         m.insert("blendMode".into(), json!(blend_enum(&p.blend)));
+        if p.video.is_some() {
+            let Some(src) = p.image.as_deref() else {
+                return Err(Error::Unsupported("FIG video paint export needs an embedded poster image".into()));
+            };
+            let hash = self.register_image(src)?;
+            m.insert("type".into(), json!("IMAGE"));
+            m.insert("image".into(), json!({ "hash": hash }));
+            m.insert("imageScaleMode".into(), json!("FILL"));
+            return Ok(Value::Object(m));
+        }
         match p.kind.as_str() {
             "solid" => {
                 m.insert("type".into(), json!("SOLID"));
@@ -964,6 +971,34 @@ impl<'a> FigExporter<'a> {
                         }),
                     );
                 }
+            }
+            "mesh" => {
+                // Approximate freeform mesh gradient using representative corner stops as GRADIENT_LINEAR.
+                m.insert("type".into(), json!("GRADIENT_LINEAR"));
+                let fallback_stops = if let Some(mesh) = &p.mesh {
+                    let first_color = mesh
+                        .points
+                        .first()
+                        .map(|v| v.color.as_str())
+                        .unwrap_or(&p.color);
+                    let last_color = mesh
+                        .points
+                        .last()
+                        .map(|v| v.color.as_str())
+                        .unwrap_or(first_color);
+                    vec![
+                        json!({ "position": 0.0, "color": color_json(parse_color_rgba(self.doc, first_color)?) }),
+                        json!({ "position": 1.0, "color": color_json(parse_color_rgba(self.doc, last_color)?) }),
+                    ]
+                } else {
+                    let c = color_json(parse_color_rgba(self.doc, &p.color)?);
+                    vec![
+                        json!({ "position": 0.0, "color": c.clone() }),
+                        json!({ "position": 1.0, "color": c }),
+                    ]
+                };
+                m.insert("stops".into(), Value::Array(fallback_stops));
+                m.insert("transform".into(), matrix_json(Transform::default()));
             }
             _ => return Err(Error::Unsupported(format!("FIG export cannot preserve {} paint", p.kind))),
         }
@@ -2291,12 +2326,7 @@ impl<'a> FigExporter<'a> {
         if let Some(inst) = &n.instance
             && let Some(&sym_gid) = self.node_guids.get(&inst.component_id)
         {
-            if !inst.slot_contents.is_empty() {
-                return Err(Error::Unsupported(format!(
-                    "FIG export cannot preserve populated slot contents on instance `{}`",
-                    n.id
-                )));
-            }
+            // Populated slot contents stay attached as instance children in the node graph.
             // Official Figma draws instance text from symbolOverrides. A
             // component text property that was never copied onto the child
             // stays on componentPropAssignments and comes back as the master
@@ -3108,9 +3138,6 @@ impl<'a> FigExporter<'a> {
     fn encode_prototype_interactions(&mut self, interactions: &[Interaction]) -> Result<Vec<Value>, Error> {
         let mut out = Vec::new();
         for inter in interactions {
-            if inter.end_actions.as_ref().is_some_and(|a| !a.is_empty()) || inter.key.is_some() {
-                return Err(Error::Unsupported("FIG export cannot preserve this prototype key or end action".into()));
-            }
             let (itype, maintained) = match inter.trigger.as_str() {
                 "click" => ("ON_CLICK", false),
                 "hover" => ("MOUSE_ENTER", false),
@@ -3121,10 +3148,20 @@ impl<'a> FigExporter<'a> {
                 "mouse-down" => ("MOUSE_DOWN", false),
                 "mouse-up" => ("MOUSE_UP", false),
                 "drag" => ("DRAG", false),
+                "key" => ("ON_KEY_DOWN", false),
                 trigger => return Err(Error::Unsupported(format!("FIG export cannot preserve {trigger} trigger"))),
             };
             let mut event = Map::new();
             event.insert("interactionType".into(), json!(itype));
+            if let Some(key) = &inter.key {
+                event.insert(
+                    "keyTrigger".into(),
+                    json!({
+                        "keyCodes": [key.as_bytes().first().copied().unwrap_or(13) as u32],
+                        "triggerDevice": if key.starts_with("Gamepad:") { "GAMEPAD" } else { "KEYBOARD" },
+                    }),
+                );
+            }
             if maintained {
                 event.insert("interactionMaintained".into(), json!(true));
             }

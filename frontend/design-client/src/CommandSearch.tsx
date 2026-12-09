@@ -3,6 +3,7 @@ import { createPortal, flushSync } from 'react-dom'
 import { commandSearchEntries, commandSearchCopy, commandSearchGroupLabel, filterCommandSearch, quickInsertEntries, quickInsertSwapTarget, runCommandSearch, type CommandSearchEntry } from './command-search'
 import { closeCommandSearch, commandSearchReturnTarget, commandSearchScope, commandSearchSnapshot, requestCommandSearch, subscribeCommandSearch, type CommandSearchScope } from './command-search-session'
 import { desktopBridge } from './desktop'
+import { acceptedDeclaredPlugins, PLUGIN_HOST_EDITOR_TYPES, type DeclaredPlugin } from './plugins/catalog'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { useModalOwnership } from './modal-keyboard'
@@ -41,13 +42,24 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
   const [active, setActive] = useState(0)
   const [group, setGroup] = useState<string | null>(null)
   const [filterOpen, setFilterOpen] = useState(false)
+  const [plugins, setPlugins] = useState<DeclaredPlugin[]>([])
+  useEffect(() => {
+    let alive = true
+    const listPlugins = desktopBridge()?.plugins?.list
+    if (!listPlugins || inserting) return
+    void listPlugins().then((res) => {
+      if (!alive || res.status !== 'ok') return
+      setPlugins(acceptedDeclaredPlugins(res.plugins, PLUGIN_HOST_EDITOR_TYPES))
+    }).catch(() => {})
+    return () => { alive = false }
+  }, [inserting])
   const revision = useSyncExternalStore(editor.subscribe, () => [
     editor.sessionGeneration, editor.state.version, editor.state.selection.join('\n'), editor.state.tool, editor.state.page,
     editor.state.busy, editor.interactionActive, editor.canUndo, editor.canRedo,
   ].join('|'), () => '')
   const context = useMemo(() => ({ profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, figmaDraw: uiMode === 'figma' && figmaDraw }), [profile, uiMode, figmaDraw])
-  const entries = useMemo(() => inserting ? quickInsertEntries(editor, locale) : commandSearchEntries(editor, context, locale),
-    [editor, context, locale, revision, inserting])
+  const entries = useMemo(() => inserting ? quickInsertEntries(editor, locale) : commandSearchEntries(editor, context, locale, { plugins }),
+    [editor, context, locale, revision, inserting, plugins])
   const groups = useMemo(() => [...new Set(entries.map(entry => entry.group))], [entries])
   const scoped = useMemo(() => group ? entries.filter(entry => entry.group === group) : entries, [entries, group])
   const filtered = useMemo(() => filterCommandSearch(scoped, query), [scoped, query])

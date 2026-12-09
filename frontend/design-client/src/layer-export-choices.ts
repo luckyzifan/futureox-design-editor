@@ -4,7 +4,7 @@ import type { ExportSetting } from './model'
 /** Sketch keeps every executable preset plus the round-trip EPS marker.
  * Figma's export row is PNG, JPG, SVG, and PDF. */
 export const SKETCH_LAYER_EXPORT_FORMATS = [
-  'png', 'svg', 'jpeg', 'jpg', 'webp', 'pdf', 'pdf-vector', 'tiff', 'heic', 'eps',
+  'png', 'svg', 'jpeg', 'jpg', 'webp', 'avif', 'pdf', 'pdf-vector', 'tiff', 'heic', 'eps',
 ] as const satisfies readonly ExportSetting['format'][]
 
 export const FIGMA_LAYER_EXPORT_FORMATS = [
@@ -32,6 +32,7 @@ export function layerExportFormatLabel(
     case 'jpeg': return figmaMode ? 'JPG' : 'JPEG'
     case 'jpg': return tr('JPG（Sketch）')
     case 'webp': return 'WebP'
+    case 'avif': return 'AVIF'
     case 'pdf': return 'PDF'
     case 'pdf-vector': return tr('PDF（矢量）')
     case 'tiff': return 'TIFF'

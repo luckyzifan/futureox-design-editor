@@ -494,6 +494,94 @@ function PaintEditor({
       {p.kind === 'image' && (
         <>
           {p.video && <VideoFillPreview video={p.video} image={p.image} />}
+          {p.video && (
+            <div className="video-playback-controls" data-testid="video-playback-controls">
+              <label className="check-row">
+                <input
+                  type="checkbox"
+                  data-testid="video-autoplay"
+                  checked={!!p.videoSettings?.autoplay}
+                  onChange={(e) => onChange({ ...p, videoSettings: { ...p.videoSettings, autoplay: e.target.checked } })}
+                />
+                {tr('自动播放')}
+              </label>
+              <label className="check-row">
+                <input
+                  type="checkbox"
+                  data-testid="video-loop"
+                  checked={!!p.videoSettings?.loop}
+                  onChange={(e) => onChange({ ...p, videoSettings: { ...p.videoSettings, loop: e.target.checked } })}
+                />
+                {tr('循环播放')}
+              </label>
+              <label className="check-row">
+                <input
+                  type="checkbox"
+                  data-testid="video-muted"
+                  checked={!!p.videoSettings?.muted}
+                  onChange={(e) => onChange({ ...p, videoSettings: { ...p.videoSettings, muted: e.target.checked } })}
+                />
+                {tr('静音')}
+              </label>
+              <div className="field-grid">
+                <label>
+                  <span>{tr('开始 (s)')}</span>
+                  <input
+                    type="number"
+                    data-testid="video-trim-start"
+                    min={0}
+                    max={86400}
+                    step={0.1}
+                    value={p.videoSettings?.trimStart ?? 0}
+                    onChange={(e) => {
+                      const val = Math.max(0, Number(e.target.value) || 0)
+                      const nextEnd = p.videoSettings?.trimEnd !== undefined && p.videoSettings.trimEnd < val ? val : p.videoSettings?.trimEnd
+                      onChange({ ...p, videoSettings: { ...p.videoSettings, trimStart: val, ...(nextEnd !== undefined ? { trimEnd: nextEnd } : {}) } })
+                    }}
+                  />
+                </label>
+                <label>
+                  <span>{tr('结束 (s)')}</span>
+                  <input
+                    type="number"
+                    data-testid="video-trim-end"
+                    min={p.videoSettings?.trimStart ?? 0}
+                    max={86400}
+                    step={0.1}
+                    placeholder="auto"
+                    value={p.videoSettings?.trimEnd ?? ''}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim()
+                      if (!raw) {
+                        const next = { ...p.videoSettings }
+                        delete next.trimEnd
+                        onChange({ ...p, videoSettings: next })
+                        return
+                      }
+                      const start = p.videoSettings?.trimStart ?? 0
+                      const val = Math.max(start, Number(raw) || start)
+                      onChange({ ...p, videoSettings: { ...p.videoSettings, trimEnd: val } })
+                    }}
+                  />
+                </label>
+                <label>
+                  <span>{tr('封面帧 (s)')}</span>
+                  <input
+                    type="number"
+                    data-testid="video-poster-time"
+                    min={0}
+                    max={86400}
+                    step={0.1}
+                    value={p.videoSettings?.posterTime ?? 0}
+                    onChange={(e) => {
+                      const val = Math.max(0, Number(e.target.value) || 0)
+                      onChange({ ...p, videoSettings: { ...p.videoSettings, posterTime: val } })
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
+          )}
           <input
             ref={file}
             type="file"

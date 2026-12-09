@@ -1,7 +1,108 @@
-import {LAYOUT_GAP_LIMIT,type AutoLayout,type Bounds,type DesignDocument,type Point} from './model'
+import {defaultSizing,LAYOUT_GAP_LIMIT,type AutoLayout,type Bounds,type DesignDocument,type GridTrack,type Point,type Sizing} from './model'
 import {apply,boxPoints,bounds} from './geometry'
 export type LayoutBand={x:number;y:number;width:number;height:number}
 export type LayoutHandle={key:string;point:Point;axis:'x'|'y';padding?:number;property?:'gap'|'lineGap';sign:number;value:number;band:LayoutBand}
+export type GridCellRect={col:number;row:number;x:number;y:number;width:number;height:number}
+export type GridTrackDivider={axis:'col'|'row';index:number;position:number;start:number;end:number}
+export type GridOverlay={
+  columns:number
+  rows:number
+  colPositions:number[]
+  colSizes:number[]
+  rowPositions:number[]
+  rowSizes:number[]
+  cells:GridCellRect[]
+  columnDividers:GridTrackDivider[]
+  rowDividers:GridTrackDivider[]
+  innerWidth:number
+  innerHeight:number
+}
+function resolveTrackSizes(tracks:readonly GridTrack[]|undefined,count:number,innerSize:number,gap:number):number[]{
+  const n=Math.max(1,count)
+  const list:GridTrack[]=Array.from({length:n},(_,i)=>tracks?.[i]??{mode:'flex',value:1})
+  const totalGap=Math.max(0,n-1)*Math.max(0,gap)
+  const avail=Math.max(0,innerSize-totalGap)
+  let fixedSum=0,frSum=0
+  for(const t of list){
+    if(t.mode==='fixed')fixedSum+=Math.max(0,t.value)
+    else frSum+=t.mode==='flex'?Math.max(0.01,t.value):1
+  }
+  const rem=Math.max(0,avail-fixedSum)
+  return list.map(t=>t.mode==='fixed'?Math.max(1,t.value):Math.max(1,rem*((t.mode==='flex'?Math.max(0.01,t.value):1)/Math.max(0.01,frSum))))
+}
+export function gridLayoutOverlay(doc:DesignDocument,id:string):GridOverlay|null{
+  const n=doc.nodes[id],l=n?.layout
+  if(!n||!l||l.mode!=='grid')return null
+  const [padTop,padRight,padBottom,padLeft]=l.padding
+  const cols=Math.max(1,l.columns)
+  const visibleChildren=n.children.map(cid=>doc.nodes[cid]).filter(c=>c&&c.visible&&!c.sizing?.absolute)
+  const inferredRows=Math.max(1,l.gridRows?.length??0,Math.ceil(Math.max(1,visibleChildren.length)/cols))
+  const rows=Math.max(1,inferredRows)
+  const innerWidth=Math.max(1,n.width-padLeft-padRight)
+  const innerHeight=Math.max(1,n.height-padTop-padBottom)
+  const colSizes=resolveTrackSizes(l.gridColumns,cols,innerWidth,l.gap)
+  const rowSizes=resolveTrackSizes(l.gridRows,rows,innerHeight,l.lineGap)
+  const colPositions:number[]=[]
+  let cx=padLeft
+  for(let i=0;i<cols;i++){colPositions.push(cx);cx+=colSizes[i]+l.gap}
+  const rowPositions:number[]=[]
+  let ry=padTop
+  for(let j=0;j<rows;j++){rowPositions.push(ry);ry+=rowSizes[j]+l.lineGap}
+  const cells:GridCellRect[]=[]
+  for(let r=0;r<rows;r++){
+    for(let c=0;c<cols;c++){
+      cells.push({col:c,row:r,x:colPositions[c],y:rowPositions[r],width:colSizes[c],height:rowSizes[r]})
+    }
+  }
+  const columnDividers:GridTrackDivider[]=[]
+  for(let c=0;c<cols-1;c++){
+    columnDividers.push({axis:'col',index:c,position:colPositions[c]+colSizes[c]+l.gap/2,start:padTop,end:Math.max(padTop+1,n.height-padBottom)})
+  }
+  const rowDividers:GridTrackDivider[]=[]
+  for(let r=0;r<rows-1;r++){
+    rowDividers.push({axis:'row',index:r,position:rowPositions[r]+rowSizes[r]+l.lineGap/2,start:padLeft,end:Math.max(padLeft+1,n.width-padRight)})
+  }
+  return {columns:cols,rows,colPositions,colSizes,rowPositions,rowSizes,cells,columnDividers,rowDividers,innerWidth,innerHeight}
+}
+export function resizeGridTrack(layout:AutoLayout,axis:'col'|'row',index:number,deltaPx:number,trackSizes:readonly number[]):AutoLayout{
+  const count=axis==='col'?Math.max(1,layout.columns):Math.max(1,trackSizes.length)
+  const next={...layout}
+  const current:GridTrack[]=Array.from({length:count},(_,i)=>{
+    const source=axis==='col'?layout.gridColumns?.[i]:layout.gridRows?.[i]
+    return source?{...source}:{mode:'fixed',value:Math.max(16,Math.round(trackSizes[i]??100))}
+  })
+  const curSize=Math.max(16,Math.round((trackSizes[index]??100)+deltaPx))
+  current[index]={mode:'fixed',value:curSize}
+  if(axis==='col')next.gridColumns=current
+  else next.gridRows=current
+  return next
+}
+export function mutateGridTrackCount(layout:AutoLayout,axis:'col'|'row',delta:1|-1,currentRows:number):AutoLayout{
+  const next={...layout}
+  if(axis==='col'){
+    const cols=Math.max(1,Math.min(64,layout.columns+delta))
+    next.columns=cols
+    if(layout.gridColumns?.length){
+      const copy:GridTrack[]=layout.gridColumns.slice(0,cols)
+      while(copy.length<cols)copy.push({mode:'flex',value:1})
+      next.gridColumns=copy
+    }
+  }else{
+    const rows=Math.max(1,Math.min(64,currentRows+delta))
+    const base:GridTrack[]=layout.gridRows?.length?[...layout.gridRows]:Array.from({length:currentRows},()=>({mode:'flex' as const,value:1}))
+    const copy:GridTrack[]=base.slice(0,rows)
+    while(copy.length<rows)copy.push({mode:'flex',value:1})
+    next.gridRows=copy
+  }
+  return next
+}
+export function updateGridChildSpan(sizing:Sizing|undefined,axis:'col'|'row',delta:1|-1,maxSpan:number):Sizing{
+  const base={...defaultSizing(),...sizing}
+  const cap=Math.max(1,Math.min(64,maxSpan))
+  if(axis==='col')base.columnSpan=Math.max(1,Math.min(cap,base.columnSpan+delta))
+  else base.rowSpan=Math.max(1,Math.min(cap,base.rowSpan+delta))
+  return base
+}
 function gapBand(a:Bounds,b:Bounds,axis:'x'|'y'):LayoutBand{
   const length=axis==='x'?'width':'height',cross=axis==='x'?'y':'x',crossLength=axis==='x'?'height':'width'
   const start=a[axis]+a[length],end=b[axis],crossStart=Math.min(a[cross],b[cross])

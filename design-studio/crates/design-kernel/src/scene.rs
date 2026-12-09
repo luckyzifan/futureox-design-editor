@@ -451,6 +451,22 @@ impl GradientInterpolation {
     }
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct VideoPlaybackSettings {
+    #[serde(skip_serializing_if = "crate::components::is_false")]
+    pub autoplay: bool,
+    #[serde(rename = "loop", skip_serializing_if = "crate::components::is_false")]
+    pub loop_video: bool,
+    #[serde(skip_serializing_if = "crate::components::is_false")]
+    pub muted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trim_start: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trim_end: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poster_time: Option<f64>,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Paint {
     /// Absence preserves the document's classic gradient blending.
@@ -480,6 +496,9 @@ pub struct Paint {
     /// decodes the source only when the user opens the fill's preview.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<std::sync::Arc<str>>,
+    /// Playback settings for video fills (autoplay, loop, muted, trim, poster time).
+    #[serde(default, rename = "videoSettings", skip_serializing_if = "Option::is_none")]
+    pub video_settings: Option<VideoPlaybackSettings>,
     #[serde(default = "cover")]
     pub fit: String,
     #[serde(default = "normal")]
@@ -522,6 +541,18 @@ impl Paint {
             || video.strip_prefix("data:video/mp4;base64,").is_some_and(|payload|
                 validate(payload, |header| header.get(4..8) == Some(b"ftyp")));
         if !valid { return Err("Invalid local WebM or MP4 fill data".into()); }
+        if let Some(vs) = &self.video_settings {
+            for t in [vs.trim_start, vs.trim_end, vs.poster_time].into_iter().flatten() {
+                if !t.is_finite() || !(0. ..=1e6).contains(&t) {
+                    return Err("Invalid video playback time".into());
+                }
+            }
+            if let (Some(start), Some(end)) = (vs.trim_start, vs.trim_end)
+                && end < start
+            {
+                return Err("Video trim end precedes trim start".into());
+            }
+        }
         Ok(())
     }
 
@@ -1032,7 +1063,7 @@ impl Node {
     }
     pub(crate) fn mask_geometry(&self, shape: bool) -> Node {
         let white=Paint {id:String::new(),kind:"solid".into(),color:"#ffffff".into(),opacity:1.,visible:true,
-            angle:0.,stops:Vec::new(),image:None,video:None,fit:"cover".into(),blend:"normal".into(),transform:None,adjust:None,tile:None,color_interpolation:None,mesh:None};
+            angle:0.,stops:Vec::new(),image:None,video:None,video_settings:None,fit:"cover".into(),blend:"normal".into(),transform:None,adjust:None,tile:None,color_interpolation:None,mesh:None};
         let mut node=self.clone();
         node.sketch_fade=None;
         node.fills=if shape || self.fills.iter().any(|p|p.visible&&p.opacity>0.) {vec![white.clone()]} else {Vec::new()};
@@ -1974,7 +2005,7 @@ impl Document {
                         || !export_ids.insert(&s.id)
                         || !matches!(
                             s.format.as_str(),
-                            "png" | "svg" | "jpeg" | "jpg" | "webp" | "pdf" | "pdf-vector" | "tiff" | "heic" | "eps"
+                            "png" | "svg" | "jpeg" | "jpg" | "webp" | "avif" | "pdf" | "pdf-vector" | "tiff" | "heic" | "eps"
                         )
                         || !s.scale.is_finite()
                         || !(0.0..=128.).contains(&s.scale)

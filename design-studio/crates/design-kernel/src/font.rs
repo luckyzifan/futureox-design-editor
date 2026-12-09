@@ -139,6 +139,15 @@ pub struct TextStyle {
     /// FIG-authored list spacing. Plain paragraph layout uses paragraph_spacing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list_spacing: Option<f64>,
+    /// Vertical trim ("standard" / "" or "cap-height").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub leading_trim: String,
+    /// Hanging punctuation optical margin alignment.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hanging_punctuation: bool,
+    /// Hanging list markers outside the text frame margin.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hanging_list: bool,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -212,6 +221,9 @@ impl Default for TextStyle {
             list: String::new(),
             list_level: None,
             list_spacing: None,
+            leading_trim: String::new(),
+            hanging_punctuation: false,
+            hanging_list: false,
         }
     }
 }
@@ -1411,12 +1423,48 @@ impl TextStyle {
                 .iter()
                 .any(|f| rustybuzz::Feature::from_str(f).is_err())
             || !valid_list(&self.list, self.list_level, false)
+            || !["", "standard", "cap-height"].contains(&self.leading_trim.as_str())
         {
             return Err("Invalid text style".into());
         }
         Ok(())
     }
 }
+/// Parse OpenType `fvar` axes and named instances from a TTF/OTF font buffer.
+pub fn font_variation_axes(bytes: &[u8]) -> Result<serde_json::Value, String> {
+    if bytes.len() > 32 * 1024 * 1024 {
+        return Err("Font file exceeds 32 MiB limit".into());
+    }
+    let face = ttf_parser::Face::parse(bytes, 0).map_err(|e| format!("Invalid font: {e}"))?;
+    let Some(fvar) = face.tables().fvar else {
+        return Ok(serde_json::json!({ "axes": [], "instances": [] }));
+    };
+    let name_for = |name_id: u16| -> Option<String> {
+        face.names()
+            .into_iter()
+            .find(|n| n.name_id == name_id && n.is_unicode())
+            .and_then(|n| n.to_string())
+    };
+    let axes: Vec<serde_json::Value> = fvar
+        .axes
+        .into_iter()
+        .take(32)
+        .map(|axis| {
+            let tag = axis.tag.to_string();
+            let name = name_for(axis.name_id).unwrap_or_else(|| tag.clone());
+            serde_json::json!({
+                "tag": tag,
+                "name": name,
+                "min": axis.min_value,
+                "default": axis.def_value,
+                "max": axis.max_value,
+                "hidden": axis.hidden,
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({ "axes": axes }))
+}
+
 fn read_run_variations<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Vec<TextVariation>>, D::Error> {
     let axes = Vec::<TextVariation>::deserialize(input)?;
     if !valid_run_variations(&axes) {
@@ -1558,6 +1606,7 @@ pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Resu
                     stops: vec![],
                     image: None,
                     video: None,
+                    video_settings: None,
                     fit: "cover".into(),
                     blend: "normal".into(),
                     adjust: None,

@@ -1334,3 +1334,86 @@
   min-width: 2.5em;
   flex: 0 1 4.5em;
 }
+
+/* Figma UI3 Dark Mode Appearance (#2117) */
+:root[data-figma-appearance="dark"] {
+  color-scheme: dark;
+  --workspace-panel: #2c2c2c;
+  --workspace-surface: #2c2c2c;
+  --workspace-surface-subtle: #1e1e1e;
+  --workspace-text: #ffffff;
+  --workspace-muted: #b3b3b3;
+  --workspace-border: rgba(255, 255, 255, 0.12);
+  --workspace-hover: #383838;
+  --workspace-field: #383838;
+  --workspace-accent: #0c8ce9;
+  --workspace-accent-hover: #0a78ca;
+  --workspace-selected: rgba(12, 140, 233, 0.28);
+  --workspace-selected-ink: #ffffff;
+  --rail-heading: #2c2c2c;
+  --rail-line: rgba(255, 255, 255, 0.12);
+  --inspector-field: #383838;
+  --chrome-surface: #1e1e1e;
+  --chrome-raised: #383838;
+  --chrome-text: #ffffff;
+  --chrome-muted: #b3b3b3;
+  --chrome-line: rgba(255, 255, 255, 0.12);
+}
+
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"],
+:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"],
+:root[data-figma-appearance="dark"] .figma-shared-style-popover[data-ui-mode="figma"] {
+  --workspace-panel: #2c2c2c;
+  --workspace-text: #ffffff;
+  --workspace-muted: #b3b3b3;
+  --workspace-border: rgba(255, 255, 255, 0.12);
+  --workspace-hover: #383838;
+  --workspace-field: #383838;
+  --workspace-accent: #0c8ce9;
+  --workspace-accent-hover: #0a78ca;
+  --workspace-selected: rgba(12, 140, 233, 0.28);
+  --workspace-selected-ink: #ffffff;
+  --rail-heading: #2c2c2c;
+  --rail-line: rgba(255, 255, 255, 0.12);
+  --chrome-surface: #1e1e1e;
+  --chrome-raised: #383838;
+  --chrome-text: #ffffff;
+  --chrome-muted: #b3b3b3;
+  --chrome-line: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] > .editor-header {
+  background: #2c2c2c;
+}
+
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] .editor-header .workspace-tab.active {
+  background: #1e1e1e;
+}
+
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] .editor-header .ui-mode-switch {
+  background: #1e1e1e;
+}
+
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] .editor-header .ui-mode-switch > button[aria-pressed="true"] {
+  background: #383838;
+  color: #ffffff;
+}
+
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] .canvas-stage {
+  background: #1e1e1e;
+}
+
+.page-row.page-divider {
+  display: flex;
+  align-items: center;
+  min-height: 18px;
+  padding-inline: 8px;
+}
+
+.page-row.page-divider .page-divider-line {
+  flex: 1;
+  border: 0;
+  border-top: 1px solid var(--workspace-border, #e6e6e6);
+  margin: 0;
+}

@@ -28,6 +28,7 @@ import { moveSketchLayersToFrame, promoteSketchLayers } from './sketch-hierarchy
 import { allowSketchLayerRename, sketchComponentAction } from './sketch-variants'
 import { SKETCH_SECTION_PADDING } from './sketch-sections'
 import { changeSketchContainerType } from './sketch-container-commands'
+import { isMultiFrameSelection, multiFrameLocalTransform } from './multi-edit'
 import { requestSketchSend, sendCommands, type SendCommand } from './sketch-send'
 import { chooseSmartLayout, editSmartLayout, isSmartLayoutCommand, smartLayoutCommandIds, type SmartLayoutCommand } from './sketch-smart-layout-menu'
 import { editSketchPrototype, isSketchPrototypeEdit, sketchPrototypeEditIds, type SketchPrototypeEdit } from './sketch-prototype-menu'
@@ -1024,6 +1025,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         break
       case 'flip-horizontal':
       case 'flip-vertical': {
+        const top = editor.topSelection()
+        if (isMultiFrameSelection(editor.state.doc, top) && !lockedSelectionIds(editor).length) {
+          multiFrameLocalTransform(editor, top, command)
+          break
+        }
         const box = editor.selectionBounds()
         if (!box) break
         const horizontal = command === 'flip-horizontal'
@@ -1033,8 +1039,14 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'rotate-180':
       case 'rotate-90-left':
       case 'rotate-90-right': {
+        const top = editor.topSelection()
+        if (lockedSelectionIds(editor).length) break
+        if (isMultiFrameSelection(editor.state.doc, top)) {
+          multiFrameLocalTransform(editor, top, command)
+          break
+        }
         const box = editor.selectionBounds()
-        if (!box || lockedSelectionIds(editor).length) break
+        if (!box) break
         const center = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
         const matrix: DesignNode['transform'] = command === 'rotate-180'
           ? [-1, 0, 0, -1, 0, 0]
