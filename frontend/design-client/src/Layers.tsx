@@ -718,9 +718,6 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   collapseLayers.current = collapseAllLayers
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
-          event.getModifierState?.('AltGraph') || shortcutTargetOwnsKeyboard(event.target) ||
-          editor.state.busy || editor.interactionActive) return
       // Figma 126 collapses the layer tree with Option+L.
       // Sketch's published 2026 shortcut list does not assign Collapse All Groups.
       // Control+Command+C is the long-standing chord for that menu title and
@@ -728,6 +725,9 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       const figmaCollapse = uiMode === 'figma' && event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.code === 'KeyL'
       const sketchCollapse = uiMode === 'sketch' && event.metaKey && event.ctrlKey && !event.altKey && !event.shiftKey && event.code === 'KeyC'
       if (!figmaCollapse && !sketchCollapse) return
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
+          event.getModifierState?.('AltGraph') || shortcutTargetOwnsKeyboard(event.target) ||
+          editor.state.busy || editor.interactionActive) return
       event.preventDefault()
       event.stopPropagation()
       collapseLayers.current()
