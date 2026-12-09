@@ -44,6 +44,7 @@ function GridFields({ grid, update, unitScale }: {
       <UnitNumberField historyLabel="边距" unit="length" diagnosticFamily={2} unitScale={unitScale}
         label={tr('边距')} value={grid.margin} min={0} max={1e5} onChange={margin => update({ margin })} />
       <NumberField historyLabel="不透明度 %" diagnosticFamily={11} unit="percent" label={tr('不透明度 %')}
+        caption="不透明度"
         value={grid.opacity * 100} min={0} max={100} onChange={v => update({ opacity: v / 100 })} />
     </div>
     <ColorInput label={tr('网格颜色')} value={grid.color} onChange={color => update({ color })} />
@@ -77,8 +78,14 @@ export function LayoutGuidePanel({ editor, frame, ids, compact = false }: {
     panel.showPopover?.()
     const place = () => {
       const rect = trigger.getBoundingClientRect()
-      panel.style.left = `${Math.max(8, rect.left - panel.offsetWidth - 8)}px`
-      panel.style.top = `${Math.max(8, Math.min(rect.top, innerHeight - panel.offsetHeight - 8))}px`
+      const host = trigger.closest('.properties-workspace')?.getBoundingClientRect()
+      const gap = 8
+      const rightLimit = Math.min(rect.left, host?.left ?? rect.left) - gap
+      const available = Math.max(120, rightLimit - gap)
+      panel.style.maxWidth = `${available}px`
+      const width = panel.offsetWidth
+      panel.style.left = `${Math.max(gap, rightLimit - width)}px`
+      panel.style.top = `${Math.max(gap, Math.min(rect.top, innerHeight - panel.offsetHeight - gap))}px`
     }
     const outside = (event: PointerEvent) => {
       const target = event.target

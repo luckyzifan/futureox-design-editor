@@ -30,7 +30,7 @@ const system = (family: string, aliases: readonly string[] = [], substitutes: re
   ({ family, aliases, scripts: ['latin'], category: 'system', substitutes })
 
 export const FONT_CATALOG: readonly CatalogFamily[] = Object.freeze([
-  { family: 'Noto Sans SC', aliases: ['Noto Sans CJK SC', 'Source Han Sans SC', '思源黑体', '思源黑体 SC', 'NotoSansSC'], scripts: ['sc', 'latin'], category: 'bundled', substitutes: [] },
+  { family: 'Noto Sans SC', aliases: ['Noto Sans CJK SC', 'Source Han Sans SC', 'Source Han Sans CN', '思源黑体', '思源黑体 SC', '思源黑体 CN', '思源黑体CN', 'NotoSansSC'], scripts: ['sc', 'latin'], category: 'bundled', substitutes: [] },
   { family: 'Poppins', aliases: ['Poppins-Regular'], scripts: ['latin'], category: 'bundled', substitutes: [] },
   { family: 'ABeeZee', aliases: ['ABeeZee-Regular'], scripts: ['latin'], category: 'bundled', substitutes: [] },
   bundled('DejaVu Sans', ['DejaVuSans']),
@@ -39,14 +39,25 @@ export const FONT_CATALOG: readonly CatalogFamily[] = Object.freeze([
   cjk('Noto Sans HK', ['tc', 'latin'], ['Noto Sans CJK HK', 'Source Han Sans HK']),
   cjk('Noto Sans JP', ['jp', 'latin'], ['Noto Sans CJK JP', 'Source Han Sans JP', '思源黑体 JP']),
   cjk('Noto Sans KR', ['kr', 'latin'], ['Noto Sans CJK KR', 'Source Han Sans KR', '본고딕']),
-  cjk('Noto Serif SC', ['sc', 'latin'], ['Noto Serif CJK SC', 'Source Han Serif SC', '思源宋体']),
+  cjk('Noto Serif SC', ['sc', 'latin'], ['Noto Serif CJK SC', 'Source Han Serif SC', 'Source Han Serif CN', '思源宋体']),
   cjk('Noto Serif TC', ['tc', 'latin'], ['Noto Serif CJK TC', 'Source Han Serif TC']),
   cjk('Noto Serif JP', ['jp', 'latin'], ['Noto Serif CJK JP', 'Source Han Serif JP']),
   cjk('Noto Serif KR', ['kr', 'latin'], ['Noto Serif CJK KR', 'Source Han Serif KR']),
   cjk('Source Han Sans', ['sc', 'latin'], ['思源黑体']),
-  cjk('PingFang SC', ['sc', 'latin'], ['苹方-简', '苹方', 'PingFang-SC']),
-  cjk('PingFang TC', ['tc', 'latin'], ['苹方-繁', 'PingFang-TC']),
-  cjk('PingFang HK', ['tc', 'latin'], ['苹方-港']),
+  cjk('PingFang SC', ['sc', 'latin'], ['苹方-简', '苹方', 'PingFang-SC', 'PingFangSC']),
+  cjk('PingFang TC', ['tc', 'latin'], ['苹方-繁', 'PingFang-TC', 'PingFangTC']),
+  cjk('PingFang HK', ['tc', 'latin'], ['苹方-港', 'PingFang-HK', 'PingFangHK']),
+  cjk('HarmonyOS Sans SC', ['sc', 'latin'], ['HarmonyOS_Sans_SC', 'HarmonyOSSansSC', '鸿蒙黑体']),
+  cjk('HarmonyOS Sans', ['sc', 'latin'], ['HarmonyOS_Sans', 'HarmonyOSSans']),
+  cjk('Alibaba PuHuiTi', ['sc', 'latin'], ['AlibabaPuHuiTi', 'Alibaba PuHuiTi 2.0', 'Alibaba PuHuiTi 3.0', 'Alibaba-PuHuiTi', '阿里巴巴普惠体', '普惠体']),
+  cjk('MiSans', ['sc', 'latin'], ['小米字体']),
+  cjk('OPPOSans', ['sc', 'latin'], ['OPPO Sans']),
+  cjk('Vivo Sans', ['sc', 'latin'], ['vivo Sans', 'VivoSans']),
+  cjk('Smiley Sans', ['sc', 'latin'], ['得意黑', 'SmileySans']),
+  cjk('YouSheBiaoTiHei', ['sc', 'latin'], ['优设标题黑']),
+  cjk('LXGW WenKai', ['sc', 'latin'], ['霞鹜文楷', 'LXGWWenKai']),
+  cjk('ZCOOL XiaoWei', ['sc', 'latin'], ['站酷小薇LOGO体', 'ZCOOLXiaoWei']),
+  cjk('ZCOOL QingKe HuangYou', ['sc', 'latin'], ['站酷庆科黄油体', 'ZCOOLQingKeHuangYou']),
   cjk('Hiragino Sans', ['jp', 'latin'], ['Hiragino Kaku Gothic ProN', '冬青黑体', 'ヒラギノ角ゴシック']),
   cjk('Hiragino Sans GB', ['sc', 'latin'], ['冬青黑体简体中文', 'Hiragino Sans GB W3']),
   cjk('Hiragino Mincho', ['jp', 'latin'], ['Hiragino Mincho ProN', '冬青明朝']),
@@ -76,36 +87,60 @@ export const FONT_CATALOG: readonly CatalogFamily[] = Object.freeze([
   { family: 'Inter', aliases: ['Inter-Regular', 'Inter Variable'], scripts: ['latin'], category: 'bundled', substitutes: [] },
   bundled('Roboto', ['Roboto-Regular']),
   bundled('Open Sans', ['OpenSans']),
-  web('Lato'),
+  bundled('Lato'),
   bundled('Montserrat', ['Montserrat-Thin']),
   bundled('Nunito', ['Nunito-ExtraLight']),
   bundled('Source Sans 3', ['Source Sans Pro', 'Source Sans', 'SourceSans3']),
-  web('Noto Sans'),
-  web('Noto Serif'),
+  bundled('Noto Sans', ['NotoSans']),
+  bundled('Noto Serif', ['NotoSerif']),
   bundled('Work Sans', ['WorkSans']),
   bundled('DM Sans', ['DMSans']),
   bundled('Plus Jakarta Sans', ['PlusJakartaSans']),
   bundled('Manrope'),
-  web('PT Sans'),
-  web('PT Serif'),
-  web('IBM Plex Sans'),
+  bundled('PT Sans', ['PTSans']),
+  bundled('PT Serif', ['PTSerif']),
+  bundled('IBM Plex Sans', ['IBMPlexSans']),
+  bundled('IBM Plex Serif', ['IBMPlexSerif']),
+  bundled('Barlow'),
+  bundled('Schibsted Grotesk', ['SchibstedGrotesk']),
+  bundled('Cinzel'),
+  bundled('Space Grotesk', ['SpaceGrotesk']),
+  bundled('Outfit'),
+  bundled('Figtree'),
+  bundled('Sora'),
+  bundled('Lexend'),
+  bundled('Archivo'),
+  bundled('Public Sans', ['PublicSans']),
+  bundled('Bebas Neue', ['BebasNeue']),
   bundled('Oswald'),
   bundled('Raleway'),
   bundled('Playfair Display', ['PlayfairDisplay']),
   bundled('Lora'),
   web('Merriweather'),
   web('Ubuntu'),
-  web('Rubik'),
-  web('Mulish'),
-  web('Karla'),
-  web('Fira Sans'),
+  bundled('Rubik'),
+  bundled('Mulish'),
+  bundled('Karla'),
+  bundled('Fira Sans', ['FiraSans']),
   bundled('JetBrains Mono', ['JetBrainsMono']),
   bundled('Roboto Mono', ['RobotoMono']),
-  web('Source Code Pro'),
+  bundled('Source Code Pro', ['SourceCodePro']),
+  bundled('DM Mono', ['DMMono']),
+  bundled('Arimo'),
+  bundled('Cousine'),
   system('Arial', ['Arial MT', 'ArialMT'], ['Arimo']),
   system('Helvetica'),
-  system('Helvetica Neue'),
-  system('SF Pro', ['SF Pro Text', 'SF Pro Display', '.SF NS']),
+  system('Helvetica Neue', ['HelveticaNeue']),
+  system('SF Pro', ['SF Pro Text', 'SF Pro Display', 'SF Pro Rounded', 'SFPro', 'SFProText', 'SFProDisplay', 'SFProRounded', '.SF NS', '.SFNS']),
+  system('SF Compact', ['SF Compact Text', 'SF Compact Display', 'SFCompact', 'SFCompactText', 'SFCompactDisplay']),
+  system('New York', ['NewYork', 'NewYorkMedium', 'NewYorkLarge', 'NewYorkSmall', 'New York Medium', 'New York Large', 'New York Small']),
+  system('DIN Alternate', ['DINAlternate']),
+  system('DIN Condensed', ['DINCondensed']),
+  system('DIN Pro', ['DINPro']),
+  system('Avenir'),
+  system('Avenir Next', ['AvenirNext']),
+  system('Futura'),
+  system('Gill Sans', ['GillSans']),
   system('Segoe UI'),
   system('Times New Roman', ['TimesNewRomanPSMT'], ['Tinos']),
   system('Times'),
@@ -116,10 +151,8 @@ export const FONT_CATALOG: readonly CatalogFamily[] = Object.freeze([
   system('Menlo'),
   system('Monaco'),
   system('Consolas'),
-  system('SF Mono'),
-  system('Arimo'),
+  system('SF Mono', ['SFMono']),
   system('Tinos'),
-  system('Cousine'),
 ])
 
 const norm = (value: string) => value.normalize('NFKC').replace(/[\s_-]+/g, '').toLowerCase()
@@ -165,9 +198,17 @@ function consumeStyle(token: string): ParsedStyle | undefined {
   return undefined
 }
 
+const PARSED_STYLE_CACHE = new Map<string, ParsedStyle>()
+const MAX_PARSED_STYLE_CACHE = 512
+
 /** Whole-token style parse. "Missing Bold" is not a weight; "Bold" and "SemiBold" are. */
 export function parseFontStyle(style: string): ParsedStyle {
-  return consumeStyle(norm(style)) ?? { italic: false, stretch: 'normal' }
+  const cached = PARSED_STYLE_CACHE.get(style)
+  if (cached) return cached
+  const parsed = consumeStyle(norm(style)) ?? { italic: false, stretch: 'normal' }
+  if (PARSED_STYLE_CACHE.size >= MAX_PARSED_STYLE_CACHE) PARSED_STYLE_CACHE.clear()
+  PARSED_STYLE_CACHE.set(style, parsed)
+  return parsed
 }
 
 export function recognizedFontStyle(style: string): boolean {
@@ -189,22 +230,25 @@ export type StyleMatch<T> = { face: T; kind: StyleMatchKind; distance: number }
 
 type Split = { family: string; style: string; entry?: CatalogFamily; rewritten?: string; recognized: boolean }
 
-function styleTail(name: string, label: string): string | undefined {
-  const foldedName = name.normalize('NFKC').toLowerCase()
-  const foldedLabel = label.normalize('NFKC').toLowerCase()
+const SEPARATOR_RE = /[\s_-]/
+
+function styleTailFolded(name: string, foldedName: string, foldedLabel: string): string | undefined {
   let nameIndex = 0
   let labelIndex = 0
-  const separator = /[\s_-]/
   while (labelIndex < foldedLabel.length && nameIndex < foldedName.length) {
-    if (separator.test(foldedName[nameIndex]!)) { nameIndex++; continue }
-    if (separator.test(foldedLabel[labelIndex]!)) { labelIndex++; continue }
+    if (SEPARATOR_RE.test(foldedName[nameIndex]!)) { nameIndex++; continue }
+    if (SEPARATOR_RE.test(foldedLabel[labelIndex]!)) { labelIndex++; continue }
     if (foldedName[nameIndex] !== foldedLabel[labelIndex]) return undefined
     nameIndex++; labelIndex++
   }
   if (labelIndex !== foldedLabel.length) return undefined
   const rest = foldedName.slice(nameIndex).replace(/[\s_-]/g, '')
-  if (rest && !separator.test(foldedName[nameIndex] ?? '') && !recognizedFontStyle(rest)) return undefined
+  if (rest && !SEPARATOR_RE.test(foldedName[nameIndex] ?? '') && !recognizedFontStyle(rest)) return undefined
   return name.slice(nameIndex).replace(/^[\s_-]+/, '')
+}
+
+function styleTail(name: string, label: string): string | undefined {
+  return styleTailFolded(name, name.normalize('NFKC').toLowerCase(), label.normalize('NFKC').toLowerCase())
 }
 
 const CATALOG_EXACT_INDEX: ReadonlyMap<string, CatalogFamily> = (() => {
@@ -218,18 +262,81 @@ const CATALOG_EXACT_INDEX: ReadonlyMap<string, CatalogFamily> = (() => {
   return index
 })()
 
-const CATALOG_PREFIX_TABLE: ReadonlyArray<readonly [CatalogFamily, string, number]> = FONT_CATALOG
-  .flatMap(entry => [entry.family, ...entry.aliases].map(label => [entry, label, norm(label).length] as const))
-  .sort((a, b) => b[2] - a[2])
+export function catalogFamilyForKey(key: string): CatalogFamily | undefined {
+  return CATALOG_EXACT_INDEX.get(key)
+}
+
+type PrefixCatalogRow = {
+  readonly entry: CatalogFamily
+  readonly foldedLabel: string
+  readonly compactLabel: string
+  readonly length: number
+}
+
+const CATALOG_PREFIX_ROWS: readonly PrefixCatalogRow[] = FONT_CATALOG
+  .flatMap(entry => [entry.family, ...entry.aliases].map(label => {
+    const foldedLabel = label.normalize('NFKC').toLowerCase()
+    const compactLabel = foldedLabel.replace(/[\s_-]+/g, '')
+    return { entry, foldedLabel, compactLabel, length: compactLabel.length }
+  }))
+  .sort((a, b) => b.length - a.length)
+
+const CATALOG_PREFIX_BUCKETS: ReadonlyMap<string, readonly PrefixCatalogRow[]> = (() => {
+  const buckets = new Map<string, PrefixCatalogRow[]>()
+  for (const row of CATALOG_PREFIX_ROWS) {
+    if (row.compactLabel.length < 2) continue
+    const prefix = row.compactLabel.slice(0, 2)
+    let list = buckets.get(prefix)
+    if (!list) {
+      list = []
+      buckets.set(prefix, list)
+    }
+    list.push(row)
+  }
+  return buckets
+})()
+
+const CATALOG_SHORT_PREFIX_ROWS: readonly PrefixCatalogRow[] = CATALOG_PREFIX_ROWS.filter(row => row.compactLabel.length < 2)
+
+const CATALOG_ENTRY_CACHE = new Map<string, { entry: CatalogFamily; style: string } | null>()
+const MAX_CATALOG_ENTRY_CACHE = 4096
 
 export function catalogEntryFor(name: string): { entry: CatalogFamily; style: string } | undefined {
-  const exact = CATALOG_EXACT_INDEX.get(norm(name))
-  if (exact) return { entry: exact, style: '' }
-  for (const [entry, label] of CATALOG_PREFIX_TABLE) {
-    const tail = styleTail(name, label)
-    if (tail !== undefined) return { entry, style: tail }
+  const cached = CATALOG_ENTRY_CACHE.get(name)
+  if (cached !== undefined) return cached ?? undefined
+
+  const foldedName = name.normalize('NFKC').toLowerCase()
+  const compactName = foldedName.replace(/[\s_-]+/g, '')
+  const exact = CATALOG_EXACT_INDEX.get(compactName)
+  let result: { entry: CatalogFamily; style: string } | undefined
+  if (exact) {
+    result = { entry: exact, style: '' }
+  } else {
+    const bucket = compactName.length >= 2 ? CATALOG_PREFIX_BUCKETS.get(compactName.slice(0, 2)) : undefined
+    if (bucket) {
+      for (const row of bucket) {
+        if (row.length > compactName.length || !compactName.startsWith(row.compactLabel)) continue
+        const tail = styleTailFolded(name, foldedName, row.foldedLabel)
+        if (tail !== undefined) {
+          result = { entry: row.entry, style: tail }
+          break
+        }
+      }
+    }
+    if (!result && CATALOG_SHORT_PREFIX_ROWS.length > 0) {
+      for (const row of CATALOG_SHORT_PREFIX_ROWS) {
+        if (!compactName.startsWith(row.compactLabel)) continue
+        const tail = styleTailFolded(name, foldedName, row.foldedLabel)
+        if (tail !== undefined) {
+          result = { entry: row.entry, style: tail }
+          break
+        }
+      }
+    }
   }
-  return undefined
+  if (CATALOG_ENTRY_CACHE.size >= MAX_CATALOG_ENTRY_CACHE) CATALOG_ENTRY_CACHE.clear()
+  CATALOG_ENTRY_CACHE.set(name, result ?? null)
+  return result
 }
 
 function findExact<T extends FontFaceInfo>(name: string, fonts: readonly T[]): T | undefined {

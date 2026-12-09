@@ -503,8 +503,8 @@ try {
       await expect(page.locator('.save-status-label')).toHaveText('已自动保存到工作副本', { timeout: 45000 })
       await expect.poll(async () => (await sourceStatus())?.revision ?? 0, { timeout: 30000 }).toBeGreaterThan(0)
       const saved = await sourceStatus()
-      await page.getByRole('button', { name: '返回完整画板', exact: true }).click()
-      await expect(page.getByRole('button', { name: '返回完整画板', exact: true })).toHaveCount(0, { timeout: 60000 })
+      await page.locator('.source-page-item[aria-current="page"]').click()
+      await expect(page.locator('.source-board-navigation')).toHaveAttribute('data-has-canvas', 'false', { timeout: 60000 })
       await openMaterial()
       await expect.poll(async () => {
         const current = await node()

@@ -249,6 +249,7 @@ pub const FIELDS: &[&str] = &[
     "exportSettings",
     "layoutGrids",
     "fixedToViewport",
+    "stickyScroll",
     "width",
     "height",
     "transform",

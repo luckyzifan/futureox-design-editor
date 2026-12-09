@@ -20,12 +20,12 @@ import { documentStage, documentStageAsync, DocumentStage } from './document-lif
 import { nativeDesignJson } from './native-design-json'
 import { unwrapSourceError } from './source-error-text'
 import { interfacePreference } from './interface-preference'
-import { blank, copyName, type DesignDocument } from './model'
+import { blankForLocale, copyName, type DesignDocument } from './model'
 import { consumeDocumentJsonSyntaxFailure } from './document-admission'
 import { consumeDocumentPreparationSourceFailure } from './document-preparation-worker-client'
 import { documentPreparationRuntime } from './document-preparation-identity'
 import { AUTOSAVE_IDLE_MS, BufferedAutosave } from './buffered-autosave'
-import type { DesktopBridge, DesktopFile, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
+import type { DesktopBridge, DesktopFile, DesktopOpenDialogResult, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 
 export type LeaveDecision = 'save' | 'discard' | 'cancel'
 export type LeaveReason = 'open' | 'new' | 'recover' | 'close'
@@ -120,7 +120,7 @@ export class DesktopSession {
   async closeWorkspaceTab(id: string) {
     if (id === this.currentDocument.id) {
       const next = this.tabsValue.find(t => t.id !== id && t.persisted)
-      if (!(await (next ? this.openWorkspace(next.id) : this.replace(blank())))) return false
+      if (!(await (next ? this.openWorkspace(next.id) : this.replace(blankForLocale(interfacePreference.getSnapshot().locale))))) return false
     }
     if (this.tabRequest?.id === id) this.cancelTabRequest()
     this.forgetWorkspaceSnapshot(id)
@@ -920,6 +920,30 @@ export class DesktopSession {
 
 
   open() { return this.openFile(() => this.bridge.openDocument()) }
+  async openDialog(): Promise<
+    | { status: 'opened' }
+    | { status: 'cancelled' }
+    | { status: 'error'; message: string }
+    | { status: 'delegated'; payload: Exclude<DesktopOpenDialogResult, { kind: 'fd' }> }
+  > {
+    const open = this.bridge.openFileDialog
+    if (!open) {
+      const opened = await this.open()
+      if (opened) return { status: 'opened' }
+      return this.error ? { status: 'error', message: this.error } : { status: 'cancelled' }
+    }
+    let delegated: Exclude<DesktopOpenDialogResult, { kind: 'fd' }> | undefined
+    const opened = await this.openFile(async () => {
+      const result = await open()
+      if (result.status !== 'ok') return result
+      if (result.kind === 'fd') return result
+      delegated = result
+      return { status: 'cancelled' }
+    })
+    if (delegated) return { status: 'delegated', payload: delegated }
+    if (opened) return { status: 'opened' }
+    return this.error ? { status: 'error', message: this.error } : { status: 'cancelled' }
+  }
   openPicked(file: File) {
     const open = this.bridge.openPickedFile
     return open ? this.openFile(() => open(file), true) : Promise.resolve(false)
@@ -1216,7 +1240,14 @@ export class DesktopSession {
 
   private run<T = boolean>(operation: DesktopStatus['operation'], action: () => Promise<T>, managedOpening = false): Promise<T | false> {
     const trace = beginEditorAction(this.editor, operation === 'save' ? CanvasAction.save : operation === 'new' ? CanvasAction.newDocument : CanvasAction.import, ActionSource.lifecycle, 300 + ['save','new','open','recover','close'].indexOf(operation))
-    if (this.active || this.disposed || this.closeSnapshot !== undefined) { trace.result(ActionOutcome.blocked, ActionReason.busy); trace.finish(); return Promise.resolve(false) }
+    if (this.active || this.disposed || this.closeSnapshot !== undefined) {
+      trace.result(ActionOutcome.blocked, ActionReason.busy)
+      trace.finish()
+      if (this.active && !this.disposed && operation === 'open') {
+        this.editor.notify('另一个文件操作正在进行，请稍后重试')
+      }
+      return Promise.resolve(false)
+    }
     if (operation !== 'save') cancelPendingOperations(this.editor)
     this.recoverySave.cancel()
     this.operation = operation
@@ -1311,7 +1342,7 @@ export class DesktopSession {
   }
 
   private isDefaultBlank(document: DesignDocument) {
-    return document.name === '未命名设计' && document.pages.length === 1 &&
+    return (document.name === '未命名设计' || document.name === 'Untitled') && document.pages.length === 1 &&
       document.pages[0].children.length === 0 && Object.keys(document.nodes).length === 0
   }
 

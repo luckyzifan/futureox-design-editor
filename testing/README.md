@@ -177,7 +177,7 @@ for revision in "$BASE" "$PWD" "$PWD" "$BASE"; do
 done
 ```
 
-场景包用两份 WASM 交替执行。画布几何对照要在两个工作树中运行同一份 `canvas-nested-pose.test.ts`。窗口回放会在各自独立的配置中打开同一生成器构造的 FD。程序选中嵌套叶子后由 Playwright 向真实窗口派发鼠标动作。可选 `--trace-json` 记录编辑期间整份文档序列化的耗时和 UTF-16 长度。诊断和普通计时应分开。
+场景包用两份 WASM 交替执行。画布几何对照要在两个工作树中运行同一份 `canvas-nested-pose.test.ts`。窗口回放会在各自独立的配置中打开同一生成器构造的 FD。程序选中嵌套叶子后由 Playwright 向真实窗口派发鼠标动作。可选 `--trace-json` 记录编辑期间整份文档序列化的耗时和 UTF-16 长度。诊断和普通计时应分开。`benchmark-nested-drag.mjs` 还支持 `--variant`、`--thresholds` 与 `--json-out`（多选、Auto Layout 拖出、Alt 复制、跨画板、缩放、手型平移变体及 §8 阈值门禁），指标定义与运行方式见 `docs/verification/DRAG_FRAME_BUDGET_GATES.zh-CN.md`。
 
 硬件阴影测试从 Git 读取对照的 GPU 模块与着色器，双方使用同一场景包。省略 `--sampled` 测单平面，添加 `--controls` 测混合、HDR 和高倍分条。
 

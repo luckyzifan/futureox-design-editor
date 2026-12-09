@@ -499,9 +499,112 @@ fn influencers<'a>(influence: &BTreeMap<&'a str, Rect>, rect: Rect) -> Vec<&'a s
         .collect()
 }
 
+/// Column-bucketed influence lookup.
+///
+/// [`influencers`] tests every influence rectangle for every tile, so a frame
+/// pays nodes x tiles rectangle tests. The index files each rectangle once
+/// under the tile columns its x range can touch, keeping the [`BTreeMap`] id
+/// order inside each bucket. A tile then tests only its own column and yields
+/// the identical sorted id list.
+struct InfluenceIndex<'a> {
+    influence: &'a BTreeMap<&'a str, Rect>,
+    first_column: i64,
+    columns: Vec<Vec<(&'a str, Rect)>>,
+}
+
+impl<'a> InfluenceIndex<'a> {
+    /// Bucket every influence rectangle into the tile columns of `tiles`. The
+    /// bucket count follows the tile grid, never the (host-owned) viewport
+    /// extent, so the index stays bounded by the cache budget.
+    fn new(influence: &'a BTreeMap<&'a str, Rect>, tiles: &[Tile]) -> Self {
+        let side = i64::from(TILE_SIZE as i32);
+        let Some(first_column) = tiles.iter().map(|tile| i64::from(tile.col)).min() else {
+            return Self {
+                influence,
+                first_column: 0,
+                columns: Vec::new(),
+            };
+        };
+        let last_column = tiles
+            .iter()
+            .map(|tile| i64::from(tile.col))
+            .max()
+            .unwrap_or(first_column);
+        if first_column == last_column || influence.len() < 64 {
+            return Self {
+                influence,
+                first_column,
+                columns: Vec::new(),
+            };
+        }
+        let mut columns = vec![Vec::new(); (last_column - first_column + 1) as usize];
+        let mut indexed = 0;
+        for (id, rect) in influence {
+            // An empty rectangle intersects nothing, so no bucket needs it.
+            if rect.empty() {
+                continue;
+            }
+            let left = i64::from(rect.x).div_euclid(side);
+            let right = (i64::from(rect.x) + i64::from(rect.w) - 1).div_euclid(side);
+            let from = left.max(first_column);
+            let to = right.min(last_column);
+            if from > to {
+                continue;
+            }
+            indexed += (to - from + 1) as usize;
+            if indexed > influence.len() * 2 {
+                return Self {
+                    influence,
+                    first_column,
+                    columns: Vec::new(),
+                };
+            }
+            for column in from..=to {
+                if let Some(bucket) = usize::try_from(column - first_column)
+                    .ok()
+                    .and_then(|index| columns.get_mut(index))
+                {
+                    bucket.push((*id, *rect));
+                }
+            }
+        }
+        Self {
+            influence,
+            first_column,
+            columns,
+        }
+    }
+
+    /// Influencing node ids for one tile, in the same order [`influencers`]
+    /// returns them. Bucketing only narrows the candidates: the exact
+    /// intersection below still decides, so the id set is identical.
+    fn influencers(&self, tile: Rect) -> Vec<&'a str> {
+        let side = i64::from(TILE_SIZE as i32);
+        let left = i64::from(tile.x).div_euclid(side);
+        let right = (i64::from(tile.x) + i64::from(tile.w) - 1).div_euclid(side);
+        if left != right {
+            return influencers(self.influence, tile);
+        }
+        let column = left - self.first_column;
+        let Some(bucket) = usize::try_from(column)
+            .ok()
+            .and_then(|index| self.columns.get(index))
+        else {
+            // Not a tile of the indexed grid: answer from the full scan so no
+            // caller can receive a narrower influence set.
+            return influencers(self.influence, tile);
+        };
+        bucket
+            .iter()
+            .filter(|(_, r)| !r.intersect(tile).empty())
+            .map(|(id, _)| *id)
+            .collect()
+    }
+}
+
 fn tile_key(
     global: &Key,
-    influence: &BTreeMap<&str, Rect>,
+    influence: &InfluenceIndex<'_>,
     node_keys: &BTreeMap<&str, Key>,
     tile: Tile,
 ) -> Key {
@@ -512,7 +615,7 @@ fn tile_key(
     hasher.update(tile.row.to_le_bytes());
     hasher.update(tile.rect.w.to_le_bytes());
     hasher.update(tile.rect.h.to_le_bytes());
-    for id in influencers(influence, tile.rect) {
+    for id in influence.influencers(tile.rect) {
         hasher.update(id.as_bytes());
         if let Some(key) = node_keys.get(id) {
             hasher.update(key);
@@ -1342,9 +1445,10 @@ impl TileCache {
             self.global_key = Some((global, partitioned));
         }
         let influence = influence_rects(scene);
+        let influence_index = InfluenceIndex::new(&influence, &tiles);
         let keyed: Vec<(Tile, Key)> = tiles
             .iter()
-            .map(|tile| (*tile, tile_key(&global, &influence, &node_keys, *tile)))
+            .map(|tile| (*tile, tile_key(&global, &influence_index, &node_keys, *tile)))
             .collect();
         self.stats.key_ms = key_started.elapsed().as_secs_f64() * 1000.;
 
@@ -1567,6 +1671,45 @@ pub fn tile_influence(scene: &GpuScene, tile: Rect) -> Vec<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn influence_index_matches_the_full_scan_for_every_tile() {
+        let more: Vec<_> = (0..96).map(|i| format!("local-{i}")).collect();
+        let mut influence: BTreeMap<&str, Rect> = BTreeMap::new();
+        for (id, rect) in [
+            ("a", Rect::new(0, 0, 10, 10)),
+            ("b", Rect::new(500, 0, 600, 40)),
+            ("c", Rect::new(-300, -200, 900, 700)),
+            ("d", Rect::new(1024, 1024, 1, 1)),
+            ("e", Rect::new(0, 0, 0, 5)),
+            ("f", Rect::new(2000, 0, 4, 4)),
+            ("g", Rect::new(-5, 900, 3, 3)),
+        ] {
+            influence.insert(id, rect);
+        }
+        for (i, id) in more.iter().enumerate() {
+            influence.insert(id, Rect::new((i % 6 * 200) as i32, (i / 6 * 50) as i32, 25, 30));
+        }
+        let (width, height) = (1200, 1100);
+        let tiles = tiles_for(width, height);
+        let index = InfluenceIndex::new(&influence, &tiles);
+        assert!(!index.columns.is_empty());
+        for tile in &tiles {
+            assert_eq!(
+                index.influencers(tile.rect),
+                influencers(&influence, tile.rect),
+                "tile column {} rect {:?}",
+                tile.col,
+                tile.rect
+            );
+        }
+        // A rect no bucket can hold still answers exactly like the full scan.
+        let outside = Rect::new(5000, 0, 10, 10);
+        assert_eq!(index.influencers(outside), influencers(&influence, outside));
+        assert!(index.influencers(outside).is_empty());
+        let across_columns = Rect::new(490, 0, 64, 200);
+        assert_eq!(index.influencers(across_columns), influencers(&influence, across_columns));
+    }
 
     fn scene() -> GpuScene {
         let mut engine = Engine::new();

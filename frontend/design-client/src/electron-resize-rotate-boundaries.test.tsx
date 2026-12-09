@@ -6,6 +6,7 @@ import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
+import { beginGradientCanvasEdit, endGradientCanvasEdit } from './gradient-canvas-edit'
 import { Inspector } from './Inspector'
 import { formatAngleDegrees } from './selection-handles'
 import { Editor } from './engine'
@@ -67,13 +68,14 @@ beforeEach(() => {
   mount = document.createElement('div'); document.body.append(mount); root = createRoot(mount)
 })
 afterEach(async () => {
-  await act(async () => root.unmount()); editor.dispose(); dom.window.close()
+  await act(async () => root.unmount()); endGradientCanvasEdit(); editor.dispose(); dom.window.close()
   vi.unstubAllGlobals(); vi.restoreAllMocks(); expect(errors).toEqual([])
 })
 const host = () => mount.querySelector<HTMLElement>('[data-testid="canvas"]')!
 async function render(nodes: DesignNode[], roots = nodes.map(n => n.id), otherRoots: string[] = []) {
   const doc = blank('Selection workflows'); if (nodes.some(n => n.constrainProportions)) doc.schemaVersion = 7; doc.nodes = Object.fromEntries(nodes.map(n => [n.id, n])); doc.pages[0].children = roots
   if (nodes.some(n => n.graphic)) doc.schemaVersion = 23
+  if (nodes.some(n => n.fills.some(fill => fill.kind === 'mesh' || fill.mesh))) doc.schemaVersion = 38
   else if (doc.schemaVersion < 4 && nodes.some(n => n.component || n.instance)) doc.schemaVersion = 4
   if (nodes.some(n => n.spatial)) doc.schemaVersion = nodes.some(n => n.spatial?.preserve3d) ? 25 : 24
   if (otherRoots.length) doc.pages.push({ ...doc.pages[0], id: uid(), name: 'Other page', children: otherRoots })
@@ -251,6 +253,8 @@ test('Sketch digits edit layer opacity or the active gradient stop with distinct
   expect(editor.state.doc).toEqual(before)
   expect(editor.canUndo).toBe(false)
 
+  expect(mount.querySelector('[data-testid="gradient-stop-1"]')).toBeNull()
+  await act(async () => beginGradientCanvasEdit(editor, shape.id, shape.fills[0].id))
   const stop = mount.querySelector('[data-testid="gradient-stop-1"]')!
   expect(stop).not.toBeNull()
   const point = { x: Number(stop.getAttribute('cx')), y: Number(stop.getAttribute('cy')) }
@@ -272,6 +276,68 @@ test('Sketch digits edit layer opacity or the active gradient stop with distinct
   await act(async () => editor.set({ tool: 'vector' }))
   await act(async () => key('8'))
   expect(editor.state.doc).toEqual(before)
+})
+
+test('gradient handles stay hidden until that fill is edited, then the cross axis and a clicked stop commit', async () => {
+  interfacePreference.set({ uiMode: 'figma' })
+  const shape = node('rectangle', 40, 30, 200, 100)
+  shape.fills = [{ ...paint('#ff0000', 'radial'), angle: 0, stops: [
+    { offset: 0, color: '#ff0000' }, { offset: 1, color: '#0000ff' },
+  ] }]
+  await render([shape])
+  await act(async () => editor.select([shape.id]))
+  expect(mount.querySelector('[data-testid="gradient-line"]')).toBeNull()
+  expect(mount.querySelector('[data-testid="gradient-cross-handle"]')).toBeNull()
+  await act(async () => beginGradientCanvasEdit(editor, shape.id, shape.fills[0].id))
+  const cross = mount.querySelector('[data-testid="gradient-cross-handle"]')
+  expect(cross).not.toBeNull()
+  const untouched = editor.state.doc
+  const axis = mount.querySelector('[data-testid="gradient-stop-axis"]')!
+  await at('pointerdown', { x: 140, y: 80 }, axis)
+  expect(editor.state.doc.nodes[shape.id].fills[0].stops.map(stop => stop.offset)).toEqual([0, 0.5, 1])
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(untouched)
+  const point = { x: Number(cross!.getAttribute('cx')), y: Number(cross!.getAttribute('cy')) }
+  await at('pointerdown', point, cross!)
+  await at('pointermove', { x: point.x, y: point.y - 40 })
+  await act(async () => {
+    const callbacks = [...frames.values()]
+    frames.clear()
+    callbacks.forEach(callback => callback(performance.now()))
+  })
+  await at('pointerup', { x: point.x, y: point.y - 40 })
+  const edited = editor.state.doc.nodes[shape.id].fills[0]
+  expect(edited.transform).toBeDefined()
+  expect(edited.angle).toBe(0)
+  expect(editor.state.doc.schemaVersion).toBeGreaterThanOrEqual(4)
+  await act(async () => editor.undo())
+  expect(editor.state.doc.nodes[shape.id].fills[0].transform).toBeUndefined()
+  expect(editor.state.doc.schemaVersion).toBe(untouched.schemaVersion)
+})
+
+test('mesh gradient points drag on the canvas only while that fill is being edited', async () => {
+  const shape = node('rectangle', 10, 20, 100, 80)
+  shape.fills = [paint('#112233', 'mesh')]
+  await render([shape])
+  await act(async () => editor.select([shape.id]))
+  expect(mount.querySelector('[data-testid="mesh-point-0"]')).toBeNull()
+  await act(async () => beginGradientCanvasEdit(editor, shape.id, shape.fills[0].id))
+  const handle = mount.querySelector('[data-testid="mesh-point-0"]')!
+  expect(handle).not.toBeNull()
+  const point = { x: Number(handle.getAttribute('cx')), y: Number(handle.getAttribute('cy')) }
+  await at('pointerdown', point, handle)
+  await at('pointermove', { x: point.x + 25, y: point.y + 16 })
+  await act(async () => {
+    const callbacks = [...frames.values()]
+    frames.clear()
+    callbacks.forEach(callback => callback(performance.now()))
+  })
+  await at('pointerup', { x: point.x + 25, y: point.y + 16 })
+  const moved = editor.state.doc.nodes[shape.id].fills[0].mesh!.points[0]
+  expect(moved.x).toBeCloseTo(0.25, 2)
+  expect(moved.y).toBeCloseTo(0.2, 2)
+  await act(async () => editor.undo())
+  expect(editor.state.doc.nodes[shape.id].fills[0].mesh!.points[0]).toMatchObject({ x: 0, y: 0 })
 })
 
 function autoFrame(x=100,y=100) {

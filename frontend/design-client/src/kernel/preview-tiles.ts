@@ -26,6 +26,12 @@ export function isPreparationResponseBudget(error: unknown) {
   return failure.failureCategory === 3 && failure.failureCode === 147
 }
 
+/** Oversized sampling/parameter grids (> 64 MiB) shrink with smaller spatial
+ * crops and assemble bit-identically across subtiles. */
+export function isSamplingFieldBudget(error: unknown) {
+  return /Sampling coordinate field exceeds 64 MiB|Parameter field exceeds 64 MiB/.test(String(error))
+}
+
 /** Pure CPU aggregate spatial admission failures that never touch the GPU
  * device and recover identically by subdividing the spatial crop. */
 export function isCompilerSpatialBudget(error: unknown) {
@@ -43,6 +49,7 @@ export function prepareWindowRetriable(error: unknown) {
  * A difficult region may conservatively split an easier neighbour as well. */
 export class PreviewAdmission {
   private failed: {width:number;height:number}[] = []
+  constructor(private rememberFailure?: (admission: PreviewAdmission) => void) {}
   shouldSplit(tile: PreviewTile) {
     return Math.max(tile.width,tile.height)>64 && this.failed.some(size=>
       tile.width>=size.width && tile.height>=size.height)
@@ -50,12 +57,15 @@ export class PreviewAdmission {
   observe(error: unknown, tile: PreviewTile) {
     const message=String(error)
     if (/device lost|GPU device|has been lost|设备已丢失/i.test(message) ||
-        !/GPU surface budget exceeded|GPU 表面内存预算超限/.test(message) && !isCompilerSpatialBudget(error) ||
+        !/GPU surface budget exceeded|GPU 表面内存预算超限|GPU 浮点图片内存预算超限|GPU 图片总内存预算超限|GPU 原图采样区域超出可用内存/.test(message) && !isCompilerSpatialBudget(error) && !isSamplingFieldBudget(error) ||
         Math.max(tile.width,tile.height)<=64) return
     this.failed=this.failed.filter(size=>size.width<tile.width||size.height<tile.height)
     if(!this.failed.some(size=>size.width<=tile.width&&size.height<=tile.height))
       this.failed.push({width:tile.width,height:tile.height})
     if(this.failed.length>16)this.failed.shift()
+    const rememberFailure = this.rememberFailure
+    this.rememberFailure = undefined
+    rememberFailure?.(this)
   }
 }
 
@@ -104,7 +114,7 @@ export async function renderPreviewRegions(
       // reuses the parked (non-lost) device and its compiled pipelines.
       if (
         /device lost|GPU device|has been lost|设备已丢失/i.test(message) ||
-        !/GPU surface budget exceeded|GPU 表面内存预算超限|Invalid GPU viewport/.test(message) && !isCompilerSpatialBudget(error) ||
+        !/GPU surface budget exceeded|GPU 表面内存预算超限|GPU 浮点图片内存预算超限|GPU 图片总内存预算超限|GPU 原图采样区域超出可用内存|Invalid GPU viewport/.test(message) && !isCompilerSpatialBudget(error) && !isSamplingFieldBudget(error) ||
         Math.max(tile.width, tile.height) <= 64
       )
         throw error

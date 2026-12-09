@@ -59,6 +59,13 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
+      - name: Install Bun for the repository build
+        shell: pwsh
+        run: |
+          npm install --global bun@1.4.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          bun --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Install the repository Rust toolchain and WASM support
         shell: pwsh
         run: |
@@ -94,7 +101,7 @@ jobs:
       - name: Build the base package from this checkout
         shell: pwsh
         run: |
-          node frontend/design-desktop/scripts/build.mjs --release
+          npm exec --yes --package=bun@1.4.0 -- node frontend/design-desktop/scripts/build.mjs --release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node frontend/design-desktop/scripts/package.mjs --build-tag=ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

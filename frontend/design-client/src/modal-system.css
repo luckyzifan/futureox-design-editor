@@ -1033,15 +1033,18 @@ fieldset.dialog-card > legend + * {
 }
 
 .export-assets-grid a {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   min-height: 26px;
+  line-height: 18px;
   padding: 3px 8px;
   border-radius: 5px;
   border: 1px solid var(--workspace-border, #e3e6ee);
   background: var(--workspace-panel, #ffffff);
   color: var(--workspace-text, #1e1e1e);
+  text-align: center;
   text-decoration: none;
   font-size: 11px;
   font-weight: 500;

@@ -936,8 +936,8 @@ mod tests {
         assert_eq!(ollama[1].id, "qwen2.5:14b");
     }
 
-    #[test]
-    fn reads_a_real_ccswitch_shaped_database_without_returning_the_key() {
+    #[tokio::test]
+    async fn reads_a_real_ccswitch_shaped_database_without_returning_the_key() {
         let dir = std::env::temp_dir().join(format!("ccswitch-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         let db = dir.join("cc-switch.db");
@@ -945,9 +945,8 @@ mod tests {
 INSERT INTO providers VALUES ('grok-plan','codex','Grok plan','{"api_key":"do-not-leak"}',1);
 CREATE TABLE proxy_config (app_type TEXT PRIMARY KEY, listen_address TEXT NOT NULL, listen_port INTEGER NOT NULL, enabled INTEGER NOT NULL, proxy_enabled INTEGER NOT NULL);
 INSERT INTO proxy_config VALUES ('codex','127.0.0.1',15721,1,1);"#;
-        let status = std::process::Command::new("sqlite3").arg(&db).arg(sql).status().unwrap();
-        assert!(status.success());
-        let snapshot = crate::ccswitch::load_catalog(&db).snapshot();
+        crate::ccswitch::write_test_db(&db, sql).await;
+        let snapshot = crate::ccswitch::load_catalog(&db).await.snapshot();
         assert_eq!(snapshot.providers[0].name, "Grok plan");
         assert!(snapshot.providers[0].current);
         let dumped = serde_json::to_string(&snapshot).unwrap();

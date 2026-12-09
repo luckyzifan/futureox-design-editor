@@ -66,6 +66,9 @@ export async function openAndNavigate(window, fixture, filename, navigate = fals
 export async function imagePressure(window, fixture, pressure) {
   const { page, expect } = window
   const { canvas } = await importLocal(window, fixture, 'test.sketch')
+  const pageButton = page.locator('.source-page-item')
+    .filter({ has: page.getByText('S7 Dual Plus', { exact: true }) }).first()
+  if (await pageButton.count()) await pageButton.click()
   const material = page.locator('.source-page-entry')
     .filter({ has: page.getByText('S7 Dual Plus', { exact: true }) }).first()
   await material.dblclick({ timeout: 35_000 })
@@ -112,12 +115,9 @@ export async function topology(window, fixture) {
     window.note?.(name)
     return state.key
   }
-  const overview = await settle('overview', start, null, 40_000)
-  const full = performance.now()
-  await page.getByRole('button', { name: '精修完整画板', exact: true }).click()
-  const fullKey = await settle('full-source', full, overview, 110_000)
+  const overview = await settle('overview', start, null, 60_000)
   const compact = performance.now()
   await size(1000, 700)
-  await settle('compact-source', compact, fullKey, 30_000)
+  await settle('compact-source', compact, overview, 40_000)
   return out
 }

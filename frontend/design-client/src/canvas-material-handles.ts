@@ -1,4 +1,5 @@
-import type { DesignNode, Paint, Point } from './model'
+import { apply, around, inverse, multiply } from './commands/affine'
+import { MAX_GRADIENT_STOPS, type DesignNode, type Matrix, type Paint, type Point } from './model'
 
 /** Same object-bounding-box line as Renderer.gradientLine and the kernel angle projection. */
 function gradientLine(angle: number) {
@@ -183,4 +184,113 @@ export function editableGradient(node: Pick<DesignNode, 'fills'>): { index: numb
     return { index, paint }
   }
   return null
+}
+
+const lineGradientKinds = new Set(['linear', 'radial', 'angular', 'diamond'])
+
+export function gradientSupportsCrossAxis(kind: string) {
+  return kind === 'radial' || kind === 'angular' || kind === 'diamond'
+}
+
+/** Unit vectors in normalized object space. The kernel samples gradients there. */
+function crossBasis(width: number, height: number, angle: number) {
+  const radians = (angle * Math.PI) / 180
+  const rawX = Math.cos(radians) / Math.max(width, 1e-6)
+  const rawY = Math.sin(radians) / Math.max(height, 1e-6)
+  const length = Math.hypot(rawX, rawY) || 1
+  const primary = { x: rawX / length, y: rawY / length }
+  return { primary, normal: { x: -primary.y, y: primary.x } }
+}
+
+/** UV length of the perpendicular radius. 0.5 is the kernel's untransformed circle. */
+export function readGradientCrossRadius(width: number, height: number, angle: number, transform?: Matrix): number {
+  if (!transform) return 0.5
+  const { normal } = crossBasis(width, height, angle)
+  let mapped: Point
+  try { mapped = apply(inverse(transform), { x: 0.5 + normal.x, y: 0.5 + normal.y }) }
+  catch { return 0.5 }
+  const length = Math.hypot(mapped.x - 0.5, mapped.y - 0.5)
+  if (!Number.isFinite(length) || length < 1e-6) return 0.5
+  return Math.max(0.05, Math.min(3, 0.5 / length))
+}
+
+/** Paint transform that places t=1 on the cross-axis handle.
+ * The default radius writes no transform, so existing pixels stay on the angle path. */
+export function gradientEllipseTransform(width: number, height: number, angle: number, uvRadius: number): Matrix | undefined {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return undefined
+  if (!Number.isFinite(angle) || !Number.isFinite(uvRadius)) return undefined
+  const radius = Math.max(0.05, Math.min(3, uvRadius))
+  if (Math.abs(radius - 0.5) <= 1e-4) return undefined
+  const { primary, normal } = crossBasis(width, height, angle)
+  const basis: Matrix = [primary.x, primary.y, normal.x, normal.y, 0, 0]
+  const scale: Matrix = [1, 0, 0, radius / 0.5, 0, 0]
+  return around({ x: 0.5, y: 0.5 }, multiply(basis, multiply(scale, inverse(basis))))
+}
+
+export function gradientCrossHandle(width: number, height: number, angle: number, uvRadius = 0.5): Point {
+  const { normal } = crossBasis(width, height, angle)
+  const radius = Number.isFinite(uvRadius) ? uvRadius : 0.5
+  return { x: width * (0.5 + normal.x * radius), y: height * (0.5 + normal.y * radius) }
+}
+
+export function gradientCrossRadiusFromLocal(width: number, height: number, angle: number, local: Point): number {
+  if (!(width > 0) || !(height > 0)) return 0.5
+  const { normal } = crossBasis(width, height, angle)
+  const along = (local.x / width - 0.5) * normal.x + (local.y / height - 0.5) * normal.y
+  return Math.max(0.05, Math.min(3, Math.abs(along)))
+}
+
+function nearMatrix(a: Matrix, b: Matrix) {
+  return a.length === b.length && a.every((value, index) => Math.abs(value - b[index]) <= 1e-5)
+}
+
+export function ellipseTransformMatches(width: number, height: number, paint: Pick<Paint, 'kind' | 'angle' | 'transform'>): boolean {
+  if (!paint.transform) return true
+  if (!gradientSupportsCrossAxis(paint.kind)) return false
+  const radius = readGradientCrossRadius(width, height, paint.angle, paint.transform)
+  const rebuilt = gradientEllipseTransform(width, height, paint.angle, radius)
+  return rebuilt ? nearMatrix(paint.transform, rebuilt) : nearMatrix(paint.transform, [1, 0, 0, 1, 0, 0])
+}
+
+/** The fill currently being edited, including mesh and an ellipse transform this canvas authored. */
+export function canvasGradientEdit(
+  node: Pick<DesignNode, 'fills' | 'width' | 'height'>, paintId: string,
+): { index: number; paint: Paint } | null {
+  const index = node.fills.findIndex(fill => fill.id === paintId)
+  if (index < 0) return null
+  const paint = node.fills[index]
+  if (!paint.visible) return null
+  if (paint.kind === 'mesh') return paint.mesh ? { index, paint } : null
+  if (!lineGradientKinds.has(paint.kind) || paint.stops.length < 2) return null
+  if (paint.transform && !ellipseTransformMatches(node.width, node.height, paint)) return null
+  return { index, paint }
+}
+
+function hexChannels(color: string): [number, number, number] | null {
+  const match = /^#([\da-f]{6})$/i.exec(color.trim())
+  if (!match) return null
+  const value = match[1]
+  return [parseInt(value.slice(0, 2), 16), parseInt(value.slice(2, 4), 16), parseInt(value.slice(4, 6), 16)]
+}
+
+export function gradientStopColor(stops: readonly { offset: number; color: string }[], offset: number): string {
+  const ordered = [...stops].sort((a, b) => a.offset - b.offset)
+  const next = ordered.findIndex(stop => stop.offset >= offset)
+  const right = next < 0 ? ordered[ordered.length - 1] : ordered[next]
+  const left = next <= 0 ? ordered[0] : ordered[next - 1]
+  if (!left || !right) return '#000000'
+  if (left === right || right.offset === left.offset) return left.color
+  const t = (offset - left.offset) / (right.offset - left.offset)
+  const start = hexChannels(left.color)
+  const end = hexChannels(right.color)
+  if (!start || !end) return t < 0.5 ? left.color : right.color
+  const mixed = start.map((channel, index) => Math.max(0, Math.min(255, Math.round(channel + (end[index] - channel) * t))))
+  return '#' + mixed.map(channel => channel.toString(16).padStart(2, '0')).join('')
+}
+
+export function insertGradientStop(stops: Paint['stops'], offset: number): Paint['stops'] | null {
+  if (!Number.isFinite(offset) || stops.length >= MAX_GRADIENT_STOPS) return null
+  const clamped = Math.max(0, Math.min(1, offset))
+  if (stops.some(stop => Math.abs(stop.offset - clamped) <= 0.01)) return null
+  return [...stops, { offset: clamped, color: gradientStopColor(stops, clamped) }].sort((a, b) => a.offset - b.offset)
 }

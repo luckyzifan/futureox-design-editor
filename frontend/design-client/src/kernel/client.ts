@@ -18,7 +18,8 @@ import type { DesignDocument } from '../model'
 import type { BackendPreference } from './gpu/types'
 import type { TextureAttribution } from './gpu/resource-ledger'
 import { hostRenderPolicy, effectiveBackend, allowsResidentSdr } from './render-policy'
-import { PREVIEW_SILENCE_MS, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, previewSilenceMs } from './gpu-cold-start'
+import { hdrCompositingSetting as hostHdrCompositingSetting } from './host-display-policy'
+import { PREVIEW_SILENCE_MS, RetiredWorkerQuiesce, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, gpuColdStartReferenceEnabled as launchGpuColdStartReferenceEnabled, previewSilenceMs } from './gpu-cold-start'
 import {residentFrameMessage} from './gpu/resident-frame'
 import { recordRenderProfile } from './render-profile'
 import { connectNativePreparation } from './native-preparation'
@@ -91,19 +92,28 @@ const wasmHostFontSource = () =>
 /** HDR presentation is opt-in configuration, default off. Managed documents
  * retain linear computation for color correctness; this bit controls float
  * display payloads/presenters and optional unmanaged float composition. SDR
- * byte display payloads are the production default. Precedence: the build-time env forces
- * the bit for gated checks (check-hdr-memory spawns VITE_DESIGN_HDR=1); an
- * explicit localStorage key lets a host toggle without rebuilding. The value
- * is pinned once per page load into the frozen render policy. */
+ * byte display payloads are the production default.
+ *
+ * Precedence, documented in `host-display-policy.ts`: the immutable desktop
+ * preload bit (`renderPolicy.hdrDisplay`, host launch configuration) is
+ * authoritative when present; only hosts that report no bit keep the explicit
+ * dev override chain (build-time VITE_DESIGN_HDR=1 for owned checks, then the
+ * `forma.render.hdr` localStorage toggle). The value is pinned once per page
+ * load into the frozen render policy. */
 function hdrCompositingSetting(): boolean {
-  if (import.meta.env.VITE_DESIGN_HDR === '1') return true
-  if (import.meta.env.VITE_DESIGN_HDR === '0') return false
+  return hostHdrCompositingSetting({
+    hostRenderPolicy: desktopHost?.renderPolicy,
+    buildFlag: import.meta.env.VITE_DESIGN_HDR,
+    storedFlag: storedRenderFlag('forma.render.hdr'),
+  })
+}
+function storedRenderFlag(key: string): string | null {
   try {
-    return localStorage.getItem('forma.render.hdr') === '1'
+    return localStorage.getItem(key)
   } catch {
-    /* Storage is optional; SDR stays the default. */
+    /* Storage is optional; the documented default stays in effect. */
+    return null
   }
-  return false
 }
 /** Image mip-chain sampling is opt-in configuration, default off. Level
  * selection changes minified image bytes, so it ships behind the same
@@ -157,6 +167,7 @@ export function canWarmDesktopCanvas(): boolean {
 // Pinned once per page load from the immutable bridge. It only bounds how long
 // a preview waits for its first GPU programs; it never selects a renderer.
 const gpuColdStartFallbackMs = launchGpuColdStartFallbackMs(desktopHost)
+const gpuColdStartReference = launchGpuColdStartReferenceEnabled(desktopHost)
 
 /** Page-wide GPU holder limit. Every KernelClient owns one render worker, and
  * that worker holds at most one GPU device (plus its pool budget) for its
@@ -326,6 +337,8 @@ export type KernelOptions = {
   tilePrepareViewport?: import('./gpu/types').Rect
   /** Page coverage survives camera-plan cancellation; content cancellation still fences it. */
   coverageTiles?: boolean
+  /** Transfer encoded SDR tile bytes after a float display surface rejects presentation. */
+  sdrTilePresentation?: boolean
   /** Explicit displayed-document session owner for exact tile reuse. */
   tileOwner?: { documentId: string; sessionEpoch: number }
   exportRegion?: { bounds: import('../model').Bounds; scale: number; nodeIds?: string[]; trimTransparentPixels?: boolean; fitTrimmed?: import('../export-metadata').FitTrimmed }
@@ -604,6 +617,7 @@ export class KernelClient {
     tile.bitmap=undefined;return result.gpuTile
   }
   private worker?: Worker
+  private retiredWorkers = new RetiredWorkerQuiesce()
   private preparationWorker?: Worker
   private closeNativePreparation?: () => void
   private serializeNative?: (value: unknown) => Promise<string>
@@ -868,11 +882,18 @@ export class KernelClient {
       this.presentationAttached=false
       this.onPresentation?.({error:`GPU 显示线程已重置: ${error.message}`})
     }
-    // The worker (and any device it held) is gone: release the page GPU slot
-    // and hand it to the next queued client.
-    this.releaseGpuPermit(error)
-    this.worker?.terminate()
+    const retiringWorker = this.worker
     this.worker = undefined
+    const quiesceColdBuild = gpuColdStartReference && !this.disposed && resetCode === 1 &&
+      [...this.pending.values()].some(pending => pending.gpuBuild !== undefined)
+    if (retiringWorker && quiesceColdBuild) {
+      // The retired worker can still hold its device until its deadline.
+      const release = this.detachGpuPermit(error)
+      void this.retiredWorkers.retire(retiringWorker).then(release)
+    } else {
+      if (retiringWorker) void this.retiredWorkers.retire(retiringWorker, true)
+      this.releaseGpuPermit(error)
+    }
     this.preparationWorker?.terminate()
     this.preparationWorker = undefined
     this.closeNativePreparation?.()
@@ -960,6 +981,9 @@ export class KernelClient {
    * queued client. An acquisition still waiting in the queue is rejected with
    * the reset reason instead. */
   private releaseGpuPermit(closedWith: Error) {
+    this.detachGpuPermit(closedWith)?.()
+  }
+  private detachGpuPermit(closedWith: Error): (() => void) | undefined {
     const waiter = this.gpuPermitWaiter
     if (waiter) {
       const index = gpuClientQueue.indexOf(waiter)
@@ -973,11 +997,13 @@ export class KernelClient {
       return
     }
     this.gpuPermit = 'none'
-    activeGpuClients--
-    const next = gpuClientQueue.shift()
-    if (next) {
-      console.debug('[kernel-client] GPU slot handed to the next queued client')
-      next.resolve()
+    return () => {
+      activeGpuClients--
+      const next = gpuClientQueue.shift()
+      if (next) {
+        console.debug('[kernel-client] GPU slot handed to the next queued client')
+        next.resolve()
+      }
     }
   }
   private fail(error: Error) {
@@ -1365,6 +1391,7 @@ export class KernelClient {
     this.gridMeasurements.flush();this.gridMeasurements.close()
     activeClients.delete(this)
     this.reset(new Error('渲染器已关闭'))
+    this.retiredWorkers.disposeAll()
     this.terminalDiagnostics.flush(); this.terminalDiagnostics.close()
   }
 }

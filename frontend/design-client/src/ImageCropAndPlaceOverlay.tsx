@@ -1,0 +1,349 @@
+import { useEffect, useId, useRef, useState } from 'react'
+import type { Editor } from './engine'
+import { apply, inverse, matrixString, worldMatrix } from './geometry'
+import { screenToWorld, type CanvasCamera, type CanvasSize } from './canvas-camera'
+import { imagePixelMatrix, panImageTransform, resizeImageTransform } from './image-crop'
+import type { Bounds, DesignNode, Matrix, Point } from './model'
+import {
+  canFillNodeWithPlacedImage,
+  clearPlaceImageQueue,
+  commitNextPlaceImage,
+  fillNodeWithPlacedImage,
+  placeImageAtPoint,
+  placeImageInRect,
+  type CropHandle,
+  type PlaceImageState,
+} from './image-editing'
+
+function boxFromPoints(a: Point, b: Point, square: boolean): Bounds {
+  let dx = b.x - a.x
+  let dy = b.y - a.y
+  if (square) {
+    const side = Math.max(Math.abs(dx), Math.abs(dy))
+    dx = Math.sign(dx || 1) * side
+    dy = Math.sign(dy || 1) * side
+  }
+  return {
+    x: dx >= 0 ? a.x : a.x + dx,
+    y: dy >= 0 ? a.y : a.y + dy,
+    width: Math.abs(dx),
+    height: Math.abs(dy),
+  }
+}
+
+const CROP_HANDLES: readonly { id: Exclude<CropHandle, 'move'>; rx: number; ry: number; cursor: string }[] = [
+  { id: 'nw', rx: 0, ry: 0, cursor: 'nwse-resize' },
+  { id: 'n', rx: 0.5, ry: 0, cursor: 'ns-resize' },
+  { id: 'ne', rx: 1, ry: 0, cursor: 'nesw-resize' },
+  { id: 'e', rx: 1, ry: 0.5, cursor: 'ew-resize' },
+  { id: 'se', rx: 1, ry: 1, cursor: 'nwse-resize' },
+  { id: 's', rx: 0.5, ry: 1, cursor: 'ns-resize' },
+  { id: 'sw', rx: 0, ry: 1, cursor: 'nesw-resize' },
+  { id: 'w', rx: 0, ry: 0.5, cursor: 'ew-resize' },
+]
+
+export function InteractiveCropSvg({
+  node,
+  world,
+  zoom,
+  imageHref,
+  transform,
+  viewport,
+  onTransform,
+  onGestureEnd,
+  screenToWorldPoint,
+}: {
+  node: DesignNode
+  world: ReturnType<typeof worldMatrix>
+  zoom: number
+  imageHref: string
+  transform: Matrix
+  viewport: Bounds
+  onTransform: (next: Matrix) => void
+  onGestureEnd: () => void
+  screenToWorldPoint: (clientX: number, clientY: number) => Point
+}) {
+  const maskId = `image-crop-overflow-${useId().replace(/:/g, '')}`
+  const drag = useRef<{ pointerId: number; handle: CropHandle; startLocal: Point; startTransform: Matrix } | null>(null)
+  const inv = inverse(world)
+  const pixels = imagePixelMatrix(transform, node.width, node.height)
+  const pointAt = (u: number, v: number) => ({
+    x: pixels[0] * u + pixels[2] * v + pixels[4],
+    y: pixels[1] * u + pixels[3] * v + pixels[5],
+  })
+  const corners = [pointAt(0, 0), pointAt(1, 0), pointAt(1, 1), pointAt(0, 1)]
+  const minX = Math.min(...corners.map(point => point.x))
+  const minY = Math.min(...corners.map(point => point.y))
+  const maxX = Math.max(...corners.map(point => point.x))
+  const maxY = Math.max(...corners.map(point => point.y))
+  const begin = (event: React.PointerEvent<SVGElement>, handle: CropHandle) => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    const startLocal = apply(inv, screenToWorldPoint(event.clientX, event.clientY))
+    drag.current = { pointerId: event.pointerId, handle, startLocal, startTransform: transform }
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+  }
+  const move = (event: React.PointerEvent<SVGElement>) => {
+    const active = drag.current
+    if (!active || active.pointerId !== event.pointerId) return
+    event.stopPropagation()
+    const current = apply(inv, screenToWorldPoint(event.clientX, event.clientY))
+    const dx = current.x - active.startLocal.x
+    const dy = current.y - active.startLocal.y
+    if (dx === 0 && dy === 0) return
+    const next = active.handle === 'move'
+      ? panImageTransform(active.startTransform, dx, dy, node.width, node.height)
+      : resizeImageTransform(active.startTransform, active.handle, dx, dy, node.width, node.height, !event.shiftKey)
+    onTransform(next)
+  }
+  const finish = (event: React.PointerEvent<SVGElement>) => {
+    if (drag.current?.pointerId !== event.pointerId) return
+    event.stopPropagation()
+    drag.current = null
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+    onGestureEnd()
+  }
+  const hs = 8 / zoom
+  const events = {
+    onPointerMove: move,
+    onPointerUp: finish,
+    onPointerCancel: finish,
+  }
+  return (
+    <>
+      <rect
+        data-testid="image-crop-shield"
+        x={viewport.x}
+        y={viewport.y}
+        width={viewport.width}
+        height={viewport.height}
+        fill="transparent"
+        onPointerDown={event => {
+          event.preventDefault()
+          event.stopPropagation()
+        }}
+      />
+      <g data-testid="interactive-crop-box" transform={matrixString(world)}>
+        <defs>
+          <mask id={maskId} maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse">
+            <rect x={minX} y={minY} width={Math.max(0, maxX - minX)} height={Math.max(0, maxY - minY)} fill="#ffffff" />
+            <rect x={0} y={0} width={node.width} height={node.height} fill="#000000" />
+          </mask>
+        </defs>
+        <image
+          href={imageHref}
+          data-testid="image-crop-overflow"
+          x={0}
+          y={0}
+          width={1}
+          height={1}
+          preserveAspectRatio="none"
+          transform={matrixString(pixels)}
+          mask={`url(#${maskId})`}
+          opacity={0.5}
+          pointerEvents="none"
+        />
+        <rect
+          x={0}
+          y={0}
+          width={node.width}
+          height={node.height}
+          fill="none"
+          stroke="#0d99ff"
+          strokeWidth={1.5}
+          vectorEffect="non-scaling-stroke"
+          pointerEvents="none"
+        />
+        <g pointerEvents="none" stroke="#ffffffaa" strokeWidth={1} vectorEffect="non-scaling-stroke" strokeDasharray="3 3">
+          <line x1={node.width / 3} y1={0} x2={node.width / 3} y2={node.height} />
+          <line x1={(node.width * 2) / 3} y1={0} x2={(node.width * 2) / 3} y2={node.height} />
+          <line x1={0} y1={node.height / 3} x2={node.width} y2={node.height / 3} />
+          <line x1={0} y1={(node.height * 2) / 3} x2={node.width} y2={(node.height * 2) / 3} />
+        </g>
+        <rect
+          data-testid="image-crop-image-bounds"
+          x={0}
+          y={0}
+          width={1}
+          height={1}
+          transform={matrixString(pixels)}
+          fill="transparent"
+          stroke="#ffffff"
+          strokeWidth={1.5}
+          vectorEffect="non-scaling-stroke"
+          style={{ cursor: 'move' }}
+          onPointerDown={event => begin(event, 'move')}
+          {...events}
+        />
+        {CROP_HANDLES.map(handle => {
+          const at = pointAt(handle.rx, handle.ry)
+          return (
+            <rect
+              key={handle.id}
+              data-testid={`crop-handle-${handle.id}`}
+              x={at.x - hs / 2}
+              y={at.y - hs / 2}
+              width={hs}
+              height={hs}
+              rx={1.5 / zoom}
+              fill="#ffffff"
+              stroke="#0d99ff"
+              strokeWidth={1.25 / zoom}
+              style={{ cursor: handle.cursor }}
+              onPointerDown={event => begin(event, handle.id)}
+              {...events}
+            />
+          )
+        })}
+      </g>
+    </>
+  )
+}
+
+export function InteractiveCropBar({
+  box,
+  locale,
+  onApply,
+  onCancel,
+}: {
+  box: Bounds
+  locale: 'zh-CN' | 'en'
+  onApply: () => void
+  onCancel: () => void
+}) {
+  const en = locale === 'en'
+  return (
+    <div className="interactive-crop-bar" data-testid="interactive-crop-bar" role="region" aria-label={en ? 'Image crop controls' : '图片裁剪控制'}>
+      <span>{en ? `Crop ${Math.round(box.width)} × ${Math.round(box.height)}` : `裁剪 ${Math.round(box.width)} × ${Math.round(box.height)}`}</span>
+      <button type="button" className="crop-apply-btn" onClick={onApply}>{en ? 'Apply' : '应用裁剪'}</button>
+      <button type="button" onClick={onCancel}>{en ? 'Cancel' : '取消'}</button>
+    </div>
+  )
+}
+
+export function PlaceImageStage({
+  editor,
+  placeState,
+  view,
+  size,
+  locale,
+  hitNodeAt,
+  hostRect,
+}: {
+  editor: Editor
+  placeState: PlaceImageState
+  view: CanvasCamera
+  size: CanvasSize
+  locale: 'zh-CN' | 'en'
+  hitNodeAt: (worldPoint: Point) => string | undefined
+  hostRect: () => DOMRect | null
+}) {
+  const en = locale === 'en'
+  const [pointer, setPointer] = useState<Point | null>(null)
+  const [dragBox, setDragBox] = useState<Bounds | null>(null)
+  const drag = useRef<{ pointerId: number; startScreen: Point; startWorld: Point } | null>(null)
+  const current = placeState.items[0]
+  const placedIndex = placeState.total - placeState.items.length + 1
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        clearPlaceImageQueue()
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [])
+
+  if (!current) return null
+
+  const toScreen = (event: React.PointerEvent) => {
+    const r = hostRect()
+    return { x: event.clientX - (r?.left ?? 0), y: event.clientY - (r?.top ?? 0) }
+  }
+
+  return (
+    <div
+      className="place-image-stage"
+      data-testid="place-image-stage"
+      onPointerDown={event => {
+        if (event.button !== 0) return
+        event.preventDefault()
+        event.stopPropagation()
+        const screen = toScreen(event)
+        const worldPt = screenToWorld(view, screen)
+        setPointer(screen)
+        drag.current = { pointerId: event.pointerId, startScreen: screen, startWorld: worldPt }
+        setDragBox(null)
+        event.currentTarget.setPointerCapture?.(event.pointerId)
+      }}
+      onPointerMove={event => {
+        const screen = toScreen(event)
+        setPointer(screen)
+        const active = drag.current
+        if (!active || active.pointerId !== event.pointerId) return
+        const dist = Math.hypot(screen.x - active.startScreen.x, screen.y - active.startScreen.y)
+        if (dist >= 6) {
+          setDragBox(boxFromPoints(active.startScreen, screen, event.shiftKey))
+        }
+      }}
+      onPointerUp={event => {
+        const active = drag.current
+        if (!active || active.pointerId !== event.pointerId) return
+        event.stopPropagation()
+        drag.current = null
+        setDragBox(null)
+        if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+        const endScreen = toScreen(event)
+        const endWorld = screenToWorld(view, endScreen)
+        const dist = Math.hypot(endScreen.x - active.startScreen.x, endScreen.y - active.startScreen.y)
+        commitNextPlaceImage(editor, placeState, nextItem => {
+          if (dist >= 6) return !!placeImageInRect(editor, nextItem, boxFromPoints(active.startWorld, endWorld, event.shiftKey))
+          const hitId = hitNodeAt(endWorld)
+          return hitId && canFillNodeWithPlacedImage(editor.state.doc.nodes[hitId])
+            ? fillNodeWithPlacedImage(editor, hitId, nextItem)
+            : !!placeImageAtPoint(editor, nextItem, endWorld)
+        })
+      }}
+      onPointerCancel={() => {
+        drag.current = null
+        setDragBox(null)
+      }}
+      onPointerLeave={() => {
+        if (!drag.current) setPointer(null)
+      }}
+    >
+      {dragBox && (
+        <div
+          className="place-image-preview-rect"
+          data-testid="place-image-preview-rect"
+          style={{ left: dragBox.x, top: dragBox.y, width: dragBox.width, height: dragBox.height }}
+        />
+      )}
+      {pointer && (
+        <div
+          className="place-image-cursor"
+          data-testid="place-image-cursor"
+          style={{
+            left: Math.max(8, Math.min(size.width - 92, pointer.x + 16)),
+            top: Math.max(8, Math.min(size.height - 92, pointer.y + 16)),
+          }}
+        >
+          <img src={current.uri} alt={current.name || 'image'} />
+          <span className="place-image-badge">{placedIndex} / {placeState.total}</span>
+        </div>
+      )}
+      <div className="interactive-crop-bar" data-testid="place-image-bar" onPointerDown={e => e.stopPropagation()}>
+        <span>
+          {en
+            ? `Place image (${placedIndex}/${placeState.total}) · Click or drag · Click shape to fill · Esc to cancel`
+            : `置入图片 (${placedIndex}/${placeState.total}) · 单击或拖拽落图 · 点击图形直接填充 · Esc 取消`}
+        </span>
+        <button type="button" onClick={() => clearPlaceImageQueue()}>{en ? 'Cancel' : '取消置入'}</button>
+      </div>
+    </div>
+  )
+}
