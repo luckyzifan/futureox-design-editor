@@ -1,0 +1,124 @@
+import { scene } from './geometry'
+import type { DesignDocument, DesignNode } from './model'
+import { prototypeFrameView } from './prototype'
+
+/** Viewport position of a sticky edge, in the scrolling frame's space.
+ * Before `natural`, the layer scrolls with the content. Between `natural` and
+ * `max`, it pins to the viewport edge. Past `max`, the parent bottom pushes it out. */
+export function computeStickyScreenTop(natural: number, max: number, scroll: number): number {
+  const limit = Math.max(natural, max)
+  return Math.max(natural - scroll, Math.min(0, limit - scroll))
+}
+
+/** Translation that puts a layer at its sticky viewport position when the
+ * camera itself does not scroll. */
+export function stickyCameraDelta(natural: number, max: number, scroll: number): number {
+  return computeStickyScreenTop(natural, max, scroll) - natural
+}
+
+export type StickyLayer = {
+  id: string
+  naturalX: number
+  naturalY: number
+  maxX: number
+  maxY: number
+  descendantIds: Set<string>
+}
+
+export type StickySplit = {
+  main: DesignDocument
+  sticky: DesignDocument
+  pageId: string
+  layers: StickyLayer[]
+  ids: Set<string>
+}
+
+/** One extra surface for every sticky subtree. Ancestors keep their transforms
+ * and lose their paint so the scrolling frame shows through. */
+export function prototypeStickySplit(doc: DesignDocument, baseMain: DesignDocument, root: string): StickySplit | null {
+  if (!doc.nodes[root]) return null
+  const stickyRoots: string[] = []
+  const visit = (id: string) => {
+    const node = doc.nodes[id]
+    if (!node || node.visible === false) return
+    if (node.fixedToViewport === true) return
+    if (node.stickyScroll === true) {
+      stickyRoots.push(id)
+      return
+    }
+    if (node.kind === 'frame' && node.prototypeOverflow && node.prototypeOverflow !== 'none' && id !== root) return
+    node.children.forEach(visit)
+  }
+  doc.nodes[root].children.forEach(visit)
+  if (!stickyRoots.length) return null
+  const base = prototypeFrameView(doc, root, true)
+  const entries = scene(doc, base.pageId)
+  const entryMap = new Map(entries.map(entry => [entry.id, entry]))
+  const rootEntry = entryMap.get(root)
+  if (!rootEntry) return null
+  const mainNodes = { ...baseMain.nodes }
+  const layers: StickyLayer[] = []
+  const allIds = new Set<string>()
+  const pinned = new Set<string>()
+  for (const topId of stickyRoots) {
+    const entry = entryMap.get(topId)
+    if (!entry) continue
+    const subtree = new Set<string>()
+    const collect = (id: string) => {
+      subtree.add(id)
+      allIds.add(id)
+      pinned.add(id)
+      doc.nodes[id]?.children.forEach(collect)
+    }
+    collect(topId)
+    const parent = entryMap.get(entry.parent)
+    const naturalX = entry.bounds.x - rootEntry.bounds.x
+    const naturalY = entry.bounds.y - rootEntry.bounds.y
+    const maxX = parent && entry.parent !== root
+      ? Math.max(naturalX, parent.bounds.x + parent.bounds.width - rootEntry.bounds.x - entry.bounds.width)
+      : Number.POSITIVE_INFINITY
+    const maxY = parent && entry.parent !== root
+      ? Math.max(naturalY, parent.bounds.y + parent.bounds.height - rootEntry.bounds.y - entry.bounds.height)
+      : Number.POSITIVE_INFINITY
+    layers.push({ id: topId, naturalX, naturalY, maxX, maxY, descendantIds: subtree })
+    mainNodes[topId] = { ...mainNodes[topId], visible: false }
+  }
+  if (!layers.length) return null
+  const keep = new Set(pinned)
+  for (const layer of layers) {
+    let parent = entryMap.get(layer.id)?.parent
+    while (parent) {
+      keep.add(parent)
+      parent = entryMap.get(parent)?.parent
+    }
+  }
+  const stickyNodes = { ...base.document.nodes }
+  for (const id of Object.keys(stickyNodes)) {
+    if (!keep.has(id)) stickyNodes[id] = { ...stickyNodes[id], visible: false }
+    else if (!pinned.has(id)) stickyNodes[id] = { ...stickyNodes[id], fills: [], strokes: [], effects: [] }
+  }
+  const pages = base.document.pages.map(page => page.id === base.pageId ? { ...page, background: 'rgba(0,0,0,0)' } : page)
+  return {
+    main: { ...baseMain, nodes: mainNodes },
+    sticky: { ...base.document, nodes: stickyNodes, pages },
+    pageId: base.pageId,
+    layers,
+    ids: allIds,
+  }
+}
+
+export function offsetStickyDocument(split: StickySplit, scrollX: number, scrollY: number, axes: { x: boolean; y: boolean }): DesignDocument {
+  const nodes = { ...split.sticky.nodes }
+  for (const layer of split.layers) {
+    const node = nodes[layer.id]
+    if (!node) continue
+    const dx = axes.x ? stickyCameraDelta(layer.naturalX, layer.maxX, scrollX) : 0
+    const dy = axes.y ? stickyCameraDelta(layer.naturalY, layer.maxY, scrollY) : 0
+    if (!dx && !dy) continue
+    const transform = node.transform.slice() as DesignNode['transform']
+    transform[4] += dx
+    transform[5] += dy
+    nodes[layer.id] = { ...node, transform }
+  }
+  return { ...split.sticky, nodes }
+}

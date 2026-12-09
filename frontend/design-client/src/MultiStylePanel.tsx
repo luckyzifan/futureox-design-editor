@@ -167,7 +167,7 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
         })()}
         {!sketch && choice('align', `${title}位置`, [['inside', '内部'], ['center', '居中'], ['outside', '外部']])}
         {choice('cap', `${title}端点`, [['butt', '平头'], ['round', '圆头'], ['square', '方头']])}
-        {choice('join', `${title}连接`, [['miter', '尖角'], ['round', '圆角'], ['bevel', '斜角']])}
+        {choice('join', `${title}连接`, [['miter', '尖角'], ['round', locale === 'en' ? 'Round' : '圆角'], ['bevel', '斜角']])}
       </>}
       {field === 'effects' && <>
         {slot.kind === 'glass' && number('radius', `${title}磨砂`, 0, 1000, true)}

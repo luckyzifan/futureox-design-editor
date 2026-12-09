@@ -1193,6 +1193,10 @@ pub(crate) fn assert_heic_rgba(heic: &[u8], width: u32, height: u32, rgba: &[u8]
         assert_imageio_alpha(heic, width, height, rgba);
         return;
     }
+    if cfg!(target_os = "windows") {
+        assert_windows_ffmpeg_hevc(width, height, &color, &alpha, rgba);
+        return;
+    }
     let dir = std::env::temp_dir().join(format!(
         "fx-heic-{}-{:p}-{}x{}",
         std::process::id(),
@@ -1276,6 +1280,100 @@ fn assert_imageio_alpha(heic: &[u8], width: u32, height: u32, expected: &[u8]) {
         assert_eq!(actual[3], expected[3], "alpha at pixel {index}");
     }
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(test)]
+fn find_windows_ffmpeg() -> Option<std::path::PathBuf> {
+    if let Ok(path) = std::env::var("FUTUREOX_FFMPEG_PATH") {
+        let p = std::path::PathBuf::from(path);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let vendored = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../frontend/design-desktop/vendor/ffmpeg/win32-x64/ffmpeg.exe");
+    if vendored.is_file() {
+        return Some(vendored);
+    }
+    let probe = std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .ok()?;
+    probe.status.success().then(|| std::path::PathBuf::from("ffmpeg"))
+}
+
+#[cfg(test)]
+fn decode_ffmpeg_raw_hevc(
+    ffmpeg: &std::path::Path,
+    dir: &std::path::Path,
+    name: &str,
+    annex_b: &[u8],
+    pix_fmt: &str,
+) -> Vec<u8> {
+    let input = dir.join(format!("{name}.265"));
+    let output = dir.join(format!("{name}.raw"));
+    std::fs::write(&input, annex_b).unwrap();
+    let decoded = std::process::Command::new(ffmpeg)
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "hevc",
+            "-i",
+            input.to_str().unwrap(),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            pix_fmt,
+            output.to_str().unwrap(),
+        ])
+        .output()
+        .expect("ffmpeg HEVC decode");
+    assert!(
+        decoded.status.success(),
+        "ffmpeg HEVC decode failed on {name}: {}",
+        String::from_utf8_lossy(&decoded.stderr)
+    );
+    std::fs::read(&output).unwrap()
+}
+
+#[cfg(test)]
+fn assert_windows_ffmpeg_hevc(
+    width: u32,
+    height: u32,
+    color: &[u8],
+    alpha: &[u8],
+    rgba: &[u8],
+) {
+    let Some(ffmpeg) = find_windows_ffmpeg() else {
+        panic!("Windows HEIC pixel verification requires ffmpeg.exe (set FUTUREOX_FFMPEG_PATH or place ffmpeg on PATH)");
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "fx-heic-win-{}-{:?}-{}x{}",
+        std::process::id(),
+        std::thread::current().id(),
+        width,
+        height
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let color_gbrp = decode_ffmpeg_raw_hevc(&ffmpeg, &dir, "color", color, "gbrp");
+    let alpha_gray = decode_ffmpeg_raw_hevc(&ffmpeg, &dir, "alpha", alpha, "gray");
+    let plane = (width as usize) * (height as usize);
+    assert_eq!(color_gbrp.len(), plane * 3, "ffmpeg HEVC colour plane size");
+    assert_eq!(alpha_gray.len(), plane, "ffmpeg HEVC alpha plane size");
+    for index in 0..plane {
+        let expected = &rgba[index * 4..index * 4 + 4];
+        let g = color_gbrp[index];
+        let b = color_gbrp[plane + index];
+        let r = color_gbrp[plane * 2 + index];
+        assert_eq!(
+            [r, g, b, alpha_gray[index]],
+            [expected[0], expected[1], expected[2], expected[3]],
+            "ffmpeg HEVC pixel {index}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(test)]

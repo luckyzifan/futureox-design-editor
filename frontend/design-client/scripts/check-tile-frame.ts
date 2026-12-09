@@ -1,7 +1,8 @@
 /** Owned browser input and actual WebGPU; no user browser/profile attached. */
 import { chromium } from '@playwright/test'
 import { spawn } from 'node:child_process'
-const cwd = new URL('..', import.meta.url).pathname
+import { fileURLToPath } from 'node:url'
+const cwd = fileURLToPath(new URL('..', import.meta.url))
 const server = spawn(
   'bun',
   ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '0', '--strictPort'],

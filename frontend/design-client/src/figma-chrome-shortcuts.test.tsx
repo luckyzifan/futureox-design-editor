@@ -391,3 +391,17 @@ test('Design B selects the code tool, Draw B keeps the brush, and text fields ke
   expect(current.authoredDocument).toBe(before)
   expect(current.canUndo).toBe(false)
 })
+
+test('Sketch workspace toggles Components view on Ctrl+2 and returns to Canvas on Ctrl+1 on Linux (#1974)', async () => {
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Linux x86_64' })
+  await render()
+  await act(async () => { applyInterfaceLayout('sketch'); interfacePreference.set({ locale: 'en' }) })
+  const toggle = () => document.querySelector<HTMLButtonElement>('.sketch-asset-switch')!
+  expect(toggle().getAttribute('aria-pressed')).toBe('false')
+  expect(toggle().getAttribute('title')).toBe('Show assets · Ctrl+2')
+  await press(canvas(), '2', { code: 'Digit2', ctrlKey: true })
+  expect(toggle().getAttribute('aria-pressed')).toBe('true')
+  expect(toggle().getAttribute('title')).toBe('Show canvas · Ctrl+1')
+  await press(document.activeElement ?? document.body, '1', { code: 'Digit1', ctrlKey: true })
+  expect(toggle().getAttribute('aria-pressed')).toBe('false')
+})

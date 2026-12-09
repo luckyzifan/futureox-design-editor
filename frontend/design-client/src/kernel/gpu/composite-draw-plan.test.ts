@@ -71,3 +71,15 @@ test('snapped display geometry retains the original texture sampling transform',
     expect(q.uv[0] + q.uv[2] * t).toBeCloseTo((x - p.left) / p.width, 12)
   }
 })
+
+test('fractional DPR odd viewport (1.5x at 905x861) samples source at exact camera DPR without rescaling texels', () => {
+  const width = 905, height = 861, dpr = 1.5
+  const tileWidth = 512 / dpr, tileHeight = 512 / dpr
+  const p = { left: 0, top: 0, width: tileWidth, height: tileHeight }
+  const q = compositeRasterQuad(p, { left: 0, top: 0, right: width, bottom: height }, width, height, dpr)!
+  // Physical backing is ceil(905*1.5)=1358 x ceil(861*1.5)=1292; UV spans exact physical pixels / dpr.
+  expect(q.width).toBe(1358)
+  expect(q.height).toBe(1292)
+  expect(q.uv[2] * tileWidth * dpr).toBeCloseTo(1358, 10)
+  expect(q.uv[3] * tileHeight * dpr).toBeCloseTo(1292, 10)
+})

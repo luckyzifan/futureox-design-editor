@@ -170,6 +170,27 @@ async function watchSourceParent(folder, relative, folders, typeSource = false) 
   }
 }
 
+function normalizeWatchedPath(value, platform = process.platform) {
+  let candidate = String(value)
+  if (platform === 'win32') {
+    if (/^\\\\\?\\UNC\\/i.test(candidate)) candidate = `\\\\${candidate.slice(8)}`
+    else if (candidate.startsWith('\\\\?\\')) candidate = candidate.slice(4)
+    return path.win32.resolve(candidate).toLowerCase()
+  }
+  return path.resolve(candidate)
+}
+
+/** True when a rename event names the watched directory itself (including
+ * Windows extended-length \\?\ full paths emitted by libuv on deletion). */
+export function isWatchedFolderSelfRename(folder, name, platform = process.platform) {
+  if (name == null) return true
+  const raw = String(name)
+  if (raw === path.basename(folder)) return true
+  if (platform !== 'win32') return false
+  if (!raw.startsWith('\\\\?\\') && !path.win32.isAbsolute(raw)) return false
+  return normalizeWatchedPath(raw, platform) === normalizeWatchedPath(folder, platform)
+}
+
 /** Reconcile live directory watches from the same bounded catalog scan. */
 export function createPluginCatalogWatcher(profile, refresh) {
   const watchers = new Map()
@@ -194,17 +215,21 @@ export function createPluginCatalogWatcher(profile, refresh) {
         if (watchers.has(folder)) continue
         try {
           const watcher = watch(folder, { persistent: false }, (event, name) => {
-            if (folder !== profile && event === 'rename' && (name == null || String(name) === path.basename(folder))) {
-              watchers.delete(folder)
+            if (folder !== profile && event === 'rename' && isWatchedFolderSelfRename(folder, name)) {
+              if (process.platform !== 'win32' || watchers.get(folder) === watcher) watchers.delete(folder)
               watcher.close()
             }
-            if (folder !== profile || name == null || String(name) === 'plugins') changed()
+            const isPluginsDir = name == null || (process.platform === 'win32'
+              ? String(name).toLowerCase() === 'plugins'
+              : String(name) === 'plugins')
+            if (folder !== profile || isPluginsDir) changed()
           })
           watchers.set(folder, watcher)
           watcher.on('error', () => {
             if (watchers.get(folder) !== watcher) return
             watchers.delete(folder)
             watcher.close()
+            if (process.platform === 'win32' && folder !== profile) changed()
           })
         } catch { /* The catalog can still refresh when the panel opens. */ }
       }

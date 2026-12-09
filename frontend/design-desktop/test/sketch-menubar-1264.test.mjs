@@ -109,6 +109,7 @@ async function startDesktopHost(platform = 'darwin') {
     powerMonitor: new EventEmitter(),
     safeStorage: { isEncryptionAvailable: () => false, getSelectedStorageBackend: () => 'unknown' },
     clipboard: { read: async () => [], write: async () => {} },
+    shell: { showItemInFolder() {} },
   }
   state.Sidecar = class {
     async stop() { return true }
@@ -137,8 +138,8 @@ async function startDesktopHost(platform = 'darwin') {
   const src = new URL('../src/main.mjs', import.meta.url)
   let source = await readFile(src, 'utf8')
   source = source.replace(
-    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage \} from 'electron'/,
-    `const { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage } = globalThis[${JSON.stringify(key)}].electron`,
+    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell \} from 'electron'/,
+    `const { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } = globalThis[${JSON.stringify(key)}].electron`,
   )
   source = source.replace("import { spawn } from 'node:child_process'", `const { spawn } = globalThis[${JSON.stringify(key)}]`)
   source = source.replace("import { Sidecar } from './sidecar.mjs'", `const { Sidecar } = globalThis[${JSON.stringify(key)}]`)
@@ -393,7 +394,7 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     const collapseGroups = top('View').submenu.find(item => item.label === 'Sidebar').submenu.find(item => item.label === 'Collapse All Groups')
     assert.equal(collapseGroups.accelerator, 'Control+Command+C')
     assert.equal(collapseGroups.registerAccelerator, false)
-    assert.equal(top('Edit').submenu.find(item => item.label === 'Paste to Replace').accelerator, 'CmdOrCtrl+Shift+R')
+    assert.equal(top('Edit').submenu.find(item => item.label === 'Paste to Replace'), undefined)
 
     // Every command dispatched from every Sketch menu leaf passes the preload allowlist.
     const leaves = menu => (menu.submenu ?? [])

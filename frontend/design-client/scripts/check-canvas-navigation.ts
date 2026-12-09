@@ -5,8 +5,9 @@ import { cp, mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promis
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { blank, node } from '../src/model'
-const root = new URL('..', import.meta.url).pathname
+const root = fileURLToPath(new URL('..', import.meta.url))
 const sourceRoot = process.env.DESIGN_NAVIGATION_SOURCE || root
 const workspace = await mkdtemp(join(tmpdir(), 'forma-navigation-'))
 // Preserve the repository-relative shader imports in the frozen source tree.

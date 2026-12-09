@@ -1,0 +1,34 @@
+{
+  "family": "Cinzel",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/cinzel",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/cinzel/OFL.txt",
+      "bytes": 4383,
+      "sha1": "6c685fa4d2d2f352a3ed269d7bc5bed804343b05",
+      "sha256": "f2b3029aba64c378bf0963b62945eee15e564fe4330b934c8f2eb058282b5e83"
+    },
+    {
+      "file": "Cinzel-Variable.ttf",
+      "upstreamFile": "Cinzel[wght].ttf",
+      "style": "Regular",
+      "postscript": "Cinzel-Regular",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          400,
+          400,
+          900
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/cinzel/Cinzel%5Bwght%5D.ttf",
+      "bytes": 125468,
+      "sha1": "060d1bc090cb2b06eaddaf89e4b55759ec99ac3c",
+      "sha256": "f4d83d34d1f6c741193e4acf4b3dff9531e5a67b6aa65228d00a7db72a4e0f34"
+    }
+  ]
+}
