@@ -23,18 +23,19 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
   const { locale, tr } = useProfessionalDialogText()
   const id = useId(), dialog = useRef<HTMLElement>(null), backdrop = useRef<HTMLDivElement>(null), first = useRef<HTMLInputElement>(null)
   const [prefix, setPrefix] = useState(''), [suffix, setSuffix] = useState(''), [find, setFind] = useState(''), [replace, setReplace] = useState('')
+  const [regex, setRegex] = useState(false)
   const [numbered, setNumbered] = useState(false), [start, setStart] = useState('1'), [step, setStep] = useState('1'), [padding, setPadding] = useState('2')
   const [position, setPosition] = useState<'prefix' | 'suffix'>('suffix'), [separator, setSeparator] = useState(' '), [failure, setFailure] = useState('')
   const closing = useRef(false)
   const close = () => { if (!closing.current) { closing.current = true; closeBatchRename(editor) } }
   const preview = useMemo(() => {
     try {
-      const options: BatchRenameOptions = { prefix, suffix, find, replace }
+      const options: BatchRenameOptions = { prefix, suffix, find, replace, regex }
       if (numbered) options.numbering = { start: start.trim() ? Number(start) : NaN, step: step.trim() ? Number(step) : NaN, padding: padding.trim() ? Number(padding) : NaN, position, separator }
       const plan = planBatchRename(session.document, session.pageId, session.selection, options)
       return { plan, error: '', changed: plan.entries.filter(entry => entry.from !== entry.to).length }
     } catch (error) { return { plan: null, error: error instanceof Error ? error.message : String(error), changed: 0 } }
-  }, [session.document, session.pageId, session.selection, prefix, suffix, find, replace, numbered, start, step, padding, position, separator])
+  }, [session.document, session.pageId, session.selection, prefix, suffix, find, replace, regex, numbered, start, step, padding, position, separator])
   useLayoutEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const overflow = document.body.style.overflow
@@ -74,7 +75,9 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
             <label>{tr('后缀')}<input value={suffix} maxLength={200} onChange={event => { setSuffix(event.target.value); setFailure('') }} /></label>
             <label>{tr('查找文字')}<input value={find} maxLength={200} onChange={event => { setFind(event.target.value); setFailure('') }} /></label>
             <label>{tr('替换为')}<input value={replace} maxLength={200} onChange={event => { setReplace(event.target.value); setFailure('') }} /></label>
-          </div><p>{tr('替换所有完全匹配的文字，区分大小写，不使用正则表达式。')}</p>
+          </div>
+          <label className="batch-rename-toggle"><input type="checkbox" checked={regex} onChange={event => { setRegex(event.target.checked); setFailure('') }} />{tr('使用正则表达式')}</label>
+          <p>{tr(regex ? '正则表达式区分大小写；替换文字支持 $1、$& 等捕获引用。' : '替换所有完全匹配的文字，区分大小写，不使用正则表达式。')}</p>
           <label className="batch-rename-toggle"><input type="checkbox" checked={numbered} onChange={event => { setNumbered(event.target.checked); setFailure('') }} />{tr('添加连续编号')}</label>
           {numbered && <div className="batch-rename-fields">
             <label>{tr('起始编号')}<input type="number" min={0} step={1} value={start} onChange={event => setStart(event.target.value)} /></label>

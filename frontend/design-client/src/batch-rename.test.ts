@@ -29,6 +29,24 @@ describe('batch rename pure plan and real Editor transaction', () => {
     editor.update([a.id], { name: 'a.$&a.$&' })
     expect(planBatchRename(editor.state.doc, editor.state.page, [a.id], { find: '.$&', replace: '$1' }).entries[0].to).toBe('a$1a$1')
   })
+  it('regex replacement expands capture groups, $& and every global match', () => {
+    const { editor, a, b } = fixture(), doc = editor.state.doc
+    expect(planBatchRename(doc, editor.state.page, [a.id, b.id], { find: 'Item ([A-B])', replace: 'Card $1', regex: true }).entries.map(e => e.to)).toEqual(['Card B', 'Card A'])
+    editor.update([a.id], { name: 'Layer 12 / 345' })
+    expect(planBatchRename(editor.state.doc, editor.state.page, [a.id], { find: '\\d+', replace: '#$&', regex: true }).entries[0].to).toBe('Layer #12 / #345')
+    expect(planBatchRename(editor.state.doc, editor.state.page, [a.id], { find: '^(\\w+)\\s+(\\d+)', replace: '$2-$1', regex: true }).entries[0].to).toBe('12-Layer / 345')
+  })
+  it('regex mode requires a non-empty valid expression', () => {
+    const { editor, a } = fixture()
+    expect(() => planBatchRename(editor.state.doc, editor.state.page, [a.id], { find: '(', regex: true })).toThrow('正则表达式无效')
+    expect(() => planBatchRename(editor.state.doc, editor.state.page, [a.id], { find: '', replace: 'x', regex: true })).toThrow('请填写要替换的正则表达式')
+    expect(() => planBatchRename(editor.state.doc, editor.state.page, [a.id], { find: 'Item', replace: 'x', regex: true })).not.toThrow()
+  })
+  it('regex replacement composes with prefix, suffix and numbering in one plan', () => {
+    const { editor, a, b } = fixture()
+    const plan = planBatchRename(editor.state.doc, editor.state.page, [a.id, b.id], { find: '(Item) (\\w)', replace: '$1-$2', regex: true, prefix: '[', suffix: ']', numbering: { start: 1, step: 1, padding: 2, separator: ' ', position: 'suffix' } })
+    expect(plan.entries.map(e => e.to)).toEqual(['[Item-B] 01', '[Item-A] 02'])
+  })
   it('renames only selected names with one history entry, preserves geometry/resources, and undo/redo/reopen roundtrips', () => {
     const { editor, a, b, group, other } = fixture()
     const before = editor.state.doc, version = editor.state.version, selection = editor.state.selection

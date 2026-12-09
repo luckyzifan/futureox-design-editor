@@ -12027,6 +12027,12 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
             node.id
         )));
     }
+    if let Some(node) = doc.nodes.values().find(|n| n.text_path.is_some()) {
+        return Err(Error::Unsupported(format!(
+            "Sketch cannot preserve text on a path on layer `{}`; save the native FD document or export PNG",
+            node.id
+        )));
+    }
     let settings = doc.color_management.unwrap_or_default();
     if !matches!(
         settings.document_space,

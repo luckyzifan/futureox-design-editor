@@ -965,6 +965,22 @@ impl<'a> FigExporter<'a> {
                     );
                 }
             }
+            "mesh" => {
+                // Figma has no native mesh gradient. Bake the lattice at the
+                // same 192×192 budget the Sketch exporter uses and archive it
+                // as a stretched image paint so the visual survives reimport.
+                let uri = crate::mesh_gradient::rasterize_mesh_png_data_uri(
+                    p,
+                    self.doc.color_management,
+                    192,
+                    192,
+                )
+                .map_err(Error::Unsupported)?;
+                let hash = self.register_image(&uri)?;
+                m.insert("type".into(), json!("IMAGE"));
+                m.insert("image".into(), json!({ "hash": hash }));
+                m.insert("imageScaleMode".into(), json!("STRETCH"));
+            }
             _ => return Err(Error::Unsupported(format!("FIG export cannot preserve {} paint", p.kind))),
         }
         Ok(Value::Object(m))
@@ -1760,6 +1776,11 @@ impl<'a> FigExporter<'a> {
         };
         if n.instance_origin.is_some() {
             return Ok(());
+        }
+        if n.text_path.is_some() {
+            return Err(Error::Unsupported(format!(
+                "FIG export cannot preserve text on a path on layer `{node_id}`; save the native FD document or export PNG"
+            )));
         }
         let gid = self.node_guids[node_id];
         let mut m = Map::new();
