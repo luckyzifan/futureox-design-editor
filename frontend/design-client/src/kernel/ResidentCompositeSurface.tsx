@@ -414,7 +414,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       camera.source.pageId === p.pageId &&
       camera.source.epoch === (p.presentation?.epoch ?? p.presentationEpoch) &&
       ((!p.interaction?.active &&
-        (p.presentation?.document !== p.sourceDocument ||
+        ((p.settledDocument !== p.sourceDocument && p.presentation?.document !== p.sourceDocument) ||
           (!!p.presentation?.preview && p.settledDocument !== p.sourceDocument &&
             (camera.source.document !== p.sourceDocument || camera.actual.interaction)) ||
           (!!scopedOverlay && scopedOverlay.document.id === p.sourceDocument.id &&

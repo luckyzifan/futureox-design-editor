@@ -177,7 +177,7 @@ import {
   type LocalEntry,
 } from './local-store'
 import { initializePicking } from './kernel/picking'
-import { warmFigCanvas } from './kernel/fig-canvas-warmup'
+import { warmImportCanvas } from './kernel/import-canvas-warmup'
 import { importPreparationRuntime, isPreparedDocument, prepareDesignInWorker, prepareDocument, type PreparedDocument } from './prepared-document'
 import { Canvas } from './Canvas'
 import { Layers, type LayerDisclosures } from './Layers'
@@ -622,7 +622,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const format = mode === 'open' && desktopSession ? preparedImportFormat(f.name) : undefined
       const runtime = format ? importPreparationRuntime() : undefined
       if (format && runtime) {
-        const warm = format === 'fig' && showHome && !enteredCanvas.current ? warmFigCanvas(editor, request) : undefined
+        const warm = (format === 'fig' || format === 'sketch') && showHome && !enteredCanvas.current
+          ? warmImportCanvas(editor, request) : undefined
         let opened = false
         try {
           const { prepared, warnings, saveConversion } = await importStep(request, () =>
