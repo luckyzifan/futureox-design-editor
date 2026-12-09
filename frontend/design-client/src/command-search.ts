@@ -205,6 +205,7 @@ const catalog: readonly Spec[] = [
   { command: 'toggle-pixel-snapping', zh: '对齐像素网格', en: 'Snap to Pixel Grid', group: 'view', aliases: ['snap to pixel', '像素对齐'] },
   { command: 'toggle-left-sidebar', zh: '切换左侧图层栏', en: 'Toggle Left Sidebar', group: 'view', aliases: ['left sidebar', 'layers panel', '图层面板'] },
   { command: 'toggle-right-inspector', zh: '切换右侧检查器', en: 'Toggle Right Inspector', group: 'view', aliases: ['right sidebar', 'inspector', '检查器'] },
+  { command: 'toggle-pixel-preview', layout: 'sketch', zh: '缩放时显示像素', en: 'Show Pixels on Zoom', group: 'view', aliases: ['pixel preview', '像素预览'] },
   { command: 'eraser-or-prototype', layout: 'figma', zh: '切换橡皮或原型', en: 'Toggle eraser or prototype', group: 'view', aliases: ['原型', 'prototype', '橡皮', 'eraser'] },
 ]
 
@@ -360,7 +361,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (command.startsWith('set-tool-')) return unavailableReason(command, locale) ?? undefined
   if (command === 'undo') return editor.canUndo ? undefined : phrase(locale, '没有可撤销的操作', 'Nothing to undo')
   if (command === 'redo') return editor.canRedo ? undefined : phrase(locale, '没有可重做的操作', 'Nothing to redo')
-  if (command === 'zoom-in' || command === 'zoom-out' || command === 'zoom-100' || command === 'paste' || command === 'paste-in-place' || command === 'new-page' || command === 'eraser-or-prototype' || command === 'toggle-pixel-grid' || command === 'toggle-rulers' || command === 'toggle-layout-grids' || command === 'toggle-outlines' || command === 'toggle-pixel-snapping' || command === 'toggle-left-sidebar' || command === 'toggle-right-inspector') return undefined
+  if (command === 'zoom-in' || command === 'zoom-out' || command === 'zoom-100' || command === 'paste' || command === 'paste-in-place' || command === 'new-page' || command === 'eraser-or-prototype' || command === 'toggle-pixel-grid' || command === 'toggle-pixel-preview' || command === 'toggle-rulers' || command === 'toggle-layout-grids' || command === 'toggle-outlines' || command === 'toggle-pixel-snapping' || command === 'toggle-left-sidebar' || command === 'toggle-right-inspector') return undefined
   if (command === 'select-all' || command === 'zoom-fit') return page?.children.length ? undefined : phrase(locale, '当前页面没有图层', 'This page has no layers')
   if (command === 'select-all-force') return page?.children.length ? undefined : phrase(locale, '当前页面没有图层', 'This page has no layers')
   if (command === 'select-all-top-level') return selectTopLevelCanvasIds(doc, editor.state.page).length ? undefined

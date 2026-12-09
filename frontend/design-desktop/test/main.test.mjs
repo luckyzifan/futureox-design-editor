@@ -461,11 +461,14 @@ test('native modified clipboard shortcuts retain their meaning before menu dispa
   state.startupStopCalls = state.stopCalls
   state.stopCalls = 0
   state.sent=[]
-  for(const [key,shift,command] of [['c',false,'copy'],['r',true,'paste-to-replace']]){
+  for(const [key,extra,command] of [['c',{},'copy'],['v',{shift:true,alt:true,code:'KeyV'},'paste-to-replace']]){
    let prevented=false
-   state.window.webContents.emit('before-input-event',{preventDefault(){prevented=true}},{type:'keyDown',key,meta:true,control:false,alt:false,shift})
+   state.window.webContents.emit('before-input-event',{preventDefault(){prevented=true}},{type:'keyDown',key,meta:true,control:false,alt:false,shift:false,...extra})
    assert.equal(prevented,true);assert.deepEqual(state.sent.at(-1),['design-desktop:command',command])
   }
+  state.sent=[]
+  state.window.webContents.emit('before-input-event',{preventDefault(){assert.fail('Figma Shift+Command+R is not Paste to Replace')}},{type:'keyDown',key:'r',meta:true,control:false,alt:false,shift:true})
+  assert.deepEqual(state.sent,[])
  }finally{await state.dispose()}
 })
 
@@ -1379,7 +1382,7 @@ for (const platform of ['darwin', 'win32', 'linux']) {
       assert.ok(over, 'Paste Over Selection must be available in the native Edit menu')
       assert.equal(over.accelerator, 'CmdOrCtrl+Shift+V')
       assert.equal(inPlace.accelerator, undefined, 'Paste in Place must not compete for Shift+Mod+V')
-      assert.equal(replace.accelerator, 'CmdOrCtrl+Shift+R')
+      assert.equal(replace.accelerator, 'CmdOrCtrl+Shift+Alt+V')
       assert.equal(paste.accelerator, 'CmdOrCtrl+V')
       const menuItems = items => items.flatMap(item => [item, ...menuItems(item.submenu || [])])
       assert.deepEqual(menuItems(state.menu).filter(item => item.accelerator === 'CmdOrCtrl+Shift+V'), [over])
@@ -1412,16 +1415,21 @@ for (const platform of ['darwin', 'win32', 'linux']) {
         emit(extra)
         assert.equal(state.ignoreMenuShortcuts, true)
       }
-      for (const extra of [{ type: 'keyUp' }, { control: true, meta: true }, { alt: true }]) emit(extra)
+      for (const extra of [{ type: 'keyUp' }, { control: true, meta: true }]) emit(extra)
       assert.equal(state.sent.length, 1)
       assert.equal(prevented, 2)
+      emit({ alt: true })
+      if (platform === 'darwin') {
+        assert.deepEqual(state.sent.at(-1), ['design-desktop:command', 'paste-to-replace'])
+        assert.equal(prevented, 3)
+      } else {
+        assert.equal(state.sent.length, 1)
+        assert.equal(prevented, 2)
+      }
       emit({})
-      assert.deepEqual(state.sent, [
-        ['design-desktop:command', 'paste-over-selection'],
-        ['design-desktop:command', 'paste-over-selection'],
-      ])
+      assert.equal(state.sent.at(-1)[1], 'paste-over-selection')
       assert.equal(state.ignoreMenuShortcuts, false)
-      assert.equal(prevented, 3)
+      assert.equal(prevented, platform === 'darwin' ? 4 : 3)
     } finally { await state.dispose() }
   })
 }
