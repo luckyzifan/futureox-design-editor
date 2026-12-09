@@ -45,20 +45,9 @@ type Connection = {
   paused?: boolean
   link?: LinkedDocument
   task?: Promise<unknown>
-  idle?: number
 }
 
 const changeInterval = 750
-/** Idle laddering: after `idleGraceTicks` consecutive clean polls (no local
- * change, no server change) the tick interval steps through `idleBackoffSteps`
- * and stays at its last entry. Any event-driven reschedule (link, adopt,
- * localSaved, sync, watch) plus completed or failing work resets the base
- * cadence immediately. */
-const idleGraceTicks = 2
-const idleBackoffSteps = [1500, 3000]
-const idleInterval = (ticks: number) =>
-  ticks <= idleGraceTicks ? changeInterval
-    : idleBackoffSteps[Math.min(ticks - idleGraceTicks, idleBackoffSteps.length) - 1]
 const conflictMessage = '服务器版本有冲突。本地修改已保留，可打开服务器版本或保存本机副本。'
 
 /** One serial network lane for the active shared document. Each host supplies
@@ -195,7 +184,6 @@ export class CloudWorkspace {
 
   private schedule(delay = 0) {
     const connection = this.connection, link = connection?.link, view = this.view
-    if (connection && !delay) connection.idle = 0
     if (!connection || connection.paused || connection.task) return
     const restore = !!(connection.journal && view && connection.checkedId !== view.id && link?.id !== view.id)
     if (!restore && (!link || link.stopped || !link.initial && !link.pendingRef && view?.id !== link.id &&
@@ -208,13 +196,8 @@ export class CloudWorkspace {
       const current = () => this.connection === connection && connection.link === link
       if (!current()) { this.schedule(); return }
       const work = restore ? this.restore(connection, view!) : this.advance(connection, link!, current)
-      connection.task = work.then(outcome => {
-        if (outcome === true) next = 0
-        else if (outcome === 'idle') {
-          const idle = (connection.idle ?? 0) + 1
-          connection.idle = idle
-          next = idleInterval(idle)
-        }
+      connection.task = work.then(advanced => {
+        if (advanced) next = 0
       }, error => {
         if (!current()) return
         const status = error instanceof BackendError ? error.status : undefined
@@ -223,7 +206,6 @@ export class CloudWorkspace {
           if (status && status >= 400 && status < 500 && status !== 429) link.stopped = status
           this.report(link, 'error', message)
         } else this.publish({ connected: true, documentId: view?.id, phase: 'error', error: message })
-        connection.idle = 0
         next = 2000
       }).finally(() => {
         connection.task = undefined
@@ -249,7 +231,7 @@ export class CloudWorkspace {
     link.pendingRef = pending
   }
 
-  private async advance(connection: Connection, link: LinkedDocument, current: () => boolean): Promise<boolean | 'idle'> {
+  private async advance(connection: Connection, link: LinkedDocument, current: () => boolean) {
     const { backend, lifetime, journal } = connection
     if (!link.revision && (link.initial || link.pendingRef)) {
       const initial = link.initial ?? await journal!.localVersion(link.id, link.pendingRef!.localRevision)
@@ -350,7 +332,7 @@ export class CloudWorkspace {
       if (!current() || this.view !== view) return false
       if (change.revision === link.revision) {
         this.report(link, 'saved')
-        return 'idle'
+        return false
       }
       const next = change.patch ? { revision: change.revision, document: applyWorkspacePatch(local, change.patch) }
         : await backend.get(link.id, signal)

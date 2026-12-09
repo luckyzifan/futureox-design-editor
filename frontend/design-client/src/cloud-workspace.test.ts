@@ -168,7 +168,7 @@ test('an interrupted desktop request resumes from the exact server and SQLite re
   expect(write).toHaveBeenLastCalledWith(f.base.id, { revision: 3 })
 })
 
-test('idle ticks stay identity-short-circuited and back off with a bounded ladder', async () => {
+test('idle ticks keep the 750ms peer polling interval without deep comparisons', async () => {
   const f = await fixture()
   await vi.advanceTimersByTimeAsync(1)
   expect(probes.patchCalls).toBe(0)
@@ -176,9 +176,9 @@ test('idle ticks stay identity-short-circuited and back off with a bounded ladde
   api.changes.mockClear()
   await vi.advanceTimersByTimeAsync(10_000)
   expect(probes.patchCalls).toBe(0)
-  expect(api.changes).toHaveBeenCalledTimes(5)
+  expect(api.changes).toHaveBeenCalledTimes(13)
   await vi.advanceTimersByTimeAsync(30_000)
-  expect(api.changes).toHaveBeenCalledTimes(15)
+  expect(api.changes).toHaveBeenCalledTimes(53)
 })
 
 test('a journal link pays one comparison, then stays identity-short-circuited while idle', async () => {
@@ -189,7 +189,7 @@ test('a journal link pays one comparison, then stays identity-short-circuited wh
   api.changes.mockClear()
   await vi.advanceTimersByTimeAsync(10_000)
   expect(probes.patchCalls).toBe(0)
-  expect(api.changes).toHaveBeenCalledTimes(5)
+  expect(api.changes).toHaveBeenCalledTimes(13)
 })
 
 test('a confirmed journal edit skips the post-receipt deep comparison and stays identity-shared', async () => {
@@ -204,7 +204,7 @@ test('a confirmed journal edit skips the post-receipt deep comparison and stays 
   await vi.advanceTimersByTimeAsync(10_000)
   expect(api.edit).toHaveBeenCalledTimes(1)
   expect(probes.patchCalls).toBe(1)
-  expect(api.changes).toHaveBeenCalledTimes(6)
+  expect(api.changes).toHaveBeenCalledTimes(14)
   const second = f.name(f.current(), 1, 'peer')
   const expected = workspacePatch(f.current(), second)
   f.write(second)
@@ -232,7 +232,7 @@ test('a journal merged receipt still merges disjoint later edits into the peer d
   api.changes.mockClear()
   await vi.advanceTimersByTimeAsync(10_000)
   expect(probes.patchCalls).toBe(0)
-  expect(api.changes).toHaveBeenCalledTimes(5)
+  expect(api.changes).toHaveBeenCalledTimes(13)
 })
 
 test('a journal merged receipt with no later edits settles to zero deep comparisons', async () => {
@@ -252,7 +252,7 @@ test('a journal merged receipt with no later edits settles to zero deep comparis
   api.changes.mockClear()
   await vi.advanceTimersByTimeAsync(10_000)
   expect(probes.patchCalls).toBe(0)
-  expect(api.changes).toHaveBeenCalledTimes(5)
+  expect(api.changes).toHaveBeenCalledTimes(13)
 })
 
 test('a journal conflicting merged receipt still stops the lane with 409', async () => {
@@ -270,7 +270,7 @@ test('a journal conflicting merged receipt still stops the lane with 409', async
   await expect(f.workspace.sync(f.current())).rejects.toMatchObject({ status: 409 })
 })
 
-test('a local edit ends the idle ladder immediately and restores the 750ms cadence', async () => {
+test('a local edit syncs immediately between peer polls', async () => {
   const f = await fixture()
   await vi.advanceTimersByTimeAsync(16_000)
   f.write(f.name(f.base, 0, 'local'))
@@ -281,7 +281,7 @@ test('a local edit ends the idle ladder immediately and restores the 750ms caden
   expect(api.changes).toHaveBeenCalledTimes(1)
 })
 
-test('sync and re-watch reset the idle ladder to an immediate tick', async () => {
+test('sync and re-watch request an immediate peer poll', async () => {
   const f = await fixture()
   await vi.advanceTimersByTimeAsync(16_000)
   api.changes.mockClear()
