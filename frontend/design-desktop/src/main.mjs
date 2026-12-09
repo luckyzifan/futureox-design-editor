@@ -992,23 +992,27 @@ register('workspace-reveal', async (value) => {
 }, false)
 register('fonts-list', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
-  // Reuse the first bounded enumeration across document/window changes. Only a
-  // completed listing is shared; a chunked partial page is returned once so the
-  // next request resumes the backend scan instead of pinning one partial page.
-  // Reads still validate the actual font hash; expiration or stale reads trigger
-  // a rescan.
+  // Each backend chunk is bounded so it can never hit the sidecar deadline; the
+  // host loop below keeps the bridge contract of returning a complete listing.
+  // Only a completed listing is shared across document/window changes. Reads
+  // still validate the actual font hash; expiration or stale reads rescan.
   if (!fontListing || Date.now() - fontListedAt > 5 * 60_000) {
-    const pending = backend.request('fonts.list')
-    fontListing = pending
-    try {
-      const result = await pending
-      if (result.complete !== false) fontListedAt = Date.now()
-      else if (fontListing === pending) fontListing = undefined
-      return { status: 'ok', ...result }
-    } catch (error) {
+    fontListedAt = Date.now()
+    const pending = (async () => {
+      let result = await backend.request('fonts.list')
+      for (let pages = 0; result.complete === false && pages < 64; pages++) {
+        result = await backend.request('fonts.list')
+      }
+      return result
+    })().then(result => {
+      // A capped partial listing must not be pinned to the TTL cache.
+      if (result.complete === false && fontListing === pending) fontListing = undefined
+      return result
+    }).catch(error => {
       if (fontListing === pending) fontListing = undefined
       throw error
-    }
+    })
+    fontListing = pending
   }
   return { status: 'ok', ...await fontListing }
 }, false)
@@ -1019,7 +1023,10 @@ register('fonts-refresh', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   fontListing = undefined
   fontListedAt = 0
-  const result = await backend.request('fonts.list', { fresh: true })
+  let result = await backend.request('fonts.list', { fresh: true })
+  for (let pages = 0; result.complete === false && pages < 64; pages++) {
+    result = await backend.request('fonts.list')
+  }
   if (result.complete !== false) {
     fontListing = Promise.resolve(result)
     fontListedAt = Date.now()

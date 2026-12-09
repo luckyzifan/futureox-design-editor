@@ -345,7 +345,6 @@ impl FontCache {
 
 struct DirectoryListing {
     entries: fs::ReadDir,
-    directory: PathBuf,
     depth: usize,
 }
 #[cfg(any(target_os = "windows", test))]
@@ -900,9 +899,9 @@ impl ScanSession {
                 return Ok(false);
             }
             if self.listing.is_some() {
-                let (next, directory, depth) = {
+                let (next, depth) = {
                     let listing = self.listing.as_mut().expect("listing exists");
-                    (listing.entries.next(), listing.directory.clone(), listing.depth)
+                    (listing.entries.next(), listing.depth)
                 };
                 let item = match next {
                     Some(item) => item,
@@ -1011,13 +1010,7 @@ impl ScanSession {
             }
             if let Some((directory, depth)) = self.stack.pop() {
                 match fs::read_dir(&directory) {
-                    Ok(entries) => {
-                        self.listing = Some(DirectoryListing {
-                            entries,
-                            directory,
-                            depth,
-                        })
-                    }
+                    Ok(entries) => self.listing = Some(DirectoryListing { entries, depth }),
                     Err(_) => self.output.unavailable_directories += 1,
                 }
                 continue;

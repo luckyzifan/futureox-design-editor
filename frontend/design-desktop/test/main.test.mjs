@@ -1234,12 +1234,10 @@ test('font listing is shared across repeated requests and invalidated by a chang
   } finally { await state.dispose() }
 })
 
-test('a partial font listing is never pinned to the TTL cache', async () => {
+test('a partial font listing is continued before it reaches the TTL cache', async () => {
   const state = await host()
   try {
     state.fontPartialOnce = true
-    const partial = await state.invoke('fonts-list')
-    assert.equal(partial.complete, false)
     const complete = await state.invoke('fonts-list')
     assert.equal(complete.complete, true)
     assert.equal(state.requests.filter(request => request.method === 'fonts.list').length, 2)
