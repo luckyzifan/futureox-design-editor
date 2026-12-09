@@ -63,7 +63,12 @@ const frameIds = [], markIds = [], fillerIds = []
 for (let b = 0; b < plan.frames; b++) {
   const frame = add(doc.pages[0], node('frame', b * plan.frameStride, 0, plan.frame.width, plan.frame.height))
   const group = add(frame, node('group', plan.group.x, plan.group.y, plan.group.width, plan.group.height))
-  const mark = add(group, node('rectangle', plan.mark.x, plan.mark.y, plan.mark.width, plan.mark.height))
+  const reparentTarget = plan.postcondition === 'reparent-chain' && b === 0
+  // A normal drag keeps group membership. Give the cross-frame target a
+  // frame parent and keep its world position, while the group holds the fillers.
+  const markX = plan.mark.x + (reparentTarget ? plan.group.x : 0)
+  const markY = plan.mark.y + (reparentTarget ? plan.group.y : 0)
+  const mark = add(reparentTarget ? frame : group, node('rectangle', markX, markY, plan.mark.width, plan.mark.height))
   mark.fills[0].color = plan.mark.fill
   frameIds.push(frame.id); markIds.push(mark.id)
   for (let i = 1; i < plan.leavesPerFrame; i++)

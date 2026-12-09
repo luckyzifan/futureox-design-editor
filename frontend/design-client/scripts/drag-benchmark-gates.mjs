@@ -187,12 +187,13 @@ export function buildDragScenario({ variant, count }) {
   const markCenter = { x: GROUP_INSET.x + MARK.x + MARK.width / 2, y: GROUP_INSET.y + MARK.y + MARK.height / 2 }
   const dropFrameCenter = { x: FRAME_STRIDE + FRAME_WIDTH / 2, y: FRAME_HEIGHT / 2 }
   const crossDx = Math.round(dropFrameCenter.x - markCenter.x)
+  const crossDy = Math.round(dropFrameCenter.y - markCenter.y)
   const flowExitDx = layout ? -(layout.child.padding + layout.child.width / 2 + 40) : 0
   const screen = (dx, dy = 0) => ({ dxScreen: dx, dyScreen: dy, dxDoc: 0, dyDoc: 0 })
   const doc = (dx, dy = 0) => ({ dxDoc: dx, dyDoc: dy, dxScreen: 0, dyScreen: 0 })
   const rounds = variant === 'resize' ? [screen(40, 40), screen(-40, -40), screen(40, 40)]
     : variant === 'hand-pan' ? [screen(64), screen(-64), screen(64)]
-    : variant === 'cross-parent' ? [doc(crossDx), doc(-crossDx), doc(crossDx)]
+    : variant === 'cross-parent' ? [doc(crossDx, crossDy), doc(-crossDx, -crossDy), doc(crossDx, crossDy)]
     : variant === 'flow-dragout' ? [doc(flowExitDx), doc(-flowExitDx / 2), doc(flowExitDx)]
     : [screen(40), screen(-40), screen(40)]
   const fitAll = variant === 'cross-parent' || variant === 'hand-pan'
@@ -265,9 +266,9 @@ const PLAYBOOK = Object.freeze({
     postcondition: 'exactly one new node per round, selection follows the copy, original mark transform unchanged',
   }),
   'cross-parent': Object.freeze({
-    document: 'same generator as single; frame 1 is the drop target',
+    document: 'same density as single; the first mark is a direct child of frame 0',
     selection: 'the first mark; view fits all frames',
-    interaction: '3 rounds × 24 pointer steps dragging mark center to frame 1 center and back (doc-space 2005px)',
+    interaction: '3 rounds × 24 pointer steps dragging mark center to frame 1 center and back',
     postcondition: 'drop into frame 1 reparents the mark, drop back over frame 0 reparents it home; selection preserved',
   }),
   'resize': Object.freeze({
