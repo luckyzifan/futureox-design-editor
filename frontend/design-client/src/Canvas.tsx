@@ -5411,6 +5411,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             locale={locale}
             hitNodeAt={point => displayedHit(point) ?? undefined}
             hostRect={() => host.current?.getBoundingClientRect() ?? null}
+            panActive={spaceHeld || state.tool === 'hand'}
           />
         </Suspense>
       )}

@@ -15,19 +15,27 @@ import {
   type PlaceImageState,
 } from './image-editing'
 
-function boxFromPoints(a: Point, b: Point, square: boolean): Bounds {
-  let dx = b.x - a.x
-  let dy = b.y - a.y
-  if (square) {
-    const side = Math.max(Math.abs(dx), Math.abs(dy))
-    dx = Math.sign(dx || 1) * side
-    dy = Math.sign(dy || 1) * side
+/** Constrain a placed-image drag box to the source aspect ratio. `aspect` null
+ * keeps a free drag; otherwise the box grows to the larger pointer extent so it
+ * keeps following the cursor while matching the image proportions. */
+export function boxFromPoints(a: Point, b: Point, aspect: number | null): Bounds {
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  if (!aspect || !Number.isFinite(aspect) || aspect <= 0) {
+    return {
+      x: dx >= 0 ? a.x : a.x + dx,
+      y: dy >= 0 ? a.y : a.y + dy,
+      width: Math.abs(dx),
+      height: Math.abs(dy),
+    }
   }
+  const height = Math.max(Math.abs(dy), Math.abs(dx) / aspect)
+  const width = height * aspect
   return {
-    x: dx >= 0 ? a.x : a.x + dx,
-    y: dy >= 0 ? a.y : a.y + dy,
-    width: Math.abs(dx),
-    height: Math.abs(dy),
+    x: dx >= 0 ? a.x : a.x - width,
+    y: dy >= 0 ? a.y : a.y - height,
+    width,
+    height,
   }
 }
 
@@ -230,6 +238,7 @@ export function PlaceImageStage({
   locale,
   hitNodeAt,
   hostRect,
+  panActive,
 }: {
   editor: Editor
   placeState: PlaceImageState
@@ -238,6 +247,7 @@ export function PlaceImageStage({
   locale: 'zh-CN' | 'en'
   hitNodeAt: (worldPoint: Point) => string | undefined
   hostRect: () => DOMRect | null
+  panActive?: boolean
 }) {
   const en = locale === 'en'
   const [pointer, setPointer] = useState<Point | null>(null)
@@ -271,6 +281,9 @@ export function PlaceImageStage({
       data-testid="place-image-stage"
       onPointerDown={event => {
         if (event.button !== 0) return
+        // Space/hand panning keeps the stage transparent so the canvas camera
+        // can move between queue items.
+        if (panActive) return
         event.preventDefault()
         event.stopPropagation()
         const screen = toScreen(event)
@@ -287,7 +300,7 @@ export function PlaceImageStage({
         if (!active || active.pointerId !== event.pointerId) return
         const dist = Math.hypot(screen.x - active.startScreen.x, screen.y - active.startScreen.y)
         if (dist >= 6) {
-          setDragBox(boxFromPoints(active.startScreen, screen, event.shiftKey))
+          setDragBox(boxFromPoints(active.startScreen, screen, event.shiftKey ? null : current.width / current.height))
         }
       }}
       onPointerUp={event => {
@@ -301,7 +314,8 @@ export function PlaceImageStage({
         const endWorld = screenToWorld(view, endScreen)
         const dist = Math.hypot(endScreen.x - active.startScreen.x, endScreen.y - active.startScreen.y)
         commitNextPlaceImage(editor, placeState, nextItem => {
-          if (dist >= 6) return !!placeImageInRect(editor, nextItem, boxFromPoints(active.startWorld, endWorld, event.shiftKey))
+          const aspect = event.shiftKey ? null : nextItem.width / nextItem.height
+          if (dist >= 6) return !!placeImageInRect(editor, nextItem, boxFromPoints(active.startWorld, endWorld, aspect))
           const hitId = hitNodeAt(endWorld)
           return hitId && canFillNodeWithPlacedImage(editor.state.doc.nodes[hitId])
             ? fillNodeWithPlacedImage(editor, hitId, nextItem)

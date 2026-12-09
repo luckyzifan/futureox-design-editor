@@ -24,6 +24,8 @@ import {
   resizeCropBounds,
   updateImageAdjustField,
 } from './image-editing'
+import { allParents } from './geometry'
+import { boxFromPoints } from './ImageCropAndPlaceOverlay'
 import { panImageTransform } from './image-crop'
 
 const PNG_1X1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+fX8AAAAASUVORK5CYII='
@@ -189,5 +191,50 @@ describe('image-editing (#1927)', () => {
     expect(commitNextPlaceImage(editor, first, () => true)).toBe(false)
     expect(placeImageSnapshot()).toBe(replacement)
     clearPlaceImageQueue()
+  })
+
+  test('frames are containers, not fill targets: placing on a frame inserts a child in local coordinates', () => {
+    const doc = blank('place-in-frame')
+    const frame = node('frame', 100, 340, 300, 240)
+    const boardFill = paint('#f8fafc')
+    frame.fills = [{ ...boardFill }]
+    doc.nodes[frame.id] = frame
+    doc.pages[0].children = [frame.id]
+    const editor = new Editor(doc)
+    editors.push(editor)
+    const before = editor.state.doc
+    expect(canFillNodeWithPlacedImage(editor.state.doc.nodes[frame.id])).toBe(false)
+
+    const id = placeImageInRect(editor, { uri: PNG_1X1, width: 160, height: 80, name: 'badge-icon.png' }, { x: 250, y: 440, width: 100, height: 50 })
+    expect(id).toBeTruthy()
+    expect(editor.state.doc.pages[0].children).toEqual([frame.id])
+    expect(allParents(editor.state.doc).get(id!)).toBe(frame.id)
+    const placed = editor.state.doc.nodes[id!]
+    expect(placed.transform[4]).toBeCloseTo(150, 6)
+    expect(placed.transform[5]).toBeCloseTo(100, 6)
+    expect(placed.name).toBe('badge-icon')
+    expect(editor.state.doc.nodes[frame.id].fills).toEqual([{ ...boardFill }])
+
+    const clicked = placeImageAtPoint(editor, { uri: PNG_1X1, width: 200, height: 100 }, { x: 280, y: 470 })
+    expect(clicked).toBeTruthy()
+    expect(allParents(editor.state.doc).get(clicked!)).toBe(frame.id)
+    expect(editor.state.doc.nodes[clicked!].transform[4]).toBeCloseTo(80, 6)
+    expect(editor.state.doc.nodes[clicked!].transform[5]).toBeCloseTo(80, 6)
+    expect(editor.state.doc.nodes[frame.id].fills).toEqual([{ ...boardFill }])
+    editor.undo(); editor.undo()
+    expect(editor.state.doc).toEqual(before)
+  })
+
+  test('drag placement keeps the source aspect ratio and a modifier frees it', () => {
+    const box = boxFromPoints({ x: 10, y: 10 }, { x: 110, y: 20 }, 2)
+    expect(box.width / box.height).toBeCloseTo(2, 6)
+    expect(box.width).toBeCloseTo(100, 6)
+    expect(box.height).toBeCloseTo(50, 6)
+    const upper = boxFromPoints({ x: 10, y: 10 }, { x: -90, y: -40 }, 2)
+    expect(upper.x).toBeCloseTo(-90, 6)
+    expect(upper.y).toBeCloseTo(-40, 6)
+    expect(upper.width).toBeCloseTo(100, 6)
+    expect(upper.height).toBeCloseTo(50, 6)
+    expect(boxFromPoints({ x: 10, y: 10 }, { x: 110, y: 20 }, null)).toEqual({ x: 10, y: 10, width: 100, height: 10 })
   })
 })

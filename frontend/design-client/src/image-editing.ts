@@ -12,6 +12,8 @@ import {
   type Point,
 } from './model'
 import type { Editor } from './engine'
+import { canvasDropFrame } from './canvas-drop'
+import { inverse, multiply, worldMatrix } from './geometry'
 
 export type ImageFillMode = 'fill' | 'fit' | 'crop' | 'tile'
 
@@ -369,7 +371,9 @@ function defaultPlacementSize(item: PlaceImageItem): { width: number; height: nu
   }
 }
 
-const FILLABLE_KINDS = new Set<DesignNode['kind']>(['rectangle', 'ellipse', 'polygon', 'star', 'vector', 'frame'])
+/** Only explicit shape layers take a placed image as their fill. Frames and
+ * sections are containers: a click inside them inserts an image child layer. */
+const FILLABLE_KINDS = new Set<DesignNode['kind']>(['rectangle', 'ellipse', 'polygon', 'star', 'vector'])
 
 export function canFillNodeWithPlacedImage(node: DesignNode | undefined): boolean {
   return !!node && !node.locked && node.visible && FILLABLE_KINDS.has(node.kind)
@@ -382,7 +386,8 @@ export function placeImageAtPoint(editor: Editor, item: PlaceImageItem, point: P
   return placeImageInRect(editor, item, { x: point.x - width / 2, y: point.y - height / 2, width, height })
 }
 
-/** Place one queued image into an exact world rectangle atomically. */
+/** Place one queued image into an exact world rectangle atomically. A frame or
+ * section under the rectangle receives the image as a child in local coordinates. */
 export function placeImageInRect(editor: Editor, item: PlaceImageItem, rect: Bounds): string | null {
   if (![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) || rect.width < 1 || rect.height < 1) return null
   let createdId: string | null = null
@@ -394,7 +399,12 @@ export function placeImageInRect(editor: Editor, item: PlaceImageItem, rect: Bou
     imageNode.name = item.name?.replace(/\.[^.]+$/, '') || '图片'
     imageNode.fills = [{ ...createPaint('#ffffff'), kind: 'image', image: item.uri, fit: 'cover' }]
     doc.nodes[imageNode.id] = imageNode
-    page.children.push(imageNode.id)
+    const containerId = canvasDropFrame(doc, pageId, [imageNode.id], { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }, true)
+    const container = containerId ? doc.nodes[containerId] : undefined
+    if (container) {
+      imageNode.transform = multiply(inverse(worldMatrix(doc, container.id)), imageNode.transform)
+      container.children.push(imageNode.id)
+    } else page.children.push(imageNode.id)
     createdId = imageNode.id
   })
   if (result.status === 'committed' && createdId) {
