@@ -16,7 +16,7 @@ test('tree feedback includes inherited locked layers without granting transform 
   parent.locked = true
   const before = JSON.stringify(document)
   expect(canvasLayerFeedback(document, page, [child.id])).toEqual({
-    ids: [child.id], readOnly: true, message: '图层已锁定，仅显示选框',
+    ids: [child.id], readOnly: true, locked: true, message: '图层已锁定，仅显示选框',
   })
   expect(JSON.stringify(document)).toBe(before)
 })
@@ -25,10 +25,10 @@ test('hidden ancestors explain missing canvas feedback and mixed selections reta
   const { document, parent, child, other, page } = fixture()
   parent.visible = false
   expect(canvasLayerFeedback(document, page, [child.id])).toEqual({
-    ids: [], readOnly: true, message: '所选图层已隐藏，画布不显示',
+    ids: [], readOnly: true, locked: false, message: '所选图层已隐藏，画布不显示',
   })
   expect(canvasLayerFeedback(document, page, [child.id, other.id])).toEqual({
-    ids: [other.id], readOnly: true, message: '部分所选图层已隐藏，仅显示可见图层',
+    ids: [other.id], readOnly: true, locked: false, message: '部分所选图层已隐藏，仅显示可见图层',
   })
   expect(parent.visible).toBe(false)
 })
@@ -36,12 +36,12 @@ test('hidden ancestors explain missing canvas feedback and mixed selections reta
 test('feedback removes selected descendants and rejects targets from another page', () => {
   const { document, parent, child, other, page } = fixture()
   expect(canvasLayerFeedback(document, page, [child.id, parent.id, child.id])).toEqual({
-    ids: [parent.id], readOnly: false, message: null,
+    ids: [parent.id], readOnly: false, locked: false, message: null,
   })
   document.pages[0].children = [parent.id]
   document.pages.push({ ...document.pages[0], id: uid(), children: [other.id] })
   expect(canvasLayerFeedback(document, page, [other.id])).toEqual({
-    ids: [], readOnly: true, message: '所选图层不在当前页面或已不存在',
+    ids: [], readOnly: true, locked: false, message: '所选图层不在当前页面或已不存在',
   })
 })
 

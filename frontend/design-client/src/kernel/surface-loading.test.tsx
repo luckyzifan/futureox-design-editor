@@ -183,3 +183,17 @@ test('camera refinement keeps its visible frame and does not flash the cold-star
   expect(byClass(tree, 'kernel-first-frame')).toBeUndefined()
   expect(byClass(tree, 'kernel-workspace-backdrop')).toBeDefined()
 })
+
+test('suppressLoadingPlaceholder hides the canvas loading label while an outer overlay owns progress, while preserving error alerts', () => {
+  vi.stubGlobal('window', { devicePixelRatio: 2 })
+  const props = fixture({ suppressLoadingPlaceholder: true }), render = harness()
+  let tree = render(props)
+  expect(tree.props['data-presentation-state']).toBe('loading')
+  expect(tree.props['aria-busy']).toBe(true)
+  expect(byClass(tree, 'kernel-first-frame')).toBeUndefined()
+  expect(child(tree, ProgressiveSurface).props.suppressLoadingPlaceholder).toBe(true)
+  child(tree, ProgressiveSurface).props.onRenderFailure()
+  tree = render(props)
+  expect(tree.props['data-presentation-state']).toBe('error')
+  expect(byClass(tree, 'kernel-first-frame')?.props.children).toBe('画布暂未绘制完成')
+})

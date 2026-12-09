@@ -78,11 +78,55 @@ export function svgFileBytes(source: string, compression: 'none' | 'gzip' = 'non
   return compression === 'gzip' ? gzipSync(bytes, { level: 6, mtime: 0 }) : bytes
 }
 
+function declaredXmlEncoding(bytes: Uint8Array): string | undefined {
+  const probeLen = Math.min(bytes.length, 256)
+  let ascii = ''
+  for (let i = 0; i < probeLen; i++) {
+    const b = bytes[i]
+    if (b === 0) continue
+    if (b < 128) ascii += String.fromCharCode(b)
+  }
+  const match = ascii.match(/<\?xml\b[^>]*\bencoding\s*=\s*["']([A-Za-z0-9._-]+)["']/i)
+  return match?.[1]?.toLowerCase()
+}
+
+/** Decode SVG text bytes with BOM and XML encoding inspection: accepts UTF-8,
+ * UTF-16LE, and UTF-16BE (common on Windows PowerShell/Office), and throws an
+ * actionable encoding message instead of raw browser TypeError on GBK/ANSI. */
+export function decodeSvgTextBytes(bytes: Uint8Array): string {
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    try { return new TextDecoder('utf-16le', { fatal: true }).decode(bytes) }
+    catch { throw new Error('SVG 的 UTF-16LE 编码已损坏，请另存为 UTF-8 后重试') }
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    try { return new TextDecoder('utf-16be', { fatal: true }).decode(bytes) }
+    catch { throw new Error('SVG 的 UTF-16BE 编码已损坏，请另存为 UTF-8 后重试') }
+  }
+  const hasUtf8Bom = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
+  const declared = hasUtf8Bom ? undefined : declaredXmlEncoding(bytes)
+  if (declared && declared !== 'utf-8' && declared !== 'utf8' && declared !== 'us-ascii' && declared !== 'ascii') {
+    if (declared === 'utf-16le' || declared === 'utf-16') {
+      try { return new TextDecoder('utf-16le', { fatal: true }).decode(bytes) }
+      catch { throw new Error('SVG 声明为 UTF-16，但字节无法解析；请另存为 UTF-8 后重试') }
+    }
+    if (declared === 'utf-16be') {
+      try { return new TextDecoder('utf-16be', { fatal: true }).decode(bytes) }
+      catch { throw new Error('SVG 声明为 UTF-16BE，但字节无法解析；请另存为 UTF-8 后重试') }
+    }
+    throw new Error(`此 SVG 使用 ${declared.toUpperCase()} 编码，暂不支持直接导入；请另存为 UTF-8 编码后重试`)
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    throw new Error('此 SVG 不是有效的 UTF-8 或 UTF-16 编码（可能是 Windows GBK/ANSI）；请另存为 UTF-8 编码后重试')
+  }
+}
+
 /** Bound expansion before the XML parser sees compressed input. Feeding 1 KiB
  * compressed chunks also bounds transient inflater output before each callback. */
 export function decodeSvgFileBytes(bytes: Uint8Array, compressed = false, maxBytes = 8 * 1024 * 1024): string {
   if (!bytes.length || bytes.length > maxBytes) throw new Error('SVG exceeds its byte budget')
-  if (!compressed) return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  if (!compressed) return decodeSvgTextBytes(bytes)
   if (bytes.length < 18) throw new Error('Invalid SVGZ gzip header/trailer')
   const trailer = new DataView(bytes.buffer, bytes.byteOffset + bytes.length - 8, 8)
   if (trailer.getUint32(4, true) > maxBytes) throw new Error('Expanded SVGZ exceeds its byte budget')
@@ -99,5 +143,5 @@ export function decodeSvgFileBytes(bytes: Uint8Array, compressed = false, maxByt
   if (size !== trailer.getUint32(4, true) || ((crc ^ 0xffffffff) >>> 0) !== trailer.getUint32(0, true)) throw new Error('SVGZ gzip checksum or size mismatch')
   const result = new Uint8Array(size); let at = 0
   for (const part of parts) { result.set(part, at); at += part.length }
-  return new TextDecoder('utf-8', { fatal: true }).decode(result)
+  return decodeSvgTextBytes(result)
 }

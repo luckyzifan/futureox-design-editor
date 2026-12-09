@@ -5,13 +5,13 @@ import { createRequire } from 'node:module'
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { electronAppDirectory, normalizeElectronAppPath } from './lib/electron-app-path.mjs'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { assertNativeZoomFrame, waitForNativeZoomFrame, zoomReplayTargets } from './lib/high-zoom-contract.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 
 const requireClient = createRequire(new URL('../../design-client/package.json', import.meta.url))
-const desktop = fileURLToPath(new URL('..', import.meta.url))
+const desktop = electronAppDirectory(import.meta.url)
 const option = name => process.argv.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3)
 const zoomReplay = process.argv.includes('--zoom-replay')
 const editAfterZoom = process.argv.includes('--edit-after-zoom')
@@ -26,7 +26,7 @@ const fixture = option('fixture')
 assert.ok(fixture && path.isAbsolute(fixture), '--fixture requires an absolute .sketch path')
 const output = option('output') || await mkdtemp(path.join(tmpdir(), 'futureox-high-zoom-'))
 await mkdir(output, { recursive: true })
-const application = option('application') || desktop
+const application = normalizeElectronAppPath(option('application') || desktop)
 const { _electron } = requireClient('playwright')
 const report = { status: 'running', scope: 'Real Electron input and published renderer readiness contracts; screenshots retained for separate pixel review', pixelAcceptance: 'not-run', overallVisualAcceptance: 'incomplete-without-independent-pixel-oracle', profile: { zoomReplay, editAfterZoom }, fixture: path.basename(fixture), steps: [], errors: [] }
 const save = () => writeFile(path.join(output, 'result.json'), JSON.stringify(report, null, 2))

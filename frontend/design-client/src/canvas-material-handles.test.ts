@@ -1,9 +1,10 @@
 import { expect, test } from 'vitest'
 import { effect, node, paint } from './model'
+import { apply, inverse } from './commands/affine'
 import {
-  toggleSketchMaxRadius, sketchRadiiAfterDrag, cornerHandlePoint, cornerRadiiAfterDrag, editableGradient, firstGlass, fittedCornerRadii,
-  glassHandleLocal, glassLightAngle, glassLightDirection, gradientAngleFromLocal, gradientAngleHandle,
-  gradientEndpoints, gradientStopOffset, rectangleCornerTarget,
+  toggleSketchMaxRadius, sketchRadiiAfterDrag, cornerHandlePoint, cornerRadiiAfterDrag, canvasGradientEdit, editableGradient, ellipseTransformMatches, firstGlass, fittedCornerRadii,
+  glassHandleLocal, glassLightAngle, glassLightDirection, gradientAngleFromLocal, gradientAngleHandle, gradientCrossHandle,
+  gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientStopOffset, insertGradientStop, readGradientCrossRadius, rectangleCornerTarget,
 } from './canvas-material-handles'
 
 test('fitted corners match the kernel shared-edge limit', () => {
@@ -61,6 +62,43 @@ test('gradient handles follow the kernel angle and keep stops on the segment', (
   expect(editableGradient(shape)?.index).toBe(1)
   shape.fills.push(paint('#445566'))
   expect(editableGradient(shape)).toBeNull()
+})
+
+test('default cross radius writes no transform and a shorter radius stays on the kernel circle', () => {
+  expect(gradientEllipseTransform(100, 80, 0, 0.5)).toBeUndefined()
+  const transform = gradientEllipseTransform(200, 100, 0, 0.25)
+  expect(transform).toBeDefined()
+  const handle = gradientCrossHandle(200, 100, 0, 0.25)
+  const uv = { x: handle.x / 200, y: handle.y / 100 }
+  const sampled = apply(inverse(transform!), uv)
+  expect(Math.hypot((sampled.x - 0.5) * 2, (sampled.y - 0.5) * 2)).toBeCloseTo(1, 5)
+  const primary = { x: 1, y: 0.5 }
+  const primarySample = apply(inverse(transform!), primary)
+  expect(Math.hypot((primarySample.x - 0.5) * 2, (primarySample.y - 0.5) * 2)).toBeCloseTo(1, 5)
+  expect(readGradientCrossRadius(200, 100, 0, transform)).toBeCloseTo(0.25, 5)
+  expect(ellipseTransformMatches(200, 100, { kind: 'radial', angle: 0, transform })).toBe(true)
+  expect(ellipseTransformMatches(200, 100, { kind: 'radial', angle: 0, transform: [2, 0, 0, 2, -0.5, -0.5] })).toBe(false)
+  expect(gradientCrossRadiusFromLocal(200, 100, 0, handle)).toBeCloseTo(0.25, 5)
+})
+
+test('clicking a gradient axis inserts one interpolated stop and ignores duplicates', () => {
+  const stops = [{ offset: 0, color: '#000000' }, { offset: 1, color: '#ffffff' }]
+  const next = insertGradientStop(stops, 0.5)
+  expect(next).toEqual([
+    { offset: 0, color: '#000000' },
+    { offset: 0.5, color: '#808080' },
+    { offset: 1, color: '#ffffff' },
+  ])
+  expect(insertGradientStop(next!, 0.5)).toBeNull()
+  const shape = node('rectangle', 0, 0, 80, 40)
+  shape.fills = [{ ...paint('#112233', 'mesh'), mesh: { rows: 2, columns: 2, points: [
+    { x: 0, y: 0, color: '#112233', opacity: 1 },
+    { x: 1, y: 0, color: '#445566', opacity: 1 },
+    { x: 0, y: 1, color: '#778899', opacity: 1 },
+    { x: 1, y: 1, color: '#aabbcc', opacity: 1 },
+  ] } }]
+  expect(canvasGradientEdit(shape, shape.fills[0].id)?.paint.kind).toBe('mesh')
+  expect(canvasGradientEdit(shape, 'missing')).toBeNull()
 })
 
 test('Sketch corner drag matches equal corners, Command isolates one and Option moves all', () => {

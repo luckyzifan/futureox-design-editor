@@ -127,7 +127,7 @@ try {
       const outputIds = renderBoards(roundTrip(readFileSync(source), name), candidate)
       assert.equal(inputIds.length, expectedCount, fixture + ': source board count')
       assert.deepEqual(outputIds, inputIds, fixture + ': native board IDs')
-      run(process.env.PYTHON || 'python3', ['-c', comparePixels, reference, candidate])
+      run(process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3'), ['-c', comparePixels, reference, candidate])
       boards[name] = inputIds.length
     })
   }

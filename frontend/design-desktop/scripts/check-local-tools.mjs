@@ -300,6 +300,10 @@ try {
   for(const format of ['png','webp','jpeg','pdf']) {
     if(format!=='png') {
       await recordInput('select export format',{format})
+      if(format==='webp') {
+        await page.locator('.ui-mode-switch').getByRole('button',{name:'Sketch',exact:true}).click()
+        await expect(page.locator('.app-shell')).toHaveAttribute('data-ui-mode','sketch')
+      }
       await page.getByLabel('导出格式 1',{exact:true}).selectOption(format)
       await savedWhen(d=>d?.nodes[slice.id]?.exportSettings?.[0]?.format===format)
       await click('generate '+format,page.getByRole('button',{name:'预览并导出此图层',exact:true}))
@@ -341,6 +345,8 @@ try {
   }
   const webpEqual=decoded.png.equals(decoded.webp)
   assert.equal(webpEqual,true);checked('lossless WebP decoded pixels equal the PNG exported by the same UI')
+  await page.locator('.ui-mode-switch').getByRole('button',{name:'Figma',exact:true}).click()
+  await expect(page.locator('.app-shell')).toHaveAttribute('data-ui-mode','figma')
   await expect(page.getByRole('heading',{name:'外观',exact:true})).toHaveCount(0)
   await page.getByLabel('导出格式 1',{exact:true}).selectOption('png')
   await page.getByLabel('旋转 °',{exact:true}).fill('90');await page.getByLabel('旋转 °',{exact:true}).press('Enter')

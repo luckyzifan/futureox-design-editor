@@ -1,0 +1,55 @@
+{
+  "family": "PT Sans",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ptsans",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ptsans/OFL.txt",
+      "bytes": 4425,
+      "sha1": "1b2333fad2e465cb8408ba246c7f8009826e3898",
+      "sha256": "2758cf7a872827f39661cf8cc24188113c030447aefb5ca7145993650076ca8c"
+    },
+    {
+      "file": "PTSans-Regular.ttf",
+      "upstreamFile": "PT_Sans-Web-Regular.ttf",
+      "style": "Regular",
+      "postscript": "PTSans-Regular",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ptsans/PT_Sans-Web-Regular.ttf",
+      "bytes": 442960,
+      "sha1": "5654d490b5ed8cfdf865eea9c59ba5ef15e5f9ce",
+      "sha256": "9cc831490532009bae2b3ce0d39c62adfc889060beb421593bfd9d2396d0f10a"
+    },
+    {
+      "file": "PTSans-Bold.ttf",
+      "upstreamFile": "PT_Sans-Web-Bold.ttf",
+      "style": "Bold",
+      "postscript": "PTSans-Bold",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ptsans/PT_Sans-Web-Bold.ttf",
+      "bytes": 470240,
+      "sha1": "3190011addbaa6f881fe987a5edab7b423c7a6ff",
+      "sha256": "3128bd5ecf01816e59a23d54c57a7a6b14615b07db53ff277c77376010265b05"
+    },
+    {
+      "file": "PTSans-Italic.ttf",
+      "upstreamFile": "PT_Sans-Web-Italic.ttf",
+      "style": "Italic",
+      "postscript": "PTSans-Italic",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ptsans/PT_Sans-Web-Italic.ttf",
+      "bytes": 436452,
+      "sha1": "697b17dd18c33aac07e8d56426367fa1a0c7a467",
+      "sha256": "5a90fe2d0cd798700935240580bdcc12c0ffc9102c0c7163b3418e13bc21debd"
+    },
+    {
+      "file": "PTSans-BoldItalic.ttf",
+      "upstreamFile": "PT_Sans-Web-BoldItalic.ttf",
+      "style": "Bold Italic",
+      "postscript": "PTSans-BoldItalic",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ptsans/PT_Sans-Web-BoldItalic.ttf",
+      "bytes": 375204,
+      "sha1": "cd69d1075252eeec8546f29e42718f3a2099783f",
+      "sha256": "81ac221cdd02bccfa679c74adb122478e9d092e65a722e31ca11469961483785"
+    }
+  ]
+}

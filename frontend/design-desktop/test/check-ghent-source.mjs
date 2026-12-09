@@ -5,12 +5,12 @@ import { createHash } from 'node:crypto'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { electronAppDirectory } from '../scripts/lib/electron-app-path.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 import { variantFixture, matchingVariantFixture, matchingOverrideFixture, variantId as id } from '../../design-client/scripts/ghent-variant-fixture.ts'
 import * as builds from '../scripts/build-inputs.mjs'
 
-const desktop = fileURLToPath(new URL('..', import.meta.url))
+const desktop = electronAppDirectory(import.meta.url)
 const manifest = await readFile(path.join(desktop,'dist/build-manifest.json'))
 if (builds.assertCurrentDesktopBuild) await builds.assertCurrentDesktopBuild(desktop)
 else assert.deepEqual(JSON.parse(manifest).sources,await builds.buildInputs(path.resolve(desktop,'../..')))

@@ -9,15 +9,24 @@ pub struct Dx12Sources {
 }
 
 pub fn sources() -> Result<Dx12Sources, String> {
+    sources_from(
+        include_str!("dx12/vector.wgsl"),
+        include_str!("dx12/coverage64.wgsl"),
+    )
+}
+
+/// Compose the DX12 overrides from raw text. Line endings are normalized first:
+/// a Windows checkout (`core.autocrlf=true`) delivers CRLF, and the function
+/// delimiter below is line-based, so an unnormalized CRLF override would be
+/// treated as one chunk and duplicate every function in the composed shader.
+fn sources_from(vector_overrides: &str, coverage_overrides: &str) -> Result<Dx12Sources, String> {
     let mut shaders = Dx12Sources {
         vector: VECTOR_SHADER.to_owned(),
         byte_vector: BYTE_VECTOR_SHADER.to_owned(),
         area: area_shader(),
     };
-    for replacement in include_str!("dx12/vector.wgsl")
-        .trim()
-        .split("\n// DX12 function\n")
-    {
+    let vector_overrides = normalize_line_endings(vector_overrides);
+    for replacement in vector_overrides.trim().split("\n// DX12 function\n") {
         let name = function_name(replacement)?;
         replace_function(&mut shaders.vector, name, replacement)?;
         replace_function(&mut shaders.byte_vector, name, replacement)?;
@@ -26,13 +35,19 @@ pub fn sources() -> Result<Dx12Sources, String> {
             replace_function(&mut shaders.area, name, replacement)?;
         }
     }
-    for replacement in include_str!("dx12/coverage64.wgsl")
-        .trim()
-        .split("\n// DX12 function\n")
-    {
+    let coverage_overrides = normalize_line_endings(coverage_overrides);
+    for replacement in coverage_overrides.trim().split("\n// DX12 function\n") {
         replace_function(&mut shaders.area, function_name(replacement)?, replacement)?;
     }
     Ok(shaders)
+}
+
+fn normalize_line_endings(source: &str) -> std::borrow::Cow<'_, str> {
+    if source.contains('\r') {
+        std::borrow::Cow::Owned(source.replace("\r\n", "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(source)
+    }
 }
 
 fn function_name(source: &str) -> Result<&str, String> {
@@ -76,4 +91,22 @@ fn replace_function(shader: &mut String, name: &str, replacement: &str) -> Resul
         line_start += line.len();
     }
     Err(format!("Unclosed shader body: {name}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crlf_overrides_compose_the_same_functions_as_lf() {
+        let vector = include_str!("dx12/vector.wgsl");
+        let coverage = include_str!("dx12/coverage64.wgsl");
+        let as_crlf = |source: &str| source.replace("\r\n", "\n").replace('\n', "\r\n");
+        let lf = sources_from(vector, coverage).expect("LF overrides compose");
+        let windows = sources_from(&as_crlf(vector), &as_crlf(coverage))
+            .expect("CRLF overrides compose");
+        assert_eq!(windows.vector, lf.vector);
+        assert_eq!(windows.byte_vector, lf.byte_vector);
+        assert_eq!(windows.area, lf.area);
+    }
 }
