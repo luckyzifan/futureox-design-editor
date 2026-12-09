@@ -126,6 +126,15 @@ fn read_zip_bounded_filtered(
     // Preflight the original directory before ZipArchive allocates its index.
     // ZIP32's end record has a bounded comment. Compute the physical directory
     // start from its size so ordinary prepended/self-extracting data still works.
+    let zip64_window = &bytes[bytes.len().saturating_sub(22 + 20 + u16::MAX as usize)..];
+    if zip64_window
+        .windows(4)
+        .any(|sig| sig == b"PK\x06\x06" || sig == b"PK\x06\x07")
+    {
+        return Err(Error::Unsupported(
+            "ZIP64 archives are not supported (ZIP32 required)".into(),
+        ));
+    }
     let end = (bytes.len().saturating_sub(22 + u16::MAX as usize)..bytes.len().saturating_sub(21))
         .rev()
         .find(|&at| {
@@ -134,6 +143,14 @@ fn read_zip_bounded_filtered(
                     == bytes.len()
         })
         .ok_or_else(|| Error::NotAZip("missing ZIP32 end record".into()))?;
+    if u16::from_le_bytes([bytes[end + 10], bytes[end + 11]]) == u16::MAX
+        || u32::from_le_bytes(bytes[end + 12..end + 16].try_into().unwrap()) == u32::MAX
+        || u32::from_le_bytes(bytes[end + 16..end + 20].try_into().unwrap()) == u32::MAX
+    {
+        return Err(Error::Unsupported(
+            "ZIP64 archives are not supported (ZIP32 required)".into(),
+        ));
+    }
     let directory_size = u32::from_le_bytes(bytes[end + 12..end + 16].try_into().unwrap()) as usize;
     let directory_start = end
         .checked_sub(directory_size)
@@ -250,6 +267,15 @@ fn sketch_zip_members(bytes: &[u8], limits: ArchiveLimits) -> Result<Vec<ZipMemb
     if bytes.len() > limits.input {
         return Err(archive_limit("input bytes"));
     }
+    let zip64_window = &bytes[bytes.len().saturating_sub(22 + 20 + u16::MAX as usize)..];
+    if zip64_window
+        .windows(4)
+        .any(|sig| sig == b"PK\x06\x06" || sig == b"PK\x06\x07")
+    {
+        return Err(Error::Unsupported(
+            "ZIP64 archives are not supported (ZIP32 required)".into(),
+        ));
+    }
     let end = (bytes.len().saturating_sub(22 + u16::MAX as usize)..bytes.len().saturating_sub(21))
         .rev()
         .find(|&at| {
@@ -258,6 +284,14 @@ fn sketch_zip_members(bytes: &[u8], limits: ArchiveLimits) -> Result<Vec<ZipMemb
                     == bytes.len()
         })
         .ok_or_else(|| Error::NotAZip("missing ZIP32 end record".into()))?;
+    if u16::from_le_bytes([bytes[end + 10], bytes[end + 11]]) == u16::MAX
+        || u32::from_le_bytes(bytes[end + 12..end + 16].try_into().unwrap()) == u32::MAX
+        || u32::from_le_bytes(bytes[end + 16..end + 20].try_into().unwrap()) == u32::MAX
+    {
+        return Err(Error::Unsupported(
+            "ZIP64 archives are not supported (ZIP32 required)".into(),
+        ));
+    }
     let directory_size = u32::from_le_bytes(bytes[end + 12..end + 16].try_into().unwrap()) as usize;
     let directory_start = end
         .checked_sub(directory_size)
