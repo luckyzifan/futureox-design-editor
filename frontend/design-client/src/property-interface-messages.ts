@@ -333,7 +333,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "正在精修…": "Refining…",
   "清晰": "Sharp",
   "预览底色": "Preview background",
-  "双击左侧素材进入原始图层。精修完整画板后，画面换成清晰的原始像素。": "Double-click a material to edit its original layers. Refine the full board to replace this with the sharp original pixels.",
+  "当前视口会自动精修为清晰的原始像素；双击画布或左侧画板即可进入图层编辑。": "The current view automatically refines to sharp original pixels. Double-click the canvas or an artboard on the left to edit its layers.",
   "为想法留一点空间": "Leave room for ideas",
   "选中图层，探索它的颜色、形状与质感。": "Select a layer to explore its color, shape and texture.",
   "选择 / 平移": "Select / pan",
