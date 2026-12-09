@@ -583,6 +583,14 @@ main {
   opacity: 1;
   pointer-events: auto;
 }
+.mask-crop-arrow {
+  flex: none;
+  width: 14px;
+  color: #1bc47d;
+  font-size: 13px;
+  line-height: 1;
+  font-weight: 700;
+}
 .layer-row .disclosure {
   width: 18px;
   min-width: 18px;
