@@ -8,11 +8,9 @@
 // out of stdout into a host-owned slot file; see native-render-shm.mjs.
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { NativeRenderFrame } from './native-render-frame.mjs'
-import { FRAME_SLOT_BYTES, NativeRenderShmFrame } from './native-render-shm.mjs'
-import { closeSync, existsSync, ftruncateSync, mkdtempSync, openSync, read as readAt } from 'node:fs'
-import { rm } from 'node:fs/promises'
-import os from 'node:os'
+import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { MAX_FRAME_BYTES } from './security.mjs'
 import { documentChildEnvironment } from './document-capacity.mjs'
@@ -24,32 +22,6 @@ export const NATIVE_RENDER_MAX_PENDING = 8
 export const NATIVE_RENDER_MAX_PENDING_BYTES = 96 * 1024 * 1024
 
 let warnedFrameTransport = false
-
-/**
- * Create the host-owned frame slot: one fresh directory holding a preallocated
- * frame.rgba. The renderer only opens it, so the size is settled here.
- */
-export function createFrameSlot() {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'futureox-shm-'))
-  const file = path.join(dir, 'frame.rgba')
-  let fd
-  try {
-    fd = openSync(file, 'w+')
-    ftruncateSync(fd, FRAME_SLOT_BYTES)
-  } catch (error) {
-    if (fd !== undefined) { try { closeSync(fd) } catch {} }
-    void removeFrameSlotDir(dir)
-    throw error
-  }
-  return { dir, path: file, fd }
-}
-
-async function removeFrameSlotDir(dir) {
-  // Windows can hold the handle briefly after the child exits; retry a few
-  // times, and stay content-free when it still fails.
-  try { await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) }
-  catch { console.warn('原生渲染桥:临时帧槽清理失败') }
-}
 
 export function nativeRenderPaths(resourcesRoot) {
   return {
@@ -66,6 +38,8 @@ export class NativeRenderProcess {
     // Host-owned policy: the slot exists only for the correlated frb1 protocol.
     // Any other value, and the json protocol, keep the unchanged stdout path.
     this.frameShm = frameTransport === 'shm' && protocol === 'frb1'
+    // Import the file I/O and its parser only for an opted-in session.
+    this.slotTransport = this.frameShm ? createRequire(import.meta.url)('./native-render-shm.mjs') : undefined
     if (frameTransport === 'shm' && !this.frameShm && !warnedFrameTransport) {
       warnedFrameTransport = true
       console.warn('原生渲染桥:CORE_FRAME_TRANSPORT=shm 需要 CORE_NATIVE_RENDER_PROTOCOL=frb1,已忽略')
@@ -102,8 +76,8 @@ export class NativeRenderProcess {
     if (this.fontPath) args.push('--font', this.fontPath)
     // The slot is host-owned: created and preallocated here, removed on stop.
     // The renderer only opens an existing, correctly sized file.
-    if (this.frameShm) {
-      this.shm = createFrameSlot()
+    if (this.slotTransport) {
+      this.shm = this.slotTransport.createFrameSlot()
       args.push('--frame-shm', this.shm.path)
     }
     const fontFallbacks = platformFontFallbackSpec({ platform: this.platform })
@@ -143,15 +117,15 @@ export class NativeRenderProcess {
     if (this.protocol === 'frb1') {
       try {
         if (!this.pending) throw new Error('Unsolicited native render response')
-        // The bridge keeps one request pending, so exactly one reply may be in
-        // flight; a slot read must settle before the next stdout reply.
-        if (this.slotRead) throw new Error('Overlapping native render response')
-        this.binaryFrame ||= this.frameShm ? new NativeRenderShmFrame() : new NativeRenderFrame()
+        const transport = this.slotTransport
+        // The bridge keeps one request pending, including the active slot read.
+        if (transport && this.slotRead) throw new Error('Overlapping native render response')
+        this.binaryFrame ||= transport ? new transport.NativeRenderShmFrame() : new NativeRenderFrame()
         if (!this.binaryFrame.append(chunk)) return
         const frame = this.binaryFrame
         this.binaryFrame = undefined
         const identity = { session: this.sessionId, id: this.pending.id, kind: this.pending.kind }
-        if (!this.frameShm) {
+        if (!transport) {
           this.dispatch(frame.decode(identity))
           return
         }
@@ -255,27 +229,9 @@ export class NativeRenderProcess {
     return msg.stats || {}
   }
 
-  // Read exactly rgba_len bytes from slot offset 0 without blocking the main
-  // process. The length was validated against width*height*4 and the 48 MiB
-  // budget, so the allocation is exact and owned.
   readFrameSlot(bytes) {
-    const fd = this.shm?.fd
-    if (fd === undefined) return Promise.reject(new Error('Native render frame slot is unavailable'))
-    const target = new Uint8Array(bytes)
-    return new Promise((resolve, reject) => {
-      let offset = 0
-      const step = () => {
-        if (this.closed) { reject(new Error('Bridge stopped')); return }
-        readAt(fd, target, offset, bytes - offset, offset, (error, read) => {
-          if (error) { reject(error); return }
-          if (!read) { reject(new Error('Incomplete native render frame')); return }
-          offset += read
-          if (offset === bytes) { resolve(target); return }
-          step()
-        })
-      }
-      step()
-    })
+    if (!this.shm) return Promise.reject(new Error('Native render frame slot is unavailable'))
+    return this.slotTransport.readFrameSlot(this.shm, bytes, () => !this.closed)
   }
 
   async releaseFrameSlot() {
@@ -285,8 +241,7 @@ export class NativeRenderProcess {
     // Stop rejects the frame first. A queued filesystem read still owns the
     // descriptor until its callback has run.
     if (this.slotRead) await this.slotRead.catch(() => {})
-    try { closeSync(slot.fd) } catch {}
-    await removeFrameSlotDir(slot.dir)
+    await this.slotTransport.releaseFrameSlot(slot)
   }
 
   stop(error = new Error('Bridge stopped')) {

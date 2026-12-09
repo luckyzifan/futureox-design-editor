@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { closeSync, existsSync, ftruncateSync, openSync, readSync, statSync, writeSync } from 'node:fs'
@@ -170,6 +171,29 @@ test('the default transport parses FRB1 and creates no files', async t => {
   // The slot never applies to the json protocol.
   const json = new NativeRenderProcess('x', undefined, 'cpu', { protocol: 'json', frameTransport: 'shm' })
   assert.equal(json.frameShm, false)
+})
+test('default JSON and FRB1 launches leave the slot implementation unloaded', () => {
+  const host = new URL('../src/native-render.mjs', import.meta.url).href
+  const env = { ...process.env }
+  delete env.CORE_FRAME_TRANSPORT
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict'
+    import { createRequire } from 'node:module'
+    const host = new URL(process.argv[1])
+    const require = createRequire(host)
+    const slot = require.resolve('./native-render-shm.mjs')
+    const { NativeRenderProcess } = await import(host.href)
+    assert.strictEqual(require.cache[slot], undefined)
+    for (const protocol of ['json', 'frb1']) {
+      assert.strictEqual(new NativeRenderProcess('x', undefined, 'cpu', { protocol }).slotTransport, undefined)
+    }
+    assert.strictEqual(require.cache[slot], undefined)
+    const active = new NativeRenderProcess('x', undefined, 'cpu', { protocol: 'frb1', frameTransport: 'shm' })
+    assert.ok(active.slotTransport)
+    assert.ok(require.cache[slot])
+  `, host], { encoding: 'utf8', env, timeout: 5000 })
+  assert.ifError(run.error)
+  assert.equal(run.status, 0, run.stderr)
 })
 test('the FRS1 reader keeps the declared header order and refuses stray bytes', () => {
   const meta = Buffer.from(JSON.stringify(metadata))

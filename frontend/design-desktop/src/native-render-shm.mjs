@@ -3,6 +3,10 @@
 // header plus metadata. Control replies (loaded/stats/error) keep the FRB1 wire
 // and never carry pixels. Pixel bytes are read from the slot afterwards, so
 // this reader stops at the metadata boundary and never buffers a frame here.
+import { closeSync, ftruncateSync, mkdtempSync, openSync, read as readAt } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { MAX_METADATA_BYTES, MAX_RGBA_BYTES, range } from './native-render-frame.mjs'
 const FRAME_MAGIC = Buffer.from('FRS1')
 const CONTROL_MAGIC = Buffer.from('FRB1')
@@ -11,6 +15,47 @@ const MAX_PARTS = 65536
 // The host preallocates exactly one maximum frame, matching MAX_RGBA_BYTES.
 export const FRAME_SLOT_BYTES = MAX_RGBA_BYTES
 export { MAX_METADATA_BYTES, MAX_RGBA_BYTES }
+
+export function createFrameSlot() {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'futureox-shm-'))
+  const file = path.join(dir, 'frame.rgba')
+  let fd
+  try {
+    fd = openSync(file, 'w+')
+    ftruncateSync(fd, FRAME_SLOT_BYTES)
+  } catch (error) {
+    void releaseFrameSlot({ dir, fd })
+    throw error
+  }
+  return { dir, path: file, fd }
+}
+
+export async function releaseFrameSlot({ fd, dir }) {
+  if (fd !== undefined) { try { closeSync(fd) } catch {} }
+  // Windows can hold the handle briefly after the renderer exits.
+  try { await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) }
+  catch { console.warn('原生渲染桥:临时帧槽清理失败') }
+}
+
+/** The wire parser has checked the dimensions and the maximum allocation. */
+export function readFrameSlot({ fd }, bytes, isCurrent) {
+  const target = new Uint8Array(bytes)
+  return new Promise((resolve, reject) => {
+    let offset = 0
+    const step = () => {
+      if (!isCurrent()) { reject(new Error('Bridge stopped')); return }
+      readAt(fd, target, offset, bytes - offset, offset, (error, read) => {
+        if (error) { reject(error); return }
+        if (!read) { reject(new Error('Incomplete native render frame')); return }
+        offset += read
+        if (offset === bytes) { resolve(target); return }
+        step()
+      })
+    }
+    step()
+  })
+}
+
 export class NativeRenderShmFrame {
   constructor() { this.parts = []; this.received = 0; this.expected = undefined }
   append(chunk) {
