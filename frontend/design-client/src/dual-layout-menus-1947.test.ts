@@ -1,8 +1,9 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { Editor } from './engine'
 import { canvasContextItems } from './canvas-menu-model'
 import { componentFixture } from './component-fixtures'
 import { dispatchEditorCommand } from './editor-commands'
+import { bindExportSelectedRequest } from './export-request'
 import { interfacePreference } from './interface-preference'
 import { formatShortcutCombo, shortcutLabel } from './shortcut-profiles'
 
@@ -90,4 +91,30 @@ test('Sketch object menu keeps Copy, Move Forward, and Export Selected on Linux 
     expect(shortcutLabel('copy', { profile: 'sketch-like', platform: 'linux', desktop: true, uiMode: 'sketch' })).toBe('Ctrl+C')
     expect(formatShortcutCombo('Alt+Mod+ArrowUp', 'mac')).toBe('⌥⌘↑')
   } finally { editor.dispose() }
+})
+
+test('Sketch Export Selected opens the active source editor panel only', async () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
+  const { doc, ids } = componentFixture()
+  const parent = new Editor(doc), source = new Editor(doc)
+  const openParent = vi.fn(), openSource = vi.fn()
+  const unbindParent = bindExportSelectedRequest(parent, openParent)
+  const unbindSource = bindExportSelectedRequest(source, openSource)
+  try {
+    parent.select([ids.a])
+    source.select([ids.b])
+    await dispatchEditorCommand(source, 'export-selected')
+    expect(openSource).toHaveBeenCalledOnce()
+    expect(openParent).not.toHaveBeenCalled()
+
+    unbindSource()
+    await dispatchEditorCommand(parent, 'export-selected')
+    expect(openParent).toHaveBeenCalledOnce()
+    expect(openSource).toHaveBeenCalledOnce()
+  } finally {
+    unbindSource()
+    unbindParent()
+    source.dispose()
+    parent.dispose()
+  }
 })

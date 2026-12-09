@@ -489,7 +489,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if(source)source.prepareExport(()=>setShowExport(true))
     else setShowExport(true)
   }
-  useEffect(() => bindExportSelectedRequest(() => openExportPanel('selection-presets')), [editor, source])
+  useEffect(() => bindExportSelectedRequest(editor, () => openExportPanel('selection-presets')), [editor, source])
   async function generateExport(format: 'svg' | 'png' | 'visual-svg') {
     const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 310)
     try {

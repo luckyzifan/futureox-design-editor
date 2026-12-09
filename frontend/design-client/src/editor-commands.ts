@@ -637,7 +637,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (interfacePreference.getSnapshot().uiMode === 'figma') requestLayoutSuggestion(editor)
         break
       case 'export-selected':
-        if (interfacePreference.getSnapshot().uiMode === 'sketch' && editor.state.selection.length) requestExportSelected()
+        if (interfacePreference.getSnapshot().uiMode === 'sketch' && editor.state.selection.length) requestExportSelected(editor)
         break
       case 'reset-instance': {
         if (interfacePreference.getSnapshot().uiMode !== 'figma' || lockedSelectionIds(editor).length) break

@@ -1,11 +1,15 @@
-type Listener = () => void
-const listeners = new Set<Listener>()
+import type { Editor } from './engine'
 
-export function bindExportSelectedRequest(listener: Listener) {
-  listeners.add(listener)
-  return () => { listeners.delete(listener) }
+type Listener = () => void
+const listeners = new WeakMap<Editor, Listener>()
+
+export function bindExportSelectedRequest(editor: Editor, listener: Listener) {
+  listeners.set(editor, listener)
+  return () => {
+    if (listeners.get(editor) === listener) listeners.delete(editor)
+  }
 }
 
-export function requestExportSelected() {
-  for (const listener of listeners) listener()
+export function requestExportSelected(editor: Editor) {
+  listeners.get(editor)?.()
 }
