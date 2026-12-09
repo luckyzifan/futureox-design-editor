@@ -22,11 +22,15 @@ use tokio::{
 
 pub const MAX_PENDING: usize = 8;
 fn large_lane(method: &str) -> bool {
-    method.starts_with("large.")
-        && !matches!(
-            method,
-            "large.read" | "large.children" | "large.status" | "large.progress" | "large.openingView"
-        )
+    // Font enumeration is bounded per request but can still take seconds on a
+    // cold cache; it rides the parallel lane so ordinary save/open requests are
+    // never queued behind a scan of every installed font file.
+    method == "fonts.list"
+        || (method.starts_with("large.")
+            && !matches!(
+                method,
+                "large.read" | "large.children" | "large.status" | "large.progress" | "large.openingView"
+            ))
 }
 async fn scheduling(
     writer: &mut (impl AsyncWrite + Unpin),
@@ -291,6 +295,7 @@ where
                 }
                 let id = job.request.id.clone();
                 let scan = job.request.method == "catalog.scan"
+                    || job.request.method == "fonts.list"
                     || job.request.method == "video.encode"
                     || job.request.method.starts_with("large.");
                 let cancel = Arc::new(AtomicBool::new(false));

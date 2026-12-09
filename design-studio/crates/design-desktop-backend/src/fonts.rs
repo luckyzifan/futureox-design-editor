@@ -7,12 +7,16 @@
 //! registry is trusted host configuration, never document or caller input.
 use crate::{BackendError, Result, font_collection, hash, storage};
 use base64::Engine as _;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 pub const MAX_FONT_BYTES: usize = 20 * 1024 * 1024;
@@ -37,7 +41,7 @@ const REGISTRY_VALUE_LIMIT: usize = 4096;
 const REGISTRY_PATH_LIMIT: usize = 512;
 const FONT_EXTENSIONS: [&str; 4] = ["ttf", "otf", "ttc", "otc"];
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FontAxis {
     pub tag: String,
@@ -45,7 +49,7 @@ pub struct FontAxis {
     pub default: f32,
     pub max: f32,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Font {
     pub id: String,
@@ -85,6 +89,15 @@ pub struct FontList {
     #[cfg(any(target_os = "windows", test))]
     #[serde(default)]
     pub registry_unavailable: usize,
+    /// Opaque scan continuation. Present only while a chunked enumeration is
+    /// incomplete; the next `fonts.list` without `fresh` resumes it. Additive:
+    /// older consumers ignore the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_id: Option<String>,
+    /// True when this response is the final enumeration of the current scan.
+    /// Older backends omit it; consumers treat an absent flag as complete.
+    #[serde(default)]
+    pub complete: bool,
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,6 +123,258 @@ pub struct FontCatalog {
     registry: Option<RegistrySource>,
     grants: Mutex<HashMap<String, Grant>>,
     limits: Limits,
+    /// Optional host app-data cache. Purely an optimization: entries are always
+    /// keyed and revalidated by path, size, mtime and file identity, and a
+    /// damaged cache is discarded and rebuilt from the font files.
+    cache: Option<FontCache>,
+    /// One resumable enumeration at a time. A scan chunk is bounded so ordinary
+    /// saves/open requests never wait behind a full re-read of every font file.
+    scans: Mutex<Option<ScanSession>>,
+}
+
+/// Cache format version. Bump when `CachedFile` or `Font` changes shape; an
+/// older or newer version is ignored and rebuilt instead of misread.
+const FONT_CACHE_VERSION: u32 = 1;
+const FONT_CACHE_MAX_ENTRIES: usize = 4096;
+/// Bound on the on-disk cache. Font metadata for a few thousand faces fits
+/// comfortably; a larger result is not written rather than truncated silently.
+const FONT_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// A chunked `fonts.list` stops at one of these bounds. Progress is guaranteed
+/// because the budget is only checked after at least one unit of work.
+#[derive(Clone, Copy)]
+struct PageBudget {
+    files: usize,
+    entries: usize,
+    bytes: usize,
+    time: Duration,
+}
+const SCAN_PAGE: PageBudget = PageBudget {
+    files: 128,
+    entries: 4096,
+    bytes: 64 * 1024 * 1024,
+    time: Duration::from_secs(6),
+};
+/// An abandoned continuation is dropped rather than pinned in memory forever.
+const SCAN_IDLE: Duration = Duration::from_secs(120);
+
+/// Metadata identity for one font file. `file_id` is the platform file
+/// identity (volume + inode / file index) where the host exposes one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct FileStamp {
+    len: u64,
+    modified_secs: u64,
+    modified_nanos: u32,
+    file_id: String,
+}
+fn file_stamp(metadata: &fs::Metadata) -> FileStamp {
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
+    let (modified_secs, modified_nanos) = modified
+        .map(|elapsed| (elapsed.as_secs(), elapsed.subsec_nanos()))
+        .unwrap_or((0, 0));
+    FileStamp {
+        len: metadata.len(),
+        modified_secs,
+        modified_nanos,
+        file_id: file_identity(metadata),
+    }
+}
+fn file_identity(metadata: &fs::Metadata) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        format!("{}:{}", metadata.dev(), metadata.ino())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        match (metadata.volume_serial_number(), metadata.file_index()) {
+            (Some(volume), Some(index)) => format!("{volume}:{index}"),
+            _ => String::new(),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = metadata;
+        String::new()
+    }
+}
+
+/// One parsed face or the exact per-face classification the old read-on-every
+/// scan produced, so a cache replay reports identical counters and truncation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum CachedFace {
+    Face { font: Font },
+    UnsupportedCollection,
+    TooLarge,
+    Invalid,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum CachedFileError {
+    Collection,
+    Invalid,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedFile {
+    stamp: FileStamp,
+    /// The path the opaque ID is derived from. A file reached through a new
+    /// source path must be re-read so IDs stay identical to the old scan.
+    source: String,
+    digest: String,
+    collection: bool,
+    #[serde(default)]
+    error: Option<CachedFileError>,
+    faces: Vec<CachedFace>,
+}
+#[derive(Serialize, Deserialize)]
+struct FontCacheFile {
+    version: u32,
+    platform: String,
+    entries: Vec<(String, CachedFile)>,
+}
+#[derive(Default)]
+struct CacheState {
+    loaded: bool,
+    entries: HashMap<String, CachedFile>,
+}
+struct FontCache {
+    path: PathBuf,
+    state: Mutex<CacheState>,
+}
+fn valid_cached_face(face: &CachedFace) -> bool {
+    match face {
+        CachedFace::Face { font } => {
+            crate::validate_hash(Some(&font.id)).is_ok()
+                && font.family.chars().count() <= 200
+                && font.style.chars().count() <= 200
+                && font.postscript.chars().count() <= 200
+                && font.axes.len() <= 16
+        }
+        _ => true,
+    }
+}
+impl FontCache {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            state: Mutex::new(CacheState::default()),
+        }
+    }
+    /// Load once per process. Any read, version or shape problem is fail-closed:
+    /// the whole cache is discarded and rebuilt from the font files.
+    fn ensure_loaded(&self) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if state.loaded {
+            return;
+        }
+        state.loaded = true;
+        state.entries = self.read_entries();
+    }
+    fn read_entries(&self) -> HashMap<String, CachedFile> {
+        let Ok(bytes) = storage::read_bounded(&self.path, FONT_CACHE_MAX_BYTES) else {
+            return HashMap::new();
+        };
+        let Ok(cache) = serde_json::from_slice::<FontCacheFile>(&bytes) else {
+            return HashMap::new();
+        };
+        if cache.version != FONT_CACHE_VERSION
+            || cache.platform != std::env::consts::OS
+            || cache.entries.len() > FONT_CACHE_MAX_ENTRIES
+        {
+            return HashMap::new();
+        }
+        let mut entries = HashMap::with_capacity(cache.entries.len());
+        for (key, entry) in cache.entries {
+            if key.is_empty()
+                || key.len() > 4096
+                || !crate::validate_hash(Some(&entry.digest)).is_ok()
+                || !entry.faces.iter().all(valid_cached_face)
+            {
+                return HashMap::new();
+            }
+            entries.insert(key, entry);
+        }
+        entries
+    }
+    fn lookup(&self, key: &str, stamp: &FileStamp, source: &str) -> Option<CachedFile> {
+        let state = self.state.lock().ok()?;
+        let entry = state.entries.get(key)?;
+        (entry.stamp == *stamp && entry.source == source).then(|| entry.clone())
+    }
+    /// Replace the on-disk cache with exactly the files this complete scan
+    /// observed. Best-effort and bounded: an oversized or unwritable cache is
+    /// skipped, never partially written over the previous one.
+    fn store(&self, entries: &HashMap<String, CachedFile>) {
+        if entries.len() > FONT_CACHE_MAX_ENTRIES {
+            return;
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        state.entries = entries.clone();
+        let file = FontCacheFile {
+            version: FONT_CACHE_VERSION,
+            platform: std::env::consts::OS.into(),
+            entries: entries
+                .iter()
+                .map(|(key, entry)| (key.clone(), entry.clone()))
+                .collect(),
+        };
+        let Ok(bytes) = serde_json::to_vec(&file) else {
+            return;
+        };
+        if bytes.len() > FONT_CACHE_MAX_BYTES {
+            return;
+        }
+        let temporary = self.path.with_extension("tmp");
+        if fs::write(&temporary, &bytes).is_err() {
+            let _ = fs::remove_file(&temporary);
+            return;
+        }
+        if fs::rename(&temporary, &self.path).is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+    }
+}
+
+struct DirectoryListing {
+    entries: fs::ReadDir,
+    directory: PathBuf,
+    depth: usize,
+}
+#[cfg(any(target_os = "windows", test))]
+struct RegistryMerge {
+    values: Vec<String>,
+    index: usize,
+    /// Lowercased file keys already reached by the directory walk, so a
+    /// registered file is never listed twice.
+    seen: std::collections::HashSet<String>,
+}
+/// One in-flight enumeration. Directory iterators and counters are retained
+/// between chunks so resuming inspects exactly the same entries and emits the
+/// same truncation counters as a single blocking scan.
+struct ScanSession {
+    id: String,
+    touched: Instant,
+    output: FontList,
+    grants: HashMap<String, Grant>,
+    cache_entries: HashMap<String, CachedFile>,
+    cache_dirty: bool,
+    roots: Vec<PathBuf>,
+    stack: Vec<(PathBuf, usize)>,
+    listing: Option<DirectoryListing>,
+    seen_dirs: std::collections::HashSet<PathBuf>,
+    seen_files: std::collections::HashSet<PathBuf>,
+    entries: usize,
+    scanned_bytes: usize,
+    #[cfg(any(target_os = "windows", test))]
+    registry: Option<RegistryMerge>,
 }
 fn error(code: &'static str, message: &str) -> BackendError {
     BackendError::new(code, message)
@@ -443,7 +708,16 @@ impl FontCatalog {
             registry: system_registry_source(),
             grants: Mutex::new(HashMap::new()),
             limits: LIMITS,
+            cache: None,
+            scans: Mutex::new(None),
         }
+    }
+    /// Host-owned construction: the persistent cache lives beside the recovery
+    /// data the host already chose. Callers never select it over RPC.
+    pub fn system_with_cache(cache_path: PathBuf) -> Self {
+        let mut catalog = Self::system();
+        catalog.cache = Some(FontCache::new(cache_path));
+        catalog
     }
     /// Trusted host/test construction only; no RPC accepts directory paths.
     pub fn for_directories(roots: Vec<PathBuf>) -> Self {
@@ -453,174 +727,78 @@ impl FontCatalog {
             registry: None,
             grants: Mutex::new(HashMap::new()),
             limits: LIMITS,
+            cache: None,
+            scans: Mutex::new(None),
         }
     }
-    /// Loads one already-resolved font file. `source` is the path the opaque ID
-    /// is derived from; `file_path` is the canonical file that gets read.
-    /// Returns `false` when a bound stopped the scan and the caller must stop.
-    fn ingest_file(
-        &self,
-        source: &Path,
-        file_path: &Path,
-        file_len: u64,
-        extension: &str,
-        output: &mut FontList,
-        grants: &mut HashMap<String, Grant>,
-        scanned_bytes: &mut usize,
-    ) -> bool {
-        let read_limit = if ["ttc", "otc"].contains(&extension) {
-            font_collection::MAX_COLLECTION_BYTES
-        } else {
-            MAX_FONT_BYTES
-        };
-        if file_len > read_limit as u64 {
-            output.skipped_too_large += 1;
-            return true;
-        }
-        if file_len > self.limits.bytes.saturating_sub(*scanned_bytes) as u64 {
-            output.truncated = true;
-            return false;
-        }
-        let bytes = match storage::read_bounded(file_path, read_limit) {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                output.skipped_invalid += 1;
-                return true;
-            }
-        };
-        if bytes.len() > self.limits.bytes.saturating_sub(*scanned_bytes) {
-            output.truncated = true;
-            return false;
-        }
-        *scanned_bytes += bytes.len();
-        let digest = hash(&bytes);
-        let collection = bytes.starts_with(b"ttcf");
-        let faces = match font_collection::face_count(&bytes) {
-            Ok(faces) => faces,
-            Err(_) if collection => {
-                output.skipped_collections += 1;
-                return true;
-            }
-            Err(_) => {
-                output.skipped_invalid += 1;
-                return true;
-            }
-        };
-        let mut unsupported_collection = false;
-        for source_index in 0..faces {
-            if output.fonts.len() >= self.limits.fonts {
-                output.truncated = true;
-                return false;
-            }
-            let id = hash(format!("{}\0{digest}\0{source_index}", source.display()).as_bytes());
-            let font = (|| {
-                if collection {
-                    font_collection::plan(&bytes, source_index)?;
-                }
-                describe(&bytes, id.clone(), source_index)
-            })();
-            match font {
-                Ok(font) => {
-                    grants.insert(
-                        id,
-                        Grant {
-                            path: file_path.to_path_buf(),
-                            digest: digest.clone(),
-                            font: font.clone(),
-                            collection,
-                        },
-                    );
-                    output.fonts.push(font);
-                }
-                Err(error) if error.code == "FONT_COLLECTION_UNSUPPORTED" => {
-                    unsupported_collection = true
-                }
-                Err(error) if error.code == "FONT_TOO_LARGE" => output.skipped_too_large += 1,
-                Err(_) => output.skipped_invalid += 1,
-            }
-        }
-        if unsupported_collection {
-            output.skipped_collections += 1;
-        }
-        true
+    #[cfg(test)]
+    fn for_directories_with_cache(roots: Vec<PathBuf>, cache_path: PathBuf) -> Self {
+        let mut catalog = Self::for_directories(roots);
+        catalog.cache = Some(FontCache::new(cache_path));
+        catalog
     }
-
-    /// Merge host-registry font files after the directory scan. Bounded by the
-    /// same limits, and a file a scan already reached is not listed twice.
-    #[cfg(any(target_os = "windows", test))]
-    fn merge_registry(
-        &self,
-        output: &mut FontList,
-        grants: &mut HashMap<String, Grant>,
-        scanned_bytes: &mut usize,
-        entries: &mut usize,
-        seen_files: &std::collections::HashSet<PathBuf>,
-    ) {
-        let Some(registry) = &self.registry else {
-            return;
-        };
-        let read = registry.reader.read();
-        output.registry_unavailable += read.unreadable_keys;
-        output.truncated |= read.truncated;
-        let mut seen: std::collections::HashSet<String> =
-            seen_files.iter().map(|path| font_file_key(path)).collect();
-        for value in read.values {
-            if *entries >= self.limits.entries || output.fonts.len() >= self.limits.fonts {
-                output.truncated = true;
-                return;
-            }
-            *entries += 1;
-            let Some((candidate, extension)) = resolve_registry_font(&registry.base, &value) else {
-                output.skipped_invalid += 1;
-                continue;
-            };
-            let path = match candidate.canonicalize() {
-                Ok(path) if path.is_file() => path,
-                _ => {
-                    output.skipped_invalid += 1;
-                    continue;
-                }
-            };
-            if !seen.insert(font_file_key(&path)) {
-                continue;
-            }
-            let file_len = match fs::metadata(&path) {
-                Ok(metadata) if metadata.is_file() => metadata.len(),
-                _ => {
-                    output.skipped_invalid += 1;
-                    continue;
-                }
-            };
-            let before = output.fonts.len();
-            let complete = self.ingest_file(
-                &candidate,
-                &path,
-                file_len,
-                &extension,
-                output,
-                grants,
-                scanned_bytes,
-            );
-            output.registry_fonts += output.fonts.len() - before;
-            if !complete {
-                return;
-            }
-        }
-    }
+/// Full enumeration used by tests and non-desktop callers.
     pub fn list(&self) -> Result<FontList> {
-        let roots = self.roots.as_ref().ok_or_else(||error("FONT_PLATFORM_UNSUPPORTED", "System font discovery supports macOS, Windows and Linux font directories. Other platforms keep portable embedded fonts."))?;
-        let mut output = FontList {
-            #[cfg(any(target_os = "windows", test))]
-            font_limit: self.limits.fonts,
-            ..FontList::default()
+        self.scan_page(true, None, &AtomicBool::new(false))
+    }
+    /// One bounded chunk of the system enumeration. Without `fresh` an
+    /// in-progress scan resumes; `fresh` restarts from the first root. The
+    /// final chunk returns `complete: true` and replaces the read grants.
+    pub fn list_page(&self, fresh: bool, cancel: &AtomicBool) -> Result<FontList> {
+        self.scan_page(fresh, Some(SCAN_PAGE), cancel)
+    }
+    fn scan_page(
+        &self,
+        fresh: bool,
+        budget: Option<PageBudget>,
+        cancel: &AtomicBool,
+    ) -> Result<FontList> {
+        let mut scans = self
+            .scans
+            .lock()
+            .map_err(|_| error("FONT_UNAVAILABLE", "Font catalog is unavailable"))?;
+        if fresh {
+            *scans = None;
+        }
+        let mut session = match scans.take() {
+            Some(session) if session.touched.elapsed() <= SCAN_IDLE => session,
+            _ => self.start_scan()?,
         };
+        match session.advance(self, budget, cancel) {
+            Ok(true) => session.finish(self),
+            Ok(false) => {
+                // Partial pages stay importable: a listed ID resolves even while
+                // the rest of the scan continues.
+                if let Ok(mut grants) = self.grants.lock() {
+                    for (id, grant) in &session.grants {
+                        grants.insert(id.clone(), grant.clone());
+                    }
+                }
+                let page = session.page(false);
+                session.touched = Instant::now();
+                *scans = Some(session);
+                Ok(page)
+            }
+            Err(error) => Err(error),
+        }
+    }
+    fn start_scan(&self) -> Result<ScanSession> {
+        let roots = self.roots.as_ref().ok_or_else(||error("FONT_PLATFORM_UNSUPPORTED", "System font discovery supports macOS, Windows and Linux font directories. Other platforms keep portable embedded fonts."))?;
+        if let Some(cache) = &self.cache {
+            cache.ensure_loaded();
+        }
+        let mut output = FontList::default();
+        #[cfg(any(target_os = "windows", test))]
+        {
+            output.font_limit = self.limits.fonts;
+        }
         let mut stack = Vec::new();
-        let mut seen = std::collections::HashSet::new();
         let mut canonical_roots = Vec::new();
+        let mut seen_dirs = std::collections::HashSet::new();
         for root in roots {
             match root.canonicalize() {
                 Ok(root) if root.is_dir() => {
-                    if seen.insert(root.clone()) {
+                    if seen_dirs.insert(root.clone()) {
                         canonical_roots.push(root.clone());
                         stack.push((root, 0));
                     }
@@ -630,135 +808,24 @@ impl FontCatalog {
         }
         // Reverse the stack to inspect trusted roots in their declared order.
         stack.reverse();
-        let mut entries = 0usize;
-        let mut scanned_bytes = 0usize;
-        let mut grants = HashMap::new();
-        let mut seen_files = std::collections::HashSet::new();
-        'scan: while let Some((directory, depth)) = stack.pop() {
-            let listing = match fs::read_dir(&directory) {
-                Ok(listing) => listing,
-                Err(_) => {
-                    output.unavailable_directories += 1;
-                    continue;
-                }
-            };
-            for item in listing {
-                if entries >= self.limits.entries || output.fonts.len() >= self.limits.fonts {
-                    output.truncated = true;
-                    break 'scan;
-                }
-                entries += 1;
-                let item = match item {
-                    Ok(item) => item,
-                    Err(_) => {
-                        output.skipped_invalid += 1;
-                        continue;
-                    }
-                };
-                let path = item.path();
-                let metadata = match fs::symlink_metadata(&path) {
-                    Ok(metadata) => metadata,
-                    Err(_) => {
-                        output.skipped_invalid += 1;
-                        continue;
-                    }
-                };
-                // File symlinks are readable only when they resolve to a regular
-                // file inside a configured root. Directory symlinks are not
-                // walked, so a link cannot escape the root.
-                let canonical = match path.canonicalize() {
-                    Ok(path) => path,
-                    Err(_) => {
-                        output.skipped_invalid += 1;
-                        continue;
-                    }
-                };
-                if metadata.file_type().is_symlink() {
-                    let inside = canonical.is_file()
-                        && canonical_roots
-                            .iter()
-                            .any(|root| canonical.starts_with(root));
-                    if !inside {
-                        output.skipped_invalid += 1;
-                        continue;
-                    }
-                } else if canonical != path {
-                    output.skipped_invalid += 1;
-                    continue;
-                }
-                if metadata.is_dir() {
-                    if depth < self.limits.depth {
-                        if seen.insert(path.clone()) {
-                            stack.push((path, depth + 1));
-                        }
-                    } else {
-                        output.truncated = true;
-                    }
-                    continue;
-                }
-                let linked = metadata.file_type().is_symlink();
-                if !linked && !metadata.is_file() {
-                    continue;
-                }
-                let file_path = if linked { canonical } else { path.clone() };
-                if !seen_files.insert(file_path.clone()) {
-                    continue;
-                }
-                let extension = path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                if !FONT_EXTENSIONS.contains(&extension.as_str()) {
-                    continue;
-                }
-                let file_len = if linked {
-                    match fs::metadata(&file_path) {
-                        Ok(metadata) if metadata.is_file() => metadata.len(),
-                        _ => {
-                            output.skipped_invalid += 1;
-                            continue;
-                        }
-                    }
-                } else {
-                    metadata.len()
-                };
-                if !self.ingest_file(
-                    &path,
-                    &file_path,
-                    file_len,
-                    &extension,
-                    &mut output,
-                    &mut grants,
-                    &mut scanned_bytes,
-                ) {
-                    break 'scan;
-                }
-            }
-        }
-        #[cfg(any(target_os = "windows", test))]
-        self.merge_registry(
-            &mut output,
-            &mut grants,
-            &mut scanned_bytes,
-            &mut entries,
-            &seen_files,
-        );
-        output.fonts.sort_by(|a, b| {
-            (&a.family, &a.style, &a.postscript, &a.id).cmp(&(
-                &b.family,
-                &b.style,
-                &b.postscript,
-                &b.id,
-            ))
-        });
-        *self
-            .grants
-            .lock()
-            .map_err(|_| error("FONT_UNAVAILABLE", "Font catalog is unavailable"))? = grants;
-        Ok(output)
-    }
-    pub fn read(&self, id: &str) -> Result<FontData> {
+        Ok(ScanSession {
+            id: hash(crate::unique_id().as_bytes()),
+            touched: Instant::now(),
+            output,
+            grants: HashMap::new(),
+            cache_entries: HashMap::new(),
+            cache_dirty: false,
+            roots: canonical_roots,
+            stack,
+            listing: None,
+            seen_dirs,
+            seen_files: std::collections::HashSet::new(),
+            entries: 0,
+            scanned_bytes: 0,
+            #[cfg(any(target_os = "windows", test))]
+            registry: None,
+        })
+    }    pub fn read(&self, id: &str) -> Result<FontData> {
         if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(error(
                 "INVALID_REQUEST",
@@ -804,6 +871,462 @@ impl FontCatalog {
     }
 }
 
+impl ScanSession {
+    /// Advance the enumeration by at most one page budget. The budget is only
+    /// checked after at least one unit of work, so a chunk always progresses.
+    /// Returns `true` when every root and the host registry were visited.
+    fn advance(
+        &mut self,
+        catalog: &FontCatalog,
+        budget: Option<PageBudget>,
+        cancel: &AtomicBool,
+    ) -> Result<bool> {
+        let start = Instant::now();
+        let mut files = 0usize;
+        let mut units = 0usize;
+        let mut page_bytes = 0usize;
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                return Err(error("CANCELLED", "Font catalog scan cancelled"));
+            }
+            let exhausted = budget.is_some_and(|budget| {
+                units > 0
+                    && (files >= budget.files
+                        || units >= budget.entries
+                        || page_bytes >= budget.bytes
+                        || start.elapsed() >= budget.time)
+            });
+            if exhausted {
+                return Ok(false);
+            }
+            if self.listing.is_some() {
+                let (next, directory, depth) = {
+                    let listing = self.listing.as_mut().expect("listing exists");
+                    (listing.entries.next(), listing.directory.clone(), listing.depth)
+                };
+                let item = match next {
+                    Some(item) => item,
+                    None => {
+                        self.listing = None;
+                        continue;
+                    }
+                };
+                units += 1;
+                let item = match item {
+                    Ok(item) => item,
+                    Err(_) => {
+                        self.output.skipped_invalid += 1;
+                        continue;
+                    }
+                };
+                // The old blocking scan inspected at most `limits.entries`
+                // entries and stopped the whole walk at the face bound.
+                if self.entries >= catalog.limits.entries
+                    || self.output.fonts.len() >= catalog.limits.fonts
+                {
+                    self.output.truncated = true;
+                    self.stack.clear();
+                    self.listing = None;
+                    continue;
+                }
+                self.entries += 1;
+                let path = item.path();
+                let metadata = match fs::symlink_metadata(&path) {
+                    Ok(metadata) => metadata,
+                    Err(_) => {
+                        self.output.skipped_invalid += 1;
+                        continue;
+                    }
+                };
+                // File symlinks are readable only when they resolve to a regular
+                // file inside a configured root. Directory symlinks are not
+                // walked, so a link cannot escape the root.
+                let canonical = match path.canonicalize() {
+                    Ok(path) => path,
+                    Err(_) => {
+                        self.output.skipped_invalid += 1;
+                        continue;
+                    }
+                };
+                if metadata.file_type().is_symlink() {
+                    let inside = canonical.is_file()
+                        && self.roots.iter().any(|root| canonical.starts_with(root));
+                    if !inside {
+                        self.output.skipped_invalid += 1;
+                        continue;
+                    }
+                } else if canonical != path {
+                    self.output.skipped_invalid += 1;
+                    continue;
+                }
+                if metadata.is_dir() {
+                    if depth < catalog.limits.depth {
+                        if self.seen_dirs.insert(path.clone()) {
+                            self.stack.push((path, depth + 1));
+                        }
+                    } else {
+                        self.output.truncated = true;
+                    }
+                    continue;
+                }
+                let linked = metadata.file_type().is_symlink();
+                if !linked && !metadata.is_file() {
+                    continue;
+                }
+                let file_path = if linked { canonical } else { path.clone() };
+                if !self.seen_files.insert(file_path.clone()) {
+                    continue;
+                }
+                let extension = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                if !FONT_EXTENSIONS.contains(&extension.as_str()) {
+                    continue;
+                }
+                let (stamp, file_len) = if linked {
+                    match fs::metadata(&file_path) {
+                        Ok(metadata) if metadata.is_file() => {
+                            let stamp = file_stamp(&metadata);
+                            (stamp, metadata.len())
+                        }
+                        _ => {
+                            self.output.skipped_invalid += 1;
+                            continue;
+                        }
+                    }
+                } else {
+                    (file_stamp(&metadata), metadata.len())
+                };
+                files += 1;
+                page_bytes = page_bytes.saturating_add(file_len.min(usize::MAX as u64) as usize);
+                if !self.ingest_file(catalog, &path, &file_path, stamp, file_len, &extension) {
+                    // A bound stopped the scan mid-walk. The host registry step
+                    // still runs, exactly like the old single-pass scan.
+                    self.stack.clear();
+                    self.listing = None;
+                }
+                continue;
+            }
+            if let Some((directory, depth)) = self.stack.pop() {
+                match fs::read_dir(&directory) {
+                    Ok(entries) => {
+                        self.listing = Some(DirectoryListing {
+                            entries,
+                            directory,
+                            depth,
+                        })
+                    }
+                    Err(_) => self.output.unavailable_directories += 1,
+                }
+                continue;
+            }
+            #[cfg(any(target_os = "windows", test))]
+            {
+                if self.registry_step(catalog) {
+                    units += 1;
+                    continue;
+                }
+            }
+            return Ok(true);
+        }
+    }
+
+    /// Merge host-registry font files after the directory walk, one value per
+    /// unit so the page budget also applies to registry work.
+    #[cfg(any(target_os = "windows", test))]
+    fn registry_step(&mut self, catalog: &FontCatalog) -> bool {
+        let Some(source) = &catalog.registry else {
+            return false;
+        };
+        if self.registry.is_none() {
+            let read = source.reader.read();
+            self.output.registry_unavailable += read.unreadable_keys;
+            self.output.truncated |= read.truncated;
+            let seen = self
+                .seen_files
+                .iter()
+                .map(|path| font_file_key(path))
+                .collect();
+            self.registry = Some(RegistryMerge {
+                values: read.values,
+                index: 0,
+                seen,
+            });
+        }
+        let merge = self.registry.as_mut().expect("registry initialized");
+        if merge.index >= merge.values.len() {
+            return false;
+        }
+        if self.entries >= catalog.limits.entries || self.output.fonts.len() >= catalog.limits.fonts {
+            self.output.truncated = true;
+            merge.index = merge.values.len();
+            return false;
+        }
+        self.entries += 1;
+        let value = merge.values[merge.index].clone();
+        merge.index += 1;
+        let base = source.base.clone();
+        let Some((candidate, extension)) = resolve_registry_font(&base, &value) else {
+            self.output.skipped_invalid += 1;
+            return true;
+        };
+        let path = match candidate.canonicalize() {
+            Ok(path) if path.is_file() => path,
+            _ => {
+                self.output.skipped_invalid += 1;
+                return true;
+            }
+        };
+        if !merge.seen.insert(font_file_key(&path)) {
+            return true;
+        }
+        let metadata = match fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => metadata,
+            _ => {
+                self.output.skipped_invalid += 1;
+                return true;
+            }
+        };
+        let before = self.output.fonts.len();
+        let complete = self.ingest_file(
+            catalog,
+            &candidate,
+            &path,
+            file_stamp(&metadata),
+            metadata.len(),
+            &extension,
+        );
+        self.output.registry_fonts += self.output.fonts.len() - before;
+        if !complete {
+            if let Some(merge) = &mut self.registry {
+                merge.index = merge.values.len();
+            }
+        }
+        true
+    }
+
+    /// Loads one already-resolved font file. `source` is the path the opaque ID
+    /// is derived from; `file_path` is the canonical file that gets read.
+    /// Returns `false` when a bound stopped the scan and the caller must stop.
+    fn ingest_file(
+        &mut self,
+        catalog: &FontCatalog,
+        source: &Path,
+        file_path: &Path,
+        stamp: FileStamp,
+        file_len: u64,
+        extension: &str,
+    ) -> bool {
+        let read_limit = if ["ttc", "otc"].contains(&extension) {
+            font_collection::MAX_COLLECTION_BYTES
+        } else {
+            MAX_FONT_BYTES
+        };
+        if file_len > read_limit as u64 {
+            self.output.skipped_too_large += 1;
+            return true;
+        }
+        if file_len > catalog.limits.bytes.saturating_sub(self.scanned_bytes) as u64 {
+            self.output.truncated = true;
+            return false;
+        }
+        let source_text = source.display().to_string();
+        let key = font_file_key(file_path);
+        if let Some(cache) = &catalog.cache {
+            if let Some(entry) = cache.lookup(&key, &stamp, &source_text) {
+                let complete = self.replay(&entry, file_path, catalog.limits, file_len);
+                if complete {
+                    self.cache_entries.insert(key, entry);
+                }
+                return complete;
+            }
+        }
+        let bytes = match storage::read_bounded(file_path, read_limit) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                self.output.skipped_invalid += 1;
+                return true;
+            }
+        };
+        if bytes.len() > catalog.limits.bytes.saturating_sub(self.scanned_bytes) {
+            self.output.truncated = true;
+            return false;
+        }
+        self.scanned_bytes += bytes.len();
+        let digest = hash(&bytes);
+        let collection = bytes.starts_with(b"ttcf");
+        let mut entry = CachedFile {
+            stamp,
+            source: source_text,
+            digest: digest.clone(),
+            collection,
+            error: None,
+            faces: Vec::new(),
+        };
+        let faces = match font_collection::face_count(&bytes) {
+            Ok(faces) => faces,
+            Err(_) if collection => {
+                self.output.skipped_collections += 1;
+                entry.error = Some(CachedFileError::Collection);
+                self.record_cache(catalog, key, entry);
+                return true;
+            }
+            Err(_) => {
+                self.output.skipped_invalid += 1;
+                entry.error = Some(CachedFileError::Invalid);
+                self.record_cache(catalog, key, entry);
+                return true;
+            }
+        };
+        let mut unsupported_collection = false;
+        for source_index in 0..faces {
+            if self.output.fonts.len() >= catalog.limits.fonts {
+                self.output.truncated = true;
+                return false;
+            }
+            let id = hash(format!("{}\0{digest}\0{source_index}", source.display()).as_bytes());
+            let font = (|| {
+                if collection {
+                    font_collection::plan(&bytes, source_index)?;
+                }
+                describe(&bytes, id.clone(), source_index)
+            })();
+            match font {
+                Ok(font) => {
+                    self.grants.insert(
+                        font.id.clone(),
+                        Grant {
+                            path: file_path.to_path_buf(),
+                            digest: digest.clone(),
+                            font: font.clone(),
+                            collection,
+                        },
+                    );
+                    self.output.fonts.push(font.clone());
+                    entry.faces.push(CachedFace::Face { font });
+                }
+                Err(error) if error.code == "FONT_COLLECTION_UNSUPPORTED" => {
+                    unsupported_collection = true;
+                    entry.faces.push(CachedFace::UnsupportedCollection);
+                }
+                Err(error) if error.code == "FONT_TOO_LARGE" => {
+                    self.output.skipped_too_large += 1;
+                    entry.faces.push(CachedFace::TooLarge);
+                }
+                Err(_) => {
+                    self.output.skipped_invalid += 1;
+                    entry.faces.push(CachedFace::Invalid);
+                }
+            }
+        }
+        if unsupported_collection {
+            self.output.skipped_collections += 1;
+        }
+        self.record_cache(catalog, key, entry);
+        true
+    }
+
+    /// Replay a validated cache entry with the same per-face order and bounds
+    /// as a fresh parse, so counters and truncation stay identical.
+    fn replay(
+        &mut self,
+        entry: &CachedFile,
+        file_path: &Path,
+        limits: Limits,
+        file_len: u64,
+    ) -> bool {
+        self.scanned_bytes += file_len.min(usize::MAX as u64) as usize;
+        if let Some(error) = &entry.error {
+            match error {
+                CachedFileError::Collection => self.output.skipped_collections += 1,
+                CachedFileError::Invalid => self.output.skipped_invalid += 1,
+            }
+            return true;
+        }
+        let mut unsupported_collection = false;
+        for face in &entry.faces {
+            if self.output.fonts.len() >= limits.fonts {
+                self.output.truncated = true;
+                return false;
+            }
+            match face {
+                CachedFace::Face { font } => {
+                    self.grants.insert(
+                        font.id.clone(),
+                        Grant {
+                            path: file_path.to_path_buf(),
+                            digest: entry.digest.clone(),
+                            font: font.clone(),
+                            collection: entry.collection,
+                        },
+                    );
+                    self.output.fonts.push(font.clone());
+                }
+                CachedFace::UnsupportedCollection => unsupported_collection = true,
+                CachedFace::TooLarge => self.output.skipped_too_large += 1,
+                CachedFace::Invalid => self.output.skipped_invalid += 1,
+            }
+        }
+        if unsupported_collection {
+            self.output.skipped_collections += 1;
+        }
+        true
+    }
+
+    fn record_cache(&mut self, catalog: &FontCatalog, key: String, entry: CachedFile) {
+        if catalog.cache.is_some() {
+            self.cache_entries.insert(key, entry);
+            self.cache_dirty = true;
+        }
+    }
+
+    fn finish(mut self, catalog: &FontCatalog) -> Result<FontList> {
+        self.output.fonts.sort_by(|a, b| {
+            (&a.family, &a.style, &a.postscript, &a.id).cmp(&(
+                &b.family,
+                &b.style,
+                &b.postscript,
+                &b.id,
+            ))
+        });
+        if let Some(cache) = &catalog.cache {
+            // A truncated walk never recorded every installed file, so it must
+            // not claim the observed set is the whole cache.
+            if !self.output.truncated && self.cache_dirty {
+                cache.store(&self.cache_entries);
+            }
+        }
+        *catalog
+            .grants
+            .lock()
+            .map_err(|_| error("FONT_UNAVAILABLE", "Font catalog is unavailable"))? =
+            std::mem::take(&mut self.grants);
+        self.output.complete = true;
+        self.output.scan_id = None;
+        Ok(self.output)
+    }
+
+    fn page(&self, complete: bool) -> FontList {
+        FontList {
+            fonts: self.output.fonts.clone(),
+            truncated: self.output.truncated,
+            skipped_collections: self.output.skipped_collections,
+            skipped_invalid: self.output.skipped_invalid,
+            skipped_too_large: self.output.skipped_too_large,
+            unavailable_directories: self.output.unavailable_directories,
+            #[cfg(any(target_os = "windows", test))]
+            font_limit: self.output.font_limit,
+            #[cfg(any(target_os = "windows", test))]
+            registry_fonts: self.output.registry_fonts,
+            #[cfg(any(target_os = "windows", test))]
+            registry_unavailable: self.output.registry_unavailable,
+            scan_id: (!complete).then(|| self.id.clone()),
+            complete,
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1102,6 +1625,8 @@ mod tests {
             }),
             grants: Mutex::new(HashMap::new()),
             limits: LIMITS,
+            cache: None,
+            scans: Mutex::new(None),
         }
     }
 
@@ -1269,6 +1794,8 @@ mod tests {
             registry: system_registry_source(),
             grants: Mutex::new(HashMap::new()),
             limits: LIMITS,
+            cache: None,
+            scans: Mutex::new(None),
         };
         let registry_listed = registry_only.list().unwrap();
         assert_eq!(registry_listed.fonts.len(), registry_listed.registry_fonts);
@@ -1324,5 +1851,146 @@ mod tests {
             .expect("DejaVu Sans Bold");
         assert_eq!(bold.weight, 700);
         assert!(listed.fonts.iter().any(|font| font.italic));
+    }
+
+    fn set_modified(path: &Path, modified: std::time::SystemTime) {
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+    }
+
+    /// A persisted cache keyed by path+size+mtime+file identity must replay
+    /// faces without reading the file, while read-time hashing still fails
+    /// closed for a changed source and a changed stamp forces a real rescan.
+    #[test]
+    fn persisted_font_cache_skips_unchanged_files_and_revalidates_changed_ones() {
+        let f = Fixture::new();
+        let path = f.font();
+        let cache = f.0.join("font-catalog-v1.json");
+        let first_catalog =
+            FontCatalog::for_directories_with_cache(vec![f.0.clone()], cache.clone());
+        let first = first_catalog.list().unwrap();
+        assert_eq!(first.fonts.len(), 1);
+        assert!(first.complete);
+        assert!(cache.is_file(), "a complete scan persists the cache");
+        let metadata = fs::metadata(&path).unwrap();
+        let modified = metadata.modified().unwrap();
+        // Equal-length garbage with the original timestamp: a cache hit must
+        // replay parsed faces instead of reading this file.
+        fs::write(&path, vec![b'x'; metadata.len() as usize]).unwrap();
+        set_modified(&path, modified);
+        let second_catalog =
+            FontCatalog::for_directories_with_cache(vec![f.0.clone()], cache.clone());
+        let second = second_catalog.list().unwrap();
+        assert_eq!(second.fonts.len(), 1);
+        assert_eq!(second.fonts[0].id, first.fonts[0].id);
+        assert_eq!(second.fonts[0].family, first.fonts[0].family);
+        // The identity is still the original SHA-256; a read detects tampering.
+        assert_eq!(
+            second_catalog
+                .read(&second.fonts[0].id)
+                .unwrap_err()
+                .code,
+            "FONT_CHANGED"
+        );
+        // A changed timestamp invalidates the entry and the garbage is rejected.
+        set_modified(&path, modified + std::time::Duration::from_secs(2));
+        let third = FontCatalog::for_directories_with_cache(vec![f.0.clone()], cache)
+            .list()
+            .unwrap();
+        assert_eq!(third.fonts.len(), 0);
+        assert_eq!(third.skipped_invalid, 1);
+    }
+
+    #[test]
+    fn corrupt_or_future_font_cache_is_rebuilt_from_files() {
+        let f = Fixture::new();
+        f.font();
+        let cache = f.0.join("font-catalog-v1.json");
+        let contents: [&[u8]; 3] = [
+            b"{not json",
+            br#"{"version":999,"platform":"other","entries":[]}"#,
+            br#"{"version":1,"platform":"other","entries":[]}"#,
+        ];
+        for (index, bytes) in contents.iter().enumerate() {
+            fs::write(&cache, bytes).unwrap();
+            let listed = FontCatalog::for_directories_with_cache(vec![f.0.clone()], cache.clone())
+                .list()
+                .unwrap();
+            assert_eq!(listed.fonts.len(), 1, "case {index}");
+            let rebuilt: serde_json::Value =
+                serde_json::from_slice(&fs::read(&cache).unwrap()).unwrap();
+            assert_eq!(rebuilt["version"], 1);
+            assert_eq!(rebuilt["platform"], std::env::consts::OS);
+        }
+    }
+
+    /// Chunked enumeration must converge to exactly the single-pass result:
+    /// same faces/ids, counters and truncation, whichever chunk boundary the
+    /// budget lands on.
+    #[test]
+    fn chunked_font_scans_resume_to_the_single_pass_result() {
+        let f = Fixture::new();
+        let source = f.font();
+        for name in ["first.ttf", "second.ttf", "third.ttf"] {
+            fs::copy(&source, f.0.join(name)).unwrap();
+        }
+        fs::write(f.0.join("invalid.otf"), b"not a font").unwrap();
+        let catalog =
+            FontCatalog::for_directories_with_cache(vec![f.0.clone()], f.0.join("cache.json"));
+        let expected = catalog.list().unwrap();
+        assert_eq!(expected.fonts.len(), 3);
+        let cancel = AtomicBool::new(false);
+        let budget = PageBudget {
+            files: 1,
+            entries: 1,
+            bytes: 1,
+            time: std::time::Duration::ZERO,
+        };
+        let mut page = catalog.scan_page(false, Some(budget), &cancel).unwrap();
+        assert!(!page.complete);
+        assert!(page.scan_id.is_some());
+        let mut chunks = 0;
+        while !page.complete {
+            chunks += 1;
+            assert!(chunks < 64, "chunked scan did not converge");
+            page = catalog.scan_page(false, Some(budget), &cancel).unwrap();
+        }
+        assert!(page.scan_id.is_none());
+        assert_eq!(page.fonts, expected.fonts);
+        assert_eq!(page.truncated, expected.truncated);
+        assert_eq!(page.skipped_invalid, expected.skipped_invalid);
+        assert_eq!(
+            page.unavailable_directories,
+            expected.unavailable_directories
+        );
+    }
+
+    /// The explicit refresh action must abandon an in-progress continuation
+    /// and return a complete enumeration immediately.
+    #[test]
+    fn fresh_list_page_restarts_an_in_progress_scan() {
+        let f = Fixture::new();
+        let source = f.font();
+        fs::copy(&source, f.0.join("second.ttf")).unwrap();
+        let catalog = FontCatalog::for_directories(vec![f.0.clone()]);
+        let expected = catalog.list().unwrap();
+        let cancel = AtomicBool::new(false);
+        let first = catalog
+            .scan_page(
+                false,
+                Some(PageBudget {
+                    files: 1,
+                    entries: 1,
+                    bytes: 1,
+                    time: std::time::Duration::ZERO,
+                }),
+                &cancel,
+            )
+            .unwrap();
+        assert!(!first.complete);
+        let refreshed = catalog.scan_page(true, None, &cancel).unwrap();
+        assert!(refreshed.complete);
+        assert_eq!(refreshed.fonts, expected.fonts);
     }
 }
