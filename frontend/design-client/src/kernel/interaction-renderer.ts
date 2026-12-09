@@ -1877,6 +1877,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
             resident.shortTravelBounds?.has(resident.plan.ids[0]) === true &&
             !resident.fixedBounds?.has(resident.plan.ids[0])
           const coldInnerShadow = boundedAnalyticLeaf && this.waitForColdInnerShadowPose(resident)
+          const coldOverviewVector = boundedAnalyticLeaf && this.isColdOverviewVectorPose(resident)
           this.liveCapture={resident,generation:token,foreground:foregroundSafe}
           if (resident.foregroundExclusions && foregroundSafe !== resident.foregroundCaptureBounds) {
             resident.captureBounds = undefined; resident.foregroundCaptureBounds = foregroundSafe
@@ -2023,10 +2024,13 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
             const localizedDesktop = !!(this.viewport && this.allowIdleWarm && this.sharedClient &&
               this.profile === 'figmaSubpixel' && resident.plan.ids.every(id => resident.localizedBounds?.has(id) && !resident.fixedBounds?.has(id)))
             const shortTravel = this.profile === 'analytic' && resident.plan.ids.every(id => resident.shortTravelBounds?.has(id))
+            // The cold vector only reserves a short continuation. The
+            // swept bounds and dependency pad still cover the actual move.
             let guard = maskedRotation || bitmapViewport ? pad :
               localizedContentEdit && this.viewport ? pad + Math.max(24 / this.viewport.view.zoom, bounds.width * .05, bounds.height * .05) :
               coldInnerShadow && this.viewport ? pad + 4 / this.viewport.view.zoom :
-              boundedAnalyticLeaf && this.viewport ? pad + Math.max(96 / this.viewport.view.zoom, bounds.width * .05, bounds.height * .05) :
+              boundedAnalyticLeaf && this.viewport ?
+                pad + Math.max((coldOverviewVector ? 72 : 96) / this.viewport.view.zoom, bounds.width * .05, bounds.height * .05) :
               shortTravel && this.viewport ? pad + Math.max(16 / this.viewport.view.zoom, bounds.width * .05, bounds.height * .05) :
               finalForeground ? pad + Math.max(32 / this.viewport!.view.zoom, bounds.width * .05) :
               localizedDesktop ? pad + Math.max(48 / this.viewport!.view.zoom, bounds.width * .05, bounds.height * .05) :
@@ -2042,7 +2046,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
               // A bounded vector can keep its native lease through a larger
               // change of direction at overview zoom. The expanded window
               // must fit the existing queued-gesture surface limit.
-              const travel = pad + 120 / this.viewport.view.zoom
+              const travel = pad + (coldOverviewVector ? 72 : 120) / this.viewport.view.zoom
               const rasterWidth = Math.ceil((bounds.width + travel * 2) * resident.scale) + 1
               const rasterHeight = Math.ceil((bounds.height + travel * 2) * resident.scale) + 1
               if (travel > guard && rasterWidth * rasterHeight <= 524288) guard = travel
@@ -2200,7 +2204,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
               // this exact native capture as soon as it arrives.
               const firstMovedCapture = import.meta.env.VITE_DESIGN_COLD_FIRST_MOVED_CAPTURE !== '0' &&
                 nativeDensity && !!captureViewport && input.sequence > 0 && !resident.held &&
-                (coldInnerShadow || boundedAnalyticLeaf && this.isColdOverviewVectorPose(resident))
+                (coldInnerShadow || coldOverviewVector)
               const options: KernelOptions = { pageId: resident.plan.pageId, width, height,
                 view:captureCamera,transparent:false,grid:false,...(bitmapViewport||exactInnerShadowGesture(resident)||boundedAnalyticLeaf?{checkerboard:false}:{}),
                 ...(captureViewport?{captureViewport}:{}),
