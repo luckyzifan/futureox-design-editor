@@ -96,7 +96,8 @@ const probeId = plan.postcondition === 'view-pan' ? null
 // The view fit runs on a different selection than the gesture itself when the
 // variant needs a frame (not its child) to fill the viewport first.
 const fitSelectionIds = plan.fit === 'layout-frame' ? [layoutFrameId]
-  : plan.fit === 'frame-pair' ? frameIds.slice(0, 2) : selectionIds
+  : plan.fit === 'frame-pair' ? frameIds.slice(0, 2)
+  : plan.fit === 'first-frame' ? [frameIds[0]] : selectionIds
 
 const bytes = encodeDocumentBinary(doc)
 const scratch = await createTestScratch('nested-drag-')
@@ -128,12 +129,17 @@ try {
   await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixture)
   const canvas = page.getByTestId('canvas')
   await page.getByTestId('layer-' + doc.pages[0].children[0]).waitFor({ timeout: 90000 })
-  const ready = async afterRevision => {
+  const ready = async (phase, afterRevision) => {
     const { current } = await waitForNativeZoomFrame(page, { afterRevision, timeoutMs: 60000 })
-    assertNativeZoomFrame(current, { afterRevision })
+    try {
+      assertNativeZoomFrame(current, { afterRevision })
+    } catch (error) {
+      const tiles = current.tiles.map(({ detailReady, renderer, samplingScale, requestedCameraZoom, revision, requestedRevision }) =>
+        ({ detailReady, renderer, samplingScale, requestedCameraZoom, revision, requestedRevision }))
+      throw new Error(`${phase}: ${error.message} ${JSON.stringify({ afterRevision, tiles })}`, { cause: error })
+    }
     return Number(current.tiles.find(t => t.detailReady === 'true').revision)
   }
-  await ready()
   await canvas.evaluate((el, config) => {
     let fiber = el[Object.keys(el).find(k => k.startsWith('__reactFiber$'))]
     while (fiber && !fiber.memoizedProps?.editor) fiber = fiber.return
@@ -158,9 +164,9 @@ try {
   }, { select: fitSelectionIds, id: probeId })
   await page.getByLabel('缩放与视图设置').click()
   await page.getByRole('button', { name: plan.fit === 'all' ? /适合全部/ : /适合选择/ }).click()
-  let revision = await ready()
+  let revision = await ready('fit')
   if (plan.postcondition === 'layout-exit') await page.evaluate(id => window.selectIds([id]), dragChildId)
-  if (plan.postcondition === 'reparent-chain') await page.evaluate(id => window.selectIds([id]), target)
+  if (plan.fit === 'frame-pair' || plan.fit === 'first-frame') await page.evaluate(id => window.selectIds([id]), target)
   if (plan.focusCanvas) await canvas.focus()
   const grabTargetBox = async () => plan.grab === 'canvas-center' ? await canvas.boundingBox()
     : plan.grab === 'selection-member' ? await page.locator(`[data-testid="canvas-selection-member"][data-node-id="${target}"]`).boundingBox()
@@ -214,7 +220,17 @@ try {
     if (plan.holdKey) await page.keyboard.up(plan.holdKey)
     const probe = await page.evaluate(() => window.endProbe())
     assert.ok(probe.visible && probe.gaps.length > 1, 'No visible frame callbacks')
-    revision = await ready(revision)
+    if (plan.postcondition === 'view-pan') {
+      // Panning changes the requested camera while retaining the document revision.
+      await page.waitForFunction(previous => {
+        const surface = document.querySelector('.kernel-presentation')
+        if (!surface) return false
+        const x = Number(surface.dataset.requestedCameraX)
+        const y = Number(surface.dataset.requestedCameraY)
+        return Number.isFinite(x) && Number.isFinite(y) && (x !== previous.x || y !== previous.y)
+      }, before.view)
+      revision = await ready(`release ${rows.length + 1}`)
+    } else revision = await ready(`release ${rows.length + 1}`, revision)
     const releaseMs = performance.now() - released
     const after = await page.evaluate(() => window.probeState())
     assert.equal(after.schema, 38)

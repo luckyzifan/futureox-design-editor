@@ -214,7 +214,7 @@ test('scenario plans keep the legacy fixture geometry and per-variant invariants
   assert.equal(cross.fit, 'frame-pair')
   const resize = buildDragScenario({ variant: 'resize', count: 300 })
   assert.deepEqual(resize.rounds.map(round => [round.dxScreen, round.dyScreen]), [[40, 40], [-40, -40], [40, 40]])
-  assert.equal(resize.fit, 'selection')
+  assert.equal(resize.fit, 'first-frame')
   assert.ok(resize.minGrabPx < 10)
   const pan = buildDragScenario({ variant: 'hand-pan', count: 20000 })
   assert.equal(pan.selectionCount, 0)

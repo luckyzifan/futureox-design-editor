@@ -211,7 +211,8 @@ export function buildDragScenario({ variant, count }) {
     // Which view-fit button to press after the programmatic selection. The
     // drag-out frame sits far left of frame 0, so its variant must fit the
     // layout frame itself or the child would be dragged off-screen.
-    fit: layout ? 'layout-frame' : variant === 'cross-parent' ? 'frame-pair' : fitAll ? 'all' : 'selection',
+    fit: layout ? 'layout-frame' : variant === 'cross-parent' ? 'frame-pair'
+      : variant === 'resize' ? 'first-frame' : fitAll ? 'all' : 'selection',
     fitAll,
     focusCanvas: variant === 'hand-pan',
     modifierKey: variant === 'alt-copy' ? 'Alt' : null,
@@ -273,7 +274,7 @@ const PLAYBOOK = Object.freeze({
   }),
   'resize': Object.freeze({
     document: 'same generator as single',
-    selection: 'the first mark',
+    selection: 'the first mark; view fits its enclosing frame',
     interaction: '3 rounds × 24 pointer steps on the bottom-right resize handle, diagonal [40, -40, 40] screen px',
     postcondition: 'node width and height follow the drag sign each round',
   }),
