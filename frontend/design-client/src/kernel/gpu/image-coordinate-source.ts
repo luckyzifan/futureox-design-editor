@@ -21,6 +21,17 @@ export function imageCoordinateSource(source: string): string {
  return bsBilinear4(a,b,c,d,grid.zw,u32(u(63).w),u32(u(63).z));
 `)
 }
+export function byteImageCoordinateSource(source: string): string {
+  return replaceWgslBody(source, 'byteImageAddress', `
+ let pixel:vec2<i32>=vec2<i32>(floor(p-u(51).xy));
+ if(textureLoad(sourceD,vec2<i32>(0),0).w>0.5){
+  let x:vec4<f32>=textureLoad(sourceD,vec2<i32>(pixel.x,0),0);
+  let y:vec4<f32>=textureLoad(sourceD,vec2<i32>(pixel.y,1),0);
+  return vec4<f32>(x.x,y.x,x.z*y.z,1.);
+ }
+ return textureLoad(sourceD,pixel,0);
+`)
+}
 /** Hosted managed WebGPU samples straight RGBA8 as rgba8uint. textureLoad
  * returns the stored bytes, so the sRGB table words do not depend on an
  * unorm round trip. u(46).w stays clear. */

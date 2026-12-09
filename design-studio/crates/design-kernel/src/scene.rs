@@ -289,6 +289,11 @@ pub struct Node {
     /// `Some(true)` stays in the prototype viewport while its frame scrolls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixed_to_viewport: Option<bool>,
+    /// Figma `STICKY_SCROLLS`. Presence requires schema 39. `Some(true)` sticks
+    /// to the scrolling frame's viewport until its parent bottom pushes it out.
+    /// It cannot be combined with `fixed_to_viewport`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sticky_scroll: Option<bool>,
     #[serde(default, skip_serializing_if = "cold_node_vec_is_empty")]
     pub export_settings: ColdNodeVec<ExportSetting>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2127,6 +2132,12 @@ impl Document {
             if n.fixed_to_viewport.is_some() && self.schema_version < 37 {
                 return Err("Fixed scrolling position requires document schema 37".into());
             }
+            if n.sticky_scroll.is_some() && self.schema_version < 39 {
+                return Err("Sticky scrolling requires document schema 39".into());
+            }
+            if n.sticky_scroll == Some(true) && n.fixed_to_viewport == Some(true) {
+                return Err("Sticky scrolling cannot also be fixed".into());
+            }
             if n.dev_status.is_some()
                 && (self.schema_version < 37
                     || n.instance_origin.is_some()
@@ -2480,7 +2491,7 @@ impl Document {
         {
             return Err("Ruler guide limit exceeded".into());
         }
-        if !(1..=38).contains(&self.schema_version)
+        if !(1..=39).contains(&self.schema_version)
             || self.name.trim().is_empty()
             || self.name.encode_utf16().count() > 200
             || self.fonts.len() > 32

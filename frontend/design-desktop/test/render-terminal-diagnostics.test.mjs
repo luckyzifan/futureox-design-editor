@@ -164,7 +164,7 @@ test('DETAIL resource context is bounded numeric metadata, never resource conten
   assert.deepEqual(sanitizeFields({sourceCodeUnits:32*1024*1024+1,embeddedFontCount:1.5,embeddedFontCodeUnits:true}),{})
   assert.deepEqual(snapshotResourceFields(123,Object.fromEntries(Array.from({length:33},(_,i)=>[i,{data:''}]))),{sourceCodeUnits:123})
   assert.deepEqual(snapshotResourceFields(123,{a:{data:null}}),{sourceCodeUnits:123})
-  const worker=readFileSync(new URL('../../design-client/src/kernel/render-worker.ts',import.meta.url),'utf8')
+  const worker=readFileSync(new URL('../../design-client/src/kernel/render-worker.ts',import.meta.url),'utf8').replaceAll('\r\n','\n')
   assert(worker.includes('terminalDiagnostics.detail\n          ? snapshotResourceFields(derivedSource ? 0 : request.document.length, laneState.interactionDocument.fonts) : {}'))
 })
 

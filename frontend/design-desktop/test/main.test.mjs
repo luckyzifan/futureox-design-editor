@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 
 // Exercise the real main module's registered handlers. Only OS/Electron/stdio boundaries
 // are replaced; no production test hooks or renderer privilege exceptions are shipped.
-async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuStartupMemory = {}, customRendererRoot = false, prepare } = {}) {
+async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuStartupMemory = {}, customRendererRoot = false, displays, prepare } = {}) {
   // macOS tmpdir is a /var -> /private/var symlink; resolved grant paths use it.
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-host-')))
   const key = `__formaHost_${randomUUID()}`
@@ -144,7 +144,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     },
   }
   const screen = new EventEmitter()
-  state.displays = [{ id: 1, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }]
+  state.displays = displays ?? [{ id: 1, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }]
   Object.assign(screen, { getAllDisplays: () => state.displays, getPrimaryDisplay: () => state.displays[0] })
   state.screen = screen
   state.electron = {
@@ -386,6 +386,42 @@ test('host forwards a validated GPU working budget and leaves the lower-memory d
       assert.equal(arguments_.includes('--core-cpu-only'), false)
     } finally { await state.dispose() }
   }
+})
+
+test('host forwards HDR display only when launched with the explicit switch', async () => {
+  const previous = process.argv
+  try {
+    process.argv = [...previous, '--desktop-hdr-display']
+    const enabled = await host()
+    try {
+      const arguments_ = enabled.window.options.webPreferences.additionalArguments
+      assert.equal(arguments_.filter(value => value === '--desktop-hdr-display').length, 1)
+      assert.equal(arguments_.some(value => value.startsWith('--desktop-hdr-display=')), false)
+    } finally { await enabled.dispose() }
+    process.argv = previous
+    const disabled = await host()
+    try {
+      assert.equal(disabled.window.options.webPreferences.additionalArguments.includes('--desktop-hdr-display'), false)
+    } finally { await disabled.dispose() }
+  } finally { process.argv = previous }
+})
+
+test('host forwards only the primary display capability Electron actually reported', async () => {
+  const reported = await host({
+    displays: [{ id: 1, colorSpace: 'display-p3', depthPerComponent: 10, colorDepth: 30,
+      workArea: { x: 0, y: 25, width: 1728, height: 1092 } }],
+  })
+  try {
+    const arguments_ = reported.window.options.webPreferences.additionalArguments
+    assert.ok(arguments_.includes('--desktop-display-color-space=display-p3'))
+    assert.ok(arguments_.includes('--desktop-display-depth-per-component=10'))
+    assert.ok(arguments_.includes('--desktop-display-color-depth=30'))
+  } finally { await reported.dispose() }
+  const unreported = await host({ displays: [{ id: 1, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }] })
+  try {
+    const arguments_ = unreported.window.options.webPreferences.additionalArguments
+    assert.equal(arguments_.some(value => value.startsWith('--desktop-display-')), false)
+  } finally { await unreported.dispose() }
 })
 
 test('host forwards the automatic ceiling for a Mac with sufficient unified memory', async () => {
@@ -1606,16 +1642,21 @@ for (const platform of ['darwin', 'win32', 'linux']) {
         const chinese = locale === 'zh-CN'
         const file = state.menu.find(item => item.label === (chinese ? '文件' : 'File'))
         const edit = state.menu.find(item => item.label === (chinese ? '编辑' : 'Edit'))
-        const save = file.submenu.find(item => item.label === (chinese ? '导出副本…' : 'Export copy…'))
+        const save = file.submenu.find(item => item.label === (chinese ? '导出设计副本 (.fd)…' : 'Export design copy (.fd)…'))
+        const exportAll = file.submenu.find(item => item.label === (chinese ? '导出图像 / 资产…' : 'Export…'))
+        const exportPng = file.submenu.find(item => item.label === 'Export PNG @2x' || item.label === '导出 PNG @2x')
+        assert.ok(exportAll && exportPng)
         const paste = edit.submenu.find(item => item.label === (chinese ? '粘贴到所选图层上方' : 'Paste Over Selection'))
-        const settings = edit.submenu.find(item => item.label === (chinese ? '设置…' : 'Settings…'))
+        const settingsOwner = platform === 'darwin' ? state.menu.find(item => item.role === 'appMenu') : edit
+        const settings = settingsOwner.submenu.find(item => item.label === (chinese ? '设置…' : 'Settings…'))
+        if (platform === 'darwin') assert.equal(edit.submenu.some(item => item.label === (chinese ? '设置…' : 'Settings…')), false)
         assert.equal(file.submenu.find(item => item.label === (chinese ? '编辑会自动保存' : 'Edits are saved automatically')).enabled, false)
         assert.equal(save.accelerator, 'CmdOrCtrl+Shift+S')
         assert.equal(paste.accelerator, 'CmdOrCtrl+Shift+V')
         assert.equal(settings.accelerator, 'CmdOrCtrl+,')
         assert.equal(file.submenu.find(item => item.accelerator === 'CmdOrCtrl+W').label, chinese ? '关闭窗口' : 'Close Window')
-        state.sent = []; save.click(); paste.click(); settings.click()
-        assert.deepEqual(state.sent, ['saveAs', 'paste-over-selection', 'settings'].map(command => ['design-desktop:command', command]))
+        state.sent = []; save.click(); exportAll.click(); exportPng.click(); paste.click(); settings.click()
+        assert.deepEqual(state.sent, ['saveAs', 'export-all-assets', 'export-png', 'paste-over-selection', 'settings'].map(command => ['design-desktop:command', command]))
         assert.equal(state.pageZoom, 1)
       }
       assert.deepEqual(await state.invoke('set-interface-mode', 'sketch'), { status: 'ok' })
@@ -1628,7 +1669,7 @@ for (const platform of ['darwin', 'win32', 'linux']) {
       const manualSave = sketchFile.find(item => item.label === 'Save')
       assert.equal(manualSave.accelerator, 'CmdOrCtrl+S')
       const duplicateDocument = sketchFile.find(item => item.label === 'Duplicate document')
-      const exportCopy = sketchFile.find(item => item.label === 'Export copy…')
+      const exportCopy = sketchFile.find(item => item.label === 'Export design copy (.fd)…')
       assert.equal(duplicateDocument.accelerator, 'CmdOrCtrl+Shift+S')
       assert.equal(exportCopy.accelerator, 'CmdOrCtrl+Alt+Shift+S')
       state.sent = []; manualSave.click(); duplicateDocument.click(); exportCopy.click()
@@ -1662,7 +1703,7 @@ for (const platform of ['darwin', 'win32', 'linux']) {
       const figmaObjects = state.menu.find(item => item.label === 'Object').submenu
       assert.ok(!figmaObjects.some(item => item.label === 'Align' || item.label === 'Distribute'))
       assert.equal(figmaFile.some(item => item.label === 'Save' || item.label === 'Duplicate document'), false)
-      assert.equal(figmaFile.find(item => item.label === 'Export copy…').accelerator, 'CmdOrCtrl+Shift+S')
+      assert.equal(figmaFile.find(item => item.label === 'Export design copy (.fd)…').accelerator, 'CmdOrCtrl+Shift+S')
       assert.equal(state.requests.length, beforeRequests, 'Locale and menu dispatch do not create sidecar document mutations')
       assert.equal(state.prompts.length, beforePrompts)
     } finally { await state.dispose() }
@@ -1793,12 +1834,14 @@ test('native filter display names follow locale while extensions, defaults and c
       await state.invoke('set-interface-locale', locale)
       const chinese = locale === 'zh-CN'
       assert.equal((await state.invoke('open')).status, 'cancelled')
-      assert.deepEqual(openOptions.at(-1).filters, [{ name: chinese ? 'futureox-desgin 设计文件' : 'futureox-desgin design', extensions: ['fd'] }])
+      assert.equal(openOptions.at(-1).title, chinese ? '打开 Futureox Design 设计' : 'Open Futureox Design')
+      assert.deepEqual(openOptions.at(-1).filters, [{ name: chinese ? 'Futureox Design 设计文件' : 'Futureox Design file', extensions: ['fd'] }])
       assert.deepEqual(openOptions.at(-1).properties, ['openFile'])
       assert.equal((await state.invoke('sketch-inspect')).status, 'cancelled')
       assert.deepEqual(openOptions.at(-1).filters, [{ name: chinese ? 'Sketch 原生文档' : 'Sketch native document', extensions: ['sketch'] }])
       assert.equal((await state.invoke('save', { documentJson: '{"name":"用户名称"}', saveAs: true })).status, 'cancelled')
-      assert.deepEqual(saveOptions.at(-1).filters, [{ name: chinese ? 'futureox-desgin 设计文件' : 'futureox-desgin design', extensions: ['fd'] }])
+      assert.equal(saveOptions.at(-1).title, chinese ? '保存 Futureox Design 设计' : 'Save Futureox Design')
+      assert.deepEqual(saveOptions.at(-1).filters, [{ name: chinese ? 'Futureox Design 设计文件' : 'Futureox Design file', extensions: ['fd'] }])
       assert.equal(saveOptions.at(-1).defaultPath, 'Untitled.fd')
       assert.deepEqual(saveOptions.at(-1).properties, ['showOverwriteConfirmation', 'createDirectory'])
       let options, blocked = 0
@@ -1893,7 +1936,7 @@ test('startup enables declared plugins in the menu without exposing filesystem p
     const english = state.menu.find(item => item.label === 'Plugins')
     assert.equal(english.submenu[0].label, 'Open plugin host…')
     assert.equal(english.submenu.find(item => item.label === 'Save').label, 'Save')
-    const fileSave = state.menu.find(item => item.label === 'File').submenu.find(item => item.label === 'Export copy…')
+    const fileSave = state.menu.find(item => item.label === 'File').submenu.find(item => item.label === 'Export design copy (.fd)…')
     assert.equal(fileSave.accelerator, 'CmdOrCtrl+Shift+S')
   } finally { await state.dispose() }
 })
@@ -2068,7 +2111,7 @@ test('macOS restores each layout width and keeps fullscreen switches deferred', 
     assert.equal(window.getMinimumSize()[0], 800)
     await state.invoke('set-interface-mode', 'figma')
     assert.equal(window.getNormalBounds().width, 1120)
-    assert.equal(window.getMinimumSize()[0], 1000)
+    assert.equal(window.getMinimumSize()[0], 860)
     window.setBounds({ ...window.getNormalBounds(), width: 1200 })
     await state.invoke('set-interface-mode', 'sketch')
     assert.equal(window.getNormalBounds().width, 840)
@@ -2078,7 +2121,7 @@ test('macOS restores each layout width and keeps fullscreen switches deferred', 
     window.fullscreen = false
     window.emit('leave-full-screen')
     assert.equal(window.getNormalBounds().width, 1200)
-    assert.equal(window.getMinimumSize()[0], 1000)
+    assert.equal(window.getMinimumSize()[0], 860)
   } finally { await state.dispose() }
 })
 
@@ -2151,6 +2194,48 @@ test('design-app protocol serves all Home startup, manifest, branding, kernel, f
     }
     const missing = await state.protocol(new Request('design-app://app/kernel/nonexistent.wasm'))
     assert.equal(missing.status, 404)
+  } finally {
+    await state.dispose()
+  }
+})
+
+test('open-file-dialog opens native .fd, reads bounded import bytes without leaking path, and rejects unsupported formats', async () => {
+  const state = await host()
+  try {
+    const fdPath = path.join(state.root, 'branding.fd')
+    const svgPath = path.join(state.root, 'icon.svg')
+    const txtPath = path.join(state.root, 'notes.txt')
+    await writeFile(svgPath, '<svg xmlns="http://www.w3.org/2000/svg"/>')
+    await writeFile(txtPath, 'plain text')
+
+    const dialogCalls = []
+    let nextPath = fdPath
+    state.electron.dialog.showOpenDialog = async (...args) => {
+      dialogCalls.push(args.at(-1))
+      return { canceled: false, filePaths: [nextPath] }
+    }
+    const fdResult = await state.invoke('open-file-dialog')
+    assert.equal(fdResult.status, 'ok')
+    assert.equal(fdResult.kind, 'fd')
+    assert.equal(fdResult.displayName, 'branding.fd')
+    assert.ok(typeof fdResult.handle === 'string' && fdResult.handle.length > 0)
+    assert.ok(!('path' in fdResult))
+    assert.equal(dialogCalls.at(-1).title, '打开 Futureox Design 设计')
+    assert.ok(dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('fd')))
+    assert.ok(dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('*')))
+
+    nextPath = svgPath
+    const svgResult = await state.invoke('open-file-dialog')
+    assert.equal(svgResult.status, 'ok')
+    assert.equal(svgResult.kind, 'import')
+    assert.equal(svgResult.displayName, 'icon.svg')
+    assert.ok(svgResult.bytes instanceof Uint8Array && svgResult.bytes.byteLength > 0)
+    assert.ok(!('path' in svgResult))
+
+    nextPath = txtPath
+    const rejected = await state.invoke('open-file-dialog')
+    assert.equal(rejected.status, 'error')
+    assert.equal(rejected.code, 'UNSUPPORTED_FORMAT')
   } finally {
     await state.dispose()
   }

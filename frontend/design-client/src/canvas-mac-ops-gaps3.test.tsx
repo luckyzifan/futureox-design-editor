@@ -101,7 +101,8 @@ test.each(['layers', 'inspector', 'canvas'] as const)('Figma %s menu keeps struc
   doc.pages[0].children = [frame.id]
   editor.load(doc); editor.select([frame.id])
   await act(async () => root.render(<CanvasContextMenu editor={editor} x={40} y={40}
-    worldPoint={{ x: 30, y: 40 }} origin={origin} onClose={() => {}} />))
+    worldPoint={{ x: 30, y: 40 }} origin={origin} onClose={() => {}}
+    onCollapseLayers={origin === 'layers' ? () => {} : undefined} />))
   const ordered = labels()
   const structure = ['编组', '创建选区画板', '解除编组', '重命名', '转换为分区']
   const start = ordered.indexOf(structure[0])
@@ -259,6 +260,40 @@ test('Space held while an object is selected pans and does not move it', async (
   expect(editor.canUndo).toBe(false)
 })
 
+test('a layer-row Delete removes the shape and one undo restores it', async () => {
+  const rect = node('rectangle', 20, 30, 80, 50)
+  const doc = blank('delete'); doc.nodes[rect.id] = rect; doc.pages[0].children = [rect.id]
+  editor.load(doc); editor.select([rect.id])
+  const before = editor.state.doc
+  await act(async () => root.render(<CanvasContextMenu editor={editor} x={40} y={40}
+    worldPoint={{ x: 30, y: 40 }} origin="layers" onClose={() => root.render(null)} />))
+  await act(async () => { menuItem('删除').click(); await Promise.resolve() })
+  expect(editor.state.doc.nodes[rect.id]).toBeUndefined()
+  expect(editor.canUndo).toBe(true)
+  editor.undo()
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.canUndo).toBe(false)
+})
+
+test('Sketch layer and canvas menus keep Delete on the primary list', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const rect = node('rectangle', 20, 30, 80, 50)
+  const doc = blank('sketch delete'); doc.nodes[rect.id] = rect; doc.pages[0].children = [rect.id]
+  editor.load(doc); editor.select([rect.id])
+  for (const origin of ['layers', 'canvas'] as const) {
+    await act(async () => {
+      root.render(<CanvasContextMenu editor={editor} x={40} y={40}
+        worldPoint={{ x: 30, y: 40 }} origin={origin} onClose={() => {}} />)
+      for (let i = 0; i < 8; i++) await Promise.resolve()
+    })
+    const primary = document.querySelector<HTMLElement>('[role="menu"]')!
+    const commands = [...primary.querySelectorAll('[data-menu-command]')].map(item => item.getAttribute('data-menu-command'))
+    expect(commands, origin).toContain('delete')
+    expect(primary.querySelector('[data-menu-command="delete"]')?.textContent).toContain('删除')
+  }
+  interfacePreference.set({ uiMode: 'figma' })
+})
+
 test('the selected rectangle menu follows the Mac order and opens plugins without Design API', async () => {
   const rect = node('rectangle', 20, 30, 80, 50)
   const doc = blank('menu'); doc.nodes[rect.id] = rect; doc.pages[0].children = [rect.id]
@@ -315,6 +350,7 @@ test('mounted empty-canvas menus list the Mac Figma and Sketch rows', async () =
   expect(commands()).toEqual([
     'paste-here', 'select-all', 'zoom-100', 'zoom-fit', 'toggle-rulers', 'toggle-grid', 'toggle-layout-grids', 'set-tool-frame', 'set-tool-rectangle', 'set-tool-ellipse', 'set-tool-text',
   ])
-  expect(labels()).toContain('插入画板')
+  expect(labels()).toContain('插入画框')
+  expect(labels()).not.toContain('显示/隐藏界面')
   interfacePreference.set({ uiMode: 'figma' })
 })

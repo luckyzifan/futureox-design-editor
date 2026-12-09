@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { createDesignAgentHost } from '../src/design-agent-host.mjs'
 import { createExternalMcpHost, inferToolDanger, parseMcpJsonImport } from '../src/external-mcp-host.mjs'
@@ -12,7 +13,7 @@ import { createDesignMemoryHost } from '../src/memory-host.mjs'
 import { createDesignKnowledgeHost } from '../src/knowledge-host.mjs'
 
 function builtAgent() {
-  const rel = p => new URL(p, import.meta.url).pathname
+  const rel = p => p && fileURLToPath(new URL(p, import.meta.url))
   return [
     process.env.DESIGN_AGENT_BIN,
     rel('../dist/bin/futureox-design-agent'),

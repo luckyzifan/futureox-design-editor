@@ -69,18 +69,61 @@ function assertPositionable(doc: DesignDocument, index: SelectionIndex) {
       reject('auto_layout_position', 'Auto-layout flow children must be positioned through layout controls')
   }
 }
-function assertWrap(doc: DesignDocument, index: SelectionIndex, allowLayoutParent = false, section = false) {
-  const parent = index.parents.get(index.ids[0])!
-  if (index.ids.some(id => index.parents.get(id) !== parent)) reject('different_parents', 'Grouping requires the same immediate parent')
-  assertStructuralParent(doc, parent, index.parents)
-  if (section && doc.nodes[parent] && (doc.nodes[parent].kind !== 'section' || doc.nodes[parent].componentSet))
+export function lowestCommonParent(doc: DesignDocument, ids: readonly string[], parents: ParentMap, pageId: string): string {
+  if (!ids.length) return pageId
+  const chains = ids.map(id => {
+    const chain: string[] = []
+    for (let at = parents.get(id); at; at = parents.get(at)) {
+      chain.push(at)
+      if (at === pageId || !doc.nodes[at]) break
+    }
+    chain.reverse()
+    return chain
+  })
+  let lca = pageId
+  const first = chains[0]
+  for (let i = 0; i < first.length; i++) {
+    const candidate = first[i]
+    if (chains.every(chain => chain[i] === candidate)) lca = candidate
+    else break
+  }
+  return lca
+}
+export function directChildInParent(id: string, targetParent: string, parents: ParentMap): string {
+  let at = id
+  while (parents.get(at) && parents.get(at) !== targetParent) at = parents.get(at)!
+  return at
+}
+function assertWrap(doc: DesignDocument, index: SelectionIndex, allowLayoutParent = false, section = false): string {
+  const targetParent = lowestCommonParent(doc, index.ids, index.parents, index.pageId)
+  assertStructuralParent(doc, targetParent, index.parents)
+  if (section && doc.nodes[targetParent] && (doc.nodes[targetParent].kind !== 'section' || doc.nodes[targetParent].componentSet))
     reject('invalid_parent', 'Sections must be on a page or inside another section')
-  if (!allowLayoutParent && activeLayout(doc.nodes[parent])) reject('unsupported_layout_topology', 'Grouping in auto-layout requires a layout-aware command')
+  if (!allowLayoutParent && activeLayout(doc.nodes[targetParent]))
+    reject('unsupported_layout_topology', 'Grouping in auto-layout requires a layout-aware command')
+  if (doc.nodes[targetParent]?.booleanOperation)
+    reject('unsupported_layout_topology', 'Boolean containers require their dedicated structural operations')
+  const sourceParents = new Set(index.ids.map(id => index.parents.get(id)!))
+  for (const sourceParent of sourceParents) {
+    assertStructuralParent(doc, sourceParent, index.parents)
+    if (!allowLayoutParent && activeLayout(doc.nodes[sourceParent]))
+      reject('unsupported_layout_topology', 'Grouping in auto-layout requires a layout-aware command')
+    for (let at: string | undefined = sourceParent; at && at !== targetParent && doc.nodes[at]; at = index.parents.get(at)) {
+      const ancestor = doc.nodes[at]
+      if (ancestor.component || ancestor.componentSet || ancestor.instance || ancestor.instanceOrigin)
+        reject('instance_structure', 'Component and instance containers require their dedicated structural operations')
+      if (ancestor.booleanOperation)
+        reject('unsupported_layout_topology', 'Boolean containers require their dedicated structural operations')
+      if (!allowLayoutParent && activeLayout(ancestor))
+        reject('unsupported_layout_topology', 'Grouping in auto-layout requires a layout-aware command')
+    }
+  }
   for (const id of index.ids) {
     const n = doc.nodes[id]
     if (n.instanceOrigin || !section && (n.component || n.componentSet || n.instance))
       reject('instance_structure', 'Component and instance containers require their dedicated structural operations')
   }
+  return targetParent
 }
 function assertUnwrap(doc: DesignDocument, index: SelectionIndex) {
   for (const id of index.ids) {
@@ -207,21 +250,37 @@ export function prepareSelectionArrangement(doc: DesignDocument, selected: reado
     ...(plan.pixelOffsets ? { pixelPatches: transforms(plan.pixelOffsets) } : {}) }
 }
 export interface SelectionWrap {
-  ids: string[]; parent: string; index: number; transform: Matrix; width: number; height: number; transforms: TransformPatch[]
+  ids: string[]; parent: string; sources?: { id: string; parent: string }[]; index: number; transform: Matrix; width: number; height: number; transforms: TransformPatch[]
 }
 export function prepareSelectionWrap(doc: DesignDocument, selected: readonly string[], state: SelectionGeometryState, knownIndex?: ReturnType<typeof indexSelection>, placementMode?: { section?: boolean; allowLayoutParent?: boolean; stack?: 'back' | 'front' }): SelectionWrap {
-  const index = knownIndex ?? indexSelection(doc, selected); assertWrap(doc, index, placementMode?.allowLayoutParent, placementMode?.section)
-  const parent = index.parents.get(index.ids[0])!
+  const index = knownIndex ?? indexSelection(doc, selected)
+  const parent = assertWrap(doc, index, placementMode?.allowLayoutParent, placementMode?.section)
   const world = (id: string): Matrix => doc.nodes[id] ? multiply(world(index.parents.get(id)!), doc.nodes[id].transform) : identity()
   const parentWorld = world(parent), reader = geometry(doc, index, state, inverse(parentWorld))
   const box = unionBounds(index.ids.map(reader.measure)), placement = planContainerPlacement(CORE_SELECTION_PROFILE, box, parentWorld), transform = placement.transform
   const childBasis = inverse(multiply(parentWorld, transform))
-  const siblingIndex = new Map(list(doc, parent).map((id, at) => [id, at]))
-  const slots = index.ids.map(id => siblingIndex.get(id)!)
-  const at = placementMode?.stack === 'front' ? Math.max(...slots) : Math.min(...slots)
-  return { ids: index.ids, parent, index: at, transform,
-    width: placement.width, height: placement.height,
-    transforms: index.ids.map(id => ({ id, transform: multiply(childBasis, reader.matrix(id)) })) }
+  const siblingList = list(doc, parent)
+  const siblingIndex = new Map(siblingList.map((id, at) => [id, at]))
+  const chosen = new Set(index.ids)
+  const slots = index.ids.map(id => siblingIndex.get(directChildInParent(id, parent, index.parents))!)
+  let at: number
+  if (placementMode?.stack === 'front') {
+    const maxSlot = Math.max(...slots)
+    const frontAnchor = siblingList[maxSlot]
+    at = chosen.has(frontAnchor) ? maxSlot : maxSlot + 1
+  } else {
+    at = Math.min(...slots)
+  }
+  return {
+    ids: index.ids,
+    parent,
+    sources: index.ids.map(id => ({ id, parent: index.parents.get(id)! })),
+    index: at,
+    transform,
+    width: placement.width,
+    height: placement.height,
+    transforms: index.ids.map(id => ({ id, transform: multiply(childBasis, reader.matrix(id)) })),
+  }
 }
 function resetReparentedConstraints(doc: DesignDocument, ids: readonly string[]) {
   // Like Editor.reparentMany, adopt the new parent's dimensions on the next
@@ -233,9 +292,14 @@ export function applySelectionWrap(doc: DesignDocument, plan: SelectionWrap, wra
   if (Object.hasOwn(doc.nodes, wrapper.id) || doc.pages.some(page => page.id === wrapper.id)) reject('duplicate_id', 'Container identifier already exists')
   const siblings = doc.nodes[plan.parent]?.children ?? doc.pages.find(page => page.id === plan.parent)!.children
   siblings.splice(plan.index, 0, wrapper.id); doc.nodes[wrapper.id] = wrapper
-  applyChildListPlan(doc, planChildReparent(CORE_SELECTION_PROFILE, plan.ids.map(id => ({ id, parent: plan.parent })), [
-    { parent: plan.parent, children: siblings }, { parent: wrapper.id, children: [] },
-  ], wrapper.id))
+  const moving = plan.sources ?? plan.ids.map(id => ({ id, parent: plan.parent }))
+  const affectedParents = new Set<string>([plan.parent, ...moving.map(entry => entry.parent)])
+  const lists = [...affectedParents].map(parent => ({
+    parent,
+    children: parent === plan.parent ? siblings : list(doc, parent),
+  }))
+  lists.push({ parent: wrapper.id, children: [] })
+  applyChildListPlan(doc, planChildReparent(CORE_SELECTION_PROFILE, moving, lists, wrapper.id))
   applyTransformPlan(doc, plan.transforms)
   resetReparentedConstraints(doc, plan.ids)
 }

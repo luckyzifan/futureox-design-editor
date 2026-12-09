@@ -17,7 +17,7 @@ function copy(parts, start, target) {
   }
   if (written !== target.length) throw Error('Incomplete native render frame')
 }
-function range(parts, start, size) {
+export function range(parts, start, size) {
   let position = 0
   for (const part of parts) {
     if (start >= position && start + size <= position + part.length) return part.subarray(start - position, start - position + size)

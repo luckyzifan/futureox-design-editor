@@ -250,12 +250,21 @@ impl Opening {
         let next_detail=detail_cursor+usize::from(detail.is_some());
         let detail_pending=s.service_side.is_some_and(|side|s.detail_busy||
             (s.selected.is_none()&&next_viewport_detail(&s,&c,side).is_some()));
+        let active_done=s.base_active==0&&!s.jobs.iter().any(|&i|{
+            let item=&c.items[i];
+            let b=item.placed;
+            s.page.as_ref().is_none_or(|page|&item.page_id==page)
+                && s.viewport.is_none_or(|v|{
+                    b.x<v.x+v.width && b.x+b.width>v.x && b.y<v.y+v.height && b.y+b.height>v.y
+                })
+        });
+        let page_finished=active_done && cursor==s.images.len();
         Ok(
             json!({"phase":"available","owner":r.owner,"revision":0,"bounds":c.bounds,"total":c.items.len(),
             "pages":if r.offset==0{Some(&c.pages)}else{None},"offset":r.offset,"items":&c.items[r.offset..end],"nextOffset":end,
              "materialSnapshot":s.material_snapshot.as_ref().filter(|(i,_)|Some(*i)==r.material&&!s.admitted).map(|(_,snapshot)|snapshot),
             "indexing":!s.admitted,"detailBase":s.detail_base,"nextDetailCursor":next_detail,"detailPending":detail_pending,
-            "moreDetails":next_detail<s.detail_end(),"detail":detail,"cacheHit":s.cache_hit,"rendered":s.rendered,"cursor":cursor,"moreImages":cursor<s.images.len(),"images":images,"finished":s.finished && cursor==s.images.len(),"windowLimit":s.window_limit}),
+            "moreDetails":next_detail<s.detail_end(),"detail":detail,"cacheHit":s.cache_hit,"rendered":s.rendered,"cursor":cursor,"moreImages":cursor<s.images.len(),"images":images,"finished":s.finished && cursor==s.images.len(),"pageFinished":page_finished,"windowLimit":s.window_limit}),
         )
     }
 }
@@ -278,7 +287,7 @@ pub(super) const MAX_THUMB_SIDE:u32=384;
 pub(super) const MAX_THUMB_ENCODED:usize=192*1024;
 fn catalogue_side(items:&[super::canvas_layout::Item])->u32 {
     let mut low=1;
-    let mut high=MAX_THUMB_SIDE;
+    let mut high=if items.len()>4 { 256 } else { MAX_THUMB_SIDE };
     while low<high {
         let side=(low+high).div_ceil(2);
         let pixels:u64=items.iter().map(|item|{
@@ -293,11 +302,11 @@ fn catalogue_side(items:&[super::canvas_layout::Item])->u32 {
 }
 
 // Only one of the two existing thumbnail workers refines artboards. Spend
-// that slot on visible artwork which the initial catalogue cannot resolve.
-const DETAIL_WINDOW:usize=16;
+// that slot on visible artwork which the initial catalogue cannot resolve,
+// including oversized or tall artboards even in a full-page overview.
+const DETAIL_WINDOW:usize=48;
 fn next_viewport_detail(s:&State,c:&Catalog,side:u32)->Option<usize>{
     let viewport=s.viewport?;
-    if viewport.width*viewport.height>=c.bounds.width*c.bounds.height*0.5{return None;}
     let [x,y]=s.viewport_anchor.filter(|[x,y]|*x>=viewport.x&&*x<=viewport.x+viewport.width&&*y>=viewport.y&&*y<=viewport.y+viewport.height)
         .unwrap_or([viewport.x+viewport.width/2.,viewport.y+viewport.height/2.]);
     let mut ranked:Vec<_>=s.images.iter().filter_map(|(index,_)|{
@@ -309,14 +318,14 @@ fn next_viewport_detail(s:&State,c:&Catalog,side:u32)->Option<usize>{
         let height=(viewport.y+viewport.height).min(b.y+b.height)-viewport.y.max(b.y);
         let fraction=width*height/(viewport.width*viewport.height);
         let projected=s.viewport_density.map_or_else(||(b.width/viewport.width).max(b.height/viewport.height)*1280.,|scale|b.width.max(b.height)*scale);
-        if width<=0.||height<=0.||fraction<1./96.||projected<=f64::from(side)*1.25{return None;}
+        if width<=0.||height<=0.||fraction<1./256.||projected<=f64::from(side)*1.1{return None;}
         let dx=(b.x-x).max(x-b.x-b.width).max(0.)/viewport.width;
         let dy=(b.y-y).max(y-b.y-b.height).max(0.)/viewport.height;
         Some((*index,dx.hypot(dy),fraction/(1.+item.bytes as f64/(8.*1024.*1024.))))
     }).collect();
     ranked.sort_unstable_by(|a,b|a.1.total_cmp(&b.1).then(b.2.total_cmp(&a.2)).then(a.0.cmp(&b.0)));
     // Rank before excluding resident images, otherwise a crowded stationary
-    // view can cycle a seventeenth board through the same sixteen slots.
+    // view can cycle an extra board through the same rolling slots.
     ranked.into_iter().take(DETAIL_WINDOW).map(|(i,_,_)|i)
         .find(|i|!s.details.iter().any(|(cached,_)|cached==i))
 }
@@ -631,7 +640,7 @@ fn selected_snapshot(c:&Catalog, i:usize, parts:&[Part], dir:&Path, owner:&Owner
     let result=(||{
         let store=doc.write(&next,&generation,&warnings,cancel).map_err(issue)?;
         super::check_cancel(cancel).map_err(issue)?;
-        fs::rename(&next,&path).map_err(issue)?;
+        crate::storage::rename_with_retry(&next,&path).map_err(issue)?;
         Ok(canvas_snapshot::snapshot_descriptor(&canvas_snapshot::Snapshot{
             scope:Some(scope),revision:0,path,store,page_id:doc.pages[0].id.clone(),stage_id,
             nodes:doc.nodes.len(),roots:1,bounds:c.bounds,warnings,
@@ -718,28 +727,50 @@ mod overview_tests{
         assert!(actual<=8_388_608/4);
     }
     #[test]
-    fn a_new_viewport_can_refine_after_the_first_sixteen_boards(){
-        let items=(0..32).map(|i|item(i,520.*i as f64,500.)).collect();
-        let c=Catalog{items,roots:vec![],pages:vec![],bounds:Box2{x:0.,y:0.,width:18_000.,height:1000.}};
-        let mut s=State{viewport:Some(Box2{x:520.*20.,y:0.,width:1100.,height:600.}),images:(0..32).map(|i|(i,String::new())).collect(),..Default::default()};
+    fn a_new_viewport_can_refine_after_the_rolling_detail_window(){
+        let total=DETAIL_WINDOW+16;
+        let items=(0..total).map(|i|item(i,520.*i as f64,500.)).collect();
+        let c=Catalog{items,roots:vec![],pages:vec![],bounds:Box2{x:0.,y:0.,width:520.*total as f64+1000.,height:1000.}};
+        let target=DETAIL_WINDOW+4;
+        let mut s=State{viewport:Some(Box2{x:520.*target as f64,y:0.,width:1100.,height:600.}),images:(0..total).map(|i|(i,String::new())).collect(),..Default::default()};
         for i in 0..DETAIL_WINDOW{s.install_detail(i,String::new());}
         let next=next_viewport_detail(&s,&c,160).unwrap();
-        assert!(next==20||next==21);
+        assert!(next==target||next==target+1);
         s.install_detail(next,String::new());
-        assert_eq!(s.details.len(),DETAIL_WINDOW);assert_eq!(s.detail_base,1);assert_eq!(s.detail_end(),17);
+        assert_eq!(s.details.len(),DETAIL_WINDOW);assert_eq!(s.detail_base,1);assert_eq!(s.detail_end(),DETAIL_WINDOW+1);
         assert!(!s.details.iter().any(|(i,_)|*i==0));
     }
     #[test]
-    fn free_zoom_prioritizes_multiple_visible_decoded_items_once(){
+    fn overview_and_zoom_refine_undersampled_visible_boards_once(){
         let items=vec![item(0,0.,500.),item(1,520.,520.),item(2,3000.,700.)];
         let bounds=Box2{x:0.,y:0.,width:4000.,height:3000.};
         let c=Catalog{items,roots:vec![],pages:vec![],bounds};
-        let mut s=State{viewport:Some(bounds),images:vec![(0,String::new()),(1,String::new()),(2,String::new())],..Default::default()};
+        // Even at full-bounds overview, a board whose projected display size
+        // exceeds the base catalogue side is refined instead of staying blurry,
+        // while boards already covered by the base thumbnail are skipped.
+        let mut s=State{viewport:Some(bounds),viewport_density:Some(0.32),images:vec![(0,String::new()),(1,String::new()),(2,String::new())],..Default::default()};
+        assert_eq!(next_viewport_detail(&s,&c,160),Some(2));
+        s.detail_attempts.insert(2);
         assert_eq!(next_viewport_detail(&s,&c,160),None);
         s.viewport=Some(Box2{x:0.,y:0.,width:1200.,height:800.});
+        s.viewport_density=None;
         let first=next_viewport_detail(&s,&c,160).unwrap();s.detail_attempts.insert(first);
         let second=next_viewport_detail(&s,&c,160).unwrap();s.detail_attempts.insert(second);
-        assert_eq!(s.detail_attempts,HashSet::from([0,1]));
+        assert_eq!(s.detail_attempts,HashSet::from([0,1,2]));
         assert_eq!(next_viewport_detail(&s,&c,160),None);
+    }
+    #[test]
+    fn issue_2034_hidpi_125_and_150_percent_trigger_detail_refinement(){
+        let items=vec![item(0,0.,384.)];
+        let bounds=Box2{x:0.,y:0.,width:1200.,height:800.};
+        let c=Catalog{items,roots:vec![],pages:vec![],bounds};
+        // At 1x density (projected == 384 == base thumb side), base thumb suffices.
+        let at_1x=State{viewport:Some(bounds),viewport_density:Some(1.0),images:vec![(0,String::new())],..Default::default()};
+        assert_eq!(next_viewport_detail(&at_1x,&c,384),None);
+        // At Windows 125% and 150% HiDPI scaling, 1x base thumb would upscale blurrily and must refine.
+        let at_125=State{viewport:Some(bounds),viewport_density:Some(1.25),images:vec![(0,String::new())],..Default::default()};
+        assert_eq!(next_viewport_detail(&at_125,&c,384),Some(0));
+        let at_150=State{viewport:Some(bounds),viewport_density:Some(1.5),images:vec![(0,String::new())],..Default::default()};
+        assert_eq!(next_viewport_detail(&at_150,&c,384),Some(0));
     }
 }

@@ -58,6 +58,7 @@ export const overrideFields = [
   'exportSettings',
   'layoutGrids',
   'fixedToViewport',
+  'stickyScroll',
   'width',
   'height',
   'transform',
@@ -310,13 +311,34 @@ export function createMain(d: DesignDocument, ids: string[], page: string): stri
   const parents = allParents(d)
   let root = ids[0]
   if (ids.length !== 1 || !container(d.nodes[root])) {
-    const parent = parents.get(ids[0]) || page
-    if (ids.some((id) => (parents.get(id) || page) !== parent))
-      throw new Error('请选择同一容器内的图层')
-    const pm = worldMatrix(d, parent),
+    const chains = ids.map((id) => {
+      const chain: string[] = []
+      for (let at = parents.get(id); at; at = parents.get(at)) {
+        chain.push(at)
+        if (!d.nodes[at]) break
+      }
+      chain.reverse()
+      if (chain[0] !== page) throw new Error('请选择同一页面内的图层')
+      return chain
+    })
+    let parent = page
+    for (let i = 0; i < chains[0].length; i++) {
+      const candidate = chains[0][i]
+      if (chains.every((chain) => chain[i] === candidate)) parent = candidate
+      else break
+    }
+    for (const id of ids) {
+      for (let at = parents.get(id); at && at !== parent && d.nodes[at]; at = parents.get(at)) {
+        const ancestor = d.nodes[at]
+        if (ancestor.booleanOperation || ancestor.componentSet)
+          throw new Error('布尔或组件集内部图层不能跨容器创建组件')
+      }
+    }
+    const worldById = new Map(ids.map((id) => [id, worldMatrix(d, id, parents)]))
+    const pm = worldMatrix(d, parent, parents),
       points = ids.flatMap((id) =>
         boxPoints({ x: 0, y: 0, width: d.nodes[id].width, height: d.nodes[id].height }).map((p) =>
-          apply(worldMatrix(d, id), p),
+          apply(worldById.get(id)!, p),
         ),
       ),
       b = bounds(points),
@@ -327,21 +349,31 @@ export function createMain(d: DesignDocument, ids: string[], page: string): stri
     n.transform = multiply(inverse(pm), translate(b.x, b.y))
     const wm = multiply(pm, n.transform)
     const list = d.nodes[parent]?.children || d.pages.find((p) => p.id === parent)!.children
-    const at = Math.min(...ids.map((id) => list.indexOf(id)))
+    const directChild = (id: string) => {
+      let at = id
+      while (parents.get(at) && parents.get(at) !== parent) at = parents.get(at)!
+      return at
+    }
+    const at = Math.min(...ids.map((id) => list.indexOf(directChild(id))))
     const firstWrapped = d.nodes[list[at]]
-    const brokeSiblingChain = !!firstWrapped && !firstWrapped.mask && firstWrapped.maskChain === 'break'
+    const brokeSiblingChain = !!firstWrapped && ids.includes(firstWrapped.id) && !firstWrapped.mask && firstWrapped.maskChain === 'break'
     if (brokeSiblingChain) delete firstWrapped.maskChain
     if ((!d.nodes[parent] && hasOpenSiblingMaskChain(d, list, at)) || brokeSiblingChain) {
       n.maskChain = 'break'
       ensureSchema4(d)
     }
-    for (const id of ids) {
-      d.nodes[id].transform = multiply(inverse(wm), worldMatrix(d, id))
-      list.splice(list.indexOf(id), 1)
-    }
-    n.children = [...ids]
     d.nodes[n.id] = n
     list.splice(at, 0, n.id)
+    for (const id of ids) {
+      d.nodes[id].transform = multiply(inverse(wm), worldById.get(id)!)
+      if (d.nodes[id].constraints)
+        d.nodes[id].constraints = { ...d.nodes[id].constraints!, referenceWidth: null, referenceHeight: null }
+      const srcParent = parents.get(id) || page
+      const srcList = d.nodes[srcParent]?.children || d.pages.find((p) => p.id === srcParent)!.children
+      const srcIndex = srcList.indexOf(id)
+      if (srcIndex >= 0) srcList.splice(srcIndex, 1)
+    }
+    n.children = [...ids]
     root = n.id
   } else if (!parents.get(root)) {
     const list = d.pages.find((p) => p.id === page)!.children

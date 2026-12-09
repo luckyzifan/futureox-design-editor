@@ -242,6 +242,26 @@ fn public_fig_corpus_keeps_pages_editable_layers_and_frame_clipping_after_export
 }
 
 #[test]
+fn sticky_scrolls_stays_executable_and_round_trips() {
+    let doc = import(json!({"scrollBehavior": "STICKY_SCROLLS"}));
+    let node = &doc.nodes["fig-1-3"];
+    assert_eq!(node.sticky_scroll, Some(true));
+    assert_eq!(node.fixed_to_viewport, None);
+    assert_eq!(doc.schema_version, 39);
+    let value = serde_json::to_value(&doc).unwrap();
+    assert_eq!(
+        value.pointer("/designSystem/sketchContainers/nodeMetadata/fig-1-3/bindings/figScrollBehavior"),
+        Some(&json!("STICKY_SCROLLS"))
+    );
+    assert!(!node.bindings.contains_key("figScrollBehavior"));
+    let bytes = fig::export_fig(&doc).unwrap();
+    let reopened = fig::import_fig_native(&bytes).unwrap();
+    let again = reopened.nodes.values().find(|n| n.name == "Subject").unwrap();
+    assert_eq!(again.sticky_scroll, Some(true));
+    assert_eq!(again.fixed_to_viewport, None);
+}
+
+#[test]
 fn fig_scroll_behavior_survives_fd_round_trip_as_inert_receipt() {
     let input = include_bytes!(
         "../../../../testing/fixtures/fig-tools-public-20261106/fig2sketch/tests/data/prototyping.fig"

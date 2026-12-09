@@ -248,6 +248,8 @@ test('Sketch swaps document and layer inspectors across selections and uses the 
   await act(async () => [...dialog.querySelectorAll('button')].find(button => button.textContent?.includes('启用广色域'))!.click())
   const space = dialog.querySelector<HTMLSelectElement>('select[aria-label="默认颜色空间"]')!
   await act(async () => { space.value = 'display-p3'; space.dispatchEvent(new Event('change', { bubbles: true })) })
+  expect(instance.authoredDocument.colorManagement?.documentSpace).toBe('srgb')
+  await act(async () => [...dialog.querySelectorAll('button')].find(button => button.textContent === '指定')!.click())
   await act(async () => dialog.querySelector<HTMLButtonElement>('.dialog-close-btn')!.click())
   expect(profile()?.textContent).toContain('Display P3')
   expect(instance.authoredDocument.colorManagement?.documentSpace).toBe('display-p3')
@@ -2149,7 +2151,7 @@ test.each([
     await act(async () => menu.click())
   } else {
     expect(manualSave).toBeUndefined()
-    expect(button('导出副本…')).toBeDefined()
+    expect(button('导出设计副本 (.fd)…')).toBeDefined()
   }
   const inspect = button('预览原生 Sketch（只读）'), edit = button('编辑原生 Sketch（有限支持）')
   if (layout === 'figma') {

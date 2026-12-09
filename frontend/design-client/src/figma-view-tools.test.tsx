@@ -63,6 +63,17 @@ async function openEditor() {
   for (let i = 0; i < 20; i++) await Promise.resolve()
 }
 
+test('the comment tool keeps a single pressed toolbar icon', async () => {
+  await openEditor()
+  const comments = document.querySelector<HTMLButtonElement>('.floating-toolbar button[aria-label="评论"]')!
+  expect(comments).not.toBeNull()
+  await act(async () => comments.click())
+  const pressed = [...document.querySelectorAll<HTMLButtonElement>('.floating-toolbar button[aria-pressed="true"]')]
+    .filter(button => button.getAttribute('aria-label') === '评论')
+  expect(pressed).toHaveLength(1)
+  expect(editor?.state.tool).toBe('comments')
+})
+
 test('Figma docks view controls in the inspector, keeps a canvas fallback, and Sketch uses the header', async () => {
   await openEditor()
   expect(document.querySelector('.editor-shell')?.getAttribute('data-ui-mode')).toBe('figma')

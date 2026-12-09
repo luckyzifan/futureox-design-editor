@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
 import { ArrowLeft, Check, Maximize2, Minimize2 } from 'lucide-react'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
@@ -151,11 +151,16 @@ function VariableDetails({ editor, id, variable, change, onClose }: {
   </section>
 }
 
-export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloating }: {
+export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloating, dragHandle }: {
   editor: Editor
   onReturnToCanvas?: () => void
   floating?: boolean
   toggleFloating?: () => void
+  dragHandle?: {
+    onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void
+    onPointerMove: (event: ReactPointerEvent<HTMLElement>) => void
+    onLostPointerCapture: () => void
+  }
 }) {
   const { locale, tr } = useProfessionalDialogText()
   const { doc, selection } = useSyncExternalStore(editor.subscribe, editor.panelSnapshot), system = doc.designSystem || EMPTY
@@ -265,7 +270,9 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
     if (event.defaultPrevented) event.stopPropagation()
   }}>
     <div className="variables-toolbar">
-      <div className="variables-title">
+      <div className="variables-title" data-variables-drag={dragHandle ? '' : undefined}
+        onPointerDown={dragHandle?.onPointerDown} onPointerMove={dragHandle?.onPointerMove}
+        onLostPointerCapture={dragHandle?.onLostPointerCapture}>
         {onReturnToCanvas && <button type="button" className="variables-return" autoFocus onClick={() => navigate(onReturnToCanvas)}>
           <ArrowLeft size={15} aria-hidden="true" />{locale === 'en' ? 'Back to canvas' : '返回画布'}
         </button>}

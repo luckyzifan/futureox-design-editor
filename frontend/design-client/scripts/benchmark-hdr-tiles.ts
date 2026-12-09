@@ -6,13 +6,14 @@ import { cp, mkdir, mkdtemp, readdir, readFile, symlink, writeFile } from 'node:
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 const sizes = (process.env.DESIGN_TILE_SIDES || '256,384,510').split(',').map(Number)
 const repeats = Number(process.env.DESIGN_TILE_REPEATS || 1)
 if (!sizes.length || sizes.some((side) => !Number.isSafeInteger(side) || side < 64 || side > 510))
   throw new Error('Tile sides must be integers between 64 and 510')
 if (!Number.isSafeInteger(repeats) || repeats < 1 || repeats > 10)
   throw new Error('Repeats must be an integer between 1 and 10')
-const root = new URL('..', import.meta.url).pathname,
+const root = fileURLToPath(new URL('..', import.meta.url)),
   output = await mkdtemp(join(tmpdir(), 'forma-hdr-tiles-'))
 for (const file of ['src', 'public', 'gpu-check.html', 'vite.config.ts', 'package.json'])
   await cp(join(root, file), join(output, file), { recursive: true })
