@@ -1,0 +1,34 @@
+{
+  "family": "Noto Sans HK",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/main/ofl/notosanshk",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/notosanshk/OFL.txt",
+      "bytes": 4388,
+      "sha1": "89ab24ad3b9bb9f35dc4470908cf65a38c2e2073",
+      "sha256": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9"
+    },
+    {
+      "file": "NotoSansHK-Variable.ttf",
+      "upstreamFile": "NotoSansHK[wght].ttf",
+      "style": "Regular",
+      "postscript": "NotoSansHK-Thin",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100,
+          100,
+          900
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/notosanshk/NotoSansHK%5Bwght%5D.ttf",
+      "bytes": 11905808,
+      "sha1": "27967d43fff8d219e0bcd77b7cb8227396e2f3bf",
+      "sha256": "76098ee78ec234cd4f8c950742b3f766fea2f8b43d5180d901048f4fc86c6849"
+    }
+  ]
+}

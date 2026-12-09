@@ -1,0 +1,34 @@
+{
+  "family": "Noto Sans JP",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/main/ofl/notosansjp",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/notosansjp/OFL.txt",
+      "bytes": 4388,
+      "sha1": "89ab24ad3b9bb9f35dc4470908cf65a38c2e2073",
+      "sha256": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9"
+    },
+    {
+      "file": "NotoSansJP-Variable.ttf",
+      "upstreamFile": "NotoSansJP[wght].ttf",
+      "style": "Regular",
+      "postscript": "NotoSansJP-Thin",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100,
+          100,
+          900
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/notosansjp/NotoSansJP%5Bwght%5D.ttf",
+      "bytes": 9589900,
+      "sha1": "55c06f745ac2893afbe3296fbc6a98787865ea59",
+      "sha256": "c2f3b4d463500a2ddcd3849cded1fceeb9fd6d1c32e6cbecd568453ba50fc68f"
+    }
+  ]
+}
