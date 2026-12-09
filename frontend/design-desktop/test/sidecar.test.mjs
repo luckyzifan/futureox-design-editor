@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream'
 import { Sidecar } from '../src/sidecar.mjs'
 import { DOCUMENT_TRANSFER_BYTES } from '../src/document-capacity.mjs'
 
-function fake({ ignoreTerm = false, respond = true, malformed = false, failSpawn = false, skip = new Set() } = {}) {
+function fake({ ignoreTerm = false, respond = true, malformed = false, failSpawn = false, skip = new Set(), delay = new Map() } = {}) {
   const process = new EventEmitter()
   process.stdin = new PassThrough()
   process.stdout = new PassThrough()
@@ -26,13 +26,15 @@ function fake({ ignoreTerm = false, respond = true, malformed = false, failSpawn
       const request = JSON.parse(input.slice(0, end))
       input = input.slice(end + 1)
       if (skip.has(request.method)) continue
-      queueMicrotask(() =>
+      const reply = () =>
         process.stdout.write(
           malformed
             ? '{invalid}\n'
             : `${JSON.stringify({ id: request.id, result: { protocolVersion: 1 } })}\n`,
-        ),
-      )
+        )
+      const wait = delay.get(request.method) ?? 0
+      if (wait) setTimeout(reply, wait)
+      else queueMicrotask(reply)
     }
   })
   const spawnProcess = (...args) => {
@@ -82,6 +84,18 @@ test('font listing timeout is a recoverable structured error that keeps the side
   // The cancelled read's cancellation roundtrip and normal work continue.
   assert.deepEqual(await client.request('health'), { protocolVersion: 1 })
   assert.equal(client.stopped, false)
+  assert.equal(await client.stop(), true)
+})
+
+test('a late font listing reply after timeout is absorbed without stopping the sidecar', async () => {
+  const fixture = fake({ delay: new Map([['fonts.list', 40]]) })
+  const client = new Sidecar('/trusted/backend', '/trusted/recovery', { ...fixture, timeoutMs: 10 })
+  await assert.rejects(client.request('fonts.list'), { code: 'BACKEND_TIMEOUT' })
+  assert.deepEqual(await client.request('health'), { protocolVersion: 1 })
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  assert.equal(client.stopped, false)
+  // The late correlated reply released its admission entry instead of failing.
+  assert.equal(client.pending.size, 0)
   assert.equal(await client.stop(), true)
 })
 test('pending queue is bounded and all requests fail after backend loss', async () => {

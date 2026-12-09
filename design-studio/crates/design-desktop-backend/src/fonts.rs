@@ -248,7 +248,7 @@ struct FontCache {
 fn valid_cached_face(face: &CachedFace) -> bool {
     match face {
         CachedFace::Face { font } => {
-            crate::validate_hash(Some(&font.id)).is_ok()
+            crate::validate_hash(Some(font.id.as_str())).is_ok()
                 && font.family.chars().count() <= 200
                 && font.style.chars().count() <= 200
                 && font.postscript.chars().count() <= 200
@@ -293,7 +293,7 @@ impl FontCache {
         for (key, entry) in cache.entries {
             if key.is_empty()
                 || key.len() > 4096
-                || !crate::validate_hash(Some(&entry.digest)).is_ok()
+                || !crate::validate_hash(Some(entry.digest.as_str())).is_ok()
                 || !entry.faces.iter().all(valid_cached_face)
             {
                 return HashMap::new();
@@ -305,7 +305,7 @@ impl FontCache {
     fn lookup(&self, key: &str, stamp: &FileStamp, source: &str) -> Option<CachedFile> {
         let state = self.state.lock().ok()?;
         let entry = state.entries.get(key)?;
-        (entry.stamp == *stamp && entry.source == source).then(|| entry.clone())
+        (&entry.stamp == stamp && entry.source == source).then(|| entry.clone())
     }
     /// Replace the on-disk cache with exactly the files this complete scan
     /// observed. Best-effort and bounded: an oversized or unwritable cache is
