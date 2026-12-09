@@ -7,6 +7,9 @@ export type DesktopResult<T = Record<never, never>> =
   | { status: 'cancelled' }
   | { status: 'error' | 'conflict'; code: string; message: string }
 export type DesktopFile = { pendingCount?: number; handle: string; displayName: string; documentJson?: string; warning?: string }
+/** Fixed-shape power snapshot forwarded by the trusted preload bridge.
+ * `adaptive` is the host-owned switch; a disabled policy still reports state. */
+export type DesktopPowerSnapshot = Readonly<{ version: 1; state: 'ac' | 'battery' | 'unknown'; adaptive: boolean }>
 export type DesktopOpenDialogResult =
   | ({ kind: 'fd' } & DesktopFile)
   | { kind: 'import' | 'image'; displayName: string; bytes: Uint8Array }
@@ -415,6 +418,10 @@ export interface DesktopBridge {
   readonly renderDiagnostics?:boolean
   readonly renderDiagnosticsDetail?:boolean
   onPetStatus?(callback: (status: import('./desktop-pet').PetStatus) => void): () => void
+  /* Host-owned AC/battery snapshot from the main-process powerMonitor. The
+   * renderer reads it; it never selects or overrides it. */
+  readonly powerState?: () => Promise<DesktopPowerSnapshot | { status: 'error'; code: string; message: string }>
+  onPowerState?(callback: (snapshot: DesktopPowerSnapshot) => void): () => void
   petConfigure?(mode: import('./desktop-pet').PetMode): Promise<unknown>
   petEvent?(event: import('./desktop-pet').PetEvent): Promise<unknown>
   readonly automation?: import('./automation/bridge').DesktopAutomationTransport

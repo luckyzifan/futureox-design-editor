@@ -431,6 +431,28 @@ test('host forwards the automatic ceiling for a Mac with sufficient unified memo
   } finally { await state.dispose() }
 })
 
+test('host reports the trusted power state and forwards battery/ac transitions', async () => {
+  const previous = process.env.CORE_POWER_POLICY
+  delete process.env.CORE_POWER_POLICY
+  try {
+    const state = await host()
+    try {
+      assert.deepEqual(await state.invoke('power-state'), { version: 1, state: 'unknown', adaptive: true })
+      assert.equal(state.sent.filter(args => args[0] === 'design-desktop:power-state').length, 0)
+      const power = state.electron.powerMonitor
+      power.emit('on-battery')
+      power.emit('on-battery')
+      assert.deepEqual(state.sent.at(-1), ['design-desktop:power-state', { version: 1, state: 'battery', adaptive: true }])
+      assert.equal(state.sent.filter(args => args[0] === 'design-desktop:power-state').length, 1)
+      power.emit('on-ac')
+      assert.deepEqual(state.sent.at(-1), ['design-desktop:power-state', { version: 1, state: 'ac', adaptive: true }])
+    } finally { await state.dispose() }
+  } finally {
+    if (previous === undefined) delete process.env.CORE_POWER_POLICY
+    else process.env.CORE_POWER_POLICY = previous
+  }
+})
+
 test('invalid explicit GPU launch configuration rejects instead of creating a silently clamped window', async () => {
   for (const value of ['', '255', '4097', '4096.0', ' auto'])
     await assert.rejects(host({ gpuWorkingBudget: value }), /CORE_GPU_WORKING_BUDGET_MIB.*256.*4096/)

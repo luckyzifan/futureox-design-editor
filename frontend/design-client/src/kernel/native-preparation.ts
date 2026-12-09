@@ -1,5 +1,7 @@
 import type { DesktopBridge } from '../desktop'
 import type { PreparationMethod } from './preparation-channel'
+import { CancellationPoll } from './cancellation-poll'
+import { subscribePowerState } from './power-source'
 
 /** Move exact binary replies; copy a subview once so its backing pool stays
  * with the sender. Cloning a subview would also clone the unrelated pool. */
@@ -20,6 +22,10 @@ function exactReply(value: unknown): { value: unknown; transfer: ArrayBuffer[] }
 export function connectNativePreparation(bridge: NonNullable<DesktopBridge['preparation']>, port: MessagePort, onFailure?: (error: Error) => void, record?: (fields: Record<string, number>) => void) {
   let closed = false
   const active = new Map<number, { cancel: () => void; settle: () => void }>()
+  // Armed shared-flag polls re-time themselves on a host power transition;
+  // nothing polls while no cancellable job waits for its reply.
+  const polls = new Set<CancellationPoll>()
+  const stopPower = subscribePowerState(() => { for (const poll of polls) poll.rearm() })
   const failed = (error: unknown) => {
     if (closed) return
     const failure = error instanceof Error ? error : new Error(String(error))
@@ -56,7 +62,7 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
     if(event.data?.terminalTransportFailed){failed(Error('Terminal preparation transport closed'));return}
     if (event.data.cancel) { active.get(event.data.cancel)?.cancel(); return }
     const { id, lane, method, args, diagnostics, cancellable, cancellation } = event.data as { id: number; lane: string; method: PreparationMethod; args: unknown[]; diagnostics?: { originChannelId: number; requestId: number }; cancellable?: boolean; cancellation?: SharedArrayBuffer }
-    let timer: ReturnType<typeof setInterval> | undefined
+    let cancellationPoll: CancellationPoll | undefined
     let owner: string | undefined, cancelled = false, notified = false, settled = false
     const cancellationId = cancellable && (method === 'compile_gpu_packet' || method === 'render_cpu_frame') ? id : undefined
     const flag = typeof SharedArrayBuffer !== 'undefined' && cancellation instanceof SharedArrayBuffer && cancellation.byteLength === 4 ? new Int32Array(cancellation) : undefined
@@ -67,7 +73,8 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
     // on the value change in current runtimes (Node 24.12 fulfills the waiter
     // only on notify), so it cannot preserve the poll's cancel latency. The
     // fence is unchanged: the request is registered before any cancel reaches
-    // the bridge, and the real reply still retires the job.
+    // the bridge, and the real reply still retires the job. A host battery
+    // snapshot re-arms this same poll at a bounded 16ms instead of 4ms.
     const notifyCancel = () => {
       if (!cancelled || notified || settled || closed || cancellationId === undefined || owner === undefined) return
       notified = true
@@ -76,7 +83,9 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
     const settle = () => {
       if (settled) return
       settled = true
-      clearInterval(timer)
+      if (cancellationPoll) polls.delete(cancellationPoll)
+      cancellationPoll?.stop()
+      cancellationPoll = undefined
     }
     active.set(id, { cancel: () => { cancelled = true; notifyCancel() }, settle })
     const receivedAt = diagnostics ? performance.now() : 0
@@ -110,7 +119,12 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
       // await above to the reply is synchronous: a cancel that arrived while
       // the session opened is flushed here, later ones via active.get(...).cancel.
       notifyCancel()
-      if (cancellationId !== undefined && flag) { timer = setInterval(poll, 4); poll() }
+      if (cancellationId !== undefined && flag) {
+        cancellationPoll = new CancellationPoll()
+        polls.add(cancellationPoll)
+        cancellationPoll.arm(poll)
+        poll()
+      }
       const reply = await pending
       progress(6)
       if (closed) return
@@ -129,8 +143,11 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
   const close = () => {
     if (closed) return
     closed = true; port.close()
+    stopPower()
     // In-flight jobs must not keep waking the thread or fire late cancels.
     for (const pending of active.values()) pending.settle()
+    for (const poll of polls) poll.stop()
+    polls.clear()
     void session.then(owner => bridge.close(owner)).catch(error => console.warn('Native preparation cleanup failed', error))
   }
   const serialize = async (value: unknown): Promise<string> => {
