@@ -1,3 +1,4 @@
+import { bundledCjkFaceForFamily, bundledCjkFontId } from './bundled-cjk-fonts'
 import { matchFont, type FontIdentity } from './font-matching'
 
 export type FontScript = 'latin' | 'sc' | 'tc' | 'jp' | 'kr'
@@ -20,8 +21,26 @@ export const BUNDLED_NOTO_SANS_SC = Object.freeze({
   axes: Object.freeze([Object.freeze({ tag: 'wght', min: 100, max: 900, default: 400 })]),
 })
 
-const cjk = (family: string, scripts: readonly FontScript[], aliases: readonly string[] = [], substitutes: readonly string[] = ['Noto Sans SC']): CatalogFamily =>
-  ({ family, aliases, scripts, category: 'cjk', substitutes })
+/** Ordered fallback chains per CJK script. The chain is a preference between
+ * bundled faces: the first family present in the document wins, otherwise the
+ * first bundled regional face is offered; the built-in SC default stays last. */
+export const CJK_SUBSTITUTES: Readonly<Record<FontScript, readonly string[]>> = Object.freeze({
+  latin: Object.freeze(['Noto Sans SC']),
+  sc: Object.freeze(['Noto Sans SC']),
+  tc: Object.freeze(['Noto Sans TC', 'Noto Sans HK', 'Noto Sans SC']),
+  jp: Object.freeze(['Noto Sans JP', 'Noto Sans SC']),
+  kr: Object.freeze(['Noto Sans KR', 'Noto Sans SC']),
+})
+
+/** A family is always tried first (so Noto Sans HK prefers HK, not TC), then
+ * the chain of its primary script. A pan-CJK request keeps SC ahead. */
+function cjkSubstitutes(family: string, scripts: readonly FontScript[]): readonly string[] {
+  const primary = scripts.find(script => script !== 'latin') ?? 'sc'
+  return Object.freeze([...new Set([family, ...CJK_SUBSTITUTES[primary]])])
+}
+
+const cjk = (family: string, scripts: readonly FontScript[], aliases: readonly string[] = [], substitutes?: readonly string[]): CatalogFamily =>
+  ({ family, aliases, scripts, category: 'cjk', substitutes: substitutes ?? cjkSubstitutes(family, scripts) })
 const bundled = (family: string, aliases: readonly string[] = []): CatalogFamily =>
   ({ family, aliases, scripts: ['latin'], category: 'bundled', substitutes: [] })
 const web = (family: string, aliases: readonly string[] = []): CatalogFamily =>
@@ -452,7 +471,9 @@ export function resolveListedFace<T extends FontFaceInfo>(name: string, fonts: r
 }
 
 export type SuggestionKind = 'exact' | 'alias' | 'variable' | 'nearest' | 'substitute' | 'builtin'
-export type FontSuggestion<T> = { face?: T; fontId?: string; kind: SuggestionKind; distance: number; scripts: readonly FontScript[] }
+/** `family` names the bundled face behind a `substitute` suggestion that still
+ * has to be loaded into the document (regional Noto Sans CJK). */
+export type FontSuggestion<T> = { face?: T; fontId?: string; family?: string; kind: SuggestionKind; distance: number; scripts: readonly FontScript[] }
 
 const compactFontName = (value: string) => value.normalize('NFKC').replace(/[\s_-]+/g, '').toLowerCase()
 
@@ -477,10 +498,32 @@ export function suggestFontFace<T extends FontFaceInfo & { id?: string }>(name: 
   if (hit && !unshippedAbeezeeFace(name) && (hit.kind !== 'nearest' || hit.distance < 1000)) {
     return { face: hit.face, fontId: hit.face.id, kind: hit.kind, distance: hit.distance, scripts }
   }
-  for (const substitute of entry?.substitutes ?? []) {
+  const substitutes = entry?.substitutes ?? []
+  const labelsFor = (substitute: string) => {
     const substituteEntry = FONT_CATALOG.find(item => item.family === substitute)
-    const labels = substituteEntry ? [substituteEntry.family, ...substituteEntry.aliases] : [substitute]
-    for (const label of labels) {
+    return substituteEntry ? [substituteEntry.family, ...substituteEntry.aliases] : [substitute]
+  }
+  // 1. A face the document already owns wins: never embed a bundled 10 MiB file
+  // when the same script face is already installed. The built-in default
+  // family is checked last so a regional request is not answered by SC first.
+  const builtinFamily = norm(BUNDLED_NOTO_SANS_SC.family)
+  for (const substitute of substitutes) {
+    if (norm(substitute) === builtinFamily) continue
+    for (const label of labelsFor(substitute)) {
+      const face = findExact(label, fonts) ?? fonts.find(item => norm(item.family) === norm(label))
+      if (face) return { face, fontId: face.id, kind: 'substitute', distance: 1000, scripts }
+    }
+  }
+  // 2. A bundled regional Noto Sans CJK face for this script can be loaded on
+  // confirmation; its id is the shipped file digest.
+  for (const substitute of substitutes) {
+    const bundled = bundledCjkFaceForFamily(substitute)
+    if (bundled) return { fontId: bundledCjkFontId(bundled), family: bundled.family, kind: 'substitute', distance: 1000, scripts }
+  }
+  // 3. The portable built-in SC face is the last resort for any CJK name.
+  for (const substitute of substitutes) {
+    if (norm(substitute) !== builtinFamily) continue
+    for (const label of labelsFor(substitute)) {
       const face = findExact(label, fonts) ?? fonts.find(item => norm(item.family) === norm(label))
       if (face) return { face, fontId: face.id, kind: 'substitute', distance: 1000, scripts }
     }

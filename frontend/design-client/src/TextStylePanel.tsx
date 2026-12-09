@@ -17,7 +17,7 @@ import { applySelectionFont } from './font-management'
 import { commitPendingEdits, pendingEditsChanged, registerPendingEdit } from './pending-edits'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ImportOwner, importStep } from './import-ownership'
-import { isBundledTypeface, loadBundledTypeface } from './bundled-import-fonts'
+import { isBundledCjkTypeface, isBundledTypeface, loadBundledCjkTypeface, loadBundledTypeface } from './bundled-import-fonts'
 import { splitFamilyAndStyle } from './font-family-groups'
 import { FigmaFontPicker, FigmaFontStyleSelect, type ResolvedFontSelection } from './FigmaFontPicker'
 import { FONT_IMPORT_ACCEPT, installAndApplyImportedFonts, parseImportedFontFiles } from './font-file-import'
@@ -188,7 +188,7 @@ export function TextStylePanel({
   const selectFont = async (id: string) => {
     imports.invalidate()
     const options = { detachSharedStyle: detachFontStyle }
-    if (!isBundledTypeface(id)) {
+    if (!isBundledTypeface(id) && !isBundledCjkTypeface(id)) {
       applySelectionFont(editor, ids, id, options)
       return
     }
@@ -196,7 +196,9 @@ export function TextStylePanel({
     const { page, selection } = editor.state
     const request = imports.begin(editor)
     try {
-      const resource = await importStep(request, () => loadBundledTypeface(id, request.signal))
+      const resource = await importStep(request, () => isBundledCjkTypeface(id)
+        ? loadBundledCjkTypeface(id, request.signal)
+        : loadBundledTypeface(id, request.signal))
       if (editor.state.page !== page || editor.state.selection !== selection) return
       const result = applySelectionFont(editor, ids, id, options, resource)
       if (result.status === 'blocked' || result.status === 'rejected') editor.notify(result.message)

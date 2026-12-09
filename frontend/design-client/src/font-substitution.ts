@@ -1,11 +1,15 @@
 import type { Editor } from './engine'
 import { BUNDLED_NOTO_SANS_SC, suggestFontFace, type FontFaceInfo, type FontScript, type SuggestionKind } from './font-catalog'
-import { fontTargets, type FontEditResult } from './font-management'
-import { preserveUnmatchedSourceRuns, resolveSourceFonts, sourceFonts, sourceNameResolved } from './font-matching'
+import { bundledCjkFaceById, bundledCjkFontId } from './bundled-cjk-fonts'
+import { fontTargets, withFontResource, type FontEditResult } from './font-management'
+import { preserveUnmatchedSourceRuns, resolveSourceFonts, sourceFonts, sourceNameResolved, type FontResource } from './font-matching'
 import { defaultTextStyle, type DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
 
-export type FontDecision = { name: string; fontId: string }
+/** `resource` is present only for a bundled regional CJK face the caller has
+ * already fetched and verified; it is added to the document before the
+ * substitution is applied so `fontId` resolves on WASM and native alike. */
+export type FontDecision = { name: string; fontId: string; resource?: FontResource }
 export type DocumentFace = FontFaceInfo & { id: string }
 
 export function bundledFaceChoices(faces: readonly DocumentFace[]): DocumentFace[] {
@@ -85,6 +89,18 @@ export function substituteMissingFonts(editor: Editor, decisions: readonly FontD
   let deferredInherited = 0
   const targets = fontTargets(editor.state.doc, { kind: 'document' })
   const change = editor.change('替换缺失字体', document => {
+    // Attach confirmed bundled faces first so the substitution below can point
+    // at a real document resource. Only the exact shipped digest is accepted.
+    for (const decision of decisions) {
+      if (!decision.resource) continue
+      const face = bundledCjkFaceById(decision.fontId)
+      const decoded = Math.floor((decision.resource.data.length * 3) / 4)
+      if (!face || bundledCjkFontId(face) !== decision.fontId || decision.resource.index !== 0 ||
+          decoded > face.bytes + 2) {
+        throw Error('内置字体资源与字体标识不匹配')
+      }
+      document.fonts = withFontResource(document.fonts, decision.fontId, decision.resource)
+    }
     const applied = applyFontSubstitutions(document, decisions)
     changedNodes = applied.changedNodes
     changedReferences = applied.changedReferences

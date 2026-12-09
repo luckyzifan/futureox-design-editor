@@ -1,4 +1,5 @@
-import { isBundledTypeface } from './bundled-import-fonts'
+import { isBundledCjkTypeface, isBundledTypeface } from './bundled-import-fonts'
+import { bundledCjkFaceById, documentFontBudgetAllows } from './bundled-cjk-fonts'
 import type { Editor } from './engine'
 import { defaultTextStyle, type DesignDocument, type DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
@@ -172,6 +173,11 @@ function pruneReplacedBundledFonts(doc: DesignDocument, candidates: ReadonlySet<
 /** Whole-layer application intentionally clears only run font overrides. */
 export function applySelectionFont(editor: Editor, ids: readonly string[], fontId: string, options: FontEditOptions = {}, resource?: FontResource): FontEditResult {
   if (!commitPendingEdits(editor)) return emptyResult(editor.state.message)
+  // A regional CJK face is 9.6–11.9 MiB on the wire; refuse a transfer whose
+  // resource set the kernel would reject instead of failing the whole edit.
+  const bundledCjk = resource && isBundledCjkTypeface(fontId) ? bundledCjkFaceById(fontId) : undefined
+  if (bundledCjk && !documentFontBudgetAllows(editor.state.doc.fonts, bundledCjk))
+    return emptyResult('文档字体预算不足，无法加入内置 CJK 字体')
   const targets = fontTargets(editor.state.doc, { kind: 'selection', ids }, options)
   if (targets.skippedLinked) { editor.notify('所选文字引用共享样式；请先勾选「转为本地文字样式」', { key: 'sharedFontStyleNeedsLocalOverride' }); return emptyResult(editor.state.message) }
   if (!targets.targets.length) return emptyResult('请选择文字图层')
