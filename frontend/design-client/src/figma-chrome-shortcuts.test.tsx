@@ -172,7 +172,7 @@ test('Figma Command-backslash hides the whole interface and Shift-Command-backsl
   expect(shown('.properties-workspace')).toBe(true)
   expect(hidden()).toBe(false)
   const collapse = () => document.querySelector<HTMLButtonElement>('.ui-collapse-toggle')!
-  expect(collapse().title).toContain('⌘ \\')
+  expect(collapse().title).toContain('⌘\\')
   expect(collapse().title.includes('⇧')).toBe(false)
   await act(async () => collapse().click())
   expect(hidden()).toBe(true)
@@ -181,7 +181,7 @@ test('Figma Command-backslash hides the whole interface and Shift-Command-backsl
   expect(hidden()).toBe(false)
 
   await act(async () => interfacePreference.set({ figmaKeyboardLayout: 'de-qwertz' }))
-  expect(collapse().title).toContain('⌘ .')
+  expect(collapse().title).toContain('⌘.')
   expect(collapse().title.includes('⇧')).toBe(false)
   await act(async () => canvas().focus())
   await press(canvas(), '#', { code: 'Backslash', metaKey: true })
