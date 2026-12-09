@@ -370,6 +370,47 @@ describe('computeLocalizedDocumentDamage', () => {
     // Moving the mask itself MUST conservatively reject (return null)
     const movedMask = updateNode(maskDoc, maskChild.id, { transform: [1, 0, 0, 1, 15, 15] })
     expect(computeLocalizedDocumentDamage(maskDoc, movedMask, maskDoc.pages[0].id)).toBeNull()
+
+    // Moving a sibling overlapping a stationary full-artboard mask (e.g. 111.sketch)
+    // still localizes damage to only the moved sibling's bounds (masks are pointwise).
+    const fullMask = makeNode('rectangle', 0, 0, 1920, 1080)
+    fullMask.mask = true
+    fullMask.maskType = 'shape'
+    const card = makeNode('rectangle', 200, 300, 300, 180)
+    const fullBoard = makeNode('frame', 0, 0, 1920, 1080)
+    fullBoard.clip = true
+    fullBoard.children = [fullMask.id, card.id]
+    const fullMaskDoc = blank('Full Artboard Mask Test')
+    fullMaskDoc.pages[0].children = [fullBoard.id]
+    fullMaskDoc.nodes = { [fullBoard.id]: fullBoard, [fullMask.id]: fullMask, [card.id]: card }
+    freezeOwnedDocument(fullMaskDoc)
+    const movedCard = updateNode(fullMaskDoc, card.id, { transform: [1, 0, 0, 1, 280, 340] })
+    const cardDamage = computeLocalizedDocumentDamage(fullMaskDoc, movedCard, fullMaskDoc.pages[0].id)
+    expect(cardDamage).not.toBeNull()
+    expect(cardDamage!.width).toBeLessThan(500)
+    expect(cardDamage!.height).toBeLessThan(350)
+    const movedFullMask = updateNode(fullMaskDoc, fullMask.id, { transform: [1, 0, 0, 1, 10, 0] })
+    expect(computeLocalizedDocumentDamage(fullMaskDoc, movedFullMask, fullMaskDoc.pages[0].id)).toBeNull()
+
+    // Moving a group that contains an unchanged descendant booleanOperation localizes
+    // damage tightly to the group's footprint, while mutating the boolean or its operand returns null.
+    const boolOp = makeNode('group', 10, 10, 80, 60)
+    boolOp.booleanOperation = 'union'
+    const opA = makeNode('rectangle', 0, 0, 50, 50)
+    const opB = makeNode('rectangle', 30, 10, 50, 50)
+    boolOp.children = [opA.id, opB.id]
+    const carrier = makeNode('group', 400, 200, 120, 100)
+    carrier.children = [boolOp.id]
+    const boolCarrierDoc = blank('Unchanged Descendant Boolean Test')
+    boolCarrierDoc.pages[0].children = [carrier.id]
+    boolCarrierDoc.nodes = { [carrier.id]: carrier, [boolOp.id]: boolOp, [opA.id]: opA, [opB.id]: opB }
+    freezeOwnedDocument(boolCarrierDoc)
+    const movedCarrier = updateNode(boolCarrierDoc, carrier.id, { transform: [1, 0, 0, 1, 460, 230] })
+    const carrierDamage = computeLocalizedDocumentDamage(boolCarrierDoc, movedCarrier, boolCarrierDoc.pages[0].id)
+    expect(carrierDamage).not.toBeNull()
+    expect(carrierDamage!.width).toBeLessThan(260)
+    const movedOperand = updateNode(boolCarrierDoc, opA.id, { transform: [1, 0, 0, 1, 5, 0] })
+    expect(computeLocalizedDocumentDamage(boolCarrierDoc, movedOperand, boolCarrierDoc.pages[0].id)).toBeNull()
   })
 })
 

@@ -16,6 +16,7 @@ import {
   vector_geometry_scale_json,
   spatial_projections_json,
   spatial_export_document_json,
+  transcode_export_png_with_quality,
 } from '../generated/design-kernel/design_kernel'
 import { initializeKernelModule, validateKernelDocument, kernelModuleResourceIdentity, kernelResourceSha256 } from './module'
 import { documentStage, DocumentStage } from '../document-lifecycle-diagnostics'
@@ -481,6 +482,43 @@ export function kernelPdfVector(
       JSON.stringify({ pageId, width, height, view: { x: 0, y: 0, zoom: 1 }, transparent, grid: false }),
     ),
   )
+}
+export interface KernelPdfBookPageSpec {
+  pageId: string
+  nodeIds?: string[]
+  originX?: number
+  originY?: number
+  width: number
+  height: number
+  background?: string | null
+  rasterPngDataUri?: string | null
+}
+export function kernelPdfVectorPages(
+  document: DesignDocument,
+  pages: readonly KernelPdfBookPageSpec[],
+): Uint8Array {
+  if (!ready || !layoutEngine) throw new Error('导出内核尚未就绪')
+  if (loadedFonts !== document.fonts) {
+    layoutEngine.load_document_fonts(JSON.stringify(document.fonts || {}))
+    geometryEpoch = {}
+    loadedFonts = document.fonts
+  }
+  layoutEngine.load_document(JSON.stringify(document))
+  geometryEpoch = {}
+  return new Uint8Array(layoutEngine.export_pdf_vector_pages(JSON.stringify(pages)))
+}
+export function kernelTranscodeExportPngWithQuality(
+  png: Uint8Array,
+  format: string,
+  scale: number,
+  quality: number,
+): Uint8Array {
+  if (!ready) throw new Error('导出内核尚未就绪')
+  const normalized = Math.round(quality)
+  if (!Number.isFinite(quality) || normalized < 1 || normalized > 100) {
+    throw new Error('Export quality must be between 1 and 100')
+  }
+  return new Uint8Array(transcode_export_png_with_quality(png, format, scale, normalized))
 }
 export function initializePicking(resources?: { wasm: Uint8Array; font: Uint8Array }) {
   return initialization.run(async (lease) => {

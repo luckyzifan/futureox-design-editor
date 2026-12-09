@@ -223,7 +223,7 @@ export function LayoutPanel({
         const relativeDisabled = !relativeItem || (frameRelativeItem && sizing[axis] !== 'relative'
           && !(frameRatio >= 0 && frameRatio <= 1))
         return <Fragment key={axis}>
-          <label className="labeled-select"><span>{uiMode === 'figma' ? (axis === 'width' ? 'W' : 'H') : tr(modeLabel)}</span>
+          <label className="labeled-select" data-axis={axis}><span>{uiMode === 'figma' ? (axis === 'width' ? 'W' : 'H') : tr(modeLabel)}</span>
             <select aria-label={tr(modeLabel)} value={sizing[axis]} onChange={e => {
               const mode = e.currentTarget.value as Sizing['width']
               if (mode === 'relative' && frameRelativeItem) useFrameRelativeSize(axis)

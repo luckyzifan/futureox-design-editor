@@ -20,7 +20,7 @@ function recorder(axis:0|1=0,lines=59,rollEvery=2) {
       draw(...args:number[]){event.draw=args},end(){event.ended=true}}
   }
   const prefix=Object.create(TexturePrefix.prototype) as TexturePrefix
-  Object.assign(prefix,{device:{createBindGroup(descriptor:any){return {u:descriptor.entries[0].resource.buffer.u}}},
+  Object.assign(prefix,{device:{createBindGroup(descriptor:any){return descriptor.entries[0].resource?.buffer?{u:descriptor.entries[0].resource.buffer.u}:{}}},
     uniform(u:Float32Array){if(created&&created%rollEvery===0)active=makeEncoder(++epoch);created++;uniforms.push(u.slice());return {buffer:{u:u.slice()},offset:0,size:1024}},
     sourceLayout:{},scratchGroup:{},scan:'scan',solve:'solve',solveRgb:'solveRgb',resolve:['resolve0','resolve1','resolve2','resolve3'],resolveRgb:'resolveRgb'})
   const texture=(width:number,height:number)=>({width,height,format:'rgba32float',createView:()=>({})}) as unknown as GPUTexture
@@ -150,4 +150,31 @@ test('a rejected channel zero resets old-band validity before mixed later channe
   f.store(0,1,0x40000000,true);f.store(0,2,0,false)
   expect(f.storage[1].y).toBe(2)
   expect([0,1,2].map(c=>f.read(0,c,[.5,.5],[1,0]))).toEqual([-2.5,2,-4.5])
+})
+
+test('alpha-only prefix resolve uses compute storage write when STORAGE_BINDING is present and falls back otherwise', () => {
+  const STORAGE_BIT = 8
+  vi.stubGlobal('GPUTextureUsage', { STORAGE_BINDING: STORAGE_BIT })
+  try {
+    const f = recorder(0, 59, 99)
+    Object.assign(f.prefix, { resolveAlpha: 'resolveAlpha', storageTargetLayout: {} })
+    const targetWithStorage = { width: 1032, height: 59, format: 'rgba32float', usage: STORAGE_BIT, createView: () => ({}) } as unknown as GPUTexture
+    const source = { width: 3484, height: 59, format: 'rgba32float', createView: () => ({}) } as unknown as GPUTexture
+    const kernel = { width: 1, height: 1, format: 'rgba32float', createView: () => ({}) } as unknown as GPUTexture
+    const rect = { x: 1213, y: 37, w: 1032, h: 59 }
+    const ok = f.prefix.encode(
+      () => ({
+        beginComputePass: (d: any) => { const ev: any = { kind: 'compute', d }; f.events.push(ev); return { setPipeline(p: any){ ev.pipeline = p }, setBindGroup(){}, dispatchWorkgroups(...a: number[]){ ev.dispatch = a }, end(){ ev.ended = true } } },
+        beginRenderPass: (d: any) => { const ev: any = { kind: 'render', d }; f.events.push(ev); return { setPipeline(p: any){ ev.pipeline = p }, setBindGroup(){}, setScissorRect(){}, draw(){}, end(){ ev.ended = true } } },
+      }) as unknown as GPUCommandEncoder,
+      targetWithStorage, [source, kernel, kernel], f.base, 1224.3035888671875, 'tent', rect, 8, 255, false, 0,
+    )
+    expect(ok).toBe(true)
+    const bands = Math.ceil(59 / prefixBandSize(3484))
+    expect(f.events.filter(e => e.kind === 'render')).toHaveLength(0)
+    expect(f.events.filter(e => e.pipeline === 'resolveAlpha')).toHaveLength(bands)
+    expect(f.prefix.lastComputePasses).toBe(bands * 3)
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

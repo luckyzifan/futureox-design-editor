@@ -38,6 +38,7 @@ async function filesUnder(directory, include) {
 }
 
 function parseLfs(text) {
+  text = text.replaceAll('\r\n', '\n')
   if (!text.startsWith('version https://git-lfs.github.com/spec/v1\n')) return null
   return {
     oid: text.match(/^oid sha256:([0-9a-f]{64})$/m)?.[1] ?? null,
@@ -51,7 +52,7 @@ async function nearestWithin(root, file, stop, names) {
   while (directory === limit || directory.startsWith(limit + path.sep)) {
     for (const name of names) {
       const candidate = path.join(directory, name)
-      if (await exists(candidate)) return path.relative(root, candidate)
+      if (await exists(candidate)) return path.relative(root, candidate).split(path.sep).join('/')
     }
     if (directory === limit) break
     directory = path.dirname(directory)
@@ -526,7 +527,7 @@ export async function evaluateGrant(grant, draft, root, parsed) {
   const listed = Array.isArray(provenance.images) ? provenance.images.find(item => item?.file === path.posix.basename(draft.path)) : null
   if (!listed || listed.sha256 !== draft.checkoutSha256) return { ok: false, reason: 'explicit grant file is not listed with this sha256 in provenance images' }
   const licenseText = await exists(path.join(root, 'LICENSE')) ? await readFile(path.join(root, 'LICENSE'), 'utf8') : ''
-  if (!licenseText.startsWith('MIT License\n') || !licenseText.includes(grant.copyright)) {
+  if (!/^MIT License\r?\n/.test(licenseText) || !licenseText.includes(grant.copyright)) {
     return { ok: false, reason: 'explicit grant copyright is not the copyright line in the root MIT LICENSE' }
   }
   if (Array.isArray(grant.filesMustMatch)) {

@@ -12,7 +12,7 @@ const pending = new WeakMap<object, WarmCanvas>()
 
 /** One idle preparation owner for a cold Home import. The import still owns
  * admission, and only its adopted document can take the warmed worker. */
-export function warmFigCanvas(owner: object, request: ImportRequest) {
+export function warmImportCanvas(owner: object, request: ImportRequest) {
   if (!canWarmDesktopCanvas() || request.signal.aborted || !request.isCurrent()) return
   pending.get(owner)?.retire()
   let client: KernelClient
@@ -48,7 +48,7 @@ export function warmFigCanvas(owner: object, request: ImportRequest) {
   }
 }
 
-export function takeWarmFigCanvas(owner: object | undefined, documentId: string) {
+export function takeWarmImportCanvas(owner: object | undefined, documentId: string) {
   if (!owner) return
   const warm = pending.get(owner)
   if (!warm || warm.documentId !== documentId || !warm.request.isLatest()) return

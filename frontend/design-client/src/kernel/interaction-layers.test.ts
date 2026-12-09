@@ -278,3 +278,41 @@ test('clipped parents with rounded corners decline rectangular sibling-interval 
   expect(planInteractionLayers(doc, doc.pages[0].id, [mid.id])?.layers.some(layer => layer.interval && layer.moving === mid.id)).toBe(true)
   expect(siblingIntervalClip(doc, doc.pages[0].id, mid.id)).toEqual({ x: 10, y: 20, width: 200, height: 150 })
 })
+
+test('clipped artboards with a children[0] full-frame opaque rect shape mask support sibling-interval dragging', () => {
+  const doc = blank(), frame = node('frame', 0, 0, 1920, 1080)
+  frame.clip = true
+  frame.radii = [0, 0, 0, 0]
+  frame.fills = []
+  const mask = node('rectangle', 0, 0, 1920, 1080)
+  mask.mask = true
+  mask.maskType = 'shape'
+  mask.fills = [{ ...mask.fills[0], color: 'color(srgb 0.035 0.078 0.137 / 1)', opacity: 1, visible: true }]
+  const bg = node('rectangle', 0, 0, 1920, 1080)
+  const card = node('group', 200, 300, 400, 200)
+  const cardRect = node('rectangle', 0, 0, 400, 200)
+  card.children = [cardRect.id]
+  const badge = node('rectangle', 500, 320, 80, 40)
+  frame.children = [mask.id, bg.id, card.id, badge.id]
+  for (const item of [frame, mask, bg, card, cardRect, badge]) doc.nodes[item.id] = item
+  doc.pages[0].children = [frame.id]
+
+  const plan = planInteractionLayers(doc, doc.pages[0].id, [card.id])
+  expect(plan).not.toBeNull()
+  expect(plan!.layers.map(layer => layer.moving ?? layer.roots[0])).toEqual([mask.id, card.id, badge.id])
+  expect(plan!.layers[0].interval).toMatchObject({ parent: frame.id, start: 0, end: 2, clipChildren: true })
+  expect(plan!.layers[1].interval).toMatchObject({ parent: frame.id, start: 2, end: 3, clipChildren: false })
+  expect(plan!.layers[1].clip).toEqual({ x: 0, y: 0, width: 1920, height: 1080 })
+  expect(plan!.layers[2].interval).toMatchObject({ parent: frame.id, start: 3, end: 4, clipChildren: true })
+
+  // Selecting the mask itself, shrinking it, making it translucent, or unclipping the frame must fail closed.
+  expect(planInteractionLayers(doc, doc.pages[0].id, [mask.id])).toBeNull()
+  mask.width = 960
+  expect(planInteractionLayers(doc, doc.pages[0].id, [card.id])).toBeNull()
+  mask.width = 1920
+  mask.opacity = 0.5
+  expect(planInteractionLayers(doc, doc.pages[0].id, [card.id])).toBeNull()
+  mask.opacity = 1
+  frame.clip = false
+  expect(planInteractionLayers(doc, doc.pages[0].id, [card.id])).toBeNull()
+})
