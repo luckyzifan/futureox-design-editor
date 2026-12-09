@@ -311,7 +311,9 @@ impl FontCache {
     /// observed. Best-effort and bounded: an oversized or unwritable cache is
     /// skipped, never partially written over the previous one.
     fn store(&self, entries: &HashMap<String, CachedFile>) {
-        if entries.len() > FONT_CACHE_MAX_ENTRIES {
+        if entries.len() > FONT_CACHE_MAX_ENTRIES
+            || entries.keys().any(|key| key.is_empty() || key.len() > 4096)
+        {
             return;
         }
         let Ok(mut state) = self.state.lock() else {
@@ -647,8 +649,7 @@ fn system_registry_source() -> Option<RegistrySource> {
 }
 
 /// Windows paths compare case-insensitively, so a registry file and the same
-/// scanned file must collapse onto one key.
-#[cfg(any(target_os = "windows", test))]
+/// scanned file must collapse onto one key. Also the persistent cache key.
 fn font_file_key(path: &Path) -> String {
     let text = path.to_string_lossy();
     if cfg!(windows) {
