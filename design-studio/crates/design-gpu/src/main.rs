@@ -4,7 +4,7 @@ use base64::Engine as _;
 mod serve_protocol;
 use serve_protocol::{Correlation, Protocol, Reply};
 use futureox_design_gpu::{
-    Backends, DesktopAdmission, DesktopPrepare, NativeGpu, TileCache, TiledFrameHost, encode_png,
+    Backends, NativeGpu, TileCache, TiledFrameHost, encode_png,
 };
 use futureox_design_gpu::frame_shm::FrameShm;
 use futureox_design_kernel::tiled_renderer::RenderFeatureFlags;
@@ -75,6 +75,7 @@ fn args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             );
             println!("--cpu-tiled selects CPU before device initialization and requires --backend auto or cpu.");
             println!("--frame-shm <path> (opt-in, frb1 only) carries frame pixels through one host-preallocated 48 MiB file instead of stdout: the frame is written at offset 0 (visible through the OS file cache, no fsync), then stdout carries only FRS1 + metadata length + pixel length + metadata. Controls keep the FRB1 wire. The bridge is serial (one pending request), so a single slot suffices.");
+            println!("FUTUREOX_SERVE_PAN_REUSE is a host-owned launch switch (never request- or document-derived): absent or a true token enables integer-pan frame reuse in serve mode, an explicit false token (0/false/off/no) restores the full-frame path, and any other value fails closed to it.");
             std::process::exit(0);
         }
         if key == "--compare-cpu" {
@@ -251,6 +252,23 @@ mod cli_tests {
         // The default serve path carries no slot.
         assert!(args(["--serve", "--serve-protocol", "frb1"].into_iter().map(str::to_owned)).unwrap().frame_shm.is_none());
     }
+
+    #[test]
+    fn serve_pan_reuse_switch_is_host_owned_and_fails_closed() {
+        use super::pan_reuse_from;
+        // Absent keeps the byte-gated default lane.
+        assert!(pan_reuse_from(None));
+        for enabled in ["1", "true", "on", "yes", " TRUE ", "On"] {
+            assert!(pan_reuse_from(Some(enabled)), "{enabled}");
+        }
+        for disabled in ["0", "false", "off", "no", " OFF ", ""] {
+            assert!(!pan_reuse_from(Some(disabled)), "{disabled}");
+        }
+        // Unrecognised values never enable reuse (no wildcard).
+        for other in ["2", "arbitrary", "default", "on,1", "*"] {
+            assert!(!pan_reuse_from(Some(other)), "{other}");
+        }
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -412,6 +430,34 @@ async fn run() -> Result<(), String> {
 #[cfg(windows)]
 const GPU_INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// Host-owned serve pan-reuse switch (`FUTUREOX_SERVE_PAN_REUSE`).
+///
+/// Execution policy is host-owned (AGENTS.md): only the launching environment
+/// decides this, never a render request or document field. Reuse is enabled by
+/// default because the integer-pan lane is gated on byte parity against a
+/// fresh full render at the same camera; an explicit false token disables it,
+/// and any other unrecognised value fails closed to the full-frame path. There
+/// is no wildcard and the value is read once at startup.
+fn pan_reuse_from(raw: Option<&str>) -> bool {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("0" | "false" | "off" | "no") => false,
+        Some("1" | "true" | "on" | "yes") => true,
+        // Absent keeps the verified default lane.
+        None => true,
+        // Empty or ambiguous values keep the old full-frame path.
+        Some(_) => false,
+    }
+}
+
+fn serve_pan_reuse() -> bool {
+    match std::env::var("FUTUREOX_SERVE_PAN_REUSE") {
+        Ok(raw) => pan_reuse_from(Some(&raw)),
+        Err(std::env::VarError::NotPresent) => pan_reuse_from(None),
+        // A non-Unicode value cannot be validated: stay on the old path.
+        Err(std::env::VarError::NotUnicode(_)) => false,
+    }
+}
+
 #[cfg(windows)]
 fn acquire_gpu(backends: Backends, fallback: bool) -> Result<Option<NativeGpu>, String> {
     if backends.is_empty() {
@@ -483,6 +529,8 @@ async fn serve(a: Args) -> Result<(), String> {
     // debugging counters the bridge protocol was shaped around.
     let cpu_tiled = a.cpu_tiled || gpu.is_none();
     let allow_gpu_recreate = !backends.is_empty() && !cpu_tiled;
+    // Host-owned: read once at startup, never per request.
+    let pan_reuse = serve_pan_reuse();
     // A single bounded blocking task owns the engine, the device and the
     // protocol loop, exactly like the batch mode's worker.
     let rt_handle = tokio::runtime::Handle::current();
@@ -496,6 +544,7 @@ async fn serve(a: Args) -> Result<(), String> {
             backends,
             allow_gpu_recreate,
             rt_handle,
+            pan_reuse,
         )
     })
     .await
@@ -555,6 +604,7 @@ fn serve_loop(
     backends: wgpu::Backends,
     allow_gpu_recreate: bool,
     rt_handle: tokio::runtime::Handle,
+    pan_reuse: bool,
 ) -> Result<(), String> {
     use std::io::{BufRead, Read, Write};
     let mut backend = gpu.as_ref().map(|g| g.description().backend.clone());
@@ -635,6 +685,7 @@ fn serve_loop(
                         &mut native_tiles,
                         &mut frames,
                         &mut total_render_ms,
+                        pan_reuse,
                     );
                     match first {
                         Ok(reply) => Ok(reply),
@@ -657,6 +708,7 @@ fn serve_loop(
                                     &mut native_tiles,
                                     &mut frames,
                                     &mut total_render_ms,
+                                    pan_reuse,
                                 ),
                                 Ok(false) => Err(err),
                                 Err(recovery_err) => Err(recovery_err),
@@ -748,6 +800,7 @@ fn serve_frame(
     native_tiles: &mut NativeServeTiles,
     frames: &mut usize,
     total_render_ms: &mut f64,
+    pan_reuse: bool,
 ) -> Result<Reply, String> {
     let engine = engine.ok_or("Frame requested before a document was loaded")?;
     let options_value = message
@@ -771,53 +824,23 @@ fn serve_frame(
     let frame = if let Some(host) = host.as_deref_mut() {
         host.render(engine, &options, damage.as_deref())?
     } else if let Some(gpu) = gpu {
-        let frame = match native_tiles.cache.prepare_desktop_draw(engine, &options)? {
-            // Identical static direct viewport: the prepared scene from the
-            // previous serve is replayed, so this call does not compile.
-            DesktopPrepare::Replay(frame) => {
-                let tiled = &native_tiles.cache.stats;
-                native_tiles.tiles_rasterised += tiled.tiles_rendered;
-                native_tiles.tiles_cached += tiled.tiles_cached;
-                native_tiles.unchanged_frames += usize::from(tiled.tiles_rendered == 0);
-                frame
-            }
-            DesktopPrepare::Miss { scene, admission } => {
-                let (frame, from_tiles) = if admission == DesktopAdmission::Partition {
-                    // Partitioned composition replaces cached tile bytes.
-                    // Drop the previous identity first so a failed rebuild
-                    // cannot replay another camera.
-                    native_tiles.cache.invalidate_desktop_retention();
-                    if let Ok(Some(frame)) =
-                        native_tiles.cache.render_oversized_scene(gpu, engine, &options, &scene)
-                    {
-                        (frame, true)
-                    } else {
-                        // An unsupported partition still receives the ordinary
-                        // native admission error.
-                        (gpu.render(&scene)?, false)
-                    }
-                } else {
-                    (gpu.render(&scene)?, false)
-                };
-                // The scene above was already compiled. Retain that presented
-                // frame unless admission rejected a resampled crop.
-                native_tiles
-                    .cache
-                    .finish_desktop_draw(engine, &options, admission, &frame);
-                if from_tiles {
-                    let tiled = &native_tiles.cache.stats;
-                    native_tiles.tiles_rasterised += tiled.tiles_rendered;
-                    native_tiles.tiles_cached += tiled.tiles_cached;
-                    native_tiles.unchanged_frames += usize::from(tiled.tiles_rendered == 0);
-                } else {
-                    native_tiles.full_frames += 1;
-                }
-                frame
-            }
-        };
+        // Reuse lanes first (identical camera, then whole-pixel pan), then the
+        // ordinary prepared draw. Partitioned admissions keep today's exact
+        // ordering inside the cache. `damage` is intentionally not consulted.
+        let served = native_tiles
+            .cache
+            .draw_desktop(gpu, engine, &options, damage.as_deref(), pan_reuse)?;
+        if served.from_tiles {
+            let tiled = &native_tiles.cache.stats;
+            native_tiles.tiles_rasterised += tiled.tiles_rendered;
+            native_tiles.tiles_cached += tiled.tiles_cached;
+            native_tiles.unchanged_frames += usize::from(tiled.tiles_rendered == 0);
+        } else {
+            native_tiles.full_frames += 1;
+        }
         desktop_scene_compiles = Some(native_tiles.cache.stats.scene_compiles);
         desktop_scene_reuses = Some(native_tiles.cache.stats.scene_reuses);
-        frame
+        served.frame
     } else {
         let started = Instant::now();
         let rgba = engine.render(&options)?;
