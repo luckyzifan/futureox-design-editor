@@ -48,6 +48,14 @@ const hdrDisplayArguments = process.argv.filter(value => value === '--desktop-hd
 if (hdrDisplayArguments.length > 1 || (hdrDisplayArguments.length === 1 && hdrDisplayArguments[0] !== '--desktop-hdr-display'))
   throw new TypeError('--desktop-hdr-display must occur at most once without a value')
 const hdrDisplay = hdrDisplayArguments.length === 1
+// Host-owned 8-bit display dither launch bit. Same shape as the HDR bit: only
+// the exact bare switch enables it, and any value form or duplicate fails closed
+// before a bridge is exposed. Absent means off, so the render policy keeps its
+// existing key set for every default launch.
+const displayDitherArguments = process.argv.filter(value => value === '--desktop-display-dither' || value.startsWith('--desktop-display-dither='))
+if (displayDitherArguments.length > 1 || (displayDitherArguments.length === 1 && displayDitherArguments[0] !== '--desktop-display-dither'))
+  throw new TypeError('--desktop-display-dither must occur at most once without a value')
+const displayDither = displayDitherArguments.length === 1
 // Host-reported primary display capability. Advisory and fail-closed: malformed
 // entries are dropped so the renderer keeps its CSS media-query behavior, and
 // Host reported values are normalized again by the renderer, so a bad argument
@@ -273,6 +281,9 @@ contextBridge.exposeInMainWorld(
       // Default off. The renderer pins this once; documents and render
       // requests cannot override it.
       hdrDisplay,
+      // Presentation-only launch bit, default off. Only the canvas present is
+      // allowed to dither; texture passes (exports/readbacks) stay exact.
+      ...(displayDither ? { displayDither: true } : {}),
       ...(Object.keys(displayCapability).length ? { display: displayCapability } : {}),
       ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),
     }),

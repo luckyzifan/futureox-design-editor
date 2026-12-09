@@ -39,6 +39,8 @@ import { emptyManagedComposeScene } from './empty-scene-compose'
 import { TexturePrefix, PREFIX_SCRATCH_BYTES } from './texture-prefix'
 import { ByteTentPrefix, type ByteTentPrefixLease, planByteTentPrefix, type ByteTentOptions } from './byte-tent-prefix'
 import { prefixModule } from './prefix-module'
+import { bridgeDisplayCapability, type HostDisplayColorSpace } from '../host-display-policy'
+import { displayPresentationPlan, displaySurfaceColorSpace, displaySurfaceOutcome } from '../display-presentation-plan'
 import { POLICY1_BOX_PREFIX_MIN_RADIUS, PREFIX_MIN_RADIUS } from './prefix-band'
 import { certifyPrefixRationalBound, prefixRationalBoundBits, type PrefixRationalBoundCertificate } from './prefix-preflight'
 import {certifyWidePrefix,certifyLargeWidePrefix,certifyShadowWidePrefix,widePrefixBoundBits,type WidePrefixCertificate} from './prefix-wide-bound'
@@ -311,9 +313,13 @@ export class WebGpuDriver implements Driver {
   get gradientPhaseFields(){return this.managed && !this.hdr && import.meta.env.VITE_DESIGN_GRADIENT_PHASE_FIELDS !== '0'}
   private presenter?: ResidentPresenter
   private presentationDevice?:GPUDevice
+  /** 1 when the browser refused the requested canvas tag and this surface was
+   * re-configured with sRGB. Diagnostic scalar only; never document content. */
+  private surfaceFallback = 0
   private lifecycleFields() {
     const counters = this.presenter?.diagnosticFields()
-    return { ...counters, ...deviceDiagnosticFields(this), deviceCounterMask: counters?.deviceCounterMask ?? 0 }
+    return { ...counters, ...deviceDiagnosticFields(this), deviceCounterMask: counters?.deviceCounterMask ?? 0,
+      displaySurfaceFallback: this.surfaceFallback }
   }
   attachPresenter(canvas: OffscreenCanvas, report: (stats: Record<string, unknown>) => void, atomic=false) {
     if(this.presenter)this.presenter.attachCanvas(canvas,atomic)
@@ -923,13 +929,32 @@ private queuedNativeInteractionPresentation = false
     this.context = this.canvas.getContext('webgpu')!
     if (!this.context) throw new Error('WebGPU Canvas 不可用')
     this.format = this.linearLight && this.hdr ? 'rgba16float' : navigator.gpu.getPreferredCanvasFormat()
-    this.context.configure({
-      device: this.device,
-      format: this.format,
-      alphaMode: 'premultiplied',
-      colorSpace: 'srgb',
-      toneMapping: { mode: this.hdr ? 'extended' : 'standard' },
-    })
+    // Pinned once for this canvas, never re-derived per frame. This surface's
+    // fragment shaders always encode sRGB primaries (display-p3 working values
+    // are folded back in `p3WorkingToLinearSrgb`), so the tag stays sRGB even on
+    // a wide-gamut host. The float `ColorPresenter` is the only surface that
+    // encodes into the presentation space and is tagged with it.
+    const presentation = displayPresentationPlan(bridgeDisplayCapability(), this.hdr)
+    const surfaceSpace = displaySurfaceColorSpace('srgb-encoded', presentation)
+    const configureSurface = (colorSpace: HostDisplayColorSpace) => {
+      this.context.configure({
+        device: this.device,
+        format: this.format,
+        alphaMode: 'premultiplied',
+        colorSpace,
+        toneMapping: { mode: this.hdr ? 'extended' : 'standard' },
+      })
+      return typeof this.context.getConfiguration === 'function'
+        ? this.context.getConfiguration()?.colorSpace
+        : undefined
+    }
+    let retained: unknown, surfaceRejected = false
+    try { retained = configureSurface(surfaceSpace) } catch { surfaceRejected = true }
+    const surfaceOutcome = displaySurfaceOutcome({ requested: surfaceSpace, retained, rejected: surfaceRejected })
+    // Fail closed with the structured reason instead of presenting the wrong
+    // primaries: a browser that refuses the tag is re-configured with sRGB.
+    if (surfaceOutcome.fallback) configureSurface(surfaceOutcome.space)
+    this.surfaceFallback = surfaceOutcome.fallback ? 1 : 0
     this.hdr = this.hdr && this.context.getConfiguration()?.toneMapping?.mode === 'extended'
     const paintEntryPoint = managedBackgroundEntryPoint(this.managed, this.displayMath, import.meta.env.VITE_DESIGN_MANAGED_MODE12_ENTRY)
     const compositorCode =
