@@ -2,13 +2,15 @@ import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { lstat, realpath } from 'node:fs/promises'
 import { constants } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
+import { spawnPlan } from './lib/resolve-tool.mjs'
 import { createTestScratch, detachedTestProcess, stopTestTree } from './lib/test-scratch.mjs'
 
 const usage = 'Usage: node scripts/run-test.mjs [--worktree=<name>=<revision>]... -- <command> [args...]'
 const git = promisify(execFile)
 const args = process.argv.slice(2)
+const worktreeKey = value => (process.platform === 'win32' ? resolve(value).toLowerCase() : value)
 
 async function run() {
   if (args.length === 1 && args[0] === '--help') {
@@ -52,9 +54,12 @@ async function run() {
     }
     if (!cancelled) {
       const [command, ...commandArgs] = args.slice(separator + 1)
-      child = spawn(command, commandArgs, {
-        cwd: checkouts[0] ?? caller, env: scratch.environment(),
+      const env = scratch.environment()
+      const plan = spawnPlan(command, commandArgs, { env })
+      child = spawn(plan.command, plan.args, {
+        cwd: checkouts[0] ?? caller, env, shell: false,
         stdio: 'inherit', detached: detachedTestProcess,
+        ...(plan.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       })
       const [code, signal] = await once(child, 'exit')
       status = code ?? (128 + (constants.signals[signal] ?? 0))
@@ -69,10 +74,11 @@ async function run() {
         const exists = await scratch.assertOwned()
         if (checkouts.length) {
           const { stdout } = await inRepo('worktree', 'list', '--porcelain', '-z')
+          // Git for Windows emits forward-slash worktree paths; normalize before matching.
           const registered = new Set(stdout.split('\0').filter(line => line.startsWith('worktree '))
-            .map(line => line.slice('worktree '.length)))
+            .map(line => worktreeKey(line.slice('worktree '.length))))
           for (const directory of checkouts.reverse()) {
-            if (!registered.has(directory)) continue
+            if (!registered.has(worktreeKey(directory))) continue
             if (exists) {
               const item = await lstat(directory).catch(error => {
                 if (error.code !== 'ENOENT') throw error

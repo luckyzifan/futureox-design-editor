@@ -57,6 +57,7 @@ fn same_non_paint_fields(old: &Node, next: &Node, check_paint_fields: bool) -> b
         layout_grids,
         prototype_overflow,
         fixed_to_viewport,
+        sticky_scroll,
         export_settings,
         arc,
         corner_radius,
@@ -131,6 +132,7 @@ fn same_non_paint_fields(old: &Node, next: &Node, check_paint_fields: bool) -> b
         && *layout_grids == next.layout_grids
         && *prototype_overflow == next.prototype_overflow
         && *fixed_to_viewport == next.fixed_to_viewport
+        && *sticky_scroll == next.sticky_scroll
         && *export_settings == next.export_settings
         && *arc == next.arc
         && *corner_radius == next.corner_radius

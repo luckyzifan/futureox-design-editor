@@ -8,7 +8,7 @@ import type { DesignDocument } from '../model'
 import type { KernelOptions } from './client'
 import type { BackendPreference } from './gpu/types'
 import type { PresentedFrame } from './Surface'
-import { presentationMatches } from './presentation'
+import { presentationMatches, rasterCanvasCssSize } from './presentation'
 import { allowIncompletePanPreview, suppressCameraPreviewForZoom, type PanPreviewBacking } from './pan-preview'
 
 export function TileCompositeSurface({ items, view, width, height, dpr, onReady, onGone, onError, onFailure, ariaLabel = 'GPU 合成画布',
@@ -134,5 +134,5 @@ export function TileCompositeSurface({ items, view, width, height, dpr, onReady,
   }, [items, view, width, height, dpr, interaction, pageId, rasterProfile, backend, settledDocument])
   return <canvas ref={canvas} className="kernel-compositor" data-compositor="webgl2"
     aria-label={ariaLabel} data-frame-visible="true"
-    style={{ position: 'absolute', left: 0, top: 0, width, height, pointerEvents: 'none' }}/>
+    style={{ position: 'absolute', left: 0, top: 0, ...rasterCanvasCssSize(width, height, dpr), pointerEvents: 'none' }}/>
 }

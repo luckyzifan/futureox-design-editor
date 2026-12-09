@@ -38,7 +38,6 @@
   .selection-size-pill { fill: #595bff; }
   .editor-header .sketch-workspace-switch, .editor-header .header-right {
     display: flex;
-    gap: 2px;
     align-items: center;
     width: 100%;
     min-width: 0;
@@ -51,6 +50,8 @@
     border-radius: 0;
     box-shadow: none;
   }
+  .editor-header .sketch-workspace-switch { gap: 2px; }
+  .editor-header .header-right { gap: 6px; }
   .editor-header .sketch-workspace-switch {
     grid-column: 1;
     padding-left: var(--sketch-controls-inset);
@@ -102,13 +103,16 @@
   .editor-header .header-right { grid-column: 4; }
   .sketch-prototype-actions { display: flex; margin-right: auto; flex: none; background: #f8f8f9; box-shadow: none; -webkit-app-region: no-drag; }
   .sketch-prototype-actions > button:hover:enabled { background: #eeeef1; }
-  .editor-header .header-right .locale-switch select { width: auto; min-width: 58px; font-size: 11px; padding: 0 4px; line-height: normal; background: transparent; border: 0; }
+  .editor-header .header-right .locale-switch select {
+    field-sizing: content; width: auto; min-width: 0; max-width: none; font-size: 11px;
+    padding: 0 2px 0 4px; line-height: normal; background: transparent; border: 0;
+  }
   .editor-header .header-right :is(.design-agent-toggle, .app-settings-button, .workspace-export, .workspace-actions > summary) {
     display: inline-grid; place-items: center; min-width: 0; width: 26px; height: 30px; padding: 0; border-radius: 15px; flex: none;
   }
   .editor-header .header-right :is(.design-agent-toggle span, .app-settings-button span, .workspace-export span, .workspace-export > svg:last-child, .avatar) { display: none; }
   .editor-header .header-right .primary.workspace-export { color: #4d4d50; background: #f7f7f9; border: 0; box-shadow: none; }
-  .editor-header .header-right .header-export-icon { display: block; }
+  .editor-header .header-right .header-export-icon { display: block; margin-inline: 0; }
   .workspace-actions-menu > input { width: 100%; padding: 6px 8px; font-weight: 600; }
   .editor-header .header-right .workspace-actions-menu .save-status { max-width: none; }
   .editor-header .header-right .workspace-actions-menu .save-status-label { display: inline; }
@@ -233,9 +237,17 @@
   .sketch-sizing-modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding-right: 68px; }
   .sketch-sizing-modes:not(:has(+ .figma-minmax-disclosure:not([open]) + .sketch-more-constraints)) { padding-right: 34px; }
   .sketch-sizing-modes:has(.number-field) { padding-right: 0; }
-  .sketch-sizing-modes label.labeled-select { display: block; margin: 0; }
-  .sketch-sizing-modes .labeled-select > span { display: none; }
-  .inspector .sketch-sizing-modes label.labeled-select select { width: 100%; min-width: 0; padding: 0 3px; font-size: 10.5px; line-height: normal; }
+  .sketch-sizing-modes label.labeled-select { display: flex; align-items: center; gap: 4px; margin: 0; }
+  .sketch-sizing-modes .labeled-select > span {
+    display: grid; place-items: center; flex: none; width: 12px; height: 14px; font-size: 0; color: var(--workspace-muted);
+  }
+  .sketch-sizing-modes .labeled-select[data-axis="width"] > span::before {
+    content: ""; width: 10px; height: 6px; border: 1.5px solid currentColor; border-radius: 1.5px;
+  }
+  .sketch-sizing-modes .labeled-select[data-axis="height"] > span::before {
+    content: ""; width: 6px; height: 10px; border: 1.5px solid currentColor; border-radius: 1.5px;
+  }
+  .inspector .sketch-sizing-modes label.labeled-select select { flex: 1; width: auto; min-width: 0; padding: 0 3px; font-size: 10.5px; line-height: normal; }
   .layout-panel details.layout-options { margin-block: 5px; color: var(--workspace-muted); }
   .sketch-layer-style { position: relative; }
   .sketch-layer-style > label { font-size: 0; gap: 0; }
@@ -272,7 +284,8 @@
       grid-template-columns: auto minmax(48px, 1fr) auto auto;
       overflow-x: auto;
     }
-    .editor-header .header-right, .editor-header .sketch-workspace-switch { gap: 0; background: transparent; }
+    .editor-header .sketch-workspace-switch { gap: 0; background: transparent; }
+    .editor-header .header-right { gap: 6px; background: transparent; }
     .editor-header .header-right { padding-inline: 3px; }
     .sketch-window-tools .tool-group.sketch-object-style { display: none; }
     .editor-header .header-right .workspace-actions-menu { position: fixed; top: 52px; right: 6px; }
@@ -295,8 +308,12 @@
   .sketch-document-field .color-input { display: flex; align-items: center; gap: 4px; flex: none; }
   .sketch-document-field .color-input > button { width: 17px; }
   .sketch-canvas-switch input:focus-visible { outline: 2px solid var(--workspace-accent); }
-  .color-input input[type=color] { flex: 0 0 21px; width: 21px; height: 21px; padding: 0; border: 1px solid #d7d7d7; overflow: hidden; border-radius: 50%; }
-  input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
+  .color-input input[type=color] {
+    appearance: none; -webkit-appearance: none; flex: 0 0 21px; width: 21px; height: 21px; padding: 0;
+    border: 1px solid #d7d7d7; overflow: hidden; border-radius: 50%; background: transparent;
+  }
+  input[type=color]::-webkit-color-swatch-wrapper { padding: 0; border: 0; border-radius: 50%; }
+  input[type=color]::-webkit-color-swatch { border: 0; border-radius: 50%; }
   .color-input input.color-readout { flex: 0 0 65px; width: 65px; min-width: 0; height: 25px; padding: 0 4px; border: 0; background: var(--workspace-field); border-radius: 8px; font-size: 11px; }
 }
 
@@ -461,8 +478,12 @@
   .selection-color-row {
     gap: 6px;
     .color-input { display: flex; flex: 1; min-width: 0; align-items: center; gap: 4px; }
-    input[type=color] { flex: 0 0 21px; height: 21px; padding: 0; overflow: hidden; border-radius: 50%; }
-    input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
+    input[type=color] {
+      appearance: none; -webkit-appearance: none; flex: 0 0 21px; height: 21px; padding: 0;
+      overflow: hidden; border-radius: 50%; background: transparent;
+    }
+    input[type=color]::-webkit-color-swatch-wrapper { padding: 0; border: 0; border-radius: 50%; }
+    input[type=color]::-webkit-color-swatch { border: 0; border-radius: 50%; }
     input.color-readout { flex: 1; width: 0; min-width: 76px; height: 25px; padding: 0 5px;
       background-color: var(--workspace-field); font-size: 11px; letter-spacing: normal; }
     .selection-color-count { min-width: 15px; max-width: 46px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -524,8 +545,8 @@
   .settings-card button:not(.primary), .settings-footer button:not(.primary) { background-color: var(--workspace-hover); }
 }
 
-/* Keep the resting artwork unobstructed. Progress and failures stay visible. */
-.editor-shell[data-ui-mode=sketch] .canvas-workspace:has([data-detail-ready=true]) .kernel-status:not(.error) {
+/* Keep the canvas unobstructed like Sketch & Figma mode. Errors and explicit --core-cpu-only status remain visible. */
+.editor-shell[data-ui-mode=sketch]:not([data-cpu-only="true"]) .canvas-workspace .kernel-status:not(.error) {
   opacity: 0;
   pointer-events: none !important;
 }
@@ -640,4 +661,43 @@
     color: var(--workspace-muted); position: absolute; left: 9px; top: 50%;
     transform: translateY(-50%); pointer-events: none;
   }
+}
+
+/* Shadow numbers stay inside the 25px capsule. The shared effect grid stacks
+   the label above the input, and the Sketch row height clips that second row.
+   One row per field keeps the full label beside the value in a 240px inspector. */
+.editor-shell[data-ui-mode="sketch"] .properties-content .effect-fields {
+  grid-template-columns: minmax(0, 1fr);
+}
+.editor-shell[data-ui-mode="sketch"] .properties-content .effect-fields .number-field {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  height: var(--sketch-row, 25px);
+  overflow: hidden;
+  padding-inline: 6px;
+  gap: 4px;
+}
+.editor-shell[data-ui-mode="sketch"] .properties-content .effect-fields .number-scrub {
+  grid-column: auto;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.editor-shell[data-ui-mode="sketch"] .properties-content .effect-fields .number-field input {
+  width: 4.5em;
+  height: 18px;
+  min-width: 0;
+  flex: 0 0 4.5em;
+  padding-block: 0;
+  line-height: 18px;
+  text-align: right;
+}
+.editor-shell[data-ui-mode="sketch"] .properties-content .effect-fields .number-unit {
+  flex: none;
+  max-width: none;
+  margin-right: 0;
 }

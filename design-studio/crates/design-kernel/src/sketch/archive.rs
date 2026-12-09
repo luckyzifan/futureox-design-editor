@@ -69,6 +69,13 @@ pub(crate) fn safe_path(path: &str) -> bool {
             .all(|p| !p.is_empty() && p != "." && p != "..")
 }
 
+fn has_zip64_trailer(bytes: &[u8]) -> bool {
+    let window_start = bytes.len().saturating_sub(22 + 20 + u16::MAX as usize);
+    let tail = &bytes[window_start..];
+    tail.windows(4)
+        .any(|sig| sig == b"PK\x06\x06" || sig == b"PK\x06\x07")
+}
+
 // zip 2.x indexes files by decoded name, hiding duplicate central records.
 // Count the bounded ZIP32 records before trusting that deduplicated index.
 fn central_record_count(bytes: &[u8], start: u64) -> Result<usize> {
@@ -90,6 +97,13 @@ fn central_record_count(bytes: &[u8], start: u64) -> Result<usize> {
             return Err(Error::Limit("archive entries"));
         }
     }
+    if bytes.get(at..at.saturating_add(4)) == Some(b"PK\x06\x06")
+        || bytes.get(at..at.saturating_add(4)) == Some(b"PK\x06\x07")
+    {
+        return Err(Error::Unsupported(
+            "ZIP64 Sketch archives are not supported (ZIP32 required)".into(),
+        ));
+    }
     if bytes.get(at..at.saturating_add(4)) != Some(b"PK\x05\x06") {
         return Err(Error::Unsupported(
             "non-ZIP32 or unsupported central directory trailer".into(),
@@ -102,6 +116,11 @@ pub(crate) fn read(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
     check_input_len(bytes.len())?;
     if crate::sketch::legacy_sqlite::is_sqlite_header(bytes) {
         return crate::sketch::legacy_sqlite::read_sqlite_sketch(bytes);
+    }
+    if has_zip64_trailer(bytes) {
+        return Err(Error::Unsupported(
+            "ZIP64 Sketch archives are not supported (ZIP32 required)".into(),
+        ));
     }
     let mut zip =
         zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| Error::Archive(e.to_string()))?;
@@ -167,10 +186,13 @@ pub(crate) fn write(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
     }
     let mut total = 0u64;
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    // Stored entries avoid producing an archive our expansion-ratio gate rejects.
-    // Native payload bytes are preserved; ZIP compression/layout is not identity.
-    let options =
+    // Deflate JSON entries while keeping already-compressed binary media Stored,
+    // so a valid <64 MiB archive never balloons past the save ceiling on resave.
+    // Guard against exceeding our own MAX_RATIO zip-bomb gate on synthetic JSON.
+    let stored =
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let deflated = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
     for (name, data) in files {
         if !safe_path(name) {
             return Err(Error::Invalid("unsafe archive path".into()));
@@ -182,8 +204,12 @@ pub(crate) fn write(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
         if total > max_total_bytes() {
             return Err(Error::Limit("total bytes"));
         }
+        let use_deflate = name.ends_with(".json") && data.len() > RATIO_FLOOR as usize && {
+            let probe = miniz_oxide::deflate::compress_to_vec(data, 6);
+            (data.len() as u64) <= (probe.len().max(1) as u64).saturating_mul(MAX_RATIO - 20)
+        };
         writer
-            .start_file(name, options)
+            .start_file(name, if use_deflate { deflated } else { stored })
             .map_err(|e| Error::Archive(e.to_string()))?;
         writer
             .write_all(data)

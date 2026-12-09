@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import {
   DEFAULT_NATIVE_RENDER_TIMEOUT_MS, GPU_PREFERENCES, MAX_GPU_COLD_START_FALLBACK_MS, MAX_NATIVE_RENDER_TIMEOUT_MS,
-  MIN_NATIVE_RENDER_TIMEOUT_MS, gpuPreferenceSwitches, parseGpuColdStartFallbackMs, parseGpuPreference,
-  parseNativeRenderTimeoutMs, selectGpuColdStartFallbackMs, selectGpuPreference, selectNativeRenderTimeoutMs,
+  MIN_NATIVE_RENDER_TIMEOUT_MS, applyWindowsShaderCacheFeatures, gpuPreferenceSwitches, parseGpuColdStartFallbackMs, parseGpuPreference,
+  parseNativeRenderTimeoutMs, selectGpuColdStartFallbackMs, selectGpuColdStartPrograms, selectGpuColdStartReference,
+  selectGpuPreference, selectNativeRenderTimeoutMs,
 } from '../src/gpu-preference.mjs'
 
 test('unconfigured and explicit auto keep the Chromium adapter choice on every platform', () => {
@@ -35,6 +36,40 @@ test('only the named preference reaches the Chromium command line', () => {
   assert.deepEqual(gpuPreferenceSwitches(undefined), [])
 })
 
+test('the larger program cache is opt-in for Windows GPU launches', () => {
+  const commandLine = {
+    getSwitchValue() { assert.fail('Inactive configurations must leave Chromium switches untouched') },
+    appendSwitch() { assert.fail('Inactive configurations must leave Chromium switches untouched') },
+  }
+  for (const platform of ['darwin', 'linux']) {
+    applyWindowsShaderCacheFeatures(commandLine, 'on', { platform, cpuOnly: false })
+  }
+  applyWindowsShaderCacheFeatures(commandLine, 'on', { platform: 'win32', cpuOnly: true })
+  for (const value of [undefined, 'auto', 'off']) {
+    applyWindowsShaderCacheFeatures(commandLine, value, { platform: 'win32', cpuOnly: false })
+  }
+  assert.throws(
+    () => applyWindowsShaderCacheFeatures(commandLine, 'true', { platform: 'win32', cpuOnly: false }),
+    /CORE_GPU_SHADER_CACHE_LIMITS/,
+  )
+})
+
+test('an opted-in Windows launch retains existing features and respects explicit disabling', () => {
+  const options = { platform: 'win32', cpuOnly: false }
+  const switches = new Map([['enable-features', 'First<Trial,Second:level/2']])
+  const commandLine = {
+    getSwitchValue: name => switches.get(name) ?? '',
+    appendSwitch: (name, value) => switches.set(name, value),
+  }
+  applyWindowsShaderCacheFeatures(commandLine, 'on', options)
+  applyWindowsShaderCacheFeatures(commandLine, 'on', options)
+  assert.equal(switches.get('enable-features'), 'First<Trial,Second:level/2,AggressiveShaderCacheLimits')
+  switches.set('enable-features', 'First<Trial')
+  switches.set('disable-features', 'Other,AggressiveShaderCacheLimits')
+  applyWindowsShaderCacheFeatures(commandLine, 'on', options)
+  assert.equal(switches.get('enable-features'), 'First<Trial')
+})
+
 test('the cold-start budget applies to Windows and stays an integer below the silence bound', () => {
   assert.equal(selectGpuColdStartFallbackMs(undefined, { platform: 'win32' }), 8000)
   for (const platform of ['darwin', 'linux']) assert.equal(selectGpuColdStartFallbackMs(undefined, { platform }), undefined)
@@ -52,6 +87,19 @@ test('explicit invalid cold-start budgets fail without coercion or silent clampi
     assert.throws(() => parseGpuColdStartFallbackMs(value), /CORE_GPU_COLD_START_FALLBACK_MS/)
 })
 
+test('Windows cold-start experiments ignore stale values on other platforms and strict CPU launches', () => {
+  for (const select of [selectGpuColdStartReference, selectGpuColdStartPrograms]) {
+    for (const options of [{ platform: 'darwin' }, { platform: 'linux' }, { platform: 'win32', cpuOnly: true }]) {
+      for (const value of [undefined, 'auto', 'off', 'on', '1', 'misconfigured']) {
+        assert.equal(select(value, options), false)
+      }
+    }
+    for (const value of [undefined, 'auto', 'off']) assert.equal(select(value, { platform: 'win32' }), false)
+    assert.equal(select('on', { platform: 'win32' }), true)
+    assert.throws(() => select('1', { platform: 'win32' }), /must be auto, on or off/)
+  }
+})
+
 test('GPU policy is selected before readiness and GPU steering stays out of the strict CPU branch', async () => {
   const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
   assert.match(main, /const gpuPreference = selectGpuPreference\(process\.env\.CORE_GPU_PREFERENCE\)/)
@@ -59,6 +107,8 @@ test('GPU policy is selected before readiness and GPU steering stays out of the 
   assert.ok(main.indexOf('const gpuColdStartFallbackMs = ') < main.indexOf('.whenReady()'), 'The launch budget must be known before the first window')
   assert.match(main, /if \(cpuOnly\) \{\s*app\.disableHardwareAcceleration\(\)\s*app\.commandLine\.appendSwitch\('disable-gpu'\)\s*app\.commandLine\.appendSwitch\('disable-software-rasterizer'\)\s*\} else \{\s*for \(const name of gpuPreferenceSwitches\(gpuPreference\)\) app\.commandLine\.appendSwitch\(name\)\s*\}/)
   assert.ok(main.indexOf('gpuPreferenceSwitches(gpuPreference)') < main.indexOf('.whenReady()'), 'GPU steering must precede the first window')
+  assert.match(main, /applyWindowsShaderCacheFeatures\(app\.commandLine, process\.env\.CORE_GPU_SHADER_CACHE_LIMITS, \{ platform: process\.platform, cpuOnly \}\)/)
+  assert.ok(main.indexOf('applyWindowsShaderCacheFeatures(app.commandLine') < main.indexOf('.whenReady()'), 'The shader cache setting must precede the first window')
   // A strict CPU launch has no GPU programs to compile and forwards no budget.
   assert.match(main, /\.\.\.\(gpuColdStartFallbackMs === undefined \|\| cpuOnly \? \[\] : \[`--core-gpu-cold-start-fallback-ms=\$\{gpuColdStartFallbackMs\}`\]\)/)
 })

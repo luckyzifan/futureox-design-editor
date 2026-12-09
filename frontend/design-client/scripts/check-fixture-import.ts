@@ -15,8 +15,9 @@ import { createServer } from 'vite'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const client = new URL('..', import.meta.url).pathname
+const client = fileURLToPath(new URL('..', import.meta.url))
 const args = process.argv.slice(2)
 const fixtureArgs = args.filter((a) => a.startsWith('--fixture=')).map((a) => a.slice(10))
 const output = process.env.DESIGN_FIXTURE_OUTPUT || '/private/tmp/fixture-import-checks'

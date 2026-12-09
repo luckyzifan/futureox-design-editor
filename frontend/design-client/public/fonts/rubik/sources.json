@@ -1,0 +1,53 @@
+{
+  "family": "Rubik",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/rubik",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/rubik/OFL.txt",
+      "bytes": 4384,
+      "sha1": "34166dfbc9a332eca0bc53acbb919b351d8ce7a2",
+      "sha256": "472cbe7c25441df63e9c7864b43eb3c0f4b3df950c66a76224e6cfe1eae843fb"
+    },
+    {
+      "file": "Rubik-Variable.ttf",
+      "upstreamFile": "Rubik[wght].ttf",
+      "style": "Regular",
+      "postscript": "Rubik-Light",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          300,
+          300,
+          900
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/rubik/Rubik%5Bwght%5D.ttf",
+      "bytes": 359804,
+      "sha1": "3b7d0fe762b8d409f8c3b8dd48d35ef2e9a0b8ff",
+      "sha256": "1b3a7437ba2af80e465e773ed60c5036d1ba6ace492d89046dbcf18fb31e4e88"
+    },
+    {
+      "file": "Rubik-Italic.ttf",
+      "upstreamFile": "Rubik-Italic[wght].ttf",
+      "style": "Italic",
+      "postscript": "Rubik-LightItalic",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          300,
+          300,
+          900
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/rubik/Rubik-Italic%5Bwght%5D.ttf",
+      "bytes": 354984,
+      "sha1": "74e646840b79c3360750bc44ce01f0ae8f13cf3b",
+      "sha256": "08c6c4018a5ada8b517407b46897e46cf6ebb106853fbd3e89addb51d3b59c62"
+    }
+  ]
+}

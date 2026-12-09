@@ -3,6 +3,7 @@ import type { CanvasCamera, CanvasSize } from '../canvas-camera'
 import type { DesignDocument } from '../model'
 import type { KernelOptions } from './client'
 import { allowsColorPresentation, type RenderBackend, type RenderPolicy } from './render-policy'
+import { bridgeDisplayCapability, cssDisplaySignals, displayCapabilityLabel } from './host-display-policy'
 
 export type ExactPresentation = {
   document: object
@@ -101,6 +102,14 @@ export function surfaceMetrics(
     cssHeight: pixelHeight / ratio,
   }
 }
+/** Keep a rounded backing store physically 1:1 inside its clipped viewport. */
+export function rasterCanvasCssSize(width: number, height: number, ratio: number) {
+  return {
+    width: Math.max(1, Math.ceil(width * ratio)) / ratio,
+    height: Math.max(1, Math.ceil(height * ratio)) / ratio,
+  }
+}
+
 export function frameTransform(view: CanvasCamera, frame: CanvasCamera) {
   const scale = view.zoom / frame.zoom
   return { x: view.x - frame.x * scale, y: view.y - frame.y * scale, scale }
@@ -162,8 +171,11 @@ export function useDevicePixelRatio() {
 }
 
 function displayCapabilitySnapshot() {
-  if (typeof window === 'undefined' || !window.matchMedia) return 'srgb/standard'
-  return `${window.matchMedia('(color-gamut: p3)').matches ? 'p3' : 'srgb'}/${window.matchMedia('(dynamic-range: high)').matches ? 'high' : 'standard'}`
+  if (typeof window === 'undefined') return 'srgb/standard'
+  // The host-reported color space replaces the CSS color-gamut query when the
+  // desktop reports one; with no host capability the previous CSS-only label is
+  // byte-for-byte unchanged, so the macOS default is preserved.
+  return displayCapabilityLabel(bridgeDisplayCapability(), cssDisplaySignals())
 }
 function subscribeDisplayCapability(changed: () => void) {
   const media = ['(color-gamut: p3)', '(dynamic-range: high)'].map(query => window.matchMedia(query))

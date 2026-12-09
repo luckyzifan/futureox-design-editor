@@ -38,7 +38,7 @@ pub(super) fn location(root: &Path, source: &str) -> Option<PathBuf> {
             let font = exe.parent()?.parent()?.join("fonts/NotoSansSC.ttf");
             let a = digest(&fs::read(exe).ok()?);
             let b = digest(&fs::read(font).ok()?);
-            Some(digest(format!("opening-v1/{a}/{b}").as_bytes()))
+            Some(digest(format!("opening-v2/{a}/{b}").as_bytes()))
         })
         .as_ref()?;
     Some(root.join("opening-thumbnails").join(format!(
@@ -171,7 +171,7 @@ pub(super) fn write(path: &Path, mut saved: Saved) -> Option<()> {
         f.write_all(&payload).ok()?;
         f.flush().ok()?;
         drop(f);
-        fs::rename(&tmp, path).ok()?;
+        crate::storage::rename_with_retry(&tmp, path).ok()?;
         Some(())
     })();
     if result.is_none() {

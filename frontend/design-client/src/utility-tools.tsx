@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as Reac
 import type { Editor, Tool } from './engine'
 import { type Point, type DesignNode, type DesignDocument, type ConnectorEndpoint, paint, node, stroke, uid } from './model'
 import { apply, inverse, worldMatrix, allParents, scene, pointInContours } from './geometry'
-import { editableNetwork, materializeEditableNetwork } from './editable-network'
+import { applyEditableNetwork, editableNetwork, materializeEditableNetwork } from './editable-network'
 import {
   vector_tool_json,
   vector_fill_region_json,
@@ -290,11 +290,7 @@ export function useUtilityTools(
           editor.select([n.id])
           editor.update(
             [n.id],
-            (target) =>
-              Object.assign(target, materializeEditableNetwork(n, out.network), {
-                arc: undefined,
-                cornerRadius: undefined,
-              }),
+            target => applyEditableNetwork(target, out.network),
             '裁切路径',
           )
           action.finish()

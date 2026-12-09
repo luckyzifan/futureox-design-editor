@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs'
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { createDesignAgentHost, resolveDesignAgentBinary } from '../src/design-agent-host.mjs'
 
@@ -20,7 +21,7 @@ function builtAgent() {
 }
 
 function filePath(relative) {
-  return new URL(relative, import.meta.url).pathname
+  return fileURLToPath(new URL(relative, import.meta.url))
 }
 
 function agentEnv(extra = {}) {

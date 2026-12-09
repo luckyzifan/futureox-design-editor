@@ -86,6 +86,29 @@ fn autosave_recovery_full_startup_has_an_actionable_health_error() {
     assert!(!message.contains(fixture.0.to_str().unwrap()));
 }
 
+#[test]
+fn workspace_without_a_wal_capable_volume_reports_an_actionable_code() {
+    let fixture = Fixture::new();
+    let backend = Backend::new(&fixture.0.join("recovery"))
+        .unwrap()
+        .with_workspace_unavailable("WORKSPACE_JOURNAL_UNAVAILABLE");
+    let health = futureox_design_desktop_backend::protocol::handle_frame(
+        &backend,
+        br#"{"id":1,"method":"health","params":{}}"#,
+    )
+    .result
+    .unwrap();
+    assert_eq!(health["workspaceAvailable"], false);
+    assert_eq!(
+        health["workspaceError"]["code"],
+        "WORKSPACE_JOURNAL_UNAVAILABLE"
+    );
+    let message = health["workspaceError"]["message"].as_str().unwrap();
+    assert!(message.contains("local disk"), "{message}");
+    assert!(message.contains("reopen"), "{message}");
+    assert!(!message.contains(fixture.0.to_str().unwrap()));
+}
+
 #[tokio::test]
 async fn autosave_recovery_uncommitted_exit_reopens_last_commit() {
     let f = Fixture::new();
