@@ -882,15 +882,17 @@ export class KernelClient {
       this.presentationAttached=false
       this.onPresentation?.({error:`GPU 显示线程已重置: ${error.message}`})
     }
-    // The worker (and any device it held) is gone: release the page GPU slot
-    // and hand it to the next queued client.
-    this.releaseGpuPermit(error)
     const retiringWorker = this.worker
     this.worker = undefined
-    if (retiringWorker) {
-      const quiesceColdBuild = gpuColdStartReference && !this.disposed && resetCode === 1 &&
-        [...this.pending.values()].some(pending => pending.gpuBuild !== undefined)
-      this.retiredWorkers.retire(retiringWorker, !quiesceColdBuild)
+    const quiesceColdBuild = gpuColdStartReference && !this.disposed && resetCode === 1 &&
+      [...this.pending.values()].some(pending => pending.gpuBuild !== undefined)
+    if (retiringWorker && quiesceColdBuild) {
+      // The retired worker can still hold its device until its deadline.
+      const release = this.detachGpuPermit(error)
+      void this.retiredWorkers.retire(retiringWorker).then(release)
+    } else {
+      if (retiringWorker) void this.retiredWorkers.retire(retiringWorker, true)
+      this.releaseGpuPermit(error)
     }
     this.preparationWorker?.terminate()
     this.preparationWorker = undefined
@@ -979,6 +981,9 @@ export class KernelClient {
    * queued client. An acquisition still waiting in the queue is rejected with
    * the reset reason instead. */
   private releaseGpuPermit(closedWith: Error) {
+    this.detachGpuPermit(closedWith)?.()
+  }
+  private detachGpuPermit(closedWith: Error): (() => void) | undefined {
     const waiter = this.gpuPermitWaiter
     if (waiter) {
       const index = gpuClientQueue.indexOf(waiter)
@@ -992,11 +997,13 @@ export class KernelClient {
       return
     }
     this.gpuPermit = 'none'
-    activeGpuClients--
-    const next = gpuClientQueue.shift()
-    if (next) {
-      console.debug('[kernel-client] GPU slot handed to the next queued client')
-      next.resolve()
+    return () => {
+      activeGpuClients--
+      const next = gpuClientQueue.shift()
+      if (next) {
+        console.debug('[kernel-client] GPU slot handed to the next queued client')
+        next.resolve()
+      }
     }
   }
   private fail(error: Error) {

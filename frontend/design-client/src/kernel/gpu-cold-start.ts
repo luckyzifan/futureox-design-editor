@@ -47,55 +47,51 @@ export type QuiesceableWorker = {
  * and bounds lifetime with a hard `terminate()` deadline so Dawn background
  * shader compiles do not stall the Chromium GPU thread on immediate termination. */
 export class RetiredWorkerQuiesce {
-  private readonly retiring = new Map<QuiesceableWorker, ReturnType<typeof setTimeout>>()
+  private readonly retiring = new Map<QuiesceableWorker, { done: Promise<void>; finish: () => void }>()
   constructor(private readonly graceMs = DEFAULT_RETIRED_WORKER_QUIESCE_MS) {}
 
   get size(): number {
     return this.retiring.size
   }
 
-  retire(worker: QuiesceableWorker, immediate = false): void {
+  retire(worker: QuiesceableWorker, immediate = false): Promise<void> {
     const existing = this.retiring.get(worker)
-    if (existing !== undefined) {
-      clearTimeout(existing)
-      this.retiring.delete(worker)
+    if (existing) {
+      if (immediate) existing.finish()
+      return existing.done
     }
     worker.onmessage = null
     worker.onerror = null
     if (immediate) {
       worker.terminate()
-      return
+      return Promise.resolve()
     }
+    let resolve!: () => void
+    const done = new Promise<void>(finished => { resolve = finished })
     const finish = () => {
-      const timer = this.retiring.get(worker)
-      if (timer !== undefined) {
-        clearTimeout(timer)
-        this.retiring.delete(worker)
-      }
+      if (this.retiring.get(worker)?.done !== done) return
+      clearTimeout(timer)
+      this.retiring.delete(worker)
       worker.onmessage = null
       worker.onerror = null
       try { worker.terminate() } catch {}
+      resolve()
     }
     worker.onmessage = (event: MessageEvent) => {
       if ((event.data as { quiesced?: boolean } | null)?.quiesced === true) finish()
     }
     worker.onerror = finish
     const timer = setTimeout(finish, this.graceMs)
-    this.retiring.set(worker, timer)
+    this.retiring.set(worker, { done, finish })
     try {
       worker.postMessage({ command: 'quiesce' })
     } catch {
       finish()
     }
+    return done
   }
 
   disposeAll(): void {
-    for (const [worker, timer] of [...this.retiring.entries()]) {
-      clearTimeout(timer)
-      this.retiring.delete(worker)
-      worker.onmessage = null
-      worker.onerror = null
-      try { worker.terminate() } catch {}
-    }
+    for (const retirement of this.retiring.values()) retirement.finish()
   }
 }

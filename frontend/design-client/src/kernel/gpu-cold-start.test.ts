@@ -211,3 +211,34 @@ test('opted-in gpuColdStartReference quiesces a compiling worker instead of hard
     expect(stop).toHaveBeenCalledTimes(1)
   } finally { client.dispose() }
 })
+
+test('a quiescing worker owns its GPU permit until termination', async () => {
+  vi.useFakeTimers()
+  const KernelClient = await launch(8000, { gpuColdStartReference: true })
+  const clients = [new KernelClient(), new KernelClient(), new KernelClient()]
+  const [retiring, active, waiting] = WorkerStub.instances
+  const render = (client: InstanceType<typeof KernelClient>) => client.render(blank(), preview(), false, 'webgpu').catch(error => error)
+  const timeout = render(clients[0])
+  void render(clients[1])
+  try {
+    await waitForPosted(retiring)
+    await waitForPosted(active)
+    expect(retiring.messages).toHaveLength(1)
+    expect(active.messages).toHaveLength(1)
+    void render(clients[2])
+    const terminated = vi.spyOn(retiring, 'terminate')
+    retiring.onmessage?.({ data: { id: retiring.messages[0].id, gpuBuild: 1 } })
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(retiring.messages.at(-1)).toEqual({ command: 'quiesce' })
+    expect(await timeout).toEqual(new Error('GPU 画布程序准备超时，请重试'))
+    expect(terminated).not.toHaveBeenCalled()
+    expect(waiting.messages).toHaveLength(0)
+
+    retiring.onmessage?.({ data: { quiesced: true } } as MessageEvent)
+    await waitForPosted(waiting)
+    expect(terminated).toHaveBeenCalledOnce()
+    expect(waiting.messages).not.toHaveLength(0)
+  } finally {
+    for (const client of clients) client.dispose()
+  }
+})
