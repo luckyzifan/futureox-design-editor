@@ -39,7 +39,9 @@ jobs:
     # skipped script entry points. The Rust toolchain is pinned to the version
     # in rust-toolchain.toml instead of whatever the image ships.
     runs-on: windows-2025
-    timeout-minutes: 60
+    # The GPU and splash crates are part of the native check now, so the job
+    # carries their cold wgpu/FreeType build on top of the host suites.
+    timeout-minutes: 75
     env:
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       FREETYPE2_NO_PKG_CONFIG: '1'
@@ -82,7 +84,16 @@ jobs:
       - name: Check the native crates for this host
         shell: pwsh
         run: |
-          cargo check --locked --manifest-path design-studio/Cargo.toml -p futureox-design-desktop-backend -p futureox-design-kernel --all-targets
+          # Every workspace member except the GPU and splash crates, so a new
+          # host crate cannot be left out of the Windows check.
+          cargo check --locked --manifest-path design-studio/Cargo.toml --workspace --exclude futureox-design-gpu --exclude splash-glyph --all-targets
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Check the GPU and splash crates for this host
+        shell: pwsh
+        run: |
+          # These two used to sit outside the Windows check; keep them in their
+          # own step so a failure names the crate that broke.
+          cargo check --locked --manifest-path design-studio/Cargo.toml -p futureox-design-gpu -p splash-glyph --all-targets
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Run the Windows workspace durability test
         shell: pwsh

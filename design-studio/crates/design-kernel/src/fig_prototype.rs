@@ -833,6 +833,9 @@ fn playable_action(
             y: Some(y),
             padding: 0.,
             background: true,
+            background_color: None,
+            background_opacity: None,
+            close_on_outside_click: None,
         });
     }
     Ok(mapped)

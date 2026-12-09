@@ -1,0 +1,65 @@
+{
+  "family": "Lato",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/lato",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/lato/OFL.txt",
+      "bytes": 4407,
+      "sha1": "76897b37e127e2332a1a79aab2e0d6f30ccdc47a",
+      "sha256": "74ba064d03f1f1c4a952da936c3eb71866c34404916734de3cae73b34357e59e"
+    },
+    {
+      "file": "Lato-Light.ttf",
+      "upstreamFile": "Lato-Light.ttf",
+      "style": "Light",
+      "postscript": "Lato-Light",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/lato/Lato-Light.ttf",
+      "bytes": 643884,
+      "sha1": "777eec52845c728c2ad519a7fb4a0612a248451b",
+      "sha256": "cf2a774503baf418d584f49967bd160e1e03f087c13b25602f28024ec7788f08"
+    },
+    {
+      "file": "Lato-Regular.ttf",
+      "upstreamFile": "Lato-Regular.ttf",
+      "style": "Regular",
+      "postscript": "Lato-Regular",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/lato/Lato-Regular.ttf",
+      "bytes": 656568,
+      "sha1": "29eb192629b0bbb41a7b7f49ab2aec82d4261921",
+      "sha256": "d636e4683231f931eda222d588e944d082bfd3bdba02f928bee461c0f185b251"
+    },
+    {
+      "file": "Lato-Bold.ttf",
+      "upstreamFile": "Lato-Bold.ttf",
+      "style": "Bold",
+      "postscript": "Lato-Bold",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/lato/Lato-Bold.ttf",
+      "bytes": 656544,
+      "sha1": "a3a53a436baaf6dc2e7a05f05866a761c214692b",
+      "sha256": "8a0aace75d33794eece4b28187bfc1df0bbd2888b5d8a56e01788c8d65d16be1"
+    },
+    {
+      "file": "Lato-Italic.ttf",
+      "upstreamFile": "Lato-Italic.ttf",
+      "style": "Italic",
+      "postscript": "Lato-Italic",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/lato/Lato-Italic.ttf",
+      "bytes": 722900,
+      "sha1": "5fab64c8752be020a42f18b74690b76356073fed",
+      "sha256": "e399c44efe1387100531d26c7e4800c5d12251b890d6654a3098c7c679cb1786"
+    },
+    {
+      "file": "Lato-BoldItalic.ttf",
+      "upstreamFile": "Lato-BoldItalic.ttf",
+      "style": "Bold Italic",
+      "postscript": "Lato-BoldItalic",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/lato/Lato-BoldItalic.ttf",
+      "bytes": 698364,
+      "sha1": "700d092c29a0b677abbfde8b73d81506147cfdfd",
+      "sha256": "62c1b7f0d2e74b45960154c3520efc337b553db0961bfdc950d5618334596cc8"
+    }
+  ]
+}

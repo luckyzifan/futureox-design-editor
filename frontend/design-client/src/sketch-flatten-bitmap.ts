@@ -165,8 +165,7 @@ export function canSketchConvertToOutlines(editor: Editor): boolean {
   if (!ids.length) return false
   const { doc } = editor.state
   const parents = editor.parentMap(doc)
-  const parentId = parents.get(ids[0])
-  if (!parentId || ids.some(id => parents.get(id) !== parentId)) return false
+  if (ids.some(id => !parents.get(id))) return false
   return ids.every(id => canOutlineSingleInSketch(doc.nodes[id]))
 }
 

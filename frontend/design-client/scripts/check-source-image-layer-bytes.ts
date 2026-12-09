@@ -12,6 +12,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from 'node:path'
 import * as esbuild from 'esbuild'
 import { straightImageUploadRows } from '../src/kernel/gpu/source-bitmap-grid'
+import { chromePath } from './lib/resolve-tools'
 
 const root = resolve(import.meta.dir, '..')
 const built = await esbuild.build({
@@ -265,7 +266,7 @@ async function main() {
     const timer = setTimeout(() => reject(Error('Source image layer byte check timed out')), 120000)
     server.once('result', text => { clearTimeout(timer); resolveResult(text) })
   })
-  const chrome = spawn('/opt/google/chrome/chrome', [
+  const chrome = spawn(chromePath(), [
     '--no-sandbox', '--disable-dev-shm-usage', '--no-first-run', '--disable-gpu-sandbox', '--disable-extensions',
     `--user-data-dir=/tmp/chrome-source-layer-byte-${process.pid}`,
     '--enable-unsafe-webgpu', '--enable-blink-features=WebGPU', '--enable-features=WebGPU',

@@ -123,8 +123,9 @@ pub(super) fn replenish(database: &Path) -> bool {
         return false;
     }
     // Atomic creation stages fully allocated bytes in a database-specific temp
-    // before publishing via hard_link. An absent-target link never replaces an
-    // existing entry, and an interrupted staging file is cleaned on reopen.
+    // before publishing at an absent target. An absent-target publish never
+    // replaces an existing entry, and an interrupted staging file is cleaned on
+    // reopen. Volumes without hard links publish through the move fallback.
     let mut bytes = vec![0; RESERVE_BYTES];
     let marker = marker(database);
     bytes[RESERVE_BYTES - marker.len()..].copy_from_slice(marker.as_bytes());
@@ -135,18 +136,22 @@ pub(super) fn replenish(database: &Path) -> bool {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let written = options.open(&staging).and_then(|mut file| {
+    let Ok(mut file) = options.open(&staging) else {
+        return false;
+    };
+    let written = {
         use std::io::Write;
-        file.write_all(&bytes)?;
-        file.sync_all()
-    });
+        file.write_all(&bytes).and_then(|()| file.sync_all())
+    };
+    drop(file);
     if written.is_err() {
         let _ = fs::remove_file(&staging);
         return false;
     }
-    let linked = fs::hard_link(&staging, &path);
+    let published = crate::storage::publish_new_file(&staging, &path);
+    // A successful Windows move fallback consumes the staging file.
     let _ = fs::remove_file(&staging);
-    if linked.is_err() {
+    if published.is_err() {
         return false;
     }
     if let Some(parent) = database.parent() {
@@ -450,6 +455,42 @@ mod tests {
         drop(held);
         assert_eq!(try_release(&database), ReserveRelease::Released);
         assert!(!reserve.exists());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn reserve_publishes_without_hard_links_and_never_replaces_a_target() {
+        let directory = std::env::temp_dir().join(format!("futureox-reserve-link-{}", crate::unique_id()));
+        fs::create_dir(&directory).unwrap();
+        let database = directory.join("workspace.sqlite3");
+        let reserve = reserve_path(&database);
+        crate::storage::force_hard_link_failure_for_test(&reserve, true);
+        // An occupied destination is never replaced, with or without links.
+        fs::write(&reserve, b"occupied").unwrap();
+        assert!(!replenish(&database));
+        assert_eq!(fs::read(&reserve).unwrap(), b"occupied");
+        fs::remove_file(&reserve).unwrap();
+
+        let published = replenish(&database);
+        // Linux hard links are the only publish path, so an unavailable link
+        // fails closed; Windows publishes through the move fallback.
+        #[cfg(windows)]
+        {
+            assert!(published);
+            assert!(verified_reserve(&database, &reserve));
+            assert!(!reserve_staging_path(&database).exists());
+            let held = hold_shared(&database).expect("verified reservation can be held");
+            assert_eq!(try_release(&database), ReserveRelease::Busy);
+            drop(held);
+            assert_eq!(try_release(&database), ReserveRelease::Released);
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(!published);
+            assert!(!reserve.exists());
+            assert!(!reserve_staging_path(&database).exists());
+        }
+        crate::storage::force_hard_link_failure_for_test(&reserve, false);
         fs::remove_dir_all(directory).unwrap();
     }
 

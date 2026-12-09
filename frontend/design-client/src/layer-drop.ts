@@ -1,4 +1,5 @@
 import { allParents, type ParentMap } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import { layerFlowOrder, usesFigmaLayerFlow } from './layer-order'
 import { container, type DesignDocument } from './model'
 import { assertStructuralParent, indexSelection, SelectionCommandError } from './commands/selection-command'
@@ -43,6 +44,9 @@ export function layerDropPlan(doc: DesignDocument, page: string, dragged: readon
   position: LayerDropPosition, parents?: ParentMap, figmaFlow = usesFigmaLayerFlow(doc)): { parent: string; before?: string } | undefined {
   if (!dragged.length) return
   parents ??= allParents(doc)
+  // A locked layer, or a layer inside a locked parent, cannot be reparented.
+  // Hide the drop line instead of accepting a drop the editor will discard.
+  if (dragged.some(id => doc.nodes[id] && isEffectivelyLocked(doc, id, parents))) return
   const selected = new Set(dragged)
   if (target && (!doc.nodes[target] || selected.has(target))) return
   const parent = target ? position === 'inside' ? target : parents.get(target) : page

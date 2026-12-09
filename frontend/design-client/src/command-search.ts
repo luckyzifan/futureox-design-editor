@@ -271,13 +271,6 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   const none = phrase(locale, '没有选中图层', 'Select at least one node')
   const locked = phrase(locale, '选区或父级已锁定', 'Selection or an affected ancestor/child is locked')
   const mutable = () => !nodes.length ? none : lockedSelectionIds(editor).length ? locked : undefined
-  const sameParent = () => {
-    const ids = editor.topSelection()
-    if (ids.length < 2) return undefined
-    const parents = editor.parentMap()
-    const parent = parents.get(ids[0])
-    return ids.some(id => parents.get(id) !== parent) ? phrase(locale, '选中的图层不在同一父级', 'Grouping requires the same immediate parent') : undefined
-  }
   if (action.kind === 'align') {
     const kind = action.mode === 'distribute' ? 'distribute' : 'align'
     const result = selectionCommandAdmission(doc, editor.state.selection, kind, editor.parentMap())
@@ -419,7 +412,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     if (owned) return owned
     if (nodes.some(node => container(node) || node.kind === 'text' || node.kind === 'slice')) return '请选择形状或矢量图层'
     if (!nodes.some(node => node.strokes.some(stroke => stroke.visible && stroke.width > 0))) return '所选图层没有可轮廓化的描边'
-    return sameParent()
+    return undefined
   }
   if (command === 'convert-vector') {
     const owned = mutable()
@@ -457,11 +450,15 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
       ? undefined : phrase(locale, '请选择可创建链接的图层', 'Select an editable layer for navigation')
   if (command === 'fit-frame-content') return mutable() ??
     phrase(locale, '请选择单个文字图层或包含内容的画框、分区', 'Select one text layer or a frame or section with content')
-  if (command === 'section-selection') return mutable() ?? sameParent() ??
-    phrase(locale, '请在页面或自由布局分区中选择图层', 'Select layers on the page or in a freeform section')
+  if (command === 'section-selection') {
+    const owned = mutable()
+    if (owned) return owned
+    const admitted = selectionCommandAdmission(doc, editor.state.selection, 'section-wrap', editor.parentMap())
+    return admitted.ok ? undefined : phrase(locale, '请在页面或自由布局分区中选择图层', 'Select layers on the page or in a freeform section')
+  }
   if (command === 'sketch-container-section') return mutable() ??
     phrase(locale, '请选择页面或分区中的画框、图形或编组', 'Select a frame, graphic or group on the page or in a section')
-  if (command === 'mask-selection') return mutable() ?? sameParent() ?? (editor.topSelection().length < 2 ? 'Mask grouping requires at least two nodes' : undefined)
+  if (command === 'mask-selection') return mutable() ?? (editor.topSelection().length < 2 ? 'Mask grouping requires at least two nodes' : undefined)
   if (command === 'ignore-underlying-mask') return mutable() ??
     phrase(locale, '请选择可忽略底层蒙版的普通图层', 'Select a non-mask layer outside instance content')
   if (command === 'ungroup') {
@@ -475,7 +472,6 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     || command === 'bring-to-front' || command === 'bring-forward' || command === 'send-backward' || command === 'send-to-back'
     || command === 'flip-horizontal' || command === 'flip-vertical'
     || command === 'rotate-180' || command === 'rotate-90-left' || command === 'rotate-90-right') {
-    if (command === 'group' || command === 'frame-selection' || command === 'create-component' || command === 'auto-layout') return mutable() ?? sameParent()
     return mutable()
   }
   return undefined
@@ -527,9 +523,11 @@ export function commandSearchEntries(editor: Editor, context: ShortcutContext, l
     if (seen.has(tool.id) || !supportsCatalogCommand(tool.id as EditorCommand, mode, layoutContext.profile)) continue
     seen.add(tool.id)
     const other = otherTools.find(item => item.id === tool.id)?.label
-    const keys = presentedShortcut(tool.id, layoutContext)
+    const aliases = other && other !== tool.label ? [other] : []
+    if (tool.id === 'set-tool-cut') aliases.push('Cut path', '裁切路径')
+    const keys = tool.id === 'set-tool-cut' ? {} : presentedShortcut(tool.id, layoutContext)
     push({
-      id: tool.id, label: tool.label, aliases: other && other !== tool.label ? [other] : [], group: 'tools', ...keys,
+      id: tool.id, label: tool.label, aliases, group: 'tools', ...keys,
       action: { kind: 'command', command: tool.id as EditorCommand },
     })
   }

@@ -189,6 +189,17 @@ test('guarded patch support is separately negotiated and definite CAS rejection 
   await expect(client.request('canvas', 'apply_document_patch_with_damage', ['patch', { expectedBaseReceipt: receipt }])).rejects.toThrow('mutation validation failed')
   expect(client.currentReceipt('canvas')).toBeUndefined()
 })
+test('host platform font transfer records bounded face and drop counts', async () => {
+  const pair = new MessageChannel(), rows: any[] = []
+  const client = new PreparationChannel(pair.port1, { enabled: () => true, owner: () => 4, record: (event, fields) => rows.push({ event, ...fields }) })
+  close.push(() => { client.close(); pair.port2.close() })
+  pair.port2.onmessage = event => pair.port2.postMessage({
+    id: event.data.id, value: new Uint8Array([91, 93]), fontPayload: { faces: 3, dropped: 2, bytes: 4096 },
+  })
+  await client.request('canvas', 'host_platform_fonts_v1')
+  expect(rows.find(row => row.count === 3 && row.dropped === 2)).toMatchObject({ event: 'preparation' })
+})
+
 test('empty derive capability alone never implies backend patch CAS', async () => {
   const { client, server } = fixture()
   server.onmessage = event => server.postMessage({ id: event.data.id, value: { protocol: 1, emptyDeltaDerivation: true } })

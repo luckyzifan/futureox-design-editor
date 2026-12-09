@@ -462,8 +462,8 @@ test('the canvas right-click list follows the Mac desktop order for a selected s
   for (const absent of ['cut', 'duplicate', 'delete', 'paste-in-place', 'bring-forward', 'send-backward', 'undo', 'select-inverse', 'paste-over-selection'] as const)
     expect(commands, absent).not.toContain(absent)
   editor.select([])
-  expect(canvasContextItems(editor, { profile: 'figma-like', platform: 'mac' }).map(item => item.command))
-    .toEqual(['paste-here'])
+  expect(canvasContextItems(editor, { profile: 'figma-like', platform: 'mac', desktop: true }).map(item => item.command))
+    .toEqual(['paste-here', 'select-all', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'zoom-fit', 'zoom-100'])
   editor.dispose()
 })
 
@@ -472,10 +472,13 @@ test('context origin and layout choose the menu while the shortcut preference su
   const keys = { profile: 'figma-like', platform: 'mac', desktop: true } as const
   editor.select([parent.id])
   const layers = canvasContextItems(editor, keys, 'figma', 'layers').map(item => item.command)
+  expect(layers.slice(0, 5)).toEqual(['copy', 'cut', 'paste-to-replace', 'duplicate', 'delete'])
   expect(layers).not.toContain('paste-here')
   expect(layers).toContain('convert-section')
   expect(layers.indexOf('rename')).toBeGreaterThan(layers.indexOf('ungroup'))
-  expect(canvasContextItems(editor, keys, 'figma', 'empty-canvas').map(item => item.command)).toEqual(['paste-here'])
+  expect(canvasContextItems(editor, keys, 'figma', 'empty-canvas').map(item => item.command)).toEqual([
+    'paste-here', 'select-all', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'zoom-fit', 'zoom-100',
+  ])
   expect(editor.state.selection).toEqual([parent.id])
   expect(sketchSelectionCommands(editor)).toMatchObject({ canBringForward: false, canSendBackward: false, canCombine: false })
   editor.select([a.id])
@@ -607,4 +610,69 @@ test('explicit ellipse conversion produces editable curves rather than a 96-edge
   expect(converted.network?.edges.every(edge => edge.c1 && edge.c2)).toBe(true)
   editor.undo(); expect(editor.state.doc).toEqual(before)
   editor.dispose()
+})
+
+test('blank canvas menus follow Mac Figma and Sketch and view toggles do not edit the document', async () => {
+  const previous = interfacePreference.getSnapshot()
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
+  const editor = new Editor(blank('Blank menu'))
+  editor.set({ rulers: false, pixelGrid: false, outlines: false, snapPixels: true, showAuthoredLayout: true, grid: false })
+  const mac = { profile: 'figma-like' as const, platform: 'mac' as const, desktop: true }
+  try {
+    const figma = canvasContextItems(editor, mac, 'figma', 'empty-canvas')
+    expect(figma.map(item => item.command)).toEqual([
+      'paste-here', 'select-all', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'zoom-fit', 'zoom-100',
+    ])
+    expect(figma.find(item => item.command === 'toggle-rulers')).toMatchObject({ label: '标尺', checked: false, shortcut: '⇧ R' })
+    expect(figma.find(item => item.command === 'toggle-layout-grids')).toMatchObject({ label: '布局参考线', checked: true, shortcut: '⇧ G' })
+    expect(figma.find(item => item.command === 'toggle-pixel-grid')).toMatchObject({ checked: false, shortcut: "⇧ '" })
+    expect(figma.find(item => item.command === 'toggle-outlines')).toMatchObject({ label: '轮廓', checked: false, shortcut: '⌘ Y' })
+    expect(figma.find(item => item.command === 'toggle-pixel-snapping')).toMatchObject({ label: '对齐像素网格', checked: true })
+    expect(figma.find(item => item.command === 'select-all')?.disabled).toBe(true)
+    const before = editor.state.doc
+    await dispatchEditorCommand(editor, 'toggle-rulers')
+    await dispatchEditorCommand(editor, 'toggle-pixel-snapping')
+    expect(editor.state.rulers).toBe(true)
+    expect(editor.state.snapPixels).toBe(false)
+    expect(editor.state.doc).toBe(before)
+    expect(editor.canUndo).toBe(false)
+    interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+    const sketch = canvasContextItems(editor, { ...mac, profile: 'sketch-like' }, 'sketch', 'empty-canvas')
+    expect(sketch.map(item => item.command)).toEqual([
+      'paste-here', 'select-all', 'zoom-100', 'zoom-fit', 'toggle-rulers', 'toggle-grid', 'toggle-layout-grids', 'set-tool-frame', 'set-tool-rectangle', 'set-tool-ellipse', 'set-tool-text',
+    ])
+    expect(sketch.find(item => item.command === 'paste-here')?.label).toBe('粘贴')
+    expect(sketch.find(item => item.command === 'zoom-100')).toMatchObject({ label: '缩放至实际尺寸', shortcut: '⌘ 0' })
+    expect(sketch.find(item => item.command === 'zoom-fit')).toMatchObject({ label: '适应画布', shortcut: '⌘ 1' })
+    expect(sketch.find(item => item.command === 'toggle-rulers')?.shortcut).toBe('⌃ R')
+    expect(sketch.find(item => item.command === 'toggle-grid')).toMatchObject({ label: '网格', checked: false, shortcut: '⌃ G' })
+    expect(sketch.find(item => item.command === 'toggle-layout-grids')).toMatchObject({ label: '布局', shortcut: '⌃ L' })
+    expect(sketch.find(item => item.command === 'set-tool-frame')?.label).toBe('插入画框')
+    await dispatchEditorCommand(editor, 'set-tool-frame')
+    expect(editor.state.tool).toBe('frame')
+    expect(editor.state.doc).toBe(before)
+    expect(editor.canUndo).toBe(false)
+  } finally {
+    editor.dispose()
+    interfacePreference.set(previous)
+  }
+})
+
+test('Figma right-click keeps the ancestor unlock label for a child of a locked parent', () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
+  const doc = blank('ancestor lock menu'), parent = node('frame', 0, 0, 200, 200), child = node('rectangle', 10, 10, 40, 40)
+  parent.children = [child.id]
+  parent.locked = true
+  doc.nodes = { [parent.id]: parent, [child.id]: child }
+  doc.pages[0].children = [parent.id]
+  const editor = new Editor(doc)
+  editor.select([child.id])
+  const label = (locale: 'zh-CN' | 'en') => {
+    interfacePreference.set({ locale })
+    return canvasContextItems(editor, { profile: 'figma-like', platform: 'mac', desktop: true }).find(item => item.command === 'unlock-selection')?.label
+  }
+  expect(label('zh-CN')).toBe('解锁图层及父级')
+  expect(label('en')).toBe('Unlock layers and ancestors')
+  editor.dispose()
+  interfacePreference.reset()
 })

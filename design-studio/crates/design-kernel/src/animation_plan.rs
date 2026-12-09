@@ -297,54 +297,87 @@ impl PlanTree {
         plan.new_canvas_transform = Some(new.transform.0);
         plan.scene_node_id = Some(new.id.clone());
         plan.is_matched = true;
-        // Match children by id; unmatched new children dissolve in.
-        let mut remaining: BTreeMap<&String, &Node> = new
+        // Same ids win. Remaining children with the same non-empty name and
+        // kind pair in sibling order, including duplicates. Figma Smart
+        // Animate does not require the name to be unique. Extras dissolve.
+        let mut remaining: BTreeMap<String, ()> = new
             .children
             .iter()
-            .filter_map(|id| new_doc.nodes.get(id).map(|n| (&n.id, n)))
+            .filter(|id| new_doc.nodes.contains_key(*id))
+            .map(|id| (id.clone(), ()))
             .collect();
-        let old_counts = plan
-            .children
-            .iter()
-            .filter_map(|c| old_doc.nodes.get(c.scene_node_id.as_deref()?))
-            .fold(BTreeMap::new(), |mut counts, n| {
-                *counts
-                    .entry((n.name.clone(), n.kind.clone()))
-                    .or_insert(0usize) += 1;
-                counts
-            });
-        for child in &mut plan.children {
-            let old = child
-                .scene_node_id
-                .as_ref()
-                .and_then(|id| old_doc.nodes.get(id));
-            let exact = remaining
-                .get(&child.scene_node_id.clone().unwrap_or_default())
-                .copied();
-            let candidates: Vec<_> = remaining
-                .values()
-                .filter(|n| {
-                    old.is_some_and(|o| {
-                        !o.name.is_empty()
-                            && n.name == o.name
-                            && n.kind == o.kind
-                            && old_counts.get(&(o.name.clone(), o.kind.clone())) == Some(&1)
-                    })
-                })
-                .copied()
-                .collect();
-            let matched = exact.or_else(|| (candidates.len() == 1).then(|| candidates[0]));
-            if let Some(matched) = matched {
-                remaining.remove(&matched.id);
-                Self::merge_new_side(child, matched, old_doc, new_doc);
-            } else {
-                child.is_dissolve = true;
+        let mut id_matched = Vec::new();
+        let mut unmatched_old = Vec::new();
+        for (index, child) in plan.children.iter().enumerate() {
+            match child.scene_node_id.clone() {
+                Some(id) if remaining.contains_key(&id) => {
+                    remaining.remove(&id);
+                    id_matched.push((index, id));
+                }
+                _ => unmatched_old.push(index),
             }
         }
-        for (_, unmatched) in remaining {
-            let mut fresh = PlanNode::from_scene(unmatched, new_doc, true);
-            fresh.is_dissolve = true;
-            plan.children.push(fresh);
+        for (index, id) in id_matched {
+            let matched = &new_doc.nodes[&id];
+            Self::merge_new_side(&mut plan.children[index], matched, old_doc, new_doc);
+        }
+        let mut old_groups: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
+        for index in &unmatched_old {
+            let Some(old) = plan.children[*index]
+                .scene_node_id
+                .as_ref()
+                .and_then(|id| old_doc.nodes.get(id))
+            else {
+                continue;
+            };
+            if old.name.is_empty() {
+                continue;
+            }
+            old_groups
+                .entry((old.name.clone(), old.kind.clone()))
+                .or_default()
+                .push(*index);
+        }
+        let mut new_groups: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+        for id in &new.children {
+            if !remaining.contains_key(id) {
+                continue;
+            }
+            let Some(node) = new_doc.nodes.get(id) else { continue };
+            if node.name.is_empty() {
+                continue;
+            }
+            new_groups
+                .entry((node.name.clone(), node.kind.clone()))
+                .or_default()
+                .push(id.clone());
+        }
+        let mut name_matched = Vec::new();
+        for (key, old_indexes) in &old_groups {
+            let Some(news) = new_groups.get(key) else { continue };
+            for (old_index, new_id) in old_indexes.iter().zip(news.iter()) {
+                remaining.remove(new_id);
+                name_matched.push((*old_index, new_id.clone()));
+            }
+        }
+        let matched_old: Vec<usize> = name_matched.iter().map(|(index, _)| *index).collect();
+        for (index, id) in name_matched {
+            let matched = &new_doc.nodes[&id];
+            Self::merge_new_side(&mut plan.children[index], matched, old_doc, new_doc);
+        }
+        for index in unmatched_old {
+            if !matched_old.contains(&index) {
+                plan.children[index].is_dissolve = true;
+            }
+        }
+        for id in &new.children {
+            if remaining.remove(id).is_some()
+                && let Some(unmatched) = new_doc.nodes.get(id)
+            {
+                let mut fresh = PlanNode::from_scene(unmatched, new_doc, true);
+                fresh.is_dissolve = true;
+                plan.children.push(fresh);
+            }
         }
     }
 
@@ -582,6 +615,62 @@ mod tests {
         let shared = tree.lookup("shared").unwrap();
         assert!(shared.scales_independently_of_parent(Some(&tree.root)));
         assert!(!tree.root.scales_independently_of_parent(None));
+    }
+
+    fn named(id: &str, kind: &str, name: &str, x: f64, y: f64) -> Node {
+        let mut n = node_at(id, x, y);
+        n.kind = kind.into();
+        n.name = name.into();
+        n
+    }
+
+    /// Two "Card" rectangles on each frame pair in sibling order, not by
+    /// nearest position. A different kind with the same name still dissolves.
+    #[test]
+    fn duplicate_names_interpolate_in_sibling_order() {
+        let mut doc = Document {
+            reviews: Vec::new(),
+            design_system: None,
+            prototype: None,
+            fd_compatibility: None,
+            schema_version: 1,
+            color_management: None,
+            raster_profile: None,
+            id: "d".into(),
+            name: "d".into(),
+            pages: Vec::new(),
+            nodes: Default::default(),
+            fonts: BTreeMap::new(),
+            animations: Vec::new(),
+        };
+        let mut old = sample_node("old", "frame");
+        old.children = vec!["a".into(), "b".into(), "shape".into()];
+        let mut new = sample_node("new", "frame");
+        new.children = vec!["c".into(), "d".into(), "blob".into()];
+        doc.nodes.insert("old".into(), old);
+        doc.nodes.insert("new".into(), new);
+        doc.nodes.insert("a".into(), named("a", "rectangle", "Card", 0., 0.));
+        doc.nodes.insert("b".into(), named("b", "rectangle", "Card", 0., 100.));
+        doc.nodes.insert("c".into(), named("c", "rectangle", "Card", 0., 80.));
+        doc.nodes.insert("d".into(), named("d", "rectangle", "Card", 0., 20.));
+        doc.nodes.insert("shape".into(), named("shape", "rectangle", "Badge", 4., 4.));
+        let mut blob = sample_node("blob", "ellipse");
+        blob.name = "Badge".into();
+        blob.transform = Transform([1., 0., 0., 1., 4., 40.]);
+        doc.nodes.insert("blob".into(), blob);
+        doc.pages.push(crate::scene::Page {
+            guides: vec![],
+            id: "p".into(),
+            name: "P".into(),
+            children: vec!["old".into(), "new".into()],
+            background: "#ffffff".into(),
+        });
+        let mid = PlanTree::sample_document(&doc, "old", "new", 0.5).unwrap();
+        assert!((mid.nodes["c"].transform.0[5] - 40.).abs() < 1e-9, "first Card");
+        assert!((mid.nodes["d"].transform.0[5] - 60.).abs() < 1e-9, "second Card");
+        assert!((mid.nodes["c"].opacity - 1.).abs() < 1e-9);
+        assert!((mid.nodes["blob"].transform.0[5] - 40.).abs() < 1e-9);
+        assert!((mid.nodes["blob"].opacity - 0.5).abs() < 1e-9, "different kinds dissolve");
     }
 }
 

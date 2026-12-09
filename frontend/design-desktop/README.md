@@ -123,13 +123,46 @@ more slowly than the integrated adapter (155 s against 74–102 s on a cold
 program cache), which delays the first GPU-backed frame further. Measure both
 on the target hardware before setting it.
 
+### Windows architecture support
+
+The Windows product is verified on x64 only:
+
+- **win32-x64** — supported, built and accepted on hardware.
+- **win32-arm64** — the build chain is available but no arm64 machine has
+  accepted it. `node scripts/build.mjs --release --target aarch64-pc-windows-msvc`
+  (or `CARGO_BUILD_TARGET`) passes the triple to cargo, stages
+  `target/aarch64-pc-windows-msvc/release/`, and records the target in
+  `build-manifest.json`; the package, release record, and installer then name
+  `win32-arm64`. Staged Windows binaries are PE-checked against the target
+  architecture, so a stale x64 binary cannot be labelled arm64.
+- **i686 (32-bit Windows)** — unsupported. `design-kernel` fails at compile time
+  with `compile_error!`, and no release, installer, or inventory records an x86
+  Windows artifact.
+
+Motion video export needs the vendored FFmpeg, which exists only for win32-x64,
+so an arm64 or x86 sidecar has no video export; the build prints that and
+continues.
+
 ### Windows first-frame cold-start budget
 
-Windows compiles the canvas's WebGPU programs through Tint → HLSL → DXC and the
-display driver. On a cold program cache the first program took 74–155 s in the
-measured runs, and four programs of the first frame did not finish within
-eight minutes. The canvas worker is silent while it waits, so the ordinary
-30-second preview bound reset it and handed the surface to the exact CPU canvas.
+Two different render paths compile shaders on Windows, and they do not share a
+compiler:
+
+- The **Rust native render loop** (`design-render`, wgpu/DX12) defaults to
+  **FXC**. The host can select another compiler with
+  `FUTUREOX_DX12_COMPILER`: `fxc` (default), `static-dxc` or `static` (only
+  honoured when the crate is built with the `static-dxc` cargo feature,
+  otherwise the value falls back to FXC), `dxc` (loads `dxcompiler.dll` beside
+  the process), `dxc:<path>` (a named `dxcompiler.dll`), and `auto`.
+- The **browser canvas** (WebGPU in Chromium) never uses this switch: Chromium's
+  Dawn stack translates WGSL through Tint to HLSL and compiles it with its own
+  DX compiler and the display driver.
+
+The budget below is measured on the browser canvas path. On a cold program cache
+the first program took 74–155 s in the measured runs, and four programs of the
+first frame did not finish within eight minutes. The canvas worker is silent
+while it waits, so the ordinary 30-second preview bound reset it and handed the
+surface to the exact CPU canvas.
 The result was a correct picture after a long blank wait, never a wrong one.
 
 On Windows the host therefore forwards a launch budget of 8000 ms. A preview whose
@@ -198,6 +231,33 @@ fails closed with a launch error instead of silently falling back. The bound app
 to every `native-render:load/frame/stats` request and only decides when the host
 stops waiting and retires the sidecar. It changes no pixel and never relaxes an
 export, readback or reference path.
+
+### Experimental frame slot transport
+
+`CORE_FRAME_TRANSPORT=shm` is an experimental, host-owned opt-in that is off by
+default; unset and every other value keep the current behaviour. It is a
+file-backed slot rather than a cross-process `mmap`: the renderer crate forbids
+unsafe code and memmap2's file mappings are unsafe constructors. The win is
+removing the per-frame stdout pipe and JSON base64 hop, not zero-copy pixels. It applies only
+when the bridge also runs the correlated `frb1` protocol
+(`CORE_NATIVE_RENDER_PROTOCOL=frb1`); under `json` it is ignored with one warning.
+
+```sh
+CORE_NATIVE_RENDER_PROTOCOL=frb1 CORE_FRAME_TRANSPORT=shm npm start
+```
+
+For each spawn the host creates a `futureox-shm-*` directory under the OS temp
+directory with a preallocated 48 MiB `frame.rgba` and passes `--frame-shm <path>`.
+The renderer only opens that file (read/write, never create or truncate): a
+missing, relative, non-regular or undersized slot is a startup error. A frame
+reply is written to slot offset 0 before stdout carries a 12-byte `FRS1` header
+(metadata length, pixel length) plus metadata; no pixels cross stdout. The host
+reads through the same OS file cache, so no per-frame fsync is performed. `loaded`, `stats` and `error` replies keep the `FRB1` wire. The bridge
+keeps exactly one request pending, so one serial slot is sufficient, and the
+host removes the directory after the child exits (retrying on Windows).
+
+This changes only the transport: pixels, encoding, export, readback and
+reference paths are identical, and the default path creates no files.
 
 Use `design-render --cpu-tiled` with `--backend auto` or `--backend cpu` to
 select the CPU tile host before native GPU initialization. A batch render with
@@ -310,6 +370,19 @@ node scripts/windows-sign.mjs --root=release/local/futureox-design-win32-x64 --r
 # 5. Update feed metadata; the emitted configuration is disabled by default.
 node scripts/windows-update-feed.mjs --zip=release/current/futureox-design-0.1.0-windows-x64.zip --out-dir=release/current --version=0.1.0
 ```
+
+makensis writes the setup executable after step 4, so it is not covered by that
+signature. Sign it separately with the same configuration; `--file` verifies the
+result with `signtool verify /pa` and reports the digest it verified:
+
+```powershell
+node scripts/windows-sign.mjs --file=release/current/installer/futureox-design-setup-0.1.0-x64.exe --require-signed
+```
+
+The release workflow does exactly this after compiling the installer, and only
+when a certificate is configured. The inventoried steps report the architecture:
+`windows-installer.mjs --arch=arm64` names the installer for an arm64 tree, and
+`release-windows-current.mjs --arch=arm64` writes `win32-arm64`.
 
 The installer writes per-user data only (`$LOCALAPPDATA\Programs\Futureox Design`)
 and registers `com.futureox.design` plus an uninstall entry under HKCU. It

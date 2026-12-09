@@ -1,17 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { Editor } from './engine'
 import { apply, inverse, matrixString, worldMatrix } from './geometry'
 import { screenToWorld, type CanvasCamera, type CanvasSize } from './canvas-camera'
-import type { Bounds, DesignNode, Point } from './model'
+import { imagePixelMatrix, panImageTransform, resizeImageTransform } from './image-crop'
+import type { Bounds, DesignNode, Matrix, Point } from './model'
 import {
   canFillNodeWithPlacedImage,
   clearPlaceImageQueue,
-  closeImageCrop,
   commitNextPlaceImage,
   fillNodeWithPlacedImage,
   placeImageAtPoint,
   placeImageInRect,
-  resizeCropBounds,
   type CropHandle,
   type PlaceImageState,
 } from './image-editing'
@@ -47,25 +46,42 @@ export function InteractiveCropSvg({
   node,
   world,
   zoom,
-  box,
-  onChange,
+  imageHref,
+  transform,
+  viewport,
+  onTransform,
+  onGestureEnd,
   screenToWorldPoint,
 }: {
   node: DesignNode
   world: ReturnType<typeof worldMatrix>
   zoom: number
-  box: Bounds
-  onChange: (next: Bounds) => void
+  imageHref: string
+  transform: Matrix
+  viewport: Bounds
+  onTransform: (next: Matrix) => void
+  onGestureEnd: () => void
   screenToWorldPoint: (clientX: number, clientY: number) => Point
 }) {
-  const drag = useRef<{ pointerId: number; handle: CropHandle; startLocal: Point; startBox: Bounds } | null>(null)
+  const maskId = `image-crop-overflow-${useId().replace(/:/g, '')}`
+  const drag = useRef<{ pointerId: number; handle: CropHandle; startLocal: Point; startTransform: Matrix } | null>(null)
   const inv = inverse(world)
+  const pixels = imagePixelMatrix(transform, node.width, node.height)
+  const pointAt = (u: number, v: number) => ({
+    x: pixels[0] * u + pixels[2] * v + pixels[4],
+    y: pixels[1] * u + pixels[3] * v + pixels[5],
+  })
+  const corners = [pointAt(0, 0), pointAt(1, 0), pointAt(1, 1), pointAt(0, 1)]
+  const minX = Math.min(...corners.map(point => point.x))
+  const minY = Math.min(...corners.map(point => point.y))
+  const maxX = Math.max(...corners.map(point => point.x))
+  const maxY = Math.max(...corners.map(point => point.y))
   const begin = (event: React.PointerEvent<SVGElement>, handle: CropHandle) => {
     if (event.button !== 0) return
     event.preventDefault()
     event.stopPropagation()
     const startLocal = apply(inv, screenToWorldPoint(event.clientX, event.clientY))
-    drag.current = { pointerId: event.pointerId, handle, startLocal, startBox: { ...box } }
+    drag.current = { pointerId: event.pointerId, handle, startLocal, startTransform: transform }
     event.currentTarget.setPointerCapture?.(event.pointerId)
   }
   const move = (event: React.PointerEvent<SVGElement>) => {
@@ -73,63 +89,115 @@ export function InteractiveCropSvg({
     if (!active || active.pointerId !== event.pointerId) return
     event.stopPropagation()
     const current = apply(inv, screenToWorldPoint(event.clientX, event.clientY))
-    onChange(resizeCropBounds(active.startBox, active.handle, current.x - active.startLocal.x, current.y - active.startLocal.y, node.width, node.height))
+    const dx = current.x - active.startLocal.x
+    const dy = current.y - active.startLocal.y
+    if (dx === 0 && dy === 0) return
+    const next = active.handle === 'move'
+      ? panImageTransform(active.startTransform, dx, dy, node.width, node.height)
+      : resizeImageTransform(active.startTransform, active.handle, dx, dy, node.width, node.height, !event.shiftKey)
+    onTransform(next)
   }
   const finish = (event: React.PointerEvent<SVGElement>) => {
     if (drag.current?.pointerId !== event.pointerId) return
     event.stopPropagation()
     drag.current = null
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+    onGestureEnd()
   }
   const hs = 8 / zoom
+  const events = {
+    onPointerMove: move,
+    onPointerUp: finish,
+    onPointerCancel: finish,
+  }
   return (
-    <g data-testid="interactive-crop-box" transform={matrixString(world)}>
-      <path
-        d={`M0 0H${node.width}V${node.height}H0Z M${box.x} ${box.y}h${box.width}v${box.height}h${-box.width}Z`}
-        fillRule="evenodd"
-        fill="#00000077"
-        pointerEvents="none"
-      />
+    <>
       <rect
-        x={box.x}
-        y={box.y}
-        width={box.width}
-        height={box.height}
+        data-testid="image-crop-shield"
+        x={viewport.x}
+        y={viewport.y}
+        width={viewport.width}
+        height={viewport.height}
         fill="transparent"
-        stroke="#ffffff"
-        strokeWidth={1.5 / zoom}
-        style={{ cursor: 'move' }}
-        onPointerDown={e => begin(e, 'move')}
-        onPointerMove={move}
-        onPointerUp={finish}
-        onPointerCancel={finish}
+        onPointerDown={event => {
+          event.preventDefault()
+          event.stopPropagation()
+        }}
       />
-      <g pointerEvents="none" stroke="#ffffff66" strokeWidth={1 / zoom} strokeDasharray={`${3 / zoom} ${3 / zoom}`}>
-        <line x1={box.x + box.width / 3} y1={box.y} x2={box.x + box.width / 3} y2={box.y + box.height} />
-        <line x1={box.x + (box.width * 2) / 3} y1={box.y} x2={box.x + (box.width * 2) / 3} y2={box.y + box.height} />
-        <line x1={box.x} y1={box.y + box.height / 3} x2={box.x + box.width} y2={box.y + box.height / 3} />
-        <line x1={box.x} y1={box.y + (box.height * 2) / 3} x2={box.x + box.width} y2={box.y + (box.height * 2) / 3} />
-      </g>
-      {CROP_HANDLES.map(h => (
-        <rect
-          key={h.id}
-          data-testid={`crop-handle-${h.id}`}
-          x={box.x + box.width * h.rx - hs / 2}
-          y={box.y + box.height * h.ry - hs / 2}
-          width={hs}
-          height={hs}
-          rx={1.5 / zoom}
-          fill="#ffffff"
-          stroke="#0d99ff"
-          strokeWidth={1.25 / zoom}
-          style={{ cursor: h.cursor }}
-          onPointerDown={e => begin(e, h.id)}
-          onPointerMove={move}
-          onPointerUp={finish}
-          onPointerCancel={finish}
+      <g data-testid="interactive-crop-box" transform={matrixString(world)}>
+        <defs>
+          <mask id={maskId} maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse">
+            <rect x={minX} y={minY} width={Math.max(0, maxX - minX)} height={Math.max(0, maxY - minY)} fill="#ffffff" />
+            <rect x={0} y={0} width={node.width} height={node.height} fill="#000000" />
+          </mask>
+        </defs>
+        <image
+          href={imageHref}
+          data-testid="image-crop-overflow"
+          x={0}
+          y={0}
+          width={1}
+          height={1}
+          preserveAspectRatio="none"
+          transform={matrixString(pixels)}
+          mask={`url(#${maskId})`}
+          opacity={0.5}
+          pointerEvents="none"
         />
-      ))}
-    </g>
+        <rect
+          x={0}
+          y={0}
+          width={node.width}
+          height={node.height}
+          fill="none"
+          stroke="#0d99ff"
+          strokeWidth={1.5}
+          vectorEffect="non-scaling-stroke"
+          pointerEvents="none"
+        />
+        <g pointerEvents="none" stroke="#ffffffaa" strokeWidth={1} vectorEffect="non-scaling-stroke" strokeDasharray="3 3">
+          <line x1={node.width / 3} y1={0} x2={node.width / 3} y2={node.height} />
+          <line x1={(node.width * 2) / 3} y1={0} x2={(node.width * 2) / 3} y2={node.height} />
+          <line x1={0} y1={node.height / 3} x2={node.width} y2={node.height / 3} />
+          <line x1={0} y1={(node.height * 2) / 3} x2={node.width} y2={(node.height * 2) / 3} />
+        </g>
+        <rect
+          data-testid="image-crop-image-bounds"
+          x={0}
+          y={0}
+          width={1}
+          height={1}
+          transform={matrixString(pixels)}
+          fill="transparent"
+          stroke="#ffffff"
+          strokeWidth={1.5}
+          vectorEffect="non-scaling-stroke"
+          style={{ cursor: 'move' }}
+          onPointerDown={event => begin(event, 'move')}
+          {...events}
+        />
+        {CROP_HANDLES.map(handle => {
+          const at = pointAt(handle.rx, handle.ry)
+          return (
+            <rect
+              key={handle.id}
+              data-testid={`crop-handle-${handle.id}`}
+              x={at.x - hs / 2}
+              y={at.y - hs / 2}
+              width={hs}
+              height={hs}
+              rx={1.5 / zoom}
+              fill="#ffffff"
+              stroke="#0d99ff"
+              strokeWidth={1.25 / zoom}
+              style={{ cursor: handle.cursor }}
+              onPointerDown={event => begin(event, handle.id)}
+              {...events}
+            />
+          )
+        })}
+      </g>
+    </>
   )
 }
 

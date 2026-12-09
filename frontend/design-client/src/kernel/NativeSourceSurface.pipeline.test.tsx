@@ -860,3 +860,17 @@ test('an unfinished 3200% band releases the cached overview instead of keeping t
   expect(state.frames.at(-1)?.items.every(item=>item.tile.zoom===0.25)).toBe(true)
   expect(wide?.signal?.aborted).toBe(true)
 })
+
+test('suppressStatusBadge hides routine loading status while an opening overlay is active and restores on clear',async()=>{
+  await act(async()=>{
+    root.render(<NativeSourceSurface suppressStatusBadge={true} source={source} view={{x:0,y:0,zoom:1}} width={800} height={700} onStatus={value=>statuses.push(value)}/>)
+    await pause()
+  })
+  const badge=document.querySelector<HTMLElement>('.native-source-surface .kernel-status')!
+  expect(badge.style.opacity).toBe('0')
+  await act(async()=>{
+    root.render(<NativeSourceSurface suppressStatusBadge={false} source={source} view={{x:0,y:0,zoom:1}} width={800} height={700} onStatus={value=>statuses.push(value)}/>)
+    await pause()
+  })
+  expect(badge.style.opacity).toBe('')
+})

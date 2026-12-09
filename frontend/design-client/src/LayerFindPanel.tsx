@@ -3,7 +3,7 @@ import { Search } from 'lucide-react'
 import type { Editor } from './engine'
 import { useInterfaceText } from './interface-preference'
 import {
-  adjacentLayerFindResult, layerFindResults, layerFindTypes, locateLayerFindResult,
+  adjacentLayerFindResult, layerFindResults, layerFindTypes, locateLayerFindResult, replaceLayerFindText,
   type LayerFindScope, type LayerFindType,
 } from './layer-find'
 import { closeLayerFind } from './layer-find-session'
@@ -22,6 +22,9 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
+  const [mode, setMode] = useState<'find' | 'replace'>('find')
+  const [replacement, setReplacement] = useState('')
+  const replaceInput = useRef<HTMLInputElement>(null)
   const [scope, setScope] = useState<LayerFindScope>('page')
   const [matchCase, setMatchCase] = useState(false)
   const [wholeWords, setWholeWords] = useState(false)
@@ -32,8 +35,10 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   const [height, setHeight] = useState(480)
   const rowHeight = 32
   const results = useMemo(() => layerFindResults(s.doc, {
-    query, scope, pageId: s.page, matchCase, wholeWords, types,
-  }), [s.doc, s.page, query, scope, matchCase, wholeWords, types])
+    query, scope, pageId: s.page, matchCase, wholeWords,
+    types: mode === 'replace' ? new Set() : types,
+    textOnly: mode === 'replace',
+  }), [s.doc, s.page, query, scope, matchCase, wholeWords, types, mode])
   const rows = useMemo(() => {
     const built: FindRow[] = []
     let lastPage = ''
@@ -78,6 +83,12 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     const result = adjacentLayerFindResult(results, selectedIndex >= 0 ? results[selectedIndex] : null, direction)
     if (result) locateLayerFindResult(editor, result)
   }
+  function replaceMatches(which: 'one' | 'all') {
+    const selected = selectedIndex >= 0 ? results[selectedIndex] : null
+    const targets = which === 'all' ? results : selected?.type === 'text' ? [selected] : []
+    if (!targets.length || editor.state.busy || editor.interactionActive) return
+    replaceLayerFindText(editor, targets, query, replacement, matchCase, wholeWords, which)
+  }
   function toggleType(type: LayerFindType) {
     setTypes(current => {
       const next = new Set(current)
@@ -98,6 +109,12 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
       closeLayerFind()
       return
     }
+    if (event.target === replaceInput.current && event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) replaceMatches('one')
+      return
+    }
     if (event.key === 'Enter' || event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       event.stopPropagation()
@@ -115,7 +132,13 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
       <input ref={input} aria-label={text.searchLayers} placeholder={text.searchLayersPlaceholder} value={query}
         onChange={event => { setQuery(event.target.value); setScroll(0); if (list.current) list.current.scrollTop = 0 }} />
     </label>
+    {mode === 'replace' && <label className="layer-search layer-find-replace">
+      <input ref={replaceInput} aria-label={text.findReplaceWith} placeholder={text.findReplaceWith} value={replacement}
+        onChange={event => setReplacement(event.target.value)} />
+    </label>}
     <div className="layer-find-toolbar">
+      <button type="button" data-find-mode="find" aria-pressed={mode === 'find'} onClick={() => setMode('find')}>{text.findMode}</button>
+      <button type="button" data-find-mode="replace" aria-pressed={mode === 'replace'} onClick={() => setMode('replace')}>{text.findReplace}</button>
       <button type="button" aria-pressed={scope === 'page'} onClick={() => setScope('page')}>{text.findThisPage}</button>
       <button type="button" aria-pressed={scope === 'file'} onClick={() => setScope('file')}>{text.findAllPages}</button>
       <button type="button" aria-expanded={filterOpen} aria-controls="layer-find-types" onClick={() => { setFilterOpen(open => !open); setSettingsOpen(false) }}>{text.findFilterTypes}</button>
@@ -130,6 +153,12 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     {settingsOpen && <div id="layer-find-settings" className="layer-find-options">
       <label><input type="checkbox" checked={matchCase} onChange={() => setMatchCase(value => !value)} />{text.findMatchCase}</label>
       <label><input type="checkbox" checked={wholeWords} onChange={() => setWholeWords(value => !value)} />{text.findWholeWords}</label>
+    </div>}
+    {mode === 'replace' && <div className="layer-find-nav">
+      <button type="button" data-find-action="replace" disabled={!trimmed || selectedIndex < 0 || results[selectedIndex]?.type !== 'text' || editor.state.busy || editor.interactionActive}
+        onMouseDown={event => event.preventDefault()} onClick={() => replaceMatches('one')}>{text.findReplaceOne}</button>
+      <button type="button" data-find-action="replace-all" disabled={!trimmed || !results.length || editor.state.busy || editor.interactionActive}
+        onMouseDown={event => event.preventDefault()} onClick={() => replaceMatches('all')}>{text.findReplaceAll}</button>
     </div>}
     <div className="layer-find-nav">
       <button type="button" aria-label={text.findPrevious} disabled={!results.length || selectedIndex === 0} onMouseDown={event => event.preventDefault()} onClick={() => move(-1)}>{text.findPrevious}</button>

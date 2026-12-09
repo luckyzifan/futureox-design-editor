@@ -2,11 +2,12 @@
 import { chromium } from '@playwright/test'
 import { createServer } from 'vite'
 import { writeFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 
 const output = process.env.DESIGN_TEST_OUTPUT || '/tmp/dirty-tile-pixels.json'
 const server = await createServer({
-  root: new URL('..', import.meta.url).pathname,
-  configFile: new URL('../vite.config.ts', import.meta.url).pathname,
+  root: fileURLToPath(new URL('..', import.meta.url)),
+  configFile: fileURLToPath(new URL('../vite.config.ts', import.meta.url)),
   server: { host: '127.0.0.1', port: 0, strictPort: true },
 })
 await server.listen()

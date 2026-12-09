@@ -18,6 +18,7 @@ import { previewCameraScaleWithinLimit, previewPlacementIntersects, showRetained
 import { presentKernelStatus } from '../canvas-status-label'
 import { useInterfacePreferences } from '../interface-preference'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
+import { floatDisplayFailureReason } from './float-canvas-configuration'
 type Request = {
   epoch: number
   backend: BackendPreference
@@ -107,6 +108,8 @@ export type SurfaceProps = {
   checkerboard?: boolean
   grid: boolean
   pixelPreview?: 0 | 1 | 2
+  /** Hide non-error canvas loading placeholder and status badge while an outer opening overlay owns progress. */
+  suppressLoadingPlaceholder?: boolean
 }
 export function ReferenceSurface(
   props: SurfaceProps & {
@@ -135,12 +138,14 @@ export function ReferenceSurface(
   } = props
   const managedCanvases = useRef<(HTMLCanvasElement | null)[]>([null, null]),
     presenters = useRef<(ColorPresenter | null)[]>([null, null]),
-    displayFailure = useRef<string | null>(null)
+    displayFailure = useRef<string | null>(null),
+    displayFallbackReason = useRef<string | null>(null)
   const [displayEpoch, setDisplayEpoch] = useState(0)
   useEffect(() => {
     const media = [matchMedia('(color-gamut: p3)'), matchMedia('(dynamic-range: high)')]
     const changed = () => {
       displayFailure.current = null
+      displayFallbackReason.current = null
       setDisplayEpoch((v) => v + 1)
     }
     media.forEach((m) => m.addEventListener('change', changed))
@@ -250,10 +255,16 @@ export function ReferenceSurface(
         // A strict CPU launch never loads a module that can request an adapter.
         const { ColorPresenter } = await import('./color-presenter')
         if (!current() || !managedCanvases.current[slot]) return
-        const created = await ColorPresenter.create(managedCanvases.current[slot]!)
+        const created = await ColorPresenter.create(
+          managedCanvases.current[slot]!,
+          renderExecutionPolicy.hdrCompositing,
+        )
         if (!current()) created.dispose()
         else presenters.current[slot] = created
       }
+      // Structured, content-free reason whenever this frame degrades from the
+      // float display surface to the exact sRGB byte presentation.
+      let displayFallback: string | undefined
       let bitmap: ImageBitmap | undefined
       try {
         if (
@@ -264,7 +275,11 @@ export function ReferenceSurface(
           try {
             await ensurePresenter()
           } catch (e) {
-            if (current()) displayFailure.current = e instanceof Error ? e.message : String(e)
+            if (current()) {
+              displayFailure.current = e instanceof Error ? e.message : String(e)
+              displayFallbackReason.current = floatDisplayFailureReason(e)
+              displayFallback = displayFallbackReason.current
+            }
           }
         }
         if (!current()) continue
@@ -329,7 +344,11 @@ export function ReferenceSurface(
               colorDisplay = true
             }
           } catch (e) {
-            if (current()) displayFailure.current = e instanceof Error ? e.message : String(e)
+            if (current()) {
+              displayFailure.current = e instanceof Error ? e.message : String(e)
+              displayFallbackReason.current = floatDisplayFailureReason(e)
+              displayFallback = displayFallbackReason.current
+            }
             presenters.current[slot]?.dispose()
             presenters.current[slot] = null
           }
@@ -337,12 +356,18 @@ export function ReferenceSurface(
         if (!acceptFrame()) {
           continue
         }
+        // A rejected float surface must not leave the previous canvas as the
+        // only result. The completed frame still carries its exact SDR byte
+        // payload, so present that atomically and record why it degraded.
         if (request.requireManaged && request.document.colorManagement && !colorDisplay)
-          throw new Error(`精确浮点显示失败，保留上一完整画布：${displayFailure.current || '未获得有效浮点显示帧'}`)
+          displayFallback ??= displayFallbackReason.current ?? 'float-display:unavailable'
         const context = el.getContext('2d', { alpha: false, colorSpace: 'srgb' })
         if (!context) throw new Error('无法创建像素显示表面')
         // Presentation only: geometry is compiled in Rust; GPU shaders or Rust CPU rasterize it.
-        if (result.bitmap) {
+        // An extended bitmap cannot be drawn as exact SDR; prefer the byte
+        // payload that was encoded for the SDR presentation path.
+        const preferSdrBytes = !colorDisplay && !!request.document.colorManagement && !!result.bitmapExtended
+        if (result.bitmap && !preferSdrBytes) {
           if (!colorDisplay) context.drawImage(result.bitmap, 0, 0)
         } else if (!colorDisplay)
           context.putImageData(
@@ -352,6 +377,7 @@ export function ReferenceSurface(
             0,
             0,
           )
+        el.dataset.displayFallback = displayFallback || ''
         el.dataset.renderer = result.backend
         el.dataset.drawCalls = String(result.drawCalls)
         el.dataset.triangles = String(result.triangles)
@@ -444,14 +470,14 @@ export function ReferenceSurface(
   }, [props.navigationInputOwner, props.paused, props.visible])
   useEffect(() => {
     displayFailure.current = null
-  }, [backend, document.colorManagement])
+    displayFallbackReason.current = null
+  }, [backend, document.colorManagement, displayCapability, displayEpoch])
   useEffect(() => {
     if (props.paused) {
       pending.current = null
       client.current?.cancelPreview()
       return
     }
-    displayFailure.current = null
     // Overscan was for translating a previous bitmap. Exact presentation never
     // does that; rendering this unused border can exceed the CPU pixel budget
     // on Retina when the sidebars collapse. Keep every visible device pixel.
@@ -599,7 +625,7 @@ export function ReferenceSurface(
           )
         }),
       )}
-      {!props.paused && <div
+      {!props.paused && (!props.suppressLoadingPlaceholder || error) && <div
         className={`kernel-status ${error ? 'error' : ''}`}
         role="status"
         title={presentKernelStatus(detail, locale)}
@@ -795,7 +821,7 @@ export function KernelSurface(props: SurfaceProps) {
           onPresentation={onReferencePresentation}
         />
       })}
-      {!visualFrame && <div className="kernel-first-frame" role="status" aria-live="polite" aria-atomic="true"
+      {!visualFrame && (!props.suppressLoadingPlaceholder || renderFailed) && <div className="kernel-first-frame" role="status" aria-live="polite" aria-atomic="true"
         style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center',
           pointerEvents: 'none', fontSize: 12, color: renderFailed ? '#bd3b54' : '#777c8e' }}>
         {tr(renderFailed ? '画布暂未绘制完成' : '正在绘制画布…')}
