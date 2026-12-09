@@ -684,3 +684,60 @@ test.each([
     host.remove()
   }
 })
+
+test('continuous wheel frames hold one GPU viewport schedule until the sample changes (#1507)', async () => {
+  navHarness.enabled = false
+  let now = 5_000
+  vi.spyOn(performance, 'now').mockImplementation(() => now)
+  vi.stubGlobal('requestAnimationFrame', () => 1)
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  const { ProgressiveSurfaceImpl } = await import('./ProgressiveSurface')
+  const doc = blank('Schedule hold')
+  const board = node('frame', 0, 0, 800, 600)
+  doc.nodes[board.id] = board
+  doc.pages[0].children = [board.id]
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const renderView = async (zoom: number) => {
+    await act(async () => {
+      root.render(React.createElement(ProgressiveSurfaceImpl, {
+        document: doc,
+        pageId: doc.pages[0].id,
+        width: 1280,
+        height: 820,
+        view: { x: -zoom * 20, y: -zoom * 12, zoom },
+        grid: false,
+        rasterProfile: 'analytic',
+        backend: 'webgpu',
+        onFallback: message => { throw new Error(message) },
+      }))
+    })
+  }
+  const counts = () => {
+    const tiles = host.querySelector<HTMLElement>('.kernel-tiles')
+    return {
+      runs: Number(tiles?.dataset.navigationScheduleRuns || 0),
+      holds: Number(tiles?.dataset.navigationScheduleHolds || 0),
+    }
+  }
+  try {
+    await renderView(1)
+    for (const zoom of [1.04, 1.08, 1.12, 1.16, 1.2, 1.24, 1.28]) await renderView(zoom)
+    const held = counts()
+    expect(held.holds).toBeGreaterThan(0)
+    expect(held.runs).toBeLessThan(held.holds)
+
+    now += 1_000
+    vi.stubEnv('VITE_DESIGN_NAVIGATION_SCHEDULE_HOLD', '0')
+    const runsBefore = held.runs
+    const holdsBefore = held.holds
+    for (const zoom of [1.32, 1.36, 1.4, 1.44]) await renderView(zoom)
+    const released = counts()
+    expect(released.holds).toBe(holdsBefore)
+    expect(released.runs).toBeGreaterThanOrEqual(runsBefore + 4)
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+  }
+})

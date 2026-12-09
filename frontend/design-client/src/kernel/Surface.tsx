@@ -16,6 +16,9 @@ import {
 import type { BackendPreference } from './gpu/types'
 import { canReplaceFallback, frameTransform, presentationMatches, presentationContentMatches, referencePresentationPolicy, surfaceMetrics, useDevicePixelRatio, useDisplayCapability, type ExactPresentation } from './presentation'
 import { previewCameraScaleWithinLimit, previewPlacementIntersects, showRetainedPreview } from './tile-preview'
+import { useNavigationZoom } from './use-navigation-zoom'
+import { navigationPreviewContinues, navigationPreviewScheduleKey } from './navigation-preview-schedule'
+import { isDefaultOnFlagEnabled } from './render-flag-policy'
 import { presentKernelStatus } from '../canvas-status-label'
 import { useInterfacePreferences } from '../interface-preference'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
@@ -163,6 +166,21 @@ export function ReferenceSurface(
     latest = useRef(props)
   latest.current = props
   const backend = props.backend
+  const referenceNavigation = useNavigationZoom(
+    view, `${document.id}:${pageId}`,
+    !props.paused && props.visible !== false && !animation && !pixelPreview,
+  )
+  const referenceScheduleOwned = useRef<string | null>(null)
+  const referenceSchedulePending = useRef<string | null>(null)
+  const referenceScheduleMounted = useRef(false)
+  const referenceScheduleRuns = useRef(0)
+  const referenceScheduleHolds = useRef(0)
+  const referenceHost = useRef<HTMLDivElement>(null)
+  const referenceDocument = useRef(document)
+  if (referenceDocument.current !== document) {
+    referenceDocument.current = document
+    referenceScheduleOwned.current = null
+  }
   const displayCapability = document.colorManagement &&
     referencePresentationPolicy(renderExecutionPolicy, backend, props.fallbackFrom).requireManaged ? capability : undefined
   const latestCapability = useRef(displayCapability)
@@ -481,12 +499,51 @@ export function ReferenceSurface(
     displayFailure.current = null
     displayFallbackReason.current = null
   }, [backend, document.colorManagement, displayCapability, displayEpoch])
+  referenceSchedulePending.current = navigationPreviewScheduleKey({
+    holdEnabled: isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_NAVIGATION_SCHEDULE_HOLD'),
+    active: referenceNavigation.active && !animation && !pixelPreview,
+    suspended: referenceNavigation.suspended,
+    sampleSequence: referenceNavigation.sample?.sequence,
+    zoomingIn: referenceNavigation.zoomingIn,
+    zoomingOut: referenceNavigation.zoomingOut,
+    panAfterZoomOut: referenceNavigation.panAfterZoomOut,
+    panGestureActive: false,
+    identity: `${document.id}:${pageId}:${grid}:${checkerboard}:${rasterProfile || ''}`,
+    revision: 0,
+    width, height, dpr: devicePixelRatio,
+    x: view.x, y: view.y, zoom: view.zoom,
+  })
   useEffect(() => {
+    const publishCounts = () => {
+      const node = referenceHost.current
+      if (!node) return
+      node.dataset.navigationScheduleRuns = String(referenceScheduleRuns.current)
+      node.dataset.navigationScheduleHolds = String(referenceScheduleHolds.current)
+    }
+    const releaseSchedule = () => {
+      const owned = referenceScheduleOwned.current
+      if (referenceScheduleMounted.current && referenceSchedulePending.current === owned && owned !== null) return
+      referenceScheduleOwned.current = null
+      client.current?.cancelPreview()
+    }
     if (props.paused) {
       pending.current = null
       client.current?.cancelPreview()
+      referenceScheduleOwned.current = null
       return
     }
+    displayFailure.current = null
+    const scheduleKey = referenceSchedulePending.current
+    // This bitmap is already CSS-fit to the live camera. A full CPU frame for
+    // the same wheel sample is discarded as soon as the next tick moves the view.
+    if (navigationPreviewContinues(referenceScheduleOwned.current, scheduleKey)) {
+      referenceScheduleHolds.current++
+      publishCounts()
+      return () => { releaseSchedule() }
+    }
+    referenceScheduleOwned.current = scheduleKey
+    referenceScheduleRuns.current++
+    publishCounts()
     // Overscan was for translating a previous bitmap. Exact presentation never
     // does that; rendering this unused border can exceed the CPU pixel budget
     // on Retina when the sidebars collapse. Keep every visible device pixel.
@@ -550,7 +607,17 @@ export function ReferenceSurface(
     backend,
     props.fallbackFrom,
     props.paused,
+    referenceNavigation.active,
+    referenceNavigation.suspended,
+    referenceNavigation.sample?.sequence,
+    referenceNavigation.zoomingIn,
+    referenceNavigation.zoomingOut,
+    referenceNavigation.panAfterZoomOut,
   ])
+  useEffect(() => {
+    referenceScheduleMounted.current = true
+    return () => { referenceScheduleMounted.current = false }
+  }, [])
   const liveCamera = props.requestedView || view
   const retainedCandidates = retainedFrames.current.map(frame =>
     frame && frame.request.document.id === document.id && frame.request.options.pageId === pageId
@@ -584,7 +651,10 @@ export function ReferenceSurface(
   }, { document, pageId, epoch: props.presentationEpoch || 0, view: props.requestedView || view, width, height, pixelRatio: devicePixelRatio,
     grid, checkerboard, pixelPreview, rasterProfile, animation, displayCapability })
   return (
-    <div className="kernel-reference"
+    <div ref={referenceHost} className="kernel-reference"
+      data-navigation-schedule-runs={referenceScheduleRuns.current}
+      data-navigation-schedule-holds={referenceScheduleHolds.current}
+      data-navigation-zoom-active={String(referenceNavigation.active)}
       data-detail-ready={String(detailReady && !error && props.visible !== false)}
       data-camera-x={shown?.request.viewportView.x}
       data-camera-y={shown?.request.viewportView.y}

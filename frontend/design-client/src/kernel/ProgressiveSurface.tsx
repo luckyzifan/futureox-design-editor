@@ -3,6 +3,8 @@ import { NavigationIntentOwner } from './navigation-intent-owner'
 import { NativeNavigationHandoff, reusableNativeNavigationPreview, type NativeNavigationCapture } from './native-navigation-handoff'
 import { NavigationBudgetLatch } from './navigation-budget-latch'
 import { NavigationRefinementScheduler } from './navigation-refinement'
+import { navigationPreviewContinues, navigationPreviewScheduleKey } from './navigation-preview-schedule'
+import { isDefaultOnFlagEnabled } from './render-flag-policy'
 import { NavigationCost } from './navigation-cost'
 import { initializeKernelModule } from './module'
 import { shouldUseExactCpuFallback } from './cpu-fallback'
@@ -473,6 +475,13 @@ export function ProgressiveSurfaceImpl(
   const [mailbox] = useState(() => new RenderMailbox())
   const [navigationRefinement] = useState(() => new NavigationRefinementScheduler(mailbox))
   const [translationRefinement] = useState(() => new NavigationRefinementScheduler(mailbox))
+  const navigationScheduleOwned = useRef<string | null>(null)
+  const navigationSchedulePending = useRef<string | null>(null)
+  const navigationScheduleMounted = useRef(false)
+  const navigationScheduleRuns = useRef(0)
+  const navigationScheduleHolds = useRef(0)
+  const cancelOverviewHold = useRef<(() => void) | undefined>(undefined)
+  const tilesHost = useRef<HTMLDivElement>(null)
   type TranslationFill = {source:SurfaceProps['document'];offset:{x:number;y:number};sequence:number;failed:()=>void;region?:{x:number;y:number;width:number;height:number}}
   const translationCoverage = useRef<((request:TranslationFill)=>boolean) | undefined>(undefined)
   const boardTileFill = useRef<{token:number;state:'running'|'resident'|'rejected';keys:string[];coversBoard:boolean;target?:{x:number;y:number;width:number;height:number}} | undefined>(undefined)
@@ -1477,9 +1486,62 @@ export function ProgressiveSurfaceImpl(
   useLayoutEffect(() => {
     outgoingCamera.current = { document: doc, pageId, view, width, height, renderScale }
   }, [doc, pageId, view.x, view.y, view.zoom, width, height, renderScale])
+  navigationSchedulePending.current = navigationPreviewScheduleKey({
+    holdEnabled: isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_NAVIGATION_SCHEDULE_HOLD'),
+    active: navigationZoom.active,
+    suspended: navigationZoom.suspended,
+    sampleSequence: navigationZoom.sample?.sequence,
+    zoomingIn: navigationZoom.zoomingIn,
+    zoomingOut: navigationZoom.zoomingOut,
+    panAfterZoomOut: navigationZoom.panAfterZoomOut,
+    panGestureActive: props.panGestureActive === true,
+    identity,
+    revision: contract.revision,
+    width, height, dpr,
+    x: view.x, y: view.y, zoom: view.zoom,
+  })
   useEffect(() => {
+    const publishCounts = () => {
+      const node = tilesHost.current
+      if (!node) return
+      node.dataset.navigationScheduleRuns = String(navigationScheduleRuns.current)
+      node.dataset.navigationScheduleHolds = String(navigationScheduleHolds.current)
+    }
+    // A later camera frame of this same sample must not abort the GPU viewport
+    // redraw already queued. Stillness and a new sample still release it.
+    const releaseSchedule = () => {
+      const owned = navigationScheduleOwned.current
+      if (navigationScheduleMounted.current && navigationSchedulePending.current === owned && owned !== null) return
+      navigationScheduleOwned.current = null
+      cancelOverviewHold.current?.()
+      cancelOverviewHold.current = undefined
+      navigationRefinement.update()
+      translationRefinement.update()
+      translationCoverage.current = undefined
+      navigation.current++
+      for (const wake of presentationWaiters.current.splice(0)) wake()
+      activeFill.current?.cancel()
+    }
     const c = client.current
-    if (!c || width <= 0 || height <= 0) return
+    if (!c || width <= 0 || height <= 0) {
+      if (navigationScheduleOwned.current !== null) releaseSchedule()
+      return () => { releaseSchedule() }
+    }
+    const scheduleKey = navigationSchedulePending.current
+    if (navigationPreviewContinues(navigationScheduleOwned.current, scheduleKey)) {
+      const pendingPreflight = preflightSync.current
+      if (pendingPreflight && !pendingPreflight.disposed) {
+        pendingPreflight.dispose()
+        preflightSync.current = null
+      }
+      navigationScheduleHolds.current++
+      previousFillView.current = view
+      publishCounts()
+      return () => { releaseSchedule() }
+    }
+    navigationScheduleOwned.current = scheduleKey
+    navigationScheduleRuns.current++
+    publishCounts()
     const candidatePreflight = preflightSync.current
     const matchedPreflight = candidatePreflight && !candidatePreflight.disposed &&
       candidatePreflight.client === c && candidatePreflight.doc === doc &&
@@ -1513,7 +1575,6 @@ export function ProgressiveSurfaceImpl(
     const releasedPan = coverageDirection.current.panActive && !props.panGestureActive
     coverageDirection.current.panActive = props.panGestureActive
     const generation = coverageGeneration.current
-    let cancelOverview: (() => void) | undefined
     // Panning within a density does not invalidate world pixels. Finish the
     // running batch; discard queued old plans and admit the latest view.
     const stableWorldFill=import.meta.env.VITE_DESIGN_PAN_TILE_CONTINUATION!=='0'&&!cameraDependent&&!nativeSampling
@@ -1565,10 +1626,10 @@ export function ProgressiveSurfaceImpl(
     // Complete independently retained pixels already own this gesture. Stop
     // the previous commit's CPU preparation/upload, not merely its next tile.
     // Releasing the gesture changes this dependency and resumes exact repair.
-    if(retainedEditing){c.cancelTileFill();c.cancelPreview();return}
+    if(retainedEditing){c.cancelTileFill();c.cancelPreview();return () => { releaseSchedule() }}
     if (props.paused || navigationZoom.suspended || props.visible === false && sharpNavigation &&
         (import.meta.env.VITE_DESIGN_SEQUENTIAL_DISPLAY === '1' ||
-          import.meta.env.VITE_DESIGN_ORIGINAL_VIEWPORT_CAPTURE === '1')) return
+          import.meta.env.VITE_DESIGN_ORIGINAL_VIEWPORT_CAPTURE === '1')) return () => { releaseSchedule() }
     setFailure(prev => (prev ? '' : prev))
     recordRenderDiagnostic({ kind: 'request', zoom: view.zoom, dpr,
       requestedDensity: view.zoom * dpr, sampledDensity: renderScale })
@@ -3643,7 +3704,7 @@ export function ProgressiveSurfaceImpl(
         const hasCoverage = currentCoverage() || gestureCoverage
         const warmOverview = () => {
           if (baseOverview && baseOverview.tiles.some(tile=>!ready.current.has(tile.key))) {
-            cancelOverview = scheduleRasterMaintenance([baseOverview],coldOverview ?? (()=>fillOverview()),
+            cancelOverviewHold.current = scheduleRasterMaintenance([baseOverview],coldOverview ?? (()=>fillOverview()),
               () => current() && plan.every(tile => ready.current.has(tile.key)),
               error => console.debug('[overview] optional maintenance dropped',error))
           }
@@ -3813,17 +3874,7 @@ export function ProgressiveSurfaceImpl(
     // Figma mP defers density changes by two observed frames. Translation
     // does not reset that countdown and exposed tiles start immediately.
     void run()
-    return () => {
-      navigationRefinement.update()
-      translationRefinement.update()
-      translationCoverage.current = undefined
-      navigation.current++
-      for (const wake of presentationWaiters.current.splice(0)) wake()
-      cancelOverview?.()
-      activeFill.current?.cancel()
-      // Already submitted same-content tiles remain useful across navigation.
-      // The mailbox drops superseded queued requests before worker execution.
-    }
+    return () => { releaseSchedule() }
   }, [
     doc,
     pageId,
@@ -3883,6 +3934,10 @@ export function ProgressiveSurfaceImpl(
     props.progressiveBlurRepair,
     props.progressiveBlurWarm,
   ])
+  useEffect(() => {
+    navigationScheduleMounted.current = true
+    return () => { navigationScheduleMounted.current = false }
+  }, [])
   useEffect(() => {
     if (!residentDisplay || !complete || !displayed || hdrCompositing || navigationZoom.suspended ||
         cameraMoving || props.panGestureActive || props.interaction?.active || props.interactionPreview ||
@@ -4227,6 +4282,7 @@ export function ProgressiveSurfaceImpl(
         }}
       />
       <div
+        ref={tilesHost}
         className="kernel-tiles" data-raster-planner="rust" data-checkerboard={String(!!props.checkerboard)}
         aria-hidden="true"
         data-sampling-mode={displayed?.samplingMode ?? rasterPlan.mode}
@@ -4303,6 +4359,8 @@ export function ProgressiveSurfaceImpl(
         data-camera-moving={String(cameraMoving)}
         data-navigation-pending-age-ms={navigationZoom.pendingAgeMs}
         data-navigation-zoom-active={String(navigationZoom.active)}
+        data-navigation-schedule-runs={navigationScheduleRuns.current}
+        data-navigation-schedule-holds={navigationScheduleHolds.current}
         data-native-navigation={String(nativeNavigation)}
         data-native-visible-tiles={String(nativeVisibleTiles)}
         data-navigation-zoom-sequence={navigationZoom.sample?.sequence || 0}
