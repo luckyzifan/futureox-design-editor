@@ -1,10 +1,10 @@
 import { SketchLibraryActions } from './SketchLibraryActions'
-import { ChevronDown, Orbit } from 'lucide-react'
+import { ChevronDown, Orbit, RotateCcw } from 'lucide-react'
 import { DraftInput } from './DraftInput'
 import { useId, useState } from 'react'
 import type { Editor } from './engine'
-import type { DesignNode, ComponentProperty } from './model'
-import { container } from './model'
+import type { DesignDocument, DesignNode, ComponentProperty, Paint } from './model'
+import { container, defaultPatternTile } from './model'
 import { definitionOwner, instanceOwner, family } from './components'
 import { dormantVariantSet, renameSketchVariantAxis, setSketchVariantValue, sketchComponentEntries, variantMembers, variantOwner, variantAxisOrder, sketchVariantChoices, toggleVariantValues } from './sketch-variants'
 import { SketchVariantEditor } from './SketchVariantEditor'
@@ -12,18 +12,48 @@ import { VariantPropertyButton } from './SketchVariantProperty'
 import { useInterfacePreferences } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
 import { usePropertyText } from './property-interface-messages'
+
+function collectSubtreeDescendants(doc: DesignDocument, rootId: string): DesignNode[] {
+  const result: DesignNode[] = []
+  const visited = new Set<string>([rootId])
+  const visit = (parentId: string) => {
+    const parent = doc.nodes[parentId]
+    if (!parent) return
+    for (const childId of parent.children) {
+      if (visited.has(childId)) continue
+      visited.add(childId)
+      const child = doc.nodes[childId]
+      if (!child) continue
+      result.push(child)
+      visit(childId)
+    }
+  }
+  visit(rootId)
+  return result
+}
+
+function isValidDocumentationUri(uri: string): boolean {
+  const trimmed = uri.trim()
+  return trimmed.length > 0 && trimmed.length <= 2048 && !/[\u0000-\u001f\u007f]/.test(trimmed) &&
+    (trimmed.startsWith('https://') || trimmed.startsWith('http://'))
+}
+
 function ValueInput({
   label,
   kind,
   value,
   onChange,
   components,
+  preferredValues,
+  locale,
 }: {
   label: string
   kind: ComponentProperty['kind']
   value: string | boolean
   onChange: (value: string | boolean) => void
   components: DesignNode[]
+  preferredValues?: string[]
+  locale?: 'zh-CN' | 'en'
 }) {
   if (kind === 'boolean')
     return (
@@ -37,19 +67,44 @@ function ValueInput({
         {label}
       </label>
     )
-  if (kind === 'instance-swap')
+  if (kind === 'instance-swap') {
+    const preferredSet = new Set(preferredValues ?? [])
+    const preferred = preferredSet.size ? components.filter(c => preferredSet.has(c.id)) : []
+    const others = preferred.length ? components.filter(c => !preferredSet.has(c.id)) : components
     return (
       <label className="labeled-select">
         {label}
         <select aria-label={label} value={String(value)} onChange={(e) => onChange(e.target.value)}>
-          {components.map((c) => (
-            <option value={c.id} key={c.id}>
-              {c.name}
-            </option>
-          ))}
+          {preferred.length > 0 ? (
+            <>
+              <optgroup label={locale === 'en' ? 'Preferred' : '首选组件'}>
+                {preferred.map((c) => (
+                  <option value={c.id} key={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </optgroup>
+              {others.length > 0 && (
+                <optgroup label={locale === 'en' ? 'All components' : '全部组件'}>
+                  {others.map((c) => (
+                    <option value={c.id} key={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </>
+          ) : (
+            components.map((c) => (
+              <option value={c.id} key={c.id}>
+                {c.name}
+              </option>
+            ))
+          )}
         </select>
       </label>
     )
+  }
   return (
     <label className="component-text">
       {label}
@@ -57,6 +112,229 @@ function ValueInput({
     </label>
   )
 }
+
+function SketchSymbolOverridesSection({
+  editor,
+  doc,
+  instance,
+  source,
+  locale,
+  preserveSize,
+}: {
+  editor: Editor
+  doc: DesignDocument
+  instance: DesignNode
+  source: DesignNode
+  locale: 'zh-CN' | 'en'
+  preserveSize: boolean
+}) {
+  const en = locale === 'en'
+  const disabledKeys = new Set(source.component?.disabledOverrides ?? [])
+  const descendants = collectSubtreeDescendants(doc, instance.id).filter(child => {
+    const key = child.instanceOrigin?.key ?? child.componentKey ?? child.id
+    return !disabledKeys.has(key)
+  })
+  const styles = Object.entries(doc.designSystem?.styles ?? {})
+  const layerStyles = styles.filter(([, s]) => s.kind === 'paint')
+  const textStyles = styles.filter(([, s]) => s.kind === 'text')
+  const colorVariables = Object.entries(doc.designSystem?.variables ?? {}).filter(([, v]) => v.kind === 'color')
+  const overridable = descendants.filter(child =>
+    child.kind === 'text' ||
+    !!child.instance ||
+    child.fills.some(f => f.kind === 'image') ||
+    (child.styleRefs?.fills !== undefined || layerStyles.length > 0) ||
+    (colorVariables.length > 0 && child.fills.length > 0),
+  )
+  const hasAnyOverride = Object.keys(instance.instance?.overrides ?? {}).length > 0
+  if (!overridable.length) return null
+  return (
+    <div className="sketch-symbol-overrides" data-testid="sketch-symbol-overrides">
+      <div className="sketch-symbol-overrides-header">
+        <h4>{en ? 'Overrides' : '覆写内容'}</h4>
+        {hasAnyOverride && (
+          <button
+            type="button"
+            className="text-button"
+            data-testid="sketch-reset-overrides"
+            aria-label={en ? 'Reset all overrides' : '重置全部覆写'}
+            onClick={() => editor.resetInstance(instance.id)}
+          >
+            <RotateCcw size={12} aria-hidden="true" />
+            {en ? 'Reset' : '重置'}
+          </button>
+        )}
+      </div>
+      {overridable.map(child => {
+        const imageFillIdx = child.fills.findIndex(f => f.kind === 'image')
+        const imageFill = imageFillIdx >= 0 ? child.fills[imageFillIdx] : undefined
+        const resizeBehavior = imageFill?.tile ? 'tile' : imageFill?.fit === 'contain' ? 'fit' : imageFill?.fit === 'stretch' ? 'stretch' : 'fill'
+        const hasFillColorVar = colorVariables.length > 0 && child.fills.length > 0
+        return (
+          <div key={child.id} className="sketch-override-item" data-testid={`sketch-override-${child.id}`}>
+            {child.kind === 'text' && (
+              <label className="component-text">
+                <span>{child.name}</span>
+                <DraftInput
+                  aria-label={en ? `Text override ${child.name}` : `文本覆写 ${child.name}`}
+                  value={child.text}
+                  disabled={instance.locked}
+                  onCommit={next => editor.updateProperties([child.id], node => { node.text = next }, '覆盖实例文字')}
+                />
+              </label>
+            )}
+            {child.instance && (
+              <label className="labeled-select">
+                <span>{child.name}</span>
+                <select
+                  aria-label={en ? `Symbol override ${child.name}` : `嵌套组件覆写 ${child.name}`}
+                  value={child.visible ? child.instance.componentId : '__none__'}
+                  disabled={instance.locked}
+                  onChange={e => {
+                    const next = e.currentTarget.value
+                    if (next === '__none__') {
+                      editor.updateProperties([child.id], node => { node.visible = false }, '隐藏嵌套组件')
+                    } else {
+                      if (!child.visible) editor.updateProperties([child.id], node => { node.visible = true }, '显示嵌套组件')
+                      editor.swapInstance(child.id, next, preserveSize)
+                    }
+                  }}
+                >
+                  <option value="__none__">{en ? 'None (Hidden)' : '无（隐藏）'}</option>
+                  {sketchComponentEntries(doc, child.instance.componentId).map(c => (
+                    <option key={c.id} value={c.id}>{c.name}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {imageFill && (
+              <div className="sketch-override-image" data-testid={`sketch-image-override-${child.id}`}>
+                <label className="labeled-select">
+                  <span>{en ? `${child.name} resize` : `${child.name} 填充模式`}</span>
+                  <select
+                    aria-label={en ? `Image resize ${child.name}` : `图片填充模式 ${child.name}`}
+                    value={resizeBehavior}
+                    disabled={instance.locked}
+                    onChange={e => {
+                      const mode = e.currentTarget.value as 'fill' | 'fit' | 'stretch' | 'tile'
+                      editor.updateProperties([child.id], node => {
+                        const targetFill = node.fills[imageFillIdx]
+                        if (!targetFill) return
+                        if (mode === 'tile') {
+                          targetFill.fit = 'cover'
+                          targetFill.tile = defaultPatternTile()
+                        } else {
+                          delete targetFill.tile
+                          targetFill.fit = mode === 'fit' ? 'contain' : mode === 'stretch' ? 'stretch' : 'cover'
+                        }
+                      }, '覆盖实例图片填充模式')
+                    }}
+                  >
+                    <option value="fill">{en ? 'Fill' : '填充'}</option>
+                    <option value="fit">{en ? 'Fit' : '适应'}</option>
+                    <option value="stretch">{en ? 'Stretch' : '拉伸'}</option>
+                    <option value="tile">{en ? 'Tile' : '平铺'}</option>
+                  </select>
+                </label>
+                <label className="component-text">
+                  <span>{en ? `${child.name} image` : `${child.name} 图片源`}</span>
+                  <DraftInput
+                    aria-label={en ? `Image source ${child.name}` : `图片源覆写 ${child.name}`}
+                    value={imageFill.image ?? ''}
+                    disabled={instance.locked}
+                    onCommit={next => editor.updateProperties([child.id], node => {
+                      const targetFill: Paint | undefined = node.fills[imageFillIdx]
+                      if (targetFill) targetFill.image = next || undefined
+                    }, '覆盖实例图片')}
+                  />
+                </label>
+              </div>
+            )}
+            {child.kind === 'text' && textStyles.length > 0 && (
+              <label className="labeled-select">
+                <span>{en ? `${child.name} text style` : `${child.name} 文本样式`}</span>
+                <select
+                  aria-label={en ? `Text style override ${child.name}` : `文本样式覆写 ${child.name}`}
+                  value={child.styleRefs?.textStyle ?? ''}
+                  disabled={instance.locked}
+                  onChange={e => {
+                    const styleId = e.currentTarget.value
+                    editor.updateProperties([child.id], node => {
+                      if (!styleId) {
+                        if (node.styleRefs) {
+                          delete node.styleRefs.textStyle
+                          if (!Object.keys(node.styleRefs).length) delete node.styleRefs
+                        }
+                      } else {
+                        node.styleRefs = { ...node.styleRefs, textStyle: styleId }
+                      }
+                    }, '覆盖实例文本样式')
+                  }}
+                >
+                  <option value="">{en ? 'Default' : '默认'}</option>
+                  {textStyles.map(([id, style]) => <option key={id} value={id}>{style.name}</option>)}
+                </select>
+              </label>
+            )}
+            {child.kind !== 'text' && !child.instance && layerStyles.length > 0 && (
+              <label className="labeled-select">
+                <span>{en ? `${child.name} layer style` : `${child.name} 图层样式`}</span>
+                <select
+                  aria-label={en ? `Layer style override ${child.name}` : `图层样式覆写 ${child.name}`}
+                  value={child.styleRefs?.fills ?? ''}
+                  disabled={instance.locked}
+                  onChange={e => {
+                    const styleId = e.currentTarget.value
+                    editor.updateProperties([child.id], node => {
+                      if (!styleId) {
+                        if (node.styleRefs) {
+                          delete node.styleRefs.fills
+                          if (!Object.keys(node.styleRefs).length) delete node.styleRefs
+                        }
+                      } else {
+                        node.styleRefs = { ...node.styleRefs, fills: styleId }
+                        delete node.sketchLayerStyleOverridden
+                      }
+                    }, '覆盖实例图层样式')
+                  }}
+                >
+                  <option value="">{en ? 'Default' : '默认'}</option>
+                  {layerStyles.map(([id, style]) => <option key={id} value={id}>{style.name}</option>)}
+                </select>
+              </label>
+            )}
+            {hasFillColorVar && (
+              <label className="labeled-select">
+                <span>{en ? `${child.name} color variable` : `${child.name} 颜色变量`}</span>
+                <select
+                  aria-label={en ? `Color variable override ${child.name}` : `颜色变量覆写 ${child.name}`}
+                  value={child.bindings?.['fills.0.color'] ?? ''}
+                  disabled={instance.locked}
+                  onChange={e => {
+                    const varId = e.currentTarget.value
+                    editor.updateProperties([child.id], node => {
+                      if (!varId) {
+                        if (node.bindings) {
+                          delete node.bindings['fills.0.color']
+                          if (!Object.keys(node.bindings).length) delete node.bindings
+                        }
+                      } else {
+                        node.bindings = { ...node.bindings, 'fills.0.color': varId }
+                      }
+                    }, '覆盖实例颜色变量')
+                  }}
+                >
+                  <option value="">{en ? 'Default' : '默认'}</option>
+                  {colorVariables.map(([id, variable]) => <option key={id} value={id}>{variable.name}</option>)}
+                </select>
+              </label>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 export function ComponentPanel({
   editor,
   node: n,
@@ -78,7 +356,9 @@ export function ComponentPanel({
   const parents = editor.parentMap(d)
   const locked = isEffectivelyLocked(d, n.id, parents)
   const [propertyName, setPropertyName] = useState(''),
-    [axisName, setAxisName] = useState('')
+    [axisName, setAxisName] = useState(''),
+    [docLinkUri, setDocLinkUri] = useState(''),
+    [docLinkLabel, setDocLinkLabel] = useState('')
   const listScope = useId()
   const variants = n.component?.variants || {},
     sourceProps = source?.component?.properties || {}
@@ -124,7 +404,15 @@ export function ComponentPanel({
       <option key={choice} value={choice}/>)}
     </datalist>}
   </div>
-  const masters = Object.values(d.nodes).filter(n => n.component)
+  const masters = Object.values(d.nodes).filter(node => node.component)
+  const masterDescendants = n.component ? collectSubtreeDescendants(d, n.id) : []
+  const nestedMasterInstances = masterDescendants.filter(child => !!child.instance && !child.instanceOrigin)
+  const exposedNestedInstances = target?.instance && source?.component?.exposedInstances?.length
+    ? collectSubtreeDescendants(d, target.id).filter(child =>
+        !!child.instance &&
+        source.component!.exposedInstances!.includes(child.instanceOrigin?.key ?? child.componentKey ?? child.id),
+      )
+    : []
   return (
     <section className="component-panel">
       {!(sketch && target?.instance && source) && <h3>
@@ -165,6 +453,8 @@ export function ComponentPanel({
                 kind={p.kind}
                 value={p.defaultValue}
                 components={masters}
+                preferredValues={p.preferredValues}
+                locale={locale}
                 onChange={(value) =>
                   editor.updateProperties(
                     [n.id],
@@ -175,6 +465,37 @@ export function ComponentPanel({
                   )
                 }
               />
+              {p.kind === 'instance-swap' && masters.length > 0 && (
+                <details className="component-preferred-values" data-testid={`preferred-values-${id}`}>
+                  <summary>{locale === 'en' ? `Preferred values (${p.preferredValues?.length ?? 0})` : `首选替换值（${p.preferredValues?.length ?? 0}）`}</summary>
+                  <div className="component-preferred-list">
+                    {masters.map(m => {
+                      const checked = (p.preferredValues ?? []).includes(m.id)
+                      return (
+                        <label key={m.id} className="check-row">
+                          <input
+                            type="checkbox"
+                            aria-label={locale === 'en' ? `Prefer ${m.name} for ${p.name}` : `将 ${m.name} 设为 ${p.name} 首选`}
+                            checked={checked}
+                            onChange={event => {
+                              const nextChecked = event.currentTarget.checked
+                              editor.updateProperties([n.id], node => {
+                                const prop = node.component!.properties[id]
+                                const current = new Set(prop.preferredValues ?? [])
+                                if (nextChecked) current.add(m.id)
+                                else current.delete(m.id)
+                                if (current.size) prop.preferredValues = [...current]
+                                else delete prop.preferredValues
+                              }, '更新实例替换首选值')
+                            }}
+                          />
+                          {m.name}
+                        </label>
+                      )
+                    })}
+                  </div>
+                </details>
+              )}
               <button
                 title={locale === 'en' ? `Delete property ${p.name}` : `删除属性 ${p.name}`}
                 onClick={() =>
@@ -194,6 +515,129 @@ export function ComponentPanel({
           {!Object.keys(n.component.properties).length && (
             <p className="muted">{tr('进入组件，选择文字、图层或嵌套实例以定义公开属性。')}</p>
           )}
+          {nestedMasterInstances.length > 0 && (
+            <details className="component-exposed-instances" data-testid="exposed-instances-editor">
+              <summary>{locale === 'en' ? `Expose nested instances (${n.component.exposedInstances?.length ?? 0})` : `暴露嵌套实例（${n.component.exposedInstances?.length ?? 0}）`}</summary>
+              {nestedMasterInstances.map(child => {
+                const key = child.componentKey ?? child.id
+                const exposed = (n.component!.exposedInstances ?? []).includes(key)
+                return (
+                  <label key={child.id} className="check-row">
+                    <input
+                      type="checkbox"
+                      aria-label={locale === 'en' ? `Expose nested instance ${child.name}` : `暴露嵌套实例 ${child.name}`}
+                      checked={exposed}
+                      onChange={event => {
+                        const checked = event.currentTarget.checked
+                        editor.updateProperties([n.id], node => {
+                          const current = new Set(node.component!.exposedInstances ?? [])
+                          if (checked) current.add(key)
+                          else current.delete(key)
+                          if (current.size) node.component!.exposedInstances = [...current]
+                          else delete node.component!.exposedInstances
+                        }, '设置暴露嵌套实例')
+                      }}
+                    />
+                    {child.name}
+                  </label>
+                )
+              })}
+            </details>
+          )}
+          {sketch && masterDescendants.length > 0 && (
+            <details className="sketch-manage-overrides" data-testid="sketch-manage-overrides">
+              <summary>{locale === 'en' ? 'Manage Overrides' : '管理可覆写项'}</summary>
+              {masterDescendants.map(child => {
+                const key = child.componentKey ?? child.id
+                const allowed = !(n.component!.disabledOverrides ?? []).includes(key)
+                return (
+                  <label key={child.id} className="check-row">
+                    <input
+                      type="checkbox"
+                      aria-label={locale === 'en' ? `Allow override ${child.name}` : `允许覆写 ${child.name}`}
+                      checked={allowed}
+                      onChange={event => {
+                        const allow = event.currentTarget.checked
+                        editor.updateProperties([n.id], node => {
+                          const disabled = new Set(node.component!.disabledOverrides ?? [])
+                          if (allow) disabled.delete(key)
+                          else disabled.add(key)
+                          if (disabled.size) node.component!.disabledOverrides = [...disabled]
+                          else delete node.component!.disabledOverrides
+                        }, '设置可覆写项')
+                      }}
+                    />
+                    {child.name}
+                  </label>
+                )
+              })}
+            </details>
+          )}
+          <details className="component-documentation" data-testid="component-documentation">
+            <summary>{locale === 'en' ? 'Description & documentation' : '组件说明与文档链接'}</summary>
+            <label className="component-text">
+              <span>{locale === 'en' ? 'Description' : '组件说明'}</span>
+              <DraftInput
+                aria-label={locale === 'en' ? 'Component description' : '组件说明'}
+                value={n.component.description ?? ''}
+                placeholder={locale === 'en' ? 'How to use this component…' : '填写组件使用说明…'}
+                onCommit={next => editor.updateProperties([n.id], node => {
+                  const trimmed = next.trim()
+                  if (trimmed) node.component!.description = trimmed
+                  else delete node.component!.description
+                }, '更新组件说明')}
+              />
+            </label>
+            {(n.component.documentationLinks ?? []).map((link, idx) => (
+              <div key={`${link.uri}-${idx}`} className="component-doc-link-row">
+                <a href={link.uri} target="_blank" rel="noreferrer">{link.label || link.uri}</a>
+                <button
+                  type="button"
+                  aria-label={locale === 'en' ? `Remove documentation link ${link.label || link.uri}` : `移除文档链接 ${link.label || link.uri}`}
+                  onClick={() => editor.updateProperties([n.id], node => {
+                    const next = (node.component!.documentationLinks ?? []).filter((_, i) => i !== idx)
+                    if (next.length) node.component!.documentationLinks = next
+                    else delete node.component!.documentationLinks
+                  }, '移除组件文档链接')}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+            <div className="component-doc-link-add">
+              <input
+                aria-label={locale === 'en' ? 'Documentation URL' : '文档链接 URL'}
+                placeholder="https://…"
+                value={docLinkUri}
+                onChange={e => setDocLinkUri(e.currentTarget.value)}
+              />
+              <input
+                aria-label={locale === 'en' ? 'Documentation link label' : '链接标题'}
+                placeholder={locale === 'en' ? 'Label (optional)' : '标题（可选）'}
+                value={docLinkLabel}
+                onChange={e => setDocLinkLabel(e.currentTarget.value)}
+              />
+              <button
+                type="button"
+                data-testid="add-component-doc-link"
+                disabled={!isValidDocumentationUri(docLinkUri)}
+                onClick={() => {
+                  const uri = docLinkUri.trim()
+                  const label = docLinkLabel.trim()
+                  if (!isValidDocumentationUri(uri)) return
+                  editor.updateProperties([n.id], node => {
+                    const current = node.component!.documentationLinks ?? []
+                    if (current.length >= 16) return
+                    node.component!.documentationLinks = [...current, label ? { uri, label } : { uri }]
+                  }, '添加组件文档链接')
+                  setDocLinkUri('')
+                  setDocLinkLabel('')
+                }}
+              >
+                {locale === 'en' ? 'Add link' : '添加链接'}
+              </button>
+            </div>
+          </details>
         </>
       )}
       {definition && definition !== n.id && container(n) && !n.instance && (
@@ -250,6 +694,9 @@ export function ComponentPanel({
           ))}
           {sketch && source && <SketchLibraryActions editor={editor} id={source.id} category="symbols" instance={target.id} />}
           {!sketch && <p className="component-source">{source?.name || tr('主组件缺失')}</p>}
+          {!sketch && source?.component?.description && (
+            <p className="muted component-description-readout">{source.component.description}</p>
+          )}
           <label className={sketch ? "sketch-instance-choice" : "labeled-select"}>
             {sketch ? <>
               <Orbit size={16}/><span className="component-source">{set?.name || source?.name || tr('主组件缺失')}</span>
@@ -272,7 +719,7 @@ export function ComponentPanel({
             : Object.keys(source.component!.variants)).map(axis => {
             const live = [...new Set(siblings.map(id => d.nodes[id].component!.variants[axis]))]
             const choices = sketch ? sketchVariantChoices(d,set,axis,live) : live
-            const pair = sketch && live.length===2 ? toggleVariantValues(choices) : undefined
+            const pair = live.length === 2 ? toggleVariantValues(choices) : undefined
             const label = locale === 'en' ? `Variant ${axis}` : `变体 ${axis}`
             const value = source.component!.variants[axis]
             return pair ? <label className="sketch-variant-switch" key={axis}>
@@ -293,10 +740,70 @@ export function ComponentPanel({
                 kind={p.kind}
                 value={target.instance!.propertyValues[id] ?? p.defaultValue}
                 components={masters}
+                preferredValues={p.preferredValues}
+                locale={locale}
                 onChange={(value) => editor.setComponentProperty(target.id, id, value)}
               />
             </div>
           ))}
+          {exposedNestedInstances.length > 0 && (
+            <div className="exposed-nested-instances" data-testid="exposed-nested-instances">
+              <h4>{locale === 'en' ? 'Nested instances' : '暴露的嵌套实例'}</h4>
+              {exposedNestedInstances.map(nested => {
+                const nestedSource = d.nodes[nested.instance!.componentId]
+                const nestedSet = nestedSource ? family(d, nestedSource.id) : undefined
+                const nestedSiblings = nestedSet ? variantMembers(d, nestedSet) : []
+                const nestedProps = nestedSource?.component?.properties ?? {}
+                return (
+                  <div key={nested.id} className="exposed-nested-instance-group" data-testid={`exposed-nested-${nested.id}`}>
+                    <strong>{nested.name}</strong>
+                    {nestedSet && nestedSource?.component && Object.keys(nestedSource.component.variants).map(axis => {
+                      const live = [...new Set(nestedSiblings.map(id => d.nodes[id].component!.variants[axis]))]
+                      const pair = live.length === 2 ? toggleVariantValues(live) : undefined
+                      const val = nestedSource.component!.variants[axis]
+                      const lbl = locale === 'en' ? `${nested.name} ${axis}` : `${nested.name} ${axis}`
+                      return pair ? (
+                        <label className="sketch-variant-switch" key={axis}>
+                          {axis}
+                          <input type="checkbox" role="switch" aria-label={lbl} checked={val === pair.on}
+                            onChange={ev => editor.switchVariant(nested.id, axis, ev.currentTarget.checked ? pair.on : pair.off)} />
+                        </label>
+                      ) : (
+                        <label className="labeled-select" key={axis}>
+                          {axis}
+                          <select aria-label={lbl} value={val} onChange={ev => editor.switchVariant(nested.id, axis, ev.currentTarget.value)}>
+                            {live.map(v => <option key={v} value={v}>{v}</option>)}
+                          </select>
+                        </label>
+                      )
+                    })}
+                    {Object.entries(nestedProps).map(([propId, prop]) => (
+                      <ValueInput
+                        key={propId}
+                        label={`${nested.name} · ${prop.name}`}
+                        kind={prop.kind}
+                        value={nested.instance!.propertyValues[propId] ?? prop.defaultValue}
+                        components={masters}
+                        preferredValues={prop.preferredValues}
+                        locale={locale}
+                        onChange={value => editor.setComponentProperty(nested.id, propId, value)}
+                      />
+                    ))}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+          {sketch && source && (
+            <SketchSymbolOverridesSection
+              editor={editor}
+              doc={d}
+              instance={target}
+              source={source}
+              locale={locale}
+              preserveSize={sketchPreserveInstanceSize}
+            />
+          )}
           {!sketch && <div className="component-actions">
             <button onClick={() => editor.goToMain(target.id)}>{tr('定位主组件')}</button>
             <button onClick={() => editor.resetInstance(n.id)}>

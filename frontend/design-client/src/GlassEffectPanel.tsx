@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { SlidersHorizontal, X } from 'lucide-react'
 import { defaultColorControls, effect, type ColorControls, type DesignNode, type Effect } from './model'
 import { NumberField } from './fields'
+import { ColorInput } from './ColorInput'
 import { UnitNumberField } from './UnitNumberField'
 import type { UiMode } from './interface-preference'
 import { usePropertyText } from './property-interface-messages'
@@ -43,7 +44,7 @@ type Props = {
 
 /** Both native apps place glass settings in a panel anchored to the effect. */
 export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescription, documentSpace, openOnCreate, onOpened, onChange }: Props) {
-  const { tr } = usePropertyText()
+  const { locale, tr } = usePropertyText()
   const id = useId(), button = useRef<HTMLButtonElement>(null), popup = useRef<HTMLDivElement>(null)
   const [settingsRevision, setSettingsRevision] = useState(0)
   const glass = fx.glass!
@@ -58,7 +59,7 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
   useEffect(() => {
     if (openOnCreate) { open(); onOpened() }
   }, [openOnCreate])
-  const changeGlass = (key: keyof Glass, value: number) => onChange(effect => {
+  const changeGlass = (key: 'depth' | 'refraction' | 'dispersion' | 'lightAngle' | 'lightIntensity' | 'bevelSize' | 'splay', value: number) => onChange(effect => {
     if (!effect.glass) return
     if (key === 'splay' && value === 0) delete effect.glass.splay
     else effect.glass[key] = value
@@ -114,6 +115,40 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
             unit="length" unitScale={styleScale} unitDescription={styleDescription}
             value={glass.bevelSize ?? 1} min={0.001} max={1000} onChange={value => changeGlass('bevelSize', value)}/>
         </> : <>
+          <label className="labeled-select" data-testid="sketch-glass-material">
+            <span>{locale === 'en' ? 'Material' : '玻璃材质'}</span>
+            <select
+              aria-label={locale === 'en' ? 'Glass material' : '玻璃材质'}
+              value={glass.material ?? 'custom'}
+              onChange={event => {
+                const material = event.currentTarget.value as 'clear' | 'tinted' | 'custom'
+                onChange(effect => {
+                  if (!effect.glass) return
+                  effect.glass.material = material
+                  if (material === 'clear') {
+                    delete effect.glass.tintColor
+                  } else if (material === 'tinted' && !effect.glass.tintColor) {
+                    effect.glass.tintColor = effect.color || '#ffffff'
+                  }
+                })
+              }}
+            >
+              <option value="clear">{locale === 'en' ? 'Clear' : '清透 (Clear)'}</option>
+              <option value="tinted">{locale === 'en' ? 'Tinted' : '染色 (Tinted)'}</option>
+              <option value="custom">{locale === 'en' ? 'Custom' : '自定义 (Custom)'}</option>
+            </select>
+          </label>
+          {(glass.material === 'tinted' || glass.material === 'custom') && (
+            <ColorInput
+              label={locale === 'en' ? 'Glass tint' : '玻璃染色'}
+              value={glass.tintColor ?? fx.color ?? '#ffffff'}
+              onChange={color => onChange(effect => {
+                if (!effect.glass) return
+                effect.glass.tintColor = color
+                effect.color = color
+              })}
+            />
+          )}
           {(['saturation','brightness'] as const).map(key => {
             const label = key === 'saturation' ? '饱和度 %' : '亮度 %'
             const neutral = key === 'saturation' ? 1 : 0
@@ -128,6 +163,14 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
               onChange={event => changeGlass('lightIntensity', event.currentTarget.checked ? 0.5 : 0)}/>
             {tr('镜面高光')}
           </label>
+          {glass.lightIntensity !== 0 && <>
+            <UnitNumberField label={tr('光线角度')} historyLabel="光线角度" diagnosticFamily={2}
+              unit="angle" unitScale={1} value={glass.lightAngle} min={-360} max={360}
+              onChange={value => changeGlass('lightAngle', value)} />
+            <UnitNumberField label={locale === 'en' ? 'Specular %' : '高光强度 %'} historyLabel="高光强度 %" diagnosticFamily={2}
+              unit="percent" unitScale={1} value={glass.lightIntensity * 100} min={0} max={100}
+              onChange={value => changeGlass('lightIntensity', value / 100)} />
+          </>}
         </>}
       </div>
     </div>

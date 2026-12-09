@@ -77,6 +77,8 @@ pub struct Document {
 pub struct Page {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<RulerGuide>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "variableModes")]
+    pub variable_modes: BTreeMap<String, String>,
     pub id: String,
     pub name: String,
     pub children: Vec<String>,
@@ -736,6 +738,10 @@ pub struct GlassParameters {
     pub bevel_size: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub splay: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "tintColor")]
+    pub tint_color: Option<String>,
     pub depth: f64,
     pub refraction: f64,
     pub dispersion: f64,
@@ -969,6 +975,8 @@ impl Effect {
                 dispersion: 0.,
                 light_angle: 45.,
                 light_intensity: 0.,
+                material: None,
+                tint_color: None,
             });
         }
         None

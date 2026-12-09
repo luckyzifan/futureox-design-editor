@@ -440,7 +440,7 @@ mod tests{
   wire.connector=Some(serde_json::from_value(json!({"from":{"point":{"x":0.0,"y":0.0},"nodeId":"cold"},"to":{"point":{"x":10.0,"y":0.0},"nodeId":"cold"},"style":"straight"})).unwrap());
   doc.nodes.insert(cold.id.clone(),cold);
   doc.nodes.insert(wire.id.clone(),wire);
-  doc.pages.push(crate::scene::Page{guides:Vec::new(),id:"p2".into(),name:"assets".into(),children:vec!["cold".into(),"wire".into()],background:"#ffffff".into()});
+  doc.pages.push(crate::scene::Page{guides:Vec::new(),id:"p2".into(),name:"assets".into(),children:vec!["cold".into(),"wire".into()],background:"#ffffff".into(), variable_modes: Default::default() });
   let mut changed=plain;changed.transform.0[4]=12.;
   let patch=DocumentPatch{nodes:BTreeMap::from([("plain".into(),Some(changed))]),fields:BTreeMap::new()};
   assert!(plan_patch(&doc,&patch).unwrap().is_some());

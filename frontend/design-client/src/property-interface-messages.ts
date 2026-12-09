@@ -837,6 +837,7 @@ const blendModeLabels: Readonly<Record<string, readonly [zh: string, en: string]
   'linear-burn': ['线性加深', 'Linear burn'],
   'linear-dodge': ['线性减淡', 'Linear dodge'],
   'plus-lighter': ['线性减淡（添加）', 'Plus lighter'],
+  'plus-darker': ['线性加深（反相）', 'Plus darker'],
 })
 
 const booleanOperationLabels: Readonly<Record<string, readonly [zh: string, en: string]>> = Object.freeze({

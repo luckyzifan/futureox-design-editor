@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Unlink2 } from 'lucide-react'
+import { Check, Pencil, RefreshCw, Trash2, Unlink2, X } from 'lucide-react'
 import type { Editor } from './engine'
 import { emptySystem } from './design-system'
 import { defaultTextStyle, uid, type DesignDocument, type DesignNode } from './model'
 import { usePropertyText } from './property-interface-messages'
 
-export type SharedStyleField = 'fills' | 'strokes' | 'textStyle' | 'effects'
+export type SharedStyleField = 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids'
 
 type StyleRecord = NonNullable<DesignDocument['designSystem']>['styles'][string]
 
@@ -18,6 +18,7 @@ function compatibleStyle(field: SharedStyleField, style: StyleRecord): boolean {
     return style.kind === 'paint' && (style.strokes?.length ?? 0) > 0
   }
   if (field === 'textStyle') return style.kind === 'text'
+  if (field === 'layoutGrids') return style.kind === 'grid'
   return style.kind === 'effect'
 }
 
@@ -29,6 +30,10 @@ function styleSwatchColor(field: SharedStyleField, style: StyleRecord): string |
   if (field === 'strokes' && style.strokes?.length) {
     return style.strokes[0].paint.color || '#0d99ff'
   }
+  if (field === 'layoutGrids' && Array.isArray(style.value)) {
+    const first = style.value[0] as { color?: string } | undefined
+    return typeof first?.color === 'string' ? first.color : '#ff3366'
+  }
   return undefined
 }
 
@@ -37,6 +42,7 @@ const fieldLabels: Record<SharedStyleField, [zh: string, en: string]> = {
   strokes: ['描边样式', 'Stroke styles'],
   textStyle: ['文本样式', 'Text styles'],
   effects: ['效果样式', 'Effect styles'],
+  layoutGrids: ['布局网格样式', 'Grid styles'],
 }
 
 function FourDotIcon() {
@@ -52,6 +58,19 @@ function FourDotIcon() {
 
 function jsonClone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
+}
+
+function captureStyleRecord(field: SharedStyleField, current: DesignNode, name: string): StyleRecord {
+  if (field === 'fills') return { name, kind: 'paint', value: jsonClone(current.fills) }
+  if (field === 'strokes') return { name, kind: 'paint', value: [], strokes: jsonClone(current.strokes) }
+  if (field === 'textStyle') {
+    return { name, kind: 'text', value: jsonClone({ ...(current.textStyle || defaultTextStyle()), fontSize: current.fontSize }) }
+  }
+  if (field === 'layoutGrids') {
+    const grids = current.layoutGrids ?? (current.layoutGrid ? [current.layoutGrid] : [])
+    return { name, kind: 'grid', value: jsonClone(grids) }
+  }
+  return { name, kind: 'effect', value: jsonClone(current.effects) }
 }
 
 export function detachSharedStyleField(editor: Editor, nodeId: string, field: SharedStyleField) {
@@ -104,6 +123,8 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [newName, setNewName] = useState('')
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
   const [pos, setPos] = useState({ left: 8, top: 8 })
   const doc = editor.state.doc
   const styles = doc.designSystem?.styles ?? {}
@@ -118,7 +139,9 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
       ? node.fills.length > 0
       : field === 'strokes'
         ? node.strokes.length > 0
-        : node.effects.length > 0
+        : field === 'layoutGrids'
+          ? (node.layoutGrids?.length ?? 0) > 0 || !!node.layoutGrid
+          : node.effects.length > 0
 
   const compatible = Object.entries(styles).filter(([, style]) =>
     compatibleStyle(field, style) && style.name.toLowerCase().includes(search.trim().toLowerCase()),
@@ -129,8 +152,8 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
     const place = () => {
       const anchor = triggerRef.current?.getBoundingClientRect()
       const panel = popoverRef.current?.getBoundingClientRect()
-      const w = panel?.width || 236
-      const h = panel?.height || 220
+      const w = panel?.width || 256
+      const h = panel?.height || 240
       const left = Math.max(8, Math.min((anchor?.right ?? 240) - w, window.innerWidth - w - 8))
       const below = (anchor?.bottom ?? 40) + 6
       const top = below + h <= window.innerHeight - 8 ? below : Math.max(8, (anchor?.top ?? 40) - h - 6)
@@ -139,18 +162,25 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
     place()
     window.addEventListener('resize', place)
     return () => window.removeEventListener('resize', place)
-  }, [open, compatible.length])
+  }, [open, compatible.length, renamingId])
 
   useEffect(() => {
     if (!open) return
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
-      if (target && !popoverRef.current?.contains(target) && !triggerRef.current?.contains(target)) setOpen(false)
+      if (target && !popoverRef.current?.contains(target) && !triggerRef.current?.contains(target)) {
+        setOpen(false)
+        setRenamingId(null)
+      }
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
+        if (renamingId) {
+          setRenamingId(null)
+          return
+        }
         setOpen(false)
         triggerRef.current?.focus({ preventScroll: true })
       }
@@ -161,7 +191,7 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
       document.removeEventListener('pointerdown', onPointerDown, true)
       window.removeEventListener('keydown', onKeyDown, true)
     }
-  }, [open])
+  }, [open, renamingId])
 
   const applyStyle = (styleId: string) => {
     editor.change('应用共享样式', draft => {
@@ -169,8 +199,10 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
       const style = draft.designSystem?.styles[styleId]
       if (!target || !style || !compatibleStyle(field, style)) return
       if (field === 'textStyle' && target.kind !== 'text') return
+      if (field === 'layoutGrids' && target.kind !== 'frame') return
       target.styleRefs = { ...target.styleRefs, [field]: styleId }
       if (field === 'fills') delete target.sketchLayerStyleOverridden
+      if (field === 'layoutGrids') delete target.layoutGrid
     })
     setOpen(false)
   }
@@ -180,19 +212,60 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
     setOpen(false)
   }
 
+  const commitRename = (styleId: string) => {
+    const trimmed = renameDraft.trim()
+    if (!trimmed || trimmed.length > 512) return
+    editor.change('重命名共享样式', draft => {
+      const target = draft.designSystem?.styles[styleId]
+      if (target) target.name = trimmed
+    })
+    setRenamingId(null)
+  }
+
+  const updateFromSelection = (styleId: string) => {
+    if (!canCreateFromNode) return
+    const current = editor.state.doc.nodes[node.id]
+    if (!current) return
+    editor.change('更新共享样式', draft => {
+      const existing = draft.designSystem?.styles[styleId]
+      if (!existing) return
+      const next = captureStyleRecord(field, current, existing.name)
+      existing.value = next.value
+      if (field === 'strokes') existing.strokes = next.strokes
+      if (field === 'fills' && (current.strokes.length || current.effects.length)) {
+        existing.strokes = jsonClone(current.strokes)
+        existing.effects = jsonClone(current.effects)
+      }
+    })
+  }
+
+  const deleteStyle = (styleId: string) => {
+    editor.change('删除共享样式', draft => {
+      if (!draft.designSystem?.styles[styleId]) return
+      delete draft.designSystem.styles[styleId]
+      for (const candidate of Object.values(draft.nodes)) {
+        if (!candidate.styleRefs) continue
+        let changed = false
+        for (const [refField, refId] of Object.entries(candidate.styleRefs)) {
+          if (refId === styleId) {
+            delete candidate.styleRefs[refField]
+            if (refField === 'fills') delete candidate.sketchLayerStyleOverridden
+            changed = true
+          }
+        }
+        if (changed && !Object.keys(candidate.styleRefs).length) delete candidate.styleRefs
+      }
+    })
+    if (renamingId === styleId) setRenamingId(null)
+  }
+
   const createAndLink = () => {
     const trimmed = newName.trim() || `${node.name || 'Style'} ${en ? enTitle.replace(/s$/, '') : zhTitle}`
     if (!canCreateFromNode || trimmed.length > 512) return
     const current = editor.state.doc.nodes[node.id]
     if (!current) return
     const styleId = uid()
-    const style: StyleRecord = field === 'fills'
-      ? { name: trimmed, kind: 'paint', value: jsonClone(current.fills) }
-      : field === 'strokes'
-        ? { name: trimmed, kind: 'paint', value: [], strokes: jsonClone(current.strokes) }
-        : field === 'textStyle'
-          ? { name: trimmed, kind: 'text', value: jsonClone({ ...(current.textStyle || defaultTextStyle()), fontSize: current.fontSize }) }
-          : { name: trimmed, kind: 'effect', value: jsonClone(current.effects) }
+    const style = captureStyleRecord(field, current, trimmed)
     editor.change('创建并应用共享样式', draft => {
       const target = draft.nodes[node.id]
       if (!target) return
@@ -201,6 +274,7 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
       draft.schemaVersion = Math.max(field === 'strokes' ? 12 : 4, draft.schemaVersion) as DesignDocument['schemaVersion']
       target.styleRefs = { ...target.styleRefs, [field]: styleId }
       if (field === 'fills') delete target.sketchLayerStyleOverridden
+      if (field === 'layoutGrids') delete target.layoutGrid
     })
     setNewName('')
     setOpen(false)
@@ -242,18 +316,80 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
           <div className="figma-shared-style-list" role="listbox" aria-label={label}>
             {compatible.map(([id, style]) => {
               const swatch = styleSwatchColor(field, style)
+              const isRenaming = renamingId === id
               return (
-                <button
-                  key={id}
-                  type="button"
-                  role="option"
-                  className="figma-shared-style-option"
-                  aria-selected={linkedId === id}
-                  onClick={() => applyStyle(id)}
-                >
-                  {swatch ? <span className="figma-shared-style-swatch" style={{ background: swatch }} aria-hidden="true" /> : <FourDotIcon />}
-                  <span>{style.name}</span>
-                </button>
+                <div key={id} className="figma-shared-style-row" data-style-id={id}>
+                  {isRenaming ? (
+                    <div className="figma-shared-style-rename">
+                      <input
+                        aria-label={en ? 'Rename style' : '重命名样式'}
+                        value={renameDraft}
+                        maxLength={512}
+                        autoFocus
+                        onChange={event => setRenameDraft(event.currentTarget.value)}
+                        onKeyDown={event => {
+                          if (event.key === 'Enter') {
+                            event.preventDefault()
+                            commitRename(id)
+                          } else if (event.key === 'Escape') {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            setRenamingId(null)
+                          }
+                        }}
+                      />
+                      <button type="button" aria-label={en ? 'Save style name' : '保存样式名称'} onClick={() => commitRename(id)}>
+                        <Check size={12} aria-hidden="true" />
+                      </button>
+                      <button type="button" aria-label={en ? 'Cancel rename' : '取消重命名'} onClick={() => setRenamingId(null)}>
+                        <X size={12} aria-hidden="true" />
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        role="option"
+                        className="figma-shared-style-option"
+                        aria-selected={linkedId === id}
+                        onClick={() => applyStyle(id)}
+                      >
+                        {swatch ? <span className="figma-shared-style-swatch" style={{ background: swatch }} aria-hidden="true" /> : <FourDotIcon />}
+                        <span>{style.name}</span>
+                      </button>
+                      <div className="figma-shared-style-row-actions">
+                        <button
+                          type="button"
+                          data-testid={`shared-style-rename-${id}`}
+                          aria-label={en ? `Rename ${style.name}` : `重命名 ${style.name}`}
+                          title={en ? 'Rename style' : '重命名样式'}
+                          onClick={() => { setRenamingId(id); setRenameDraft(style.name) }}
+                        >
+                          <Pencil size={11} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`shared-style-update-${id}`}
+                          aria-label={en ? `Update ${style.name} from selection` : `用所选更新 ${style.name}`}
+                          title={en ? 'Update from selection' : '用当前图层更新样式'}
+                          disabled={!canCreateFromNode}
+                          onClick={() => updateFromSelection(id)}
+                        >
+                          <RefreshCw size={11} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`shared-style-delete-${id}`}
+                          aria-label={en ? `Delete ${style.name}` : `删除 ${style.name}`}
+                          title={en ? 'Delete style' : '删除样式'}
+                          onClick={() => deleteStyle(id)}
+                        >
+                          <Trash2 size={11} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
               )
             })}
             {!compatible.length && (

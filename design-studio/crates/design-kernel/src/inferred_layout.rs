@@ -460,7 +460,7 @@ mod tests {
             name: "P".into(),
             children: vec!["f".into()],
             background: "#ffffff".into(),
-        });
+         variable_modes: Default::default() });
         doc
     }
 

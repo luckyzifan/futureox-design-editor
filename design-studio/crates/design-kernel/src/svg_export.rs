@@ -633,7 +633,7 @@ mod tests {
             children: nodes.iter().map(|n| n.id.clone()).collect(),
             background: "#ffffff".into(),
             guides: Vec::new(),
-        };
+         variable_modes: Default::default() };
         serde_json::from_value(json!({
             "schemaVersion": 20,
             "id": "doc",

@@ -284,6 +284,7 @@ mod tests {
             name: "Doc".into(),
             pages: vec![crate::scene::Page {
                 guides: vec![],
+                variable_modes: Default::default(),
                 id: "p1".into(),
                 name: "Page 1".into(),
                 children: (0..node_count).map(|i| format!("n{i}")).collect(),

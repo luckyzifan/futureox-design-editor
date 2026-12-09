@@ -1079,7 +1079,8 @@ fn kind_of(fig_type: &str) -> Option<&'static str> {
 fn blend_name(v: &Value) -> String {
     match v.as_str().unwrap_or("PASS_THROUGH") {
         "PASS_THROUGH" => "pass-through",
-        "LINEAR_BURN" | "PLUS_DARKER" => "linear-burn",
+        "LINEAR_BURN" => "linear-burn",
+        "PLUS_DARKER" => "plus-darker",
         "LINEAR_DODGE" => "linear-dodge",
         "PLUS_LIGHTER" => "plus-lighter",
         "MULTIPLY" => "multiply",
@@ -1448,7 +1449,7 @@ impl FigImporter {
                 }
                 if let Some(mode) = str_of(value, "blendMode") {
                     let mapped = match mode {
-                        "PLUS_DARKER" => "linear-burn".to_string(),
+                        "PLUS_DARKER" => "plus-darker".to_string(),
                         "PLUS_LIGHTER" => "plus-lighter".to_string(),
                         _ => mode.to_ascii_lowercase().replace('_', "-"),
                     };
@@ -2149,6 +2150,8 @@ impl FigImporter {
                         dispersion: f64_of(Some(e), "chromaticAberration"),
                         light_angle: f64_of(Some(e), "specularAngle"),
                         light_intensity: f64_of(Some(e), "specularIntensity"),
+                        material: None,
+                        tint_color: None,
                     }) } else { None },
                     texture: if kind == "texture" { Some(crate::scene::TextureParameters {
                         noise_size: e.get("noiseSize")
@@ -5114,6 +5117,7 @@ pub fn document_from_canvas(
         }
         doc.pages.push(Page {
             guides: document::page_guides(record.unwrap_or(&Value::Null), canvas_id)?,
+            variable_modes: Default::default(),
             id: canvas_id.clone(),
             name: canvas_name,
             children: kids,
@@ -8479,7 +8483,7 @@ mod tests {
             assert!(np.secondary_color.is_some());
             assert_eq!(np.seed, Some(42));
             assert_eq!(n.effects[1].kind, "shadow");
-            assert_eq!(n.effects[1].blend, "linear-burn");
+            assert_eq!(n.effects[1].blend, "plus-darker");
 
             let mut engine = crate::Engine::new();
             engine

@@ -245,7 +245,10 @@ pub fn binding_accepts(path: &str, kind: &str) -> bool {
     let Some(expected_kind) = binding_kind(path) else {
         return false;
     };
-    (path == "text" && (kind == "string" || kind == "number")) || kind == expected_kind
+    (path == "text" && (kind == "string" || kind == "number"))
+        || (path.starts_with("componentOverrides.")
+            && matches!(kind, "string" | "boolean" | "number"))
+        || kind == expected_kind
 }
 pub(crate) fn valid_variable_description(value: &str) -> bool {
     valid_variable_text(value, 4096, true)
@@ -298,6 +301,7 @@ pub fn valid_property(path: &str) -> bool {
             | "cornerRadius"
             | "layout.gap"
             | "layout.lineGap"
+            | "textStyle.fontId"
             | "textStyle.weight"
             | "textStyle.lineHeight"
             | "textStyle.letterSpacing"
@@ -307,9 +311,18 @@ pub fn valid_property(path: &str) -> bool {
             | "sizing.maxWidth"
             | "sizing.minHeight"
             | "sizing.maxHeight"
-    )         || indexed_field(path, "fills.", &["color", "opacity"], 16)
+    ) || indexed_field(path, "fills.", &["color", "opacity"], 16)
         || indexed_field(path, "strokes.", &["width"], 16)
-        || stroke_color_path(path)
+        || indexed_field(
+            path,
+            "effects.",
+            &["color", "radius", "x", "y", "spread"],
+            16,
+        )
+        || stroke_paint_path(path, &["color", "opacity"])
+        || fill_stop_color_path(path)
+        || stroke_stop_color_path(path)
+        || component_override_path(path)
         || path
             .strip_prefix("strokeWeights.")
             .is_some_and(|index| index.parse::<usize>().is_ok_and(|index| index < 4))
@@ -321,17 +334,76 @@ pub fn valid_property(path: &str) -> bool {
             .is_some_and(|index| index.parse::<usize>().is_ok_and(|index| index < 4))
 }
 
-fn stroke_color_path(path: &str) -> bool {
+fn stroke_paint_path(path: &str, fields: &[&str]) -> bool {
     let Some(rest) = path.strip_prefix("strokes.") else {
         return false;
     };
     let mut parts = rest.split('.');
-    let (Some(index), Some("paint"), Some("color"), None) =
+    let (Some(index), Some("paint"), Some(field), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
         return false;
     };
-    index.parse::<usize>().is_ok_and(|index| index < 16)
+    fields.contains(&field) && index.parse::<usize>().is_ok_and(|index| index < 16)
+}
+
+fn stroke_color_path(path: &str) -> bool {
+    stroke_paint_path(path, &["color"])
+}
+
+fn stroke_opacity_path(path: &str) -> bool {
+    stroke_paint_path(path, &["opacity"])
+}
+
+fn fill_stop_color_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("fills.") else {
+        return false;
+    };
+    let mut parts = rest.split('.');
+    let (Some(fill_idx), Some("stops"), Some(stop_idx), Some("color"), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    fill_idx.parse::<usize>().is_ok_and(|i| i < 16)
+        && stop_idx
+            .parse::<usize>()
+            .is_ok_and(|i| i < crate::scene::MAX_GRADIENT_STOPS)
+}
+
+fn stroke_stop_color_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("strokes.") else {
+        return false;
+    };
+    let mut parts = rest.split('.');
+    let (Some(stroke_idx), Some("paint"), Some("stops"), Some(stop_idx), Some("color"), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    stroke_idx.parse::<usize>().is_ok_and(|i| i < 16)
+        && stop_idx
+            .parse::<usize>()
+            .is_ok_and(|i| i < crate::scene::MAX_GRADIENT_STOPS)
+}
+
+fn component_override_path(path: &str) -> bool {
+    let Some(key) = path.strip_prefix("componentOverrides.") else {
+        return false;
+    };
+    !key.is_empty()
+        && key.len() <= 128
+        && !key.contains('.')
+        && !key.chars().any(char::is_control)
 }
 
 fn indexed_field(path: &str, prefix: &str, fields: &[&str], limit: usize) -> bool {
@@ -345,9 +417,12 @@ fn indexed_field(path: &str, prefix: &str, fields: &[&str], limit: usize) -> boo
     fields.contains(&field) && index.parse::<usize>().is_ok_and(|index| index < limit)
 }
 fn expected(path: &str) -> &'static str {
-    if path.ends_with("color") {
+    if path.ends_with(".color") || path == "color" {
         "color"
-    } else if path == "text" {
+    } else if path == "text"
+        || path == "textStyle.fontId"
+        || path.starts_with("componentOverrides.")
+    {
         "string"
     } else if path == "visible" {
         "boolean"
@@ -382,7 +457,13 @@ const NUMBER_SCOPES: &[&str] = &[
 ];
 const STRING_SCOPES: &[&str] = &["TEXT_CONTENT", "FONT_FAMILY", "FONT_STYLE"];
 const FILL_COLOR_SCOPES: &[&str] = &["ALL_FILLS", "FRAME_FILL", "SHAPE_FILL", "TEXT_FILL"];
+const FRAME_FILL_SCOPES: &[&str] = &["ALL_FILLS", "FRAME_FILL"];
+const SHAPE_FILL_SCOPES: &[&str] = &["ALL_FILLS", "SHAPE_FILL"];
+const TEXT_FILL_SCOPES: &[&str] = &["ALL_FILLS", "TEXT_FILL"];
 const STROKE_COLOR_SCOPES: &[&str] = &["STROKE_COLOR"];
+const EFFECT_COLOR_SCOPES: &[&str] = &["EFFECT_COLOR"];
+const EFFECT_FLOAT_SCOPES: &[&str] = &["EFFECT_FLOAT"];
+const FONT_FAMILY_SCOPES: &[&str] = &["FONT_FAMILY", "FONT_STYLE"];
 const WIDTH_HEIGHT_SCOPES: &[&str] = &["WIDTH_HEIGHT"];
 const OPACITY_SCOPES: &[&str] = &["OPACITY"];
 const COLOR_OPACITY_SCOPES: &[&str] = &["COLOR_OPACITY"];
@@ -409,13 +490,22 @@ fn allowed_scopes(kind: &str) -> &'static [&'static str] {
 /// Absent scopes show the variable for every field of its kind. `ALL_SCOPES`
 /// does the same. An empty list is hidden from pickers.
 pub fn scope_allows(scopes: Option<&[String]>, path: &str) -> bool {
+    scope_allows_for_node(scopes, path, None)
+}
+
+/// Node-kind-aware variable scope check (`FRAME_FILL` / `SHAPE_FILL` / `TEXT_FILL`).
+pub fn scope_allows_for_node(
+    scopes: Option<&[String]>,
+    path: &str,
+    node_kind: Option<&str>,
+) -> bool {
     let Some(scopes) = scopes else {
         return true;
     };
     if scopes.iter().any(|scope| scope == "ALL_SCOPES") {
         return true;
     }
-    let Some(needed) = property_scopes(path) else {
+    let Some(needed) = property_scopes_for_node(path, node_kind) else {
         return false;
     };
     scopes.iter().any(|scope| needed.contains(&scope.as_str()))
@@ -435,20 +525,32 @@ pub fn scopes_valid(kind: &str, scopes: Option<&[String]>) -> bool {
         .all(|scope| seen.insert(scope.as_str()) && allowed.contains(&scope.as_str()))
 }
 
-fn property_scopes(path: &str) -> Option<&'static [&'static str]> {
+fn fill_scopes_for_node(node_kind: Option<&str>) -> &'static [&'static str] {
+    match node_kind {
+        Some("frame" | "section" | "group") => FRAME_FILL_SCOPES,
+        Some("text") => TEXT_FILL_SCOPES,
+        Some(_) => SHAPE_FILL_SCOPES,
+        None => FILL_COLOR_SCOPES,
+    }
+}
+
+fn property_scopes_for_node(path: &str, node_kind: Option<&str>) -> Option<&'static [&'static str]> {
     if path == "width" || path == "height" || path.starts_with("sizing.") {
         return Some(WIDTH_HEIGHT_SCOPES);
     }
     if path == "opacity" {
         return Some(OPACITY_SCOPES);
     }
-    if path == "text" {
+    if path == "text" || component_override_path(path) {
         return Some(TEXT_CONTENT_SCOPES);
+    }
+    if path == "textStyle.fontId" {
+        return Some(FONT_FAMILY_SCOPES);
     }
     if path == "fontSize" {
         return Some(FONT_SIZE_SCOPES);
     }
-    if path == "layout.gap" || path == "layout.lineGap" {
+    if path == "layout.gap" || path == "layout.lineGap" || path.starts_with("layout.padding.") {
         return Some(GAP_SCOPES);
     }
     if path == "textStyle.weight" {
@@ -469,16 +571,28 @@ fn property_scopes(path: &str) -> Option<&'static [&'static str]> {
     if path == "cornerRadius" || path.starts_with("radii.") {
         return Some(CORNER_RADIUS_SCOPES);
     }
+    if fill_stop_color_path(path) {
+        return Some(fill_scopes_for_node(node_kind));
+    }
     if let Some(rest) = path.strip_prefix("fills.") {
         let mut parts = rest.split('.');
         return match (parts.next(), parts.next(), parts.next()) {
-            (Some(_), Some("color"), None) => Some(FILL_COLOR_SCOPES),
+            (Some(_), Some("color"), None) => Some(fill_scopes_for_node(node_kind)),
             (Some(_), Some("opacity"), None) => Some(COLOR_OPACITY_SCOPES),
             _ => None,
         };
     }
-    if stroke_color_path(path) {
+    if stroke_color_path(path) || stroke_stop_color_path(path) {
         return Some(STROKE_COLOR_SCOPES);
+    }
+    if stroke_opacity_path(path) {
+        return Some(COLOR_OPACITY_SCOPES);
+    }
+    if indexed_field(path, "effects.", &["color"], 16) {
+        return Some(EFFECT_COLOR_SCOPES);
+    }
+    if indexed_field(path, "effects.", &["radius", "x", "y", "spread"], 16) {
+        return Some(EFFECT_FLOAT_SCOPES);
     }
     if path.starts_with("strokeWeights.")
         || path.strip_prefix("strokes.").is_some_and(|rest| rest.ends_with(".width"))
@@ -609,16 +723,18 @@ fn sketch_layout_receipt_only(node: &crate::scene::Node) -> bool {
 }
 pub fn validate(doc: &Document) -> Result<(), String> {
     let Some(s) = &doc.design_system else {
-        if doc.nodes.values().any(|n| {
-            (!n.bindings.is_empty() && !sketch_layout_receipt_only(n))
-                || !n.style_refs.is_empty()
-                || !n.variable_modes.is_empty()
-                || n.instance.as_ref().is_some_and(|i| {
-                    i.overrides
-                        .values()
-                        .any(|f| f.contains_key("variableModes"))
-                })
-        }) {
+        if doc.pages.iter().any(|p| !p.variable_modes.is_empty())
+            || doc.nodes.values().any(|n| {
+                (!n.bindings.is_empty() && !sketch_layout_receipt_only(n))
+                    || !n.style_refs.is_empty()
+                    || !n.variable_modes.is_empty()
+                    || n.instance.as_ref().is_some_and(|i| {
+                        i.overrides
+                            .values()
+                            .any(|f| f.contains_key("variableModes"))
+                    })
+            })
+        {
             return Err("Bindings require a design system".into());
         }
         return Ok(());
@@ -757,8 +873,24 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                     return Err("Only paint styles carry strokes/effects".into());
                 }
             }
+            "grid" => {
+                let grids: Vec<crate::scene::LayoutGrid> =
+                    serde_json::from_value(style.value.clone()).map_err(|e| e.to_string())?;
+                if grids.len() > crate::scene::MAX_LAYOUT_GRIDS {
+                    return Err("Invalid shared style layout grid budget".into());
+                }
+                for grid in &grids {
+                    grid.validate(doc.color_management.as_ref())?;
+                }
+                if !style.strokes.is_empty() || !style.effects.is_empty() {
+                    return Err("Only paint styles carry strokes/effects".into());
+                }
+            }
             _ => return Err("Unknown shared style kind".into()),
         }
+    }
+    for page in &doc.pages {
+        validate_modes(s, &page.variable_modes)?;
     }
     for n in doc.nodes.values() {
         validate_node(s, n)?;
@@ -826,6 +958,7 @@ fn validate_node(s: &DesignSystem, n: &Node) -> Result<(), String> {
                 | ("strokes", "paint")
                 | ("textStyle", "text")
                 | ("effects", "effect")
+                | ("layoutGrids", "grid")
         ) {
             return Err("Shared style/property mismatch".into());
         }
@@ -843,6 +976,7 @@ fn style_with_defaults(style: &SharedStyle) -> Result<Value, String> {
         "paint" => normalize::<Vec<crate::scene::Paint>>(&style.value),
         "text" => normalize::<crate::font::TextStyle>(&style.value),
         "effect" => normalize::<Vec<crate::scene::Effect>>(&style.value),
+        "grid" => normalize::<Vec<crate::scene::LayoutGrid>>(&style.value),
         _ => Err("Unknown shared style kind".into()),
     }
 }
@@ -895,6 +1029,11 @@ pub(crate) fn resolve_node(
                 value["verticalAlign"] = Value::String(local.vertical_align.clone());
             }
             json[field] = value;
+            if field == "layoutGrids"
+                && let Some(obj) = json.as_object_mut()
+            {
+                obj.remove("layoutGrid");
+            }
             // A paint style carrying borders/shadows (full Sketch layer
             // style) resolves them together with the fills it replaces.
             if field == "fills" && shared.kind == "paint" {
@@ -945,6 +1084,16 @@ pub(crate) fn resolve_node(
                 }
                 resolved = Value::from((pixels / font_size).clamp(0.1, 10.));
             }
+            if let Some(prop) = field.strip_prefix("componentOverrides.") {
+                if let Some(prop_values) = json
+                    .get_mut("instance")
+                    .and_then(|inst| inst.get_mut("propertyValues"))
+                    .and_then(Value::as_object_mut)
+                {
+                    prop_values.insert(prop.to_string(), resolved);
+                }
+                continue;
+            }
             set_path(&mut json, field, resolved)?;
         }
     }
@@ -976,6 +1125,16 @@ pub(crate) fn resolve_node(
                         serde_json::json!([base_w, base_w, base_w, base_w]),
                     );
                 }
+            }
+            if let Some(prop) = field.strip_prefix("componentOverrides.") {
+                if let Some(prop_values) = json
+                    .get_mut("instance")
+                    .and_then(|inst| inst.get_mut("propertyValues"))
+                    .and_then(Value::as_object_mut)
+                {
+                    prop_values.insert(prop.to_string(), resolved);
+                }
+                continue;
             }
             set_path(&mut json, field, resolved)?;
         }
@@ -1056,8 +1215,9 @@ pub(crate) fn node_mode_contexts(
         .map(|s| Modes::default().with(&s.active_modes))
         .unwrap_or_default();
     for page in &doc.pages {
+        let page_modes = modes.with(&page.variable_modes);
         for id in &page.children {
-            walk(doc, id, &modes, &selections, &mut result, 0)?;
+            walk(doc, id, &page_modes, &selections, &mut result, 0)?;
         }
     }
     Ok(result)
@@ -1353,5 +1513,89 @@ mod mode_scope_tests {
             .unwrap()
             .description = "\u{0001}".into();
         assert!(validate(&doc).is_err());
+    }
+
+    #[test]
+    fn extended_variable_paths_node_fill_scopes_page_modes_and_grid_styles() {
+        // Extended variable paths (#2114 item 2)
+        for path in [
+            "effects.0.color",
+            "effects.0.radius",
+            "effects.0.x",
+            "effects.0.y",
+            "effects.0.spread",
+            "textStyle.fontId",
+            "strokes.0.paint.opacity",
+            "fills.0.stops.0.color",
+            "strokes.0.paint.stops.1.color",
+            "componentOverrides.label",
+        ] {
+            assert!(valid_property(path), "path should be valid: {path}");
+        }
+        assert_eq!(binding_kind("effects.0.color"), Some("color"));
+        assert_eq!(binding_kind("effects.0.radius"), Some("number"));
+        assert_eq!(binding_kind("textStyle.fontId"), Some("string"));
+        assert_eq!(binding_kind("strokes.0.paint.opacity"), Some("number"));
+        assert_eq!(binding_kind("fills.0.stops.0.color"), Some("color"));
+        assert_eq!(binding_kind("strokes.0.paint.stops.0.color"), Some("color"));
+        assert!(binding_accepts("componentOverrides.showIcon", "boolean"));
+        assert!(binding_accepts("componentOverrides.label", "string"));
+
+        // Node-kind fill scope filtering
+        let frame_only = vec!["FRAME_FILL".into()];
+        let shape_only = vec!["SHAPE_FILL".into()];
+        let text_only = vec!["TEXT_FILL".into()];
+        assert!(scope_allows_for_node(Some(&frame_only), "fills.0.color", Some("frame")));
+        assert!(!scope_allows_for_node(Some(&frame_only), "fills.0.color", Some("rectangle")));
+        assert!(!scope_allows_for_node(Some(&frame_only), "fills.0.color", Some("text")));
+        assert!(scope_allows_for_node(Some(&shape_only), "fills.0.color", Some("rectangle")));
+        assert!(!scope_allows_for_node(Some(&shape_only), "fills.0.color", Some("frame")));
+        assert!(scope_allows_for_node(Some(&text_only), "fills.0.color", Some("text")));
+        assert!(!scope_allows_for_node(Some(&text_only), "fills.0.color", Some("rectangle")));
+        assert!(scope_allows_for_node(Some(&vec!["EFFECT_COLOR".into()]), "effects.0.color", Some("frame")));
+        assert!(scope_allows_for_node(Some(&vec!["EFFECT_FLOAT".into()]), "effects.0.radius", Some("frame")));
+        assert!(scope_allows_for_node(Some(&vec!["FONT_FAMILY".into()]), "textStyle.fontId", Some("text")));
+
+        // Page-level variableModes precedence + grid shared style resolution + extended binding resolution
+        let mut doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 39, "id": "d", "name": "PageModesAndGrid",
+            "pages": [
+                {"id": "p1", "name": "Light Page", "background": "#ffffff", "children": ["f1"], "variableModes": {"theme": "Light"}},
+                {"id": "p2", "name": "Dark Page", "background": "#111111", "children": ["f2"], "variableModes": {"theme": "Dark"}}
+            ],
+            "designSystem": {
+                "collections": {"theme": {"name": "Theme", "modes": ["Light", "Dark"], "defaultMode": "Light"}},
+                "activeModes": {"theme": "Light"},
+                "variables": {
+                    "shadowColor": {"name": "Shadow", "collection": "theme", "kind": "color", "scopes": ["EFFECT_COLOR"], "values": {"Light": "#112233", "Dark": "#445566"}},
+                    "blurRadius": {"name": "Blur", "collection": "theme", "kind": "number", "scopes": ["EFFECT_FLOAT"], "values": {"Light": 4.0, "Dark": 18.0}},
+                    "stopColor": {"name": "Stop", "collection": "theme", "kind": "color", "values": {"Light": "#ff0000", "Dark": "#00ff00"}}
+                },
+                "styles": {
+                    "g1": {"name": "12-col", "kind": "grid", "value": [{"axis": "column", "count": 12, "gutter": 16, "margin": 24, "color": "#ff0000", "visible": true, "opacity": 0.1}]}
+                }
+            },
+            "nodes": {
+                "f1": {"id": "f1", "kind": "frame", "width": 100, "height": 100,
+                    "fills": [{"id": "fill1", "kind": "linear", "color": "#000000", "stops": [{"offset": 0, "color": "#000000"}, {"offset": 1, "color": "#ffffff"}]}],
+                    "effects": [{"id": "fx1", "kind": "shadow", "visible": true, "radius": 1, "x": 0, "y": 2, "spread": 0, "color": "#000000", "opacity": 0.5}],
+                    "styleRefs": {"layoutGrids": "g1"},
+                    "bindings": {"effects.0.color": "shadowColor", "effects.0.radius": "blurRadius", "fills.0.stops.0.color": "stopColor"}},
+                "f2": {"id": "f2", "kind": "frame", "width": 100, "height": 100,
+                    "effects": [{"id": "fx2", "kind": "shadow", "visible": true, "radius": 1, "x": 0, "y": 2, "spread": 0, "color": "#000000", "opacity": 0.5}],
+                    "bindings": {"effects.0.color": "shadowColor", "effects.0.radius": "blurRadius"}}
+            }
+        }))
+        .unwrap();
+        validate(&doc).unwrap();
+        resolve(&mut doc).unwrap();
+        assert_eq!(doc.nodes["f1"].effects[0].color, "#112233");
+        assert_eq!(doc.nodes["f1"].effects[0].radius, 4.0);
+        assert_eq!(doc.nodes["f1"].fills[0].stops[0].color, "#ff0000");
+        assert_eq!(doc.nodes["f1"].layout_grids.len(), 1);
+        assert_eq!(doc.nodes["f1"].layout_grids[0].count, 12);
+        // Page 2 overrides activeModes (Light) with Dark without changing Page 1!
+        assert_eq!(doc.nodes["f2"].effects[0].color, "#445566");
+        assert_eq!(doc.nodes["f2"].effects[0].radius, 18.0);
     }
 }

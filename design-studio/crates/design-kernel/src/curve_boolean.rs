@@ -737,7 +737,7 @@ pub(crate) fn operand_keeps_outline(doc: &Document, parent: &str, operand: &str,
         schema_version: doc.schema_version, color_management: doc.color_management,
         raster_profile: doc.raster_profile, id: doc.id.clone(), name: doc.name.clone(),
         pages: vec![crate::scene::Page { id: page.id.clone(), name: page.name.clone(), background: page.background.clone(),
-            guides: vec![], children: vec![parent.to_owned()] }],
+            guides: vec![], variable_modes: page.variable_modes.clone(), children: vec![parent.to_owned()] }],
         nodes: Default::default(), fonts: Default::default(), animations: vec![],
     };
     for id in &group.children {

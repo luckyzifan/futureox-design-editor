@@ -19,7 +19,7 @@ fn main() {
             name: "Page 1".into(),
             children: vec!["board1".into(), "caption".into()],
             background: "#ffffff".into(),
-        }],
+         variable_modes: Default::default() }],
         nodes: Default::default(),
         fonts: Default::default(),
         animations: Vec::new(),

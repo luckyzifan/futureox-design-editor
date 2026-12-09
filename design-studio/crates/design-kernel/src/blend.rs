@@ -21,13 +21,14 @@ pub fn valid_mode(mode: &str) -> bool {
             | "linear-burn"
             | "linear-dodge"
             | "plus-lighter"
+            | "plus-darker"
     )
 }
 
 /// Parsed once per paint/composite, outside pixel loops. Unknown names keep
 /// the legacy source-channel fallback used by the public string API.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BlendMode { Normal, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight, SoftLight, Difference, Exclusion, Hue, Saturation, Color, Luminosity, LinearBurn, LinearDodge, PlusLighter, Other }
+pub(crate) enum BlendMode { Normal, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight, SoftLight, Difference, Exclusion, Hue, Saturation, Color, Luminosity, LinearBurn, LinearDodge, PlusLighter, PlusDarker, Other }
 impl BlendMode {
     pub(crate) fn from_name(name:&str)->Self {
         match name {
@@ -50,6 +51,7 @@ impl BlendMode {
             "linear-burn"=>Self::LinearBurn,
             "linear-dodge"=>Self::LinearDodge,
             "plus-lighter"=>Self::PlusLighter,
+            "plus-darker"=>Self::PlusDarker,
             _=>Self::Other,
         }
     }
@@ -215,6 +217,14 @@ impl Pixel {
                 da,
             ]);
         }
+        if mode == BlendMode::PlusDarker {
+            return Self([
+                (self.0[0] - (sa - tint.0[0]) * da).clamp(0., da),
+                (self.0[1] - (sa - tint.0[1]) * da).clamp(0., da),
+                (self.0[2] - (sa - tint.0[2]) * da).clamp(0., da),
+                da,
+            ]);
+        }
         if mode == BlendMode::Normal {
             let inv = 1. - sa;
             return Self([
@@ -373,6 +383,15 @@ pub(crate) fn over_mode(dst: Pixel, src: Pixel, mode: BlendMode) -> Pixel {
     }
     if mode == BlendMode::PlusLighter {
         return Pixel(std::array::from_fn(|i| (src.0[i] + dst.0[i]).min(1.)));
+    }
+    if mode == BlendMode::PlusDarker {
+        let oa = (src.0[3] + dst.0[3]).min(1.);
+        return Pixel([
+            (oa - ((dst.0[3] - dst.0[0]) + (src.0[3] - src.0[0]))).clamp(0., oa),
+            (oa - ((dst.0[3] - dst.0[1]) + (src.0[3] - src.0[1]))).clamp(0., oa),
+            (oa - ((dst.0[3] - dst.0[2]) + (src.0[3] - src.0[2]))).clamp(0., oa),
+            oa,
+        ]);
     }
     if mode == BlendMode::Normal {
         let inverse = 1. - src.0[3];
@@ -807,3 +826,31 @@ fn encode_straight_row(pixels: &[Pixel], dest: &mut [u8]) {
 #[cfg(test)]
 #[path="blend_prepared_tests.rs"]
 mod prepared_blend_tests;
+
+#[cfg(test)]
+mod plus_darker_tests {
+    use super::*;
+
+    #[test]
+    fn plus_darker_matches_apple_kcg_premultiplied_formula() {
+        assert!(valid_mode("plus-darker"));
+        assert_eq!(BlendMode::from_name("plus-darker"), BlendMode::PlusDarker);
+        // Opaque 0.8 over 0.7 -> max(0, 1 - ((1 - 0.7) + (1 - 0.8))) = 0.5
+        let dst = Pixel::rgba(0.7, 0.4, 0.9, 1.0);
+        let src = Pixel::rgba(0.8, 0.5, 0.6, 1.0);
+        let out = over_mode(dst, src, BlendMode::PlusDarker);
+        assert!((out.0[0] - 0.5).abs() < 1e-5, "r={}", out.0[0]);
+        assert!((out.0[1] - 0.0).abs() < 1e-5, "g={}", out.0[1]);
+        assert!((out.0[2] - 0.5).abs() < 1e-5, "b={}", out.0[2]);
+        assert!((out.0[3] - 1.0).abs() < 1e-5, "a={}", out.0[3]);
+        // Semi-transparent: oa = min(1, 0.5 + 0.4) = 0.9; premul dst=(0.3,0.3,0.3,0.5), src=(0.2,0.2,0.2,0.4)
+        // rgb = clamp(0.9 - ((0.5 - 0.3) + (0.4 - 0.2)), 0, 0.9) = 0.5
+        let semi = over_mode(
+            Pixel::rgba(0.6, 0.6, 0.6, 0.5),
+            Pixel::rgba(0.5, 0.5, 0.5, 0.4),
+            BlendMode::PlusDarker,
+        );
+        assert!((semi.0[3] - 0.9).abs() < 1e-5, "semi a={}", semi.0[3]);
+        assert!((semi.0[0] - 0.5).abs() < 1e-5, "semi r={}", semi.0[0]);
+    }
+}

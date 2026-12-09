@@ -1545,7 +1545,7 @@ pub(crate) fn sketch_glass(blur: &Value, space: ColorSpace) -> Option<Effect> {
     Some(Effect { id: String::new(), kind: "glass".into(), visible: sketch_blur_enabled(blur),
         radius: number("radius",0.,1000.)?, x:0., y:0., spread:0., color:"#000000".into(), opacity:1., blend:"normal".into(), amount:0.,
         glass: Some(crate::scene::GlassParameters { depth, refraction, dispersion,
-            bevel_size:None,splay:None,light_angle:45.,light_intensity }),
+            bevel_size:None,splay:None,material:Some(if custom { "custom".into() } else { "clear".into() }),tint_color:None,light_angle:45.,light_intensity }),
         color_controls: (!controls.is_identity()).then_some(controls),
         texture:None,noise:None,gradient_blur:None,inactive_gradient_blur:None,zoom_blur:None,motion_angle:0.,motion_zoom_origin:None,show_shadow_behind_node:None,shadow_knockout:false,sketch_backdrop:true })
 }
@@ -1560,7 +1560,7 @@ fn sketch_blur_value(e: &Effect) -> Value {
         "type":match e.kind.as_str() {"background-blur"=>3,"motion-blur"=>1,"zoom-blur"=>2,_=>0}});
     if let Some(g)=&e.glass {
         value["type"]=json!(4);
-        value["isCustomGlass"]=json!(true);
+        value["isCustomGlass"]=json!(g.material.as_deref() != Some("clear"));
         value["brightness"]=json!((1.+e.color_controls.map_or(0.,|c|c.brightness)).clamp(0.,2.));
         value["saturation"]=json!(e.color_controls.map_or(1.,|c|c.saturation).clamp(0.,2.));
         value["depth"]=json!((g.depth/SKETCH_GLASS_DEPTH_SCALE).clamp(0.,1.));
@@ -5165,6 +5165,7 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         importer.nodes.insert(kernel_id.clone(), page_node);
         doc.pages.push(Page {
             guides,
+            variable_modes: Default::default(),
             id: kernel_id,
             name: page_name,
             children,
@@ -5468,7 +5469,7 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             id=sketch_id(&format!("{}-foreign-symbols-{suffix}",doc.id));
         }
         sketch_containers.insert(foreign_sets::AUXILIARY_PAGES.into(),json!({&id:"Library Symbols"}));
-        doc.pages.push(Page{id,name:"Library Symbols".into(),children:foreign_roots,background:"#ffffff".into(),guides:vec![]});
+        doc.pages.push(Page{id,name:"Library Symbols".into(),children:foreign_roots,background:"#ffffff".into(),guides:vec![],variable_modes:Default::default()});
     }
 
     if let Some(font_metadata)=doc.design_system.take() {
@@ -13253,7 +13254,7 @@ mod tests {
                 name: "Page 1".into(),
                 children: vec!["n1".into(), "n2".into()],
                 background: "#ffffff".into(),
-            }],
+             variable_modes: Default::default() }],
             nodes: Default::default(),
             fonts: Default::default(),
             animations: Vec::new(),
@@ -14261,6 +14262,8 @@ mod tests {
                 dispersion: 0.2,
                 light_angle: 45.,
                 light_intensity: 0.8,
+                material: None,
+                tint_color: None,
             }),
             ..shadow_like()
         });
@@ -14340,6 +14343,7 @@ mod tests {
             slots: Default::default(),
             variants: [("Size".into(), "M".into())].into_iter().collect(),
             properties: BTreeMap::new(),
+            ..Default::default()
         }).into());
         let mut instance = crate::facet::sample_node("n4", "frame");
         instance.name = "Button instance".into();

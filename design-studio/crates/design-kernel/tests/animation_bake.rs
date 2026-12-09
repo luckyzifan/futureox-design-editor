@@ -64,7 +64,7 @@ fn transition_document() -> Document {
             name: "P".into(),
             children: vec!["old".into(), "new".into()],
             background: "#ffffff".into(),
-        }],
+         variable_modes: Default::default() }],
         nodes: nodes.into(),
         fonts: BTreeMap::new(),
         animations: Vec::new(),

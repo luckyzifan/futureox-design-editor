@@ -162,6 +162,13 @@ pub enum PropertyKind {
 }
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DocumentationLink {
+    pub uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Property {
     pub name: String,
     pub kind: PropertyKind,
@@ -174,6 +181,9 @@ pub struct Property {
     /// The definition is kept, but the file has no componentPropRef for it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unbound: bool,
+    /// Curated component IDs prioritized in Instance Swap pickers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preferred_values: Vec<String>,
     pub default_value: Value,
 }
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -189,6 +199,14 @@ pub struct Component {
     pub slots: BTreeMap<String, Slot>,
     pub variants: BTreeMap<String, String>,
     pub properties: BTreeMap<String, Property>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "documentationLinks")]
+    pub documentation_links: Vec<DocumentationLink>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "exposedInstances")]
+    pub exposed_instances: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "disabledOverrides")]
+    pub disabled_overrides: Vec<String>,
 }
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -485,6 +503,25 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
         if let Some(c) = &n.component {
             if c.variants.len() > 16
                 || c.properties.len() > 128
+                || c.description.len() > 4096
+                || c.description
+                    .chars()
+                    .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
+                || c.documentation_links.len() > 16
+                || c.documentation_links.iter().any(|link| {
+                    let uri = link.uri.trim();
+                    uri.is_empty()
+                        || uri.len() > 2048
+                        || uri.chars().any(char::is_control)
+                        || !(uri.starts_with("https://") || uri.starts_with("http://"))
+                        || link.label.as_deref().is_some_and(|l| {
+                            l.len() > 256 || l.chars().any(char::is_control)
+                        })
+                })
+                || c.exposed_instances.len() > 128
+                || c.exposed_instances.iter().any(|k| !valid_key(k) || k.len() > 256)
+                || c.disabled_overrides.len() > 256
+                || c.disabled_overrides.iter().any(|k| !valid_key(k) || k.len() > 256)
                 || c.variants.iter().any(|(k, v)| {
                     !valid_variant_axis(k)
                         || v.trim().is_empty()
@@ -517,6 +554,8 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
                     || !names.insert(&p.name)
                     || !property_value(d, p, &p.default_value)
                     || p.also_targets.len() > 32
+                    || p.preferred_values.len() > 128
+                    || p.preferred_values.iter().any(|v| v.is_empty() || v.len() > 256)
                 {
                     return Err("Invalid component property binding".into());
                 }
