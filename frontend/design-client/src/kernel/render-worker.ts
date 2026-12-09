@@ -4302,6 +4302,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 !!executionPolicy?.imageAtlas,
                 displayMath,
                 executionPolicy.gpuWorkingBudgetMiB,
+                executionPolicy.displayDither === true,
               )
               observation.end(deviceLifecyclePhase.recoveryReady, gpu.driver)
             previousDeviceDiagnostic = {}
@@ -4985,6 +4986,7 @@ async function renderTiledPreview(
               !!executionPolicy?.imageAtlas,
               displayMath,
               executionPolicy?.gpuWorkingBudgetMiB,
+              executionPolicy?.displayDither === true,
             )
             observation.end(deviceLifecyclePhase.recoveryReady, gpu.driver)
             previousDeviceDiagnostic = {}
@@ -5160,6 +5162,7 @@ async function renderTiledPreview(
               !!executionPolicy?.imageAtlas,
               displayMath,
               executionPolicy?.gpuWorkingBudgetMiB,
+              executionPolicy?.displayDither === true,
             )
             observation.end(deviceLifecyclePhase.recoveryReady, gpu.driver)
             previousDeviceDiagnostic = {}

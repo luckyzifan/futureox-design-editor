@@ -8,6 +8,7 @@ import { currentDisplayPresentation } from './host-display-policy'
 import { encodeDisplayHalfFloat } from './display-encode'
 import type { DisplayEncodeLane } from './display-encode-channel'
 import { DisplayEncodeChannel } from './display-encode-channel'
+import { displaySurfaceColorSpace } from './display-presentation-plan'
 import {
   FloatDisplayError,
   floatCanvasConfigurationMismatch,
@@ -90,7 +91,10 @@ export class ColorPresenter {
         canvas,
         device,
         context,
-        display.space,
+        // This is the only surface that encodes into the presentation space
+        // (`color_encode_display(..., space)` below); every compositor-owned
+        // canvas stays tagged sRGB because its shaders emit sRGB primaries.
+        displaySurfaceColorSpace('presentation-encoded', display),
         hdrCompositing && display.extendedRange,
         hdrCompositing,
       )
@@ -140,6 +144,8 @@ export class ColorPresenter {
     if (this.canvas.height !== height) this.canvas.height = height
     this.canvas.dataset.colorSpace = this.space
     this.canvas.dataset.dynamicRange = this.hdr ? 'extended' : 'standard'
+    this.canvas.dataset.displayMode = 'float16'
+    this.canvas.dataset.displayBits = '16'
     this.canvas.dataset.workingSpace = 'srgb-linear'
   }
   private async copyBitmap(bitmap: ImageBitmap, width: number, height: number, capture = false) {

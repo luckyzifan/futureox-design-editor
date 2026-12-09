@@ -154,6 +154,9 @@ export const renderExecutionPolicy = hostRenderPolicy(
   // desktop effect/coverage contract or enable native display arithmetic.
   import.meta.env.VITE_DESIGN_DESKTOP_DISPLAY !== '0',
   desktopHost?.renderPolicy?.gpuWorkingBudgetMiB,
+  // Presentation-only 8-bit dither, pinned from the immutable host bridge. Any
+  // value other than `true` (absent on web/older bridges) stays off.
+  desktopHost?.renderPolicy?.displayDither === true,
 )
 export function backendPreference(): BackendPreference {
   // One product renderer. Legacy per-browser choices must not silently put a
