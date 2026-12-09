@@ -113,6 +113,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "添加填充": "Add fill",
   "无填充": "No fill",
   "描边": "Stroke",
+  "边框": "Borders",
   "添加描边": "Add stroke",
   "粗细": "Width",
   "四边描边": "Individual strokes",

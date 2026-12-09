@@ -244,7 +244,18 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     }
   }
   if (desktop) bindings.push({ command: 'ungroup', combo: 'Mod+Backspace' }, { command: 'ungroup', combo: 'Mod+Delete' })
-  if (desktop) bindings.unshift({ command: 'rename', combo: 'Mod+R' }, { command: 'paste-to-replace', combo: 'Mod+Shift+R' })
+  if (desktop) bindings.unshift({ command: 'rename', combo: 'Mod+R' })
+  if (desktop && uiMode !== 'sketch') bindings.unshift({ command: 'paste-to-replace', combo: 'Mod+Shift+R' })
+  if (uiMode === 'sketch') {
+    const front = platform === 'mac' ? 'Ctrl+Alt+Mod+ArrowUp' : 'Alt+Shift+Mod+ArrowUp'
+    const back = platform === 'mac' ? 'Ctrl+Alt+Mod+ArrowDown' : 'Alt+Shift+Mod+ArrowDown'
+    for (const binding of bindings) {
+      if (binding.command === 'bring-forward') binding.combo = 'Alt+Mod+ArrowUp'
+      if (binding.command === 'send-backward') binding.combo = 'Alt+Mod+ArrowDown'
+      if (binding.command === 'bring-to-front') binding.combo = front
+      if (binding.command === 'send-to-back') binding.combo = back
+    }
+  }
   if (platform !== 'mac' && profile === 'sketch-like') bindings.push({ command: 'redo', combo: 'Mod+Y' })
   bindings.push({ command: 'mask-selection', combo: platform === 'mac' ? 'Mod+Ctrl+M' : 'Mod+Alt+M' })
   if (profile === 'figma-like' && platform === 'mac')
@@ -407,14 +418,20 @@ export function shortcutLabels(command: ShortcutAction, context: ShortcutContext
   return labels.join(' / ')
 }
 /** File/host commands share the same modifier presentation as editor commands. */
+const macModifierOrder = ['Ctrl', 'Alt', 'Shift', 'Mod']
+const macArrows: Record<string, string> = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→' }
 export function formatShortcutCombo(combo: string, platform: ShortcutPlatform): string {
   const names: Record<string, string> = platform === 'mac' ? { Mod: '⌘', Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Backspace: '⌫' } : { Mod: 'Ctrl', Backspace: 'Backspace' }
   const { modifiers, key } = splitShortcutCombo(combo)
-  if (key === '+') {
-    const prefix = modifiers.map(part => names[part] || part).join(' + ')
-    return prefix ? `${prefix} + +` : '+'
+  const ordered = platform === 'mac'
+    ? [...modifiers].sort((a, b) => macModifierOrder.indexOf(a) - macModifierOrder.indexOf(b))
+    : modifiers
+  const shown = platform === 'mac' ? (macArrows[key] ?? key) : key
+  if (shown === '+') {
+    const prefix = ordered.map(part => names[part] || part).join(platform === 'mac' ? '' : '+')
+    return prefix ? (platform === 'mac' ? `${prefix}++` : `${prefix}++`) : '+'
   }
-  return [...modifiers, key].map(part => names[part] || part).join(platform === 'mac' ? ' ' : '+')
+  return [...ordered, shown].map(part => names[part] || part).join(platform === 'mac' ? '' : '+')
 }
 export function toolShortcutLabel(tool: string, context: ShortcutContext): string {
   const command = TOOL_COMMANDS.find(entry => entry.tool === tool)?.id
