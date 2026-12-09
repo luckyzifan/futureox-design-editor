@@ -27,6 +27,7 @@ import { applyAgentOperations, explainApplyFailure, type AgentFence } from './ap
 import { assistantStatus, cancelTurn, requestTurn, snapshotContext, type AgentTurn } from './agent-client'
 import { compareUserFile, sketchRoundTripGaps, type DesignGap } from './format-gap'
 import type { AgentTargetDetail } from './target-event'
+import { subscribeAgentSettings, takePendingAgentSettings } from './design-agent-dock'
 import {
   DesignMcpBridge,
   DesignToolGate,
@@ -65,8 +66,10 @@ import {
   diffCanvasSnapshots,
   findNodePageId,
   revertDesignChange,
+  revertDesignChanges,
   type DesignChangeItem,
 } from './design-changes'
+import { modalKeyDown, useModalOwnership } from '../modal-keyboard'
 import { extractDesignSystemFromCanvas } from './design-system-extract'
 import {
   addDesignKnowledge,
@@ -211,6 +214,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const [activeSkillNote, setActiveSkillNote] = useState('')
   const [taskPlan, setTaskPlan] = useState<TaskPlanState | null>(null)
   const [designChanges, setDesignChanges] = useState<DesignChangeItem[]>([])
+  const [turnChangeIds, setTurnChangeIds] = useState<string[]>([])
   const [showChanges, setShowChanges] = useState(false)
   const [showJump, setShowJump] = useState(false)
   const [copiedRowId, setCopiedRowId] = useState<string | null>(null)
@@ -261,6 +265,18 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       }
     }).catch(() => {})
   }, [editor, desktop])
+
+  // Selection quick actions may ask the dock to surface one settings section
+  // (e.g. the image generator); consume the pending request on mount and on
+  // later requests while the panel is already open.
+  useEffect(() => {
+    const consume = () => {
+      const section = takePendingAgentSettings()
+      if (section) setSettingsOpen(section)
+    }
+    consume()
+    return subscribeAgentSettings(consume)
+  }, [])
 
   // Load local-first gateway defaults (permission mode, auto-compact threshold) and KB doc count
   useEffect(() => {
@@ -339,6 +355,15 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       setDesignChanges(prev => prev.map(c => (c.id === item.id ? { ...c, reverted: true } : c)))
     }
   }, [editor])
+
+  /** One atomic transaction restores every layer this turn touched (⌘Z-level rollback). */
+  const handleRevertTurn = useCallback(() => {
+    const pending = designChanges.filter(item => !item.reverted && turnChangeIds.includes(item.id))
+    const ids = new Set(revertDesignChanges(editor, pending))
+    if (ids.size > 0) {
+      setDesignChanges(prev => prev.map(c => (ids.has(c.id) ? { ...c, reverted: true } : c)))
+    }
+  }, [designChanges, editor, turnChangeIds])
 
   const captureCanvasAttachment = useCallback(async () => {
     const bridge = getBridge()
@@ -767,6 +792,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setFailurePrompt(null)
     setInput('')
     setAttachments([])
+    setTurnChangeIds([])
     if (activeSkillNote) setActiveSkillNote('')
 
     // Streaming live-MCP path for configured models
@@ -846,6 +872,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             onChanges: newChanges => {
               if (ticket === generation.current && newChanges.length > 0) {
                 setDesignChanges(prev => [...newChanges, ...prev].slice(0, 120))
+                setTurnChangeIds(prev => [...newChanges.map(change => change.id), ...prev].slice(0, 120))
               }
             },
             onCompact: info => {
@@ -951,7 +978,10 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           return
         }
         const diff = diffCanvasSnapshots(beforeSnap, captureCanvasSnapshot(editor), 'local-rules')
-        if (diff.length > 0) setDesignChanges(prev => [...diff, ...prev].slice(0, 120))
+        if (diff.length > 0) {
+          setDesignChanges(prev => [...diff, ...prev].slice(0, 120))
+          setTurnChangeIds(diff.map(change => change.id))
+        }
       }
       if (ticket !== generation.current) return
       setActor(assistantStatus(turn.assistant, null))
@@ -1195,7 +1225,20 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           {tr(availability.text)}
         </p>
       )}
-      <p className="design-agent-target" data-target-page={target}>{targetLine}</p>
+      <p className="design-agent-target" data-target-page={target}>
+        <span>{targetLine}</span>
+        {pinned !== null && (
+          <button
+            type="button"
+            className="nomi-pill-btn"
+            data-agent-unpin
+            title="取消页面固定，回到跟随当前页"
+            onClick={() => setPinned(null)}
+          >
+            {tr('跟随当前页')}
+          </button>
+        )}
+      </p>
       {actor && <p className="design-agent-actor" role="status">{tr(actor)}</p>}
 
       <div className="nomi-log-wrap">
@@ -1370,8 +1413,10 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           changes={designChanges}
           onSelectNode={selectCanvasNode}
           onRevertItem={handleRevertChange}
+          onRevertTurn={handleRevertTurn}
+          turnCount={turnChangeIds.length}
           onUndo={() => editor.undo()}
-          onClear={() => setDesignChanges([])}
+          onClear={() => { setDesignChanges([]); setTurnChangeIds([]) }}
           onClose={() => setShowChanges(false)}
         />
       )}
@@ -1624,35 +1669,56 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         )}
       </form>
 
-      {lightboxSrc && (
-        <div className="nomi-lightbox" role="dialog" aria-label="图片预览" onClick={() => setLightboxSrc(null)}>
-          <img src={lightboxSrc} alt="大图预览" />
-        </div>
-      )}
+      {lightboxSrc && <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />}
 
-      {settingsOpen && createPortal(
-        <div
-          className="nomi-settings-backdrop"
-          role="presentation"
-          onClick={e => { if (e.target === e.currentTarget) setSettingsOpen(null) }}
-        >
-          <section className="nomi-settings-modal" role="dialog" aria-modal="true" aria-label="AI 设计助手本地设置">
-            <header className="nomi-settings-modal-head">
-              <div className="nomi-settings-modal-title">
-                <Sparkles size={15} />
-                <h2>AI 设计助手设置（本地优先）</h2>
-              </div>
-              <button type="button" className="nomi-icon-btn" aria-label="关闭设置" onClick={() => setSettingsOpen(null)}>
-                <X size={14} />
-              </button>
-            </header>
-            <div className="nomi-settings-modal-body">
-              <AgentSettings initialSection={settingsOpen} editor={editor} />
-            </div>
-          </section>
-        </div>,
-        document.body,
+      {settingsOpen && (
+        <AgentSettingsModal section={settingsOpen} editor={editor} onClose={() => setSettingsOpen(null)} />
       )}
     </aside>
   )
+}
+
+/** Settings dialog: owns focus, traps Tab, closes on Escape and restores the opener. */
+function AgentSettingsModal({ section, editor, onClose }: {
+  section: AgentSettingsSectionId
+  editor: Editor
+  onClose(): void
+}) {
+  const modal = useRef<HTMLElement>(null)
+  const closeButton = useRef<HTMLButtonElement>(null)
+  useModalOwnership(modal, closeButton)
+  return createPortal(
+    <div className="nomi-settings-backdrop" role="presentation"
+      onClick={event => { if (event.target === event.currentTarget) onClose() }}>
+      <section ref={modal} className="nomi-settings-modal" role="dialog" aria-modal="true" aria-label="AI 设计助手本地设置" tabIndex={-1}
+        onKeyDown={event => modalKeyDown(event, onClose)}>
+        <header className="nomi-settings-modal-head">
+          <div className="nomi-settings-modal-title">
+            <Sparkles size={15} />
+            <h2>AI 设计助手设置（本地优先）</h2>
+          </div>
+          <button ref={closeButton} type="button" className="nomi-icon-btn" aria-label="关闭设置" onClick={onClose}>
+            <X size={14} />
+          </button>
+        </header>
+        <div className="nomi-settings-modal-body">
+          <AgentSettings initialSection={section} editor={editor} />
+        </div>
+      </section>
+    </div>,
+    document.body,
+  )
+}
+
+/** Image lightbox uses the same modal keyboard contract: Escape closes, focus stays inside. */
+function ImageLightbox({ src, onClose }: { src: string; onClose(): void }) {
+  const dialog = useRef<HTMLDivElement>(null)
+  const closeButton = useRef<HTMLButtonElement>(null)
+  useModalOwnership(dialog, closeButton)
+  return <div ref={dialog} className="nomi-lightbox" role="dialog" aria-modal="true" aria-label="图片预览" tabIndex={-1}
+    onKeyDown={event => modalKeyDown(event, onClose)}
+    onClick={event => { if (event.target === event.currentTarget) onClose() }}>
+    <img src={src} alt="大图预览" />
+    <button ref={closeButton} type="button" className="nomi-lightbox-close" aria-label="关闭图片预览" onClick={onClose}>×</button>
+  </div>
 }

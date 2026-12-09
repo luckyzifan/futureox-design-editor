@@ -16,6 +16,9 @@ import { userPages } from './fig-document'
 import { pluginLaunchGrant, requestOpenPlugins } from './plugins/open-plugins'
 import { commandSearchCopy } from './command-search'
 import { requestCommandSearch } from './command-search-session'
+import { designImageAiMenuLabel, imageAiMenuReason, runDesignImageAiMenu, type DesignImageAiMenuAction } from './design-ai/image-ai-actions'
+import { requestOpenDesignAssistant, requestSelectionAi, selectionAiLabel, selectionAiReason, type SelectionAiAction } from './design-ai/selection-ai-actions'
+import { selectedDesignAiImage } from './design-ai/import-layers'
 
 export type CanvasLayerCandidate = { id: string; name: string; locked: boolean; hidden?: boolean }
 export type CanvasContextMenuProps = {
@@ -331,6 +334,48 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     !foldedGroups.includes(item.group) || !state.selection.length || items.findIndex(other => other.group === item.group) === index)
   const commands = visibleItems.map(item => item.command)
   const menuLabel = origin === 'layers' ? text.layerMenu : origin === 'inspector' ? text.layerActions : text.menu
+  // Context AI rows (Figma 126 selection parity): rename, rewrite/shorten/
+  // translate text, make prototype, image remove-background and upscale.
+  const closeForAi = (run: () => void) => {
+    restoreFocus.current = true
+    close.current()
+    queueMicrotask(run)
+  }
+  const selectionNodes = state.selection.map(id => state.doc.nodes[id]).filter(Boolean)
+  const aiSelectionActions: SelectionAiAction[] = ['rename-layers']
+  if (selectionNodes.some(node => node.kind === 'text' && node.text.trim()))
+    aiSelectionActions.push('rewrite-text', 'shorten-text', 'translate-text')
+  if (selectionNodes.some(node => node.kind === 'frame' || node.kind === 'section')) aiSelectionActions.push('make-prototype')
+  const aiImageActions: DesignImageAiMenuAction[] = selectedDesignAiImage(editor)
+    ? ['make-image', 'remove-background', 'boost-resolution'] : []
+  const aiMenu = figma && !empty && !layerPickerOnly && state.selection.length > 0 && <>
+    <div role="separator" />
+    <button type="button" role="menuitem" data-menu-command="ai-open-assistant"
+      onClick={() => closeForAi(() => { requestOpenDesignAssistant(editor) })}>
+      <span className="context-label">{locale === 'en' ? 'AI assistant…' : 'AI 设计助手…'}</span>
+    </button>
+    {aiSelectionActions.map(action => {
+      const reason = selectionAiReason(editor, action, locale)
+      return <button key={action} type="button" role="menuitem" data-menu-command={`ai-${action}`}
+        disabled={!!reason} title={reason}
+        onClick={() => closeForAi(() => { requestSelectionAi(editor, action) })}>
+        <span className="context-label">{selectionAiLabel(action, locale)}</span>
+      </button>
+    })}
+    {aiImageActions.map(action => {
+      const reason = imageAiMenuReason(editor, action, locale)
+      return <button key={action} type="button" role="menuitem" data-menu-command={`ai-image-${action}`}
+        disabled={!!reason} title={reason}
+        onClick={() => closeForAi(() => {
+          void runDesignImageAiMenu(editor, action)
+            .then(result => { if (!result.opened) editor.notify(`已添加 ${result.count} 个 AI 图片图层，可继续编辑或撤销`) })
+            .catch(failure => editor.notify(failure instanceof Error ? failure.message : '图片 AI 操作失败'))
+        })}>
+        <span className="context-label">{designImageAiMenuLabel(action, locale)}</span>
+      </button>
+    })}
+    <div role="separator" />
+  </>
   let previousGroup = ''
   return createPortal(<>
     <div ref={root} role="menu" aria-label={primaryBranch ? labels[primaryBranch] : menuLabel} className="canvas-context-menu"
@@ -361,7 +406,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           {origin !== 'canvas' && branchButton('layers')}
           {pagePicker(!byCommand.get('move-to-page') || !!byCommand.get('move-to-page')?.disabled)}
           {commandRows(['export-selected'])}
-        </> : visibleItems.map((item, index) => {
+        </> : <>{aiMenu}{visibleItems.map((item, index) => {
           const separator = previousGroup && previousGroup !== item.group
           previousGroup = item.group
           if (state.selection.length && foldedGroups.includes(item.group)) {
@@ -385,7 +430,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
             {separator && <div role="separator" />}
             {item.command === 'move-to-page' ? pagePicker(!!item.disabled) : menuCommand(item)}
           </div>
-        })}
+        })}</>}
         {figma && !empty && moveToPageIndex(commands) >= commands.length && pluginsMenuIndex(commands) >= commands.length && <>
           <div role="separator" />
           {pluginPicker}

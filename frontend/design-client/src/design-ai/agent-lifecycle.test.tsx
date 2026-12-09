@@ -7,7 +7,7 @@ import { blank, node, uid } from '../model'
 import type { DesktopBridge } from '../desktop'
 import DesignAgentPanel from './DesignAgentPanel'
 import { DesignAgentDock } from './DesignAgentDock'
-import { openAgentDock, resetAgentDockForTests } from './design-agent-dock'
+import { openAgentDock, requestAgentSettings, resetAgentDockForTests } from './design-agent-dock'
 
 let root: Root | undefined
 const editors: Editor[] = []
@@ -138,6 +138,67 @@ test('a page-row target survives navigation and is dropped when that page leaves
   const context = calls.at(-1)!.context as { target_page_id: string }
   expect(context.target_page_id).toBe(editor.state.page)
   expect(context.target_page_id).not.toBe(pageId)
+})
+
+test('the AI settings modal traps focus and closes on Escape', async () => {
+  const { editor } = titledEditor()
+  const hostElement = document.createElement('div')
+  document.body.append(hostElement)
+  root = createRoot(hostElement)
+  await act(async () => { root!.render(<DesignAgentPanel editor={editor} desktop={host(body => quietTurn(body))} onClose={() => {}} />) })
+  const gear = document.querySelector<HTMLButtonElement>('button[aria-label="打开 AI 助手设置"]')!
+  gear.focus()
+  await act(async () => { gear.click() })
+  const modal = document.querySelector<HTMLElement>('.nomi-settings-modal')
+  expect(modal).toBeTruthy()
+  expect(document.activeElement?.getAttribute('aria-label')).toBe('关闭设置')
+  await act(async () => {
+    modal!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  })
+  expect(document.querySelector('.nomi-settings-modal')).toBeNull()
+  expect(document.activeElement).toBe(gear)
+})
+
+test('a pinned page target can be released back to following the current page', async () => {
+  const doc = blank('两页')
+  doc.pages.push({ id: uid(), name: 'Target QA', children: [], background: '#ffffff' })
+  const editor = new Editor(doc)
+  editors.push(editor)
+  const pageId = editor.state.doc.pages.find(page => page.name === 'Target QA')!.id
+  const hostElement = document.createElement('div')
+  document.body.append(hostElement)
+  root = createRoot(hostElement)
+  await act(async () => {
+    root!.render(<DesignAgentPanel editor={editor} desktop={host(body => quietTurn(body))} onClose={() => {}} initial={{ pageId, send: false }} />)
+  })
+  const target = document.querySelector('.design-agent-target')!
+  expect(target.getAttribute('data-target-page')).toBe(pageId)
+  expect(target.textContent).toContain('将修改')
+  const unpin = target.querySelector<HTMLButtonElement>('button[data-agent-unpin]')!
+  expect(unpin).toBeTruthy()
+  await act(async () => { unpin.click() })
+  const released = document.querySelector('.design-agent-target')!
+  expect(released.getAttribute('data-target-page')).toBe(editor.state.page)
+  expect(released.textContent).toContain('默认改')
+  expect(released.querySelector('button[data-agent-unpin]')).toBeNull()
+})
+
+test('an image quick action surfaces the generator section inside the docked assistant', async () => {
+  const { editor } = titledEditor()
+  const hostElement = document.createElement('div')
+  document.body.append(hostElement)
+  root = createRoot(hostElement)
+  // Same path as the inspector / ⌘K "Make or edit image" entry.
+  requestAgentSettings('image')
+  await act(async () => { root!.render(<DesignAgentPanel editor={editor} desktop={host(body => quietTurn(body))} onClose={() => {}} />) })
+  expect(document.querySelector('.nomi-settings-modal')).toBeTruthy()
+  expect(document.querySelector('.design-ai-image-panel')).toBeTruthy()
+  // Closing keeps the pending request consumed: no modal reopens on re-render.
+  const close = document.querySelector<HTMLButtonElement>('.nomi-settings-modal button[aria-label="关闭设置"]')!
+  await act(async () => { close.click() })
+  expect(document.querySelector('.nomi-settings-modal')).toBeNull()
+  await act(async () => { root!.render(<DesignAgentPanel editor={editor} desktop={host(body => quietTurn(body))} onClose={() => {}} />) })
+  expect(document.querySelector('.nomi-settings-modal')).toBeNull()
 })
 
 test('a newer manual edit rejects the assistant result that was already in flight', async () => {

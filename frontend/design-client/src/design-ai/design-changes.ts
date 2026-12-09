@@ -9,7 +9,8 @@
  * back unrelated layers.
  */
 import type { Editor } from '../engine'
-import type { DesignNode } from '../model'
+import type { DesignNode, DesignDocument } from '../model'
+import type { Interaction } from '../prototype'
 
 export interface LayerSnapshot {
   id: string
@@ -30,6 +31,12 @@ export interface LayerSnapshot {
   fontSize: number
   visible: boolean
   rawNode: DesignNode
+  /** Stable fingerprint of attributes the flat columns above do not cover:
+   * auto layout, sizing, constraints, effects, blend, clip, variable bindings,
+   * and child order. */
+  advanced: string
+  /** Prototype interactions live on the document, keyed by node id. */
+  interactionsJson: string
 }
 
 export interface PropertyDiff {
@@ -53,6 +60,7 @@ export interface DesignChangeItem {
   parentId?: string
   childIndex?: number
   beforeNode?: DesignNode
+  beforeInteractionsJson?: string
   reverted?: boolean
 }
 
@@ -143,6 +151,11 @@ export function captureCanvasSnapshot(editor: Editor): Map<string, LayerSnapshot
       fontSize: n.kind === 'text' ? Math.round(n.fontSize || 0) : 0,
       visible: n.visible,
       rawNode: cloneNode(n),
+      advanced: JSON.stringify({
+        layout: n.layout ?? null, sizing: n.sizing ?? null, constraints: n.constraints ?? null,
+        effects: n.effects, blend: n.blend, clip: n.clip, bindings: n.bindings ?? null, children: n.children,
+      }),
+      interactionsJson: JSON.stringify(doc.prototype?.interactions?.[id] ?? []),
     })
   }
   return map
@@ -213,6 +226,12 @@ export function diffCanvasSnapshots(
     if (prev.visible !== next.visible) {
       props.push({ field: 'visible', label: '可见性', before: prev.visible ? '显示' : '隐藏', after: next.visible ? '显示' : '隐藏' })
     }
+    if (prev.advanced !== next.advanced) {
+      props.push({ field: 'attributes', label: '布局/效果/约束等属性', before: '修改前属性', after: 'AI 修改后属性' })
+    }
+    if (prev.interactionsJson !== next.interactionsJson) {
+      props.push({ field: 'interactions', label: '原型交互', before: '修改前交互', after: 'AI 修改后交互' })
+    }
     if (props.length > 0) {
       changes.push({
         id: `chg-${id}-${now}`,
@@ -227,6 +246,7 @@ export function diffCanvasSnapshots(
         parentId: prev.parentId,
         childIndex: prev.childIndex,
         beforeNode: cloneNode(prev.rawNode),
+        beforeInteractionsJson: prev.interactionsJson,
       })
     }
   }
@@ -248,6 +268,7 @@ export function diffCanvasSnapshots(
         parentId: prev.parentId,
         childIndex: prev.childIndex,
         beforeNode: cloneNode(prev.rawNode),
+        beforeInteractionsJson: prev.interactionsJson,
       })
     }
   }
@@ -260,78 +281,137 @@ export function diffCanvasSnapshots(
  * undoable `editor.change(...)` transaction without rolling back unrelated layers.
  */
 export function revertDesignChange(editor: Editor, item: DesignChangeItem): boolean {
+  const ok = applyRevert(editor, item)
+  sanitizeSelection(editor)
+  return ok
+}
+
+/** One atomic transaction reverts every change of a single AI turn, so the whole
+ * batch behaves like one ⌘Z step. Returns the ids that were actually restored. */
+export function revertDesignChanges(editor: Editor, items: readonly DesignChangeItem[]): string[] {
+  const list = items.filter(item => !item.reverted)
+  if (!list.length) return []
+  const reverted: string[] = []
+  // Added nodes go first so restoring parents never relinks AI-added children.
+  const ordered = [
+    ...list.filter(item => item.changeType === 'added'),
+    ...list.filter(item => item.changeType === 'modified'),
+    ...list.filter(item => item.changeType === 'deleted'),
+  ]
+  editor.change(`撤销本轮 AI 修改（${list.length} 项）`, draft => {
+    for (const item of ordered) {
+      const ok = item.changeType === 'added' ? restoreAddedNode(draft, item)
+        : item.changeType === 'modified' ? restoreModifiedNode(draft, item)
+        : restoreDeletedNode(draft, item, editor.state.page)
+      if (ok) reverted.push(item.id)
+    }
+  })
+  sanitizeSelection(editor)
+  return reverted
+}
+
+function sanitizeSelection(editor: Editor) {
+  const alive = editor.state.selection.filter(id => !!editor.state.doc.nodes[id])
+  if (alive.length !== editor.state.selection.length) editor.select(alive)
+}
+
+function applyRevert(editor: Editor, item: DesignChangeItem): boolean {
   if (item.changeType === 'modified') {
     if (!item.beforeNode || !editor.state.doc.nodes[item.nodeId]) return false
-    const restored = cloneNode(item.beforeNode)
-    editor.change(`撤销图层修改：${item.name}`, draft => {
-      const target = draft.nodes[item.nodeId]
-      if (!target) return
-      target.name = restored.name
-      target.transform = restored.transform
-      target.width = restored.width
-      target.height = restored.height
-      target.opacity = restored.opacity
-      target.radii = restored.radii
-      target.fills = restored.fills
-      target.strokes = restored.strokes
-      target.visible = restored.visible
-      target.locked = restored.locked
-      if (target.kind === 'text' && restored.kind === 'text') {
-        target.text = restored.text
-        target.fontSize = restored.fontSize
-        target.textStyle = restored.textStyle
-      }
-    })
-    return true
+    let ok = false
+    editor.change(`撤销图层修改：${item.name}`, draft => { ok = restoreModifiedNode(draft, item) })
+    return ok
   }
 
   if (item.changeType === 'added') {
     if (!editor.state.doc.nodes[item.nodeId]) return false
-    editor.change(`撤销新增图层：${item.name}`, draft => {
-      const purge = (id: string) => {
-        const n = draft.nodes[id]
-        if (n) {
-          for (const cid of n.children) purge(cid)
-          delete draft.nodes[id]
-        }
-      }
-      for (const p of draft.pages) {
-        p.children = p.children.filter(cid => cid !== item.nodeId)
-      }
-      for (const n of Object.values(draft.nodes)) {
-        if (n.children.includes(item.nodeId)) {
-          n.children = n.children.filter(cid => cid !== item.nodeId)
-        }
-      }
-      purge(item.nodeId)
-    })
-    if (editor.state.selection.includes(item.nodeId)) {
-      editor.select(editor.state.selection.filter(id => id !== item.nodeId))
-    }
+    editor.change(`撤销新增图层：${item.name}`, draft => { restoreAddedNode(draft, item) })
     return true
   }
 
   if (item.changeType === 'deleted') {
     if (!item.beforeNode || editor.state.doc.nodes[item.nodeId]) return false
-    const restored = cloneNode(item.beforeNode)
-    editor.change(`恢复被删图层：${item.name}`, draft => {
-      draft.nodes[item.nodeId] = restored
-      const parent = item.parentId ? draft.nodes[item.parentId] : undefined
-      if (parent) {
-        if (!parent.children.includes(item.nodeId)) {
-          const idx = Math.min(item.childIndex ?? parent.children.length, parent.children.length)
-          parent.children.splice(idx, 0, item.nodeId)
-        }
-      } else {
-        const page = draft.pages.find(p => p.id === item.pageId) || draft.pages.find(p => p.id === editor.state.page) || draft.pages[0]
-        if (page && !page.children.includes(item.nodeId)) {
-          const idx = Math.min(item.childIndex ?? page.children.length, page.children.length)
-          page.children.splice(idx, 0, item.nodeId)
-        }
-      }
-    })
+    editor.change(`恢复被删图层：${item.name}`, draft => { restoreDeletedNode(draft, item, editor.state.page) })
     return true
   }
 
   return false
+}
+
+function purgeDraftNode(draft: DesignDocument, id: string) {
+  const target = draft.nodes[id]
+  if (!target) return
+  for (const child of [...target.children]) purgeDraftNode(draft, child)
+  delete draft.nodes[id]
+}
+
+/** Restores the node's prototype interactions from the pre-AI snapshot. */
+function restoreInteractions(draft: DesignDocument, item: DesignChangeItem) {
+  if (item.beforeInteractionsJson === undefined) return
+  let interactions: Interaction[] = []
+  try { interactions = JSON.parse(item.beforeInteractionsJson) as Interaction[] } catch { return }
+  if (!Array.isArray(interactions)) return
+  const prototype = draft.prototype ?? { interactions: {} }
+  if (interactions.length) prototype.interactions[item.nodeId] = interactions
+  else delete prototype.interactions[item.nodeId]
+  draft.prototype = prototype
+}
+
+/** Restores the whole snapshot node — layout, sizing, constraints, effects, blend,
+ * clip, interactions, variable bindings and children order — while keeping node
+ * identity and dropping only children that no longer exist in the document. */
+function restoreModifiedNode(draft: DesignDocument, item: DesignChangeItem): boolean {
+  const target = draft.nodes[item.nodeId]
+  if (!item.beforeNode || !target) return false
+  const restored = cloneNode(item.beforeNode)
+  const children = restored.children.filter(id => id !== item.nodeId && !!draft.nodes[id])
+  for (const id of target.children) {
+    if (!children.includes(id)) purgeDraftNode(draft, id)
+  }
+  // Reclaimed children may have been reparented by the AI; single-parent invariant
+  // means they must leave any other container first.
+  for (const id of children) {
+    for (const page of draft.pages) page.children = page.children.filter(cid => cid !== id)
+    for (const node of Object.values(draft.nodes)) {
+      if (node.id !== item.nodeId && node.children.includes(id)) node.children = node.children.filter(cid => cid !== id)
+    }
+  }
+  draft.nodes[item.nodeId] = { ...restored, id: item.nodeId, children }
+  restoreInteractions(draft, item)
+  return true
+}
+
+function restoreAddedNode(draft: DesignDocument, item: DesignChangeItem): boolean {
+  if (!draft.nodes[item.nodeId]) return false
+  for (const page of draft.pages) {
+    page.children = page.children.filter(id => id !== item.nodeId)
+  }
+  for (const node of Object.values(draft.nodes)) {
+    if (node.children.includes(item.nodeId)) {
+      node.children = node.children.filter(id => id !== item.nodeId)
+    }
+  }
+  purgeDraftNode(draft, item.nodeId)
+  return true
+}
+
+function restoreDeletedNode(draft: DesignDocument, item: DesignChangeItem, fallbackPageId: string): boolean {
+  if (!item.beforeNode || draft.nodes[item.nodeId]) return false
+  const restored = cloneNode(item.beforeNode)
+  draft.nodes[item.nodeId] = restored
+  const parent = item.parentId ? draft.nodes[item.parentId] : undefined
+  if (parent) {
+    if (!parent.children.includes(item.nodeId)) {
+      const idx = Math.min(item.childIndex ?? parent.children.length, parent.children.length)
+      parent.children.splice(idx, 0, item.nodeId)
+    }
+  } else {
+    const page = draft.pages.find(p => p.id === item.pageId) || draft.pages.find(p => p.id === fallbackPageId) || draft.pages[0]
+    if (page && !page.children.includes(item.nodeId)) {
+      const idx = Math.min(item.childIndex ?? page.children.length, page.children.length)
+      page.children.splice(idx, 0, item.nodeId)
+    }
+  }
+  restoreInteractions(draft, item)
+  return true
 }

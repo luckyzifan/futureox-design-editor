@@ -309,6 +309,7 @@ test('the selected rectangle menu follows the Mac order and opens plugins withou
   window.addEventListener(OPEN_PLUGINS_EVENT, hear)
   await act(async () => root.render(<CanvasContextMenu editor={editor} x={40} y={40} worldPoint={{ x: 30, y: 40 }} candidates={[{ id: rect.id, name: rect.name, locked: false }]} onClose={() => {}} />))
   expect(labels()).toEqual([
+    'AI 设计助手…', 'AI 重命名选中图层',
     '复制', '粘贴', '粘贴替换', '复制／粘贴为',
     '置于顶层', '向上一层', '向下一层', '置于底层',
     '编组', '创建选区画板', '重命名',
