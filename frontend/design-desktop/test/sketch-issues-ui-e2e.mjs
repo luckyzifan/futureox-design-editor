@@ -674,7 +674,8 @@ try {
   await waitForCanvasSharp(20_000)
 
   const readInspectorKind = () =>
-    page.locator('aside.inspector .panel-tabs > span').first().innerText()
+    page.locator('aside.inspector').getByRole('combobox', { name: 'Layer type', exact: true })
+      .locator('option:checked').innerText()
   const stackContainerId = await page.locator('aside.inspector').getAttribute('data-node-id')
   assert.ok(stackContainerId, 'Expected Stack container to be selected')
   assert.equal(await readInspectorKind(), 'Frame')
