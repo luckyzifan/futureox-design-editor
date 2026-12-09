@@ -167,7 +167,7 @@ try {
   const verifier = fileURLToPath(new URL('./verify-icon100.py', import.meta.url))
   const out = process.argv[2]
   const check = spawnSync(
-    process.env.PYTHON || 'python3',
+    process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3'),
     [verifier, scratch, ...(out ? [path.resolve(out)] : [])],
     { stdio: 'inherit' },
   )

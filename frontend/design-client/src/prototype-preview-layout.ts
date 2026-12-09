@@ -1,0 +1,221 @@
+import { isSketchFrameFillIncludedInExport } from './export-metadata'
+import { allParents, scene } from './geometry'
+import type { DesignDocument, DesignNode } from './model'
+import type { DeviceFramePreset } from './prototype-device'
+import { outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
+import { sketchOverlay } from './sketch-overlay'
+
+export type FigmaScaleMode = 'fit' | 'width' | 'fill' | 'actual'
+
+export const FIGMA_SCALE_MODES: readonly FigmaScaleMode[] = ['actual', 'fit', 'width', 'fill'] as const
+
+const FIGMA_SCALE_CYCLE: readonly FigmaScaleMode[] = ['fit', 'width', 'actual', 'fill'] as const
+
+export function nextFigmaScaleMode(current: FigmaScaleMode): FigmaScaleMode {
+  const index = FIGMA_SCALE_CYCLE.indexOf(current)
+  return FIGMA_SCALE_CYCLE[(index + 1) % FIGMA_SCALE_CYCLE.length]
+}
+
+export function computeFigmaPreviewMetrics(input: {
+  frameWidth: number
+  frameHeight: number
+  stageWidth: number
+  stageHeight: number
+  scaleMode: FigmaScaleMode
+  overflow?: DesignNode['prototypeOverflow']
+}): { zoom: number; width: number; height: number; percent: number } {
+  const fw = Math.max(1, input.frameWidth)
+  const fh = Math.max(1, input.frameHeight)
+  const sw = Math.max(1, input.stageWidth)
+  const sh = Math.max(1, input.stageHeight)
+
+  let zoom: number
+  switch (input.scaleMode) {
+    case 'actual':
+      zoom = 1
+      break
+    case 'width':
+      zoom = sw / fw
+      break
+    case 'fill':
+      zoom = Math.max(sw / fw, sh / fh)
+      break
+    case 'fit':
+    default: {
+      if (input.overflow === 'vertical') {
+        zoom = Math.min(1, sw / fw)
+      } else if (input.overflow === 'horizontal') {
+        zoom = Math.min(1, sh / fh)
+      } else if (input.overflow === undefined && fh > fw * 2.4 && fh > sh) {
+        // Long scrolling desktop/mobile pages with legacy implicit vertical overflow fit width and scroll vertically.
+        zoom = Math.min(1, sw / fw)
+      } else {
+        zoom = Math.min(1, sw / fw, sh / fh)
+      }
+      break
+    }
+  }
+
+  const clampedZoom = Math.max(0.05, Math.min(8, zoom))
+  const width = Math.max(1, Math.min(Math.floor(sw), Math.ceil(fw * clampedZoom)))
+  const height = Math.max(1, Math.min(Math.floor(sh), Math.ceil(fh * clampedZoom)))
+  return { zoom: clampedZoom, width, height, percent: Math.max(1, Math.round(clampedZoom * 100)) }
+}
+
+export function computeInitialInlineSize(
+  frameWidth: number,
+  frameHeight: number,
+  windowWidth: number,
+  windowHeight: number,
+): { width: number; height: number } {
+  const fw = Math.max(1, frameWidth)
+  const fh = Math.max(1, frameHeight)
+  const chromeW = 24
+  const chromeH = 68
+  const maxW = Math.max(300, Math.min(620, Math.floor(windowWidth - 44)))
+  const maxH = Math.max(240, Math.min(660, Math.floor(windowHeight - 130)))
+  const availW = Math.max(240, maxW - chromeW)
+  const availH = Math.max(160, maxH - chromeH)
+  const aspect = fw / fh
+
+  let contentW: number
+  let contentH: number
+  if (aspect >= 1.25) {
+    contentW = Math.min(fw, Math.min(540, availW))
+    contentH = Math.round(contentW / aspect)
+    if (contentH > availH) {
+      contentH = availH
+      contentW = Math.round(contentH * aspect)
+    }
+  } else if (aspect <= 0.75) {
+    contentH = Math.min(fh, Math.min(560, availH))
+    contentW = Math.round(contentH * aspect)
+    if (contentW > availW) {
+      contentW = availW
+      contentH = Math.round(contentW / aspect)
+    }
+  } else {
+    const scale = Math.min(1, Math.min(440, availW) / fw, Math.min(440, availH) / fh)
+    contentW = Math.round(fw * scale)
+    contentH = Math.round(fh * scale)
+  }
+
+  return {
+    width: Math.max(300, Math.min(maxW, contentW + chromeW)),
+    height: Math.max(240, Math.min(maxH, contentH + chromeH)),
+  }
+}
+
+export type ScaledDeviceMetrics = {
+  bezelPx: number
+  outerRadius: number
+  screenRadius: number
+  islandWidth: number
+  islandHeight: number
+  islandTop: number
+  cameraSize: number
+  cameraTop: number
+  browserDotSize: number
+  browserBarPaddingBottom: number
+  chinHeight: number
+  chinMarginTop: number
+}
+
+export function scaleDeviceMetrics(device: DeviceFramePreset, zoom: number): ScaledDeviceMetrics {
+  const s = Math.max(0.35, Math.min(1, zoom))
+  return {
+    bezelPx: device.bezelPx ? Math.max(4, Math.round(device.bezelPx * s)) : 0,
+    outerRadius: device.outerRadius ? Math.max(6, Math.round(device.outerRadius * s)) : 0,
+    screenRadius: device.screenRadius ? Math.max(3, Math.round(device.screenRadius * s)) : 0,
+    islandWidth: Math.max(32, Math.round(84 * s)),
+    islandHeight: Math.max(9, Math.round(22 * s)),
+    islandTop: Math.max(4, Math.round(10 * s)),
+    cameraSize: Math.max(4, Math.round(8 * s)),
+    cameraTop: Math.max(3, Math.round(6 * s)),
+    browserDotSize: Math.max(5, Math.round(9 * s)),
+    browserBarPaddingBottom: Math.max(4, Math.round(8 * s)),
+    chinHeight: Math.max(6, Math.round(14 * s)),
+    chinMarginTop: Math.max(3, Math.round(8 * s)),
+  }
+}
+
+export function shouldUseTransparentOverlay(
+  doc: DesignDocument,
+  node: DesignNode | undefined,
+  sketch: boolean,
+): boolean {
+  if (!node) return false
+  const omit = sketch && !isSketchFrameFillIncludedInExport(doc, node)
+  return (
+    omit ||
+    node.opacity !== 1 ||
+    node.radii.some(v => v > 0) ||
+    !node.fills.some(fill => fill.kind === 'solid' && fill.visible && fill.opacity === 1 && fill.color.length === 7)
+  )
+}
+
+export type SteppablePreviewFrame = { id: string; name: string }
+
+export function orderedPageFrames(
+  doc: DesignDocument,
+  pageId: string,
+  excludeSketchOverlays = false,
+): SteppablePreviewFrame[] {
+  const page = doc.pages.find(p => p.id === pageId)
+  if (!page) return []
+  const ids: string[] = []
+  const seen = new Set<string>()
+  const collect = (childIds: readonly string[]) => {
+    for (const id of childIds) {
+      if (seen.has(id)) continue
+      const n = doc.nodes[id]
+      if (!n || n.visible === false) continue
+      if (n.kind === 'frame' && !n.instanceOrigin) {
+        if (excludeSketchOverlays && sketchOverlay(doc, n)) continue
+        seen.add(id)
+        ids.push(id)
+      } else if (n.kind === 'section' && !n.componentSet) {
+        collect(n.children)
+      }
+    }
+  }
+  collect(page.children)
+  if (ids.length <= 1) return ids.map(id => ({ id, name: doc.nodes[id]?.name || '' }))
+
+  const boundsById = new Map(scene(doc, pageId).map(entry => [entry.id, entry.bounds]))
+  const items = ids.map((id, order) => {
+    const n = doc.nodes[id]
+    const b = boundsById.get(id) ?? { x: n.transform[4], y: n.transform[5], width: n.width, height: n.height }
+    return { id, name: n.name || '', x: b.x, y: b.y, height: Math.max(1, b.height), order }
+  })
+  items.sort((a, b) => {
+    const rowBand = Math.max(40, Math.min(a.height, b.height) * 0.5)
+    if (Math.abs(a.y - b.y) > rowBand) return a.y - b.y
+    if (Math.abs(a.x - b.x) > 1) return a.x - b.x
+    return a.order - b.order
+  })
+  return items.map(({ id, name }) => ({ id, name }))
+}
+
+export function resolveInitialFigmaStartNode(
+  doc: DesignDocument,
+  pageId: string,
+  selection: readonly string[],
+  explicitStart?: string,
+  preferSelection = false,
+): string | undefined {
+  if (explicitStart && doc.nodes[explicitStart]) return explicitStart
+  const parents = allParents(doc)
+  const ownerPage = (id: string) => {
+    let cur: string | undefined = id
+    while (cur && doc.nodes[cur]) cur = parents.get(cur)
+    return cur
+  }
+  const selectedFrame = selection.length ? outerPrototypeFrame(doc, selection[0], parents) : undefined
+  const validSelected = selectedFrame && ownerPage(selectedFrame) === pageId ? selectedFrame : undefined
+  const flows = prototypeFlowsOnPage(doc, pageId)
+  if (validSelected && flows.some(flow => flow.startNode === validSelected)) return validSelected
+  if (validSelected && (preferSelection || flows.length === 0)) return validSelected
+  if (flows.length === 0) return orderedPageFrames(doc, pageId, false)[0]?.id
+  return undefined
+}

@@ -1404,11 +1404,12 @@ pub fn encode_color_png(
     let mut bytes = Vec::with_capacity(pixels.len() * 8);
     let transform = settings.prepare_output(output);
     for pixel in pixels {
-        for c in transform.apply(*pixel) {
-            bytes.extend_from_slice(
-                &((c.clamp(0., 1.) * 65535.).round_ties_even() as u16).to_be_bytes(),
-            );
+        let mut rgba = [0u8; 8];
+        for (channel, pair) in transform.apply(*pixel).into_iter().zip(rgba.chunks_exact_mut(2)) {
+            let value = (channel.clamp(0., 1.) * 65535.).round_ties_even() as u16;
+            pair.copy_from_slice(&value.to_be_bytes());
         }
+        bytes.extend_from_slice(&rgba);
     }
     let mut png = Vec::new();
     let mut info = png::Info::with_size(width, height);

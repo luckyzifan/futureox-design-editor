@@ -306,7 +306,7 @@ pub(super) fn prepare(s: &mut Session, cancel: &AtomicBool, navigation_preview:b
                 result=>result.map_err(issue)?,
             };
             check_cancel(cancel).map_err(issue)?;
-            fs::rename(&next,&path).map_err(issue)?;
+            crate::storage::rename_with_retry(&next,&path).map_err(issue)?;
             let mut snapshot=Snapshot{scope:scope.clone(),revision:s.revision,path,store,page_id:document.pages[0].id.clone(),stage_id,
                 nodes:document.nodes.len(),roots:work.items.len(),bounds:layout.bounds,warnings,raster_profile:document.raster_profile.unwrap_or(RasterProfile::Analytic),color_managed:document.color_management.is_some(),navigation:None};
             if let Some(window)=navigation_window{

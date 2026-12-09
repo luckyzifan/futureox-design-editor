@@ -1,28 +1,14 @@
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { MAX_FRAME_BYTES } from './security.mjs'
 import { DOCUMENT_TRANSFER_BYTES, documentChildEnvironment, assertDocumentSerialization } from './document-capacity.mjs'
 import { documentWrites, DocumentFrameAssembler } from './document-transport.mjs'
 import { SQLITE_OFFTHREAD_BYTES } from './workspace-sqlite-worker-host.mjs'
+import { killProcessTree } from './process-tree.mjs'
 
 function failure(code, message) {
   return Object.assign(new Error(message), { code })
-}
-
-// Windows has no signal delivery: child.kill() terminates only the direct
-// child, so descendants (agent, ffmpeg) can outlive it. taskkill /T walks the
-// tree while the parent still anchors it. Output is discarded; failures are
-// non-fatal because the parent signal remains the final fallback.
-function killProcessTree(pid) {
-  return new Promise((resolve) => {
-    const root = process.env.SystemRoot || process.env.windir
-    const executable = root ? `${root}\\System32\\taskkill.exe` : 'taskkill'
-    execFile(executable, ['/PID', String(pid), '/T', '/F'], {
-      windowsHide: true,
-      timeout: 3_000,
-    }, () => resolve())
-  })
 }
 
 /** Bounded NDJSON, no shell, sockets or renderer-selected executable. No automatic write retries. */

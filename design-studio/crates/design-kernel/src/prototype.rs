@@ -235,6 +235,21 @@ pub struct OverlayPosition {
     pub padding: f64,
     #[serde(default)]
     pub background: bool,
+    /// `#rrggbb` dim color. Absent keeps the historical `#0005` scrim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_color: Option<String>,
+    /// Scrim opacity in `0..=1`. Absent with no color keeps `#0005`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_opacity: Option<f64>,
+    /// Figma "close when clicking outside". Absent stays closed-only from an action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_on_outside_click: Option<bool>,
+}
+fn valid_overlay_color(color: &str) -> bool {
+    let bytes = color.as_bytes();
+    bytes.len() == 7
+        && bytes[0] == b'#'
+        && bytes[1..].iter().all(|b| b.is_ascii_hexdigit())
 }
 fn valid_bezier_easing(curve: &str) -> bool {
     let Some(parts) = curve.strip_prefix("cubic-bezier(").and_then(|s| s.strip_suffix(')')) else { return false; };
@@ -531,8 +546,11 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 {
                     return Err("Invalid prototype easing curve".into());
                 }
-                if let Some(p) = &a.overlay_position
-                    && (doc.schema_version < 12
+                if let Some(p) = &a.overlay_position {
+                    let extras = p.background_color.is_some()
+                        || p.background_opacity.is_some()
+                        || p.close_on_outside_click.is_some();
+                    if doc.schema_version < 12
                         || !matches!(a.kind.as_str(), "overlay" | "swap-overlay")
                         || !valid_overlay_origin(&p.origin)
                         || !p.padding.is_finite()
@@ -541,9 +559,17 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                             .into_iter()
                             .flatten()
                             .any(|v| !v.is_finite() || v.abs() > 1e7)
-                        || (p.origin == "manual" && (p.x.is_none() || p.y.is_none())))
-                {
-                    return Err("Invalid prototype overlay position".into());
+                        || (p.origin == "manual" && (p.x.is_none() || p.y.is_none()))
+                        || p.background_color.as_deref().is_some_and(|c| !valid_overlay_color(c))
+                        || p.background_opacity.is_some_and(|v| !v.is_finite() || !(0. ..=1.).contains(&v))
+                        || (extras && doc.schema_version < 39)
+                    {
+                        return Err(if extras && doc.schema_version < 39 {
+                            "Overlay backdrop settings require document schema 39".into()
+                        } else {
+                            "Invalid prototype overlay position".into()
+                        });
+                    }
                 }
                 if a.kind != "open-link" && (a.url.is_some() || a.open_in_new_tab.is_some()) {
                     return Err("Prototype link fields require open-link action".into());
@@ -686,6 +712,34 @@ mod tests {
         }))
         .unwrap();
         doc
+    }
+
+    #[test]
+    fn sticky_scroll_and_overlay_backdrop_require_schema_39() {
+        let mut d = doc(38);
+        d.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap()[0].actions[0].easing_curve = None;
+        d.nodes.get_mut("a").unwrap().sticky_scroll = Some(true);
+        assert_eq!(d.validate().unwrap_err(), "Sticky scrolling requires document schema 39");
+        d.schema_version = 39;
+        assert!(d.validate().is_ok(), "{:?}", d.validate().err());
+        d.nodes.get_mut("a").unwrap().fixed_to_viewport = Some(true);
+        assert_eq!(d.validate().unwrap_err(), "Sticky scrolling cannot also be fixed");
+        d.nodes.get_mut("a").unwrap().fixed_to_viewport = None;
+        d.nodes.get_mut("a").unwrap().sticky_scroll = None;
+        {
+            let position = d.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap()[0].actions[0]
+                .overlay_position.as_mut().unwrap();
+            position.background_color = Some("#112233".into());
+            position.background_opacity = Some(0.5);
+            position.close_on_outside_click = Some(true);
+        }
+        d.schema_version = 38;
+        assert_eq!(validate(&d).unwrap_err(), "Overlay backdrop settings require document schema 39");
+        d.schema_version = 39;
+        assert!(validate(&d).is_ok(), "{:?}", validate(&d).err());
+        d.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap()[0].actions[0]
+            .overlay_position.as_mut().unwrap().background_color = Some("red".into());
+        assert_eq!(validate(&d).unwrap_err(), "Invalid prototype overlay position");
     }
 
     #[test]

@@ -31,6 +31,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Editor } from './engine'
 import { apply, bounds, boxPoints, worldMatrix } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import {
   container,
   exportSuffixHasForbiddenCharacters,
@@ -40,6 +41,14 @@ import {
   type ExportSetting,
 } from './model'
 import { propertyExpression } from './numeric-expression'
+import {
+  FIGMA_EXPORT_SCALE_PRESETS,
+  exportScalePresetId,
+  layerExportFormatLabel,
+  layerExportFormatOptions,
+  matchingExportScalePreset,
+  nextFigmaExportSuffix,
+} from './layer-export-choices'
 import { NumberField } from './fields'
 import { DraftInput } from './DraftInput'
 import { validColor } from './color'
@@ -100,6 +109,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
   useEffect(()=>{mounted.current=true;const manager=owner.current;manager.activate(editor);return()=>{mounted.current=false;manager.dispose();release()}},[editor,node.id])
   useEffect(()=>{setEncoding(explicit?'':'srgb')},[node.id,explicit])
   useEffect(()=>{release();setPreviews([])},[node,editor.state.doc,editor.state.page,approximate])
+  const exportLocked = isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap())
   const update=(fn:(settings:ExportSetting[], target:DesignNode, doc:import('./model').DesignDocument)=>void)=>
     editor.updateProperties([node.id],(n,doc)=>{n.exportSettings??=[];fn(n.exportSettings,n,doc)},'修改图层导出设置')
   const indexed = (zh: string, enLabel: string, index: number) => en ? `${enLabel} ${index + 1}` : `${zh} ${index + 1}`
@@ -116,11 +126,11 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     return inner === wrapped[1] ? value : inner
   }
   const createSliceFromLayer = () => {
-    if (busy || node.locked || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+    if (busy || exportLocked || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
     let sliceId = ''
     const result = editor.change('创建切片', draft => {
       const current = draft.nodes[node.id]
-      if (!current || current.locked) return
+      if (!current || isEffectivelyLocked(draft, current.id, editor.parentMap(draft))) return
       const parents = editor.parentMap(draft)
       const parentId = parents.get(current.id)
       const parentNode = parentId ? draft.nodes[parentId] : undefined
@@ -233,7 +243,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     <div className="section-title">
       <h3>{tr('导出')}</h3>
       <span className="node-export-title-actions">
-        <select
+        {!figmaMode && <select
           aria-label={en ? 'Export presets' : '导出预设'}
           value=""
           disabled={busy}
@@ -249,14 +259,14 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
           <option value="ios">iOS (@1x/@2x/@3x)</option>
           <option value="android">Android (mdpi–xxxhdpi)</option>
           <option value="web">Web (1x/2x)</option>
-        </select>
+        </select>}
         {!figmaMode && node.kind !== 'slice' && (
           <button
             type="button"
             className="text-button create-slice-button"
             aria-label={en ? 'Create Slice' : '创建切片'}
             title={en ? 'Create Slice from Layer' : '从图层创建切片'}
-            disabled={busy || node.locked}
+            disabled={busy || exportLocked}
             onClick={createSliceFromLayer}
           >
             {en ? 'Slice' : '创建切片'}
@@ -271,7 +281,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
           type="checkbox"
           aria-label={en ? 'Include fill in exports' : '导出中包含背景色'}
           checked={includeFrameFill}
-          disabled={busy || node.locked}
+          disabled={busy || exportLocked}
           onChange={event => {
             const checked = event.currentTarget.checked
             if (!commitPendingEdits(editor)) return
@@ -290,23 +300,49 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
         const index = settings.findIndex(item => item.id === setting.id)
         if (index >= 0) setSketchExportSize(doc, target, index, next)
       })
-      return <div className="node-export-setting" key={setting.id}>
-        {figmaMode ? <NumberField label={indexed('导出倍率', 'Export scale', i)}
-          value={setting.scale} min={.001} max={128} onChange={value => changeSize({value, unit:'x'})}/>
-          : <NumberField key={size.unit} label={indexed('导出倍率', 'Export scale', i)}
-            caption={en ? 'Size' : '尺寸'} unitDescription="2x, 100w, 300h"
-            value={size.value} min={.001} max={16384} formatValue={value => value + size.unit}
-            onChange={value => changeSize({ ...size, value: size.unit === 'x' ? Math.min(value, 128) : Math.max(1, Math.round(value)) })}
-            resolveInput={(text, original) => {
-              const normalized = text.trim().toLowerCase()
-              const suffix = normalized.match(/(width|height|px|x|×|w|h)$/)?.[0]
-              const unit = !suffix ? size.unit : suffix === 'x' || suffix === '×' ? 'x'
-                : suffix.startsWith('h') ? 'h' : 'w'
-              const value = propertyExpression(suffix ? normalized.slice(0, -suffix.length) : normalized, original)
-              if (unit === 'x' ? value > 128 : !Number.isInteger(value)) return { value: NaN }
-              return { value, unitChanged: unit !== size.unit, commit: value => changeSize({unit, value}) }
-            }}/>}
+      const presetId = matchingExportScalePreset(size)
+      return <div key={setting.id}>
         <select
+          className="node-export-scale-preset"
+          aria-label={indexed('导出倍率预设', 'Export scale preset', i)}
+          value={presetId}
+          disabled={busy}
+          onChange={event => {
+            const preset = FIGMA_EXPORT_SCALE_PRESETS.find(item => exportScalePresetId(item) === event.currentTarget.value)
+            if (!preset || !commitPendingEdits(editor)) return
+            update((settings, target, doc) => {
+              const index = settings.findIndex(item => item.id === setting.id)
+              if (index < 0) return
+              const previous = readSketchExportSize(doc, target, index)
+              setSketchExportSize(doc, target, index, preset)
+              if (figmaMode) {
+                const item = settings[index]
+                if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset)
+              }
+            })
+          }}
+        >
+          {presetId === '' && <option value="">{en ? 'Custom' : '自定义'}</option>}
+          {FIGMA_EXPORT_SCALE_PRESETS.map(preset => {
+            const id = exportScalePresetId(preset)
+            return <option key={id} value={id}>{id}</option>
+          })}
+        </select>
+        <div className="node-export-setting">
+        <NumberField key={size.unit} label={indexed('导出倍率', 'Export scale', i)}
+          caption={en ? 'Size' : '尺寸'} unitDescription="2x, 100w, 300h"
+          value={size.value} min={.001} max={16384} formatValue={value => value + size.unit}
+          onChange={value => changeSize({ ...size, value: size.unit === 'x' ? Math.min(value, 128) : Math.max(1, Math.round(value)) })}
+          resolveInput={(text, original) => {
+            const normalized = text.trim().toLowerCase()
+            const suffix = normalized.match(/(width|height|px|x|×|w|h)$/)?.[0]
+            const unit = !suffix ? size.unit : suffix === 'x' || suffix === '×' ? 'x'
+              : suffix.startsWith('h') ? 'h' : 'w'
+            const value = propertyExpression(suffix ? normalized.slice(0, -suffix.length) : normalized, original)
+            if (unit === 'x' ? value > 128 : !Number.isInteger(value)) return { value: NaN }
+            return { value, unitChanged: unit !== size.unit, commit: value => changeSize({unit, value}) }
+          }}/>
+        {!figmaMode && <select
           aria-label={indexed('前后缀模式', 'Affix mode', i)}
           value={affixMode}
           disabled={busy}
@@ -321,15 +357,16 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
         >
           <option value="suffix">{en ? 'Suffix' : '后缀'}</option>
           <option value="prefix">{en ? 'Prefix' : '前缀'}</option>
-        </select>
+        </select>}
         <DraftInput
+          className={figmaMode ? 'node-export-span' : undefined}
           aria-label={affixMode === 'prefix' ? indexed('导出前缀', 'Export prefix', i) : indexed('导出后缀', 'Export suffix', i)}
           placeholder={affixMode === 'prefix' ? (en ? 'Prefix' : '前缀') : tr('后缀')}
           value={setting.suffix}
           validate={v=>v.length<=80&&!exportSuffixHasForbiddenCharacters(v)}
           onCommit={value=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.suffix=value})}
         />
-        <select aria-label={indexed('导出格式', 'Export format', i)} value={setting.format} onChange={event=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.format=event.target.value as ExportSetting['format']})}><option value="png">PNG</option><option value="svg">SVG</option><option value="jpeg">JPEG</option><option value="jpg">{tr('JPG（Sketch）')}</option><option value="webp">WebP</option><option value="pdf">PDF</option><option value="pdf-vector" disabled={vectorIssues.length>0 || !!colorNotice}>{tr('PDF（矢量）')}</option><option value="tiff">TIFF</option><option value="heic">HEIC</option>{(figmaMode || setting.format === 'eps') && <option value="eps">{tr('EPS（仅 Sketch 往返）')}</option>}</select>
+        <select aria-label={indexed('导出格式', 'Export format', i)} value={setting.format} onChange={event=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.format=event.target.value as ExportSetting['format']})}>{layerExportFormatOptions(figmaMode, setting.format).map(format => <option key={format} value={format} disabled={format === 'pdf-vector' && (vectorIssues.length > 0 || !!colorNotice)}>{layerExportFormatLabel(format, figmaMode, tr)}</option>)}</select>
         <button type="button" aria-label={indexed('删除导出设置', 'Remove export setting', i)} onClick={()=>{
           if(commitPendingEdits(editor))update((s,target,doc)=>{
             const idx=s.findIndex(item=>item.id===setting.id)
@@ -339,6 +376,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
             }
           })
         }}>−</button>
+        </div>
       </div>
     })}
     {!figmaMode && hasSettings && (
@@ -347,7 +385,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
           type="checkbox"
           aria-label={en ? 'Trim transparent pixels' : '修剪透明像素'}
           checked={sketchTrimsExport(editor.state.doc, node)}
-          disabled={busy || node.locked}
+          disabled={busy || exportLocked}
           onChange={event => {
             const trim = event.currentTarget.checked
             if (commitPendingEdits(editor)) editor.updateProperties([node.id], (target, doc) => {
@@ -389,7 +427,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     {node.exportSettings?.length === 1 && <button type="button" className="wide-button" disabled={blocked} onClick={()=>void generate(true)}>{tr('导出此图层…')}</button>}
     {!!node.exportSettings?.length && <button type="button" className="wide-button" disabled={blocked} onClick={()=>void generate()}>{busy?tr('生成中…'):tr('预览并导出此图层')}</button>}
     {busy && <button type="button" className="wide-button" onClick={()=>owner.current.close()}>{tr('取消导出')}</button>}
-    {!figmaMode && node.exportSettings?.some(s => s.format === 'eps') && <p role="note" className="muted">{tr(SKETCH_EPS_REASON)}</p>}
+    {node.exportSettings?.some(s => s.format === 'eps') && <p role="note" className="muted">{tr(SKETCH_EPS_REASON)}</p>}
     {node.exportSettings?.some(s=>s.format==='jpeg')&&<p className="muted">{tr('JPEG 使用质量 100，透明区域填充为白色。')}</p>}
     {node.exportSettings?.some(s=>s.format==='webp')&&<p className="muted">{tr('WebP 使用无损编码。')}</p>}
     {colorNotice && <p role="note" className="muted">{colorNotice}</p>}

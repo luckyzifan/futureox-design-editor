@@ -145,6 +145,59 @@ pub(crate) fn stable_bitmap_pose(
         resolved.nodes.get(&coverage_id).is_some_and(|coverage| coverage.mask)
 }
 
+/// A self-contained Sketch mask owner group lowers its internal clip chains
+/// purely in its local coordinate space when no descendant uses a progressive
+/// opacity fade (`sketch_fade::active`) and no ancestor participates in an
+/// outer mask chain. Moving the owner rigidly carries its private clip group
+/// and coverage silhouettes unchanged.
+pub(crate) fn stable_mask_owner_pose(
+    source: &Document,
+    resolved: &Document,
+    parents: &crate::render_index::Parents,
+    owners: &HashSet<String>,
+    id: &str,
+) -> bool {
+    let (Some(old), Some(derived)) = (source.nodes.get(id), resolved.nodes.get(id)) else {
+        return false;
+    };
+    if old.mask
+        || sketch_fade::active(old)
+        || old.boolean_operation.is_some()
+        || old.render_children().is_empty()
+        || !owners.contains(id)
+        || derived.transform.0.iter().zip(old.transform.0).any(|(a, b)| a.to_bits() != b.to_bits())
+        || derived.width.to_bits() != old.width.to_bits()
+        || derived.height.to_bits() != old.height.to_bits()
+    {
+        return false;
+    }
+    if parents.ancestors(id).next().is_some() {
+        if parents.ancestors(id).any(|anc| owners.contains(anc)) {
+            return false;
+        }
+    } else if source.pages.iter().any(|page| {
+        page.children.iter().any(|c| c == id)
+            && page.children.iter().any(|c| source.nodes.get(c).is_some_and(starts))
+    }) {
+        return false;
+    }
+    let mut stack: Vec<&str> = old.render_children().iter().map(String::as_str).collect();
+    let mut seen = HashSet::new();
+    while let Some(child_id) = stack.pop() {
+        if !seen.insert(child_id) {
+            return false;
+        }
+        let Some(child) = source.nodes.get(child_id) else {
+            return false;
+        };
+        if sketch_fade::active(child) {
+            return false;
+        }
+        stack.extend(child.render_children().iter().map(String::as_str));
+    }
+    true
+}
+
 /// The authored parent index cannot invalidate a private clip group. Retain
 /// local edits in unrelated branches; rebuild a chain when its inputs change.
 pub(crate) fn owners(d: &Document, parents: &crate::render_index::Parents) -> HashSet<String> {

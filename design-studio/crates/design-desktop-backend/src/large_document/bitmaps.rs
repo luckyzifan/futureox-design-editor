@@ -22,7 +22,7 @@ fn publish(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<(
             .map_err(issue)?;
         write(&mut f)?;
         drop(f);
-        if let Err(e) = fs::rename(&tmp, path)
+        if let Err(e) = crate::storage::rename_with_retry(&tmp, path)
             && !path.is_file()
         {
             return Err(issue(e));
@@ -115,7 +115,9 @@ fn preview(path: &Path, out: &mut File) -> Result<()> {
             "Opening thumbnail requires a noninterlaced still PNG",
         ));
     }
-    let side = 192u64;
+    // 384px keeps opening bitmap previews sharp at 150%/200% Windows HiDPI
+    // while staying strictly within the bounded preview pixel budget.
+    let side = 384u64;
     let max = u64::from(w.max(h)).max(side);
     let tw = (u64::from(w) * side / max).max(1) as usize;
     let th = (u64::from(h) * side / max).max(1) as usize;

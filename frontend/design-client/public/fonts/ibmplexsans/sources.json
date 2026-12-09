@@ -1,0 +1,65 @@
+{
+  "family": "IBM Plex Sans",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ibmplexsans",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ibmplexsans/OFL.txt",
+      "bytes": 4456,
+      "sha1": "0ae1afdcc6d9bc8ed3195c89cbcba5fcd3dda1db",
+      "sha256": "7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da"
+    },
+    {
+      "file": "IBMPlexSans-Variable.ttf",
+      "upstreamFile": "IBMPlexSans[wdth,wght].ttf",
+      "style": "Regular",
+      "postscript": "IBMPlexSans-Regular",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100,
+          400,
+          700
+        ],
+        [
+          "wdth",
+          75,
+          100,
+          100
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ibmplexsans/IBMPlexSans%5Bwdth%2Cwght%5D.ttf",
+      "bytes": 537244,
+      "sha1": "105e2a899b781c6a6d8e0de1864a494e7ea5c2ae",
+      "sha256": "3b031aa4216174205bd8471f88a49b91f093169e9e87bd5262242bc5967fe2e3"
+    },
+    {
+      "file": "IBMPlexSans-Italic.ttf",
+      "upstreamFile": "IBMPlexSans-Italic[wdth,wght].ttf",
+      "style": "Italic",
+      "postscript": "IBMPlexSans-Italic",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100,
+          400,
+          700
+        ],
+        [
+          "wdth",
+          75,
+          100,
+          100
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ibmplexsans/IBMPlexSans-Italic%5Bwdth%2Cwght%5D.ttf",
+      "bytes": 599624,
+      "sha1": "6169d7b34062c8d90dbb2e6dd3b757260903de3c",
+      "sha256": "0b94c5e981993764db32bf9c610ecc60cbd34ad77ec2f10ba03c64ab75124d8e"
+    }
+  ]
+}

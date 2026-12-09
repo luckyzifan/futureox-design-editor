@@ -12,7 +12,7 @@ import { userPages } from './fig-document'
 let dom: JSDOM, root: Root, mount: HTMLElement, editor: Editor
 beforeEach(() => {
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'Node', 'Event', 'KeyboardEvent', 'localStorage'])
+  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'Node', 'Event', 'KeyboardEvent', 'MouseEvent', 'localStorage'])
     vi.stubGlobal(name, name === 'window' ? dom.window : (dom.window as unknown as Record<string, unknown>)[name])
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   interfacePreference.reset()
@@ -56,6 +56,26 @@ test('Fn↑/Fn↓ (PageUp/PageDown) switch pages while focus is in the Sketch pa
   await act(async () => { pageKey(rows[1], 'PageUp') })
   expect(editor.state.page).toBe(pages[0].id)
   expect(editor.state.page).toBe(editor.state.doc.pages[0].id)
+})
+
+test('right-clicking a page row opens the page actions at the pointer', async () => {
+  const pages = userPages(editor.state.doc)
+  await renderPages()
+  const row = document.querySelector<HTMLElement>(`[data-layer-drop-page="${pages[1].id}"]`)!
+  const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 36, clientY: 72, button: 2 })
+  await act(async () => { row.dispatchEvent(event) })
+  expect(event.defaultPrevented).toBe(true)
+  const menu = document.querySelector<HTMLElement>('.page-menu')
+  expect(menu).toBeTruthy()
+  expect(menu!.style.left).toBe('36px')
+  expect(menu!.style.top).toBe('72px')
+  expect([...menu!.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['重命名页面', '复制页面', '页面上移', '页面下移', '删除页面'])
+  const before = editor.state.doc
+  await act(async () => { menu!.querySelectorAll<HTMLButtonElement>('button')[1].click() })
+  expect(userPages(editor.state.doc)).toHaveLength(3)
+  expect(editor.state.doc).not.toBe(before)
+  editor.undo()
+  expect(editor.state.doc).toEqual(before)
 })
 
 test('Figma layout leaves page keys to its own bindings', async () => {
