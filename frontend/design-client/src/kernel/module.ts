@@ -77,7 +77,9 @@ export function initializeKernelModule(wasm?: Uint8Array, memoryBytes?: number, 
           resourceIdentity = !installationIdentityUncertain && wasmSha256
             ? Object.freeze({ wasmSha256, bundled }) : undefined
           installedModule = module
-          if (offeredModule && offeredModule.module === module) offeredModule = undefined
+          // Any successful commit owns the exact module this realm will
+          // instantiate; a stale or unused offer must not be retained.
+          offeredModule = undefined
           ready = true
         })
         committed = true
