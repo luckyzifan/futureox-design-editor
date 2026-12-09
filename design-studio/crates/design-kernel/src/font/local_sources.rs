@@ -508,7 +508,7 @@ pub(super) fn system() -> &'static Index {
 mod tests {
     use super::*;
 
-    fn existing_dirs(paths: &[&str]) -> impl Fn(&Path) -> bool + '_ {
+    fn existing_dirs<'a>(paths: &'a [&'a str]) -> impl Fn(&Path) -> bool + 'a {
         let known: HashSet<PathBuf> = paths.iter().map(PathBuf::from).collect();
         move |path: &Path| known.contains(path)
     }

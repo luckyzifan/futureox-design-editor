@@ -7496,7 +7496,7 @@ mod persistent_font_cache_tests {
     // Build a small TTC wrapper with two directories sharing all font data,
     // except the second face has an independently stored hhea ascent. This
     // exercises selected collection-face identity without a system font.
-    fn collection(mut font: Vec<u8>) -> Vec<u8> {
+    pub(super) fn collection(mut font: Vec<u8>) -> Vec<u8> {
         let tables = usize::from(u16::from_be_bytes(font[4..6].try_into().unwrap()));
         let directory_len = 12 + tables * 16;
         let hhea = (0..tables)
@@ -8746,7 +8746,7 @@ mod fig_text_flow_tests {
         };
         let mut fonts = Fonts::new();
         fonts.load(&abeezee).unwrap();
-// Platform fallbacks have their own face budget; document faces never
+        // Platform fallbacks have their own face budget; document faces never
         // consume it and vice versa.
         let mut original: Vec<_> = (0..MAX_PLATFORM_FONTS - 1)
             .map(|variant| entry(variant, true))
@@ -8823,7 +8823,7 @@ mod fig_text_flow_tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(ids(400.), vec![regular_id.clone()]);
-        assert_eq!(ids(700.), vec![bold_id]);
+        assert_eq!(ids(700.), vec![bold_id.clone()]);
         // Halfway weights lean to the closer face; 500 sees both at 100 away
         // and keeps the first (Regular) face.
         assert_eq!(ids(500.), vec![regular_id.clone()]);
@@ -8927,7 +8927,7 @@ mod fig_text_flow_tests {
     #[test]
     fn platform_payload_carries_sibling_collection_faces_once() {
         let (lato, _) = bold_fallback_fonts();
-        let ttc = collection(lato);
+        let ttc = super::persistent_font_cache_tests::collection(lato);
         let digest: [u8; 32] = Sha256::digest(&ttc).into();
         let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
         let id0 = host_font_id(digest, 0);
