@@ -278,7 +278,7 @@ pub(super) const MAX_THUMB_SIDE:u32=384;
 pub(super) const MAX_THUMB_ENCODED:usize=192*1024;
 fn catalogue_side(items:&[super::canvas_layout::Item])->u32 {
     let mut low=1;
-    let mut high=MAX_THUMB_SIDE;
+    let mut high=if items.len()>4 { 256 } else { MAX_THUMB_SIDE };
     while low<high {
         let side=(low+high).div_ceil(2);
         let pixels:u64=items.iter().map(|item|{

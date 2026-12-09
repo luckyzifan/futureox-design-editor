@@ -135,7 +135,8 @@ export function visibleMaterialDetail(source: OpeningView, view: CanvasCamera, w
     const missing=source.finished&&!source.images.has(i)
     if(missing || Math.max(w,h)*dpr>256 && dx*dy>=width*height/64)visible.push({index:i,area:dx*dy,missing})
   }
-  return visible.sort((a,b)=>b.area-a.area).slice(0,16).map(v=>v.index).sort((a,b)=>a-b)
+  const maxDetailBatch = source.items.length > 8 ? 8 : 16
+  return visible.sort((a,b)=>(Number(b.missing)-Number(a.missing))||(b.area-a.area)).slice(0,maxDetailBatch).map(v=>v.index).sort((a,b)=>a-b)
 }
 export type SourceThumbnailCoverage=RefObject<((view:CanvasCamera,width:number,height:number,requirement?:'all'|'any',maximumScale?:number)=>boolean)|undefined>
 const Thumbnail=memo(function Thumbnail({item,index,src,loaded,onImageReady}:{item:SourceCanvasItem;index:number;src:string;loaded:Map<number,string>;onImageReady?:()=>void}){
