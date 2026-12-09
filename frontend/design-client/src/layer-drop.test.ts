@@ -107,6 +107,16 @@ test('drop plans reject self, descendant and locked ancestor destinations', () =
   expect(layerDropPlan(f.doc, f.page, [f.frame.id], f.frame.id, 'inside')).toBeUndefined()
   f.frame.locked = true
   expect(layerDropPlan(f.doc, f.page, [f.b.id], f.a.id, 'below')).toBeUndefined()
+  f.frame.locked = false
+  f.b.locked = true
+  expect(layerDropPlan(f.doc, f.page, [f.b.id], f.c.id, 'above')).toBeUndefined()
+  f.b.locked = false
+  const group = node('group')
+  group.locked = true
+  group.children = [f.b.id]
+  f.doc.nodes[group.id] = group
+  f.doc.pages[0].children = [group.id, f.c.id, f.frame.id]
+  expect(layerDropPlan(f.doc, f.page, [f.b.id], f.c.id, 'below')).toBeUndefined()
 })
 
 test('explicit property edits retain locks, mixed selection and one undo; default updates stay protected', () => {

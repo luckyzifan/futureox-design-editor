@@ -166,6 +166,7 @@ export class PencilInput {
   samples: FreehandSample[] = []
   private straightPrefix: number | null = null
   private straightSamples: FreehandSample[] = []
+  private penPressure = 0
   constructor(
     readonly pointerId: number,
     readonly pressure: boolean,
@@ -198,15 +199,24 @@ export class PencilInput {
       const point = map(event)
       const target = this.straightPrefix === null ? this.samples : this.straightSamples
       const previous = target.at(-1)
-      const pressure =
+      const reported =
         release && previous
           ? previous.pressure
           : this.pressure && ['pen', 'touch'].includes(event.pointerType)
             ? event.pressure
             : 0.5
-      if (!Number.isFinite(point.x) || !Number.isFinite(point.y) || !Number.isFinite(pressure))
+      if (!Number.isFinite(point.x) || !Number.isFinite(point.y) || !Number.isFinite(reported))
         throw new Error('无效的指针采样')
-      const samplePressure = Math.max(0, Math.min(1, pressure))
+      // A pen can report pressure exactly 0 while it is still touching the
+      // surface. Zero is already reserved here for "no pressure data" (release
+      // events keep the last measured value, a zero-pressure dab is dropped),
+      // so passing it through would collapse that station to a zero-width
+      // segment in the fitted profile. Keep the last measured pen pressure, or
+      // the neutral width when the stroke has not reported any yet. Scoped to
+      // pen: mouse and touch samples are unchanged.
+      const missing = !release && event.pointerType === 'pen' && reported === 0
+      const samplePressure = Math.max(0, Math.min(1, missing ? this.penPressure || 0.5 : reported))
+      if (event.pointerType === 'pen' && samplePressure > 0) this.penPressure = samplePressure
       if (previous && point.x === previous.x && point.y === previous.y) {
         if (!release) previous.pressure = Math.max(previous.pressure, samplePressure)
       } else {

@@ -995,7 +995,7 @@ pub struct Engine {
     pub(crate) camera_residency: crate::gpu::CameraResidency,
     pub(crate) frame_scene: crate::gpu::FrameSceneContext,
     pub(crate) page_support: Option<crate::dirty_region::PageSupportCache>,
-    render_index: Option<Arc<crate::render_index::RenderIndex>>,
+    pub(crate) render_index: Option<Arc<crate::render_index::RenderIndex>>,
     /// Sketch-parity tiled renderer state (tile residency, instructions,
     /// caches, telemetry). Lazily created so export-only engines pay nothing.
     tiled: Option<crate::tiled_renderer::TiledRenderer>,
@@ -3393,6 +3393,61 @@ impl Engine {
                 }
             }
         }
+        if !painted && pressure_only && !options.raster_profile.is_export() && options.width > 0 && options.height > 0 {
+            // When device sigma or filter halo exceeds single-tile bounds at extreme zoom,
+            // render into a strictly capped (<= 4 MiB) scale-space buffer and reconstruct.
+            const MAX_REDUCED_SCRATCH_BYTES: usize = 4 * 1024 * 1024;
+            for shift in 1..=6u32 {
+                let factor = 1u32 << shift;
+                let sw = options.width.div_ceil(factor).max(1);
+                let sh = options.height.div_ceil(factor).max(1);
+                let Some(bytes_needed) = (sw as usize).checked_mul(sh as usize).and_then(|p| p.checked_mul(4)) else { continue };
+                if bytes_needed > MAX_REDUCED_SCRATCH_BYTES {
+                    continue;
+                }
+                let scale = f64::from(factor);
+                let next_zoom = options.view.zoom / scale;
+                if !(0.001..=MAX_CANVAS_SAMPLE_SCALE).contains(&next_zoom) {
+                    break;
+                }
+                let mut reduced = options.clone();
+                reduced.width = sw;
+                reduced.height = sh;
+                reduced.view.x = options.view.x / scale;
+                reduced.view.y = options.view.y / scale;
+                reduced.view.zoom = next_zoom;
+                if let Ok(small) = self.render_unretained(&reduced)
+                    && small.len() == bytes_needed
+                {
+                    let max_sx = (sw - 1) as f64;
+                    let max_sy = (sh - 1) as f64;
+                    for dy in 0..options.height {
+                        let sy = ((f64::from(dy) + 0.5) / scale - 0.5).clamp(0., max_sy);
+                        let y0 = sy.floor() as usize;
+                        let y1 = (y0 + 1).min(sh as usize - 1);
+                        let wy = sy - y0 as f64;
+                        for dx in 0..options.width {
+                            let sx = ((f64::from(dx) + 0.5) / scale - 0.5).clamp(0., max_sx);
+                            let x0 = sx.floor() as usize;
+                            let x1 = (x0 + 1).min(sw as usize - 1);
+                            let wx = sx - x0 as f64;
+                            let dst = (dy as usize * options.width as usize + dx as usize) * 4;
+                            let p00 = (y0 * sw as usize + x0) * 4;
+                            let p10 = (y0 * sw as usize + x1) * 4;
+                            let p01 = (y1 * sw as usize + x0) * 4;
+                            let p11 = (y1 * sw as usize + x1) * 4;
+                            for c in 0..4 {
+                                let top = f64::from(small[p00 + c]) * (1. - wx) + f64::from(small[p10 + c]) * wx;
+                                let bot = f64::from(small[p01 + c]) * (1. - wx) + f64::from(small[p11 + c]) * wx;
+                                result[dst + c] = (top * (1. - wy) + bot * wy).round().clamp(0., 255.) as u8;
+                            }
+                        }
+                    }
+                    painted = true;
+                    break;
+                }
+            }
+        }
         if painted || pressure_only {
             Ok(result)
         } else {
@@ -5573,10 +5628,50 @@ impl Engine {
         {
             return Err("Sibling interval parent is not an isolated axis-aligned frame".into());
         }
-        if page.children.iter().chain(parent.children.iter()).any(|id| {
+        let redundant_mask_id = (|| -> Option<&str> {
+            if !parent.clip || parent.radii.iter().any(|&r| r > 0.) || !(parent.width > 0. && parent.height > 0.) {
+                return None;
+            }
+            let first_id = parent.children.first()?.as_str();
+            let mask = source.nodes.get(first_id)?;
+            if !mask.visible
+                || !mask.mask
+                || mask.mask_chain.is_some()
+                || mask.mask_type.as_deref() != Some("shape")
+                || mask.kind != "rectangle"
+                || !mask.children.is_empty()
+                || mask.network.is_some()
+                || mask.vector_geometry.is_some()
+                || mask.boolean_operation.is_some()
+                || mask.radii.iter().any(|&r| r > 0.)
+                || mask.opacity != 1.
+                || mask.effects.iter().any(|e| e.visible)
+                || crate::individual_stroke::node_has_visible_stroke(mask)
+            {
+                return None;
+            }
+            let m = mask.transform.0;
+            if m[1] != 0. || m[2] != 0. || !(m[0] > 0. && m[3] > 0.)
+                || !(mask.width > 0. && mask.height > 0.)
+                || m[4] > 0.
+                || m[5] > 0.
+                || m[4] + mask.width * m[0] < parent.width
+                || m[5] + mask.height * m[3] < parent.height
+            {
+                return None;
+            }
+            Some(first_id)
+        })();
+        if page.children.iter().any(|id| {
             source.nodes.get(id).is_some_and(|node| node.mask || node.mask_chain.is_some() || node.mask_type.is_some())
+        }) || parent.children.iter().any(|id| {
+            redundant_mask_id != Some(id.as_str())
+                && source.nodes.get(id).is_some_and(|node| node.mask || node.mask_chain.is_some() || node.mask_type.is_some())
         }) {
             return Err("Sibling interval crosses a mask".into());
+        }
+        if redundant_mask_id.is_some() && start == 0 && end == 1 && !clip_children {
+            return Err("Sibling interval cannot isolate a redundant full-frame mask".into());
         }
         let mut scoped = self.snapshot_static_worker().ok_or("Animated sibling interval is unsupported")?;
         let mut patch = crate::editing::DocumentPatch { fields: Default::default(), nodes: Default::default() };

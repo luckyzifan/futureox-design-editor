@@ -1,7 +1,7 @@
 //! New-file-only native Sketch save-as. The trusted host owns the dialog path.
 //! No overwrite grant, Figma save token, or document-format conversion is used.
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::Write,
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
@@ -26,26 +26,18 @@ fn cancelled(cancel: &AtomicBool) -> Result<(), String> {
         Ok(())
     }
 }
-fn sync_directory(parent: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        File::open(parent)?.sync_all()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = parent;
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "directory flush is unavailable on this platform",
-        ))
-    }
-}
 pub(crate) fn save_new(
     path: &Path,
     bytes: &[u8],
     cancel: &AtomicBool,
 ) -> Result<SaveOutcome, String> {
-    save_with_hooks(path, bytes, cancel, || Ok(()), sync_directory)
+    save_with_hooks(
+        path,
+        bytes,
+        cancel,
+        || Ok(()),
+        crate::storage::sync_directory,
+    )
 }
 fn save_with_hooks(
     path: &Path,
@@ -74,19 +66,23 @@ fn save_with_hooks(
     }
     futureox_design_kernel::sketch::Document::from_sketch(bytes)
         .map_err(|_| "Invalid native Sketch snapshot")?;
+    // Windows only resolves paths beyond MAX_PATH through `\\?\`; a long save
+    // destination must reach the same file as its admission checks.
+    let path = crate::storage::normalize_long_path(path);
     let parent = path
         .parent()
         .ok_or("Missing Sketch destination directory")?;
     // Reject symlinks/reparse-style indirections visible at admission. This is
     // not a sandbox against a hostile process replacing ancestor directories.
     for ancestor in parent.ancestors() {
-        let m = fs::symlink_metadata(ancestor)
+        let probe = crate::storage::normalize_long_path(ancestor);
+        let m = fs::symlink_metadata(&probe)
             .map_err(|_| "Sketch destination directory unavailable")?;
         if !m.is_dir() || m.file_type().is_symlink() {
             return Err("Sketch destination requires ordinary directories".into());
         }
     }
-    match fs::symlink_metadata(path) {
+    match fs::symlink_metadata(&path) {
         Ok(_) => return Err("Sketch destination already exists; choose a new name".into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err("Sketch destination cannot be checked".into()),
@@ -118,12 +114,16 @@ fn save_with_hooks(
     drop(file);
     before_publish()?;
     cancelled(cancel)?;
-    // std::fs::rename can overwrite a racing target. A same-directory hard link
-    // is atomic create-if-absent; unsupported filesystems fail without fallback.
-    fs::hard_link(&temp.0, path).map_err(
+    // Publish only after the complete file is durable and the destination is
+    // still free. The Windows move fallback may consume the temporary file.
+    crate::storage::publish_new_file(&temp.0, &path).map_err(
         |_| "Sketch destination appeared or atomic publication failed; existing file retained",
     )?;
-    let cleanup = fs::remove_file(&temp.0);
+    let cleanup = match fs::remove_file(&temp.0) {
+        Ok(()) => Ok(()),
+        Err(error) if cfg!(windows) && error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    };
     let flushed = sync(parent);
     // Publication is the commit point: cancellation after it is not a failed save.
     if cleanup.is_err() || flushed.is_err() {
@@ -171,13 +171,42 @@ mod tests {
         let bytes = native();
         let cancel = AtomicBool::new(false);
         let outcome = save_new(&p, &bytes, &cancel).unwrap();
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         assert!(outcome.directory_synced);
         assert_eq!(fs::read(&p).unwrap(), bytes);
         assert!(save_new(&p, &bytes, &cancel).is_err());
         assert_eq!(fs::read(&p).unwrap(), bytes);
         assert_eq!(fs::read_dir(&f.0).unwrap().count(), 1);
     }
+    #[cfg(windows)]
+    #[test]
+    fn deep_destination_beyond_max_path_saves_through_the_extended_prefix() {
+        let test_root = std::env::temp_dir().join(format!("futureox-sketch-deep-{}", crate::unique_id()));
+        fs::create_dir(&test_root).unwrap();
+        let base = test_root.canonicalize().unwrap();
+        let mut directory = PathBuf::from(base.to_string_lossy().strip_prefix(r"\\?\").unwrap());
+        while directory.as_os_str().len() <= 260 {
+            directory.push("futureox-sketch-deep-segment");
+        }
+        // Creation and cleanup use the prefix so the test also runs with
+        // long-path support disabled; the save itself receives the host spelling.
+        let extended = crate::storage::normalize_long_path(&directory);
+        fs::create_dir_all(&extended).unwrap();
+        let destination = directory.join("deep.sketch");
+        assert!(destination.as_os_str().len() > 260);
+        let bytes = native();
+        let cancel = AtomicBool::new(false);
+        let outcome = save_new(&destination, &bytes, &cancel).unwrap();
+        assert!(outcome.directory_synced);
+        assert!(outcome.warning.is_none());
+        assert_eq!(
+            fs::read(crate::storage::normalize_long_path(&destination)).unwrap(),
+            bytes
+        );
+        assert!(save_new(&destination, &bytes, &cancel).is_err());
+        fs::remove_dir_all(test_root).unwrap();
+    }
+
     #[test]
     fn native_save_race_cancel_and_precommit_failure_never_clobber() {
         let f = Fixture::new();
@@ -193,7 +222,7 @@ mod tests {
                     fs::write(&race, b"newer user file").unwrap();
                     Ok(())
                 },
-                sync_directory
+                crate::storage::sync_directory
             )
             .is_err()
         );
@@ -208,7 +237,7 @@ mod tests {
                     cancel.store(true, Ordering::Release);
                     Ok(())
                 },
-                sync_directory
+                crate::storage::sync_directory
             )
             .is_err()
         );
@@ -220,7 +249,7 @@ mod tests {
                 &bytes,
                 &cancel,
                 || Err("injected before publication failure".into()),
-                sync_directory
+                crate::storage::sync_directory
             )
             .is_err()
         );

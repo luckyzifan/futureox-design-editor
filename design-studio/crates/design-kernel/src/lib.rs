@@ -1,4 +1,9 @@
 #![forbid(unsafe_code)]
+// The kernel ships for 64-bit Windows only (x86_64 and aarch64). A 32-bit
+// Windows target has never been built or measured, so it fails at compile time
+// instead of producing a binary this project cannot support.
+#[cfg(all(windows, target_pointer_width = "32"))]
+compile_error!("Futureox Design supports 64-bit Windows only; build x86_64-pc-windows-msvc or aarch64-pc-windows-msvc");
 pub mod repeat;
 pub mod individual_stroke;
 pub mod analytic;
@@ -2406,6 +2411,13 @@ mod wasm {
                 .export_pdf_vector(&options)
                 .map_err(|e| JsValue::from_str(&e))
         }
+        pub fn export_pdf_vector_pages(&mut self, pages_json: &str) -> Result<Vec<u8>, JsValue> {
+            let pages: Vec<pdf_export::PdfBookPageSpec> = serde_json::from_str(pages_json)
+                .map_err(|e| JsValue::from_str(&format!("{e}")))?;
+            self.inner
+                .export_pdf_vector_pages(&pages)
+                .map_err(|e| JsValue::from_str(&e))
+        }
         pub fn stats(&self) -> String {
             serde_json::to_string(self.inner.stats()).expect("finite stats")
         }
@@ -3516,6 +3528,16 @@ mod portable_wasm {
     #[wasm_bindgen]
     pub fn transcode_export_png(png: &[u8], format: &str, scale: f64) -> Result<Vec<u8>, JsValue> {
         export_formats::transcode(png, format, scale).map_err(|e| JsValue::from_str(&e))
+    }
+    #[wasm_bindgen]
+    pub fn transcode_export_png_with_quality(
+        png: &[u8],
+        format: &str,
+        scale: f64,
+        quality: u8,
+    ) -> Result<Vec<u8>, JsValue> {
+        export_formats::transcode_with_quality(png, format, scale, Some(quality))
+            .map_err(|e| JsValue::from_str(&e))
     }
     /// Portable Forma files retain authored JSON, including extension fields.
     #[wasm_bindgen]

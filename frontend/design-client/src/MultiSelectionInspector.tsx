@@ -34,6 +34,7 @@ import {
   exportScalePresetId,
   nextFigmaExportSuffix,
 } from './layer-export-choices'
+import { isEffectivelyLocked } from './layer-lock'
 import { dispatchEditorCommand } from './editor-commands'
 import { LayoutTemplate } from 'lucide-react'
 import { LayerVariableModes } from './LayerVariableModes'
@@ -89,7 +90,10 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       resizeNodeDimension(node, field, value, doc, resolved, pins)
     }
   })
-  const smartIds = editor.topSelection()
+  const parents = editor.parentMap()
+  const anyLocked = nodes.some(node => isEffectivelyLocked(editor.state.doc, node.id, parents))
+  const structureDisabled = editor.state.busy || editor.interactionActive || anyLocked
+  const smartIds = anyLocked ? [] : editor.topSelection()
   const smart = smartIds.length >= 2 && smartIds.length <= 256
     ? smartSelection(editor.state.doc, editor.state.page, smartIds, editor.entries(), sketch)
     : null
@@ -101,6 +105,8 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         label={tr(label)} value={smart.unevenAxis === axis ? undefined : axis === 'x' ? smart.gapX : smart.gapY}
         onChange={value => {
           const doc = editor.state.doc
+          const map = editor.parentMap(doc)
+          if (editor.state.selection.some(id => isEffectivelyLocked(doc, id, map))) return
           const current = smartSelection(doc, editor.state.page, editor.topSelection(), editor.entries(), sketch)
           if (!current || current[axis].length < 2) return
           const patches = smartSpacing(doc, current, axis, value)
@@ -140,7 +146,8 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   const textSizing = textNodes.length === nodes.length && <TextSizingControls editor={editor} nodes={textNodes} sketch={sketch} />
   const roundedLayers = !sketch && nodes.every(node => ['rectangle', 'frame', 'section'].includes(node.kind))
   const cornerRadius = roundedLayers ? commonValue(nodes.map(node => commonValue(node.radii.map(radius => radius * readUnits(node.id).style)))) : undefined
-  return <aside className="inspector" aria-label={tr("多选属性")} data-geometry-mode={uiMode}>
+  return <aside className="inspector" aria-label={tr("多选属性")} data-geometry-mode={uiMode} data-sketch-locked={sketch && anyLocked || undefined}>
+    <fieldset className="inspector-edit-scope" disabled={sketch && anyLocked} data-testid="inspector-edit-scope">
     {sketch && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact />
       {spacingBesideTidy && spacingFields}</div>}
     <div className={sketch ? 'panel-tabs' : 'panel-tabs property-selection-context'}>
@@ -152,7 +159,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           <button
             type="button"
             data-testid="figma-quick-create-component"
-            disabled={editor.state.busy || editor.interactionActive || locked === true}
+            disabled={structureDisabled}
             aria-label={tr('创建组件')}
             title={tr('创建组件')}
             onClick={() => void dispatchEditorCommand(editor, 'create-component')}
@@ -162,7 +169,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           <button
             type="button"
             data-testid="figma-quick-mask"
-            disabled={editor.state.busy || editor.interactionActive || locked === true}
+            disabled={structureDisabled}
             aria-label={tr('用作蒙版')}
             title={tr('用作蒙版')}
             onClick={() => void dispatchEditorCommand(editor, 'mask-selection')}
@@ -175,7 +182,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
                 ref={booleanTriggerRef}
                 type="button"
                 data-testid="figma-quick-boolean"
-                disabled={editor.state.busy || editor.interactionActive || locked === true}
+                disabled={structureDisabled}
                 aria-label={locale === 'en' ? 'Boolean groups' : '布尔组合'}
                 title={locale === 'en' ? 'Boolean groups' : '布尔组合'}
                 aria-haspopup="menu"
@@ -238,6 +245,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
     </div>
     <div className="inspector-scroll">
       {styleDescription && <p role="note" className="property-unit-notice">{tr('＊ 最大缩放系数换算。')}{tr(styleDescription)}</p>}
+      <fieldset className="inspector-edit-scope" disabled={!sketch && anyLocked}>
       <section className="geometry-position-section" data-property-section="position">
         {!sketch && <><h3>{tr('位置')}</h3><AlignmentControls editor={editor} compact /></>}
         {position}
@@ -246,11 +254,12 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         </div>}
       </section>
       {!sketch && <section className="layout-panel" data-property-section="layout">
-        <h3>{tr('布局')}<button type="button" disabled={editor.state.busy || editor.interactionActive}
+        <h3>{tr('布局')}<button type="button" disabled={structureDisabled}
           aria-label={tr('添加自动布局')} title={tr('添加自动布局')}
           onClick={() => void dispatchEditorCommand(editor, 'auto-layout')}><LayoutTemplate size={15} /></button></h3>
         {dimensions}{textSizing}
       </section>}
+      </fieldset>
       <section data-property-section="appearance">
         <h3>{tr('外观')}</h3>
         {uiMode === 'figma' && <LayerVariableModes editor={editor} ids={ids} />}
@@ -286,12 +295,12 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       </section>}
       {(['fills', 'strokes', 'effects'] as const).map(field => <MultiStylePanel key={field} editor={editor} nodes={nodes} field={field} readUnits={readUnits}/>)}
       <section><h3>{tr("布局与组件")}</h3><div className="selection-actions">
-        {sketch && <button type="button" onClick={() => editor.autoLayout()}>{tr("添加自动布局")}</button>}
-        <button type="button" data-testid="suggest-nested-auto-layout" onClick={() => editor.autoLayout()}>{tr("建议自动布局")}</button>
-        {nodes.some(n => n.repeat !== undefined) && <button type="button" onClick={() => editor.bakeSelectionRepeats()}>{tr("烘焙重复变换")}</button>}
-        <button type="button" onClick={() => editor.group()}>{tr("编组")}</button>
-        <button type="button" onClick={() => editor.createComponent()}>{tr("创建组件")}</button>
-        {nodes.every((node) => node.component) && <button type="button" onClick={() => editor.combineVariants()}>{tr("组合为变体")}</button>}
+        {sketch && <button type="button" disabled={structureDisabled} onClick={() => editor.autoLayout()}>{tr("添加自动布局")}</button>}
+        <button type="button" data-testid="suggest-nested-auto-layout" disabled={structureDisabled} onClick={() => editor.autoLayout()}>{tr("建议自动布局")}</button>
+        {nodes.some(n => n.repeat !== undefined) && <button type="button" disabled={structureDisabled} onClick={() => editor.bakeSelectionRepeats()}>{tr("烘焙重复变换")}</button>}
+        <button type="button" disabled={structureDisabled} onClick={() => editor.group()}>{tr("编组")}</button>
+        <button type="button" disabled={structureDisabled} onClick={() => editor.createComponent()}>{tr("创建组件")}</button>
+        {nodes.every((node) => node.component) && <button type="button" disabled={structureDisabled} onClick={() => editor.combineVariants()}>{tr("组合为变体")}</button>}
       </div></section>
       <section aria-label={tr('图层导出设置')} data-property-section="export">
         <h3>{tr('导出')}</h3>
@@ -349,5 +358,6 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         </div>
       </section>
     </div>
+    </fieldset>
   </aside>
 }

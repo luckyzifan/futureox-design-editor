@@ -81,7 +81,7 @@ test('Figma document tabs rename, reorder by drag, switch with Ctrl+Tab and ⌘1
   await act(async () => { rows()[1].dispatchEvent(menuEvent) })
   expect(menuEvent.defaultPrevented).toBe(true)
   const menu = document.querySelector<HTMLElement>('.document-tab-menu')!
-  expect([...menu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['关闭', '关闭其他标签', '重命名', '复制文档', '在访达中显示'])
+  expect([...menu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['关闭', '关闭其他标签', '重命名', '复制文档', '在访达中显示工作区目录'])
   expect(menu.querySelector<HTMLButtonElement>('[data-menu-command="reveal-workspace"]')!.disabled).toBe(true)
   await act(async () => { menu.querySelector<HTMLButtonElement>('[data-menu-command="close-other-tabs"]')!.click() })
   expect(calls).toContain(`close:${editor.state.doc.id}`)

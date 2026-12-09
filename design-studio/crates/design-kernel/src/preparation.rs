@@ -270,6 +270,7 @@ impl Preparation {
         let engine = &mut lane.engine;
         let mut value = Value::Null; let mut bytes = Vec::new(); let mut encoding = None;
         let mut cpu_frame_mode = None;
+        let mut platform_font_payload = None;
         #[cfg(not(target_arch = "wasm32"))]
         let mut packet_timing = None;
         #[cfg(not(target_arch = "wasm32"))]
@@ -281,6 +282,21 @@ impl Preparation {
                 }
                 bytes = engine.fonts.host_font_payload_json().into_bytes();
                 encoding = Some("u8");
+            }
+            "host_platform_fonts_v1" => {
+                if !args.is_empty() {
+                    return Err("Invalid host platform font request".into());
+                }
+                let payload = engine.fonts.host_platform_font_payload_json();
+                bytes = payload.json.into_bytes();
+                encoding = Some("u8");
+                // Bounded, content-free counts: the renderer records a dropped
+                // face instead of truncating the host fallback set silently.
+                platform_font_payload = Some(json!({
+                    "faces": payload.faces,
+                    "dropped": payload.dropped,
+                    "bytes": payload.bytes,
+                }));
             }
             "warm_resources" => (),
             "initialize" => engine.set_image_mips(args.first().and_then(Value::as_bool).ok_or("Expected mip flag")?),
@@ -445,6 +461,7 @@ impl Preparation {
         #[cfg(not(target_arch = "wasm32"))]
         if pack_pose { metadata["packPose"] = json!(true); }
         if let Some(mode) = cpu_frame_mode { metadata["cpuFrameMode"] = json!(mode); }
+        if let Some(report) = platform_font_payload { metadata["fontPayload"] = report; }
         if mutation {
             let receipt = if method == "load_document" || source_load || previous.is_some() {
                 Some(self.mint(index, previous, method == "load_document" || source_load))
@@ -1142,6 +1159,21 @@ mod tests {
         assert_eq!(
             session.request("canvas", "host_fonts_v1", &[json!("unexpected")]).err().expect("arguments"),
             "Invalid host font request"
+        );
+    }
+
+    #[test]
+    fn host_platform_font_request_is_empty_without_installed_faces_and_reports_counts() {
+        let mut session = session();
+        let reply = session.request("canvas", "host_platform_fonts_v1", &[]).unwrap();
+        assert_eq!(reply.metadata["encoding"], "u8");
+        assert_eq!(reply.bytes, b"[]");
+        assert_eq!(reply.metadata["fontPayload"]["faces"], 0);
+        assert_eq!(reply.metadata["fontPayload"]["dropped"], 0);
+        assert_eq!(reply.metadata["fontPayload"]["bytes"], 0);
+        assert_eq!(
+            session.request("canvas", "host_platform_fonts_v1", &[json!("unexpected")]).err().expect("arguments"),
+            "Invalid host platform font request"
         );
     }
 

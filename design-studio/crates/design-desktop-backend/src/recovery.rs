@@ -74,6 +74,9 @@ impl RecoveryStore {
                 "Recovery directory must be an absolute app-owned path",
             ));
         }
+        // Recovery files inherit this root; a host directory beyond MAX_PATH
+        // takes effect only with the extended-length prefix.
+        let path = &crate::storage::normalize_long_path(path);
         match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
                 return Err(BackendError::new(
@@ -191,7 +194,7 @@ impl RecoveryStore {
             {
                 continue;
             }
-            if fs::rename(&path, &dest).is_err() {
+            if storage::rename_with_retry(&path, &dest).is_err() {
                 continue;
             }
             // The temporary snapshot was already synced. Make the rename durable

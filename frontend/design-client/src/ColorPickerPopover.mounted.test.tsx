@@ -354,6 +354,50 @@ test('I inside the picker starts the canvas sampler without committing', async (
   expect(editor.state.version).toBe(0)
 })
 
+test('Display P3 keeps the saturation square, flat models, and gamut controls', async () => {
+  editor.change('managed', d => {
+    d.schemaVersion = 3
+    d.rasterProfile = 'figma'
+    d.colorManagement = { ...defaultColorSettings(), documentSpace: 'display-p3' }
+    d.nodes[id].fills[0].color = 'color(display-p3 1 0.15 0.1)'
+  })
+  await open()
+  expect(document.querySelector('[data-color-area]')).toBeTruthy()
+  expect(field('色相滑块')).toBeTruthy()
+  expect(field('填充不透明度滑块').style.getPropertyValue('--picker-swatch')).toContain('display-p3')
+  await click(button('颜色模型'))
+  expect([...dialog()!.querySelectorAll('[role="option"]')].map(option => option.textContent)).toEqual(['Hex', 'RGB', 'CSS', 'HSL', 'HSB'])
+  await click(button('CSS'))
+  expect(field('CSS 颜色').value).toMatch(/^color\(display-p3 /)
+  expect((dialog()!.querySelector('select[aria-label="色域"]') as HTMLSelectElement).value).toBe('display-p3')
+  expect(dialog()!.querySelector('select[aria-label="色深"]')).toBeTruthy()
+  expect(dialog()!.querySelector('[data-gamut="display-p3"]')?.textContent).toBe('P3')
+})
+
+test('Sketch solid fill edits live without Cancel and Apply', async () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+  await act(async () => root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>))
+  await click(button('颜色'))
+  expect(dialog()?.querySelector('.property-color-actions')).toBeNull()
+  expect(button('关闭颜色编辑')).toBeTruthy()
+})
+
+test('selection and fill readouts keep a Display P3 swatch and badge', async () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
+  editor.change('managed', d => {
+    d.schemaVersion = 3
+    d.rasterProfile = 'figma'
+    d.colorManagement = { ...defaultColorSettings(), documentSpace: 'display-p3' }
+    d.nodes[id].fills[0].color = 'color(display-p3 1 0.15 0.1)'
+  })
+  await act(async () => root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>))
+  const row = mount.querySelector('.selection-color-row')!
+  expect(row.querySelector('.color-swatch-trigger')?.getAttribute('style')).toContain('display-p3')
+  expect(row.querySelector('[data-gamut="display-p3"]')?.textContent).toBe('P3')
+  expect(row.querySelector<HTMLInputElement>('input.color-readout')?.value).toBe('1 0.15 0.1')
+  expect(mount.querySelector<HTMLInputElement>('input.paint-inline-color')?.value).toBe('1 0.15 0.1')
+})
+
 test('native tool command settles its own focused popover but cannot bypass an invalid draft', async () => {
   await open(); await type(field('填充颜色值'), '#invalid')
   await act(async () => dispatchEditorCommand(editor, 'set-tool-rectangle'))

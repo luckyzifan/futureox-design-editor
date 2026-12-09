@@ -58,6 +58,27 @@ export function ViewControls({
     document.addEventListener('pointerdown', dismiss, true); window.addEventListener('blur', blur)
     return () => { document.removeEventListener('pointerdown', dismiss, true); window.removeEventListener('blur', blur) }
   }, [])
+  useEffect(() => {
+    const root = menu.current
+    if (!root) return
+    const fit = (event?: Event) => {
+      if (event && event.target !== root) return
+      const body = root.querySelector<HTMLElement>('.view-menu-body')
+      if (!body) return
+      if (!root.open || sketch || !root.closest('.properties-zoom')) {
+        body.style.maxHeight = ''
+        return
+      }
+      const top = body.getBoundingClientRect().top
+      body.style.maxHeight = `${Math.max(180, Math.floor(window.innerHeight - top - 8))}px`
+    }
+    root.addEventListener('toggle', fit)
+    window.addEventListener('resize', fit)
+    return () => {
+      root.removeEventListener('toggle', fit)
+      window.removeEventListener('resize', fit)
+    }
+  }, [sketch])
   useLayoutEffect(() => {
     const panel = pixelList.current, trigger = pixelTrigger.current
     const body = menu.current?.querySelector('.view-menu-body')

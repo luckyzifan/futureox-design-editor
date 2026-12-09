@@ -76,8 +76,11 @@ export async function buildWindowsReleaseRecord({
   platform = process.platform,
   arch = process.arch,
 }) {
-  if (platform !== 'win32' || arch !== 'x64') {
-    throw new Error(`The Windows release artifact must be produced on win32/x64 (this host is ${platform}/${arch})`)
+  // x64 remains the only verified release host; arm64 is accepted for the build
+  // chain but has not been accepted on hardware. Any other architecture is an
+  // explicit refusal, not a silent fallback.
+  if (platform !== 'win32' || !['x64', 'arm64'].includes(arch)) {
+    throw new Error(`The Windows release artifact requires win32/x64 or win32/arm64 (this host is ${platform}/${arch})`)
   }
   if (!/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$/.test(version ?? '')) throw new Error('A release version such as 0.1.0 is required')
   if (profile !== 'release') throw new Error('A current-source Windows release artifact requires the release profile')
@@ -89,8 +92,9 @@ export async function buildWindowsReleaseRecord({
   const resolved = path.resolve(packageDir)
   if (!existsSync(resolved) || !statSync(resolved).isDirectory()) throw new Error(`Missing packaged application directory: ${resolved}`)
   const directoryName = path.basename(resolved)
-  if (!/^futureox-design(?: [A-Za-z]+)?-win32-x64$/.test(directoryName)) {
-    throw new Error(`Packaged directory must be a Windows x64 distribution, found ${directoryName}`)
+  const triple = `win32-${arch}`
+  if (!new RegExp(`^futureox-design(?: [A-Za-z]+)?-${triple}$`).test(directoryName)) {
+    throw new Error(`Packaged directory must be a Windows ${arch} distribution, found ${directoryName}`)
   }
   const executable = path.join(resolved, desktopName)
   const archive = path.join(resolved, 'resources', 'app.asar')
@@ -100,7 +104,7 @@ export async function buildWindowsReleaseRecord({
   }
 
   await mkdir(outDir, { recursive: true })
-  const archiveName = `futureox-design-${version}-windows-x64.zip`
+  const archiveName = `futureox-design-${version}-windows-${arch}.zip`
   const archivePath = path.join(outDir, archiveName)
   await rm(archivePath, { force: true })
   zip(tar, archivePath, path.dirname(resolved), directoryName)
@@ -115,7 +119,7 @@ export async function buildWindowsReleaseRecord({
     version,
     build: { profile, platform, arch, source: 'current_checkout' },
     packages: {
-      'win32-x64': {
+      [triple]: {
         file: archiveName,
         sha256: await sha256File(archivePath),
         appAsarSha256: await sha256File(archive),
@@ -127,9 +131,9 @@ export async function buildWindowsReleaseRecord({
   await writeFile(verificationPath, `${JSON.stringify(record, null, 2)}\n`)
   await writeFile(
     path.join(outDir, 'SHA256SUMS.txt'),
-    `${record.packages['win32-x64'].sha256}  ${archiveName}\n${await sha256File(verificationPath)}  release-verification.json\n`,
+    `${record.packages[triple].sha256}  ${archiveName}\n${await sha256File(verificationPath)}  release-verification.json\n`,
   )
-  return { archivePath, verificationPath, record }
+  return { archivePath, verificationPath, record, triple }
 }
 
 const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
@@ -141,6 +145,7 @@ if (invoked) {
       outDir: options['out-dir'],
       version: options.version,
       profile: options.profile ?? 'release',
+      ...(options.arch ? { arch: options.arch } : {}),
       ...(options.manifest ? { manifestPath: options.manifest } : {}),
     })
     console.log(JSON.stringify({

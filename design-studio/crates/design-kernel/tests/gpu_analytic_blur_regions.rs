@@ -106,6 +106,37 @@ fn uniform_inner_shadow_requires_the_complete_original_read_neighborhood() {
     assert_eq!(compile(8, true).nodes["paint"].uniform_inner_shadow, None);
 }
 
+#[test]
+fn unmanaged_analytic_regions_cover_sub_2x_zoom_range_down_to_quarter_scale() {
+    let doc = json!({
+        "schemaVersion": 9, "id": "d", "name": "sub-2x uniform shadow",
+        "pages": [{"id":"p","name":"p","children":["paint"],"background":"#ffffff"}],
+        "nodes": {"paint": {
+            "id":"paint","kind":"rectangle","width":1920,"height":1080,
+            "fills":[{"kind":"solid","color":"#335577","opacity":0.4}],
+            "effects":[{"kind":"inner-shadow","color":"#123456","radius":40,"spread":64,"x":0,"y":0}]
+        }}
+    });
+    let compile_at = |zoom: f64, vx: i32, vy: i32, enabled: bool| {
+        let mut engine = Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        engine.compile_gpu_request(&json!({
+            "pageId":"p","rasterProfile":"analytic","width":64,"height":48,
+            "view":{"x":0,"y":0,"zoom":zoom},"gpuViewport":{"x":vx,"y":vy,"w":64,"h":48},
+            "gpuAnalyticRegions":enabled
+        }).to_string()).unwrap()
+    };
+    let sub2_on = compile_at(1.23, 1000, 560, true);
+    let sub2_off = compile_at(1.23, 1000, 560, false);
+    assert_eq!(sub2_on.nodes["paint"].uniform_inner_shadow, Some(true));
+    assert_eq!(sub2_on.extent, Rect::new(998, 558, 68, 52));
+    assert!(sub2_on.extent.w < sub2_off.extent.w);
+    assert_eq!(sub2_off.nodes["paint"].uniform_inner_shadow, None);
+    // Below 0.25x remains outside unmanaged_foreground.
+    let tiny = compile_at(0.1, 40, 20, true);
+    assert_eq!(tiny.nodes["paint"].uniform_inner_shadow, None);
+}
+
 fn field(r:Rect,phase:usize)->Surface {
     let mut s=Surface::new(r).unwrap();
     for y in r.y..r.bottom(){for x in r.x..r.right(){

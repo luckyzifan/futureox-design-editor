@@ -11,7 +11,13 @@ export { quoteForCmd, resolveCommand, spawnPlan } from '../../../../scripts/lib/
 
 export function runBuildCommand(command, args, cwd, { env = process.env, platform = process.platform, spawn = spawnSync } = {}) {
   const plan = spawnPlan(command, args, { env, platform })
-  const child = spawn(plan.command, plan.args, { cwd, stdio: 'inherit', shell: false, env })
+  const child = spawn(plan.command, plan.args, {
+    cwd,
+    stdio: 'inherit',
+    shell: false,
+    ...(plan.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+    env,
+  })
   if (child.error) throw child.error
   if (child.status !== 0) throw new Error(`${command} failed (${child.status ?? child.signal})`)
   return child

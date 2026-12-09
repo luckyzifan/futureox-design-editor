@@ -24,6 +24,14 @@ if (gpuColdStartArguments.length) {
   gpuColdStartFallbackMs = Number(raw)
   if (!Number.isSafeInteger(gpuColdStartFallbackMs) || String(gpuColdStartFallbackMs) !== raw || gpuColdStartFallbackMs < 1000 || gpuColdStartFallbackMs > 29000) throw invalid()
 }
+function exactBareHostSwitch(flag) {
+  const matches = process.argv.filter(value => value === flag || value.startsWith(`${flag}=`))
+  if (matches.length > 1 || (matches.length === 1 && matches[0] !== flag))
+    throw new TypeError(`${flag} must occur at most once without a value`)
+  return matches.length === 1
+}
+const gpuColdStartReference = exactBareHostSwitch('--core-gpu-cold-start-reference')
+const gpuColdStartPrograms = exactBareHostSwitch('--core-gpu-cold-start-programs')
 const documentBudgetPrefix = '--core-document-memory-bytes='
 const documentBudgetArguments = process.argv.filter(value => value.startsWith(documentBudgetPrefix))
 let documentMemoryBytes
@@ -33,6 +41,39 @@ if (documentBudgetArguments.length) {
   if (documentBudgetArguments.length !== 1 || !/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(documentMemoryBytes) || documentMemoryBytes < 1024 * 1024 || documentMemoryBytes > 4 * 1024 ** 3)
     throw new TypeError('Invalid trusted document memory policy')
 }
+// Host-owned HDR display launch bit. Only the exact bare switch from the main
+// process enables it; any value form or duplicate fails closed before a bridge
+// is exposed, so a renderer can never relax float/HDR display presentation.
+const hdrDisplayArguments = process.argv.filter(value => value === '--desktop-hdr-display' || value.startsWith('--desktop-hdr-display='))
+if (hdrDisplayArguments.length > 1 || (hdrDisplayArguments.length === 1 && hdrDisplayArguments[0] !== '--desktop-hdr-display'))
+  throw new TypeError('--desktop-hdr-display must occur at most once without a value')
+const hdrDisplay = hdrDisplayArguments.length === 1
+// Host-reported primary display capability. Advisory and fail-closed: malformed
+// entries are dropped so the renderer keeps its CSS media-query behavior, and
+// Host reported values are normalized again by the renderer, so a bad argument
+// cannot inject an unrecognized color space or bit depth.
+const displayArguments = prefix => process.argv.filter(value => value.startsWith(prefix))
+const displayColorSpace = (() => {
+  const values = displayArguments('--desktop-display-color-space=')
+  if (values.length !== 1) return undefined
+  const raw = values[0].slice('--desktop-display-color-space='.length)
+  return raw === 'srgb' || raw === 'display-p3' ? raw : undefined
+})()
+const displayBitDepth = prefix => {
+  const values = displayArguments(prefix)
+  if (values.length !== 1) return undefined
+  const raw = values[0].slice(prefix.length)
+  if (!/^[1-9][0-9]*$/.test(raw)) return undefined
+  const value = Number(raw)
+  return Number.isSafeInteger(value) && value <= 64 ? value : undefined
+}
+const displayDepthPerComponent = displayBitDepth('--desktop-display-depth-per-component=')
+const displayColorDepth = displayBitDepth('--desktop-display-color-depth=')
+const displayCapability = Object.freeze({
+  ...(displayColorSpace === undefined ? {} : { colorSpace: displayColorSpace }),
+  ...(displayDepthPerComponent === undefined ? {} : { depthPerComponent: displayDepthPerComponent }),
+  ...(displayColorDepth === undefined ? {} : { colorDepth: displayColorDepth }),
+})
 // An issued session may bind at most one pose port, one canvas-patch port, and one canvas-compile port from this top-level document.
 const terminalSessions = new Set()
 const canvasPatchSessions = new Set()
@@ -232,10 +273,19 @@ contextBridge.exposeInMainWorld(
       read: () => invoke('clipboard-read'),
       write: (value) => invoke('clipboard-write', value),
     }),
-    renderPolicy: Object.freeze({ cpuOnly: process.argv.includes('--core-cpu-only'), ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }) }),
+    renderPolicy: Object.freeze({
+      cpuOnly: process.argv.includes('--core-cpu-only'),
+      // Default off. The renderer pins this once; documents and render
+      // requests cannot override it.
+      hdrDisplay,
+      ...(Object.keys(displayCapability).length ? { display: displayCapability } : {}),
+      ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),
+    }),
     // Launch budget, not an execution policy: it only bounds how long the
     // first canvas waits for GPU programs before exact CPU presentation.
     ...(gpuColdStartFallbackMs === undefined ? {} : { gpuColdStartFallbackMs }),
+    ...(gpuColdStartReference ? { gpuColdStartReference: true } : {}),
+    ...(gpuColdStartPrograms ? { gpuColdStartPrograms: true } : {}),
     preparation: Object.freeze({
       terminalPortV1: typeof window !== 'undefined' && typeof ipcRenderer.postMessage === 'function',
       canvasPatchPortV1: typeof window !== 'undefined' && typeof ipcRenderer.postMessage === 'function',
@@ -288,6 +338,7 @@ contextBridge.exposeInMainWorld(
     scanCatalogDirectory: (value) => invoke('catalog-scan', value),
     openCatalogFile: (value) => invoke('catalog-open', value),
     openDocument: () => invoke('open'),
+    openFileDialog: () => invoke('open-file-dialog'),
     // Only a genuine Chromium file-picker/drop File has a filesystem path.
     // The renderer cannot request arbitrary paths with this capability.
     openPickedFile: file => {
@@ -370,7 +421,7 @@ contextBridge.exposeInMainWorld(
       /^blob:design-app:\/\/app\/[0-9a-f-]{36}$/.test(value.url) && typeof value.completed === 'boolean'),
     onCommand: (callback) =>
       subscribe('design-desktop:command', callback, (value) =>
-        ['settings', 'automation-settings', 'plugins', 'new', 'new-page', 'open', 'openPending', 'save', 'saveAs', 'duplicate-document', 'recover', 'zoomIn', 'zoomOut', 'zoom100', 'undo', 'redo', 'cut', 'copy', 'paste', 'copy-properties','paste-properties','select-matching','select-inverse', 'copy-as-png', 'copy-as-svg', 'paste-to-replace', 'paste-over-selection', 'paste-in-place', 'select-all', 'duplicate', 'duplicate-behind', 'group', 'frame-selection', 'ungroup', 'delete', 'zoom-fit', 'zoom-selection', 'center-selection', 'zoom-next-frame', 'zoom-previous-frame',
+        ['settings', 'automation-settings', 'plugins', 'new', 'new-page', 'open', 'openPending', 'save', 'saveAs', 'duplicate-document', 'export-all-assets', 'export-frames-pdf', 'export-png', 'recover', 'zoomIn', 'zoomOut', 'zoom100', 'undo', 'redo', 'cut', 'copy', 'paste', 'copy-properties','paste-properties','select-matching','select-inverse', 'copy-as-png', 'copy-as-svg', 'paste-to-replace', 'paste-over-selection', 'paste-in-place', 'select-all', 'duplicate', 'duplicate-behind', 'group', 'frame-selection', 'ungroup', 'delete', 'zoom-fit', 'zoom-selection', 'center-selection', 'zoom-next-frame', 'zoom-previous-frame',
           'align-left', 'align-horizontal-center', 'align-right', 'align-top', 'align-vertical-center', 'align-bottom', 'distribute-horizontal', 'distribute-vertical',
           'align-left-in-frame', 'align-horizontal-center-in-frame', 'align-right-in-frame', 'align-top-in-frame', 'align-vertical-center-in-frame', 'align-bottom-in-frame', 'graphic-selection',
           'fit-frame-content', 'set-tool-section', 'section-selection', 'sketch-container-section', 'set-tool-frame', 'set-tool-graphic', 'set-tool-rectangle', 'insert-rounded-rectangle', 'set-tool-ellipse', 'insert-triangle', 'set-tool-regular-polygon', 'set-tool-star', 'set-tool-line', 'set-tool-arrow',
@@ -390,7 +441,7 @@ contextBridge.exposeInMainWorld(
           'sketch-stack-main-between', 'sketch-stack-main-evenly', 'sketch-stack-main-around', 'sketch-stack-cross-start', 'sketch-stack-cross-center', 'sketch-stack-cross-end', 'sketch-ignore-stack',
           'auto-layout', 'remove-auto-layout', 'make-grid', 'toggle-pixel-grid', 'toggle-layout-grids', 'toggle-rulers', 'toggle-outlines', 'toggle-ui', 'tidy-up',
           'text-bold', 'text-italic', 'text-underline', 'text-strikethrough', 'text-align-left', 'text-align-center', 'text-align-right',
-          'close-path', 'join-paths', 'reverse-order', 'rotate-copies', 'outline-stroke', 'convert-vector', 'boolean-add',
+          'close-path', 'join-paths', 'set-tool-cut', 'reverse-order', 'rotate-copies', 'outline-stroke', 'convert-vector', 'boolean-add',
           'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude', 'next-page', 'previous-page', 'command-search', 'shortcut-reference',
           'sketch-trigger-tap', 'sketch-trigger-toggle', 'sketch-trigger-hover', 'sketch-trigger-press', 'sketch-animation-instant',
           'sketch-animation-dissolve', 'sketch-animation-smart', 'sketch-slide-right', 'sketch-slide-bottom',
