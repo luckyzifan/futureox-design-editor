@@ -26,7 +26,7 @@ describe('subscribeDesktopMemoryPressure', () => {
   it('treats a malformed bridge as absent', () => {
     const onOver = vi.fn()
     const unsubscribe = subscribeDesktopMemoryPressure(
-      { onPressure: undefined as unknown as (callback: () => void) => () => void },
+      { onPressure: undefined } as unknown as Parameters<typeof subscribeDesktopMemoryPressure>[0],
       onOver,
     )
     expect(onOver).not.toHaveBeenCalled()
