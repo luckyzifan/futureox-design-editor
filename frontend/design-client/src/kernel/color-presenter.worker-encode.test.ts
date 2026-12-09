@@ -272,17 +272,23 @@ test('overlapping presents of one presenter keep only the latest frame', async (
   vi.stubGlobal('Worker', worker.klass)
   const { presenter, surface } = await createdPresenter()
   const older = presenter.present(frame(), 4, 2, settings)
-  const latest = presenter.present(frame(2), 4, 2, settings)
+  const replaced = presenter.present(frame(2), 4, 2, settings)
+  const latest = presenter.present(frame(3), 4, 2, settings)
+  const replacedResult = expect(replaced).rejects.toMatchObject({ code: 'encode-superseded' })
   await expect(older).rejects.toMatchObject({ code: 'encode-superseded' })
-  await new Promise((resolve) => setTimeout(resolve, 0))
-  expect(release).toHaveLength(2)
-  for (const reply of release) reply()
+  await replacedResult
+  await vi.waitFor(() => expect(release).toHaveLength(1))
+  expect(worker.instances[0].posted.map(({ id }) => id)).toEqual([1])
+  release[0]()
+  await vi.waitFor(() => expect(release).toHaveLength(2))
+  expect(worker.instances[0].posted.map(({ id }) => id)).toEqual([1, 3])
+  release[1]()
   await latest
   // The superseded frame never reaches the GPU queue.
   expect(surface.writes).toHaveLength(1)
   expect(surface.writes[0].texture).toBe(surface.texture)
   expect(sha256(surface.writes[0].data as Uint16Array)).toBe(
-    sha256(encodeDisplayHalfFloat(frame(2), settingsJson, 'srgb')),
+    sha256(encodeDisplayHalfFloat(frame(3), settingsJson, 'srgb')),
   )
   presenter.dispose()
 })
@@ -320,12 +326,36 @@ test('concurrent lanes on one worker never supersede each other', async () => {
   await expect(first).rejects.toMatchObject({ code: 'encode-superseded' })
   await expect(neighbour).resolves.toBeInstanceOf(Uint16Array)
   await expect(latest).resolves.toBeInstanceOf(Uint16Array)
-  // Only the older frame of the same lane is dropped; the queue never exceeds
-  // one in-flight frame per lane.
+  // Two transfers and one queued replacement can coexist on this device.
   expect(channel.counters().droppedFrames).toBe(1)
   expect(channel.counters().encodedFrames).toBe(2)
-  expect(channel.counters().maxQueueDepth).toBe(2)
+  expect(channel.counters().maxQueueDepth).toBe(3)
   channel.dispose()
+})
+
+test('disposing one presenter releases its queued replacement and leaves another fork usable', async () => {
+  vi.stubEnv('VITE_DESIGN_HDR_WORKER_ENCODE', '1')
+  const release: Array<() => void> = []
+  const worker = fakeWorkerClass((request) => new Promise(resolve => {
+    release.push(() => resolve(handleDisplayEncodeRequest(request)))
+  }))
+  vi.stubGlobal('Worker', worker.klass)
+  const { presenter: root, surface } = await createdPresenter()
+  const neighbour = root.fork(fakeSurface().canvas)
+  const first = root.present(frame(), 4, 2, settings)
+  const next = root.present(frame(2), 4, 2, settings)
+  const other = neighbour.present(frame(3), 4, 2, settings)
+  const replaced = expect(first).rejects.toMatchObject({ code: 'encode-superseded' })
+  const cancelled = expect(next).rejects.toMatchObject({ code: 'device-lost' })
+  root.dispose()
+  await Promise.all([replaced, cancelled])
+  await vi.waitFor(() => expect(release).toHaveLength(2))
+  expect(worker.instances[0].posted.map(({ id }) => id)).toEqual([1, 3])
+  for (const respond of release) respond()
+  await other
+  expect(surface.writes).toHaveLength(1)
+  expect(worker.instances[0].terminated).toBe(false)
+  neighbour.dispose()
 })
 
 test('disposing the channel rejects pending frames, terminates the worker and fails later encodes closed', async () => {

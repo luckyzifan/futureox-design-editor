@@ -16,23 +16,20 @@ export type DisplayEncodeCounters = Readonly<{
 export type DisplayEncodeLane = object
 
 type Pending = {
-  lane: DisplayEncodeLane
+  request: DisplayEncodeRequest
   resolve: (half: Uint16Array) => void
   reject: (error: unknown) => void
-  settled: boolean
 }
+
+type InFlight = { id: number; current?: Pending; next?: Pending }
 
 /** One channel per device group: the presenters forked from one device share
  * one encode Worker (ColorPresenter keeps it on its shared reference bag and
  * disposes it with the last presenter). Backpressure is strict
- * latest-frame-only per lane: a newer `encode` supersedes every older
- * unsettled request of the same lane, which is rejected with a structured
- * 'encode-superseded' FloatDisplayError — never resolved with pixels that
- * must not be written. Requests of other lanes stay pending; the worker holds
- * at most one frame per presenter. Worker failures (message failure, worker
- * error, dispose) reject outstanding and future requests through the existing
- * FloatDisplayError semantics, so presentation fails closed to the exact SDR
- * byte path instead of ever showing wrong colours. */
+ * latest-frame-only per lane. Each lane transfers one request at a time and
+ * keeps at most one replacement on the main thread until the worker replies.
+ * Superseded requests reject immediately, even if their transfer is already
+ * in flight. Requests of other lanes keep their own order and ownership. */
 export class DisplayEncodeChannel {
   static create(): DisplayEncodeChannel {
     return new DisplayEncodeChannel(
@@ -41,7 +38,9 @@ export class DisplayEncodeChannel {
   }
 
   private nextId = 0
-  private readonly pending = new Map<number, Pending>()
+  private readonly lanes = new Map<DisplayEncodeLane, InFlight>()
+  private readonly posted = new Map<number, DisplayEncodeLane>()
+  private queuedCount = 0
   private readonly counts = { encodedFrames: 0, droppedFrames: 0, maxQueueDepth: 0 }
   private dead: FloatDisplayError | undefined
 
@@ -58,38 +57,56 @@ export class DisplayEncodeChannel {
     space: DisplayEncodeSpace,
   ): Promise<Uint16Array> {
     if (this.dead) return Promise.reject(this.dead)
-    for (const [id, pending] of this.pending)
-      if (pending.lane === lane) this.supersede(id, pending)
-    const id = ++this.nextId
     return new Promise<Uint16Array>((resolve, reject) => {
-      this.pending.set(id, { lane, resolve, reject, settled: false })
-      this.counts.maxQueueDepth = Math.max(this.counts.maxQueueDepth, this.pending.size)
-      // A private copy keeps caller-owned buffers usable (a tile's linear
-      // bytes can be presented again); the copy's ownership transfers to the
-      // worker, so the main thread does not hold linear bytes during encode.
-      const copy = linear.slice()
-      const request: DisplayEncodeRequest = { id, linear: copy, settingsJson, space }
-      try {
-        this.worker.postMessage(request, { transfer: [copy.buffer as ArrayBuffer] })
-      } catch {
-        this.pending.delete(id)
-        reject(new FloatDisplayError('显示编码 Worker 不可用', 'encode-worker-unavailable'))
+      const request = { id: ++this.nextId, linear: linear.slice(), settingsJson, space }
+      const pending = { request, resolve, reject }
+      const flight = this.lanes.get(lane)
+      if (!flight) {
+        this.send(lane, pending)
+        return
       }
+      const replaced = flight.next ?? flight.current
+      if (!flight.next) this.queuedCount++
+      flight.current = undefined
+      flight.next = pending
+      this.recordDepth()
+      if (!replaced) return
+      this.counts.droppedFrames++
+      replaced.reject(new FloatDisplayError('显示编码帧已被最新帧取代', 'encode-superseded'))
     })
   }
 
-  private supersede(id: number, pending: Pending) {
-    this.pending.delete(id)
-    pending.settled = true
-    this.counts.droppedFrames++
-    pending.reject(new FloatDisplayError('显示编码帧已被最新帧取代', 'encode-superseded'))
+  private recordDepth() {
+    this.counts.maxQueueDepth = Math.max(this.counts.maxQueueDepth, this.lanes.size + this.queuedCount)
+  }
+
+  private send(lane: DisplayEncodeLane, pending: Pending) {
+    const { request } = pending
+    this.lanes.set(lane, { id: request.id, current: pending })
+    this.posted.set(request.id, lane)
+    try {
+      this.worker.postMessage(request, { transfer: [request.linear.buffer as ArrayBuffer] })
+      this.recordDepth()
+    } catch {
+      this.lanes.delete(lane)
+      this.posted.delete(request.id)
+      pending.reject(new FloatDisplayError('显示编码 Worker 不可用', 'encode-worker-unavailable'))
+    }
   }
 
   private receive(reply: DisplayEncodeReply) {
-    const pending = this.pending.get(reply.id)
-    if (!pending || pending.settled) return // superseded or stale reply: release the payload
-    this.pending.delete(reply.id)
-    pending.settled = true
+    const lane = this.posted.get(reply.id)
+    if (!lane) return
+    const flight = this.lanes.get(lane)
+    this.posted.delete(reply.id)
+    if (flight?.id !== reply.id) return
+    this.lanes.delete(lane)
+    if (flight.next) {
+      this.queuedCount--
+      this.send(lane, flight.next)
+    }
+    const pending = flight.current
+    if (!pending) return
     const half = reply.half
     if (!reply.failure && half) {
       this.counts.encodedFrames++
@@ -101,11 +118,27 @@ export class DisplayEncodeChannel {
 
   private fail(error: FloatDisplayError) {
     this.dead = error
-    for (const [id, pending] of this.pending) {
-      this.pending.delete(id)
-      pending.settled = true
-      pending.reject(error)
+    for (const { current, next } of this.lanes.values()) {
+      current?.reject(error)
+      next?.reject(error)
     }
+    this.lanes.clear()
+    this.posted.clear()
+    this.queuedCount = 0
+  }
+
+  releaseLane(lane: DisplayEncodeLane) {
+    const flight = this.lanes.get(lane)
+    if (!flight) return
+    const error = new FloatDisplayError('浮点显示设备已关闭', 'device-lost')
+    flight.current?.reject(error)
+    if (flight.next) {
+      this.queuedCount--
+      flight.next.reject(error)
+    }
+    // Keep the transport slot until its in-flight payload is returned.
+    flight.current = undefined
+    flight.next = undefined
   }
 
   counters(): DisplayEncodeCounters {

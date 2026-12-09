@@ -123,7 +123,7 @@ export class ColorPresenter {
     }
   }
   private prepare(width: number, height: number) {
-    if (this.lost) throw new FloatDisplayError('浮点显示设备已丢失', 'device-lost')
+    if (this.lost || this.disposed) throw new FloatDisplayError('浮点显示设备已关闭', 'device-lost')
     if (
       width > this.device.limits.maxTextureDimension2D ||
       height > this.device.limits.maxTextureDimension2D
@@ -232,6 +232,7 @@ export class ColorPresenter {
     this.prepare(width, height)
     this.canvas.dataset.workingSpace = settings.compositingSpace ?? 'srgb-linear'
     const half = await this.encodeHalf(linear, JSON.stringify(settings))
+    if (this.lost || this.disposed) throw new FloatDisplayError('浮点显示设备已关闭', 'device-lost')
     this.device.pushErrorScope('validation')
     this.device.queue.writeTexture(
       { texture: this.context.getCurrentTexture() },
@@ -299,6 +300,7 @@ export class ColorPresenter {
   dispose() {
     if (this.disposed) return
     this.disposed = true
+    this.shared.encode?.releaseLane(this.encodeLane)
     this.context.unconfigure()
     if (--this.shared.references === 0) {
       // The shared encode Worker terminates with the last presenter of the
