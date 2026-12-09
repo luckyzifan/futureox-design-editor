@@ -60,7 +60,7 @@ import { ResidentPresenter, type ResidentFrame } from './resident-presenter'
 import { RasterQueuePacer, RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
 import { gradientWindowSource } from './gradient-window-source'
 import { gradientPhaseFieldLayout, gradientPhaseSource } from './gradient-phase-field'
-import { isDisplayBudgetError } from './display-budget'
+import { displayTextureBudgetBytes, isDisplayBudgetError } from './display-budget'
 import byteSamplingShader from '../../../../../design-studio/crates/design-kernel/shaders/byte-sampling.wgsl?raw'
 import { areaShaderWgsl } from './area-shader'
 import { sampleOnlyAreaShaderWgsl } from './sample-only-area-shader'
@@ -317,10 +317,11 @@ export class WebGpuDriver implements Driver {
     return { ...counters, ...deviceDiagnosticFields(this), deviceCounterMask: counters?.deviceCounterMask ?? 0,
       displaySurfaceFallback: this.surfaceFallback }
   }
-  attachPresenter(canvas: OffscreenCanvas, report: (stats: Record<string, unknown>) => void, atomic=false) {
+  attachPresenter(canvas: OffscreenCanvas, report: (stats: Record<string, unknown>) => void, atomic=false, gpuDisplayBudgetMiB?: number) {
     if(this.presenter)this.presenter.attachCanvas(canvas,atomic)
     else this.presenter=new ResidentPresenter(this.presentationDevice||this.device, canvas, this.format, report,atomic,
-      this.presentationDevice ? undefined : completion=>this.observeResidentRasterCompletion(completion))
+      this.presentationDevice ? undefined : completion=>this.observeResidentRasterCompletion(completion),
+      displayTextureBudgetBytes(gpuDisplayBudgetMiB))
   }
   private observeResidentRasterCompletion(completion: Promise<void>) {
     // Snapshot the last fully validated raster before awaiting the compositor

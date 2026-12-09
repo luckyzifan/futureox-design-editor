@@ -155,6 +155,9 @@ export const renderExecutionPolicy = hostRenderPolicy(
   // Presentation-only 8-bit dither, pinned from the immutable host bridge. Any
   // value other than `true` (absent on web/older bridges) stays off.
   desktopHost?.renderPolicy?.displayDither === true,
+  // Host-owned presented-texture ledger admission. Absent keeps the kernel's
+  // historical 512 MiB display budget; it never gates exact output paths.
+  desktopHost?.renderPolicy?.gpuDisplayBudgetMiB,
 )
 export function backendPreference(): BackendPreference {
   // One product renderer. Legacy per-browser choices must not silently put a

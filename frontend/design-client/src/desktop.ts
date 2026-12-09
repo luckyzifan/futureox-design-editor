@@ -474,6 +474,9 @@ export interface DesktopBridge {
       colorDepth?: number
     }>
     gpuWorkingBudgetMiB?: number
+    /** Host-owned presented-texture ledger admission. Absent keeps the 512 MiB
+     * display default; it bounds interactive presentation caches only. */
+    gpuDisplayBudgetMiB?: number
   }>
   /** Launch budget for the first GPU program set of a canvas. Absent keeps the
    * ordinary preview silence bound. It is not part of the execution policy. */

@@ -64,7 +64,7 @@ import { handleQuerySessionEnd } from './session-end.mjs'
 import { planLegacyUserDataMigration, runLegacyUserDataMigration } from './legacy-user-data.mjs'
 import { renderCheckConfig, renderCheckHandler } from './render-check.mjs'
 import { WorkspaceRoots, workspaceRootError } from './workspace-roots.mjs'
-import { selectGpuWorkingBudgetMiB } from './gpu-working-budget.mjs'
+import { automaticGpuWorkingBudgetMiB, parseGpuWorkingBudgetMiB, selectGpuDisplayBudgetMiB } from './gpu-working-budget.mjs'
 import {
   applyWindowsShaderCacheFeatures,
   gpuPreferenceSwitches,
@@ -97,8 +97,13 @@ const terminalDiagnostics=createRenderDiagnostics({enabled:renderDiagnosticsEnab
 const smoke = process.argv.includes('--desktop-smoke')
 const cpuOnly = process.argv.includes('--core-cpu-only') || smoke
 if (smoke && process.platform === 'darwin') app.setActivationPolicy('accessory')
-const gpuWorkingBudgetMiB = selectGpuWorkingBudgetMiB(process.env.CORE_GPU_WORKING_BUDGET_MIB,
-  { platform: process.platform, arch: process.arch, ...STARTUP_MEMORY })
+// Explicit launch policy is parsed once at startup so an invalid value fails
+// closed before any window exists. Automatic admission is derived at window
+// creation, where the trusted primary-display probe is available.
+const gpuWorkingBudgetOverrideMiB = parseGpuWorkingBudgetMiB(process.env.CORE_GPU_WORKING_BUDGET_MIB)
+// Automatic admission is resolved at window creation (trusted display probe);
+// handlers registered earlier read it lazily through a thunk.
+let gpuWorkingBudgetMiB
 const guiTest = process.argv.includes('--desktop-gui-test')
 // Manual/native UI validation uses its own catalog/recovery without running
 // the scripted GUI test menu or touching a developer's regular profile.
@@ -803,7 +808,7 @@ const closeNativeRender = registerNativeRender(ipcMain, {
   cpuOnly,
   timeoutMs: nativeRenderTimeoutMs,
   gpuPreference,
-  gpuWorkingBudgetMiB,
+  gpuWorkingBudgetMiB: () => gpuWorkingBudgetMiB,
   pipelineCacheDir: path.join(app.getPath('userData'), 'gpu-pipeline-cache'),
   assertSender: (event) => assertSender(event, window),
 })
@@ -1558,6 +1563,15 @@ async function buildWindow() {
   const placement = fitWindowState(saved, screen.getAllDisplays(), screen.getPrimaryDisplay(), {
     layout, preferredWidth: windowLayoutWidths[layout],
   })
+  // Host-owned GPU admission. Only trusted host probes (memory sampled at
+  // startup, primary display size/scale) select the automatic tiers; a
+  // document or renderer request can never widen it. Undefined keeps the
+  // kernel's existing conservative defaults.
+  const primaryDisplay = screen.getPrimaryDisplay()
+  gpuWorkingBudgetMiB = gpuWorkingBudgetOverrideMiB ?? automaticGpuWorkingBudgetMiB({
+    platform: process.platform, arch: process.arch, ...STARTUP_MEMORY, display: primaryDisplay,
+  })
+  const gpuDisplayBudgetMiB = selectGpuDisplayBudgetMiB(gpuWorkingBudgetMiB, { platform: process.platform })
   permitClose = !!renderCheck; closePending = false; closeRequestId = undefined; dirty = !renderCheck; rendererReady = false
   const isolated = session.fromPartition('persist:forma-desktop')
   if (!sessionConfigured) {
@@ -1722,8 +1736,9 @@ async function buildWindow() {
         ...(cpuOnly ? ['--core-cpu-only'] : []),
         ...(hdrDisplay ? ['--desktop-hdr-display'] : []),
         ...(displayDither ? ['--desktop-display-dither'] : []),
-        ...displayCapabilityArguments(screen.getPrimaryDisplay()),
+        ...displayCapabilityArguments(primaryDisplay),
         ...(gpuWorkingBudgetMiB === undefined ? [] : [`--core-gpu-working-budget-mib=${gpuWorkingBudgetMiB}`]),
+        ...(gpuDisplayBudgetMiB === undefined ? [] : [`--core-gpu-display-budget-mib=${gpuDisplayBudgetMiB}`]),
         ...(gpuColdStartFallbackMs === undefined || cpuOnly ? [] : [`--core-gpu-cold-start-fallback-ms=${gpuColdStartFallbackMs}`]),
         ...(gpuColdStartReference && !cpuOnly ? ['--core-gpu-cold-start-reference'] : []),
         ...(gpuColdStartPrograms && !cpuOnly ? ['--core-gpu-cold-start-programs'] : []),

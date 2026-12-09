@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { workingSetBudget, usesNativeNavigationWorkingBudget } from './working-set-budget'
+import { DISPLAY_TEXTURE_BUDGET, displayTextureBudgetBytes } from './display-budget'
 import { GpuRenderer } from './renderer'
 import type { Driver, GpuScene } from './types'
 afterEach(() => vi.unstubAllEnvs())
@@ -29,6 +30,17 @@ test('the renderer receives a host budget without preallocating or changing othe
   const configured = new GpuRenderer(driver, true, true, undefined, false, false, 4096).memoryPolicy()
   expect(configured).toEqual({ ...baseline, workingBudgetBytes: 4_294_967_296 })
   expect(allocations).toBe(0)
+})
+
+test('presented-texture admission keeps 512 MiB unless the host supplies a bounded display budget', () => {
+  const MiB = 1024 * 1024
+  expect(DISPLAY_TEXTURE_BUDGET).toBe(512 * MiB)
+  expect(displayTextureBudgetBytes()).toBe(512 * MiB)
+  for (const configured of [256, 384, 512, 768, 1024, 2048])
+    expect(displayTextureBudgetBytes(configured)).toBe(configured * MiB)
+  expect(displayTextureBudgetBytes(1024)).toBe(1024 * MiB)
+  for (const invalid of [0, 255, 2049, -1, 512.5, NaN, Infinity, '512', null, true])
+    expect(() => displayTextureBudgetBytes(invalid)).toThrow('Invalid GPU display budget')
 })
 
 const nativeOutput = { driverName: 'webgpu', managed: true, hdr: false, readback: false, present: true }

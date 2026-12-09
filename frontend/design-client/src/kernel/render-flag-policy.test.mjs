@@ -71,6 +71,7 @@ test('exact render invariants hold across policy, preview ratio, tent-radius cou
   assert.doesNotThrow(() => assertExactRenderInvariantDefaults())
   assert.equal(RENDER_INVARIANT_BOUNDS.maxPreviewScaleRatio, 2)
   assert.deepEqual(RENDER_INVARIANT_BOUNDS.gpuWorkingBudgetMiB, { min: 256, max: 4096 })
+  assert.deepEqual(RENDER_INVARIANT_BOUNDS.gpuDisplayBudgetMiB, { min: 256, max: 2048 })
   const tilePreviewSource = readFileSync(path.join(SRC_ROOT, 'kernel/tile-preview.ts'), 'utf8')
   assert.match(tilePreviewSource, /\bexport const MAX_PREVIEW_SCALE_RATIO\s*=\s*2\b/)
 })

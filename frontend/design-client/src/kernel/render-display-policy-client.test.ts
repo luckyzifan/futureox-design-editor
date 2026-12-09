@@ -19,14 +19,17 @@ for (const host of ['web', 'electron']) for (const flag of [undefined, '0', 'tru
   })
 
 test('Electron launch GPU budget is copied once without consulting document or preferences', async () => {
-  const host = { version: 1, renderPolicy: { cpuOnly: false, gpuWorkingBudgetMiB: 4096 } }
+  const host = { version: 1, renderPolicy: { cpuOnly: false, gpuWorkingBudgetMiB: 4096, gpuDisplayBudgetMiB: 1024 } }
   vi.stubGlobal('window', { coreDesktop: host })
   vi.stubGlobal('navigator', {})
   vi.stubGlobal('localStorage', { getItem: () => null })
   const { renderExecutionPolicy } = await import('./client')
   expect(renderExecutionPolicy.gpuWorkingBudgetMiB).toBe(4096)
+  expect(renderExecutionPolicy.gpuDisplayBudgetMiB).toBe(1024)
   host.renderPolicy.gpuWorkingBudgetMiB = 256
+  host.renderPolicy.gpuDisplayBudgetMiB = 256
   expect(renderExecutionPolicy.gpuWorkingBudgetMiB).toBe(4096)
+  expect(renderExecutionPolicy.gpuDisplayBudgetMiB).toBe(1024)
   expect(Object.isFrozen(renderExecutionPolicy)).toBe(true)
 })
 

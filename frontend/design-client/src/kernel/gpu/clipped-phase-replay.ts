@@ -1,6 +1,6 @@
 import type { DesignDocument, Matrix } from '../../model'
 import { isolatedSrgbBoard } from '../page-translation'
-import { DISPLAY_TEXTURE_BUDGET } from './display-budget'
+import { DISPLAY_TEXTURE_BUDGET, displayTextureBudgetBytes } from './display-budget'
 import type { Driver, GpuScene, Rect } from './types'
 
 type Point = { x: number; y: number }
@@ -35,10 +35,13 @@ export class ClippedPhaseReplay {
     private readonly output: Rect, private readonly view: GpuScene['view'],
     private readonly stationary: readonly Rect[],
     private readonly viewport: { width: number; height: number; x: number; y: number; zoom: number; dpr: number },
+    private readonly displayBudgetBytes = DISPLAY_TEXTURE_BUDGET,
   ) {}
 
   static create(device: Driver, scene: GpuScene, document: DesignDocument, pageId: string, id: string,
-    viewport: ClippedPhaseReplay['viewport'], signal: AbortSignal) {
+    viewport: ClippedPhaseReplay['viewport'], signal: AbortSignal, gpuDisplayBudgetMiB?: number) {
+    // Fail closed on an invalid trusted-host display budget before any capture.
+    const displayBudgetBytes = displayTextureBudgetBytes(gpuDisplayBudgetMiB)
     const output = scene.output
     if (!device.saveClippedBackground || !device.saveClippedRegion || !device.copyClippedPose || !device.releasePresented ||
         device.hdr || device.displayMath || scene.colorManagement || scene.gestureSoftEffects || scene.linearRetainedCapture ||
@@ -68,7 +71,7 @@ export class ClippedPhaseReplay {
     if ([node.width,node.height,...stationary.flatMap(r=>Object.values(r))]
         .some(v=>!Number.isSafeInteger(v) || Math.abs(v)>1_000_000)) return
     const result = new ClippedPhaseReplay(device as Device, id, node.width, node.height,
-      { ...output }, { ...scene.view }, stationary, { ...viewport })
+      { ...output }, { ...scene.view }, stationary, { ...viewport }, displayBudgetBytes)
     result.bindSession(signal)
     return result
   }
@@ -172,7 +175,7 @@ export class ClippedPhaseReplay {
       this.bytes = w * h * 4
     }
     const bytes = pose.captured.w * pose.captured.h * 4
-    while (this.anchors.length && (this.anchors.length >= 25 || this.bytes + bytes > DISPLAY_TEXTURE_BUDGET / 2)) {
+    while (this.anchors.length && (this.anchors.length >= 25 || this.bytes + bytes > this.displayBudgetBytes / 2)) {
       const oldest = this.anchors.shift()!
       this.bytes -= oldest.bytes
       this.device.releasePresented([oldest.id])

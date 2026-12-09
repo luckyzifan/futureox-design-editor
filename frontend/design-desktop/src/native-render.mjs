@@ -92,10 +92,13 @@ export class NativeRenderProcess {
       this.shm = this.slotTransport.createFrameSlot()
       args.push('--frame-shm', this.shm.path)
     }
+    const workingBudgetMiB = typeof this.gpuWorkingBudgetMiB === 'function'
+      ? this.gpuWorkingBudgetMiB()
+      : this.gpuWorkingBudgetMiB
     const fontFallbacks = platformFontFallbackSpec({ platform: this.platform })
     const hostPolicyEnv = {
       ...(this.gpuPreference ? { CORE_GPU_PREFERENCE: this.gpuPreference } : {}),
-      ...(this.gpuWorkingBudgetMiB !== undefined ? { CORE_GPU_WORKING_BUDGET_MIB: String(this.gpuWorkingBudgetMiB) } : {}),
+      ...(workingBudgetMiB === undefined ? {} : { CORE_GPU_WORKING_BUDGET_MIB: String(workingBudgetMiB) }),
       ...(this.pipelineCacheDir ? { FUTUREOX_PIPELINE_CACHE_DIR: this.pipelineCacheDir } : {}),
     }
     const hasHostPolicyEnv = Object.keys(hostPolicyEnv).length > 0

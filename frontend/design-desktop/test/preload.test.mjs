@@ -392,6 +392,30 @@ test('malformed or duplicate host GPU budget arguments reject before exposing a 
   assert.throws(() => load(['--core-gpu-working-budget-mib=256', '--core-gpu-working-budget-mib=4096']), /must occur once/)
 })
 
+test('GPU display budget is an optional immutable launch argument, separate from the working budget', () => {
+  assert.equal(Object.hasOwn(load().api.renderPolicy, 'gpuDisplayBudgetMiB'), false)
+  for (const value of [256, 512, 1024, 2048]) {
+    const argv = [`--core-gpu-display-budget-mib=${value}`]
+    const { api } = load(argv)
+    assert.equal(api.renderPolicy.gpuDisplayBudgetMiB, value)
+    assert.equal(Object.hasOwn(api.renderPolicy, 'gpuWorkingBudgetMiB'), false)
+    assert.equal(Object.isFrozen(api.renderPolicy), true)
+    argv[0] = '--core-gpu-display-budget-mib=512'
+    assert.equal(api.renderPolicy.gpuDisplayBudgetMiB, value)
+    assert.throws(() => { api.renderPolicy.gpuDisplayBudgetMiB = 512 }, TypeError)
+  }
+  const combined = load(['--core-gpu-working-budget-mib=4096', '--core-gpu-display-budget-mib=1024']).api.renderPolicy
+  assert.equal(combined.gpuWorkingBudgetMiB, 4096)
+  assert.equal(combined.gpuDisplayBudgetMiB, 1024)
+})
+
+test('malformed or duplicate host display budget arguments reject before exposing a bridge', () => {
+  for (const value of ['', 'auto', '256 ', '512\n', '0512', '+512', '-512', '512.0', '1e3', '0x200', '255', '2049', 'Infinity'])
+    assert.throws(() => load([`--core-gpu-display-budget-mib=${value}`]), /core-gpu-display-budget-mib.*256.*2048/)
+  assert.throws(() => load(['--core-gpu-display-budget-mib']), /core-gpu-display-budget-mib.*256.*2048/)
+  assert.throws(() => load(['--core-gpu-display-budget-mib=256', '--core-gpu-display-budget-mib=512']), /must occur once/)
+})
+
 
 test('workspace, font and clipboard APIs are frozen fixed-method bridges', async () => {
   const { api, calls } = load()

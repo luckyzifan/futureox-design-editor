@@ -436,7 +436,33 @@ test('host forwards only the primary display capability Electron actually report
 test('host forwards the automatic ceiling for a Mac with sufficient unified memory', async () => {
   const state = await host({ gpuWorkingBudget: 'auto', gpuStartupMemory: { total: 16 * 1024 ** 3, available: 4 * 1024 ** 3 } })
   try {
-    assert.ok(state.window.options.webPreferences.additionalArguments.includes('--core-gpu-working-budget-mib=2048'))
+    const arguments_ = state.window.options.webPreferences.additionalArguments
+    assert.ok(arguments_.includes('--core-gpu-working-budget-mib=2048'))
+    // macOS keeps its existing display default: no derived display argument.
+    assert.equal(arguments_.some(value => value.startsWith('--core-gpu-display-budget-mib')), false)
+  } finally { await state.dispose() }
+})
+
+test('host derives conservative Windows working and display budgets from memory and display pixels', async () => {
+  const state = await host({
+    platform: 'win32', gpuWorkingBudget: 'auto',
+    gpuStartupMemory: { total: 32 * 1024 ** 3, available: 16 * 1024 ** 3 },
+    displays: [{ id: 1, size: { width: 1920, height: 1080 }, scaleFactor: 2,
+      workArea: { x: 0, y: 0, width: 1920, height: 1040 } }],
+  })
+  try {
+    const arguments_ = state.window.options.webPreferences.additionalArguments
+    assert.ok(arguments_.includes('--core-gpu-working-budget-mib=2048'))
+    assert.ok(arguments_.includes('--core-gpu-display-budget-mib=1024'))
+  } finally { await state.dispose() }
+})
+
+test('Windows keeps the kernel GPU defaults when the host cannot probe the display', async () => {
+  const state = await host({ platform: 'win32', gpuStartupMemory: { total: 16 * 1024 ** 3, available: 8 * 1024 ** 3 } })
+  try {
+    const arguments_ = state.window.options.webPreferences.additionalArguments
+    assert.equal(arguments_.some(value => value.startsWith('--core-gpu-working-budget-mib')), false)
+    assert.equal(arguments_.some(value => value.startsWith('--core-gpu-display-budget-mib')), false)
   } finally { await state.dispose() }
 })
 

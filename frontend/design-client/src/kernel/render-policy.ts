@@ -12,6 +12,9 @@
  */
 export type RenderPolicy = Readonly<{ cpuOnly: boolean; hdrCompositing: boolean; imageMips: boolean; imageAtlas: boolean;
   desktopFullMath: boolean; desktopDisplay: boolean; gpuWorkingBudgetMiB?: number
+  /** Host-owned presented-texture ledger admission for interactive display.
+   * It never gates exact exports or readbacks. Absent keeps 512 MiB. */
+  gpuDisplayBudgetMiB?: number
   /** Host launch bit for 8-bit display dithering. Presentation only: the WebGL
    * compositor confines it to the final canvas present, so exports and readbacks
    * stay byte-identical. Absent means the historical no-dither behavior. */
@@ -20,6 +23,11 @@ export type RenderPolicy = Readonly<{ cpuOnly: boolean; hdrCompositing: boolean;
  * query. Never derive it from documents or individual render requests. */
 export function validGpuWorkingBudgetMiB(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 256 && value <= 4096
+}
+/** Host-only display-payload admission. It bounds resident presentation caches
+ * and clipped replay; exact output paths keep their own device limits. */
+export function validGpuDisplayBudgetMiB(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 256 && value <= 2048
 }
 export type RenderBackend = 'auto' | 'webgpu' | 'webgl2' | 'cpu'
 export type DisplayRenderRequest = {
@@ -99,11 +107,15 @@ export function prefersNativeBackend(preference: unknown): preference is NativeB
 }
 
 export function createRenderPolicy(cpuOnly: boolean, hdrCompositing = false, imageMips = false, imageAtlas = false,
-  desktopFullMath = false, desktopDisplay = false, gpuWorkingBudgetMiB?: number, displayDither = false): RenderPolicy {
+  desktopFullMath = false, desktopDisplay = false, gpuWorkingBudgetMiB?: number, displayDither = false,
+  gpuDisplayBudgetMiB?: number): RenderPolicy {
   if (gpuWorkingBudgetMiB !== undefined && !validGpuWorkingBudgetMiB(gpuWorkingBudgetMiB))
     throw Error('Invalid GPU working budget; expected an integer from 256 to 4096 MiB')
+  if (gpuDisplayBudgetMiB !== undefined && !validGpuDisplayBudgetMiB(gpuDisplayBudgetMiB))
+    throw Error('Invalid GPU display budget; expected an integer from 256 to 2048 MiB')
   return Object.freeze({ cpuOnly, hdrCompositing, imageMips, imageAtlas, desktopFullMath, desktopDisplay,
     ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),
+    ...(gpuDisplayBudgetMiB === undefined ? {} : { gpuDisplayBudgetMiB }),
     ...(displayDither ? { displayDither: true } : {}) })
 }
 
@@ -118,13 +130,14 @@ export function hostRenderPolicy(
   desktopDisplay = false,
   gpuWorkingBudgetMiB?: number,
   displayDither = false,
+  gpuDisplayBudgetMiB?: number,
 ): RenderPolicy {
   // Desktop continues to require complete effects/correlated coverage. Its
   // optional screen-density/arithmetic capability is a separate launch bit;
   // it must not inherit the browser's effect-skipping policy.
   return createRenderPolicy(desktopPresent && cpuOnly !== false, hdrCompositing, imageMips, imageAtlas, desktopPresent,
     desktopPresent && desktopDisplay, desktopPresent ? gpuWorkingBudgetMiB : undefined,
-    desktopPresent && displayDither === true)
+    desktopPresent && displayDither === true, desktopPresent ? gpuDisplayBudgetMiB : undefined)
 }
 
 export function effectiveBackend(
@@ -191,12 +204,17 @@ export function pinRenderPolicy(current: RenderPolicy | undefined, incoming: unk
   if (budgetRaw !== undefined && !validGpuWorkingBudgetMiB(budgetRaw))
     throw Error('Invalid GPU working budget in render execution policy')
   const gpuWorkingBudgetMiB = budgetRaw as number | undefined
+  const displayBudgetRaw = (incoming as { gpuDisplayBudgetMiB?: unknown }).gpuDisplayBudgetMiB
+  if (displayBudgetRaw !== undefined && !validGpuDisplayBudgetMiB(displayBudgetRaw))
+    throw Error('Invalid GPU display budget in render execution policy')
+  const gpuDisplayBudgetMiB = displayBudgetRaw as number | undefined
   const displayDither = (incoming as { displayDither?: unknown }).displayDither === true
   if (current && (current.cpuOnly !== cpuOnly || current.hdrCompositing !== hdrCompositing ||
       current.imageMips !== imageMips || current.imageAtlas !== imageAtlas || current.desktopFullMath !== desktopFullMath ||
       current.desktopDisplay !== desktopDisplay || current.gpuWorkingBudgetMiB !== gpuWorkingBudgetMiB ||
+      current.gpuDisplayBudgetMiB !== gpuDisplayBudgetMiB ||
       (current.displayDither === true) !== displayDither))
     throw new Error('Render execution policy cannot change within a worker')
   return current ?? createRenderPolicy(cpuOnly, hdrCompositing, imageMips, imageAtlas, desktopFullMath, desktopDisplay,
-    gpuWorkingBudgetMiB, displayDither)
+    gpuWorkingBudgetMiB, displayDither, gpuDisplayBudgetMiB)
 }

@@ -381,7 +381,7 @@ function prepareDisplay(capture = true) {
   if (displayCanvas) {
     const driver = gpu.driver
     const previous = displayAttachment
-    driver.attachPresenter?.(displayCanvas, reportDisplay, atomicDisplay)
+    driver.attachPresenter?.(displayCanvas, reportDisplay, atomicDisplay, executionPolicy?.gpuDisplayBudgetMiB)
     if (!driver.attachPresenter) displayAttachment = undefined
     else if (previous?.driver !== driver || previous.canvas !== displayCanvas) {
       displayAttachment = { driver, canvas: displayCanvas }
@@ -1288,7 +1288,8 @@ terminalMaySupersede ||= fullNativePose || viewportPatch || clippedTranslation
           const frame = displayFrame
           session.phasePixels = takeClippedPhases(session, gpu.driver, ids[0]) ??
             ClippedPhaseReplay.create(gpu.driver, session.scene, session.baseDocument, session.pageId, ids[0],
-              { ...frame.view, width: frame.width, height: frame.height, dpr: frame.dpr }, session.controller.signal)
+              { ...frame.view, width: frame.width, height: frame.height, dpr: frame.dpr }, session.controller.signal,
+              executionPolicy?.gpuDisplayBudgetMiB)
           // Only a completed native render below owns both a texture and
           // the matching authored transform. A startup slot has no per-pose receipt.
         }

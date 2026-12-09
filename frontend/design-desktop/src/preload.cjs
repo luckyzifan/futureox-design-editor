@@ -13,6 +13,18 @@ if (gpuBudgetArguments.length) {
   gpuWorkingBudgetMiB = Number(raw)
   if (!Number.isSafeInteger(gpuWorkingBudgetMiB) || String(gpuWorkingBudgetMiB) !== raw || gpuWorkingBudgetMiB < 256 || gpuWorkingBudgetMiB > 4096) throw invalid()
 }
+// Presented-texture ledger admission. Same strict argument shape as the
+// working budget; absent keeps the renderer's existing 512 MiB default.
+const gpuDisplayBudgetPrefix = '--core-gpu-display-budget-mib='
+const gpuDisplayBudgetArguments = process.argv.filter(value => value === '--core-gpu-display-budget-mib' || value.startsWith(gpuDisplayBudgetPrefix))
+let gpuDisplayBudgetMiB
+if (gpuDisplayBudgetArguments.length) {
+  const raw = gpuDisplayBudgetArguments[0].slice(gpuDisplayBudgetPrefix.length)
+  const invalid = () => new TypeError('--core-gpu-display-budget-mib must occur once with a decimal integer from 256 to 2048 MiB')
+  if (gpuDisplayBudgetArguments.length !== 1 || !/^[1-9][0-9]*$/.test(raw)) throw invalid()
+  gpuDisplayBudgetMiB = Number(raw)
+  if (!Number.isSafeInteger(gpuDisplayBudgetMiB) || String(gpuDisplayBudgetMiB) !== raw || gpuDisplayBudgetMiB < 256 || gpuDisplayBudgetMiB > 2048) throw invalid()
+}
 // Same canonical numeric argument and launch bounds as the host's pure parser.
 const gpuColdStartPrefix = '--core-gpu-cold-start-fallback-ms='
 const gpuColdStartArguments = process.argv.filter(value => value.startsWith(gpuColdStartPrefix))
@@ -286,6 +298,7 @@ contextBridge.exposeInMainWorld(
       ...(displayDither ? { displayDither: true } : {}),
       ...(Object.keys(displayCapability).length ? { display: displayCapability } : {}),
       ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),
+      ...(gpuDisplayBudgetMiB === undefined ? {} : { gpuDisplayBudgetMiB }),
     }),
     // Launch budget, not an execution policy: it only bounds how long the
     // first canvas waits for GPU programs before exact CPU presentation.

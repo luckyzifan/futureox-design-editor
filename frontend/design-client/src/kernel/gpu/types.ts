@@ -374,7 +374,7 @@ export interface Driver {
   readonly rasterUniformSliceReady?: boolean
   captureDisplay?: boolean
   retainedSampleCapture?(): boolean
-  attachPresenter?(canvas: OffscreenCanvas, report: (stats: Record<string, unknown>) => void, atomic?:boolean): void
+  attachPresenter?(canvas: OffscreenCanvas, report: (stats: Record<string, unknown>) => void, atomic?:boolean, gpuDisplayBudgetMiB?: number): void
   acceptPresentation?(token:number,accepted?:boolean):void
   hasDeferredPosePresentation?(slot:number):boolean
   cancelQueuedPoseRepaint?(frame: import('./resident-presenter').ResidentFrame, slot:number, owner:string|undefined, sequence:number):void
