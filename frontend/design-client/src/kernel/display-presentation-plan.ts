@@ -1,9 +1,9 @@
 /** Host-owned display presentation plan. The desktop host reports a zero-content
- * capability snapshot (color space and advisory bit depths); this module turns
- * that snapshot plus the pinned HDR launch bit into the transport the display
- * surfaces may use. Nothing here is derived from a document or a render
- * request, and everything is pure so the decisions can be unit tested without a
- * GPU.
+ * capability snapshot (color space, advisory bit depths, and the Windows
+ * probe's HDR/SDR-white/ICC observations); this module turns that snapshot plus
+ * the pinned HDR launch bit into the transport the display surfaces may use.
+ * Nothing here is derived from a document or a render request, and everything
+ * is pure so the decisions can be unit tested without a GPU.
  *
  * Two facts bound what a plan may claim:
  *   1. Chromium's WebGPU canvas storage is `bgra8unorm`/`rgba8unorm` or
