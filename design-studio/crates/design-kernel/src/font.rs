@@ -383,15 +383,128 @@ struct LocalFonts {
     /// The list is platform-independent so the WASM renderer can consume the
     /// same host-resolved faces through `install_local_fonts_json`.
     platform_fallbacks: Vec<String>,
+    /// `platform_fallbacks` grouped by the installed face's own family name,
+    /// in host priority order. Each group holds `(OS/2 weight, face id)`
+    /// ordered by weight so shaping can pick the real Regular/Bold face for
+    /// the requested weight instead of smearing one static face. Derived from
+    /// `faces` + `platform_fallbacks`; rebuilt whenever either changes.
+    platform_families: Vec<PlatformFamily>,
     total_bytes: usize,
     /// Separate byte accounting for host-installed platform fallback faces so
     /// large OS fallback sets (~60 MiB on Windows) never starve document fonts.
     platform_bytes: usize,
 }
 
+/// One host platform fallback family: the compacted family name its member
+/// faces share plus the members ordered by weight and id.
+#[derive(Clone, Default)]
+struct PlatformFamily {
+    key: String,
+    faces: Vec<(u16, String)>,
+}
+
+impl LocalFonts {
+    /// Weight of one installed face, parsed from its OS/2 table. `None` when
+    /// the face cannot be opened (then it simply stays out of family groups).
+    fn face_weight(&self, id: &str) -> Option<u16> {
+        let data = self.faces.get(id)?;
+        ttf_parser::Face::parse(&data.bytes, data.index)
+            .ok()
+            .map(|face| face.weight().to_number())
+    }
+
+    fn register_platform_family_face(&mut self, id: &str) {
+        let Some(data) = self.faces.get(id) else { return };
+        let key = ttf_parser::Face::parse(&data.bytes, data.index)
+            .ok()
+            .and_then(|face| {
+                face_name_value(
+                    &face,
+                    &[ttf_parser::name_id::TYPOGRAPHIC_FAMILY, ttf_parser::name_id::FAMILY],
+                )
+            })
+            .map(|name| compact_font_name(&name))
+            .filter(|key| !key.is_empty())
+            .unwrap_or_else(|| id.to_owned());
+        let weight = self.face_weight(id).unwrap_or(400);
+        match self.platform_families.iter_mut().find(|family| family.key == key) {
+            Some(family) => {
+                if !family.faces.iter().any(|(_, face)| face == id) {
+                    family.faces.push((weight, id.to_owned()));
+                    family.faces.sort();
+                }
+            }
+            None => self.platform_families.push(PlatformFamily {
+                key,
+                faces: vec![(weight, id.to_owned())],
+            }),
+        }
+    }
+
+    /// Rebuild the family groups from the installed platform faces. Used when
+    /// a face set is carried across documents (the groups are derived state
+    /// and never part of a transfer payload).
+    fn rebuild_platform_families(&mut self) {
+        self.platform_families.clear();
+        let ids = self.platform_fallbacks.clone();
+        for id in ids {
+            self.register_platform_family_face(&id);
+        }
+    }
+
+    /// Whether `name` already resolved to a face whose family has a real bold
+    /// sibling (weight at least 100 above the resolved face). Families without
+    /// a bold face keep the synthetic-bold fallback.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn platform_family_has_bold(&self, name: &str) -> bool {
+        let Some(id) = self.names.get(&compact_font_name(name)).map(String::as_str) else {
+            return false;
+        };
+        let Some(family) = self
+            .platform_families
+            .iter()
+            .find(|family| family.faces.iter().any(|(_, face)| face == id))
+        else {
+            return false;
+        };
+        let primary = family
+            .faces
+            .iter()
+            .find(|(_, face)| face == id)
+            .map(|(weight, _)| *weight)
+            .unwrap_or(0);
+        family
+            .faces
+            .iter()
+            .any(|(weight, _)| *weight >= 600 && *weight >= primary.saturating_add(100))
+    }
+
+    /// Weight of the face a family name already resolved to.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn platform_family_primary_weight(&self, name: &str) -> Option<u16> {
+        let id = self.names.get(&compact_font_name(name))?;
+        self.face_weight(id)
+    }
+}
+
 fn host_font_id(digest: [u8; 32], index: u32) -> String {
     let hex = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     format!("{HOST_FONT_ID_PREFIX}{hex}-{index}")
+}
+
+/// Hex SHA-256 carried by a shared host font payload entry. Exactly 64 hex
+/// digits, nothing else.
+fn parse_hex_digest(value: &str) -> Option<[u8; 32]> {
+    if value.len() != 64 {
+        return None;
+    }
+    let mut digest = [0u8; 32];
+    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+        let high = (pair[0] as char).to_digit(16)?;
+        let low = (pair[1] as char).to_digit(16)?;
+        digest[index] = (high * 16 + low) as u8;
+    }
+    Some(digest)
 }
 
 fn compact_font_name(value: &str) -> String {
@@ -654,6 +767,44 @@ fn source_face_rank(face: &ttf_parser::Face<'_>, wanted: &str) -> Option<u8> {
     face_name_keys(face).contains(wanted).then_some(4)
 }
 
+/// One candidate face during host-directory installation, with the identity
+/// needed to pick a real Regular and a real Bold face per family.
+#[cfg(not(target_arch = "wasm32"))]
+struct SourceFaceChoice {
+    rank: u8,
+    italic: bool,
+    weight: u16,
+    path: std::path::PathBuf,
+    index: u32,
+    keys: BTreeSet<String>,
+}
+
+/// Candidate ordering inside one slot. The exact PostScript/style rank always
+/// wins. Platform fallback slots additionally prefer upright faces and the
+/// weight nearest the slot target (400 for Regular, 700 for Bold); document
+/// source fonts keep the historical rank-then-path order.
+#[cfg(not(target_arch = "wasm32"))]
+fn source_choice_preferred(
+    platform: bool,
+    target_weight: u16,
+    candidate: &SourceFaceChoice,
+    current: &SourceFaceChoice,
+) -> bool {
+    if candidate.rank != current.rank {
+        return candidate.rank < current.rank;
+    }
+    if platform {
+        if candidate.italic != current.italic {
+            return !candidate.italic;
+        }
+        let distance = |choice: &SourceFaceChoice| choice.weight.abs_diff(target_weight);
+        if distance(candidate) != distance(current) {
+            return distance(candidate) < distance(current);
+        }
+    }
+    (&candidate.path, candidate.index) < (&current.path, current.index)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 struct SketchSourceNames {
     #[serde(default)]
@@ -726,6 +877,9 @@ struct LocalFontInput {
     family: String,
     #[serde(default)]
     postscript: Option<String>,
+    /// Base64 font file bytes. Empty when [`Self::share_digest`] points at a
+    /// file carried by an earlier entry of the same payload.
+    #[serde(default)]
     data: String,
     #[serde(default)]
     index: u32,
@@ -735,6 +889,10 @@ struct LocalFontInput {
     /// The entry joins the general shaping fallback chain in payload order.
     #[serde(default)]
     platform_fallback: bool,
+    /// Hex SHA-256 of a file an earlier entry already carried (TTC siblings
+    /// travel once). The installer reuses the resident face bytes.
+    #[serde(default)]
+    share_digest: Option<String>,
 }
 #[cfg(windows)]
 #[derive(serde::Deserialize)]
@@ -756,13 +914,25 @@ const SKETCH_UI_TEXT_ID: &str = "\0sketch-ui-han-text";
 const SKETCH_UI_DISPLAY_ID: &str = "\0sketch-ui-han-display";
 const HOST_FONT_ID_PREFIX: &str = "\0host:";
 const MAX_HOST_FONT_BYTES: usize = 20 * 1024 * 1024;
+/// Document-scoped host faces (`load_local_fonts`, `install_local_font`).
 const MAX_HOST_FONTS: usize = 16;
 const MAX_HOST_FONT_TOTAL_BYTES: usize = 64 * 1024 * 1024;
-const MAX_PLATFORM_FAMILIES: usize = 8;
-/// One-shot transfer budget for host platform fallback faces. It matches the
-/// resident host-font budget, so a WASM lane receives exactly the face set the
-/// native lane installed and its install cannot exceed the wasm budget.
-const MAX_PLATFORM_PAYLOAD_BYTES: usize = MAX_HOST_FONT_TOTAL_BYTES;
+/// Session platform fallback faces: at most two (Regular + Bold) per family
+/// for the host's script-ordered family list. Kept separate from
+/// [`MAX_HOST_FONTS`] so Windows fallback coverage never consumes the
+/// document-scoped host font allowance.
+const MAX_PLATFORM_FONTS: usize = 32;
+/// Trusted host family limit for one platform fallback spec.
+#[cfg(windows)]
+const MAX_PLATFORM_FAMILIES: usize = 16;
+/// Budget for host platform fallback faces, counted once per unique font
+/// file (TTC siblings and shared payload entries reuse the resident bytes).
+/// Windows script coverage installs up to two faces for ~15 families; the
+/// unique files are ~85 MiB, so 92 MiB covers a full Regular+Bold set while
+/// its base64 transfer (~123 MiB) stays inside the preparation frame's
+/// 128 MiB binary bound. The same bound applies to the resident set and to
+/// the one-shot WASM transfer so both lanes carry the identical face set.
+const MAX_PLATFORM_PAYLOAD_BYTES: usize = 92 * 1024 * 1024;
 
 /// Outcome of one bounded platform fallback transfer to the WASM renderer.
 pub(crate) struct PlatformFontPayload {
@@ -2226,8 +2396,17 @@ impl Fonts {
     pub fn install_local_fonts_json(&mut self, json: &str) -> Result<usize, String> {
         let inputs: Vec<LocalFontInput> =
             serde_json::from_str(json).map_err(|_| "Invalid local font payload")?;
-        if inputs.len() > MAX_HOST_FONTS {
-            return Err(format!("At most {MAX_HOST_FONTS} host fonts are supported"));
+        if inputs.len() > MAX_HOST_FONTS + MAX_PLATFORM_FONTS {
+            return Err(format!(
+                "At most {} host fonts are supported",
+                MAX_HOST_FONTS + MAX_PLATFORM_FONTS
+            ));
+        }
+        // A face whose file an earlier payload entry carried shares the
+        // resident bytes instead of a second base64 copy.
+        enum Prepared {
+            Full { bytes: Arc<Vec<u8>>, index: u32 },
+            Shared { digest: [u8; 32], index: u32 },
         }
         let mut prepared = Vec::with_capacity(inputs.len());
         for input in inputs {
@@ -2237,25 +2416,36 @@ impl Fonts {
             {
                 return Err("Invalid host font identity".into());
             }
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(input.data.as_bytes())
-                .map_err(|_| "Invalid host font base64")?;
-            if bytes.len() > MAX_HOST_FONT_BYTES {
-                return Err("Host font file exceeds 20 MiB".into());
-            }
-            let face = ttf_parser::Face::parse(&bytes, input.index)
-                .map_err(|_| format!("Font face {} missing from host font", input.index))?;
-            let mut keys = face_name_keys(&face);
+            // Host-supplied identity keys apply to shared entries too; their
+            // name table is only reachable through the resident face.
+            let mut host_keys = BTreeSet::new();
             for name in std::iter::once(input.family.as_str()).chain(input.postscript.as_deref()) {
                 let key = compact_font_name(name);
                 if !key.is_empty() {
-                    keys.insert(key);
+                    host_keys.insert(key);
                 }
             }
+            let source = if let Some(share) = input.share_digest.as_deref() {
+                if !input.data.is_empty() {
+                    return Err("Ambiguous host font payload".into());
+                }
+                let digest = parse_hex_digest(share).ok_or("Invalid shared font digest")?;
+                Prepared::Shared { digest, index: input.index }
+            } else {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(input.data.as_bytes())
+                    .map_err(|_| "Invalid host font base64")?;
+                if bytes.len() > MAX_HOST_FONT_BYTES {
+                    return Err("Host font file exceeds 20 MiB".into());
+                }
+                let face = ttf_parser::Face::parse(&bytes, input.index)
+                    .map_err(|_| format!("Font face {} missing from host font", input.index))?;
+                host_keys.extend(face_name_keys(&face));
+                Prepared::Full { bytes: Arc::new(bytes), index: input.index }
+            };
             prepared.push((
-                Arc::new(bytes),
-                input.index,
-                keys,
+                source,
+                host_keys,
                 input.sketch_system_fallback,
                 input.platform_fallback,
             ));
@@ -2272,7 +2462,25 @@ impl Fonts {
             return Ok(self.local.faces.len());
         }
         self.local_source_fonts = true;
-        for (bytes, index, keys, system_fallback, platform_fallback) in prepared {
+        for (source, keys, system_fallback, platform_fallback) in prepared {
+            let (bytes, index) = match source {
+                Prepared::Full { bytes, index } => (bytes, index),
+                Prepared::Shared { digest, index } => {
+                    let Some(face) = self
+                        .local
+                        .faces
+                        .values()
+                        .find(|face| face.digest == digest)
+                        .map(|face| Arc::clone(&face.bytes))
+                    else {
+                        self.local = previous;
+                        self.local_source_fonts = previous_source;
+                        self.refresh_resources_stamp();
+                        return Err("Shared host font bytes are unavailable".into());
+                    };
+                    (face, index)
+                }
+            };
             let installed = if system_fallback {
                 self.install_sketch_system_fallback_face(bytes, index)
             } else if platform_fallback {
@@ -2304,7 +2512,7 @@ impl Fonts {
         let digest: [u8; 32] = Sha256::digest(bytes.as_slice()).into();
         let id = host_font_id(digest, index);
         if !self.local.faces.contains_key(&id) {
-            if self.local.faces.len() >= MAX_HOST_FONTS {
+            if self.document_face_count() >= MAX_HOST_FONTS {
                 return Err(format!("At most {MAX_HOST_FONTS} host fonts are supported"));
             }
             let total = self
@@ -2400,22 +2608,36 @@ impl Fonts {
         let digest: [u8; 32] = Sha256::digest(bytes.as_slice()).into();
         let id = host_font_id(digest, index);
         if !self.local.faces.contains_key(&id) {
-            // Platform fallbacks have their own payload budget and at most eight
-            // declared families; they must not consume the document-font slots.
-            if self.local.platform_fallbacks.len() >= MAX_PLATFORM_FAMILIES {
+            // Platform fallbacks have their own face and payload budget and
+            // must not consume the document-font slots.
+            if self.local.platform_fallbacks.len() >= MAX_PLATFORM_FONTS {
                 return Err(format!(
-                    "At most {MAX_PLATFORM_FAMILIES} platform fallback families are supported"
+                    "At most {MAX_PLATFORM_FONTS} platform fallback fonts are supported"
                 ));
             }
-            let platform_total = self
+            // Sibling faces of one file (TTC Regular+Bold, shared payload
+            // entries) reuse the resident allocation and are charged once.
+            let resident = self
                 .local
-                .platform_bytes
-                .checked_add(bytes.len())
-                .ok_or_else(|| "Platform font budget overflow".to_string())?;
-            if platform_total > MAX_PLATFORM_PAYLOAD_BYTES {
-                return Err("Platform fallback fonts exceed their total byte budget".into());
-            }
-            self.local.platform_bytes = platform_total;
+                .faces
+                .values()
+                .find(|face| face.digest == digest)
+                .map(|face| Arc::clone(&face.bytes));
+            let bytes = match resident {
+                Some(bytes) => bytes,
+                None => {
+                    let platform_total = self
+                        .local
+                        .platform_bytes
+                        .checked_add(bytes.len())
+                        .ok_or_else(|| "Platform font budget overflow".to_string())?;
+                    if platform_total > MAX_PLATFORM_PAYLOAD_BYTES {
+                        return Err("Platform fallback fonts exceed their total byte budget".into());
+                    }
+                    self.local.platform_bytes = platform_total;
+                    bytes
+                }
+            };
             self.local
                 .faces
                 .insert(id.clone(), FontData::new(bytes, digest, index, None));
@@ -2426,6 +2648,9 @@ impl Fonts {
         if !self.local.platform_fallbacks.iter().any(|existing| existing == &id) {
             self.local.platform_fallbacks.push(id.clone());
         }
+        // Family membership is the face's own family name, so regular and
+        // bold siblings group identically on the native and WASM lanes.
+        self.local.register_platform_family_face(&id);
         self.clear_derived_path_caches();
         self.refresh_resources_stamp();
         Ok(id)
@@ -2442,6 +2667,7 @@ impl Fonts {
                 kept.platform_fallbacks.push(id.clone());
             }
         }
+        kept.rebuild_platform_families();
         kept
     }
     /// Copy this document's retained Sketch source names. When the set changes,
@@ -2469,6 +2695,7 @@ impl Fonts {
                     }
                 }
                 local.platform_fallbacks = platform_fallbacks;
+                local.rebuild_platform_families();
                 self.local = local;
             }
             #[cfg(not(windows))]
@@ -2599,8 +2826,10 @@ impl Fonts {
     /// fallback chain instead of replacing every uncovered glyph with the
     /// embedded Noto Sans SC face. Faces that do not fit the transfer budget
     /// are counted in `dropped`; hosts report that instead of truncating
-    /// silently. This payload is session-scoped: the renderer installs it once
-    /// and `install_local_fonts_json` keeps it across document payloads.
+    /// silently. Sibling faces of one font file (TTC Regular+Bold) travel
+    /// once: later entries reference the first by `shareDigest`. This payload
+    /// is session-scoped: the renderer installs it once and
+    /// `install_local_fonts_json` keeps it across document payloads.
     pub(crate) fn host_platform_font_payload_json(&self) -> PlatformFontPayload {
         self.host_platform_font_payload_json_within(MAX_PLATFORM_PAYLOAD_BYTES)
     }
@@ -2611,6 +2840,8 @@ impl Fonts {
         }
         let mut entries = Vec::new();
         let mut seen = BTreeSet::new();
+        let mut carried_files: BTreeSet<[u8; 32]> = BTreeSet::new();
+        let mut dropped_files: BTreeSet<[u8; 32]> = BTreeSet::new();
         let mut total = 0usize;
         for id in &self.local.platform_fallbacks {
             if !seen.insert(id.clone()) {
@@ -2620,15 +2851,27 @@ impl Fonts {
                 report.dropped += 1;
                 continue;
             };
-            if entries.len() >= MAX_HOST_FONTS
-                || face.bytes.len() > MAX_HOST_FONT_BYTES
-                || total + face.bytes.len() > limit
+            // A sibling of a carried file adds no bytes; a sibling of a
+            // dropped file must drop too or its reference would dangle.
+            let shared = carried_files.contains(&face.digest);
+            if entries.len() >= MAX_PLATFORM_FONTS {
+                report.dropped += 1;
+                continue;
+            }
+            if !shared
+                && (face.bytes.len() > MAX_HOST_FONT_BYTES || total + face.bytes.len() > limit)
             {
+                report.dropped += 1;
+                dropped_files.insert(face.digest);
+                continue;
+            }
+            if dropped_files.contains(&face.digest) {
                 report.dropped += 1;
                 continue;
             }
             let Ok(parsed) = ttf_parser::Face::parse(&face.bytes, face.index) else {
                 report.dropped += 1;
+                dropped_files.insert(face.digest);
                 continue;
             };
             let family = face_name_value(
@@ -2642,13 +2885,19 @@ impl Fonts {
             if let Some(postscript) = postscript {
                 entry.insert("postscript".into(), serde_json::json!(postscript));
             }
-            entry.insert(
-                "data".into(),
-                serde_json::json!(base64::engine::general_purpose::STANDARD.encode(face.bytes.as_slice())),
-            );
+            if shared {
+                let digest = face.digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+                entry.insert("shareDigest".into(), serde_json::json!(digest));
+            } else {
+                entry.insert(
+                    "data".into(),
+                    serde_json::json!(base64::engine::general_purpose::STANDARD.encode(face.bytes.as_slice())),
+                );
+                carried_files.insert(face.digest);
+                total += face.bytes.len();
+            }
             entry.insert("index".into(), serde_json::json!(face.index));
             entry.insert("platformFallback".into(), serde_json::json!(true));
-            total += face.bytes.len();
             entries.push(serde_json::Value::Object(entry));
         }
         report.json = serde_json::to_string(&entries).unwrap_or_else(|_| "[]".into());
@@ -2694,18 +2943,33 @@ impl Fonts {
     }
     /// Install host-owned platform fallback faces from trusted directories.
     /// The host supplies both the directories and the ordered family list;
-    /// nothing here is derived from document content.
+    /// nothing here is derived from document content. Each family installs its
+    /// regular face plus a real bold sibling when one exists; only families
+    /// without a bold face keep the synthetic-bold fallback.
     #[cfg(windows)]
     pub fn install_platform_fallbacks_json(&mut self, spec: &str) -> usize {
         let Ok(spec): Result<PlatformFallbackSpec, _> = serde_json::from_str(spec) else {
             return 0;
         };
-        if spec.families.is_empty() || spec.families.len() > 8 {
+        if spec.families.is_empty() || spec.families.len() > MAX_PLATFORM_FAMILIES {
             return 0;
         }
-        let dirs: Vec<PathBuf> = spec.dirs.into_iter().filter(|dir| dir.is_absolute()).take(8).collect();
+        let mut dirs: Vec<PathBuf> = spec.dirs.into_iter().filter(|dir| dir.is_absolute()).take(8).collect();
         if dirs.is_empty() {
             return 0;
+        }
+        // Installers may register families outside the standard directories
+        // (`WINDIR\Fonts`, per-user Fonts). Those bounded, deduplicated
+        // registry directories join the trusted roots here, so a registered
+        // fallback family is reachable; the host spec stays the primary
+        // source and the total stays capped at eight directories.
+        for root in local_sources::system_roots() {
+            if dirs.len() >= 8 {
+                break;
+            }
+            if dirs.iter().all(|existing| existing != &root) {
+                dirs.push(root);
+            }
         }
         let mut families: Vec<String> = Vec::new();
         for family in spec.families {
@@ -2740,6 +3004,9 @@ impl Fonts {
                 }
             }
             self.local.platform_fallbacks = ordered;
+            // The install loop visits names in sorted order; regroup so the
+            // shaping chain follows the host family priority again.
+            self.local.rebuild_platform_families();
             self.refresh_resources_stamp();
         }
         installed
@@ -2760,9 +3027,18 @@ impl Fonts {
         platform_fallback: bool,
     ) -> usize {
         let mut installed = self.install_source_candidates_mode(index.candidates(names), platform_fallback);
+        // A family still missing its regular face — or, in platform mode, a
+        // real bold sibling the versioned file stems cannot name — may sit
+        // behind a file name the stem index cannot match; the cached `name`
+        // tables decide. Stem hits never read them for document faces.
         let missing: BTreeSet<String> = names
             .iter()
-            .filter(|name| self.local_face_id(name).is_none())
+            .filter(|name| {
+                if self.local_face_id(name).is_none() {
+                    return true;
+                }
+                platform_fallback && !self.local.platform_family_has_bold(name)
+            })
             .cloned()
             .collect();
         if !missing.is_empty() {
@@ -2783,22 +3059,31 @@ impl Fonts {
         candidates: Vec<(String, std::path::PathBuf)>,
         platform_fallback: bool,
     ) -> usize {
-        const READ_BUDGET: usize = 64 * 1024 * 1024;
+        // Platform mode may read two faces per family (regular + bold sibling)
+        // across the whole script family list. Reads are transient (only the
+        // installed faces stay resident under MAX_PLATFORM_PAYLOAD_BYTES), so
+        // the read budget allows the stem pass and the name-table pass of the
+        // same session to touch the same large collections again.
+        let read_budget = if platform_fallback {
+            2 * MAX_PLATFORM_PAYLOAD_BYTES
+        } else {
+            64 * 1024 * 1024
+        };
         let mut read_bytes = 0usize;
         let mut files: HashMap<std::path::PathBuf, Arc<Vec<u8>>> = HashMap::new();
-        struct Choice {
-            rank: u8,
-            path: std::path::PathBuf,
-            index: u32,
-            keys: BTreeSet<String>,
-        }
-        let mut best: BTreeMap<String, Choice> = BTreeMap::new();
+        // Platform names carry up to two slots: [regular-ish, bold-ish].
+        let mut best: BTreeMap<String, [Option<SourceFaceChoice>; 2]> = BTreeMap::new();
         for (name, path) in candidates {
-            if self.local_face_id(&name).is_some() {
+            let want_regular = self.local_face_id(&name).is_none();
+            let want_bold = platform_fallback && !self.local.platform_family_has_bold(&name);
+            if !want_regular && !want_bold {
                 continue;
             }
+            // Per-kind counting keeps the document allowance intact: platform
+            // fallback faces never consume the document-font slots, and vice
+            // versa.
             let (installed, limit) = if platform_fallback {
-                (self.local.platform_fallbacks.len(), MAX_PLATFORM_FAMILIES)
+                (self.local.platform_fallbacks.len(), MAX_PLATFORM_FONTS)
             } else {
                 (self.document_face_count(), MAX_HOST_FONTS)
             };
@@ -2808,7 +3093,7 @@ impl Fonts {
             let data = if let Some(data) = files.get(&path) {
                 Arc::clone(data)
             } else {
-                if read_bytes >= READ_BUDGET {
+                if read_bytes >= read_budget {
                     continue;
                 }
                 let Ok(metadata) = std::fs::metadata(&path) else { continue };
@@ -2816,7 +3101,7 @@ impl Fonts {
                     continue;
                 }
                 let Ok(bytes) = std::fs::read(&path) else { continue };
-                if bytes.len() > MAX_HOST_FONT_BYTES || read_bytes + bytes.len() > READ_BUDGET {
+                if bytes.len() > MAX_HOST_FONT_BYTES || read_bytes + bytes.len() > read_budget {
                     continue;
                 }
                 read_bytes += bytes.len();
@@ -2829,33 +3114,79 @@ impl Fonts {
             for index in 0..faces {
                 let Ok(face) = ttf_parser::Face::parse(&data, index) else { continue };
                 let Some(rank) = source_face_rank(&face, &wanted) else { continue };
-                let replace = match best.get(&name) {
-                    None => true,
-                    Some(choice) => {
-                        rank < choice.rank
-                            || (rank == choice.rank && (&path, index) < (&choice.path, choice.index))
-                    }
+                let weight = face.weight().to_number();
+                let italic = face.is_italic() || face.is_oblique();
+                let candidate = |keys: BTreeSet<String>| SourceFaceChoice {
+                    rank,
+                    italic,
+                    weight,
+                    path: path.clone(),
+                    index,
+                    keys,
                 };
-                if replace {
-                    best.insert(name.clone(), Choice {
-                        rank,
-                        path: path.clone(),
-                        index,
-                        keys: face_name_keys(&face),
-                    });
+                let slots = best.entry(name.clone()).or_default();
+                if want_regular {
+                    let replace = match &slots[0] {
+                        None => true,
+                        Some(current) => source_choice_preferred(
+                            platform_fallback,
+                            400,
+                            &candidate(BTreeSet::new()),
+                            current,
+                        ),
+                    };
+                    if replace {
+                        slots[0] = Some(candidate(face_name_keys(&face)));
+                    }
+                }
+                if want_bold && weight >= 600 {
+                    let replace = match &slots[1] {
+                        None => true,
+                        Some(current) => source_choice_preferred(
+                            platform_fallback,
+                            700,
+                            &candidate(BTreeSet::new()),
+                            current,
+                        ),
+                    };
+                    if replace {
+                        slots[1] = Some(candidate(face_name_keys(&face)));
+                    }
                 }
             }
         }
         let mut installed = 0usize;
-        for (_, choice) in best {
-            let Some(data) = files.get(&choice.path).cloned() else { continue };
-            let installed_face = if platform_fallback {
-                self.install_platform_fallback_face(data, choice.index, choice.keys)
-            } else {
-                self.install_local_face(data, choice.index, choice.keys)
-            };
-            if installed_face.is_ok() {
-                installed += 1;
+        // Install every family's regular face first and bold siblings second,
+        // so a bounded budget always spends coverage before weight fidelity.
+        for slot in 0..2usize {
+            for (name, slots) in &best {
+                let Some(choice) = slots[slot].as_ref() else { continue };
+                if slot == 1 {
+                    let regular = slots[0].as_ref();
+                    if regular.is_some_and(|regular| {
+                        regular.path == choice.path && regular.index == choice.index
+                    }) {
+                        continue;
+                    }
+                    let base = regular
+                        .map(|regular| regular.weight)
+                        .or_else(|| self.local.platform_family_primary_weight(name))
+                        .unwrap_or(0);
+                    // Bold means meaningfully bolder than the resolved face;
+                    // an equal-weight sibling is not worth its transfer cost.
+                    if choice.weight < 600 || choice.weight < base.saturating_add(100) {
+                        continue;
+                    }
+                }
+                let Some(data) = files.get(&choice.path).cloned() else { continue };
+                let installed_face = if platform_fallback {
+                    self.install_platform_fallback_face(data, choice.index, choice.keys.clone())
+                } else {
+                    self.install_local_face(data, choice.index, choice.keys.clone())
+                };
+                if installed_face.is_ok() {
+                    installed += 1;
+                }
             }
         }
         installed
@@ -3925,6 +4256,21 @@ impl Fonts {
         }
         Ok(best.1)
     }
+    /// Cluster admission for one shaping face. Control and joiner code points
+    /// never need a glyph. A COLR/CPAL color glyph is not admitted: this
+    /// pipeline composites outlines only, so the outline-less base glyph of a
+    /// colored emoji would paint nothing. The cluster then falls through to a
+    /// monochrome sibling family (e.g. Segoe UI Symbol) and finally to the
+    /// embedded default's `.notdef` box instead of a silent blank. COLRv0
+    /// layer compositing remains a tracked gap; SVG/sbix color tables are
+    /// outside this check and still shape whatever outline they carry.
+    fn face_covers_char(face: &ttf_parser::Face<'_>, c: char) -> bool {
+        if c.is_control() || matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0e}' | '\u{fe0f}') {
+            return true;
+        }
+        face.glyph_index(c)
+            .is_some_and(|glyph| !face.is_color_glyph(glyph))
+    }
     fn shape(
         &self,
         text: &str,
@@ -4005,8 +4351,29 @@ impl Fonts {
                 chain.extend(style.fallbacks.iter().map(String::as_str));
                 // Host-resolved platform faces serve uncovered glyphs on the
                 // native and WASM lanes alike; the embedded default stays last.
+                // Each family offers the face nearest the requested weight
+                // first, then its remaining faces, so a real Bold face serves
+                // bold runs instead of smearing the Regular outline.
                 if self.local_source_fonts {
-                    chain.extend(self.local.platform_fallbacks.iter().map(String::as_str));
+                    for family in &self.local.platform_families {
+                        let mut nearest = 0usize;
+                        let mut nearest_distance = f32::INFINITY;
+                        for (index, (member_weight, _)) in family.faces.iter().enumerate() {
+                            let distance = (*member_weight as f32 - weight).abs();
+                            if distance < nearest_distance {
+                                nearest_distance = distance;
+                                nearest = index;
+                            }
+                        }
+                        if let Some((_, id)) = family.faces.get(nearest) {
+                            chain.push(id.as_str());
+                        }
+                        for (index, (_, id)) in family.faces.iter().enumerate() {
+                            if index != nearest {
+                                chain.push(id.as_str());
+                            }
+                        }
+                    }
                 }
                 if !self.data.is_empty() && !chain.iter().any(|id| *id == "default") {
                     chain.push("default");
@@ -4026,11 +4393,7 @@ impl Fonts {
                     else {
                         continue;
                     };
-                    if cluster.chars().all(|c| {
-                        c.is_control()
-                            || matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0e}' | '\u{fe0f}')
-                            || face.borrow_face().glyph_index(c).is_some()
-                    }) {
+                    if cluster.chars().all(|c| Self::face_covers_char(face.borrow_face(), c)) {
                         chosen = Some(id);
                         break;
                     }
@@ -8383,35 +8746,251 @@ mod fig_text_flow_tests {
         };
         let mut fonts = Fonts::new();
         fonts.load(&abeezee).unwrap();
-        // Platform fallbacks have their own eight-family ceiling and do not
-        // consume the document font slots.
-        let platform: Vec<_> = (0..MAX_PLATFORM_FAMILIES)
+// Platform fallbacks have their own face budget; document faces never
+        // consume it and vice versa.
+        let mut original: Vec<_> = (0..MAX_PLATFORM_FONTS - 1)
             .map(|variant| entry(variant, true))
             .collect();
+        original.push(entry(MAX_PLATFORM_FONTS - 1, false));
         assert_eq!(
-            fonts.install_local_fonts_json(&serde_json::Value::Array(platform).to_string()).unwrap(),
-            MAX_PLATFORM_FAMILIES,
+            fonts.install_local_fonts_json(&serde_json::Value::Array(original).to_string()).unwrap(),
+            MAX_PLATFORM_FONTS,
         );
+        // A full document payload rides on top of the retained platform set
+        // without consuming its face slots.
         let document: Vec<_> = (0..MAX_HOST_FONTS)
-            .map(|variant| entry(MAX_PLATFORM_FAMILIES + variant, false))
+            .map(|variant| entry(MAX_PLATFORM_FONTS + variant, false))
             .collect();
         assert_eq!(
             fonts.install_local_fonts_json(&serde_json::Value::Array(document).to_string()).unwrap(),
-            MAX_PLATFORM_FAMILIES + MAX_HOST_FONTS,
+            MAX_PLATFORM_FONTS - 1 + MAX_HOST_FONTS,
         );
         let before = fonts.resources_stamp;
+        // One document face beyond the document allowance rejects the whole
+        // payload and restores the previous face set.
         let oversized: Vec<_> = (0..=MAX_HOST_FONTS)
-            .map(|variant| entry(MAX_PLATFORM_FAMILIES + MAX_HOST_FONTS + variant, false))
+            .map(|variant| entry(MAX_PLATFORM_FONTS + MAX_HOST_FONTS + variant, false))
             .collect();
-        let oversized = serde_json::Value::Array(oversized);
 
-        assert!(fonts.install_local_fonts_json(&oversized.to_string()).is_err());
+        assert!(fonts.install_local_fonts_json(&serde_json::Value::Array(oversized).to_string()).is_err());
         assert_eq!(fonts.resources_stamp, before);
         assert_eq!(
             fonts.local.faces.len(),
-            MAX_PLATFORM_FAMILIES + MAX_HOST_FONTS
+            MAX_PLATFORM_FONTS - 1 + MAX_HOST_FONTS
         );
-        assert_eq!(fonts.local.platform_fallbacks.len(), MAX_PLATFORM_FAMILIES);
+        assert_eq!(fonts.local.platform_fallbacks.len(), MAX_PLATFORM_FONTS - 1);
+    }
+
+    fn weighted_text_document(weight: f64) -> String {
+        serde_json::json!({
+            "schemaVersion": 16, "id": "weight-fallbacks", "name": "weight fallbacks",
+            "pages": [{"id":"p","name":"p","children":["t"],"background":"#ffffff"}],
+            "nodes": {"t": {
+                "id":"t","kind":"text","text":"Ж","fontSize":36,
+                "width":140,"height":64,"transform":[1,0,0,1,8,4],
+                "textStyle":{"fontId":"default","weight":weight},
+                "fills":[{"kind":"solid","color":"#111111"}]
+            }},
+            "fonts": {}
+        }).to_string()
+    }
+
+    /// Lato ships a static Regular (400) and Bold (700) face; ABeeZee covers
+    /// neither Cyrillic, so the cluster must resolve through the platform
+    /// family. The face nearest the requested weight supplies the glyphs.
+    #[test]
+    fn platform_family_uses_the_face_nearest_the_requested_weight() {
+        let (regular, bold) = bold_fallback_fonts();
+        let regular_id = host_font_id(Sha256::digest(&regular).into(), 0);
+        let bold_id = host_font_id(Sha256::digest(&bold).into(), 0);
+        assert_ne!(regular_id, bold_id);
+        let payload = serde_json::Value::Array(vec![
+            platform_face_entry("Lato", &regular, true),
+            platform_face_entry("Lato", &bold, true),
+        ])
+        .to_string();
+        let ids = |weight: f64| {
+            let mut engine = crate::Engine::new();
+            engine.load_font(&fallback_test_fonts().0).unwrap();
+            engine.load_document(&weighted_text_document(weight)).unwrap();
+            assert_eq!(engine.install_local_fonts(&payload).unwrap(), 2);
+            let node = engine.doc.as_ref().unwrap().nodes.get("t").unwrap();
+            let layout = engine.fonts.node_measure(node, None).unwrap();
+            layout
+                .glyphs
+                .iter()
+                .map(|glyph| glyph.font_id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(400.), vec![regular_id.clone()]);
+        assert_eq!(ids(700.), vec![bold_id]);
+        // Halfway weights lean to the closer face; 500 sees both at 100 away
+        // and keeps the first (Regular) face.
+        assert_eq!(ids(500.), vec![regular_id.clone()]);
+        assert_eq!(ids(600.), vec![bold_id.clone()]);
+    }
+
+    /// Host family order is shaping priority: the first family that covers the
+    /// cluster wins, whether it was installed first or last in the payload.
+    #[test]
+    fn platform_family_order_follows_the_payload() {
+        let (abeezee, noto) = fallback_test_fonts();
+        let (lato, _) = bold_fallback_fonts();
+        let lato_id = host_font_id(Sha256::digest(&lato).into(), 0);
+        let noto_id = host_font_id(Sha256::digest(&noto).into(), 0);
+        let chain = |entries: Vec<serde_json::Value>| {
+            let mut engine = crate::Engine::new();
+            engine.load_font(&abeezee).unwrap();
+            engine.load_document(&weighted_text_document(400.)).unwrap();
+            assert_eq!(engine.install_local_fonts(&serde_json::Value::Array(entries).to_string()).unwrap(), 2);
+            let node = engine.doc.as_ref().unwrap().nodes.get("t").unwrap();
+            engine
+                .fonts
+                .node_measure(node, None)
+                .unwrap()
+                .glyphs
+                .iter()
+                .map(|glyph| glyph.font_id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            chain(vec![
+                platform_face_entry("Lato", &lato, true),
+                platform_face_entry("Noto Sans SC", &noto, true),
+            ]),
+            vec![lato_id],
+        );
+        assert_eq!(
+            chain(vec![
+                platform_face_entry("Noto Sans SC", &noto, true),
+                platform_face_entry("Lato", &lato, true),
+            ]),
+            vec![noto_id],
+        );
+    }
+
+    #[test]
+    fn source_choice_slots_prefer_rank_then_nearest_weight() {
+        use std::path::PathBuf;
+        let choice = |rank: u8, italic: bool, weight: u16, path: &str| SourceFaceChoice {
+            rank,
+            italic,
+            weight,
+            path: PathBuf::from(path),
+            index: 0,
+            keys: BTreeSet::new(),
+        };
+        // Rank always wins over weight.
+        let regular_rank2 = choice(2, false, 400, "regular.ttf");
+        let bold_rank3 = choice(3, false, 700, "bold.ttf");
+        assert!(!source_choice_preferred(true, 700, &bold_rank3, &regular_rank2));
+        // Same rank: upright beats italic, then the nearest target weight.
+        let bold = choice(3, false, 700, "bold.ttf");
+        let bold_italic = choice(3, true, 700, "bold-italic.ttf");
+        let light = choice(3, false, 300, "light.ttf");
+        assert!(source_choice_preferred(true, 700, &bold, &bold_italic));
+        assert!(source_choice_preferred(true, 700, &bold, &light));
+        assert!(!source_choice_preferred(true, 700, &light, &bold));
+        // Document source faces keep the historical rank-then-path order.
+        let left = choice(2, true, 700, "a.ttf");
+        let right = choice(2, false, 300, "b.ttf");
+        assert!(source_choice_preferred(false, 400, &left, &right));
+        assert!(!source_choice_preferred(false, 400, &right, &left));
+    }
+
+    /// Platform faces arrive as a complete face set; the transfer payload must
+    /// carry both weight classes and install them under one family.
+    #[test]
+    fn platform_payload_keeps_regular_and_bold_in_one_family() {
+        let (regular, bold) = bold_fallback_fonts();
+        let payload = serde_json::Value::Array(vec![
+            platform_face_entry("Lato", &regular, true),
+            platform_face_entry("Lato", &bold, true),
+        ])
+        .to_string();
+        let mut fonts = Fonts::new();
+        fonts.load(&fallback_test_fonts().0).unwrap();
+        assert_eq!(fonts.install_local_fonts_json(&payload).unwrap(), 2);
+        assert_eq!(fonts.local.platform_families.len(), 1);
+        let family = &fonts.local.platform_families[0];
+        let weights: Vec<u16> = family.faces.iter().map(|(weight, _)| *weight).collect();
+        assert_eq!(weights, vec![400, 700]);
+        // A later document payload keeps both faces and the grouping.
+        assert_eq!(fonts.install_local_fonts_json("[]").unwrap(), 2);
+        assert_eq!(fonts.local.platform_fallbacks.len(), 2);
+        assert_eq!(fonts.local.platform_families.len(), 1);
+    }
+
+    /// A TTC carries Regular and Bold in one file. The transfer payload must
+    /// carry the bytes once and share the sibling by digest, and both lanes
+    /// must end up sharing one resident allocation.
+    #[test]
+    fn platform_payload_carries_sibling_collection_faces_once() {
+        let (lato, _) = bold_fallback_fonts();
+        let ttc = collection(lato);
+        let digest: [u8; 32] = Sha256::digest(&ttc).into();
+        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        let id0 = host_font_id(digest, 0);
+        let id1 = host_font_id(digest, 1);
+        let full = |index: u32| {
+            serde_json::json!({
+                "family": "Lato",
+                "data": base64::engine::general_purpose::STANDARD.encode(&ttc),
+                "index": index,
+                "platformFallback": true,
+            })
+        };
+        let mut fonts = Fonts::new();
+        fonts.load(&fallback_test_fonts().0).unwrap();
+        assert_eq!(
+            fonts.install_local_fonts_json(&serde_json::Value::Array(vec![full(0), full(1)]).to_string()).unwrap(),
+            2
+        );
+        assert!(Arc::ptr_eq(&fonts.local.faces[&id0].bytes, &fonts.local.faces[&id1].bytes));
+
+        let report = fonts.host_platform_font_payload_json();
+        assert_eq!((report.faces, report.dropped), (2, 0));
+        assert_eq!(report.bytes, ttc.len(), "sibling faces must be charged once");
+        let entries: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+        let entries = entries.as_array().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].get("data").is_some());
+        assert!(entries[1].get("data").is_none());
+        assert_eq!(entries[1]["shareDigest"], serde_json::json!(hex));
+
+        let mut wasm = Fonts::new();
+        wasm.load(&fallback_test_fonts().0).unwrap();
+        assert_eq!(wasm.install_local_fonts_json(&report.json).unwrap(), 2);
+        assert_eq!(wasm.local.platform_fallbacks, vec![id0.clone(), id1.clone()]);
+        assert!(Arc::ptr_eq(&wasm.local.faces[&id0].bytes, &wasm.local.faces[&id1].bytes));
+
+        // A dangling shared reference fails closed and keeps the face set.
+        let before = wasm.resources_stamp;
+        let dangling = serde_json::json!([{
+            "family": "Lato", "index": 0, "platformFallback": true,
+            "shareDigest": "0".repeat(64)
+        }])
+        .to_string();
+        assert!(wasm.install_local_fonts_json(&dangling).is_err());
+        assert_eq!(wasm.resources_stamp, before);
+        assert_eq!(wasm.local.faces.len(), 2);
+    }
+
+    #[test]
+    fn cluster_admission_requires_a_paintable_glyph() {
+        let noto = fallback_test_fonts().1;
+        let face = ttf_parser::Face::parse(&noto, 0).unwrap();
+        assert!(Fonts::face_covers_char(&face, '你'));
+        assert!(Fonts::face_covers_char(&face, '\u{200d}'));
+        assert!(Fonts::face_covers_char(&face, '\n'));
+        assert!(!Fonts::face_covers_char(&face, '\u{e000}'));
+    }
+
+    fn bold_fallback_fonts() -> (Vec<u8>, Vec<u8>) {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../frontend/design-client/public/fonts/lato");
+        let regular = std::fs::read(format!("{root}/Lato-Regular.ttf")).unwrap();
+        let bold = std::fs::read(format!("{root}/Lato-Bold.ttf")).unwrap();
+        (regular, bold)
     }
 
     /// Native and WASM fallback frames must agree once the host has resolved
