@@ -150,8 +150,8 @@ fn layout(n: &Node, m: Transform, region: Rect, e: &Effect, bake_prefix: bool) -
         || n.passes_backdrop()
         || n.tint_paint().is_some()
         || region.empty()
-        || region.w > 1024
-        || region.h > 1024
+        || region.w > 4096
+        || region.h > 4096
         || n.fills.len() + n.strokes.len() > 12
     {
         return None;
@@ -171,8 +171,13 @@ fn layout(n: &Node, m: Transform, region: Rect, e: &Effect, bake_prefix: bool) -
     {
         return None;
     }
-    let radius = e.radius * m.max_scale();
-    if !(96. ..=32768.).contains(&radius) {
+    let raw_radius = e.radius * m.max_scale();
+    let spread = (e.spread.abs() * m.max_scale()).round();
+    if !raw_radius.is_finite()
+        || !spread.is_finite()
+        || !(4. ..=65536.).contains(&raw_radius)
+        || !(96. ..=131072.).contains(&(raw_radius + spread))
+    {
         return None;
     }
     let minimum_sigma = if !gaussian || n.render_children().is_empty() {
@@ -180,12 +185,10 @@ fn layout(n: &Node, m: Transform, region: Rect, e: &Effect, bake_prefix: bool) -
     } else {
         8.
     };
-    let mut factor = 2;
-    while factor < 256 && radius / f64::from(factor * 2) >= minimum_sigma {
-        factor *= 2
+    let mut factor = 2u32;
+    while factor < 256 && raw_radius / f64::from(factor * 2) >= minimum_sigma {
+        factor *= 2;
     }
-    let f = f64::from(factor);
-    let radius = radius / f;
     let is_shadow = matches!(e.kind.as_str(), "shadow" | "inner-shadow");
     let dx = if is_shadow {
         m.0[0] * e.x + m.0[2] * e.y
@@ -207,69 +210,87 @@ fn layout(n: &Node, m: Transform, region: Rect, e: &Effect, bake_prefix: bool) -
         r.w + 3,
         r.h + 3,
     );
-    let x = (f64::from(output.x) / f).floor() as i32 - 2;
-    let y = (f64::from(output.y) / f).floor() as i32 - 2;
-    let right = (f64::from(output.right()) / f).ceil() as i32 + 2;
-    let bottom = (f64::from(output.bottom()) / f).ceil() as i32 + 2;
-    let grid = Rect::new(x, y, (right - x) as u32, (bottom - y) as u32);
-    let support = if gaussian {
-        crate::effects::gaussian_box_radii(radius)
-            .ok()?
-            .iter()
-            .sum::<u32>() as i32
-    } else {
-        radius.ceil() as i32
-    };
-    let mut prefix_support = 0i32;
-    let mut sharp_halo = 0i32;
-    let preceding = n
-        .effects
+    if [output.x, output.y, output.right(), output.bottom()]
         .iter()
-        .filter(|v| v.visible)
-        .take_while(|v| !std::ptr::eq(*v, e));
-    if bake_prefix {
-        for prior in preceding {
-            let reach = prior.radius * m.max_scale() / f;
-            let offset = (m.0[0] * prior.x + m.0[2] * prior.y)
-                .abs()
-                .max((m.0[1] * prior.x + m.0[3] * prior.y).abs());
-            if !reach.is_finite() || !offset.is_finite() || offset > 1_000_000. {
-                return None;
-            }
-            let taps = if prior.kind == "gaussian-blur" {
-                crate::effects::gaussian_box_radii(reach)
-                    .ok()?
-                    .iter()
-                    .sum::<u32>() as i32
-            } else {
-                reach.ceil() as i32
-            };
-            prefix_support = prefix_support.saturating_add(taps + (offset / f).ceil() as i32 + 3);
-            if is_shadow {
-                sharp_halo = sharp_halo.saturating_add(offset.ceil() as i32 + 2)
-            }
-        }
-    }
-    let spread = (e.spread.abs() * m.max_scale()).round();
-    if !spread.is_finite() || spread > 2048. {
-        return None;
-    }
-    let input = grid.expand(support + (spread / f).ceil() as i32 + prefix_support + 2);
-    if input.pixels() > 524288
-        || [output.x, output.y, output.right(), output.bottom()]
-            .iter()
-            .any(|v| i64::from(*v).abs() > 2_000_000)
+        .any(|v| i64::from(*v).abs() > 2_000_000)
     {
         return None;
     }
-    Some(Layout {
-        factor,
-        output,
-        input,
-        radius,
-        gaussian,
-        sharp_halo,
-    })
+    loop {
+        let f = f64::from(factor);
+        let radius = raw_radius / f;
+        let x = (f64::from(output.x) / f).floor() as i32 - 2;
+        let y = (f64::from(output.y) / f).floor() as i32 - 2;
+        let right = (f64::from(output.right()) / f).ceil() as i32 + 2;
+        let bottom = (f64::from(output.bottom()) / f).ceil() as i32 + 2;
+        let grid = Rect::new(x, y, (right - x) as u32, (bottom - y) as u32);
+        let support = if gaussian {
+            let Ok(radii) = crate::effects::gaussian_box_radii(radius) else {
+                if factor < 256 && raw_radius / f64::from(factor * 2) >= 2. {
+                    factor *= 2;
+                    continue;
+                }
+                return None;
+            };
+            radii.iter().sum::<u32>() as i32
+        } else {
+            if radius > 256. && factor < 256 && raw_radius / f64::from(factor * 2) >= 2. {
+                factor *= 2;
+                continue;
+            }
+            radius.ceil() as i32
+        };
+        let mut prefix_support = 0i32;
+        let mut sharp_halo = 0i32;
+        let mut prefix_ok = true;
+        let preceding = n
+            .effects
+            .iter()
+            .filter(|v| v.visible)
+            .take_while(|v| !std::ptr::eq(*v, e));
+        if bake_prefix {
+            for prior in preceding {
+                let reach = prior.radius * m.max_scale() / f;
+                let offset = (m.0[0] * prior.x + m.0[2] * prior.y)
+                    .abs()
+                    .max((m.0[1] * prior.x + m.0[3] * prior.y).abs());
+                if !reach.is_finite() || !offset.is_finite() || offset > 1_000_000. {
+                    return None;
+                }
+                let taps = if prior.kind == "gaussian-blur" {
+                    let Ok(radii) = crate::effects::gaussian_box_radii(reach) else {
+                        prefix_ok = false;
+                        break;
+                    };
+                    radii.iter().sum::<u32>() as i32
+                } else {
+                    reach.ceil() as i32
+                };
+                prefix_support =
+                    prefix_support.saturating_add(taps + (offset / f).ceil() as i32 + 3);
+                if is_shadow {
+                    sharp_halo = sharp_halo.saturating_add(offset.ceil() as i32 + 2)
+                }
+            }
+        }
+        let reduced_spread = (spread / f).round();
+        let input = grid.expand(support + (spread / f).ceil() as i32 + prefix_support + 2);
+        if prefix_ok && reduced_spread <= 2048. && input.pixels() <= 524288 {
+            return Some(Layout {
+                factor,
+                output,
+                input,
+                radius,
+                gaussian,
+                sharp_halo,
+            });
+        }
+        if factor < 256 && raw_radius / f64::from(factor * 2) >= 2. {
+            factor *= 2;
+            continue;
+        }
+        return None;
+    }
 }
 pub(super) fn eligible(n: &Node, m: Transform, region: Rect) -> bool {
     effect_list(n).is_some_and(|effects| {

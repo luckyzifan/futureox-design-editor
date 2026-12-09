@@ -179,7 +179,7 @@ import {
   type LocalEntry,
 } from './local-store'
 import { initializePicking } from './kernel/picking'
-import { warmFigCanvas } from './kernel/fig-canvas-warmup'
+import { warmImportCanvas } from './kernel/import-canvas-warmup'
 import { importPreparationRuntime, isPreparedDocument, prepareDesignInWorker, prepareDocument, type PreparedDocument } from './prepared-document'
 import { Canvas } from './Canvas'
 import { Layers, type LayerDisclosures } from './Layers'
@@ -188,6 +188,7 @@ import { AnimationPanel } from './AnimationPanel'
 import { ColorPanel } from './ColorPanel'
 import { matchesAllAssetsShortcut } from './all-assets-shortcut'
 import { ExportPanel } from './ExportPanel'
+import { ExportFramesPdfDialog } from './ExportFramesPdfDialog'
 import { SketchDataDialog } from './SketchDataDialog'
 import { refreshSketchData } from './sketch-data'
 import { download, exportDocument, readDesignFile } from './persistence'
@@ -473,6 +474,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => desktopPet.bind(editor), [editor])
   useEffect(() => bindEditorSettings(editor), [editor])
   const [exports] = useState(() => new ExportOwner())
+  const [showFramesPdf, setShowFramesPdf] = useState(false)
   const exportAsset = useSyncExternalStore(exports.subscribe, exports.getSnapshot)
   useLayoutEffect(() => {
     exports.activate(editor)
@@ -624,7 +626,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const format = mode === 'open' && desktopSession ? preparedImportFormat(f.name) : undefined
       const runtime = format ? importPreparationRuntime() : undefined
       if (format && runtime) {
-        const warm = format === 'fig' && showHome && !enteredCanvas.current ? warmFigCanvas(editor, request) : undefined
+        const warm = (format === 'fig' || format === 'sketch') && showHome && !enteredCanvas.current
+          ? warmImportCanvas(editor, request) : undefined
         let opened = false
         try {
           const { prepared, warnings, saveConversion } = await importStep(request, () =>
@@ -747,7 +750,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const desktopStatus=source?{...desktopState,busy:source.busy,transitioning:source.locked}:desktopState
   const transitionBlocksInput = desktopStatus.transitioning && (source !== undefined || !desktopStatus.persistingAdoptedDocument)
   const openingNavigation=(target:Element,pan=false)=>!!source?.openingPreview && !desktopPrompt &&
-    (!!target.closest('.canvas-controls,.canvas-scrollbars,.source-page-picker,[data-source-material-id],.source-board-navigation input') ||
+    (!!target.closest('.canvas-controls,.canvas-scrollbars,.source-page-picker,.source-page-list,[data-source-material-id],.source-board-navigation input') ||
       pan && editor.state.tool==='hand' && !!target.closest('[data-testid="canvas"]') &&
       !target.closest('button,input,select,textarea,[contenteditable="true"]'))
   const [desktopPrompt, setDesktopPrompt] = useState<{
@@ -1695,6 +1698,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) {
           setMenu(false)
           openExportPanel('assets')
+        }
+        return
+      }
+      if (name === 'export-frames-pdf') {
+        if (ready && !showHome && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
+            !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) {
+          setMenu(false)
+          setShowFramesPdf(true)
         }
         return
       }
@@ -2720,6 +2731,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               <kbd>{formatShortcutCombo('Mod+Shift+E', shortcutContext.platform)}</kbd>
             </button>
             <button onClick={() => { openExportPanel(); setMenu(false) }}>{menuText.exportImages}</button>
+            <button type="button" onClick={() => { setShowFramesPdf(true); setMenu(false) }}>{menuText.exportFramesPdf}</button>
             {(['svg', 'png'] as const).map((format) => (
               <button
                 key={format}
@@ -2775,7 +2787,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <button type="button" disabled={desktopStatus.busy} onClick={() => void (desktopSession?.supportsWorkspace ? desktopSession.saveCopy() : desktopSession?.save(true))}>{translateProfessional(desktopSession?.supportsWorkspace ? '保存本机副本' : '另存为', locale)}</button>
         <button type="button" disabled={desktopStatus.busy} onClick={() => { fileImports.invalidate(); if (desktopSession?.supportsWorkspace) setShowWorkspaceLibrary(true); else void desktopSession?.open() }}>{translateProfessional(desktopSession?.supportsWorkspace ? '打开本机库' : '打开磁盘文件', locale)}</button>
       </div>}
-      {showExport && <ExportPanel editor={editor} exportSelectedSketch={source?.exportSelectedSketch} initialTarget={exportEntry === 'merged' ? undefined : exportEntry} onClose={() => { setShowExport(false); setExportEntry('merged') }} />}
+      {showExport && <ExportPanel editor={editor} exportSelectedSketch={source?.exportSelectedSketch} initialTarget={exportEntry === 'merged' ? undefined : exportEntry} onOpenFramesPdf={() => setShowFramesPdf(true)} onClose={() => { setShowExport(false); setExportEntry('merged') }} />}
+      {showFramesPdf && <ExportFramesPdfDialog editor={editor} onClose={() => setShowFramesPdf(false)} />}
       {findColor && uiMode==='sketch' && <SketchFindColor doc={findColor} editor={editor} close={()=>setFindColor(undefined)}/>}
       {libraryPreview && uiMode==='sketch' && <LibraryPreview {...libraryPreview} editor={editor} close={()=>setLibraryPreview(undefined)}/>}
       {showTools&&<DesignTools editor={editor} initialTab={showTools} allowPrototype={uiMode === 'figma'} onClose={()=>setShowTools(false)}/>}

@@ -144,6 +144,18 @@ export function PrototypePlayer({
     const timer = window.setTimeout(() => setHint(0), 700)
     return () => window.clearTimeout(timer)
   }, [hint])
+  useEffect(() => {
+    if (native) return
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.repeat || event.isComposing || event.defaultPrevented) return
+      if (exportingRef.current) return
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    }
+    window.addEventListener('keydown', handleEscape)
+    return () => window.removeEventListener('keydown', handleEscape)
+  }, [native, onClose])
   useEffect(() => { if (native) sessionStorage.setItem('preview-size', displayMode) }, [native, displayMode])
   useEffect(() => {
     if (!presentMode) return

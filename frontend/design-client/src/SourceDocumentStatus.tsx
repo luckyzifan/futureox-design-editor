@@ -34,7 +34,7 @@ export function SourceDocumentStatus({source}:{source:SourceWorkspace}) {
   const title=tr(source.error
     ? source.failureStage==='directory'?'目录未完成'
       : source.failureStage==='preview'?'预览未完成'
-      : source.failureStage==='refine'?'完整精修未完成'
+      : source.failureStage==='refine'?'画布精修未完成'
       : source.failureStage==='edit'?'编辑未完成'
       : '操作未完成'
     : source.openingPreview&&(!source.nativeCanvas||source.hideNative)?'素材预览':source.busy?'正在载入':rendering?'正在绘制':'文件已就绪')

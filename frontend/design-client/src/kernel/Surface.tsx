@@ -471,15 +471,13 @@ export function ReferenceSurface(
   useEffect(() => {
     displayFailure.current = null
     displayFallbackReason.current = null
-  }, [backend, document.colorManagement])
+  }, [backend, document.colorManagement, displayCapability, displayEpoch])
   useEffect(() => {
     if (props.paused) {
       pending.current = null
       client.current?.cancelPreview()
       return
     }
-    displayFailure.current = null
-    displayFallbackReason.current = null
     // Overscan was for translating a previous bitmap. Exact presentation never
     // does that; rendering this unused border can exceed the CPU pixel budget
     // on Retina when the sidebars collapse. Keep every visible device pixel.

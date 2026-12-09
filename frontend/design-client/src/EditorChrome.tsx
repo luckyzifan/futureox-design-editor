@@ -22,21 +22,43 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
     const shell = toolbar.closest<HTMLElement>('.editor-shell')
     if (!shell) return
     let capsule: HTMLElement | null = null
+    let lastCapsuleSize = { width: 0, height: 0 }
+    let pendingPlace = 0
     const place = () => {
-      // This `left` value is the visual center and only matches a bottom toolbar
-      // shifted with translateX(-50%). This effect runs on the canvas toolbar.
+      pendingPlace = 0
+      // Batch all layout reads before any style writes so moving the toolbar
+      // never triggers a second forced synchronous layout in the same frame.
       const canvasBox = canvas.getBoundingClientRect()
       const toolBox = toolbar.getBoundingClientRect()
-      const half = toolBox.width / 2
-      const left = `${Math.max(half + 8, Math.min(window.innerWidth / 2 - canvasBox.left, canvasBox.width - half - 8))}px`
       const figma = shell.dataset.uiMode === 'figma'
-      const clearance = figma
-        ? figmaStatusClearance(Number.parseFloat(window.getComputedStyle(toolbar).bottom), toolBox.height)
-        : 0
+      const toolbarBottom = figma ? Number.parseFloat(window.getComputedStyle(toolbar).bottom) : 0
+      const capsuleBox = figma && capsule ? capsule.getBoundingClientRect() : null
+      if (capsuleBox) {
+        lastCapsuleSize = { width: Math.round(capsuleBox.width), height: Math.round(capsuleBox.height) }
+      }
+
+      const half = toolBox.width / 2
+      const centerPx = Math.max(half + 8, Math.min(window.innerWidth / 2 - canvasBox.left, canvasBox.width - half - 8))
+      const left = `${centerPx}px`
+      const clearance = figma ? figmaStatusClearance(toolbarBottom, toolBox.height) : 0
       const moved = toolbar.style.left !== left
+      const effectiveToolBox = moved
+        ? {
+            left: canvasBox.left + centerPx - half,
+            top: toolBox.top,
+            right: canvasBox.left + centerPx + half,
+            bottom: toolBox.bottom,
+            width: toolBox.width,
+            height: toolBox.height,
+          }
+        : toolBox
+      const offset = figma && capsule && capsuleBox
+        ? figmaViewCapsuleOffset(canvasBox, effectiveToolBox, capsuleBox)
+        : null
+
+      // Write phase
       if (moved) toolbar.style.left = left
       if (figma && capsule) {
-        const offset = figmaViewCapsuleOffset(canvasBox, moved ? toolbar.getBoundingClientRect() : toolBox, capsule.getBoundingClientRect())
         const right = offset ? `${offset.right}px` : ''
         const bottom = offset ? `${offset.bottom}px` : ''
         if (capsule.style.right !== right) capsule.style.right = right
@@ -49,13 +71,25 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
         else shell.style.removeProperty(clearanceProperty)
       }
     }
-    const observer = new ResizeObserver(place)
+    const schedulePlace = (entries?: ResizeObserverEntry[]) => {
+      if (entries && entries.length === 1 && entries[0].target === capsule) {
+        const box = entries[0].borderBoxSize?.[0]
+        const w = Math.round(box ? box.inlineSize : entries[0].contentRect.width)
+        const h = Math.round(box ? box.blockSize : entries[0].contentRect.height)
+        if (Math.abs(w - lastCapsuleSize.width) < 2 && Math.abs(h - lastCapsuleSize.height) < 2) return
+      }
+      if (typeof requestAnimationFrame !== 'function') { place(); return }
+      if (pendingPlace) return
+      pendingPlace = requestAnimationFrame(place)
+    }
+    const observer = new ResizeObserver(schedulePlace)
     observer.observe(toolbar); observer.observe(canvas)
     const observeCapsule = () => {
       const next = toolbar.querySelector<HTMLElement>(':scope > .figma-view-tools')
       if (next === capsule) return
       if (capsule) observer.unobserve(capsule)
       capsule = next
+      lastCapsuleSize = { width: 0, height: 0 }
       if (capsule) observer.observe(capsule)
     }
     observeCapsule()
@@ -64,6 +98,7 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
     window.addEventListener('resize', place)
     place()
     return () => {
+      if (pendingPlace && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(pendingPlace)
       observer.disconnect(); mutations?.disconnect(); window.removeEventListener('resize', place)
       shell?.style.removeProperty('--floating-toolbar-status-clearance')
     }
