@@ -6,7 +6,7 @@ import { documentTransitionNodeIds } from './document-patch'
 import { immutableDocument } from './immutable-document'
 import { SystemFontPicker } from './SystemFontPicker'
 import { applySelectionFont, documentFontChoices, replaceFontReferences, searchFontChoices, unmatchedEditableSourceFonts } from './font-management'
-import { abeezeeAbsentFaceDiagnosis } from './font-catalog'
+import { abeezeeAbsentFaceDiagnosis, BUNDLED_NOTO_SANS_SC, substitutionDiagnosticFamily } from './font-catalog'
 import { suggestDocumentFont, substituteMissingFonts, suggestionNote } from './font-substitution'
 
 function hasFontSourceRelevantChange(before: DesignDocument, after: DesignDocument, changed: ReadonlySet<string>): boolean {
@@ -75,9 +75,13 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
       {missing.map(item => {
         const note = suggestionNote(item.suggestion.kind, item.suggestion.scripts)
         const absent = abeezeeAbsentFaceDiagnosis(item.name)
+        const substituteFamily = substitutionDiagnosticFamily(item.suggestion.face?.family)
+        const scriptMatched = substituteFamily !== BUNDLED_NOTO_SANS_SC.family
         const label = absent
           ? (locale === 'en' ? `ABeeZee does not include ${item.name}. Regular line breaks are not this request.` : absent)
-          : note === 'exact' ? tr('与文档中的字体一致') : note === 'nearest' ? tr('同一家族里最接近的字重') : note === 'han-variant' ? tr('内置 Noto Sans SC。繁体、日文或韩文可能显示简体字形') : tr('没有同名字体。内置 Noto Sans SC 能显示文字，但字宽和字形会不同')
+          : note === 'exact' ? tr('与文档中的字体一致') : note === 'nearest' ? tr('同一家族里最接近的字重')
+          : scriptMatched ? `${tr('按文字脚本替换为内置字体')} · ${substituteFamily}`
+          : note === 'han-variant' ? tr('内置 Noto Sans SC。繁体、日文或韩文可能显示简体字形') : tr('没有同名字体。内置 Noto Sans SC 能显示文字，但字宽和字形会不同')
         return <div key={item.name} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
           <span>{item.name}<br /><small>{label}</small></span>
           <button type="button" onClick={() => confirmMissing([item])}>{tr('替换这一项')}</button>

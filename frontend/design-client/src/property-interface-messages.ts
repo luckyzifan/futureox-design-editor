@@ -542,6 +542,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "与文档中的字体一致": "Matches a font already in the document",
   "同一家族里最接近的字重": "Closest weight in the same family",
   "内置 Noto Sans SC。繁体、日文或韩文可能显示简体字形": "Built-in Noto Sans SC. Traditional Chinese, Japanese or Korean may show simplified glyphs",
+  "按文字脚本替换为内置字体": "Substituted with the script-matched built-in font",
   "没有同名字体。内置 Noto Sans SC 能显示文字，但字宽和字形会不同": "No font with this name. Built-in Noto Sans SC can draw the text, with different widths and glyphs",
   "替换这一项": "Replace this font",
   "用建议字体替换全部": "Replace all with suggestions",

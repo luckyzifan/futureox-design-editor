@@ -43,6 +43,17 @@ package source revision remains a release-verification task.
 - Noto Sans SC 2.004-H2: SIL OFL-1.1; `public/fonts/OFL.txt`, `public/fonts/source.json`, and
   `licenses/NotoSansSC-OFL.txt`. Copyright 2014-2021 Adobe; Reserved Font Name Source.
   Preserve the OFL and copyright notice, including with embedded or bundled fonts.
+- Noto Sans TC 2.004-H2 (`public/fonts/NotoSansTC.ttf`), Noto Sans JP 2.004-H2
+  (`public/fonts/NotoSansJP.ttf`), and Noto Sans KR 2.004-H2 (`public/fonts/NotoSansKR.ttf`):
+  SIL OFL-1.1. The three files are the unmodified variable `NotoSans{TC,JP,KR}[wght].ttf`
+  builds from https://github.com/google/fonts (`ofl/notosanstc`, `ofl/notosansjp`,
+  `ofl/notosanskr`); version 2.004-H2, wght 100–900 with the Regular default instance.
+  Copyright 2014-2021 Adobe; Reserved Font Name Source. The shared `public/fonts/OFL.txt`
+  is byte-identical to each upstream OFL and covers all four families; SHA-256 digests and
+  upstream URLs are recorded in `public/fonts/source.json` (`files`). Missing-font
+  substitution selects the script-matched family (TC→Noto Sans TC/HK, JP→Noto Sans JP,
+  KR→Noto Sans KR, SC→Noto Sans SC), and these faces embed only into documents that
+  actually use them.
 - moxcms 0.8.1 and 0.9.1: BSD-3-Clause OR Apache-2.0. The kernel depends on 0.9.1.
   `image` 0.25.10 pulls the patched 0.8.1 tree under `vendor/moxcms/`. The BSD
   and Apache texts of those two versions are byte-identical; both are preserved

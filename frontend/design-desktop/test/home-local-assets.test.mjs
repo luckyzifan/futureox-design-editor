@@ -32,6 +32,9 @@ async function populateMinimalRenderer(rendererDir, overrides = {}) {
     'branding/favicon.ico': Buffer.from([0, 0, 1, 0]),
     'branding/apple-touch-icon.png': Buffer.from([0x89, 0x50, 0x4e, 0x47]),
     'fonts/NotoSansSC.ttf': fontBytes,
+    'fonts/NotoSansTC.ttf': fontBytes,
+    'fonts/NotoSansJP.ttf': fontBytes,
+    'fonts/NotoSansKR.ttf': fontBytes,
     'kernel/design_kernel_bg.wasm': wasmBytes,
   }
   for (const [relative, contents] of Object.entries({ ...defaults, ...overrides })) {

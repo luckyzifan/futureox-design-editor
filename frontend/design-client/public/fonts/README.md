@@ -51,6 +51,7 @@
 | DM Mono | `dmmono/{DMMono-Light.ttf, DMMono-Regular.ttf, DMMono-Medium.ttf, DMMono-Italic.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/dmmono （4 字重，校验见 `dmmono/sources.json`） |
 | Noto Sans | `notosans/{NotoSans-Variable.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/notosans （可变字重 100–900，校验见 `notosans/sources.json`） |
 | Noto Serif | `notoserif/{NotoSerif-Variable.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/notoserif （可变字重 100–900，校验见 `notoserif/sources.json`） |
-| Noto Sans SC | `NotoSansSC.ttf` | OFL-1.1 | 画布中文渲染已经使用。约 17MB，不复制进每一份导入文档。上游：https://github.com/notofonts/noto-cjk |
+| Noto Sans SC | `NotoSansSC.ttf` | OFL-1.1 | 画布中文渲染已经使用（可变字重 100–900）。约 17MB，不复制进每一份导入文档。上游：https://github.com/google/fonts/blob/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf ，校验见根目录 `source.json` |
+| Noto Sans TC / JP / KR | `NotoSansTC.ttf`（约 11.4MB）、`NotoSansJP.ttf`（约 9.1MB）、`NotoSansKR.ttf`（约 9.9MB） | OFL-1.1，许可文本同根目录 `OFL.txt`（四族 OFL 字节一致） | google/fonts `ofl/notosanstc`、`ofl/notosansjp`、`ofl/notosanskr` 的可变 TTF（可变字重 100–900，默认实例 Regular）；上游目录不提供静态 Regular。缺字体回退按文字脚本选择对应族，仅在文档实际使用该族时按需嵌入。校验见根目录 `source.json` 的 `files`。 |
 
-上述 47 套开源字体家族（46 套按需嵌入 + 1 套默认 CJK `Noto Sans SC`）均随包携带并经过 SHA-256 与 WASM 字体表校验。未随包携带的斜体或特定历史版本摘要（如 `Noto Sans Italic` 或其他上游发行版）仍会在导入提示中保留下载链接与原始字体身份，不会静默猜测替代。
+上述 50 套开源字体家族（49 套按需嵌入，其中含 `Noto Sans TC` / `JP` / `KR`，加 1 套默认 CJK `Noto Sans SC`）均随包携带并经过 SHA-256 与 WASM 字体表校验。未随包携带的斜体或特定历史版本摘要（如 `Noto Sans Italic` 或其他上游发行版）仍会在导入提示中保留下载链接与原始字体身份，不会静默猜测替代。
