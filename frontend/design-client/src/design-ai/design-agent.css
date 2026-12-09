@@ -1324,3 +1324,24 @@
   .agent-settings button, .nomi-tool-head, .nomi-tool-chevron, .nomi-switch-track, .nomi-switch-track::after { transition: none; }
   .nomi-tool-spin > svg { animation: none; }
 }
+
+/* Image AI assistant panel + selection quick actions (Issues #2197/#2198) */
+.design-ai-image-panel { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.design-ai-image-panel p { margin: 0; }
+.design-ai-image-panel details { border: 1px solid var(--cd-color-border); border-radius: var(--cd-radius-sm); padding: 6px 8px; }
+.design-ai-image-panel summary { cursor: pointer; font-size: 12px; }
+.design-ai-key-row { display: flex; gap: 6px; margin-top: 6px; }
+.design-ai-key-row input { flex: 1; min-width: 0; }
+.design-ai-options { display: flex; gap: 8px; flex-wrap: wrap; }
+.design-ai-options label { display: flex; flex-direction: column; gap: 2px; font-size: 11px; }
+.design-ai-options select { min-height: 26px; }
+.design-ai-check { display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.design-ai-result { display: flex; flex-direction: column; gap: 4px; }
+.design-ai-image-preview { position: relative; width: 100%; overflow: hidden; border: 1px solid var(--cd-color-border); border-radius: var(--cd-radius-sm); background: var(--cd-color-surface); }
+.design-ai-image-preview img { position: absolute; object-fit: cover; }
+.design-ai-image-actions { display: flex; flex-direction: column; gap: 4px; margin: 4px 0; }
+.design-ai-image-actions .settings-help, .design-ai-image-actions p { margin: 0; font-size: 11px; color: var(--cd-color-text-subtle); line-height: 1.4; }
+.design-ai-image-actions [role="alert"] { color: var(--cd-color-danger, #b8382f); }
+.design-agent-target [data-agent-unpin] { margin-left: 8px; }
+.nomi-lightbox-close { position: absolute; top: 12px; right: 12px; width: 28px; height: 28px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.35); background: rgba(0, 0, 0, 0.45); color: #fff; font-size: 16px; line-height: 1; cursor: pointer; }
+.nomi-lightbox { position: relative; }

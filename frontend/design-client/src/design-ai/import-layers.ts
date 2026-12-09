@@ -1,7 +1,14 @@
 import type { Editor } from '../engine'
 import { node, paint, type Point } from '../model'
 import { hasPendingEdits } from '../pending-edits'
+import { captureImageImportAnchor } from '../append-image-files'
 import type { DesignAiResult } from './types'
+
+/** Anchor imports at the visible canvas centre. Shared by the panel and MCP tools. */
+export function designAiAnchor(editor: Editor) {
+  const canvas = document.querySelector('[data-testid="canvas"]')?.getBoundingClientRect()
+  return captureImageImportAnchor(editor, { width: canvas?.width ?? 0, height: canvas?.height ?? 0 })
+}
 
 /** Network replies may finish after editing, navigation, undo or document open. */
 export function captureDesignAiOwner(editor: Editor) {
@@ -28,6 +35,26 @@ const decodeImage = (uri: string) => new Promise<{ width: number; height: number
   image.onerror = () => reject(new Error('生成图片无法解码，画布未改动。'))
   image.src = uri
 })
+
+/** Seedream replies are PNG-only. Reading the IHDR header keeps import exact in
+ * hosts without an Image decoder (background agents, tests) instead of trusting
+ * the provider's own size fields. */
+export async function pngImageDimensions(uri: string): Promise<{ width: number; height: number }> {
+  const match = /^data:image\/png;base64,([A-Za-z0-9+/]*={0,2})$/.exec(uri)
+  const head = match?.[1].slice(0, 32)
+  if (!head || head.length < 32) throw new Error('生成图片无法解码，画布未改动。')
+  let bytes: Uint8Array
+  try { bytes = Uint8Array.from(atob(head), char => char.charCodeAt(0)) }
+  catch { throw new Error('生成图片无法解码，画布未改动。') }
+  const signature = [137, 80, 78, 71, 13, 10, 26, 10]
+  if (bytes.length < 24 || signature.some((value, index) => bytes[index] !== value) ||
+      String.fromCharCode(...bytes.subarray(12, 16)) !== 'IHDR')
+    throw new Error('生成图片不是有效的 PNG，画布未改动。')
+  const view = new DataView(bytes.buffer)
+  const width = view.getUint32(16), height = view.getUint32(20)
+  if (!width || !height || width * height > 36_000_000) throw new Error('生成图片尺寸无效，画布未改动。')
+  return { width, height }
+}
 
 export async function importDesignAiLayers(editor: Editor, result: DesignAiResult, anchor: Point,
   assertOwner = captureDesignAiOwner(editor), decode = decodeImage, title = 'AI 设计') {

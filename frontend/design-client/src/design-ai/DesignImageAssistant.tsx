@@ -1,14 +1,10 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from '../engine'
-import { captureImageImportAnchor } from '../append-image-files'
-import { captureDesignAiOwner, importDesignAiLayers, selectedDesignAiImage } from './import-layers'
+import { captureDesignAiOwner, designAiAnchor, importDesignAiLayers, selectedDesignAiImage } from './import-layers'
 import type { DesignAiBridge, DesignAiModel, DesignAiResult } from './types'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
 
-export function designAiAnchor(editor: Editor) {
-  const canvas = document.querySelector('[data-testid="canvas"]')?.getBoundingClientRect()
-  return captureImageImportAnchor(editor, { width: canvas?.width ?? 0, height: canvas?.height ?? 0 })
-}
+export { designAiAnchor } from './import-layers'
 
 export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridge?: DesignAiBridge }) {
   const { locale, tr } = useProfessionalDialogText()
