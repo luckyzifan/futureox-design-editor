@@ -37,23 +37,27 @@ export type CanvasContextMenuProps = {
 
 const sketchBranches = {
   layers: ['select-all', 'select-matching', 'select-children', 'select-parent', 'select-containing-symbol'],
-  copy: ['copy', 'copy-properties', 'sketch-copy-css', 'copy-as-svg', 'copy-as-png'],
-  paste: ['paste', 'paste-over-selection', 'paste-to-replace', 'paste-in-place', 'paste-properties', 'paste-properties-no-corners'],
+  copy: ['copy-properties', 'sketch-copy-css', 'copy-as-svg', 'copy-as-png'],
+  paste: ['paste-over-selection', 'paste-in-place', 'paste-properties', 'paste-properties-no-corners'],
   group: ['group', 'frame-selection', 'graphic-selection', 'section-selection', 'ungroup'],
-  move: ['bring-to-front', 'bring-forward', 'send-backward', 'send-to-back', 'sketch-move-up', 'sketch-move-to-frame', 'sketch-move-to-top'],
+  move: ['bring-forward', 'send-backward', 'bring-to-front', 'send-to-back', 'sketch-move-up', 'sketch-move-to-frame', 'sketch-move-to-top'],
   align: ['align-left', 'align-horizontal-center', 'align-right', 'align-top', 'align-vertical-center', 'align-bottom',
     'distribute-horizontal','distribute-vertical'],
   transform: ['rotate-90-left', 'rotate-90-right', 'rotate-180', 'flip-horizontal', 'flip-vertical', 'rotate-copies'],
+  path: ['close-path', 'join-paths', 'reverse-order', 'outline-stroke', 'flatten', 'rotate-copies'],
 } satisfies Record<string, EditorCommand[]>
 type SketchBranch = keyof typeof sketchBranches
 type MenuBranch = SketchBranch | 'more' | 'pages' | 'plugins' | 'copy-as' | 'selection' | 'order' | 'transform' | 'geometry'
-const sketchPrimary: EditorCommand[][] = [
-  ['sketch-replace-layer-style','cut'], ['duplicate', 'delete', 'duplicate-behind'], ['auto-layout','remove-auto-layout'],
-  ['rename','lock-selection','unlock-selection','hide-selection','show-selection','sketch-ignore-stack'],
-  ['set-tool-cut'],
-  ['create-component','sketch-replace-with-component','detach-instance','sketch-detach-all-contents'], ['mask-selection','ignore-underlying-mask'],
+const sketchDirect: EditorCommand[] = [
+  'cut', 'copy', 'paste', 'duplicate', 'duplicate-behind', 'delete',
+  'auto-layout', 'remove-auto-layout',
+  'rename', 'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection', 'sketch-ignore-stack',
+  'sketch-replace-layer-style', 'create-component', 'sketch-replace-with-component', 'detach-instance', 'sketch-detach-all-contents',
+  'mask-selection', 'ignore-underlying-mask',
+  'edit-selection', 'flatten-to-bitmap', 'fit-frame-content', 'fit-pixel-bounds', 'round-to-pixel', 'make-grid',
+  'export-selected',
 ]
-const grouped = new Set<string>(['move-to-page', ...Object.values(sketchBranches).flat(), ...sketchPrimary.flat()])
+const grouped = new Set<string>(['move-to-page', ...Object.values(sketchBranches).flat(), ...sketchDirect])
 
 // Reverse hit order gives frontmost siblings first. Sketch lists their common
 // ancestors once, before those siblings, without changing right-click targeting.
@@ -103,9 +107,10 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   const plugins = branch?.name === 'plugins'
   const send = !figma && !empty && !layerPickerOnly ? sendSelection(editor) : undefined
   const labels: Record<MenuBranch, string> = {
-    copy: locale === 'en' ? 'Copy' : '拷贝', paste: locale === 'en' ? 'Paste' : '粘贴',
+    copy: locale === 'en' ? 'Copy as' : '拷贝为', paste: locale === 'en' ? 'Paste special' : '粘贴选项',
     group: locale === 'en' ? 'Group' : '编组', move: locale === 'en' ? 'Move' : '移动',
     align: locale === 'en' ? 'Align' : '对齐', transform: locale === 'en' ? 'Transform' : '变换',
+    path: locale === 'en' ? 'Path' : '路径',
     more: locale === 'en' ? 'More' : '更多',
     order: locale === 'en' ? 'Arrange' : '排列',
     geometry: locale === 'en' ? 'Geometry' : '几何',
@@ -341,20 +346,21 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
         </>}
         {!figma && !empty && state.selection.length > 0 ? <>
           {origin === 'canvas' && <>{branchButton('layers')}<div role="separator" /></>}
-          {commandRows(sketchPrimary[0])}
+          {commandRows(['cut', 'copy', 'paste', 'duplicate', 'duplicate-behind', 'delete'])}
           {branchButton('copy')}{branchButton('paste')}
-          {commandRows(sketchPrimary[1])}
           <div role="separator"/>
-          {branchButton('group')}{branchButton('move')}{branchButton('align')}{branchButton('transform')}
-          {commandRows(sketchPrimary[2])}
+          {branchButton('group')}{branchButton('move')}{branchButton('align')}{branchButton('transform')}{branchButton('path')}
+          {commandRows(['auto-layout', 'remove-auto-layout'])}
           <div role="separator"/>
-          {commandRows(sketchPrimary[3])}
+          {commandRows(['rename', 'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection', 'sketch-ignore-stack'])}
           <div role="separator"/>
-          {commandRows(sketchPrimary[4])}{commandRows(sketchPrimary[5])}
+          {commandRows(['sketch-replace-layer-style', 'create-component', 'sketch-replace-with-component', 'detach-instance', 'sketch-detach-all-contents'])}
+          {commandRows(['mask-selection', 'ignore-underlying-mask'])}
           <div role="separator"/>
+          {commandRows(['edit-selection', 'flatten-to-bitmap', 'fit-frame-content', 'fit-pixel-bounds', 'round-to-pixel', 'make-grid'])}
           {origin !== 'canvas' && branchButton('layers')}
           {pagePicker(!byCommand.get('move-to-page') || !!byCommand.get('move-to-page')?.disabled)}
-          {branchButton('more')}
+          {commandRows(['export-selected'])}
         </> : visibleItems.map((item, index) => {
           const separator = previousGroup && previousGroup !== item.group
           previousGroup = item.group
@@ -380,6 +386,12 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
             {item.command === 'move-to-page' ? pagePicker(!!item.disabled) : menuCommand(item)}
           </div>
         })}
+        {figma && !empty && moveToPageIndex(commands) >= commands.length && pluginsMenuIndex(commands) >= commands.length && <>
+          <div role="separator" />
+          {pluginPicker}
+          {origin === 'canvas' && visible.length > 0 && branchButton('layers')}
+          {pagePicker(state.busy || editor.interactionActive || locked || userPages(state.doc).length < 2)}
+        </>}
         {empty && figma && <>
           <div role="separator" />
           {onToggleUi && <button type="button" role="menuitem" onClick={() => { close.current(); onToggleUi() }}>{text.toggleUi}</button>}
