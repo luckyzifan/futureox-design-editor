@@ -1,6 +1,6 @@
 # Patched Rust dependencies
 
-This checkout vendors `moxcms` 0.8.1 for the path patch declared in
+This checkout vendors `moxcms` 0.9.1 for the path patch declared in
 `design-studio/Cargo.toml`. Preserve this directory in source distributions.
 
 See `moxcms/FUTUREOX-PATCH.json` for the recorded upstream identity, patch

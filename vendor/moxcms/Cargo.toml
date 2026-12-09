@@ -11,9 +11,9 @@
 
 [package]
 edition = "2024"
-rust-version = "1.85.0"
+rust-version = "1.89.0"
 name = "moxcms"
-version = "0.8.1"
+version = "0.9.1"
 authors = ["Radzivon Bartoshyk"]
 build = false
 exclude = [
@@ -84,6 +84,7 @@ sse_luts = [
 sse_shaper_fixed_point_paths = ["sse"]
 sse_shaper_optimized_paths = ["sse"]
 sse_shaper_paths = ["sse"]
+sve = []
 
 [lib]
 name = "moxcms"

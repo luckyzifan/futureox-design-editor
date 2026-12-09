@@ -32,6 +32,66 @@ const PACKAGED_ONLY_ELECTRON_RUNNERS = new Set([
 
 const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'target', 'release', 'vendor', 'public', 'third-party-notices', 'licenses'])
 
+function tomlSectionLines(text, section) {
+  const out = []
+  let active = false
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim()
+    const header = /^\[([^\]]+)\]$/.exec(line)
+    if (header) {
+      active = header[1].trim() === section
+      continue
+    }
+    if (active) out.push(line)
+  }
+  return out
+}
+
+function parseVersion(text) {
+  const match = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(String(text).trim())
+  if (!match) return null
+  return [Number(match[1]), Number(match[2] ?? 0), Number(match[3] ?? 0)]
+}
+
+function compareVersions(a, b) {
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1
+  }
+  return 0
+}
+
+// Cargo caret/tilde/exact satisfaction for plain `x`, `x.y`, `x.y.z` versions.
+// Returns true/false, or null when the requirement uses an unsupported operator
+// so the caller can fail closed instead of silently skipping the check.
+function satisfiesRequirement(requirement, version) {
+  let text = String(requirement).trim()
+  let mode = 'caret'
+  if (text.startsWith('=')) { mode = 'exact'; text = text.slice(1).trim() }
+  else if (text.startsWith('^')) { mode = 'caret'; text = text.slice(1).trim() }
+  else if (text.startsWith('~')) { mode = 'tilde'; text = text.slice(1).trim() }
+  else if (text === '*') return true
+  if (!/^\d+(?:\.\d+){0,2}$/.test(text)) return null
+  const parts = text.split('.').map(Number)
+  const lower = [...parts, 0, 0].slice(0, 3)
+  const actual = parseVersion(version)
+  if (!actual) return null
+  if (mode === 'exact') return compareVersions(actual, lower) === 0
+  if (compareVersions(actual, lower) < 0) return false
+  let upper
+  if (mode === 'tilde') {
+    upper = parts.length === 1 ? [parts[0] + 1, 0, 0] : [parts[0], parts[1] + 1, 0]
+  } else if (parts.length === 1) {
+    upper = [parts[0] + 1, 0, 0]
+  } else if (parts[0] !== 0) {
+    upper = [parts[0] + 1, 0, 0]
+  } else if (parts.length === 3 && parts[1] === 0) {
+    upper = [0, 0, parts[2] + 1]
+  } else {
+    upper = [0, parts[1] + 1, 0]
+  }
+  return compareVersions(actual, upper) < 0
+}
+
 function walkFiles(root, relDir) {
   const start = path.join(root, relDir)
   if (!existsSync(start)) return []
@@ -220,6 +280,76 @@ export function checkRepoContracts(repoRoot) {
     const content = readFileSync(full, 'utf8')
     if (reactImportRe.test(content)) {
       add('pure-policy-no-react', rel, 'Pure kernel policy/diagnostics module must not import react or React-coupled presentation modules')
+    }
+  }
+
+  // 11. Vendored crates.io patch must satisfy the workspace semver requirement and
+  // futureox-design-kernel must link the patched local moxcms (no silent bypass).
+  const workspaceManifest = path.join(root, 'design-studio/Cargo.toml')
+  const vendorManifest = path.join(root, 'vendor/moxcms/Cargo.toml')
+  const cargoLock = path.join(root, 'design-studio/Cargo.lock')
+  if (existsSync(workspaceManifest)) {
+    const workspaceText = readFileSync(workspaceManifest, 'utf8')
+    const dependencyLine = tomlSectionLines(workspaceText, 'workspace.dependencies')
+      .find(line => /^moxcms\s*=/.test(line))
+    const requirement = dependencyLine
+      ? (/\bversion\s*=\s*"([^"]+)"/.exec(dependencyLine) ?? /^moxcms\s*=\s*"([^"]+)"/.exec(dependencyLine))?.[1] ?? null
+      : null
+    const patchLine = tomlSectionLines(workspaceText, 'patch.crates-io')
+      .find(line => /^moxcms\s*=/.test(line))
+    const patchPath = patchLine ? /\bpath\s*=\s*"([^"]+)"/.exec(patchLine)?.[1] ?? null : null
+    if (patchLine && !patchPath) {
+      add('vendored-patch-semver', 'design-studio/Cargo.toml', 'moxcms [patch.crates-io] entry must be a path patch')
+    }
+    if (requirement && patchPath) {
+      const resolvedPatch = path.resolve(root, 'design-studio', patchPath)
+      if (!resolvedPatch.startsWith(root + path.sep)) {
+        add('vendored-patch-semver', 'design-studio/Cargo.toml', 'moxcms patch path must stay inside the repository')
+      } else if (existsSync(vendorManifest)) {
+        const vendorText = readFileSync(vendorManifest, 'utf8')
+        const vendorVersion = tomlSectionLines(vendorText, 'package')
+          .map(line => /^version\s*=\s*"([^"]+)"/.exec(line)?.[1])
+          .find(Boolean) ?? null
+        const satisfied = vendorVersion ? satisfiesRequirement(requirement, vendorVersion) : null
+        if (!vendorVersion || satisfied === null) {
+          add('vendored-patch-semver', 'vendor/moxcms/Cargo.toml', 'Cannot verify the vendored moxcms version against the workspace requirement')
+        } else if (!satisfied) {
+          add('vendored-patch-semver', 'vendor/moxcms/Cargo.toml', `Vendored moxcms ${vendorVersion} no longer satisfies workspace requirement "${requirement}"; the path patch would be bypassed`)
+        } else if (existsSync(cargoLock)) {
+          const lockText = readFileSync(cargoLock, 'utf8')
+          const blocks = lockText.split(/^\[\[package\]\]$/m).slice(1)
+          const moxcmsBlocks = blocks
+            .map(block => ({
+              version: /^version\s*=\s*"([^"]+)"/m.exec(block)?.[1] ?? '',
+              source: /^source\s*=\s*"([^"]+)"/m.exec(block)?.[1] ?? null,
+              isMoxcms: /^name\s*=\s*"moxcms"$/m.test(block),
+            }))
+            .filter(block => block.isMoxcms)
+          if (!moxcmsBlocks.some(block => block.version === vendorVersion && block.source === null)) {
+            add('vendored-patch-semver', 'design-studio/Cargo.lock', `Cargo.lock must resolve moxcms ${vendorVersion} to the vendored path patch`)
+          }
+          for (const block of moxcmsBlocks) {
+            if (block.source !== null && satisfiesRequirement(requirement, block.version) === true) {
+              add('vendored-patch-semver', 'design-studio/Cargo.lock', `Registry moxcms ${block.version} satisfies "${requirement}", so the vendored patch can be bypassed`)
+            }
+          }
+          const kernelBlock = blocks.find(block => /^name\s*=\s*"futureox-design-kernel"$/m.test(block))
+          if (kernelBlock) {
+            const kernelDeps = /^dependencies\s*=\s*\[([\s\S]*?)\]/m.exec(kernelBlock)
+            const moxcmsDependency = kernelDeps
+              ? [...kernelDeps[1].matchAll(/"([^"]+)"/g)].map(match => match[1]).find(name => name === 'moxcms' || name.startsWith('moxcms '))
+              : undefined
+            if (!moxcmsDependency) {
+              add('vendored-patch-semver', 'design-studio/Cargo.lock', 'futureox-design-kernel must depend on moxcms')
+            } else if (moxcmsDependency.includes(' ')) {
+              const pinned = moxcmsDependency.slice('moxcms '.length)
+              if (pinned !== vendorVersion) {
+                add('vendored-patch-semver', 'design-studio/Cargo.lock', `futureox-design-kernel resolves moxcms ${pinned} instead of the vendored ${vendorVersion}`)
+              }
+            }
+          }
+        }
+      }
     }
   }
 
