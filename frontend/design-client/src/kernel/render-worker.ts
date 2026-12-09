@@ -2352,7 +2352,7 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
           const {createGpu}=await import('./gpu/factory')
           const defaultSrgbColor = {documentSpace:'srgb' as const,referenceWhiteNits:203,peakLuminanceNits:1000}
           const [renderer,kernelReady]=await Promise.allSettled([createGpu('webgpu',true,false,defaultSrgbColor,
-            managedImageLoader,false,true,!!executionPolicy.imageMips,!!executionPolicy.imageAtlas,false,executionPolicy.gpuWorkingBudgetMiB),engine()])
+            managedImageLoader,false,true,!!executionPolicy.imageMips,!!executionPolicy.imageAtlas,false,executionPolicy.gpuWorkingBudgetMiB,executionPolicy.gpuAdapterPreference),engine()])
           if(renderer.status==='rejected')throw renderer.reason
           if(kernelReady.status==='rejected'){renderer.value.dispose();throw kernelReady.reason}
           gpu=renderer.value
@@ -4295,6 +4295,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 !!executionPolicy?.imageAtlas,
                 displayMath,
                 executionPolicy.gpuWorkingBudgetMiB,
+                executionPolicy.gpuAdapterPreference,
               )
               observation.end(deviceLifecyclePhase.recoveryReady, gpu.driver)
             previousDeviceDiagnostic = {}
@@ -4978,6 +4979,7 @@ async function renderTiledPreview(
               !!executionPolicy?.imageAtlas,
               displayMath,
               executionPolicy?.gpuWorkingBudgetMiB,
+              executionPolicy?.gpuAdapterPreference,
             )
             observation.end(deviceLifecyclePhase.recoveryReady, gpu.driver)
             previousDeviceDiagnostic = {}
@@ -5153,6 +5155,7 @@ async function renderTiledPreview(
               !!executionPolicy?.imageAtlas,
               displayMath,
               executionPolicy?.gpuWorkingBudgetMiB,
+              executionPolicy?.gpuAdapterPreference,
             )
             observation.end(deviceLifecyclePhase.recoveryReady, gpu.driver)
             previousDeviceDiagnostic = {}

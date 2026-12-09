@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
+  adapterPowerPreference,
   allowsColorPresentation,
   allowsResidentSdr,
   usesProgressiveNativeRepair,
@@ -19,6 +20,7 @@ import {
   usesDisplayArithmetic,
   canvasSamplingProfile,
   usesDesktopDisplay,
+  validGpuAdapterPreference,
 } from './render-policy.ts'
 
 test('desktop native repair preserves unsupported transports and other navigation admission', () => {
@@ -342,4 +344,60 @@ test('only an explicit host budget changes GPU working admission and the worker 
   for (const budget of [255, 4097, null, '4096', true, Infinity, NaN])
     assert.throws(() => pinRenderPolicy(undefined, { ...configured, gpuWorkingBudgetMiB: budget }))
   assert.throws(() => pinRenderPolicy(ordinary, configured), /cannot change/)
+})
+
+test('only an explicit host adapter choice maps to a requestAdapter power preference', () => {
+  assert.equal(adapterPowerPreference('discrete'), 'high-performance')
+  assert.equal(adapterPowerPreference('integrated'), 'low-power')
+  // An unnamed host (auto/unset) and every untrusted value keep Chromium's own
+  // adapter choice: no powerPreference is sent at all, matching
+  // gpu-preference.mjs where discrete is never the default.
+  for (const value of ['auto', undefined, null, '', 'high-performance', 'low-power', 'AUTO', 'Discrete', ' discrete', 0, 1, true, {}, []])
+    assert.equal(adapterPowerPreference(value), undefined)
+  for (const value of ['auto', 'integrated', 'discrete']) assert.equal(validGpuAdapterPreference(value), true)
+  for (const value of [undefined, '', 'high-performance', 'low-power', 'AUTO', 0, 1, true, {}, []])
+    assert.equal(validGpuAdapterPreference(value), false)
+})
+
+test('host adapter preference is desktop-only, normalized once and pinned immutably', () => {
+  const discrete = hostRenderPolicy(true, false, false, false, false, false, undefined, 'discrete')
+  assert.equal(discrete.gpuAdapterPreference, 'discrete')
+  assert.equal(Object.isFrozen(discrete), true)
+  // A web host never carries the desktop adapter choice.
+  assert.equal(Object.hasOwn(
+    hostRenderPolicy(false, false, false, false, false, false, undefined, 'discrete'), 'gpuAdapterPreference'), false)
+  // auto and unset normalize to an omitted field so the two spellings of the
+  // same host policy stay one value for worker pinning.
+  assert.equal(Object.hasOwn(createRenderPolicy(false, false, false, false, false, false, undefined, 'auto'), 'gpuAdapterPreference'), false)
+  assert.equal(Object.hasOwn(createRenderPolicy(false), 'gpuAdapterPreference'), false)
+  const pinned = pinRenderPolicy(undefined, structuredClone(discrete))
+  assert.equal(pinned.gpuAdapterPreference, 'discrete')
+  assert.equal(Object.isFrozen(pinned), true)
+  assert.equal(pinRenderPolicy(pinned, structuredClone(discrete)), pinned)
+  assert.throws(() => pinRenderPolicy(pinned, { ...discrete, gpuAdapterPreference: 'integrated' }), /cannot change/)
+  assert.throws(() => pinRenderPolicy(pinned, { ...discrete, gpuAdapterPreference: 'auto' }), /cannot change/)
+  // Invalid values fail closed instead of silently keeping any adapter choice.
+  for (const value of ['', 'high-performance', 'low-power', 'AUTO', 'Discrete', 0, 1, null, true, {}, []]) {
+    assert.throws(() => pinRenderPolicy(undefined, { cpuOnly: false, gpuAdapterPreference: value }), /adapter preference/)
+    assert.throws(() => createRenderPolicy(false, false, false, false, false, false, undefined, value as never), /adapter preference/)
+  }
+})
+
+test('render-layer adapter requests carry only the host-mapped preference', () => {
+  // Negative control: the runtime requestAdapter sites no longer hardcode any
+  // power preference; they map the pinned host policy at the boundary.
+  for (const name of ['./gpu/webgpu.ts', './color-presenter.ts']) {
+    const source = readFileSync(new URL(name, import.meta.url), 'utf8')
+    assert.doesNotMatch(source, /['"](?:high|low)[-](?:performance|power)['"]/, name)
+    assert.match(source, /adapterPowerPreference\(/, name)
+  }
+  // Positive control: the worker forwards the pinned host field, and both
+  // main-thread presenter owners pass it so one process uses one preference.
+  const worker = readFileSync(new URL('./render-worker.ts', import.meta.url), 'utf8')
+  assert.match(worker, /executionPolicy\??\.gpuAdapterPreference/)
+  for (const name of ['./Surface.tsx', './ProgressiveSurface.tsx']) {
+    const source = readFileSync(new URL(name, import.meta.url), 'utf8')
+    assert.match(source, /ColorPresenter\.create\(/, name)
+    assert.match(source, /renderExecutionPolicy\.gpuAdapterPreference/, name)
+  }
 })

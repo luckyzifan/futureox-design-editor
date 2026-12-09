@@ -11,6 +11,7 @@ import {
   floatCanvasConfigurationMismatch,
   floatCanvasExpectation,
 } from './float-canvas-configuration'
+import { adapterPowerPreference } from './render-policy'
 
 /** Display encoding is separate from composition. A tiny transport probe guards
  * the fast ImageBitmap route; browsers that clamp it retain float readback. */
@@ -54,10 +55,14 @@ export class ColorPresenter {
     )
     if (mismatch) throw new FloatDisplayError(`浏览器未接受浮点显示配置（${mismatch}）`, mismatch)
   }
-  static async create(canvas: HTMLCanvasElement, hdrCompositing = false) {
+  static async create(canvas: HTMLCanvasElement, hdrCompositing = false, adapterPreference?: 'integrated' | 'discrete') {
     if (!navigator.gpu)
       throw new FloatDisplayError('显示端无 WebGPU，使用 sRGB SDR 预览', 'webgpu-unavailable')
-    const adapter = await navigator.gpu.requestAdapter()
+    // Adapter selection is host policy, never a presenter default. An unnamed
+    // host (auto) keeps Chromium's own adapter choice so the display presenter
+    // lands on the same adapter as the render worker (see render-policy.ts).
+    const powerPreference = adapterPowerPreference(adapterPreference)
+    const adapter = await navigator.gpu.requestAdapter(powerPreference === undefined ? undefined : { powerPreference })
     if (!adapter)
       throw new FloatDisplayError('显示端无 GPU 适配器，使用 sRGB SDR 预览', 'adapter-unavailable')
     const device = await adapter.requestDevice()

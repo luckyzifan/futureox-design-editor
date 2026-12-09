@@ -15,6 +15,7 @@ import { markRenderFailure, renderFailureFields, withRenderFailureStage } from '
 import { recordGpuDiagnostic, gpuDiagnosticsEnabled } from '../../../../design-desktop/src/render-terminal-diagnostics.mjs'
 import { QueueWaitStats, queueWaitReasons, type QueueWaitReason } from './queue-wait-stats'
 import { validateLinearImageDimensions, writeLinearImageRows } from './linear-image-rows'
+import { adapterPowerPreference } from '../render-policy'
 import { textureByteLength } from './texture-byte-length'
 /// <reference types="@webgpu/types" />
 import vectorShader from '../../../../../design-studio/crates/design-kernel/shaders/vector.wgsl?raw'
@@ -770,19 +771,23 @@ private queuedNativeInteractionPresentation = false
     readonly linearLight = managed,
     readonly certifiedFilter = managed,
     readonly displayMath = false,
+    /** Host adapter policy (render-policy.ts). Undefined keeps Chromium's own
+     * adapter choice; no render-layer default is ever forced here. */
+    readonly adapterPreference?: 'integrated' | 'discrete',
   ) {}
   private get layerFormat(): ManagedLayerFormat {
     return selectManagedLayerFormat(this.managed, this.hdr, this.displayMath, this.displayHalfFloatEnabled)
   }
-  static async create(managed = false, hdr = false, linearLight = managed, certified = true, displayMath = false) {
+  static async create(managed = false, hdr = false, linearLight = managed, certified = true, displayMath = false,
+    adapterPreference?: 'integrated' | 'discrete') {
     displayMath = displayMath && managed && !hdr
-    const poolKey = JSON.stringify([managed, hdr, linearLight, certified, displayMath])
+    const poolKey = JSON.stringify([managed, hdr, linearLight, certified, displayMath, adapterPreference])
     const revived = await WebGpuDriver.reviveParked(poolKey)
     if (revived) {
       revived.prefixEnabled = managed && certified && import.meta.env.VITE_DESIGN_EXACT_PREFIX !== '0'
       return revived
     }
-    const driver = new WebGpuDriver(managed, hdr, linearLight, managed && certified && import.meta.env.VITE_DESIGN_CERTIFIED_FILTER !== '0', displayMath)
+    const driver = new WebGpuDriver(managed, hdr, linearLight, managed && certified && import.meta.env.VITE_DESIGN_CERTIFIED_FILTER !== '0', displayMath, adapterPreference)
     try {
       await driver.initialize()
       if (driver.terminal) throw new Error('WebGPU 设备已丢失')
@@ -838,7 +843,11 @@ private queuedNativeInteractionPresentation = false
   }
   private async initialize() {
     if (!navigator.gpu) throw new Error('浏览器未提供 WebGPU')
-    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
+    // Adapter selection is host policy, never a render-layer default. An
+    // unnamed host (auto) passes no powerPreference so Chromium's own adapter
+    // choice applies, matching gpu-preference.mjs on the GPU process side.
+    const powerPreference = adapterPowerPreference(this.adapterPreference)
+    const adapter = await navigator.gpu.requestAdapter(powerPreference === undefined ? undefined : { powerPreference })
       .catch(error => { throw new Error(`GPU_UNAVAILABLE: ${String(error)}`, { cause: error }) })
     if (!adapter) throw new Error('没有可用的 WebGPU 适配器')
     // Explicit profiling builds only; normal development/release builds do not
@@ -868,7 +877,7 @@ private queuedNativeInteractionPresentation = false
       // GPUAdapter is single-use on current Chromium. The same hardware class
       // supplies a presentation-only queue; all document pixel work stays on
       // this existing renderer and its unchanged working-resource budget.
-      const displayAdapter=await navigator.gpu.requestAdapter({powerPreference:'high-performance'})
+      const displayAdapter=await navigator.gpu.requestAdapter(powerPreference===undefined?undefined:{powerPreference})
       if(!displayAdapter||displayAdapter.info.isFallbackAdapter)throw Error('Hardware presentation adapter unavailable')
       this.presentationDevice=await displayAdapter.requestDevice({requiredLimits:{maxTextureDimension2D:this.device.limits.maxTextureDimension2D}})
       this.presentationDevice.lost.then(info=>{

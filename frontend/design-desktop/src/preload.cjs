@@ -32,6 +32,18 @@ function exactBareHostSwitch(flag) {
 }
 const gpuColdStartReference = exactBareHostSwitch('--core-gpu-cold-start-reference')
 const gpuColdStartPrograms = exactBareHostSwitch('--core-gpu-cold-start-programs')
+// Host adapter choice for requestAdapter, mirroring the GPU-process switches.
+// Only the exact finite enum passes; any other value fails closed before a
+// bridge is exposed. 'auto' normalizes to absent (no powerPreference).
+const gpuAdapterPrefix = '--core-gpu-adapter-preference='
+const gpuAdapterArguments = process.argv.filter(value => value === '--core-gpu-adapter-preference' || value.startsWith(gpuAdapterPrefix))
+let gpuAdapterPreference
+if (gpuAdapterArguments.length) {
+  const invalid = () => new TypeError('--core-gpu-adapter-preference must occur once with auto, integrated or discrete')
+  const raw = gpuAdapterArguments.length === 1 ? gpuAdapterArguments[0].slice(gpuAdapterPrefix.length) : undefined
+  if (raw !== 'auto' && raw !== 'integrated' && raw !== 'discrete') throw invalid()
+  if (raw !== 'auto') gpuAdapterPreference = raw
+}
 const documentBudgetPrefix = '--core-document-memory-bytes='
 const documentBudgetArguments = process.argv.filter(value => value.startsWith(documentBudgetPrefix))
 let documentMemoryBytes
@@ -275,6 +287,7 @@ contextBridge.exposeInMainWorld(
       hdrDisplay,
       ...(Object.keys(displayCapability).length ? { display: displayCapability } : {}),
       ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),
+      ...(gpuAdapterPreference === undefined ? {} : { gpuAdapterPreference }),
     }),
     // Launch budget, not an execution policy: it only bounds how long the
     // first canvas waits for GPU programs before exact CPU presentation.

@@ -14,6 +14,7 @@ function fakeCanvas(
       if (request.configureThrows) throw new TypeError('unsupported configuration')
       calls.push(value)
     },
+    unconfigure() {},
     getConfiguration() {
       if (request.missing) return null
       return request.actual ?? calls[calls.length - 1]
@@ -32,10 +33,16 @@ function fakeGpu({ adapter = true } = {}) {
     lost: new Promise<void>(() => {}),
     limits: { maxTextureDimension2D: 8192 },
   }
+  const requests: unknown[] = []
   const gpu = {
-    requestAdapter: async () => (adapter ? { requestDevice: async () => gpuDevice } : null),
+    // Every adapter request records its exact arguments so the host-owned
+    // adapter policy is observable at the presenter boundary.
+    requestAdapter: async (options: unknown) => {
+      requests.push(options)
+      return adapter ? { requestDevice: async () => gpuDevice } : null
+    },
   }
-  return { gpu, destroyed }
+  return { gpu, destroyed, requests }
 }
 
 function stubGpuGlobals(gpu: unknown) {
@@ -100,4 +107,28 @@ test('absent WebGPU or adapters report their own codes so the renderer can fall 
 
   stubGpuGlobals(fakeGpu({ adapter: false }).gpu)
   await expect(ColorPresenter.create(fakeCanvas({}).canvas)).rejects.toMatchObject({ code: 'adapter-unavailable' })
+})
+
+function acceptingCanvas() {
+  return fakeCanvas({}).canvas
+}
+
+test('an unnamed host requests the display adapter without any power preference', async () => {
+  const { gpu, requests } = fakeGpu()
+  stubGpuGlobals(gpu)
+  const presenter = await ColorPresenter.create(acceptingCanvas())
+  expect(requests, 'AUTO_MUST_SEND_NO_POWER_PREFERENCE').toEqual([undefined])
+  expect(presenter.bitmapTransport).toBe(false)
+  presenter.dispose()
+})
+
+test('the display adapter follows the same host preference as the render worker', async () => {
+  for (const [preference, expected] of [['discrete', { powerPreference: 'high-performance' }],
+    ['integrated', { powerPreference: 'low-power' }]] as const) {
+    const { gpu, requests } = fakeGpu()
+    stubGpuGlobals(gpu)
+    const presenter = await ColorPresenter.create(acceptingCanvas(), false, preference)
+    expect(requests, `${preference}_MUST_REQUEST_${expected.powerPreference}`).toEqual([expected])
+    presenter.dispose()
+  }
 })

@@ -11,11 +11,27 @@
  * reference and GPU paths derive the level from the same kernel geometry.
  */
 export type RenderPolicy = Readonly<{ cpuOnly: boolean; hdrCompositing: boolean; imageMips: boolean; imageAtlas: boolean;
-  desktopFullMath: boolean; desktopDisplay: boolean; gpuWorkingBudgetMiB?: number }>
+  desktopFullMath: boolean; desktopDisplay: boolean; gpuWorkingBudgetMiB?: number; gpuAdapterPreference?: 'integrated' | 'discrete' }>
 /** Explicit host admission budget, not preallocation or an adapter-memory
  * query. Never derive it from documents or individual render requests. */
 export function validGpuWorkingBudgetMiB(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 256 && value <= 4096
+}
+/** Host-owned adapter choice (CORE_GPU_PREFERENCE). Absent and 'auto' both
+ * normalize to an omitted field: every adapter request then passes no
+ * powerPreference and keeps Chromium's own adapter choice, matching
+ * gpu-preference.mjs — a discrete adapter is never the default. */
+export type GpuAdapterPreference = 'auto' | 'integrated' | 'discrete'
+export function validGpuAdapterPreference(value: unknown): value is GpuAdapterPreference {
+  return value === 'auto' || value === 'integrated' || value === 'discrete'
+}
+/** requestAdapter power preference for one host adapter policy. Only an
+ * explicit host choice maps to a power preference; auto/unset/invalid keep
+ * the browser's own adapter selection (no powerPreference at all). */
+export function adapterPowerPreference(preference: unknown): 'high-performance' | 'low-power' | undefined {
+  if (preference === 'discrete') return 'high-performance'
+  if (preference === 'integrated') return 'low-power'
+  return undefined
 }
 export type RenderBackend = 'auto' | 'webgpu' | 'webgl2' | 'cpu'
 export type DisplayRenderRequest = {
@@ -95,11 +111,14 @@ export function prefersNativeBackend(preference: unknown): preference is NativeB
 }
 
 export function createRenderPolicy(cpuOnly: boolean, hdrCompositing = false, imageMips = false, imageAtlas = false,
-  desktopFullMath = false, desktopDisplay = false, gpuWorkingBudgetMiB?: number): RenderPolicy {
+  desktopFullMath = false, desktopDisplay = false, gpuWorkingBudgetMiB?: number, gpuAdapterPreference?: GpuAdapterPreference): RenderPolicy {
   if (gpuWorkingBudgetMiB !== undefined && !validGpuWorkingBudgetMiB(gpuWorkingBudgetMiB))
     throw Error('Invalid GPU working budget; expected an integer from 256 to 4096 MiB')
+  if (gpuAdapterPreference !== undefined && !validGpuAdapterPreference(gpuAdapterPreference))
+    throw Error('Invalid GPU adapter preference; expected auto, integrated or discrete')
   return Object.freeze({ cpuOnly, hdrCompositing, imageMips, imageAtlas, desktopFullMath, desktopDisplay,
-    ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }) })
+    ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),
+    ...(gpuAdapterPreference === 'integrated' || gpuAdapterPreference === 'discrete' ? { gpuAdapterPreference } : {}) })
 }
 
 // Older/malformed desktop bridges fail safely; ordinary web use still defaults
@@ -112,12 +131,14 @@ export function hostRenderPolicy(
   imageAtlas = false,
   desktopDisplay = false,
   gpuWorkingBudgetMiB?: number,
+  gpuAdapterPreference?: GpuAdapterPreference,
 ): RenderPolicy {
   // Desktop continues to require complete effects/correlated coverage. Its
   // optional screen-density/arithmetic capability is a separate launch bit;
   // it must not inherit the browser's effect-skipping policy.
   return createRenderPolicy(desktopPresent && cpuOnly !== false, hdrCompositing, imageMips, imageAtlas, desktopPresent,
-    desktopPresent && desktopDisplay, desktopPresent ? gpuWorkingBudgetMiB : undefined)
+    desktopPresent && desktopDisplay, desktopPresent ? gpuWorkingBudgetMiB : undefined,
+    desktopPresent ? gpuAdapterPreference : undefined)
 }
 
 export function effectiveBackend(
@@ -184,9 +205,15 @@ export function pinRenderPolicy(current: RenderPolicy | undefined, incoming: unk
   if (budgetRaw !== undefined && !validGpuWorkingBudgetMiB(budgetRaw))
     throw Error('Invalid GPU working budget in render execution policy')
   const gpuWorkingBudgetMiB = budgetRaw as number | undefined
+  const adapterRaw = (incoming as { gpuAdapterPreference?: unknown }).gpuAdapterPreference
+  if (adapterRaw !== undefined && !validGpuAdapterPreference(adapterRaw))
+    throw Error('Invalid GPU adapter preference in render execution policy')
+  const gpuAdapterPreference = adapterRaw === 'integrated' || adapterRaw === 'discrete' ? adapterRaw : undefined
   if (current && (current.cpuOnly !== cpuOnly || current.hdrCompositing !== hdrCompositing ||
       current.imageMips !== imageMips || current.imageAtlas !== imageAtlas || current.desktopFullMath !== desktopFullMath ||
-      current.desktopDisplay !== desktopDisplay || current.gpuWorkingBudgetMiB !== gpuWorkingBudgetMiB))
+      current.desktopDisplay !== desktopDisplay || current.gpuWorkingBudgetMiB !== gpuWorkingBudgetMiB ||
+      current.gpuAdapterPreference !== gpuAdapterPreference))
     throw new Error('Render execution policy cannot change within a worker')
-  return current ?? createRenderPolicy(cpuOnly, hdrCompositing, imageMips, imageAtlas, desktopFullMath, desktopDisplay, gpuWorkingBudgetMiB)
+  return current ?? createRenderPolicy(cpuOnly, hdrCompositing, imageMips, imageAtlas, desktopFullMath, desktopDisplay,
+    gpuWorkingBudgetMiB, gpuAdapterPreference)
 }
