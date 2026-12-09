@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream'
 import { Sidecar } from '../src/sidecar.mjs'
 import { DOCUMENT_TRANSFER_BYTES } from '../src/document-capacity.mjs'
 
-function fake({ ignoreTerm = false, respond = true, malformed = false, failSpawn = false, skip = new Set(), delay = new Map() } = {}) {
+function fake({ ignoreTerm = false, respond = true, malformed = false, failSpawn = false, skip = new Set(), delay = new Map(), receipt = false } = {}) {
   const process = new EventEmitter()
   process.stdin = new PassThrough()
   process.stdout = new PassThrough()
@@ -25,6 +25,10 @@ function fake({ ignoreTerm = false, respond = true, malformed = false, failSpawn
     while ((end = input.indexOf('\n')) >= 0) {
       const request = JSON.parse(input.slice(0, end))
       input = input.slice(end + 1)
+      if (receipt) {
+        process.stdout.write(`${JSON.stringify({ desktopScheduling: { id: request.id, phase: 'queued' } })}\n`)
+        process.stdout.write(`${JSON.stringify({ desktopScheduling: { id: request.id, phase: 'running' } })}\n`)
+      }
       if (skip.has(request.method)) continue
       const reply = () =>
         process.stdout.write(
@@ -98,6 +102,19 @@ test('a late font listing reply after timeout is absorbed without stopping the s
   assert.equal(client.pending.size, 0)
   assert.equal(await client.stop(), true)
 })
+test('a scheduled font listing keeps the recoverable timeout after its running receipt', async () => {
+  const fixture = fake({ skip: new Set(['fonts.list']), receipt: true })
+  const client = new Sidecar('/trusted/backend', '/trusted/recovery', { ...fixture, timeoutMs: 10 })
+  await assert.rejects(
+    client.request('fonts.list'),
+    (error) => error.code === 'BACKEND_TIMEOUT' && error.recoverable === true,
+  )
+  assert.equal(client.stopped, false)
+  assert.deepEqual(await client.request('health'), { protocolVersion: 1 })
+  assert.equal(client.stopped, false)
+  assert.equal(await client.stop(), true)
+})
+
 test('pending queue is bounded and all requests fail after backend loss', async () => {
   const fixture = fake({ respond: false })
   const client = new Sidecar('/trusted/backend', '/trusted/recovery', { ...fixture, timeoutMs: 50 })

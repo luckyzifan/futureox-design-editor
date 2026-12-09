@@ -185,8 +185,12 @@ export class Sidecar extends EventEmitter {
       if(event.phase==='queued' && pending.phase!=='submitted' ||
         event.phase==='running' && pending.phase!=='queued') throw Error('Invalid scheduling receipt')
       clearTimeout(pending.timer);pending.phase=event.phase
-      pending.timer=setTimeout(()=>this.fail(failure('BACKEND_TIMEOUT',event.phase==='queued'?'Backend queue wait exceeded its bound':'Backend execution timed out; verify files before retrying')),
-        event.phase==='queued'?this.queueTimeoutMs:this.executionTimeout(pending.method))
+      pending.timer=setTimeout(()=>{
+        // Scheduled read-only enumeration keeps the recoverable contract of the
+        // unscheduled path; everything else must still fail closed.
+        if (cancellableReads.has(pending.method)) return this.expireRead(pending)
+        this.fail(failure('BACKEND_TIMEOUT',event.phase==='queued'?'Backend queue wait exceeded its bound':'Backend execution timed out; verify files before retrying'))
+      }, event.phase==='queued'?this.queueTimeoutMs:this.executionTimeout(pending.method))
       return
     }
     const pending = this.pending.get(response.id)
@@ -289,23 +293,11 @@ export class Sidecar extends EventEmitter {
   enqueue(method, id, frame, bytes) {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (cancellableReads.has(method)) {
-          // Bounded font enumeration is recoverable: fail only this read with a
-          // structured error, ask the backend to cancel the scan, and keep the
-          // sidecar serving. A late reply is swallowed in applyResponse.
-          pending.expired = true
-          clearTimeout(pending.timer)
-          pending.reject(Object.assign(
-            failure('BACKEND_TIMEOUT', 'Font catalog scan exceeded its bound; refresh the font list to retry'),
-            { recoverable: true },
-          ))
-          this.request('cancel', { requestId: id }).catch(() => {})
-          return
-        }
+        if (cancellableReads.has(method)) return this.expireRead(pending)
         // A transmitted commit may have reached disk. Never claim rollback or retry it.
         this.fail(failure('BACKEND_TIMEOUT', 'Backend timed out; verify files before retrying'))
       }, this.executionTimeout(method))
-      const pending = { resolve, reject, timer, bytes, method, phase:'submitted', sent: false, written: false, completed: false, allQueued: false, outstandingWrites: 0, expired: false }
+      const pending = { id, resolve, reject, timer, bytes, method, phase:'submitted', sent: false, written: false, completed: false, allQueued: false, outstandingWrites: 0, expired: false }
       this.pendingBytes += bytes
       this.admittedCount++
       this.pending.set(id, pending)
@@ -313,6 +305,20 @@ export class Sidecar extends EventEmitter {
       this.writeQueue.push({ frames, next: frames.next(), pending })
       this.flushWrites()
     })
+  }
+
+  // A bounded read-only enumeration that exceeded its deadline fails only that
+  // request with a structured recoverable error, asks the backend to cancel the
+  // job, and keeps the sidecar serving. The late correlated reply is absorbed
+  // in applyResponse so it cannot corrupt correlation or the admission ledger.
+  expireRead(pending) {
+    pending.expired = true
+    clearTimeout(pending.timer)
+    pending.reject(Object.assign(
+      failure('BACKEND_TIMEOUT', 'Font catalog scan exceeded its bound; refresh the font list to retry'),
+      { recoverable: true },
+    ))
+    this.request('cancel', { requestId: pending.id }).catch(() => {})
   }
 
   async cancelLargeDocument() {
