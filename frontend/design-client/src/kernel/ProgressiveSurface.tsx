@@ -3638,7 +3638,10 @@ export function ProgressiveSurfaceImpl(
         // Do not rasterize another coarse frame before starting missing detail.
         const retainedCoverage = reusableFrame && displayed &&
           tilesCoverBounds([...displayed.residents.values()], viewport, displayed.rasterScale)
-        if (!directDesktopExactStartup && displayed && allowsReducedSampling(view.zoom) && lodActive && !retainedCoverage && !hasCoverage && !currentCoverage()) {
+        // A previous document's retained image cannot start coarse work ahead
+        // of the new document's first native-density frame.
+        const canFillCoarse = !directDesktopExactStartup || (reusableFrame && displayed && !displayed.preview)
+        if (canFillCoarse && displayed && allowsReducedSampling(view.zoom) && lodActive && !retainedCoverage && !hasCoverage && !currentCoverage()) {
           try {
             // Coarse bucket layer first: a world-aligned grid (phase 0) whose
             // camera view is rescaled into the bucket's pixel space, so the

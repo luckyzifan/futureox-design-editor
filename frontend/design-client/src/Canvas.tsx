@@ -5033,9 +5033,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   hoverProbe.current = {
     zoom,
     worldFromClient: (x, y) => {
-      const bounds = host.current?.getBoundingClientRect()
-      if (!bounds) return null
-      return screenToWorld(displayViewRef.current, { x: x - bounds.left, y: y - bounds.top })
+      if (!host.current) return null
+      return screenToWorld(displayViewRef.current, screenPoint({ clientX: x, clientY: y }))
     },
     hit: point => displayedHit(point, true),
     node: id => editor.state.doc.nodes[id],
