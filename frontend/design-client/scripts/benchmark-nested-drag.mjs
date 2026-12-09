@@ -152,7 +152,7 @@ try {
   await page.getByLabel('缩放与视图设置').click()
   await page.getByRole('button', { name: plan.fit === 'all' ? /适合全部/ : /适合选择/ }).click()
   let revision = await ready()
-  if (plan.postcondition === 'layout-exit') await canvas.evaluate(ids => window.selectIds(ids), [dragChildId])
+  if (plan.postcondition === 'layout-exit') await page.evaluate(id => window.selectIds([id]), dragChildId)
   if (plan.focusCanvas) await canvas.focus()
   const grabTargetBox = async () => plan.grab === 'canvas-center' ? await canvas.boundingBox()
     : plan.grab === 'selection-member' ? await page.locator(`[data-testid="canvas-selection-member"][data-node-id="${target}"]`).boundingBox()
