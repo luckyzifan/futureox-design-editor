@@ -1,5 +1,5 @@
 import {expect,test} from 'vitest'
-import {blank,node,paint} from './model'
+import {blank,node,paint,stroke} from './model'
 import {querySelection} from './selection-queries'
 test('same fill ignores generated paint IDs and excludes locked targets',()=>{
  const d=blank(),a=node('rectangle',0,0,20,20),b=node('ellipse',50,0,20,20),c=node('rectangle',100,0,20,20)
@@ -7,6 +7,37 @@ test('same fill ignores generated paint IDs and excludes locked targets',()=>{
  d.nodes={[a.id]:a,[b.id]:b,[c.id]:c};d.pages[0].children=[a.id,b.id,c.id]
  expect(querySelection(d,d.pages[0].id,[a.id],'fill')).toEqual([a.id,b.id])
  expect(querySelection(d,d.pages[0].id,[a.id],'inverse')).toEqual([b.id])
+})
+test('a layer without the queried appearance never matches every empty sibling',()=>{
+ const d=blank(),frame=node('frame',0,0,300,200),rect=node('rectangle',10,10,20,20),text=node('text',50,10,40,20),group=node('group',0,0,10,10)
+ frame.fills=[];text.fills=[];frame.children=[rect.id,text.id,group.id];group.children=[]
+ d.nodes={[frame.id]:frame,[rect.id]:rect,[text.id]:text,[group.id]:group};d.pages[0].children=[frame.id]
+ for(const kind of ['stroke','fill','effect'] as const) expect(querySelection(d,d.pages[0].id,[rect.id],kind)).toEqual([rect.id])
+ const stroked=node('rectangle',0,0,10,10);stroked.strokes=[{...stroke(),width:2}]
+ d.nodes[stroked.id]=stroked;d.pages[0].children.push(stroked.id)
+ expect(querySelection(d,d.pages[0].id,[rect.id],'stroke')).toEqual([rect.id])
+ expect(querySelection(d,d.pages[0].id,[stroked.id],'stroke')).toEqual([stroked.id])
+})
+test('hidden paints do not contribute a signature',()=>{
+ const d=blank(),a=node('rectangle',0,0,10,10),b=node('rectangle',20,0,10,10)
+ a.fills=[{...paint('#ff0000'),visible:false}];b.fills=[paint('#ff0000')]
+ d.nodes={[a.id]:a,[b.id]:b};d.pages[0].children=[a.id,b.id]
+ expect(querySelection(d,d.pages[0].id,[a.id],'fill')).toEqual([a.id])
+})
+test('same properties matches appearance regardless of size and kind boundaries',()=>{
+ const d=blank(),a=node('rectangle',0,0,10,10),b=node('rectangle',0,0,80,40),c=node('ellipse',0,0,10,10)
+ a.fills=[paint('#112233')];b.fills=[{...paint('#112233'),id:'p2'}];c.fills=[paint('#112233')]
+ d.nodes={[a.id]:a,[b.id]:b,[c.id]:c};d.pages[0].children=[a.id,b.id,c.id]
+ expect(querySelection(d,d.pages[0].id,[a.id],'properties')).toEqual([a.id,b.id])
+})
+test('same font includes italic and per-run fonts',()=>{
+ const d=blank(),a=node('text',0,0,10,10),b=node('text',0,0,10,10),c=node('text',0,0,10,10),e=node('text',0,0,10,10)
+ a.text='x';b.text='yy';c.text='z';e.text='w'
+ a.textStyle={...a.textStyle!,fontId:'Inter',weight:400};b.textStyle={...b.textStyle!,fontId:'Inter',weight:400}
+ c.textStyle={...c.textStyle!,fontId:'Inter',weight:400};c.textRuns=[{start:0,end:1,fontId:'Inter',weight:400,italic:true}]
+ e.textRuns=[{start:0,end:1,fontId:'Mono'}]
+ d.nodes={[a.id]:a,[b.id]:b,[c.id]:c,[e.id]:e};d.pages[0].children=[a.id,b.id,c.id,e.id]
+ expect(querySelection(d,d.pages[0].id,[a.id],'font')).toEqual([a.id,b.id])
 })
 test('matching layers follow hierarchy across named frames without matching unrelated paths',()=>{
  const d=blank(),frames=[node('frame',0,0,100,100),node('frame',150,0,100,100)],children=frames.map(()=>node('rectangle',10,10,20,20))

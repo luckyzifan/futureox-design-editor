@@ -96,9 +96,12 @@ export function editableFrameCrop(editor: Editor): string | undefined {
 
 export function canFitFrameContents(doc: DesignDocument, frame: DesignNode, sketch = false): boolean {
   if (frame.locked || frame.instance || frame.instanceOrigin || frame.layout?.mode === 'grid') return false
-  if (sketch && frame.kind === 'text') return !frame.textPath
+  // Text hug is a Figma text property too, not a Sketch-only fit.
+  if (frame.kind === 'text') return !frame.textPath
   if (frame.kind !== 'frame' && !(sketch && frame.kind === 'section')) return false
   const stack = frame.layout?.mode === 'horizontal' || frame.layout?.mode === 'vertical'
+  // Figma hugs only auto layout containers; a free frame keeps its bounds.
+  if (!sketch && !stack) return false
   return frame.children.some(id => {
     const child = doc.nodes[id]
     return child?.visible && (!stack || !child.sizing?.absolute)

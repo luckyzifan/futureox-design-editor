@@ -5,7 +5,7 @@ import { PoseTopology, TranslationPreviewPlan, translationOnlyChanges } from './
 import type { OperationStatus, MessagePresentation } from './operation-status-messages'
 import { prepareBooleanCreate, applyBooleanCreate } from './commands/boolean-command'
 import { applyDuplication, prepareDuplication, canContinueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
-import { selectionLocalBounds } from './canvas-view'
+import { sameLiveGeometry, selectionLocalBounds, type LiveGeometry } from './canvas-view'
 import { sketchComponentAction } from './sketch-variants'
 import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from './sketch-sections'
 import { restoreSketchContainerFit } from './sketch-container-sizing'
@@ -40,7 +40,7 @@ import { zoomAt } from './canvas-camera'
 import { hasGradientBlur,hasLocalTools,hasRulerGuides,hasSchema12FrameProperties,hasImageAdjusts,hasPatternTiles } from './model'
 import { canDeletePage, userPages } from './fig-document'
 import { inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
-import { prepareSelectionScale } from './selection-scale'
+import { prepareSelectionScaleBake } from './selection-scale'
 import { canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, type CanvasDropIndex } from './canvas-drop'
 import { duplicateGraph, numberFigmaSiblingCopies, type GraphCopy } from './duplicate-graph'
 import { appendDocument } from './append-document'
@@ -618,6 +618,21 @@ export class Editor {
     this.liveRotation = next
     for (const fn of this.liveRotationListeners) {
       try { fn() } catch { /* Angle feedback must not reject the gesture. */ }
+    }
+  }
+  /** Move/resize/scale pointer geometry while a canvas transaction holds the
+   * inspector snapshot. X/Y/W/H read this instead of rebuilding the tree. */
+  liveGeometry: LiveGeometry | null = null
+  private liveGeometryListeners = new Set<() => void>()
+  subscribeLiveGeometry = (fn: () => void) => {
+    this.liveGeometryListeners.add(fn)
+    return () => { this.liveGeometryListeners.delete(fn) }
+  }
+  setLiveGeometry(next: LiveGeometry | null) {
+    if (this.disposed || sameLiveGeometry(this.liveGeometry, next)) return
+    this.liveGeometry = next
+    for (const fn of this.liveGeometryListeners) {
+      try { fn() } catch { /* A readout must not reject the gesture. */ }
     }
   }
   liveArrangement: {
@@ -3689,10 +3704,15 @@ export class Editor {
     const ids = this.state.selection
     if (!ids.length) return false
     try {
-      const { transforms } = prepareSelectionScale(this.state.doc, this.state.page, ids, factor, anchor)
+      const { patches } = prepareSelectionScaleBake(this.state.doc, this.state.page, ids, factor, anchor)
       if (factor === 1) return true
       const before = this.state.doc
-      this.change('等比缩放图层', doc => { for (const [id, transform] of Object.entries(transforms)) doc.nodes[id].transform = transform })
+      this.change('等比缩放图层', doc => {
+        for (const [id, patch] of Object.entries(patches)) {
+          const node = doc.nodes[id]
+          if (node) Object.assign(node, patch)
+        }
+      })
       return this.state.doc !== before
     } catch (error) { this.notify(String(error)); return false }
   }

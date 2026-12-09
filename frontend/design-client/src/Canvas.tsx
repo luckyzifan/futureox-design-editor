@@ -58,7 +58,7 @@ import { editableFrameCrop, frameCropPatches, resizedNode, resizeGestureAxes } f
 import {cancelToolActivation} from './tool-activation'
 import {formatAngleDegrees, lineSelectionBody, selectionHandles, selectionRotation, smallSelectionInterior} from './selection-handles'
 import { figmaRotationDegrees, formatFigmaAngle } from './rotation-field'
-import {selectionScaleFrame} from './selection-scale'
+import { scaleSubtreePatches, selectionScaleFrame } from './selection-scale'
 import {CanvasLayoutHandles} from './CanvasLayoutHandles'
 import {CanvasSmartSelection} from './CanvasSmartSelection'
 import {pixelGridPathData} from './pixel-grid'
@@ -87,7 +87,7 @@ import { lockedSelectionIds } from './canvas-menu-model'
 import { modalOwnsKeyboard } from './modal-keyboard'
 import { MemoizedViewControls } from './ViewControls'
 import { CanvasTextEditor } from './TextEditor'
-import { createBox, localClockwiseAfter, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, snapLocalClockwise, snapMove, selectionLocalBounds, vectorPointSnaps } from './canvas-view'
+import { createBox, localClockwiseAfter, resizeAnchorPoint, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, snapLocalClockwise, snapMove, selectionLocalBounds, vectorPointSnaps, type LiveGeometryPatch } from './canvas-view'
 import { fitBounds, isNativePinch, revealInView, screenToWorld, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
 import { WheelCameraGesture, WheelModifierHistory } from './wheel-camera-gesture'
 import { PenPriority, TouchContacts, decidePointerDown, pairCentroid, pinchCamera, pointerKind } from './pointer-gestures'
@@ -345,6 +345,10 @@ type Drag = {
   renderRotationRaster?: boolean
   rotationCenter?: Point
   originalPivot?: Point
+  /** K scale gesture: uniform factor about the sampled world anchor. Committed
+   * by baking geometry (width/height/styles), never by a scale matrix. */
+  scaleFactor?: number
+  scaleAnchorWorld?: Point
 }
 type Pen = PenDraft & {
   session: number
@@ -1153,6 +1157,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if (!editor.interactionActive) {
       editor.setLiveRotation(null)
       editor.setLiveBlur(null)
+      editor.setLiveGeometry(null)
     }
   }), [editor])
   useEffect(() => editor.subscribeEdits(event => {
@@ -3411,6 +3416,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     let clickSelection: string[] | null = null
     let alignmentReferenceClick: string | undefined
     let frameTitleHitId: string | undefined
+    let containerMarquee = false
+    let containerMarqueeHit: string | null = null
     if (e.button === 1 || space.current || s.tool === 'hand') { dragKind = 'pan'; setPanning(true); editor.hoverLayer(null, 'canvas') }
     else if (kind === 'marquee') { ids = []; setRubber({ ...p, width: 0, height: 0 }) }
     else if(!kind&&s.tool==='zoom'){dragKind='zoom';setRubber({...p,width:0,height:0})}
@@ -3426,6 +3433,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       frameTitleHitId = title ?? undefined
       const deepChord = deepSelectChord(e, shortcutPlatform()) || s.tool === 'vector'
       const hit = title || displayedHoverHit(p, deepChord)
+      // Figma: ⌘/Ctrl-drag from a frame's own fill starts a marquee over its
+      // children instead of moving the frame. Deep hit only yields a container
+      // here when no deeper child owns the point; a plain ⌘-click still selects
+      // the frame on pointerdown.
+      containerMarquee = !title && deepChord && uiMode === 'figma' &&
+        (s.tool === 'select' || s.tool === 'multiselect') && !!hit &&
+        (s.doc.nodes[hit]?.kind === 'frame' || s.doc.nodes[hit]?.kind === 'section')
+      if (containerMarquee) containerMarqueeHit = hit
       const selectedNode = s.selection.length === 1 && ids.length === 1 ? s.doc.nodes[ids[0]] : null
       const intentOptions = { inside: pointInContours(p, [selectionCorners]), deep: deepChord,
         additive: e.shiftKey || s.tool === 'multiselect',
@@ -3469,6 +3484,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         alignmentReferenceClick = clickSelection[0]
       if (hit || groupIntent || (gap&&!e.shiftKey)) {
         ids = editor.topSelection()
+        if (containerMarquee) {
+          dragKind = 'marquee'
+          setRubber({ ...p, width: 0, height: 0 })
+        }
       } else {
         dragKind = 'marquee'
         setRubber({ ...p, width: 0, height: 0 })
@@ -3545,10 +3564,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       ...(dragKind === 'marquee' ? {
         sketchMarquee: uiMode === 'sketch',
         shiftMarquee: uiMode === 'figma' && e.shiftKey,
-        forcedMarquee: kind === 'marquee',
+        // The figma ⌘ container marquee stays deep for the whole gesture.
+        forcedMarquee: kind === 'marquee' || containerMarquee,
         // Sketch's forced marquee ignores its starting layer and reaches
         // nested content without requiring an additional deep-select chord.
-        marqueeIgnoreId: kind === 'marquee' ? displayedHit(p, true) : null,
+        marqueeIgnoreId: kind === 'marquee' ? displayedHit(p, true) : containerMarquee ? containerMarqueeHit : null,
       } : {}),
       originSelection: [...s.selection],
       clickSelection, moved: false,
@@ -3635,6 +3655,21 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     // that change, figmaRotationDegrees and rotationDegrees share a sign.
     d.rotationDegrees = shared ?? d.rotationDegrees
     editor.setLiveRotation({ session: d.session, page: d.page, documentId: editor.state.doc.id, textById })
+  }
+  /** Panels read live X/Y/W/H from the same pointer-sampled patches the canvas
+   * is previewing, so the fields never wait for the transaction to commit. */
+  function publishLiveGeometry(d: Drag, patches: Record<string, Partial<DesignNode>>) {
+    const values: Record<string, LiveGeometryPatch> = {}
+    for (const id of d.ids) {
+      const patch = patches[id]
+      if (!patch) continue
+      const value: LiveGeometryPatch = {}
+      if (patch.transform) value.transform = patch.transform
+      if (typeof patch.width === 'number') value.width = patch.width
+      if (typeof patch.height === 'number') value.height = patch.height
+      values[id] = value
+    }
+    editor.setLiveGeometry({ session: d.session, page: d.page, documentId: editor.state.doc.id, patches: values })
   }
   function ensureGuideIndex(d: Drag) {
     const targetKey = d.ids.join(',')
@@ -4415,6 +4450,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       if (!visual) return
       const traced = visual.resizeArgs ?? ((d.kind === 'resize' || d.kind === 'scale') ? resizeArgs(d, e, p) : null)
       transform = traced ? resizeWithTrace(d, ...traced) : visual.matrix
+      if (d.kind === 'scale' && traced) {
+        const det = transform[0] * transform[3] - transform[1] * transform[2]
+        const factor = Math.sqrt(Math.abs(det))
+        if (det > 0 && factor >= .01 && factor <= 1e4) {
+          d.scaleFactor = factor
+          d.scaleAnchorWorld = apply(traced[0], resizeAnchorPoint(traced[1], traced[4], traced[6]))
+        } else { d.scaleFactor = undefined; d.scaleAnchorWorld = undefined }
+      }
       if (d.kind === 'resize' || d.kind === 'scale') moveGuides = visual.guides
       if (d.kind === 'rotate') d.rotationDegrees = visual.degrees
     }
@@ -4437,6 +4480,23 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     }
     const patches = cropFrame && d.sourceDocument
       ? frameCropPatches(d.sourceDocument, cropFrame, basePatches[cropFrame]) : basePatches
+    if (d.kind === 'move' || d.kind === 'resize' || d.kind === 'scale') {
+      // K scale previews through the matrix on the canvas, but panels read the
+      // baked root transform and factor-scaled box that the release will commit.
+      let live = patches
+      if (d.kind === 'scale' && d.scaleFactor && d.scaleFactor !== 1 && d.scaleAnchorWorld) {
+        live = { ...patches }
+        for (const id of d.ids) {
+          const source = d.sourceDocument?.nodes[id], world = d.matrices[id]
+          if (!source || !world) continue
+          const local = apply(inverse(world), d.scaleAnchorWorld), k = 1 - d.scaleFactor, t = source.transform
+          live[id] = { ...patches[id], width: source.width * d.scaleFactor, height: source.height * d.scaleFactor,
+            transform: [t[0], t[1], t[2], t[3], t[4] + k * (t[0] * local.x + t[2] * local.y),
+              t[5] + k * (t[1] * local.x + t[3] * local.y)] }
+        }
+      }
+      publishLiveGeometry(d, live)
+    }
     if (d.actionToken && d.actionBefore) {
       d.actionProposal = actionGeometry(editor.state.doc, d.ids, patches)
       actionTrace.sample(d.actionToken, { proposalChanged: compareActionGeometry(d.actionBefore, d.actionProposal) === 2 })
@@ -4660,6 +4720,17 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           }
         }
       }
+      // The K tool previews with a similarity matrix, then commits baked
+      // geometry. Sketch export rejects scaled container transforms.
+      if (d.kind === 'scale' && d.scaleFactor && d.scaleFactor !== 1 && d.scaleAnchorWorld) {
+        try {
+          const baked = scaleSubtreePatches(d.sourceDocument || editor.state.doc, d.ids, d.scaleFactor, d.scaleAnchorWorld)
+          editor.preview(baked, undefined)
+          publishLiveGeometry(d, baked)
+        } catch (error) {
+          editor.notify(error instanceof Error ? error.message : String(error))
+        }
+      }
     })
     if (d.actionToken && d.actionBefore) d.actionResolved = actionGeometry(editor.state.doc, d.ids)
     // Coalesced camera writes land synchronously before the gesture unwinds.
@@ -4857,7 +4928,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     handleTap.current = null
     const handle = d.kind === 'resize' && editor.state.tool === 'select' ? d.handle
       : d.kind === 'vertex' && editor.state.tool === 'vector' ? d.vertex : undefined
-    if (uiMode === 'sketch' && handle !== undefined && d.ids.length === 1 && d.originSelection.length === 1 && e.button === 0 &&
+    // Figma also resets sizing from an edge double-click, so resize taps are
+    // remembered in both modes; vector anchor taps stay Sketch-only.
+    if ((uiMode === 'sketch' || d.kind === 'resize') && handle !== undefined && d.ids.length === 1 && d.originSelection.length === 1 && e.button === 0 &&
         !e.shiftKey && !e.metaKey && !e.ctrlKey && !d.sampledMovement &&
         release.x === d.screen.x && release.y === d.screen.y) {
       const id = d.ids[0], revision = editor.state.version
@@ -5260,7 +5333,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         }
         const tap = handleTap.current
         handleTap.current = null
-        if (tap?.paired && tap.alt === e.altKey && (!e.altKey || (typeof tap.handle === 'number' && tap.handle >= 4)) && uiMode === 'sketch' && e.button === 0 &&
+        if (tap?.paired && tap.alt === e.altKey && (!e.altKey || (typeof tap.handle === 'number' && tap.handle >= 4)) && e.button === 0 &&
             !e.shiftKey && !e.metaKey && !e.ctrlKey && host.current?.contains(e.target as Node)) {
           const live = editor.state
           const matchesTap = () => !drag.current && !editor.interactionActive && !editor.state.busy &&
@@ -5269,6 +5342,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             editor.state.selection.length === 1 && editor.topSelection()[0] === tap.id
           const point = screenPoint(e)
           const child = live.doc.nodes[tap.id]
+          const stack = child?.layout?.mode === 'horizontal' || child?.layout?.mode === 'vertical'
           // Chromium rounds dblclick coordinates to CSS pixels after the
           // pointer events have reported the fractional handle position.
           if ((typeof tap.handle === 'string' || e.altKey || child?.kind === 'frame' || child?.kind === 'text' || child?.kind === 'section') && matchesTap() &&
@@ -5280,6 +5354,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             }
             const axes = resizeGestureAxes(tap.handle, false)
             if (!e.altKey) {
+              // Figma hugs only auto layout containers and text. A free frame
+              // keeps its bounds and never opens the text editor from its edge.
+              if (uiMode === 'figma' && !stack && child?.kind !== 'text') return
               void dispatchEditorCommand(editor, 'fit-frame-content', { fitAxes: axes })
               return
             }
