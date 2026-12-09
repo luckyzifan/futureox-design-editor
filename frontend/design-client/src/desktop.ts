@@ -160,7 +160,8 @@ export interface LargeDocumentBridge {
   close(request:LargeDocumentRequest):Promise<DesktopResult>
 }
 export type LocalPeer={id:string;name:string;documentId:string;pageId:string;view:[number,number,number];cursor:[number,number]|null;selection:string[]}
-export type NativeRenderReply<T = Record<never, never>> = ({ ok: true } & T) | { ok: false; error: string }
+/** Admission signals are structured: QUEUE_FULL or SUPERSEDED. */
+export type NativeRenderReply<T = Record<never, never>> = ({ ok: true } & T) | { ok: false; error: string; code?: string }
 /** design-kernel `GpuMemoryBreakdown` serde camelCase 导出(E6 四桶台账)。 */
 export type NativeGpuMemoryBreakdown = {
   textureBytes: number; bufferBytes: number; fixedArrayBytes: number; blobBytes: number
