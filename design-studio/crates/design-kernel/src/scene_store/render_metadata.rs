@@ -2,7 +2,12 @@
 //! reviews and provenance remain cold; the complete prefix retains them for
 //! edits and export. Styles/variables/fonts remain full semantic dependencies.
 use super::*;
-use crate::design_system::{Collection, DesignSystem, LibraryVersion, SharedStyle, Variable};
+use crate::design_system::{
+    Collection, DesignSystem, FontSource, LibraryVersion, SharedStyle, Variable,
+};
+use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
+use std::fmt;
+
 #[derive(Deserialize)]
 pub(super) struct RenderMetadata {
     pub generation: String,
@@ -27,12 +32,157 @@ struct RenderDocument {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct RenderDesignSystem {
+    font_sources: BTreeMap<String, FontSource>,
+    #[serde(deserialize_with = "deserialize_render_sketch_containers")]
+    sketch_containers: BTreeMap<String, serde_json::Value>,
     collections: BTreeMap<String, Collection>,
     variables: BTreeMap<String, Variable>,
     active_modes: BTreeMap<String, String>,
     styles: BTreeMap<String, SharedStyle>,
     libraries: BTreeMap<String, LibraryVersion>,
 }
+
+struct RenderBindings(serde_json::Map<String, serde_json::Value>);
+
+impl<'de> Deserialize<'de> for RenderBindings {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct BindingsVisitor;
+        impl<'de> Visitor<'de> for BindingsVisitor {
+            type Value = RenderBindings;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a nodeMetadata bindings object")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut kept = serde_json::Map::new();
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "sketchSourceBitmap"
+                        | "sketchSourceCoverImageFill"
+                        | "sketchSourceGroup"
+                        | "sketchPortableZoomBlur"
+                        | "sketchIncludeBackgroundInInstance"
+                        | "instanceOf"
+                        | "sketchRoundCorners"
+                        | "sketchSourceFonts"
+                        | "sourceWeightAxes"
+                        | "sketchLineSpacingBehaviour"
+                        | "sketchSourceGradients" => {
+                            let val: serde_json::Value = map.next_value()?;
+                            kept.insert(key.into_owned(), val);
+                        }
+                        "sketchSourceBlur" | "sketchSourceStyleFontDescriptor" => {
+                            let _: IgnoredAny = map.next_value()?;
+                            kept.insert(key.into_owned(), serde_json::Value::String(String::new()));
+                        }
+                        _ => {
+                            let _: IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+                Ok(RenderBindings(kept))
+            }
+        }
+        deserializer.deserialize_any(BindingsVisitor)
+    }
+}
+
+struct RenderNodeEntry(Option<serde_json::Map<String, serde_json::Value>>);
+
+impl<'de> Deserialize<'de> for RenderNodeEntry {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct EntryVisitor;
+        impl<'de> Visitor<'de> for EntryVisitor {
+            type Value = RenderNodeEntry;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a nodeMetadata entry")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut bindings = None;
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    if key.as_ref() == "bindings" {
+                        let parsed: RenderBindings = map.next_value()?;
+                        if !parsed.0.is_empty() {
+                            bindings = Some(parsed.0);
+                        }
+                    } else {
+                        let _: IgnoredAny = map.next_value()?;
+                    }
+                }
+                Ok(RenderNodeEntry(bindings))
+            }
+        }
+        deserializer.deserialize_any(EntryVisitor)
+    }
+}
+
+struct RenderNodeMetadata(serde_json::Map<String, serde_json::Value>);
+
+impl<'de> Deserialize<'de> for RenderNodeMetadata {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MetadataVisitor;
+        impl<'de> Visitor<'de> for MetadataVisitor {
+            type Value = RenderNodeMetadata;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a nodeMetadata map")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut out = serde_json::Map::new();
+                while let Some(node_id) = map.next_key::<String>()? {
+                    let entry: RenderNodeEntry = map.next_value()?;
+                    if let Some(bindings) = entry.0 {
+                        out.insert(node_id, serde_json::json!({ "bindings": bindings }));
+                    }
+                }
+                Ok(RenderNodeMetadata(out))
+            }
+        }
+        deserializer.deserialize_any(MetadataVisitor)
+    }
+}
+
+fn deserialize_render_sketch_containers<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, serde_json::Value>, D::Error> {
+    struct ContainersVisitor;
+    impl<'de> Visitor<'de> for ContainersVisitor {
+        type Value = BTreeMap<String, serde_json::Value>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a sketchContainers map")
+        }
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+            let mut containers = BTreeMap::new();
+            while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                match key.as_ref() {
+                    "sketchDocumentColorSpace" => {
+                        let value: serde_json::Value = map.next_value()?;
+                        containers.insert(key.into_owned(), value);
+                    }
+                    "textSourceLayouts" => {
+                        let value: serde_json::Value = map.next_value()?;
+                        if value.as_object().is_some_and(|obj| !obj.is_empty()) {
+                            containers.insert(key.into_owned(), value);
+                        }
+                    }
+                    "nodeMetadata" => {
+                        let parsed: RenderNodeMetadata = map.next_value()?;
+                        if !parsed.0.is_empty() {
+                            containers.insert(
+                                key.into_owned(),
+                                serde_json::Value::Object(parsed.0),
+                            );
+                        }
+                    }
+                    _ => {
+                        let _: IgnoredAny = map.next_value()?;
+                    }
+                }
+            }
+            Ok(containers)
+        }
+    }
+    deserializer.deserialize_map(ContainersVisitor)
+}
+
 impl RenderMetadata {
     pub(super) fn document(self) -> Document {
         let d = self.document;
@@ -50,8 +200,8 @@ impl RenderMetadata {
             raster_profile: d.raster_profile,
             fonts: d.fonts,
             design_system: d.design_system.map(|s| DesignSystem {
-                font_sources: BTreeMap::new(),
-                sketch_containers: BTreeMap::new(),
+                font_sources: s.font_sources,
+                sketch_containers: s.sketch_containers,
                 sketch_datasets: BTreeMap::new(),
                 collections: s.collections,
                 variables: s.variables,

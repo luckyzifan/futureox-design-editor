@@ -15,11 +15,12 @@ import { AlignLeft, AlignCenter, AlignRight, AlignJustify } from 'lucide-react'
 import { FontManagementPanel } from './FontManagementPanel'
 import { applySelectionFont } from './font-management'
 import { commitPendingEdits, pendingEditsChanged, registerPendingEdit } from './pending-edits'
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ImportOwner, importStep } from './import-ownership'
 import { isBundledTypeface, loadBundledTypeface } from './bundled-import-fonts'
 import { splitFamilyAndStyle } from './font-family-groups'
-import { FigmaFontPicker, FigmaFontStyleSelect, type ResolvedFontSelection } from './FigmaFontPicker'
+import { FigmaFontPicker, FigmaFontStyleSelect, useHostLocalFonts, type ResolvedFontSelection } from './FigmaFontPicker'
+import { resolveListedFace } from './font-catalog'
 import { FONT_IMPORT_ACCEPT, installAndApplyImportedFonts, parseImportedFontFiles } from './font-file-import'
 import { FontFaceOptions } from './FontFaceOptions'
 import { defaultTextStyle, defaultSizing, type DesignNode, type TextStyle, type TextParagraph } from './model'
@@ -27,7 +28,7 @@ import type { Editor } from './engine'
 import { NumberField } from './fields'
 import type { ReactNode } from 'react'
 import { applyWholeTextStyle, styleTextRange, wholeTextCase } from './text'
-import { sourceFonts, storeRemappedSourceFonts } from './font-matching'
+import { sourceFonts, sourceNameResolved, storeRemappedSourceFonts, unmatchedSourceFontRequests } from './font-matching'
 
 /** Comma-separated draft -> string[]; empty items drop at save time only. */
 export function parseCommaList(text: string) {
@@ -97,7 +98,18 @@ export function TextStylePanel({
   const { doc } = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const units = propertyUnits(doc, node.id, editor.parentMap(doc))
   const styleDescription = styleUnitDescription(doc, [node.id], editor.parentMap(doc))
-  const unmatchedFonts = unmatchedSketchFonts(doc, node)
+  const rawUnmatchedRequests = unmatchedSourceFontRequests(doc, node)
+  const localFonts = useHostLocalFonts(rawUnmatchedRequests.some((req) => !req.digest))
+  const unmatchedFonts = useMemo(
+    () => [
+      ...new Set(
+        rawUnmatchedRequests
+          .filter((req) => req.digest || !resolveListedFace(req.name, localFonts))
+          .map((req) => req.name),
+      ),
+    ],
+    [rawUnmatchedRequests, localFonts],
+  )
   const [imports] = useState(() => new ImportOwner())
   useEffect(() => { imports.activate(); return () => imports.dispose() }, [imports])
   const [detachFontStyle, setDetachFontStyle] = useState(false)
@@ -284,8 +296,31 @@ export function TextStylePanel({
     />
   )
   const activeFontMeta = doc.fonts?.[style.fontId]
+  const resolvedHostFont = useMemo(() => {
+    if (style.fontId !== 'default' || localFonts.length === 0) return undefined
+    const src = sourceFonts(doc, node)
+    let candidate: string | undefined
+    if (typeof src.style === 'string' && !src.digest && !sourceNameResolved(src, src.style)) {
+      candidate = src.style
+    } else if (src.runs) {
+      const unresolvedRuns = [
+        ...new Set(
+          Object.entries(src.runs)
+            .filter(([idx, name]) => {
+              if (!name || src.runDigests?.[idx] || sourceNameResolved(src, name)) return false
+              const run = node.textRuns?.[Number(idx)]
+              return !!run && (run.fontId ?? 'default') === 'default'
+            })
+            .map(([, name]) => name),
+        ),
+      ]
+      if (unresolvedRuns.length === 1) candidate = unresolvedRuns[0]
+    }
+    return candidate ? resolveListedFace(candidate, localFonts) : undefined
+  }, [doc, localFonts, node, style.fontId])
   const activeItalic =
     (activeFontMeta ? splitFamilyAndStyle(activeFontMeta.family ?? '', activeFontMeta.postscript).italic : false) ||
+    (resolvedHostFont?.italic ?? false) ||
     (!!node.textRuns?.length && node.textRuns.every(run => run.italic))
   return (
     <div className="text-style-panel" onCompositionStartCapture={() => { composing.current = true; pendingEditsChanged(editor) }} onCompositionEndCapture={() => { composing.current = false; pendingEditsChanged(editor) }}>
@@ -296,6 +331,7 @@ export function TextStylePanel({
           activeFontId={style.fontId}
           activeWeight={style.weight}
           activeItalic={activeItalic}
+          hostFont={resolvedHostFont}
           onSelectResolved={applyResolvedFont}
           onImportFiles={importFontFiles}
         />
@@ -327,6 +363,7 @@ export function TextStylePanel({
               activeFontId={style.fontId}
               activeWeight={style.weight}
               activeItalic={activeItalic}
+              hostFont={resolvedHostFont}
               onSelectResolved={applyResolvedFont}
             />
             {fontSizeField}
@@ -341,6 +378,7 @@ export function TextStylePanel({
             activeFontId={style.fontId}
             activeWeight={style.weight}
             activeItalic={activeItalic}
+            hostFont={resolvedHostFont}
             onSelectResolved={applyResolvedFont}
           />
           {weightField}

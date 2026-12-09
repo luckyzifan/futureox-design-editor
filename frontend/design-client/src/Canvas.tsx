@@ -540,7 +540,7 @@ function MoveGapGuides({ gaps, zoom, crisp }: { gaps: NonNullable<SmartSnapResul
     testId="canvas-gap-snap" pillPrefix="canvas-gap-pill" />
 }
 
-export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onToggleUi, onPreviewFlow, sketchPrototype = false }: {
+export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, onInteractSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onToggleUi, onPreviewFlow, sketchPrototype = false }: {
   sketchPrototype?: boolean
   editor: Editor; peers?:LocalPeer[]; zoomControlsTarget?: HTMLElement | null; compactChrome?: boolean
   blurEffectIndex?: number; blurStopIndex?: number; onSelectBlurStop?: (index: number) => void; onExitBlurEdit?: () => void
@@ -559,6 +559,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   onNativeSourceStatus?:(status:NativeSourceStatus)=>void
   pickSourceMaterial?:(point:Point)=>import('./desktop').SourceCanvasItem|undefined
   onSelectSourcePoint?:(point:Point)=>void
+  onInteractSourcePoint?:(point:Point,options?:import('./LargeDocumentWorkspace').SourcePointInteraction)=>boolean
   selectedMaterialBox?:Bounds
   onOpenSourcePoint?:(point:Point)=>void
   onCapturePreview?: (document: import('./model').DesignDocument, version: number, pixels: PreviewPixels) => Promise<void>
@@ -602,6 +603,16 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     gpuMove.current?.end(paperDocument(editor.state.doc, editor.state.page, paper))
   }, [editor, paper])
   const drag = useRef<Drag | null>(null)
+  const pendingSourceDrag = useRef<{
+    pointerId: number
+    startScreen: Point
+    lastScreen: Point
+    startLocalWorld: Point
+    lastEvent: CanvasPointerInput
+    moved: boolean
+  } | null>(null)
+  const sourceTransitionFromEpoch = useRef(-1)
+  const sourceTransitionSession = useRef(-1)
   const gestureFollow = useRef<GestureFollowLayer | null>(null)
   const sourceRotation = useRef(false)
   const [sourceRotationPaint, setSourceRotationPaint] = useState(false)
@@ -1692,9 +1703,33 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if (next) editor.setViewFromCommand(next)
   }, [reveal, editor, entries, state.doc.id, state.page, state.selection, editor.sessionGeneration, size.width, size.height])
   const index = currentScene.index
-  const displayedSnapshot = useMemo(() => presentationScopeMatches ? editPreviewVisible
-    ? { ...presented!, document: state.doc, view: displayView, preview: true } : presented : null,
-    [presentationScopeMatches, editPreviewVisible, presented, state.doc, displayView])
+  if (sourceTransitionFromEpoch.current !== -1 && !nativeSource && !openingSource && editor.sessionGeneration !== sourceTransitionFromEpoch.current) {
+    sourceTransitionSession.current = editor.sessionGeneration
+    sourceTransitionFromEpoch.current = -1
+  }
+  if (presentationScopeMatches) {
+    sourceTransitionSession.current = -1
+  }
+  const sourceTransitionActive = !nativeSource && !openingSource && sourceTransitionSession.current === editor.sessionGeneration
+  const displayedSnapshot = useMemo<PresentedFrame | null>(() => {
+    if (presentationScopeMatches) {
+      return editPreviewVisible ? { ...presented!, document: state.doc, view: displayView, preview: true } : presented
+    }
+    if (sourceTransitionActive) {
+      return {
+        document: state.doc,
+        pageId: state.page,
+        view: displayView,
+        width: size.width,
+        height: size.height,
+        epoch: editor.sessionGeneration,
+        pixelRatio: 1,
+        managed: Boolean(state.doc.colorManagement),
+        preview: true,
+      }
+    }
+    return null
+  }, [presentationScopeMatches, editPreviewVisible, presented, state.doc, state.page, displayView, size.width, size.height, editor.sessionGeneration, sourceTransitionActive])
   // Exact displayed ownership changes as frames arrive. Figma can defer
   // building the corresponding hit-test scene until an interaction needs it.
   const displayedScene = snapshots.displayedScene(displayedSnapshot?.document, displayedSnapshot?.pageId, uiMode !== 'figma')
@@ -2579,6 +2614,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           return
         }
         cancelQueuedMove()
+        pendingSourceDrag.current = null
         marqueeHeld.current = false; setMarqueeKeyHeld(false)
         if (editor.state.frameCrop && !drag.current) {
           editor.set({ frameCrop: null })
@@ -3167,10 +3203,43 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if (nodeId && !editor.topSelection().includes(nodeId)) { actionTrace.event(CanvasAction.pointer, ActionSource.pointer, ActionOutcome.blocked, editor.state.doc.nodes[nodeId]?.locked ? ActionReason.locked : ActionReason.noTarget); return }
     e.preventDefault()
     host.current!.focus({ preventScroll: true })
+    if ((nativeSource || openingSource) && !kind && !navigation && e.button === 0 && editor.state.tool !== 'zoom') {
+      cancelQueuedMove()
+      const capturedView = editor.flushPendingView()
+      const screen = screenPoint(e)
+      const p = screenToWorld(capturedView, screen)
+      if (onInteractSourcePoint) {
+        sourceTransitionFromEpoch.current = editor.sessionGeneration
+        const hitItem = pickSourceMaterial?.(p)
+        if (hitItem) {
+          try { host.current!.setPointerCapture(e.pointerId) } catch { /* synthetic events may lack active pointer id */ }
+          const dx = hitItem.placed.x - hitItem.source.x
+          const dy = hitItem.placed.y - hitItem.source.y
+          pendingSourceDrag.current = {
+            pointerId: e.pointerId,
+            startScreen: screen,
+            lastScreen: screen,
+            startLocalWorld: { x: p.x - dx, y: p.y - dy },
+            lastEvent: e,
+            moved: false,
+          }
+        } else {
+          pendingSourceDrag.current = null
+        }
+        onInteractSourcePoint(p, {
+          deep: deepSelectChord(e, shortcutPlatform()) || editor.state.tool === 'vector',
+          additive: e.shiftKey || editor.state.tool === 'multiselect',
+          viewportSize: size,
+        })
+        return
+      }
+      onSelectSourcePoint?.(p)
+      return
+    }
     // A pending revision must not drop the next gesture. Creation uses the
     // displayed camera; selection uses the displayed snapshot and live IDs.
     // A different page/session is a separate loading boundary, never a target.
-    if (!displayedSnapshot && editor.state.tool !== 'hand' && !space.current && e.button !== 1) return
+    if (!displayedSnapshot && !((nativeSource || openingSource) && editor.state.tool === 'zoom') && editor.state.tool !== 'hand' && !space.current && e.button !== 1) return
     if (devInspect && !navigation) {
       if (!kind && displayedSnapshot && e.button === 0) {
         const hit = displayedHoverHit(screenToWorld(displayViewRef.current, screenPoint(e)), true)
@@ -3967,6 +4036,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       hoverPoint.current = null; editor.pointerLocation = null; editor.pointerScreen = null; editor.hoverLayer(null, 'canvas'); return
     }
     const pointerScreen = screenPoint(e)
+    if (pendingSourceDrag.current && pendingSourceDrag.current.pointerId === e.pointerId) {
+      const pending = pendingSourceDrag.current
+      pending.lastScreen = pointerScreen
+      pending.lastEvent = e
+      if (dragThresholdPassed(pending.startScreen, pointerScreen, pending.moved)) pending.moved = true
+      return
+    }
     const pointerWorld = screenToWorld(displayViewRef.current, pointerScreen)
     editor.pointerScreen=pointerScreen
     editor.pointerLocation=pointerWorld
@@ -4582,7 +4658,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       return
     }
     const d = drag.current
-    if (!d) return
+    if (!d) {
+      if (pendingSourceDrag.current && pendingSourceDrag.current.pointerId === e.pointerId) {
+        pendingSourceDrag.current = null
+        if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId)
+      }
+      return
+    }
     if (e.pointerId !== d.pointerId) return
     clearMouseCaptureRecovery()
     if (d.session !== editor.sessionGeneration || d.page !== editor.state.page) {
@@ -4885,6 +4967,134 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     node: () => undefined,
     matrix: () => null,
   })
+  useLayoutEffect(() => {
+    if (nativeSource || openingSource || !geometryReady || !pendingSourceDrag.current || drag.current || pencil.current) return
+    const pending = pendingSourceDrag.current
+    pendingSourceDrag.current = null
+    const s = editor.state
+    const capturedView = { ...s.view }
+    displayViewRef.current = capturedView
+    const lastModifiers = {
+      shift: pending.lastEvent.shiftKey,
+      alt: pending.lastEvent.altKey,
+      ctrl: pending.lastEvent.ctrlKey,
+      meta: pending.lastEvent.metaKey,
+    }
+    if (['select', 'multiselect', 'scale'].includes(s.tool)) {
+      const ids = editor.topSelection()
+      if (ids.length > 0 && !editor.selectionSplitsLocked()) {
+        const sourceDocument = s.doc
+        const sourceParents = editor.parentMap(sourceDocument)
+        const sourceEntries = scene(sourceDocument, s.page)
+        const matrices = Object.fromEntries(ids.map((id) => [id, worldMatrix(sourceDocument, id, sourceParents)]))
+        const selectedSet = new Set(ids)
+        const currentBox = unionBounds(sourceEntries.filter((v) => selectedSet.has(v.id)).map((v) => v.bounds))
+        drag.current = {
+          pointerId: pending.pointerId,
+          session: editor.sessionGeneration,
+          page: s.page,
+          kind: 'move',
+          creationTool: s.tool,
+          start: pending.startLocalWorld,
+          screen: pending.startScreen,
+          view: capturedView,
+          ids,
+          originalIds: [...ids],
+          sourceDocument,
+          sourceParents,
+          sourceEntries,
+          parentMatrices: Object.fromEntries(ids.map((id) => [id, worldMatrix(sourceDocument, sourceParents.get(id)!, sourceParents)])),
+          matrices,
+          sizes: Object.fromEntries(
+            ids.map((id) => {
+              const n = sourceDocument.nodes[id]
+              return [
+                id,
+                {
+                  width: n.width,
+                  height: n.height,
+                  transform: [...n.transform] as Matrix,
+                  sizing: n.sizing,
+                  network: n.network,
+                },
+              ]
+            }),
+          ),
+          box: currentBox,
+          originSelection: [...s.selection],
+          clickSelection: null,
+          moved: false,
+          lastInput: pending.lastEvent,
+          lastScreen: pending.lastScreen,
+          lastModifiers,
+        }
+        editor.begin('移动图层')
+        if (pending.moved) moveCallback.current(pending.lastEvent)
+        return
+      }
+      if (ids.length === 0) {
+        drag.current = {
+          pointerId: pending.pointerId,
+          session: editor.sessionGeneration,
+          page: s.page,
+          kind: 'marquee',
+          creationTool: s.tool,
+          start: pending.startLocalWorld,
+          screen: pending.startScreen,
+          view: capturedView,
+          ids: [],
+          matrices: {},
+          box: emptyBox,
+          additive: pending.lastEvent.shiftKey || s.tool === 'multiselect',
+          sketchMarquee: uiMode === 'sketch',
+          shiftMarquee: uiMode === 'figma' && pending.lastEvent.shiftKey,
+          forcedMarquee: false,
+          marqueeIgnoreId: null,
+          originSelection: [...s.selection],
+          moved: false,
+          pickIndex: new SpatialIndex(scene(s.doc, s.page)),
+          lastInput: pending.lastEvent,
+          lastScreen: pending.lastScreen,
+          lastModifiers,
+        }
+        setRubber({ ...pending.startLocalWorld, width: 0, height: 0 })
+        if (pending.moved) moveCallback.current(pending.lastEvent)
+      }
+      return
+    }
+    if (!['vector', 'width', 'shape-builder', 'hand', 'zoom', 'pen', 'pencil', 'brush', 'marker', 'washi-tape', 'crop', 'eraser'].includes(s.tool)) {
+      drag.current = {
+        pointerId: pending.pointerId,
+        session: editor.sessionGeneration,
+        page: s.page,
+        kind: 'create',
+        creationTool: s.tool,
+        creationSeed: seedForTool(s.tool === 'hotspot' ? 'rectangle' : s.tool as ShapeCreationKind | 'graphic'),
+        start: pending.startLocalWorld,
+        pointer: pending.startLocalWorld,
+        screenDistance: 0,
+        modifiers: { shift: pending.lastEvent.shiftKey, alt: pending.lastEvent.altKey },
+        screen: pending.startScreen,
+        view: capturedView,
+        ids: [],
+        matrices: {},
+        box: emptyBox,
+        originSelection: [...s.selection],
+        moved: false,
+        lastInput: pending.lastEvent,
+        lastScreen: pending.lastScreen,
+        lastModifiers,
+      }
+      if (uiMode === 'figma' && s.tool === 'frame') {
+        const parent = canvasDropFrame(s.doc, s.page, [], pending.startLocalWorld)
+        drag.current.figmaFrameClick = { parent, size: parent ? undefined : lastFigmaFrameSize(editor) }
+      }
+      setRubber({ ...pending.startLocalWorld, width: 0, height: 0 })
+      editor.begin('绘制形状')
+      updateCreation(drag.current, { shift: pending.lastEvent.shiftKey, alt: pending.lastEvent.altKey })
+      if (pending.moved) moveCallback.current(pending.lastEvent)
+    }
+  }, [nativeSource, openingSource, geometryReady, state.doc, state.page, state.selection, editor, uiMode])
   useEffect(()=>{
     if(state.tool!=='vector'||state.selection.length!==1||vectorNode)return
     const n=state.doc.nodes[state.selection[0]]
@@ -5088,6 +5298,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       onPointerCancel={(e) => {
         if (e.pointerType === 'pen' || e.pointerType === 'touch') gesturePointerEnd(e.pointerId)
         utility.cancel(e.pointerId)
+        if (pendingSourceDrag.current?.pointerId === e.pointerId) {
+          pendingSourceDrag.current = null
+          if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId)
+        }
         // A late cancel from a retired pointer must not cancel a replacement
         // editor transaction after session/page cleanup has dropped its drag.
         if (!pencil.current && !drag.current) return
@@ -5168,7 +5382,21 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       onDoubleClick={(e) => {
         if(nativeSource||openingSource){
           if(e.target instanceof Element&&e.target.closest(canvasChromeSelector))return
-          if(e.button===0)onOpenSourcePoint?.(screenToWorld(editor.flushPendingView(),{x:e.clientX-e.currentTarget.getBoundingClientRect().left,y:e.clientY-e.currentTarget.getBoundingClientRect().top}))
+          if(e.button===0){
+            const pt=screenToWorld(editor.flushPendingView(),{x:e.clientX-e.currentTarget.getBoundingClientRect().left,y:e.clientY-e.currentTarget.getBoundingClientRect().top})
+            if(onInteractSourcePoint&&editor.state.tool!=='hand'&&!space.current){
+              sourceTransitionFromEpoch.current=editor.sessionGeneration
+              onInteractSourcePoint(pt,{
+                doubleClick:true,
+                deep:deepSelectChord(e,shortcutPlatform()),
+                additive:e.shiftKey,
+                viewportSize:size,
+                onEditText:id=>setTextEdit(id),
+              })
+            }else{
+              onOpenSourcePoint?.(pt)
+            }
+          }
           return
         }
         const tTap = titleTap.current
@@ -5520,7 +5748,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         pixelPreview={state.pixelPreview}
       />}
       {selectedMaterialBox && (openingSource||nativeSource) && <div aria-hidden="true" className="source-selected-material" style={{
-        position:'absolute',pointerEvents:'none',boxSizing:'border-box',zIndex:3,outline:'1px solid #4597f7',
+        position:'absolute',pointerEvents:'none',boxSizing:'border-box',zIndex:3,outline:`1px solid ${selectionColor}`,
         left:state.view.x+selectedMaterialBox.x*state.view.zoom,top:state.view.y+selectedMaterialBox.y*state.view.zoom,
         width:selectedMaterialBox.width*state.view.zoom,height:selectedMaterialBox.height*state.view.zoom
       }}/>}

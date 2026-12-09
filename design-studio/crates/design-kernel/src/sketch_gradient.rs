@@ -107,36 +107,113 @@ pub(crate) fn render_paint_binding(doc: &Document, node: &Node) -> Option<serde_
     Some(serde_json::json!({"0": {"paint":paint}}).to_string().into())
 }
 
-/// Keep only the source receipt needed by this rendering pass when creating
-/// a non-editable canvas snapshot. All other Sketch container receipts stay
+/// Keep only the source receipts needed by rendering when creating a
+/// non-editable canvas snapshot. All other Sketch container receipts stay
 /// on the authored source, rather than duplicating raw archive metadata.
 pub fn retain_render_metadata(doc: &mut Document) -> Result<(), String> {
     let mut metadata = serde_json::Map::new();
+    let mut has_sketch_gradient = false;
+    let mut has_shadow_spread = false;
     for node in doc.nodes.values() {
         crate::render_cancellation::checkpoint()?;
+        if node.effects.iter().any(|fx| {
+            fx.visible
+                && matches!(fx.kind.as_str(), "shadow" | "inner-shadow")
+                && fx.spread.is_finite()
+                && fx.spread != 0.
+        }) {
+            has_shadow_spread = true;
+        }
+        let mut bindings = serde_json::Map::new();
+        for key in [
+            "sketchSourceBitmap",
+            "sketchSourceCoverImageFill",
+            "sketchSourceGroup",
+            "sketchPortableZoomBlur",
+            crate::sketch_round::RECEIPT,
+        ] {
+            if crate::interop::sketch_binding(doc, node, key) == Some("true") {
+                bindings.insert(key.into(), serde_json::json!("true"));
+            }
+        }
+        if crate::interop::sketch_binding(doc, node, "sketchIncludeBackgroundInInstance")
+            == Some("false")
+        {
+            bindings.insert(
+                "sketchIncludeBackgroundInInstance".into(),
+                serde_json::json!("false"),
+            );
+        }
+        if node.instance.is_some()
+            && crate::interop::sketch_binding(doc, node, "instanceOf").is_some()
+        {
+            bindings.insert("instanceOf".into(), serde_json::json!("1"));
+        }
+        if (node.backdrop_effect().is_some() || node.effects.iter().any(|effect| effect.visible))
+            && crate::interop::sketch_binding(doc, node, "sketchSourceBlur").is_some()
+        {
+            bindings.insert("sketchSourceBlur".into(), serde_json::json!(""));
+        }
+        if node.kind == "text" || !node.text_runs.is_empty() || node.text_style.is_some() {
+            for key in ["sketchSourceFonts", crate::fig::weight::KEY, "sketchLineSpacingBehaviour"] {
+                if let Some(raw) = crate::interop::sketch_binding(doc, node, key) {
+                    bindings.insert(key.into(), serde_json::json!(raw));
+                }
+            }
+            if crate::interop::sketch_binding(doc, node, "sketchSourceStyleFontDescriptor")
+                .is_some()
+            {
+                bindings.insert(
+                    "sketchSourceStyleFontDescriptor".into(),
+                    serde_json::json!(""),
+                );
+            }
+        }
         if node
             .fills
             .first()
             .is_some_and(|paint| paint.kind == "linear")
             && let Some(binding) = render_paint_binding(doc, node)
         {
+            has_sketch_gradient = true;
+            bindings.insert("sketchSourceGradients".into(), binding);
+        }
+        if !bindings.is_empty() {
             metadata.insert(
                 node.id.clone(),
                 serde_json::json!({
-                    "bindings": {"sketchSourceGradients":binding}
+                    "bindings": bindings
                 }),
             );
         }
     }
     if let Some(system) = &mut doc.design_system {
+        let color_space = system.sketch_containers.remove("sketchDocumentColorSpace");
+        let text_layouts = system
+            .sketch_containers
+            .remove("textSourceLayouts")
+            .filter(|value| value.as_object().is_some_and(|map| !map.is_empty()));
         system.sketch_containers.clear();
         if !metadata.is_empty() {
             system
                 .sketch_containers
                 .insert("nodeMetadata".into(), metadata.into());
+        }
+        if let Some(layouts) = text_layouts {
+            system
+                .sketch_containers
+                .insert("textSourceLayouts".into(), layouts);
+        }
+        if has_sketch_gradient {
             system
                 .sketch_containers
                 .insert("sketchDocumentColorSpace".into(), serde_json::json!(1));
+        } else if has_shadow_spread
+            && let Some(space) = color_space
+        {
+            system
+                .sketch_containers
+                .insert("sketchDocumentColorSpace".into(), space);
         }
     }
     Ok(())

@@ -142,7 +142,7 @@ export class LargeDocumentHost {
       if (b.length<24||b.readUInt32BE(0)!==0x89504e47||b.readUInt32BE(4)!==0x0d0a1a0a||
           b.toString('ascii',12,16)!=='IHDR'||![b.readUInt32BE(16),b.readUInt32BE(20)].every(n=>n>=1&&n<=side)||b.readUInt32BE(16)*b.readUInt32BE(20)>384*384) throw Error('Invalid material PNG')
     }
-    for (const image of result.images)checkImage(image,176,192*1024)
+    for (const image of result.images)checkImage(image,384,192*1024)
     if(result.nextDetailCursor!==undefined){
       const base=result.detailBase,next=result.nextDetailCursor,prior=value.detailCursor??0
       if(!integer(base)||!integer(next)||next!==Math.max(base,prior)+Number(!!result.detail)||

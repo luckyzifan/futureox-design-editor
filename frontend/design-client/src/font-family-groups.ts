@@ -482,8 +482,25 @@ export function resolveActiveFamilyAndStyle(
   fontId: string,
   weight = 400,
   italic = false,
+  hostFont?: LocalFontItem,
 ): { family: UnifiedFontFamily | undefined; style: UnifiedFontStyleOption | undefined } {
   const effectiveId = fontId || 'default'
+  if (effectiveId === 'default' && hostFont) {
+    const wantedKey = normalizeFamilyKey(hostFont.family)
+    const family = families.find((item) => item.key === wantedKey)
+    if (family) {
+      const exact = family.styles.find(
+        (s) =>
+          s.localFont?.id === hostFont.id ||
+          (!!hostFont.postscript && s.postscript === hostFont.postscript) ||
+          (!!hostFont.style && normalizeFamilyKey(s.label) === normalizeFamilyKey(hostFont.style)),
+      )
+      return {
+        family,
+        style: exact ?? pickBestStyleInFamily(family, hostFont.weight ?? weight, hostFont.italic ?? italic),
+      }
+    }
+  }
   for (const family of families) {
     const matchingId = family.styles.filter((s) => s.fontId === effectiveId)
     if (matchingId.length > 0) {

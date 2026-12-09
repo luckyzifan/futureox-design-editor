@@ -16,7 +16,12 @@ import { nativeDesignJson } from './native-design-json'
 import { documentPreparationRuntime } from './document-preparation-identity'
 import { dispatchEditorCommand, resolveDesktopEditorCommand } from './editor-commands'
 import { desktopBridge, type LargeDocumentBridge, type LargeDocumentRow, type LargeDocumentPageRange, type LargeDocumentStatus, type DesktopResult } from './desktop'
-import { apply, bounds, boxPoints, SpatialIndex, unionBounds } from './geometry'
+import { apply, bounds, boxPoints, scene, SpatialIndex, unionBounds } from './geometry'
+import { selectionPointerDown } from './canvas-pointer-intent'
+import { doubleClickFollowUp } from './figma-basic-ops'
+import { interfacePreference } from './interface-preference'
+import { initializePicking } from './kernel/picking'
+import { sketchSectionCoversViewport } from './sketch-sections'
 import { sourceSceneEdits } from './source-scene-patch'
 import { sourceErrorKind, sourceErrorSummary } from './source-error-text'
 import { useProfessionalDialogText } from './professional-dialog-messages'
@@ -26,7 +31,14 @@ import { BufferedAutosave } from './buffered-autosave'
 const admitted=<T,>(result:DesktopResult<T>):T=>{if(result.status!=='ok')throw Error(result.status==='cancelled'?'操作已取消':result.message);return result as T}
 const PREPARING_NOTICE='正在准备这个素材的原始图层…'
 const sameSource=(a:LargeDocumentStatus|null,b:LargeDocumentStatus|null)=>!!a&&!!b&&a.owner.documentId===b.owner.documentId&&a.owner.sessionEpoch===b.owner.sessionEpoch&&a.revision===b.revision
-type CanvasSelection=LargeDocumentRow&{afterLoad?:(id:string)=>void;catalogueMaterial?:boolean;sceneOffset?:number;sceneLimit?:number;previousRanges?:{offset:number;limit:number}[];pageId?:string}
+type CanvasSelection=LargeDocumentRow&{afterLoad?:(id:string)=>void;catalogueMaterial?:boolean;preserveCameraOffset?:Point;sceneOffset?:number;sceneLimit?:number;previousRanges?:{offset:number;limit:number}[];pageId?:string}
+export type SourcePointInteraction = {
+  deep?: boolean
+  additive?: boolean
+  doubleClick?: boolean
+  viewportSize?: { width: number; height: number }
+  onEditText?: (id: string) => void
+}
 const sceneRequest=(row:CanvasSelection)=>({key:row.key,...(row.sceneOffset?{offset:row.sceneOffset}:{}),...(row.sceneLimit===undefined?{}:{limit:row.sceneLimit})})
 export type SourceFailureStage = 'directory' | 'preview' | 'refine' | 'edit'
 export type SourceStageStatus = 'idle' | 'ready' | 'partial' | 'rejected'
@@ -47,6 +59,7 @@ export type SourceWorkspace = {
   prepareExport(open:()=>void):void
   exportSelectedSketch?():Promise<string|undefined>
   selectMaterialAt?:(point:Point)=>void
+  interactCanvasPoint?:(point:Point,options?:SourcePointInteraction)=>boolean
   selectedMaterialBox?:SourceCanvasItem['placed']
   onViewport?:(box:SourceCanvasItem['placed'],anchor?:Point,density?:number)=>void
   pickMaterial?:(point:Point)=>SourceCanvasItem|undefined
@@ -129,7 +142,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     if(pageDetailIntent.current!==demand.current)requestDetail(indices,false,true)
   },[requestDetail])
 
-  const fittedOpening=useRef(''),pendingMaterial=useRef<{id:string;pageId:string;afterLoad?:(id:string)=>void}|null>(null)
+  const fittedOpening=useRef(''),pendingMaterial=useRef<{id:string;pageId:string;afterLoad?:(id:string)=>void;preserveCameraOffset?:Point}|null>(null)
   const [nativeRenderStatus,setNativeRenderStatus]=useState<NativeSourceStatus>()
   const [failedOpeningToken,setFailedOpeningToken]=useState<string>()
   // The import notification owns first display only. Navigation has its own
@@ -171,7 +184,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   const [viewTab,setViewTab]=useState<'source'|'layers'>('source')
   const [editorLocked,setEditorLocked]=useState(false),[warnings,setWarnings]=useState<string[]>([])
   const navigationIntent=useRef(0),preparingOverview=useRef(false)
-  const queuedLoad=useRef<CanvasSelection|null>(null),drainingLoads=useRef(false),preparingSource=useRef(false)
+  const queuedLoad=useRef<CanvasSelection|null>(null),loadingRowRef=useRef<CanvasSelection|null>(null),drainingLoads=useRef(false),preparingSource=useRef(false)
   const alive=useRef(true),started=useRef(false),baseline=useRef<DesignDocument|null>(null),canvas=useRef<HTMLDivElement>(null),abort=useRef<AbortController|null>(null)
   const admittedOpen=useRef<LargeDocumentStatus|null>(null)
   const openOutcome=useRef<'idle'|'pending'|'ok'|'cancelled'|'error'>('idle')
@@ -216,7 +229,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     if(!host || !host.clientWidth || !host.clientHeight)return
     fittedOpening.current=opening.owner.documentId
     editor.setMutationRestriction('素材预览正在精修，编辑将在原始图层就绪后开启。')
-    editor.set({tool:'hand',selection:[],view:fitBounds(opening.bounds,{width:host.clientWidth,height:host.clientHeight})})
+    editor.set({selection:[],view:fitBounds(opening.bounds,{width:host.clientWidth,height:host.clientHeight})})
   },[opening,editor])
   const request=()=>{const value=statusRef.current;if(!value)throw Error('源文件尚未打开');return {owner:value.owner,expectedRevision:value.revision}}
   const run=async(work:()=>Promise<void>,lockEditor=false)=>{
@@ -241,6 +254,12 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     finally{drainingLoads.current=false}
   }
   const requestLoad=(row:CanvasSelection)=>{
+    const inFlight=loadingRowRef.current
+    if(preparingSource.current&&!queuedLoad.current&&inFlight&&inFlight.key===row.key&&(inFlight.sceneOffset??0)===(row.sceneOffset??0)&&inFlight.sceneLimit===row.sceneLimit){
+      inFlight.afterLoad=row.afterLoad
+      if(row.preserveCameraOffset)inFlight.preserveCameraOffset=row.preserveCameraOffset
+      return
+    }
     navigationIntent.current++
     queuedLoad.current={...row,pageId:row.kind==='page'?row.id:row.pageId??parents.find(parent=>parent.kind==='page')?.id}
     if(preparingSource.current||preparingOverview.current||detailRunning.current){abort.current?.abort();void bridge.cancel().catch(()=>{})}
@@ -306,10 +325,13 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     }
     const previous=editor.authoredDocument
     const previousRow=activeRef.current
-    const owner=request();setNotice(`正在准备 ${row.name}…`);preparingSource.current=true
+    const owner=request();setNotice(`正在准备 ${row.name}…`);preparingSource.current=true;loadingRowRef.current=row
     try {
     for (;;) {
-    const result=admitted(await bridge.scene({...owner,...sceneRequest(row)}))
+    const [result]=await Promise.all([
+      bridge.scene({...owner,...sceneRequest(row)}).then(admitted),
+      row.preserveCameraOffset||loadingRowRef.current?.preserveCameraOffset?initializePicking():Promise.resolve(),
+    ])
     if(!alive.current)return
     if(queuedLoad.current||navigationIntent.current!==intent)throw new DOMException('源对象请求已过期','AbortError')
     const controller=new AbortController();abort.current=controller
@@ -331,19 +353,31 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       continue
     }
     if(!current()||editor.authoredDocument!==previous||hasPendingEdits(editor)||editor.interactionActive)throw Error('页面准备期间产生了新修改；当前画布已保留。')
+    const cameraOffset=loadingRowRef.current?.preserveCameraOffset??row.preserveCameraOffset
+    const latestAfterLoad=loadingRowRef.current?.afterLoad??row.afterLoad
+    const previousView=cameraOffset?editor.flushPendingView():undefined
     editor.setMutationRestriction(undefined)
-    if(!editor.load(prepared)){
-      if(overview)editor.setMutationRestriction('请双击素材进入编辑。完整画板中的其他素材会保留。')
+    if(!editor.load(prepared,Boolean(cameraOffset))){
+      if(overview)editor.setMutationRestriction('请点选素材进入编辑。完整画板中的其他素材会保留。')
       throw Error(editor.state.message||'页面未能进入画布')
     }
+    if(cameraOffset&&previousView){
+      editor.set({
+        view:{
+          x:previousView.x+cameraOffset.x*previousView.zoom,
+          y:previousView.y+cameraOffset.y*previousView.zoom,
+          zoom:previousView.zoom,
+        },
+      })
+    }
     setOverview(false)
-    const {afterLoad,...loaded}=row
+    const {afterLoad:_ignoredAfterLoad,preserveCameraOffset:_ignoredCameraOffset,...loaded}=row
     baseline.current=editor.authoredDocument;activeRef.current=loaded;setActive(loaded);setViewTab('source')
     setPageRange(result.pageRange??null)
     const range=result.pageRange,partial=range&&(range.offset>0||range.end<range.totalRoots)
     setWarnings(result.warnings);setStageRejection(current=>({...current,edit:undefined}));setFailureStage(stage=>stage==='edit'?undefined:stage);setNotice(partial?`${row.name}：已载入第 ${range.offset+1}–${range.end} 个画板 / 对象，共 ${range.totalRoots} 个。可切换上一部分 / 下一部分；完整导出包含全部内容。`:`${row.kind==='page'?'完整页面':'当前画板 / 对象'}已载入：${result.nodes.toLocaleString()} 个场景节点。`)
-    requestAnimationFrame(fit)
-    afterLoad?.(row.id)
+    if(!cameraOffset)requestAnimationFrame(fit)
+    latestAfterLoad?.(row.id)
     break
     }
     } catch(error) {
@@ -357,7 +391,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
         catch(restoreError){throw Error(`${error instanceof Error?error.message:String(error)}；原画布仍保留，但保存基线恢复失败，请重新载入原页面：${restoreError instanceof Error?restoreError.message:String(restoreError)}`)}
       }
       throw error
-    }finally{preparingSource.current=false;abort.current=null}
+    }finally{loadingRowRef.current=null;preparingSource.current=false;abort.current=null}
   }
   const enterOverview=async(forceFull=false)=>{
     await save()
@@ -374,7 +408,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     const edit=pendingMaterial.current;pendingMaterial.current=null
     if(edit){
       const target=items.find(row=>row.pageId===edit.pageId&&row.id===edit.id)
-      if(target){requestLoad({...target,part:target.pageName,hasChildren:true,catalogueMaterial:true,afterLoad:edit.afterLoad});return}
+      if(target){requestLoad({...target,part:target.pageName,hasChildren:true,catalogueMaterial:true,afterLoad:edit.afterLoad,preserveCameraOffset:edit.preserveCameraOffset});return}
     }
     const provisional=openingRef.current
     const canBrowse=!!provisional && provisional.owner.documentId===owner.owner.documentId &&
@@ -403,8 +437,8 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     const keepView=canBrowse && !activeRef.current?editor.effectiveView():undefined
     editor.setMutationRestriction(undefined)
     if(activeRef.current && !editor.load(blank(),true))throw Error('画板导航未能准备完成')
-    editor.setMutationRestriction('请双击素材进入编辑。完整画板中的其他素材会保留。')
-    editor.set({tool:'hand',selection:[],...(keepView?{view:keepView}:{})})
+    editor.setMutationRestriction('请点选素材进入编辑。完整画板中的其他素材会保留。')
+    editor.set({selection:[],...(keepView?{view:keepView}:{})})
     baseline.current=null;activeRef.current=null;setActive(null);setPageRange(null);setOverview(true);setViewTab('source')
     setNativeRenderStatus(snapshot?{phase:'loading',done:0,total:0}:undefined);setWarnings(snapshot?.warnings??[])
     setNotice(`共 ${items.length} 个素材。可切换页面，放大查看细节，或双击进入编辑。`)
@@ -631,7 +665,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     if(!/\.(json|sketch)$/i.test(file.name)){flushSync(()=>onExit(file));return}
     admittedOpen.current=null;openOutcome.current='pending';rebindTried.current=false
     baseline.current=null;activeRef.current=null;setActive(null);setPageRange(null);itemsForSnapshot.current=[]
-    editor.setMutationRestriction(undefined);editor.load(blank(),true);editor.setMutationRestriction('正在准备源文件，暂时只能浏览。');editor.set({tool:'hand',selection:[]})
+    editor.setMutationRestriction(undefined);editor.load(blank(),true);editor.setMutationRestriction('正在准备源文件，暂时只能浏览。');editor.set({selection:[]})
     setRetainedOpening(undefined);setEditedMaterials(new Set());openingRef.current=undefined;statusRef.current=null;setStatus(null);setFailureStage(undefined);failureStageRef.current=undefined;setStageRejection({});reportedWindow.current=''
     nativeSnapshotRef.current=null;setNativeSnapshot(null);setCatalogue([]);setOverview(false);setSourcePage('')
     nativePresentedToken.current=undefined
@@ -654,7 +688,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     await openInitialCanvas()
   },true)
   const allPages=()=>{setParents([]);setOffset(0);setFilter('');setQuery('')}
-  const openMaterial=(item:SourceCanvasItem,afterLoad?:(id:string)=>void)=>requestLoad({...item,part:item.pageName,hasChildren:true,catalogueMaterial:true,afterLoad})
+  const openMaterial=(item:SourceCanvasItem,afterLoad?:(id:string)=>void,preserveCameraOffset?:Point)=>requestLoad({...item,part:item.pageName,hasChildren:true,catalogueMaterial:true,afterLoad,preserveCameraOffset})
   const materialRows=catalogue.length?catalogue:(opening?.items??[])
   const pages=useMemo(()=>{
     if(opening?.pages)return opening.pages
@@ -706,10 +740,15 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       editor.set({view})
     }
   }
-  const editMaterial=(row:SourceCanvasItem,afterLoad?:(id:string)=>void)=>{
+  const editMaterial=(row:SourceCanvasItem,afterLoad?:(id:string)=>void,preserveCameraOffset?:Point)=>{
     const exact=itemsForSnapshot.current.find(item=>item.id===row.id&&item.pageId===row.pageId)
-    if(exact&&statusRef.current){pendingMaterial.current=null;openMaterial(exact,afterLoad);return}
-    const pending={id:row.id,pageId:row.pageId,afterLoad}
+    if(exact&&statusRef.current){pendingMaterial.current=null;openMaterial(exact,afterLoad,preserveCameraOffset);return}
+    if(pendingMaterial.current&&pendingMaterial.current.id===row.id&&pendingMaterial.current.pageId===row.pageId){
+      pendingMaterial.current.afterLoad=afterLoad
+      if(preserveCameraOffset)pendingMaterial.current.preserveCameraOffset=preserveCameraOffset
+      return
+    }
+    const pending={id:row.id,pageId:row.pageId,afterLoad,preserveCameraOffset}
     pendingMaterial.current=pending
     setNotice(PREPARING_NOTICE)
     void (async()=>{
@@ -722,13 +761,55 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
         if(!bound){pendingMaterial.current=null;setNotice('');setError('源文件尚未绑定，原始图层无法准备。');return}
       }
       const ready=itemsForSnapshot.current.find(item=>item.id===row.id&&item.pageId===row.pageId)
-      if(ready&&statusRef.current){pendingMaterial.current=null;setNotice('');openMaterial(ready,afterLoad);return}
+      if(ready&&statusRef.current){pendingMaterial.current=null;setNotice('');openMaterial(ready,pending.afterLoad,pending.preserveCameraOffset);return}
       await run(()=>enterOverview(),true)
     })()
   }
   const materialIndex=useMemo(()=>new SpatialIndex(materialRows.filter(row=>!sourcePage||row.pageId===sourcePage)
     .map(row=>({id:row.key,bounds:row.placed,row}))),[materialRows,sourcePage])
   const pickMaterial=useCallback((point:Point)=>materialIndex.query({...point,width:0,height:0}).at(-1)?.row,[materialIndex])
+  const interactCanvasPoint=(point:Point,options:SourcePointInteraction={}):boolean=>{
+    if(busyRef.current&&!preparingSource.current&&!detailRunning.current&&!preparingOverview.current)return false
+    const item=pickMaterial(point)
+    if(!item){
+      setSelectedMaterialId(undefined)
+      return false
+    }
+    setSelectedMaterialId(item.id)
+    const offset={x:item.placed.x-item.source.x,y:item.placed.y-item.source.y}
+    const localPoint={x:point.x-offset.x,y:point.y-offset.y}
+    editMaterial(item,()=>{
+      const {doc,page,tool,view}=editor.state
+      const mode=interfacePreference.getSnapshot().uiMode
+      const hitIndex=new SpatialIndex(scene(doc,page))
+      const suppressSketchSection=(id:string|null)=>
+        mode==='sketch'&&!!id&&doc.nodes[id]?.kind==='section'&&(!options.deep||
+          (!!options.viewportSize&&sketchSectionCoversViewport(doc,id,editor.parentMap(doc),view,options.viewportSize)))
+      if(options.doubleClick){
+        if(!editor.state.selection.length){
+          let firstHit=editor.selectionHit(localPoint,Boolean(options.deep),hitIndex,view.zoom)
+          if(suppressSketchSection(firstHit))firstHit=null
+          if(firstHit)editor.select([firstHit])
+        }
+        const result=editor.selectDeeper(localPoint,hitIndex,view.zoom)
+        const id=result?.id
+        const n=id?editor.state.doc.nodes[id]:null
+        const followUp=doubleClickFollowUp(result,n,!!id&&editor.topSelection().includes(id))
+        if(followUp==='instance')
+          editor.notify('实例内容由主组件派生：右键“分离实例”后即可编辑子元素',{key:'instanceDetachHint'})
+        else if(!result?.changed&&n?.instance&&n.children.length>0)editor.selectChildren()
+        else if(followUp==='edit-text'&&id)options.onEditText?.(id)
+        else if(followUp==='edit-vector')editor.set({tool:'vector',editingVertex:null,editingVertices:[]})
+        return
+      }
+      if(!['select','multiselect','scale','vector','width','shape-builder'].includes(tool))return
+      let hit=editor.selectionHit(localPoint,Boolean(options.deep||tool==='vector'),hitIndex,view.zoom)
+      if(suppressSketchSection(hit))hit=null
+      const intent=selectionPointerDown(editor.state.selection,hit,Boolean(options.additive||tool==='multiselect'),false)
+      editor.select(intent.selection)
+    },offset)
+    return true
+  }
   const openPreviewPoint=(point:Point)=>{
     const item=pickMaterial(point)
     if(item)editMaterial(item)
@@ -825,6 +906,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     name:status?.name||initialFile?.name||'正在打开文件',notice:opening&&busy&&!active?`${pages.length} 页，素材预览 ${opening.images.size}/${materialRows.length}。可切页、平移和缩放，原始图层正在后台准备。`:notice,error,failureStage,stageReport,canvas,navigation,showLayers:!!active&&!overview,warnings,
     prepareExport,exportSelectedSketch:status?.format==='sketch'?exportSelectedSketch:undefined,
     selectMaterialAt:browsing?point=>setSelectedMaterialId(pickMaterial(point)?.id):undefined,
+    interactCanvasPoint:browsing?interactCanvasPoint:undefined,
     selectedMaterialBox:browsing?chosenMaterial?.placed:undefined,
     pickMaterial:browsing?pickMaterial:undefined,
     navigatingMaterials:overview&&!!opening&&viewportDemand.current&&(!busy||detailRunning.current)&&(!!nativePresentedToken.current||!nativeSnapshot||!!nativeSnapshot.materialKeys),

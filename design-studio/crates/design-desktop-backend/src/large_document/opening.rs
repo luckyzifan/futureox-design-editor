@@ -559,6 +559,7 @@ fn run(
                     // painter. Load its font once, when this slot first paints.
                     if engine.is_none() {
                         let mut painter = futureox_design_kernel::Engine::new();
+                        painter.fonts.enable_local_source_fonts();
                         if painter.load_font(font).is_err(){
                             let mut s=job.state.lock().unwrap();
                             if detail{s.detail_busy=false;s.detail_attempts.insert(i);}else{s.base_active-=1;}
@@ -620,7 +621,7 @@ fn selected_snapshot(c:&Catalog, i:usize, parts:&[Part], dir:&Path, owner:&Owner
     let (mut doc, mut warnings) = projection::import_source_roots(
         vec![value], BTreeMap::new(), images, metadata, &save_metadata, &dir.join("source"), false,
     )?;
-    if let Some(system)=&mut doc.design_system {system.sketch_containers.clear();}
+    futureox_design_kernel::sketch_gradient::retain_render_metadata(&mut doc).map_err(issue)?;
     let layout=canvas_layout::Layout {revision:0,bounds:c.bounds,items:vec![item.clone()]};
     let (doc,stage_id)=canvas_snapshot::place_materials(doc,&owner.document_id,name,&layout)?;
     warnings.sort();warnings.dedup();
