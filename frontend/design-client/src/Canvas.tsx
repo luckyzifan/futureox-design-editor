@@ -5869,6 +5869,37 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                   fill={selectionColor} fillOpacity={0.12} stroke={selectionColor} strokeWidth={2}
                   vectorEffect="non-scaling-stroke" pointerEvents="none"/> : null
               })}
+              {uiMode === 'figma' && showSelectionChrome && chromeSelected.length === 1 && (() => {
+                const entry = chromeSelected[0]
+                const parents = editor.parentMap(chromeDocument)
+                const parentId = parents.get(entry.id)
+                const parent = parentId ? chromeDocument.nodes[parentId] : undefined
+                if (!parent || parent.kind !== 'frame') return null
+                const parentEntry = chromeScene.entry(parent.id)
+                if (!parentEntry) return null
+                const pMinX = parentEntry.bounds.x, pMaxX = parentEntry.bounds.x + parentEntry.bounds.width
+                const pMinY = parentEntry.bounds.y, pMaxY = parentEntry.bounds.y + parentEntry.bounds.height
+                const cMinX = entry.bounds.x, cMaxX = entry.bounds.x + entry.bounds.width
+                const cMinY = entry.bounds.y, cMaxY = entry.bounds.y + entry.bounds.height
+                const cMidX = (cMinX + cMaxX) / 2, cMidY = (cMinY + cMaxY) / 2
+                const h = chromeDocument.nodes[entry.id]?.constraints?.horizontal || 'start'
+                const v = chromeDocument.nodes[entry.id]?.constraints?.vertical || 'start'
+                const segments: { key: string; x1: number; y1: number; x2: number; y2: number; axis: string }[] = []
+                if (h === 'start' || h === 'stretch' || h === 'scale') segments.push({ key: 'h-left', x1: pMinX, y1: cMidY, x2: cMinX, y2: cMidY, axis: h })
+                if (h === 'end' || h === 'stretch' || h === 'scale') segments.push({ key: 'h-right', x1: cMaxX, y1: cMidY, x2: pMaxX, y2: cMidY, axis: h })
+                if (h === 'center') segments.push({ key: 'h-center', x1: (pMinX + pMaxX) / 2, y1: Math.min(pMinY, cMinY), x2: (pMinX + pMaxX) / 2, y2: Math.max(pMaxY, cMaxY), axis: h })
+                if (v === 'start' || v === 'stretch' || v === 'scale') segments.push({ key: 'v-top', x1: cMidX, y1: pMinY, x2: cMidX, y2: cMinY, axis: v })
+                if (v === 'end' || v === 'stretch' || v === 'scale') segments.push({ key: 'v-bottom', x1: cMidX, y1: cMaxY, x2: cMidX, y2: pMaxY, axis: v })
+                if (v === 'center') segments.push({ key: 'v-center', x1: Math.min(pMinX, cMinX), y1: (pMinY + pMaxY) / 2, x2: Math.max(pMaxX, cMaxX), y2: (pMinY + pMaxY) / 2, axis: v })
+                if (!segments.length) return null
+                return <g data-testid="figma-constraint-guides" pointerEvents="none" fill="none">
+                  {segments.map(seg => (
+                    <line key={seg.key} data-testid="figma-constraint-guide" data-constraint-edge={seg.key} data-constraint-mode={seg.axis}
+                      x1={seg.x1} y1={seg.y1} x2={seg.x2} y2={seg.y2}
+                      stroke="#0d99ff" strokeDasharray="3 3" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+                  ))}
+                </g>
+              })()}
               {uiMode === 'sketch' && showSelectionChrome && (() => {
                 const parents = editor.parentMap(chromeDocument)
                 const ids = new Set(chromeSelected.map(entry => entry.id))
