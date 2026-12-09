@@ -5024,7 +5024,7 @@ mod incremental_prepare_tests {
             "nodes":{
                 "board":{"id":"board","kind":"frame","width":160,"height":120,"clip":true,"children":["bg","grp"]},
                 "bg":{"id":"bg","kind":"rectangle","width":160,"height":120,"fills":[{"kind":"solid","color":"#eeeeee"}],
-                    "effects":[{"kind":"blur","radius":12}]},
+                    "effects":[{"kind":"blur","radius":12,"color":"#000000"}]},
                 "grp":{"id":"grp","kind":"group","width":100,"height":80,"children":["leaf"]},
                 "leaf":{"id":"leaf","kind":"ellipse","width":32,"height":24,"transform":[1,0,0,1,20.25,14.75],
                     "fills":[{"kind":"solid","color":"#3366cc"}]}
