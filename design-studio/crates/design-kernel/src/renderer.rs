@@ -995,7 +995,7 @@ pub struct Engine {
     pub(crate) camera_residency: crate::gpu::CameraResidency,
     pub(crate) frame_scene: crate::gpu::FrameSceneContext,
     pub(crate) page_support: Option<crate::dirty_region::PageSupportCache>,
-    render_index: Option<Arc<crate::render_index::RenderIndex>>,
+    pub(crate) render_index: Option<Arc<crate::render_index::RenderIndex>>,
     /// Sketch-parity tiled renderer state (tile residency, instructions,
     /// caches, telemetry). Lazily created so export-only engines pay nothing.
     tiled: Option<crate::tiled_renderer::TiledRenderer>,

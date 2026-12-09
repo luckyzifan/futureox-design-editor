@@ -575,7 +575,7 @@ type CapturedClippedRelease = {
   slot:number; texture:object; driver:Driver; frame:NonNullable<typeof displayFrame>;
   document:DesignDocument; contract:string; input: ResidentPose['input'];
 }
-type PoseSession={pageId:string;firstInputWithoutCache?:boolean;retainedBoardStandby?:boolean;capturedRelease?:CapturedClippedRelease;phasePixels?:ClippedPhaseReplay;phaseStarted?:boolean;phaseInputClosed?:boolean;phaseAnchorsDisabled?:boolean;phaseCommit?:{ transform: Matrix; texture: object };renderedRoot?:RenderedRootPose;canvasOwner?:object;baseFill?:{x:number;y:number;width:number;height:number};softEffectPreview?: boolean;bitmapPreviewOnly?:boolean;reuse?:ResidentPoseReuse;nativePosePending?:boolean;controller:AbortController;slot:number;document:DesignDocument;baseDocument:DesignDocument;scene:GpuScene;poseLeafBaseCurves?:Float32Array<ArrayBuffer>;
+type PoseSession={pageId:string;firstInputWithoutCache?:boolean;retainedBoardStandby?:boolean;capturedRelease?:CapturedClippedRelease;phasePixels?:ClippedPhaseReplay;phaseStarted?:boolean;phaseInputClosed?:boolean;phaseAnchorsDisabled?:boolean;phaseCommit?:{ transform: Matrix; texture: object };renderedRoot?:RenderedRootPose;canvasOwner?:object;baseFill?:{x:number;y:number;width:number;height:number};softEffectPreview?: boolean;bitmapPreviewOnly?:boolean;reuse?:ResidentPoseReuse;nativePosePending?:boolean;controller:AbortController;slot:number;document:DesignDocument;baseDocument:DesignDocument;scene:GpuScene;poseLeafBaseCurves?:Float32Array<ArrayBuffer>;retainedPoseArena?:CurveArenaSlot;
   origins:ReadonlyMap<string,readonly[number,number]>;
   vectorTranslationBasis?: ReturnType<typeof captureTranslationBasis>;
   patch?:TranslationPatchSession;native?:boolean;affine?:boolean;fixedWindow?:boolean;clippedBoard?:boolean;boundedLeaf?:boolean;window:import('./gpu/types').Rect;options:string;terminalOptions?:string;stopped:boolean;input?:ResidentPose['input'] & {owner?:string};bounds?:{x:number;y:number;width:number;height:number};
@@ -1746,6 +1746,17 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
           if (session.native && !splicedLeaf && next.curves instanceof Float32Array && next.curves.buffer instanceof ArrayBuffer) {
             session.poseLeafBaseCurves = next.curves as Float32Array<ArrayBuffer>
           }
+          if (poseArena && next.curves instanceof Float32Array && next.curves.buffer === poseArena.buffer.buffer) {
+            // Transfer arena ownership to the active scene so the finally block
+            // never recycles a buffer still referenced by session.scene / reuse.
+            const previousArena = session.retainedPoseArena
+            session.retainedPoseArena = poseArena
+            poseArena = undefined
+            if (previousArena && previousArena !== session.retainedPoseArena &&
+                previousArena.buffer.buffer !== session.poseLeafBaseCurves?.buffer) {
+              releasePoseArena(previousArena)
+            }
+          }
           session.firstInputWithoutCache = false
 session.bitmapPreviewOnly=!!bitmapRepairScene&&!pose.terminal
           if (session.native) session.nativePosePending = !!advance?.motion
@@ -1820,8 +1831,27 @@ if(session.patch)session.patch.accept(next,renderTransforms)
     }
   },1)
 }
+let workerQuiesced = false
 self.onmessage = (e) => {
   const request = e.data
+  if (request?.command === 'quiesce') {
+    if (workerQuiesced) return
+    workerQuiesced = true
+    previewGenerations.canvas++
+    previewGenerations.interaction++
+    for (const wait of packetWaits) wait.controller.abort()
+    for (const wait of canvasTilePreparations) wait.controller.abort()
+    if (poseSession) {
+      poseSession.stopped = true
+      poseSession.controller.abort()
+    }
+    pendingPose = undefined
+    // This barrier runs after the current encoder owner and its queued work
+    // have drained, including an outstanding asynchronous GPU program build.
+    void queue.run(async () => self.postMessage({ quiesced: true }), -1).catch(() => {})
+    return
+  }
+  if (workerQuiesced) return
   if (request.documentMemoryBytes !== undefined) {
     try { pinDocumentCapacity(request.documentMemoryBytes, 'trusted-worker-bootstrap') }
     catch (error) { self.postMessage({ id: request.id, error: String(error) }); return }
@@ -2272,6 +2302,7 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
     terminalDiagnostics.record('queue-start',{requestId:request.id,waitMs:diagnosticStarted-diagnosticQueuedAt,queueDepth:diagnosticQueueDepth,generation,fillGeneration,superseded:generation!==previewGenerations[channel]})
     if (navigationJournal.recording && request.options?.view) navigationJournal.record(3, { requestId: request.id, channel: channel === 'interaction' ? 1 : 0 })
     try {
+      if (workerQuiesced) return
       executionPolicy = pinRenderPolicy(executionPolicy, request.executionPolicy)
       const backend = effectiveBackend(executionPolicy, request.backend, request.png)
       const rasterProfile = request.options?.rasterProfile

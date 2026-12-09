@@ -1213,12 +1213,16 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     // threshold. It can run while the browser waits to paint the next frame.
     // Later inputs still share the bounded frame queue.
     if (active?.kind === 'move' && !active.moved && !event.altKey && active.ids.length === 1 &&
-        residentWebgpuEditSync && !presented.preview && state.doc.rasterProfile === 'analytic' &&
-        active.view.zoom >= 2 && isInnerShadowFill(editor.state.doc.nodes[active.ids[0]]) &&
-        dragThresholdPassed(active.screen, screenPoint(event), false)) {
-      cancelQueuedMove()
-      moveCallback.current(event)
-      return
+        residentWebgpuEditSync && !presented.preview && state.doc.rasterProfile === 'analytic') {
+      const selected = editor.state.doc.nodes[active.ids[0]]
+      const overviewVector = active.view.zoom < 1 && selected?.kind === 'vector' &&
+        !selected.mask && !selected.children.length && !selected.effects.some(effect => effect.visible)
+      if ((overviewVector || active.view.zoom >= 2 && isInnerShadowFill(selected)) &&
+          dragThresholdPassed(active.screen, screenPoint(event), false)) {
+        cancelQueuedMove()
+        moveCallback.current(event)
+        return
+      }
     }
     const session = editor.sessionGeneration, page = editor.state.page
     queuedMove.current = { event, at: performance.now() }
@@ -5033,9 +5037,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   hoverProbe.current = {
     zoom,
     worldFromClient: (x, y) => {
-      const bounds = host.current?.getBoundingClientRect()
-      if (!bounds) return null
-      return screenToWorld(displayViewRef.current, { x: x - bounds.left, y: y - bounds.top })
+      if (!host.current) return null
+      return screenToWorld(displayViewRef.current, screenPoint({ clientX: x, clientY: y }))
     },
     hit: point => displayedHit(point, true),
     node: id => editor.state.doc.nodes[id],
