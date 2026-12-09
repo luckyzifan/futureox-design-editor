@@ -218,9 +218,9 @@ export function WorkspaceSidebarActions({ onFiles, onTools, onVariables, toolsOp
 }) {
   const { locale } = useInterfacePreferences(), text = canvasText[locale]
   return <div className="workspace-sidebar-actions" role="group" aria-label={text.workspaceNavigation} onKeyDown={event => event.stopPropagation()}>
-    {onFiles && <button type="button" onClick={onFiles} title={text.localDesignFiles}><FolderOpen size={17} aria-hidden="true" /><span>{text.files}</span></button>}
-    <button type="button" ref={toolsTrigger} title={text.designTools} aria-pressed={toolsOpen} onClick={onTools}><SlidersHorizontal size={19} aria-hidden="true" /><span>{text.tools}</span></button>
-    <button type="button" ref={variablesTrigger} title={text.localDesignVariables} aria-pressed={!!variablesOpen}
+    {onFiles && <button type="button" onClick={onFiles} title={text.localDesignFiles} aria-label={text.files}><FolderOpen size={17} aria-hidden="true" /><span>{text.files}</span></button>}
+    <button type="button" ref={toolsTrigger} title={text.designTools} aria-label={text.tools} aria-pressed={toolsOpen} onClick={onTools}><SlidersHorizontal size={19} aria-hidden="true" /><span>{text.tools}</span></button>
+    <button type="button" ref={variablesTrigger} title={text.localDesignVariables} aria-label={text.variables} aria-pressed={!!variablesOpen}
       aria-controls={variablesOpen ? 'variables-workspace' : undefined} onClick={onVariables}><Variable size={19} aria-hidden="true" /><span>{text.variables}</span></button>
     {agents}
   </div>

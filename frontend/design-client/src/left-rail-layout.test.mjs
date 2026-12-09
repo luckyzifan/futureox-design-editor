@@ -27,8 +27,8 @@ test('Figma and Sketch sidebars start at the window edge and the canvas starts a
     assert.equal(box.columns.startsWith('0px'), true, box.columns)
   }
   assert.ok(measured.figma.actions.h > 0)
-  assert.equal(measured.figma.actions.x, measured.figma.sidebar.x)
-  assert.equal(measured.figma.actions.y + measured.figma.actions.h, measured.figma.sidebar.y + measured.figma.sidebar.h)
+  assert.ok(measured.figma.actions.x >= measured.figma.sidebar.x)
+  assert.ok(measured.figma.actions.y + measured.figma.actions.h <= measured.figma.sidebar.y + 38)
   assert.equal(measured.sketch.actions.h, 0)
   assert.equal(measured.figma.canvas.y, 38)
   assert.equal(measured.figma.sidebar.y, 38)
@@ -58,8 +58,11 @@ function probeHtml() {
   </header>
   <main class="editor-workspace">
     <div class="adaptive-layers-shell" id="sidebar" data-workspace-host="figma-layers">
+      <div class="layers-document-title">
+        <div class="workspace-sidebar-document"><input value="未命名" aria-label="文档名称"></div>
+        <div class="workspace-sidebar-actions" id="actions"><button type="button">工具</button><button type="button">变量</button></div>
+      </div>
       <div class="workspace-sidebar-content"><aside class="layers-panel"></aside></div>
-      <div class="workspace-sidebar-actions" id="actions"><button type="button">工具</button><button type="button">变量</button></div>
     </div>
     <div class="canvas-workspace" id="canvas"></div>
     <div class="properties-workspace" id="inspector"></div>

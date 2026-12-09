@@ -298,7 +298,7 @@ test('Design B selects the code tool, Draw B keeps the brush, and text fields ke
   const codeButton = () => document.querySelector<HTMLButtonElement>('.workspace-tool-panel button[aria-label="代码块"]')
   const openTools = async () => {
     if (document.querySelector('.workspace-tool-panel')) return
-    const button = document.querySelector<HTMLButtonElement>('.workspace-sidebar-actions button[title="设计工具"]')!
+    const button = document.querySelector<HTMLButtonElement>('.workspace-sidebar-actions button[title="设计工具"], .workspace-sidebar-actions button[title="Design tools"]')!
     await act(async () => button.click())
   }
   const brushButton = () => document.querySelector<HTMLButtonElement>('.figma-workspace-tools button[aria-label="画笔"]')
@@ -379,12 +379,13 @@ test('Design B selects the code tool, Draw B keeps the brush, and text fields ke
     editable.remove()
   }
 
-  // English locale tooltips and Arrange & Edit menu shortcut hints reflect Design vs Draw accurately.
+  // English sidebar and Arrange & Edit shortcut hints follow Design and Draw.
   await act(async () => { interfacePreference.set({ locale: 'en' }); canvas().focus() })
-  const enCodeButton = () => document.querySelector<HTMLButtonElement>('.figma-workspace-tools button[aria-label="Code block"]')
+  const enCodeButton = () => document.querySelector<HTMLButtonElement>('.workspace-tool-panel button[aria-label="Code block"]')
   const enBrushButton = () => document.querySelector<HTMLButtonElement>('.figma-workspace-tools button[aria-label="Brush"]')
   const enMode = (label: string) => document.querySelector<HTMLButtonElement>(`.figma-toolbelt-mode [aria-label="${label}"]`)!
-  expect(enCodeButton()?.getAttribute('data-tooltip')).toBe('Code block (B)')
+  await openTools()
+  expect(enCodeButton()?.querySelector('kbd')?.textContent).toBe('B')
   await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Arrange and edit"]')!.click())
   expect(document.querySelector('[role="menuitem"][aria-label="Code block"] kbd')?.textContent).toBe('B')
   await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Arrange and edit"]')!.click())

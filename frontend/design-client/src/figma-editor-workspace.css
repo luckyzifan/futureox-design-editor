@@ -137,6 +137,27 @@
   color: var(--workspace-selected-ink);
   background: var(--workspace-selected);
 }
+.workspace-sidebar-document {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.layers-document-title > .workspace-sidebar-actions {
+  flex-wrap: nowrap;
+  gap: 1px;
+  padding: 0;
+  border: 0;
+}
+.layers-document-title > .workspace-sidebar-actions button {
+  justify-content: center;
+  width: 24px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0;
+}
+.layers-document-title > .workspace-sidebar-actions button > span { display: none; }
 .editor-shell[data-ui-mode="figma"] .layers-pages[hidden] { display: none; }
 .editor-shell[data-ui-mode="figma"] .layer-heading {
   min-height: 34px;
@@ -175,7 +196,7 @@
   font-weight: 650;
   font-size: 12px;
 }
-.editor-shell[data-ui-mode="figma"] .layers-document-title > .brand {
+.editor-shell[data-ui-mode="figma"] .layers-document-title .brand {
   flex: none;
   width: 26px;
   height: 26px;

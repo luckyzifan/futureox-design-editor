@@ -122,7 +122,7 @@ test('Figma workspace keeps one persistent library entry and Sketch, the file sh
   await act(async () => button('Sketch').click())
   expect(shell().getAttribute('data-ui-mode')).toBe('sketch')
   expect(railFiles()).toBeNull()
-  await act(async () => button('文件菜单').click())
+  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="文件菜单"]')!.click())
   const sketchLibrary = [...document.querySelectorAll<HTMLButtonElement>('.sketch-file-menu button')]
     .find(item => item.textContent?.trim() === '本机设计')!
   await act(async () => sketchLibrary.click())

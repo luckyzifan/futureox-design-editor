@@ -189,10 +189,10 @@ function subscribeWindowFocus(update: () => void) {
   }
 }
 
-export function Layers({ editor, section, onSection, showPages=true, documentTitle, documents, openSketchSidebar, sketchLayersAction, rememberDisclosures, drawThumbnails = false, expandPages = false, onOpenLibraries, toolsContent }: {
+export function Layers({ editor, section, onSection, showPages=true, showDocumentTitle=true, documentTitle, documents, openSketchSidebar, sketchLayersAction, rememberDisclosures, drawThumbnails = false, expandPages = false, onOpenLibraries, toolsContent }: {
   editor: Editor; section?: WorkspaceSection; onSection?: (section: WorkspaceSection) => void | boolean
   showPages?: boolean; documentTitle?: ReactNode; documents?: ReactNode; openSketchSidebar?: () => void; sketchLayersAction?: { current: ((action: SketchLayerAction) => void) | undefined }; rememberDisclosures?: {current: LayerDisclosures | undefined}; drawThumbnails?: boolean
-  expandPages?: boolean; onOpenLibraries?: () => void; toolsContent?: ReactNode
+  expandPages?: boolean; onOpenLibraries?: () => void; toolsContent?: ReactNode; showDocumentTitle?: boolean
 }) {
   const text = useInterfaceText()
   const { uiMode, locale } = useInterfacePreferences()
@@ -749,7 +749,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     <aside ref={panel} className="layers-panel" data-window-inactive={uiMode === 'sketch' && !windowFocused || undefined}
       aria-label={tab === 'assets' ? text.componentAssetsLabel : text.pagesAndLayersLabel}>
       {documents}
-      {showPages && uiMode === 'figma' && <div className="layers-document-title" title={s.doc.name}>{documentTitle || s.doc.name}</div>}
+      {showPages && showDocumentTitle && uiMode === 'figma' && <div className="layers-document-title" title={s.doc.name}>{documentTitle || s.doc.name}</div>}
       {uiMode === 'sketch' && pages}
       {uiMode === 'sketch' && <div className="sketch-layers-heading">
         <span>{locale === 'en' ? 'Layers' : '图层'}</span>

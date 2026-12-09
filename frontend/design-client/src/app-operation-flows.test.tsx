@@ -2580,7 +2580,7 @@ test('layout round trip replaces the chrome hosts while keeping the canvas, page
   expect(document.querySelector('.sketch-file-menu')).toBeNull()
   expect(document.querySelector('[data-workspace-host="figma-layers"]')).not.toBeNull()
   expect(document.querySelector('[data-workspace-host="figma-inspector"]')).not.toBeNull()
-  expect(document.querySelector('[data-workspace-host="figma-layers"] .workspace-sidebar-actions')).not.toBeNull()
+  expect(document.querySelector('[data-workspace-host="figma-layers"] .layers-document-title .workspace-sidebar-actions')).not.toBeNull()
   expect(canvas()).toBe(originalCanvas)
   expect(current.authoredDocument).toBe(initial)
   expect(current.state.version).toBe(version)

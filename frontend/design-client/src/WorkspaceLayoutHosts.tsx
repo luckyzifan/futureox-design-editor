@@ -3,12 +3,16 @@ import { createPortal } from 'react-dom'
 import { AnchoredMenu } from './anchored-menu'
 import type { PropertiesTab } from './prototype-chrome'
 
-type LeftPanel = { panelRef: Ref<HTMLDivElement>; actions: ReactNode; navigation: ReactNode; resize: ReactNode; children: ReactNode; inactive?: boolean }
+type LeftPanel = { panelRef: Ref<HTMLDivElement>; title?: ReactNode; actions: ReactNode; navigation: ReactNode; resize: ReactNode; children: ReactNode; inactive?: boolean }
 
-function FigmaLayersWorkspace({ panelRef, actions, navigation, resize, children, inactive }: LeftPanel) {
+function FigmaLayersWorkspace({ panelRef, title, actions, navigation, resize, children, inactive }: LeftPanel) {
   return <div ref={panelRef} className="adaptive-layers-shell" data-workspace-host="figma-layers">
+    {title && <div className="layers-document-title">
+      <div className="workspace-sidebar-document" inert={inactive}>{title}</div>
+      {actions}
+    </div>}
     <div className="workspace-sidebar-content" inert={inactive}>{navigation}{children}</div>
-    {actions}{resize}
+    {!title && actions}{resize}
   </div>
 }
 

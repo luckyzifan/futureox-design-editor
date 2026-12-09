@@ -2891,7 +2891,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           searchField={sketchComponentSearch} onInsert={id => {
             if (switchSketchWorkspace(false)) editor.insertComponent(id)
           }} />}
-        <WorkspaceLayers panelRef={leftPanel} inactive={variablesExpanded}
+        <WorkspaceLayers panelRef={leftPanel} inactive={variablesExpanded} title={figmaSidebarTitle}
           actions={<WorkspaceSidebarActions
             onFiles={libraryRailVisible(uiMode, libraryHostKind(desktopSession)) ? openPersistentLibrary : undefined}
             agents={agentLauncher} toolsTrigger={toolsSidebarTrigger} onTools={() => {
@@ -2919,7 +2919,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             expandPages={uiMode === 'figma' && !source}
             toolsContent={workspaceToolsContent}
             onOpenLibraries={uiMode === 'figma' && !source ? openLibraries : undefined}
-            documentTitle={figmaSidebarTitle} /> : workspaceToolsContent}
+            showDocumentTitle={!figmaNameInSidebar} /> : workspaceToolsContent}
         </WorkspaceLayers>
         <div className="canvas-workspace" ref={source?.canvas} inert={variablesExpanded}>
           {!showHome&&!uiMinimized&&!figmaChromeHidden&&<div className="canvas-panel-toggles" onKeyDown={event=>event.stopPropagation()}>
