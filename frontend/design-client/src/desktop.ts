@@ -472,11 +472,19 @@ export interface DesktopBridge {
     displayDither?: boolean
     /** Zero-content primary display capability read by the host process. A
      * recognized color space replaces the CSS gamut query; bit depths are
-     * advisory (see `host-display-policy.ts`). */
+     * advisory (see `host-display-policy.ts`). `hdrSupported`/`hdrEnabled`,
+     * `bitsPerChannel`, `sdrWhiteNits`, and `iccSha256` come only from the
+     * trusted Windows display probe and are recorded, never used to select the
+     * float/HDR transport. */
     display?: Readonly<{
       colorSpace?: 'srgb' | 'display-p3'
       depthPerComponent?: number
       colorDepth?: number
+      hdrSupported?: boolean
+      hdrEnabled?: boolean
+      bitsPerChannel?: number
+      sdrWhiteNits?: number
+      iccSha256?: string
     }>
     gpuWorkingBudgetMiB?: number
   }>

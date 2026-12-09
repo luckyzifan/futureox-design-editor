@@ -31,6 +31,14 @@ export type DisplayPresentationPlan = Readonly<{
   bits: DisplayPresentationBits
   /** Advisory host depth. Recorded for diagnostics; never selects `mode`. */
   reportedDepthPerComponent?: number
+  /** Windows display-probe observations (issue #2237). Recorded so downstream
+   * diagnostics can state what the host actually reported; none of them
+   * selects `mode` or `bits`, which stay pinned by the HDR launch bit. */
+  reportedHdrSupported?: boolean
+  reportedHdrEnabled?: boolean
+  reportedBitsPerChannel?: number
+  reportedSdrWhiteNits?: number
+  reportedIccSha256?: string
 }>
 
 /** Numeric modes for the content-free diagnostic records, which admit bounded
@@ -57,6 +65,11 @@ export function displayPresentationPlan(
     ...(capability?.depthPerComponent === undefined
       ? {}
       : { reportedDepthPerComponent: capability.depthPerComponent }),
+    ...(capability?.hdrSupported === undefined ? {} : { reportedHdrSupported: capability.hdrSupported }),
+    ...(capability?.hdrEnabled === undefined ? {} : { reportedHdrEnabled: capability.hdrEnabled }),
+    ...(capability?.bitsPerChannel === undefined ? {} : { reportedBitsPerChannel: capability.bitsPerChannel }),
+    ...(capability?.sdrWhiteNits === undefined ? {} : { reportedSdrWhiteNits: capability.sdrWhiteNits }),
+    ...(capability?.iccSha256 === undefined ? {} : { reportedIccSha256: capability.iccSha256 }),
   })
 }
 

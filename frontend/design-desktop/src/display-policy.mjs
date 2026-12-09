@@ -40,6 +40,8 @@ export function selectDisplayDither({ flag = false, env } = {}) {
 
 const COLOR_SPACES = Object.freeze(['srgb', 'display-p3'])
 const validDepth = value => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 64
+const validNits = value => typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= 100000
+const SHA256_HEX = /^[0-9a-f]{64}$/
 
 /** Zero-content capability arguments for the renderer preload. Only fields the
  * host actually reported are forwarded; the renderer keeps its CSS behavior
@@ -50,5 +52,24 @@ export function displayCapabilityArguments(display) {
   if (COLOR_SPACES.includes(display?.colorSpace)) args.push(`--desktop-display-color-space=${display.colorSpace}`)
   if (validDepth(display?.depthPerComponent)) args.push(`--desktop-display-depth-per-component=${display.depthPerComponent}`)
   if (validDepth(display?.colorDepth)) args.push(`--desktop-display-color-depth=${display.colorDepth}`)
+  return args
+}
+
+/** Arguments derived from the trusted Windows display probe (issue #2237).
+ * They describe only what DisplayConfig/GDI reported; the renderer records them
+ * and still selects the SDR8/float16 transport from the explicit launch bit.
+ * Booleans use `0`/`1` so the preload can reject every other spelling, and the
+ * ICC profile is forwarded only as its SHA-256. */
+export function displayProbeArguments(capability) {
+  if (!capability || typeof capability !== 'object') return []
+  const args = []
+  if (capability.hdrSupported === true || capability.hdrSupported === false)
+    args.push(`--desktop-display-hdr-supported=${capability.hdrSupported ? '1' : '0'}`)
+  if (capability.hdrEnabled === true || capability.hdrEnabled === false)
+    args.push(`--desktop-display-hdr-enabled=${capability.hdrEnabled ? '1' : '0'}`)
+  if (validDepth(capability.bitsPerChannel)) args.push(`--desktop-display-bits-per-channel=${capability.bitsPerChannel}`)
+  if (validNits(capability.sdrWhiteNits)) args.push(`--desktop-display-sdr-white-nits=${capability.sdrWhiteNits}`)
+  if (typeof capability.iccSha256 === 'string' && SHA256_HEX.test(capability.iccSha256))
+    args.push(`--desktop-display-icc-sha256=${capability.iccSha256}`)
   return args
 }

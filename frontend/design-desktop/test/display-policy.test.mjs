@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
-import { displayCapabilityArguments, parseDisplayDither, parseHdrDisplay, selectDisplayDither, selectHdrDisplay } from '../src/display-policy.mjs'
+import { displayCapabilityArguments, displayProbeArguments, parseDisplayDither, parseHdrDisplay, selectDisplayDither, selectHdrDisplay } from '../src/display-policy.mjs'
+import { displayProbeCapability, displayProbeReport, probeHostDisplay } from '../src/display-probe.mjs'
 
 test('HDR display launches stay off unless the host explicitly opts in', () => {
   assert.equal(parseHdrDisplay(undefined), false)
@@ -73,4 +74,121 @@ test('main forwards the HDR bit and display capability before the first window',
   assert.ok(main.indexOf('const hdrDisplay = ') < main.indexOf('.whenReady()'), 'The HDR bit must be fixed before the first window')
   assert.match(main, /\.\.\.\(hdrDisplay \? \['--desktop-hdr-display'\] : \[\]\)/)
   assert.match(main, /\.\.\.displayCapabilityArguments\(screen\.getPrimaryDisplay\(\)\)/)
+  assert.match(main, /\.\.\.displayProbeArguments\(displayProbe\)/)
+  assert.ok(main.indexOf('const displayProbe = ') < main.indexOf('async function createWindow()'),
+    'The display probe must be fixed before the first window')
+})
+
+test('the probe capability is forwarded as canonical, bounded arguments only', () => {
+  assert.deepEqual(displayProbeArguments(undefined), [])
+  assert.deepEqual(displayProbeArguments({}), [])
+  const digest = 'a'.repeat(64)
+  assert.deepEqual(
+    displayProbeArguments({
+      hdrSupported: true,
+      hdrEnabled: false,
+      bitsPerChannel: 10,
+      sdrWhiteNits: 203,
+      iccSha256: digest,
+    }),
+    [
+      '--desktop-display-hdr-supported=1',
+      '--desktop-display-hdr-enabled=0',
+      '--desktop-display-bits-per-channel=10',
+      '--desktop-display-sdr-white-nits=203',
+      `--desktop-display-icc-sha256=${digest}`,
+    ],
+  )
+  // Out-of-range and mis-typed values are dropped instead of clamped.
+  assert.deepEqual(displayProbeArguments({ hdrSupported: '1', hdrEnabled: 0 }), [])
+  assert.deepEqual(displayProbeArguments({ bitsPerChannel: 0 }), [])
+  assert.deepEqual(displayProbeArguments({ bitsPerChannel: 65 }), [])
+  assert.deepEqual(displayProbeArguments({ sdrWhiteNits: 0 }), [])
+  assert.deepEqual(displayProbeArguments({ sdrWhiteNits: 100001 }), [])
+  assert.deepEqual(displayProbeArguments({ iccSha256: 'A'.repeat(64) }), [])
+  assert.deepEqual(displayProbeArguments({ iccSha256: 'a'.repeat(63) }), [])
+})
+
+const validProbeReport = {
+  schema: 1,
+  platform: 'windows',
+  supported: true,
+  hdrSupported: true,
+  hdrEnabled: false,
+  bitsPerChannel: 10,
+  sdrWhiteNits: 203,
+  iccSha256: 'b'.repeat(64),
+  iccBytes: 4336,
+  diagnostics: [],
+}
+
+test('probe output keeps only known, bounded, content-free fields', () => {
+  assert.deepEqual(displayProbeReport(validProbeReport), {
+    hdrSupported: true,
+    hdrEnabled: false,
+    bitsPerChannel: 10,
+    sdrWhiteNits: 203,
+    iccSha256: 'b'.repeat(64),
+  })
+  assert.equal(Object.isFrozen(displayProbeReport(validProbeReport)), true)
+  // Unsupported platforms and unknown schemas are a completed, empty statement.
+  assert.equal(displayProbeReport({ schema: 1, platform: 'linux', supported: false }), undefined)
+  assert.equal(displayProbeReport({ ...validProbeReport, schema: 2 }), undefined)
+  assert.equal(displayProbeReport({ ...validProbeReport, supported: 'yes' }), undefined)
+  assert.equal(displayProbeReport(null), undefined)
+  assert.equal(displayProbeReport([]), undefined)
+  // A report with no recognized field is empty, not a fabricated capability.
+  assert.equal(displayProbeReport({ schema: 1, supported: true, platform: 'windows' }), undefined)
+  // Extra fields are discarded, never forwarded.
+  assert.deepEqual(displayProbeReport({ ...validProbeReport, monitorPath: '\\\\?\\DISPLAY#ABC', extra: 1 }), {
+    hdrSupported: true,
+    hdrEnabled: false,
+    bitsPerChannel: 10,
+    sdrWhiteNits: 203,
+    iccSha256: 'b'.repeat(64),
+  })
+  // Out-of-range values are dropped individually.
+  assert.deepEqual(
+    displayProbeReport({ schema: 1, supported: true, bitsPerChannel: 65, sdrWhiteNits: 0, hdrEnabled: true }),
+    { hdrEnabled: true },
+  )
+})
+
+test('probe stdout parsing enforces the single-line JSON and byte bounds', () => {
+  assert.deepEqual(displayProbeCapability(JSON.stringify(validProbeReport)), {
+    hdrSupported: true,
+    hdrEnabled: false,
+    bitsPerChannel: 10,
+    sdrWhiteNits: 203,
+    iccSha256: 'b'.repeat(64),
+  })
+  assert.equal(displayProbeCapability(''), undefined)
+  assert.equal(displayProbeCapability('not json'), undefined)
+  assert.equal(displayProbeCapability(`${JSON.stringify(validProbeReport)}\n{}`), undefined)
+  assert.equal(displayProbeCapability('x'.repeat(64 * 1024 + 1)), undefined)
+  assert.equal(displayProbeCapability(undefined), undefined)
+})
+
+test('the probe never spawns on macOS/Linux and fails closed on every error', () => {
+  let spawns = 0
+  const never = () => {
+    spawns++
+    return { status: 0, stdout: JSON.stringify(validProbeReport) }
+  }
+  assert.equal(probeHostDisplay({ platform: 'darwin', resourcesRoot: '/nonexistent', spawn: never }), undefined)
+  assert.equal(probeHostDisplay({ platform: 'linux', resourcesRoot: '/nonexistent', spawn: never }), undefined)
+  assert.equal(spawns, 0)
+  assert.equal(probeHostDisplay({ platform: 'win32', cache: false, spawn: never }), undefined, 'no binary or root')
+  // A successful run is parsed; every failure mode is unsupported.
+  const ok = (platform = 'win32') => ({
+    platform,
+    binary: 'probe.exe',
+    cache: false,
+    spawn: () => ({ status: 0, stdout: `${JSON.stringify(validProbeReport)}\n` }),
+  })
+  assert.deepEqual(probeHostDisplay(ok()).hdrEnabled, false)
+  assert.equal(probeHostDisplay({ ...ok(), spawn: () => ({ status: 1, stdout: JSON.stringify(validProbeReport) }) }), undefined)
+  assert.equal(probeHostDisplay({ ...ok(), spawn: () => ({ error: new Error('missing'), status: null }) }), undefined)
+  assert.equal(probeHostDisplay({ ...ok(), spawn: () => { throw new Error('boom') } }), undefined)
+  assert.equal(probeHostDisplay({ ...ok(), spawn: () => ({ status: 0, stdout: '{"schema":2}' }) }), undefined)
 })

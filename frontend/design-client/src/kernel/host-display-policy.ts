@@ -1,8 +1,9 @@
 /** Host-owned display policy. The desktop main process reads Electron's
- * `screen.getPrimaryDisplay()` before the first window and forwards a
- * zero-content capability snapshot (color space and reported bit depth)
- * through the immutable preload bridge. The renderer never infers a display
- * launch policy from a document or a render request.
+ * `screen.getPrimaryDisplay()` before the first window, plus the trusted
+ * Windows display probe (advanced color, SDR white point, ICC digest, issue
+ * #2237), and forwards one zero-content capability snapshot through the
+ * immutable preload bridge. The renderer never infers a display launch policy
+ * from a document or a render request.
  *
  * Precedence for the HDR/float display bit is fixed at page load:
  *   1. the immutable desktop preload bit (`renderPolicy.hdrDisplay`), which is
@@ -18,39 +19,70 @@
 import { isOptInFlagEnabled } from './render-flag-policy'
 
 export type HostDisplayColorSpace = 'srgb' | 'display-p3'
-/** Not supported, by design: Electron exposes no public API for the display's
- * ICC profile, the Windows DisplayConfig target/advanced-color state, or peak
- * luminance. Nothing here fabricates those values from the CSS media queries,
- * the document, or a render request — `colorSpace` and the advisory bit depths
- * are exactly what `screen.getPrimaryDisplay()` reported, and HDR tone mapping
- * stays an explicit host launch decision. */
+/** Capability reported by the trusted host. `colorSpace` and the advisory bit
+ * depths come from `screen.getPrimaryDisplay()`. `hdrSupported`/`hdrEnabled`,
+ * `bitsPerChannel`, `sdrWhiteNits`, and `iccSha256` come from the Windows
+ * display probe (DisplayConfig + GDI, issue #2237); on macOS/Linux and on any
+ * probe failure they stay absent. Nothing here fabricates values from the CSS
+ * media queries, the document, or a render request, and HDR tone mapping stays
+ * an explicit host launch decision. */
 export type HostDisplayCapability = Readonly<{
   colorSpace?: HostDisplayColorSpace
   depthPerComponent?: number
   colorDepth?: number
+  hdrSupported?: boolean
+  hdrEnabled?: boolean
+  bitsPerChannel?: number
+  sdrWhiteNits?: number
+  iccSha256?: string
 }>
 export type DisplayPresentation = Readonly<{ space: HostDisplayColorSpace; extendedRange: boolean }>
 
 const COLOR_SPACES: readonly string[] = Object.freeze(['srgb', 'display-p3'])
+const SHA256_HEX = /^[0-9a-f]{64}$/
 
 function validBitDepth(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 64
 }
 
+function validWhiteNits(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= 100000
+}
+
 /** Only recognized, bounded fields survive. Everything else is dropped so a
- * malformed bridge cannot widen color space or dynamic range on its own. */
+ * malformed bridge cannot widen color space, dynamic range, or precision on its
+ * own. */
 export function hostDisplayCapability(value: unknown): HostDisplayCapability | undefined {
   if (!value || typeof value !== 'object') return undefined
-  const raw = value as { colorSpace?: unknown; depthPerComponent?: unknown; colorDepth?: unknown }
+  const raw = value as {
+    colorSpace?: unknown
+    depthPerComponent?: unknown
+    colorDepth?: unknown
+    hdrSupported?: unknown
+    hdrEnabled?: unknown
+    bitsPerChannel?: unknown
+    sdrWhiteNits?: unknown
+    iccSha256?: unknown
+  }
   const capability: {
     colorSpace?: HostDisplayColorSpace
     depthPerComponent?: number
     colorDepth?: number
+    hdrSupported?: boolean
+    hdrEnabled?: boolean
+    bitsPerChannel?: number
+    sdrWhiteNits?: number
+    iccSha256?: string
   } = {}
   if (typeof raw.colorSpace === 'string' && COLOR_SPACES.includes(raw.colorSpace))
     capability.colorSpace = raw.colorSpace as HostDisplayColorSpace
   if (validBitDepth(raw.depthPerComponent)) capability.depthPerComponent = raw.depthPerComponent
   if (validBitDepth(raw.colorDepth)) capability.colorDepth = raw.colorDepth
+  if (typeof raw.hdrSupported === 'boolean') capability.hdrSupported = raw.hdrSupported
+  if (typeof raw.hdrEnabled === 'boolean') capability.hdrEnabled = raw.hdrEnabled
+  if (validBitDepth(raw.bitsPerChannel)) capability.bitsPerChannel = raw.bitsPerChannel
+  if (validWhiteNits(raw.sdrWhiteNits)) capability.sdrWhiteNits = raw.sdrWhiteNits
+  if (typeof raw.iccSha256 === 'string' && SHA256_HEX.test(raw.iccSha256)) capability.iccSha256 = raw.iccSha256
   return Object.keys(capability).length ? Object.freeze(capability) : undefined
 }
 
