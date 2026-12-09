@@ -824,7 +824,8 @@ impl FontCatalog {
             #[cfg(any(target_os = "windows", test))]
             registry: None,
         })
-    }    pub fn read(&self, id: &str) -> Result<FontData> {
+    }
+    pub fn read(&self, id: &str) -> Result<FontData> {
         if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(error(
                 "INVALID_REQUEST",
