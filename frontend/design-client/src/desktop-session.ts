@@ -20,7 +20,7 @@ import { documentStage, documentStageAsync, DocumentStage } from './document-lif
 import { nativeDesignJson } from './native-design-json'
 import { unwrapSourceError } from './source-error-text'
 import { interfacePreference } from './interface-preference'
-import { blank, copyName, type DesignDocument } from './model'
+import { blankForLocale, copyName, type DesignDocument } from './model'
 import { consumeDocumentJsonSyntaxFailure } from './document-admission'
 import { consumeDocumentPreparationSourceFailure } from './document-preparation-worker-client'
 import { documentPreparationRuntime } from './document-preparation-identity'
@@ -120,7 +120,7 @@ export class DesktopSession {
   async closeWorkspaceTab(id: string) {
     if (id === this.currentDocument.id) {
       const next = this.tabsValue.find(t => t.id !== id && t.persisted)
-      if (!(await (next ? this.openWorkspace(next.id) : this.replace(blank())))) return false
+      if (!(await (next ? this.openWorkspace(next.id) : this.replace(blankForLocale(interfacePreference.getSnapshot().locale))))) return false
     }
     if (this.tabRequest?.id === id) this.cancelTabRequest()
     this.forgetWorkspaceSnapshot(id)
@@ -1342,7 +1342,7 @@ export class DesktopSession {
   }
 
   private isDefaultBlank(document: DesignDocument) {
-    return document.name === '未命名设计' && document.pages.length === 1 &&
+    return (document.name === '未命名设计' || document.name === 'Untitled') && document.pages.length === 1 &&
       document.pages[0].children.length === 0 && Object.keys(document.nodes).length === 0
   }
 

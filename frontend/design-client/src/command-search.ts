@@ -523,9 +523,11 @@ export function commandSearchEntries(editor: Editor, context: ShortcutContext, l
     if (seen.has(tool.id) || !supportsCatalogCommand(tool.id as EditorCommand, mode, layoutContext.profile)) continue
     seen.add(tool.id)
     const other = otherTools.find(item => item.id === tool.id)?.label
-    const keys = presentedShortcut(tool.id, layoutContext)
+    const aliases = other && other !== tool.label ? [other] : []
+    if (tool.id === 'set-tool-cut') aliases.push('Cut path', '裁切路径')
+    const keys = tool.id === 'set-tool-cut' ? {} : presentedShortcut(tool.id, layoutContext)
     push({
-      id: tool.id, label: tool.label, aliases: other && other !== tool.label ? [other] : [], group: 'tools', ...keys,
+      id: tool.id, label: tool.label, aliases, group: 'tools', ...keys,
       action: { kind: 'command', command: tool.id as EditorCommand },
     })
   }

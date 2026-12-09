@@ -1,18 +1,30 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronsDownUp, ChevronsUpDown, File, CirclePlus, X } from 'lucide-react'
 import type { DesktopSession } from './desktop-session'
-import { useInterfacePreferences } from './interface-preference'
+import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import type { Editor } from './engine'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { shortcutPlatform } from './shortcut-profiles'
 import { commitPendingEdits } from './pending-edits'
 import { DraftInput } from './DraftInput'
-import { blank } from './model'
+import { blankForLocale } from './model'
 import { ActionContextMenu } from './ActionContextMenu'
 import { desktopBridge } from './desktop'
 
 const sketchOrders = new WeakMap<DesktopSession, string[]>()
 const figmaOrders = new WeakMap<DesktopSession, string[]>()
+
+function revealWorkspaceLabel(platform: ReturnType<typeof shortcutPlatform>, en: boolean) {
+  if (platform === 'mac') return en ? 'Show workspace folder in Finder' : '在访达中显示工作区目录'
+  if (platform === 'windows') return en ? 'Show workspace folder in File Explorer' : '在文件资源管理器中显示工作区目录'
+  return en ? 'Show workspace folder in File Manager' : '在文件管理器中显示工作区目录'
+}
+
+function revealWorkspaceError(platform: ReturnType<typeof shortcutPlatform>, en: boolean) {
+  if (platform === 'mac') return en ? 'Could not show the workspace in Finder' : '无法在访达中显示工作副本'
+  if (platform === 'windows') return en ? 'Could not show the workspace in File Explorer' : '无法在文件资源管理器中显示工作副本'
+  return en ? 'Could not show the workspace in File Manager' : '无法在文件管理器中显示工作副本'
+}
 
 export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOpenNewTab, newDocumentTab, onActivateDocument }: {
   session: DesktopSession; activeId: string; sidebar?: boolean; editor?: Editor; onOpenNewTab?: () => void
@@ -27,7 +39,7 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null)
   const listId = useId()
   async function open(work: () => Promise<boolean>) { if (busy) return; setBusy(true); try { return await work() } finally { setBusy(false) } }
-  const newDocument = () => void open(() => session.replace(blank()))
+  const newDocument = () => void open(() => session.replace(blankForLocale(interfacePreference.getSnapshot().locale)))
   const activateDocument = (id: string) => {
     if (id === activeId) { void session.requestWorkspaceTab(id); onActivateDocument?.(); return Promise.resolve(true) }
     return open(async () => {
@@ -68,11 +80,21 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
         void activateDocument(available[(index + step + available.length) % available.length].id)
         return
       }
-      if (sidebar || event.shiftKey || event.altKey) return
-      const digit = /^Digit([1-9])$/.exec(event.code)
-      if (!digit) return
+      if (sidebar) return
       const mac = shortcutPlatform() === 'mac'
       if (mac ? (!event.metaKey || event.ctrlKey) : (!event.ctrlKey || event.metaKey)) return
+      if (event.shiftKey && !event.altKey &&
+          (event.code === 'BracketLeft' || event.code === 'BracketRight' || event.key === '{' || event.key === '}')) {
+        const index = available.findIndex(tab => tab.id === activeId)
+        if (index < 0 || available.length < 2) return
+        event.preventDefault()
+        const step = (event.code === 'BracketLeft' || event.key === '{') ? -1 : 1
+        void activateDocument(available[(index + step + available.length) % available.length].id)
+        return
+      }
+      if (event.shiftKey || event.altKey) return
+      const digit = /^Digit([1-9])$/.exec(event.code)
+      if (!digit) return
       const index = Number(digit[1]) - 1
       if (index >= available.length) return
       event.preventDefault()
@@ -126,7 +148,7 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
     const reveal = desktopBridge()?.workspace?.reveal
     if (!reveal) return
     const result = await reveal()
-    if (result.status === 'error') editor?.notify(en ? 'Could not show the workspace in Finder' : '无法在访达中显示工作副本')
+    if (result.status === 'error') editor?.notify(revealWorkspaceError(shortcutPlatform(), en))
   }
   return <nav className={sidebar ? 'workspace-tabs sketch-document-list' : 'workspace-tabs'}
     data-workspace-tabs data-document-chooser-strip={newDocumentTab?.selected || undefined}
@@ -223,7 +245,7 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
         disabled={!editor || busy || editor.state.busy || editor.interactionActive}
         onClick={() => void duplicateTab(menuTab.id)}>{en ? 'Duplicate document' : '复制文档'}</button>
       <button type="button" role="menuitem" data-menu-command="reveal-workspace" disabled={!desktopBridge()?.workspace?.reveal}
-        onClick={() => void revealWorkspace()}>{en ? 'Show in Finder' : '在访达中显示'}</button>
+        onClick={() => void revealWorkspace()}>{revealWorkspaceLabel(shortcutPlatform(), en)}</button>
     </ActionContextMenu>}
   </nav>
 }

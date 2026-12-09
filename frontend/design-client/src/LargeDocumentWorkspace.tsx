@@ -51,7 +51,7 @@ export type SourceWorkspace = {
   onViewport?:(box:SourceCanvasItem['placed'],anchor?:Point,density?:number)=>void
   pickMaterial?:(point:Point)=>SourceCanvasItem|undefined
   navigatingMaterials?:boolean
-  prepareSourceDisplay?:boolean;openingPreview?:OpeningView; openingPage?:string; focusedMaterial?:number; onDetail?:(roots:number[])=>void; hideNative?:boolean;parkNative?:boolean; pageBoxes?:SourceCanvasItem['placed'][]; onSourcePresented?(view:{x:number;y:number;zoom:number}):void; openPreviewPoint?(point:Point):void
+  prepareSourceDisplay?:boolean;openingPreview?:OpeningView; openingPage?:string; catalogueItems?:readonly SourceCanvasItem[]; focusedMaterial?:number; onDetail?:(roots:number[])=>void; hideNative?:boolean;parkNative?:boolean; pageBoxes?:SourceCanvasItem['placed'][]; onSourcePresented?(view:{x:number;y:number;zoom:number}):void; openPreviewPoint?(point:Point):void
   nativeCanvas?:{snapshot:SourceCanvasSnapshot;status?:NativeSourceStatus;onStatus(status:NativeSourceStatus):void;openPoint(point:Point):void}
 }
 /** Source storage owns the full archive and commits only its admitted workset.
@@ -210,13 +210,34 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     baseline.current=null;activeRef.current=null;setActive(null);setPageRange(null);setViewTab('source')
     setNotice('源文件版本已变化。请重新选择页面或对象，避免使用旧的源对象位置。')
   }
+  const materialRows=catalogue.length?catalogue:(opening?.items??[])
+  const pages=useMemo(()=>{
+    if(opening?.pages)return opening.pages
+    const groups=new Map<string,[string,string,number]>()
+    for(const row of materialRows){const page=groups.get(row.pageId);if(page)page[2]++;else groups.set(row.pageId,[row.pageId,row.pageName,1])}
+    return [...groups.values()]
+  },[opening?.pages,materialRows])
+  const activeSourcePage=sourcePage&&pages.some(([id])=>id===sourcePage)?sourcePage:(pages[0]?.[0]??'')
+  const activeSourcePageRef=useRef(activeSourcePage);activeSourcePageRef.current=activeSourcePage
+  const focusedOpeningPage=useRef('')
+  useEffect(()=>{
+    if(!opening||!activeSourcePage)return
+    const key=`${opening.owner.documentId}:${opening.owner.sessionEpoch}:${activeSourcePage}`
+    if(focusedOpeningPage.current===key)return
+    focusedOpeningPage.current=key
+    quick.focus(activeSourcePage,focusedMaterial,!statusRef.current)
+  },[opening?.owner.documentId,opening?.owner.sessionEpoch,activeSourcePage,focusedMaterial,quick])
   useEffect(()=>{
     if(!opening || nativeSnapshotRef.current || activeRef.current || fittedOpening.current===opening.owner.documentId)return
     const host=canvas.current
     if(!host || !host.clientWidth || !host.clientHeight)return
+    const firstPage=opening.pages[0]
+    const pageItems=firstPage?opening.items.filter(item=>item.pageId===firstPage[0]):opening.items
+    if(firstPage && firstPage[2]>0 && pageItems.length<firstPage[2] && !opening.finished)return
+    const fitBox=pageItems.length?unionBounds(pageItems.map(item=>item.placed)):opening.bounds
     fittedOpening.current=opening.owner.documentId
-    editor.setMutationRestriction('素材预览正在精修，编辑将在原始图层就绪后开启。')
-    editor.set({tool:'hand',selection:[],view:fitBounds(opening.bounds,{width:host.clientWidth,height:host.clientHeight})})
+    editor.setMutationRestriction('双击画板即可直接编辑原始图层。')
+    editor.set({tool:'hand',selection:[],view:fitBounds(fitBox,{width:host.clientWidth,height:host.clientHeight})})
   },[opening,editor])
   const request=()=>{const value=statusRef.current;if(!value)throw Error('源文件尚未打开');return {owner:value.owner,expectedRevision:value.revision}}
   const run=async(work:()=>Promise<void>,lockEditor=false)=>{
@@ -333,7 +354,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     if(!current()||editor.authoredDocument!==previous||hasPendingEdits(editor)||editor.interactionActive)throw Error('页面准备期间产生了新修改；当前画布已保留。')
     editor.setMutationRestriction(undefined)
     if(!editor.load(prepared)){
-      if(overview)editor.setMutationRestriction('请双击素材进入编辑。完整画板中的其他素材会保留。')
+      if(overview)editor.setMutationRestriction('双击画板即可直接编辑原始图层。')
       throw Error(editor.state.message||'页面未能进入画布')
     }
     setOverview(false)
@@ -359,7 +380,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       throw error
     }finally{preparingSource.current=false;abort.current=null}
   }
-  const enterOverview=async(forceFull=false)=>{
+  const enterOverview=async(forceFull=false,targetPage?:string)=>{
     await save()
     const owner=request(), current=statusRef.current
     const known=sameSource(current,catalogueStatus.current)
@@ -376,6 +397,20 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       const target=items.find(row=>row.pageId===edit.pageId&&row.id===edit.id)
       if(target){requestLoad({...target,part:target.pageName,hasChildren:true,catalogueMaterial:true,afterLoad:edit.afterLoad});return}
     }
+    const returningFromEdit=!!activeRef.current
+    const nextPage=targetPage!==undefined
+      ? targetPage
+      : (activeSourcePageRef.current && items.some(item=>item.pageId===activeSourcePageRef.current)
+          ? activeSourcePageRef.current
+          : (items[0]?.pageId ?? ''))
+    const switchingPage=targetPage!==undefined && targetPage!==activeSourcePageRef.current
+    if(nextPage!==sourcePage)setSourcePage(nextPage)
+    setFocusedMaterial(undefined)
+    if(returningFromEdit||switchingPage){
+      setSelectedMaterialId(undefined);pageDetailIntent.current=undefined;declinedDemand.current=''
+      requestDetail([])
+      quick.focus(nextPage||undefined,undefined,false)
+    }
     const provisional=openingRef.current
     const canBrowse=!!provisional && provisional.owner.documentId===owner.owner.documentId &&
       provisional.owner.sessionEpoch===owner.owner.sessionEpoch &&
@@ -386,8 +421,8 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     if(provisional&&!canBrowse){setRetainedOpening(undefined);setEditedMaterials(new Set());openingRef.current=undefined;setOpeningGeneration(undefined);setShowOpening(false)}
     let snapshot=nativeSnapshotRef.current
     if(canBrowse&&!forceFull){
-      // The source and every material remain addressable in the catalogue.
-      // No full-scene conversion or GPU draw is needed to show the overview.
+      // Default overview uses automatic page/viewport-scoped native refinement
+      // (materialKeys <= 32) instead of blocking on an all-pages conversion.
       snapshot=null;nativeSnapshotRef.current=null;setNativeSnapshot(null);setShowOpening(true)
     } else if(!snapshot || snapshot.materialKeys || snapshot.owner.documentId!==owner.owner.documentId ||
         snapshot.owner.sessionEpoch!==owner.owner.sessionEpoch || snapshot.revision!==owner.expectedRevision){
@@ -396,21 +431,38 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       catch(error){failureStageRef.current='refine';throw error}
       finally{preparingOverview.current=false}
       if(queuedLoad.current||!alive.current||!sameSource(current,statusRef.current))return
-      if(items.length!==snapshot.roots){failureStageRef.current='refine';throw Error('完整画板目录与源内容不一致')}
+      if(items.length!==snapshot.roots){failureStageRef.current='refine';throw Error('画布目录与源内容不一致')}
       nativeSnapshotRef.current=snapshot;setNativeSnapshot(snapshot)
       setStageRejection(current=>({...current,refine:undefined}));setFailureStage(stage=>stage==='refine'?undefined:stage)
     }
-    const keepView=canBrowse && !activeRef.current?editor.effectiveView():undefined
+    const keepView=canBrowse && !returningFromEdit && !switchingPage?editor.effectiveView():undefined
     editor.setMutationRestriction(undefined)
-    if(activeRef.current && !editor.load(blank(),true))throw Error('画板导航未能准备完成')
-    editor.setMutationRestriction('请双击素材进入编辑。完整画板中的其他素材会保留。')
+    if(activeRef.current && !editor.load(blank(),true))throw Error('画布未能准备完成')
+    editor.setMutationRestriction('双击画板即可直接编辑原始图层。')
     editor.set({tool:'hand',selection:[],...(keepView?{view:keepView}:{})})
     baseline.current=null;activeRef.current=null;setActive(null);setPageRange(null);setOverview(true);setViewTab('source')
     setNativeRenderStatus(snapshot?{phase:'loading',done:0,total:0}:undefined);setWarnings(snapshot?.warnings??[])
-    setNotice(`共 ${items.length} 个素材。可切换页面，放大查看细节，或双击进入编辑。`)
-    const bounds=snapshot?.bounds??provisional?.bounds
-    if(!keepView && bounds)requestAnimationFrame(()=>{const host=canvas.current;if(host)editor.set({view:fitBounds(bounds,{width:host.clientWidth,height:host.clientHeight})})})
+    const pageItems=nextPage?items.filter(item=>item.pageId===nextPage):items
+    setNotice(`共 ${pageItems.length} 个画板。可切换页面、缩放查看细节，或双击画板进入编辑。`)
+    const fitBox=pageItems.length?unionBounds(pageItems.map(item=>item.placed)):(snapshot?.bounds??provisional?.bounds)
+    if(!keepView && fitBox)requestAnimationFrame(()=>{const host=canvas.current;if(host)editor.set({view:fitBounds(fitBox,{width:host.clientWidth,height:host.clientHeight})})})
   }
+  useEffect(()=>{
+    // Automatically refine visible artboards on the active page by default as
+    // soon as the opening catalogue and source status are ready.
+    if(!overview || !opening || !status || busy || active || error)return
+    if(nativeSnapshotRef.current || detailIndices.length || declinedDemand.current || !itemsForSnapshot.current.length)return
+    const host=canvas.current
+    const pageId=activeSourcePage || undefined
+    if(host && host.clientWidth > 0 && host.clientHeight > 0){
+      if(fittedOpening.current !== opening.owner.documentId)return
+      const needed=visibleMaterialDetail(opening,editor.effectiveView(),host.clientWidth,host.clientHeight,window.devicePixelRatio||1,pageId,focusedMaterial)
+      if(needed.length)requestDetail(needed,false,true)
+      return
+    }
+    const pageIndices=itemsForSnapshot.current.flatMap((row,i)=>(!pageId||row.pageId===pageId)?[i]:[]).slice(0,32)
+    if(pageIndices.length)requestDetail(pageIndices,false,true)
+  },[overview,opening,status,busy,active,error,detailIndices.length,activeSourcePage,focusedMaterial,editor,requestDetail])
   useEffect(()=>{
     if(!overview || !opening || !status || busy || active || !itemsForSnapshot.current.length)return
     if(nativeSnapshotRef.current && !nativeSnapshotRef.current.materialKeys)return
@@ -455,11 +507,12 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
           const live=openingRef.current
           if(live){
             const needed=visibleMaterialDetail(live,editor.effectiveView(),host.clientWidth,host.clientHeight,
-              window.devicePixelRatio||1,sourcePage||undefined,undefined)
+              window.devicePixelRatio||1,activeSourcePageRef.current||undefined,undefined)
             if(needed.join(',')!==signature){requestDetail(needed,false,true);return}
           }
         }
-        preparingKeys.current=keys
+        let activeKeys=keys
+        preparingKeys.current=activeKeys
         if(focal){
           const first=await bridge.canvasSnapshot({owner:selected.owner,expectedRevision:selected.revision,materialKeys:focal}).catch(()=>undefined)
           if(!alive.current||activeRef.current||!sameSource(selected,statusRef.current))return
@@ -471,21 +524,35 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
             nativeSnapshotRef.current=subset;setNativeSnapshot(subset)
           }else if(demandGeneration.current!==generation||queuedLoad.current)return
         }
-        const frame=admitted(await bridge.canvasSnapshot({owner:selected.owner,expectedRevision:selected.revision,materialKeys:keys,...(navigationWindow?{navigationWindow}:{})}))
+        let reply=await bridge.canvasSnapshot({owner:selected.owner,expectedRevision:selected.revision,materialKeys:activeKeys,...(navigationWindow?{navigationWindow}:{})})
+        while(reply.status!=='ok'&&reply.status!=='cancelled'&&activeKeys.length>1&&sourceErrorKind(reply.message)==='capacity'){
+          if(!alive.current||activeRef.current||queuedLoad.current||!sameSource(selected,statusRef.current)||demandGeneration.current!==generation)return
+          const targetCount=Math.max(1,Math.floor(activeKeys.length/2))
+          const preferred=new Set<string>()
+          if(focal)for(const k of focal){if(preferred.size<targetCount&&activeKeys.includes(k))preferred.add(k)}
+          for(const k of wanted){if(preferred.size<targetCount&&activeKeys.includes(k))preferred.add(k)}
+          for(const k of activeKeys){if(preferred.size<targetCount)preferred.add(k)}
+          activeKeys=activeKeys.filter(k=>preferred.has(k))
+          preparingKeys.current=activeKeys
+          reply=await bridge.canvasSnapshot({owner:selected.owner,expectedRevision:selected.revision,materialKeys:activeKeys})
+        }
+        const frame=admitted(reply)
         if(!alive.current || activeRef.current || !sameSource(selected,statusRef.current))return
         // A successful host publication revokes the previous token even if
         // the viewport changed while native preparation was running.
         lastMaterialToken.current=frame.token
         const latestWanted=requestedIndices.current.map(i=>itemsForSnapshot.current[i]?.key)
-        if(demandGeneration.current!==generation && (!latestWanted.length||!includesMaterials(keys,latestWanted)))return
-        if(frame.materialKeys?.join(',')!==keys.join(',') || frame.roots!==keys.length)throw Error('素材精修范围不匹配')
-        rememberPublishedScope(publishedScopes.current, frame.revision, keys)
+        if(demandGeneration.current!==generation && (activeKeys.length===keys.length&&(!latestWanted.length||!includesMaterials(activeKeys,latestWanted))))return
+        if(frame.materialKeys?.join(',')!==activeKeys.join(',') || frame.roots!==activeKeys.length)throw Error('素材精修范围不匹配')
+        if(activeKeys.length<keys.length)declinedDemand.current=signature
+        rememberPublishedScope(publishedScopes.current, frame.revision, activeKeys)
         nativeSnapshotRef.current=frame;setNativeSnapshot(frame);setWarnings(frame.warnings)
+        setStageRejection(current=>({...current,refine:undefined}));setFailureStage(stage=>stage==='refine'?undefined:stage)
         setNativeRenderStatus({phase:'refining',done:0,total:frame.roots})
       }catch(error){
         if(demandGeneration.current!==generation || queuedLoad.current)return
         if(pageDetailIntent.current===signature)pageDetailIntent.current=undefined
-        declinedDemand.current=signature;throw error
+        declinedDemand.current=signature;failureStageRef.current='refine';throw error
       }finally{detailRunning.current=false;preparingKeys.current=[]}
     })
   },[overview,opening?.owner.documentId,status,busy,active,detailIndices,bridge])
@@ -635,7 +702,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     setRetainedOpening(undefined);setEditedMaterials(new Set());openingRef.current=undefined;statusRef.current=null;setStatus(null);setFailureStage(undefined);failureStageRef.current=undefined;setStageRejection({});reportedWindow.current=''
     nativeSnapshotRef.current=null;setNativeSnapshot(null);setCatalogue([]);setOverview(false);setSourcePage('')
     nativePresentedToken.current=undefined
-    pageDetailIntent.current=undefined;setFocusedMaterial(undefined);setSelectedMaterialId(undefined);requestDetail([]);pendingMaterial.current=null;fittedOpening.current='';exactView.current=undefined;setShowOpening(true);setOpeningGeneration(++openingSerial.current)
+    pageDetailIntent.current=undefined;setFocusedMaterial(undefined);setSelectedMaterialId(undefined);requestDetail([]);pendingMaterial.current=null;fittedOpening.current='';focusedOpeningPage.current='';exactView.current=undefined;setShowOpening(true);setOpeningGeneration(++openingSerial.current)
     let next:LargeDocumentStatus
     try{next=admitted(await openSelectedFile(file))}
     catch(error){
@@ -655,13 +722,6 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   },true)
   const allPages=()=>{setParents([]);setOffset(0);setFilter('');setQuery('')}
   const openMaterial=(item:SourceCanvasItem,afterLoad?:(id:string)=>void)=>requestLoad({...item,part:item.pageName,hasChildren:true,catalogueMaterial:true,afterLoad})
-  const materialRows=catalogue.length?catalogue:(opening?.items??[])
-  const pages=useMemo(()=>{
-    if(opening?.pages)return opening.pages
-    const groups=new Map<string,[string,string,number]>()
-    for(const row of materialRows){const page=groups.get(row.pageId);if(page)page[2]++;else groups.set(row.pageId,[row.pageId,row.pageName,1])}
-    return [...groups.values()]
-  },[opening?.pages,materialRows])
   const stageReport=useMemo<SourceStageReport>(()=>{
     const images=opening?.images.size??0
     const previewTotal=opening?.items.length??0
@@ -677,12 +737,10 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
           ?{status:opening.finished&&previewTotal>0&&images===previewTotal?'ready':'partial',detail:`预览：${images}/${previewTotal} 张缩略图`}
           :{status:'idle',detail:'预览尚未开始'},
       refine:stageRejection.refine
-        ?{status:'rejected',detail:stageRejectionDetail('完整精修',stageRejection.refine)}
-        :nativeSnapshot&&!nativeSnapshot.materialKeys
-          ?{status:'ready',detail:`完整精修：已显示 ${nativeSnapshot.roots} 个素材`}
-          :nativeSnapshot?.materialKeys
-            ?{status:'partial',detail:`素材精修：${nativeSnapshot.roots} 个，不是完整画板`}
-            :{status:'idle',detail:'完整精修尚未完成'},
+        ?{status:'rejected',detail:stageRejectionDetail('画布精修',stageRejection.refine)}
+        :nativeSnapshot
+          ?{status:'ready',detail:`画布精修：已精修 ${nativeSnapshot.roots} 个画板`}
+          :{status:'idle',detail:'画布精修尚未完成'},
       edit:stageRejection.edit
         ?{status:'rejected',detail:stageRejectionDetail('编辑',stageRejection.edit)}
         :active
@@ -690,21 +748,40 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
           :{status:'idle',detail:'编辑尚未开始'},
     }
   },[pages,materialRows.length,opening,nativeSnapshot,active,stageRejection])
-  const pageBoxes=useMemo(()=>sourcePage?materialRows.filter(row=>row.pageId===sourcePage).map(row=>row.placed):undefined,[materialRows,sourcePage])
+  const pageBoxes=useMemo(()=>activeSourcePage?materialRows.filter(row=>row.pageId===activeSourcePage).map(row=>row.placed):undefined,[materialRows,activeSourcePage])
   const navigate=(pageId:string,item?:SourceCanvasItem)=>{
-    const host=canvas.current;if(!host)return
-    navigationIntent.current++;pageDetailIntent.current=undefined;pendingMaterial.current=null;queuedLoad.current=null;setSourcePage(pageId)
+    const host=canvas.current
+    navigationIntent.current++;pageDetailIntent.current=undefined;declinedDemand.current='';pendingMaterial.current=null;queuedLoad.current=null;setSourcePage(pageId)
     if(preparingSource.current){abort.current?.abort();void bridge.cancel().catch(()=>{})}
     const index=item?materialRows.indexOf(item):-1
-    setSelectedMaterialId(item?.id);setFocusedMaterial(index>=0?index:undefined);requestDetail(index>=0?[index]:[])
+    const earlyFocus=!statusRef.current&&index>=0?index:undefined
+    setSelectedMaterialId(item?.id);setFocusedMaterial(earlyFocus)
     quick.focus(pageId||undefined,index>=0?index:undefined,!statusRef.current)
     const group=pageId?materialRows.filter(row=>row.pageId===pageId):materialRows
     const box=item?.placed??(group.length?unionBounds(group.map(row=>row.placed)):undefined)
-    if(box){
-      const view=fitBounds(box,{width:host.clientWidth,height:host.clientHeight}), exact=exactView.current
-      if(opening&&(!exact||exact.zoom!==view.zoom||exact.x!==view.x||exact.y!==view.y))setShowOpening(true)
-      editor.set({view})
+    if(item)zoomAnchor.current={x:item.placed.x+item.placed.width/2,y:item.placed.y+item.placed.height/2}
+    let nextView=editor.effectiveView()
+    if(box&&host&&host.clientWidth>0&&host.clientHeight>0){
+      nextView=fitBounds(box,{width:host.clientWidth,height:host.clientHeight})
+      const exact=exactView.current
+      if(opening&&(!exact||exact.zoom!==nextView.zoom||exact.x!==nextView.x||exact.y!==nextView.y))setShowOpening(true)
+      editor.set({view:nextView})
     }
+    if(earlyFocus!==undefined){requestDetail([earlyFocus],true)}
+    else if(opening&&host&&host.clientWidth>0&&host.clientHeight>0){
+      // Refine both the clicked artboard and any visible neighbours in the
+      // same viewport so adjacent boards never stay on blurry thumbnails.
+      requestDetail(visibleMaterialDetail(opening,nextView,host.clientWidth,host.clientHeight,window.devicePixelRatio||1,pageId||undefined,undefined),true,true)
+    }else if(index>=0){requestDetail([index],true)}
+    else if(itemsForSnapshot.current.length){
+      const indices=itemsForSnapshot.current.flatMap((row,i)=>(!pageId||row.pageId===pageId)?[i]:[]).slice(0,32)
+      requestDetail(indices,true,true)
+    }else requestDetail([])
+  }
+  const selectPage=(pageId:string)=>{
+    setQuery('')
+    if(browsing){navigate(pageId);return}
+    void run(()=>enterOverview(false,pageId),true)
   }
   const editMaterial=(row:SourceCanvasItem,afterLoad?:(id:string)=>void)=>{
     const exact=itemsForSnapshot.current.find(item=>item.id===row.id&&item.pageId===row.pageId)
@@ -726,14 +803,14 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       await run(()=>enterOverview(),true)
     })()
   }
-  const materialIndex=useMemo(()=>new SpatialIndex(materialRows.filter(row=>!sourcePage||row.pageId===sourcePage)
-    .map(row=>({id:row.key,bounds:row.placed,row}))),[materialRows,sourcePage])
+  const materialIndex=useMemo(()=>new SpatialIndex(materialRows.filter(row=>!activeSourcePage||row.pageId===activeSourcePage)
+    .map(row=>({id:row.key,bounds:row.placed,row}))),[materialRows,activeSourcePage])
   const pickMaterial=useCallback((point:Point)=>materialIndex.query({...point,width:0,height:0}).at(-1)?.row,[materialIndex])
   const openPreviewPoint=(point:Point)=>{
     const item=pickMaterial(point)
     if(item)editMaterial(item)
   }
-  const chosenMaterial=materialRows.find(item=>item.id===selectedMaterialId && (!sourcePage||item.pageId===sourcePage))
+  const chosenMaterial=materialRows.find(item=>item.id===selectedMaterialId && (!activeSourcePage||item.pageId===activeSourcePage))
   const prepareExport=(open:()=>void)=>{
     if(!active && (opening || overview)){
       if(!chosenMaterial){setError('请先在画布或左侧列表中点选要导出的素材。');return}
@@ -770,27 +847,29 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     // requested roots overlay the corresponding catalogue thumbnails.
     const wanted=new Set(detailIndices.map(i=>catalogue[i]?.key))
     const selected=new Set(keys.filter(key=>wanted.has(key)))
-    return catalogue.flatMap((row,i)=>selected.has(row.key)&&(!sourcePage||row.pageId===sourcePage)
+    return catalogue.flatMap((row,i)=>selected.has(row.key)&&(!activeSourcePage||row.pageId===activeSourcePage)
       ? [{...row.placed,materialKey:row.key,previewScale:thumbnailScale(opening?.images.get(i),row.placed)}] : [])
-  },[catalogue,nativeSnapshot?.materialKeys,pageBoxes,sourcePage,detailIndices,opening?.images])
+  },[catalogue,nativeSnapshot?.materialKeys,pageBoxes,activeSourcePage,detailIndices,opening?.images])
   const browsing=overview||!!opening&&!active
-  const nativeNavigation=<section className="source-board-navigation" data-preview-cache={opening?.cacheHit} data-thumbnail-renders={opening?.rendered} data-detail-roots={nativeSnapshot?.roots??0} data-preview-count={opening?.images.size} data-preview-complete={!!opening && opening.finished && opening.images.size===opening.items.length} data-active-source-page={sourcePage} data-listing="true" data-has-canvas={!overview} aria-label={tr('完整画板素材')}>
-    <div className="source-pages-heading"><Frame size={15}/><span>{tr('完整画板')}</span><small>{materialRows.length} {tr('个素材')}</small></div>
-    {browsing&&<label className="source-page-picker">{tr('页面')} <select data-source-page-picker aria-label={tr('素材页面')} value={sourcePage} onChange={e=>{setQuery('');navigate(e.target.value)}}>
-      <option value="">{tr('全部页面')}</option>{pages.map(([id,name,count])=><option key={id} value={id}>{locale === 'en' ? `${name} (${count})` : `${name}（${count}）`}</option>)}</select></label>}
-    {browsing&&opening&&(!nativeSnapshot||nativeSnapshot.materialKeys)&&<>
-      {sourcePage&&pageBoxes&&pageBoxes.length>0&&pageBoxes.length<=32&&<button className="source-overview-back" disabled={busy||!status}
-        onClick={()=>{
-          const indices=materialRows.flatMap((item,i)=>item.pageId===sourcePage?[i]:[])
-          pageDetailIntent.current=indices.join(',')
-          requestDetail(indices,true)
-        }}>{tr('精修当前页')}</button>}
-      <button className="source-overview-back" disabled={busy} onClick={()=>void run(async()=>{if(!statusRef.current){const bound=await ensureStatus();if(!bound)throw Error('源文件尚未打开')};setNotice(current=>current===PREPARING_NOTICE?'':current);await enterOverview(true)},true)}>{tr('精修完整画板')}</button>
-    </>}
-    {!browsing&&<button className="source-overview-back" disabled={busy} onClick={()=>void run(enterOverview,true)}><ArrowLeft size={14}/>{tr('返回完整画板')}</button>}
-    <form className="layer-search source-search" onSubmit={event=>event.preventDefault()}><Search size={13}/><input aria-label={tr('搜索素材')} placeholder={tr('搜索素材…')} value={query} onChange={event=>setQuery(event.target.value)}/></form>
-    <div className="source-workspace-rows" role="list" data-source-material-list aria-label={tr('全部素材')}>{materialRows.filter(item=>(!sourcePage||item.pageId===sourcePage)&&`${item.name} ${item.pageName}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).map(item=><div className="source-page-row" data-active={browsing?selectedMaterialId===item.id:active?.id===item.id} role="listitem" key={item.key}>
-      <button className="source-page-entry" data-source-material-id={item.id} disabled={busy&&!browsing} title={`${item.pageName} · ${item.name}${tr('；双击编辑')}`} onClick={event=>{if(browsing)navigate(sourcePage,item);else if(event.detail<2)editMaterial(item)}} onDoubleClick={()=>{if(browsing)editMaterial(item)}}><span className="source-row-icon"><Frame size={14}/></span><span className="source-row-copy"><span className="source-row-name">{item.name}</span><small className="source-row-page">{item.pageName}</small></span></button>
+  const currentPageEntry=pages.find(([id])=>id===activeSourcePage)
+  const pageMaterialRows=materialRows.filter(item=>!activeSourcePage||item.pageId===activeSourcePage)
+  const filteredMaterialRows=pageMaterialRows.filter(item=>`${item.name} ${item.pageName}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+  const nativeNavigation=<section className="source-board-navigation" data-preview-cache={opening?.cacheHit} data-thumbnail-renders={opening?.rendered} data-detail-roots={nativeSnapshot?.roots??0} data-preview-count={opening?.images.size} data-preview-complete={!!opening && opening.finished && opening.images.size===opening.items.length} data-active-source-page={activeSourcePage} data-listing="true" data-has-canvas={!overview} aria-label={tr('页面与画板')}>
+    {pages.length>0&&<div className="source-pages-section">
+      <div className="source-pages-heading"><span>{tr('页面')}</span><small>{pages.length}</small></div>
+      <nav className="source-page-list" aria-label={tr('页面列表')}>
+        {pages.map(([id,name,count])=>{
+          const current=id===activeSourcePage
+          return <button key={id} type="button" className="source-page-item" data-source-page-id={id} data-source-page-picker="" aria-current={current?'page':undefined} disabled={busy&&!browsing} title={name} onClick={()=>selectPage(id)}>
+            <span className="source-page-item-name">{name}</span><small>{count}</small>
+          </button>
+        })}
+      </nav>
+    </div>}
+    <div className="source-pages-heading"><Frame size={15}/><span title={currentPageEntry?.[1]||tr('画板')}>{currentPageEntry?.[1]||tr('画板')}</span><small>{pageMaterialRows.length}</small></div>
+    <form className="layer-search source-search" onSubmit={event=>event.preventDefault()}><Search size={13}/><input aria-label={tr('搜索素材')} placeholder={tr('搜索画板…')} value={query} onChange={event=>setQuery(event.target.value)}/></form>
+    <div className="source-workspace-rows" role="list" data-source-material-list aria-label={tr('全部素材')}>{filteredMaterialRows.map(item=><div className="source-page-row" data-active={browsing?selectedMaterialId===item.id:active?.id===item.id} role="listitem" key={item.key}>
+      <button className="source-page-entry" data-source-material-id={item.id} disabled={busy&&!browsing} title={`${item.pageName} · ${item.name}${tr('；双击编辑')}`} onClick={event=>{if(browsing)navigate(activeSourcePage,item);else if(event.detail<2)editMaterial(item)}} onDoubleClick={()=>{if(browsing)editMaterial(item)}}><span className="source-row-icon"><Frame size={14}/></span><span className="source-row-copy"><span className="source-row-name">{item.name}</span><small className="source-row-page">{item.pageName}</small></span></button>
     </div>)}</div>
     <footer className="source-history"><span>{tr('完整源文件保留全部内容')}</span><button aria-label={tr('撤销已保存修改')} disabled={busy||!status?.undoCount} onClick={()=>void history('undo')}><Undo2 size={14}/></button><button aria-label={tr('重做已保存修改')} disabled={busy||!status?.redoCount} onClick={()=>void history('redo')}><Redo2 size={14}/></button></footer>
   </section>
@@ -817,8 +896,9 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   const neededKeys=detailIndices.map(i=>itemsForSnapshot.current[i]?.key)
   const knownKeys=nativeSnapshot?.materialKeys
   const shared=!!knownKeys&&neededKeys.some(key=>knownKeys.includes(key))
+  const budgetCapped=!!knownKeys&&declinedDemand.current===detailIndices.join(',')&&shared
   const missingScope=!!knownKeys&&neededKeys.length>0&&
-    !(nativeSnapshot?.viewportSubset?shared:includesMaterials(knownKeys,neededKeys))
+    !(nativeSnapshot?.viewportSubset||budgetCapped?shared:includesMaterials(knownKeys,neededKeys))
   return renderWorkbench({editor,ready:!!active||overview||!!opening,busy,locked:editorLocked,dirty:!!active&&editor.authoredDocument!==baseline.current,
     onOpeningStatus:onInitialOpening?onOpeningStatus:undefined,
     openingOverlayActive:Boolean(onInitialOpening&&openingOverlayPending),
@@ -829,13 +909,14 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     pickMaterial:browsing?pickMaterial:undefined,
     navigatingMaterials:overview&&!!opening&&viewportDemand.current&&(!busy||detailRunning.current)&&(!!nativePresentedToken.current||!nativeSnapshot||!!nativeSnapshot.materialKeys),
     prepareSourceDisplay:!active&&openingGeneration!==undefined&&/\.sketch$/i.test(initialFile?.name??''),
-    openingPreview:!active?opening:undefined,openingPage:sourcePage||undefined,focusedMaterial,onDetail:requestViewportDetail,onViewport:(box,anchor,density)=>{zoomAnchor.current=anchor;quick.setViewport(box,density,anchor)},hideNative:!!opening&&(showOpening||missingScope&&!shared),
+    openingPreview:!active?opening:undefined,openingPage:activeSourcePage||undefined,catalogueItems:catalogue,focusedMaterial,onDetail:requestViewportDetail,onViewport:(box,anchor,density)=>{zoomAnchor.current=anchor;quick.setViewport(box,density,anchor)},hideNative:!!opening&&(showOpening||missingScope&&!shared),
     parkNative:!!opening&&!!nativeSnapshot?.materialKeys&&(!detailIndices.length||missingScope||nativeSnapshot.token!==lastMaterialToken.current),pageBoxes:!active?scopedBoxes:undefined,openPreviewPoint,
     onSourcePresented:view=>{
       const v=editor.effectiveView(),keys=nativeSnapshotRef.current?.materialKeys
       const wanted=detailIndices.map(i=>itemsForSnapshot.current[i]?.key)
-      const matches=!keys||wanted.length>0&&(nativeSnapshotRef.current?.viewportSubset?
-        viewportDemand.current&&wanted.some(key=>keys.includes(key)):includesMaterials(keys,wanted))
+      const capped=declinedDemand.current===detailIndices.join(',')
+      const matches=!keys||wanted.length>0&&((nativeSnapshotRef.current?.viewportSubset&&viewportDemand.current)||capped?
+        wanted.some(key=>keys.includes(key)):includesMaterials(keys,wanted))
       if(matches&&Math.abs(view.x-v.x)<0.5&&Math.abs(view.y-v.y)<0.5&&Math.abs(view.zoom-v.zoom)<0.0005)setShowOpening(false)
     },
     nativeCanvas:overview&&nativeSnapshot?{snapshot:nativeSnapshot,status:nativeRenderStatus,onStatus:status=>{
@@ -847,13 +928,19 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       if(nativePresentedToken.current===nativeSnapshot.token&&status.phase!=='error')return
       if(status.phase==='ready')nativePresentedToken.current=nativeSnapshot.token
       if(status.phase==='error')setError(status.error??'画板绘制未完成')
-      else if(status.phase==='ready')setNotice(nativeSnapshot.materialKeys?`当前视口已精修。`:`完整画板已显示：${nativeSnapshot.roots} 个素材。双击素材进入编辑。`)
-      else setNotice(status.phase==='loading'?'正在准备完整画板显示…':`正在绘制完整画板 ${status.done} / ${status.total}…`)
+      else if(status.phase==='ready')setNotice(nativeSnapshot.materialKeys?`当前视口已精修。`:`画布已就绪：${nativeSnapshot.roots} 个画板。双击画板进入编辑。`)
+      else setNotice(status.phase==='loading'?'正在准备画布显示…':`正在绘制画布 ${status.done} / ${status.total}…`)
     },openPoint:point=>{if(busyRef.current)return;const item=pickMaterial(point);if(item)openMaterial(item)}}:earlyDisplay?{
       snapshot:earlyDisplay,
       onStatus:status=>{if(status.phase==='error'){setFailedOpeningToken(earlyDisplay.token);setShowOpening(true)}},
       openPoint:openPreviewPoint,
     }:undefined,
-    dismissWarnings:()=>setWarnings([]),dismissError:()=>setError(''),cancel:()=>{onOpeningStatus('failed');abort.current?.abort();void bridge.cancel().catch(error=>setError(String(error)))},
+    dismissWarnings:()=>setWarnings([]),dismissError:()=>{
+      declinedDemand.current=''
+      setError('')
+      if(!overview&&!activeRef.current&&statusRef.current?.format==='sketch'&&typeof bridge.canvasSnapshot==='function'){
+        void run(()=>enterOverview(),true)
+      }
+    },cancel:()=>{onOpeningStatus('failed');abort.current?.abort();void bridge.cancel().catch(error=>setError(String(error)))},
     save:saveSource,exportFile,leave,openFile})
 }

@@ -33,6 +33,7 @@ import { sameLiveRotation, type LiveRotation } from './rotation-field'
 import { sameLiveBlur, type LiveBlur } from './live-blur'
 import { selectedTopLevelFrameId } from './canvas-navigation'
 import { pageMoveRoots } from './layer-drop'
+import { isEffectivelyLocked } from './layer-lock'
 import { interfacePreference } from './interface-preference'
 import { CameraState, savedCamera } from './camera-state'
 import { zoomAt } from './canvas-camera'
@@ -187,6 +188,14 @@ function collectHierarchyLeaves(h: InferredHierarchyNode, into: Set<string>) {
   else for (const child of h.children) collectHierarchyLeaves(child, into)
 }
 
+const GENERIC_DEFAULT_SHAPE_NAME = /^(切片|画板|画框|分区|编组|矩形|椭圆|多边形|星形|直线|矢量|文字|自动布局|层叠|Slice|Frame|Artboard|Section|Group|Rectangle|Ellipse|Oval|Polygon|Star|Line|Vector|Text|Auto layout|Stack)(\s+\d+)?$/i
+
+function autoLayoutWrapperName(singleTarget: DesignNode | undefined, fallback: string): string {
+  const trimmed = singleTarget?.name?.trim() ?? ''
+  if (trimmed.length > 0 && trimmed.length <= 200 && !GENERIC_DEFAULT_SHAPE_NAME.test(trimmed)) return trimmed
+  return fallback
+}
+
 function applyInferredHierarchyToFrame(doc: DesignDocument, frameId: string, rootTree: InferredHierarchyNode | null) {
   if (!rootTree || rootTree.kind !== 'stack') return false
   const rootFrame = doc.nodes[frameId]
@@ -212,7 +221,8 @@ function applyInferredHierarchyToFrame(doc: DesignDocument, frameId: string, roo
     }
     const [bx, by, bw, bh] = item.bounds
     const sub = node('frame', bx - originX, by - originY, Math.max(1, bw), Math.max(1, bh))
-    sub.name = item.direction === 'horizontal' ? '自动布局行' : '自动布局列'
+    const en = interfacePreference.getSnapshot().locale === 'en'
+    sub.name = item.direction === 'horizontal' ? (en ? 'Auto layout row' : '自动布局行') : (en ? 'Auto layout column' : '自动布局列')
     sub.fills = []
     sub.strokes = []
     sub.effects = []
@@ -1957,6 +1967,19 @@ export class Editor {
       return true
     })
   }
+  /** Locked and unlocked layers together must not be partly moved or deleted. */
+  selectionSplitsLocked() {
+    if (this.state.selection.length < 2) return false
+    const doc = this.state.doc, parents = this.parentMap()
+    let locked = false, open = false
+    for (const id of this.state.selection) {
+      if (!doc.nodes[id]) continue
+      if (isEffectivelyLocked(doc, id, parents)) locked = true
+      else open = true
+      if (locked && open) return true
+    }
+    return false
+  }
   entries() {
     const entries = this.publishedScene?.entriesFor(this.state.doc, this.state.page, this.sessionGeneration)
     return entries ? [...entries] : scene(this.state.doc, this.state.page)
@@ -2121,19 +2144,19 @@ export class Editor {
     // Pointer previews are aggregated by their gesture owner, not logged per update.
     const commandCode = typeof patch !== 'function' && Object.hasOwn(patch, 'locked') ? 241 : typeof patch !== 'function' && Object.hasOwn(patch, 'visible') ? 242 : 240
     const sketchProperties = source === 'properties' && interfacePreference.getSnapshot().uiMode === 'sketch'
-    const canChangeLocked = ['切换锁定', '切换可见性', '重命名图层'].includes(label)
+    const exempt = label === '切换锁定' || label === '切换可见性' || label === '重命名图层'
+    const checkLayerLock = !exempt && (source !== 'properties' || sketchProperties)
+    const parents = checkLayerLock ? this.parentMap() : undefined
     const action = this.interactionActive ? undefined : beginEditorAction(this, CanvasAction.layer, source === 'properties' ? ActionSource.properties : ActionSource.unknown, commandCode)
     try {
-    if (sketchProperties && !canChangeLocked) {
-      const doc = this.state.doc
-      const parents = this.parentMap(doc)
-      if (ids.some(id => lockedInHierarchy(doc, id, parents))) {
-        this.notify(interfacePreference.getSnapshot().locale === 'en'
-          ? 'Unlock selected layers and their parents before editing'
-          : '请先解锁选中的图层及其父级')
-        action?.result(ActionOutcome.blocked, ActionReason.locked)
-        return
-      }
+    // Sketch treats a locked layer, including one under a locked parent, as
+    // read-only in the inspector. Figma still edits that layer from the sidebar.
+    if (sketchProperties && !exempt && ids.some(id => this.state.doc.nodes[id] && isEffectivelyLocked(this.state.doc, id, parents))) {
+      this.notify(interfacePreference.getSnapshot().locale === 'en'
+        ? 'Unlock selected layers and their parents before editing'
+        : '请先解锁选中的图层及其父级')
+      action?.result(ActionOutcome.blocked, ActionReason.locked)
+      return
     }
     const result = this.change(
       label,
@@ -2141,7 +2164,7 @@ export class Editor {
         for (const id of ids) {
           const n = d.nodes[id]
           if (n) {
-            if (n.locked && source !== 'properties' && !canChangeLocked) continue
+            if (checkLayerLock && isEffectivelyLocked(d, id, parents)) continue
             const drawBrush = n.vectorBrush ? {
               strokeWidth: n.strokes[0]?.width,
               brushWidth: n.vectorBrush.width,
@@ -2174,6 +2197,7 @@ export class Editor {
   remove() {
     const action = beginEditorAction(this, CanvasAction.delete, ActionSource.unknown, 204)
     try {
+    if (this.selectionSplitsLocked()) return
     const ids = this.topSelection()
     // Figma clears the selection. Sketch stays on the next Layer List sibling.
     const selection = interfacePreference.getSnapshot().uiMode === 'sketch'
@@ -2258,10 +2282,11 @@ export class Editor {
     const assertOwner = (doc: DesignDocument) => {
       if (doc.id !== documentId || this.sessionGeneration !== session || this.state.version !== revision) throw new Error('Layout command owner was superseded')
     }
-    const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+    const pref = interfacePreference.getSnapshot()
+    const sketch = pref.uiMode === 'sketch'
     const createdName = sketch
-      ? (interfacePreference.getSnapshot().locale === 'en' ? 'Stack' : '层叠')
-      : '自动布局'
+      ? (pref.locale === 'en' ? 'Stack' : '层叠')
+      : (pref.locale === 'en' ? 'Auto layout' : '自动布局')
     if (sketch && requestedMode !== 'none' && ids.length > 1 && ids.some(id => this.state.doc.nodes[id]?.kind === 'section'))
       throw new SelectionCommandError('invalid_parent', 'Sections cannot be nested in a frame')
     if (requestedMode === undefined) {
@@ -2307,7 +2332,9 @@ export class Editor {
             return bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(wm, point)))
           }))
       const pm = worldMatrix(this.state.doc, parent, admitted.parents), frame = node('frame', 0, 0, Math.max(1, box.width + 2 * outset), Math.max(1, box.height + 2 * outset))
-      frame.name = createdName; frame.fills = []; frame.clip = false
+      frame.name = roots.length === 1 ? autoLayoutWrapperName(this.state.doc.nodes[roots[0]], createdName) : createdName
+      frame.fills = []
+      frame.clip = false
       frame.layout = defaultLayout(); frame.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
       frame.transform = multiply(inverse(pm), translate(box.x - outset, box.y - outset))
       const result = this.change('创建自动布局', doc => {
@@ -2353,7 +2380,8 @@ export class Editor {
     }
     const options = { mode: requestedMode === 'vertical' ? 'vertical' as const : 'horizontal' as const }
     const singleContainer = ids.length === 1 && !!this.state.doc.nodes[ids[0]] && container(this.state.doc.nodes[ids[0]])
-    const named = singleContainer ? options : { ...options, name: createdName }
+    const wrapperName = ids.length === 1 ? autoLayoutWrapperName(this.state.doc.nodes[ids[0]], createdName) : createdName
+    const named = singleContainer ? options : { ...options, name: wrapperName }
     const initial = prepareLayoutAdd(this.state.doc, ids, named, state, sketch)
     const wrapperId = initial.wrapper?.id
     const result = this.change('设置自动布局', doc => {
@@ -2547,7 +2575,9 @@ export class Editor {
     if (!this.admitPageMutation() || !ownsDocument()) { action.result(ActionOutcome.blocked, this.interactionActive || this.state.busy ? ActionReason.busy : ActionReason.validation); return false }
     const p = {
       id: uid(),
-      name: `页面 ${this.state.doc.pages.length + 1}`,
+      name: interfacePreference.getSnapshot().locale === 'en'
+        ? `Page ${this.state.doc.pages.length + 1}`
+        : `页面 ${this.state.doc.pages.length + 1}`,
       children: [],
       background: '#eeeff3',
     }
@@ -2790,7 +2820,7 @@ export class Editor {
       while (p) { if (selected.has(p) || d.nodes[p]?.locked) return false; p = parents.get(p) }
       return true
     })
-    if (!roots.length || (d.nodes[parent] ? !container(d.nodes[parent]) || d.nodes[parent].locked : !d.pages.some(p => p.id === parent))) return
+    if (!roots.length || (d.nodes[parent] ? !container(d.nodes[parent]) || isEffectivelyLocked(d, parent, parents) : !d.pages.some(p => p.id === parent))) return
     if (interfacePreference.getSnapshot().uiMode === 'sketch' && !canNestSketchRoots(d.nodes[parent], roots.map(id => d.nodes[id]))) return
     let ancestor: string | undefined = parent
     while (ancestor) {
@@ -3666,6 +3696,7 @@ export class Editor {
     } catch (error) { this.notify(String(error)); return false }
   }
   transformSelection(m: Matrix, label = '变换图层') {
+    if (this.selectionSplitsLocked()) return
     const ids = this.topSelection(),
       parents = allParents(this.state.doc)
     this.change(label, (d) => {

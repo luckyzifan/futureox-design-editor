@@ -5,10 +5,11 @@ import { createServer } from 'vite'
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const output = process.env.DESIGN_TEST_OUTPUT || await mkdtemp(join(tmpdir(), 'forma-managed-sdr-'))
 process.env.VITE_DESIGN_HDR = '0'
-const server = await createServer({ root: new URL('..', import.meta.url).pathname,
+const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)),
   server: { host: '127.0.0.1', port: 0, strictPort: true } })
 let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined
 try {

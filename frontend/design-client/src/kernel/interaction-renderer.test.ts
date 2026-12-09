@@ -1338,6 +1338,37 @@ test.each([.1,.3953125])('native-density retained pixels keep camera phase even 
  expect(Number.isInteger(placement.left*dpr)).toBe(true);expect(Number.isInteger(placement.top*dpr)).toBe(true)
 })
 
+test.each([[true, true], [true, false], [false, true]])(
+  'the overview vector uses direct first capture with flag %s and active gesture props %s', (enabled, active) => {
+  vi.stubEnv('VITE_DESIGN_COLD_FIRST_MOVED_CAPTURE', enabled ? '1' : '0')
+  const doc = blank(), root = node('frame', 0, 0, 1200, 900)
+  const selected = node('vector', 40, 50, 30, 20), reader = node('rectangle', 700, 600, 100, 80)
+  selected.network = geometry.contoursToNetwork([[{ x: 1, y: 1 }, { x: 28, y: 2 }, { x: 16, y: 19 }]])
+  reader.effects = [{ ...effect('background-blur'), radius: 4 }]
+  root.children = [selected.id, reader.id]
+  doc.nodes = Object.fromEntries([root, selected, reader].map(layer => [layer.id, layer]))
+  const page = doc.pages[0]
+  page.children = [root.id]
+  const owner = new InteractionRenderer(vi.fn(), new KernelClient(), true)
+  owners.push(owner)
+  const view = { x: 0.25, y: -0.125, zoom: .43 }, size = { width: 640, height: 480 }
+  const props: InteractionProps = { document: doc, selection: [selected.id], active: false,
+    epoch: 1, control: { current: null }, onReady() {} }
+  owner.prepare(props, page.id, view, 2, 'analytic', 'webgpu', doc, size)
+  if (active) owner.prepare({ ...props, active: true, gestureKind: 'move' }, page.id, view, 2, 'analytic', 'webgpu', doc, size)
+  expect(worker.jobs).toHaveLength(enabled ? 0 : 1)
+
+  const moved = [1, 0, 0, 1, 53, 66] as typeof selected.transform
+  expect(owner.control.apply(doc, { [selected.id]: { transform: moved } })).not.toBeNull()
+  expect(worker.jobs).toHaveLength(1)
+  const first = worker.jobs[0]
+  expect(first.document.nodes[selected.id].transform).toEqual(enabled ? moved : selected.transform)
+  expect(first.options.interactionFirstMovedCapture).toBe(enabled ? true : undefined)
+  expect(first.options.interactionNative).toBe(true)
+  expect(first.options.view.zoom).toBe(view.zoom * 2)
+  expect(first.options.captureViewport).toBeDefined()
+})
+
 test('low-zoom nested text keeps the actual camera phase and bounds native preparation to the local capture',()=>{
  const doc=blank(),root=node('frame',10600,1600,1200,900),selected=node('text',584,558,83,20)
  root.blend='normal';root.clip=true;root.children=[selected.id];selected.effects=[];selected.strokes=[]

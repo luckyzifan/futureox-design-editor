@@ -24,6 +24,7 @@ import { canRotateCopies } from './sketch-rotate-copies'
 import { canFitFrameContents, editableFrameCrop } from './selection-properties'
 import { sketchComponentAction, sketchComponentActionLabel } from './sketch-variants'
 import { canChangeSketchContainer } from './sketch-sections'
+import { isVectorEditableNode } from './vector-editing-depth'
 import { sketchActionCommandLabel } from './tool-registry'
 
 export type CanvasMenuItem = { command: EditorCommand; label: string; group: string; disabled?: boolean; shortcut?: string; danger?: boolean; checked?: boolean }
@@ -236,7 +237,7 @@ const sketchContextOrder: EditorCommand[] = [
   'swap-fills-and-strokes',
   'select-all-force', 'select-all-top-level', 'select-inverse',
   'group', 'frame-selection', 'section-selection', 'sketch-container-section', 'ungroup', 'rename', 'create-component', 'detach-instance', 'sketch-detach-all-contents', 'auto-layout', 'remove-auto-layout',
-  'edit-selection', 'select-containing-symbol',
+  'edit-selection', 'set-tool-cut', 'select-containing-symbol',
   'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection',
   ...alignmentCommandIds,
   'make-grid', 'close-path', 'join-paths', 'reverse-order', 'rotate-copies',
@@ -310,7 +311,7 @@ function emptyCanvasMenu(editor: Editor, context: ShortcutContext, uiMode: UiMod
     row('toggle-rulers', '标尺', 'Rulers', 'view', { checked: !!editor.state.rulers }),
     row('toggle-grid', '网格', 'Grid', 'view', { checked: !!editor.state.grid }),
     row('toggle-layout-grids', '布局', 'Layout', 'view', { checked: editor.state.showAuthoredLayout !== false, shortcut: layoutShortcut }),
-    row('set-tool-frame', '插入画板', 'Insert Artboard', 'insert'),
+    row('set-tool-frame', '插入画框', 'Insert Frame', 'insert'),
     row('set-tool-rectangle', '矩形', 'Rectangle', 'insert'),
     row('set-tool-ellipse', '椭圆', 'Oval', 'insert'),
     row('set-tool-text', '文本', 'Text', 'insert'),
@@ -319,8 +320,11 @@ function emptyCanvasMenu(editor: Editor, context: ShortcutContext, uiMode: UiMod
 function contextPresentation(item: CanvasMenuItem, locale: 'zh-CN' | 'en'): CanvasMenuItem {
   if (item.command === 'hide-selection' || item.command === 'show-selection')
     return { ...item, label: locale === 'en' ? 'Show/Hide' : '显示/隐藏' }
-  if (item.command === 'lock-selection' || item.command === 'unlock-selection')
+  if (item.command === 'lock-selection' || item.command === 'unlock-selection') {
+    // An unlocked child of a locked parent keeps the ancestor-unlock wording.
+    if (item.label === '解锁图层及父级' || item.label === 'Unlock layers and ancestors') return item
     return { ...item, label: locale === 'en' ? 'Lock/Unlock' : '锁定/解锁' }
+  }
   return item
 }
 /** A rectangle with no stroke still lists Outline stroke, disabled. */
@@ -354,6 +358,9 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     const mutable = !disabled && !lockedSelectionIds(editor).length && editor.topSelection().length > 0
     const nested = selection.some(id => parents.get(id) !== editor.state.page)
     const node = editor.state.doc.nodes[selection[0]]
+    if (selection.length === 1 && isVectorEditableNode(node) && editor.topSelection()[0] === node.id)
+      available.set('set-tool-cut', { command: 'set-tool-cut', label: locale === 'en' ? 'Scissors' : '剪刀',
+        group: 'geometry', disabled })
     const add = (command: EditorCommand, zh: string, en: string, allowed: boolean, group: string) =>
       available.set(command, { command, group, label: locale === 'en' ? en : zh,
         shortcut: shortcutLabel(command, { ...context, uiMode }), disabled: disabled || !allowed })
@@ -422,13 +429,30 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     const outline = disabledOutlineItem(editor, context)
     if (outline) available.set('outline-stroke', outline)
   }
-  return contextOrder.flatMap(command => {
+  const listed = contextOrder.flatMap(command => {
     if ((command === 'paste-here' && origin !== 'canvas')
         || (command === 'rename' && origin === 'canvas')) return []
     const item = available.get(command)
     if (!item || (command === 'detach-instance' && item.disabled)) return []
     return [contextPresentation(item, locale)]
   })
+  // Layer rows keep the canvas list, then add the high-frequency clipboard
+  // commands desktop Figma shows on the layers panel (Cut, Duplicate, Delete).
+  if (origin !== 'layers') return listed
+  const take = (command: EditorCommand) => {
+    const item = available.get(command)
+    return item ? [item] : []
+  }
+  const insertAfter = (rows: CanvasMenuItem[], command: EditorCommand, extra: CanvasMenuItem[]) => {
+    if (!extra.length) return rows
+    const at = rows.findIndex(item => item.command === command)
+    if (at < 0) return [...extra, ...rows]
+    return [...rows.slice(0, at + 1), ...extra, ...rows.slice(at + 1)]
+  }
+  const withCut = insertAfter(listed, 'copy', take('cut'))
+  const anchor = withCut.some(item => item.command === 'paste-to-replace') ? 'paste-to-replace'
+    : withCut.some(item => item.command === 'cut') ? 'cut' : 'copy'
+  return insertAfter(withCut, anchor, [...take('duplicate'), ...take('delete')])
 }
 /** Plugins sits after Create component and before Show/Hide or Lock/Unlock. */
 export function pluginsMenuIndex(commands: readonly string[]): number {

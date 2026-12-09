@@ -46,9 +46,10 @@ export function svgEmbeddedFonts(fonts: DesignDocument['fonts'], usedIds?: Set<s
   })
 }
 /** Only our canonical, local-only font rules are accepted, never arbitrary CSS. */
-export function readSvgEmbeddedFonts(root: Element, existing: DesignDocument['fonts'], maxBytes = SVG_FONT_BYTES): DesignDocument['fonts'] {
+export function readSvgEmbeddedFonts(root: Element, existing: DesignDocument['fonts'], maxBytes = SVG_FONT_BYTES, allowClassStyles = false): DesignDocument['fonts'] {
   const fonts = { ...existing }; let total = 0
   for (const style of Array.from(root.getElementsByTagNameNS('*', 'style'))) {
+    if (allowClassStyles && style.getAttribute('data-svg-font') !== '1' && !style.children.length) continue
     if (style.parentElement?.localName !== 'defs' || style.getAttribute('data-svg-font') !== '1' || style.children.length || Array.from(style.attributes).some(a => !['data-svg-font', 'data-font-id', 'data-font-family'].includes(a.name))) throw new Error('Unsupported SVG stylesheet')
     const id = style.getAttribute('data-font-id') || '', family = style.getAttribute('data-font-family') || '', css = style.textContent || ''
     if (!id || ['default','__proto__','constructor','prototype'].includes(id) || new TextEncoder().encode(id).length > 128 || (!Object.hasOwn(fonts, id) && Object.keys(fonts).length >= 32)) throw new Error('Invalid embedded SVG font ID or budget')

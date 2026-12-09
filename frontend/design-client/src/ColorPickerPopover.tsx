@@ -5,12 +5,12 @@ import { ColorEditSession, type ColorDraft } from './color-edit-session'
 import { PendingEditContext } from './pending-edit-context'
 import { hasCanvasColorPicker, requestCanvasColor } from './canvas-color-picker'
 import type { PaintColorTarget } from './property-preview'
-import { paint, type Paint } from './model'
+import { MAX_GRADIENT_STOPS, paint, type Paint } from './model'
 import { defaultMeshGradient, meshCssPreviewBackground } from './mesh-gradient'
 import { validColor } from './color'
 import {
   aaBoundary, collectFileColors, colorWithNotation, colorWithRgbChannel, contrastAgainst, documentPickerColor, formatCssColor, formatPickerColor,
-  gamutMark, hsbToRgb, hueCss, inferChannelDepth, normalizePaintHex, notationReadout, pageBackgroundRgb, parseCssColorEntry, parsePickerColor, pickerCss,
+  gamutMark, hsbToRgb, hueCss, inferChannelDepth, nearestStopIndex, normalizePaintHex, notationReadout, pageBackgroundRgb, parseCssColorEntry, parsePickerColor, pickerCss,
   reencodeParsed, rgbToHsb, swatchPaint, type ChannelDepth, type ColorNotation,
 } from './color-field'
 import { eyedropperChord, rememberPaintChannel, type PaintChannel } from './eyedropper-target'
@@ -20,7 +20,56 @@ import { variableVisibleForBinding } from './variable-editing'
 import { VariablePicker } from './VariablePicker'
 
 type KindChoice = Paint['kind'] | 'none'
-type KindPatch = { color: string; opacity: number }
+type KindPatch = { color?: string; opacity?: number; keepOpen?: boolean }
+
+const EDITABLE_GRADIENTS = ['linear', 'radial', 'angular', 'diamond'] as const
+export type EditableGradient = (typeof EDITABLE_GRADIENTS)[number]
+export function isEditableGradient(kind: string | undefined): kind is EditableGradient {
+  return !!kind && (EDITABLE_GRADIENTS as readonly string[]).includes(kind)
+}
+export const gradientKindText: Record<EditableGradient, string> = {
+  linear: '线性渐变', radial: '径向渐变', angular: '角度渐变', diamond: '菱形渐变',
+}
+
+/** Stop order left-to-right, independent of the paint angle, so the thumbnail matches the stop bar. */
+export function gradientPreview(source: { kind?: string; angle?: number; stops?: readonly { offset: number; color: string }[] }) {
+  const authored = source.stops ?? []
+  const stops = authored.every((stop, index) => index === 0 || authored[index - 1].offset <= stop.offset)
+    ? authored : [...authored].sort((a, b) => a.offset - b.offset)
+  const list = stops.length ? stops.map(stop => `${stop.color} ${Math.round(stop.offset * 1000) / 10}%`).join(',') : '#d9d9d9,#ffffff'
+  if (source.kind === 'radial') return `radial-gradient(circle,${list})`
+  if (source.kind === 'angular') return `conic-gradient(from ${source.angle ?? 0}deg,${list})`
+  return `linear-gradient(${source.angle ?? 90}deg,${list})`
+}
+
+/** Right edge sits one gap left of the inspector. Without a real right-hand inspector, keep the trigger anchor. */
+export function placeColorPopover(input: {
+  triggerLeft: number
+  triggerTop: number
+  panelHeight: number
+  viewportWidth: number
+  viewportHeight: number
+  inspectorLeft?: number
+}) {
+  const gap = 8
+  const width = Math.min(252, Math.max(0, input.viewportWidth - 16))
+  const docked = input.inspectorLeft === undefined ? input.triggerLeft - width - gap : input.inspectorLeft - gap - width
+  return {
+    left: Math.max(gap, Math.min(docked, input.viewportWidth - width - gap)),
+    top: Math.max(gap, Math.min(input.triggerTop, input.viewportHeight - input.panelHeight - gap)),
+  }
+}
+
+/** Ignore a full-bleed mock rect. A real inspector is a right-edge panel narrower than half the window. */
+export function inspectorDockLeft(triggerLeft: number, viewportWidth: number) {
+  const el = document.querySelector('.properties-workspace')
+  if (!(el instanceof Element)) return undefined
+  const box = el.getBoundingClientRect()
+  if (!(box.width >= 160) || box.width > viewportWidth * 0.5) return undefined
+  if (box.right < viewportWidth - 24) return undefined
+  if (triggerLeft < box.left - 2) return undefined
+  return box.left
+}
 
 /** Transactional solid-paint entry point; ordinary controls must opt in with a
  * semantic target. A callback alone is never enough to claim document ownership. */
@@ -128,7 +177,11 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
           onChange({ color: result.sRGBHex, opacity: Number(opacityNow.current) / 100 })
         }).catch(reason => { if ((reason as Error).name !== 'AbortError') setError('画布取色失败，请重试') })
       }}
-      onKind={kindName => { setOpen(null); onKind?.(kindName, { color: draft.color, opacity: Number(draft.opacity) / 100 }) }}
+      onKind={kindName => {
+        const keepOpen = isEditableGradient(kindName)
+        setOpen(null)
+        onKind?.(kindName, { color: draft.color, opacity: Number(draft.opacity) / 100, ...(keepOpen ? { keepOpen: true } : {}) })
+      }}
       onVideo={onVideo ? () => { setOpen(null); onVideo() } : undefined}
     />}
   </>
@@ -208,7 +261,11 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
     onCommit={() => session.commit()}
     onCancel={() => session.cancel()}
     onSample={() => void session.sample((signal, lease) => requestCanvasColor(session.editor, signal, lease))}
-    onKind={onKind ? kindName => { if (!session.commit()) return; onKind(kindName) } : undefined}
+    onKind={onKind ? kindName => {
+      const keepOpen = isEditableGradient(kindName)
+      if (!session.commit()) return
+      onKind(kindName, keepOpen ? { keepOpen: true } : undefined)
+    } : undefined}
     onVideo={onVideo ? () => { if (session.commit()) onVideo() } : undefined}
     onBindVariable={fillTarget ? bindVariable : undefined}
     onCreateStyle={fillTarget ? createStyle : undefined}
@@ -243,7 +300,7 @@ export function InlineColorDialog({ trigger, color, onCommit, onCancel, onSample
   />
 }
 
-function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opacity: opacityValue, valid, error, kind, bindingPath, onUpdate, onComposition, onCommit, onCancel, onSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle }: {
+function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opacity: opacityValue, valid, error, kind, bindingPath, onUpdate, onComposition, onCommit, onCancel, onUndo, onSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
   trigger: RefObject<HTMLElement | null>; focusOpacity: boolean; preview: boolean
   color: string; opacity: string; valid: boolean; error: string; kind?: Paint['kind']
   bindingPath?: string
@@ -251,6 +308,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   onComposition: (composing: boolean) => void
   onCommit: () => boolean
   onCancel: () => void
+  onUndo?: () => void
   onSample: () => void
   onKind?: (kind: KindChoice, patch?: KindPatch) => void
   onVideo?: () => void
@@ -258,10 +316,15 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   imageControls?: ReactNode
   onBindVariable?: (variableId: string) => void
   onCreateStyle?: (name: string) => void
+  leading?: ReactNode
+  liveGradient?: boolean
+  onGestureStart?: () => void
+  onGestureEnd?: (action: 'commit' | 'cancel') => void
 }) {
   const { tr } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
   const liveSolidFill = preview && kind === 'solid'
+  const liveColor = liveSolidFill || liveGradient
   const editor = useContext(PendingEditContext)
   const panel = useRef<HTMLDivElement>(null), color = useRef<HTMLInputElement>(null), opacity = useRef<HTMLInputElement>(null)
   const variableTrigger = useRef<HTMLButtonElement>(null)
@@ -291,9 +354,14 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   useLayoutEffect(() => {
     const place = () => {
       const rect = trigger.current?.getBoundingClientRect(), box = panel.current?.getBoundingClientRect()
-      const width = Math.min(252, Math.max(0, window.innerWidth - 16)), height = box?.height || 520
-      setPosition({ left: Math.max(8, Math.min((rect?.left ?? 8) - width - 8, window.innerWidth - width - 8)),
-        top: Math.max(8, Math.min(rect?.top ?? 8, window.innerHeight - height - 8)) })
+      setPosition(placeColorPopover({
+        triggerLeft: rect?.left ?? 8,
+        triggerTop: rect?.top ?? 8,
+        panelHeight: box?.height || 520,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        inspectorLeft: inspectorDockLeft(rect?.left ?? 8, window.innerWidth),
+      }))
     }
     place()
     window.addEventListener('resize', place)
@@ -317,7 +385,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
     const outside = (event: PointerEvent) => {
       const target = event.target as Element | null
       if (panel.current?.contains(target) || trigger.current?.contains(target) || target?.closest('[data-property-preview-undo]')) return
-      if (preview && editor && hasCanvasColorPicker(editor) && target?.closest('[data-testid="canvas"]')) return
+      if ((preview || liveGradient) && editor && hasCanvasColorPicker(editor) && target?.closest('[data-testid="canvas"]')) return
       if (!onCommit()) {
         event.preventDefault(); event.stopImmediatePropagation()
         ;(valid ? color : opacity).current?.focus({ preventScroll: true })
@@ -325,7 +393,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
     }
     document.addEventListener('pointerdown', outside, true)
     return () => document.removeEventListener('pointerdown', outside, true)
-  }, [editor, preview, valid, onCommit])
+  }, [editor, preview, liveGradient, valid, onCommit])
   const update = (next: Partial<ColorDraft>) => onUpdate(next)
   const updateColorText = (text: string) => update({ color: uiMode === 'figma' ? normalizePaintHex(text) : text })
   const cancelDrag = () => {
@@ -390,7 +458,11 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
           if (namingStyle) { setStyleName(null); styleTrigger.current?.focus({ preventScroll: true }) }
           return
         }
-        event.preventDefault(); event.stopPropagation(); onCancel(); return
+        event.preventDefault()
+        event.stopPropagation()
+        if (event.key !== 'Escape' && onUndo) onUndo()
+        else onCancel()
+        return
       }
       if (event.key === 'Enter' && !(event.target as Element).closest('button,select')) {
         event.preventDefault(); event.stopPropagation(); onCommit(); return
@@ -401,9 +473,16 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
       }
-    }}>
-    <button type="button" className="property-color-close" aria-label={tr(liveSolidFill ? '关闭颜色编辑' : '取消颜色编辑')}
-      onClick={() => { if (liveSolidFill) onCommit(); else onCancel() }}>×</button>
+    }}
+    onPointerDownCapture={event => {
+      if (!event.isPrimary || event.button !== 0) return
+      const target = event.target as Element | null
+      if (target?.closest('.gradient-stop-thumb, [data-color-area], input[type="range"]')) onGestureStart?.()
+    }}
+    onPointerUp={event => { if (event.isPrimary) onGestureEnd?.('commit') }}
+    onPointerCancel={event => { if (event.isPrimary) onGestureEnd?.('cancel') }}>
+    <button type="button" className="property-color-close" aria-label={tr(liveColor ? '关闭颜色编辑' : '取消颜色编辑')}
+      onClick={() => { if (liveColor) onCommit(); else onCancel() }}>×</button>
     <div className="property-color-tabs" role="tablist" aria-label={tr('颜色来源')}>
       <button type="button" role="tab" aria-selected={tab === 'custom'} onClick={() => { setStyleName(null); setTab('custom') }}>{tr('自定义')}</button>
       <button type="button" role="tab" aria-selected={tab === 'libraries'} onClick={() => { setVariablesOpen(false); setTab('libraries') }}>{tr('资料库')}</button>
@@ -435,6 +514,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
         <button type="button" aria-label={tr('去掉填充')} aria-pressed={false} onClick={() => onKind?.('none')}>{typeIcon('none')}</button>
       </div>
       {kind === 'image' && imageControls}
+      {leading}
       {canBindVariable && variablesOpen && (colorVariables.length ?
         <VariablePicker variables={colorVariables.map(([id, variable]) => ({
           id, name: variable.name, keywords: uiMode === 'sketch' ? variable.description : undefined, collectionId: variable.collection,
@@ -549,7 +629,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
       {((!editable && displayMode === 'hex') || (editable && notation === 'HEX' && !eightBitSrgb)) && <p className="muted">{tr('宽色域 / HDR 保留原始值，不转换为 8 位 HEX。')}</p>}
     </>}
     {error && <p role="alert">{tr(error)}</p>}
-    {!liveSolidFill && <div className="property-color-actions">
+    {!liveColor && <div className="property-color-actions">
       <button type="button" onClick={() => onCancel()}>{tr('取消')}</button>
       <button type="button" onClick={() => onCommit()}>{tr('应用')}</button>
     </div>}
@@ -567,6 +647,170 @@ export function GamutBadge({ color }: { color: string }) {
     <span className="color-gamut-badge" data-gamut={mark.space}>{mark.label}</span>
     {mark.out && <span className="color-gamut-badge" data-gamut={mark.space} data-out-of-srgb="">{tr('超 sRGB')}</span>}
   </>
+}
+
+function opacityDraft(opacity: number) {
+  const value = Math.round(opacity * 1000) / 10
+  return String(Object.is(value, -0) ? 0 : value)
+}
+
+/** Live gradient editor. Kind changes among linear/radial/angular/diamond keep this dialog mounted. */
+export function GradientPaintDialog({ trigger, paint: source, focusOpacity = false, onChange, onKind, onVideo, onClose }: {
+  trigger: RefObject<HTMLElement | null>
+  paint: Paint
+  focusOpacity?: boolean
+  onChange: (paint: Paint) => void
+  onKind: (kind: KindChoice, patch?: KindPatch) => void
+  onVideo?: () => void
+  onClose: () => void
+}) {
+  const { tr } = usePropertyText()
+  const editor = useContext(PendingEditContext)
+  const managed = !!editor?.state.doc.colorManagement
+  const paintRef = useRef(source)
+  paintRef.current = source
+  const stopsRef = useRef(source.stops)
+  stopsRef.current = source.stops
+  const [stopAt, setStopAt] = useState(0)
+  const [draft, setDraft] = useState<{ color?: string; opacity?: string }>({})
+  const dragIndex = useRef<number | null>(null)
+  const gestureOwner = useRef<number | null>(null)
+  const sampling = useRef<AbortController | null>(null)
+  useEffect(() => () => {
+    sampling.current?.abort()
+    if (gestureOwner.current !== null && editor?.sessionGeneration === gestureOwner.current && editor.interactionActive)
+      editor.cancel()
+    gestureOwner.current = null
+  }, [editor])
+  const selected = Math.min(stopAt, Math.max(0, source.stops.length - 1))
+  const stop = source.stops[selected] ?? { offset: 0, color: source.color }
+  useEffect(() => { setDraft({}) }, [selected, source.kind])
+  const color = draft.color ?? stop.color
+  const opacity = draft.opacity ?? opacityDraft(source.opacity)
+  const opacityOk = (value: string) => /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim()) && Number(value) >= 0 && Number(value) <= 100
+  const bar = useRef<HTMLDivElement>(null)
+  const offsetAt = (clientX: number) => {
+    const rect = bar.current?.getBoundingClientRect()
+    if (!rect?.width) return 0
+    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width))
+  }
+  const write = (next: Paint) => { paintRef.current = next; stopsRef.current = next.stops; onChange(next) }
+  const sortedStops = (stops: Paint['stops'], index: number) => {
+    const chosen = stops[index]
+    const ordered = [...stops].sort((a, b) => a.offset - b.offset)
+    return { ordered, index: Math.max(0, chosen ? ordered.indexOf(chosen) : Math.min(index, ordered.length - 1)) }
+  }
+  const finishGesture = (action: 'commit' | 'cancel') => {
+    const owner = gestureOwner.current
+    gestureOwner.current = null
+    dragIndex.current = null
+    if (owner === null || editor?.sessionGeneration !== owner || !editor.interactionActive) return
+    if (action === 'cancel') {
+      setDraft({})
+      editor.cancel()
+    } else editor.commit()
+  }
+  return <MacColorDialog trigger={trigger} focusOpacity={focusOpacity} preview={false} liveGradient
+    color={color} opacity={opacity} valid={validColor(color, managed) && opacityOk(opacity)} error=""
+    kind={source.kind}
+    onGestureStart={() => {
+      if (!editor || editor.interactionActive) return
+      editor.begin('调整渐变')
+      if (editor.interactionActive) gestureOwner.current = editor.sessionGeneration
+    }}
+    onGestureEnd={finishGesture}
+    onUpdate={patch => {
+      const nextColor = patch.color ?? color
+      const nextOpacity = patch.opacity ?? opacity
+      setDraft(value => ({ ...value, ...patch }))
+      let next = paintRef.current
+      if (patch.color !== undefined && validColor(nextColor, managed)) {
+        const stops = next.stops.map((item, index) => index === selected ? { ...item, color: nextColor } : item)
+        next = { ...next, stops, color: stops[0]?.color ?? nextColor }
+      }
+      if (patch.opacity !== undefined && opacityOk(nextOpacity)) next = { ...next, opacity: Number(nextOpacity) / 100 }
+      if (next !== paintRef.current) write(next)
+    }}
+    onComposition={() => {}}
+    onCommit={() => { onClose(); return true }}
+    onCancel={onClose}
+    onUndo={editor ? () => { setDraft({}); editor.undo() } : undefined}
+    onSample={() => {
+      if (!editor) return
+      const index = selected
+      const generation = editor.sessionGeneration
+      sampling.current?.abort()
+      const controller = new AbortController()
+      sampling.current = controller
+      void requestCanvasColor(editor, controller.signal).then(result => {
+        if (controller.signal.aborted || editor.sessionGeneration !== generation) return
+        const current = paintRef.current
+        const stops = current.stops.map((item, at) => at === index ? { ...item, color: result.sRGBHex } : item)
+        setDraft({})
+        write({ ...current, stops, color: stops[0]?.color ?? result.sRGBHex })
+      }).catch(() => {}).finally(() => {
+        if (sampling.current === controller) sampling.current = null
+      })
+    }}
+    onKind={kindName => {
+      if (kindName === source.kind && isEditableGradient(kindName)) return
+      onKind(kindName, isEditableGradient(kindName) ? { keepOpen: true } : undefined)
+    }}
+    onVideo={onVideo ? () => { onClose(); onVideo() } : undefined}
+    leading={<div className="popover-gradient-tools">
+      <div ref={bar} className="gradient-preview gradient-stop-bar" data-testid="popover-gradient-stops" role="listbox" aria-label={tr('色标')}
+        style={{ background: `linear-gradient(90deg,${[...source.stops].sort((a, b) => a.offset - b.offset).map(item => `${item.color} ${item.offset * 100}%`).join(',')})` }}
+        onPointerDown={event => {
+          if (!event.isPrimary || event.button !== 0) return
+          if ((event.target as Element).closest('button') || source.stops.length >= MAX_GRADIENT_STOPS) return
+          const offset = offsetAt(event.clientX)
+          const sampled = source.stops[nearestStopIndex(source.stops, offset)]?.color ?? source.color
+          const stops = [...source.stops, { offset, color: sampled }]
+          const placed = sortedStops(stops, stops.length - 1)
+          setStopAt(placed.index)
+          setDraft({})
+          write({ ...source, stops: placed.ordered, color: placed.ordered[0]?.color ?? source.color })
+        }}>
+        {source.stops.map((item, index) => <button type="button" key={index} className="gradient-stop-thumb" aria-pressed={index === selected}
+          aria-label={`${tr('选择色标')} ${index + 1}`} style={{ left: `${item.offset * 100}%`, background: item.color }}
+          onPointerDown={event => {
+            if (!event.isPrimary || event.button !== 0) return
+            dragIndex.current = index
+            setStopAt(index)
+            event.currentTarget.setPointerCapture?.(event.pointerId)
+          }}
+          onPointerMove={event => { if (event.isPrimary && dragIndex.current === index) {
+            const stops = stopsRef.current.map((entry, at) => at === index ? { ...entry, offset: offsetAt(event.clientX) } : entry)
+            write({ ...paintRef.current, stops })
+          } }}
+          onPointerUp={event => {
+            if (!event.isPrimary || dragIndex.current !== index) return
+            dragIndex.current = null
+            const stops = stopsRef.current.map((entry, at) => at === index ? { ...entry, offset: offsetAt(event.clientX) } : entry)
+            const placed = sortedStops(stops, index)
+            setStopAt(placed.index)
+            write({ ...paintRef.current, stops: placed.ordered, color: placed.ordered[0]?.color ?? paintRef.current.color })
+            if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+          }}
+          onLostPointerCapture={() => { if (dragIndex.current === index) finishGesture('cancel') }} />)}
+      </div>
+      <button type="button" aria-label={tr('翻转渐变')} onClick={() => {
+        const ordered = [...source.stops].sort((a, b) => a.offset - b.offset)
+        const colors = ordered.map(item => item.color).reverse()
+        const stops = ordered.map((item, index) => ({ ...item, color: colors[index] }))
+        setDraft({})
+        write({ ...source, stops, color: stops[0]?.color ?? source.color })
+      }}>⇄</button>
+      <button type="button" aria-label={tr('旋转渐变 90°')} onClick={() => write({ ...source, angle: ((source.angle + 90) % 360 + 360) % 360 })}>↻</button>
+      <button type="button" aria-label={tr('删除色标')} disabled={source.stops.length <= 2} onClick={() => {
+        if (source.stops.length <= 2) return
+        const stops = source.stops.filter((_, index) => index !== selected)
+        setStopAt(Math.max(0, selected - 1))
+        setDraft({})
+        write({ ...source, stops, color: stops[0]?.color ?? source.color })
+      }}>–</button>
+    </div>}
+  />
 }
 
 const kindLabel = { solid: '纯色', linear: '线性渐变', radial: '径向渐变', angular: '角度渐变', diamond: '菱形渐变', mesh: '网格渐变', image: '图片' } as const
