@@ -24,6 +24,32 @@ function sceneTransport(transport: boolean | ScenePacketTransport | undefined): 
   return 'exact'
 }
 
+/** Host platform fallback faces are transferred once per session without
+ * permanently pinning the multi-MB JSON payload in a WeakMap. Concurrent lanes
+ * share only the in-flight request; once settled, the transfer string is
+ * immediately eligible for GC, and empty ('[]') hosts are remembered cleanly. */
+const hostPlatformFontInFlight = new WeakMap<PreparationChannel, Promise<string>>()
+const hostPlatformFontsEmpty = new WeakSet<PreparationChannel>()
+function hostPlatformFontPayload(preparation: PreparationChannel): Promise<string> {
+  if (hostPlatformFontsEmpty.has(preparation)) return Promise.resolve('[]')
+  let payload = hostPlatformFontInFlight.get(preparation)
+  if (!payload) {
+    payload = preparation.request('canvas', 'host_platform_fonts_v1').then(reply => {
+      const json = reply.value instanceof Uint8Array ? decodeHostFontPayload(reply.value, 'platform') : undefined
+      if (json === undefined) throw Error('HOST_PLATFORM_FONTS_UNAVAILABLE')
+      if (json === '[]') hostPlatformFontsEmpty.add(preparation)
+      return json
+    })
+    hostPlatformFontInFlight.set(preparation, payload)
+    void payload.finally(() => {
+      if (hostPlatformFontInFlight.get(preparation) === payload) {
+        hostPlatformFontInFlight.delete(preparation)
+      }
+    }).catch(() => {})
+  }
+  return payload
+}
+
 /** The GPU worker keeps only the image decoder on its synchronous boundary.
  * Document/layout/geometry work lives in the preparation worker. CPU-only hosts
  * keep their existing local engine; the same async facade serves both paths. */
@@ -33,7 +59,7 @@ export class RenderKernel {
   private documentLoadForked = false
   get lastDocumentLoadWasForked() { return this.documentLoadForked }
   private settings = 'null'
-  private assetLease = { users: 1 }
+  private assetLease = { users: 1, platformFontsInstalled: false }
   private imageMips = false
   imageDecodeRecoveries = 0
   private resources = new FrameResources()
@@ -96,7 +122,7 @@ export class RenderKernel {
   private detachImageDecoder() {
     if (this.assetLease.users === 1) return
     this.assetLease.users--
-    this.assetLease = { users: 1 }
+    this.assetLease = { users: 1, platformFontsInstalled: false }
     this.assets = new VectorEngine()
     this.assets.set_image_mips(this.imageMips)
     const colorManagement=JSON.parse(this.settings)||undefined
@@ -116,7 +142,7 @@ export class RenderKernel {
           rasterProfile:colorManagement?'figma':'analytic',colorManagement}))
       }catch(failure){next.free();throw failure}
       const previous=this.assets,lease=this.assetLease
-      this.assets=next;this.assetLease={users:1}
+      this.assets=next;this.assetLease={users:1,platformFontsInstalled:false}
       if(--lease.users===0)previous.free()
       // One exact retry, with the same bytes, mip and colour policy. A genuine
       // malformed image still fails, and another lane keeps its old decoder.
@@ -156,7 +182,8 @@ export class RenderKernel {
       }
       return reply.value as T
     }
-    if (method === 'load_source_snapshot' || method === 'source_hit' || method === 'host_fonts_v1') throw Error('NATIVE_SOURCE_UNSUPPORTED')
+    if (method === 'load_source_snapshot' || method === 'source_hit' || method === 'host_fonts_v1' ||
+        method === 'host_platform_fonts_v1') throw Error('NATIVE_SOURCE_UNSUPPORTED')
     if (method === 'derive_document_v1' || method === 'preparation_capabilities_v1') throw Error('DERIVATION_UNSUPPORTED')
     if (method === 'render_cpu_frame') return renderCpuFrame(this.assets, args[0] as string, args[1] as PaintDamage | undefined) as T
     if (method === 'initialize') return undefined as T
@@ -171,16 +198,18 @@ export class RenderKernel {
       throw markRenderFailure(error, { failureStage: stage })
     }
   }
-  private applyLocalFontsToAssets(json: string) {
+  private applyLocalFontsToAssets(json: string, isPlatform = false) {
     const install = (this.assets as { load_local_fonts?(value: string): number }).load_local_fonts
     if (typeof install !== 'function') return
     if (this.preparation) this.detachImageDecoder()
     try {
       const count = install.call(this.assets, json)
-      this.localFontsInstalled = Number(count) > 0 || (json !== '[]' && json.trim() !== '[]' && count === undefined)
+      if (!isPlatform) {
+        this.localFontsInstalled = Number(count) > 0 || (json !== '[]' && json.trim() !== '[]' && count === undefined)
+      }
     } catch {
       try { install.call(this.assets, '[]') } catch { /* Best-effort reset on malformed optional font payload. */ }
-      this.localFontsInstalled = false
+      if (!isPlatform) this.localFontsInstalled = false
     }
   }
   async load_document(value: string, localFonts?: Uint8Array | string | null) {
@@ -214,11 +243,27 @@ export class RenderKernel {
     }
     if (!this.preparation.hostFonts) return
     try {
-      const reply = await this.preparation.request(this.lane, 'host_fonts_v1')
+      const needsPlatform = !this.assetLease.platformFontsInstalled && !hostPlatformFontsEmpty.has(this.preparation)
+      // Pipeline platform + document host-font IPC requests concurrently while
+      // preserving deterministic request & install ordering (platform before doc).
+      const platformPromise = needsPlatform
+        ? hostPlatformFontPayload(this.preparation).catch(() => undefined)
+        : undefined
+      const docPromise = this.preparation.request(this.lane, 'host_fonts_v1')
+      const [platform, reply] = await Promise.all([platformPromise, docPromise])
       if (this.revision !== revision || this.contentOwner !== owner) return
+      if (needsPlatform && platform !== undefined) {
+        try {
+          if (platform !== '[]') this.applyLocalFontsToAssets(platform, true)
+          this.assetLease.platformFontsInstalled = true
+        } catch {
+          // Continue loading the authored document's faces. A later document
+          // can retry the platform set once the renderer's owner changes.
+        }
+      }
       const json = reply.value instanceof Uint8Array ? decodeHostFontPayload(reply.value) : undefined
       if (json !== undefined) {
-        this.applyLocalFontsToAssets(json)
+        if (json !== '[]' || this.localFontsInstalled) this.applyLocalFontsToAssets(json)
       } else if (this.localFontsInstalled) {
         this.applyLocalFontsToAssets('[]')
       }
@@ -343,7 +388,7 @@ export class RenderKernel {
         (clippedPoseEncoding === 'resources' || clippedPoseEncoding === 'inline')
       const reuseCurves = transport === 'curves' || transport === 'confirmed-curves' && this.resources.hasCurvePrograms
       const frameResources = isPoseLeaf
-        ? { sceneLz4: true, curveU16: true }
+        ? { sceneLz4: true, curveU16: true, omitImages: true }
         : clippedNativePose
         ? { ...acknowledgement, curvePrograms: clippedPoseEncoding === 'resources', clippedPoseTransport: true, curveU16: true }
         : transport === 'exact' ? acknowledgement

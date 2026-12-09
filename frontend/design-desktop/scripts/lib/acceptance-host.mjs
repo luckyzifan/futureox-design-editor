@@ -9,6 +9,11 @@ export function commandModifier(platform = process.platform) {
   return platform === 'darwin' ? 'Meta' : 'Control'
 }
 
+export function sketchAcceptanceLaunchArgs(desktop, profile, platform = process.platform) {
+  const args = [desktop, `--desktop-acceptance-profile=${profile}`]
+  return platform === 'linux' ? ['--force-device-scale-factor=1', ...args, '--core-cpu-only'] : args
+}
+
 export function acceptanceChord(tail, platform = process.platform) {
   if (typeof tail !== 'string') throw new Error('Invalid acceptance chord')
   const parts = tail.split('+')

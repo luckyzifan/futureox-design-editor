@@ -1,0 +1,34 @@
+{
+  "family": "Sora",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/sora",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/sora/OFL.txt",
+      "bytes": 4385,
+      "sha1": "4f63bef7f23f84a80455f53a8b9212846d623b35",
+      "sha256": "ba0b9729c9428ba79a0459ab8ec575791b51509dbec213e383d0316d37fec299"
+    },
+    {
+      "file": "Sora-Variable.ttf",
+      "upstreamFile": "Sora[wght].ttf",
+      "style": "Regular",
+      "postscript": "Sora-Regular",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100,
+          400,
+          800
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/sora/Sora%5Bwght%5D.ttf",
+      "bytes": 111400,
+      "sha1": "dbee2c4c57653c69a492a073f526b78deef7717a",
+      "sha256": "84ff7096ae3ec6c8be47d906d1a0ba4de7f2ce78c615275c77301964a316e16c"
+    }
+  ]
+}

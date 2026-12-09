@@ -410,6 +410,7 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
         }
         else if(key==='scrollBehavior' && typeof value==='string') {
           if (value === 'FIXED_WHEN_CHILD_OF_SCROLLING_FRAME' || value === 'FIXED_WHEN_SCROLLING') fields.fixedToViewport = true
+          else if (value === 'STICKY_SCROLLS') { fields.stickyScroll = true; fields.fixedToViewport = false }
           else if (value === 'SCROLLS' || value === 'SCROLLS_WITH_PARENT') fields.fixedToViewport = false
         }
         else if(key==='layoutGrids') {

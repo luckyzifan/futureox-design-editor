@@ -8,7 +8,7 @@ import test from 'node:test'
 import { inspect } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import {
-  acceptanceChord, commandModifier, invokeNativeSketchTool, nativeSketchToolInvocation, nativeSketchToolReport,
+  acceptanceChord, commandModifier, invokeNativeSketchTool, nativeSketchToolInvocation, nativeSketchToolReport, sketchAcceptanceLaunchArgs,
 } from '../scripts/lib/acceptance-host.mjs'
 import { closeTestElectron, createTestScratch, detachedTestProcess, preserveAcceptanceError } from '../../../scripts/lib/test-scratch.mjs'
 
@@ -43,6 +43,14 @@ test('acceptance chords use Meta on macOS and Control on Windows and Linux', () 
   assert.equal(commandModifier(), process.platform === 'darwin' ? 'Meta' : 'Control')
   assert.throws(() => acceptanceChord('Meta+g', 'win32'), /Invalid acceptance chord/)
   assert.throws(() => acceptanceChord('', 'linux'), /Invalid acceptance chord/)
+})
+
+test('Linux acceptance fixes display scale and selects CPU while macOS and Windows keep native defaults', () => {
+  const desktop = '/editor/desktop'
+  const profile = '/tmp/editor-profile'
+  const args = [desktop, `--desktop-acceptance-profile=${profile}`]
+  assert.deepEqual(sketchAcceptanceLaunchArgs(desktop, profile, 'linux'), ['--force-device-scale-factor=1', ...args, '--core-cpu-only'])
+  for (const platform of ['darwin', 'win32']) assert.deepEqual(sketchAcceptanceLaunchArgs(desktop, profile, platform), args)
 })
 
 test('native sketchtool diff and migrate stay on macOS and report not-run elsewhere', async () => {
@@ -91,6 +99,10 @@ test('acceptance scripts delegate chords, sketchtool, and the original assertion
   assert.equal(layout.includes("acceptanceChord('g')"), true)
   assert.equal(layout.includes("acceptanceChord('Alt+f')"), true)
   assert.equal(layout.includes('priorError: failure'), true)
+  assert.equal(layout.includes('sketchAcceptanceLaunchArgs(desktop, profile)'), true)
+  assert.equal(workflow.includes('sketchAcceptanceLaunchArgs(desktop, profile)'), true)
+  assert.match(layout, /if \(process\.platform === 'darwin'\) \{\s*const selectRow/)
+  assert.match(layout, /nativeSmartLayoutMenu: process\.platform === 'darwin' \? 'checked' : 'not-run'/)
   assert.equal(layout.includes('shortcutModifier: commandModifier()'), true)
   assert.equal(workflow.includes("acceptanceChord('p')"), true)
   assert.equal([...workflow.matchAll(/invokeNativeSketchTool\(sketchtool,/g)].length, 2)

@@ -50,7 +50,19 @@ pub(crate) fn workers() -> usize {
     {
         1
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    // Windows desktops are commonly 16-24 logical cores, but this pool was
+    // capped at four threads. Rows are independent (blur/present reduce to the
+    // same bytes as the serial path), and `worth` still keeps small regions on
+    // the caller, so the cap follows the machine. Other platforms keep their
+    // measured four-thread cap.
+    #[cfg(all(not(target_arch = "wasm32"), windows))]
+    {
+        std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1)
+            .clamp(1, 16)
+    }
+    #[cfg(all(not(target_arch = "wasm32"), not(windows)))]
     {
         std::thread::available_parallelism()
             .map(|count| count.get())
@@ -133,9 +145,19 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::ForceSerial;
+    use super::{ForceSerial, workers};
     use crate::blend::{Pixel, Surface};
     use crate::math::Rect;
+
+    #[test]
+    fn worker_count_respects_platform_cap() {
+        let count = workers();
+        assert!(count >= 1);
+        #[cfg(windows)]
+        assert!(count <= 16);
+        #[cfg(not(any(windows, target_arch = "wasm32")))]
+        assert!(count <= 4);
+    }
 
     #[test]
     fn parallel_box_blur_matches_serial_scanlines() {

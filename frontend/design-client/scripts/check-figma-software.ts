@@ -2,6 +2,7 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { command, runProof, sha256 } from './exact-prefix-proof-utils'
+import { pythonCommand } from './lib/resolve-tools'
 
 if (!process.env.DESIGN_FIGMA_REFERENCES) throw Error('Set DESIGN_FIGMA_REFERENCES to the directory containing cases.json')
 const rasterProfile = process.argv.find(arg => arg.startsWith('--raster-profile='))?.slice('--raster-profile='.length) ?? 'figmaSoftware'
@@ -18,7 +19,7 @@ if (!Array.isArray(cases) || !cases.length || new Set(cases.map(c => c.id)).size
 for (const c of cases)
   if (sha256(await readFile(join(references, c.reference))) !== c.referenceSha256)
     throw Error(`Reference changed: ${c.id}`)
-const decoded = await command('python3', ['-c', `
+const decoded = await command(pythonCommand(), ['-c', `
 import base64,json,sys
 from pathlib import Path
 from PIL import Image

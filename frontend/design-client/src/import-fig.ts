@@ -1613,6 +1613,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       receipts.set(n.id, kept)
       if (r.scrollBehavior === 'FIXED_WHEN_CHILD_OF_SCROLLING_FRAME' || r.scrollBehavior === 'FIXED_WHEN_SCROLLING')
         n.fixedToViewport = true
+      else if (r.scrollBehavior === 'STICKY_SCROLLS') n.stickyScroll = true
       else figNote(receipts, n.id, `scrollBehavior=${r.scrollBehavior} 已保留为源元数据`)
     }
     const mixedRegions = figMixedVectorRegions(r, n, getBlob, readCommands, toPaint)
@@ -2162,6 +2163,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (hasSchema33Features(doc)) doc.schemaVersion = Math.max(33, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema37Features(doc)) doc.schemaVersion = Math.max(37, doc.schemaVersion) as typeof doc.schemaVersion
   if (nodeList.some(n => n.fixedToViewport)) doc.schemaVersion = Math.max(PROTOTYPE_FIXED_SCHEMA, doc.schemaVersion) as typeof doc.schemaVersion
+  if (nodeList.some(n => n.stickyScroll !== undefined)) doc.schemaVersion = Math.max(39, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema38Features(doc)) doc.schemaVersion = Math.max(INDIVIDUAL_STROKE_SCHEMA, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasGradientBlur(doc)) doc.schemaVersion = Math.max(9, doc.schemaVersion) as typeof doc.schemaVersion
   if (reverseZ.size && doc.schemaVersion < 31) doc.schemaVersion = 31

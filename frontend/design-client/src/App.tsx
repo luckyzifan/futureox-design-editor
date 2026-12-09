@@ -30,10 +30,13 @@ import { DevInspector } from './DevInspector'
 import { frameSizePresetGate } from './frame-presets'
 import { LocalHome, HomeCanvasGate } from './LocalHome'
 import { localHomeSource, admitHomeDocumentCommand } from './local-home-source'
+import { classifyEditorDrop } from './editor-drop'
 import { libraryHostKind, libraryRailVisible } from './library-chrome'
 import { ownedPropertyPreviewTarget } from './property-preview'
 import { hasCanvasColorPicker } from './canvas-color-picker'
 import { appendImageFiles, captureImageImportAnchor, StaleImageImport } from './append-image-files'
+import { enqueuePlaceImages, finishImageCropEdit, placeImagePickerGeneration, requestPlaceImagePicker, subscribePlaceImage, type PlaceImageItem } from './image-editing'
+import { assertImportInputBytes } from './import-input-policy'
 import { imageData, RASTER_FILE_ACCEPT, RASTER_IMPORT_EXTENSION } from './image-import'
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
@@ -66,6 +69,7 @@ import { useShortcutProfile } from './shortcut-preference'
 import { getPrototypeTab, setPrototypeTab, subscribePrototypeTab } from './prototype-chrome'
 import { inlinePrototypePreviewChord, pageHasFrame, presentPrototypeChord, prototypePlaybackReady } from './prototype-playback-shortcut'
 import { prototypeFlowsOnPage } from './prototype-flows'
+import { resolveInitialFigmaStartNode } from './prototype-preview-layout'
 import { shortcutPlatform, toolShortcutLabel, shortcutLabel, shortcutLabels, formatShortcutCombo, resolveShortcut } from './shortcut-profiles'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { NativeAutomationDialog } from './AutomationPanelLauncher'
@@ -73,6 +77,7 @@ import { DesignAgentLauncher } from './design-ai/DesignAgentLauncher'
 import { DesignAgentDock } from './design-ai/DesignAgentDock'
 import { getAgentDock, subscribeAgentDock } from './design-ai/design-agent-dock'
 import { FigmaPropertiesWorkspace, SketchPropertiesWorkspace, workspaceLayoutHosts } from './WorkspaceLayoutHosts'
+import { editorBottomChrome } from './figma-toolbar-layout'
 import { UiModeSwitch } from './UiModeSwitch'
 import { SketchWindowTools } from './SketchWindowTools'
 import { SketchFindColor } from './SketchFindColor'
@@ -111,7 +116,7 @@ import { CloudWorkspace, type CloudWorkspaceStatus } from './cloud-workspace'
 import { BackgroundLocalSave } from './background-local-save'
 import { BufferedAutosave } from './buffered-autosave'
 import { DocumentHistoryDialog } from './DocumentHistoryDialog'
-import { ImportNotice } from './ImportNotice'
+import { ImportNotice, actionableImportWarnings } from './ImportNotice'
 import { dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand } from './editor-commands'
 import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
@@ -139,6 +144,7 @@ import {
   AlignVerticalDistributeCenter,
   Check,
   HelpCircle,
+  ImagePlus,
   Puzzle, Box, Spline,
   Play,
   Clapperboard,
@@ -154,13 +160,14 @@ import {
   PanelRightOpen,
 } from 'lucide-react'
 import { Editor, type Tool } from './engine'
-import { desktopBridge, type DesktopCloudStatus, type SketchLayerAction, type DesktopCommand } from './desktop'
+import { desktopBridge, type DesktopCloudStatus, type DesktopResult, type LargeDocumentStatus, type SketchLayerAction, type DesktopCommand } from './desktop'
+import { renderExecutionPolicy } from './kernel/client'
 import { PluginPanel } from './plugins/PluginPanel'
 import { OPEN_PLUGINS_EVENT, pluginLaunchGrant } from './plugins/open-plugins'
 import { DesktopCatalog } from './DesktopCatalog'
 import { DesktopLeaveDialog } from './DesktopLeaveDialog'
 import { DesktopSession, type DesktopStatus, type LeaveDecision, type LeaveReason } from './desktop-session'
-import { blank, demo, uid, copyName, type DesignDocument } from './model'
+import { blankForLocale, demo, uid, copyName, type DesignDocument } from './model'
 import {
   localOpen,
   localList,
@@ -172,7 +179,7 @@ import {
   type LocalEntry,
 } from './local-store'
 import { initializePicking } from './kernel/picking'
-import { warmFigCanvas } from './kernel/fig-canvas-warmup'
+import { warmImportCanvas } from './kernel/import-canvas-warmup'
 import { importPreparationRuntime, isPreparedDocument, prepareDesignInWorker, prepareDocument, type PreparedDocument } from './prepared-document'
 import { Canvas } from './Canvas'
 import { Layers, type LayerDisclosures } from './Layers'
@@ -181,6 +188,7 @@ import { AnimationPanel } from './AnimationPanel'
 import { ColorPanel } from './ColorPanel'
 import { matchesAllAssetsShortcut } from './all-assets-shortcut'
 import { ExportPanel } from './ExportPanel'
+import { ExportFramesPdfDialog } from './ExportFramesPdfDialog'
 import { SketchDataDialog } from './SketchDataDialog'
 import { refreshSketchData } from './sketch-data'
 import { download, exportDocument, readDesignFile } from './persistence'
@@ -216,7 +224,6 @@ const utilityToolItems: { id: Tool; label: string; icon: GlyphIcon }[] = [
   { id: 'measure', label: '测量', icon: toolGlyph.measure },
   { id: 'slice', label: '切片', icon: toolGlyph.slice },
   { id: 'crop', label: '裁切', icon: toolGlyph.crop },
-  { id: 'comments', label: '评论', icon: toolGlyph.comments },
 ]
 const figmaDrawPaintTools = new Set<Tool>(['brush', 'marker', 'washi-tape'])
 const figmaDrawUtilityTools = ['shape-builder', 'bend', 'cut', 'vector-lasso', 'eraser', 'paint-bucket', 'offset-path', 'text-path', 'multiselect'] as const
@@ -277,7 +284,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [pluginLaunch, setPluginLaunch] = useState<{ grant: string; token: number } | null>(null)
   const pluginLaunchToken = useRef(0)
   const [sketchMode, setSketchMode] = useState<'inspect' | 'edit' | null>(null)
-  const [largeDocument, setLargeDocument] = useState<{ file?: File; openingToken?: number } | null>(null)
+  const [largeDocument, setLargeDocument] = useState<{ file?: File; initialResult?: DesktopResult<LargeDocumentStatus>; openingToken?: number } | null>(null)
   const sketchCapabilities = nativeSketchCapabilities(desktopBridge())
   const [workspaceRootBusy, setWorkspaceRootBusy] = useState(false)
   const workspaceRootPending = useRef(false)
@@ -356,7 +363,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [uiHidden])
   const showInspector = adaptivePanels.rightOpen
   const setShowInspector = adaptivePanels.setRightOpen
-  const [editor] = useState(() => source?.editor || new Editor(blank()))
+  const [editor] = useState(() => source?.editor || new Editor(blankForLocale(interfacePreference.getSnapshot().locale)))
   const {
     activity: openingActivity, begin: beginOpening, canvas: openingCanvas,
     settle: settleOpening, cancelReading: cancelOpeningRead,
@@ -430,6 +437,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return true
   }, [editor, setUiMinimized])
   useEffect(() => {
+    document.documentElement.lang = locale
+    document.title = locale === 'en' ? 'Futureox Design · Design Studio' : 'Futureox Design · 设计工作室'
+  }, [locale])
+  useEffect(() => {
     if (!desktop?.setInterfaceLocale) return
     let disposed = false, previous: string | undefined
     const synchronize = () => {
@@ -463,6 +474,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => desktopPet.bind(editor), [editor])
   useEffect(() => bindEditorSettings(editor), [editor])
   const [exports] = useState(() => new ExportOwner())
+  const [showFramesPdf, setShowFramesPdf] = useState(false)
   const exportAsset = useSyncExternalStore(exports.subscribe, exports.getSnapshot)
   useLayoutEffect(() => {
     exports.activate(editor)
@@ -604,8 +616,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const open = async (document: DesignDocument | PreparedDocument, warnings: string[]) => {
         const opened = await diagnostic.wait(ImportStage.open, () => switchDocument(document, undefined, true, request, showImportedCanvas))
         if (opened) trace.result(ActionOutcome.observed)
-        if (opened && request.isLatest() && editor.state.doc.id === document.id && warnings.length) {
-          setImportReport({ documentId: document.id, warnings })
+        const actionable = actionableImportWarnings(warnings)
+        if (opened && request.isLatest() && editor.state.doc.id === document.id && actionable.length) {
+          setImportReport({ documentId: document.id, warnings: actionable })
           editor.notify('导入完成，可以继续编辑', { key: 'designImportComplete' })
         }
         return opened
@@ -613,7 +626,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const format = mode === 'open' && desktopSession ? preparedImportFormat(f.name) : undefined
       const runtime = format ? importPreparationRuntime() : undefined
       if (format && runtime) {
-        const warm = format === 'fig' && showHome && !enteredCanvas.current ? warmFigCanvas(editor, request) : undefined
+        const warm = (format === 'fig' || format === 'sketch') && showHome && !enteredCanvas.current
+          ? warmImportCanvas(editor, request) : undefined
         let opened = false
         try {
           const { prepared, warnings, saveConversion } = await importStep(request, () =>
@@ -634,7 +648,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         const roots = diagnostic.run(ImportStage.commit, () => editor.appendDocument(document))
         if (editor.state.version !== revision) showImportedCanvas()
         trace.result(editor.state.version !== revision ? ActionOutcome.committed : ActionOutcome.unchanged)
-        setImportReport(imported.warnings.length ? { documentId: editor.state.doc.id, warnings: imported.warnings } : null)
+        const actionable = actionableImportWarnings(imported.warnings)
+        setImportReport(actionable.length ? { documentId: editor.state.doc.id, warnings: actionable } : null)
         editor.notify(`已追加 ${roots.length} 组内容，可整体拖动；撤销可移除此轮导入`, { key: 'importedGroupsAppended', count: roots.length })
         return
       }
@@ -685,6 +700,40 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       else { const detail = error instanceof Error ? error.message : String(error); const status = importInputStatus(error); editor.notify(status ? detail : `图片导入失败: ${detail}`, status || { key: 'imageImportFailed', error: detail }) }
     } finally { setImporting(false); trace.finish() }
   }
+  const placeImageInput = useRef<HTMLInputElement>(null)
+  const placePickerGeneration = useSyncExternalStore(subscribePlaceImage, placeImagePickerGeneration)
+  const lastPlacePickerGen = useRef(placePickerGeneration)
+  const placingImageFiles = useRef(false)
+  async function queuePlacedImageFiles(files: File[]) {
+    if (!files.length || !ready || placingImageFiles.current || editor.interactionActive) return
+    if (!commitPendingEdits(editor)) return
+    const session = editor.sessionGeneration, docId = editor.state.doc.id, pageId = editor.state.page
+    const maxPixels = editor.state?.doc?.colorManagement ? 8_388_608 : 16_777_216
+    placingImageFiles.current = true
+    setImporting(true)
+    try {
+      assertImportInputBytes(files.reduce((total, file) => total + file.size, 0))
+      const decoded: PlaceImageItem[] = []
+      for (const file of files) {
+        assertImportInputBytes(file.size)
+        const image = await imageData(file, maxPixels)
+        if (editor.sessionGeneration !== session || editor.state.doc.id !== docId || editor.state.page !== pageId) return
+        decoded.push({ uri: image.data, width: image.width, height: image.height, name: file.name })
+      }
+      if (enqueuePlaceImages(editor, decoded)) {
+        editor.set({ tool: 'select' })
+        editor.notify(decoded.length > 1
+          ? `已加载 ${decoded.length} 张图片，单击或拖拽画布依次置入`
+          : '已加载图片，单击或拖拽画布落图，或点击图层直接填充')
+      } else editor.notify('图片队列未能加载')
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      editor.notify(`图片加载失败: ${detail}`)
+    } finally {
+      placingImageFiles.current = false
+      setImporting(false)
+    }
+  }
   const switchLifetime = useRef(0)
   useEffect(() => {
     switchLifetime.current++
@@ -701,7 +750,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const desktopStatus=source?{...desktopState,busy:source.busy,transitioning:source.locked}:desktopState
   const transitionBlocksInput = desktopStatus.transitioning && (source !== undefined || !desktopStatus.persistingAdoptedDocument)
   const openingNavigation=(target:Element,pan=false)=>!!source?.openingPreview && !desktopPrompt &&
-    (!!target.closest('.canvas-controls,.canvas-scrollbars,.source-page-picker,[data-source-material-id],.source-board-navigation input') ||
+    (!!target.closest('.canvas-controls,.canvas-scrollbars,.source-page-picker,.source-page-list,[data-source-material-id],.source-board-navigation input') ||
       pan && editor.state.tool==='hand' && !!target.closest('[data-testid="canvas"]') &&
       !target.closest('button,input,select,textarea,[contenteditable="true"]'))
   const [desktopPrompt, setDesktopPrompt] = useState<{
@@ -820,6 +869,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [ready, setReady] = useState(false),
     [saved, setSaved] = useState('载入中'),
     [menu, setMenu] = useState(false)
+  useEffect(() => {
+    if (placePickerGeneration === lastPlacePickerGen.current) return
+    lastPlacePickerGen.current = placePickerGeneration
+    if (!ready || showHome || source || placingImageFiles.current || editor.interactionActive || editor.state.busy) return
+    placeImageInput.current?.click()
+  }, [placePickerGeneration, ready, showHome, source, editor])
   const selectedMaster=uiMode==='sketch' && ready && !showHome && !source &&
     !sketchComponentsVisible && s.selection.length===1
       ? componentSourceId(s.doc,s.selection[0],editor.parentMap(s.doc)) : undefined
@@ -977,6 +1032,25 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [importing, setImporting] = useState(false)
   const switchGate = useRef<object | null>(null)
   const panelHost = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const shell = panelHost.current
+    if (!shell) return
+    const apply = () => {
+      const panel = shell.querySelector<HTMLElement>(':scope > .animation-panel')
+      const chrome = editorBottomChrome(panel?.getBoundingClientRect().height ?? 0)
+      if (chrome > 0) shell.style.setProperty('--editor-bottom-chrome', `${chrome}px`)
+      else shell.style.removeProperty('--editor-bottom-chrome')
+    }
+    apply()
+    if (typeof ResizeObserver === 'undefined') return () => shell.style.removeProperty('--editor-bottom-chrome')
+    const observer = new ResizeObserver(apply)
+    const panel = shell.querySelector<HTMLElement>(':scope > .animation-panel')
+    if (panel) observer.observe(panel)
+    return () => {
+      observer.disconnect()
+      shell.style.removeProperty('--editor-bottom-chrome')
+    }
+  }, [showAnimation])
   const leftPanel = useRef<HTMLDivElement>(null), rightPanel = useRef<HTMLDivElement>(null)
   const leftPanelToggle = useRef<HTMLButtonElement>(null), rightPanelToggle = useRef<HTMLButtonElement>(null)
   const panelActionsSummary = useRef<HTMLElement>(null)
@@ -1453,7 +1527,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         event.stopPropagation()
         return
       }
-      if ((!editable || componentSearchFocused) && onMac && event.ctrlKey && !event.metaKey && !event.altKey &&
+      if ((!editable || componentSearchFocused) && !event.shiftKey && event.ctrlKey && !event.metaKey && !event.altKey &&
           (event.code === 'Digit1' || event.code === 'Digit2')) {
         if (switchSketchWorkspace(event.code === 'Digit2')) {
           event.preventDefault()
@@ -1603,12 +1677,36 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }
       if (name === 'automation-settings') { setMenu(false); setShowAutomation(true); return }
       if (name === 'plugins') { setMenu(false); setShowPlugins(true); return }
+      if (name === 'export-all-assets') {
+        if (ready && !showHome && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
+            !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) {
+          setMenu(false)
+          openExportPanel('assets')
+        }
+        return
+      }
+      if (name === 'export-frames-pdf') {
+        if (ready && !showHome && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
+            !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) {
+          setMenu(false)
+          setShowFramesPdf(true)
+        }
+        return
+      }
+      if (name === 'export-png') {
+        if (ready && !showHome && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
+            !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) {
+          setMenu(false)
+          void generateExport('png')
+        }
+        return
+      }
       if (showHome) {
         if (!admitHomeDocumentCommand(name, { ready, switching, busy: desktopStatus.busy,
           transitioning: desktopStatus.transitioning, interactionActive: editor.interactionActive,
           modalOwnsFocus: modalOwnsKeyboard(document.activeElement) })) return
         if (!commitPendingEdits(editor)) return
-        if (name === 'new') void switchDocument(blank())
+        if (name === 'new') void switchDocument(blankForLocale(interfacePreference.getSnapshot().locale))
         else if (name === 'open') void openLocalDesign().then(result => { if (result === true) resumeEditor() }).catch(error => editor.notify(String(error)))
         else if (name === 'openPending' && desktopSession) void desktopSession.openPending().then(opened => { if (opened) resumeEditor() }).catch(error => editor.notify(String(error)))
         return
@@ -1633,7 +1731,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       else if (name === 'save') saveCurrentDesign()
       else if (name === 'saveAs') void desktopSession.save(true)
       else if (name === 'duplicate-document' && uiMode === 'sketch') void desktopSession.duplicateDocument()
-      else if (name === 'new') void desktopSession.replace(blank())
+      else if (name === 'new') void desktopSession.replace(blankForLocale(interfacePreference.getSnapshot().locale))
       else if (name === 'recover') void desktopSession.recover()
       else if (name === 'sketch-focus-layers' || name === 'sketch-find-layer' || name === 'sketch-reveal-layer' || name === 'sketch-collapse-layers') {
         if (uiMode === 'sketch' && !shortcutTargetOwnsKeyboard(document.activeElement)) sketchLayersAction.current?.(name)
@@ -1767,6 +1865,29 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setShowHome(false)
     requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({preventScroll:true}))
   }
+  async function openDroppedDesign(file: File) {
+    if (/\.fd$/i.test(file.name) && desktopSession && desktop?.openPickedFile) {
+      setHomeImportError('')
+      try {
+        const opened = await desktopSession.openPicked(file)
+        if (opened) resumeEditor()
+        else if (desktopSession.status.error) {
+          if (showHome) setHomeImportError(desktopSession.status.error)
+          else editor.notify(desktopSession.status.error)
+        }
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        if (/请选择本机/.test(reason)) {
+          await importDesignFile(file, 'open')
+          return
+        }
+        if (showHome) setHomeImportError(reason)
+        else editor.notify(reason)
+      }
+      return
+    }
+    void importDesignFile(file)
+  }
   function enterHome() {
     if (!ready || switching || desktopStatus.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
     setMenu(false); setShowMove(false); setShowRegions(false); setShowShapes(false); setShowDrawing(false); setShowUtility(false)
@@ -1782,6 +1903,41 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   async function openLocalDesign(): Promise<boolean | 'pending'> {
     if (!ready || switching || desktopStatus.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
     fileImports.invalidate()
+    if (desktopSession && desktop?.openFileDialog) {
+      setHomeImportError('')
+      const outcome = await desktopSession.openDialog()
+      if (outcome.status === 'opened') {
+        resumeEditor()
+        return true
+      }
+      if (outcome.status === 'error') {
+        if (showHome) setHomeImportError(outcome.message)
+        throw new Error(outcome.message)
+      }
+      if (outcome.status === 'delegated') {
+        const { payload } = outcome
+        if (payload.kind === 'large') {
+          setLargeDocument({ initialResult: payload.large, openingToken: beginOpening('import') })
+          return true
+        }
+        const bytes = new Uint8Array(payload.bytes.byteLength)
+        bytes.set(payload.bytes)
+        const picked = new File([bytes], payload.displayName)
+        if (payload.kind === 'image') {
+          if (showHome) {
+            const message = '请先打开画布，再导入图片'
+            setHomeImportError(message)
+            editor.notify(message, { key: 'openCanvasBeforeImageImport' })
+            return false
+          }
+          await importImageFiles([picked])
+          return true
+        }
+        await importDesignFile(picked, 'open')
+        return true
+      }
+      return false
+    }
     if (desktopSession && !desktop?.openPickedFile) {
       const opened = await desktopSession.open()
       if (!opened && desktopSession.status.error) throw new Error(desktopSession.status.error)
@@ -1844,10 +2000,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const openingOverlay = <DocumentOpening activity={openingActivity} english={locale === 'en'} />
   const showFileActivity = !openingActivity && !source?.onOpeningStatus && !showHome && !source?.openingPreview &&
     (!ready || switching || (transitionBlocksInput && !desktopPrompt && !desktopStatus.managedOpening))
+  const openingOverlayActive = Boolean(
+    (openingActivity && openingActivity.phase !== 'ready') ||
+    showFileActivity ||
+    (importing && !showHome) ||
+    source?.openingOverlayActive,
+  )
   const fileActivity = activityKind({ ready, switching, transitioning: !!(desktopStatus.transitioning && !desktopPrompt), importing })
   const canvasEmpty = !source && (s.doc.pages.find(page => page.id === s.page)?.children.length ?? 0) === 0
   const vectorLatch = useRef(false)
-  if (largeDocument && desktop?.largeDocument) return <><LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file}
+  if (largeDocument && desktop?.largeDocument) return <><LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file} initialResult={largeDocument.initialResult}
     onInitialOpening={largeOpeningToken !== undefined ? onLargeOpening : undefined}
     renderWorkbench={workspace=><App sourceWorkspace={workspace}/>}
     onExit={file=>{onLargeOpening('failed');setLargeDocument(null);if(file)queueMicrotask(()=>void importDesignFile(file))}} onWindowClose={async requestId=>{
@@ -1888,6 +2050,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     onImport={(file, mode) => void importDesignFile(file, mode)} />
   const inlineFigmaTabs = uiMode === 'figma' && !source && !!desktopSession?.supportsWorkspace
   const figmaTabs = inlineFigmaTabs && desktopSession && <WorkspaceTabs session={desktopSession} activeId={s.doc.id}
+    editor={source ? undefined : editor}
     onOpenNewTab={openFigmaNewTab}
     newDocumentTab={newDocumentTab ? { selected: documentChooserActive, select: openFigmaNewTab, close: () => {
       if (documentChooserActive) resumeEditor()
@@ -1940,11 +2103,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const presentationChoices = <ToolPopover label={locale === 'en' ? 'Presentation options' : '演示选项'}
     className="presentation-options" icon={<ChevronDown size={14} />}
     disabled={!canPreviewPrototype} open={showPresentationMenu} onOpenChange={setShowPresentationMenu}>
-    {([['inline', 'Preview in editor', '在编辑器中预览'], ['present', 'Present prototype', '演示原型']] as const).map(([kind, en, zh]) =>
+    {([
+      ['inline', 'Preview in editor', '在编辑器中预览', formatShortcutCombo('Shift+Space', shortcutContext.platform)],
+      ['present', 'Present prototype', '演示原型', formatShortcutCombo('Mod+Alt+Enter', shortcutContext.platform)],
+    ] as const).map(([kind, en, zh, combo]) =>
       <button key={kind} type="button" role="menuitem" tabIndex={-1} onClick={() => {
         setShowPresentationMenu(false)
         setShowPrototype({ kind })
-      }}>{locale === 'en' ? en : zh}</button>)}
+      }}><span>{locale === 'en' ? en : zh}</span><kbd>{combo}</kbd></button>)}
   </ToolPopover>
   const handToolLabel = localizedToolLabel('hand', locale, '平移')
   const codeToolLabel = localizedToolLabel('code-block', locale, boardToolNames['code-block'])
@@ -2026,6 +2192,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 {shapeTools.map(({ id, label, key, icon: Icon }) => (
                   <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={shapeTool.id === id} onClick={() => { chooseTool(id); setShowShapes(false) }}><Icon size={16} /><span>{label}</span><kbd>{key}</kbd></button>
                 ))}
+                <button type="button" role="menuitem" tabIndex={-1} onClick={() => {
+                  setShowShapes(false)
+                  finishImageCropEdit(editor)
+                  requestPlaceImagePicker()
+                }}>
+                  <ImagePlus size={16} /><span>{locale === 'en' ? 'Place image…' : '置入图片…'}</span><kbd>{shortcutLabel('place-image', shortcutContext)}</kbd>
+                </button>
               </ToolPopover>
               {figmaDraw && tools.filter(({ id }) => id === 'pencil' || id === 'brush').map(({ id, label, key, icon: Icon }) =>
                 <button key={id} type="button" aria-label={label} aria-pressed={s.tool === id}
@@ -2173,6 +2346,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       data-density={adaptivePanels.density}
       data-docked-sketch-compact={adaptivePanels.dockedSketch || undefined}
       data-ui-mode={uiMode}
+      data-cpu-only={desktop?.renderPolicy?.cpuOnly || renderExecutionPolicy.cpuOnly ? 'true' : undefined}
       data-document-chooser={documentChooserActive || undefined}
       className={`app-shell editor-shell ${showHome ? 'home-route-active' : ''} ${hideLeftChrome ? 'chrome-hide-layers' : ''} ${hideRightChrome ? 'chrome-hide-inspector' : ''} ${agentDockOpen ? 'design-agent-open' : ''} ${uiMinimized ? 'chrome-minimized' : ''} ${figmaChromeHidden ? 'chrome-hidden' : ''}`}
       data-history-backend={editor.historyBackend} data-history-operation={editor.historyOperationMode} data-history-frame-bytes={editor.historyFrameBytes}
@@ -2185,20 +2359,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       onDragOverCapture={e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault()}}
       onDropCapture={e=>{
         const files=[...e.dataTransfer.files]
-        const designFiles=files.filter(f=>/\.(fd|json|svg|svgz|fig|sketch|pdf)$/i.test(f.name))
-        const imageFiles=files.filter(f=>RASTER_IMPORT_EXTENSION.test(f.name))
-        if(!designFiles.length&&!imageFiles.length)return
+        const decision=classifyEditorDrop(files, showHome)
+        if(decision.kind==='ignore')return
         e.preventDefault();e.stopPropagation()
-        // A design file dropped onto the home screen opens as a document via
-        // the same path as the home import button; images still need an open
-        // canvas and keep the previous home-screen ignore.
-        if(showHome){ if(designFiles.length===1) void importDesignFile(designFiles[0]); return }
-        if(designFiles.length>0){
-          if(designFiles.length!==1){editor.notify('请一次导入一个设计文件', { key: 'singleDesignFileRequired' });return}
-          void importDesignFile(designFiles[0])
-        }else if(imageFiles.length>0){
-          void importImageFiles(imageFiles)
+        if(decision.kind==='reject'){
+          const message=decision.reason==='multiple-design'?'请一次导入一个设计文件':'请先打开画布，再导入图片'
+          const key=decision.reason==='multiple-design'?'singleDesignFileRequired':'openCanvasBeforeImageImport'
+          if(showHome)setHomeImportError(message)
+          else editor.notify(message,{key})
+          return
         }
+        if(decision.kind==='import-images'){void importImageFiles(decision.indexes.map(index=>files[index]));return}
+        void openDroppedDesign(files[decision.index])
       }}
       onPointerDownCapture={(e) => {
         const target = e.target as Element
@@ -2207,7 +2379,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           if (target.closest('[data-property-preview], [data-property-preview-undo]') || (hasCanvasColorPicker(editor) && target.closest('[data-testid="canvas"]'))) return
           if (!editor.settleOwnedPropertyPreview('outside')) { e.preventDefault(); e.stopPropagation(); return }
         }
-        if (editor.interactionActive && (!target.closest('[data-testid="canvas"]') || target.closest('button,input,select,textarea,.canvas-controls'))) {
+        const cropChrome = target.closest('[data-testid="interactive-crop-bar"],[data-testid="image-fill-mode"],[data-testid="image-adjust-controls"],[data-testid="pattern-tile-controls"]')
+        if (!cropChrome && editor.interactionActive && (!target.closest('[data-testid="canvas"]') || target.closest('button,input,select,textarea,.canvas-controls'))) {
           e.preventDefault(); e.stopPropagation(); return
         }
         if (showHome && target.closest('.local-home,.settings-backdrop')) return
@@ -2258,7 +2431,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           if (!opened || !request.isCurrent()) return
           setLibraryGap(null)
           setHomeImportError('')
-          if (imported.warnings.length) setImportReport({ documentId: document.id, warnings: imported.warnings })
+          const actionable = actionableImportWarnings(imported.warnings)
+          if (actionable.length) setImportReport({ documentId: document.id, warnings: actionable })
           editor.notify('已按库中的真实 ID 补齐并打开')
         } catch (error) {
           settleOpening(openingToken, 'failed')
@@ -2272,7 +2446,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {showHome && <LocalHome source={homeSource} ready={ready} startupError={startupError} importError={homeImportError} busy={switching || desktopStatus.busy}
         currentName={s.doc.name} onResume={resumeEditor}
         onContinue={desktopSession?.canResumeLatestWorkspace ? id => desktopSession.resumeLatestWorkspace(id) : undefined}
-        onNew={() => switchDocument(blank())}
+        onNew={() => switchDocument(blankForLocale(interfacePreference.getSnapshot().locale))}
         chooseLayout={!!desktop && uiMode === 'figma'}
         onServerWorkspace={workspaceAvailable ? () => setShowCloudWorkspace(true) : undefined}
         onOpenFile={openLocalDesign} onSettings={() => {
@@ -2289,7 +2463,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           <UiModeSwitch disabled={editor.interactionActive || s.busy} />
           <button className="sketch-asset-switch" type="button"
             aria-label={sketchComponentsVisible ? (locale === 'en' ? 'Show canvas' : '显示画布') : (locale === 'en' ? 'Show assets' : '显示资源')}
-            title={sketchComponentsVisible ? (locale === 'en' ? 'Show canvas · ⌃1' : '显示画布 · ⌃1') : (locale === 'en' ? 'Show assets · ⌃2' : '显示资源 · ⌃2')}
+            title={sketchComponentsVisible
+              ? (locale === 'en' ? `Show canvas · ${shortcutContext.platform === 'mac' ? '⌃1' : 'Ctrl+1'}` : `显示画布 · ${shortcutContext.platform === 'mac' ? '⌃1' : 'Ctrl+1'}`)
+              : (locale === 'en' ? `Show assets · ${shortcutContext.platform === 'mac' ? '⌃2' : 'Ctrl+2'}` : `显示资源 · ${shortcutContext.platform === 'mac' ? '⌃2' : 'Ctrl+2'}`)}
             aria-pressed={sketchComponentsVisible} onClick={() => switchSketchWorkspace(!sketchComponentsVisible)}>
             <Box size={20} />
           </button>
@@ -2411,7 +2587,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             </button>
             <button
               onClick={() => {
-                void switchDocument(blank())
+                void switchDocument(blankForLocale(interfacePreference.getSnapshot().locale))
               }}
             >
               <Plus size={15} />
@@ -2545,7 +2721,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               <kbd>{formatShortcutCombo('Mod+Shift+E', shortcutContext.platform)}</kbd>
             </button>
             <button onClick={() => { openExportPanel(); setMenu(false) }}>{menuText.exportImages}</button>
-            {uiMode === 'figma' && (['svg', 'png'] as const).map((format) => (
+            <button type="button" onClick={() => { setShowFramesPdf(true); setMenu(false) }}>{menuText.exportFramesPdf}</button>
+            {(['svg', 'png'] as const).map((format) => (
               <button
                 key={format}
                 onClick={() => {
@@ -2572,10 +2749,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             try {
               const opened = await desktopSession.openPicked(f)
               if (opened) resumeEditor()
-              else if (showHome && desktopSession.status.error) setHomeImportError(desktopSession.status.error)
+              else if (desktopSession.status.error) {
+                if (showHome) setHomeImportError(desktopSession.status.error)
+                else editor.notify(desktopSession.status.error)
+              }
             } catch (error) {
-              if (showHome) setHomeImportError(String(error))
-              else editor.notify(String(error))
+              const reason = error instanceof Error ? error.message : String(error)
+              if (/请选择本机/.test(reason)) {
+                await importDesignFile(f, 'open')
+                return
+              }
+              if (showHome) setHomeImportError(reason)
+              else editor.notify(reason)
             }
           } else if (RASTER_IMPORT_EXTENSION.test(f.name)) {
             if (showHome) editor.notify('请先打开画布，再导入图片', { key: 'openCanvasBeforeImageImport' })
@@ -2592,12 +2777,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <button type="button" disabled={desktopStatus.busy} onClick={() => void (desktopSession?.supportsWorkspace ? desktopSession.saveCopy() : desktopSession?.save(true))}>{translateProfessional(desktopSession?.supportsWorkspace ? '保存本机副本' : '另存为', locale)}</button>
         <button type="button" disabled={desktopStatus.busy} onClick={() => { fileImports.invalidate(); if (desktopSession?.supportsWorkspace) setShowWorkspaceLibrary(true); else void desktopSession?.open() }}>{translateProfessional(desktopSession?.supportsWorkspace ? '打开本机库' : '打开磁盘文件', locale)}</button>
       </div>}
-      {showExport && <ExportPanel editor={editor} exportSelectedSketch={source?.exportSelectedSketch} initialTarget={exportEntry === 'merged' ? undefined : exportEntry} onClose={() => { setShowExport(false); setExportEntry('merged') }} />}
+      {showExport && <ExportPanel editor={editor} exportSelectedSketch={source?.exportSelectedSketch} initialTarget={exportEntry === 'merged' ? undefined : exportEntry} onOpenFramesPdf={() => setShowFramesPdf(true)} onClose={() => { setShowExport(false); setExportEntry('merged') }} />}
+      {showFramesPdf && <ExportFramesPdfDialog editor={editor} onClose={() => setShowFramesPdf(false)} />}
       {findColor && uiMode==='sketch' && <SketchFindColor doc={findColor} editor={editor} close={()=>setFindColor(undefined)}/>}
       {libraryPreview && uiMode==='sketch' && <LibraryPreview {...libraryPreview} editor={editor} close={()=>setLibraryPreview(undefined)}/>}
       {showTools&&<DesignTools editor={editor} initialTab={showTools} allowPrototype={uiMode === 'figma'} onClose={()=>setShowTools(false)}/>}
-      {uiMode === 'figma' && showPrototype && <PrototypePlayer key={`${showPrototype.kind}:${showPrototype.startNode || ''}:${s.doc.id}:${s.page}`} inline={showPrototype.kind === 'inline'} document={s.doc} pageId={s.page}
-        startNode={showPrototype.startNode ?? prototypeFlowsOnPage(s.doc, s.page).find(flow => flow.startNode === s.selection[0])?.startNode}
+      {uiMode === 'figma' && showPrototype && <PrototypePlayer key={`${showPrototype.startNode || ''}:${s.doc.id}:${s.page}`} inline={showPrototype.kind === 'inline'} document={s.doc} pageId={s.page}
+        startNode={resolveInitialFigmaStartNode(s.doc, s.page, s.selection, showPrototype.startNode, showPrototype.kind === 'inline')}
+        onTogglePresent={() => setShowPrototype(prev => prev ? { ...prev, kind: prev.kind === 'inline' ? 'present' : 'inline' } : false)}
         onClose={() => setShowPrototype(false)} />}
       {uiMode === 'sketch' && !showHome && sketchPreview?.session === editor.sessionGeneration && sketchStart &&
         (desktop?.prototypePreview
@@ -2668,7 +2855,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               else {
                 setShowCommands(false)
                 setShowToolPanel(false)
-                setVariableWorkspace('expanded')
+                setVariableWorkspace('floating')
               }
             }} />}
           navigation={<>{source && !source.showLayers && sketchDocuments}{source?.navigation}</>}
@@ -2706,6 +2893,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             <SketchPrototypePopup key={s.selection.join(',')} editor={editor} armed={sketchHotspotArmed} english={english}
               preview={sketchStart ? () => requestSketchPreview() : undefined} close={() => switchSketchProperties('design')} />}
           <HomeCanvasGate home={showHome}><Canvas sketchPrototype={uiMode === 'sketch' && activeProperties === 'prototype'} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
+            suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
             editTextRef={editText} onToggleUi={toggleUi} onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
             blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex} onSelectBlurStop={selectBlurStop} onExitBlurEdit={exitBlurEdit}
@@ -2746,6 +2934,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           onToggleFloating={() => setVariableWorkspace(state => state === 'expanded' ? 'floating' : 'expanded')}
           onClose={returnFromVariables} />}
       </main>}
+      <input ref={placeImageInput} type="file" accept={RASTER_FILE_ACCEPT} multiple hidden data-testid="place-image-input"
+        onChange={e => {
+          const files = [...(e.currentTarget.files || [])]
+          e.currentTarget.value = ''
+          if (files.length) void queuePlacedImageFiles(files)
+        }} />
       <BatchRenameDialog editor={editor} />
       <SketchMakeGridDialog editor={editor} />
       {uiMode === 'sketch' && <SketchRotateCopiesDialog editor={editor} />}

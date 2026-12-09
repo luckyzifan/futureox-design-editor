@@ -40,9 +40,27 @@ test('a single shape does not draw a name above the box and leaves the parent fr
     expect(labels.some(label => label.kind === 'selection-name')).toBe(false)
     expect(labels.find(label => label.kind === 'frame-title')).toMatchObject({ text: '画板', color: '#73778b' })
     const size = labels.find(label => label.kind === 'selection-size')
-    if (uiMode === 'figma') expect(size).toMatchObject({ text: '120 × 80', color: '#ffffff', frame: 'accent' })
+    if (uiMode === 'figma') expect(size).toMatchObject({ text: '120 × 80', color: '#ffffff', frame: 'accent', accent: '#4597f7' })
     else expect(size).toBeUndefined()
   }
+})
+
+test('a sketch ellipse size chip uses the sketch accent', () => {
+  const doc = blank('chrome')
+  const ellipse = node('ellipse', 10, 20, 80, 40)
+  doc.nodes[ellipse.id] = ellipse
+  doc.pages[0].children = [ellipse.id]
+  const entries = scene(doc, doc.pages[0].id)
+  const selected = entries.filter(entry => entry.id === ellipse.id)
+  const local = { x: 0, y: 0, width: ellipse.width, height: ellipse.height }
+  const corners = boxPoints(local).map(point => apply(selected[0].matrix, point))
+  const size = canvasOverlayCommands({
+    document: doc, pageId: doc.pages[0].id, epoch: 1, tool: 'select', pixelGrid: false, canTransform: true,
+    selected, owners: [ellipse.id], frameTitles: [],
+    localSelection: local, selectionCorners: corners, selectionBox: bounds(corners), measurementTarget: null,
+    uiMode: 'sketch',
+  }).commands.labels?.find(label => label.kind === 'selection-size')
+  expect(size).toMatchObject({ frame: 'accent', accent: '#595bff', color: '#ffffff' })
 })
 
 test('a stationary Sketch frame shows its title and handles without a size badge', () => {

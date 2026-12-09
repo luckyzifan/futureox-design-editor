@@ -8,7 +8,7 @@ import type {LargeDocumentBridge, LargeDocumentOwner, OpeningPage, SourceCanvasS
 
 export type OpeningView = {
   owner:LargeDocumentOwner; bounds:SourceCanvasBox; items:SourceCanvasItem[]; pages:OpeningPage[];
-  materialDisplay?:SourceCanvasSnapshot; images:ReadonlyMap<number,string>; finished:boolean; cacheHit:boolean; rendered:number
+  materialDisplay?:SourceCanvasSnapshot; images:ReadonlyMap<number,string>; finished:boolean; pageFinished?:boolean; cacheHit:boolean; rendered:number
 }
 export const SOURCE_DETAIL_SAMPLE_MS=120
 export function useSourceOpening(bridge:LargeDocumentBridge, generation:number|undefined, onWindowLimit?:(message:string)=>void) {
@@ -27,7 +27,8 @@ export function useSourceOpening(bridge:LargeDocumentBridge, generation:number|u
       reported=message
       onWindowLimitRef.current?.(message)
     }
-    let owner:LargeDocumentOwner|undefined, pages:OpeningPage[]=[], cursor=0, detailCursor=0, finished=false, lastDisplay:SourceCanvasSnapshot|undefined
+    let owner:LargeDocumentOwner|undefined, pages:OpeningPage[]=[], cursor=0, detailCursor=0, finished=false, pageFinished=false, lastDisplay:SourceCanvasSnapshot|undefined
+    let catalogueItems:SourceCanvasItem[]=[]
     const items:SourceCanvasItem[]=[], images=new Map<number,string>(),baseImages=new Map<number,string>(),refined=new Map<number,number>()
     const poll=async()=>{
       if(!live||inFlight)return
@@ -46,6 +47,7 @@ export function useSourceOpening(bridge:LargeDocumentBridge, generation:number|u
           owner=reply.owner; if(reply.pages)pages=reply.pages
           if(reply.offset!==items.length || reply.cursor!==cursor+reply.images.length)throw Error('Invalid material preview batch')
           items.push(...reply.items);cursor=reply.cursor
+          if(reply.items.length)catalogueItems=items.slice()
           for(const {index,png} of reply.images){
             const src='data:image/png;base64,'+png
             baseImages.set(index,src)
@@ -77,10 +79,12 @@ export function useSourceOpening(bridge:LargeDocumentBridge, generation:number|u
           // catalogue has been copied. Indices still match the catalogue, so
           // an image only appears once its placement row has arrived.
           const prefixReady=items.length>0&&[...images.keys()].some(index=>index<items.length)
-          if((items.length===reply.total||prefixReady) && (displayChanged || reply.items.length || reply.images.length || reply.detail || evicted || reply.finished!==finished || !reply.total))
-            setValue({generation,view:{owner,bounds:reply.bounds,items:[...items],pages,materialDisplay:display,images:new Map(images),finished:reply.finished&&items.length===reply.total,cacheHit:reply.cacheHit,rendered:reply.rendered}})
+          const nextPageFinished=Boolean(reply.pageFinished)&&items.length===reply.total
+          if((items.length===reply.total||prefixReady) && (displayChanged || reply.items.length || reply.images.length || reply.detail || evicted || reply.finished!==finished || nextPageFinished!==pageFinished || !reply.total))
+            setValue({generation,view:{owner,bounds:reply.bounds,items:catalogueItems,pages,materialDisplay:display,images:new Map(images),finished:reply.finished&&items.length===reply.total,pageFinished:nextPageFinished,cacheHit:reply.cacheHit,rendered:reply.rendered}})
           finished=reply.finished
-          if(reply.finished&&!reply.indexing&&!reply.moreDetails&&!reply.detailPending&&!reply.detail&&items.length===reply.total){
+          pageFinished=nextPageFinished
+          if((reply.finished||nextPageFinished&&!reply.moreImages)&&!reply.indexing&&!reply.moreDetails&&!reply.detailPending&&!reply.detail&&items.length===reply.total){
             delay=undefined
             return
           }
@@ -118,25 +122,103 @@ export function useSourceOpening(bridge:LargeDocumentBridge, generation:number|u
     focus:(pageId?:string,material?:number,opening=false)=>{if(priority.current.material!==material)focusedAt.current=opening?performance.now():-Infinity;priority.current={pageId,material};wake.current()}}
 }
 
+const MAX_BASE_THUMB_SIDE = 384
+const MAX_MATERIAL_DETAIL_ROOTS = 32
+const MIN_DETAIL_DEVICE_SIDE = 24
+const FALLBACK_OVERSIZED_PAGE_ROOTS = 16
+
+/** Mirrors the backend opening catalogue budget (`opening::catalogue_side`) so
+ * refinement decisions stay stable while thumbnails decode and never regress
+ * when a sharper intermediate detail thumbnail arrives. */
+export function catalogueBaseSide(items: readonly SourceCanvasItem[]) {
+  if (!items.length) return MAX_BASE_THUMB_SIDE
+  let low = 1, high = MAX_BASE_THUMB_SIDE
+  while (low < high) {
+    const side = Math.ceil((low + high) / 2)
+    let pixels = 0
+    for (const item of items) {
+      const w = Math.max(1, item.source.width), h = Math.max(1, item.source.height)
+      const scale = Math.min(1, side / Math.max(w, h))
+      pixels += Math.ceil(w * scale) * Math.ceil(h * scale)
+    }
+    if (pixels <= 2_097_152) low = side
+    else high = side - 1
+  }
+  return low
+}
+
 /** Each image was rendered from this source root. Both this layer and the
  * precise native surface use the same packed world bounds and editor camera. */
 export function visibleMaterialDetail(source: OpeningView, view: CanvasCamera, width:number, height:number, dpr:number,
   pageId?:string, focused?:number) {
-  const visible:{index:number;area:number;missing:boolean}[]=[]
-  let pageFits=true
+  const visible:{index:number;area:number;screenSide:number}[]=[]
   for (let i=0;i<source.items.length;i++){
     const item=source.items[i];if(pageId&&item.pageId!==pageId)continue
     const b=item.placed,x=b.x*view.zoom+view.x,y=b.y*view.zoom+view.y,w=b.width*view.zoom,h=b.height*view.zoom
-    if(x<0||y<0||x+w>width||y+h>height)pageFits=false
     const dx=Math.min(width,x+w)-Math.max(0,x),dy=Math.min(height,y+h)-Math.max(0,y)
     if(dx<=0||dy<=0)continue
     if(i===focused) return [i]
-    // Small catalogue images already represent materials at overview scale.
-    // Request a precision scene only for appreciable on-screen artwork.
-    const missing=source.finished&&!source.images.has(i)
-    if(missing || Math.max(w,h)*dpr>256 && dx*dy>=width*height/64)visible.push({index:i,area:dx*dy,missing})
+    visible.push({index:i,area:dx*dy,screenSide:Math.max(w,h)*dpr})
   }
-  return visible.filter(v=>focused!==undefined||!pageFits||v.missing).sort((a,b)=>b.area-a.area).slice(0,16).map(v=>v.index).sort((a,b)=>a-b)
+  // Small viewports can refine all visible boards without ranking thumbnails.
+  if(visible.length<=MAX_MATERIAL_DETAIL_ROOTS)return visible.map(v=>v.index)
+
+  const baseSide = catalogueBaseSide(source.items)
+  const screenScale = view.zoom * dpr
+  const ranked=visible.map(({index,area,screenSide})=>{
+    const b=source.items[index].placed
+    const src=source.images.get(index)
+    const missing=(source.finished||!!source.pageFinished)&&!src
+    const actualThumb=thumbnailScale(src,b)
+    const expectedBase=Math.min(1,baseSide/Math.max(1,b.width,b.height))
+    // Non-PNG stubs return undefined; real PNG thumbnails are capped by their
+    // base catalogue density so an intermediate 768px detail image never drops
+    // native WebGPU refinement back to a thumbnail.
+    const baseScale=actualThumb!==undefined&&actualThumb>0?Math.min(actualThumb,expectedBase):expectedBase
+    const blurRatio=screenScale/Math.max(1e-6,baseScale)
+    const undersampled=blurRatio>1.05&&screenSide>=MIN_DETAIL_DEVICE_SIDE
+    const priority=(missing?1e12:0)+(undersampled?area*blurRatio:area)
+    return {index,missing,undersampled,priority}
+  })
+  // On dense pages (>32 visible boards), refine missing and under-sampled
+  // boards first (ranked by blur ratio * screen area), capping at 32 so
+  // conversion stays bounded and responsive.
+  const needed=ranked.filter(v=>v.missing||v.undersampled)
+  const pool=needed.length?needed:ranked
+  const limit=needed.length?MAX_MATERIAL_DETAIL_ROOTS:FALLBACK_OVERSIZED_PAGE_ROOTS
+  return pool.sort((a,b)=>b.priority-a.priority||a.index-b.index).slice(0,limit).map(v=>v.index).sort((a,b)=>a-b)
+}
+
+/** Honest clarity check for hybrid native + thumbnail views: returns true only
+ * when every visible board on the active page is either natively refined or
+ * backed by a decoded thumbnail whose pixel density already meets screen DPR. */
+export function viewportMaterialsMeetScreenDensity(
+  source: OpeningView,
+  view: CanvasCamera,
+  width: number,
+  height: number,
+  dpr: number,
+  pageId: string | undefined,
+  nativeKeys: ReadonlySet<string> | undefined,
+  catalogue: readonly SourceCanvasItem[],
+) {
+  if (!(width > 0) || !(height > 0) || !(view.zoom > 0) || !(dpr > 0)) return false
+  const screenScale = view.zoom * dpr
+  let anyVisible = false
+  for (let i = 0; i < source.items.length; i++) {
+    const item = source.items[i]
+    if (pageId && item.pageId !== pageId) continue
+    const b = item.placed
+    const x = b.x * view.zoom + view.x, y = b.y * view.zoom + view.y
+    const w = b.width * view.zoom, h = b.height * view.zoom
+    if (x >= width || y >= height || x + w <= 0 || y + h <= 0) continue
+    anyVisible = true
+    const key = catalogue[i]?.key ?? item.key
+    if (nativeKeys?.has(key)) continue
+    const thumb = thumbnailScale(source.images.get(i), b)
+    if (thumb === undefined || thumb < screenScale * 0.999) return false
+  }
+  return anyVisible
 }
 export type SourceThumbnailCoverage=RefObject<((view:CanvasCamera,width:number,height:number,requirement?:'all'|'any',maximumScale?:number)=>boolean)|undefined>
 const Thumbnail=memo(function Thumbnail({item,index,src,loaded,onImageReady}:{item:SourceCanvasItem;index:number;src:string;loaded:Map<number,string>;onImageReady?:()=>void}){
@@ -209,20 +291,28 @@ export function SourceOpeningSurface({source,view,width,height,pageId,focused,on
       onViewport?.({x:-view.x/view.zoom,y:-view.y/view.zoom,width:width/view.zoom,height:height/view.zoom},view.zoom*(window.devicePixelRatio||1))
       onDetail(visibleMaterialDetail(source,view,width,height,window.devicePixelRatio||1,pageId,focused))
     },SOURCE_DETAIL_SAMPLE_MS)
-  },[source.owner.documentId,source.owner.sessionEpoch,source.items,view.x,view.y,view.zoom,width,height,pageId,focused,onDetail,onViewport,source.finished])
+  },[source.owner.documentId,source.owner.sessionEpoch,source.items,view.x,view.y,view.zoom,width,height,pageId,focused,onDetail,onViewport,source.finished,source.pageFinished])
   const panRef=useRef(view)
   const panned=panRef.current.zoom===view.zoom&&(panRef.current.x!==view.x||panRef.current.y!==view.y)
   panRef.current=view
   let cover=0
-  for(const item of source.items){
+  for(const {item} of rows){
     const b=item.placed,x=b.x*view.zoom+view.x,y=b.y*view.zoom+view.y,w=b.width*view.zoom,h=b.height*view.zoom
     const l=Math.max(0,x),t=Math.max(0,y),r=Math.min(width,x+w),bo=Math.min(height,y+h)
     if(r>l&&bo>t)cover+=(r-l)*(bo-t)
   }
-  // Above the native canvas while the artboard is a small island. Otherwise
-  // the native bitmap's page fill (#f5f5f5) is the top layer and the pan
-  // strip never shows this field.
-  const aboveNative=width>0&&height>0&&cover<width*height*0.8
+  let nativeL=Infinity,nativeT=Infinity,nativeR=-Infinity,nativeB=-Infinity
+  for(const b of nativeRegions){
+    const l=Math.max(0,b.x*view.zoom+view.x),t=Math.max(0,b.y*view.zoom+view.y)
+    const r=Math.min(width,(b.x+b.width)*view.zoom+view.x),bo=Math.min(height,(b.y+b.height)*view.zoom+view.y)
+    if(r>l&&bo>t){nativeL=Math.min(nativeL,l);nativeT=Math.min(nativeT,t);nativeR=Math.max(nativeR,r);nativeB=Math.max(nativeB,bo)}
+  }
+  const nativeUnclipped=nativeRegions.length>0&&(!(nativeR>nativeL)||!(nativeB>nativeT)||(nativeR-nativeL)*(nativeB-nativeT)<width*height*0.8)
+  // Above the native canvas while the artboard is a small island or while the
+  // native surface is unclipped for a partial subset of visible boards.
+  // Otherwise the native bitmap's page fill (#f5f5f5) is the top layer and the
+  // pan strip never shows this field.
+  const aboveNative=width>0&&height>0&&(cover<width*height*0.8||nativeUnclipped)
   const patternId=useMemo(()=>`pasteboard-${source.owner.documentId}-${source.owner.sessionEpoch}`,[source.owner.documentId,source.owner.sessionEpoch])
   const maskId=patternId+'-native'
   return <svg className="source-opening-surface" aria-label="源文件素材预览" data-material-count={source.items.length}
@@ -270,7 +360,7 @@ export function sourcePageClip(boxes:readonly SourceCanvasBox[]|undefined,view:C
   // #f5f5f5 strip no matter what the coarse tile painted.
   if(!(unionR>unionL)||!(unionB>unionT))return scopeOnly?'inset(100%)':undefined
   if(!scopeOnly&&(unionR-unionL)*(unionB-unionT)<width*height*0.8)return undefined
-  if(unionL===0&&unionT===0&&unionR===width&&unionB===height&&(!scopeOnly||boxes.length===1))return undefined
+  if(unionL===0&&unionT===0&&unionR===width&&unionB===height&&boxes.length===1)return undefined
   if(boxes.length===1)return `inset(${unionT}px ${width-unionR}px ${height-unionB}px ${unionL}px)`
   return rects.length?`path("${rects.join(' ')}")`:undefined
 }
