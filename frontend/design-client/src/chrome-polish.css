@@ -623,6 +623,7 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
 .prototype-flow-actions button { display: inline-flex; align-items: center; gap: 4px; }
 .prototype-wire-layer { position: absolute; inset: 0; z-index: 5; pointer-events: none; }
 .prototype-wire-preview { position:absolute; inset:0; width:100%; height:100%; fill:none; stroke:var(--workspace-accent); stroke-width:2px; }
+.prototype-wire-preview polygon { fill: var(--workspace-accent); stroke: none; }
 .prototype-wire-preview rect { stroke-dasharray:4 3; }
 .prototype-wire-handle, .prototype-wire-choice { position:absolute; pointer-events:auto; }
 .prototype-wire-handle {
@@ -1286,6 +1287,58 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
 }
 .overlay-backdrop-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 @media (max-width: 600px) { .prototype-inline { inset-inline-end: 12px; } }
+.prototype-presentation {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: #1c1c1f;
+  display: flex;
+}
+.prototype-presentation .prototype-player {
+  width: 100%;
+  max-width: none;
+  max-height: none;
+  height: 100%;
+  margin: 0;
+  border-radius: 0;
+  display: flex;
+  flex-direction: column;
+  background: #2a2a2e;
+  color: #f4f4f5;
+  box-shadow: none;
+}
+.prototype-presentation-body { display: flex; flex: 1; min-height: 0; }
+.prototype-flow-sidebar {
+  width: 220px;
+  flex: none;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  background: #232326;
+  border-inline-end: 1px solid #3a3a40;
+}
+.prototype-flow-sidebar button {
+  justify-content: flex-start;
+  text-align: start;
+  color: inherit;
+  background: transparent;
+  border: 1px solid transparent;
+}
+.prototype-flow-sidebar button[aria-pressed="true"] { border-color: #0d99ff; background: #0d99ff22; }
+.prototype-stage { flex: 1; min-width: 0; display: grid; place-items: center; padding: 28px; }
+.prototype-device-frame {
+  background: #111114;
+  border-radius: 28px;
+  padding: 16px 12px 22px;
+  box-shadow: 0 24px 70px #000a, inset 0 0 0 2px #3c3c44;
+}
+.prototype-device-frame [data-testid="prototype-scroll"] { border-radius: 14px; background: #fff; }
+.prototype-player[data-hotspot-hints="true"] .prototype-hotspot {
+  background: rgba(13, 153, 255, 0.16);
+  box-shadow: inset 0 0 0 1.5px #0d99ff;
+}
 .prototype-flow-badge {
   position: absolute;
   pointer-events: auto;
