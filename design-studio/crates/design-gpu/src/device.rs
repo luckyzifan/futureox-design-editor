@@ -3029,55 +3029,41 @@ mod tests {
         assert!(!env_switch("FUTUREOX_NO_SUCH_DIAGNOSTIC_SWITCH"));
     }
 
-    /// Real-GPU contrast for `FUTUREOX_PIPELINED_READBACK`: the same scene is
-    /// read back through the serial and the pipelined band reader on one
-    /// device, and the emitted bytes must match exactly. The second size is
-    /// 4 px wide, whose rows pad to 256 bytes, so the 32 MiB staging budget
-    /// holds 131072 rows and the frame needs two bands.
-    ///
-    /// Honest scope: ignored, and never completed on the local Windows host,
-    /// whose FXC pipeline cannot produce a frame.
+    /// Compare the two readers using a real, explicitly initialized texture.
+    /// Aligned rows in the second case exceed the 32 MiB single-band limit.
     #[tokio::test]
-    #[ignore = "requires a real GPU adapter; the local FXC-only host cannot produce frames"]
+    #[ignore = "requires a real GPU adapter"]
     async fn pipelined_readback_is_byte_identical_to_serial() {
-        let document = serde_json::json!({
-            "schemaVersion": 1,
-            "id": "d",
-            "name": "pipelined readback",
-            "pages": [{ "id": "p", "name": "p", "children": ["a"], "background": "#ffffff" }],
-            "nodes": {
-                "a": {
-                    "id": "a",
-                    "kind": "rectangle",
-                    "transform": [1, 0, 0, 1, 1.5, 2.5],
-                    "width": 2.5,
-                    "height": 3.25,
-                    "fills": [{ "kind": "solid", "color": "#336699aa" }]
-                }
-            }
-        })
-        .to_string();
         let mut gpu = NativeGpu::new(wgpu::Backends::PRIMARY).await.unwrap();
-        for (width, height) in [(97u32, 73u32), (4, 131_073)] {
-            let options: futureox_design_kernel::RenderOptions =
-                serde_json::from_value(serde_json::json!({
-                    "pageId": "p",
-                    "width": width,
-                    "height": height,
-                    "transparent": true,
-                    "rasterProfile": "figma",
-                    "view": { "x": 0, "y": 0, "zoom": 1 }
-                }))
-                .unwrap();
-            let mut engine = futureox_design_kernel::Engine::new();
-            engine.load_document(&document).unwrap();
-            let scene = engine.compile_gpu(&options).unwrap();
-            gpu.pipelined_readback = false;
-            let serial = gpu.render(&scene).unwrap().rgba;
-            gpu.pipelined_readback = true;
-            let pipelined = gpu.render(&scene).unwrap().rgba;
-            assert_eq!(serial.len(), pipelined.len());
-            assert!(serial == pipelined, "{width}x{height} serial/pipelined differ");
+        for (width, height, multi_band) in [(97u32, 73u32, false), (2049, 4094, true)] {
+            let rect = Rect::new(0, 0, width, height);
+            let stride = width * 4;
+            let source: Vec<u8> = (0..stride * height).map(|index| (index % 251) as u8).collect();
+            let padded = stride.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+                * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            assert_eq!(u64::from(padded) * u64::from(height) > MAX_READBACK_STAGING_BYTES, multi_band);
+            for pipelined in [false, true] {
+                gpu.pipelined_readback = pipelined;
+                let mut frame = Frame::new(&mut gpu, &[], None, false, false);
+                let surface = frame.acquire(rect).unwrap();
+                frame.gpu.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &frame.textures[surface.id].texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &source,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(stride),
+                        rows_per_image: Some(height),
+                    },
+                    wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                );
+                let actual = frame.read_surface_rect(surface, rect).unwrap();
+                assert!(actual == source, "{width}x{height} byte mismatch (pipelined={pipelined})");
+            }
         }
     }
 
