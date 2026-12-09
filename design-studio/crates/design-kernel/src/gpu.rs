@@ -3823,19 +3823,15 @@ impl Engine {
         let unmanaged_foreground = (analytic_regions && (0.25..32.).contains(&options.view.zoom) || source_filter_fields)
             && !compatible && doc.color_management.is_none()
             && options.pixel_preview.is_none() && options.animation.is_none() && !properties.has_zoom;
+        // Pose-leaf packets splice into the retained full capture. Keep the
+        // capture extent on the same lattice, including sibling effect halos.
         if has_region && !regional_foreground && (doc.color_management.is_some() || unmanaged_foreground)
             && metadata.noise_guard.is_none()
         {
-            if let Some((leaf_id, _)) = &early_pose_leaf_chain {
-                regional_foreground = foreground_region_supported(doc, leaf_id, viewport, &prepared, crate::fidelity::coherent_samples(doc, options),
+            regional_foreground = page.children.iter().all(|id|
+                foreground_region_supported(doc, id, viewport, &prepared, crate::fidelity::coherent_samples(doc, options),
                     options.raster_profile==crate::fidelity::RasterProfile::FigmaSubpixel || unmanaged_foreground,
-                    gaussian_regions,source_filter_fields,false);
-            } else {
-                regional_foreground = page.children.iter().all(|id|
-                    foreground_region_supported(doc, id, viewport, &prepared, crate::fidelity::coherent_samples(doc, options),
-                        options.raster_profile==crate::fidelity::RasterProfile::FigmaSubpixel || unmanaged_foreground,
-                        gaussian_regions,source_filter_fields,false));
-            }
+                    gaussian_regions,source_filter_fields,false));
         }
         let backdrop_chain = metadata.backdrop_chain;
         let extent = {
@@ -3920,18 +3916,6 @@ impl Engine {
                 && backdrop_chain;
             if regional_foreground {
                 viewport.expand(2)
-            } else if let Some((leaf_id, _)) = &early_pose_leaf_chain {
-                let leaf_halo = required_halo(
-                    doc,
-                    leaf_id,
-                    viewport,
-                    &prepared,
-                    padding,
-                    analytic_managed,
-                    true,
-                    backdrop_chain,
-                );
-                viewport.expand(leaf_halo)
             } else {
                 // Every root is an independent subtree, and this bound is a
                 // pure maximum over them: evaluating the roots on the idle
@@ -5039,7 +5023,8 @@ mod incremental_prepare_tests {
             "pages":[{"id":"p","name":"p","background":"#ffffff","children":["board"]}],
             "nodes":{
                 "board":{"id":"board","kind":"frame","width":160,"height":120,"clip":true,"children":["bg","grp"]},
-                "bg":{"id":"bg","kind":"rectangle","width":160,"height":120,"fills":[{"kind":"solid","color":"#eeeeee"}]},
+                "bg":{"id":"bg","kind":"rectangle","width":160,"height":120,"fills":[{"kind":"solid","color":"#eeeeee"}],
+                    "effects":[{"kind":"blur","radius":12}]},
                 "grp":{"id":"grp","kind":"group","width":100,"height":80,"children":["leaf"]},
                 "leaf":{"id":"leaf","kind":"ellipse","width":32,"height":24,"transform":[1,0,0,1,20.25,14.75],
                     "fills":[{"kind":"solid","color":"#3366cc"}]}
