@@ -2180,8 +2180,13 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
                 }
               }
               causePhase=2;causeBranch=3
+              // A bounded overview vector can use the direct preparation port
+              // for its first native capture, too. The worker still renders
+              // the same packet on the exact canvas lattice.
               const firstMovedCapture = import.meta.env.VITE_DESIGN_COLD_FIRST_MOVED_CAPTURE !== '0' &&
-                coldInnerShadow && nativeDensity && !!captureViewport && input.sequence > 0 && !resident.held
+                nativeDensity && !!captureViewport && input.sequence > 0 && !resident.held &&
+                (coldInnerShadow || reduced && boundedAnalyticLeaf && !!viewport && this.usesCanonicalOpticalRelease(resident) &&
+                  this.settledViewportMatches(resident.plan.document, viewport.view))
               const options: KernelOptions = { pageId: resident.plan.pageId, width, height,
                 view:captureCamera,transparent:false,grid:false,...(bitmapViewport||exactInnerShadowGesture(resident)||boundedAnalyticLeaf?{checkerboard:false}:{}),
                 ...(captureViewport?{captureViewport}:{}),
