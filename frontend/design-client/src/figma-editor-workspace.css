@@ -603,6 +603,31 @@
 .canvas-context-menu[data-ui-mode="figma"] kbd { color: #b3b3b3; }
 .canvas-context-submenu { z-index: 901; }
 
+.page-menu[data-ui-mode="figma"] {
+  --context-menu-surface: #1e1e1e;
+  --context-menu-text: #ffffff;
+  --context-menu-highlight: #0d99ff;
+  background: #1e1e1e;
+  color: #ffffff;
+  border-color: #383838;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px #00000066, 0 2px 6px #00000040;
+}
+.page-menu[data-ui-mode="figma"] button {
+  color: #ffffff;
+  background: transparent;
+}
+.page-menu[data-ui-mode="figma"] button:hover:not(:disabled),
+.page-menu[data-ui-mode="figma"] button:focus-visible {
+  background: #0d99ff;
+  color: #ffffff;
+  outline: none;
+}
+.page-menu[data-ui-mode="figma"] button:disabled {
+  color: #ffffff59;
+  opacity: 1;
+}
+
 .editor-shell[data-ui-mode="figma"] .paint-color-row[data-inline-solid] {
   display: grid;
   grid-template-columns: auto minmax(54px, 1fr) 48px;

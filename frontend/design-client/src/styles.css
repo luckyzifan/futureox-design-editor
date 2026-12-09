@@ -814,6 +814,10 @@ main {
   font-weight: 600;
   padding: 0 0 14px;
 }
+.field-grid > .labeled-select {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
 .labeled-select {
   display: flex;
   align-items: center;
@@ -822,10 +826,14 @@ main {
   color: #9598a5;
   justify-content: space-between;
   margin-top: 9px;
+  white-space: nowrap;
 }
 .labeled-select select {
   font-size: 10px;
-  width: 125px;
+  flex: 1 1 auto;
+  min-width: 96px;
+  max-width: 156px;
+  width: auto;
 }
 .check-row {
   display: flex;
@@ -1228,8 +1236,11 @@ footer button {
 }
 .file-menu kbd {
   margin-left: auto;
-  color: #b1acbc;
-  font-size: 10px;
+  color: #8f899c;
+  font-family: inherit;
+  font-size: 11px;
+  font-variant-numeric: slashed-zero;
+  letter-spacing: 0.02em;
 }
 .menu-scrim {
   position: fixed;
@@ -2161,7 +2172,7 @@ footer button {
 .properties-zoom { position: relative; }
 /* The compact readout clears 4.5:1 in the Figma pill and Sketch toolbar. */
 .properties-zoom .canvas-controls { position: static; display: flex; height: 30px; padding: 0; background: transparent; box-shadow: none; border: 0; border-radius: 0; font-size: 12px; color: #5d6673; }
-.compact-controls > .view-menu > summary { min-width: 58px; padding: 6px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; list-style: none; cursor: pointer; color: #5d6673; }
+.compact-controls > .view-menu > summary { min-width: 66px; padding: 6px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; list-style: none; cursor: pointer; color: #5d6673; }
 .compact-controls > .view-menu > summary::-webkit-details-marker { display: none; }
 .compact-controls > .view-menu > summary::after { content: '⌄'; margin-left: 6px; }
 .editor-shell .view-menu-body { top: calc(100% + 6px); bottom: auto; right: 0; width: 230px; max-height: min(560px, calc(100dvh - 120px)); overflow: auto; background: var(--workspace-panel); color: var(--workspace-text); border-color: var(--workspace-border); border-radius: 9px; z-index: 60; }
@@ -2689,6 +2700,14 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 }
 .editor-shell[data-source-document="true"] .adaptive-layers-shell>.layers-panel { flex:1; min-height:0; }
 
+.source-pages-section { flex:none; border-bottom:1px solid var(--workspace-border); padding-bottom:6px; }
+.source-page-list { display:flex; flex-direction:column; gap:1px; max-height:112px; overflow:auto; padding:2px 8px 0; }
+.source-page-item { display:flex; align-items:center; gap:8px; height:28px; padding:0 8px; border-radius:5px; text-align:left; font-size:12px; color:var(--workspace-text); }
+.source-page-item:hover { background:var(--workspace-hover); }
+.source-page-item[aria-current="page"] { background:var(--workspace-selected); color:var(--workspace-accent); font-weight:500; }
+.source-page-item-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.source-page-item small { flex:none; font-size:10px; color:var(--workspace-muted); font-variant-numeric:tabular-nums; }
+.source-page-item[aria-current="page"] small { color:inherit; opacity:0.8; }
 .source-page-picker{display:flex;align-items:center;gap:8px;padding:5px 12px;color:var(--muted);font-size:12px}
 .source-page-picker select{min-width:0;flex:1;font:inherit;color:inherit;border:1px solid var(--border);border-radius:5px;background:var(--panel);padding:4px}
 /* Desk width is the restored Electron window (minimum 1000, compact overlay at 900).

@@ -137,13 +137,15 @@ function aliasesForFamily(key: string): string[] {
   return [...new Set([hit.family, ...hit.aliases].filter((item) => normalizeFamilyKey(item) !== key))]
 }
 
+const EN_COLLATOR = new Intl.Collator('en')
+
 function sortStyles(styles: UnifiedFontStyleOption[]): UnifiedFontStyleOption[] {
   return [...styles].sort((a, b) => {
     if (a.weight !== b.weight) return a.weight - b.weight
     if (a.italic !== b.italic) return Number(a.italic) - Number(b.italic)
     const sourceRank = (s: UnifiedFontStyleOption['source']) => (s === 'document' ? 0 : s === 'builtin' ? 1 : 2)
     if (sourceRank(a.source) !== sourceRank(b.source)) return sourceRank(a.source) - sourceRank(b.source)
-    return a.label.localeCompare(b.label)
+    return EN_COLLATOR.compare(a.label, b.label)
   })
 }
 
@@ -187,9 +189,20 @@ export function buildUnifiedFontFamilies(params: {
 
   const ensureGroup = (familyName: string): UnifiedFontFamily => {
     const trimmed = familyName.trim()
-    const exact = catalogFamilyForKey(normalizeFamilyKey(trimmed))
-    const canonical = exact ? exact.family : trimmed
-    const key = normalizeFamilyKey(canonical)
+    const rawKey = normalizeFamilyKey(trimmed)
+    const exactCatalog = catalogFamilyForKey(rawKey)
+    let canonical: string
+    let key: string
+    if (exactCatalog) {
+      canonical = exactCatalog.family
+      key = normalizeFamilyKey(canonical)
+    } else {
+      const existing = map.get(rawKey)
+      if (existing) return existing
+      const catalog = catalogEntryFor(trimmed)
+      canonical = catalog && !catalog.style ? catalog.entry.family : trimmed
+      key = canonical === trimmed ? rawKey : normalizeFamilyKey(canonical)
+    }
     let group = map.get(key)
     if (!group) {
       group = {
@@ -402,7 +415,7 @@ export function buildUnifiedFontFamilies(params: {
     if (rank(a) !== rank(b)) return rank(a) - rank(b)
     if (a.key === 'notosanssc') return -1
     if (b.key === 'notosanssc') return 1
-    return a.family.localeCompare(b.family, 'en')
+    return EN_COLLATOR.compare(a.family, b.family)
   })
   unifiedFamiliesMemo = {
     docFonts: params.docFonts,
@@ -532,37 +545,30 @@ const BUNDLED_PREVIEW_BY_FAMILY: ReadonlyMap<string, string> = (() => {
 })()
 
 const MAX_CONCURRENT_BUNDLED_PREVIEWS = 4
-const pendingBundledPreviews: Array<{ family: string; url: string }> = []
-let activeBundledPreviews = 0
+const bundledPreviewQueue: Array<{ family: string; url: string }> = []
+let bundledPreviewInFlight = 0
 
-function pumpBundledPreviews(): void {
-  while (activeBundledPreviews < MAX_CONCURRENT_BUNDLED_PREVIEWS && pendingBundledPreviews.length > 0) {
-    const next = pendingBundledPreviews.shift()!
-    if (!canRegisterBrowserFontFaces()) {
-      pendingBundledPreviews.length = 0
-      return
-    }
-    activeBundledPreviews++
+function pumpBundledPreviewQueue(): void {
+  while (bundledPreviewInFlight < MAX_CONCURRENT_BUNDLED_PREVIEWS && bundledPreviewQueue.length > 0) {
+    const next = bundledPreviewQueue.shift()!
+    bundledPreviewInFlight++
     try {
       const face = new FontFace(next.family, `url("${next.url}")`)
-      void face
-        .load()
-        .then((loaded) => {
-          document.fonts.add(loaded)
-        })
+      void face.load()
+        .then((loaded) => document.fonts.add(loaded))
         .catch(() => {})
         .finally(() => {
-          activeBundledPreviews--
-          pumpBundledPreviews()
+          bundledPreviewInFlight = Math.max(0, bundledPreviewInFlight - 1)
+          pumpBundledPreviewQueue()
         })
     } catch {
-      activeBundledPreviews--
+      bundledPreviewInFlight = Math.max(0, bundledPreviewInFlight - 1)
     }
   }
 }
 
 /** Lazily register CSS preview FontFaces only for currently visible bundled families
- * when the font picker popover is opened, with bounded concurrency. */
+ * when the font picker popover is opened. Avoids eager multi-MB font downloads on text selection. */
 export function ensureBundledFamilyPreviews(families: readonly Pick<UnifiedFontFamily, 'family'>[]): void {
   if (!canRegisterBrowserFontFaces()) return
   for (const item of families) {
@@ -570,9 +576,9 @@ export function ensureBundledFamilyPreviews(families: readonly Pick<UnifiedFontF
     const url = BUNDLED_PREVIEW_BY_FAMILY.get(item.family)
     if (!url) continue
     registeredBundledPreviewFamilies.add(item.family)
-    pendingBundledPreviews.push({ family: item.family, url })
+    bundledPreviewQueue.push({ family: item.family, url })
   }
-  pumpBundledPreviews()
+  pumpBundledPreviewQueue()
 }
 
 export function ensureLiveFontPreviews(

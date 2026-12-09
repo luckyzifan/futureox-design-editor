@@ -190,6 +190,7 @@ import {
 } from './pen-geometry'
 import { ERASER_SCREEN_PX } from './vector-eraser'
 import { dragThresholdPassed, selectedGroupDragIntent, selectedChildDragIntent, selectedOwnedDragIntent, selectionPointerDown, frameTitleHit } from './canvas-pointer-intent'
+import { isInnerShadowFill } from './kernel/interaction-patch-transforms'
 import { moveCanvasFeedback, concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 import { mountGestureFollow, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, type GestureFollowLayer } from './gesture-follow'
 import { groupDragDeviceOffset, groupDragFits, groupDragPreviewPlan, isGroupDragLayer, mountGroupDragPreview, type GroupDragPreviewPlan } from './group-drag-preview'
@@ -1208,6 +1209,21 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         const visual = gestureVisualMatrix(active, event, at, screen)
         if (visual) placeGroupDrag(active, visual.matrix, screen)
       } catch { /* Follow is a preview. The gesture itself still runs below. */ }
+    }
+    // Start the first native capture as soon as this move passes the drag
+    // threshold. It can run while the browser waits to paint the next frame.
+    // Later inputs still share the bounded frame queue.
+    if (active?.kind === 'move' && !active.moved && !event.altKey && active.ids.length === 1 &&
+        residentWebgpuEditSync && !presented.preview && state.doc.rasterProfile === 'analytic') {
+      const selected = editor.state.doc.nodes[active.ids[0]]
+      const overviewVector = active.view.zoom < 1 && selected?.kind === 'vector' &&
+        !selected.mask && !selected.children.length && !selected.effects.some(effect => effect.visible)
+      if ((overviewVector || active.view.zoom >= 2 && isInnerShadowFill(selected)) &&
+          dragThresholdPassed(active.screen, screenPoint(event), false)) {
+        cancelQueuedMove()
+        moveCallback.current(event)
+        return
+      }
     }
     const session = editor.sessionGeneration, page = editor.state.page
     queuedMove.current = { event, at: performance.now() }
@@ -5023,9 +5039,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   hoverProbe.current = {
     zoom,
     worldFromClient: (x, y) => {
-      const bounds = host.current?.getBoundingClientRect()
-      if (!bounds) return null
-      return screenToWorld(displayViewRef.current, { x: x - bounds.left, y: y - bounds.top })
+      if (!host.current) return null
+      return screenToWorld(displayViewRef.current, screenPoint({ clientX: x, clientY: y }))
     },
     hit: point => displayedHit(point, true),
     node: id => editor.state.doc.nodes[id],

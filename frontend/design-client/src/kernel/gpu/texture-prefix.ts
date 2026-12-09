@@ -119,9 +119,27 @@ export class TexturePrefix {
     }
   }
   private async initialize(code: string) {
+    const module = this.device.createShaderModule({ code })
+    const errors = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error')
+    if (errors.length) throw new Error(errors.map((m) => `${m.lineNum}:${m.message}`).join('\n'))
+    const layout = this.device.createPipelineLayout({
+      bindGroupLayouts: [this.sourceLayout, this.scratchLayout],
+    })
+    const rgbEnabled = import.meta.env.VITE_DESIGN_PREFIX_RGB_RESOLVE !== '0'
     const computeAlphaEnabled =
-      import.meta.env.VITE_DESIGN_PREFIX_COMPUTE_ALPHA !== '0' && typeof GPUTextureUsage !== 'undefined'
-    const alphaSuffix = `
+      import.meta.env.VITE_DESIGN_PREFIX_COMPUTE_ALPHA === '1' && typeof GPUTextureUsage !== 'undefined'
+    const compileAlpha = computeAlphaEnabled
+      ? (async () => {
+          try {
+            const storageTargetLayout = this.device.createBindGroupLayout({
+              entries: [{
+                binding: 0,
+                visibility: GPUShaderStage.COMPUTE,
+                storageTexture: { access: 'write-only', format: 'rgba32float', viewDimension: '2d' },
+              }],
+            })
+            const alphaModule = this.device.createShaderModule({
+              code: `${code}
 @group(2) @binding(0) var prefixTargetOut:texture_storage_2d<rgba32float,write>;
 @compute @workgroup_size(64) fn prefixResolveAlpha(@builtin(global_invocation_id) id:vec3<u32>){
  let outputLength=u32(u(50u).y);let count=u32(u(48u).z);
@@ -137,52 +155,28 @@ export class TexturePrefix {
   outAlpha=exactFilterChannel(p,direction,3u);
  }
  textureStore(prefixTargetOut,vec2<i32>(pixel),vec4<f32>(0.0,0.0,0.0,outAlpha));
-}`
-    let module: GPUShaderModule | undefined
-    let storageTargetLayout: GPUBindGroupLayout | undefined
-    let alphaLayout: GPUPipelineLayout | undefined
-    if (computeAlphaEnabled) {
-      try {
-        const candidateModule = this.device.createShaderModule({ code: `${code}${alphaSuffix}` })
-        const candidateErrors = (await candidateModule.getCompilationInfo()).messages.filter((m) => m.type === 'error')
-        if (!candidateErrors.length) {
-          storageTargetLayout = this.device.createBindGroupLayout({
-            entries: [{
-              binding: 0,
-              visibility: GPUShaderStage.COMPUTE,
-              storageTexture: { access: 'write-only', format: 'rgba32float', viewDimension: '2d' },
-            }],
-          })
-          alphaLayout = this.device.createPipelineLayout({
-            bindGroupLayouts: [this.sourceLayout, this.scratchLayout, storageTargetLayout],
-          })
-          module = candidateModule
-        }
-      } catch {
-        // Fall back to the base module without write-only rgba32float storage.
-      }
-    }
-    if (!module) {
-      module = this.device.createShaderModule({ code })
-      const errors = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error')
-      if (errors.length) throw new Error(errors.map((m) => `${m.lineNum}:${m.message}`).join('\n'))
-    }
-    const layout = this.device.createPipelineLayout({
-      bindGroupLayouts: [this.sourceLayout, this.scratchLayout],
-    })
-    const rgbEnabled = import.meta.env.VITE_DESIGN_PREFIX_RGB_RESOLVE !== '0'
-    const alphaPromise = alphaLayout
-      ? this.device
-          .createComputePipelineAsync({
-            layout: alphaLayout,
-            compute: { module, entryPoint: 'prefixResolveAlpha' },
-          })
-          .catch(() => undefined)
+}`,
+            })
+            const alphaErrors = (await alphaModule.getCompilationInfo()).messages.filter((m) => m.type === 'error')
+            if (alphaErrors.length) return undefined
+            const alphaLayout = this.device.createPipelineLayout({
+              bindGroupLayouts: [this.sourceLayout, this.scratchLayout, storageTargetLayout],
+            })
+            const resolveAlpha = await this.device.createComputePipelineAsync({
+              layout: alphaLayout,
+              compute: { module: alphaModule, entryPoint: 'prefixResolveAlpha' },
+            })
+            return { resolveAlpha, storageTargetLayout }
+          } catch {
+            // Fall back to render-pass resolve if the host mock or adapter declines write-only rgba32float storage.
+            return undefined
+          }
+        })()
       : Promise.resolve(undefined)
-    const [scan, solve, resolveAlpha, ...rest] = await Promise.all([
+    const [alphaCompiled, scan, solve, ...rest] = await Promise.all([
+      compileAlpha,
       this.device.createComputePipelineAsync({ layout, compute: { module, entryPoint: 'prefixScan' } }),
       this.device.createComputePipelineAsync({ layout, compute: { module, entryPoint: 'prefixSolve' } }),
-      alphaPromise,
       ...[0, 1, 2, 3].map((channel) =>
         this.device.createRenderPipelineAsync({
           layout,
@@ -215,9 +209,9 @@ export class TexturePrefix {
       this.solveRgb = rest[4] as GPUComputePipeline
       this.resolveRgb = rest[5] as GPURenderPipeline
     }
-    if (resolveAlpha && storageTargetLayout) {
-      this.resolveAlpha = resolveAlpha as GPUComputePipeline
-      this.storageTargetLayout = storageTargetLayout
+    if (alphaCompiled) {
+      this.resolveAlpha = alphaCompiled.resolveAlpha
+      this.storageTargetLayout = alphaCompiled.storageTargetLayout
     }
   }
   resetCounters(encoder: GPUCommandEncoder) {
@@ -421,7 +415,6 @@ export class TexturePrefix {
           resolve.dispatchWorkgroups(Math.ceil(outputLength / 64), count)
           resolve.end()
           drawn = true
-          this.lastRenderPasses++
           this.lastComputePasses += 3
         } else {
           const resolve = encoder.beginRenderPass({

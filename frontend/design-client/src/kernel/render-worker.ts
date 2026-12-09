@@ -2,7 +2,7 @@ import { desktopClippedViewportReuse, sameBoardViewport } from './clipped-board-
 import { settledPoseDamage, type PoseDamage } from './interaction-pose-damage'
 import { admitAction, admitPreparedTile } from './zoom-refine-schedule'
 import { equalValue } from '../document-patch'
-import {regionalGaussianDisplay,regionalGaussianAllocationFailure} from './regional-gaussian-display'
+import {regionalGaussianDisplay,regionalGaussianAllocationFailure,scaleSpaceBlurDisplay,blurBudgetRetryFailure} from './regional-gaussian-display'
 import {MATERIAL_BAND,sourceBandDefersWholePresent} from './source-display-band'
 import { ResidentPoseReuse, samePoseTransforms, newerPoseDisposition, terminalPoseDisposition } from './resident-pose-reuse'
 import { MAX_CANVAS_RASTER_SCALE } from '../canvas-camera'
@@ -596,7 +596,7 @@ type CapturedClippedRelease = {
   slot:number; texture:object; driver:Driver; frame:NonNullable<typeof displayFrame>;
   document:DesignDocument; contract:string; input: ResidentPose['input'];
 }
-type PoseSession={pageId:string;firstInputWithoutCache?:boolean;retainedBoardStandby?:boolean;capturedRelease?:CapturedClippedRelease;phasePixels?:ClippedPhaseReplay;phaseStarted?:boolean;phaseInputClosed?:boolean;phaseAnchorsDisabled?:boolean;phaseCommit?:{ transform: Matrix; texture: object };renderedRoot?:RenderedRootPose;canvasOwner?:object;baseFill?:{x:number;y:number;width:number;height:number};softEffectPreview?: boolean;bitmapPreviewOnly?:boolean;reuse?:ResidentPoseReuse;nativePosePending?:boolean;controller:AbortController;slot:number;document:DesignDocument;baseDocument:DesignDocument;scene:GpuScene;sceneArena?:CurveArenaSlot;poseLeafBaseCurves?:Float32Array<ArrayBuffer>;
+type PoseSession={pageId:string;firstInputWithoutCache?:boolean;retainedBoardStandby?:boolean;capturedRelease?:CapturedClippedRelease;phasePixels?:ClippedPhaseReplay;phaseStarted?:boolean;phaseInputClosed?:boolean;phaseAnchorsDisabled?:boolean;phaseCommit?:{ transform: Matrix; texture: object };renderedRoot?:RenderedRootPose;canvasOwner?:object;baseFill?:{x:number;y:number;width:number;height:number};softEffectPreview?: boolean;bitmapPreviewOnly?:boolean;reuse?:ResidentPoseReuse;nativePosePending?:boolean;controller:AbortController;slot:number;document:DesignDocument;baseDocument:DesignDocument;scene:GpuScene;poseLeafBaseCurves?:Float32Array<ArrayBuffer>;retainedPoseArena?:CurveArenaSlot;
   origins:ReadonlyMap<string,readonly[number,number]>;
   vectorTranslationBasis?: ReturnType<typeof captureTranslationBasis>;
   patch?:TranslationPatchSession;native?:boolean;affine?:boolean;fixedWindow?:boolean;clippedBoard?:boolean;boundedLeaf?:boolean;window:import('./gpu/types').Rect;options:string;terminalOptions?:string;stopped:boolean;input?:ResidentPose['input'] & {owner?:string};bounds?:{x:number;y:number;width:number;height:number};
@@ -1765,15 +1765,23 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
             pose.input=ending.input;pose.terminal=true;pendingPose=undefined
             if(!session.patch&&!document)document=authoredPose()
           }
-          const previousSessionArena = session.sceneArena
           session.scene=next
-          session.sceneArena = poseArena && next.curves instanceof Float32Array && next.curves.buffer === poseArena.buffer.buffer
-            ? poseArena : undefined
           if (session.native && !splicedLeaf && next.curves instanceof Float32Array && next.curves.buffer instanceof ArrayBuffer) {
             const arenaBacked = !!poseArena && next.curves.buffer === poseArena.buffer.buffer
             session.poseLeafBaseCurves = arenaBacked
               ? (next.curves.slice() as Float32Array<ArrayBuffer>)
               : (next.curves as Float32Array<ArrayBuffer>)
+          }
+          if (poseArena && next.curves instanceof Float32Array && next.curves.buffer === poseArena.buffer.buffer) {
+            // Transfer arena ownership to the active scene so the finally block
+            // never recycles a buffer still referenced by session.scene / reuse.
+            const previousArena = session.retainedPoseArena
+            session.retainedPoseArena = poseArena
+            poseArena = undefined
+            if (previousArena && previousArena !== session.retainedPoseArena &&
+                previousArena.buffer.buffer !== session.poseLeafBaseCurves?.buffer) {
+              releasePoseArena(previousArena, advance)
+            }
           }
           session.firstInputWithoutCache = false
 session.bitmapPreviewOnly=!!bitmapRepairScene&&!pose.terminal
@@ -1785,9 +1793,6 @@ if(session.patch)session.patch.accept(next,renderTransforms)
             laneState.deferredInteractionDocument=patchedPose?undefined:document
           }
           laneState.compiledScene={revision:laneState.loadedRevision,options:session.options,scene:next}
-          if (previousSessionArena && previousSessionArena !== session.sceneArena) {
-            releasePoseArena(previousSessionArena, advance)
-          }
           if (supersededByReplay || movedForCoverage) {
             session.reuse=undefined
             if (!supersededByReplay && current()) {
@@ -1852,8 +1857,27 @@ if(session.patch)session.patch.accept(next,renderTransforms)
     }
   },1)
 }
+let workerQuiesced = false
 self.onmessage = (e) => {
   const request = e.data
+  if (request?.command === 'quiesce') {
+    if (workerQuiesced) return
+    workerQuiesced = true
+    previewGenerations.canvas++
+    previewGenerations.interaction++
+    for (const wait of packetWaits) wait.controller.abort()
+    for (const wait of canvasTilePreparations) wait.controller.abort()
+    if (poseSession) {
+      poseSession.stopped = true
+      poseSession.controller.abort()
+    }
+    pendingPose = undefined
+    // This barrier runs after the current encoder owner and its queued work
+    // have drained, including an outstanding asynchronous GPU program build.
+    void queue.run(async () => self.postMessage({ quiesced: true }), -1).catch(() => {})
+    return
+  }
+  if (workerQuiesced) return
   if (request.documentMemoryBytes !== undefined) {
     try { pinDocumentCapacity(request.documentMemoryBytes, 'trusted-worker-bootstrap') }
     catch (error) { self.postMessage({ id: request.id, error: String(error) }); return }
@@ -2304,6 +2328,7 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
     terminalDiagnostics.record('queue-start',{requestId:request.id,waitMs:diagnosticStarted-diagnosticQueuedAt,queueDepth:diagnosticQueueDepth,generation,fillGeneration,superseded:generation!==previewGenerations[channel]})
     if (navigationJournal.recording && request.options?.view) navigationJournal.record(3, { requestId: request.id, channel: channel === 'interaction' ? 1 : 0 })
     try {
+      if (workerQuiesced) return
       executionPolicy = pinRenderPolicy(executionPolicy, request.executionPolicy)
       const backend = effectiveBackend(executionPolicy, request.backend, request.png)
       const rasterProfile = request.options?.rasterProfile
@@ -2436,12 +2461,16 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         renderOptions.rasterProfile==='figmaSubpixel'&&!executionPolicy.hdrCompositing&&!request.referenceGpu&&!request.png&&!request.readback&&
         !exportFormat&&!renderOptions.exportRegion&&!renderOptions.pixelPreview&&!renderOptions.animation || undefined
       const sourceFilterFields=import.meta.env.VITE_DESIGN_SOURCE_FILTER_LOD!=='0' && import.meta.env.VITE_DESIGN_GAUSSIAN_REGIONS!=='0' &&
-        import.meta.env.VITE_DESIGN_GAUSSIAN_PREFIX!=='0' && !!request.sourceSnapshot &&
-        channel==='canvas' && renderIntent==='preview' && !!tileOwner && renderOptions.view.zoom>=2 && !request.referenceGpu && !renderOptions.animation
-      renderOptions.gpuGaussianRegions = (sourceFilterFields||
-        import.meta.env.VITE_DESIGN_GAUSSIAN_REGIONS==='1'&&import.meta.env.VITE_DESIGN_GAUSSIAN_PREFIX==='1')&&
+        import.meta.env.VITE_DESIGN_GAUSSIAN_PREFIX!=='0' &&
+        channel==='canvas' && (renderIntent==='preview' || renderIntent==='canvas') &&
+        (!!request.sourceSnapshot ? (!!tileOwner && renderOptions.view.zoom>=2) : renderOptions.view.zoom>=1) &&
+        backend==='webgpu' && !executionPolicy.hdrCompositing && !request.referenceGpu &&
+        !request.png && !request.readback && !exportFormat && !renderOptions.exportRegion &&
+        !renderOptions.pixelPreview && !renderOptions.animation
+      renderOptions.gpuGaussianRegions = (sourceFilterFields && (renderOptions.rasterProfile==='figmaSubpixel' || renderOptions.rasterProfile==='analytic') ||
+        import.meta.env.VITE_DESIGN_GAUSSIAN_REGIONS==='1'&&import.meta.env.VITE_DESIGN_GAUSSIAN_PREFIX==='1'&&renderOptions.rasterProfile==='figmaSubpixel')&&
         !executionPolicy.hdrCompositing&&backend==='webgpu'&&!request.png&&!request.readback&&!exportFormat&&
-        !renderOptions.exportRegion&&!renderOptions.pixelPreview&&renderOptions.rasterProfile==='figmaSubpixel'
+        !renderOptions.exportRegion&&!renderOptions.pixelPreview
       const gaussianReduction=Number(import.meta.env.VITE_DESIGN_GAUSSIAN_REDUCTION)
       renderOptions.gpuSourceFilterFields=!!renderOptions.gpuGaussianRegions&&sourceFilterFields
       renderOptions.gpuGaussianReduction=renderOptions.gpuGaussianRegions&&[2,4,8].includes(gaussianReduction)?gaussianReduction:0
@@ -3583,7 +3612,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               return !(tile && !retainCoverage && !cameraDependent && preparedTileCanFill(tile, displayFrame) &&
                 tileFence(true, true, true) === 'cover-gap')
             }
-            const canStreamGaussian = regionalGaussianDisplay({backend,channel,profile:renderOptions.rasterProfile,colorSpace:color?.documentSpace,
+            const canStreamGaussian = scaleSpaceBlurDisplay({backend,channel,profile:renderOptions.rasterProfile,colorSpace:color?.documentSpace,
               displayOnly:!request.readback&&!request.png&&!request.referenceGpu&&!exportFormat&&(renderIntent==='preview'||renderIntent==='canvas'),
               regional:renderOptions.gpuGaussianRegions,hdr:executionPolicy.hdrCompositing,pixelPreview:renderOptions.pixelPreview,
               animation:renderOptions.animation,exportRegion:renderOptions.exportRegion},
@@ -3647,7 +3676,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   }
                   return compilePacket(kernel, serialized, signal, reuseTileCurves ? 'curves' : 'exact')
                 }
-                const inBands=()=>compilePacket(kernel,JSON.stringify({...options,gpuGaussianRegions:true,gpuGaussianReduction:0}),signal)
+                const allowSourceFilterRetry = import.meta.env.VITE_DESIGN_SOURCE_FILTER_LOD !== '0'
+                const inBands=()=>compilePacket(kernel,JSON.stringify({...options,gpuGaussianRegions:true,...(allowSourceFilterRetry?{gpuSourceFilterFields:true}:{}),gpuGaussianReduction:0}),signal)
                 // One admission hint for this owner, revision, scale and visible
                 // window. Every tile is still compiled and validated independently.
                 const windowKey=canStreamGaussian && sourcePreviewTile && prepareViewport
@@ -3655,14 +3685,14 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 if(windowKey && fullDensityGaussianWindow===windowKey){
                   try { return await inBands() }
                   catch(error){
-                    if(!current() || !regionalGaussianAllocationFailure(error))throw error
+                    if(!current() || !blurBudgetRetryFailure(error))throw error
                     fullDensityGaussianWindow=''
                     return ordinary()
                   }
                 }
                 try { return await ordinary() }
                 catch (error) {
-                  if(!current() || !canStreamGaussian || !regionalGaussianAllocationFailure(error))throw error
+                  if(!current() || !canStreamGaussian || !blurBudgetRetryFailure(error))throw error
                   const packet=await inBands()
                   if(windowKey && current())fullDensityGaussianWindow=windowKey
                   return packet
@@ -3831,7 +3861,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 // A whole tile may exceed the working-surface budget. Let the
                 // regional renderer subdivide it; a compiler admission error
                 // must not bypass the same recovery as a GPU allocation error.
-                if (!/GPU surface budget exceeded|GPU 表面内存预算超限|Invalid GPU viewport/.test(String(error)) &&
+                if (!/GPU surface budget exceeded|GPU 表面内存预算超限|GPU 浮点图片内存预算超限|GPU 图片总内存预算超限|GPU 原图采样区域超出可用内存|Invalid GPU viewport/.test(String(error)) &&
                     !isCompilerSpatialBudget(error) && !isSamplingFieldBudget(error)) throw error
                 wholeCompileFailure = error
               }
@@ -5021,7 +5051,7 @@ async function renderTiledPreview(
   if (wholeCompileFailure !== undefined && crop) admission.observe(wholeCompileFailure, { x: 0, y: 0, width: crop.width, height: crop.height })
   if (wholeCompileFailure !== undefined && prepareWindowRetriable(wholeCompileFailure)) prepareViewport = undefined
   let skipFailedRegion = (recoverySide === tileSide || width <= recoverySide && height <= recoverySide) &&
-    (wholeCompileFailure !== undefined || /GPU surface budget exceeded|GPU 表面内存预算超限|Invalid GPU viewport/.test(presentationFailure) || isSamplingFieldBudget(presentationFailure))
+    (wholeCompileFailure !== undefined || /GPU surface budget exceeded|GPU 表面内存预算超限|GPU 浮点图片内存预算超限|GPU 图片总内存预算超限|GPU 原图采样区域超出可用内存|Invalid GPU viewport/.test(presentationFailure) || isSamplingFieldBudget(presentationFailure))
   const rasterize = async (tile: import('./preview-tiles').PreviewTile) => {
       let bitmap: ImageBitmap | undefined
       let compiled = false
@@ -5054,13 +5084,14 @@ async function renderTiledPreview(
           ...(prepareViewport ? { prepareViewport } : {}) }
           try { return await compilePacket(kernel,JSON.stringify(regionOptions),abortSignal) }
           catch(error){
-            const allowed=regionalGaussianDisplay({backend,channel:regionChannel,profile:options.rasterProfile,colorSpace:color?.documentSpace,
+            const allowed=scaleSpaceBlurDisplay({backend,channel:regionChannel,profile:options.rasterProfile,colorSpace:color?.documentSpace,
               displayOnly:presentOnly&&!managedOutput,regional:options.gpuGaussianRegions,hdr:executionPolicy?.hdrCompositing,
               pixelPreview:options.pixelPreview,animation:options.animation,exportRegion:options.exportRegion},
               {auto:import.meta.env.VITE_DESIGN_GAUSSIAN_AUTO,prefix:import.meta.env.VITE_DESIGN_GAUSSIAN_PREFIX,regions:import.meta.env.VITE_DESIGN_GAUSSIAN_REGIONS})
-            if(!allowed||!regionalGaussianAllocationFailure(error))throw error
+            if(!allowed||!blurBudgetRetryFailure(error))throw error
             checkCurrent()
-            return compilePacket(kernel,JSON.stringify({...regionOptions,gpuGaussianRegions:true,gpuGaussianReduction:0}),abortSignal)
+            const allowSourceFilterRetry = import.meta.env.VITE_DESIGN_SOURCE_FILTER_LOD !== '0'
+            return compilePacket(kernel,JSON.stringify({...regionOptions,gpuGaussianRegions:true,...(allowSourceFilterRetry?{gpuSourceFilterFields:true}:{}),gpuGaussianReduction:0}),abortSignal)
           }
         }
         let scene = prepared

@@ -19,7 +19,7 @@ import type { BackendPreference } from './gpu/types'
 import type { TextureAttribution } from './gpu/resource-ledger'
 import { hostRenderPolicy, effectiveBackend, allowsResidentSdr } from './render-policy'
 import { hdrCompositingSetting as hostHdrCompositingSetting } from './host-display-policy'
-import { PREVIEW_SILENCE_MS, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, previewSilenceMs } from './gpu-cold-start'
+import { PREVIEW_SILENCE_MS, RetiredWorkerQuiesce, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, gpuColdStartReferenceEnabled as launchGpuColdStartReferenceEnabled, previewSilenceMs } from './gpu-cold-start'
 import {residentFrameMessage} from './gpu/resident-frame'
 import { recordRenderProfile } from './render-profile'
 import { connectNativePreparation } from './native-preparation'
@@ -167,6 +167,7 @@ export function canWarmDesktopCanvas(): boolean {
 // Pinned once per page load from the immutable bridge. It only bounds how long
 // a preview waits for its first GPU programs; it never selects a renderer.
 const gpuColdStartFallbackMs = launchGpuColdStartFallbackMs(desktopHost)
+const gpuColdStartReference = launchGpuColdStartReferenceEnabled(desktopHost)
 
 /** Page-wide GPU holder limit. Every KernelClient owns one render worker, and
  * that worker holds at most one GPU device (plus its pool budget) for its
@@ -620,6 +621,7 @@ export class KernelClient {
     tile.bitmap=undefined;return result.gpuTile
   }
   private worker?: Worker
+  private retiredWorkers = new RetiredWorkerQuiesce()
   private preparationWorker?: Worker
   private closeNativePreparation?: () => void
   private serializeNative?: (value: unknown) => Promise<string>
@@ -885,11 +887,18 @@ export class KernelClient {
       this.presentationAttached=false
       this.onPresentation?.({error:`GPU 显示线程已重置: ${error.message}`})
     }
-    // The worker (and any device it held) is gone: release the page GPU slot
-    // and hand it to the next queued client.
-    this.releaseGpuPermit(error)
-    this.worker?.terminate()
+    const retiringWorker = this.worker
     this.worker = undefined
+    const quiesceColdBuild = gpuColdStartReference && !this.disposed && resetCode === 1 &&
+      [...this.pending.values()].some(pending => pending.gpuBuild !== undefined)
+    if (retiringWorker && quiesceColdBuild) {
+      // The retired worker can still hold its device until its deadline.
+      const release = this.detachGpuPermit(error)
+      void this.retiredWorkers.retire(retiringWorker).then(release)
+    } else {
+      if (retiringWorker) void this.retiredWorkers.retire(retiringWorker, true)
+      this.releaseGpuPermit(error)
+    }
     this.preparationWorker?.terminate()
     this.preparationWorker = undefined
     this.closeNativePreparation?.()
@@ -978,6 +987,9 @@ export class KernelClient {
    * queued client. An acquisition still waiting in the queue is rejected with
    * the reset reason instead. */
   private releaseGpuPermit(closedWith: Error) {
+    this.detachGpuPermit(closedWith)?.()
+  }
+  private detachGpuPermit(closedWith: Error): (() => void) | undefined {
     const waiter = this.gpuPermitWaiter
     if (waiter) {
       const index = gpuClientQueue.indexOf(waiter)
@@ -991,11 +1003,13 @@ export class KernelClient {
       return
     }
     this.gpuPermit = 'none'
-    activeGpuClients--
-    const next = gpuClientQueue.shift()
-    if (next) {
-      console.debug('[kernel-client] GPU slot handed to the next queued client')
-      next.resolve()
+    return () => {
+      activeGpuClients--
+      const next = gpuClientQueue.shift()
+      if (next) {
+        console.debug('[kernel-client] GPU slot handed to the next queued client')
+        next.resolve()
+      }
     }
   }
   private fail(error: Error) {
@@ -1385,6 +1399,7 @@ export class KernelClient {
     this.gridMeasurements.flush();this.gridMeasurements.close()
     activeClients.delete(this)
     this.reset(new Error('渲染器已关闭'))
+    this.retiredWorkers.disposeAll()
     this.terminalDiagnostics.flush(); this.terminalDiagnostics.close()
   }
 }

@@ -31,12 +31,11 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
   const readPanel = editor.panelSnapshot ?? (() => editor.state)
   const panel = useSyncExternalStore(editor.subscribe, readPanel, readPanel)
   const host=useRef<HTMLDivElement>(null),[marked,setMarked]=useState<string[]>([]),[label,setLabel]=useState<{point:Point;text:string}|null>(null),[hover,setHover]=useState(false)
+  const hostRect=useRef<{left:number;top:number}|null>(null)
   const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;doc:DesignDocument;model:SmartSelection;view:CanvasCamera;start:Point;axis?:'x'|'y';marked:string[];moved:boolean}|null>(null)
   const hoverBox=useRef<{left:number;top:number;right:number;bottom:number}|null>(null)
   const visibleRef=useRef(visible)
   visibleRef.current=visible
-  const hostRect=useRef<DOMRect|null>(null)
-  useEffect(()=>{hostRect.current=null},[size.width,size.height])
   const selectionKey=panel.selection.join('\n'),page=panel.page,session=editor.sessionGeneration
   const cancel=()=>{const a=active.current;active.current=null;setLabel(null);if(a?.session===editor.sessionGeneration&&a.page===editor.state.page)editor.cancel();a?.action.cancel()}
   useEffect(()=>{cancel();setMarked([]);setHover(false)},[session,page,selectionKey,panel.tool])
@@ -46,28 +45,35 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
     return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('blur',cancel)}
   },[editor])
   useEffect(()=>{
-    const invalidate=()=>{hostRect.current=null}
+    const refreshRect=()=>{
+      const el=host.current
+      if(!el){hostRect.current=null;return}
+      const rect=el.getBoundingClientRect()
+      hostRect.current={left:rect.left,top:rect.top}
+    }
+    refreshRect()
+    const observer=typeof ResizeObserver==='function'&&host.current?new ResizeObserver(refreshRect):null
+    if(observer&&host.current)observer.observe(host.current)
+    window.addEventListener('resize',refreshRect)
+    return()=>{observer?.disconnect();window.removeEventListener('resize',refreshRect)}
+  },[size.width,size.height])
+  useEffect(()=>{
     const move=(event:PointerEvent)=>{
       if(active.current||!visibleRef.current||editor.interactionActive||event.buttons!==0)return
       const hostEl=host.current,area=hoverBox.current
       if(!hostEl||!area){setHover(value=>value?false:value);return}
       let rect=hostRect.current
-      if(!rect||rect.width<=0||rect.height<=0){
-        rect=hostEl.getBoundingClientRect()
-        if(rect.width>0&&rect.height>0)hostRect.current=rect
+      if(!rect){
+        const measured=hostEl.getBoundingClientRect()
+        rect={left:measured.left,top:measured.top}
+        hostRect.current=rect
       }
       const x=event.clientX-rect.left,y=event.clientY-rect.top
       const inside=x>=area.left&&x<=area.right&&y>=area.top&&y<=area.bottom
       setHover(value=>value===inside?value:inside)
     }
     window.addEventListener('pointermove',move)
-    window.addEventListener('resize',invalidate,{passive:true})
-    window.addEventListener('scroll',invalidate,{passive:true,capture:true})
-    return()=>{
-      window.removeEventListener('pointermove',move)
-      window.removeEventListener('resize',invalidate)
-      window.removeEventListener('scroll',invalidate,true)
-    }
+    return()=>window.removeEventListener('pointermove',move)
   },[editor])
   const {doc,selection} = panel
   const selectionModel = useMemo(() => {

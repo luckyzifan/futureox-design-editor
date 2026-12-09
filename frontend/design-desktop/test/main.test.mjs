@@ -1647,7 +1647,9 @@ for (const platform of ['darwin', 'win32', 'linux']) {
         const exportPng = file.submenu.find(item => item.label === 'Export PNG @2x' || item.label === '导出 PNG @2x')
         assert.ok(exportAll && exportPng)
         const paste = edit.submenu.find(item => item.label === (chinese ? '粘贴到所选图层上方' : 'Paste Over Selection'))
-        const settings = edit.submenu.find(item => item.label === (chinese ? '设置…' : 'Settings…'))
+        const settingsOwner = platform === 'darwin' ? state.menu.find(item => item.role === 'appMenu') : edit
+        const settings = settingsOwner.submenu.find(item => item.label === (chinese ? '设置…' : 'Settings…'))
+        if (platform === 'darwin') assert.equal(edit.submenu.some(item => item.label === (chinese ? '设置…' : 'Settings…')), false)
         assert.equal(file.submenu.find(item => item.label === (chinese ? '编辑会自动保存' : 'Edits are saved automatically')).enabled, false)
         assert.equal(save.accelerator, 'CmdOrCtrl+Shift+S')
         assert.equal(paste.accelerator, 'CmdOrCtrl+Shift+V')

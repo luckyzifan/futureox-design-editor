@@ -57,7 +57,7 @@ export class PreviewAdmission {
   observe(error: unknown, tile: PreviewTile) {
     const message=String(error)
     if (/device lost|GPU device|has been lost|设备已丢失/i.test(message) ||
-        !/GPU surface budget exceeded|GPU 表面内存预算超限/.test(message) && !isCompilerSpatialBudget(error) && !isSamplingFieldBudget(error) ||
+        !/GPU surface budget exceeded|GPU 表面内存预算超限|GPU 浮点图片内存预算超限|GPU 图片总内存预算超限|GPU 原图采样区域超出可用内存/.test(message) && !isCompilerSpatialBudget(error) && !isSamplingFieldBudget(error) ||
         Math.max(tile.width,tile.height)<=64) return
     this.failed=this.failed.filter(size=>size.width<tile.width||size.height<tile.height)
     if(!this.failed.some(size=>size.width<=tile.width&&size.height<=tile.height))
@@ -114,7 +114,7 @@ export async function renderPreviewRegions(
       // reuses the parked (non-lost) device and its compiled pipelines.
       if (
         /device lost|GPU device|has been lost|设备已丢失/i.test(message) ||
-        !/GPU surface budget exceeded|GPU 表面内存预算超限|Invalid GPU viewport/.test(message) && !isCompilerSpatialBudget(error) && !isSamplingFieldBudget(error) ||
+        !/GPU surface budget exceeded|GPU 表面内存预算超限|GPU 浮点图片内存预算超限|GPU 图片总内存预算超限|GPU 原图采样区域超出可用内存|Invalid GPU viewport/.test(message) && !isCompilerSpatialBudget(error) && !isSamplingFieldBudget(error) ||
         Math.max(tile.width, tile.height) <= 64
       )
         throw error

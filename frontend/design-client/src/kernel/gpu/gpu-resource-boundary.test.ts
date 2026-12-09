@@ -719,7 +719,7 @@ test.each([false, true])('HDR prefix counters respect the diagnostic switch (%s)
   } finally { setGpuDiagnosticSink(undefined); await f.close() }
 })
 
-test.each([false, true])('the SDR prefix path reads counters only when diagnostics=%s and retains its release sequence', async enabled => {
+test.each([false, true])('SDR prefix counters respect the diagnostic switch without altering completion or release (%s)', async enabled => {
   const f = await residentPrefixBoundary(false)
   if (enabled) setGpuDiagnosticSink(() => {})
   try {
