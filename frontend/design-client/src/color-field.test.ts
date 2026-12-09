@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { applyNotationChannel, colorWithNotation, colorWithRgbChannel, convertEncoded, documentPickerColor, eyedropperReadout, formatCssColor, formatPickerColor, nearestStopIndex, notationChannels, parseCssColorEntry, parsePickerColor, reencodeParsed, rewriteUntaggedHex, swatchPaint } from './color-field'
+import { applyNotationChannel, colorWithNotation, colorWithRgbChannel, convertEncoded, documentPickerColor, eyedropperReadout, formatCssColor, formatPickerColor, nearestStopIndex, notationChannels, parseCssColorEntry, parsePickerColor, pickerOpacityPercent, reencodeParsed, rewriteUntaggedHex, swatchPaint, withPickerOpacity } from './color-field'
 
 test('Mac picker fields for #D9D9D9 are Hex D9D9D9, RGB 217 217 217 and HSB 0 0 85', () => {
   expect(eyedropperReadout('#d9d9d9', 'HEX')).toBe('D9D9D9')
@@ -84,4 +84,15 @@ test('gradient stop selection picks the nearest offset', () => {
   expect(nearestStopIndex(stops, 0.2)).toBe(0)
   expect(nearestStopIndex(stops, 0.4)).toBe(1)
   expect(nearestStopIndex(stops, 0.9)).toBe(2)
+})
+
+test('gradient stop opacity folds into the committed color', () => {
+  expect(withPickerOpacity('#112233', '100', 'srgb')).toBe('#112233')
+  const half = withPickerOpacity('#112233', '50', 'srgb')
+  const parsed = documentPickerColor(half, 'srgb')
+  expect(parsed?.alpha).toBeCloseTo(0.5, 8)
+  expect(parsed?.rgb[0]).toBeCloseTo(0x11 / 255, 6)
+  expect(withPickerOpacity('color(srgb 0.1 0.2 0.3 / 0.25)', '25', 'srgb')).toBe('color(srgb 0.1 0.2 0.3 / 0.25)')
+  expect(pickerOpacityPercent('color(srgb 0.1 0.2 0.3 / 0.25)', 'srgb')).toBe('25')
+  expect(pickerOpacityPercent('#112233', 'srgb')).toBe('100')
 })

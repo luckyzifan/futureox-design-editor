@@ -21,13 +21,14 @@ pub fn valid_mode(mode: &str) -> bool {
             | "linear-burn"
             | "linear-dodge"
             | "plus-lighter"
+            | "plus-darker"
     )
 }
 
 /// Parsed once per paint/composite, outside pixel loops. Unknown names keep
 /// the legacy source-channel fallback used by the public string API.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BlendMode { Normal, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight, SoftLight, Difference, Exclusion, Hue, Saturation, Color, Luminosity, LinearBurn, LinearDodge, PlusLighter, Other }
+pub(crate) enum BlendMode { Normal, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight, SoftLight, Difference, Exclusion, Hue, Saturation, Color, Luminosity, LinearBurn, LinearDodge, PlusLighter, PlusDarker, Other }
 impl BlendMode {
     pub(crate) fn from_name(name:&str)->Self {
         match name {
@@ -50,6 +51,7 @@ impl BlendMode {
             "linear-burn"=>Self::LinearBurn,
             "linear-dodge"=>Self::LinearDodge,
             "plus-lighter"=>Self::PlusLighter,
+            "plus-darker"=>Self::PlusDarker,
             _=>Self::Other,
         }
     }
@@ -342,7 +344,9 @@ fn blend_rgb(b: [f32; 3], s: [f32; 3], mode: BlendMode) -> [f32; 3] {
         // Figma blend types 17/18:
         // linear-burn = max(0, backdrop + source - 1) per channel in
         // premultiplied space; linear-dodge = min(1, backdrop + source).
-        BlendMode::LinearBurn => [
+        // Figma's Plus Darker uses the same additive-subtract math as linear
+        // burn; keep the authored name while rendering through that formula.
+        BlendMode::LinearBurn | BlendMode::PlusDarker => [
             (b[0] + s[0] - 1.).max(0.),
             (b[1] + s[1] - 1.).max(0.),
             (b[2] + s[2] - 1.).max(0.),
