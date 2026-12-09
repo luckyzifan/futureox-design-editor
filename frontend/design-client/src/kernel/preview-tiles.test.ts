@@ -252,3 +252,24 @@ it('64 MiB sampling/parameter field budget splits spatially into exact subtiles 
     expect(mixed).toHaveBeenCalledOnce()
   }
 })
+
+it('GPU float/image memory budgets split spatially into bounded quadrants and fail closed at 64px or device loss', async () => {
+  for (const message of ['GPU 浮点图片内存预算超限', 'GPU 图片总内存预算超限', 'GPU 原图采样区域超出可用内存']) {
+    const admission = new PreviewAdmission()
+    const result = await renderPreviewTiles(256, 128, async tile => {
+      if (tile.width > 128) throw Error(message)
+      return pixels(tile, true)
+    }, 256, admission)
+    expect(result.tiles).toBe(2)
+    expect(result.pixels).toEqual(pixels({ x: 0, y: 0, width: 256, height: 128 }, true))
+    expect(admission.shouldSplit({ x: 0, y: 0, width: 256, height: 128 })).toBe(true)
+
+    const floor = vi.fn(async () => { throw Error(message) })
+    await expect(renderPreviewTiles(64, 64, floor, 64)).rejects.toThrow(message)
+    expect(floor).toHaveBeenCalledOnce()
+
+    const lost = vi.fn(async () => { throw Error(`${message}; device lost`) })
+    await expect(renderPreviewTiles(256, 128, lost, 256)).rejects.toThrow('device lost')
+    expect(lost).toHaveBeenCalledOnce()
+  }
+})

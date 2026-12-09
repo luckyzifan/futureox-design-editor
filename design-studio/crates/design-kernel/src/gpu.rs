@@ -2592,7 +2592,7 @@ impl Compiler<'_> {
         let has_inactive_gaussian = n.effects.iter().any(|e| e.visible
             && crate::fidelity::sketch_gaussian_identity(self.doc, n, e));
         let source_filter_field=if self.gaussian_regions&&self.source_filter_fields&&!omit_filter&&!has_inactive_gaussian&&
-            self.doc.color_management.as_ref().is_some_and(|c|c.document_space==crate::color::ColorSpace::Srgb) {
+            self.doc.color_management.as_ref().is_none_or(|c|c.document_space==crate::color::ColorSpace::Srgb) {
             match (prepared,requested){(Some(p),Some(region))=>self.filter_planes(n,p,region)?,_=>None}
         }else{None};
         let own_halo = if omit_backdrop||omit_filter {0} else if let Some(f)=&source_filter_field{f.sharp_halo} else if self.doc.color_management.is_some()
@@ -3373,9 +3373,9 @@ impl Engine {
         cull_empty_gaussian:bool,
         pose_leaf:Option<&str>,
     ) -> Result<GpuScene, String> {
-        let mut gaussian_regions=gaussian_regions&&options.raster_profile==crate::fidelity::RasterProfile::FigmaSubpixel&&options.pixel_preview.is_none()&&options.animation.is_none();
+        let mut gaussian_regions=gaussian_regions&&matches!(options.raster_profile,crate::fidelity::RasterProfile::FigmaSubpixel|crate::fidelity::RasterProfile::Analytic)&&options.pixel_preview.is_none()&&options.animation.is_none();
         let source_filter_fields=source_filter_fields&&gaussian_regions&&self.doc.as_ref().is_some_and(|d|
-            d.color_management.as_ref().is_some_and(|c|c.document_space==crate::color::ColorSpace::Srgb));
+            d.color_management.as_ref().is_none_or(|c|c.document_space==crate::color::ColorSpace::Srgb));
         crate::render_cancellation::checkpoint()?;
         self.resolve_layout()?;
         if self.source_compile_context.as_ref().is_some_and(|c|c.page!=options.page_id||c.camera!=(options.view.x,options.view.y,options.view.zoom)||options.animation.is_some()) {return Err("Stale source compile context".into());}
@@ -3743,8 +3743,8 @@ impl Engine {
                 local
             };
         }
-        let unmanaged_foreground = analytic_regions && !compatible && doc.color_management.is_none()
-            && (0.25..32.).contains(&options.view.zoom)
+        let unmanaged_foreground = (analytic_regions && (0.25..32.).contains(&options.view.zoom) || source_filter_fields)
+            && !compatible && doc.color_management.is_none()
             && options.pixel_preview.is_none() && options.animation.is_none() && !properties.has_zoom;
         if has_region && !regional_foreground && (doc.color_management.is_some() || unmanaged_foreground)
             && metadata.noise_guard.is_none()
@@ -3955,7 +3955,7 @@ impl Engine {
             // whenever no active backdrop affects this viewport.
             let coherent = options.raster_profile != crate::fidelity::RasterProfile::Analytic;
             if page.children.iter().all(|id| foreground_region_supported(
-                doc, id, viewport, &prepared, coherent, true, unmanaged_tile, false, analytic_tile))
+                doc, id, viewport, &prepared, coherent, true, unmanaged_tile || gaussian_regions, source_filter_fields, analytic_tile))
             {
                 regional_foreground = true;
                 extent = viewport.expand(2);
@@ -3979,7 +3979,7 @@ impl Engine {
             // still requiring the regional operator's wider sigma domain.
             let coherent = options.raster_profile != crate::fidelity::RasterProfile::Analytic;
             let proved = page.children.iter().all(|id| foreground_region_supported(
-                doc, id, viewport, &prepared, coherent, true, unmanaged_tile, false, analytic_tile));
+                doc, id, viewport, &prepared, coherent, true, unmanaged_tile || gaussian_regions, source_filter_fields, analytic_tile));
             if proved {
                 regional_foreground = true;
                 extent = viewport.expand(2);
