@@ -45,9 +45,20 @@ type Connection = {
   paused?: boolean
   link?: LinkedDocument
   task?: Promise<unknown>
+  idle?: number
 }
 
 const changeInterval = 750
+/** Idle laddering: after `idleGraceTicks` consecutive clean polls (no local
+ * change, no server change) the tick interval steps through `idleBackoffSteps`
+ * and stays at its last entry. Any event-driven reschedule (link, adopt,
+ * localSaved, sync, watch) plus completed or failing work resets the base
+ * cadence immediately. */
+const idleGraceTicks = 2
+const idleBackoffSteps = [1500, 3000]
+const idleInterval = (ticks: number) =>
+  ticks <= idleGraceTicks ? changeInterval
+    : idleBackoffSteps[Math.min(ticks - idleGraceTicks, idleBackoffSteps.length) - 1]
 const conflictMessage = '服务器版本有冲突。本地修改已保留，可打开服务器版本或保存本机副本。'
 
 /** One serial network lane for the active shared document. Each host supplies
@@ -184,6 +195,7 @@ export class CloudWorkspace {
 
   private schedule(delay = 0) {
     const connection = this.connection, link = connection?.link, view = this.view
+    if (connection && !delay) connection.idle = 0
     if (!connection || connection.paused || connection.task) return
     const restore = !!(connection.journal && view && connection.checkedId !== view.id && link?.id !== view.id)
     if (!restore && (!link || link.stopped || !link.initial && !link.pendingRef && view?.id !== link.id &&
@@ -196,8 +208,13 @@ export class CloudWorkspace {
       const current = () => this.connection === connection && connection.link === link
       if (!current()) { this.schedule(); return }
       const work = restore ? this.restore(connection, view!) : this.advance(connection, link!, current)
-      connection.task = work.then(advanced => {
-        if (advanced) next = 0
+      connection.task = work.then(outcome => {
+        if (outcome === true) next = 0
+        else if (outcome === 'idle') {
+          const idle = (connection.idle ?? 0) + 1
+          connection.idle = idle
+          next = idleInterval(idle)
+        }
       }, error => {
         if (!current()) return
         const status = error instanceof BackendError ? error.status : undefined
@@ -206,6 +223,7 @@ export class CloudWorkspace {
           if (status && status >= 400 && status < 500 && status !== 429) link.stopped = status
           this.report(link, 'error', message)
         } else this.publish({ connected: true, documentId: view?.id, phase: 'error', error: message })
+        connection.idle = 0
         next = 2000
       }).finally(() => {
         connection.task = undefined
@@ -231,7 +249,7 @@ export class CloudWorkspace {
     link.pendingRef = pending
   }
 
-  private async advance(connection: Connection, link: LinkedDocument, current: () => boolean) {
+  private async advance(connection: Connection, link: LinkedDocument, current: () => boolean): Promise<boolean | 'idle'> {
     const { backend, lifetime, journal } = connection
     if (!link.revision && (link.initial || link.pendingRef)) {
       const initial = link.initial ?? await journal!.localVersion(link.id, link.pendingRef!.localRevision)
@@ -278,8 +296,10 @@ export class CloudWorkspace {
       link.incoming = undefined
       link.pendingRef = undefined
       if (link.durable === local) link.durable = undefined
-      link.base = journal ? document :
-        !hasWorkspaceChanges(later) || !hasWorkspaceChanges(workspacePatch(document, installed)) ? installed : document
+      // installed carries the merged server content; when it is content-equal
+      // to `document`, sharing identity with it keeps the next tick a
+      // short-circuit instead of a full deep comparison.
+      link.base = !hasWorkspaceChanges(later) || !hasWorkspaceChanges(workspacePatch(document, installed)) ? installed : document
       this.report(link, 'saved')
       return true
     }
@@ -296,7 +316,7 @@ export class CloudWorkspace {
         if (journal) await this.recordRequest(journal, link, local, requestId)
         if (!current()) return false
         link.pending = { document: local, patch, requestId }
-      }
+      } else if (patch) link.base = local // an empty patch proves content equality
       if (link.durable === local) link.durable = undefined
     }
     if (link.pending) {
@@ -311,7 +331,11 @@ export class CloudWorkspace {
         link.incoming = { expected: pending.document, document: receipt.merged.document, revision: receipt.revision }
       } else {
         link.revision = receipt.revision
-        link.base = journal ? applyWorkspacePatch(base, pending.patch) : pending.document
+        // The receipt confirms the server applied workspacePatch(base,
+        // pending.document), so pending.document witnesses the new revision's
+        // content; identity sharing lets the next idle tick skip the diff the
+        // applyWorkspacePatch reconstruction always paid.
+        link.base = pending.document
         link.pendingRef = undefined
         this.report(link, 'saved')
       }
@@ -326,7 +350,7 @@ export class CloudWorkspace {
       if (!current() || this.view !== view) return false
       if (change.revision === link.revision) {
         this.report(link, 'saved')
-        return false
+        return 'idle'
       }
       const next = change.patch ? { revision: change.revision, document: applyWorkspacePatch(local, change.patch) }
         : await backend.get(link.id, signal)
