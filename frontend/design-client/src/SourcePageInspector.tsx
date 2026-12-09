@@ -3,6 +3,7 @@ import type { Editor } from './engine'
 import type { SourceWorkspace } from './LargeDocumentWorkspace'
 import { displayColorHex } from './color'
 import { usePropertyText } from './property-interface-messages'
+import { viewportMaterialsMeetScreenDensity } from './source-opening-preview'
 
 /** Page chrome for a source overview. A blank document inspector is not a substitute for the page, canvas and picture sections. */
 export function SourcePageInspector({ source, editor }: { source: SourceWorkspace; editor: Editor }) {
@@ -11,14 +12,35 @@ export function SourcePageInspector({ source, editor }: { source: SourceWorkspac
   const view = useSyncExternalStore(editor.subscribeCamera, () => editor.effectiveView())
   const zoom = view.zoom
   const page = s.doc.pages.find(item => item.id === s.page)
-  const pages = source.openingPreview?.pages
+  const pages = source.openingPreview?.pages ?? (source.catalogueItems?.length
+    ? [...source.catalogueItems.reduce((map, row) => {
+        const entry = map.get(row.pageId)
+        if (entry) entry[2]++
+        else map.set(row.pageId, [row.pageId, row.pageName, 1])
+        return map
+      }, new Map<string, [string, string, number]>()).values()]
+    : undefined)
   const current = source.openingPage ? pages?.find(item => item[0] === source.openingPage) : undefined
   const pageName = current?.[1] || (source.openingPage ? source.openingPage : tr('全部页面'))
-  const materialCount = source.openingPreview?.items.length ?? source.nativeCanvas?.snapshot.roots
+  const materialCount = current?.[2] ?? source.openingPreview?.items.length ?? source.nativeCanvas?.snapshot.roots
   const status=source.nativeCanvas?.status,shown=status?.view
   const refining = status?.phase === 'loading' || status?.phase === 'refining'
+  const nativeKeys = source.nativeCanvas?.snapshot?.materialKeys
+  const host = source.canvas?.current
+  const hybridSharp = !nativeKeys || !source.openingPreview || !host || !host.clientWidth || !host.clientHeight
+    ? true
+    : viewportMaterialsMeetScreenDensity(
+        source.openingPreview,
+        view,
+        host.clientWidth,
+        host.clientHeight,
+        window.devicePixelRatio || 1,
+        source.openingPage,
+        new Set(nativeKeys),
+        source.catalogueItems ?? source.openingPreview.items,
+      )
   const sharp = !source.hideNative&&status?.phase==='ready'&&status.sharp===true&&
-    !!shown&&shown.x===view.x&&shown.y===view.y&&shown.zoom===view.zoom
+    !!shown&&shown.x===view.x&&shown.y===view.y&&shown.zoom===view.zoom&&hybridSharp
   const background = page ? displayColorHex(page.background) || page.background : ''
   return <aside className="inspector source-page-inspector">
     <div className="panel-tabs"><b>{tr('设计')}</b><span>{tr('属性')}</span></div>
@@ -42,7 +64,7 @@ export function SourcePageInspector({ source, editor }: { source: SourceWorkspac
     <section>
       <h3>{tr('画面')}</h3>
       <p className="source-picture-state" data-sharp={sharp ? 'true' : 'false'}>{sharp ? tr('清晰') : refining ? tr('正在精修…') : tr('低分辨率预览')}</p>
-      <p>{tr('双击左侧素材进入原始图层。精修完整画板后，画面换成清晰的原始像素。')}</p>
+      <p>{tr('当前视口会自动精修为清晰的原始像素；双击画布或左侧画板即可进入图层编辑。')}</p>
     </section>
   </aside>
 }

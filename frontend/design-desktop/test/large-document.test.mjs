@@ -290,3 +290,17 @@ test('multi-material detail images are bounded and must match the opening catalo
  detailIndex=1;await assert.rejects(()=>host.openingView(arg),/Invalid material thumbnail/)
  detailIndex=0;h.writeUInt32BE(769,16);await assert.rejects(()=>host.openingView(arg),/Invalid material PNG/)
 })
+
+test('base catalogue thumbnails up to 384px pass host admission while oversized PNG headers fail closed',async()=>{
+ const win={isDestroyed:()=>false,webContents:{id:3}},dialog={showOpenDialog:async()=>({canceled:false,filePaths:['/example.sketch']})}
+ const h=Buffer.alloc(24);h.writeUInt32BE(0x89504e47,0);h.writeUInt32BE(0x0d0a1a0a,4);h.write('IHDR',12);h.writeUInt32BE(384,16);h.writeUInt32BE(384,20)
+ const rect={x:0,y:0,width:1000,height:500}
+ const host=new LargeDocumentHost(async(method,p)=>{
+   if(method==='large.open')return {...status({documentId:p.documentId,sessionEpoch:p.sessionEpoch}),format:'sketch'}
+   return {phase:'available',owner:p.owner,revision:0,bounds:rect,offset:1,nextOffset:1,total:1,items:[],images:[{index:0,png:h.toString('base64')}],cursor:1,moreImages:false,finished:true}
+ },dialog,()=>win)
+ const owner=(await host.open()).owner,arg={owner,offset:1,cursor:0}
+ assert.equal((await host.openingView(arg)).images.length,1)
+ h.writeUInt32BE(385,16)
+ await assert.rejects(()=>host.openingView(arg),/Invalid material PNG/)
+})
