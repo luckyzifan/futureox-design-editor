@@ -1,6 +1,7 @@
 import { layoutSuggestionText, layoutSuggestionError } from './layout-suggestion-messages'
+import { bindLayoutSuggestionRequest } from './layout-suggestion-request'
 import { usePropertyText } from './property-interface-messages'
-import { Fragment, type KeyboardEvent, type ReactNode, useState } from 'react'
+import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useState } from 'react'
 import type { LayoutSuggestionPreview } from './layout-suggestions'
 import { SketchStackControls } from './SketchStackControls'
 import { UnitNumberField } from './UnitNumberField'
@@ -90,6 +91,11 @@ export function LayoutPanel({
   const { tr, locale } = usePropertyText()
   const [suggestion, setSuggestion] = useState<LayoutSuggestionPreview | null>(null)
   const [suggestionError, setSuggestionError] = useState('')
+  useEffect(() => bindLayoutSuggestionRequest((requestEditor, frameId) => {
+    if (requestEditor !== editor || frameId !== n.id || n.locked) return
+    try { setSuggestion(editor.previewSuggestedLayout(n.id)); setSuggestionError('') }
+    catch (error) { setSuggestion(null); setSuggestionError(String(error)) }
+  }), [editor, n.id, n.locked])
   const allowsGrid = uiMode !== 'sketch'
   const visibleSuggestions = suggestion?.suggestions.filter(candidate =>
     allowsGrid || candidate.changes.every(change => change.layout.mode !== 'grid')) ?? []
@@ -230,8 +236,8 @@ export function LayoutPanel({
               else updateSize(mode === 'relative' ? { [axis]: mode, [ratioKey]: sizing[ratioKey] ?? 1 } : { [axis]: mode })
             }}>
               <option value="fixed">{sketchMode && locale !== "en" ? "已固定" : tr("固定")}</option>
-              <option value="hug" disabled={!active && n.kind !== 'text'}>{tr("内容自适应")}</option>
-              <option value="fill" disabled={!flow || sizing.absolute}>{tr("填满容器")}</option>
+              <option value="hug" disabled={!active && n.kind !== 'text'}>{sketchMode ? (locale === 'en' ? 'Fit' : '适应') : tr("内容自适应")}</option>
+              <option value="fill" disabled={!flow || sizing.absolute}>{sketchMode ? (locale === 'en' ? 'Fill' : '填充') : tr("填满容器")}</option>
               {(uiMode === 'sketch' && relativeItem || sizing[axis] === 'relative') &&
                 <option value="relative" disabled={relativeDisabled}>{tr('相对尺寸 (%)')}</option>}
             </select>
@@ -307,7 +313,7 @@ export function LayoutPanel({
       </div>}
       {uiMode === 'sketch' && ids.length === 1 && !active && !n.graphic &&
         <SketchSmartLayoutEditor editor={editor} doc={editor.state.doc} node={n} ids={ids} />}
-      {!nativeStack && container(n) && <div className="layout-flow" role="radiogroup" aria-label={tr("布局方向")}>
+      {uiMode !== 'sketch' && !nativeStack && container(n) && <div className="layout-flow" role="radiogroup" aria-label={tr("布局方向")}>
         {([['none','自由布局',LayoutDashboard],['vertical','纵向布局',Rows3],['horizontal','横向布局',Columns3],['grid','网格布局',Grid2X2]] as const)
           .filter(([mode]) => (allowsGrid || mode !== 'grid') && (!legacySmartLayout || mode !== 'none')).map(([mode,label,Icon]) => {
           const flowMode = active ? layout.mode : legacySmartLayout?.axis ?? 'none'
@@ -654,7 +660,7 @@ export function LayoutPanel({
           )}
         </>
       )}
-      {!(uiMode === 'figma' && embedded) && parent && !parent.graphic && (parent.kind === 'frame' || parent.kind === 'section') && (!flow || sizing.absolute) && (
+      {uiMode !== 'sketch' && !(uiMode === 'figma' && embedded) && parent && !parent.graphic && (parent.kind === 'frame' || parent.kind === 'section') && (!flow || sizing.absolute) && (
         (() => {
           const controls = <>
           {(['horizontal', 'vertical'] as const).map((axis, i) => (
