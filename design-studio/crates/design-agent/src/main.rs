@@ -3,6 +3,10 @@ use std::io::{self, Read};
 fn main() {
     let mut command = "serve".to_string();
     let mut bind = std::env::var("DESIGN_AGENT_BIND").unwrap_or_else(|_| "127.0.0.1:3927".into());
+    let mut watch_stdin = matches!(
+        std::env::var("DESIGN_AGENT_WATCH_STDIN").as_deref(),
+        Ok("1" | "true")
+    );
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -12,6 +16,7 @@ fn main() {
                     bind = value;
                 }
             }
+            "--watch-stdin" => watch_stdin = true,
             other => {
                 eprintln!("unknown argument {other}");
                 std::process::exit(2);
@@ -31,7 +36,7 @@ fn main() {
         println!("{}", serde_json::to_string(&response).expect("response json"));
         return;
     }
-    if let Err(error) = runtime.block_on(futureox_design_agent::serve(&bind)) {
+    if let Err(error) = runtime.block_on(futureox_design_agent::serve_with_stdin_watch(&bind, watch_stdin)) {
         eprintln!("{error}");
         std::process::exit(1);
     }
