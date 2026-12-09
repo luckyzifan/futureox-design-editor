@@ -5,15 +5,29 @@ import type { Editor } from './engine'
 import { alignmentAvailability, alignSelection, canTidySelection, previewAlignment, previewTidy, tidySelection } from './alignment-availability'
 import { useInterfacePreferences } from './interface-preference'
 import { dispatchEditorCommand } from './editor-commands'
+import { worldMatrix } from './geometry'
+import { decomposeLayerMatrix } from './rotation-field'
 
 export function FlipControls({ editor }: { editor: Editor }) {
   const { tr } = usePropertyText()
   const { uiMode, figmaPropertyLabels } = useInterfacePreferences()
   const showLabels = uiMode === 'figma' && figmaPropertyLabels
-  const disabled = editor.state.busy || editor.interactionActive || !editor.topSelection().length
+  const ids = editor.topSelection()
+  const disabled = editor.state.busy || editor.interactionActive || !ids.length
+  // The flip buttons are toggles: a mirrored selection shows its pressed state.
+  const parents = editor.parentMap()
+  const mirrors = ids.flatMap(id => {
+    const n = editor.state.doc.nodes[id]
+    return n ? [decomposeLayerMatrix(worldMatrix(editor.state.doc, id, parents))] : []
+  })
+  const pressed = {
+    'flip-horizontal': mirrors.length > 0 && mirrors.every(mirror => mirror.flipH),
+    'flip-vertical': mirrors.length > 0 && mirrors.every(mirror => mirror.flipV),
+  }
   return <>
     {([['flip-horizontal', '水平翻转', FlipHorizontal2], ['flip-vertical', '垂直翻转', FlipVertical2]] as const).map(([command, title, Icon]) =>
       <button type="button" key={command} title={tr(title)} aria-label={tr(title)} disabled={disabled}
+        aria-pressed={pressed[command]}
         onClick={() => void dispatchEditorCommand(editor, command)}><Icon size={16}/>
         {showLabels && <span className="property-control-caption" aria-hidden="true">{tr(title)}</span>}</button>)}
   </>

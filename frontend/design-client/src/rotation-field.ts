@@ -1,12 +1,29 @@
 import { around, inverse, multiply, rotate } from './geometry'
 import type { Matrix, Point } from './model'
+import { formatAngleDegrees, normalizeDegrees } from './selection-handles'
+
+/** Mirror flags and the pure rotation of a layer matrix. A reflection turns
+ * the local x axis by a half turn, so the flip axis that leaves the rotation
+ * closest to zero is the one the design panel stores. */
+export type ReflectionState = { rotation: number; flipH: boolean; flipV: boolean }
+
+export function decomposeLayerMatrix(matrix: Matrix): ReflectionState {
+  const xLength = Math.hypot(matrix[0], matrix[1])
+  if (!(xLength > 1e-12)) return { rotation: 0, flipH: false, flipV: false }
+  const angle = (Math.atan2(matrix[1], matrix[0]) * 180) / Math.PI
+  const det = matrix[0] * matrix[3] - matrix[1] * matrix[2]
+  if (!(det < 0)) return { rotation: normalizeDegrees(angle), flipH: false, flipV: false }
+  const flipHRotation = normalizeDegrees(angle + 180)
+  const flipVRotation = normalizeDegrees(angle)
+  const horizontal = Math.abs(flipHRotation) <= Math.abs(flipVRotation)
+  return { rotation: horizontal ? flipHRotation : flipVRotation, flipH: horizontal, flipV: !horizontal }
+}
 
 /** Mac Figma Design panel angle. Positive is clockwise.
- * In this y-down canvas that is atan2 of the local x axis, in [-180, 180]. */
+ * In this y-down canvas that is atan2 of the local x axis, in [-180, 180],
+ * decoupled from the mirror state: flipping a layer keeps its angle. */
 export function figmaRotationDegrees(matrix: Matrix) {
-  const degrees = (Math.atan2(matrix[1], matrix[0]) * 180) / Math.PI
-  if (!Number.isFinite(degrees) || Object.is(degrees, -0)) return 0
-  return degrees
+  return decomposeLayerMatrix(matrix).rotation
 }
 
 /** rotateNode stores the same clockwise-positive angle the Design panel shows. */
@@ -14,17 +31,10 @@ export function nodeDegreesForFigmaAngle(fieldDegrees: number) {
   return fieldDegrees
 }
 
-/** At most two decimal places. Trailing zeros are omitted. Values outside
- * [-180, 180] wrap the way the Design panel does after you pass a half turn. */
+/** At most two decimal places with trailing zeros omitted. The static field
+ * and the live drag readout share this text. */
 export function formatFigmaAngle(degrees: number): string {
-  if (!Number.isFinite(degrees)) return '0'
-  let value = Number(degrees.toFixed(2))
-  if (value > 180 || value < -180) {
-    value = ((value + 180) % 360 + 360) % 360 - 180
-    if (value === -180) value = 180
-  }
-  if (value === 0 || Object.is(value, -0)) return '0'
-  return String(value)
+  return formatAngleDegrees(degrees)
 }
 
 /** Shift-snap the layer's own Figma angle to 15°. `delta` is the unsnapped

@@ -80,10 +80,14 @@ export function normalizeDegrees(degrees: number): number {
   return Object.is(wrapped, -0) ? 0 : wrapped
 }
 
-/** Canvas and the right-hand angle field share this text. Two decimals, no float tail. */
+/** Canvas and the right-hand angle field share this text. Two decimals at
+ * most, trailing zeros omitted, and a half turn reads as positive 180. */
 export function formatAngleDegrees(degrees: number): string {
-  const wrapped = normalizeDegrees(degrees)
-  return (Object.is(wrapped, -0) ? 0 : Math.round(wrapped * 100) / 100).toFixed(2)
+  if (!Number.isFinite(degrees)) return '0'
+  let value = Math.round(normalizeDegrees(degrees) * 100) / 100
+  if (value === -180) value = 180
+  if (value === 0) return '0'
+  return String(value)
 }
 
 export function selectionRotation(center: Point, start: Point, end: Point, initialDegrees: number, snap: boolean): { matrix: Matrix; degrees: number } {

@@ -53,9 +53,10 @@ test('clockwise pointer motion is a positive Figma angle and the matrix follows 
   const center = { x: 100, y: 80 }, start = { x: 160, y: 80 }, end = { x: 100, y: 140 }
   const rotation = selectionRotation(center, start, end, 0, false)
   expect(rotation.degrees).toBeCloseTo(90, 8)
-  expect(formatAngleDegrees(rotation.degrees)).toBe('90.00')
+  expect(formatAngleDegrees(rotation.degrees)).toBe('90')
   expect(formatAngleDegrees(-6.754)).toBe('-6.75')
-  expect(formatAngleDegrees(195)).toBe('-165.00')
+  expect(formatAngleDegrees(195)).toBe('-165')
+  expect(formatAngleDegrees(180)).toBe('180')
   const turned = apply(rotation.matrix, start)
   expect(turned.x).toBeCloseTo(end.x, 8)
   expect(turned.y).toBeCloseTo(end.y, 8)

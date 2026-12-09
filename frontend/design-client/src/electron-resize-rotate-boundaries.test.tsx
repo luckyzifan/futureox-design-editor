@@ -470,7 +470,7 @@ for(const zoom of [.5,2]) {
   expect(editor.state.doc.nodes[a.id]).toEqual(before.nodes[a.id]);expect(editor.state.doc.nodes[b.id]).toEqual(before.nodes[b.id]);await history(before)
  })
 }
-test('T02 right-hand angle is clockwise-positive and shows two decimals before pointerup', async () => {
+test('T02 right-hand angle is clockwise-positive and keeps one trimmed text before pointerup', async () => {
   const n = node('rectangle', 80, 60, 105.126, 21.204)
   await render([n], [n.id])
   await act(async () => editor.select([n.id]))
@@ -487,7 +487,7 @@ test('T02 right-hand angle is clockwise-positive and shows two decimals before p
   await at('pointermove', end)
   const field = mount.querySelector<HTMLInputElement>('input[aria-label="旋转 °"]')!
   expect(field.value).toBe(formatAngleDegrees(30))
-  expect(field.value).toBe('30.00')
+  expect(field.value).toBe('30')
   expect(mount.querySelector('[data-testid="rotation-source-preview"]')).toBeTruthy()
   const hints = mount.querySelectorAll('[data-testid="rotation-feedback"]')
   expect(hints).toHaveLength(1)
@@ -498,8 +498,36 @@ test('T02 right-hand angle is clockwise-positive and shows two decimals before p
   const chip = [...mount.querySelectorAll('text')].map(node => node.textContent).find(text => text?.includes('×'))
   expect(chip).toBe('105.13 × 21.2')
   await at('pointerup', end)
-  expect(mount.querySelector<HTMLInputElement>('input[aria-label="旋转 °"]')!.value).toBe('30.00')
+  expect(mount.querySelector<HTMLInputElement>('input[aria-label="旋转 °"]')!.value).toBe('30')
   expect(selectionMetric(editor.state.doc.nodes[n.id], 'rotation', editor.state.doc)).toBeCloseTo(30, 6)
+})
+
+test('R02 a horizontal flip keeps the angle at zero, marks the button, and typing zero does not flip it again', async () => {
+  const n = node('rectangle', 100, 100, 100, 100)
+  await render([n], [n.id])
+  await act(async () => editor.select([n.id]))
+  await act(async () => {
+    root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>)
+    for (let i = 0; i < 6; i++) await Promise.resolve()
+  })
+  const angleField = () => mount.querySelector<HTMLInputElement>('input[aria-label="旋转 °"]')!
+  const flipButton = (label: string) => mount.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+  expect(angleField().value).toBe('0')
+  await act(async () => flipButton('水平翻转').click())
+  expect(editor.state.doc.nodes[n.id].transform).toEqual([-1, 0, 0, 1, 200, 100])
+  expect(angleField().value).toBe('0')
+  expect(flipButton('水平翻转').getAttribute('aria-pressed')).toBe('true')
+  expect(flipButton('垂直翻转').getAttribute('aria-pressed')).toBe('false')
+  // Typing the displayed zero must keep the same mirrored matrix.
+  const input = angleField()
+  await act(async () => {
+    input.focus()
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '0')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => key('Enter', {}, 'keydown', input))
+  expect(editor.state.doc.nodes[n.id].transform).toEqual([-1, 0, 0, 1, 200, 100])
+  expect(flipButton('水平翻转').getAttribute('aria-pressed')).toBe('true')
 })
 
 test('R01 the rotation cursor follows the pointer angle during the gesture', async () => {

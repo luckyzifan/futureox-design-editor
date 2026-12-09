@@ -3,6 +3,7 @@ import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
 import { apply, around, inverse, multiply, rotate, boxPoints, bounds } from './geometry'
 import { kernelSnapPoint, kernelBounds } from './kernel/picking'
 import { pixelGridVisible } from './pixel-grid'
+import { figmaRotationDegrees } from './rotation-field'
 export { zoomAt } from './canvas-camera'
 
 export function localBounds(n: DesignNode): Bounds {
@@ -36,12 +37,14 @@ export function clockwiseDegrees(matrix: Matrix) {
   return degrees
 }
 export function rotationDegrees(n: DesignNode) {
-  return clockwiseDegrees(n.transform)
+  // The panel angle is decoupled from the mirror state: a flipped layer keeps
+  // its authored rotation instead of reading a half turn.
+  return figmaRotationDegrees(n.transform)
 }
 /** Local clockwise angle after `delta` is applied in world space. Null when
  * the parent cannot be inverted. The canvas hint and the inspector both use it. */
 export function localClockwiseAfter(parent: Matrix, worldStart: Matrix, delta: Matrix) {
-  try { return clockwiseDegrees(multiply(inverse(parent), multiply(delta, worldStart))) }
+  try { return figmaRotationDegrees(multiply(inverse(parent), multiply(delta, worldStart))) }
   catch { return null }
 }
 /** Shift-snap that local angle onto 15° steps. A reflected parent conjugates
