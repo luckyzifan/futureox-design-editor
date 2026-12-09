@@ -1356,14 +1356,45 @@
 .figma-type-align-row > select {
   flex: 1;
   min-width: 0;
-  height: 26px;
+  height: 28px;
+  padding: 0 8px;
+  line-height: 26px;
+  box-sizing: border-box;
 }
-.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="typography"] .text-editor textarea {
-  min-height: 30px;
-  height: 30px;
-  padding: 5px 7px;
-  font-size: 11px;
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="typography"] :is(.text-editor textarea, textarea) {
+  min-height: 28px;
+  height: 28px;
+  max-height: 96px;
+  padding: 4px 8px;
+  font-size: 12px;
+  line-height: 18px;
   resize: vertical;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .text-style-panel .number-field > span {
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+}
+.text-style-panel label.check-row {
+  justify-content: flex-start;
+  gap: 8px;
+  width: auto;
+}
+.sketch-font-tool-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.sketch-font-tool-stack > button,
+.sketch-font-tool-stack > details > summary {
+  justify-content: flex-start;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid var(--workspace-border, #e6e6e6);
+  border-radius: 6px;
+  background: var(--workspace-field, #f5f5f5);
+  text-align: left;
 }
 .figma-type-font-tools {
   display: flex;

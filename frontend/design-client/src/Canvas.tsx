@@ -4744,9 +4744,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           sketchSizes.current.section = { width: n.width, height: n.height }
         if (uiMode === 'figma' && d.creationTool === 'frame') rememberFigmaFrameSize(editor, n.id)
       }
-      if (n.kind === 'text') setTextEdit(n.id)
-      // Hold the filled ghost until this document is the presented frame.
-      if (created.status === 'committed' && d.creationTool !== 'hotspot') {
+      if (n.kind === 'text') {
+        setTextEdit(n.id)
+        // A held text ghost is a rectangle in the glyph color. Text preview
+        // replaces the presented document, so that slab stayed up for the
+        // whole inline edit and hid the characters.
+        setHeldCreation(null)
+      } else if (created.status === 'committed' && d.creationTool !== 'hotspot') {
+        // Hold the filled ghost until this document is the presented frame.
         setHeldCreation({ node: n, document: editor.state.doc, session: editor.sessionGeneration, page: editor.state.page })
       }
       setShapePreview(null)
