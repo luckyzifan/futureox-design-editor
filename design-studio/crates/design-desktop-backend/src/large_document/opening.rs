@@ -759,4 +759,18 @@ mod overview_tests{
         assert_eq!(s.detail_attempts,HashSet::from([0,1,2]));
         assert_eq!(next_viewport_detail(&s,&c,160),None);
     }
+    #[test]
+    fn issue_2034_hidpi_125_and_150_percent_trigger_detail_refinement(){
+        let items=vec![item(0,0.,384.)];
+        let bounds=Box2{x:0.,y:0.,width:1200.,height:800.};
+        let c=Catalog{items,roots:vec![],pages:vec![],bounds};
+        // At 1x density (projected == 384 == base thumb side), base thumb suffices.
+        let at_1x=State{viewport:Some(bounds),viewport_density:Some(1.0),images:vec![(0,String::new())],..Default::default()};
+        assert_eq!(next_viewport_detail(&at_1x,&c,384),None);
+        // At Windows 125% and 150% HiDPI scaling, 1x base thumb would upscale blurrily and must refine.
+        let at_125=State{viewport:Some(bounds),viewport_density:Some(1.25),images:vec![(0,String::new())],..Default::default()};
+        assert_eq!(next_viewport_detail(&at_125,&c,384),Some(0));
+        let at_150=State{viewport:Some(bounds),viewport_density:Some(1.5),images:vec![(0,String::new())],..Default::default()};
+        assert_eq!(next_viewport_detail(&at_150,&c,384),Some(0));
+    }
 }

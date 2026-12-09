@@ -304,3 +304,19 @@ test('base catalogue thumbnails up to 384px pass host admission while oversized 
  h.writeUInt32BE(385,16)
  await assert.rejects(()=>host.openingView(arg),/Invalid material PNG/)
 })
+
+test('Sketch selection export sanitizes Windows reserved device names (#2036)',async()=>{
+ const win={isDestroyed:()=>false,webContents:{id:3}},saved=[]
+ const dialog={
+   showOpenDialog:async()=>({canceled:false,filePaths:['/approved/input.sketch']}),
+   showSaveDialog:async(_w,opts)=>{saved.push(opts.defaultPath);return {canceled:true}},
+ }
+ const host=new LargeDocumentHost(async(method,p)=>{
+   if(method==='large.open')return {...status({documentId:p.documentId,sessionEpoch:p.sessionEpoch}),format:'sketch'}
+   throw Error('unexpected '+method)
+ },dialog,()=>win)
+ const {owner}=await host.open()
+ await host.export({owner,expectedRevision:0,selection:{pageId:'p1',nodeIds:['n1']},selectionName:'CON'})
+ await host.export({owner,expectedRevision:0,selection:{pageId:'p1',nodeIds:['n1']},selectionName:'aux.icon'})
+ assert.deepEqual(saved,['CON_.sketch','aux_.icon.sketch'])
+})

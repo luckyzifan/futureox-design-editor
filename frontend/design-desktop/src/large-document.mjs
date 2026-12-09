@@ -356,7 +356,8 @@ export class LargeDocumentHost {
       if(active.status.format!=='sketch'||!validId(target.pageId)||!Array.isArray(target.nodeIds)||!target.nodeIds.length||
          target.nodeIds.length>1000||!target.nodeIds.every(validId)||new Set(target.nodeIds).size!==target.nodeIds.length)throw Error('Invalid Sketch selection')
       if(typeof value.selectionName!=='string')throw Error('Missing selection name')
-      const name=value.selectionName.replace(/[\x00-\x1f\/\\:*?"<>|]/g,'_').replace(/^[. ]+|[. ]+$/g,'').slice(0,120)
+      const rawName=value.selectionName.replace(/[\x00-\x1f\/\\:*?"<>|]/g,'_').replace(/^[. ]+|[. ]+$/g,'').slice(0,120)
+      const name=/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(rawName)?rawName.replace(/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?=\.|$)/i,'$1_'):rawName
       defaultPath=(name||'Selection')+'.sketch'
     }
     const selected=await this.dialog.showSaveDialog(window,{title:target?'导出选区为 Sketch':'导出完整文件',defaultPath,filters:[{name:active.status.format,extensions:[active.status.format]}]})

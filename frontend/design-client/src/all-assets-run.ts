@@ -244,8 +244,10 @@ export function allAssetsManifest(run: AllAssetRun): AllAssetManifest {
   }
 }
 
+const WINDOWS_RESERVED_ZIP_SEGMENT = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i
+
 function safeZipPath(path: string): boolean {
-  return path.length > 0 && path.length < 240 && path !== 'manifest.json' && !path.includes('/') && !path.includes('\\') && !path.includes('\0')
+  return path.length > 0 && path.length < 240 && path !== 'manifest.json' && !path.includes('/') && !path.includes('\\') && !path.includes('\0') && !WINDOWS_RESERVED_ZIP_SEGMENT.test(path)
 }
 
 /** ZIP entries are the delivered bytes plus a manifest. A partial run stays partial in `complete`. */
