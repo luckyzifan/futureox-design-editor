@@ -694,11 +694,11 @@ export class InteractionRenderer {
       !resident.affine && !resident.tiles.length && this.settledViewportMatches(resident.plan.document, viewport.view)
   }
 
-  private waitForColdOverviewVectorPose(resident: ResidentInteraction) {
+  private isColdOverviewVectorPose(resident: ResidentInteraction) {
     const viewport = this.viewport, id = resident.plan.ids[0]
     return import.meta.env.VITE_DESIGN_COLD_FIRST_MOVED_CAPTURE !== '0' &&
-      this.props?.gestureKind === 'move' && this.profile === 'analytic' && this.backend === 'webgpu' &&
-      !!this.sharedClient && !!viewport && allowsReducedSampling(viewport.view.zoom) && resident.scale < 2 &&
+      this.profile === 'analytic' && this.backend === 'webgpu' &&
+      !!this.sharedClient && !!viewport && viewport.view.zoom < 1 && resident.scale < 2 &&
       !resident.tiles.length && resident.shortTravelBounds?.has(id) === true && !resident.fixedBounds?.has(id) &&
       this.usesCanonicalOpticalRelease(resident) && this.settledViewportMatches(resident.plan.document, viewport.view)
   }
@@ -1213,9 +1213,10 @@ export class InteractionRenderer {
       r.active = true
       this.liveAuthored = props.document
       const candidate = this.latestPatch?.document === props.document ? this.candidateDocument() : undefined
-      // The exact canvas already has the authored pixels. Let the first valid
-      // pointer sample claim the native capture instead of drawing them again.
-      if (!candidate && (this.waitForColdInnerShadowPose(r) || this.waitForColdOverviewVectorPose(r))) return
+      // The exact canvas already covers the authored pose. Defer the native
+      // capture until a valid pointer sample.
+      if (!candidate && (this.waitForColdInnerShadowPose(r) ||
+          props.gestureKind === 'move' && this.isColdOverviewVectorPose(r))) return
       this.renderLive(candidate || props.document)
       return
     }
@@ -1440,7 +1441,8 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
                   this.props?.document === props.document && this.props.active &&
                   !this.endedDocument && !this.liveRunning && !this.livePending) this.renderLive(props.document)
             })
-          } else if (!this.waitForColdInnerShadowPose(this.resident) && !this.waitForColdOverviewVectorPose(this.resident)) {
+          } else if (!this.waitForColdInnerShadowPose(this.resident) &&
+              !(props.gestureKind === 'move' && this.isColdOverviewVectorPose(this.resident))) {
             this.renderLive(props.document)
           }
         } else { this.liveDeferred = true; this.scheduleIdleWarm() }
@@ -2193,12 +2195,12 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
                 }
               }
               causePhase=2;causeBranch=3
-              // A bounded overview vector can use the direct preparation port
-              // for its first native capture, too. The worker still renders
-              // the same packet on the exact canvas lattice.
+              // The pointer sample can arrive before React publishes gesture
+              // props. A sequenced input can claim direct preparation for
+              // this exact native capture as soon as it arrives.
               const firstMovedCapture = import.meta.env.VITE_DESIGN_COLD_FIRST_MOVED_CAPTURE !== '0' &&
                 nativeDensity && !!captureViewport && input.sequence > 0 && !resident.held &&
-                (coldInnerShadow || boundedAnalyticLeaf && this.waitForColdOverviewVectorPose(resident))
+                (coldInnerShadow || boundedAnalyticLeaf && this.isColdOverviewVectorPose(resident))
               const options: KernelOptions = { pageId: resident.plan.pageId, width, height,
                 view:captureCamera,transparent:false,grid:false,...(bitmapViewport||exactInnerShadowGesture(resident)||boundedAnalyticLeaf?{checkerboard:false}:{}),
                 ...(captureViewport?{captureViewport}:{}),

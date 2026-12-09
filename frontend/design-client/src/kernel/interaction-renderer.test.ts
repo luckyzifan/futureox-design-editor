@@ -1338,7 +1338,8 @@ test.each([.1,.3953125])('native-density retained pixels keep camera phase even 
  expect(Number.isInteger(placement.left*dpr)).toBe(true);expect(Number.isInteger(placement.top*dpr)).toBe(true)
 })
 
-test.each([true, false])('the settled overview vector gives its first native capture to pointer motion when enabled (%s)', enabled => {
+test.each([[true, true], [true, false], [false, true]])(
+  'the overview vector uses direct first capture with flag %s and active gesture props %s', (enabled, active) => {
   vi.stubEnv('VITE_DESIGN_COLD_FIRST_MOVED_CAPTURE', enabled ? '1' : '0')
   const doc = blank(), root = node('frame', 0, 0, 1200, 900)
   const selected = node('vector', 40, 50, 30, 20), reader = node('rectangle', 700, 600, 100, 80)
@@ -1350,11 +1351,11 @@ test.each([true, false])('the settled overview vector gives its first native cap
   page.children = [root.id]
   const owner = new InteractionRenderer(vi.fn(), new KernelClient(), true)
   owners.push(owner)
-  const view = { x: 0.25, y: -0.125, zoom: .2 }, size = { width: 640, height: 480 }
+  const view = { x: 0.25, y: -0.125, zoom: .43 }, size = { width: 640, height: 480 }
   const props: InteractionProps = { document: doc, selection: [selected.id], active: false,
     epoch: 1, control: { current: null }, onReady() {} }
   owner.prepare(props, page.id, view, 2, 'analytic', 'webgpu', doc, size)
-  owner.prepare({ ...props, active: true, gestureKind: 'move' }, page.id, view, 2, 'analytic', 'webgpu', doc, size)
+  if (active) owner.prepare({ ...props, active: true, gestureKind: 'move' }, page.id, view, 2, 'analytic', 'webgpu', doc, size)
   expect(worker.jobs).toHaveLength(enabled ? 0 : 1)
 
   const moved = [1, 0, 0, 1, 53, 66] as typeof selected.transform

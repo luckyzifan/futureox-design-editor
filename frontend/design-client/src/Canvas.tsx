@@ -1215,7 +1215,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if (active?.kind === 'move' && !active.moved && !event.altKey && active.ids.length === 1 &&
         residentWebgpuEditSync && !presented.preview && state.doc.rasterProfile === 'analytic') {
       const selected = editor.state.doc.nodes[active.ids[0]]
-      const overviewVector = active.view.zoom < 2 && selected?.kind === 'vector' &&
+      const overviewVector = active.view.zoom < 1 && selected?.kind === 'vector' &&
         !selected.mask && !selected.children.length && !selected.effects.some(effect => effect.visible)
       if ((overviewVector || active.view.zoom >= 2 && isInnerShadowFill(selected)) &&
           dragThresholdPassed(active.screen, screenPoint(event), false)) {
