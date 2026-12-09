@@ -614,6 +614,26 @@
 .editor-shell[data-ui-mode=sketch] > footer[data-dismiss=true] {
   animation: sketch-dismiss-feedback 120ms 2s forwards;
 }
+/* The Sketch footer carries a real keyboard-shortcut trigger instead of a
+   decorative icon, and must accept the pointer to reach it. */
+.editor-shell[data-ui-mode=sketch] > footer { pointer-events: auto; }
+.editor-shell[data-ui-mode=sketch] > footer[hidden] { display: none; }
+.editor-shell[data-ui-mode=sketch] > footer > div { display: flex; }
+.editor-shell[data-ui-mode=sketch] .footer-shortcut-trigger {
+  display: grid;
+  place-items: center;
+  padding: 2px;
+  color: var(--workspace-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.editor-shell[data-ui-mode=sketch] .footer-shortcut-trigger:hover,
+.editor-shell[data-ui-mode=sketch] .footer-shortcut-trigger[aria-pressed=true] {
+  color: var(--workspace-accent);
+  background: var(--workspace-selected);
+}
 @keyframes sketch-dismiss-feedback { to { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
   .editor-shell[data-ui-mode=sketch] > footer[data-dismiss=true] { animation-duration: 1ms; }

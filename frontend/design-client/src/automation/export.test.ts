@@ -148,6 +148,25 @@ describe('AI-friendly semantic export', () => {
     expect(() => exportDesignCode(document, { maxNodes: 1 })).toThrow('maxNodes')
     expect(() => exportDesignCode(document, { nodeIds: ['missing'] })).toThrow('selected page')
   })
+  it('normalizes only the selected roots to a local origin when requested', () => {
+    const document = blank('Off-origin component')
+    const frame = node('frame', 900, 700, 320, 200)
+    const child = node('rectangle', 20, 30, 80, 40)
+    frame.children = [child.id]
+    document.nodes = { [frame.id]: frame, [child.id]: child }
+    document.pages[0].children = [frame.id]
+    const world = exportDesignCode(document, { nodeIds: [frame.id] })
+    expect(world.css).toContain('transform:matrix(1,0,0,1,900,700)')
+    expect(world.css).toContain('.design-scene{width:1220px;height:900px;')
+    expect(world.bounds).toEqual({ x: 0, y: 0, width: 1220, height: 900 })
+    const local = exportDesignCode(document, { nodeIds: [frame.id], localOrigin: true })
+    expect(local.css).toContain('transform:matrix(1,0,0,1,0,0)')
+    expect(local.css).toContain('.design-scene{width:320px;height:200px;')
+    expect(local.bounds).toEqual({ x: 900, y: 700, width: 320, height: 200 })
+    expect(local.html).toContain(child.id)
+    const page = exportDesignCode(document)
+    expect(page.css).toContain('transform:matrix(1,0,0,1,900,700)')
+  })
   it('places absolute children on the padding edge and maps gradient paints into CSS', () => {
     const document = blank('CSS geometry')
     document.schemaVersion = 4

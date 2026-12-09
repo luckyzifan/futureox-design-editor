@@ -6709,8 +6709,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         <span className="status-dot" />
         {chromeCopy.freeCanvas}<span>{chromeCopy.freeCanvasHint}</span>
       </div>
-      {vectorBarNode && !pen && (
-        <VectorEditBar editor={editor} node={vectorBarNode} tool={state.tool} locale={locale} />
+      {/* Figma mounts the single vector toolbelt in the docked design toolbar;
+          the floating bar is the Sketch-adapted variant and must not stack. */}
+      {vectorBarNode && !pen && uiMode === 'sketch' && (
+        <VectorEditBar editor={editor} node={vectorBarNode} tool={state.tool} locale={locale} mode="sketch" />
       )}
       {pen && (
         <div className="pen-hint" data-testid="pen-hint" data-pen-closed={pen.closed ? 'true' : 'false'}>

@@ -23,6 +23,8 @@ import { useSketchLibraryWorkspace } from './SketchLibraryWorkspace'
 import { SketchComponentsView, sketchComponentCategories, type SketchComponentCategory } from './SketchComponentsView'
 import { DrawPencilToolbar, FigmaDevModeToggle, FigmaToolbeltMode } from './FigmaDrawTools'
 import { FigmaVectorEditToolbar } from './FigmaVectorEditToolbar'
+import { VectorEditBar } from './VectorEditOverlay'
+import { isVectorEditableNode } from './vector-editing-depth'
 import { vectorEditChrome } from './figma-vector-edit'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { setFigmaDrawMode, useFigmaDrawMode } from './figma-toolbelt'
@@ -94,7 +96,7 @@ import { attachDesktopAutomation } from './automation/bridge'
 import { createWorkspaceAutomationRenderer } from './automation/workspace-bridge'
 import { createAutomationSettingsAdapter } from './automation/settings-adapter'
 import { activateTool, cancelToolActivation } from './tool-activation'
-import { sketchToolbarSupportsTool } from './interface-layout'
+import { sketchToolbarSupportsTool, vectorEditFallbackTool } from './interface-layout'
 import { readStartupPreview, writeStartupPreview, type StartupPreview, type PreviewPixels } from './startup-preview'
 import {useLocalWindows,LocalWindowControl} from './LocalWindows'
 import {boardToolNames,type BoardTool} from './board-tools'
@@ -431,7 +433,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const available = tool === 'shape-builder' || (uiMode === 'sketch' ? sketchToolbarSupportsTool(tool) :
       figmaToolbarTools.has(tool) || figmaDraw && figmaDrawExtraTools.has(tool))
     if (available) return
+    const fallback = vectorEditFallbackTool(tool, uiMode)
     cancelToolActivation(editor)
+    if (fallback) { editor.set({ tool: fallback, frameCrop: null }); return }
     editor.set({ tool: 'select', frameCrop: null, editingVertex: null, editingVertices: [] })
   }, [editor, figmaDraw, uiMode])
   const editText = useRef<((id: string) => void) | null>(null)
@@ -945,7 +949,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setShowDrawing(false); setShowUtility(false)
     closeCommandSearch()
     closeShortcutReference(false)
-  }, [uiMode])
+    // A live color-popover preview belongs to the previous layout's inspector.
+    // Commit it before the workspace swaps so no portal outlives its host.
+    editor.settleOwnedPropertyPreview('navigation')
+  }, [editor, uiMode])
   useLayoutEffect(() => { setSketchComponents(false) }, [uiMode, s.doc.id])
   useEffect(() => { if (showHome) closeShortcutReference(false) }, [showHome])
   useEffect(() => () => closeShortcutReference(false), [])
@@ -1702,7 +1709,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (name === 'command-search') { setMenu(false); requestCommandSearch(document.activeElement); return }
       if (name === 'shortcut-reference') {
         setMenu(false)
-        if (uiMode === 'figma' && !showHome) {
+        if (!showHome) {
           if (shortcutReferenceOpen()) closeShortcutReference()
           else requestShortcutReference(document.activeElement)
         }
@@ -2198,6 +2205,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const vectorChrome = vectorEditChrome(s.tool, vectorLatch.current)
   vectorLatch.current = vectorChrome.latched
   const figmaVectorEdit = uiMode === 'figma' && !figmaDev && vectorChrome.active
+  // One Figma toolbelt: the embedded network bar subsumes the former floating
+  // bar and keeps branch/scissors/stats reachable without stacking toolbars.
+  const figmaVectorNode = figmaVectorEdit && s.tool !== 'pen' && s.selection.length === 1
+    ? (() => { const candidate = s.doc.nodes[s.selection[0]]; return candidate && isVectorEditableNode(candidate) ? candidate : null })()
+    : null
   const exitVectorEdit = () => {
     void activateTool(editor, 'select').then(() => {
       if (editor.state.tool === 'select') editor.set({ editingVertex: null, editingVertices: [] })
@@ -2206,7 +2218,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }
   const designToolbar = figmaVectorEdit ? (
     <DesignToolbar disabled={toolbarDisabled} className="figma-workspace-tools figma-vector-edit-toolbar">
-      <FigmaVectorEditToolbar tool={s.tool} locale={locale} disabled={toolbarDisabled} onTool={chooseTool} onDone={exitVectorEdit} />
+      {figmaVectorNode
+        ? <div className="tool-group"><VectorEditBar embedded mode="figma" editor={editor} node={figmaVectorNode} tool={s.tool} locale={locale} /></div>
+        : <FigmaVectorEditToolbar tool={s.tool} locale={locale} disabled={toolbarDisabled} onTool={chooseTool} onDone={exitVectorEdit} />}
     </DesignToolbar>
   ) : (
           <DesignToolbar disabled={toolbarDisabled} className={figmaDraw && !figmaDev ? 'figma-workspace-tools figma-draw-toolbelt' : 'figma-workspace-tools'}>
@@ -3004,7 +3018,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <SketchSendControls editor={editor} canOpen={canUseSketchSelectionCommand} />}
       {uiMode === 'sketch' && <SketchDistributionDialog editor={editor} />}
       <CommandSearch editor={editor} />
-      {uiMode === 'figma' && !showHome && <ShortcutReference />}
+      {!showHome && <ShortcutReference />}
       {showShapeBuilder && <ShapeBuilderDialog editor={editor} onClose={() => setShowShapeBuilder(false)} />}
       {sketchMode && desktop && <NativeSketchDialog bridge={desktop} mode={sketchMode} suspended={!!desktopPrompt} onClose={() => setSketchMode(null)} returnFocus={fileMenuTrigger.current} onImportCompatibility={() => {
         fileImports.invalidate()
@@ -3099,7 +3113,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           {translateProfessional(canvasStatusLabel(operationStatusText(s.message, s.messagePresentation, locale)), locale)}
         </span>
         {uiMode !== 'figma' && <div>
-          {s.selection.length ? translateProfessional(`${s.selection.length} 个图层已选择`, locale) : translateProfessional('空格拖动画布 · H 平移 · V 选择', locale)}
+          {s.selection.length ? translateProfessional(`${s.selection.length} 个图层已选择`, locale) : translateProfessional('空格拖动画布 · Esc 选择 · V 钢笔', locale)}
           <span>·</span>
           <button onClick={() => editor.reorder('front')} disabled={!s.selection.length}>
             {translateProfessional('置顶', locale)}
@@ -3110,7 +3124,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           <button onClick={() => editor.ungroup()} disabled={!s.selection.length}>
             {translateProfessional('解除编组', locale)}
           </button>
-          <HelpCircle size={13} />
+          <button type="button" className="footer-shortcut-trigger" data-testid="sketch-help-trigger"
+            aria-label={locale === 'en' ? 'Keyboard shortcuts' : '键盘快捷键'}
+            title={locale === 'en' ? 'Keyboard shortcuts' : '键盘快捷键'}
+            aria-pressed={shortcutRefOpen}
+            onClick={event => {
+              if (shortcutReferenceOpen()) closeShortcutReference()
+              else requestShortcutReference(event.currentTarget)
+            }}>
+            <HelpCircle size={13} aria-hidden="true" />
+          </button>
         </div>}
       </footer>
       {exportAsset && (

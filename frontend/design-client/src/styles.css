@@ -3917,6 +3917,34 @@ html[data-reduced-motion=true] .animation-modal * {
   transition: background-color 120ms ease;
 }
 .vector-edit-bar-done:hover:not(:disabled) { background: var(--workspace-accent-hover, #007be5); }
+/* The same bar docks inside the Figma toolbelt instead of floating above it,
+   so only one vector toolbar is mounted in the Figma layout. */
+.vector-edit-bar.vector-edit-bar-embedded {
+  position: static;
+  left: auto;
+  bottom: auto;
+  transform: none;
+  z-index: auto;
+  max-width: none;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools.figma-vector-edit-toolbar .vector-edit-bar-tools > button {
+  height: 32px;
+  padding: 0 10px;
+  white-space: nowrap;
+}
+/* Sketch reaches the bar through the Sketch inspector and keeps the session
+   on anchor editing only; the shared variables keep dark mode readable. */
+.vector-edit-bar[data-ui-mode="sketch"] { border-radius: 7px; }
+.vector-edit-bar[data-ui-mode="sketch"] .vector-edit-bar-tools button[aria-pressed="true"] {
+  background: var(--workspace-selected);
+  color: var(--workspace-accent);
+  border-color: var(--workspace-accent);
+}
 .layer-find-count { font-variant-numeric: tabular-nums; }
 .layer-find-toolbar button[aria-expanded="true"] { background: var(--workspace-selected); color: var(--workspace-accent); }
 .layer-find-toolbar button:hover:not(:disabled),
