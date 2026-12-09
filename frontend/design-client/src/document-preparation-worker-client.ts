@@ -1,6 +1,8 @@
 import { documentCapacity } from './document-capacity'
 import type { DesignDocument } from './model'
 import { documentPreparationRuntime, sameDocumentPreparationRuntime, type DocumentPreparationRuntime } from './document-preparation-identity'
+import { kernelModuleShareDescriptor } from './kernel/module'
+import { postKernelModuleShare } from './kernel/module-sharing'
 
 export type DocumentPreparationIdentity = Readonly<{
   documentId: string; version: number; generation: number; session: number | null
@@ -107,6 +109,9 @@ class DocumentPreparationQueue {
       // Includes cold WASM/font initialization and queue delivery, not a claimed
       // runtime performance target. No silent main-thread retry after failure.
       this.timer = setTimeout(() => this.finish(job, new Error('文档准备超时；当前画布已保留')), 120_000)
+      // The fresh realm adopts the committed module without fetching or
+      // compiling bytes; an unproven module leaves its own byte path intact.
+      postKernelModuleShare(worker, kernelModuleShareDescriptor())
       worker.postMessage(job.request)
     } catch (error) { this.finish(job, error instanceof Error ? error : new Error(String(error))) }
   }

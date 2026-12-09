@@ -6,6 +6,8 @@ import type { ImportedDesign } from './import-svg'
 import { validateDocument, type DesignDocument } from './model'
 import { sameDocumentPreparationRuntime, type DocumentPreparationRuntime } from './document-preparation-identity'
 import type { StructuredImportFormat } from './import-design-bytes'
+import { kernelModuleShareDescriptor } from './kernel/module'
+import { postKernelModuleShare } from './kernel/module-sharing'
 
 export type WorkerImportFormat = 'fig' | 'sketch' | 'sketch-library' | 'pdf'
 export type PreparedImportFormat = Exclude<WorkerImportFormat, 'sketch-library'> | StructuredImportFormat
@@ -184,6 +186,9 @@ function runFileWorker<T>(
       } catch (error) { finish(error) }
     }
     if (signal?.aborted) { abort(); return }
+    // The owned worker may adopt this realm's committed module; delivery is
+    // attempted before the job so the worker never compiles its own copy.
+    postKernelModuleShare(worker, kernelModuleShareDescriptor())
     try { worker.postMessage({ ...(payload as object), memoryBytes: documentCapacity().memoryBytes }, transfer) }
     catch (error) { finish(error) }
   })

@@ -40,6 +40,7 @@ import { zoomAt } from './canvas-camera'
 import { hasGradientBlur,hasLocalTools,hasRulerGuides,hasSchema12FrameProperties,hasImageAdjusts,hasPatternTiles } from './model'
 import { canDeletePage, userPages } from './fig-document'
 import { inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
+import { ResidentGeometryWorker } from './kernel/geometry-worker-client'
 import { prepareSelectionScale } from './selection-scale'
 import { canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, type CanvasDropIndex } from './canvas-drop'
 import { duplicateGraph, numberFigmaSiblingCopies, type GraphCopy } from './duplicate-graph'
@@ -518,7 +519,7 @@ export class Editor {
   /** Mac Figma paste steps 10px right and down. Duplicate (⌘D) stays on the repeat path. */
   private duplicateOffset = 10
   private disposed = false
-  private geometryJob: { cancel: () => void } | null = null
+  private geometryJob: ResidentGeometryWorker | null = new ResidentGeometryWorker(() => new GeometryCancelled())
   constructor(doc = demo()) {
     doc = kernelLayout(doc)
     this.state = {
@@ -4168,43 +4169,10 @@ export class Editor {
   }
   private runGeometry(payload: unknown): Promise<Point[][][]> {
     if (this.disposed) return Promise.reject(new GeometryCancelled())
-    this.geometryJob?.cancel()
-    const worker = new Worker(new URL('./kernel/geometry-worker.ts', import.meta.url), {
-      type: 'module',
-    })
-    return new Promise((resolve, reject) => {
-      let settled = false
-      const cleanup = () => {
-        clearTimeout(timer)
-        worker.onmessage = null
-        worker.onerror = null
-        worker.terminate()
-        if (this.geometryJob === job) this.geometryJob = null
-      }
-      const finish = (settle: () => void) => {
-        if (settled) return
-        settled = true
-        cleanup()
-        settle()
-      }
-      const job = { cancel: () => finish(() => reject(new GeometryCancelled())) }
-      this.geometryJob = job
-      const timer = setTimeout(() => {
-        finish(() => reject(new Error('几何运算超时，原图层已保留')))
-      }, 15000)
-      worker.onmessage = (e) => {
-        if (e.data.error) finish(() => reject(new Error(e.data.error)))
-        else finish(() => resolve(e.data.results))
-      }
-      worker.onerror = (e) => {
-        finish(() => reject(new Error(e.message)))
-      }
-      try {
-        worker.postMessage(payload)
-      } catch (error) {
-        finish(() => reject(error))
-      }
-    })
+    // One resident worker per engine: consecutive successful jobs reuse the
+    // compiled kernel realm, while cancel, timeout and error terminate and
+    // replace it. The 15s budget and GeometryCancelled contract are unchanged.
+    return this.geometryJob!.run(payload)
   }
   dispose() {
     if (this.disposed) return

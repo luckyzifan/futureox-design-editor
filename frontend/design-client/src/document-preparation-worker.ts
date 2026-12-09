@@ -1,6 +1,8 @@
 import { assertDocumentJson, pinDocumentCapacity } from './document-capacity'
 import { consumeDocumentJsonSyntaxFailure } from './document-admission'
 import { initializePicking, prepareDocumentJsonForEditing } from './kernel/picking'
+import { offerKernelModuleShare } from './kernel/module'
+import { KERNEL_MODULE_SHARE_COMMAND } from './kernel/module-sharing'
 import { documentPreparationBuild, documentPreparationRuntime, sameDocumentPreparationBuild, sameDocumentPreparationRuntime, type DocumentPreparationRuntime } from './document-preparation-identity'
 import type { DocumentPreparationRequest, DocumentPreparationReply } from './document-preparation-worker-client'
 
@@ -8,6 +10,9 @@ import type { DocumentPreparationRequest, DocumentPreparationReply } from './doc
 // Its parent terminates it on completion, cancellation, error or disposal.
 let accepted = false
 self.onmessage = async event => {
+  // The host's committed module may arrive before the single job. An unproven
+  // module is ignored; document preparation then compiles its own bytes.
+  if (event.data?.command === KERNEL_MODULE_SHARE_COMMAND) { offerKernelModuleShare(event.data); return }
   if (accepted) return
   accepted = true
   const request = event.data as DocumentPreparationRequest

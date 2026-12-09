@@ -7,7 +7,8 @@ import {MATERIAL_BAND,sourceBandDefersWholePresent} from './source-display-band'
 import { ResidentPoseReuse, samePoseTransforms, newerPoseDisposition, terminalPoseDisposition } from './resident-pose-reuse'
 import { MAX_CANVAS_RASTER_SCALE } from '../canvas-camera'
 import { documentCapacity, pinDocumentCapacity } from '../document-capacity'
-import { initializeKernelModule } from './module'
+import { initializeKernelModule, offerKernelModuleShare } from './module'
+import { KERNEL_MODULE_SHARE_COMMAND } from './module-sharing'
 import { createTileCostDiagnostics } from './tile-cost-diagnostics'
 import { setDeviceDiagnosticRequestContext, beginDeviceRecovery, deviceDiagnosticFields, deviceLifecyclePhase, type DeviceDiagnosticFields } from './gpu/device-lifecycle-diagnostics'
 import { GridMeasurements } from './grid-measurements'
@@ -1864,6 +1865,12 @@ self.onmessage = (e) => {
         pending.resolve({ document: request.document, ...(typeof request.localFonts === 'string' ? { localFonts: request.localFonts } : {}) })
       else pending.reject(Error(request.error || 'DERIVATION_FALLBACK_INVALID'))
     }
+    return
+  }
+  if (request.command === KERNEL_MODULE_SHARE_COMMAND) {
+    // A late or unproven module is ignored; this realm's boot then fetches and
+    // compiles the same bytes exactly as before.
+    offerKernelModuleShare(request)
     return
   }
   if(request.command==='terminal-diagnostics') {
