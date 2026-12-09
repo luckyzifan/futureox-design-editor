@@ -14,6 +14,7 @@ import { captureDeviceDiagnosticRequest, deviceDiagnosticFields, registerDeviceD
 import { markRenderFailure, renderFailureFields, withRenderFailureStage } from '../render-failure-telemetry'
 import { recordGpuDiagnostic, gpuDiagnosticsEnabled } from '../../../../design-desktop/src/render-terminal-diagnostics.mjs'
 import { QueueWaitStats, queueWaitReasons, type QueueWaitReason } from './queue-wait-stats'
+import { ReadbackStagingPool, type ReadbackStagingLease } from './readback-staging-pool'
 import { validateLinearImageDimensions, writeLinearImageRows } from './linear-image-rows'
 import { textureByteLength } from './texture-byte-length'
 /// <reference types="@webgpu/types" />
@@ -265,6 +266,9 @@ export class WebGpuDriver implements Driver {
   private vertexMirror = new ResidentGeometry()
   private geometryUploadBytes = 0
   private rasterReadbackBytes = 0
+  /** Bounded MAP_READ staging reuse; retired by releaseFrameResources on
+   * device loss, park and teardown. */
+  private readonly readbackStaging = new ReadbackStagingPool()
   private crossDeviceBitmaps = 0
   private residentCaptures = 0
   private programArena = new ResidentPrograms()
@@ -2907,7 +2911,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     const format=(source.resource as GPUTexture|undefined)?.format
     const bpp=source.scalarCoverage?4:format?formatBytesPerPixel(format):source.bytes===width*height*16?16:source.bytes===width*height*8?8:4
     const stride=Math.ceil(width*bpp/256)*256
-    const buffer=this.device.createBuffer({size:stride*height,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ})
+    const lease=this.readbackStaging.acquire(this.device,stride*height),buffer=lease.buffer
+    let unmapped=false
     try {
       const encoder=this.device.createCommandEncoder()
       encoder.copyTextureToBuffer({texture:source.resource as GPUTexture},{buffer,bytesPerRow:stride},[width,height])
@@ -2915,11 +2920,16 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       await buffer.mapAsync(GPUMapMode.READ)
       const raw=new Uint8Array(buffer.getMappedRange()),packed=new Uint8Array(width*height*bpp)
       for(let y=0;y<height;y++)packed.set(raw.subarray(y*stride,y*stride+width*bpp),y*width*bpp)
-      if(source.scalarCoverage){const values=new Float32Array(packed.buffer);return Float32Array.from({length:values.length*4},(_,i)=>values[Math.floor(i/4)])}
+      buffer.unmap();unmapped=true
+      if(source.scalarCoverage){
+        const values=new Float32Array(packed.buffer),expanded=new Float32Array(values.length*4)
+        for(let i=0,at=0;i<values.length;i++){const v=values[i];expanded[at++]=v;expanded[at++]=v;expanded[at++]=v;expanded[at++]=v}
+        return expanded
+      }
       if(bpp===16)return new Float32Array(packed.buffer)
       if(bpp===8)return decodeFloat16ToFloat32(new Uint16Array(packed.buffer))
       return unorm8ToFloat32(packed)
-    } finally { buffer.destroy() }
+    } finally { this.readbackStaging.release(lease,unmapped) }
   }
   /** Bit-preserving copy for completed, privately owned filter intermediates.
    * It introduces no sampler, float arithmetic, readback or completion claim. */
@@ -4102,6 +4112,21 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     }
     }
     let buffer: GPUBuffer | undefined, output: Texture | undefined
+    // Pooled staging leases that still need a release on an early throw.
+    let readbackLease: ReadbackStagingLease | undefined, timingLease: ReadbackStagingLease | undefined
+    let readbackLeaseSettled = false, timingLeaseSettled = false
+    // A fence/validation throw before the map blocks must still retire the
+    // staging leases (destroyed, never pooled) instead of leaking them.
+    const releasePendingStaging = () => {
+      if (readbackLease && !readbackLeaseSettled) {
+        this.readbackStaging.release(readbackLease, false)
+        readbackLeaseSettled = true
+      }
+      if (timingLease && !timingLeaseSettled) {
+        this.readbackStaging.release(timingLease, false)
+        timingLeaseSettled = true
+      }
+    }
     const bpp = formatBytesPerPixel(this.layerFormat)
     const stride = Math.ceil((width * bpp) / 256) * 256
     if (readback) {
@@ -4110,10 +4135,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       previewUniforms(copy, preview)
       if (bytePreview) copy[16] = 33
       this.pass(output, copy, [source])
-      buffer = this.device.createBuffer({
-        size: stride * height,
-        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-      })
+      readbackLease = this.readbackStaging.acquire(this.device, stride * height)
+      buffer = readbackLease.buffer
       finishTransient += output.bytes + stride * height
       this.encoder.copyTextureToBuffer(
         { texture: output.resource as GPUTexture },
@@ -4129,7 +4152,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (this.timingQueries && this.timingRows.length) {
       const size = this.timingRows.length * 16
       timingResolve = this.device.createBuffer({ size, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
-      timingRead = this.device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      timingLease = this.readbackStaging.acquire(this.device, size)
+      timingRead = timingLease.buffer
       this.encoder.resolveQuerySet(this.timingQueries, 0, this.timingRows.length * 2, timingResolve, 0)
       this.encoder.copyBufferToBuffer(timingResolve, 0, timingRead, 0, size)
     }
@@ -4200,7 +4224,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       }
       await coveredCompletion
       if (!this.lost) this.completedResourceEpoch = Math.max(this.completedResourceEpoch, epoch)
-      if (this.lost) throw new Error('GPU 设备已丢失')
+      if (this.lost) { releasePendingStaging(); throw new Error('GPU 设备已丢失') }
       if (byteTentSnapshot.length) await this.retireByteTentSnapshot(byteTentSnapshot, coveredCompletion)
       this.collectRetiredImageTables(retiredTables)
       this.presentationSubmissions = 0
@@ -4208,11 +4232,13 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       this.deferImageTables(retiredTables)
     }
     const validation = pendingValidation && await pendingValidation
-    if (validation?.status === 'rejected') throw validation.reason
+    if (validation?.status === 'rejected') { releasePendingStaging(); throw validation.reason }
     const error = validation ? validation.value : await this.device.popErrorScope()
     this.frameScopeOpen = false
-    if (error || this.errors.length)
+    if (error || this.errors.length) {
+      releasePendingStaging()
       throw markRenderFailure(new Error([error?.message, ...this.errors].filter(Boolean).join('\n')), { failureStage: 7, failureCategory: error ? renderFailureFields(error).failureCategory : this.lost ? 4 : 0, failureCode: 201 })
+    }
     if (this.admissionCompletion) await this.finishAdmissionCompletion(this.admissionCompletion)
     // Keep the existing submitted-geometry shrink policy. Filter storage above
     // is reclaimed only by the actual completed snapshot, never by this ACK.
@@ -4228,34 +4254,46 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     }
     if(waitReason&&!retainFilterScratch&&!deferRelease)this.boxPrefix?.release()
     if (timingRead) {
-      await timingRead.mapAsync(GPUMapMode.READ)
-      const values = new BigUint64Array(timingRead.getMappedRange())
-      const totals = new Map<string, { mode: number; radius: number; width: number; height: number; count: number; ms: number }>()
-      this.timingRows.forEach((row, i) => {
-        const key = JSON.stringify(row), entry = totals.get(key) || { ...row, count: 0, ms: 0 }
-        entry.count++; entry.ms += Number(values[i * 2 + 1] - values[i * 2]) / 1e6; totals.set(key, entry)
-      })
-      this.passTimings = [...totals.values()].sort((a, b) => b.ms - a.ms)
-      console.debug('DESIGN_GPU_PROFILE ' + JSON.stringify(this.passTimings))
-      if (this.timingSkipped) console.debug('DESIGN_GPU_PROFILE_SAMPLING ' + JSON.stringify({ recorded:this.timingRows.length,skipped:this.timingSkipped }))
-      timingRead.unmap(); timingRead.destroy(); timingResolve?.destroy()
+      let unmapped = false
+      try {
+        await timingRead.mapAsync(GPUMapMode.READ)
+        const values = new BigUint64Array(timingRead.getMappedRange())
+        const totals = new Map<string, { mode: number; radius: number; width: number; height: number; count: number; ms: number }>()
+        this.timingRows.forEach((row, i) => {
+          const key = JSON.stringify(row), entry = totals.get(key) || { ...row, count: 0, ms: 0 }
+          entry.count++; entry.ms += Number(values[i * 2 + 1] - values[i * 2]) / 1e6; totals.set(key, entry)
+        })
+        this.passTimings = [...totals.values()].sort((a, b) => b.ms - a.ms)
+        console.debug('DESIGN_GPU_PROFILE ' + JSON.stringify(this.passTimings))
+        if (this.timingSkipped) console.debug('DESIGN_GPU_PROFILE_SAMPLING ' + JSON.stringify({ recorded:this.timingRows.length,skipped:this.timingSkipped }))
+        timingRead.unmap(); unmapped = true
+      } finally {
+        this.readbackStaging.release(timingLease!, unmapped)
+        timingLeaseSettled = true
+        timingResolve?.destroy()
+      }
     }
     let rgba: Uint8Array | undefined,
       linear: Float32Array | undefined,
       straightRgba: Uint8Array | undefined
     if (buffer) {
-      await buffer.mapAsync(GPUMapMode.READ)
-      this.rasterReadbackBytes += stride * height
-      const data = new Uint8Array(buffer.getMappedRange())
-      rgba = new Uint8Array(width * height * bpp)
-      for (let y = 0; y < height; y++)
-        rgba.set(data.subarray(y * stride, y * stride + width * bpp), y * width * bpp)
-      if (this.managed) {
-        linear = bpp === 8 ? decodeFloat16ToFloat32(new Uint16Array(rgba.buffer)) : new Float32Array(rgba.buffer)
-        rgba = undefined
+      let unmapped = false
+      try {
+        await buffer.mapAsync(GPUMapMode.READ)
+        this.rasterReadbackBytes += stride * height
+        const data = new Uint8Array(buffer.getMappedRange())
+        rgba = new Uint8Array(width * height * bpp)
+        for (let y = 0; y < height; y++)
+          rgba.set(data.subarray(y * stride, y * stride + width * bpp), y * width * bpp)
+        if (this.managed) {
+          linear = bpp === 8 ? decodeFloat16ToFloat32(new Uint16Array(rgba.buffer)) : new Float32Array(rgba.buffer)
+          rgba = undefined
+        }
+        buffer.unmap(); unmapped = true
+      } finally {
+        this.readbackStaging.release(readbackLease!, unmapped)
+        readbackLeaseSettled = true
       }
-      buffer.unmap()
-      buffer.destroy()
       if (output) this.destroy(output)
     }
     for (const t of this.transientTargets) this.destroy(t)
@@ -4265,7 +4303,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.msaa.clear()
     this.transientBytes = 0
     if (bytePreview && linear) {
-      straightRgba = Uint8Array.from(linear, (v) => Math.round(Math.max(0, Math.min(1, v)) * 255))
+      straightRgba = new Uint8Array(linear.length)
+      for (let i = 0; i < linear.length; i++)
+        straightRgba[i] = Math.round(Math.max(0, Math.min(1, linear[i])) * 255)
       linear = undefined
     }
     if (rgba && preview && preview.scale < 1) {
@@ -4412,6 +4452,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // Explicit device destruction, unlike an ordinary rejected queue fence,
     // retires every submitted command and its byte-prefix lease.
     this.device?.destroy()
+    this.readbackStaging.destroy()
     this.disposeByteTentLeases()
     this.releaseFrameResources(false)
     this.prefix?.destroy()
@@ -4535,6 +4576,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     console.debug(
       `DESIGN_GPU_LOST ${JSON.stringify({ event: 'immediate-cleanup', textures: this.textures.size })}`,
     )
+    this.readbackStaging.destroy()
     this.disposeByteTentLeases()
     this.releaseFrameResources()
   }
