@@ -91,3 +91,25 @@ test('negative control: catches React or presentation imports in pure kernel pol
   assert.equal(res.ok, false)
   assert.ok(res.violations.some(v => v.rule === 'pure-policy-no-react'))
 })
+
+test('negative control: catches corrupted Markdown control characters', async t => {
+  const dir = await createTempRepo(t, {
+    'testing/README.md': 'powershell --log-dir .\\test-results\n`\\.\\pipe\x0cutureox-design-*`\n',
+  })
+  const res = checkRepoContracts(dir)
+  assert.equal(res.ok, false)
+  assert.ok(res.violations.some(v => v.rule === 'docs-control-characters' && v.file === 'testing/README.md'))
+})
+
+test('negative control: catches duplicated plugin host coverage rows', async t => {
+  const dir = await createTempRepo(t, {
+    'docs/FIGMA_PLUGIN_HOST_V1.md': [
+      '| `figma.createPaintStyle` | partial | First |',
+      '| `figma.createPaintStyle` | partial | Duplicate |',
+      '',
+    ].join('\n'),
+  })
+  const res = checkRepoContracts(dir)
+  assert.equal(res.ok, false)
+  assert.ok(res.violations.some(v => v.rule === 'docs-duplicate-table-rows' && v.file === 'docs/FIGMA_PLUGIN_HOST_V1.md'))
+})
