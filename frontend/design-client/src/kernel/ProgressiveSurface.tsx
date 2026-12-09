@@ -3638,9 +3638,12 @@ export function ProgressiveSurfaceImpl(
         // Do not rasterize another coarse frame before starting missing detail.
         const retainedCoverage = reusableFrame && displayed &&
           tilesCoverBounds([...displayed.residents.values()], viewport, displayed.rasterScale)
-        // A previous document's retained image cannot start coarse work ahead
-        // of the new document's first native-density frame.
-        const canFillCoarse = !directDesktopExactStartup || (reusableFrame && displayed && !displayed.preview)
+        // A settled desktop frame can supply coarse coverage during navigation.
+        // Same-camera edits and undo give their exact repair the first turn.
+        const cameraChanged = displayed && (displayed.view.x !== requestedView.x ||
+          displayed.view.y !== requestedView.y || displayed.view.zoom !== requestedView.zoom)
+        const canFillCoarse = !directDesktopExactStartup ||
+          (reusableFrame && displayed && !displayed.preview && cameraChanged)
         if (canFillCoarse && displayed && allowsReducedSampling(view.zoom) && lodActive && !retainedCoverage && !hasCoverage && !currentCoverage()) {
           try {
             // Coarse bucket layer first: a world-aligned grid (phase 0) whose
