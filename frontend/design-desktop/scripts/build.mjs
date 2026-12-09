@@ -132,6 +132,8 @@ await Promise.all([
       'futureox-design-agent',
       '--bin',
       'futureox-design-agent',
+      '-p',
+      'design-display-probe',
       ...cargoProfileFlags,
       ...(triple ? ['--target', triple] : []),
       ...(nativeFeatures.length ? ['--features', nativeFeatures.join(',')] : []),
@@ -173,6 +175,11 @@ if (targetHost.platform === 'darwin') {
 }
 const agentBinary = `futureox-design-agent${executable}`
 await installSidecar(path.join(nativeDir, agentBinary), path.join(output, 'bin', agentBinary), { expectedArch })
+// Trusted display capability probe (issue #2237). The host runs it once at
+// startup; it is non-Windows too (a completed "unsupported" report) so the host
+// never branches on a missing resource.
+const displayProbeBinary = `design-display-probe${executable}`
+await installSidecar(path.join(nativeDir, displayProbeBinary), path.join(output, 'bin', displayProbeBinary), { expectedArch })
 const font = path.join(core, 'frontend/design-client/public/fonts/NotoSansSC.ttf')
 await mkdir(path.join(output, 'fonts'), { recursive: true })
 await copyFile(font, path.join(output, 'fonts', 'NotoSansSC.ttf'))

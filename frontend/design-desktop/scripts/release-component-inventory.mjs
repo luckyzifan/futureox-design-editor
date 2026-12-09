@@ -24,6 +24,7 @@ const SHIPPED_CRATES = [
   'futureox-design-gpu',
   'futureox-design-kernel',
   'futureox-design-agent',
+  'design-display-probe',
 ]
 const WASM_TREE = { id: 'wasm32-unknown-unknown', target: 'wasm32-unknown-unknown', crates: ['futureox-design-kernel'] }
 const PLATFORM_TREES = [
@@ -40,6 +41,7 @@ const NATIVE_BINARIES = [
   { path: 'bin/design-render', crate: 'futureox-design-gpu' },
   { path: 'bin/design-prepare', crate: 'futureox-design-kernel' },
   { path: 'bin/futureox-design-agent', crate: 'futureox-design-agent' },
+  { path: 'bin/design-display-probe', crate: 'design-display-probe' },
 ]
 const PRODUCTION_EXCLUDED = new Set(['fidelity', 'figma-blur-verify.html', 'canvas-chrome-verify.html', 'sdf-shadow-verify.html'])
 const WITHHELD_PUBLIC = [
