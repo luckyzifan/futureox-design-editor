@@ -16,7 +16,7 @@ export type DesktopFontData = { font: DesktopFont; data: string; index: number; 
 export type SketchLayerAction = 'sketch-collapse-layers' | 'sketch-focus-layers' | 'sketch-find-layer' | 'sketch-reveal-layer'
 export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' | 'sketch-replace-selected-library' | 'sketch-show-comments' | 'sketch-include-resolved' | 'sketch-open-workspace' | 'sketch-document-settings' | 'sketch-show-selection' | 'sketch-show-highlight' | 'sketch-show-guides' |
   'sketch-select-next' | 'sketch-select-previous' | 'sketch-deselect' | 'sketch-show-canvas' | 'sketch-show-assets'
-export type DesktopCommand = SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'shortcut-reference' | 'settings' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'new' | 'recover' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection'
+export type DesktopCommand = SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'shortcut-reference' | 'settings' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'revert' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'new' | 'recover' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection'
 export type PluginDirectoryGrant = { grant: string; manifestText: string; displayName: string }
 export type PluginStorageOrigin = { folderGrant: string } | { archiveDigest: string } | { sample: true }
 export interface PluginBridge {
@@ -97,6 +97,13 @@ export interface WorkspaceBridge {
   restore(request: { id: string; revision: number; expectedRevision: number; mutationId: string }): Promise<DesktopResult<WorkspaceOpened>>
   /** Shows the local workspace library in the system file manager. The host chooses the path; callers cannot supply one. */
   reveal?(): Promise<DesktopResult>
+}
+/** The disk file an adopted document came from. Every method names a document
+ * ID only; paths, write consent and atomic replacement stay in the host. */
+export interface SourceFileBridge {
+  save(request: { id: string; documentJson: string; documentDeflate?: undefined } | { id: string; documentDeflate: Uint8Array; documentJson?: undefined }): Promise<DesktopResult<{ displayName: string; hash?: string }>>
+  open(request: { id: string }): Promise<DesktopResult<{ displayName: string; hash?: string; documentJson: string }>>
+  reveal(request: { id: string }): Promise<DesktopResult>
 }
 export type DesktopClipboard = { forma?: string; text?: string; svg?: string; image?: string }
 export type SketchSessionOwner = Readonly<{ kernel_id: 'sketch'; document_schema: 'sketch-native-v1'; document_id: string; session_epoch: number }>
@@ -448,6 +455,8 @@ export interface DesktopBridge {
   }
   readonly workspaceRoot?: WorkspaceRootBridge
   readonly workspace?: WorkspaceBridge
+  /** Write, reload and reveal the disk file a document was opened from. The host resolves the path from the accepted native handle. */
+  readonly source?: SourceFileBridge
   readonly cloud?: DesktopCloudBridge
   readonly clipboard?: { read(): Promise<DesktopResult<DesktopClipboard>>; write(value: DesktopClipboard): Promise<DesktopResult> }
   readonly version: 1
@@ -496,7 +505,7 @@ export interface DesktopBridge {
   onSketchDownload?(callback: (receipt: {url:string; completed:boolean})=>void): () => void
   openPickedFile?(file: File): Promise<DesktopResult<DesktopFile>>
   inspectSketch?(): Promise<DesktopResult<import('./sketch-inspection').SketchInspection>>
-  acceptDocument(request: { handle: string }): Promise<DesktopResult>
+  acceptDocument(request: { handle: string; documentId?: string }): Promise<DesktopResult>
   saveDocument(request: {
     handle?: string
     documentJson: string

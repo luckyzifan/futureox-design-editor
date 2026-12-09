@@ -14,6 +14,12 @@ import { desktopBridge } from './desktop'
 const sketchOrders = new WeakMap<DesktopSession, string[]>()
 const figmaOrders = new WeakMap<DesktopSession, string[]>()
 
+function revealSourceLabel(platform: ReturnType<typeof shortcutPlatform>, en: boolean) {
+  if (platform === 'mac') return en ? 'Show source file in Finder' : '在访达中显示源文件'
+  if (platform === 'windows') return en ? 'Show source file in File Explorer' : '在文件资源管理器中显示源文件'
+  return en ? 'Show source file in File Manager' : '在文件管理器中显示源文件'
+}
+
 function revealWorkspaceLabel(platform: ReturnType<typeof shortcutPlatform>, en: boolean) {
   if (platform === 'mac') return en ? 'Show workspace folder in Finder' : '在访达中显示工作区目录'
   if (platform === 'windows') return en ? 'Show workspace folder in File Explorer' : '在文件资源管理器中显示工作区目录'
@@ -110,6 +116,8 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
   const docsLabel = en ? 'Documents' : '文档'
   const disclosureLabel = en ? (expanded ? 'Hide Document List' : 'Show Document List') : (expanded ? '隐藏文档列表' : '显示文档列表')
   const menuTab = menu ? shown.find(tab => tab.id === menu.id) : undefined
+  // Only documents opened from a disk file this session expose source actions.
+  const menuSource = menuTab ? session.sourceNameFor?.(menuTab.id) : undefined
   function beginRename(id: string) {
     setMenu(null)
     if (!editor || busy || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
@@ -149,6 +157,19 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
     if (!reveal) return
     const result = await reveal()
     if (result.status === 'error') editor?.notify(revealWorkspaceError(shortcutPlatform(), en))
+  }
+  async function revealSource(id: string) {
+    setMenu(null)
+    const revealed = await open(() => session.revealSource(id))
+    if (revealed === false) editor?.notify(en ? 'Could not show the source file' : '无法在访达中显示源文件')
+  }
+  async function revertToSaved(id: string) {
+    setMenu(null)
+    if (id !== activeId) {
+      const switched = await activateDocument(id)
+      if (!switched) return
+    }
+    await open(() => session.revert())
   }
   return <nav className={sidebar ? 'workspace-tabs sketch-document-list' : 'workspace-tabs'}
     data-workspace-tabs data-document-chooser-strip={newDocumentTab?.selected || undefined}
@@ -237,13 +258,17 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
       <button type="button" role="menuitem" data-menu-command="close-tab" disabled={busy}
         onClick={() => { setMenu(null); void open(() => session.closeWorkspaceTab(menuTab.id)) }}>{en ? 'Close' : '关闭'}</button>
       <button type="button" role="menuitem" data-menu-command="close-other-tabs" disabled={busy || shown.length < 2}
-        onClick={() => void closeOtherTabs(menuTab.id)}>{en ? 'Close other tabs' : '关闭其他标签'}</button>
+        onClick={() => void closeOtherTabs(menuTab.id)}>{sidebar ? (en ? 'Close other documents' : '关闭其他文档') : (en ? 'Close other tabs' : '关闭其他标签')}</button>
       <button type="button" role="menuitem" data-menu-command="rename-tab"
         disabled={!editor || busy || editor.state.busy || editor.interactionActive}
         onClick={() => beginRename(menuTab.id)}>{en ? 'Rename' : '重命名'}</button>
       <button type="button" role="menuitem" data-menu-command="duplicate-document"
         disabled={!editor || busy || editor.state.busy || editor.interactionActive}
         onClick={() => void duplicateTab(menuTab.id)}>{en ? 'Duplicate document' : '复制文档'}</button>
+      {menuSource && <button type="button" role="menuitem" data-menu-command="revert-source" disabled={busy}
+        onClick={() => void revertToSaved(menuTab.id)}>{en ? 'Revert to Saved' : '恢复到上次保存的版本'}</button>}
+      {menuSource && <button type="button" role="menuitem" data-menu-command="reveal-source" disabled={busy}
+        onClick={() => void revealSource(menuTab.id)}>{revealSourceLabel(shortcutPlatform(), en)}</button>}
       <button type="button" role="menuitem" data-menu-command="reveal-workspace" disabled={!desktopBridge()?.workspace?.reveal}
         onClick={() => void revealWorkspace()}>{revealWorkspaceLabel(shortcutPlatform(), en)}</button>
     </ActionContextMenu>}

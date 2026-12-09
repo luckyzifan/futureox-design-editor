@@ -1761,7 +1761,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }
       // Native editor/text commands retain the dispatcher's focused-input routing.
       // File commands must not act on the .fd document behind an independent modal.
-      if (['open', 'openPending', 'new', 'recover', 'save', 'saveAs', 'duplicate-document'].includes(name) && modalOwnsKeyboard(document.activeElement) &&
+      if (['open', 'openPending', 'new', 'recover', 'save', 'saveAs', 'duplicate-document', 'revert'].includes(name) && modalOwnsKeyboard(document.activeElement) &&
         !ownedPropertyPreviewTarget(editor, document.activeElement)) return
       // Electron can consume the DOM shortcut before Canvas sees it. Complete
       // only our keyboard-owned edit, never another pending pointer gesture.
@@ -1772,6 +1772,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       else if (name === 'openPending') void desktopSession.openPending()
       else if (name === 'save') saveCurrentDesign()
       else if (name === 'saveAs') void desktopSession.save(true)
+      else if (name === 'revert') void desktopSession.revert()
       else if (name === 'duplicate-document' && uiMode === 'sketch') void desktopSession.duplicateDocument()
       else if (name === 'new') void desktopSession.replace(blankForLocale(interfacePreference.getSnapshot().locale))
       else if (name === 'recover') void desktopSession.recover()
@@ -2069,15 +2070,20 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         : desktopStatus.error ? '操作失败，修改已保留'
         : desktopStatus.dirty ? (desktopStatus.recoveryWarning ? '自动保存有警告' : desktopSession.supportsWorkspace ? '自动保存中…' : '未保存到文件')
         : desktopStatus.warning ? '已写入，有持久化警告'
-        : desktopSession.supportsWorkspace ? '已自动保存到工作副本'
-        : '已保存到文件')
+        : desktopSession.supportsWorkspace
+          ? (desktopStatus.sourceName
+            ? (desktopStatus.sourceDirty ? '已自动保存到工作副本，磁盘文件未更新' : '已保存到磁盘文件')
+            : '已自动保存到工作副本')
+          : '已保存到文件')
       : saved
   const saveStatusText = translateProfessional(saveStatusSource, locale)
   const saveStatusError = source ? source.error : desktopSession ? desktopStatus.error : saved.includes('失败') ? saved : ''
   const saveStatusDetail = saveStatusError || (!source && desktopSession ? desktopStatus.warning || desktopStatus.recoveryWarning : '')
-  const saveStatusDirty = source ? source.dirty : !!desktopSession && desktopStatus.dirty
+  const saveStatusDirty = source ? source.dirty : !!desktopSession && (desktopStatus.dirty || !!desktopStatus.sourceDirty)
   const saveStatusHelp = source || desktopSession
-    ? translateProfessional(saveStatusDetail || '编辑自动保存到独立工作副本，原文件保持不变', locale)
+    ? translateProfessional(saveStatusDetail || (desktopStatus.sourceName
+      ? `${translateProfessional('源文件', locale)}：${desktopStatus.sourceName} · ${translateProfessional('⌘S 写回该文件；编辑自动保存到工作副本', locale)}`
+      : '编辑自动保存到独立工作副本，原文件保持不变'), locale)
     : ''
   const saveStatusTitle = saveStatusHelp && saveStatusHelp !== saveStatusText ? `${saveStatusText} — ${saveStatusHelp}` : saveStatusText
   const toolbarDisabled = !ready || switching || desktopStatus.transitioning || !!source?.nativeCanvas ||

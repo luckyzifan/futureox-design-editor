@@ -28,7 +28,7 @@ import { AUTOSAVE_IDLE_MS, BufferedAutosave } from './buffered-autosave'
 import type { DesktopBridge, DesktopFile, DesktopOpenDialogResult, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 
 export type LeaveDecision = 'save' | 'discard' | 'cancel'
-export type LeaveReason = 'open' | 'new' | 'recover' | 'close'
+export type LeaveReason = 'open' | 'new' | 'recover' | 'close' | 'tab'
 export type DesktopStatus = {
   dirty: boolean
   busy: boolean
@@ -44,6 +44,10 @@ export type DesktopStatus = {
   conflict: boolean
   storage?: 'sqlite' | 'file'
   revision?: number
+  /** Disk file this document was opened from; absent for library-only documents. */
+  sourceName?: string
+  /** The canvas has edits that were not written back to `sourceName`. */
+  sourceDirty?: boolean
 }
 type SessionEditor = Pick<Editor, 'state' | 'subscribe' | 'load' | 'notify'> & Partial<Pick<Editor, 'interactionActive' | 'sessionGeneration' | 'authoredDocument' | 'propertyPreviewActive' | 'settleOwnedPropertyPreview' | 'forgetSketchSmartLayoutPause'>>
 // These backend responses prove this request was rejected, rather than leaving
@@ -118,20 +122,58 @@ export class DesktopSession {
     return this.openWorkspaceRequest(request)
   }
   async closeWorkspaceTab(id: string) {
+    let discardDraft = false
     if (id === this.currentDocument.id) {
+      // Closing the visible tab may drop edits that exist only on the canvas
+      // (not yet in the source file) or a draft that was never explicitly saved.
+      if (this.leaveNeedsConfirmation('tab')) {
+        if (this.active || this.closeSnapshot !== undefined) return false
+        const confirmedSnapshot = this.generation
+        const decision = await this.confirmLeave('tab')
+        if (decision === 'cancel') return false
+        if (this.disposed || this.generation !== confirmedSnapshot) {
+          this.editor.notify('确认期间设计有新修改，已保留当前画布；请重试')
+          return false
+        }
+        if (decision === 'save') {
+          if (!(await this.save()) || this.dirty || this.sourceDirty) return false
+          this.localDrafts.delete(id)
+        } else {
+          discardDraft = this.localDrafts.has(id)
+          // Suppress the navigation flush and a second prompt: the user already
+          // chose not to keep this canvas.
+          this.closeDiscardId = id
+        }
+      }
       const next = this.tabsValue.find(t => t.id !== id && t.persisted)
-      if (!(await (next ? this.openWorkspace(next.id) : this.replace(blankForLocale(interfacePreference.getSnapshot().locale))))) return false
+      let navigated = false
+      try {
+        navigated = await (next ? this.openWorkspace(next.id) : this.replace(blankForLocale(interfacePreference.getSnapshot().locale)))
+      } finally { this.closeDiscardId = undefined }
+      if (!navigated) return false
+      if (discardDraft && !(await this.discardLocalDraft(id))) return false
     }
     if (this.tabRequest?.id === id) this.cancelTabRequest()
     this.forgetWorkspaceSnapshot(id)
     this.workspacePreviews.delete(id)
     this.presentedWorkspaceRevisions.delete(id)
     this.editor.forgetSketchSmartLayoutPause?.(id)
+    this.sourceBindings.delete(id)
+    this.sourceSavedGeneration.delete(id)
+    this.localDrafts.delete(id)
     this.tabsValue = this.tabsValue.filter(t => t.id !== id)
     this.tabListeners.forEach(listener => listener())
     return true
   }
   private readonly workspaceHeads = new Map<string, number>()
+  // Source file bindings survive tab switches for this app session. The host
+  // resolves the path; the renderer only remembers which document it adopted.
+  private readonly sourceBindings = new Map<string, { displayName: string }>()
+  private readonly sourceSavedGeneration = new Map<string, number>()
+  // Documents created as a pristine blank in this session. Closing one asks
+  // whether to keep it instead of silently leaving an autosaved draft behind.
+  private readonly localDrafts = new Set<string>()
+  private closeDiscardId?: string
   private workspacePending?: { documentJson: string; encoding: DocumentText; committedDocument?: DesignDocument; expectedRevision: number | null; mutationId: string; generation: number; id: string }
   private workspaceDeltaPending?: { request: Parameters<NonNullable<WorkspaceBridge['commitDelta']>>[0]; document: DesignDocument; generation: number }
   private workspaceDeltaBase?: { document: DesignDocument; revision: number }
@@ -737,6 +779,7 @@ export class DesktopSession {
     }
   }
   get status(): DesktopStatus {
+    const source = this.sourceBindings.get(this.currentDocument.id)
     return {
       dirty: this.dirty,
       busy: this.operation !== 'idle',
@@ -751,7 +794,29 @@ export class DesktopSession {
       conflict: this.conflict,
       storage: this.supportsWorkspace ? 'sqlite' : 'file',
       revision: this.workspaceHeads.get(this.currentDocument.id),
+      ...(source ? { sourceName: source.displayName, sourceDirty: this.sourceDirty } : {}),
     }
+  }
+
+  /** Edits after the last disk write for this source-bound document. */
+  get sourceDirty() {
+    const saved = this.sourceSavedGeneration.get(this.currentDocument.id)
+    return saved !== undefined && saved !== this.generation
+  }
+
+  /** The disk file name bound to a tab, if it was opened from disk this session. */
+  sourceNameFor(id: string) { return this.sourceBindings.get(id)?.displayName }
+
+  /** Shows the bound source file in the system file manager. The host owns the path. */
+  async revealSource(id: string) {
+    const reveal = this.bridge.source?.reveal
+    if (!this.sourceBindings.has(id) || !reveal) return false
+    const result = await reveal({ id })
+    if (result.status !== 'ok') {
+      if (result.status !== 'cancelled') this.failed(result)
+      return false
+    }
+    return true
   }
 
   /** Called only after the existing Rust/WASM editing kernel has initialized. */
@@ -1018,10 +1083,17 @@ export class DesktopSession {
         }
       }
       if (!this.load(document, !this.supportsWorkspace, result.handle, result.displayName)) return false
+      const adoptedGeneration = this.generation
+      const adoptedId = this.currentDocument.id
       progress?.adopted()
       // Publish the validated canvas synchronously before pinning its grant. No awaited gap
       // can authorize discarding a newer edit, and later IPC commands cannot overtake this one.
-      const accepted = await this.bridge.acceptDocument({ handle: result.handle })
+      const accepted = await this.bridge.acceptDocument({
+        handle: result.handle,
+        // Only the host can resolve the bound path. Naming the adopted document
+        // enables explicit save, revert and reveal for this disk file.
+        ...(this.bridge.source ? { documentId: adoptedId } : {}),
+      })
       if (accepted.status !== 'ok') {
         this.handle = undefined
         this.baselineGeneration = null
@@ -1030,6 +1102,10 @@ export class DesktopSession {
         this.publish()
         this.editor.notify('设计内容已打开，但文件句柄确认失败；请另存为设计文件')
         return false
+      }
+      if (this.bridge.source) {
+        this.sourceBindings.set(adoptedId, { displayName: result.displayName })
+        this.sourceSavedGeneration.set(adoptedId, adoptedGeneration)
       }
       await this.updateRecovery()
       if (this.supportsWorkspace && this.error) return false
@@ -1123,6 +1199,10 @@ export class DesktopSession {
       const approved = await this.leave('new')
       if (!this.authorized(approved) || !canAdopt()) return false
       if (!this.load(prepared, false)) return false
+      // A fresh blank is not an intentionally saved library document yet.
+      // Leaving it asks whether to keep it instead of silently keeping a draft.
+      if (this.supportsWorkspace && this.isDefaultBlank(this.currentDocument))
+        this.localDrafts.add(this.currentDocument.id)
       const adoptedGeneration = this.generation
       this.postAdoptPersisting = true
       try {
@@ -1442,6 +1522,11 @@ export class DesktopSession {
     this.warning = undefined
     this.error = undefined
     this.conflict = false
+    // A freshly adopted snapshot is the new reference for a bound disk file;
+    // only edits after this point are reported as not written to the source.
+    if (this.sourceBindings.has(this.currentDocument.id))
+      this.sourceSavedGeneration.set(this.currentDocument.id, this.generation)
+    else this.sourceSavedGeneration.delete(this.currentDocument.id)
     this.publish()
     return true
   }
@@ -1450,9 +1535,16 @@ export class DesktopSession {
     if (this.editor.settleOwnedPropertyPreview?.('save') === false) return false
     if (this.editor.interactionActive) { this.editor.notify('请先完成拖动，或按 Esc 取消后保存'); return false }
     if (!commitPendingEdits(this.editor)) return false
+    // A document opened from disk keeps its working copy as the recovery layer,
+    // but an explicit Save writes the exact snapshot back to the source file.
+    if (!saveAs && this.sourceBindings.has(this.currentDocument.id) && this.bridge.source?.save) {
+      if (this.bridge.workspace && !(await this.persistCurrentWorkspace(this.operation === 'save'))) return false
+      return this.saveSource()
+    }
     if (this.bridge.workspace && !saveAs) {
       const persisted = await this.persistCurrentWorkspace(this.operation === 'save')
       if (persisted) {
+        this.localDrafts.delete(this.currentDocument.id)
         await this.updateRecovery()
         this.editor.notify(this.dirty ? '先前版本已保存；当前修改正在保存' : '已保存到本机文档库')
       }
@@ -1497,6 +1589,79 @@ export class DesktopSession {
         ? `已保存「${document.name}」的先前版本；当前还有未保存的修改`
         : this.supportsWorkspace ? '已导出便携设计文件' : '已保存到本机设计文件')
     return true
+  }
+
+  /** Writes the current snapshot back to the disk file it was opened from.
+   * The host replaces the file atomically and reports a conflict instead of
+   * overwriting an externally changed file; a failed write never counts as saved. */
+  private async saveSource(): Promise<boolean> {
+    const source = this.bridge.source
+    if (!source?.save) return false
+    const { encoding, generation: snapshotGeneration, document } = await this.captureSnapshot()
+    if (this.disposed) return false
+    let result: Awaited<ReturnType<NonNullable<DesktopBridge['source']>['save']>>
+    if (encoding.documentDeflate) {
+      result = await source.save({ id: document.id, documentDeflate: encoding.documentDeflate })
+    } else {
+      const snapshot = await materializeDocumentJson(encoding)
+      if (this.disposed) return false
+      result = await source.save({ id: document.id, documentJson: snapshot })
+    }
+    if (result.status === 'cancelled') return false
+    if (result.status !== 'ok') return this.failed(result)
+    // Only the exact submitted bytes reached the disk. A newer edit stays dirty to the source.
+    this.sourceSavedGeneration.set(document.id, snapshotGeneration)
+    this.localDrafts.delete(document.id)
+    if (!this.supportsWorkspace) {
+      this.baselineGeneration = snapshotGeneration
+      this.setBaselineText(encoding)
+      this.baselineDocument = undefined
+    }
+    if (result.displayName) this.sourceBindings.set(document.id, { displayName: result.displayName })
+    this.warning = result.warning
+    this.publish()
+    await this.updateRecovery()
+    this.editor.notify(result.warning
+      ? `设计已写入磁盘文件，但持久化确认有警告：${result.warning}`
+      : this.sourceDirty
+        ? `已保存「${document.name}」的先前版本到磁盘文件；当前还有未写入磁盘的修改`
+        : '已保存到磁盘文件')
+    return true
+  }
+
+  /** Reloads the bound disk file. Choosing Save first writes the canvas back,
+   * so the reload reads exactly the bytes the user just confirmed. */
+  revert() {
+    return this.run('recover', async () => {
+      const source = this.bridge.source
+      const id = this.currentDocument.id
+      if (!source?.open || !this.sourceBindings.has(id)) {
+        this.editor.notify('当前设计未关联磁盘文件，没有可恢复的上次保存版本')
+        return false
+      }
+      if (this.editor.settleOwnedPropertyPreview?.('navigation') === false) return false
+      if (this.editor.interactionActive) { this.editor.notify('请先完成拖动，或按 Esc 取消后恢复'); return false }
+      if (!commitPendingEdits(this.editor)) return false
+      const shown = this.generation
+      if (this.dirty || this.sourceDirty) {
+        const decision = await this.confirmLeave('recover')
+        if (decision === 'cancel') return false
+        if (!this.authorized(shown)) return false
+        if (decision === 'save' && (!(await this.saveCurrent()) || this.dirty)) return false
+      }
+      const confirmed = this.generation
+      const result = await source.open({ id })
+      if (result.status === 'cancelled') return false
+      if (result.status !== 'ok') return this.failed(result)
+      const prepared = await this.parse(result.documentJson)
+      if (!this.authorized(confirmed)) return false
+      if (!this.load(prepared, !this.supportsWorkspace, this.handle, result.displayName)) return false
+      this.sourceSavedGeneration.set(id, this.generation)
+      if (this.bridge.workspace && !(await this.persistCurrentWorkspace())) return false
+      await this.updateRecovery()
+      this.editor.notify('已恢复到上次保存的磁盘文件版本')
+      return true
+    })
   }
 
   private currentWorkspaceDelta() {
@@ -1665,15 +1830,42 @@ export class DesktopSession {
     const reconcilingGeneration = this.generation
     await this.reconcileBaseline()
     if(this.disposed||this.generation!==reconcilingGeneration)return null
-    if (!this.dirty) return this.generation
+    // A tab whose close was already confirmed (Save or Don't Save) must not
+    // prompt again or re-flush its discarded draft while navigating away.
+    if (this.closeDiscardId === this.currentDocument.id) return this.generation
+    const confirm = this.leaveNeedsConfirmation(reason)
+    if (!this.dirty && !confirm) return this.generation
     if (this.pristineBlankGeneration === this.generation && !hasPendingEdits(this.editor))
       return this.generation
     // A brand-new, untouched blank during startup has no prior editing session to discard.
     if (!this.started && this.generation === 0) return this.generation
-    // The local library is the working copy. Navigation/close flush it
+    // The local library is the working copy. Ordinary navigation flushes it
     // automatically; a failed or superseded write keeps this editor open.
     if (this.supportsWorkspace) {
-      if (!(await this.saveCurrent()) || this.dirty) return null
+      if (!confirm) {
+        if (!(await this.flushWorkspace()) || this.dirty) return null
+        return this.generation
+      }
+      const confirmedSnapshot = this.generation
+      const decision = await this.confirmLeave(reason)
+      if (decision === 'cancel') return null
+      if (this.generation !== confirmedSnapshot) {
+        this.editor.notify('确认期间设计有新修改，已保留当前画布；请重试')
+        return null
+      }
+      if (decision === 'save') {
+        if (!(await this.saveCurrent()) || this.dirty) return null
+        if (this.sourceDirty) {
+          this.editor.notify('保存期间设计有新修改，当前画布已保留；请再次保存')
+          return null
+        }
+        this.localDrafts.delete(this.currentDocument.id)
+        return this.generation
+      }
+      // Don't Save never writes the canvas to the source file. A draft that was
+      // never explicitly saved also leaves no library row behind.
+      if (this.localDrafts.has(this.currentDocument.id) &&
+          !(await this.discardLocalDraft(this.currentDocument.id))) return null
       return this.generation
     }
     const confirmedSnapshot = this.generation
@@ -1692,6 +1884,50 @@ export class DesktopSession {
       }
     }
     return this.generation
+  }
+
+  /** Close, New and tab-close ask before discarding work that has no other
+   * user-visible destination: edits not yet written to the source file, and
+   * fresh drafts that were only autosaved into the recovery library. */
+  private leaveNeedsConfirmation(reason: LeaveReason) {
+    if (reason !== 'close' && reason !== 'new' && reason !== 'tab') return false
+    if (this.closeDiscardId === this.currentDocument.id) return false
+    if (this.localDrafts.has(this.currentDocument.id))
+      return !this.isDefaultBlank(this.currentDocument) || this.dirty
+    return this.sourceDirty
+  }
+
+  /** Flushes the current canvas into the working-copy library without touching
+   * any bound disk file. Used by ordinary tab navigation. */
+  private async flushWorkspace(): Promise<boolean> {
+    const persisted = await this.persistCurrentWorkspace()
+    if (!persisted) return false
+    await this.updateRecovery()
+    this.editor.notify(this.dirty ? '先前版本已保存；当前修改正在保存' : '已保存到本机文档库')
+    return true
+  }
+
+  private async discardLocalDraft(id: string): Promise<boolean> {
+    const store = this.bridge.workspace
+    const revision = this.workspaceHeads.get(id)
+    if (store && revision !== undefined) {
+      const result = await store.trash({ id, expectedRevision: revision, mutationId: crypto.randomUUID(), deleted: true })
+      if (result.status !== 'ok') {
+        if (result.status !== 'cancelled') this.failed(result)
+        else this.editor.notify('没有删除草稿；当前设计已保留')
+        return false
+      }
+      this.workspaceHeads.delete(id)
+    }
+    this.localDrafts.delete(id)
+    this.sourceBindings.delete(id)
+    this.sourceSavedGeneration.delete(id)
+    this.forgetWorkspaceSnapshot(id)
+    this.workspacePreviews.delete(id)
+    this.presentedWorkspaceRevisions.delete(id)
+    this.tabsValue = this.tabsValue.filter(t => t.id !== id)
+    this.tabListeners.forEach(listener => listener())
+    return true
   }
 
   private authorized(generation: number | null): generation is number {

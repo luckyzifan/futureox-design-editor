@@ -328,6 +328,10 @@ let fontListedAt = 0
 const grants = new Map()
 const directoryGrants = new DirectoryGrants()
 let activeHandle
+// Renderer documents may keep the disk file they were opened from. Only an
+// accepted native handle establishes this binding; the renderer names a
+// document, never a path, and the host retains the sole filesystem authority.
+const sourceBindings = new Map()
 const recoveryGrants = new Map()
 const recoveredSources = new Map()
 const fileFilters = () => [{ name: desktopText[interfaceLocale].designFileFilter, extensions: ['fd'] }]
@@ -362,6 +366,31 @@ async function lookup(handle, metadataOnly = false) {
 }
 function cancelled() {
   return { status: 'cancelled' }
+}
+function bindSource(documentId, target) {
+  sourceBindings.delete(documentId)
+  if (sourceBindings.size >= 32) sourceBindings.delete(sourceBindings.keys().next().value)
+  sourceBindings.set(documentId, { path: target.path, hash: target.hash, displayName: path.basename(target.path) })
+}
+function sourceTarget(id) {
+  workspaceIdentity(id)
+  const target = sourceBindings.get(id)
+  if (!target) throw Object.assign(new Error('This document is not linked to a disk file'), { code: 'SOURCE_UNAVAILABLE' })
+  return target
+}
+function admitDocumentBytes({ documentJson, documentDeflate }) {
+  if (documentDeflate === undefined) {
+    const bytes = typeof documentJson === 'string' ? Buffer.byteLength(documentJson, 'utf8') : Infinity
+    if (bytes > DOCUMENT_BYTE_LIMIT)
+      throw new Error('Document exceeds the available document working-memory allowance')
+    if (bytes < SQLITE_OFFTHREAD_BYTES) return documentFromString(documentJson)
+    return undefined
+  }
+  if (documentJson !== undefined || !(documentDeflate instanceof Uint8Array) ||
+      !documentDeflate.byteLength || documentDeflate.byteLength > DOCUMENT_BYTE_LIMIT) {
+    throw new Error('Invalid compressed document')
+  }
+  return undefined
 }
 function requireFd(filePath) {
   if (formatForNativePath(filePath) !== 'fd') {
@@ -1205,7 +1234,8 @@ register('open-pending', async (value) => {
     displayName: path.basename(opened.path), documentJson: publishedDocumentJson(opened), pendingCount: pendingFiles.length - 1 }
 })
 register('document-accept', async (value) => {
-  const params = record(value, ['handle'])
+  const params = record(value, ['handle', 'documentId'])
+  if (params.documentId !== undefined) workspaceIdentity(params.documentId)
   const target = await lookup(params.handle)
   activeHandle = params.handle
   if (target.pendingPath) {
@@ -1216,6 +1246,10 @@ register('document-accept', async (value) => {
     }
     delete target.pendingPath
   }
+  // The renderer may name the document it just adopted so explicit save,
+  // revert and reveal target this exact disk file. Without a native handle
+  // nothing is bound and those actions fail closed.
+  if (params.documentId !== undefined) bindSource(params.documentId, target)
   noteRecent(target.path)
   return { status: 'ok' }
 })
@@ -1225,18 +1259,7 @@ register('save', async (value) => {
     throw new Error('Invalid save mode')
   if (params.handle !== undefined && !validHandle(params.handle))
     throw new Error('Invalid file handle')
-  const useOffthreadDeflate = params.documentDeflate !== undefined
-  let eagerDocument
-  if (!useOffthreadDeflate) {
-    const bytes = typeof params.documentJson === 'string' ? Buffer.byteLength(params.documentJson, 'utf8') : Infinity
-    if (bytes > DOCUMENT_BYTE_LIMIT)
-      throw new Error('Document exceeds the available document working-memory allowance')
-    if (bytes < SQLITE_OFFTHREAD_BYTES)
-      eagerDocument = documentFromString(params.documentJson)
-  } else if (params.documentJson !== undefined || !(params.documentDeflate instanceof Uint8Array) ||
-      !params.documentDeflate.byteLength || params.documentDeflate.byteLength > DOCUMENT_BYTE_LIMIT) {
-    throw new Error('Invalid compressed document')
-  }
+  const eagerDocument = admitDocumentBytes(params)
   let target = params.handle ? await lookup(params.handle, params.saveAs === true) : null
   const sourcePath = target?.sourcePath
   let handle = params.handle
@@ -1290,6 +1313,42 @@ register('save', async (value) => {
     ...(saved.warning ? { warning: saved.warning } : {}),
   }
 })
+// Explicit Save writes the current document back to the disk file it was
+// opened from. The sidecar still owns byte admission and atomic replacement;
+// the expected hash makes an external change a conflict instead of an
+// overwrite, and a failed write is reported rather than counted as saved.
+register('source-save', async (value) => {
+  const params = record(value, ['id', 'documentJson', 'documentDeflate'])
+  const target = sourceTarget(params.id)
+  const eagerDocument = admitDocumentBytes(params)
+  const saved = eagerDocument !== undefined
+    ? await backend.request('save', { path: target.path, expectedHash: target.hash, document: eagerDocument })
+    : await requestDocumentWrite('save', params, { path: target.path, expectedHash: target.hash })
+  target.hash = saved.hash
+  noteRecent(saved.path)
+  return {
+    status: 'ok',
+    displayName: target.displayName,
+    hash: saved.hash,
+    ...(saved.warning ? { warning: saved.warning } : {}),
+  }
+})
+// Revert to Saved reloads the bound disk file through the same admission path
+// as opening. The canvas only replaces itself after this read succeeds.
+register('source-open', async (value) => {
+  const { id } = record(value, ['id'])
+  const target = sourceTarget(id)
+  const opened = await backend.request('open', { path: target.path })
+  target.hash = opened.hash
+  return { status: 'ok', displayName: target.displayName, hash: opened.hash, documentJson: publishedDocumentJson(opened) }
+})
+register('source-reveal', async (value) => {
+  const { id } = record(value, ['id'])
+  const target = sourceTarget(id)
+  try { shell.showItemInFolder(target.path) }
+  catch { throw Object.assign(new Error('Could not reveal the source file'), { code: 'SOURCE_REVEAL_FAILED' }) }
+  return { status: 'ok' }
+}, false)
 // Panel FD and ZIP exports. This does not adopt the file, grant a path, or
 // widen the blob allowlist. The native dialog is the only destination.
 register('export-product-file', async value => {
@@ -1838,7 +1897,7 @@ async function buildWindow() {
     pendingCommands.length = 0
     pendingPluginLaunch = null
     activeHandle = undefined
-    grants.clear(); recoveryGrants.clear(); recoveredSources.clear()
+    grants.clear(); recoveryGrants.clear(); recoveredSources.clear(); sourceBindings.clear()
     recoveryId = randomUUID()
     windowCleanup = Promise.all([directoryGrants.clear(), closeNativeRender(), closeNativePreparation(), automationBridge.close()])
     if (process.platform !== 'darwin' || quitRequested) void shutdown()
@@ -1973,6 +2032,7 @@ async function buildWindow() {
               accelerator: 'CmdOrCtrl+Shift+S',
               click: () => sendCommand('duplicate-document'),
             },
+            { label: 'Revert to Saved', click: () => sendCommand('revert') },
           ] : []),
           {
             label: 'Export design copy (.fd)…',

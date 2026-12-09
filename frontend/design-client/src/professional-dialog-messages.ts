@@ -124,6 +124,9 @@ const dynamicPatterns: ReadonlyArray<{ pattern: RegExp; format: (groups: string[
   { pattern: /^设计已写入，但持久化确认有警告：([\s\S]*)$/, format: ([detail]) => `Design written, but persistence confirmation reported a warning: ${translateProfessional(detail, 'en')}` },
   { pattern: /^工作副本已写入，但持久化确认有警告：([\s\S]*)$/, format: ([detail]) => `Working copy written, but persistence confirmation reported a warning: ${translateProfessional(detail, 'en')}` },
   { pattern: /^已保存「([\s\S]+)」的先前版本；当前还有未保存的修改$/, format: ([name]) => `Saved an earlier version of “${name}”; newer unsaved changes remain` },
+  { pattern: /^已保存「([\s\S]+)」的先前版本到磁盘文件；当前还有未写入磁盘的修改$/, format: ([name]) => `Saved an earlier version of “${name}” to the disk file; newer changes are not written to disk` },
+  { pattern: /^设计已写入磁盘文件，但持久化确认有警告：([\s\S]*)$/, format: ([detail]) => `Design written to the disk file, but persistence confirmation reported a warning: ${translateProfessional(detail, 'en')}` },
+  { pattern: /^源文件：([\s\S]*)$/, format: ([name]) => `Source file: ${name}` },
   { pattern: /^文件已被外部修改。当前画布已保留，请另存为，或重新打开磁盘文件：([\s\S]*)$/, format: ([detail]) => `The file was modified outside the app. The current canvas was kept. Save as a new file or reopen from disk: ${translateProfessional(detail, 'en')}` },
   { pattern: /^操作失败，当前画布已保留：([\s\S]*)$/, format: ([detail]) => `Operation failed; the current canvas was kept: ${translateProfessional(detail, 'en')}` },
   { pattern: /^图片加载失败:\s*([\s\S]*)$/, format: ([detail]) => `Failed to load image: ${translateProfessional(detail, 'en')}` },
@@ -346,8 +349,8 @@ export function bindingHeading(count: number, name: string, locale: InterfaceLoc
 }
 export function leaveBody(name: string, reason: string, locale: InterfaceLocale) {
   return locale === 'en'
-    ? `“${name}” has changes that are not saved to a file. You can save before ${reason === 'close' ? 'closing the window' : 'leaving this design'}.`
-    : `「${name}」有未保存到文件的修改。${reason === 'close' ? '关闭窗口' : '离开当前设计'}前可以先保存。`
+    ? `“${name}” has changes that are not saved to a file. You can save before ${reason === 'close' ? 'closing the window' : reason === 'tab' ? 'closing this document' : 'leaving this design'}.`
+    : `「${name}」有未保存到文件的修改。${reason === 'close' ? '关闭窗口' : reason === 'tab' ? '关闭此文档' : '离开当前设计'}前可以先保存。`
 }
 export function localWindowTitle(count: number, locale: InterfaceLocale) {
   return locale === 'en' ? `Local windows: ${count}` : `本机窗口：${count}`
