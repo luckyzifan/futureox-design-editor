@@ -5,7 +5,7 @@ import corpus from '../../../../../testing/fixtures/design/filter-vectors.json'
 import filterWgsl from '../../../../../design-studio/crates/design-kernel/shaders/rational-filter.wgsl?raw'
 import filterGlsl from './rational-filter.glsl?raw'
 import { rational_tent_kernel_rgba, rational_box_kernel_rgba } from '../../generated/design-kernel/design_kernel'
-import { initializePicking } from '../picking'
+import { ensureKernelLayoutEngine } from '../picking'
 
 type Failure = { index: number; input: (typeof corpus.cases)[number]; actual: number }
 function compare(values: Uint32Array) {
@@ -21,7 +21,7 @@ function compare(values: Uint32Array) {
 }
 export async function checkFilter() {
   const rows = corpus.cases
-  await initializePicking()
+  await ensureKernelLayoutEngine()
   const words = new Array<number>(rows.length * 4).fill(0)
   for (const [index, row] of rows.entries()) {
     const bits = new DataView(new ArrayBuffer(8))

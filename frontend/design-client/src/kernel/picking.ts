@@ -521,8 +521,31 @@ export function kernelTranscodeExportPngWithQuality(
   return new Uint8Array(transcode_export_png_with_quality(png, format, scale, normalized))
 }
 export function initializePicking(resources?: { wasm: Uint8Array; font: Uint8Array }) {
+  // Explicit resources stay on one atomic gate: the caller handed over both
+  // byte sources, so readiness still waits for the installed engine exactly
+  // as before (desktop/test resource injection).
+  if (resources) return ensureKernelLayoutEngine(resources)
+  // The 17,772,300-byte bundled NotoSansSC.ttf is off the startup critical
+  // path. Readiness publishes after the module commits; the layout font is
+  // fetched only when a caller first needs the layout engine. Until then
+  // every engine-dependent entry point keeps its existing fail-closed
+  // 「内核尚未就绪」 semantics, so no call can shape text without the font.
   return initialization.run(async (lease) => {
-    // The packaged NotoSansSC.ttf is 17,772,300 bytes; retain bounded headroom.
+    await initializeKernelModule()
+    lease.assertCurrent()
+    lease.commit(() => { ready = true })
+  })
+}
+const layoutInitialization = new InitializationGate()
+/** First need, not startup: fetches the bounded bundled font, proves its
+ * digest and installs the main-thread layout engine with it. Idempotent;
+ * concurrent and later calls share one gate with the same timeout and
+ * late-publication semantics as module initialization. The engine sees the
+ * identical font bytes and call sequence as the previous eager startup, so
+ * text measurement and layout results are bit-identical — only the timing of
+ * the first `load_font` moves. */
+export function ensureKernelLayoutEngine(resources?: { wasm: Uint8Array; font: Uint8Array }) {
+  return layoutInitialization.run(async (lease) => {
     const limit = 32 * 1024 * 1024
     if (resources?.font && resources.font.byteLength > limit) throw new Error('布局字体超过大小限制')
     // The font transfer is independent of WASM compilation. Keep both bounded

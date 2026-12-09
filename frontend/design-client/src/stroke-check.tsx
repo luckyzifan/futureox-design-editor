@@ -4,10 +4,10 @@ import { Editor } from './engine'
 import { Canvas } from './Canvas'
 import { Layers } from './Layers'
 import { Inspector } from './Inspector'
-import { initializePicking } from './kernel/picking'
+import { ensureKernelLayoutEngine } from './kernel/picking'
 import { strokeFixture } from './stroke-fixtures'
 import './styles.css'
-await initializePicking()
+await ensureKernelLayoutEngine()
 const { doc, ids } = strokeFixture(),
   editor = new Editor(doc)
 editor.select([ids[0]])

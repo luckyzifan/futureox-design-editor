@@ -1,7 +1,7 @@
 import { fixture, parityFixtures } from '../../parity-fixtures'
 import { strokeFixture } from '../../stroke-fixtures'
 import { freehandFixture } from '../../freehand-fixtures'
-import { initializePicking } from '../picking'
+import { ensureKernelLayoutEngine } from '../picking'
 import { figmaFixture } from '../../figma-fixtures'
 import { precisionFixtures } from '../../kernel-regression-fixtures'
 // Explicit development harness: all render calls use the same public worker client as the editor.
@@ -18,7 +18,7 @@ import {
   type Blend,
 } from '../../model'
 import { blends } from './types'
-await initializePicking()
+await ensureKernelLayoutEngine()
 const fixtures = parityFixtures()
 function compare(a: Uint8Array, b: Uint8Array) {
   let sum = 0,

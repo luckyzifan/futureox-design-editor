@@ -2,7 +2,7 @@ import { KernelClient, type TileResult } from './client'
 import { sameBytes } from './exact-tile-cache'
 import { blank, node, paint, type DesignDocument } from '../model'
 import { blends } from './gpu/types'
-import { initializePicking } from './picking'
+import { ensureKernelLayoutEngine } from './picking'
 const output = document.querySelector('#results')!,
   canvas = document.querySelector<HTMLCanvasElement>('#display')!
 const report: { status: string; stages: unknown[]; error?: string } = {
@@ -40,7 +40,7 @@ const compare = (
 }
 let owner: KernelClient | undefined, reference: KernelClient | undefined
 try {
-  await initializePicking()
+  await ensureKernelLayoutEngine()
   const response = await fetch('/__render_fixture')
   if (!response.ok) throw Error('Real document required')
   const input = await response.json(),

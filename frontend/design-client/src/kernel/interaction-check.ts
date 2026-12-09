@@ -1,5 +1,5 @@
 import { readDesignFile } from '../persistence'
-import { initializePicking } from './picking'
+import { ensureKernelLayoutEngine } from './picking'
 import { scene, unionBounds } from '../geometry'
 import { InteractionRenderer } from './interaction-renderer'
 import { TileCompositor } from './gpu/tile-compositor'
@@ -25,7 +25,7 @@ button.onclick = async () => {
   const compositor = new TileCompositor(canvas)
   let interaction: InteractionRenderer | undefined
   try {
-    await initializePicking()
+    await ensureKernelLayoutEngine()
     const doc = fixture, page = doc.pages[0], id = page.children[1] || page.children[0]
     const bounds = unionBounds(scene(doc, page.id).map(e => e.bounds)), zoom = Math.min(900 / bounds.width, 500 / bounds.height)
     const view = { x: 50 - bounds.x * zoom, y: 50 - bounds.y * zoom, zoom }

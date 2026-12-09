@@ -1,11 +1,11 @@
 import { blank, node, paint, type Paint } from '../../model'
 import { KernelClient } from '../client'
-import { initializePicking } from '../picking'
+import { ensureKernelLayoutEngine } from '../picking'
 const output = document.querySelector('#results')!
 const report: { status: string; stages: unknown[]; error?: string } = { status: 'running', stages: [] }
 const client = new KernelClient()
 try {
-  await initializePicking()
+  await ensureKernelLayoutEngine()
   for (const profile of ['analytic', 'figmaSubpixel'] as const)
     for (const kind of ['linear', 'radial', 'angular', 'diamond'] as Paint['kind'][]) {
       const document = blank(`${profile} ${kind} alpha`), shape = node('rectangle', 0, 0, 128, 64)

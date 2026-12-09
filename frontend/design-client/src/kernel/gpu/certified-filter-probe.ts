@@ -5,7 +5,7 @@ import certifiedWgsl from '../../../../../design-studio/crates/design-kernel/sha
 import certifiedGlsl from './certified-rational.glsl?raw'
 import corpus from '../../../../../testing/fixtures/design/certified-filter-vectors.json'
 import { certified_tent_kernel_rgba, certified_box_kernel_rgba } from '../../generated/design-kernel/design_kernel'
-import { initializePicking } from '../picking'
+import { ensureKernelLayoutEngine } from '../picking'
 
 type ProbeRow = { kernel: number; values: number[]; expected: number; mustDecline?: boolean }
 function compare(values: Uint32Array, rows: ProbeRow[], stride: number) {
@@ -22,7 +22,7 @@ function compare(values: Uint32Array, rows: ProbeRow[], stride: number) {
 }
 
 export async function checkCertifiedFilter() {
-  await initializePicking()
+  await ensureKernelLayoutEngine()
   const tentHalf = corpus.kernels.findIndex((kernel) => kernel.kind === 'tent' && kernel.radiusBits === '3fe0000000000000')
   const rows: ProbeRow[] = [...corpus.cases, ...[0x7fc00000, 0x7f800000, 0xff800000].map((value) => ({ kernel: tentHalf, values: [0, value, 0], expected: 0, mustDecline: true }))]
   const words = new Array<number>(rows.length * 4).fill(0)

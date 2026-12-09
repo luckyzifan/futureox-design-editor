@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { interfacePreference } from './interface-preference'
-import { initializePicking, prepareDocumentJsonForEditing } from './kernel/picking'
+import { ensureKernelLayoutEngine, prepareDocumentJsonForEditing } from './kernel/picking'
 import type { DesignDocument } from './model'
 import { PrototypePlayer } from './PrototypePlayer'
 import type { PrototypeWindowState, PrototypeWindowBridge } from './prototype-window-contract'
@@ -51,7 +51,7 @@ function Preview({ host }: { host: PrototypeWindowBridge }) {
       if (waiting) return
       waiting = true
       try {
-        await initializePicking()
+        await ensureKernelLayoutEngine()
         while (dirty && mounted) {
           dirty = false
           const { snapshot, ...value } = await host.read(previous?.revision ?? null)

@@ -1,10 +1,10 @@
 import { createRoot } from 'react-dom/client'
 import { useState } from 'react'
-import { initializePicking } from './kernel/picking'
+import { ensureKernelLayoutEngine } from './kernel/picking'
 import { KernelClient } from './kernel/client'
 import { KernelSurface } from './kernel/Surface'
 import { colorFixture } from './color-fixture'
-await initializePicking()
+await ensureKernelLayoutEngine()
 const images: Record<string, string> = {}
 for (const name of ['p3-red-icc', 'pq-highlights', 'hlg-highlights']) {
   const response = await fetch(`/color-fixtures/${name}.png`)
