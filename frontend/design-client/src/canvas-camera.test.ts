@@ -1,7 +1,7 @@
 import { expect, test, vi } from 'vitest'
 import React, { Children, isValidElement, type ReactNode } from 'react'
 import type { Point } from './model'
-import { blank } from './model'
+import { blank, node } from './model'
 import { Editor } from './engine'
 import { ViewControls } from './ViewControls'
 import { interfacePreference, interfaceText } from './interface-preference'
@@ -450,4 +450,56 @@ test('every camera write path notifies camera subscribers with the settled effec
     stop()
     editor.dispose()
   } finally { vi.unstubAllGlobals() }
+})
+
+test('canvasSnapshot keeps its identity across camera-only writes and never holds a transaction back', () => {
+  const frames = new Map<number, FrameRequestCallback>()
+  let sequence = 0
+  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { frames.set(++sequence, fn); return sequence })
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames.delete(id) })
+  const runFrames = () => { for (const [id, fn] of [...frames]) { frames.delete(id); fn(0) } }
+  const doc = blank('Canvas snapshot')
+  doc.nodes.n1 = node('rectangle', 0, 0, 100, 80)
+  doc.pages[0].children = ['n1']
+  const editor = new Editor(doc)
+  try {
+    expect('view' in editor.canvasSnapshot()).toBe(false)
+    // Camera-only writes through every path: identity stays, view stays out.
+    const before = editor.canvasSnapshot()
+    let notifications = 0
+    const stop = editor.subscribe(() => { notifications += 1 })
+    editor.set({ view: { x: 1, y: 2, zoom: 1 } })
+    editor.setViewCoalesced({ x: 3, y: 4, zoom: 1 }, false)
+    editor.flushPendingView()
+    editor.setViewFromCommand({ x: 5, y: 6, zoom: 2 })
+    editor.beginTemporaryZoom({ x: 0, y: 0 })
+    editor.endTemporaryZoom()
+    runFrames()
+    expect(editor.canvasSnapshot()).toBe(before)
+    expect(notifications).toBeGreaterThan(0) // the channel still notifies; uSES bails out on identity
+    stop()
+    // Real committed state reaches the shell immediately — no panel-style hold.
+    editor.select(['n1'])
+    expect(editor.canvasSnapshot()).not.toBe(before)
+    expect(editor.canvasSnapshot().selection).toEqual(['n1'])
+    editor.set({ tool: 'frame' })
+    expect(editor.canvasSnapshot().tool).toBe('frame')
+    // During a drag transaction canvasSnapshot exposes the preview doc while
+    // panelSnapshot keeps the authored tree it already published (the semantic
+    // difference between them; panels subscribe from mount, so the hold is live).
+    const authored = editor.state.doc
+    editor.panelSnapshot()
+    editor.begin('Pointer edit'); editor.preview({ n1: { transform: [1, 0, 0, 1, 5, 0] } })
+    expect(editor.canvasSnapshot().doc).not.toBe(authored)
+    expect(editor.panelSnapshot().doc).toBe(authored)
+    editor.cancel()
+    expect(editor.canvasSnapshot().doc).toBe(authored)
+    // Camera writes after real changes still keep the new identity.
+    const afterEdit = editor.canvasSnapshot()
+    editor.setViewFromCommand({ x: 7, y: 8, zoom: 1 })
+    expect(editor.canvasSnapshot()).toBe(afterEdit)
+  } finally {
+    editor.dispose()
+    vi.unstubAllGlobals()
+  }
 })
