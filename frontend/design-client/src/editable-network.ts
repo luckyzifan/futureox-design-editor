@@ -2,6 +2,7 @@ import type { DesignNode, Network } from './model'
 import { toNetwork } from './geometry'
 import { kernelSvgPaths, kernelGeometryNetwork } from './kernel/picking'
 import { pathNetwork } from './path-network'
+import { cornerAnchorNetwork } from './vector-point-corners'
 
 /** Tangent-matched quarter-ellipse cubic control length. This editing draft is
  * an approximation; the unedited authored ellipse must keep its native Arc. */
@@ -54,6 +55,11 @@ export function editableNetwork(source: DesignNode, sketch = false): Network {
     if (network.edges.at(-1)?.from === last.id) network.edges.unshift(network.edges.pop()!)
   }
   return network
+}
+
+export function editablePointNetwork(source: DesignNode, sketch = false): Network {
+  const corners = source.vectorGeometry?.cornerSource
+  return corners ? cornerAnchorNetwork(corners) : editableNetwork(source, sketch)
 }
 
 /** Call only after a real geometry edit, within the editor's single gesture

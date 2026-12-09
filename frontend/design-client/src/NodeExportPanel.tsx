@@ -33,6 +33,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Editor } from './engine'
 import { apply, bounds, boxPoints, worldMatrix } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import {
   container,
   exportSuffixHasForbiddenCharacters,
@@ -171,6 +172,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
       revokeLive()
     }
   }, [showLivePreview, hasSettings, node, editor.state.doc, editor.state.page, selected])
+  const exportLocked = isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap())
   const update=(fn:(settings:ExportSetting[], target:DesignNode, doc:import('./model').DesignDocument)=>void)=>
     editor.updateProperties([node.id],(n,doc)=>{n.exportSettings??=[];fn(n.exportSettings,n,doc)},'修改图层导出设置')
   const indexed = (zh: string, enLabel: string, index: number) => en ? `${enLabel} ${index + 1}` : `${zh} ${index + 1}`
@@ -187,11 +189,11 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     return inner === wrapped[1] ? value : inner
   }
   const createSliceFromLayer = () => {
-    if (busy || node.locked || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+    if (busy || exportLocked || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
     let sliceId = ''
     const result = editor.change('创建切片', draft => {
       const current = draft.nodes[node.id]
-      if (!current || current.locked) return
+      if (!current || isEffectivelyLocked(draft, current.id, editor.parentMap(draft))) return
       const parents = editor.parentMap(draft)
       const parentId = parents.get(current.id)
       const parentNode = parentId ? draft.nodes[parentId] : undefined
@@ -348,7 +350,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
             className="text-button create-slice-button"
             aria-label={en ? 'Create Slice' : '创建切片'}
             title={en ? 'Create Slice from Layer' : '从图层创建切片'}
-            disabled={busy || node.locked}
+            disabled={busy || exportLocked}
             onClick={createSliceFromLayer}
           >
             {en ? 'Slice' : '创建切片'}
@@ -363,7 +365,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
           type="checkbox"
           aria-label={en ? 'Include fill in exports' : '导出中包含背景色'}
           checked={includeFrameFill}
-          disabled={busy || node.locked}
+          disabled={busy || exportLocked}
           onChange={event => {
             const checked = event.currentTarget.checked
             if (!commitPendingEdits(editor)) return
@@ -550,7 +552,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
           type="checkbox"
           aria-label={en ? 'Trim transparent pixels' : '修剪透明像素'}
           checked={sketchTrimsExport(editor.state.doc, node)}
-          disabled={busy || node.locked}
+          disabled={busy || exportLocked}
           onChange={event => {
             const trim = event.currentTarget.checked
             if (commitPendingEdits(editor)) editor.updateProperties([node.id], (target, doc) => {

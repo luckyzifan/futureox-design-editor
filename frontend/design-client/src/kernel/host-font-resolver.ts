@@ -10,6 +10,8 @@ const MAX_HOST_FONT_BYTES = 20 * 1024 * 1024
 const MAX_HOST_FONT_PAYLOAD_BYTES = 24 * 1024 * 1024
 const MAX_HOST_FONTS = 16
 const MAX_WIRE_HOST_FONT_BYTES = 48 * 1024 * 1024
+// A native host can transfer up to 64 MiB of platform faces as base64 JSON.
+const MAX_WIRE_PLATFORM_FONT_BYTES = 96 * 1024 * 1024
 
 type RawSourceNames = {
   style?: unknown
@@ -147,13 +149,15 @@ function toLocalFontPayloadItem(read: DesktopFontData, sketchSystemFallback = fa
 
 export function decodeHostFontPayload(
   payload: Uint8Array | string | null | undefined,
+  source: 'document' | 'platform' = 'document',
 ): string | undefined {
   if (payload == null) return undefined
+  const limit = source === 'platform' ? MAX_WIRE_PLATFORM_FONT_BYTES : MAX_WIRE_HOST_FONT_BYTES
   if (typeof payload === 'string') {
-    return payload.length <= MAX_WIRE_HOST_FONT_BYTES ? payload : undefined
+    return payload.length <= limit ? payload : undefined
   }
   if (payload instanceof Uint8Array) {
-    if (payload.byteLength > MAX_WIRE_HOST_FONT_BYTES) return undefined
+    if (payload.byteLength > limit) return undefined
     return new TextDecoder().decode(payload)
   }
   return undefined

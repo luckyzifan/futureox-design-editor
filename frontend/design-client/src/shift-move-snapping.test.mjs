@@ -27,7 +27,7 @@ function boundary(source, start, end) {
 // rounding plus a JS twin of the kernel's smart_guides::snap contract
 // (integer-grid rects, smallest non-zero delta, one guide per axis, guide
 // extent spans the union of moving rect and matched target).
-const helpers = boundary(view, 'export function snapMove(', 'export function createBox(')
+const helpers = boundary(view, 'const EXTREME_ZOOM_PIXEL_SNAP_THRESHOLD', 'export function createBox(')
   .replaceAll('export ', '')
 // Snapping lives in the production gesture helper. The move branch reaches it
 // only after the layout-reorder gate, so both slices stay the code under test.

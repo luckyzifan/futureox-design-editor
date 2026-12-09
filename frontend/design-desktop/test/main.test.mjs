@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 
 // Exercise the real main module's registered handlers. Only OS/Electron/stdio boundaries
 // are replaced; no production test hooks or renderer privilege exceptions are shipped.
-async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuStartupMemory = {}, customRendererRoot = false, prepare } = {}) {
+async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuStartupMemory = {}, customRendererRoot = false, displays, prepare } = {}) {
   // macOS tmpdir is a /var -> /private/var symlink; resolved grant paths use it.
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-host-')))
   const key = `__formaHost_${randomUUID()}`
@@ -144,7 +144,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     },
   }
   const screen = new EventEmitter()
-  state.displays = [{ id: 1, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }]
+  state.displays = displays ?? [{ id: 1, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }]
   Object.assign(screen, { getAllDisplays: () => state.displays, getPrimaryDisplay: () => state.displays[0] })
   state.screen = screen
   state.electron = {
@@ -386,6 +386,42 @@ test('host forwards a validated GPU working budget and leaves the lower-memory d
       assert.equal(arguments_.includes('--core-cpu-only'), false)
     } finally { await state.dispose() }
   }
+})
+
+test('host forwards HDR display only when launched with the explicit switch', async () => {
+  const previous = process.argv
+  try {
+    process.argv = [...previous, '--desktop-hdr-display']
+    const enabled = await host()
+    try {
+      const arguments_ = enabled.window.options.webPreferences.additionalArguments
+      assert.equal(arguments_.filter(value => value === '--desktop-hdr-display').length, 1)
+      assert.equal(arguments_.some(value => value.startsWith('--desktop-hdr-display=')), false)
+    } finally { await enabled.dispose() }
+    process.argv = previous
+    const disabled = await host()
+    try {
+      assert.equal(disabled.window.options.webPreferences.additionalArguments.includes('--desktop-hdr-display'), false)
+    } finally { await disabled.dispose() }
+  } finally { process.argv = previous }
+})
+
+test('host forwards only the primary display capability Electron actually reported', async () => {
+  const reported = await host({
+    displays: [{ id: 1, colorSpace: 'display-p3', depthPerComponent: 10, colorDepth: 30,
+      workArea: { x: 0, y: 25, width: 1728, height: 1092 } }],
+  })
+  try {
+    const arguments_ = reported.window.options.webPreferences.additionalArguments
+    assert.ok(arguments_.includes('--desktop-display-color-space=display-p3'))
+    assert.ok(arguments_.includes('--desktop-display-depth-per-component=10'))
+    assert.ok(arguments_.includes('--desktop-display-color-depth=30'))
+  } finally { await reported.dispose() }
+  const unreported = await host({ displays: [{ id: 1, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }] })
+  try {
+    const arguments_ = unreported.window.options.webPreferences.additionalArguments
+    assert.equal(arguments_.some(value => value.startsWith('--desktop-display-')), false)
+  } finally { await unreported.dispose() }
 })
 
 test('host forwards the automatic ceiling for a Mac with sufficient unified memory', async () => {
@@ -1611,7 +1647,9 @@ for (const platform of ['darwin', 'win32', 'linux']) {
         const exportPng = file.submenu.find(item => item.label === 'Export PNG @2x' || item.label === '导出 PNG @2x')
         assert.ok(exportAll && exportPng)
         const paste = edit.submenu.find(item => item.label === (chinese ? '粘贴到所选图层上方' : 'Paste Over Selection'))
-        const settings = edit.submenu.find(item => item.label === (chinese ? '设置…' : 'Settings…'))
+        const settingsOwner = platform === 'darwin' ? state.menu.find(item => item.role === 'appMenu') : edit
+        const settings = settingsOwner.submenu.find(item => item.label === (chinese ? '设置…' : 'Settings…'))
+        if (platform === 'darwin') assert.equal(edit.submenu.some(item => item.label === (chinese ? '设置…' : 'Settings…')), false)
         assert.equal(file.submenu.find(item => item.label === (chinese ? '编辑会自动保存' : 'Edits are saved automatically')).enabled, false)
         assert.equal(save.accelerator, 'CmdOrCtrl+Shift+S')
         assert.equal(paste.accelerator, 'CmdOrCtrl+Shift+V')
@@ -2073,7 +2111,7 @@ test('macOS restores each layout width and keeps fullscreen switches deferred', 
     assert.equal(window.getMinimumSize()[0], 800)
     await state.invoke('set-interface-mode', 'figma')
     assert.equal(window.getNormalBounds().width, 1120)
-    assert.equal(window.getMinimumSize()[0], 1000)
+    assert.equal(window.getMinimumSize()[0], 860)
     window.setBounds({ ...window.getNormalBounds(), width: 1200 })
     await state.invoke('set-interface-mode', 'sketch')
     assert.equal(window.getNormalBounds().width, 840)
@@ -2083,7 +2121,7 @@ test('macOS restores each layout width and keeps fullscreen switches deferred', 
     window.fullscreen = false
     window.emit('leave-full-screen')
     assert.equal(window.getNormalBounds().width, 1200)
-    assert.equal(window.getMinimumSize()[0], 1000)
+    assert.equal(window.getMinimumSize()[0], 860)
   } finally { await state.dispose() }
 })
 

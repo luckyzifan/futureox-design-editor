@@ -1,5 +1,6 @@
 import { desktopText, localizeNativeMenu } from './native-locale.mjs'
 import { appUserModelId, desktopProductName } from './app-identity.mjs'
+import { ensureLinuxFdMimeRegistered, pendingNativeFileMenuLabel } from './linux-mime.mjs'
 import { createDesignAiHost } from './design-ai.mjs'
 import { createDesignAgentHost, resolveDesignAgentBinary } from './design-agent-host.mjs'
 import { createExternalMcpHost } from './external-mcp-host.mjs'
@@ -19,6 +20,7 @@ import { LargeDocumentHost } from './large-document.mjs'
 import { publishedDocumentJson } from './document-json.mjs'
 import { assertIndependentExport } from './independent-export.mjs'
 import { launchFilesFromArgv, resolveAcceptanceProfile, selectDesktopProfile } from './release-launch.mjs'
+import { killProcessTree } from './process-tree.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
 import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } from 'electron'
 import path from 'node:path'
@@ -64,7 +66,16 @@ import { planLegacyUserDataMigration, runLegacyUserDataMigration } from './legac
 import { renderCheckConfig, renderCheckHandler } from './render-check.mjs'
 import { WorkspaceRoots, workspaceRootError } from './workspace-roots.mjs'
 import { selectGpuWorkingBudgetMiB } from './gpu-working-budget.mjs'
-import { applyWindowsShaderCacheFeatures, gpuPreferenceSwitches, selectGpuColdStartFallbackMs, selectGpuPreference, selectNativeRenderTimeoutMs } from './gpu-preference.mjs'
+import {
+  applyWindowsShaderCacheFeatures,
+  gpuPreferenceSwitches,
+  selectGpuColdStartFallbackMs,
+  selectGpuColdStartPrograms,
+  selectGpuColdStartReference,
+  selectGpuPreference,
+  selectNativeRenderTimeoutMs,
+} from './gpu-preference.mjs'
+import { displayCapabilityArguments, selectHdrDisplay } from './display-policy.mjs'
 import { createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
@@ -96,6 +107,15 @@ const isolatedProfile = process.argv.includes('--desktop-isolated-profile')
 const renderCheck = renderCheckConfig(process.argv, app.isPackaged)
 const gpuPreference = selectGpuPreference(process.env.CORE_GPU_PREFERENCE)
 const gpuColdStartFallbackMs = selectGpuColdStartFallbackMs(process.env.CORE_GPU_COLD_START_FALLBACK_MS, { platform: process.platform })
+const gpuColdStartReference = selectGpuColdStartReference(process.env.CORE_GPU_COLD_START_REFERENCE, { platform: process.platform, cpuOnly })
+const gpuColdStartPrograms = selectGpuColdStartPrograms(process.env.CORE_GPU_COLD_START_PROGRAMS, { platform: process.platform, cpuOnly })
+// Host-owned HDR display launch policy, default off. A strict CPU launch has no
+// GPU display surface, so it never forwards the bit. The preload pins the value
+// into the renderer's execution policy before application code starts.
+const hdrDisplay = !cpuOnly && selectHdrDisplay({
+  flag: process.argv.includes('--desktop-hdr-display'),
+  env: process.env.CORE_HDR_DISPLAY,
+})
 // Host-owned request bound for the native design-render sidecar. It is read only
 // from the trusted host environment: a renderer or document never selects it.
 const nativeRenderTimeoutMs = selectNativeRenderTimeoutMs(process.env.CORE_NATIVE_RENDER_TIMEOUT_MS, { platform: process.platform })
@@ -179,6 +199,10 @@ if (!desktopProfile && peerWindowId === undefined) {
     console.warn(`Legacy user data migration skipped: ${error}`)
   }
 }
+if (!desktopProfile && peerWindowId === undefined && typeof app.setPath === 'function') {
+  app.setPath('userData', app.getPath('userData'))
+}
+if (process.platform === 'darwin') app.setName('Futureox Design')
 const here = path.dirname(fileURLToPath(import.meta.url))
 const assets = app.isPackaged ? app.getAppPath() : path.resolve(here, '../dist')
 const rendererRoot = renderCheck?.rendererRoot || path.join(assets, 'renderer')
@@ -362,7 +386,9 @@ function enqueueNativeFile(filePath) {
     if (hostReady) reportPendingOverflow()
     return false
   }
+  const wasEmpty = pendingFiles.length === 0
   pendingFiles.push(filePath)
+  if (hostReady && wasEmpty) rebuildApplicationMenu()
   if (hostReady && !quitRequested) void createWindow().then(() => sendCommand('openPending')).catch(reportWindowError)
   return true
 }
@@ -510,6 +536,9 @@ register('design-knowledge-search', value => designKnowledge.search(value), fals
 register('set-interface-locale', value => {
   if (value !== 'en' && value !== 'zh-CN') throw new TypeError('Unsupported interface locale')
   interfaceLocale = value
+  if (window && !window.isDestroyed?.()) {
+    window.setTitle?.(interfaceLocale === 'en' ? 'Futureox Design · Design Studio' : 'Futureox Design · 设计工作室')
+  }
   rebuildApplicationMenu()
   return { status: 'ok' }
 }, false)
@@ -1187,7 +1216,10 @@ register('open-pending', async (value) => {
   catch (error) {
     // A permanently invalid Finder item is reported once and cannot block later
     // valid items. Transient backend/IO failure retains it for explicit retry.
-    if (['NOT_FOUND', 'INVALID_PATH', 'INVALID_DOCUMENT', 'DOCUMENT_TOO_LARGE'].includes(error.code) && pendingFiles[0] === selected) pendingFiles.shift()
+    if (['NOT_FOUND', 'INVALID_PATH', 'INVALID_DOCUMENT', 'DOCUMENT_TOO_LARGE'].includes(error.code) && pendingFiles[0] === selected) {
+      pendingFiles.shift()
+      if (hostReady && pendingFiles.length === 0) rebuildApplicationMenu()
+    }
     throw error
   }
   return { status: 'ok', handle: grant(opened.path, opened.hash, undefined, selected),
@@ -1199,7 +1231,10 @@ register('document-accept', async (value) => {
   activeHandle = params.handle
   if (target.pendingPath) {
     const index = pendingFiles.indexOf(target.pendingPath)
-    if (index >= 0) pendingFiles.splice(index, 1)
+    if (index >= 0) {
+      pendingFiles.splice(index, 1)
+      if (hostReady && pendingFiles.length === 0) rebuildApplicationMenu()
+    }
     delete target.pendingPath
   }
   noteRecent(target.path)
@@ -1696,6 +1731,9 @@ async function buildWindow() {
     title: applicationName,
     show: false,
     backgroundColor: '#e8eaee',
+    // The editor draws its own top bar; keep the native menu reachable with Alt
+    // on Windows instead of a permanent second menu row.
+    autoHideMenuBar: process.platform === 'win32',
     // macOS only. hiddenInset draws the traffic lights in the web content, so
     // they sit in the single editor bar (Figma 38px, Sketch 53px) instead of a
     // system title bar plus a second 48–64px header. Linux and Windows skip
@@ -1715,8 +1753,12 @@ async function buildWindow() {
       additionalArguments: [
         `--core-document-memory-bytes=${DOCUMENT_MEMORY_BYTES}`,
         ...(cpuOnly ? ['--core-cpu-only'] : []),
+        ...(hdrDisplay ? ['--desktop-hdr-display'] : []),
+        ...displayCapabilityArguments(screen.getPrimaryDisplay()),
         ...(gpuWorkingBudgetMiB === undefined ? [] : [`--core-gpu-working-budget-mib=${gpuWorkingBudgetMiB}`]),
         ...(gpuColdStartFallbackMs === undefined || cpuOnly ? [] : [`--core-gpu-cold-start-fallback-ms=${gpuColdStartFallbackMs}`]),
+        ...(gpuColdStartReference && !cpuOnly ? ['--core-gpu-cold-start-reference'] : []),
+        ...(gpuColdStartPrograms && !cpuOnly ? ['--core-gpu-cold-start-programs'] : []),
         ...(renderDiagnosticsEnabled?['--core-render-diagnostics',...(process.env.CORE_RENDER_DIAGNOSTICS==='detail'?['--core-render-diagnostics-detail']:[])]:[]),
       ],
       session: isolated,
@@ -1895,7 +1937,7 @@ async function buildWindow() {
           { label: 'Collapse All Groups', click: () => sendCommand('sketch-collapse-layers') },
           { label: 'Reveal Selection in Layer List', accelerator: 'Shift+Command+J', registerAccelerator: false, click: () => sendCommand('sketch-reveal-layer') },
         ] },
-        { label: 'Canvas', submenu: [
+        { label: 'Canvas Display', submenu: [
           { label: 'Layer Selection', type:'checkbox', checked: sketchView.selection, click: item => { if (item) item.checked = sketchView.selection; sendCommand('sketch-show-selection') } },
           { label: 'Layer Highlight', type:'checkbox', checked: sketchView.highlight, click: item => { if (item) item.checked = sketchView.highlight; sendCommand('sketch-show-highlight') } },
           { label: 'All Guides', type:'checkbox', checked: sketchView.guides, click: item => { if (item) item.checked = sketchView.guides; sendCommand('sketch-show-guides') } },
@@ -1963,7 +2005,7 @@ async function buildWindow() {
             { label: 'Document Settings…', accelerator: 'Shift+Command+,', click: () => sendCommand('sketch-document-settings') },
           ] : []),
           { label: 'Open…', accelerator: sketchMenu ? 'Shift+Command+O' : 'CmdOrCtrl+O', click: () => { void openFromFileMenu().catch(reportWindowError) } },
-          { label: 'Open Pending Finder File', click: () => sendCommand('openPending') },
+          ...(pendingFiles.length > 0 ? [{ label: pendingNativeFileMenuLabel(process.platform), click: () => sendCommand('openPending') }] : []),
           ...(process.platform === 'darwin' ? [{ role: 'recentDocuments', submenu: [
             { label: 'Clear Recent', role: 'clearRecentDocuments' },
           ] }] : []),
@@ -1989,6 +2031,10 @@ async function buildWindow() {
             click: () => sendCommand('export-all-assets'),
           },
           {
+            label: 'Export Frames to PDF…',
+            click: () => sendCommand('export-frames-pdf'),
+          },
+          {
             label: 'Export PNG @2x',
             click: () => sendCommand('export-png'),
           },
@@ -2010,8 +2056,10 @@ async function buildWindow() {
         ],
       },
       { label: 'Edit', submenu: [
-        { label: 'Settings… / 设置', accelerator: nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout), click: () => sendCommand('settings') },
-        { type: 'separator' },
+        ...(process.platform !== 'darwin' ? [
+          { label: 'Settings… / 设置', accelerator: nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout), click: () => sendCommand('settings') },
+          { type: 'separator' },
+        ] : []),
         { label: 'Undo', accelerator: 'CmdOrCtrl+Z', click: () => sendCommand('undo') },
         { label: 'Redo', accelerator: 'CmdOrCtrl+Shift+Z', click: () => sendCommand('redo') },
         { type: 'separator' },
@@ -2019,17 +2067,22 @@ async function buildWindow() {
         { label: 'Copy', accelerator: 'CmdOrCtrl+C', click: () => sendCommand('copy') },
         { label: 'Copy as PNG', accelerator: interfaceMode === 'figma' ? 'CmdOrCtrl+Shift+C' : undefined,
           registerAccelerator: false, click: () => sendCommand('copy-as-png') },
-        { label: 'Copy Properties', accelerator:'CmdOrCtrl+Alt+C',click:()=>sendCommand('copy-properties') },
-        { label: 'Paste Properties', accelerator:'CmdOrCtrl+Alt+V',click:()=>sendCommand('paste-properties') },
+        { label: sketchMenu ? 'Copy Style' : 'Copy Properties', accelerator:'CmdOrCtrl+Alt+C',click:()=>sendCommand('copy-properties') },
+        { label: sketchMenu ? 'Paste Style' : 'Paste Properties', accelerator:'CmdOrCtrl+Alt+V',click:()=>sendCommand('paste-properties') },
         ...(sketchMenu ? [
           { id:'sketch-copy-css', label:'Copy CSS Attributes', click: () => sendCommand('sketch-copy-css') },
         ] : []),
         { label: 'Copy as SVG', click: () => sendCommand('copy-as-svg') },
         { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: () => sendCommand('paste') },
-        { label: 'Paste to Replace', accelerator: 'CmdOrCtrl+Shift+R', click: () => sendCommand('paste-to-replace') },
+        ...(!sketchMenu ? [
+          { label: 'Paste to Replace', accelerator: 'CmdOrCtrl+Shift+R', click: () => sendCommand('paste-to-replace') },
+        ] : []),
         { label: 'Paste Over Selection', accelerator: 'CmdOrCtrl+Shift+V', click: () => sendCommand('paste-over-selection') },
         { label: 'Paste in Place', click: () => sendCommand('paste-in-place') },
         { label: 'Duplicate', accelerator: 'CmdOrCtrl+D', click: () => sendCommand('duplicate') },
+        ...(!sketchMenu ? [
+          { label: 'Delete', accelerator: 'Backspace', registerAccelerator: false, click: () => sendCommand('delete') },
+        ] : []),
         ...(sketchMenu ? [
           { id:'sketch-find-color', label:'Find and Replace Color…', click:()=>sendCommand('sketch-find-color') },
           { id:'sketch-replace-selected-library', label:'Replace Library for Selected Items…',
@@ -2114,6 +2167,7 @@ async function buildWindow() {
             { label: 'Join', click: () => sendCommand('join-paths') },
             { type: 'separator' },
             { label: 'Close Path', click: () => sendCommand('close-path') },
+            { label: 'Scissors', click: () => sendCommand('set-tool-cut') },
             { label: 'Reverse Order', click: () => sendCommand('reverse-order') },
             { type: 'separator' },
             { label: 'Rotate Copies…', click: () => sendCommand('rotate-copies') },
@@ -2183,10 +2237,10 @@ async function buildWindow() {
       }, {
         label: 'Arrange',
         submenu: [
-          { label: 'Bring Forward', accelerator: 'CmdOrCtrl+]', click: () => sendCommand('bring-forward') },
-          { label: 'Bring to Front', accelerator: 'CmdOrCtrl+Alt+]', click: () => sendCommand('bring-to-front') },
-          { label: 'Send Backward', accelerator: 'CmdOrCtrl+[', click: () => sendCommand('send-backward') },
-          { label: 'Send to Back', accelerator: 'CmdOrCtrl+Alt+[', click: () => sendCommand('send-to-back') },
+          { label: 'Move Forward', accelerator: 'Alt+Command+Up', registerAccelerator: false, click: () => sendCommand('bring-forward') },
+          { label: 'Move to Front', accelerator: 'Control+Alt+Command+Up', registerAccelerator: false, click: () => sendCommand('bring-to-front') },
+          { label: 'Move Backward', accelerator: 'Alt+Command+Down', registerAccelerator: false, click: () => sendCommand('send-backward') },
+          { label: 'Move to Back', accelerator: 'Control+Alt+Command+Down', registerAccelerator: false, click: () => sendCommand('send-to-back') },
           { label: 'Move Up', accelerator: 'CmdOrCtrl+Alt+Shift+Up', registerAccelerator: false, click: () => sendCommand('sketch-move-up') },
           { label: 'Send To', submenu: [
             { id: 'sketch-send-to', label: 'Page or Section…', click: () => sendCommand('sketch-send-to') },
@@ -2431,6 +2485,9 @@ else {
       screen.on('display-metrics-changed', constrainWindow)
       await createWindow()
       if (!quitRequested) void loadDeclaredPlugins().catch(() => console.warn('Local plugin scan skipped'))
+      if (process.platform === 'linux' && !quitRequested && !smoke && !renderCheck) {
+        void ensureLinuxFdMimeRegistered().catch(() => {})
+      }
       reportPendingOverflow()
       const startupError = await backendCheck
       if (startupError)
@@ -2466,6 +2523,12 @@ async function shutdown() {
       if(backend)try{await Promise.race([backend.request('workspace.leave',{id:localSessionId}),new Promise((_,reject)=>{leaseTimer=setTimeout(()=>reject(new Error('Local lease cleanup timed out')),3000)})])}catch(error){console.warn('Local presence lease will expire:',error.message)}finally{clearTimeout(leaseTimer)}
       if (backend && !(await backend.stop()))
         console.error('Backend termination did not complete within the timeout')
+      // Detached peer windows and their own sidecars are not reaped by a
+      // direct-child kill. Walk each peer tree on Windows before quitting.
+      if (process.platform === 'win32')
+        await Promise.all([...localChildren]
+          .filter(child => child.exitCode === null && child.signalCode === null && Number.isInteger(child.pid))
+          .map(child => killProcessTree(child.pid)))
       await sqliteCodec.close()
       await directoryGrants.clear()
       grants.clear()

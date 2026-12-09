@@ -4,7 +4,15 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { PLUGIN_UI_BYTES, createPluginDirectoryHost, parseDeclaredPluginManifest, readPluginFile, scanDeclaredPlugins } from '../src/plugin-package.mjs'
+import {
+  PLUGIN_UI_BYTES,
+  createPluginCatalogWatcher,
+  createPluginDirectoryHost,
+  isWatchedFolderSelfRename,
+  parseDeclaredPluginManifest,
+  readPluginFile,
+  scanDeclaredPlugins,
+} from '../src/plugin-package.mjs'
 import { createPluginUiHost, jsonPluginMessage, pluginUiSize, wrapPluginUiDocument } from '../src/plugin-ui.mjs'
 
 test('plugin folder reads stay inside the selected directory', async () => {
@@ -301,6 +309,52 @@ test('desktop folders resolve unbuilt dist entries inside a bounded source set',
 
     await assert.rejects(() => host.read(grant('unbuilt.jsx'), ['code.tsx']), error => error.code === 'PLUGIN_SOURCE_UNSUPPORTED')
   } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('plugin catalog watcher closes self-renamed Windows extended-length paths and refreshes on removal', async () => {
+  const folder = 'C:\\Users\\Demo\\AppData\\plugins\\late\\dist'
+  assert.equal(isWatchedFolderSelfRename(folder, '\\\\?\\C:\\Users\\Demo\\AppData\\plugins\\late\\dist', 'win32'), true)
+  assert.equal(isWatchedFolderSelfRename(folder, '\\\\?\\c:\\users\\demo\\appdata\\plugins\\late\\dist', 'win32'), true)
+  assert.equal(isWatchedFolderSelfRename('\\\\server\\share\\plugins\\late', '\\\\?\\UNC\\SERVER\\share\\plugins\\late', 'win32'), true)
+  assert.equal(isWatchedFolderSelfRename(folder, '\\\\?\\C:\\Users\\Demo\\AppData\\plugins\\other\\dist', 'win32'), false)
+  assert.equal(isWatchedFolderSelfRename(folder, 'code.js', 'win32'), false)
+  assert.equal(isWatchedFolderSelfRename('/tmp/plugins/late', 'late', 'linux'), true)
+  assert.equal(isWatchedFolderSelfRename('/tmp/plugins/late', null, 'linux'), true)
+
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-watch-'))
+  const pluginsDir = path.join(root, 'plugins')
+  const late = path.join(pluginsDir, 'late')
+  await mkdir(path.join(late, 'dist'), { recursive: true })
+  await writeFile(path.join(late, 'manifest.json'), JSON.stringify({ name: 'Late', id: 'local.late', api: '1.0.0', main: 'dist/code.js' }))
+  await writeFile(path.join(late, 'dist', 'code.js'), 'figma.closePlugin()')
+
+  let latest = []
+  let watcher
+  let resolveRemoved
+  const removed = new Promise(resolve => { resolveRemoved = resolve })
+  watcher = createPluginCatalogWatcher(root, async () => {
+    const watchFolders = new Set()
+    const scanned = await scanDeclaredPlugins(pluginsDir, { watchFolders })
+    latest = scanned.plugins
+    watcher.update(watchFolders)
+    if (latest.length === 0) resolveRemoved()
+  })
+  try {
+    const initialFolders = new Set()
+    const initial = await scanDeclaredPlugins(pluginsDir, { watchFolders: initialFolders })
+    latest = initial.plugins
+    assert.equal(latest.length, 1)
+    watcher.update(initialFolders)
+    await rm(late, { recursive: true })
+    await Promise.race([
+      removed,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Plugin removal did not trigger catalog refresh')), 3000)),
+    ])
+    assert.deepEqual(latest, [])
+  } finally {
+    watcher.close()
     await rm(root, { recursive: true, force: true })
   }
 })

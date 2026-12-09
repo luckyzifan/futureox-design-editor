@@ -186,7 +186,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
         const height = list.current?.parentElement?.clientHeight || paneHeight[uiMode]
         resize(event.key === 'Home' ? minimum : event.key === 'End' ? maximum() : height + (event.key === 'ArrowUp' ? -16 : 16))
       }} />}
-    {menu && createPortal(<div ref={menuRef} className="page-menu" role="menu" aria-label={text.pageActions} tabIndex={-1}
+    {menu && createPortal(<div ref={menuRef} className="page-menu" data-ui-mode={uiMode} role="menu" aria-label={text.pageActions} tabIndex={-1}
       style={{ position: 'fixed', left: menu.x, top: menu.y }} onKeyDown={event => {
         if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
           const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])]

@@ -3,8 +3,10 @@
 import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
+import { pythonCommand } from './lib/resolve-tools'
 import init, { VectorEngine, texture_material_field } from '../src/generated/design-kernel/design_kernel.js'
 import { blank, node, paint, effect } from '../src/model'
 const output = mkdtempSync(join(tmpdir(), 'forma-grain-reference-'))
@@ -49,7 +51,7 @@ for (const axis of ['x', 'y']) for (const size of [0, 8, 16]) {
   }
 }
 writeFileSync(join(output, 'inputs.json'), JSON.stringify({ wasm: hash(wasm), reference: provenance, rows }, null, 2))
-const result = spawnSync('python3', [new URL('./compare-grain-reference.py', import.meta.url).pathname, output, root.pathname], { encoding: 'utf8' })
+const result = spawnSync(pythonCommand(), [fileURLToPath(new URL('./compare-grain-reference.py', import.meta.url)), output, fileURLToPath(root)], { encoding: 'utf8' })
 process.stdout.write(result.stdout); process.stderr.write(result.stderr)
 console.log(JSON.stringify({ output, status: result.status === 0 ? 'compared' : 'failed' }))
 if (result.status !== 0) process.exit(result.status ?? 1)

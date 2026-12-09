@@ -20,7 +20,7 @@ export type DesktopFontData = { font: DesktopFont; data: string; index: number; 
 export type SketchLayerAction = 'sketch-collapse-layers' | 'sketch-focus-layers' | 'sketch-find-layer' | 'sketch-reveal-layer'
 export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' | 'sketch-replace-selected-library' | 'sketch-show-comments' | 'sketch-include-resolved' | 'sketch-open-workspace' | 'sketch-document-settings' | 'sketch-show-selection' | 'sketch-show-highlight' | 'sketch-show-guides' |
   'sketch-select-next' | 'sketch-select-previous' | 'sketch-deselect' | 'sketch-show-canvas' | 'sketch-show-assets'
-export type DesktopCommand = SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'shortcut-reference' | 'settings' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-png' | 'export-fig' | 'export-sketch' | 'place-image' | 'new' | 'recover' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection'
+export type DesktopCommand = SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'shortcut-reference' | 'settings' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'export-fig' | 'export-sketch' | 'place-image' | 'new' | 'recover' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection'
 export type PluginDirectoryGrant = { grant: string; manifestText: string; displayName: string }
 export type PluginStorageOrigin = { folderGrant: string } | { archiveDigest: string } | { sample: true }
 export interface PluginBridge {
@@ -138,7 +138,7 @@ export type SourceCanvasSnapshot={viewportSubset?:boolean;openingMaterial?:numbe
 export type OpeningPage = [id:string,name:string,materials:number]
 export type SourceOpeningResult = {phase:'pending'|'unavailable'} | {
   phase:'available';indexing?:boolean;moreDetails?:boolean;detailPending?:boolean;detailBase?:number;nextDetailCursor?:number;detail?:{index:number;png:string}|null;materialDisplay?:SourceCanvasSnapshot;cacheHit:boolean;rendered:number;owner:LargeDocumentOwner;revision:0;bounds:SourceCanvasBox;total:number;pages:OpeningPage[]|null;
-  offset:number;items:SourceCanvasItem[];nextOffset:number;cursor:number;moreImages:boolean;images:{index:number;png:string}[];finished:boolean;windowLimit?:string|null
+  offset:number;items:SourceCanvasItem[];nextOffset:number;cursor:number;moreImages:boolean;images:{index:number;png:string}[];finished:boolean;pageFinished?:boolean;windowLimit?:string|null
 }
 export interface LargeDocumentBridge {
   /** Read the host document when the renderer binding was dropped. Absent on older preloads. */
@@ -461,10 +461,28 @@ export interface DesktopBridge {
   }
   readonly plugins?: PluginBridge
   readonly documentCapacity?: Readonly<{ memoryBytes: number }>
-  readonly renderPolicy: Readonly<{ cpuOnly: boolean; gpuWorkingBudgetMiB?: number }>
+  readonly renderPolicy: Readonly<{
+    cpuOnly: boolean
+    /** Host launch configuration for HDR/float display payloads. Defaults off;
+     * a renderer or document can never enable it. */
+    hdrDisplay?: boolean
+    /** Zero-content primary display capability read by the host process. A
+     * recognized color space replaces the CSS gamut query; bit depths are
+     * advisory (see `host-display-policy.ts`). */
+    display?: Readonly<{
+      colorSpace?: 'srgb' | 'display-p3'
+      depthPerComponent?: number
+      colorDepth?: number
+    }>
+    gpuWorkingBudgetMiB?: number
+  }>
   /** Launch budget for the first GPU program set of a canvas. Absent keeps the
    * ordinary preview silence bound. It is not part of the execution policy. */
   readonly gpuColdStartFallbackMs?: number
+  /** Opt-in Windows host launch bit enabling CPU-first cold-start takeover. */
+  readonly gpuColdStartReference?: boolean
+  /** Opt-in Windows host launch bit enabling deferred secondary GPU program builds. */
+  readonly gpuColdStartPrograms?: boolean
   readonly nativeRender?: NativeRenderBridgeApi
   /** Desktop motion encode. Absent on the web. Never includes a filesystem path. */
   readonly videoEncode?: VideoEncodeBridge

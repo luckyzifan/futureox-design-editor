@@ -1,7 +1,8 @@
 import path from 'node:path'
 import { constants } from 'node:fs'
-import { lstat, mkdir, open, realpath, rename, unlink } from 'node:fs/promises'
+import { lstat, mkdir, open, realpath, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
+import { renameWithRetry } from './atomic-replace.mjs'
 
 export const WORKSPACE_DIRECTORY = '.futureox-workspace'
 export const WORKSPACE_SELECTION = 'workspace-selection-v1.json'
@@ -46,7 +47,7 @@ async function atomicJson(filename, value) {
     fd = await open(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600)
     await fd.writeFile(`${JSON.stringify(value)}\n`); await fd.sync(); await fd.close(); fd = undefined
     await regularFile(filename)
-    await rename(temporary, filename)
+    await renameWithRetry(temporary, filename)
   } finally { await fd?.close(); await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error }) }
 }
 

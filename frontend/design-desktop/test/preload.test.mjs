@@ -294,6 +294,43 @@ test('render policy is captured from trusted preload argv and deeply frozen', ()
   assert.equal(load(['?cpuOnly=true']).api.renderPolicy.cpuOnly, false)
 })
 
+test('HDR display is an off-by-default host launch bit pinned into the render policy', () => {
+  assert.equal(load().api.renderPolicy.hdrDisplay, false)
+  assert.equal(load(['?hdrDisplay=true']).api.renderPolicy.hdrDisplay, false)
+  const argv = ['--desktop-hdr-display']
+  const { api } = load(argv)
+  assert.equal(api.renderPolicy.hdrDisplay, true)
+  assert.equal(Object.isFrozen(api.renderPolicy), true)
+  argv.length = 0
+  assert.equal(api.renderPolicy.hdrDisplay, true)
+  assert.throws(() => { api.renderPolicy.hdrDisplay = false }, TypeError)
+  // Value forms and duplicates fail closed before a bridge exists.
+  for (const invalid of [['--desktop-hdr-display=1'], ['--desktop-hdr-display=false'],
+    ['--desktop-hdr-display', '--desktop-hdr-display']])
+    assert.throws(() => load(invalid), /--desktop-hdr-display/, invalid.join(' '))
+})
+
+test('host display capability is forwarded as an advisory immutable snapshot', () => {
+  const { api } = load([
+    '--desktop-display-color-space=display-p3',
+    '--desktop-display-depth-per-component=10',
+    '--desktop-display-color-depth=30',
+  ])
+  assert.deepEqual({ ...api.renderPolicy.display }, { colorSpace: 'display-p3', depthPerComponent: 10, colorDepth: 30 })
+  assert.equal(Object.isFrozen(api.renderPolicy.display), true)
+  assert.throws(() => { api.renderPolicy.display.colorSpace = 'srgb' }, TypeError)
+  // Unknown or malformed entries are dropped so the renderer keeps CSS behavior.
+  assert.equal(Object.hasOwn(load().api.renderPolicy, 'display'), false)
+  assert.equal(Object.hasOwn(load(['--desktop-display-color-space=rec2020']).api.renderPolicy, 'display'), false)
+  assert.deepEqual(
+    load(['--desktop-display-color-space=srgb', '--desktop-display-color-space=display-p3']).api.renderPolicy.display,
+    undefined,
+  )
+  assert.equal(Object.hasOwn(load(['--desktop-display-depth-per-component=0']).api.renderPolicy, 'display'), false)
+  assert.equal(Object.hasOwn(load(['--desktop-display-depth-per-component=10.5']).api.renderPolicy, 'display'), false)
+  assert.equal(Object.hasOwn(load(['--desktop-display-color-depth=65']).api.renderPolicy, 'display'), false)
+})
+
 test('GPU cold-start budget is an optional immutable launch argument, outside the execution policy', () => {
   assert.equal(Object.hasOwn(load().api, 'gpuColdStartFallbackMs'), false)
   assert.equal(Object.hasOwn(load(['--core-cpu-only']).api, 'gpuColdStartFallbackMs'), false)
@@ -318,7 +355,7 @@ test('malformed or duplicate GPU cold-start arguments reject before exposing a b
 })
 
 test('GPU working budget is an optional immutable launch argument, separate from CPU policy', () => {
-  assert.deepEqual(Object.keys(load().api.renderPolicy), ['cpuOnly'])
+  assert.deepEqual(Object.keys(load().api.renderPolicy), ['cpuOnly', 'hdrDisplay'])
   assert.equal(Object.hasOwn(load().api.renderPolicy, 'gpuWorkingBudgetMiB'), false)
   for (const value of [256, 1024, 4096]) {
     const argv = [`--core-gpu-working-budget-mib=${value}`]

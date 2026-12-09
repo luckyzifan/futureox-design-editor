@@ -2592,7 +2592,7 @@ impl Compiler<'_> {
         let has_inactive_gaussian = n.effects.iter().any(|e| e.visible
             && crate::fidelity::sketch_gaussian_identity(self.doc, n, e));
         let source_filter_field=if self.gaussian_regions&&self.source_filter_fields&&!omit_filter&&!has_inactive_gaussian&&
-            self.doc.color_management.as_ref().is_some_and(|c|c.document_space==crate::color::ColorSpace::Srgb) {
+            self.doc.color_management.as_ref().is_none_or(|c|c.document_space==crate::color::ColorSpace::Srgb) {
             match (prepared,requested){(Some(p),Some(region))=>self.filter_planes(n,p,region)?,_=>None}
         }else{None};
         let own_halo = if omit_backdrop||omit_filter {0} else if let Some(f)=&source_filter_field{f.sharp_halo} else if self.doc.color_management.is_some()
@@ -2755,7 +2755,7 @@ impl Compiler<'_> {
         {
             return Ok(rect);
         }
-        let full_gaussian=if self.gaussian_regions&&!omit_filter&&!has_inactive_gaussian&&source_filter_field.is_none()&&analytic_region.is_none() {requested.and_then(|output|gaussian_region_plan(n,matrix,output.intersect(rect)))}else{None};
+        let full_gaussian=if self.gaussian_regions&&!omit_filter&&!has_inactive_gaussian&&source_filter_field.is_none()&&analytic_region.is_none()&&wide_image_gaussian.is_none() {requested.and_then(|output|gaussian_region_plan(n,matrix,output.intersect(rect)))}else{None};
         let reduced=if source_filter_field.is_none()&&self.gaussian_reduction>1&&self.doc.color_management.as_ref().is_some_and(|c|c.document_space==crate::color::ColorSpace::Srgb) {
             let candidate=if self.gaussian_regions&&!omit_filter {
                 requested.and_then(|output|gaussian_region_plan_above(n,matrix,output.intersect(rect),128.))
@@ -2980,12 +2980,11 @@ impl Compiler<'_> {
                 effects: n
                     .effects
                     .iter()
-                    .filter(|e| e.visible && if let Some(region) = &analytic_region {
+                    .filter(|e| e.visible && !crate::fidelity::sketch_gaussian_identity(self.doc, n, e) && if let Some(region) = &analytic_region {
                         !(region.omit_shadow && e.kind == "shadow" && e.effective_blend() == "normal")
                     } else {
                         !(opaque_coverage && e.kind == "shadow" && e.effective_blend() == "normal") &&
                             !(omit_backdrop && e.kind == "background-blur") && !omit_filter
-                            && !crate::fidelity::sketch_gaussian_identity(self.doc, n, e)
                     })
                     .cloned()
                     .map(|mut e| {
@@ -3374,9 +3373,9 @@ impl Engine {
         cull_empty_gaussian:bool,
         pose_leaf:Option<&str>,
     ) -> Result<GpuScene, String> {
-        let mut gaussian_regions=gaussian_regions&&options.raster_profile==crate::fidelity::RasterProfile::FigmaSubpixel&&options.pixel_preview.is_none()&&options.animation.is_none();
+        let mut gaussian_regions=gaussian_regions&&matches!(options.raster_profile,crate::fidelity::RasterProfile::FigmaSubpixel|crate::fidelity::RasterProfile::Analytic)&&options.pixel_preview.is_none()&&options.animation.is_none();
         let source_filter_fields=source_filter_fields&&gaussian_regions&&self.doc.as_ref().is_some_and(|d|
-            d.color_management.as_ref().is_some_and(|c|c.document_space==crate::color::ColorSpace::Srgb));
+            d.color_management.as_ref().is_none_or(|c|c.document_space==crate::color::ColorSpace::Srgb));
         crate::render_cancellation::checkpoint()?;
         self.resolve_layout()?;
         if self.source_compile_context.as_ref().is_some_and(|c|c.page!=options.page_id||c.camera!=(options.view.x,options.view.y,options.view.zoom)||options.animation.is_some()) {return Err("Stale source compile context".into());}
@@ -3744,9 +3743,88 @@ impl Engine {
                 local
             };
         }
-        let unmanaged_foreground = analytic_regions && !compatible && doc.color_management.is_none()
-            && (2. ..32.).contains(&options.view.zoom)
+        let mut early_pose_leaf_chain: Option<(String, Vec<String>)> = if let Some(leaf_id) = pose_leaf {
+            if doc.color_management.is_some() || properties.has_zoom || metadata.noise_guard.is_some()
+                || unmanaged_tile || !wide_image_gaussians.is_empty()
+            {
+                return Err("POSE_LEAF_UNAVAILABLE".into());
+            }
+            let Some(leaf_node) = doc.nodes.get(leaf_id) else {
+                return Err("POSE_LEAF_UNAVAILABLE".into());
+            };
+            if !leaf_node.visible || leaf_node.mask
+                || leaf_node.outline_mask_node(false).is_some()
+                || crate::scene::selected_backdrop(&leaf_node.effects).is_some()
+            {
+                return Err("POSE_LEAF_UNAVAILABLE".into());
+            }
+            let mut sub_stack: Vec<&str> = leaf_node.render_children().iter().map(String::as_str).collect();
+            let mut sub_seen = std::collections::HashSet::from([leaf_id]);
+            while let Some(sub_id) = sub_stack.pop() {
+                if sub_seen.len() >= 512 || !sub_seen.insert(sub_id) {
+                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                }
+                let Some(sub) = doc.nodes.get(sub_id) else {
+                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                };
+                if sub.outline_mask_node(false).is_some()
+                    || crate::scene::selected_backdrop(&sub.effects).is_some()
+                {
+                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                }
+                sub_stack.extend(sub.render_children().iter().map(String::as_str));
+            }
+            let chain: Vec<String> = if let Some(index) = self.render_index.as_ref().filter(|idx| !idx.has_instance_slots) {
+                let mut rev: Vec<String> = index.parents.ancestors(leaf_id).map(str::to_owned).collect();
+                rev.reverse();
+                let root_id = rev.first().map(String::as_str).unwrap_or(leaf_id);
+                if index.page_of_root.get(root_id).map(String::as_str) != Some(options.page_id.as_str()) {
+                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                }
+                let mut child = leaf_id;
+                for anc_id in rev.iter().rev() {
+                    let Some(anc) = doc.nodes.get(anc_id) else { return Err("POSE_LEAF_UNAVAILABLE".into()); };
+                    if !anc.render_children().iter().any(|c| c == child) {
+                        return Err("POSE_LEAF_UNAVAILABLE".into());
+                    }
+                    child = anc_id;
+                }
+                rev
+            } else {
+                fn find_ancestors<'a>(doc: &'a Document, children: &'a [String], target: &str, out: &mut Vec<&'a str>) -> bool {
+                    for id in children {
+                        if id == target { return true; }
+                        if let Some(n) = doc.nodes.get(id) {
+                            out.push(id.as_str());
+                            if find_ancestors(doc, n.render_children(), target, out) { return true; }
+                            out.pop();
+                        }
+                    }
+                    false
+                }
+                let mut raw = Vec::new();
+                if !find_ancestors(doc, &page.children, leaf_id, &mut raw) {
+                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                }
+                raw.into_iter().map(str::to_owned).collect()
+            };
+            for anc_id in &chain {
+                let Some(anc) = doc.nodes.get(anc_id) else { return Err("POSE_LEAF_UNAVAILABLE".into()); };
+                if !anc.visible || anc.mask || doc.mask_child(anc).is_some()
+                    || anc.outline_mask_node(false).is_some()
+                    || anc.effects.iter().any(|e| e.visible)
+                    || !prepared.contains_key(anc_id)
+                {
+                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                }
+            }
+            Some((leaf_id.to_owned(), chain))
+        } else { None };
+        let unmanaged_foreground = (analytic_regions && (0.25..32.).contains(&options.view.zoom) || source_filter_fields)
+            && !compatible && doc.color_management.is_none()
             && options.pixel_preview.is_none() && options.animation.is_none() && !properties.has_zoom;
+        // Pose-leaf packets splice into the retained full capture. Keep the
+        // capture extent on the same lattice, including sibling effect halos.
         if has_region && !regional_foreground && (doc.color_management.is_some() || unmanaged_foreground)
             && metadata.noise_guard.is_none()
         {
@@ -3894,12 +3972,20 @@ impl Engine {
                         } else {
                             let mut local = HashMap::new();
                             let mut segments = 0usize;
+                            let window_encloses = i64::from(window.x) <= i64::from(guard.x)
+                                && i64::from(window.y) <= i64::from(guard.y)
+                                && i64::from(window.x) + i64::from(window.w) >= i64::from(guard.x) + i64::from(guard.w)
+                                && i64::from(window.y) + i64::from(window.h) >= i64::from(guard.y) + i64::from(guard.h);
+                            let enclosing_geometry = (window_encloses && cull_revision.is_some()
+                                && self.camera_prepare.as_ref().is_some_and(|cache| {
+                                    !cache.incomplete && cache.cull_revision == cull_revision
+                                })).then_some(wide.as_ref());
                             for root in &page.children {
                                 crate::geometry_snapshot::prepare_node_geometry_indexed(
                                     root, camera, (doc, &self.fonts, guard, compatible),
                                     &mut self.paths, &mut self.local_strokes, &mut local, &mut segments,
                                     world_support.as_deref(),
-                                    None,
+                                    enclosing_geometry,
                                     Some(&mut self.line_basis),
                                 )?;
                             }
@@ -3930,11 +4016,34 @@ impl Engine {
         if unmanaged_tile {
             gaussian_regions = true;
         }
-        let analytic_tile = analytic_regions && has_region && options.view.zoom >= 32.
+        let analytic_eligible = analytic_regions && has_region
             && options.raster_profile == crate::fidelity::RasterProfile::Analytic
             && doc.color_management.is_none() && options.pixel_preview.is_none() && options.animation.is_none()
             && !properties.has_zoom && metadata.noise_guard.is_none();
-        let analytic_repair = analytic_tile && extent.pixels() > 16_777_216;
+        let analytic_tile = analytic_eligible && options.view.zoom >= 32.;
+        let has_large_gaussian_region = unmanaged_tile && analytic_regions && !compatible && !properties.has_zoom
+            && prepared.iter().any(|(id, p)| {
+                let n = &doc.nodes[id];
+                n.visible && n.opacity > 0.
+                    && !wide_image_gaussians.contains_key(id)
+                    && gaussian_region_plan(n, p.matrix, viewport.intersect(p.bounds)).is_some()
+            });
+        if !regional_foreground && has_large_gaussian_region {
+            // A focus crop can fit the whole-surface pixel budget while still
+            // requiring the regional operator's wider sigma domain; prefer it
+            // whenever no active backdrop affects this viewport.
+            let coherent = options.raster_profile != crate::fidelity::RasterProfile::Analytic;
+            if page.children.iter().all(|id| foreground_region_supported(
+                doc, id, viewport, &prepared, coherent, true, unmanaged_tile || gaussian_regions, source_filter_fields, analytic_tile))
+            {
+                regional_foreground = true;
+                extent = viewport.expand(2);
+                painter_support = None;
+            }
+        }
+        let analytic_repair = (analytic_tile
+            && extent.pixels() > viewport.expand(2).pixels().saturating_mul(4).max(1_048_576))
+            || (analytic_eligible && options.view.zoom >= 2. && !regional_foreground && extent.pixels() > 4_194_304);
         let root_background = (!options.transparent && !options.grid && !options.checkerboard)
             .then_some(page.background.as_str());
         let analytic = analytic_repair
@@ -3944,18 +4053,12 @@ impl Engine {
             extent = plan.root;
             painter_support = None;
             regional_foreground = false;
-        } else if !regional_foreground && (analytic_repair || unmanaged_tile && (extent.pixels() > 16_777_216
-            || analytic_regions && !compatible && !properties.has_zoom && prepared.iter().any(|(id, p)| {
-                let n = &doc.nodes[id];
-                n.visible && n.opacity > 0.
-                    && gaussian_region_plan(n, p.matrix, viewport.intersect(p.bounds)).is_some()
-            })))
-        {
+        } else if !regional_foreground && (analytic_repair || unmanaged_tile && extent.pixels() > 16_777_216) {
             // A small focus crop can fit the whole-surface pixel budget while
             // still requiring the regional operator's wider sigma domain.
             let coherent = options.raster_profile != crate::fidelity::RasterProfile::Analytic;
             let proved = page.children.iter().all(|id| foreground_region_supported(
-                doc, id, viewport, &prepared, coherent, true, unmanaged_tile, false, analytic_tile));
+                doc, id, viewport, &prepared, coherent, true, unmanaged_tile || gaussian_regions, source_filter_fields, analytic_tile));
             if proved {
                 regional_foreground = true;
                 extent = viewport.expand(2);
@@ -4017,72 +4120,22 @@ impl Engine {
             warm_pose_area_programs(doc, &prepared, &mut programs, extent, emission_guard,
                 options.raster_profile != crate::fidelity::RasterProfile::Analytic, keep_program_phase, device_shift, !pose_samples)?;
         }
-        let pose_leaf_plan: Option<(String, Transform, Vec<(String, Rect)>)> = if let Some(leaf_id) = pose_leaf {
-            if doc.color_management.is_some() || properties.has_zoom || metadata.noise_guard.is_some()
-                || unmanaged_tile || analytic.is_some() || stages.is_some()
-                || !wide_image_gaussians.is_empty() || !backdrop_outputs.is_empty() || !shadow_outputs.is_empty()
+        let pose_leaf_plan: Option<(String, Transform, Vec<(String, Rect)>)> = if let Some((leaf_id, chain)) = early_pose_leaf_chain.take() {
+            if analytic.is_some() || stages.is_some()
+                || !backdrop_outputs.is_empty() || !shadow_outputs.is_empty()
             {
-                return Err("POSE_LEAF_UNAVAILABLE".into());
-            }
-            let Some(leaf_node) = doc.nodes.get(leaf_id) else {
-                return Err("POSE_LEAF_UNAVAILABLE".into());
-            };
-            if !leaf_node.visible || leaf_node.mask
-                || leaf_node.outline_mask_node(false).is_some()
-                || crate::scene::selected_backdrop(&leaf_node.effects).is_some()
-            {
-                return Err("POSE_LEAF_UNAVAILABLE".into());
-            }
-            // Validate a bounded, self-contained subtree: no internal node may
-            // depend on outside siblings (backdrop reads or outline projections).
-            let mut sub_stack: Vec<&str> = leaf_node.render_children().iter().map(String::as_str).collect();
-            let mut sub_seen = std::collections::HashSet::from([leaf_id]);
-            while let Some(sub_id) = sub_stack.pop() {
-                if sub_seen.len() >= 512 || !sub_seen.insert(sub_id) {
-                    return Err("POSE_LEAF_UNAVAILABLE".into());
-                }
-                let Some(sub) = doc.nodes.get(sub_id) else {
-                    return Err("POSE_LEAF_UNAVAILABLE".into());
-                };
-                if sub.outline_mask_node(false).is_some()
-                    || crate::scene::selected_backdrop(&sub.effects).is_some()
-                {
-                    return Err("POSE_LEAF_UNAVAILABLE".into());
-                }
-                sub_stack.extend(sub.render_children().iter().map(String::as_str));
-            }
-            fn find_ancestors<'a>(doc: &'a Document, children: &'a [String], target: &str, out: &mut Vec<&'a str>) -> bool {
-                for id in children {
-                    if id == target { return true; }
-                    if let Some(n) = doc.nodes.get(id) {
-                        out.push(id.as_str());
-                        if find_ancestors(doc, n.render_children(), target, out) { return true; }
-                        out.pop();
-                    }
-                }
-                false
-            }
-            let mut chain = Vec::new();
-            if !find_ancestors(doc, &page.children, leaf_id, &mut chain) {
                 return Err("POSE_LEAF_UNAVAILABLE".into());
             }
             let mut parent_matrix = camera;
             let mut ancestor_rects = Vec::with_capacity(chain.len());
             for anc_id in chain {
-                let Some(anc) = doc.nodes.get(anc_id) else { return Err("POSE_LEAF_UNAVAILABLE".into()); };
-                if !anc.visible || anc.mask || doc.mask_child(anc).is_some()
-                    || anc.outline_mask_node(false).is_some()
-                    || anc.effects.iter().any(|e| e.visible)
-                {
-                    return Err("POSE_LEAF_UNAVAILABLE".into());
-                }
-                let Some(p) = prepared.get(anc_id) else { return Err("POSE_LEAF_UNAVAILABLE".into()); };
+                let Some(p) = prepared.get(&anc_id) else { return Err("POSE_LEAF_UNAVAILABLE".into()); };
                 let rect = p.bounds.intersect(extent);
                 if rect.empty() { return Err("POSE_LEAF_UNAVAILABLE".into()); }
                 parent_matrix = p.matrix;
-                ancestor_rects.push((anc_id.to_owned(), rect));
+                ancestor_rects.push((anc_id, rect));
             }
-            Some((leaf_id.to_owned(), parent_matrix, ancestor_rects))
+            Some((leaf_id, parent_matrix, ancestor_rects))
         } else { None };
         // A whole-frame compile still visits every offscreen root only to
         // reject it on prepared bounds. A leaf's rejection reads immutable
@@ -4970,7 +5023,8 @@ mod incremental_prepare_tests {
             "pages":[{"id":"p","name":"p","background":"#ffffff","children":["board"]}],
             "nodes":{
                 "board":{"id":"board","kind":"frame","width":160,"height":120,"clip":true,"children":["bg","grp"]},
-                "bg":{"id":"bg","kind":"rectangle","width":160,"height":120,"fills":[{"kind":"solid","color":"#eeeeee"}]},
+                "bg":{"id":"bg","kind":"rectangle","width":160,"height":120,"fills":[{"kind":"solid","color":"#eeeeee"}],
+                    "effects":[{"kind":"blur","radius":12,"color":"#000000"}]},
                 "grp":{"id":"grp","kind":"group","width":100,"height":80,"children":["leaf"]},
                 "leaf":{"id":"leaf","kind":"ellipse","width":32,"height":24,"transform":[1,0,0,1,20.25,14.75],
                     "fills":[{"kind":"solid","color":"#3366cc"}]}

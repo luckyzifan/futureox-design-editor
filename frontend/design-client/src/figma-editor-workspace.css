@@ -498,6 +498,8 @@
   max-width: calc(100% - 112px);
   min-height: 40px;
   height: auto;
+  /* The canvas scrollbar occupies bottom 3px + 11px. 20px keeps the pill above it. */
+  bottom: 20px;
   padding: 4px 6px;
   gap: 4px;
   border-radius: 11px;
@@ -529,6 +531,27 @@
   min-height: 30px;
   padding: 0;
   border-radius: 5px;
+}
+@media (max-width: 1180px) {
+  .editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar {
+    max-width: calc(100% - 16px);
+    gap: 2px;
+    padding: 3px 4px;
+  }
+  .editor-shell[data-ui-mode="figma"] .figma-workspace-tools > .tool-group { gap: 1px; }
+  .editor-shell[data-ui-mode="figma"] .figma-workspace-tools > i { display: none; }
+  .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools
+    :is(.tool-group > button, .tool-popover > button:not(.tool-picker-arrow)) {
+    width: 25px; min-width: 25px; height: 26px; min-height: 26px;
+  }
+  .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .tool-popover > .tool-picker-arrow {
+    width: 12px; min-width: 12px; height: 26px; min-height: 26px;
+  }
+}
+@media (min-width: 901px) and (max-width: 1180px) {
+  .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-help-trigger {
+    bottom: var(--floating-toolbar-status-clearance, 68px);
+  }
 }
 .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .figma-toolbelt-mode {
   height: 30px;
@@ -579,6 +602,31 @@
 }
 .canvas-context-menu[data-ui-mode="figma"] kbd { color: #b3b3b3; }
 .canvas-context-submenu { z-index: 901; }
+
+.page-menu[data-ui-mode="figma"] {
+  --context-menu-surface: #1e1e1e;
+  --context-menu-text: #ffffff;
+  --context-menu-highlight: #0d99ff;
+  background: #1e1e1e;
+  color: #ffffff;
+  border-color: #383838;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px #00000066, 0 2px 6px #00000040;
+}
+.page-menu[data-ui-mode="figma"] button {
+  color: #ffffff;
+  background: transparent;
+}
+.page-menu[data-ui-mode="figma"] button:hover:not(:disabled),
+.page-menu[data-ui-mode="figma"] button:focus-visible {
+  background: #0d99ff;
+  color: #ffffff;
+  outline: none;
+}
+.page-menu[data-ui-mode="figma"] button:disabled {
+  color: #ffffff59;
+  opacity: 1;
+}
 
 .editor-shell[data-ui-mode="figma"] .paint-color-row[data-inline-solid] {
   display: grid;
@@ -1242,4 +1290,72 @@
 .editor-shell[data-ui-mode="figma"] .inspector-scroll > details.figma-extra-layer-controls > section {
   padding: 8px 0 4px;
   border-bottom: 0;
+}
+
+/* Stroke and fill option labels stay on one line. A two-column grid plus a
+   fixed select width otherwise shrinks each Chinese label to one character. */
+.editor-shell[data-ui-mode="figma"] .paint-options .field-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+.editor-shell[data-ui-mode="figma"] .paint-options .labeled-select {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 4px;
+  white-space: nowrap;
+}
+.editor-shell[data-ui-mode="figma"] .paint-options .labeled-select select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.editor-shell[data-ui-mode="figma"] .properties-zoom .view-menu-body {
+  max-height: calc(100dvh - 96px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #b7b1a6 transparent;
+}
+.editor-shell[data-ui-mode="figma"] .properties-zoom .view-menu-body::-webkit-scrollbar {
+  width: 10px;
+}
+.editor-shell[data-ui-mode="figma"] .properties-zoom .view-menu-body::-webkit-scrollbar-thumb {
+  background: #b7b1a6;
+  border-radius: 5px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.editor-shell[data-ui-mode="figma"] .inspector .layout-guide-popover .field-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+.editor-shell[data-ui-mode="figma"] .properties-content .layout-guide-popover .number-field {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  gap: 6px;
+}
+.editor-shell[data-ui-mode="figma"] .properties-content .layout-guide-popover .number-field > .number-scrub {
+  flex: 1 1 auto;
+  max-width: none;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.editor-shell[data-ui-mode="figma"] .properties-content .layout-guide-popover .number-field > .number-unit {
+  flex: none;
+  max-width: none;
+  margin-right: 2px;
+  overflow: visible;
+}
+.editor-shell[data-ui-mode="figma"] .properties-content .layout-guide-popover .number-field input {
+  width: 4.5em;
+  min-width: 2.5em;
+  flex: 0 1 4.5em;
 }

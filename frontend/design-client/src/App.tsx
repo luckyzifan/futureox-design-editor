@@ -67,6 +67,7 @@ import { useShortcutProfile } from './shortcut-preference'
 import { getPrototypeTab, setPrototypeTab, subscribePrototypeTab } from './prototype-chrome'
 import { inlinePrototypePreviewChord, pageHasFrame, presentPrototypeChord, prototypePlaybackReady } from './prototype-playback-shortcut'
 import { prototypeFlowsOnPage } from './prototype-flows'
+import { resolveInitialFigmaStartNode } from './prototype-preview-layout'
 import { shortcutPlatform, toolShortcutLabel, shortcutLabel, shortcutLabels, formatShortcutCombo, resolveShortcut } from './shortcut-profiles'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { NativeAutomationDialog } from './AutomationPanelLauncher'
@@ -164,7 +165,7 @@ import { OPEN_PLUGINS_EVENT, pluginLaunchGrant } from './plugins/open-plugins'
 import { DesktopCatalog } from './DesktopCatalog'
 import { DesktopLeaveDialog } from './DesktopLeaveDialog'
 import { DesktopSession, type DesktopStatus, type LeaveDecision, type LeaveReason } from './desktop-session'
-import { blank, demo, uid, copyName, type DesignDocument } from './model'
+import { blankForLocale, demo, uid, copyName, type DesignDocument } from './model'
 import {
   localOpen,
   localList,
@@ -176,7 +177,7 @@ import {
   type LocalEntry,
 } from './local-store'
 import { initializePicking } from './kernel/picking'
-import { warmFigCanvas } from './kernel/fig-canvas-warmup'
+import { warmImportCanvas } from './kernel/import-canvas-warmup'
 import { importPreparationRuntime, isPreparedDocument, prepareDesignInWorker, prepareDocument, type PreparedDocument } from './prepared-document'
 import { Canvas } from './Canvas'
 import { Layers, type LayerDisclosures } from './Layers'
@@ -185,6 +186,7 @@ import { AnimationPanel } from './AnimationPanel'
 import { ColorPanel } from './ColorPanel'
 import { matchesAllAssetsShortcut } from './all-assets-shortcut'
 import { ExportPanel } from './ExportPanel'
+import { ExportFramesPdfDialog } from './ExportFramesPdfDialog'
 import { SketchDataDialog } from './SketchDataDialog'
 import { refreshSketchData } from './sketch-data'
 import { download, exportDocument, readDesignFile } from './persistence'
@@ -359,7 +361,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [uiHidden])
   const showInspector = adaptivePanels.rightOpen
   const setShowInspector = adaptivePanels.setRightOpen
-  const [editor] = useState(() => source?.editor || new Editor(blank()))
+  const [editor] = useState(() => source?.editor || new Editor(blankForLocale(interfacePreference.getSnapshot().locale)))
   const {
     activity: openingActivity, begin: beginOpening, canvas: openingCanvas,
     settle: settleOpening, cancelReading: cancelOpeningRead,
@@ -433,6 +435,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return true
   }, [editor, setUiMinimized])
   useEffect(() => {
+    document.documentElement.lang = locale
+    document.title = locale === 'en' ? 'Futureox Design · Design Studio' : 'Futureox Design · 设计工作室'
+  }, [locale])
+  useEffect(() => {
     if (!desktop?.setInterfaceLocale) return
     let disposed = false, previous: string | undefined
     const synchronize = () => {
@@ -466,6 +472,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => desktopPet.bind(editor), [editor])
   useEffect(() => bindEditorSettings(editor), [editor])
   const [exports] = useState(() => new ExportOwner())
+  const [showFramesPdf, setShowFramesPdf] = useState(false)
   const exportAsset = useSyncExternalStore(exports.subscribe, exports.getSnapshot)
   useLayoutEffect(() => {
     exports.activate(editor)
@@ -618,7 +625,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const format = mode === 'open' && desktopSession ? preparedImportFormat(f.name) : undefined
       const runtime = format ? importPreparationRuntime() : undefined
       if (format && runtime) {
-        const warm = format === 'fig' && showHome && !enteredCanvas.current ? warmFigCanvas(editor, request) : undefined
+        const warm = (format === 'fig' || format === 'sketch') && showHome && !enteredCanvas.current
+          ? warmImportCanvas(editor, request) : undefined
         let opened = false
         try {
           const { prepared, warnings, saveConversion } = await importStep(request, () =>
@@ -741,7 +749,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const desktopStatus=source?{...desktopState,busy:source.busy,transitioning:source.locked}:desktopState
   const transitionBlocksInput = desktopStatus.transitioning && (source !== undefined || !desktopStatus.persistingAdoptedDocument)
   const openingNavigation=(target:Element,pan=false)=>!!source?.openingPreview && !desktopPrompt &&
-    (!!target.closest('.canvas-controls,.canvas-scrollbars,.source-page-picker,[data-source-material-id],.source-board-navigation input') ||
+    (!!target.closest('.canvas-controls,.canvas-scrollbars,.source-page-picker,.source-page-list,[data-source-material-id],.source-board-navigation input') ||
       pan && editor.state.tool==='hand' && !!target.closest('[data-testid="canvas"]') &&
       !target.closest('button,input,select,textarea,[contenteditable="true"]'))
   const [desktopPrompt, setDesktopPrompt] = useState<{
@@ -1529,7 +1537,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         event.stopPropagation()
         return
       }
-      if ((!editable || componentSearchFocused) && onMac && event.ctrlKey && !event.metaKey && !event.altKey &&
+      if ((!editable || componentSearchFocused) && !event.shiftKey && event.ctrlKey && !event.metaKey && !event.altKey &&
           (event.code === 'Digit1' || event.code === 'Digit2')) {
         if (switchSketchWorkspace(event.code === 'Digit2')) {
           event.preventDefault()
@@ -1687,7 +1695,15 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
         return
       }
-      if (name === 'export-png' || name === 'export-fig' || name === 'export-sketch') {
+      if (name === 'export-frames-pdf') {
+        if (ready && !showHome && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
+            !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) {
+          setMenu(false)
+          setShowFramesPdf(true)
+        }
+        return
+      }
+            if (name === 'export-png' || name === 'export-fig' || name === 'export-sketch') {
         if (ready && !showHome && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
             !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) {
           setMenu(false)
@@ -1710,7 +1726,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           transitioning: desktopStatus.transitioning, interactionActive: editor.interactionActive,
           modalOwnsFocus: modalOwnsKeyboard(document.activeElement) })) return
         if (!commitPendingEdits(editor)) return
-        if (name === 'new') void switchDocument(blank())
+        if (name === 'new') void switchDocument(blankForLocale(interfacePreference.getSnapshot().locale))
         else if (name === 'open') void openLocalDesign().then(result => { if (result === true) resumeEditor() }).catch(error => editor.notify(String(error)))
         else if (name === 'openPending' && desktopSession) void desktopSession.openPending(handlePendingImport).then(opened => { if (opened) resumeEditor() }).catch(error => editor.notify(String(error)))
         return
@@ -1735,7 +1751,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       else if (name === 'save') saveCurrentDesign()
       else if (name === 'saveAs') void desktopSession.save(true)
       else if (name === 'duplicate-document' && uiMode === 'sketch') void desktopSession.duplicateDocument()
-      else if (name === 'new') void desktopSession.replace(blank())
+      else if (name === 'new') void desktopSession.replace(blankForLocale(interfacePreference.getSnapshot().locale))
       else if (name === 'recover') void desktopSession.recover()
       else if (name === 'sketch-focus-layers' || name === 'sketch-find-layer' || name === 'sketch-reveal-layer' || name === 'sketch-collapse-layers') {
         if (uiMode === 'sketch' && !shortcutTargetOwnsKeyboard(document.activeElement)) sketchLayersAction.current?.(name)
@@ -2116,11 +2132,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const presentationChoices = <ToolPopover label={locale === 'en' ? 'Presentation options' : '演示选项'}
     className="presentation-options" icon={<ChevronDown size={14} />}
     disabled={!canPreviewPrototype} open={showPresentationMenu} onOpenChange={setShowPresentationMenu}>
-    {([['inline', 'Preview in editor', '在编辑器中预览'], ['present', 'Present prototype', '演示原型']] as const).map(([kind, en, zh]) =>
+    {([
+      ['inline', 'Preview in editor', '在编辑器中预览', formatShortcutCombo('Shift+Space', shortcutContext.platform)],
+      ['present', 'Present prototype', '演示原型', formatShortcutCombo('Mod+Alt+Enter', shortcutContext.platform)],
+    ] as const).map(([kind, en, zh, combo]) =>
       <button key={kind} type="button" role="menuitem" tabIndex={-1} onClick={() => {
         setShowPresentationMenu(false)
         setShowPrototype({ kind })
-      }}>{locale === 'en' ? en : zh}</button>)}
+      }}><span>{locale === 'en' ? en : zh}</span><kbd>{combo}</kbd></button>)}
   </ToolPopover>
   const handToolLabel = localizedToolLabel('hand', locale, '平移')
   const codeToolLabel = localizedToolLabel('code-block', locale, boardToolNames['code-block'])
@@ -2443,7 +2462,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {showHome && <LocalHome source={homeSource} ready={ready} startupError={startupError} importError={homeImportError} busy={switching || desktopStatus.busy}
         currentName={s.doc.name} onResume={resumeEditor}
         onContinue={desktopSession?.canResumeLatestWorkspace ? id => desktopSession.resumeLatestWorkspace(id) : undefined}
-        onNew={() => switchDocument(blank())}
+        onNew={() => switchDocument(blankForLocale(interfacePreference.getSnapshot().locale))}
         chooseLayout={!!desktop && uiMode === 'figma'}
         onServerWorkspace={workspaceAvailable ? () => setShowCloudWorkspace(true) : undefined}
         onOpenFile={openLocalDesign} onSettings={() => {
@@ -2460,7 +2479,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           <UiModeSwitch disabled={editor.interactionActive || s.busy} />
           <button className="sketch-asset-switch" type="button"
             aria-label={sketchComponentsVisible ? (locale === 'en' ? 'Show canvas' : '显示画布') : (locale === 'en' ? 'Show assets' : '显示资源')}
-            title={sketchComponentsVisible ? (locale === 'en' ? 'Show canvas · ⌃1' : '显示画布 · ⌃1') : (locale === 'en' ? 'Show assets · ⌃2' : '显示资源 · ⌃2')}
+            title={sketchComponentsVisible
+              ? (locale === 'en' ? `Show canvas · ${shortcutContext.platform === 'mac' ? '⌃1' : 'Ctrl+1'}` : `显示画布 · ${shortcutContext.platform === 'mac' ? '⌃1' : 'Ctrl+1'}`)
+              : (locale === 'en' ? `Show assets · ${shortcutContext.platform === 'mac' ? '⌃2' : 'Ctrl+2'}` : `显示资源 · ${shortcutContext.platform === 'mac' ? '⌃2' : 'Ctrl+2'}`)}
             aria-pressed={sketchComponentsVisible} onClick={() => switchSketchWorkspace(!sketchComponentsVisible)}>
             <Box size={20} />
           </button>
@@ -2582,7 +2603,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             </button>
             <button
               onClick={() => {
-                void switchDocument(blank())
+                void switchDocument(blankForLocale(interfacePreference.getSnapshot().locale))
               }}
             >
               <Plus size={15} />
@@ -2724,6 +2745,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               <kbd>{formatShortcutCombo('Mod+Shift+E', shortcutContext.platform)}</kbd>
             </button>
             <button onClick={() => { openExportPanel(); setMenu(false) }}>{menuText.exportImages}</button>
+            <button type="button" onClick={() => { setShowFramesPdf(true); setMenu(false) }}>{menuText.exportFramesPdf}</button>
             {(['svg', 'png'] as const).map((format) => (
               <button
                 key={format}
@@ -2779,12 +2801,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <button type="button" disabled={desktopStatus.busy} onClick={() => void (desktopSession?.supportsWorkspace ? desktopSession.saveCopy() : desktopSession?.save(true))}>{translateProfessional(desktopSession?.supportsWorkspace ? '保存本机副本' : '另存为', locale)}</button>
         <button type="button" disabled={desktopStatus.busy} onClick={() => { fileImports.invalidate(); if (desktopSession?.supportsWorkspace) setShowWorkspaceLibrary(true); else void desktopSession?.open() }}>{translateProfessional(desktopSession?.supportsWorkspace ? '打开本机库' : '打开磁盘文件', locale)}</button>
       </div>}
-      {showExport && <ExportPanel editor={editor} exportSelectedSketch={source?.exportSelectedSketch} initialTarget={exportEntry === 'merged' ? undefined : exportEntry} onClose={() => { setShowExport(false); setExportEntry('merged') }} />}
+      {showExport && <ExportPanel editor={editor} exportSelectedSketch={source?.exportSelectedSketch} initialTarget={exportEntry === 'merged' ? undefined : exportEntry} onOpenFramesPdf={() => setShowFramesPdf(true)} onClose={() => { setShowExport(false); setExportEntry('merged') }} />}
+      {showFramesPdf && <ExportFramesPdfDialog editor={editor} onClose={() => setShowFramesPdf(false)} />}
       {findColor && uiMode==='sketch' && <SketchFindColor doc={findColor} editor={editor} close={()=>setFindColor(undefined)}/>}
       {libraryPreview && uiMode==='sketch' && <LibraryPreview {...libraryPreview} editor={editor} close={()=>setLibraryPreview(undefined)}/>}
       {showTools&&<DesignTools editor={editor} initialTab={showTools} allowPrototype={uiMode === 'figma'} onClose={()=>setShowTools(false)}/>}
       {uiMode === 'figma' && showPrototype && <PrototypePlayer key={`${showPrototype.startNode || ''}:${s.doc.id}:${s.page}`} inline={showPrototype.kind === 'inline'} document={s.doc} pageId={s.page}
-        startNode={showPrototype.startNode ?? prototypeFlowsOnPage(s.doc, s.page).find(flow => flow.startNode === s.selection[0])?.startNode}
+        startNode={resolveInitialFigmaStartNode(s.doc, s.page, s.selection, showPrototype.startNode, showPrototype.kind === 'inline')}
         onTogglePresent={() => setShowPrototype(prev => prev ? { ...prev, kind: prev.kind === 'inline' ? 'present' : 'inline' } : false)}
         onClose={() => setShowPrototype(false)} />}
       {uiMode === 'sketch' && !showHome && sketchPreview?.session === editor.sessionGeneration && sketchStart &&
@@ -2856,7 +2879,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               else {
                 setShowCommands(false)
                 setShowToolPanel(false)
-                setVariableWorkspace('expanded')
+                setVariableWorkspace('floating')
               }
             }} />}
           navigation={<>{source && !source.showLayers && sketchDocuments}{source?.navigation}</>}

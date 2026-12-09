@@ -472,6 +472,7 @@ test('context origin and layout choose the menu while the shortcut preference su
   const keys = { profile: 'figma-like', platform: 'mac', desktop: true } as const
   editor.select([parent.id])
   const layers = canvasContextItems(editor, keys, 'figma', 'layers').map(item => item.command)
+  expect(layers.slice(0, 5)).toEqual(['copy', 'cut', 'paste-to-replace', 'duplicate', 'delete'])
   expect(layers).not.toContain('paste-here')
   expect(layers).toContain('convert-section')
   expect(layers.indexOf('rename')).toBeGreaterThan(layers.indexOf('ungroup'))
@@ -646,7 +647,7 @@ test('blank canvas menus follow Mac Figma and Sketch and view toggles do not edi
     expect(sketch.find(item => item.command === 'toggle-rulers')?.shortcut).toBe('⌃ R')
     expect(sketch.find(item => item.command === 'toggle-grid')).toMatchObject({ label: '网格', checked: false, shortcut: '⌃ G' })
     expect(sketch.find(item => item.command === 'toggle-layout-grids')).toMatchObject({ label: '布局', shortcut: '⌃ L' })
-    expect(sketch.find(item => item.command === 'set-tool-frame')?.label).toBe('插入画板')
+    expect(sketch.find(item => item.command === 'set-tool-frame')?.label).toBe('插入画框')
     await dispatchEditorCommand(editor, 'set-tool-frame')
     expect(editor.state.tool).toBe('frame')
     expect(editor.state.doc).toBe(before)
@@ -655,4 +656,23 @@ test('blank canvas menus follow Mac Figma and Sketch and view toggles do not edi
     editor.dispose()
     interfacePreference.set(previous)
   }
+})
+
+test('Figma right-click keeps the ancestor unlock label for a child of a locked parent', () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
+  const doc = blank('ancestor lock menu'), parent = node('frame', 0, 0, 200, 200), child = node('rectangle', 10, 10, 40, 40)
+  parent.children = [child.id]
+  parent.locked = true
+  doc.nodes = { [parent.id]: parent, [child.id]: child }
+  doc.pages[0].children = [parent.id]
+  const editor = new Editor(doc)
+  editor.select([child.id])
+  const label = (locale: 'zh-CN' | 'en') => {
+    interfacePreference.set({ locale })
+    return canvasContextItems(editor, { profile: 'figma-like', platform: 'mac', desktop: true }).find(item => item.command === 'unlock-selection')?.label
+  }
+  expect(label('zh-CN')).toBe('解锁图层及父级')
+  expect(label('en')).toBe('Unlock layers and ancestors')
+  editor.dispose()
+  interfacePreference.reset()
 })

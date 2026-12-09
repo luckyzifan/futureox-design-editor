@@ -46,6 +46,33 @@ mod gradient;
 
 /// Acrobat's 14400-unit default user-space bound still applies to pages.
 const MAX_SIDE_POINTS: f64 = 14400.;
+/// Bounded multi-frame PDF book page count per export call.
+const MAX_BOOK_PAGES: usize = 512;
+
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PdfBookPageSpec {
+    pub page_id: String,
+    #[serde(default)]
+    pub node_ids: Vec<String>,
+    #[serde(default)]
+    pub origin_x: f64,
+    #[serde(default)]
+    pub origin_y: f64,
+    pub width: f64,
+    pub height: f64,
+    #[serde(default)]
+    pub background: Option<String>,
+    #[serde(default)]
+    pub raster_png_data_uri: Option<String>,
+}
+
+struct FinishedPdfPage {
+    width: f64,
+    height: f64,
+    content: String,
+    blend_in_document_space: bool,
+}
 /// Kernel images admit PNG, JPEG, WebP, GIF (first frame) and single-page TIFF.
 
 pub fn encode_pdf_vector(
@@ -123,6 +150,127 @@ fn encode(
     pdf.finish(width, height)
 }
 
+pub fn encode_pdf_vector_pages(
+    doc: &Document,
+    pages: &[PdfBookPageSpec],
+) -> Result<Vec<u8>, String> {
+    if doc.nodes.values().any(|n| crate::sketch_masks::starts(n)
+        || n.blend != "normal" && crate::sketch_fade::active(n))
+    {
+        doc.validate()?;
+        let mut scene = doc.clone();
+        crate::sketch_masks::resolve(&mut scene, &Fonts::default())?;
+        return encode_pages(&scene, pages, None);
+    }
+    encode_pages(doc, pages, None)
+}
+
+fn validate_page_dimensions(width: f64, height: f64) -> Result<(), String> {
+    if ![width, height].iter().all(|v| v.is_finite())
+        || width <= 0.
+        || height <= 0.
+        || width > MAX_SIDE_POINTS
+        || height > MAX_SIDE_POINTS
+    {
+        return Err("PDF page requires finite dimensions of up to 14400 points".into());
+    }
+    Ok(())
+}
+
+fn encode_pages(
+    doc: &Document,
+    pages: &[PdfBookPageSpec],
+    fonts: Option<&Fonts>,
+) -> Result<Vec<u8>, String> {
+    if pages.is_empty() || pages.len() > MAX_BOOK_PAGES {
+        return Err(format!("PDF book requires 1 to {MAX_BOOK_PAGES} frames"));
+    }
+    for spec in pages {
+        validate_page_dimensions(spec.width, spec.height)?;
+        if !spec.origin_x.is_finite() || !spec.origin_y.is_finite() {
+            return Err("PDF page origin must be finite".into());
+        }
+    }
+    let mut pdf = Pdf::with_page_count(pages.len());
+    pdf.encoded_p3 = doc.color_management.is_some_and(|s| s.uses_encoded_p3());
+    let mut finished = Vec::with_capacity(pages.len());
+    for spec in pages {
+        let page = doc
+            .pages
+            .iter()
+            .find(|p| p.id == spec.page_id)
+            .ok_or("Page not found")?;
+        pdf.content.clear();
+        pdf.blend_in_document_space = false;
+        pdf.in_mask = false;
+        if let Some(background) = spec.background.as_deref() {
+            let (rgb, alpha) = color(doc.color_management, background, 1.)?;
+            let alpha = f64::from(alpha);
+            if alpha > 0. {
+                let isolated = alpha != 1.;
+                if isolated {
+                    let gs = pdf.gstate(alpha, "normal")?;
+                    pdf.content.push_str("q\n");
+                    emit_gs(&mut pdf.content, &gs);
+                }
+                let _ = writeln!(
+                    pdf.content,
+                    "{} {} {} rg 0 0 {} {} re f",
+                    num(f64::from(rgb[0]))?,
+                    num(f64::from(rgb[1]))?,
+                    num(f64::from(rgb[2]))?,
+                    num(spec.width)?,
+                    num(spec.height)?
+                );
+                if isolated {
+                    pdf.content.push_str("Q\n");
+                }
+            }
+        }
+        if let Some(uri) = spec.raster_png_data_uri.as_deref() {
+            let (img_name, _, _) = pdf.image(uri)?;
+            let _ = writeln!(
+                pdf.content,
+                "q\n{} 0 0 {} 0 {} cm\n{img_name} Do\nQ",
+                num(spec.width)?,
+                num(-spec.height)?,
+                num(spec.height)?,
+            );
+        } else {
+            let roots: &[String] = if spec.node_ids.is_empty() {
+                &page.children
+            } else {
+                for id in &spec.node_ids {
+                    if !doc.nodes.contains_key(id) {
+                        return Err(format!("Missing node {id}"));
+                    }
+                }
+                &spec.node_ids
+            };
+            let shifted = spec.origin_x != 0. || spec.origin_y != 0.;
+            if shifted {
+                let _ = writeln!(
+                    pdf.content,
+                    "q\n1 0 0 1 {} {} cm",
+                    num(-spec.origin_x)?,
+                    num(-spec.origin_y)?,
+                );
+            }
+            visit_siblings(&mut pdf, doc.color_management, fonts, doc, roots, 1.)?;
+            if shifted {
+                pdf.content.push_str("Q\n");
+            }
+        }
+        finished.push(FinishedPdfPage {
+            width: spec.width,
+            height: spec.height,
+            content: std::mem::take(&mut pdf.content),
+            blend_in_document_space: pdf.blend_in_document_space,
+        });
+    }
+    pdf.finish_pages(finished)
+}
+
 impl Engine {
     /// True-vector PDF of one page. Mirrors the PNG path's document preparation
     /// (layout, boolean and text resolution) so exported geometry matches the
@@ -149,6 +297,21 @@ impl Engine {
             background,
             Some(&self.fonts),
         )
+    }
+
+    /// True-vector multi-page PDF book across one or more frames/pages, sharing
+    /// embedded Type0 CID fonts, ICC color profiles, and deduplicated resources.
+    pub fn export_pdf_vector_pages(
+        &mut self,
+        pages: &[PdfBookPageSpec],
+    ) -> Result<Vec<u8>, String> {
+        self.prepare_animation(None)?;
+        self.resolve_layout()?;
+        let doc = self
+            .doc
+            .as_ref()
+            .ok_or("Load a document before exporting")?;
+        encode_pages(doc, pages, Some(&self.fonts))
     }
 }
 
@@ -957,9 +1120,11 @@ fn num(v: f64) -> Result<String, String> {
     Ok(token)
 }
 
-/// Hand-written object table: objects 1-4 are catalog, pages, page and the
-/// content stream; every resource object follows in first-use order.
+/// Hand-written object table: objects 1-2 are catalog and pages, followed by
+/// `(page, content)` pairs for each exported page; shared resource objects
+/// follow starting at `first_resource_object` (`3 + 2 * page_count`).
 struct Pdf {
+    first_resource_object: usize,
     encoded_p3: bool,
     blend_in_document_space: bool,
     in_mask: bool,
@@ -989,7 +1154,12 @@ struct PdfFontRecord {
 
 impl Pdf {
     fn new() -> Self {
+        Self::with_page_count(1)
+    }
+
+    fn with_page_count(page_count: usize) -> Self {
         Self {
+            first_resource_object: 3 + 2 * page_count.max(1),
             encoded_p3: false,
             blend_in_document_space: false,
             in_mask: false,
@@ -1034,7 +1204,7 @@ impl Pdf {
     }
 
     fn add_object(&mut self, body: Vec<u8>) -> usize {
-        let number = 5 + self.objects.len();
+        let number = self.first_resource_object + self.objects.len();
         self.objects.push(body);
         number
     }
@@ -1316,6 +1486,21 @@ impl Pdf {
     }
 
     fn finish(mut self, width: f64, height: f64) -> Result<Vec<u8>, String> {
+        let content = std::mem::take(&mut self.content);
+        let blend = self.blend_in_document_space;
+        self.finish_pages(vec![FinishedPdfPage {
+            width,
+            height,
+            content,
+            blend_in_document_space: blend,
+        }])
+    }
+
+    fn finish_pages(mut self, pages: Vec<FinishedPdfPage>) -> Result<Vec<u8>, String> {
+        if pages.is_empty() {
+            return Err("PDF book requires at least one page".into());
+        }
+        debug_assert_eq!(self.first_resource_object, 3 + 2 * pages.len());
         for record in &self.font_records {
             let glyph_units = |value: f64| (value * 1000. / record.upem).round() as i64;
             let gids: Vec<u16> = record.widths.keys().copied().collect();
@@ -1341,17 +1526,11 @@ impl Pdf {
                 record.descriptor_number,
                 if record.cff { "" } else { "/CIDToGIDMap/Identity" },
             );
-            self.objects[record.descendant_number - 5] = descendant.into_bytes();
+            self.objects[record.descendant_number - self.first_resource_object] =
+                descendant.into_bytes();
         }
         let space = self.working_color_space()?;
         let resources = self.resource_dictionary(&space, None);
-        // Calculate blend functions before the reader converts to the
-        // display profile. Otherwise the same PDF changes appearance on
-        // P3 and sRGB screens despite the color tags on its sources.
-        let group = if self.encoded_p3 || self.blend_in_document_space {
-            format!("/Group << /S /Transparency /CS {space} /I true /K false >> ")
-        } else { String::new() };
-        let content = format!("q 1 0 0 -1 0 {} cm\n{}Q\n", num(height)?, self.content);
         let stream = |dictionary: String, data: Vec<u8>| {
             let mut object =
                 format!("<< {dictionary} /Length {} >>\nstream\n", data.len()).into_bytes();
@@ -1359,17 +1538,40 @@ impl Pdf {
             object.extend_from_slice(b"\nendstream");
             object
         };
-        let page = format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] {group}/Resources <<{resources}>> /Contents 4 0 R >>",
-            num(width)?,
-            num(height)?
+        let kids: Vec<String> = (0..pages.len())
+            .map(|index| format!("{} 0 R", 3 + 2 * index))
+            .collect();
+        let pages_root = format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.join(" "),
+            pages.len()
         );
-        let mut objects = vec![
-            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-            page.into_bytes(),
-            stream(String::new(), content.into_bytes()),
-        ];
+        let mut objects = Vec::with_capacity(2 + 2 * pages.len() + self.objects.len());
+        objects.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+        objects.push(pages_root.into_bytes());
+        for (index, page_spec) in pages.into_iter().enumerate() {
+            let content_number = 4 + 2 * index;
+            // Calculate blend functions before the reader converts to the
+            // display profile. Otherwise the same PDF changes appearance on
+            // P3 and sRGB screens despite the color tags on its sources.
+            let group = if self.encoded_p3 || page_spec.blend_in_document_space {
+                format!("/Group << /S /Transparency /CS {space} /I true /K false >> ")
+            } else {
+                String::new()
+            };
+            let content = format!(
+                "q 1 0 0 -1 0 {} cm\n{}Q\n",
+                num(page_spec.height)?,
+                page_spec.content
+            );
+            let page = format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] {group}/Resources <<{resources}>> /Contents {content_number} 0 R >>",
+                num(page_spec.width)?,
+                num(page_spec.height)?
+            );
+            objects.push(page.into_bytes());
+            objects.push(stream(String::new(), content.into_bytes()));
+        }
         objects.append(&mut self.objects);
         let mut output = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n".to_vec();
         let mut offsets = vec![0];
@@ -2169,5 +2371,79 @@ mod tests {
         );
         assert!(String::from_utf8_lossy(&pdf).contains("/ca 0.5"));
         assert_eq!(content.matches('q').count(), content.matches('Q').count());
+    }
+
+    #[test]
+    fn multi_frame_pdf_book_emits_distinct_mediaboxes_shared_fonts_and_valid_xref() {
+        let mut engine = Engine::new();
+        engine.load_font(&kernel_font_bytes()).unwrap();
+        let doc = json!({
+            "schemaVersion": 4,
+            "id": "book",
+            "name": "Deck",
+            "pages": [{"id": "p", "name": "Slide Deck", "children": ["f1", "f2"], "background": "#f5f5f5"}],
+            "nodes": {
+                "f1": {
+                    "id": "f1", "kind": "frame", "name": "Cover",
+                    "transform": [1.0, 0.0, 0.0, 1.0, 40.0, 80.0],
+                    "width": 320.0, "height": 200.0, "clip": true,
+                    "fills": [{"kind": "solid", "color": "#ffffff"}],
+                    "children": ["t1"]
+                },
+                "t1": {
+                    "id": "t1", "kind": "text", "text": "封面Cover", "fontSize": 24,
+                    "transform": [1.0, 0.0, 0.0, 1.0, 20.0, 30.0],
+                    "width": 240.0, "height": 48.0,
+                    "fills": [{"kind": "solid", "color": "#112233"}]
+                },
+                "f2": {
+                    "id": "f2", "kind": "frame", "name": "Detail",
+                    "transform": [1.0, 0.0, 0.0, 1.0, 420.0, 80.0],
+                    "width": 480.0, "height": 300.0, "clip": true,
+                    "fills": [{"kind": "solid", "color": "#eef4ff"}],
+                    "children": ["t2"]
+                },
+                "t2": {
+                    "id": "t2", "kind": "text", "text": "详情Detail", "fontSize": 18,
+                    "transform": [1.0, 0.0, 0.0, 1.0, 24.0, 36.0],
+                    "width": 300.0, "height": 40.0,
+                    "fills": [{"kind": "solid", "color": "#224488"}]
+                }
+            }
+        });
+        engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+        let specs = vec![
+            PdfBookPageSpec {
+                page_id: "p".into(),
+                node_ids: vec!["f1".into()],
+                origin_x: 40.0,
+                origin_y: 80.0,
+                width: 320.0,
+                height: 200.0,
+                background: None,
+                raster_png_data_uri: None,
+            },
+            PdfBookPageSpec {
+                page_id: "p".into(),
+                node_ids: vec!["f2".into()],
+                origin_x: 420.0,
+                origin_y: 80.0,
+                width: 480.0,
+                height: 300.0,
+                background: Some("#ffffff".into()),
+                raster_png_data_uri: None,
+            },
+        ];
+        let pdf = engine.export_pdf_vector_pages(&specs).unwrap();
+        assert_xref_offsets(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/Kids [3 0 R 5 0 R] /Count 2"), "{text:.400}");
+        assert!(text.contains("/MediaBox [0 0 320 200]"));
+        assert!(text.contains("/MediaBox [0 0 480 300]"));
+        assert_eq!(text.matches("/Subtype/Type0").count(), 1, "shared font embeds once");
+        assert!(engine.export_pdf_vector_pages(&[]).is_err());
+        let mut invalid = specs.clone();
+        invalid[0].width = 20000.0;
+        assert!(engine.export_pdf_vector_pages(&invalid).is_err());
     }
 }

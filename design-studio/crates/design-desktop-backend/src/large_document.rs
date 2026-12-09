@@ -382,6 +382,12 @@ impl Sessions {
         }
     }
     pub(crate) fn open(&self, request: Open, cancel: &AtomicBool) -> Result<Value> {
+        // Host sources beyond MAX_PATH are readable only through `\\?\`; the
+        // normalized path is used for every later stat, hash and copy.
+        let request = Open {
+            path: crate::storage::normalize_long_path(&request.path),
+            ..request
+        };
         let mut slot = self.current.lock().map_err(issue)?;
         if slot.is_some() {
             return Err(issue(
@@ -1451,10 +1457,10 @@ fn promote_synced_journal_next(
     };
     // Rename is the publication. If it cannot replace the previous journal,
     // leave both files and reopen that journal below.
-    if fs::rename(&next_path, &published).is_err() {
+    if crate::storage::rename_with_retry(&next_path, &published).is_err() {
         return Ok(None);
     }
-    let _ = File::open(directory).and_then(|file| file.sync_all());
+    let _ = crate::storage::sync_directory(directory);
     Ok(Some(session))
 }
 
@@ -1708,7 +1714,7 @@ fn persist(s: &Session) -> Result<Option<&'static str>> {
         file.flush().map_err(save_io)?;
         file.get_ref().get_ref().sync_all().map_err(save_io)?;
         drop(file);
-        fs::rename(&temporary, final_path).map_err(save_io)
+        crate::storage::rename_with_retry(&temporary, &final_path).map_err(save_io)
     })();
     if let Err(error) = result {
         // Recovery may adopt a complete next journal after a process exit.
@@ -1718,8 +1724,7 @@ fn persist(s: &Session) -> Result<Option<&'static str>> {
     }
     // Rename is the commit point. Directory-sync failure remains a committed
     // warning, not an error that could roll the already-published state back.
-    Ok(File::open(&s.directory)
-        .and_then(|f| f.sync_all())
+    Ok(crate::storage::sync_directory(&s.directory)
         .err()
         .map(|_| "Local checkpoint published; directory synchronization was not confirmed"))
 }
@@ -1848,6 +1853,9 @@ fn write_export(
     let path = request
         .path
         .ok_or_else(|| issue("Missing export destination"))?;
+    // A deep export directory takes the extended-length prefix before the
+    // temporary file is created beside it.
+    let path = crate::storage::normalize_long_path(&path);
     if !path.is_absolute()
         || path.exists()
         || path
@@ -1989,13 +1997,12 @@ fn write_export(
             file.sync_all().map_err(issue)?;
         }
         check_cancel(cancel).map_err(issue)?;
-        fs::hard_link(&temporary, &path).map_err(issue)?;
+        crate::storage::publish_new_file(&temporary, &path).map_err(issue)?;
         Ok(())
     })();
     let _ = fs::remove_file(&temporary);
     result?;
-    let warning = File::open(parent)
-        .and_then(|f| f.sync_all())
+    let warning = crate::storage::sync_directory(parent)
         .err()
         .map(|_| "Export was published, but directory synchronization was not confirmed");
     Ok(warning)
