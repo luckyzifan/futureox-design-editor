@@ -60,9 +60,10 @@ export function selectGpuColdStartFallbackMs(value, { platform } = {}) {
 }
 
 function parseWindowsOptInSwitch(name, value, { platform = process.platform, cpuOnly = false } = {}) {
+  if (platform !== 'win32' || cpuOnly) return false
   if (value === undefined || value === 'auto' || value === 'off') return false
   if (value !== 'on') throw new TypeError(`${name} must be auto, on or off`)
-  return platform === 'win32' && !cpuOnly
+  return true
 }
 
 /** Host-owned opt-in switch (`CORE_GPU_COLD_START_REFERENCE=on`) allowing
