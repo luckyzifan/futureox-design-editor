@@ -184,7 +184,7 @@ export type NativeRenderFramePayload =
   | { rgba: Uint8Array; encoding: 'rgba8' }
 export interface NativeRenderBridgeApi {
   load(documentJson: string): Promise<NativeRenderReply>
-  frame(options: NativeRenderFrameOptions, pan?: number): Promise<NativeRenderReply<{ width: number; height: number; stats: NativeRenderFrameStats } & NativeRenderFramePayload>>
+  frame(options: NativeRenderFrameOptions, pan?: number, intent?: 'preview' | 'exact'): Promise<NativeRenderReply<{ width: number; height: number; stats: NativeRenderFrameStats; queueDepth?: number } & NativeRenderFramePayload>>
   stop(): Promise<NativeRenderReply>
   stats(): Promise<NativeRenderReply<{ stats: { gpu_memory?: NativeGpuMemoryBreakdown } }>>
 }

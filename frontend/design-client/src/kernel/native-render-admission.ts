@@ -104,8 +104,9 @@ export function nativeRenderQueueFull(error: unknown): boolean {
 
 /** A newer interactive preview replaced this queued request. The pixels are
  * stale by definition; the plan still owns every tile, so callers re-plan
- * instead of skipping them. */
+ * instead of skipping them. Only the bridge's own phrase or code matches:
+ * unrelated document-ownership "superseded" errors must stay failures. */
 export function nativeRenderRequestSuperseded(error: unknown): boolean {
   const text = errorText(error)
-  return /(?:^|\s)SUPERSEDED(?:\s|$)/.test(text) || /superseded/i.test(text)
+  return /(?:^|\s)SUPERSEDED(?:\s|$)/.test(text) || /native render request superseded/i.test(text)
 }

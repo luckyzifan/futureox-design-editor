@@ -19,6 +19,7 @@ import {nativeSourceBadgeText} from './native-source-status'
 import {densityCertifiesDemand,settledCoverageChoice} from './frame-handoff'
 import {acceptFrameClarity,type ViewportCoverage} from './frame-acceptance'
 import {scheduleZoomRefine,type RefineFacts} from './zoom-refine-schedule'
+import {NativeRenderAdmission,nativeRenderQueueFull,nativeRenderRequestSuperseded} from './native-render-admission'
 import {previewCameraScaleWithinLimit,tileIntersectsView,tilePlacementAtView} from './tile-preview'
 import {cpuTileBlitOrigin,pasteboardCoverageColor} from './cpu-tile-frame'
 import {SourceRenderWork} from './source-render-work'
@@ -91,6 +92,9 @@ export function NativeSourceSurface(props:Props){
       preference==='webgpu' && !renderExecutionPolicy.hdrCompositing && !!navigator.gpu &&
       !source.colorManaged && !source.materialKeys && !source.viewportSubset && source.nodes>=3000)
     const quality=new SourceQualityLadder()
+    // Measured per-tile cost paces the batch below the kernel's gesture ceiling
+    // only while the pressure signal holds; zero load keeps the kernel batch.
+    const admission=new NativeRenderAdmission()
     let overview: ReturnType<typeof navigationOverview>
     let stripOverview: ReturnType<typeof panStripOverview>
     element.className='kernel-compositor native-source-content'
@@ -160,7 +164,7 @@ export function NativeSourceSurface(props:Props){
     let alive=true,initialized=false,running=false,failed=false,frameHandle=0,idleTimer:ReturnType<typeof setTimeout>|undefined
     let rejectedCamera:CanvasCamera|undefined
     let prefetchReady=''
-    let seededOverview=false, nativeTileMs=0, lastInputAt=performance.now(), optionalNotBefore=0
+    let seededOverview=false, nativeTileMs=0, queueFull=false, lastInputAt=performance.now(), optionalNotBefore=0
     let optionalTimer:ReturnType<typeof setTimeout>|undefined
     let previewRequested=false, previewGeneration=0, previewTimer: ReturnType<typeof setTimeout> | undefined
     const skippedPrefetch=new Set<string>()
@@ -711,7 +715,6 @@ export function NativeSourceSurface(props:Props){
           const optional=missing.length===0
           element.dataset.refineTrace=decision.trace
           element.dataset.refineCohort=decision.cohort
-          element.dataset.refineBatch=String(decision.batchLimit)
           element.dataset.refineRelease='0'
           if(decision.gate==='paint'){schedulePaint();break}
           if(decision.gate==='defer'){
@@ -720,6 +723,11 @@ export function NativeSourceSurface(props:Props){
             break
           }
           if(decision.gate!=='schedule')break
+          // Measured per-tile cost and the queued plan depth pace the admission
+          // below the kernel's semantic ceiling. This only sizes the batch; the
+          // same plan keeps every tile across the following loops.
+          const batchLimit=admission.limit(decision.batchLimit,{tileMs:nativeTileMs,queueDepth:missing.length,queueFull})
+          element.dataset.refineBatch=String(batchLimit)
           if(decision.consumesCold)coldBudget--
           const stripTile=stripOverview?.tiles[0]
           const candidates=decision.cohort==='strip'&&stripTile?[stripTile]
@@ -736,11 +744,11 @@ export function NativeSourceSurface(props:Props){
           const holeFirst=decision.reorderHoles
             ?prioritizeUncoveredTiles(ordered,[...cache.values()],panWorld)
             :ordered
-          const batch=holeFirst.slice(0,decision.batchLimit)
+          const batch=holeFirst.slice(0,batchLimit)
           diagnostics.record('cache',{count:batch.length,prefetch:optional?1:0,reasonCode:optional?7:5,
-            refineCohort:decision.cohortCode,refineTrace:decision.traceCode,refineBatch:decision.batchLimit,
+            refineCohort:decision.cohortCode,refineTrace:decision.traceCode,refineBatch:batchLimit,
             refinePriority:decision.priority,refineRelease:0})
-          const work=workQueue.begin(batch,decision.batchLimit)
+          const work=workQueue.begin(batch,batchLimit)
           if(decision.wantStrip&&translated)element.dataset.sourceCoverageExtend='pan'
           const camera = decision.cohort==='strip'&&stripOverview ? stripOverview.view : decision.cohort==='overview'&&overview ? overview.view : raster.camera
           const batchStarted=performance.now()
@@ -757,12 +765,22 @@ export function NativeSourceSurface(props:Props){
                 }
                 receive(tile);cpuRepairs.delete(tile.key);workQueue.delivered(work,tile.key);updateWorkDemand()
               },work.controller.signal)
-            if (!optional && !moving && !work.pending.size) {
+            // A completed batch clears the queue-full latch and feeds the
+            // measured per-tile cost, interactive gestures included: the
+            // admission loop must see the work it is pacing.
+            queueFull=false
+            if (!optional && !work.pending.size) {
               const elapsed=(performance.now()-batchStarted)/batch.length
               nativeTileMs=nativeTileMs ? .5*(nativeTileMs+elapsed) : elapsed
             }
           }catch(error){
             if(work.controller.signal.aborted||String(error).includes('PREVIEW_CANCELLED'))continue
+            if(nativeRenderRequestSuperseded(error)){
+              // A newer interactive request replaced this queued preview. The
+              // pixels are stale on purpose; the plan keeps every tile.
+              queueFull=true
+              schedulePaint();continue
+            }
             if(!optional&&(sourceRasterLimit(error)||isCompilerSpatialBudget(error))&&batch.some(t=>t.width>514||t.height>514)&&qualityPose===poseKey()&&
                 planner.retryNativeCoverage(p.view,ratio,p.width,p.height)){
               work.controller.abort();schedulePaint();continue
@@ -770,7 +788,8 @@ export function NativeSourceSurface(props:Props){
             if(!optional && decision.cohort!=='strip' && qualityPose===poseKey() && quality.rejected(raster.scale,error)){
               work.controller.abort();schedulePaint();continue
             }
-            if((optional||decision.cohort==='strip')&&(/budget|memory|内存|表面.*超限/i.test(String(error))||isCompilerSpatialBudget(error))){
+            if((optional||decision.cohort==='strip')&&(nativeRenderQueueFull(error)||/budget|memory|内存|表面.*超限/i.test(String(error))||isCompilerSpatialBudget(error))){
+              if(nativeRenderQueueFull(error))queueFull=true
               for(const tile of batch)skippedPrefetch.add(tile.key)
               continue
             }

@@ -87,6 +87,7 @@ describe('native render admission loop', () => {
     expect(nativeRenderQueueFull(new Error('Scene path budget exceeded'))).toBe(false)
     expect(nativeRenderRequestSuperseded(new Error('Native render request superseded'))).toBe(true)
     expect(nativeRenderRequestSuperseded({ code: 'SUPERSEDED' })).toBe(true)
+    expect(nativeRenderRequestSuperseded(new Error('Layout command document was superseded'))).toBe(false)
     expect(nativeRenderRequestSuperseded(new Error('Native render timed out'))).toBe(false)
   })
 })

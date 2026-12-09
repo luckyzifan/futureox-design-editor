@@ -22,8 +22,24 @@ export const NATIVE_RENDER_MAX_PENDING = 8
 export const NATIVE_RENDER_MAX_PENDING_BYTES = 96 * 1024 * 1024
 export const NATIVE_RENDER_MAX_COMPILE_TIMEOUT_MS = 1_800_000
 const NATIVE_PROGRESS_TOKEN = 'FUTUREOX_NATIVE_PROGRESS '
+// Host-owned admission. 'reject' is the unchanged FIFO contract: the newest
+// request is refused once the queue is full. 'coalesce' may drop queued
+// interactive previews (never export/exact/control requests) so stale frames
+// cannot occupy the bridge or turn into an error surface.
+export const NATIVE_RENDER_ADMISSION_MODES = Object.freeze(['reject', 'coalesce'])
 
 let warnedFrameTransport = false
+
+/** Structured bridge failure. Codes stay stable across the IPC boundary:
+ * QUEUE_FULL and SUPERSEDED are admission signals, not render failures. */
+export class NativeRenderBridgeError extends Error {
+  constructor(code, message) {
+    super(message)
+    this.code = code
+  }
+}
+
+const admissionError = (code, message) => new NativeRenderBridgeError(code, message)
 
 export function nativeRenderPaths(resourcesRoot) {
   return {
@@ -33,11 +49,13 @@ export function nativeRenderPaths(resourcesRoot) {
 }
 
 export class NativeRenderProcess {
-  constructor(binaryPath, fontPath, backend, { timeoutMs = DEFAULT_NATIVE_RENDER_TIMEOUT_MS, maxTimeoutMs, spawnProcess = spawn, protocol = 'json', platform = process.platform, killTree = killProcessTree, frameTransport = process.env.CORE_FRAME_TRANSPORT, gpuPreference, gpuWorkingBudgetMiB, pipelineCacheDir } = {}) {
+  constructor(binaryPath, fontPath, backend, { timeoutMs = DEFAULT_NATIVE_RENDER_TIMEOUT_MS, maxTimeoutMs, spawnProcess = spawn, protocol = 'json', platform = process.platform, killTree = killProcessTree, frameTransport = process.env.CORE_FRAME_TRANSPORT, gpuPreference, gpuWorkingBudgetMiB, pipelineCacheDir, admission = 'reject' } = {}) {
     if (protocol !== 'json' && protocol !== 'frb1') throw new Error('Unknown native render protocol')
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('Invalid native render request timeout')
     if (maxTimeoutMs !== undefined && (!Number.isSafeInteger(maxTimeoutMs) || maxTimeoutMs < timeoutMs))
       throw new Error('Invalid native render max timeout')
+    if (!NATIVE_RENDER_ADMISSION_MODES.includes(admission)) throw new Error('Unknown native render admission policy')
+    this.admission = admission
     this.protocol = protocol
     // Host-owned policy: the slot exists only for the correlated frb1 protocol.
     // Any other value, and the json protocol, keep the unchanged stdout path.
@@ -80,6 +98,11 @@ export class NativeRenderProcess {
 
   get available() {
     return !this.closed && this.proc !== undefined && this.proc.exitCode === null && this.proc.signalCode === null
+  }
+
+  /** Requests admitted by the child bridge, including the active one. */
+  get queueDepth() {
+    return this.queue.length + Number(!!this.pending)
   }
 
   spawnProcess() {
@@ -242,10 +265,28 @@ export class NativeRenderProcess {
     this.flush()
   }
 
-  request(kind, msg) {
+  /** Latest-first preview admission (opt-in). Only explicitly marked
+   * interactive previews are supersedable; load, stats, export and exact
+   * frames keep FIFO ownership and are never dropped by a newer preview. */
+  coalesceAdmission(supersedable) {
+    if (!supersedable && this.queueDepth < NATIVE_RENDER_MAX_PENDING) return
+    for (const queued of [...this.queue]) {
+      if (!queued.supersedable) continue
+      // A newer preview keeps one latest slot; non-preview work only makes
+      // room for itself and leaves any remaining FIFO order intact.
+      if (!supersedable && this.queueDepth < NATIVE_RENDER_MAX_PENDING) return
+      const index = this.queue.indexOf(queued)
+      if (index < 0) continue
+      this.queue.splice(index, 1)
+      this.settle(queued, admissionError('SUPERSEDED', 'Native render request superseded'))
+    }
+  }
+
+  request(kind, msg, { supersedable = false } = {}) {
     if (!this.available) throw new Error('Native render process is not running')
-    if (this.queue.length + Number(!!this.pending) >= NATIVE_RENDER_MAX_PENDING)
-      return Promise.reject(new Error('Native render queue full'))
+    if (this.admission === 'coalesce') this.coalesceAdmission(supersedable)
+    if (this.queueDepth >= NATIVE_RENDER_MAX_PENDING)
+      return Promise.reject(admissionError('QUEUE_FULL', 'Native render queue full'))
     if (!Number.isSafeInteger(this.nextId)) return Promise.reject(new Error('Native render sequence exhausted'))
     const id = this.nextId++
     const command = this.protocol === 'frb1' ? { ...msg, session: this.sessionId, id } : msg
@@ -258,7 +299,7 @@ export class NativeRenderProcess {
       const timer = setTimeout(() => { void this.stop(new Error('Native render timed out')) }, this.timeoutMs)
       const hardTimer = setTimeout(() => { void this.stop(new Error('Native render timed out')) }, this.maxTimeoutMs)
       this.pendingBytes += bytes
-      this.queue.push({ resolve, reject, kind, frame, bytes, timer, hardTimer, hardDeadline, id })
+      this.queue.push({ resolve, reject, kind, frame, bytes, timer, hardTimer, hardDeadline, id, supersedable })
       this.flush()
     })
   }
@@ -273,8 +314,11 @@ export class NativeRenderProcess {
     await this.request('loaded', { cmd: 'load', document: documentJson })
   }
 
-  async frame(options, pan = 0) {
-    const msg = await this.request('frame', { cmd: 'frame', options, pan })
+  async frame(options, pan = 0, intent = 'exact') {
+    // Only an explicit interactive preview is supersedable. Anything else,
+    // including an unknown intent, keeps its queued position.
+    if (intent !== 'preview' && intent !== 'exact') throw new Error('Invalid native render frame intent')
+    const msg = await this.request('frame', { cmd: 'frame', options, pan }, { supersedable: intent === 'preview' })
     return { width: msg.width, height: msg.height, rgba: msg.rgba, stats: msg.stats, ...(this.protocol === 'frb1' ? { encoding: 'rgba8' } : {}) }
   }
 
@@ -380,6 +424,7 @@ export function registerNativeRender(ipcMain, { resourcesRoot, cpuOnly = false, 
     if (!bridge) bridge = new NativeRenderProcess(binaryPath, fontPath, backend, {
       protocol: process.env.CORE_NATIVE_RENDER_PROTOCOL ?? 'json',
       frameTransport: process.env.CORE_FRAME_TRANSPORT,
+      admission: process.env.CORE_NATIVE_RENDER_ADMISSION ?? 'reject',
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
       ...(gpuPreference === undefined ? {} : { gpuPreference }),
       ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),
@@ -395,7 +440,8 @@ export function registerNativeRender(ipcMain, { resourcesRoot, cpuOnly = false, 
         observeOwner(event)
         return { ok: true, ...(await action(...args)) }
       } catch (error) {
-        return { ok: false, error: String(error) }
+        const code = typeof error?.code === 'string' ? { code: error.code } : {}
+        return { ok: false, error: String(error), ...code }
       }
     })
   }
@@ -404,9 +450,13 @@ export function registerNativeRender(ipcMain, { resourcesRoot, cpuOnly = false, 
     await session().load(documentJson)
     return {}
   })
-  handle('frame', async (options, pan) => {
-    const result = await session().frame(options, typeof pan === 'number' ? pan : 0)
-    return result
+  handle('frame', async (options, pan, intent) => {
+    const active = session()
+    const result = await active.frame(options, typeof pan === 'number' ? pan : 0,
+      intent === undefined ? 'exact' : intent)
+    // The measured bridge depth lets an interactive caller close its own
+    // admission loop without another round trip.
+    return { ...result, queueDepth: active.queueDepth }
   })
   handle('stats', async () => ({ stats: await session().stats() }))
   handle('stop', async () => { await retire(); return {} })
