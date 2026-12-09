@@ -14,13 +14,14 @@ import { fileURLToPath } from 'node:url'
 
 // Exercise the real main module's registered handlers. Only OS/Electron/stdio boundaries
 // are replaced; no production test hooks or renderer privilege exceptions are shipped.
-async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuStartupMemory = {}, customRendererRoot = false, displays, prepare } = {}) {
+async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuPreference, gpuStartupMemory = {}, customRendererRoot = false, displays, prepare } = {}) {
   // macOS tmpdir is a /var -> /private/var symlink; resolved grant paths use it.
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-host-')))
   const key = `__formaHost_${randomUUID()}`
   const state = {
     root,
     gpuWorkingBudget,
+    gpuPreference,
     gpuStartupMemory,
     handlers: new Map(),
     open: [],
@@ -46,6 +47,9 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     quitCalls: 0,
     stopCalls: 0,
     protocolRegistrations: 0,
+    // GPU-process steering switches (force_low_power_gpu / force_high_performance_gpu)
+    // stay observable alongside the renderer-side preference argument.
+    commandLineSwitches: new Map(),
   }
   if (savedWindow) await writeFile(path.join(root, 'window-state-v1.json'), JSON.stringify(savedWindow))
   let ready
@@ -57,6 +61,12 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     setName() {},
     setAppUserModelId() {},
     enableSandbox() {},
+    // GPU-process steering: appendSwitch must stay observable so the adapter
+    // preference test can prove the host still names the GPU process.
+    commandLine: {
+      appendSwitch: (name, value) => { state.commandLineSwitches.set(name, value ?? '') },
+      getSwitchValue: name => state.commandLineSwitches.get(name) ?? '',
+    },
     isPackaged: false,
     requestSingleInstanceLock: () => true,
     whenReady: () => {
@@ -280,6 +290,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   source = source.replace("from './document-capacity.mjs'", `from ${JSON.stringify(new URL('../src/document-capacity.mjs', import.meta.url).href)}`)
   source = source.replace("from './gpu-working-budget.mjs'", `from ${JSON.stringify(new URL('../src/gpu-working-budget.mjs', import.meta.url).href)}`)
   source = source.replace('process.env.CORE_GPU_WORKING_BUDGET_MIB', `globalThis[${JSON.stringify(key)}].gpuWorkingBudget`)
+  source = source.replace('process.env.CORE_GPU_PREFERENCE', `globalThis[${JSON.stringify(key)}].gpuPreference`)
   source = source.replace('arch: process.arch, ...STARTUP_MEMORY', `arch: 'arm64', ...globalThis[${JSON.stringify(key)}].gpuStartupMemory`)
   source = source.replace("from './keyboard-shortcuts.mjs'", `from ${JSON.stringify(new URL('../src/keyboard-shortcuts.mjs', import.meta.url).href)}`)
   source = source.replace("from './figma-mcp-host.mjs'", `from ${JSON.stringify(new URL('../src/figma-mcp-host.mjs', import.meta.url).href)}`)
@@ -384,6 +395,30 @@ test('host forwards a validated GPU working budget and leaves the lower-memory d
       const arguments_ = state.window.options.webPreferences.additionalArguments
       assert.deepEqual(arguments_.filter(value => value.startsWith('--core-gpu-working-budget-mib')), value === undefined || value === 'auto' ? [] : [`--core-gpu-working-budget-mib=${value}`])
       assert.equal(arguments_.includes('--core-cpu-only'), false)
+    } finally { await state.dispose() }
+  }
+})
+
+test('host forwards the adapter preference to the renderer and keeps the GPU-process switch', async () => {
+  for (const [value, expected] of [
+    [undefined, []],
+    ['auto', []],
+    ['integrated', ['--core-gpu-adapter-preference=integrated']],
+    ['discrete', ['--core-gpu-adapter-preference=discrete']],
+  ]) {
+    const state = await host({ gpuPreference: value })
+    try {
+      const arguments_ = state.window.options.webPreferences.additionalArguments
+      assert.deepEqual(
+        arguments_.filter(argument => argument.startsWith('--core-gpu-adapter-preference')),
+        expected,
+        `preference=${String(value)}`,
+      )
+      assert.deepEqual(
+        [...state.commandLineSwitches.keys()],
+        value === 'integrated' ? ['force_low_power_gpu'] : value === 'discrete' ? ['force_high_performance_gpu'] : [],
+        `preference=${String(value)}`,
+      )
     } finally { await state.dispose() }
   }
 })

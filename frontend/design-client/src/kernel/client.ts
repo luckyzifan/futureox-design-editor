@@ -152,6 +152,7 @@ export const renderExecutionPolicy = hostRenderPolicy(
   // desktop effect/coverage contract or enable native display arithmetic.
   import.meta.env.VITE_DESIGN_DESKTOP_DISPLAY !== '0',
   desktopHost?.renderPolicy?.gpuWorkingBudgetMiB,
+  desktopHost?.renderPolicy?.gpuAdapterPreference,
 )
 export function backendPreference(): BackendPreference {
   // One product renderer. Legacy per-browser choices must not silently put a

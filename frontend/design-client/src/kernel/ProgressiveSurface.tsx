@@ -167,6 +167,7 @@ function displayOwner(): DisplayOwner {
         const presenter = await ColorPresenter.create(
           document.createElement('canvas'),
           renderExecutionPolicy.hdrCompositing,
+          renderExecutionPolicy.gpuAdapterPreference,
         )
         if (disposed) {
           presenter.dispose()

@@ -376,6 +376,34 @@ test('malformed or duplicate host GPU budget arguments reject before exposing a 
   assert.throws(() => load(['--core-gpu-working-budget-mib=256', '--core-gpu-working-budget-mib=4096']), /must occur once/)
 })
 
+test('host GPU adapter preference is an optional immutable execution-policy field', () => {
+  assert.equal(Object.hasOwn(load().api.renderPolicy, 'gpuAdapterPreference'), false)
+  // The host names no adapter unless it launches with one; auto normalizes to
+  // an absent field, so the renderer sends no powerPreference at all.
+  for (const argv of [['--core-gpu-adapter-preference=auto'], ['?gpuAdapterPreference=discrete']])
+    assert.equal(Object.hasOwn(load(argv).api.renderPolicy, 'gpuAdapterPreference'), false)
+  for (const value of ['integrated', 'discrete']) {
+    const argv = [`--core-gpu-adapter-preference=${value}`]
+    const { api } = load(argv)
+    assert.equal(api.renderPolicy.gpuAdapterPreference, value)
+    assert.equal(Object.isFrozen(api.renderPolicy), true)
+    argv[0] = '--core-gpu-adapter-preference=auto'
+    assert.equal(api.renderPolicy.gpuAdapterPreference, value)
+    assert.throws(() => { api.renderPolicy.gpuAdapterPreference = 'auto' }, TypeError)
+  }
+})
+
+test('malformed or duplicate GPU adapter preference arguments reject before exposing a bridge', () => {
+  for (const argv of [
+    ['--core-gpu-adapter-preference'], ['--core-gpu-adapter-preference='],
+    ['--core-gpu-adapter-preference=high-performance'], ['--core-gpu-adapter-preference=low-power'],
+    ['--core-gpu-adapter-preference=AUTO'], ['--core-gpu-adapter-preference=Discrete'],
+    ['--core-gpu-adapter-preference= discrete'], ['--core-gpu-adapter-preference=discrete '],
+    ['--core-gpu-adapter-preference=0'], ['--core-gpu-adapter-preference=1'],
+    ['--core-gpu-adapter-preference=discrete', '--core-gpu-adapter-preference=integrated'],
+  ]) assert.throws(() => load(argv), /--core-gpu-adapter-preference/, argv.join(' '))
+})
+
 
 test('workspace, font and clipboard APIs are frozen fixed-method bridges', async () => {
   const { api, calls } = load()

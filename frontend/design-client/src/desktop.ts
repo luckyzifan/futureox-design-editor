@@ -471,6 +471,10 @@ export interface DesktopBridge {
       colorDepth?: number
     }>
     gpuWorkingBudgetMiB?: number
+    /** Host adapter choice (CORE_GPU_PREFERENCE). Present only when the host
+     * named one; absent keeps Chromium's own adapter choice. Every in-process
+     * adapter request maps this through `adapterPowerPreference`. */
+    gpuAdapterPreference?: 'integrated' | 'discrete'
   }>
   /** Launch budget for the first GPU program set of a canvas. Absent keeps the
    * ordinary preview silence bound. It is not part of the execution policy. */

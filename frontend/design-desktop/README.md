@@ -115,7 +115,11 @@ CORE_GPU_PREFERENCE=discrete npm start
 passes `--force_low_power_gpu` and `discrete` passes `--force_high_performance_gpu`.
 Invalid values fail with a clear launch error. A strict `--core-cpu-only` launch
 adds no GPU switch. The setting is host-only: documents, renderer settings and
-MCP cannot select an adapter.
+MCP cannot select an adapter. The renderer's canvas `requestAdapter` calls follow
+the same choice: `discrete` requests `powerPreference: 'high-performance'`,
+`integrated` requests `powerPreference: 'low-power'`, and `auto` sends no
+preference at all, so the render worker and the display presenter stay on the
+same adapter.
 
 The choice is a trade-off, not an upgrade. A discrete adapter draws more
 power, and in the measured runs it compiled this product's first canvas program

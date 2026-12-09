@@ -262,6 +262,7 @@ export function ReferenceSurface(
         const created = await ColorPresenter.create(
           managedCanvases.current[slot]!,
           renderExecutionPolicy.hdrCompositing,
+          renderExecutionPolicy.gpuAdapterPreference,
         )
         if (!current()) created.dispose()
         else presenters.current[slot] = created

@@ -1702,6 +1702,10 @@ async function buildWindow() {
         ...(hdrDisplay ? ['--desktop-hdr-display'] : []),
         ...displayCapabilityArguments(screen.getPrimaryDisplay()),
         ...(gpuWorkingBudgetMiB === undefined ? [] : [`--core-gpu-working-budget-mib=${gpuWorkingBudgetMiB}`]),
+        // The renderer's requestAdapter power preference follows the same host
+        // adapter choice as the GPU-process switches above; a strict CPU launch
+        // never requests an adapter, so it forwards none.
+        ...(gpuPreference === undefined || cpuOnly ? [] : [`--core-gpu-adapter-preference=${gpuPreference}`]),
         ...(gpuColdStartFallbackMs === undefined || cpuOnly ? [] : [`--core-gpu-cold-start-fallback-ms=${gpuColdStartFallbackMs}`]),
         ...(gpuColdStartReference && !cpuOnly ? ['--core-gpu-cold-start-reference'] : []),
         ...(gpuColdStartPrograms && !cpuOnly ? ['--core-gpu-cold-start-programs'] : []),
