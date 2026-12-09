@@ -1,5 +1,7 @@
 import { clearStyleStack, type StyleField } from './style-stack'
 import { StylePropertyRow, useSketchStyleOptions } from './StylePropertyRow'
+import { PaintRowShell } from './PaintRowShell'
+import { appendCopiedPaintRow, copyPaintRow, duplicatePaintRow, movePaintRow, removePaintRowById, type PaintRowField } from './paint-row-clipboard'
 import { usePropertyText, propertyOwnerLabel, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { RepeatPanel } from './RepeatPanel'
 import {BoardPanel} from './BoardPanel'
@@ -31,7 +33,7 @@ import { beginGradientCanvasEdit } from './gradient-canvas-edit'
 import { MeshGradientEditor } from './MeshGradientEditor'
 import { defaultMeshGradient } from './mesh-gradient'
 import { LOCAL_VIDEO_ACCEPT, localVideoObjectUrl, readLocalVideoFill } from './local-video-fill'
-import { commitPaintReadout, nearestStopIndex, paintReadout } from './color-field'
+import { commitPaintEntry, commitPaintReadout, nearestStopIndex, normalizePaintEntry, paintReadout, parseColorInput } from './color-field'
 import { colorSpaceName, validColor } from './color'
 import { InputFamily } from './input-diagnostics'
 import { rememberPaintChannel } from './eyedropper-target'
@@ -300,6 +302,11 @@ function PaintEditor({
   const paintOptionsLabel = tr(channel === 'fill' ? '填充选项' : '描边选项')
   const inline = !!target && !!editor?.canEditSolidFill(target)
   const displayInlineColor = (value: string) => commitPaintReadout(value, latestPaint.current.color, editor?.state.doc.colorManagement?.documentSpace)
+  const commitInlineColor = (value: string) => {
+    const entry = commitPaintEntry(value, latestPaint.current.color, editor?.state.doc.colorManagement?.documentSpace)
+    if (entry) updateInline(entry)
+  }
+  const validInlineColor = (value: string) => !!parseColorInput(value.trim()) || validColor(value, !!editor?.authoredDocument.colorManagement)
   const decimalOpacity = /^(?:\d+(?:\.\d*)?|\.\d+)$/
   const updateInline = (patch: Pick<Partial<Paint>, 'color' | 'opacity'>) => {
     if (target && editor?.canEditSolidFill(target)) onChange({ ...latestPaint.current, ...patch })
@@ -335,9 +342,9 @@ function PaintEditor({
               aria-label={channel === 'stroke' ? (locale === 'en' ? 'Stroke color' : '描边颜色') : tr('填充颜色')}
               diagnosticFamily={InputFamily.color}
               value={paintReadout(p.color)} normalize={displayInlineColor}
-              validate={value => validColor(value, !!editor?.authoredDocument.colorManagement)}
+              validate={validInlineColor}
               onFocus={event => event.currentTarget.select()} spellCheck={false}
-              onCommit={value => updateInline({ color: value })} />
+              onCommit={commitInlineColor} />
             <span className="paint-inline-alpha">
               <DraftInput
                 aria-label={channel === 'stroke' ? (locale === 'en' ? 'Stroke opacity' : '描边不透明度') : tr('填充不透明度')}
@@ -721,6 +728,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const liveBlur = useSyncExternalStore(editor.subscribeLiveBlur, () => editor.liveBlur)
   const update = (fn: Parameters<Editor['updateProperties']>[1], label = '修改属性') => editor.updateProperties(ids, fn, label)
   const [glassToOpen, setGlassToOpen] = useState<string | null>(null)
+  const [paintRow, setPaintRow] = useState<{ field: StyleField; id: string } | null>(null)
+  useEffect(() => { setPaintRow(null) }, [n?.id])
   if (sketchStyles && s.tool === 'frame') return <SketchFrameTemplates editor={editor}/>
   if (sketchStyles && s.tool === 'graphic') return <GraphicTemplatePanel editor={editor} />
   if (s.tool === 'scale') return <ScaleInspector key={`${editor.sessionGeneration}:${s.page}:${s.selection.join(',')}`} editor={editor} />
@@ -991,6 +1000,37 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       {removeStacks ? <Minus size={15} /> : <Plus size={15} />}
     </button>
   }
+  const rowEdit = (fn: Parameters<Editor['updateProperties']>[1], label: string) => editor.updateProperties([n.id], fn, label)
+  const paintRowProps = (field: StyleField, index: number, id: string) => ({
+    field,
+    index,
+    count: n[field].length,
+    itemId: id,
+    selected: paintRow?.field === field && paintRow.id === id,
+    clipboard: field !== 'effects',
+    onSelect: (next: string) => setPaintRow({ field, id: next }),
+    onReorder: (from: number, to: number) => rowEdit(node => {
+      if (field === 'effects') {
+        const list = node.effects
+        if (from === to || !list[from] || !list[to]) return
+        const [item] = list.splice(from, 1)
+        list.splice(to, 0, item)
+        return
+      }
+      movePaintRow(node, field as PaintRowField, from, to)
+    }, `调整${stackNames[field]}顺序`),
+    onCopy: () => { const item = n[field][index]; if (field !== 'effects' && item) copyPaintRow(field, item as Paint | Stroke) },
+    onPaste: () => { if (field !== 'effects') rowEdit(node => { appendCopiedPaintRow(node, field as PaintRowField) }, `粘贴${stackNames[field]}`) },
+    onDuplicate: () => { if (field !== 'effects') rowEdit(node => { duplicatePaintRow(node, field as PaintRowField, index) }, `复制${stackNames[field]}`) },
+    onDelete: () => rowEdit(node => {
+      if (field === 'effects') {
+        const at = node.effects.findIndex(item => item.id === id)
+        if (at >= 0) node.effects.splice(at, 1)
+      } else removePaintRowById(node, field as PaintRowField, id)
+    }, `删除${stackNames[field]}`),
+    onUndo: () => void dispatchEditorCommand(editor, 'undo'),
+    onRedo: () => void dispatchEditorCommand(editor, 'redo'),
+  })
   const visibilityCheckbox = (field: StyleField, i: number) => {
     const property = n[field][i]
     const label = `${tr('启用')} ${tr(stackNames[field])} ${i + 1}`
@@ -1520,7 +1560,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           }, '添加填充'))}</span></h3>
           {uiMode === 'figma' && <FigmaLinkedStyleBadge editor={editor} node={n} field="fills" />}
           {n.fills.map((p, i) => (
-            <StylePropertyRow key={p.id} sketch={sketchStyles} figmaFlat={uiMode === 'figma'} label={`${tr('填充')}${i + 1}`}
+            <PaintRowShell key={p.id} {...paintRowProps('fills', i, p.id)}>
+            <StylePropertyRow sketch={sketchStyles} figmaFlat={uiMode === 'figma'} label={`${tr('填充')}${i + 1}`}
               check={sketchStyles && visibilityCheckbox('fills', i)} actions={listControls('fills', i, true)}>
               <PaintEditor
                 nodeId={n.id}
@@ -1538,6 +1579,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 }
               />
             </StylePropertyRow>
+            </PaintRowShell>
           ))}
           {!n.fills.length && uiMode !== 'figma' && <p className="muted">{tr("无填充")}</p>}
         </section>}
@@ -1667,7 +1709,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             if (uiMode === 'figma') {
               const hasAdvancedStroke = st.join === 'miter' || !!(st.dash && st.dash.length) || !!(st.widthProfile && st.widthProfile.length) || !!n.strokeWeights
               return (
-                <div key={st.id} className="property-card figma-stroke-block">
+                <PaintRowShell key={st.id} {...paintRowProps('strokes', i, st.id)}>
+                <div className="property-card figma-stroke-block">
                   <div className="figma-paint-item">
                     <PaintEditor
                       channel="stroke"
@@ -1691,10 +1734,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     <div className="figma-stroke-advanced-body">{advancedStrokeBody}</div>
                   </details>
                 </div>
+                </PaintRowShell>
               )
             }
             return (
-              <StylePropertyRow key={st.id} sketch={sketchStyles} label={`${tr('描边')}${i + 1}`}
+              <PaintRowShell key={st.id} {...paintRowProps('strokes', i, st.id)}>
+              <StylePropertyRow sketch={sketchStyles} label={`${tr('描边')}${i + 1}`}
                 check={sketchStyles && visibilityCheckbox('strokes', i)} actions={listControls('strokes', i, true)}>
                 <PaintEditor
                   channel="stroke"
@@ -1711,6 +1756,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   widthField={weightField} positionField={alignSelect} description={styleDescription} />
                 {advancedStrokeBody}
               </StylePropertyRow>
+              </PaintRowShell>
             )
           })}
         </section>
@@ -1761,8 +1807,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             </select>}</span>
           </h3>
           {uiMode === 'figma' && <FigmaLinkedStyleBadge editor={editor} node={n} field="effects" />}
-          {n.effects.map((fx, i) => nativeBlurSettings(fx.kind) || usesSketchRamp(fx) ?
-            <BlurEffectPanel key={`${uiMode}:${fx.id}`} effect={fx} layer={n}
+          {n.effects.map((fx, i) => <PaintRowShell key={`${uiMode}:${fx.id}`} {...paintRowProps('effects', i, fx.id)}>
+          {nativeBlurSettings(fx.kind) || usesSketchRamp(fx) ?
+            <BlurEffectPanel effect={fx} layer={n}
               label={uiMode === 'sketch' && isMotionZoomBlur(fx.kind) ? '运动和缩放模糊' :
                 uiMode === 'sketch' && fx.kind === 'gaussian-blur' ? effects.blur : effects[fx.kind]}
               sketchModes={usesSketchRamp(fx) || uiMode === 'sketch' && isSketchProgressiveBlur(fx.kind)}
@@ -1978,7 +2025,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 </>
               )}
             </StylePropertyRow>
-          )}
+          }
+          </PaintRowShell>)}
           {uiMode === 'sketch' && !n.effects.length && !n.spatial && <p className="muted">{tr("用光影和质感表达层次")}</p>}
         </section>}
         {allowSpatial && (n.spatial || n.kind === 'frame' && !n.graphic &&

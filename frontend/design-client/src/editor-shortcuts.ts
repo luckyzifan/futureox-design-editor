@@ -10,6 +10,7 @@ import { resolveShortcut, shortcutContextForLayout, type ShortcutBinding, type S
 import { applyFigmaTextShortcut, figmaTextCommandRepeats, isFigmaTextCommand } from './figma-text-shortcuts'
 import { applyWholeTextStyle, styleTextRange } from './text'
 import { commitPendingEdits } from './pending-edits'
+import { paintRowOwnsKeyboard } from './paint-row-keyboard'
 export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
   const binding = resolveShortcut(event, context)
   // Sketch also assigns this chord to a large frame crop. Nested layers which
@@ -21,7 +22,7 @@ export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, contex
 }
 
 export function shortcutTargetOwnsKeyboard(target: EventTarget | null): boolean {
-  return editableOwnsKeyboard(target) || modalOwnsKeyboard(target)
+  return editableOwnsKeyboard(target) || modalOwnsKeyboard(target) || paintRowOwnsKeyboard(target)
 }
 
 export type CanvasRichTextToggle = 'toggle-text-bold' | 'toggle-text-italic' | 'toggle-text-strikethrough'

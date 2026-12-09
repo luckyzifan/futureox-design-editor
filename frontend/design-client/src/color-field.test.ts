@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { applyNotationChannel, colorWithNotation, colorWithRgbChannel, convertEncoded, documentPickerColor, eyedropperReadout, formatCssColor, formatPickerColor, nearestStopIndex, notationChannels, parseCssColorEntry, parsePickerColor, reencodeParsed, rewriteUntaggedHex, swatchPaint } from './color-field'
+import { applyNotationChannel, colorWithNotation, colorWithRgbChannel, commitPaintEntry, commitPaintReadout, convertEncoded, documentPickerColor, eyedropperReadout, formatCssColor, formatPickerColor, nearestStopIndex, normalizePaintHex, notationChannels, parseColorInput, parseCssColorEntry, parsePickerColor, reencodeParsed, rewriteUntaggedHex, swatchPaint } from './color-field'
 
 test('Mac picker fields for #D9D9D9 are Hex D9D9D9, RGB 217 217 217 and HSB 0 0 85', () => {
   expect(eyedropperReadout('#d9d9d9', 'HEX')).toBe('D9D9D9')
@@ -84,4 +84,32 @@ test('gradient stop selection picks the nearest offset', () => {
   expect(nearestStopIndex(stops, 0.2)).toBe(0)
   expect(nearestStopIndex(stops, 0.4)).toBe(1)
   expect(nearestStopIndex(stops, 0.9)).toBe(2)
+})
+
+test('hex entry accepts #-less, 1/2/3/4/6/8 digit shorthand and splits alpha', () => {
+  expect(parseColorInput('#F00')).toEqual({ color: '#ff0000' })
+  expect(parseColorInput('F00')).toEqual({ color: '#ff0000' })
+  expect(parseColorInput('F')).toEqual({ color: '#ffffff' })
+  expect(parseColorInput('AB')).toEqual({ color: '#ababab' })
+  expect(parseColorInput('00FF00')).toEqual({ color: '#00ff00' })
+  expect(parseColorInput('#ff000080')).toEqual({ color: '#ff0000', opacity: '50.2' })
+  expect(parseColorInput('FF000080')).toEqual({ color: '#ff0000', opacity: '50.2' })
+  expect(parseColorInput('#f008')).toEqual({ color: '#ff0000', opacity: '53.3' })
+  expect(parseColorInput('red')).toEqual({ color: '#ff0000' })
+  expect(parseColorInput(' RebeccaPurple ')).toEqual({ color: '#663399' })
+  expect(parseColorInput('transparent')).toBeNull()
+  expect(parseColorInput('#12345')).toBeNull()
+  expect(parseColorInput('zz')).toBeNull()
+  expect(parseColorInput('')).toBeNull()
+})
+
+test('normalizePaintHex and commitPaintEntry canonicalize the same entry', () => {
+  expect(normalizePaintHex('F00')).toBe('#ff0000')
+  expect(normalizePaintHex('ff000080')).toBe('#ff0000')
+  expect(normalizePaintHex('not-a-color')).toBe('not-a-color')
+  expect(commitPaintReadout('red', '#123456')).toBe('#ff0000')
+  expect(commitPaintReadout('#FF000080', '#123456')).toBe('#ff0000')
+  expect(commitPaintEntry('FF000080', '#123456')).toEqual({ color: '#ff0000', opacity: 0.502 })
+  expect(commitPaintEntry('00ff00', '#123456')).toEqual({ color: '#00ff00' })
+  expect(commitPaintEntry('#zz', '#123456')).toBeNull()
 })

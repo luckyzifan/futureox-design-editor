@@ -224,14 +224,31 @@ test('invalid intermediate value vetoes outside click and Enter, repair commits 
   await act(async () => { accepted = pointer(document.getElementById('outside')!, 'pointerdown') })
   expect(accepted).toBe(true); expect(dialog()).toBe(null); expect(editor.state.version).toBe(1)
 })
-test('Escape cancels, native-menu Undo cancels before prior history, and no-op close is unchanged', async () => {
+test('Escape keeps the live solid color, native-menu Undo settles before prior history, and no-op close is unchanged', async () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
   editor.updateProperties([id], n => { n.opacity = .4 }); const base = editor.state.doc, version = editor.state.version
-  await open(); await type(field('填充颜色值'), '#abcdef'); await key(field('填充颜色值'), 'Escape')
-  expect(dialog()).toBe(null); expect(editor.state.doc).toBe(base); expect(editor.state.version).toBe(version)
-  await click(button('Fill')); await type(field('填充不透明度 %'), '9')
-  await act(async () => { pointer(button('Undo'), 'pointerdown') }); expect(dialog()).toBeTruthy()
-  await click(button('Undo')); expect(dialog()).toBe(null); expect(editor.state.doc).toBe(base); expect(editor.state.version).toBe(version)
-  await click(button('Fill')); await click(button('应用')); expect(editor.state.version).toBe(version)
+  await act(async () => root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>))
+  await click(button('颜色')); await type(field('填充颜色值'), '#abcdef'); await key(field('填充颜色值'), 'Escape')
+  expect(dialog()).toBe(null); expect(editor.state.doc.nodes[id].fills[0].color).toBe('#abcdef')
+  expect(editor.state.version).toBe(version + 1)
+  await act(async () => editor.undo()); expect(editor.state.doc).toBe(base)
+  const settled = editor.state.version
+  await click(button('颜色')); await type(field('填充不透明度 %'), '9')
+  await act(async () => { await dispatchEditorCommand(editor, 'undo') })
+  expect(dialog()).toBe(null); expect(editor.state.doc).toBe(base); expect(editor.state.version).toBe(settled)
+  await click(button('颜色')); await click(button('关闭颜色编辑')); expect(editor.state.version).toBe(settled)
+})
+test('⌘Z inside the live solid popover discards the draft and keeps it open', async () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
+  await act(async () => root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>))
+  await click(button('颜色'))
+  await type(field('填充颜色值'), '#0000ff')
+  expect(editor.state.doc.nodes[id].fills[0].color).toBe('#0000ff')
+  expect(editor.state.version).toBe(0)
+  await key(dialog()!, 'z', { metaKey: true })
+  expect(dialog()).toBeTruthy()
+  expect(editor.state.doc.nodes[id].fills[0].color).toBe('#123456')
+  expect(editor.state.version).toBe(0)
 })
 test('composition Enter/Escape do not commit/cancel; Tab cycles inside the dialog', async () => {
   const base = editor.state.doc; await open(); const input = field('填充颜色值')
@@ -247,13 +264,18 @@ test('composition Enter/Escape do not commit/cancel; Tab cycles inside the dialo
 })
 test('HDR representation switches and paint-only alpha edits retain exact raw string and intrinsic alpha', async () => {
   const raw = 'color(srgb-linear 4 -0.01 0.125 / 0.37)'
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
   editor.change('managed fixture', d => { d.schemaVersion = 3; d.rasterProfile = 'figma'; d.colorManagement = defaultColorSettings(); d.nodes[id].fills[0].color = raw })
-  const base = editor.state.doc, version = editor.state.version; await open()
+  const base = editor.state.doc, version = editor.state.version
+  await act(async () => root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>))
+  await click(button('颜色'))
   const model = document.querySelector<HTMLSelectElement>('[aria-label="颜色显示方式"]')!
   await act(async () => { model.value = 'hex'; model.dispatchEvent(new Event('change', { bubbles: true })) })
   expect(field('填充颜色值').value).toBe(raw); expect(editor.state.doc).toBe(base); expect(editor.state.version).toBe(version)
   await type(field('填充不透明度 %'), '18'); expect(editor.state.doc.nodes[id].fills[0].color).toBe(raw)
-  await key(field('填充不透明度 %'), 'Escape'); expect(editor.state.doc).toBe(base)
+  await key(field('填充不透明度 %'), 'Escape'); expect(dialog()).toBe(null)
+  expect(editor.state.doc.nodes[id].fills[0]).toMatchObject({ color: raw, opacity: .18 })
+  await act(async () => editor.undo()); expect(editor.state.doc).toBe(base)
 })
 test('pointer cancellation/lost capture restores pre-drag draft without committing or closing', async () => {
   await open(); await type(field('填充颜色值'), '#aabbcc'); const beforeDrag = editor.state.doc
@@ -382,6 +404,35 @@ test('Sketch solid fill edits live without Cancel and Apply', async () => {
   await click(button('颜色'))
   expect(dialog()?.querySelector('.property-color-actions')).toBeNull()
   expect(button('关闭颜色编辑')).toBeTruthy()
+})
+
+test('Sketch picker accepts a #-less six-digit hex and live-applies it', async () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+  await act(async () => root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>))
+  await click(button('颜色'))
+  await type(field('填充颜色值'), '00ff00')
+  expect(field('填充颜色值').getAttribute('aria-invalid')).toBe('false')
+  expect(editor.state.doc.nodes[id].fills[0].color).toBe('#00ff00')
+  await click(button('关闭颜色编辑'))
+  expect(dialog()).toBeNull()
+  expect(editor.authoredDocument.nodes[id].fills[0].color).toBe('#00ff00')
+})
+
+test('paint rows copy, paste and delete a single fill as one undo step each', async () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
+  await act(async () => root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>))
+  const rows = () => [...mount.querySelectorAll<HTMLElement>('[data-paint-row][data-paint-field="fills"]')]
+  const rowKey = async (row: HTMLElement, key: string) => act(async () => { row.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ctrlKey: true })) })
+  expect(rows()).toHaveLength(1)
+  await rowKey(rows()[0], 'c')
+  await rowKey(rows()[0], 'v')
+  expect(rows()).toHaveLength(2)
+  expect(editor.authoredDocument.nodes[id].fills).toHaveLength(2)
+  expect(editor.authoredDocument.nodes[id].fills[1].id).not.toBe(editor.authoredDocument.nodes[id].fills[0].id)
+  await act(async () => editor.undo())
+  expect(editor.authoredDocument.nodes[id].fills).toHaveLength(1)
+  await act(async () => rows()[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true })))
+  expect(editor.authoredDocument.nodes[id].fills).toHaveLength(0)
 })
 
 test('selection and fill readouts keep a Display P3 swatch and badge', async () => {
