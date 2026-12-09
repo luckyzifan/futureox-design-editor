@@ -52,7 +52,10 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
   const english = locale === 'en'
   const desktop = desktopBridge()
   const text = (zh: string, en: string) => english ? en : zh
-  const snap = useSyncExternalStore(editor.subscribe, editor.snapshot)
+  // panelSnapshot: camera-only frames must not rebuild the export plan list.
+  // execute() re-reads editor.snapshot() fresh, so run-time correctness keeps
+  // the full committed state.
+  const snap = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const [pageScope, setScope] = useState<'page' | 'document'>('page')
   const scope: AllAssetScope = selectionOnly ? 'selection' : pageScope
   const [selection] = useState(() => selectionOnly ? {

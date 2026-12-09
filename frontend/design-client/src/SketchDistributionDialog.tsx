@@ -38,7 +38,11 @@ function DistributionChoices({ editor, request, close }: {
   const label = (zh: string, en: string) => locale === 'en' ? en : zh
   const dialog = useRef<HTMLElement>(null), first = useRef<HTMLButtonElement>(null)
   const description = useId()
-  useSyncExternalStore(editor.subscribe, editor.snapshot)
+  // Re-rendered by editor commits so `request.isCurrent()` recomputes. Its
+  // outcome depends on document/selection/session state only, never the
+  // camera, so panelSnapshot (view-free) keeps the exact same answers while
+  // pan/zoom frames stop re-rendering this modal.
+  useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   useModalOwnership(dialog, first)
   const current = request.isCurrent()
   const choose = (choice: SketchDistributionChoice) => {

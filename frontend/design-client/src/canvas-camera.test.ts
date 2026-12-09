@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import React, { Children, isValidElement, type ReactNode } from 'react'
 import type { Point } from './model'
 import { blank } from './model'
@@ -399,4 +399,55 @@ test('requestReveal publishes a discrete signal the canvas can consume and filte
   editor.requestReveal([node])
   expect(seen).toHaveLength(1)
   editor.dispose()
+})
+
+test('every camera write path notifies camera subscribers with the settled effective view', () => {
+  const frames = new Map<number, FrameRequestCallback>()
+  let sequence = 0
+  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { frames.set(++sequence, fn); return sequence })
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames.delete(id) })
+  const runFrames = () => { for (const [id, fn] of [...frames]) { frames.delete(id); fn(0) } }
+  try {
+    const editor = new Editor(blank())
+    const seen: { effective: Editor['state']['view'] }[] = []
+    const stop = editor.subscribeCamera(() => { seen.push({ effective: editor.effectiveView() }) })
+    // After each write path the last notification must carry exactly the
+    // camera a subscriber reads now: no missed frame, no stale value.
+    const settled = (label: string) => {
+      expect(seen.length, `${label}: notified`).toBeGreaterThan(0)
+      expect(seen.at(-1)!.effective, `${label}: last notification matches effectiveView`).toBe(editor.effectiveView())
+    }
+
+    // set({view}) direct commit (navigation recall, programmatic camera writes).
+    editor.set({ view: { x: 1, y: 2, zoom: 1 } })
+    settled('set({view})')
+    // setViewCoalesced leading commit (first pan/zoom input).
+    editor.setViewCoalesced({ x: 4, y: 5, zoom: 1 }, true)
+    runFrames()
+    settled('setViewCoalesced leading')
+    // Parked burst then flushPendingView (gesture end / zoom button base).
+    editor.setViewCoalesced({ x: 9, y: 8, zoom: 2 }, false)
+    expect(editor.effectiveView()).toEqual({ x: 9, y: 8, zoom: 2 })
+    settled('setViewCoalesced park')
+    editor.flushPendingView()
+    expect(editor.effectiveView()).toEqual(editor.state.view)
+    settled('flushPendingView')
+    // begin/endTemporaryZoom (pinch session entry and exit).
+    expect(editor.beginTemporaryZoom({ x: 10, y: 10 })).toBe(true)
+    settled('beginTemporaryZoom')
+    editor.endTemporaryZoom()
+    runFrames()
+    settled('endTemporaryZoom')
+    // Navigation commands (fit / 100% / zoom buttons publish complete targets).
+    editor.setViewFromCommand({ x: 40, y: 40, zoom: 1 })
+    settled('setViewFromCommand')
+    // A camera-only commit must not leak into the document panel snapshot:
+    // panelSnapshot keeps its identity, so view-free subscribers bail out.
+    const panelBefore = editor.panelSnapshot()
+    editor.setViewFromCommand({ x: 41, y: 40, zoom: 1 })
+    expect(editor.panelSnapshot()).toBe(panelBefore)
+    expect('view' in panelBefore).toBe(false)
+    stop()
+    editor.dispose()
+  } finally { vi.unstubAllGlobals() }
 })
