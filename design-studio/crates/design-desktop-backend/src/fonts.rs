@@ -1897,6 +1897,29 @@ mod tests {
         assert_eq!(third.skipped_invalid, 1);
     }
 
+    /// A size change alone (timestamp untouched) must invalidate the persisted
+    /// entry, so the cache never replays metadata for different file bytes.
+    #[test]
+    fn font_cache_entry_is_revalidated_by_size_alone() {
+        let f = Fixture::new();
+        let path = f.font();
+        let original = fs::read(&path).unwrap();
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        let cache = f.0.join("font-catalog-v1.json");
+        let first = FontCatalog::for_directories_with_cache(vec![f.0.clone()], cache.clone())
+            .list()
+            .unwrap();
+        assert_eq!(first.fonts.len(), 1);
+        assert!(cache.is_file());
+        fs::write(&path, vec![b'x'; original.len() - 1]).unwrap();
+        set_modified(&path, modified);
+        let second = FontCatalog::for_directories_with_cache(vec![f.0.clone()], cache)
+            .list()
+            .unwrap();
+        assert_eq!(second.fonts.len(), 0);
+        assert_eq!(second.skipped_invalid, 1);
+    }
+
     #[test]
     fn corrupt_or_future_font_cache_is_rebuilt_from_files() {
         let f = Fixture::new();
@@ -1934,7 +1957,8 @@ mod tests {
         let catalog =
             FontCatalog::for_directories_with_cache(vec![f.0.clone()], f.0.join("cache.json"));
         let expected = catalog.list().unwrap();
-        assert_eq!(expected.fonts.len(), 3);
+        // fixture.ttf plus the three copies above are four readable faces.
+        assert_eq!(expected.fonts.len(), 4);
         let cancel = AtomicBool::new(false);
         let budget = PageBudget {
             files: 1,
