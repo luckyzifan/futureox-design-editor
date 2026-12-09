@@ -30,6 +30,25 @@ test('four exterior rotate regions keep fixed screen size across zoom and transf
   }
 })
 
+test('the rotation grab abuts the resize square: no corner dead zone outside the handle',()=>{
+  for(const zoom of [.25,1,4])for(const transform of [rotate(0),rotate(37),multiply(rotate(-20),[-2,0,0,3,0,0] as Matrix)]){
+    const corners=boxPoints({x:0,y:0,width:120,height:80}).map(p=>apply(transform,p))
+    for(const h of selectionHandles(corners,zoom)){
+      // Outward diagonal unit direction from this corner of the box.
+      const dx=h.rotateAnchor.x-h.point.x,dy=h.rotateAnchor.y-h.point.y,length=Math.hypot(dx,dy)
+      // CSS offsets measured along each box axis; the diagonal is √2 per axis.
+      const sample=(offset:number)=>({x:h.point.x+dx/length*offset*Math.SQRT2/zoom,y:h.point.y+dy/length*offset*Math.SQRT2/zoom})
+      for(const offset of [4.5,6,7,9.5]){
+        expect(pointInContours(sample(offset),[h.rotatePoints],'nonzero')).toBe(true)
+        expect(pointInContours(sample(offset),[h.resizePoints],'nonzero')).toBe(false)
+      }
+      // The resize square keeps the first pixels next to the corner handle.
+      expect(pointInContours(sample(2),[h.rotatePoints],'nonzero')).toBe(false)
+      expect(pointInContours(sample(2),[h.resizePoints],'nonzero')).toBe(true)
+    }
+  }
+})
+
 test('clockwise pointer motion is a positive Figma angle and the matrix follows the hand', () => {
   const center = { x: 100, y: 80 }, start = { x: 160, y: 80 }, end = { x: 100, y: 140 }
   const rotation = selectionRotation(center, start, end, 0, false)

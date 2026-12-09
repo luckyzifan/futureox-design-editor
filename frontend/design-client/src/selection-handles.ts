@@ -59,7 +59,10 @@ export function selectionHandles(corners: Point[], zoom: number) {
       index, point: p, next,
       // Outside the corner and clear of the resize square. The grab is about
       // 32 CSS px, so a second drag still hits the handle after the box turns.
-      rotatePoints: [[-32,-32],[14,-32],[14,-10],[-10,-10],[-10,14],[-32,14]].map(([x,y]) => at(x,y)),
+      // The inner notch abuts the ±half resize square with no dead band: Figma
+      // switches to the rotation cursor as soon as the pointer leaves the
+      // corner handle on the outside.
+      rotatePoints: [[-32,-32],[14,-32],[14,-half],[-half,-half],[-half,14],[-32,14]].map(([x,y]) => at(x,y)),
       rotateAnchor: at(-20,-20),
       resizePoints: square(half),
       resizeInsetPoints: square(half - 1),

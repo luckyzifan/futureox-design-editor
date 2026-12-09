@@ -56,7 +56,7 @@ import { CanvasScrollbars } from './CanvasScrollbars'
 import { supportsEditPreview } from './edit-preview'
 import { editableFrameCrop, frameCropPatches, resizedNode, resizeGestureAxes } from './selection-properties'
 import {cancelToolActivation} from './tool-activation'
-import {formatAngleDegrees, lineSelectionBody, selectionHandles, selectionRotation, smallSelectionInterior} from './selection-handles'
+import {formatAngleDegrees, lineSelectionBody, selectionHandles, selectionRotation, smallSelectionInterior, transformCursor} from './selection-handles'
 import { figmaRotationDegrees, formatFigmaAngle } from './rotation-field'
 import {selectionScaleFrame} from './selection-scale'
 import {CanvasLayoutHandles} from './CanvasLayoutHandles'
@@ -345,6 +345,9 @@ type Drag = {
   renderRotationRaster?: boolean
   rotationCenter?: Point
   originalPivot?: Point
+  /** Live pointer cursor for a transform gesture. The captured host keeps it
+   * while the pointer is over the canvas, and it follows the pointer angle. */
+  gestureCursor?: string
 }
 type Pen = PenDraft & {
   session: number
@@ -1164,7 +1167,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if (previous && (previous.session !== editor.sessionGeneration || previous.page !== state.page)) {
       // The replacement document owns its own transaction. Retire only the
       // obsolete pointer/preview owner, never cancel the new editor state.
-      cancelQueuedMove(); drag.current = null; pendingBoardMove.current = null
+      cancelQueuedMove(); if (previous.gestureCursor && host.current) host.current.style.cursor = ''; drag.current = null; pendingBoardMove.current = null
       dropGestureFollow(); restoreGpuOverlays(); retainedMove.current?.restore(); setPanning(false); setRubber(null); clearMoveGuides()
       if (host.current?.hasPointerCapture(previous.pointerId)) host.current.releasePointerCapture(previous.pointerId)
     }
@@ -1507,6 +1510,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     // old snapshot over that new document. A same-session page switch cancels it.
     if (previous.session === editor.sessionGeneration) editor.cancel()
     finishDragTrace(drag.current, ActionOutcome.cancelled, ActionReason.staleSession)
+    if (previous.gestureCursor && host.current) host.current.style.cursor = ''
     drag.current = null
     dropGestureFollow()
     if (host.current?.hasPointerCapture(previous.pointerId)) host.current.releasePointerCapture(previous.pointerId)
@@ -2637,6 +2641,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         editor.cancel()
         if (blurEditActive.current) exitBlurEditor.current?.()
         finishDragTrace(cancelledDraft, ActionOutcome.cancelled, ActionReason.escape)
+        if (cancelledDraft?.gestureCursor && host.current) host.current.style.cursor = ''
         drag.current = null
         setPanning(false)
         setRubber(null)
@@ -2907,6 +2912,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       setSpaceHeld(false); setPanning(false)
       editor.cancel()
       finishDragTrace(drag.current, ActionOutcome.cancelled, ActionReason.sessionEnd)
+      if (drag.current?.gestureCursor && host.current) host.current.style.cursor = ''
       drag.current = null
       setRubber(null)
       hoverPoint.current = null
@@ -3567,6 +3573,19 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       } : {}),
     }
     beginDragTrace(drag.current, e)
+    // Pointer capture retargets the pointer to the host, so the handle's own
+    // SVG cursor stops applying. Keep the grabbed direction on the host.
+    if (dragKind === 'rotate' || dragKind === 'resize' || dragKind === 'scale') {
+      const grabbed = handle ?? 0
+      const cursor = dragKind === 'rotate' ? transformHandles[grabbed]?.rotateCursor
+        : grabbed >= 4 ? transformHandles[grabbed - 4]?.edgeCursor : transformHandles[grabbed]?.resizeCursor
+      if (cursor && host.current) {
+        drag.current.gestureCursor = cursor
+        host.current.style.cursor = cursor
+        // Option is not a duplicate gesture on a transform handle.
+        host.current.classList.remove('canvas-alt-duplicate')
+      }
+    }
     if (dragKind === 'create') {
       if (uiMode === 'figma' && s.tool === 'frame') {
         const parent = canvasDropFrame(s.doc, s.page, [], p)
@@ -3618,6 +3637,36 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       d.start, p, d.handle || 0,
       d.kind === 'scale' || (e.shiftKey && !e.ctrlKey), e.altKey,
       snapPixels, undefined, d.view.zoom]
+  }
+  /** Screen-space direction of the handle a resize gesture grabbed. Local
+   * corner diagonals and edge normals turn with the live gesture matrix, so a
+   * drag across the opposite edge mirrors the double arrow like Figma. */
+  function transformCursorFor(d: Drag, transform: Matrix, p: Point): string {
+    if (d.kind === 'rotate') {
+      const center = d.rotationCenter
+      const angle = center ? Math.atan2(p.y - center.y, p.x - center.x) * 180 / Math.PI : 0
+      return transformCursor('rotate', angle + 90)
+    }
+    const handle = d.handle ?? 0
+    const basis = d.basis && d.localBox ? d.basis : ([1, 0, 0, 1, d.box.x, d.box.y] as Matrix)
+    const [dx, dy] = handle >= 4
+      ? ([[1, 0], [0, 1], [-1, 0], [0, -1]] as const)[handle - 4] ?? [1, 0]
+      : ([[-1, -1], [1, -1], [1, 1], [-1, 1]] as const)[handle] ?? [1, 1]
+    // Baseline world direction of this local axis, then the gesture's turn.
+    const worldX = basis[0] * dx + basis[2] * dy, worldY = basis[1] * dx + basis[3] * dy
+    const liveX = transform[0] * worldX + transform[2] * worldY,
+      liveY = transform[1] * worldX + transform[3] * worldY
+    const angle = Math.atan2(liveY, liveX) * 180 / Math.PI
+    return transformCursor('resize', handle >= 4 ? angle + 90 : angle)
+  }
+  /** The pointer-captured host paints the gesture cursor, not the SVG handle
+   * that the capture retargeted away from. */
+  function publishGestureCursor(d: Drag, transform: Matrix, p: Point) {
+    if (!['rotate', 'resize', 'scale'].includes(d.kind)) return
+    const cursor = transformCursorFor(d, transform, p)
+    if (cursor === d.gestureCursor) return
+    d.gestureCursor = cursor
+    if (host.current) host.current.style.cursor = cursor
   }
   function publishRotation(d: Drag, transform: Matrix) {
     const parents = editor.parentMap()
@@ -4417,6 +4466,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       transform = traced ? resizeWithTrace(d, ...traced) : visual.matrix
       if (d.kind === 'resize' || d.kind === 'scale') moveGuides = visual.guides
       if (d.kind === 'rotate') d.rotationDegrees = visual.degrees
+      // Keep the direction cursor on the captured host for the whole gesture.
+      publishGestureCursor(d, transform, p)
     }
     if (d.kind === 'rotate') publishRotation(d, transform)
     if (!cropFrame && ['move', 'rotate', 'scale', 'resize'].includes(d.kind))
@@ -4527,6 +4578,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     flushView()
     editor.cancel()
     finishDragTrace(draft, ActionOutcome.cancelled, reason)
+    if (draft.gestureCursor && host.current) host.current.style.cursor = ''
     drag.current = null
     setPanning(false); setShapePreview(null); setHeldCreation(null); setRubber(null); clearMoveGuides()
     restoreCancelledMarqueeSelection(draft)
@@ -4624,7 +4676,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if (e.pointerId !== d.pointerId) return
     clearMouseCaptureRecovery()
     if (d.session !== editor.sessionGeneration || d.page !== editor.state.page) {
-      cancelQueuedMove(); drag.current = null; pendingBoardMove.current = null
+      cancelQueuedMove(); if (d.gestureCursor && host.current) host.current.style.cursor = ''; drag.current = null; pendingBoardMove.current = null
       dropGestureFollow(); restoreGpuOverlays(); retainedMove.current?.restore(); setPanning(false); setRubber(null); clearMoveGuides()
       if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId)
       return
@@ -4665,6 +4717,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     // Coalesced camera writes land synchronously before the gesture unwinds.
     flushView()
     if(d.sourceTap && distance(release,d.screen)<=3)onSelectSourcePoint?.(screenToWorld(d.view,release))
+    if (d.gestureCursor && host.current) host.current.style.cursor = ''
     drag.current = null
     setPanning(false)
     if (host.current?.hasPointerCapture(e.pointerId))
@@ -5080,13 +5133,16 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       aria-label={chromeCopy.canvasEditor}
       className={`canvas canvas-${state.tool}${state.tool==='zoom'&&measureKeys.alt?' canvas-zoom-out':''}${(ownedDrag?.duplicating ||
         (measureKeys.alt && state.tool === 'select' && !spaceHeld && !ownedDrag?.moveFromAnywhere &&
+          (!drag.current || drag.current.kind === 'move') &&
           !(uiMode === 'sketch' && shortcutPlatform() === 'mac' && measureKeys.deep && selected.length))) ? ' canvas-alt-duplicate' : ''}${spaceHeld ? ' canvas-space-held' : ''}${panning ? ' canvas-panning' : ''}${activeObjectDragging || holdObjectDragging ? ' canvas-object-dragging' : ''}`}
       data-testid="canvas" data-pen-affordance={affordance || undefined} aria-busy={state.busy}
       data-dev-mode={devInspect ? 'on' : 'off'}
       data-creation-kind={shapePreview?.kind}
       data-frame-crop={cropFrame || undefined}
       data-transform-gesture={drag.current?.kind}
-      style={marqueeKeyHeld ? { cursor: 'crosshair' } : drag.current?.kind==='rotate'?{cursor:transformHandles[drag.current.handle ?? 0]?.rotateCursor}:undefined}
+      style={marqueeKeyHeld ? { cursor: 'crosshair' }
+        : drag.current?.gestureCursor && ['rotate', 'resize', 'scale'].includes(drag.current.kind) ? { cursor: drag.current.gestureCursor }
+        : undefined}
       onPointerDownCapture={e => {
         // Pen priority and touch gestures claim the pointer before any handle,
         // chrome or ownership check on the canvas surface. Chrome keeps its own
@@ -5146,6 +5202,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         const cancelledDraft = drag.current
         editor.cancel()
         finishDragTrace(cancelledDraft, ActionOutcome.cancelled, ActionReason.pointerCancel)
+        if (cancelledDraft?.gestureCursor && host.current) host.current.style.cursor = ''
         drag.current = null
         setPanning(false)
         setRubber(null)

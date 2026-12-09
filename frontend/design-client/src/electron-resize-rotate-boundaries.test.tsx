@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { beginGradientCanvasEdit, endGradientCanvasEdit } from './gradient-canvas-edit'
 import { Inspector } from './Inspector'
-import { formatAngleDegrees } from './selection-handles'
+import { formatAngleDegrees, transformCursor } from './selection-handles'
 import { Editor } from './engine'
 import { blank, node, uid, defaultSizing, defaultLayout, paint, validateDocument, type DesignNode } from './model'
 import { shortcutPreference } from './shortcut-preference'
@@ -500,6 +500,59 @@ test('T02 right-hand angle is clockwise-positive and shows two decimals before p
   await at('pointerup', end)
   expect(mount.querySelector<HTMLInputElement>('input[aria-label="旋转 °"]')!.value).toBe('30.00')
   expect(selectionMetric(editor.state.doc.nodes[n.id], 'rotation', editor.state.doc)).toBeCloseTo(30, 6)
+})
+
+test('R01 the rotation cursor follows the pointer angle during the gesture', async () => {
+  const n = node('rectangle', 100, 100, 100, 100)
+  await render([n], [n.id])
+  await act(async () => editor.select([n.id]))
+  const handle = mount.querySelector('[data-testid="rotate-corner-2"]')!
+  expect(handle).not.toBeNull()
+  const center = { x: 150, y: 150 }
+  const start = { x: Number(handle.getAttribute('data-anchor-x')), y: Number(handle.getAttribute('data-anchor-y')) }
+  expect(start).toEqual({ x: 220, y: 220 })
+  await at('pointerdown', start, handle)
+  // The grabbed corner sits on the 45° diagonal; the arc points along it.
+  expect(host().style.cursor).toBe(transformCursor('rotate', 45 + 90))
+  await at('pointermove', turn(start, center, 45))
+  expect(host().style.cursor).toBe(transformCursor('rotate', 90 + 90))
+  await at('pointermove', turn(start, center, 90))
+  expect(host().style.cursor).toBe(transformCursor('rotate', 135 + 90))
+  await at('pointerup', turn(start, center, 90))
+  expect(host().style.cursor).toBe('')
+  expect(selectionMetric(editor.state.doc.nodes[n.id], 'rotation', editor.state.doc)).toBeCloseTo(90, 4)
+})
+
+test('R01 an Option center-resize keeps the resize cursor instead of the copy affordance', async () => {
+  const n = node('rectangle', 100, 100, 100, 100)
+  await render([n], [n.id])
+  await act(async () => editor.select([n.id]))
+  const handle = mount.querySelector('[data-testid="resize-2"]')!
+  expect(handle).not.toBeNull()
+  await act(async () => key('Alt', { altKey: true, code: 'AltLeft' }))
+  expect(host().className).toContain('canvas-alt-duplicate')
+  await act(async () => pointer('pointerdown', 200, 200, { altKey: true }, handle))
+  expect(host().className).not.toContain('canvas-alt-duplicate')
+  expect(host().style.cursor).toBe(transformCursor('resize', 45))
+  await spatialPreview({ x: 220, y: 220 })
+  expect(host().className).not.toContain('canvas-alt-duplicate')
+  expect(host().style.cursor).toBe(transformCursor('resize', 45))
+  await act(async () => pointer('pointerup', 220, 220, { altKey: true }))
+  expect(host().style.cursor).toBe('')
+})
+
+test('R01 a resize drag across the opposite edge mirrors the direction cursor', async () => {
+  const n = node('rectangle', 100, 100, 100, 100)
+  await render([n], [n.id])
+  await act(async () => editor.select([n.id]))
+  const handle = mount.querySelector('[data-testid="resize-2"]')!
+  expect(handle).not.toBeNull()
+  await act(async () => pointer('pointerdown', 200, 200, {}, handle))
+  await spatialPreview({ x: 60, y: 220 })
+  // x mirrors (sx = -0.4), y grows (sy = 1.2): the double arrow turns with it.
+  expect(host().style.cursor).toBe(transformCursor('resize', Math.atan2(1.2, -0.4) * 180 / Math.PI))
+  await act(async () => pointer('pointerup', 60, 220))
+  expect(host().style.cursor).toBe('')
 })
 
 async function renderSpatialLayer(shared = false, kind: 'rectangle' | 'frame' = 'rectangle') {
