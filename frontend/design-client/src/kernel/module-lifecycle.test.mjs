@@ -25,22 +25,32 @@ function replaceExactly(source, from, to) {
   assert.equal(source.split(from).length, 2, `Source shape changed: ${from}`)
   return source.replace(from, to)
 }
-function moduleBoundary(compile, read = async () => { throw new Error('unexpected resource download') }, hash = async () => new Uint8Array(32).buffer, install = async module => module) {
+function moduleBoundary(compile, read = async () => { throw new Error('unexpected resource download') }, hash = async () => new Uint8Array(32).buffer, install = async module => module, certify = 'a'.repeat(64)) {
   // Strip the actual typed module rather than matching obsolete pre-capacity
   // import/signature text. The previous harness already drifted in the baseline.
   const source = stripTypeScriptTypes(readFileSync(new URL('./module.ts', import.meta.url), 'utf8'))
     .replace(/^import .*$/gm, '').replace(/^export /gm, '')
   assert.doesNotMatch(source, /new VectorEngine|load_font|render_|compile_gpu|initializePicking/)
-  const clock = fakeClock(), admitted = [], installed = []
-  const api = vm.runInNewContext(`${source}\n({ initializeKernelModule, validateKernelDocument, kernelModuleResourceIdentity })`, {
+  const clock = fakeClock(), admitted = [], installed = [], compiles = [], reads = []
+  // Mirrors the real verifier's contract: only a module object whose digest is
+  // the build-certified one is admissible.
+  const admissibleSharedKernelModule = value => {
+    if (!certify || !value || typeof value !== 'object') return undefined
+    const { module, wasmSha256, bundled } = value
+    if (!module || typeof module !== 'object' || wasmSha256 !== certify) return undefined
+    return Object.freeze({ module, wasmSha256, bundled: bundled === true })
+  }
+  const api = vm.runInNewContext(`${source}\n({ initializeKernelModule, validateKernelDocument, kernelModuleResourceIdentity, kernelModuleShareDescriptor, offerKernelModuleShare })`, {
     InitializationGate: class extends InitializationGate { constructor() { super(30, clock) } },
-    WebAssembly: { compile }, readKernelAsset: read,
+    WebAssembly: { compile: async input => { compiles.push(input); return compile(input) } },
+    readKernelAsset: (...args) => { reads.push(args); return read(...args) },
     documentCapacity: () => ({ memoryBytes: 1024 * 1024 }), pinDocumentCapacity() {}, configure_document_capacity() {},
     crypto: hash === null ? undefined : { subtle: { digest: (_algorithm, bytes) => hash(bytes) } },
     initKernel: async ({ module_or_path }) => { installed.push(module_or_path); return install(module_or_path) },
     validate_document_json: json => admitted.push(json),
+    admissibleSharedKernelModule,
   })
-  return { ...api, admitted, installed, clock }
+  return { ...api, admitted, installed, compiles, reads, clock }
 }
 
 test('sync admission fails before readiness; concurrent initialization shares one CPU compilation', async () => {
@@ -263,4 +273,103 @@ test('custom font resources never claim the bundled preparation environment', as
   assert.equal(api.context.preparationResources, resources)
   assert.equal(api.engines.length, 1)
   assert.equal(api.context.layoutEngine.bytes[0], 3)
+})
+
+test('a certified module is adopted without fetching or compiling bytes', async () => {
+  const api = moduleBoundary(
+    () => { throw new Error('adoption must not compile') },
+    async () => { throw new Error('adoption must not fetch') },
+  )
+  const module = { compiled: true }
+  await api.initializeKernelModule(undefined, undefined, { module, wasmSha256: 'a'.repeat(64), bundled: true })
+  api.validateKernelDocument('{}')
+  assert.deepEqual(api.installed, [module])
+  assert.equal(api.compiles.length, 0)
+  assert.equal(api.reads.length, 0)
+  const identity = api.kernelModuleResourceIdentity()
+  assert.equal(identity.wasmSha256, 'a'.repeat(64))
+  assert.equal(identity.bundled, true)
+  const share = api.kernelModuleShareDescriptor()
+  assert.equal(share.module, module)
+  assert.equal(share.wasmSha256, identity.wasmSha256)
+  assert.equal(Object.isFrozen(share), true)
+})
+
+for (const rejection of [
+  { module: {}, wasmSha256: 'b'.repeat(64), bundled: true },
+  { module: {}, wasmSha256: 'a'.repeat(64), bundled: true, note: 'provider still decides' },
+]) {
+  test(`unproven adoption payloads take the ordinary byte path (${rejection.wasmSha256 === 'a'.repeat(64) ? 'stale build anchor' : 'identity mismatch'})`, async () => {
+    // A verifier that certifies nothing models a dev/unpackaged realm; a
+    // mismatched digest models a module from another build.
+    const api = moduleBoundary(async bytes => `compiled:${new Uint8Array(bytes)[0]}`, async () => new Uint8Array([7]), undefined, async module => module,
+      rejection.wasmSha256 === 'a'.repeat(64) ? null : 'a'.repeat(64))
+    await api.initializeKernelModule(undefined, undefined, rejection)
+    assert.equal(api.reads.length, 1)
+    assert.equal(api.compiles.length, 1)
+    assert.deepEqual(api.installed, ['compiled:7'])
+    assert.equal(api.kernelModuleResourceIdentity().bundled, true)
+  })
+}
+
+test('an offered certified module is adopted by ordinary initialization', async () => {
+  const api = moduleBoundary(
+    () => { throw new Error('adoption must not compile') },
+    async () => { throw new Error('adoption must not fetch') },
+  )
+  const module = { compiled: true }
+  assert.equal(api.offerKernelModuleShare({ module, wasmSha256: 'a'.repeat(64), bundled: true }), true)
+  assert.equal(api.offerKernelModuleShare({ module, wasmSha256: 'b'.repeat(64), bundled: true }), false)
+  await api.initializeKernelModule()
+  assert.deepEqual(api.installed, [module])
+  assert.equal(api.kernelModuleResourceIdentity().bundled, true)
+})
+
+test('an offer arriving after readiness is ignored, never re-published', async () => {
+  const api = moduleBoundary(async () => 'compiled')
+  await api.initializeKernelModule(new Uint8Array([1]))
+  assert.equal(api.offerKernelModuleShare({ module: {}, wasmSha256: 'a'.repeat(64), bundled: true }), false)
+  const identity = api.kernelModuleResourceIdentity()
+  assert.equal(identity.bundled, false)
+})
+
+test('caller bytes outrank an offered module and adoptions preserve bundled=false', async () => {
+  const api = moduleBoundary(async () => 'compiled', undefined, undefined, async module => module)
+  api.offerKernelModuleShare({ module: { compiled: true }, wasmSha256: 'a'.repeat(64), bundled: true })
+  await api.initializeKernelModule(new Uint8Array([3]))
+  assert.deepEqual(api.installed, ['compiled'])
+  assert.equal(api.kernelModuleResourceIdentity().bundled, false)
+})
+
+test('a timed-out adoption cannot certify a retry and drops the pending module', async () => {
+  const a = deferred(), entered = deferred(); let installs = 0
+  const api = moduleBoundary(async () => 'compiled', undefined, undefined, async module => {
+    if (++installs === 1) { entered.resolve(); await a.promise }
+    return module
+  })
+  const adopted = { module: { compiled: true }, wasmSha256: 'a'.repeat(64), bundled: true }
+  const first = api.initializeKernelModule(undefined, undefined, adopted); await entered.promise
+  api.clock.advance(31)
+  await assert.rejects(first, /初始化超时/)
+  // The generated initializer may still publish the timed-out module later.
+  a.resolve(); await Promise.resolve(); await Promise.resolve()
+  await api.initializeKernelModule(new Uint8Array([2]))
+  api.validateKernelDocument('{}')
+  assert.equal(api.kernelModuleResourceIdentity(), undefined)
+})
+
+test('a failed adoption install drops the offer so the retry uses bytes', async () => {
+  let installs = 0
+  const api = moduleBoundary(async () => 'compiled', async () => new Uint8Array([5]), undefined, async () => {
+    if (++installs === 1) throw new Error('install failed')
+    return 'installed'
+  })
+  const module = { compiled: true }
+  api.offerKernelModuleShare({ module, wasmSha256: 'a'.repeat(64), bundled: true })
+  await assert.rejects(api.initializeKernelModule(), /install failed/)
+  await api.initializeKernelModule()
+  // The failed adoption reached the initializer once; the retry used bytes.
+  assert.deepEqual(api.installed, [module, 'compiled'])
+  assert.equal(api.compiles.length, 1)
+  assert.equal(api.kernelModuleResourceIdentity(), undefined)
 })

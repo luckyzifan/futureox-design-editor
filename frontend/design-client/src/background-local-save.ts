@@ -1,6 +1,8 @@
 import { documentCapacity } from './document-capacity'
 import { LocalConflictError, localSave, type LocalRecord } from './local-store'
 import type { DesignDocument } from './model'
+import { kernelModuleShareDescriptor } from './kernel/module'
+import { postKernelModuleShare } from './kernel/module-sharing'
 
 export type LocalSaveRequest = { document: DesignDocument; revision: number; memoryBytes: number }
 export type LocalSaveReply = Omit<LocalRecord, 'document'> & { documentId: string }
@@ -46,6 +48,9 @@ export class BackgroundLocalSave {
         resolve({ document, revision: data.revision, updatedAt: data.updatedAt })
       }
       try {
+        // The storage realm may adopt the committed module; an unproven module
+        // leaves its existing byte path as the only kernel source.
+        postKernelModuleShare(worker, kernelModuleShareDescriptor())
         worker.postMessage({ document, revision, memoryBytes: documentCapacity().memoryBytes } satisfies LocalSaveRequest)
       } catch (error) {
         fail(error instanceof Error ? error : new Error(String(error)))

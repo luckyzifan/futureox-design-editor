@@ -3,7 +3,8 @@ import { assertDocumentBytes, pinDocumentCapacity } from './document-capacity'
 import { importFig, retainFigTextBoxes } from './import-fig'
 import { finalizeFigWarnings } from './import-warnings'
 import { abeezeeLineBreakDiagnostic, fontDigestDiagnostic, fontDownloadFor, matchBundledImportFonts, retainedFontWarnings } from './bundled-import-fonts'
-import { initializeKernelModule, validateKernelDocument } from './kernel/module'
+import { initializeKernelModule, offerKernelModuleShare, validateKernelDocument } from './kernel/module'
+import { KERNEL_MODULE_SHARE_COMMAND } from './kernel/module-sharing'
 import { readKernelAsset } from './kernel/initialization'
 import type { DocumentPreparationRuntime } from './document-preparation-identity'
 import type { PreparedImportFormat, PreparedImportResult } from './import-file-worker'
@@ -27,7 +28,10 @@ function sketchByteSource(value: unknown): { size: number; read?: () => Promise<
   throw new Error('Sketch 库必须是未读取的文件或已校验的字节')
 }
 
-self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number }>) => {
+self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; command?: string }>) => {
+  // The host offers its committed module before the job. An unproven module is
+  // ignored and every kernel entry point below keeps the byte path.
+  if (event.data?.command === KERNEL_MODULE_SHARE_COMMAND) { offerKernelModuleShare(event.data); return }
   let importStage = 238 // initialize
   try {
     if (event.data.memoryBytes !== undefined) pinDocumentCapacity(event.data.memoryBytes, 'trusted-worker-bootstrap')

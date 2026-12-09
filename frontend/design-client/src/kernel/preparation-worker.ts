@@ -1,5 +1,6 @@
 import { pinDocumentCapacity } from '../document-capacity'
-import { initializeKernelModule } from './module'
+import { initializeKernelModule, offerKernelModuleShare } from './module'
+import { KERNEL_MODULE_SHARE_COMMAND } from './module-sharing'
 import { VectorEngine } from '../generated/design-kernel/design_kernel'
 import { renderCpuFrame } from './cpu-frame'
 import type { PreparationMethod } from './preparation-channel'
@@ -28,6 +29,9 @@ const snapshots = new PreparationSnapshots()
 const states = new PreparationStates()
 let attached = false
 self.onmessage = event => {
+  // The host may hand this realm the committed kernel module before the port
+  // bootstrap. An unproven module is ignored, preserving the fetch/compile path.
+  if (event.data?.command === KERNEL_MODULE_SHARE_COMMAND) { offerKernelModuleShare(event.data); return }
   if (attached || !(event.data.port instanceof MessagePort)) return
   if (event.data.memoryBytes !== undefined) pinDocumentCapacity(event.data.memoryBytes, 'trusted-worker-bootstrap')
   attached = true

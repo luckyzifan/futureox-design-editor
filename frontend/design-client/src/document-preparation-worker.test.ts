@@ -141,8 +141,8 @@ test('actual worker entry pins capacity before initialization and invokes the fu
   const pin = (bytes: number) => { expect(bytes).toBe(1024 * 1024); calls.push('pin') }
   const initialize = async () => { calls.push('initialize') }
   self.postMessage = (reply: unknown) => replies.push(reply)
-  new Function('assertDocumentJson', 'pinDocumentCapacity', 'consumeDocumentJsonSyntaxFailure', 'initializePicking', 'prepareDocumentJsonForEditing', 'documentPreparationBuild', 'documentPreparationRuntime', 'sameDocumentPreparationBuild', 'sameDocumentPreparationRuntime', 'self', js)(
-    () => calls.push('size'), pin, () => false, initialize, prepare, documentPreparationBuild, documentPreparationRuntime, sameDocumentPreparationBuild, sameDocumentPreparationRuntime, self)
+  new Function('assertDocumentJson', 'pinDocumentCapacity', 'consumeDocumentJsonSyntaxFailure', 'initializePicking', 'prepareDocumentJsonForEditing', 'documentPreparationBuild', 'documentPreparationRuntime', 'sameDocumentPreparationBuild', 'sameDocumentPreparationRuntime', 'self', 'offerKernelModuleShare', 'KERNEL_MODULE_SHARE_COMMAND', js)(
+    () => calls.push('size'), pin, () => false, initialize, prepare, documentPreparationBuild, documentPreparationRuntime, sameDocumentPreparationBuild, sameDocumentPreparationRuntime, self, () => false, 'kernel-module')
   // Canonicalization edge cases are delegated to the existing entry, not
   // reimplemented in the protocol. This mock proves the exact source survives.
   const raw = JSON.stringify(doc).replace('"schemaVersion":', '"opaque":[-0,1e999],"schemaVersion":')
@@ -163,9 +163,9 @@ test.each(['build', 'font', 'hash-unavailable', 'initialization'])('actual worke
   const prepare = vi.fn(), expected = documentPreparationRuntime()!
   const build = mode === 'build' ? () => ({ ...expected.build, sourceSha256: 'd'.repeat(64) }) : documentPreparationBuild
   const runtime = mode === 'hash-unavailable' ? () => undefined : mode === 'font' ? () => ({ ...expected, fontSha256: 'd'.repeat(64) }) : documentPreparationRuntime
-  new Function('assertDocumentJson', 'pinDocumentCapacity', 'consumeDocumentJsonSyntaxFailure', 'initializePicking', 'prepareDocumentJsonForEditing', 'documentPreparationBuild', 'documentPreparationRuntime', 'sameDocumentPreparationBuild', 'sameDocumentPreparationRuntime', 'self', js)(
+  new Function('assertDocumentJson', 'pinDocumentCapacity', 'consumeDocumentJsonSyntaxFailure', 'initializePicking', 'prepareDocumentJsonForEditing', 'documentPreparationBuild', 'documentPreparationRuntime', 'sameDocumentPreparationBuild', 'sameDocumentPreparationRuntime', 'self', 'offerKernelModuleShare', 'KERNEL_MODULE_SHARE_COMMAND', js)(
     () => {}, () => {}, () => false, async () => { if (mode === 'initialization') throw new Error('initialization failed') },
-    prepare, build, runtime, sameDocumentPreparationBuild, sameDocumentPreparationRuntime, self)
+    prepare, build, runtime, sameDocumentPreparationBuild, sameDocumentPreparationRuntime, self, () => false, 'kernel-module')
   await self.onmessage({ data: { protocol: 1, id: 'request', identity, source: JSON.stringify(blank()), memoryBytes: 1024 * 1024, runtime: expected } })
   expect(prepare).not.toHaveBeenCalled(); expect(replies).toHaveLength(1)
   expect(replies[0].error).toMatch(/身份|initialization/); expect(replies[0].sourceFailure).toBe(false)
