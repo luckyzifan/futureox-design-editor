@@ -52,7 +52,7 @@ test('picker does not retry or switch route on downstream failure',async()=>{
 
 test.each([true,false])('actual image action maps locked diagnostic cancellation=%s without retry',async cancelled=>{
  const {stripTypeScriptTypes}=await import('node:module')
- const source=app.slice(app.indexOf('  async function importImageFiles('),app.indexOf('  const switchLifetime =', app.indexOf('  async function importImageFiles(')))
+ const source=app.slice(app.indexOf('  async function importImageFiles('),app.indexOf('  async function placeVideoFiles(', app.indexOf('  async function importImageFiles(')))
  const executable=stripTypeScriptTypes(source)
  const trace={result:vi.fn(),finish:vi.fn(),actionId:1,actionOwner:2}
  const diagnostic={fail:vi.fn(()=>cancelled ? 1 : 4)}

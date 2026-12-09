@@ -16,8 +16,20 @@ test('home drop of images asks for a canvas and a single design still opens', ()
 })
 
 test('an open canvas imports images and still rejects several design files', () => {
-  expect(classifyEditorDrop(names('a.png', 'b.gif'), false)).toEqual({ kind: 'import-images', indexes: [0, 1] })
+  expect(classifyEditorDrop(names('a.png', 'b.gif'), false)).toEqual({ kind: 'import-layers', indexes: [0, 1] })
   expect(classifyEditorDrop(names('a.fd', 'b.pdf'), false)).toEqual({ kind: 'reject', reason: 'multiple-design' })
   expect(classifyEditorDrop(names('one.sketch'), false)).toEqual({ kind: 'open-design', index: 0 })
   expect(classifyEditorDrop(names('notes.txt'), false)).toEqual({ kind: 'ignore' })
+})
+
+test('an open canvas turns every dropped SVG into layers of the current document', () => {
+  expect(classifyEditorDrop(names('icon-a.svg'), false)).toEqual({ kind: 'import-layers', indexes: [0] })
+  expect(classifyEditorDrop(names('icon-a.svg', 'icon-b.svgz'), false)).toEqual({ kind: 'import-layers', indexes: [0, 1] })
+  expect(classifyEditorDrop(names('hero.png', 'icon.svg'), false)).toEqual({ kind: 'import-layers', indexes: [0, 1] })
+})
+
+test('home keeps opening one dropped SVG as a new design', () => {
+  expect(classifyEditorDrop(names('icon-a.svg'), true)).toEqual({ kind: 'open-design', index: 0 })
+  expect(classifyEditorDrop(names('icon-a.svg', 'icon-b.svg'), true)).toEqual({ kind: 'reject', reason: 'multiple-design' })
+  expect(classifyEditorDrop(names('icon.svg', 'photo.png'), true)).toEqual({ kind: 'open-design', index: 0 })
 })
