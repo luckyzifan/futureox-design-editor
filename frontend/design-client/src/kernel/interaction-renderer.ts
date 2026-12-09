@@ -694,6 +694,15 @@ export class InteractionRenderer {
       !resident.affine && !resident.tiles.length && this.settledViewportMatches(resident.plan.document, viewport.view)
   }
 
+  private waitForColdOverviewVectorPose(resident: ResidentInteraction) {
+    const viewport = this.viewport, id = resident.plan.ids[0]
+    return import.meta.env.VITE_DESIGN_COLD_FIRST_MOVED_CAPTURE !== '0' &&
+      this.props?.gestureKind === 'move' && this.profile === 'analytic' && this.backend === 'webgpu' &&
+      !!this.sharedClient && !!viewport && allowsReducedSampling(viewport.view.zoom) && resident.scale < 2 &&
+      !resident.tiles.length && resident.shortTravelBounds?.has(id) === true && !resident.fixedBounds?.has(id) &&
+      this.usesCanonicalOpticalRelease(resident) && this.settledViewportMatches(resident.plan.document, viewport.view)
+  }
+
   private usesCanonicalOpticalRelease(resident: ResidentInteraction) {
     if (import.meta.env.VITE_DESIGN_CANONICAL_OPTICAL_DAMAGE === '0' || this.profile !== 'analytic' ||
         resident.affine || resident.plan.ids.length !== 1 || !resident.foregroundExclusions?.length) return false
@@ -1204,7 +1213,9 @@ export class InteractionRenderer {
       r.active = true
       this.liveAuthored = props.document
       const candidate = this.latestPatch?.document === props.document ? this.candidateDocument() : undefined
-      if (!candidate && this.waitForColdInnerShadowPose(r)) return
+      // The exact canvas already has the authored pixels. Let the first valid
+      // pointer sample claim the native capture instead of drawing them again.
+      if (!candidate && (this.waitForColdInnerShadowPose(r) || this.waitForColdOverviewVectorPose(r))) return
       this.renderLive(candidate || props.document)
       return
     }
@@ -1429,7 +1440,9 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
                   this.props?.document === props.document && this.props.active &&
                   !this.endedDocument && !this.liveRunning && !this.livePending) this.renderLive(props.document)
             })
-          } else if (!this.waitForColdInnerShadowPose(this.resident)) this.renderLive(props.document)
+          } else if (!this.waitForColdInnerShadowPose(this.resident) && !this.waitForColdOverviewVectorPose(this.resident)) {
+            this.renderLive(props.document)
+          }
         } else { this.liveDeferred = true; this.scheduleIdleWarm() }
       } else { this.releaseClient() }
       props.onReady(); this.changed(); return
@@ -2185,8 +2198,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
               // the same packet on the exact canvas lattice.
               const firstMovedCapture = import.meta.env.VITE_DESIGN_COLD_FIRST_MOVED_CAPTURE !== '0' &&
                 nativeDensity && !!captureViewport && input.sequence > 0 && !resident.held &&
-                (coldInnerShadow || reduced && boundedAnalyticLeaf && !!viewport && this.usesCanonicalOpticalRelease(resident) &&
-                  this.settledViewportMatches(resident.plan.document, viewport.view))
+                (coldInnerShadow || boundedAnalyticLeaf && this.waitForColdOverviewVectorPose(resident))
               const options: KernelOptions = { pageId: resident.plan.pageId, width, height,
                 view:captureCamera,transparent:false,grid:false,...(bitmapViewport||exactInnerShadowGesture(resident)||boundedAnalyticLeaf?{checkerboard:false}:{}),
                 ...(captureViewport?{captureViewport}:{}),
