@@ -410,6 +410,10 @@ function watchGrant(handle) {
   }
   try {
     state.watcher = watch(target.path, { persistent: false }, () => { void publish() })
+    state.watcher.on('error', () => {
+      try { state.watcher?.close() } catch {}
+      state.watcher = undefined
+    })
   } catch { /* polling still notices a replaced inode */ }
   state.interval = setInterval(() => { void publish() }, 2000)
   state.interval.unref?.()
@@ -431,7 +435,13 @@ function watchExternalSource(kind, filePath) {
     if (window && !window.isDestroyed()) window.webContents.send('design-desktop:file-access', { sourceKind: kind, changed: true })
   }
   let watcher
-  try { watcher = watch(filePath, { persistent: false }, notify) } catch {}
+  try {
+    watcher = watch(filePath, { persistent: false }, notify)
+    watcher.on('error', () => {
+      try { watcher?.close() } catch {}
+      watcher = undefined
+    })
+  } catch {}
   const interval = setInterval(notify, 2000)
   interval.unref?.()
   watcher?.unref?.()
