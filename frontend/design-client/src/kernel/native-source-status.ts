@@ -22,7 +22,7 @@ export function nativeSourceBadgeText(status: NativeSourceBadgeStatus, flags: {
   }
   if (status.phase === 'limited') return '当前倍率为预览精度'
   if (status.phase === 'error') return '画板绘制未完成'
-  if (status.phase === 'loading') return '正在准备完整画板…'
+  if (status.phase === 'loading') return '正在准备画布…'
   if (status.phase === 'refining' && status.done === 0 && status.total > 0 && flags.holdingFrame) return '计算中'
   return `正在绘制 ${status.done} / ${status.total}`
 }

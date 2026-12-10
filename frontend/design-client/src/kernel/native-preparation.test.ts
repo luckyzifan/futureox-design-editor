@@ -1,8 +1,8 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { blank } from '../model'
 import { connectNativePreparation } from './native-preparation'
-import { PreparationChannel } from './preparation-channel'
-afterEach(() => { vi.unstubAllGlobals(); vi.resetModules() })
+import { PreparationChannel, type PreparationReply } from './preparation-channel'
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.resetModules() })
 test('a failed native transport is retired and an explicit render retry reloads the full document', async () => {
   let sequence = 0
   const native = { open: vi.fn(async () => String(++sequence)), close: vi.fn(async () => {}),
@@ -116,6 +116,107 @@ test('desktop serialization cannot reorder document revisions or wait for render
     WorkerStub.instance.onmessage?.({data:{id:last.id,backend:'cpu',milliseconds:0,stats:{nodes:0}}})
     await current
   }finally{client.dispose()}
+})
+test('cancellable jobs wake on the cancel message without a polling interval', async () => {
+  const pair = new MessageChannel()
+  const bridge = { open: async () => 'owned', close: vi.fn(async () => {}), cancel: vi.fn(async () => {}),
+    request: vi.fn(async (_session: string, request: { cancellationId?: number }) => {
+      await new Promise(resolve => setTimeout(resolve, 200))
+      return { id: request.cancellationId ?? 0, value: 'ok' }
+    }) }
+  const connection = connectNativePreparation(bridge, pair.port1)
+  const intervals = vi.spyOn(globalThis, 'setInterval')
+  try {
+    pair.port2.postMessage({ id: 1, lane: 'canvas', method: 'compile_gpu_packet', args: ['{}'], cancellable: true })
+    pair.port2.postMessage({ cancel: 1 })
+    await vi.waitFor(() => expect(bridge.cancel).toHaveBeenCalledWith('owned', 1))
+    // The whole 200ms wait ran without waking a 4ms poll timer: the cancel
+    // message itself is the wake-up, so it beat the still-pending reply.
+    expect(intervals.mock.calls.filter(([, delay]) => delay === 4)).toHaveLength(0)
+    // Non-cancellable jobs still ignore cancel messages.
+    pair.port2.postMessage({ id: 11, lane: 'canvas', method: 'serialize', args: ['{}'] })
+    pair.port2.postMessage({ cancel: 11 })
+    await vi.waitFor(() => expect(bridge.request).toHaveBeenCalledTimes(2))
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(bridge.cancel).toHaveBeenCalledTimes(1)
+  } finally { connection.close(); pair.port1.close(); pair.port2.close() }
+})
+test('cancellation before the native session opens still reaches the bridge exactly once', async () => {
+  const pair = new MessageChannel()
+  const boundaries: number[] = []
+  pair.port2.onmessage = event => { if (event.data?.progress) boundaries.push(event.data.progress.boundaryCode) }
+  let openSession: ((owner: string) => void) | undefined
+  const bridge = { open: () => new Promise<string>(resolve => { openSession = resolve }), close: vi.fn(async () => {}),
+    cancel: vi.fn(async () => {}), request: vi.fn(async () => ({ id: 9, value: 'ok' })) }
+  const connection = connectNativePreparation(bridge, pair.port1)
+  try {
+    pair.port2.postMessage({ id: 9, lane: 'canvas', method: 'compile_gpu_packet', args: ['{}'], cancellable: true,
+      diagnostics: { originChannelId: 1, requestId: 2 } })
+    pair.port2.postMessage({ cancel: 9 })
+    // Boundary 1 proves the job message arrived and the handler is parked on
+    // the still-unresolved session, so the cancel below lands before opening.
+    await vi.waitFor(() => expect(boundaries).toContain(1))
+    expect(bridge.request).not.toHaveBeenCalled()
+    expect(openSession).toBeTypeOf('function')
+    openSession?.('owned')
+    await vi.waitFor(() => expect(bridge.cancel).toHaveBeenCalledWith('owned', 9))
+    expect(bridge.cancel).toHaveBeenCalledTimes(1)
+    // The host drops cancels for jobs it has not registered yet, so the cancel
+    // must trail the request even when it arrives while the session is opening.
+    expect(bridge.request.mock.invocationCallOrder[0]).toBeLessThan(bridge.cancel.mock.invocationCallOrder[0])
+  } finally { connection.close(); pair.port1.close(); pair.port2.close() }
+})
+test('shared-flag cancellation keeps one 4ms poll, cancels before the reply, and retires the interval', async () => {
+  const pair = new MessageChannel()
+  const replies: { id?: number }[] = []
+  pair.port2.onmessage = event => replies.push(event.data)
+  let release!: () => void
+  const bridge = { open: async () => 'owned', close: vi.fn(async () => {}), cancel: vi.fn(async () => {}),
+    request: vi.fn((_session: string, request: { cancellationId?: number }) => request.cancellationId === 7
+      ? new Promise<{ id: number; value: string }>(resolve => { release = () => resolve({ id: 7, value: 'ok' }) })
+      : Promise.resolve({ id: request.cancellationId ?? 0, value: 'ok' })) }
+  const connection = connectNativePreparation(bridge, pair.port1)
+  const intervals = vi.spyOn(globalThis, 'setInterval'), cleared = vi.spyOn(globalThis, 'clearInterval')
+  try {
+    const flag = new SharedArrayBuffer(4)
+    pair.port2.postMessage({ id: 7, lane: 'canvas', method: 'compile_gpu_packet', args: ['{}'], cancellable: true, cancellation: flag })
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    const poll = intervals.mock.calls.findIndex(([, delay]) => delay === 4)
+    expect(poll).toBeGreaterThanOrEqual(0)
+    expect(intervals.mock.calls.filter(([, delay]) => delay === 4)).toHaveLength(1)
+    Atomics.store(new Int32Array(flag), 0, 1)
+    await vi.waitFor(() => expect(bridge.cancel).toHaveBeenCalledWith('owned', 7))
+    // The poll woke for the flag while the request is still unresolved: the
+    // cancel keeps beating the reply, preserving the transport fence.
+    expect(bridge.request.mock.invocationCallOrder[0]).toBeLessThan(bridge.cancel.mock.invocationCallOrder[0])
+    release()
+    await vi.waitFor(() => expect(replies.some(reply => reply.id === 7)).toBe(true))
+    expect(cleared).toHaveBeenCalledWith(intervals.mock.results[poll]?.value)
+  } finally { connection.close(); pair.port1.close(); pair.port2.close() }
+})
+test('closing the native transport retires pending cancellable jobs without late cancels or replies', async () => {
+  const pair = new MessageChannel()
+  const replies: { id?: number }[] = []
+  pair.port2.onmessage = event => replies.push(event.data)
+  let release: ((reply: PreparationReply) => void) | undefined
+  const bridge = { open: async () => 'owned', close: vi.fn(async () => {}), cancel: vi.fn(async () => {}),
+    request: vi.fn((_session: string, _request: unknown) => new Promise<PreparationReply>(resolve => { release = resolve })) }
+  const connection = connectNativePreparation(bridge, pair.port1)
+  const cleared = vi.spyOn(globalThis, 'clearInterval')
+  try {
+    const flag = new SharedArrayBuffer(4)
+    pair.port2.postMessage({ id: 3, lane: 'canvas', method: 'compile_gpu_packet', args: ['{}'], cancellable: true, cancellation: flag })
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    connection.close()
+    Atomics.store(new Int32Array(flag), 0, 1)
+    pair.port2.postMessage({ cancel: 3 })
+    release?.({ id: 3, value: 'ok' })
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(bridge.cancel).not.toHaveBeenCalled()
+    expect(replies.some(reply => reply.id === 3)).toBe(false)
+    expect(cleared).toHaveBeenCalled()
+    await vi.waitFor(() => expect(bridge.close).toHaveBeenCalledWith('owned'))
+  } finally { pair.port1.close(); pair.port2.close() }
 })
 test('unsupported read-only capability negotiation is nonfatal and cached; mutation uncertainty still retires', async () => {
   const pair = new MessageChannel(), channel = new PreparationChannel(pair.port2), failure = vi.fn()

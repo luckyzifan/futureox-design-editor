@@ -36,6 +36,7 @@ export function ViewControls({
   const topFrameKey = shortcutLabel('zoom-top-level-frame', { ...shortcut, uiMode })
   const layoutGuidesKey = shortcutLabel('toggle-layout-guides', shortcut)
   const pixelGridKey = shortcutLabel('toggle-pixel-grid', shortcut)
+  const pixelPreviewKey = shortcutLabel('toggle-pixel-preview', shortcut)
   const pixelSnapKey = shortcutLabel('toggle-pixel-snapping', shortcut)
   const shortcutReferenceKey = shortcutLabel('open-shortcut-reference', shortcut)
   const liveZoom = useSyncExternalStore(editor.subscribeCamera, () => editor.effectiveView().zoom, () => editor.state.view.zoom)
@@ -58,6 +59,27 @@ export function ViewControls({
     document.addEventListener('pointerdown', dismiss, true); window.addEventListener('blur', blur)
     return () => { document.removeEventListener('pointerdown', dismiss, true); window.removeEventListener('blur', blur) }
   }, [])
+  useEffect(() => {
+    const root = menu.current
+    if (!root) return
+    const fit = (event?: Event) => {
+      if (event && event.target !== root) return
+      const body = root.querySelector<HTMLElement>('.view-menu-body')
+      if (!body) return
+      if (!root.open || sketch || !root.closest('.properties-zoom')) {
+        body.style.maxHeight = ''
+        return
+      }
+      const top = body.getBoundingClientRect().top
+      body.style.maxHeight = `${Math.max(180, Math.floor(window.innerHeight - top - 8))}px`
+    }
+    root.addEventListener('toggle', fit)
+    window.addEventListener('resize', fit)
+    return () => {
+      root.removeEventListener('toggle', fit)
+      window.removeEventListener('resize', fit)
+    }
+  }, [sketch])
   useLayoutEffect(() => {
     const panel = pixelList.current, trigger = pixelTrigger.current
     const body = menu.current?.querySelector('.view-menu-body')
@@ -92,10 +114,12 @@ export function ViewControls({
       </button>
     })}
   </div>
+  const fitAllKey = shortcutLabel('zoom-fit', shortcut)
+  const fitSelectionKey = shortcutLabel('zoom-selection', shortcut)
   const fitButtons = <>
-    <button type="button" onClick={() => { fit(); closeMenu() }}>{text.fitAll}　{shortcutLabel('zoom-fit', shortcut)}</button>
+    <button type="button" onClick={() => { fit(); closeMenu() }}>{text.fitAll}{fitAllKey && <kbd>{fitAllKey}</kbd>}</button>
     {(sketch || !!s.selection.length) && <button type="button" onClick={() => { fit(true); closeMenu() }}>
-      {text.fitSelection}　{shortcutLabel('zoom-selection', shortcut)}
+      {text.fitSelection}{fitSelectionKey && <kbd>{fitSelectionKey}</kbd>}
     </button>}
   </>
   return (
@@ -147,11 +171,11 @@ export function ViewControls({
           {sketch && <button type="button" disabled={!s.selection.length} onClick={() => {
             void dispatchEditorCommand(editor, 'zoom-top-level-frame')
             closeMenu()
-          }}>{label('缩放到顶层画框', 'Zoom to fit top-level frame')}{topFrameKey && `　${topFrameKey}`}</button>}
+          }}>{label('缩放到顶层画框', 'Zoom to fit top-level frame')}{topFrameKey && <kbd>{topFrameKey}</kbd>}</button>}
           {sketch && <button type="button" disabled={!s.selection.length} onClick={() => {
             void dispatchEditorCommand(editor, 'center-selection')
             if (menu.current) menu.current.open = false
-          }}>{label('中心选择', 'Center selection')}{centerKey && `　${centerKey}`}</button>}
+          }}>{label('中心选择', 'Center selection')}{centerKey && <kbd>{centerKey}</kbd>}</button>}
           {sketch && <>
             <label><input type="checkbox" checked={s.grid}
               onChange={e => editor.set({ grid: e.target.checked })} />{label('显示网格', 'Show grid')}</label>
@@ -160,14 +184,14 @@ export function ViewControls({
               document.querySelector<HTMLButtonElement>('.app-settings-button')?.click()
             }}>{label('网格设置…', 'Grid settings…')}</button>
             <label><input type="checkbox" checked={s.showAuthoredLayout !== false}
-              onChange={e => editor.set({ showAuthoredLayout: e.target.checked })} />{label('显示布局', 'Show layout guides')}{profile === 'sketch-like' && shortcut.platform === 'mac' ? '　⌃ L' : ''}</label>
+              onChange={e => editor.set({ showAuthoredLayout: e.target.checked })} />{label('显示布局', 'Show layout guides')}{profile === 'sketch-like' && shortcut.platform === 'mac' && <kbd>⌃ L</kbd>}</label>
             {([['sketchOutlines','显示图层选框','Show Layer Selection'],
               ['sketchHighlights','显示图层高亮','Show Layer Highlight'],
               ['sketchGuides','显示所有参考线','Show All Guides']] as const).map(([setting,zh,en]) =>
               <label key={setting}><input type="checkbox" checked={preferences[setting]}
                 onChange={event => interfacePreference.set({ [setting]: event.target.checked })}/>{label(zh,en)}</label>)}
             <label><input type="checkbox" checked={!!s.showOverview}
-              onChange={e => editor.set({ showOverview: e.target.checked })} />{label('显示迷你地图', 'Show minimap')}{profile === 'sketch-like' && shortcut.platform === 'mac' ? '　⌃ M' : ''}</label>
+              onChange={e => editor.set({ showOverview: e.target.checked })} />{label('显示迷你地图', 'Show minimap')}{profile === 'sketch-like' && shortcut.platform === 'mac' && <kbd>⌃ M</kbd>}</label>
             <button type="button" disabled={!s.selection.length || s.doc.nodes[s.selection[0]]?.kind !== 'frame'}
               onClick={() => {
                 if (menu.current) menu.current.open = false
@@ -183,7 +207,7 @@ export function ViewControls({
             onChange={e => editor.setScrollWheelZoom(e.target.checked)}/>{text.wheelZoom}</label>
           <small>{text.viewNavigationHelp}</small>
           {sketch ? <label>
-            {text.pixelPreview}
+            {text.pixelPreview}{pixelPreviewKey && <kbd>{pixelPreviewKey}</kbd>}
             <select
               aria-label={text.pixelPreview}
               value={s.pixelPreview}
@@ -254,7 +278,7 @@ export function ViewControls({
           </label>}
           {!sketch && <label><input type="checkbox" checked={s.showAuthoredLayout !== false}
             onChange={event => editor.set({ showAuthoredLayout: event.target.checked })} />
-            {label('布局参考线', 'Layout guides')}{layoutGuidesKey ? `　${layoutGuidesKey}` : ''}
+            {label('布局参考线', 'Layout guides')}{layoutGuidesKey && <kbd>{layoutGuidesKey}</kbd>}
           </label>}
           <label>
             <input
@@ -264,7 +288,7 @@ export function ViewControls({
             />
             {text.snap}
           </label>
-          <label><input type="checkbox" checked={!!s.rulers} onChange={e=>editor.set({rulers:e.target.checked})}/>{text.rulers}　⇧R</label>
+          <label><input type="checkbox" checked={!!s.rulers} onChange={e=>editor.set({rulers:e.target.checked})}/>{text.rulers}<kbd>⇧R</kbd></label>
           {!sketch && outlineAvailable && <details className="view-outline-options">
             <summary>{label('轮廓', 'Outlines')}</summary>
             <label><input type="checkbox" checked={!!s.outlines} disabled={editor.interactionActive}

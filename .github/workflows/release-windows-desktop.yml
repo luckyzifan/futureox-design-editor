@@ -42,6 +42,13 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
+      - name: Install Bun for the repository build
+        shell: pwsh
+        run: |
+          npm install --global bun@1.4.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          bun --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Install the repository Rust toolchain and WASM support
         shell: pwsh
         run: |
@@ -117,9 +124,10 @@ jobs:
           node frontend/design-desktop/scripts/windows-update-feed.mjs --zip=$zip --out-dir=$out --version=$version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $package = Get-ChildItem frontend/design-desktop/release/ci -Directory | Where-Object Name -like '*-win32-x64' | Select-Object -First 1
-          node frontend/design-desktop/scripts/windows-installer.mjs --package-dir=$($package.FullName) --out-dir=(Join-Path $out installer)
+          $installerDir = Join-Path $out installer
+          node frontend/design-desktop/scripts/windows-installer.mjs "--package-dir=$($package.FullName)" "--out-dir=$installerDir"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $installer = Get-Content -Raw (Join-Path $out installer/installer-report.json) | ConvertFrom-Json
+          $installer = Get-Content -Raw (Join-Path $installerDir installer-report.json) | ConvertFrom-Json
           if ($installer.status -ne 'compiled') { throw "The installer was not compiled: $($installer.status)" }
           @('| Installer | Value |','| --- | --- |',
             "| Installer | ``$($installer.installer)`` |",

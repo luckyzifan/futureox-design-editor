@@ -1,5 +1,5 @@
 import { pinDocumentCapacity } from '../document-capacity'
-import { initializeKernelModule } from './module'
+import { initializeKernelModule, isCompiledWasmModule } from './module'
 import { VectorEngine } from '../generated/design-kernel/design_kernel'
 import { renderCpuFrame } from './cpu-frame'
 import type { PreparationMethod } from './preparation-channel'
@@ -10,9 +10,10 @@ import { PreparationStates } from './preparation-state'
 
 const allowed = new Set<PreparationMethod>(preparationProtocol.methods.flatMap(method => method.browser ? [method.name] : []))
 let initialized: Promise<Uint8Array> | undefined
+let sharedWasmModule: WebAssembly.Module | undefined
 const engines = new Map<string, VectorEngine>()
 function resources() {
-  initialized ??= loadKernelResources(() => initializeKernelModule())
+  initialized ??= loadKernelResources(() => initializeKernelModule(sharedWasmModule))
   return initialized
 }
 async function engine(lane: string) {
@@ -30,6 +31,7 @@ let attached = false
 self.onmessage = event => {
   if (attached || !(event.data.port instanceof MessagePort)) return
   if (event.data.memoryBytes !== undefined) pinDocumentCapacity(event.data.memoryBytes, 'trusted-worker-bootstrap')
+  if (isCompiledWasmModule(event.data.wasmModule)) sharedWasmModule = event.data.wasmModule as WebAssembly.Module
   attached = true
   const port = event.data.port as MessagePort
   let queue = Promise.resolve()
@@ -115,7 +117,7 @@ self.onmessage = event => {
           const flag = new Int32Array(cancellation)
           value = kernel.compile_gpu_packet_cancellable(args[0] as string, () => Atomics.load(flag, 0) !== 0)
         }
-        else if(method==='load_source_snapshot'||method==='source_hit'||method==='host_fonts_v1')throw Error('NATIVE_SOURCE_UNSUPPORTED')
+        else if(method==='load_source_snapshot'||method==='source_hit'||method==='host_fonts_v1'||method==='host_platform_fonts_v1')throw Error('NATIVE_SOURCE_UNSUPPORTED')
         else value = (kernel[method] as (...args: any[]) => unknown).apply(kernel, method === 'apply_document_patch_with_damage' ? args.slice(0, 1) : args)
         progress(3)
         commitSnapshot?.()

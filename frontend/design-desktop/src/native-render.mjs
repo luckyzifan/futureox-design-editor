@@ -4,8 +4,11 @@
 // — the desktop main process is plain ESM and cannot import the TS modules.
 // JSON lines remain the default. CORE_NATIVE_RENDER_PROTOCOL=frb1 explicitly
 // selects versioned binary replies; legacy TypeScript bridge clients stay JSON.
+// CORE_FRAME_TRANSPORT=shm (opt-in, experimental, frb1 only) moves frame pixels
+// out of stdout into a host-owned slot file; see native-render-shm.mjs.
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { NativeRenderFrame } from './native-render-frame.mjs'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
@@ -17,6 +20,10 @@ import { DEFAULT_NATIVE_RENDER_TIMEOUT_MS } from './gpu-preference.mjs'
 
 export const NATIVE_RENDER_MAX_PENDING = 8
 export const NATIVE_RENDER_MAX_PENDING_BYTES = 96 * 1024 * 1024
+export const NATIVE_RENDER_MAX_COMPILE_TIMEOUT_MS = 1_800_000
+const NATIVE_PROGRESS_TOKEN = 'FUTUREOX_NATIVE_PROGRESS '
+
+let warnedFrameTransport = false
 
 export function nativeRenderPaths(resourcesRoot) {
   return {
@@ -26,12 +33,28 @@ export function nativeRenderPaths(resourcesRoot) {
 }
 
 export class NativeRenderProcess {
-  constructor(binaryPath, fontPath, backend, { timeoutMs = DEFAULT_NATIVE_RENDER_TIMEOUT_MS, spawnProcess = spawn, protocol = 'json', platform = process.platform, killTree = killProcessTree } = {}) {
+  constructor(binaryPath, fontPath, backend, { timeoutMs = DEFAULT_NATIVE_RENDER_TIMEOUT_MS, maxTimeoutMs, spawnProcess = spawn, protocol = 'json', platform = process.platform, killTree = killProcessTree, frameTransport = process.env.CORE_FRAME_TRANSPORT, gpuPreference, gpuWorkingBudgetMiB, pipelineCacheDir } = {}) {
     if (protocol !== 'json' && protocol !== 'frb1') throw new Error('Unknown native render protocol')
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('Invalid native render request timeout')
+    if (maxTimeoutMs !== undefined && (!Number.isSafeInteger(maxTimeoutMs) || maxTimeoutMs < timeoutMs))
+      throw new Error('Invalid native render max timeout')
     this.protocol = protocol
+    // Host-owned policy: the slot exists only for the correlated frb1 protocol.
+    // Any other value, and the json protocol, keep the unchanged stdout path.
+    this.frameShm = frameTransport === 'shm' && protocol === 'frb1'
+    // Import the file I/O and its parser only for an opted-in session.
+    this.slotTransport = this.frameShm ? createRequire(import.meta.url)('./native-render-shm.mjs') : undefined
+    if (frameTransport === 'shm' && !this.frameShm && !warnedFrameTransport) {
+      warnedFrameTransport = true
+      console.warn('原生渲染桥:CORE_FRAME_TRANSPORT=shm 需要 CORE_NATIVE_RENDER_PROTOCOL=frb1,已忽略')
+    }
+    this.shm = undefined
+    this.slotRead = undefined
     this.platform = platform
     this.killTree = killTree
+    this.gpuPreference = gpuPreference
+    this.gpuWorkingBudgetMiB = gpuWorkingBudgetMiB
+    this.pipelineCacheDir = pipelineCacheDir
     this.sessionId = randomUUID()
     this.nextId = 1
     this.binaryFrame = undefined
@@ -41,6 +64,11 @@ export class NativeRenderProcess {
     this.proc = undefined
     this.spawn = spawnProcess
     this.timeoutMs = timeoutMs
+    // When the sidecar emits bounded shader-compile progress heartbeats, the
+    // idle timer resets so cold DX12/FXC compilation is not killed mid-compile,
+    // while total wall time remains capped at maxTimeoutMs.
+    this.maxTimeoutMs = maxTimeoutMs ?? Math.min(timeoutMs * (platform === 'win32' ? 4 : 2), NATIVE_RENDER_MAX_COMPILE_TIMEOUT_MS)
+    this.stderrCarry = ''
     this.parts = []
     this.bufferBytes = 0
     this.pending = undefined
@@ -58,25 +86,50 @@ export class NativeRenderProcess {
     const args = ['--serve', '--backend', this.backend]
     if (this.protocol === 'frb1') args.push('--serve-protocol', 'frb1')
     if (this.fontPath) args.push('--font', this.fontPath)
+    // The slot is host-owned: created and preallocated here, removed on stop.
+    // The renderer only opens an existing, correctly sized file.
+    if (this.slotTransport) {
+      this.shm = this.slotTransport.createFrameSlot()
+      args.push('--frame-shm', this.shm.path)
+    }
     const fontFallbacks = platformFontFallbackSpec({ platform: this.platform })
+    const hostPolicyEnv = {
+      ...(this.gpuPreference ? { CORE_GPU_PREFERENCE: this.gpuPreference } : {}),
+      ...(this.gpuWorkingBudgetMiB !== undefined ? { CORE_GPU_WORKING_BUDGET_MIB: String(this.gpuWorkingBudgetMiB) } : {}),
+      ...(this.pipelineCacheDir ? { FUTUREOX_PIPELINE_CACHE_DIR: this.pipelineCacheDir } : {}),
+    }
+    const hasHostPolicyEnv = Object.keys(hostPolicyEnv).length > 0
     // The renderer expands component documents under the same trusted startup
     // budget as the backend/preparation children. Without this, a Windows host
     // has no runtime reading and the kernel falls back to 512 MiB.
-    this.proc = this.spawn(this.binaryPath, args, {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      ...(this.platform === 'win32' ? {
-        windowsHide: true,
-        env: {
-          ...documentChildEnvironment(process.env),
-          ...(fontFallbacks ? { FUTUREOX_FONT_FALLBACKS: fontFallbacks } : {}),
-        },
-      } : {}),
-    })
+    try {
+      this.proc = this.spawn(this.binaryPath, args, {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        ...(this.platform === 'win32' ? {
+          windowsHide: true,
+          env: {
+            ...documentChildEnvironment(process.env),
+            ...(fontFallbacks ? { FUTUREOX_FONT_FALLBACKS: fontFallbacks } : {}),
+            ...hostPolicyEnv,
+          },
+        } : hasHostPolicyEnv ? {
+          env: {
+            ...process.env,
+            ...hostPolicyEnv,
+          },
+        } : {}),
+      })
+    } catch (error) {
+      void this.releaseFrameSlot()
+      throw error
+    }
     const fail = error => { void this.stop(error) }
     this.proc.stdout.on('data', chunk => this.consume(chunk))
     this.proc.stdout.on('error', fail)
-    // A full stderr pipe must never stall rendering. Do not expose document diagnostics.
-    this.proc.stderr.on('data', () => {})
+    // Drain stderr without buffering arbitrary diagnostics; only recognize the
+    // content-free compile progress heartbeat so active shader compilation
+    // resets the idle timeout instead of killing the sidecar mid-compile.
+    this.proc.stderr.on('data', chunk => this.consumeStderr(chunk))
     this.proc.stderr.on('error', fail)
     this.proc.stdin.on('error', fail)
     this.proc.stdin.on('drain', () => { this.writeBlocked = false; this.flush() })
@@ -90,12 +143,30 @@ export class NativeRenderProcess {
     if (this.protocol === 'frb1') {
       try {
         if (!this.pending) throw new Error('Unsolicited native render response')
-        this.binaryFrame ||= new NativeRenderFrame()
-        if (this.binaryFrame.append(chunk)) {
-          const message = this.binaryFrame.decode({ session: this.sessionId, id: this.pending.id, kind: this.pending.kind })
-          this.binaryFrame = undefined
-          this.dispatch(message)
+        const transport = this.slotTransport
+        // The bridge keeps one request pending, including the active slot read.
+        if (transport && this.slotRead) throw new Error('Overlapping native render response')
+        this.binaryFrame ||= transport ? new transport.NativeRenderShmFrame() : new NativeRenderFrame()
+        if (!this.binaryFrame.append(chunk)) return
+        const frame = this.binaryFrame
+        this.binaryFrame = undefined
+        const identity = { session: this.sessionId, id: this.pending.id, kind: this.pending.kind }
+        if (!transport) {
+          this.dispatch(frame.decode(identity))
+          return
         }
+        const { reply, pixels } = frame.decode(identity)
+        if (!pixels) { this.dispatch(reply); return }
+        const reading = this.readFrameSlot(pixels)
+        this.slotRead = reading
+        void reading.then(rgba => {
+          this.slotRead = undefined
+          if (this.closed) return
+          try {
+            reply.rgba = rgba
+            this.dispatch(reply)
+          } catch (error) { void this.stop(error) }
+        }, error => { this.slotRead = undefined; void this.stop(error) })
       } catch (error) { void this.stop(error) }
       return
     }
@@ -118,8 +189,34 @@ export class NativeRenderProcess {
     }
   }
 
+  consumeStderr(chunk) {
+    if (this.closed || !this.pending) return
+    const text = this.stderrCarry + chunk.toString('utf8')
+    const lines = text.split(/\r?\n/)
+    this.stderrCarry = (lines.pop() || '').slice(-128)
+    for (const line of lines) {
+      if (line.trimStart().startsWith(NATIVE_PROGRESS_TOKEN)) {
+        this.noteProgress()
+        break
+      }
+    }
+  }
+
+  noteProgress() {
+    const pending = this.pending
+    if (this.closed || !pending) return
+    const remainingTotal = pending.hardDeadline - Date.now()
+    if (remainingTotal <= 0) return
+    clearTimeout(pending.timer)
+    pending.timer = setTimeout(
+      () => { void this.stop(new Error('Native render timed out')) },
+      Math.min(this.timeoutMs, remainingTotal),
+    )
+  }
+
   settle(request, error, value) {
     clearTimeout(request.timer)
+    clearTimeout(request.hardTimer)
     this.pendingBytes -= request.bytes
     if (error) request.reject(error)
     else request.resolve(value)
@@ -157,9 +254,11 @@ export class NativeRenderProcess {
     if (bytes - 1 > MAX_FRAME_BYTES || this.pendingBytes + bytes > NATIVE_RENDER_MAX_PENDING_BYTES)
       return Promise.reject(new Error('Native render request byte budget exceeded'))
     return new Promise((resolve, reject) => {
+      const hardDeadline = Date.now() + this.maxTimeoutMs
       const timer = setTimeout(() => { void this.stop(new Error('Native render timed out')) }, this.timeoutMs)
+      const hardTimer = setTimeout(() => { void this.stop(new Error('Native render timed out')) }, this.maxTimeoutMs)
       this.pendingBytes += bytes
-      this.queue.push({ resolve, reject, kind, frame, bytes, timer, id })
+      this.queue.push({ resolve, reject, kind, frame, bytes, timer, hardTimer, hardDeadline, id })
       this.flush()
     })
   }
@@ -184,6 +283,21 @@ export class NativeRenderProcess {
     return msg.stats || {}
   }
 
+  readFrameSlot(bytes) {
+    if (!this.shm) return Promise.reject(new Error('Native render frame slot is unavailable'))
+    return this.slotTransport.readFrameSlot(this.shm, bytes, () => !this.closed)
+  }
+
+  async releaseFrameSlot() {
+    const slot = this.shm
+    this.shm = undefined
+    if (!slot) return
+    // Stop rejects the frame first. A queued filesystem read still owns the
+    // descriptor until its callback has run.
+    if (this.slotRead) await this.slotRead.catch(() => {})
+    await this.slotTransport.releaseFrameSlot(slot)
+  }
+
   stop(error = new Error('Bridge stopped')) {
     if (this.stopping) return this.stopping
     this.closed = true
@@ -194,7 +308,13 @@ export class NativeRenderProcess {
     this.pending = undefined
     for (const request of this.queue) this.settle(request, error)
     this.queue = []
-    if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
+    // The slot waits for the child: Windows refuses to delete an open file and
+    // the renderer may still be inside its last flush.
+    const release = () => this.releaseFrameSlot()
+    if (!child || child.exitCode !== null || child.signalCode !== null) {
+      this.stopping = release()
+      return this.stopping
+    }
     this.stopping = new Promise(resolve => {
       const useTreeKill = this.platform === 'win32' && Number.isInteger(child.pid) && child.pid > 0
       const force = setTimeout(() => child.kill('SIGKILL'), useTreeKill ? 5000 : 2000)
@@ -207,7 +327,7 @@ export class NativeRenderProcess {
       } else {
         child.kill('SIGTERM')
       }
-    })
+    }).then(release)
     return this.stopping
   }
 }
@@ -218,7 +338,7 @@ export class NativeRenderProcess {
  * process.resourcesPath when packaged). A missing binary is not fatal: the
  * handlers report { ok: false } and the renderer keeps its WASM worker path.
  */
-export function registerNativeRender(ipcMain, { resourcesRoot, cpuOnly = false, timeoutMs, assertSender }) {
+export function registerNativeRender(ipcMain, { resourcesRoot, cpuOnly = false, timeoutMs, gpuPreference, gpuWorkingBudgetMiB, pipelineCacheDir, assertSender }) {
   const { binary, font } = nativeRenderPaths(resourcesRoot)
   const binaryPath = existsSync(binary) ? binary : undefined
   if (!binaryPath) console.warn(`原生渲染桥:design-render 未安装于 ${binary},native-render:* 调用将返回错误`)
@@ -259,7 +379,11 @@ export function registerNativeRender(ipcMain, { resourcesRoot, cpuOnly = false, 
     if (!binaryPath) throw new Error(`design-render binary not installed at ${binary}`)
     if (!bridge) bridge = new NativeRenderProcess(binaryPath, fontPath, backend, {
       protocol: process.env.CORE_NATIVE_RENDER_PROTOCOL ?? 'json',
+      frameTransport: process.env.CORE_FRAME_TRANSPORT,
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      ...(gpuPreference === undefined ? {} : { gpuPreference }),
+      ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),
+      ...(pipelineCacheDir === undefined ? {} : { pipelineCacheDir }),
     })
     return bridge
   }

@@ -407,11 +407,42 @@ where
     })
 }
 
+#[cfg(test)]
+static FORCED_LINK_FAILURE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Stands in for volumes (exFAT, FAT32, SMB shares) that cannot create links.
+#[cfg(test)]
+pub(crate) fn force_hard_link_failure_for_test(path: &Path, enabled: bool) {
+    let mut paths = FORCED_LINK_FAILURE.lock().expect("forced link set");
+    if enabled {
+        if !paths.iter().any(|forced| forced == path) {
+            paths.push(path.to_path_buf());
+        }
+    } else {
+        paths.retain(|forced| forced != path);
+    }
+}
+
+fn link_temporary(temporary: &Path, path: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if FORCED_LINK_FAILURE
+        .lock()
+        .ok()
+        .is_some_and(|paths| paths.iter().any(|forced| forced == path))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "hard links are unavailable on this volume",
+        ));
+    }
+    fs::hard_link(temporary, path)
+}
+
 /// Publish a fully-written temporary file at a destination that must not
 /// already exist. Windows can fall back to a same-directory move without
 /// replace or copy permissions when a hard link is unavailable.
 pub(crate) fn publish_new_file(temporary: &Path, path: &Path) -> io::Result<()> {
-    match fs::hard_link(temporary, path) {
+    match link_temporary(temporary, path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
         Err(_error) => {
@@ -452,7 +483,6 @@ fn move_new_windows(from: &Path, to: &Path) -> io::Result<()> {
 /// Windows resolves paths longer than `MAX_PATH` only through extended-length
 /// prefixes (`\\?\` for drive paths and `\\?\UNC\` for network shares).
 /// Relative, drive-relative, and already-verbatim paths are returned unchanged.
-#[cfg(any(windows, test))]
 pub(crate) fn normalize_long_path(path: &Path) -> PathBuf {
     #[cfg(not(windows))]
     {
@@ -724,6 +754,34 @@ mod tests {
             io::ErrorKind::AlreadyExists
         );
         assert_eq!(fs::read(&destination).unwrap(), b"payload");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn publish_new_file_falls_back_when_the_volume_cannot_link() {
+        let root = std::env::temp_dir().join(format!("forma-publish-link-test-{}", crate::unique_id()));
+        fs::create_dir(&root).unwrap();
+        let temp = root.join("temp");
+        let destination = root.join("destination.fd");
+        fs::write(&temp, b"payload").unwrap();
+        force_hard_link_failure_for_test(&destination, true);
+        let published = publish_new_file(&temp, &destination);
+        #[cfg(windows)]
+        {
+            published.unwrap();
+            assert_eq!(fs::read(&destination).unwrap(), b"payload");
+            let second = root.join("second");
+            fs::write(&second, b"other").unwrap();
+            assert!(publish_new_file(&second, &destination).is_err());
+            assert_eq!(fs::read(&destination).unwrap(), b"payload");
+            assert_eq!(fs::read(&second).unwrap(), b"other");
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(published.is_err());
+            assert!(!destination.exists());
+        }
+        force_hard_link_failure_for_test(&destination, false);
         fs::remove_dir_all(root).unwrap();
     }
 

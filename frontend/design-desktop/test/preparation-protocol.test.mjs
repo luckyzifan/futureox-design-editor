@@ -24,6 +24,7 @@ const expected = [
   ['interaction_pose_damage', 'all', true, 'renderer'],
   ['host_fonts_v1', 'native', false, 'renderer'],
   ['reset_interaction_document', 'all', true, 'renderer'],
+  ['host_platform_fonts_v1', 'native', false, 'renderer'],
 ]
 
 test('the shared preparation protocol is the host and browser allowlist', () => {

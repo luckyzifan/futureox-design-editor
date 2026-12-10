@@ -1,0 +1,340 @@
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import type { Editor, Tool } from './engine'
+import { editablePointNetwork } from './editable-network'
+import { add, matrixString, sub } from './geometry'
+import type { DesignNode, Matrix, Point } from './model'
+import { commitPendingEdits } from './pending-edits'
+import { rotateCopiesTargetIsCurrent } from './sketch-rotate-copies'
+import {
+  computeRotateCopyPreviewOutlines,
+  findPaintBucketHoverFace,
+  findScissorsHoverSegment,
+  getRotateCopiesPreview,
+  isVectorBranchArmed,
+  isVectorEditableNode,
+  setVectorBranchArmed,
+  subscribeRotateCopiesPreview,
+  subscribeVectorBranch,
+  updateRotateCopiesCenter,
+  vectorNetworkStats,
+  type PaintBucketHover,
+  type RotateCopiesPreviewState,
+  type ScissorsHoverHit,
+} from './vector-editing-depth'
+
+export function useRotateCopiesPreview(editor: Editor): RotateCopiesPreviewState | null {
+  const [preview, setPreview] = useState<RotateCopiesPreviewState | null>(() => getRotateCopiesPreview(editor))
+  useEffect(() => {
+    setPreview(getRotateCopiesPreview(editor))
+    return subscribeRotateCopiesPreview(editor, () => setPreview(getRotateCopiesPreview(editor)))
+  }, [editor])
+  return preview
+}
+
+export function useVectorBranchArmed(editor: Editor): boolean {
+  const [armed, setArmed] = useState(() => isVectorBranchArmed(editor))
+  useEffect(() => {
+    setArmed(isVectorBranchArmed(editor))
+    return subscribeVectorBranch(editor, () => setArmed(isVectorBranchArmed(editor)))
+  }, [editor])
+  return armed
+}
+
+export function VectorEditBar({
+  editor,
+  node,
+  tool,
+  locale,
+}: {
+  editor: Editor
+  node: DesignNode
+  tool: Tool
+  locale: 'zh-CN' | 'en'
+}) {
+  const en = locale === 'en'
+  const armed = useVectorBranchArmed(editor)
+  const stats = useMemo(() => {
+    try { return vectorNetworkStats(editablePointNetwork(node)) } catch { return null }
+  }, [node])
+  useEffect(() => {
+    if (tool !== 'vector') setVectorBranchArmed(editor, false)
+  }, [editor, tool])
+
+  const switchTool = (next: Tool) => {
+    if (!commitPendingEdits(editor)) return
+    setVectorBranchArmed(editor, false)
+    if (next === 'select') editor.set({ tool: 'select', editingVertex: null, editingVertices: [] })
+    else editor.set({ tool: next })
+  }
+  const armBranch = () => {
+    if (!commitPendingEdits(editor)) return
+    editor.set({ tool: 'vector' })
+    if (!editor.state.editingVertex) {
+      editor.notify(en ? 'Select an anchor, then click the canvas to branch a new edge.' : '请先选择锚点，再在画布上点击以分叉新边')
+    }
+    setVectorBranchArmed(editor, true)
+  }
+  const tools: { id: Tool | 'branch'; label: string; title: string }[] = [
+    { id: 'vector', label: en ? 'Nodes' : '锚点', title: en ? 'Edit anchors and handles' : '编辑锚点与手柄' },
+    { id: 'branch', label: en ? 'Branch' : '分叉', title: en ? 'Pull a new edge from the selected anchor' : '从所选锚点拉出新的一条边' },
+    { id: 'bend', label: en ? 'Bend' : '弯折', title: en ? 'Bend a path segment' : '拖弯路径边' },
+    { id: 'paint-bucket', label: en ? 'Bucket' : '油漆桶', title: en ? 'Fill or clear a closed face' : '为闭合面独立填色或清除' },
+    { id: 'cut', label: en ? 'Scissors' : '剪刀', title: en ? 'Cut the hovered path edge' : '剪断悬停的路径边' },
+  ]
+  return (
+    <div
+      className="vector-edit-bar"
+      data-testid="vector-edit-toolbar"
+      data-branch-armed={armed ? 'true' : 'false'}
+      role="toolbar"
+      aria-label={en ? 'Vector network editing' : '矢量网络编辑'}
+      onPointerDown={event => event.stopPropagation()}
+    >
+      <div className="vector-edit-bar-tools">
+        {tools.map(item => (
+          <button
+            key={item.id}
+            type="button"
+            data-tool={item.id}
+            className={(item.id === 'branch' ? armed : tool === item.id) ? 'active' : undefined}
+            aria-pressed={item.id === 'branch' ? armed : tool === item.id}
+            title={item.title}
+            onClick={() => item.id === 'branch' ? armBranch() : switchTool(item.id)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+      {armed && <span className="vector-edit-bar-stats" data-testid="vector-branch-hint">{en ? 'Click to branch' : '点击分叉'}</span>}
+      {stats && !armed && (
+        <span className="vector-edit-bar-stats" data-testid="vector-network-stats">
+          {en
+            ? `${stats.vertexCount}V · ${stats.edgeCount}E${stats.hubVertexIds.length ? ` · ${stats.hubVertexIds.length} hub` : ''}`
+            : `${stats.vertexCount} 点 · ${stats.edgeCount} 边${stats.hubVertexIds.length ? ` · ${stats.hubVertexIds.length} 分叉` : ''}`}
+        </span>
+      )}
+      <button type="button" className="vector-edit-bar-done" data-tool="done" onClick={() => switchTool('select')}>
+        {en ? 'Done' : '完成'}
+      </button>
+    </div>
+  )
+}
+
+export type VectorHoverProbe = {
+  zoom: number
+  worldFromClient: (clientX: number, clientY: number) => Point | null
+  hit: (world: Point) => string | null
+  node: (id: string) => DesignNode | undefined
+  matrix: (id: string) => Matrix | null
+}
+
+function sameScissors(a: ScissorsHoverHit | null, b: ScissorsHoverHit | null) {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.nodeId === b.nodeId && a.edgeId === b.edgeId && Math.abs(a.parameter - b.parameter) < 0.004
+    && Math.abs(a.cutPointWorld.x - b.cutPointWorld.x) < 0.5 && Math.abs(a.cutPointWorld.y - b.cutPointWorld.y) < 0.5
+}
+
+export function VectorPathHover({
+  editor,
+  hostRef,
+  probeRef,
+  zoom,
+}: {
+  editor: Editor
+  hostRef: { readonly current: HTMLElement | null }
+  probeRef: { readonly current: VectorHoverProbe }
+  zoom: number
+}) {
+  const [scissors, setScissors] = useState<ScissorsHoverHit | null>(null)
+  const [bucket, setBucket] = useState<PaintBucketHover | null>(null)
+  const tool = editor.state.tool
+  useEffect(() => {
+    if (tool !== 'cut') setScissors(null)
+    if (tool !== 'paint-bucket') setBucket(null)
+  }, [tool])
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host) return
+    let frame = 0
+    let alive = true
+    let lastX = Number.NaN
+    let lastY = Number.NaN
+    const publish = (nextScissors: ScissorsHoverHit | null, nextBucket: PaintBucketHover | null) => {
+      if (!alive) return
+      setScissors(previous => sameScissors(previous, nextScissors) ? previous : nextScissors)
+      setBucket(previous => previous?.nodeId === nextBucket?.nodeId && previous?.d === nextBucket?.d ? previous : nextBucket)
+    }
+    const sample = () => {
+      frame = 0
+      const tool = editor.state.tool
+      const probe = probeRef.current
+      if (!probe || (tool !== 'cut' && tool !== 'paint-bucket')) { publish(null, null); return }
+      const world = probe.worldFromClient(lastX, lastY)
+      if (!world) { publish(null, null); return }
+      if (tool === 'cut') {
+        const id = probe.hit(world)
+        const node = id ? probe.node(id) : undefined
+        const matrix = id ? probe.matrix(id) : null
+        publish(node && matrix ? findScissorsHoverSegment(node, matrix, world, probe.zoom) : null, null)
+        return
+      }
+      const selected = editor.state.selection.length === 1 ? editor.state.selection[0] : probe.hit(world)
+      const node = selected ? probe.node(selected) : undefined
+      const matrix = selected ? probe.matrix(selected) : null
+      publish(null, node && matrix && isVectorEditableNode(node) ? findPaintBucketHoverFace(node, matrix, world, probe.zoom) : null)
+    }
+    const onMove = (event: PointerEvent) => {
+      if (event.buttons !== 0) return
+      const tool = editor.state.tool
+      if (tool !== 'cut' && tool !== 'paint-bucket') return
+      if (Math.hypot(event.clientX - lastX, event.clientY - lastY) < 2) return
+      lastX = event.clientX
+      lastY = event.clientY
+      if (!frame) frame = requestAnimationFrame(sample)
+    }
+    const clear = () => {
+      cancelAnimationFrame(frame)
+      frame = 0
+      publish(null, null)
+    }
+    host.addEventListener('pointermove', onMove)
+    host.addEventListener('pointerleave', clear)
+    return () => {
+      alive = false
+      cancelAnimationFrame(frame)
+      host.removeEventListener('pointermove', onMove)
+      host.removeEventListener('pointerleave', clear)
+    }
+  }, [editor, hostRef, probeRef])
+  return (
+    <>
+      {scissors && (
+        <g data-testid="scissors-hover-edge" data-node-id={scissors.nodeId} data-edge-id={scissors.edgeId} pointerEvents="none">
+          <g transform={matrixString(scissors.matrix)}>
+            <path d={scissors.d} fill="none" stroke="#ef4444" strokeWidth={3 / zoom} strokeLinecap="round" />
+          </g>
+          <circle data-testid="scissors-cut-marker" cx={scissors.cutPointWorld.x} cy={scissors.cutPointWorld.y} r={5 / zoom} fill="#ffffff" stroke="#ef4444" strokeWidth={1.75 / zoom} />
+        </g>
+      )}
+      {bucket && (
+        <g data-testid="paint-bucket-hover" data-node-id={bucket.nodeId} pointerEvents="none" transform={matrixString(bucket.matrix)}>
+          <path d={bucket.d} fill="#0d99ff33" stroke="#0d99ff" strokeWidth={1.5 / zoom} />
+        </g>
+      )}
+    </>
+  )
+}
+
+export function RotateCopiesCanvasPreview({
+  editor,
+  zoom,
+  worldFromEvent,
+  locale,
+}: {
+  editor: Editor
+  zoom: number
+  worldFromEvent: (event: { clientX: number; clientY: number }) => Point
+  locale: 'zh-CN' | 'en'
+}) {
+  const preview = useRotateCopiesPreview(editor)
+  const pivotDrag = useRef<{ pointer: number; center: Point; grab: Point } | null>(null)
+  const pendingDragPoint = useRef<{ clientX: number; clientY: number } | null>(null)
+  const dragFrame = useRef(0)
+  useEffect(() => () => {
+    if (dragFrame.current) {
+      cancelAnimationFrame(dragFrame.current)
+      dragFrame.current = 0
+    }
+    pendingDragPoint.current = null
+  }, [])
+  const current = !!preview && rotateCopiesTargetIsCurrent(editor, preview.target)
+  const items = useMemo(
+    () => preview && current ? computeRotateCopyPreviewOutlines(preview.target, preview.copies, preview.center) : [],
+    [preview, current],
+  )
+  if (!preview || !current || !items.length) return null
+  const center = preview.center
+  const applyDragPoint = (coords: { clientX: number; clientY: number }) => {
+    const active = pivotDrag.current
+    if (!active) return
+    const point = add(active.center, sub(worldFromEvent(coords), active.grab))
+    if (Number.isFinite(point.x) && Number.isFinite(point.y)) updateRotateCopiesCenter(editor, point)
+  }
+  const flushDrag = (coords?: { clientX: number; clientY: number }) => {
+    if (dragFrame.current) {
+      cancelAnimationFrame(dragFrame.current)
+      dragFrame.current = 0
+    }
+    const target = coords ?? pendingDragPoint.current
+    pendingDragPoint.current = null
+    if (target) applyDragPoint(target)
+  }
+  const scheduleDrag = (event: ReactPointerEvent<SVGGElement>) => {
+    pendingDragPoint.current = { clientX: event.clientX, clientY: event.clientY }
+    if (typeof requestAnimationFrame !== 'function') {
+      flushDrag()
+      return
+    }
+    if (!dragFrame.current) {
+      dragFrame.current = requestAnimationFrame(() => {
+        dragFrame.current = 0
+        const next = pendingDragPoint.current
+        pendingDragPoint.current = null
+        if (next) applyDragPoint(next)
+      })
+    }
+  }
+  return (
+    <g data-testid="rotate-copies-preview-overlay">
+      {items.map(item => (
+        <g key={item.copyIndex} data-testid="rotate-copies-ghost" data-copy-index={item.copyIndex} pointerEvents="none">
+          <line x1={center.x} y1={center.y} x2={item.centroid.x} y2={item.centroid.y} stroke="#0d99ff" strokeWidth={1 / zoom} strokeDasharray={`${3 / zoom} ${3 / zoom}`} />
+          {item.polygons.map((poly, index) => (
+            <polygon key={index} points={poly.map(point => `${point.x},${point.y}`).join(' ')} fill="#0d99ff18" stroke="#0d99ff" strokeWidth={1.25 / zoom} strokeDasharray={`${4 / zoom} ${2.5 / zoom}`} />
+          ))}
+        </g>
+      ))}
+      <g
+        data-testid="rotate-copies-pivot"
+        transform={`translate(${center.x} ${center.y})`}
+        style={{ cursor: 'move' }}
+        onPointerDown={event => {
+          event.stopPropagation()
+          event.preventDefault()
+          if (event.button !== 0 || !event.isPrimary || pivotDrag.current) return
+          event.currentTarget.setPointerCapture(event.pointerId)
+          pivotDrag.current = { pointer: event.pointerId, center: { ...center }, grab: worldFromEvent(event) }
+        }}
+        onPointerMove={event => {
+          if (pivotDrag.current?.pointer !== event.pointerId) return
+          event.stopPropagation()
+          scheduleDrag(event)
+        }}
+        onPointerUp={event => {
+          if (pivotDrag.current?.pointer !== event.pointerId) return
+          event.stopPropagation()
+          flushDrag({ clientX: event.clientX, clientY: event.clientY })
+          pivotDrag.current = null
+        }}
+        onPointerCancel={event => {
+          const active = pivotDrag.current
+          if (active?.pointer !== event.pointerId) return
+          event.stopPropagation()
+          if (dragFrame.current) {
+            cancelAnimationFrame(dragFrame.current)
+            dragFrame.current = 0
+          }
+          pendingDragPoint.current = null
+          pivotDrag.current = null
+          updateRotateCopiesCenter(editor, active.center)
+        }}
+      >
+        <circle r={12 / zoom} fill="transparent" pointerEvents="all" />
+        <circle r={5 / zoom} fill="#ffffff" stroke="#0d99ff" strokeWidth={1.5 / zoom} />
+        <path d={`M${-9 / zoom} 0 H${9 / zoom} M0 ${-9 / zoom} V${9 / zoom}`} fill="none" stroke="#0d99ff" strokeWidth={1.25 / zoom} />
+        <title>{locale === 'en' ? 'Drag the Rotate Copies center' : '拖动旋转副本中心点'}</title>
+      </g>
+    </g>
+  )
+}

@@ -21,11 +21,13 @@ export class TexturePrefix {
   private readback?: GPUBuffer
   private scratchLayout: GPUBindGroupLayout
   private sourceLayout: GPUBindGroupLayout
+  private storageTargetLayout?: GPUBindGroupLayout
   private scratchGroup?: GPUBindGroup
   private scan!: GPUComputePipeline
   private solve!: GPUComputePipeline
   private solveRgb?: GPUComputePipeline
   private resolveRgb?: GPURenderPipeline
+  private resolveAlpha?: GPUComputePipeline
   lastRenderPasses = 0
   lastComputePasses = 0
   private resolve: GPURenderPipeline[] = []
@@ -124,7 +126,55 @@ export class TexturePrefix {
       bindGroupLayouts: [this.sourceLayout, this.scratchLayout],
     })
     const rgbEnabled = import.meta.env.VITE_DESIGN_PREFIX_RGB_RESOLVE !== '0'
-    const [scan, solve, ...rest] = await Promise.all([
+    const computeAlphaEnabled =
+      import.meta.env.VITE_DESIGN_PREFIX_COMPUTE_ALPHA === '1' && typeof GPUTextureUsage !== 'undefined'
+    const compileAlpha = computeAlphaEnabled
+      ? (async () => {
+          try {
+            const storageTargetLayout = this.device.createBindGroupLayout({
+              entries: [{
+                binding: 0,
+                visibility: GPUShaderStage.COMPUTE,
+                storageTexture: { access: 'write-only', format: 'rgba32float', viewDimension: '2d' },
+              }],
+            })
+            const alphaModule = this.device.createShaderModule({
+              code: `${code}
+@group(2) @binding(0) var prefixTargetOut:texture_storage_2d<rgba32float,write>;
+@compute @workgroup_size(64) fn prefixResolveAlpha(@builtin(global_invocation_id) id:vec3<u32>){
+ let outputLength=u32(u(50u).y);let count=u32(u(48u).z);
+ if(id.x>=outputLength||id.y>=count){return;}
+ let axis=u(48u).w;let line=u32(u(48u).y)+id.y;let x=id.x;
+ let pixel=select(vec2<u32>(line,x),vec2<u32>(x,line),axis<0.5);
+ let value=prefixResults[id.y*outputLength+x];
+ var outAlpha:f32;
+ if(prefixMetadata.lines[id.y].z!=0u&&value.y!=0u){outAlpha=bitcast<f32>(value.x);}
+ else{
+  let p=vec2<f32>(f32(pixel.x)+0.5,f32(pixel.y)+0.5)+u(0u).xy;
+  let direction=select(vec2<f32>(0.0,1.0),vec2<f32>(1.0,0.0),axis<0.5);
+  outAlpha=exactFilterChannel(p,direction,3u);
+ }
+ textureStore(prefixTargetOut,vec2<i32>(pixel),vec4<f32>(0.0,0.0,0.0,outAlpha));
+}`,
+            })
+            const alphaErrors = (await alphaModule.getCompilationInfo()).messages.filter((m) => m.type === 'error')
+            if (alphaErrors.length) return undefined
+            const alphaLayout = this.device.createPipelineLayout({
+              bindGroupLayouts: [this.sourceLayout, this.scratchLayout, storageTargetLayout],
+            })
+            const resolveAlpha = await this.device.createComputePipelineAsync({
+              layout: alphaLayout,
+              compute: { module: alphaModule, entryPoint: 'prefixResolveAlpha' },
+            })
+            return { resolveAlpha, storageTargetLayout }
+          } catch {
+            // Fall back to render-pass resolve if the host mock or adapter declines write-only rgba32float storage.
+            return undefined
+          }
+        })()
+      : Promise.resolve(undefined)
+    const [alphaCompiled, scan, solve, ...rest] = await Promise.all([
+      compileAlpha,
       this.device.createComputePipelineAsync({ layout, compute: { module, entryPoint: 'prefixScan' } }),
       this.device.createComputePipelineAsync({ layout, compute: { module, entryPoint: 'prefixSolve' } }),
       ...[0, 1, 2, 3].map((channel) =>
@@ -158,6 +208,10 @@ export class TexturePrefix {
     if (rgbEnabled) {
       this.solveRgb = rest[4] as GPUComputePipeline
       this.resolveRgb = rest[5] as GPURenderPipeline
+    }
+    if (alphaCompiled) {
+      this.resolveAlpha = alphaCompiled.resolveAlpha
+      this.storageTargetLayout = alphaCompiled.storageTargetLayout
     }
   }
   resetCounters(encoder: GPUCommandEncoder) {
@@ -306,6 +360,12 @@ export class TexturePrefix {
     const bandSize = prefixBandSize(length, maxBandLines, box ? outputLength : length)
     const targetView = target.createView()
     const inputViews = [0, 1, 2].map((i) => (inputs[i] || inputs[0]).createView())
+    const useComputeAlpha = channels === 8 && !!this.resolveAlpha && !!this.storageTargetLayout &&
+      typeof GPUTextureUsage !== 'undefined' && ((target.usage ?? 0) & GPUTextureUsage.STORAGE_BINDING) !== 0
+    const storageTargetGroup = useComputeAlpha ? this.device.createBindGroup({
+      layout: this.storageTargetLayout!,
+      entries: [{ binding: 0, resource: targetView }],
+    }) : undefined
     const u = new Float32Array(base.length)
     let drawn = false
     for (let channel = 0; channel < 4; channel++) {
@@ -344,27 +404,41 @@ export class TexturePrefix {
         solve.setBindGroup(1, this.scratchGroup)
         solve.dispatchWorkgroups(Math.ceil(outputLength / 64), count)
         solve.end()
-        const resolve = encoder.beginRenderPass({
-          timestampWrites: this.measure?.('prefix-resolve', outputLength, count, originalRadius, channel),
-          colorAttachments: [
-            {
-              view: targetView,
-              loadOp: drawn ? 'load' : 'clear',
-              storeOp: 'store',
-              clearValue: [0, 0, 0, opaqueAlpha ? 1 : 0],
-            },
-          ],
-        })
-        resolve.setPipeline(this.resolve[channel])
-        resolve.setBindGroup(0, group)
-        resolve.setBindGroup(1, this.scratchGroup)
-        if (axis === 0) resolve.setScissorRect(0, first, rect.w, count)
-        else resolve.setScissorRect(first, 0, count, rect.h)
-        resolve.draw(3)
-        resolve.end()
-        drawn = true
-        this.lastRenderPasses++
-        this.lastComputePasses += 2
+        if (useComputeAlpha && storageTargetGroup) {
+          const resolve = encoder.beginComputePass({
+            timestampWrites: this.measure?.('prefix-resolve', outputLength, count, originalRadius, channel),
+          })
+          resolve.setPipeline(this.resolveAlpha!)
+          resolve.setBindGroup(0, group)
+          resolve.setBindGroup(1, this.scratchGroup)
+          resolve.setBindGroup(2, storageTargetGroup)
+          resolve.dispatchWorkgroups(Math.ceil(outputLength / 64), count)
+          resolve.end()
+          drawn = true
+          this.lastComputePasses += 3
+        } else {
+          const resolve = encoder.beginRenderPass({
+            timestampWrites: this.measure?.('prefix-resolve', outputLength, count, originalRadius, channel),
+            colorAttachments: [
+              {
+                view: targetView,
+                loadOp: drawn ? 'load' : 'clear',
+                storeOp: 'store',
+                clearValue: [0, 0, 0, opaqueAlpha ? 1 : 0],
+              },
+            ],
+          })
+          resolve.setPipeline(this.resolve[channel])
+          resolve.setBindGroup(0, group)
+          resolve.setBindGroup(1, this.scratchGroup)
+          if (axis === 0) resolve.setScissorRect(0, first, rect.w, count)
+          else resolve.setScissorRect(first, 0, count, rect.h)
+          resolve.draw(3)
+          resolve.end()
+          drawn = true
+          this.lastRenderPasses++
+          this.lastComputePasses += 2
+        }
       }
     }
     return true

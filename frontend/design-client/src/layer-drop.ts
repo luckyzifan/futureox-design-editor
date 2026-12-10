@@ -1,4 +1,5 @@
 import { allParents, type ParentMap } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import { layerFlowOrder, usesFigmaLayerFlow } from './layer-order'
 import { container, type DesignDocument } from './model'
 import { assertStructuralParent, indexSelection, SelectionCommandError } from './commands/selection-command'
@@ -17,7 +18,7 @@ export function orderedLayerRoots(doc: DesignDocument, page: string, selected: r
 }
 
 export function layerDropPosition(isContainer: boolean, fraction: number): LayerDropPosition {
-  return isContainer && fraction >= .25 && fraction <= .75 ? 'inside' : fraction < .5 ? 'above' : 'below'
+  return isContainer && fraction >= .3 && fraction <= .7 ? 'inside' : fraction < .5 ? 'above' : 'below'
 }
 
 /** Validate the explicit selection before dropping any locked or derived
@@ -43,18 +44,32 @@ export function layerDropPlan(doc: DesignDocument, page: string, dragged: readon
   position: LayerDropPosition, parents?: ParentMap, figmaFlow = usesFigmaLayerFlow(doc)): { parent: string; before?: string } | undefined {
   if (!dragged.length) return
   parents ??= allParents(doc)
+  // A locked layer, or a layer inside a locked parent, cannot be reparented.
+  // Hide the drop line instead of accepting a drop the editor will discard.
+  if (dragged.some(id => doc.nodes[id] && isEffectivelyLocked(doc, id, parents))) return
   const selected = new Set(dragged)
   if (target && (!doc.nodes[target] || selected.has(target))) return
   const parent = target ? position === 'inside' ? target : parents.get(target) : page
   if (!parent || (doc.nodes[parent] ? !container(doc.nodes[parent]) : parent !== page)) return
   for (let id: string | undefined = parent; id; id = parents.get(id))
     if (selected.has(id) || doc.nodes[id]?.locked) return
-  const siblings = (doc.nodes[parent]?.children || doc.pages.find(p => p.id === parent)?.children || []).filter(id => !selected.has(id))
+  const currentChildren = doc.nodes[parent]?.children || doc.pages.find(p => p.id === parent)?.children || []
+  const siblings = currentChildren.filter(id => !selected.has(id))
   const flow = layerFlowOrder(doc.nodes[parent], figmaFlow)
-  if (!target) return { parent, before: flow ? undefined : siblings[0] }
-  if (position === 'inside') return { parent }
-  const at = siblings.indexOf(target)
-  if (at < 0) return
-  const next = siblings[at + 1]
-  return { parent, before: position === 'above' ? (flow ? target : next) : (flow ? next : target) }
+  let before: string | undefined
+  if (!target) {
+    before = flow ? undefined : siblings[0]
+  } else if (position !== 'inside') {
+    const at = siblings.indexOf(target)
+    if (at < 0) return
+    const next = siblings[at + 1]
+    before = position === 'above' ? (flow ? target : next) : (flow ? next : target)
+  }
+  if (dragged.every(id => parents.get(id) === parent)) {
+    const after = [...siblings]
+    const insertAt = before ? after.indexOf(before) : -1
+    after.splice(insertAt < 0 ? after.length : insertAt, 0, ...dragged)
+    if (after.length === currentChildren.length && after.every((id, index) => id === currentChildren[index])) return
+  }
+  return before === undefined ? { parent } : { parent, before }
 }

@@ -1,10 +1,25 @@
-import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent } from 'react'
 import type { Editor } from './engine'
+import { editableOwnsKeyboard } from './modal-keyboard'
 import { commitPendingEdits } from './pending-edits'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { VariablesPanel } from './VariablesPanel'
 
 type ResizeAxis = 'width' | 'height' | 'both'
+type Place = { x: number; y: number; width: number; height: number }
+
+function clampPlace(place: Place): Place {
+  const roomWidth = window.innerWidth
+  const roomHeight = window.innerHeight
+  const width = Math.min(Math.max(320, place.width), Math.max(320, roomWidth - 16))
+  const height = Math.min(Math.max(240, place.height), Math.max(240, roomHeight - 16))
+  return {
+    width,
+    height,
+    x: Math.max(8, Math.min(place.x, Math.max(8, roomWidth - width - 8))),
+    y: Math.max(8, Math.min(place.y, Math.max(8, roomHeight - height - 8))),
+  }
+}
 
 export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose }: {
   editor: Editor
@@ -14,16 +29,37 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
 }) {
   const { locale, tr } = useProfessionalDialogText()
   const host = useRef<HTMLElement>(null)
-  const [size, setSize] = useState({ width: 642, height: 380 })
+  const [place, setPlace] = useState<Place>(() => clampPlace({ x: 280, y: 72, width: 720, height: 480 }))
+  const placeRef = useRef(place)
+  placeRef.current = place
+  useEffect(() => {
+    if (!floating) return
+    const onResize = () => setPlace(prev => clampPlace(prev))
+    onResize()
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [floating])
   const drag = useRef<{ pointer: number; x: number; y: number; width: number; height: number } | null>(null)
+  const moveDrag = useRef<{ pointer: number; x: number; y: number; left: number; top: number } | null>(null)
   const resize = (width: number, height: number) => {
-    const bounds = host.current?.getBoundingClientRect()
-    if (!bounds) return
-    setSize({
-      width: Math.max(0, Math.min(Math.max(320, width), innerWidth - bounds.left - 12)),
-      height: Math.max(0, Math.min(Math.max(240, height), innerHeight - bounds.top - 12)),
-    })
+    const current = placeRef.current
+    setPlace(clampPlace({ ...current, width, height }))
   }
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.repeat || event.isComposing || event.keyCode === 229) return
+      if (document.querySelector('[aria-modal="true"], [role="menu"], [role="alertdialog"]')) return
+      const target = event.target
+      if (target instanceof Element && target.closest('#variables-workspace :is(input, textarea, select, [contenteditable="true"])')) return
+      if (target instanceof Element && editableOwnsKeyboard(target) && !host.current?.contains(target)) return
+      if (!commitPendingEdits(editor)) return
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [editor, onClose])
   const begin = (event: PointerEvent<HTMLButtonElement>) => {
     const bounds = host.current?.getBoundingClientRect()
     if (event.button !== 0 || !bounds) return
@@ -31,13 +67,30 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
     event.currentTarget.setPointerCapture(event.pointerId)
     drag.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, width: bounds.width, height: bounds.height }
   }
+  const beginMove = (event: PointerEvent<HTMLElement>) => {
+    if (!floating || event.button !== 0) return
+    if ((event.target as Element).closest('button,input,textarea,select,a')) return
+    event.preventDefault()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    const current = placeRef.current
+    moveDrag.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, left: current.x, top: current.y }
+  }
+  const moveWindow = (event: PointerEvent<HTMLElement>) => {
+    const start = moveDrag.current
+    if (!start || start.pointer !== event.pointerId) return
+    setPlace(clampPlace({
+      ...placeRef.current,
+      x: start.left + event.clientX - start.x,
+      y: start.top + event.clientY - start.y,
+    }))
+  }
   const move = (event: PointerEvent<HTMLButtonElement>, axis: ResizeAxis) => {
     const start = drag.current
     if (!start || start.pointer !== event.pointerId) return
     resize(start.width + (axis === 'height' ? 0 : event.clientX - start.x),
       start.height + (axis === 'width' ? 0 : event.clientY - start.y))
   }
-  const resizeByKey = (event: KeyboardEvent<HTMLButtonElement>, axis: ResizeAxis) => {
+  const resizeByKey = (event: ReactKeyboardEvent<HTMLButtonElement>, axis: ResizeAxis) => {
     const bounds = host.current?.getBoundingClientRect()
     if (!bounds) return
     const step = event.shiftKey ? 48 : 12
@@ -58,10 +111,12 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
   const labels = locale === 'en'
     ? { width: 'Resize variables horizontally', height: 'Resize variables vertically', both: 'Resize variables window' }
     : { width: '调整变量浮窗宽度', height: '调整变量浮窗高度', both: '调整变量浮窗大小' }
-  return <section ref={host} id="variables-workspace" className="variables-workspace"
-    data-floating={floating || undefined} aria-label={tr('本地变量')} style={floating ? size : undefined}>
+  return <section ref={host} id="variables-workspace" className="variables-workspace" role="dialog"
+    data-floating={floating || undefined} aria-label={tr('本地变量')}
+    style={floating ? { left: place.x, top: place.y, width: place.width, height: place.height } : undefined}>
     <div className="variables-workspace-scroll">
-      <VariablesPanel editor={editor} onReturnToCanvas={onClose} floating={floating} toggleFloating={onToggleFloating} />
+      <VariablesPanel editor={editor} onReturnToCanvas={onClose} floating={floating} toggleFloating={onToggleFloating}
+        dragHandle={floating ? { onPointerDown: beginMove, onPointerMove: moveWindow, onLostPointerCapture: () => { moveDrag.current = null } } : undefined} />
     </div>
     {floating && (['width', 'height', 'both'] as const).map(axis =>
       <button type="button" key={axis} className="variables-resize" data-variable-resize={axis}

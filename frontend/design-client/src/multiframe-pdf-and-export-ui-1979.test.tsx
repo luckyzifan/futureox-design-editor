@@ -1,0 +1,177 @@
+// @ts-expect-error jsdom is a test-only runtime dependency.
+import { JSDOM } from 'jsdom'
+import React, { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { ExportFramesPdfDialog } from './ExportFramesPdfDialog'
+import { ExportPanel } from './ExportPanel'
+import { Editor } from './engine'
+import {
+  collectExportablePdfFrames,
+  exportFramesToPdfBook,
+} from './export-frames-pdf'
+import { interfacePreference } from './interface-preference'
+import { kernelTranscodeExportPngWithQuality } from './kernel/picking'
+import { blank, node, paint } from './model'
+import * as persistence from './persistence'
+
+let dom: JSDOM, root: Root, mount: HTMLElement, editor: Editor
+
+beforeEach(() => {
+  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
+  for (const name of [
+    'window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'HTMLInputElement',
+    'HTMLSelectElement', 'HTMLOptGroupElement', 'HTMLOptionElement', 'Element', 'Node', 'Event',
+    'KeyboardEvent', 'MouseEvent', 'localStorage',
+  ]) {
+    vi.stubGlobal(name, name === 'window' ? dom.window : (dom.window as unknown as Record<string, unknown>)[name])
+  }
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  interfacePreference.reset()
+  interfacePreference.set({ locale: 'en', uiMode: 'figma' })
+
+  const doc = blank('Quarterly Review')
+  const f1 = node('frame', 400, 40, 480, 300)
+  f1.name = 'Slide 2'
+  f1.fills = [paint('#eef4ff')]
+  const t1 = node('text', 24, 32, 200, 40)
+  t1.text = 'Overview 概览'
+  f1.children = [t1.id]
+
+  const f2 = node('frame', 20, 40, 320, 200)
+  f2.name = 'Slide 1'
+  f2.fills = [paint('#ffffff')]
+  const t2 = node('text', 20, 24, 180, 36)
+  t2.text = 'Cover 封面'
+  f2.children = [t2.id]
+
+  const section = node('section', 20, 380, 640, 360)
+  section.name = 'Appendix'
+  const f3 = node('frame', 16, 24, 600, 300)
+  f3.name = 'Slide 3'
+  f3.fills = [paint('#fff8ee')]
+  section.children = [f3.id]
+
+  doc.nodes = {
+    [f1.id]: f1,
+    [t1.id]: t1,
+    [f2.id]: f2,
+    [t2.id]: t2,
+    [section.id]: section,
+    [f3.id]: f3,
+  }
+  doc.pages[0].children = [f1.id, f2.id, section.id]
+  editor = new Editor(doc)
+
+  mount = document.createElement('div')
+  document.body.append(mount)
+  root = createRoot(mount)
+})
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+  editor.dispose()
+  interfacePreference.reset()
+  dom.window.close()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+test('collectExportablePdfFrames orders frames by reading order and exports a single multi-page vector PDF (#1979)', async () => {
+  const reading = collectExportablePdfFrames(editor.state.doc, {
+    pageId: editor.state.page,
+    order: 'reading-row',
+  })
+  expect(reading.map(frame => frame.name)).toEqual(['Slide 1', 'Slide 2', 'Slide 3'])
+
+  const layered = collectExportablePdfFrames(editor.state.doc, {
+    pageId: editor.state.page,
+    order: 'layer-order',
+  })
+  expect(layered.map(frame => frame.name)).toEqual(['Slide 2', 'Slide 1', 'Slide 3'])
+
+  const exported = await exportFramesToPdfBook(editor.state.doc, {
+    frameIds: reading.map(frame => frame.id),
+    pageId: editor.state.page,
+    order: 'reading-row',
+  })
+  expect(exported.pageCount).toBe(3)
+  expect(exported.vectorCount).toBe(3)
+  expect(exported.rasterFallbackCount).toBe(0)
+
+  const pdfBytes = new Uint8Array(await exported.blob.arrayBuffer())
+  const pdfText = new TextDecoder('latin1').decode(pdfBytes)
+  expect(pdfText.startsWith('%PDF-1.7\n')).toBe(true)
+  expect(pdfText).toContain('/Kids [3 0 R 5 0 R 7 0 R] /Count 3')
+  expect(pdfText).toContain('/MediaBox [0 0 320 200]')
+  expect(pdfText).toContain('/MediaBox [0 0 480 300]')
+  expect(pdfText).toContain('/MediaBox [0 0 600 300]')
+  expect(pdfText.match(/\/Subtype\/Type0/g)?.length).toBe(1)
+
+  await expect(
+    exportFramesToPdfBook(editor.state.doc, { frameIds: [], pageId: editor.state.page }),
+  ).rejects.toThrow(/at least one frame/)
+})
+
+test('ExportPanel separates image/vector vs design archive groups, hides Figma MCP debug option, and exposes JPEG quality (#1979)', async () => {
+  let openedFramesPdf = 0
+  await act(async () => {
+    root.render(
+      <ExportPanel
+        editor={editor}
+        onClose={() => {}}
+        onOpenFramesPdf={() => {
+          openedFramesPdf += 1
+        }}
+      />,
+    )
+  })
+
+  const formatSelect = document.querySelector<HTMLSelectElement>('select[aria-label="Export image format"]')!
+  const groups = [...formatSelect.querySelectorAll('optgroup')].map(group => group.label)
+  expect(groups).toEqual(['Image & vector', 'Design archive'])
+  expect(formatSelect.value).toBe('png')
+
+  const refSelect = document.querySelector<HTMLSelectElement>('select[aria-label="PNG rendering reference"]')!
+  const refOptions = [...refSelect.querySelectorAll('option')].map(opt => opt.textContent)
+  expect(refOptions).toEqual(['Document setting', 'Figma browser export'])
+  expect(refOptions).not.toContain('Figma MCP export')
+
+  await act(async () => {
+    formatSelect.value = 'jpeg'
+    formatSelect.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  const qualityInput = document.querySelector<HTMLInputElement>('input[aria-label="JPEG quality"]')!
+  expect(qualityInput.value).toBe('100')
+
+  const openBookBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+    btn => btn.textContent?.trim() === 'Export frames to PDF…',
+  )!
+  await act(async () => {
+    openBookBtn.click()
+  })
+  expect(openedFramesPdf).toBe(1)
+
+  expect(() => kernelTranscodeExportPngWithQuality(new Uint8Array([1, 2, 3]), 'jpeg', 1, 0)).toThrow(/between 1 and 100/)
+})
+
+test('ExportFramesPdfDialog exports checked frames into a downloadable multi-page PDF (#1979)', async () => {
+  const downloads: Array<{ name: string; blob: Blob }> = []
+  vi.spyOn(persistence, 'download').mockImplementation((name, blob) => {
+    downloads.push({ name, blob })
+  })
+
+  await act(async () => {
+    root.render(<ExportFramesPdfDialog editor={editor} onClose={() => {}} />)
+  })
+
+  const submit = document.querySelector<HTMLButtonElement>('[data-testid="export-frames-pdf-submit"]')!
+  expect(submit.textContent).toContain('Export 3-page PDF…')
+
+  await act(async () => {
+    submit.click()
+  })
+  expect(downloads.length).toBe(1)
+  expect(downloads[0].name).toMatch(/\.pdf$/)
+  expect(downloads[0].blob.size).toBeGreaterThan(200)
+})

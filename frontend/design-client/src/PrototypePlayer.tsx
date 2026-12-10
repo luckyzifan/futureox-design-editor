@@ -12,15 +12,28 @@ import {
   type Interaction,
   type PrototypeMediaRuntime, type SketchOverlayMotion,
 } from './prototype'
-import { Flag, ChevronLeft, CircleArrowRight, Ellipsis, RotateCcw, X } from 'lucide-react'
+import {
+  ChevronLeft,
+  ChevronRight,
+  CircleArrowRight,
+  Ellipsis,
+  Flag,
+  Maximize2,
+  Minimize2,
+  PanelLeft,
+  Play,
+  RotateCcw,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react'
 import { nestedPrototypeView, nestedPrototypeScroll, nestedPrototypeClip } from './prototype-nested-scroll'
 import { layoutSketchOverlay, overlayAlignment, sketchBackdrop, sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
-import { isSketchFrameFillIncludedInExport } from './export-metadata'
 import { TransparentOverlay } from './TransparentOverlay'
 import { sketchViewport } from './sketch-prototype-viewport'
 import { sketchPreviewFrames } from './sketch-prototype-actions'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes, type PointerEvent } from 'react'
+import { createPortal } from 'react-dom'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { uid, type Bounds, type DesignDocument, type DesignNode } from './model'
 import { KernelSurface } from './kernel/Surface'
 import { KernelClient } from './kernel/client'
@@ -36,11 +49,20 @@ import { allParents, scene } from './geometry'
 import { createAnimationBakeSession, kernelBakeRevision, type KernelAnimationBakeSession } from './kernel/bake-session'
 import { applyPrototypePointer, normalizePrototypeKey, type PrototypeGesture, type PrototypePointerEvent } from './prototype-triggers'
 import { animatePrototypeScroll } from './prototype-scroll'
-import { prototypeFlowsOnPage } from './prototype-flows'
 import { computeStickyScreenTop, offsetStickyDocument, prototypeStickySplit } from './prototype-sticky'
 import { DEVICE_FRAME_PRESETS, PRESENTATION_BACKDROPS, resolveDeviceFrame, type DeviceFramePresetId, type PresentationBackdropId } from './prototype-device'
+import {
+  computeFigmaPreviewMetrics,
+  computeInitialInlineSize,
+  nextFigmaScaleMode,
+  orderedPageFrames,
+  scaleDeviceMetrics,
+  shouldUseTransparentOverlay,
+  type FigmaScaleMode,
+} from './prototype-preview-layout'
 import { framesNeedLightweightMotion, lightenPrototypeMotion, reducedMotionRequested, startTransitionClock } from './prototype-motion'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { presentationFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { downloadAsset, prototypeTitle, useProfessionalDialogText } from './professional-dialog-messages'
 
 function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: DesignDocument, rootId: string): { document: DesignDocument; fromRootId: string } | undefined {
@@ -78,6 +100,7 @@ function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: DesignDoc
 export function PrototypePlayer({
   document: liveDocument,
   inline = false,
+  presentation = false,
   sketch = false,
   nativePreview,
   previewNotice,
@@ -89,6 +112,7 @@ export function PrototypePlayer({
 }: {
   document: DesignDocument
   inline?: boolean
+  presentation?: boolean
   sketch?: boolean
   previewNotice?: string
   nativePreview?: {
@@ -105,25 +129,16 @@ export function PrototypePlayer({
 }) {
   const { locale, tr } = useProfessionalDialogText()
   const [openingDocument] = useState(liveDocument)
+  const openingStart = presentation ? presentationFrame(openingDocument, startPage, startNode) ?? startNode : startNode
   const [displayMode, setDisplayMode] = useState(() =>
     nativePreview ? sessionStorage.getItem('preview-size') || 'fit' : 'fit')
+  const [figmaScaleMode, setFigmaScaleMode] = useState<FigmaScaleMode>('fit')
+  const [showSidebar, setShowSidebar] = useState(false)
+  const [isFullscreen, setIsFullscreen] = useState(false)
   const native = !!nativePreview
+  const presentMode = !inline && !sketch && !native
   const [hideHints, setHideHints] = useState(() => native && sessionStorage.getItem('hide-hints') === 'true')
   const [hideToolbar, setHideToolbar] = useState(false)
-  useEffect(() => {
-    if (!native) return
-    // Removing the restore-toolbar button returns focus to document.body.
-    // In an independent window display chords belong to the entire surface.
-    const changeMode = (event: KeyboardEvent) => {
-      if (event.repeat || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented ||
-          (event.target as HTMLElement)?.matches?.('input:not([type=checkbox]),textarea,[contenteditable=true]')) return
-      const mode = event.shiftKey && event.code === 'Digit0' ? 'fit'
-        : event.shiftKey && event.code === 'Digit1' ? 'width' : !event.shiftKey && event.code === 'KeyZ' ? 'actual' : null
-      if (mode) { event.preventDefault(); event.stopPropagation(); setDisplayMode(mode) }
-    }
-    window.addEventListener('keydown', changeMode, true)
-    return () => window.removeEventListener('keydown', changeMode, true)
-  }, [native])
   const [hint, setHint] = useState(0)
   const [devicePreset, setDevicePreset] = useState<DeviceFramePresetId>('none')
   const [stageBackdrop, setStageBackdrop] = useState<PresentationBackdropId>('default')
@@ -133,23 +148,105 @@ export function PrototypePlayer({
     const timer = window.setTimeout(() => setHint(0), 700)
     return () => window.clearTimeout(timer)
   }, [hint])
+  useEffect(() => {
+    if (native) return
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.repeat || event.isComposing || event.defaultPrevented) return
+      if (exportingRef.current) return
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    }
+    window.addEventListener('keydown', handleEscape)
+    return () => window.removeEventListener('keydown', handleEscape)
+  }, [native, onClose])
   useEffect(() => { if (native) sessionStorage.setItem('preview-size', displayMode) }, [native, displayMode])
+  useEffect(() => {
+    if (!presentMode) return
+    const syncFullscreen = () => setIsFullscreen(!!document.fullscreenElement)
+    document.addEventListener('fullscreenchange', syncFullscreen)
+    return () => document.removeEventListener('fullscreenchange', syncFullscreen)
+  }, [presentMode])
   const [viewport, setViewport] = useState({ width: 900, height: 720 })
+  const stageViewportRef = useRef<HTMLDivElement>(null)
+  const [inlineSize, setInlineSize] = useState(() => {
+    const init = initialPrototype(liveDocument, startNode, startPage, sketch)
+    const startFrame = liveDocument.nodes[init.current]
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800
+    return computeInitialInlineSize(startFrame?.width || 400, startFrame?.height || 600, vw, vh)
+  })
+  const [inlinePos, setInlinePos] = useState<{ left: number; top: number } | null>(null)
+  const inlineDragRef = useRef<{
+    kind: 'move' | 'resize'
+    pointerId: number
+    startX: number
+    startY: number
+    left: number
+    top: number
+    width: number
+    height: number
+  } | null>(null)
+  const inlineHostRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    if (!sketch) return
-    const update = () => setViewport({
-      width: Math.max(1, Math.min(native ? 4096 : 900, window.innerWidth - (native ? 0 : 64))),
-      height: Math.max(1, Math.min(native ? 4096 : 720, window.innerHeight - (native ? (hideToolbar ? 0 : 44) : 132))),
-    })
-    update()
-    window.addEventListener('resize', update)
-    return () => window.removeEventListener('resize', update)
-  }, [sketch, native, hideToolbar])
-  const source = inline || sketch ? openingDocument : liveDocument
-  const [state, setState] = useState(() => initialPrototype(source, startNode, startPage, sketch)),
+    if (sketch) {
+      const update = () => setViewport({
+        width: Math.max(1, Math.min(4096, window.innerWidth - (native ? 0 : 64))),
+        height: Math.max(1, Math.min(4096, window.innerHeight - (native ? (hideToolbar ? 0 : 44) : 132))),
+      })
+      update()
+      window.addEventListener('resize', update)
+      return () => window.removeEventListener('resize', update)
+    }
+    if (inline) {
+      const clampPosition = () => {
+        setInlinePos(prev => {
+          if (!prev) return prev
+          const maxLeft = Math.max(12, window.innerWidth - inlineSize.width - 12)
+          const maxTop = Math.max(54, window.innerHeight - inlineSize.height - 12)
+          return {
+            left: Math.max(12, Math.min(maxLeft, prev.left)),
+            top: Math.max(54, Math.min(maxTop, prev.top)),
+          }
+        })
+      }
+      window.addEventListener('resize', clampPosition)
+      return () => window.removeEventListener('resize', clampPosition)
+    }
+    const measureStage = () => {
+      const el = stageViewportRef.current
+      const rect = el?.getBoundingClientRect()
+      const fallbackW = Math.max(320, window.innerWidth - (showSidebar ? 236 : 0) - 48)
+      const fallbackH = Math.max(240, window.innerHeight - (hideToolbar ? 24 : 116))
+      const width = rect && rect.width > 40 ? Math.floor(rect.width - 40) : fallbackW
+      const height = rect && rect.height > 40 ? Math.floor(rect.height - 32) : fallbackH
+      setViewport({ width: Math.max(160, width), height: Math.max(120, height) })
+    }
+    measureStage()
+    window.addEventListener('resize', measureStage)
+    const el = stageViewportRef.current
+    const observer = typeof ResizeObserver !== 'undefined' && el ? new ResizeObserver(measureStage) : null
+    if (observer && el) observer.observe(el)
+    return () => {
+      window.removeEventListener('resize', measureStage)
+      observer?.disconnect()
+    }
+  }, [sketch, native, inline, hideToolbar, showSidebar, inlineSize.width, inlineSize.height])
+  const [state, setState] = useState(() => initialPrototype(liveDocument, openingStart, startPage, sketch)),
     [error, setError] = useState(''),
     [exporting, setExporting] = useState(false),
     [videoAsset, setVideoAsset] = useState<{ url: string; name: string } | null>(null)
+  const source = sketch ? openingDocument : (liveDocument.nodes[state.current] ? liveDocument : openingDocument)
+  useEffect(() => {
+    if (sketch || liveDocument.nodes[state.current]) return
+    const remaining = orderedPageFrames(liveDocument, startPage ?? liveDocument.pages[0]?.id ?? '')
+    if (remaining.length) {
+      setNestedOffsets({})
+      setState(initialPrototype(liveDocument, remaining[0].id, startPage, false))
+    } else {
+      onClose()
+    }
+  }, [sketch, liveDocument, state.current, startPage, onClose])
   useLayoutEffect(() => { nativePreview?.onCurrent(state.current) }, [state.current])
   const videoReady = useVideoEncodeAvailable()
   const scroll = useRef<HTMLDivElement>(null),
@@ -295,13 +392,38 @@ export function PrototypePlayer({
   const scrollX = overflow === 'horizontal' || overflow === 'both'
   const scrollY = overflow === 'vertical' || overflow === 'both'
   const screen = sketch && (scrollX || scrollY) ? sketchViewport(doc, n) ?? frame : frame
+  const device = useMemo(
+    () => resolveDeviceFrame(sketch || native ? 'none' : devicePreset, frame.width, frame.height),
+    [sketch, native, devicePreset, frame.width, frame.height],
+  )
+  const devicePadW = device.id === 'none' ? 0 : device.bezelPx * 2 + 8
+  const devicePadH = device.id === 'none' ? 0
+    : device.bezelPx * 2 + (device.notch === 'browser' ? 22 : 0) + (device.hasChin ? 24 : 0) + 8
+  const figmaStageW = inline
+    ? Math.max(200, inlineSize.width - 20 - devicePadW)
+    : Math.max(160, viewport.width - devicePadW)
+  const figmaStageH = inline
+    ? Math.max(140, inlineSize.height - 56 - devicePadH)
+    : Math.max(120, viewport.height - devicePadH)
   const fitWidth = viewport.width / Math.max(1, screen.width)
+  const figmaMetrics = sketch
+    ? null
+    : computeFigmaPreviewMetrics({
+        frameWidth: frame.width,
+        frameHeight: frame.height,
+        stageWidth: figmaStageW,
+        stageHeight: figmaStageH,
+        scaleMode: figmaScaleMode,
+        overflow,
+      })
   const zoom = sketch
     ? displayMode === 'actual' ? 1 : displayMode === 'width' ? fitWidth
       : Math.min(1, fitWidth, viewport.height / Math.max(1, screen.height))
-    : Math.min(1, 900 / Math.max(1, frame.width), overflow === undefined ? 1 : 720 / Math.max(1, frame.height))
-  const width = Math.min(sketch ? viewport.width : Infinity, Math.ceil(screen.width * zoom))
-  const height = Math.min(sketch ? viewport.height : 720, Math.ceil(screen.height * zoom))
+    : figmaMetrics!.zoom
+  const zoomPercent = Math.max(1, Math.round(zoom * 100))
+  const width = sketch ? Math.min(viewport.width, Math.ceil(screen.width * zoom)) : figmaMetrics!.width
+  const height = sketch ? Math.min(viewport.height, Math.ceil(screen.height * zoom)) : figmaMetrics!.height
+  const scaledDevice = useMemo(() => scaleDeviceMetrics(device, zoom), [device, zoom])
   // Keep the renderer viewport-sized. Only the scroll spacer grows with
   // the visible descendants, and clipped nested frames constrain that growth.
   let contentRight = frame.x + frame.width
@@ -324,9 +446,9 @@ export function PrototypePlayer({
     }
   }
   const contentWidth = scrollX ? Math.max(width, Math.ceil((contentRight - frame.x) * zoom)) :
-    sketch ? Math.ceil(screen.width * zoom) : width
+    Math.ceil(screen.width * zoom)
   const contentHeight = scrollY ? Math.max(height, Math.ceil((contentBottom - frame.y) * zoom))
-    : sketch || overflow === undefined ? Math.ceil(screen.height * zoom) : height
+    : Math.ceil(screen.height * zoom)
   const nestedEntries = nested.ranges.size ? new Map(entries.map(item => [item.id, item])) : undefined
   const touchPoint = useRef<{ id: number; x: number; y: number } | null>(null)
   useLayoutEffect(() => {
@@ -535,12 +657,14 @@ export function PrototypePlayer({
     [stickySplit, scrollPosition.left, scrollPosition.top, zoom, scrollX, scrollY],
   )
   const stickyIds = stickySplit?.ids ?? new Set<string>()
-  const device = useMemo(
-    () => resolveDeviceFrame(sketch || native ? 'none' : devicePreset, frame.width, frame.height),
-    [sketch, native, devicePreset, frame.width, frame.height],
-  )
   const pageFlows = useMemo(() => sketch ? [] : prototypeFlowsOnPage(source, page.id), [sketch, source, page.id])
+  const steppableFrames = useMemo(
+    () => orderedPageFrames(source, page.id, sketch),
+    [source, page.id, sketch],
+  )
+  const currentFrameIndex = steppableFrames.findIndex(item => item.id === current)
   const stageColor = PRESENTATION_BACKDROPS.find(item => item.id === stageBackdrop)?.color ?? ''
+  const stageTone: 'dark' | 'light' = stageBackdrop === 'light' || stageBackdrop === 'white' ? 'light' : 'dark'
   // Layout in design units. A trigger may live in the scrolling content, a
   // pinned subtree, or a previously positioned overlay on another page.
   const placed: { layer: typeof visibleOverlays[number]; x: number; y: number }[] = []
@@ -616,230 +740,396 @@ export function PrototypePlayer({
     }
   }
   const restartFrom = (id = startNode) => {
+    const next = presentation ? presentationFrame(snapshot.current, startPage, id) ?? id : id
     setNestedOffsets({})
     setVideoAsset(null)
-    setState(initialPrototype(snapshot.current, id, startPage, sketch))
+    setState(initialPrototype(snapshot.current, next, startPage, sketch))
     setError('')
     scroll.current?.scrollTo(0, 0)
     setScrollPosition({ left: 0, top: 0 })
   }
-  return (
-    <div ref={inline ? null : backdrop} className={native ? 'prototype-native' : inline ? 'prototype-inline' : 'feature-backdrop'} style={!inline && !native && stageColor ? { background: stageColor } : undefined} onKeyDown={event => {
-      if (sketch && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey &&
-          !event.nativeEvent.isComposing && !(event.target as HTMLElement).matches('input,select,textarea')) {
-        const mode = event.shiftKey && event.code === 'Digit0' ? 'fit' :
-          event.shiftKey && event.code === 'Digit1' ? 'width' : !event.shiftKey && event.code === 'KeyZ' ? 'actual' : null
-        if (mode) {
-          event.preventDefault(); event.stopPropagation()
-          setDisplayMode(mode)
-          return
-        }
+  const stepFrame = (delta: -1 | 1) => {
+    if (steppableFrames.length <= 1) return false
+    const nextIndex = currentFrameIndex < 0 ? 0 : Math.max(0, Math.min(steppableFrames.length - 1, currentFrameIndex + delta))
+    const target = steppableFrames[nextIndex]
+    if (!target || target.id === current) return false
+    restartFrom(target.id)
+    return true
+  }
+  const toggleFullscreen = () => {
+    if (!presentMode || typeof document === 'undefined') return
+    try {
+      if (document.fullscreenElement) {
+        void document.exitFullscreen?.()?.catch(() => {})
+      } else {
+        void backdrop.current?.requestFullscreen?.()?.catch(() => {})
       }
-      if (!event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey && !event.nativeEvent.isComposing && playKey(event.key)) {
+    } catch {
+      // Fullscreen may be unavailable in headless or embedded environments.
+    }
+  }
+  const handleEscape = () => {
+    if (state.pendingLink) {
+      setState(s => ({ ...s, pendingLink: undefined }))
+      return
+    }
+    if (visibleOverlays.length > 0) {
+      dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'close-overlay' }] })
+      return
+    }
+    if (!exportingRef.current) onClose()
+  }
+  const handlePreviewKey = (event: {
+    key: string
+    code: string
+    repeat: boolean
+    metaKey: boolean
+    ctrlKey: boolean
+    altKey: boolean
+    shiftKey: boolean
+    isComposing: boolean
+    target: EventTarget | null
+    preventDefault: () => void
+    stopPropagation: () => void
+  }) => {
+    if (event.repeat || event.isComposing) return false
+    const targetEl = event.target as HTMLElement | null
+    const inEditable = !!targetEl?.matches?.('input:not([type=checkbox]),select,textarea,[contenteditable=true]')
+    const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform)
+    const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+
+    // Figma Present: Cmd+\ / Ctrl+\ toggles presentation UI chrome.
+    if (presentMode && mod && !event.altKey && !event.shiftKey && event.code === 'Backslash') {
+      event.preventDefault()
+      event.stopPropagation()
+      setHideToolbar(v => !v)
+      return true
+    }
+
+    if (event.metaKey || event.ctrlKey || event.altKey) return false
+
+    // Prototype-authored key triggers always take precedence over player shortcuts.
+    if (!inEditable && playKey(event.key)) {
+      event.preventDefault()
+      event.stopPropagation()
+      return true
+    }
+
+    if (inEditable) return false
+
+    // Sketch viewport scale shortcuts (Shift+0 Fit, Shift+1 Width, Z Actual Size).
+    if (sketch) {
+      const mode = event.shiftKey && event.code === 'Digit0' ? 'fit'
+        : event.shiftKey && event.code === 'Digit1' ? 'width'
+        : !event.shiftKey && event.code === 'KeyZ' ? 'actual' : null
+      if (mode) {
         event.preventDefault()
         event.stopPropagation()
+        setDisplayMode(mode)
+        return true
+      }
+    } else {
+      // Figma scale shortcuts: Z cycles Fit -> Width -> 100% -> Fill; Shift+0 Fit; Shift+1 100%.
+      if (!event.shiftKey && event.code === 'KeyZ') {
+        event.preventDefault()
+        event.stopPropagation()
+        setFigmaScaleMode(nextFigmaScaleMode)
+        return true
+      }
+      if (event.shiftKey && event.code === 'Digit0') {
+        event.preventDefault()
+        event.stopPropagation()
+        setFigmaScaleMode('fit')
+        return true
+      }
+      if (event.shiftKey && event.code === 'Digit1') {
+        event.preventDefault()
+        event.stopPropagation()
+        setFigmaScaleMode('actual')
+        return true
+      }
+      if (presentMode && !event.shiftKey && event.code === 'KeyF') {
+        event.preventDefault()
+        event.stopPropagation()
+        toggleFullscreen()
+        return true
+      }
+    }
+
+    // Shared Figma & Sketch shortcuts: R restarts; Left/Right steps frames when no overlay is open.
+    if (!event.shiftKey && event.code === 'KeyR') {
+      event.preventDefault()
+      event.stopPropagation()
+      restartFrom()
+      return true
+    }
+    if (!event.shiftKey && visibleOverlays.length === 0 && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      if (stepFrame(event.key === 'ArrowLeft' ? -1 : 1)) {
+        event.preventDefault()
+        event.stopPropagation()
+        return true
+      }
+    }
+    return false
+  }
+  const windowKeyRef = useRef({ handlePreviewKey, handleEscape })
+  windowKeyRef.current = { handlePreviewKey, handleEscape }
+  useEffect(() => {
+    if (!native && !presentMode) return
+    // When Hide Toolbar / Hide UI removes header buttons, focus may fall back to document.body.
+    // Handle shortcuts from window when focus is outside the player root (never double-firing).
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
+      const inside = backdrop.current?.contains(event.target as Node)
+      if (inside) return
+      if (event.key === 'Escape' && !event.isComposing && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        event.preventDefault()
+        event.stopPropagation()
+        if (!event.repeat) windowKeyRef.current.handleEscape()
         return
       }
-      if (!inline) {
-        modalKeyDown(event, () => { if (!exportingRef.current) onClose() })
-      } else if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
-        event.stopPropagation()
-        event.preventDefault()
-        if (!event.repeat && !exportingRef.current) onClose()
-      }
-    }}>
-      <div className="prototype-player" data-sketch-preview={sketch || undefined} data-device-frame={device.id} data-figma-hints={!sketch && showHotspotHints && !!hint ? 'true' : undefined} data-transition-progress={progress} data-transition-ms={state.transitionMs} data-transition-easing={state.transitionEasing || 'linear'} data-transition-kind={transition ? 'smart' : lightweight ? 'fade' : state.transitionStyle === 'dissolve' ? 'dissolve' : state.transitionStyle?.startsWith('slide-') ? 'slide' : 'none'} data-animation-plan={lightweight ? 'opacity' : transition ? (bakeSession ? "kernel-baked" : "kernel") : "none"} role="dialog" aria-modal={inline ? undefined : true} aria-label={tr('交互原型预览')} tabIndex={-1}>
-        {hideToolbar && <button type="button" className="prototype-restore-toolbar" data-testid="prototype-restore-toolbar"
-          aria-label={locale === 'en' ? 'Show Toolbar' : '显示工具栏'} onClick={() => setHideToolbar(false)}><Ellipsis size={17}/></button>}
-        <header hidden={hideToolbar}>
-          {nativePreview && <button type="button" aria-label={tr('返回')} title={tr('返回')}
-            disabled={!state.history.length && !state.overlays.length}
-            onClick={() => dispatch(current, 'click', { trigger:'click', actions:[{kind:'back',durationMs:state.transitionMs}] })}>
-            <ChevronLeft size={17} /></button>}
-          {nativePreview && <button type="button" data-testid="prototype-flag" aria-pressed={isStart}
-            disabled={n.locked || page.id !== nativePreview.page || !!sketchOverlay(doc, n)}
-            aria-label={locale === 'en' ? 'Use as Start Point' : '设为起点'}
-            title={locale === 'en' ? 'Use as Start Point' : '设为起点'}
-            onClick={() => nativePreview.onFlag(current, !isStart)}><Flag size={16} fill={isStart ? 'currentColor' : 'none'} /></button>}
-          {picker ? <>
-            <select aria-label={locale === 'en' ? 'Preview frame' : '预览画框'} value={current}
-              onChange={event => restartFrom(event.currentTarget.value)}>
-              {!!picker.starts.length && <optgroup label={locale === 'en' ? 'Start Points' : '起点'}>
-                {picker.starts.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
-              </optgroup>}
-              {picker.pages.map(({ page, frames }) => <optgroup key={page.id} label={page.name}>
-                {frames.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
-              </optgroup>)}
-            </select>
-            {nativePreview && <button type="button" data-testid="prototype-reveal"
-              aria-label={locale === 'en' ? 'View Frame in Canvas' : '在画布中显示画框'}
-              title={locale === 'en' ? 'View Frame in Canvas' : '在画布中显示画框'}
-              onClick={() => nativePreview.onReveal(current)}><CircleArrowRight size={16}/></button>}
-            <select aria-label={locale === 'en' ? 'Display mode' : '显示模式'} value={displayMode}
-              onChange={event => { setDisplayMode(event.currentTarget.value); closeButton.current?.focus() }}>
-              <option value="fit">{locale === 'en' ? 'Fit' : '适应窗口'}　⇧0</option>
-              <option value="width">{locale === 'en' ? 'Fill Width' : '填满宽度'}　⇧1</option>
-              <option value="actual">{locale === 'en' ? 'Actual Size' : '实际大小'}　Z</option>
-            </select>
-          </> : <>
-            <strong>{prototypeTitle(n.name, locale)}</strong>
-            {pageFlows.length > 1 && <select aria-label={locale === 'en' ? 'Flow' : '流程'} data-testid="prototype-flow-switcher"
-              value={pageFlows.some(flow => flow.startNode === current) ? current : pageFlows[0].startNode}
-              onChange={event => restartFrom(event.currentTarget.value)}>
-              {pageFlows.map(flow => <option key={flow.id || flow.startNode} value={flow.startNode}>{flow.name}</option>)}
-            </select>}
-          </>}
-          {!sketch && !native && <select aria-label={locale === 'en' ? 'Device frame' : '设备外框'} data-testid="prototype-device-select" value={devicePreset}
-            onChange={event => setDevicePreset(event.currentTarget.value as DeviceFramePresetId)}>
+      windowKeyRef.current.handlePreviewKey({
+        key: event.key,
+        code: event.code,
+        repeat: event.repeat,
+        metaKey: event.metaKey,
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        isComposing: event.isComposing,
+        target: event.target,
+        preventDefault: () => event.preventDefault(),
+        stopPropagation: () => event.stopPropagation(),
+      })
+    }
+    window.addEventListener('keydown', onWindowKeyDown, true)
+    return () => window.removeEventListener('keydown', onWindowKeyDown, true)
+  }, [native, presentMode])
+
+  const beginInlineDrag = (kind: 'move' | 'resize', event: PointerEvent<HTMLElement>) => {
+    if (!inline || event.button !== 0) return
+    if (kind === 'move' && (event.target as HTMLElement).closest('button,select,input,details,summary,a')) return
+    const host = inlineHostRef.current
+    if (!host) return
+    const rect = host.getBoundingClientRect()
+    inlineDragRef.current = {
+      kind,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      left: rect.left,
+      top: rect.top,
+      width: rect.width || inlineSize.width,
+      height: rect.height || inlineSize.height,
+    }
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    event.preventDefault()
+  }
+  const moveInlineDrag = (event: PointerEvent<HTMLElement>) => {
+    const drag = inlineDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    const dx = event.clientX - drag.startX
+    const dy = event.clientY - drag.startY
+    if (drag.kind === 'move') {
+      const maxLeft = Math.max(12, window.innerWidth - drag.width - 12)
+      const maxTop = Math.max(54, window.innerHeight - drag.height - 12)
+      setInlinePos({
+        left: Math.max(12, Math.min(maxLeft, Math.round(drag.left + dx))),
+        top: Math.max(54, Math.min(maxTop, Math.round(drag.top + dy))),
+      })
+    } else {
+      const maxW = Math.max(300, Math.min(920, window.innerWidth - drag.left - 12))
+      const maxH = Math.max(240, Math.min(820, window.innerHeight - drag.top - 12))
+      setInlinePos({ left: Math.round(drag.left), top: Math.round(drag.top) })
+      setInlineSize({
+        width: Math.max(300, Math.min(maxW, Math.round(drag.width + dx))),
+        height: Math.max(240, Math.min(maxH, Math.round(drag.height + dy))),
+      })
+    }
+  }
+  const endInlineDrag = (event: PointerEvent<HTMLElement>) => {
+    if (inlineDragRef.current?.pointerId === event.pointerId) {
+      inlineDragRef.current = null
+      try { event.currentTarget.releasePointerCapture?.(event.pointerId) } catch { /* ignore */ }
+    }
+  }
+
+  const figmaScaleSummary = figmaScaleMode === 'actual'
+    ? '100%'
+    : `${figmaScaleMode === 'fit' ? (locale === 'en' ? 'Fit' : '适应')
+      : figmaScaleMode === 'width' ? (locale === 'en' ? 'Width' : '宽')
+      : (locale === 'en' ? 'Fill' : '满')} · ${zoomPercent}%`
+
+  const figmaOptionsPopover = !sketch && !native && (
+    <details className="prototype-figma-options">
+      <summary
+        data-testid="prototype-scale-trigger"
+        aria-label={locale === 'en' ? 'Options' : '选项'}
+        title={locale === 'en' ? 'View & presentation options' : '视图与演示选项'}
+      >
+        {inline ? <SlidersHorizontal size={13} /> : <><span>{figmaScaleSummary}</span></>}
+      </summary>
+      <div className="prototype-figma-options-menu" onClick={event => event.stopPropagation()}>
+        <label className="prototype-option-field">
+          <span>{locale === 'en' ? 'Scale' : '缩放'}</span>
+          <select
+            aria-label={locale === 'en' ? 'Scale mode' : '缩放模式'}
+            data-testid="prototype-scale-select"
+            value={figmaScaleMode}
+            onChange={event => setFigmaScaleMode(event.currentTarget.value as FigmaScaleMode)}
+          >
+            <option value="actual">{locale === 'en' ? 'Actual size (100%)' : '实际大小 (100%)'}</option>
+            <option value="fit">{locale === 'en' ? 'Fit to screen' : '适应屏幕'}</option>
+            <option value="width">{locale === 'en' ? 'Fit width' : '适应宽度'}</option>
+            <option value="fill">{locale === 'en' ? 'Fill screen' : '填满屏幕'}</option>
+          </select>
+        </label>
+        <label className="prototype-option-field">
+          <span>{locale === 'en' ? 'Device' : '设备'}</span>
+          <select
+            aria-label={locale === 'en' ? 'Device frame' : '设备外框'}
+            data-testid="prototype-device-select"
+            value={devicePreset}
+            onChange={event => setDevicePreset(event.currentTarget.value as DeviceFramePresetId)}
+          >
             <option value="none">{locale === 'en' ? 'No device' : '无外框'}</option>
             <option value="auto">{locale === 'en' ? 'Auto device' : '自动外框'}</option>
             {DEVICE_FRAME_PRESETS.filter(preset => preset.id !== 'none').map(preset =>
               <option key={preset.id} value={preset.id}>{locale === 'en' ? preset.en : preset.zh}</option>)}
-          </select>}
-          {!sketch && !inline && !native && <select aria-label={locale === 'en' ? 'Stage background' : '演示背景'} data-testid="prototype-stage-background" value={stageBackdrop}
-            onChange={event => setStageBackdrop(event.currentTarget.value as PresentationBackdropId)}>
-            {PRESENTATION_BACKDROPS.map(item => <option key={item.id} value={item.id}>{locale === 'en' ? item.en : item.zh}</option>)}
-          </select>}
-          {!sketch && !native && <button type="button" data-testid="prototype-hints-toggle" aria-pressed={showHotspotHints}
-            onClick={() => setShowHotspotHints(value => !value)}>{locale === 'en' ? 'Hotspots' : '热区'}</button>}
-          {!sketch && !native && onTogglePresent && <button type="button" data-testid="prototype-toggle-present" onClick={onTogglePresent}>
-            {inline ? (locale === 'en' ? 'Present' : '演示') : (locale === 'en' ? 'Inline' : '迷你')}
-          </button>}
-          {nativePreview && <details className="prototype-window-settings">
-            <summary aria-label={locale === 'en' ? 'Preview Options' : '预览选项'}><Ellipsis size={17}/></summary>
-            <div>
-              <label><input type="checkbox" checked={nativePreview.follow} data-testid="prototype-follow"
-                onChange={event => nativePreview.onFollow(event.target.checked)} />{locale === 'en' ? 'Follow Selection' : '跟随选择'}</label>
-              <label><input type="checkbox" checked={hideHints} data-testid="prototype-hide-hints"
-                onChange={event => {
-                  sessionStorage.setItem('hide-hints', String(event.target.checked))
-                  setHideHints(event.target.checked)
-                }} />{locale === 'en' ? 'Hide Hotspot Hints' : '隐藏热区提示'}</label>
-              <label><input type="checkbox" checked={hideToolbar} data-testid="prototype-hide-toolbar"
-                onChange={event => {
-                  event.currentTarget.closest('details')!.open = false
-                  setHideToolbar(event.currentTarget.checked)
-                  backdrop.current?.querySelector<HTMLElement>('.prototype-player')?.focus()
-                }} />{locale === 'en' ? 'Hide Toolbar' : '隐藏工具栏'}</label>
-              <label><input type="checkbox" checked={nativePreview.floating} data-testid="prototype-float"
-                onChange={event => nativePreview.onFloating(event.target.checked)} />{locale === 'en' ? 'Float on Top' : '保持置顶'}</label>
-            </div>
-          </details>}
-          <button type="button" title={tr('重新开始')} aria-label={tr('重新开始')} onClick={() => restartFrom()}>
-            {native ? <RotateCcw size={15} /> : tr('重新开始')}
-          </button>
-          {!native && <button
+          </select>
+        </label>
+        {presentMode && (
+          <label className="prototype-option-field">
+            <span>{locale === 'en' ? 'Background' : '背景'}</span>
+            <select
+              aria-label={locale === 'en' ? 'Stage background' : '演示背景'}
+              data-testid="prototype-stage-background"
+              value={stageBackdrop}
+              onChange={event => setStageBackdrop(event.currentTarget.value as PresentationBackdropId)}
+            >
+              {PRESENTATION_BACKDROPS.map(item => <option key={item.id} value={item.id}>{locale === 'en' ? item.en : item.zh}</option>)}
+            </select>
+          </label>
+        )}
+        {inline && pageFlows.length > 1 && (
+          <label className="prototype-option-field">
+            <span>{locale === 'en' ? 'Flow' : '流程'}</span>
+            <select
+              aria-label={locale === 'en' ? 'Flow' : '流程'}
+              data-testid="prototype-flow-switcher"
+              value={pageFlows.some(flow => flow.startNode === current) ? current : pageFlows[0].startNode}
+              onChange={event => restartFrom(event.currentTarget.value)}
+            >
+              {pageFlows.map(flow => <option key={flow.id || flow.startNode} value={flow.startNode}>{flow.name}</option>)}
+            </select>
+          </label>
+        )}
+        <div className="prototype-option-actions">
+          <button
             type="button"
-            onClick={() =>
-              dispatch(current, 'click', { trigger:'click', actions:[{kind:'back',durationMs:state.transitionMs}] })
-            }
+            data-testid="prototype-hints-toggle"
+            aria-pressed={showHotspotHints}
+            onClick={() => setShowHotspotHints(value => !value)}
           >
-            {tr('返回')}
-          </button>}
-          <button ref={closeButton} type="button" onClick={onClose} title={tr('关闭预览')} aria-label={tr('关闭预览')}>
-            {native ? <X size={15} /> : tr('关闭预览')}
+            {locale === 'en' ? 'Show hotspot hints on click' : '点击时显示热区提示'}
           </button>
-          {!sketch && videoReady && (
-            <>
-              <button type="button" disabled={exporting || !transition} title={transition ? tr('用打包的 FFmpeg 编码这次智能动画') : tr('先触发一次智能动画过渡')} onClick={() => void exportTransition('mp4')}>
-                {tr('导出过渡 MP4')}
-              </button>
-              <button type="button" disabled={exporting || !transition} title={transition ? tr('用打包的 FFmpeg 编码这次智能动画') : tr('先触发一次智能动画过渡')} onClick={() => void exportTransition('webm')}>
-                {tr('导出过渡 WebM')}
-              </button>
-            </>
-          )}
-          {videoAsset && <a href={videoAsset.url} download={videoAsset.name}>{downloadAsset(videoAsset.name, locale)}</a>}
-        </header>
-        {previewNotice && <div role="note" className="prototype-local-notice">{previewNotice}</div>}
-        {error && <p role="alert">{tr(error)}</p>}
-        {state.pendingLink && (
-          <div
-            role="region"
-            aria-label={tr('外部链接确认')}
-            data-testid="prototype-open-link-prompt"
-            className="prototype-link-confirm"
-            style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', background: '#fefce8', borderBottom: '1px solid #fde047', fontSize: 13 }}
-          >
-            <span>{tr('即将打开外部链接：')}<code>{state.pendingLink.url}</code></span>
+          {presentMode && (
             <button
               type="button"
-              onClick={() => {
-                const pending = state.pendingLink
-                setState(s => ({ ...s, pendingLink: undefined }))
-                if (!pending) return
-                const safe = normalizeSafePrototypeUrl(pending.url)
-                if (!safe) { setError('外部链接仅支持 http、https 或 mailto 协议'); return }
-                if (onOpenExternalLink) onOpenExternalLink({ url: safe, openInNewTab: pending.openInNewTab })
-                else if (typeof window !== 'undefined' && typeof window.open === 'function')
-                  window.open(safe, pending.openInNewTab ? '_blank' : '_self', 'noopener,noreferrer')
+              data-testid="prototype-hide-ui"
+              onClick={event => {
+                const details = event.currentTarget.closest('details')
+                if (details) details.open = false
+                setHideToolbar(true)
               }}
             >
-              {tr('打开链接')}
+              {locale === 'en' ? 'Hide UI (⌘\\)' : '隐藏界面 (⌘\\)'}
             </button>
-            <button
-              type="button"
-              onClick={() => setState(s => ({ ...s, pendingLink: undefined }))}
-            >
-              {tr('取消')}
-            </button>
-          </div>
-        )}
-        <div className={device.id === 'none' ? undefined : `prototype-device-shell prototype-device-${device.category}`}
-          data-testid={device.id === 'none' ? undefined : 'prototype-device-shell'}
-          data-device-frame={device.id === 'none' ? undefined : device.id}
-          style={device.id === 'none'
-            ? { marginTop: hideToolbar ? 'auto' : undefined }
-            : { padding: device.bezelPx, borderRadius: device.outerRadius, marginTop: hideToolbar ? 'auto' : undefined }}>
-        {device.notch === 'browser' && <div className="prototype-device-browser-bar" aria-hidden="true"><span /><span /><span /></div>}
-        <div data-sketch-hints={native && !hideHints && !!hint || undefined}
-          data-figma-hints={!sketch && showHotspotHints && !!hint ? 'true' : undefined}
-          style={{ position: 'relative', borderRadius: device.screenRadius || undefined, overflow: device.screenRadius ? 'hidden' : undefined }}
-          onClickCapture={sketch ? event => {
-            const top = visibleOverlays.at(-1)
-            if (!top || sketchOverlay(doc, doc.nodes[top.id])?.interaction !== 1) return
-            const p = state.overlayPositions?.[top.index], hit = event.target as HTMLElement
-            if (!p?.toggle || hit.closest<HTMLElement>('[data-prototype-owner]')?.dataset.prototypeOwner === p.sketchSource ||
-                hit.closest<HTMLElement>('[data-prototype-overlay]')?.dataset.prototypeOverlay === top.id) return
-            event.stopPropagation()
-            dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'close-overlay' }] })
-          } : undefined}
-          onClick={native ? event => {
-            if (!hideHints && !(event.target as HTMLElement).closest('.prototype-hotspot')) setHint(n => n + 1)
-          } : !sketch && showHotspotHints ? event => {
-            if (!(event.target as HTMLElement).closest('.prototype-hotspot')) setHint(count => count + 1)
-          } : undefined}>
-          {device.notch === 'island' && <div className="prototype-device-island" aria-hidden="true" />}
-          {device.notch === 'camera' && <div className="prototype-device-camera" aria-hidden="true" />}
+          )}
+        </div>
+      </div>
+    </details>
+  )
+
+  const stageContent = (
+    <div
+      className={device.id === 'none' ? 'prototype-frame-stage' : `prototype-device-shell prototype-device-${device.category}`}
+      data-testid={device.id === 'none' ? undefined : 'prototype-device-shell'}
+      data-device-frame={device.id === 'none' ? undefined : device.id}
+      style={device.id === 'none'
+        ? { marginTop: native && hideToolbar ? 'auto' : undefined }
+        : { padding: scaledDevice.bezelPx, borderRadius: scaledDevice.outerRadius, marginTop: native && hideToolbar ? 'auto' : undefined }}
+    >
+      {device.notch === 'browser' && (
+        <div className="prototype-device-browser-bar" aria-hidden="true" style={{ paddingBottom: scaledDevice.browserBarPaddingBottom }}>
+          <span style={{ width: scaledDevice.browserDotSize, height: scaledDevice.browserDotSize }} />
+          <span style={{ width: scaledDevice.browserDotSize, height: scaledDevice.browserDotSize }} />
+          <span style={{ width: scaledDevice.browserDotSize, height: scaledDevice.browserDotSize }} />
+        </div>
+      )}
+      <div
+        data-sketch-hints={native && !hideHints && !!hint || undefined}
+        data-figma-hints={!sketch && showHotspotHints && !!hint ? 'true' : undefined}
+        style={{ position: 'relative', borderRadius: scaledDevice.screenRadius || undefined, overflow: scaledDevice.screenRadius ? 'hidden' : undefined }}
+        onClickCapture={sketch ? event => {
+          const top = visibleOverlays.at(-1)
+          if (!top || sketchOverlay(doc, doc.nodes[top.id])?.interaction !== 1) return
+          const p = state.overlayPositions?.[top.index], hit = event.target as HTMLElement
+          if (!p?.toggle || hit.closest<HTMLElement>('[data-prototype-owner]')?.dataset.prototypeOwner === p.sketchSource ||
+              hit.closest<HTMLElement>('[data-prototype-overlay]')?.dataset.prototypeOverlay === top.id) return
+          event.stopPropagation()
+          dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'close-overlay' }] })
+        } : undefined}
+        onClick={native ? event => {
+          if (!hideHints && !(event.target as HTMLElement).closest('.prototype-hotspot')) setHint(n => n + 1)
+        } : !sketch && showHotspotHints ? event => {
+          if (!(event.target as HTMLElement).closest('.prototype-hotspot')) setHint(count => count + 1)
+        } : undefined}
+      >
+        {device.notch === 'island' && (
           <div
-            ref={scroll}
-            data-testid="prototype-scroll"
-            data-overflow={overflow ?? 'legacy'}
-            tabIndex={scrollX || scrollY ? 0 : undefined}
-            onScroll={event => setScrollPosition({ left: event.currentTarget.scrollLeft, top: event.currentTarget.scrollTop })}
+            className="prototype-device-island"
+            aria-hidden="true"
+            style={{ top: scaledDevice.islandTop, width: scaledDevice.islandWidth, height: scaledDevice.islandHeight }}
+          />
+        )}
+        {device.notch === 'camera' && (
+          <div
+            className="prototype-device-camera"
+            aria-hidden="true"
+            style={{ top: scaledDevice.cameraTop, width: scaledDevice.cameraSize, height: scaledDevice.cameraSize }}
+          />
+        )}
+        <div
+          ref={scroll}
+          data-testid="prototype-scroll"
+          data-overflow={overflow ?? 'legacy'}
+          data-zoom-percent={String(zoomPercent)}
+          tabIndex={scrollX || scrollY ? 0 : undefined}
+          onScroll={event => setScrollPosition({ left: event.currentTarget.scrollLeft, top: event.currentTarget.scrollTop })}
+          style={{
+            overflowX: scrollX || contentWidth > width ? 'auto' : 'hidden',
+            overflowY: scrollY || overflow === undefined && contentHeight > height || contentHeight > height ? 'auto' : 'hidden',
+            width,
+            height,
+            position: 'relative',
+            background: 'transparent',
+          }}
+        >
+          {previous?.entry && progress < 1 && (lightweight || state.transitionStyle?.startsWith('slide-') || state.transitionStyle === 'dissolve') && <div key={previous.key} aria-hidden="true" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', opacity: state.transitionStyle === 'dissolve' ? 1 - slideProgress : lightweight ? 1 - progress : 1 }}>
+            <StillFrame document={previous.document} pageId={previous.pageId} width={sketch ? width : Math.ceil(frame.width * zoom)} height={sketch ? height : Math.ceil(frame.height * zoom)} x={-previous.entry.bounds.x * zoom} y={-previous.entry.bounds.y * zoom} zoom={zoom} />
+          </div>}
+          <div
+            key={current}
             style={{
-              overflowX: scrollX || sketch && contentWidth > width ? 'auto' : 'hidden',
-              overflowY: scrollY || overflow === undefined || sketch && contentHeight > height ? 'auto' : 'hidden',
-              width,
-              height,
               position: 'relative',
-              background: '#fff',
+              width: contentWidth,
+              height: contentHeight,
+              transform: `translate(${slideOffset})`,
+              opacity: state.transitionStyle === 'dissolve' && progress < 1 ? slideProgress : lightweight && progress < 1 ? progress : 1,
+              background: 'transparent',
             }}
           >
-            {previous?.entry && progress<1 && (lightweight || state.transitionStyle?.startsWith('slide-') || state.transitionStyle === 'dissolve') && <div key={previous.key} aria-hidden="true" style={{position:'absolute',inset:0,pointerEvents:'none',opacity:state.transitionStyle==='dissolve'?1-slideProgress:lightweight?1-progress:1}}>
-              <StillFrame document={previous.document} pageId={previous.pageId} width={sketch ? width : Math.ceil(frame.width*zoom)} height={sketch ? height : Math.ceil(frame.height*zoom)} x={-previous.entry.bounds.x*zoom} y={-previous.entry.bounds.y*zoom} zoom={zoom}/>
-            </div>}
-            <div
-              key={current}
-              style={{
-                position: 'relative',
-                width: contentWidth,
-                height: contentHeight,
-                transform: `translate(${slideOffset})`,
-                opacity: state.transitionStyle === 'dissolve' && progress < 1 ? slideProgress : lightweight && progress < 1 ? progress : 1,
-                background: '#fff',
-              }}
-            >
               <div style={{ position: 'absolute', left: scrollPosition.left, top: scrollPosition.top, pointerEvents: 'none' }}>
                 <StillFrame
                   document={renderedDoc}
@@ -1001,8 +1291,474 @@ export function PrototypePlayer({
             </div>
           )})}
         </div>
-        {device.hasChin && <div className="prototype-device-chin" aria-hidden="true" />}
-        </div>
+        {device.hasChin && (
+          <div
+            className="prototype-device-chin"
+            aria-hidden="true"
+            style={{ height: scaledDevice.chinHeight, marginTop: scaledDevice.chinMarginTop }}
+          />
+        )}
+    </div>
+  )
+
+  return (
+    <div
+      ref={inline ? inlineHostRef : backdrop}
+      className={native ? 'prototype-native' : inline ? 'prototype-inline' : presentMode ? 'feature-backdrop prototype-present-stage' : 'feature-backdrop prototype-sketch-backdrop'}
+      data-stage-tone={presentMode ? stageTone : undefined}
+      style={
+        presentMode
+          ? { background: stageColor || '#1e1e1e' }
+          : inline && inlinePos
+            ? { left: inlinePos.left, top: inlinePos.top, right: 'auto', bottom: 'auto' }
+            : undefined
+      }
+      onKeyDown={event => {
+        if (handlePreviewKey({
+          key: event.key,
+          code: event.code,
+          repeat: event.repeat,
+          metaKey: event.metaKey,
+          ctrlKey: event.ctrlKey,
+          altKey: event.altKey,
+          shiftKey: event.shiftKey,
+          isComposing: event.nativeEvent.isComposing,
+          target: event.target,
+          preventDefault: () => event.preventDefault(),
+          stopPropagation: () => event.stopPropagation(),
+        })) return
+        if (!inline) {
+          modalKeyDown(event, handleEscape)
+        } else if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+          event.stopPropagation()
+          event.preventDefault()
+          if (!event.repeat) handleEscape()
+        }
+      }}
+    >
+      <div
+        className={presentMode ? 'prototype-player prototype-present' : inline ? 'prototype-player prototype-inline-card' : 'prototype-player'}
+        style={inline ? { width: inlineSize.width, height: inlineSize.height } : undefined}
+        data-sketch-preview={sketch || undefined}
+        data-present-mode={presentMode ? 'true' : undefined}
+        data-presentation={presentMode ? 'true' : undefined}
+        data-presented-frame={presentMode ? current : undefined}
+        data-hotspot-hints={presentMode ? 'true' : undefined}
+        data-inline-preview={inline ? 'true' : undefined}
+        data-scale-mode={sketch ? displayMode : figmaScaleMode}
+        data-stage-tone={presentMode ? stageTone : undefined}
+        data-device-frame={device.id}
+        data-figma-hints={!sketch && showHotspotHints && !!hint ? 'true' : undefined}
+        data-transition-progress={progress}
+        data-transition-ms={state.transitionMs}
+        data-transition-easing={state.transitionEasing || 'linear'}
+        data-transition-kind={transition ? 'smart' : lightweight ? 'fade' : state.transitionStyle === 'dissolve' ? 'dissolve' : state.transitionStyle?.startsWith('slide-') ? 'slide' : 'none'}
+        data-animation-plan={lightweight ? 'opacity' : transition ? (bakeSession ? "kernel-baked" : "kernel") : "none"}
+        role="dialog"
+        aria-modal={inline ? undefined : true}
+        aria-label={tr('交互原型预览')}
+        tabIndex={-1}
+      >
+        {hideToolbar && (
+          <button
+            type="button"
+            className="prototype-restore-toolbar"
+            data-testid="prototype-restore-toolbar"
+            aria-label={locale === 'en' ? 'Show Toolbar' : '显示工具栏'}
+            title={presentMode ? (locale === 'en' ? 'Show UI (⌘\\)' : '显示界面 (⌘\\)') : (locale === 'en' ? 'Show Toolbar' : '显示工具栏')}
+            onClick={() => setHideToolbar(false)}
+          >
+            <Ellipsis size={17} />
+          </button>
+        )}
+
+        {sketch ? (
+          <header hidden={hideToolbar}>
+            {nativePreview && <button type="button" aria-label={tr('返回')} title={tr('返回')}
+              disabled={!state.history.length && !state.overlays.length}
+              onClick={() => dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'back', durationMs: state.transitionMs }] })}>
+              <ChevronLeft size={17} /></button>}
+            {nativePreview && <button type="button" data-testid="prototype-flag" aria-pressed={isStart}
+              disabled={n.locked || page.id !== nativePreview.page || !!sketchOverlay(doc, n)}
+              aria-label={locale === 'en' ? 'Use as Start Point' : '设为起点'}
+              title={locale === 'en' ? 'Use as Start Point' : '设为起点'}
+              onClick={() => nativePreview.onFlag(current, !isStart)}><Flag size={16} fill={isStart ? 'currentColor' : 'none'} /></button>}
+            {picker && <>
+              <select aria-label={locale === 'en' ? 'Preview frame' : '预览画框'} value={current}
+                onChange={event => restartFrom(event.currentTarget.value)}>
+                {!!picker.starts.length && <optgroup label={locale === 'en' ? 'Start Points' : '起点'}>
+                  {picker.starts.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
+                </optgroup>}
+                {picker.pages.map(({ page, frames }) => <optgroup key={page.id} label={page.name}>
+                  {frames.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
+                </optgroup>)}
+              </select>
+              {nativePreview && <button type="button" data-testid="prototype-reveal"
+                aria-label={locale === 'en' ? 'View Frame in Canvas' : '在画布中显示画框'}
+                title={locale === 'en' ? 'View Frame in Canvas' : '在画布中显示画框'}
+                onClick={() => nativePreview.onReveal(current)}><CircleArrowRight size={16} /></button>}
+              <select aria-label={locale === 'en' ? 'Display mode' : '显示模式'} value={displayMode}
+                onChange={event => { setDisplayMode(event.currentTarget.value); closeButton.current?.focus() }}>
+                <option value="fit">{locale === 'en' ? 'Fit' : '适应窗口'}　⇧0</option>
+                <option value="width">{locale === 'en' ? 'Fill Width' : '填满宽度'}　⇧1</option>
+                <option value="actual">{locale === 'en' ? 'Actual Size' : '实际大小'}　Z</option>
+              </select>
+            </>}
+            {nativePreview && <details className="prototype-window-settings">
+              <summary aria-label={locale === 'en' ? 'Preview Options' : '预览选项'}><Ellipsis size={17} /></summary>
+              <div>
+                <label><input type="checkbox" checked={nativePreview.follow} data-testid="prototype-follow"
+                  onChange={event => nativePreview.onFollow(event.target.checked)} />{locale === 'en' ? 'Follow Selection' : '跟随选择'}</label>
+                <label><input type="checkbox" checked={hideHints} data-testid="prototype-hide-hints"
+                  onChange={event => {
+                    sessionStorage.setItem('hide-hints', String(event.target.checked))
+                    setHideHints(event.target.checked)
+                  }} />{locale === 'en' ? 'Hide Hotspot Hints' : '隐藏热区提示'}</label>
+                <label><input type="checkbox" checked={hideToolbar} data-testid="prototype-hide-toolbar"
+                  onChange={event => {
+                    event.currentTarget.closest('details')!.open = false
+                    setHideToolbar(event.target.checked)
+                    backdrop.current?.querySelector<HTMLElement>('.prototype-player')?.focus()
+                  }} />{locale === 'en' ? 'Hide Toolbar' : '隐藏工具栏'}</label>
+                <label><input type="checkbox" checked={nativePreview.floating} data-testid="prototype-float"
+                  onChange={event => nativePreview.onFloating(event.target.checked)} />{locale === 'en' ? 'Float on Top' : '保持置顶'}</label>
+              </div>
+            </details>}
+            <button type="button" data-testid="prototype-restart" title={`${tr('重新开始')} (R)`} aria-label={tr('重新开始')} onClick={() => restartFrom()}>
+              {native ? <RotateCcw size={15} /> : tr('重新开始')}
+            </button>
+            {!native && <button
+              type="button"
+              disabled={!state.history.length && !state.overlays.length}
+              onClick={() => dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'back', durationMs: state.transitionMs }] })}
+            >
+              {tr('返回')}
+            </button>}
+            <button ref={closeButton} type="button" onClick={onClose} title={tr('关闭预览')} aria-label={tr('关闭预览')}>
+              {native ? <X size={15} /> : tr('关闭预览')}
+            </button>
+          </header>
+        ) : presentMode ? (
+          <header className="prototype-present-header" hidden={hideToolbar}>
+            <div className="prototype-header-group prototype-header-left">
+              <button
+                type="button"
+                className="prototype-icon-btn"
+                data-testid="prototype-sidebar-toggle"
+                aria-pressed={showSidebar}
+                aria-label={locale === 'en' ? 'Toggle flows sidebar' : '切换流程侧栏'}
+                title={locale === 'en' ? 'Flows & frames' : '流程与画框'}
+                onClick={() => setShowSidebar(v => !v)}
+              >
+                <PanelLeft size={16} />
+              </button>
+              <strong title={prototypeTitle(n.name, locale)}>{prototypeTitle(n.name, locale)}</strong>
+              {pageFlows.length > 1 && (
+                <select
+                  aria-label={locale === 'en' ? 'Flow' : '流程'}
+                  data-testid="prototype-flow-switcher"
+                  value={pageFlows.some(flow => flow.startNode === current) ? current : pageFlows[0].startNode}
+                  onChange={event => restartFrom(event.currentTarget.value)}
+                >
+                  {pageFlows.map(flow => <option key={flow.id || flow.startNode} value={flow.startNode}>{flow.name}</option>)}
+                </select>
+              )}
+            </div>
+            <div className="prototype-header-group prototype-header-right">
+              <button type="button" className="prototype-icon-btn" data-testid="prototype-zoom-fit" aria-pressed={figmaScaleMode === 'fit'} onClick={() => setFigmaScaleMode('fit')}>{locale === 'en' ? 'Fit' : '适应'}</button>
+              <button type="button" className="prototype-icon-btn" data-testid="prototype-zoom-actual" aria-pressed={figmaScaleMode === 'actual'} onClick={() => setFigmaScaleMode('actual')}>100%</button>
+              {figmaOptionsPopover}
+              <button
+                type="button"
+                className="prototype-icon-btn"
+                data-testid="prototype-back"
+                disabled={!state.history.length && !state.overlays.length}
+                aria-label={tr('返回')}
+                title={tr('返回')}
+                onClick={() => dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'back', durationMs: state.transitionMs }] })}
+              >
+                <ChevronLeft size={16} />
+              </button>
+              <button
+                type="button"
+                className="prototype-icon-btn"
+                data-testid="prototype-restart"
+                aria-label={tr('重新开始')}
+                title={`${tr('重新开始')} (R)`}
+                onClick={() => restartFrom()}
+              >
+                <RotateCcw size={15} />
+              </button>
+              {onTogglePresent && (
+                <button
+                  type="button"
+                  className="prototype-icon-btn"
+                  data-testid="prototype-toggle-present"
+                  aria-label={locale === 'en' ? 'Inline preview' : '迷你预览'}
+                  title={locale === 'en' ? 'Switch to inline preview' : '切换到迷你预览'}
+                  onClick={onTogglePresent}
+                >
+                  <Minimize2 size={15} />
+                </button>
+              )}
+              <button
+                type="button"
+                className="prototype-icon-btn"
+                data-testid="prototype-fullscreen"
+                aria-pressed={isFullscreen}
+                aria-label={isFullscreen ? (locale === 'en' ? 'Exit full screen' : '退出全屏') : (locale === 'en' ? 'Full screen' : '全屏')}
+                title={`${locale === 'en' ? 'Full screen' : '全屏'} (F)`}
+                onClick={toggleFullscreen}
+              >
+                <Maximize2 size={15} />
+              </button>
+              {videoReady && (
+                <>
+                  <button type="button" className="prototype-chip-btn" disabled={exporting || !transition} title={transition ? tr('用打包的 FFmpeg 编码这次智能动画') : tr('先触发一次智能动画过渡')} onClick={() => void exportTransition('mp4')}>
+                    MP4
+                  </button>
+                  <button type="button" className="prototype-chip-btn" disabled={exporting || !transition} title={transition ? tr('用打包的 FFmpeg 编码这次智能动画') : tr('先触发一次智能动画过渡')} onClick={() => void exportTransition('webm')}>
+                    WebM
+                  </button>
+                </>
+              )}
+              {videoAsset && <a className="prototype-chip-btn" href={videoAsset.url} download={videoAsset.name}>{downloadAsset(videoAsset.name, locale)}</a>}
+              <button
+                ref={closeButton}
+                type="button"
+                className="prototype-icon-btn prototype-close-btn"
+                onClick={onClose}
+                title={`${tr('关闭预览')} (Esc)`}
+                aria-label={tr('关闭预览')}
+              >
+                <X size={16} />
+                <span className="sr-only">{tr('关闭预览')}</span>
+              </button>
+            </div>
+          </header>
+        ) : (
+          <header
+            className="prototype-inline-header"
+            onPointerDown={event => beginInlineDrag('move', event)}
+            onPointerMove={moveInlineDrag}
+            onPointerUp={endInlineDrag}
+            onPointerCancel={endInlineDrag}
+          >
+            <strong title={prototypeTitle(n.name, locale)}>{prototypeTitle(n.name, locale)}</strong>
+            {steppableFrames.length > 1 && (
+              <div className="prototype-inline-pager">
+                <button
+                  type="button"
+                  className="prototype-icon-btn"
+                  data-testid="prototype-prev-frame"
+                  disabled={currentFrameIndex <= 0}
+                  aria-label={locale === 'en' ? 'Previous frame' : '上一个画框'}
+                  onClick={() => stepFrame(-1)}
+                >
+                  <ChevronLeft size={14} />
+                </button>
+                <span data-testid="prototype-frame-counter">
+                  {currentFrameIndex >= 0 ? currentFrameIndex + 1 : 1} / {steppableFrames.length}
+                </span>
+                <button
+                  type="button"
+                  className="prototype-icon-btn"
+                  data-testid="prototype-next-frame"
+                  disabled={currentFrameIndex < 0 || currentFrameIndex >= steppableFrames.length - 1}
+                  aria-label={locale === 'en' ? 'Next frame' : '下一个画框'}
+                  onClick={() => stepFrame(1)}
+                >
+                  <ChevronRight size={14} />
+                </button>
+              </div>
+            )}
+            <div className="prototype-header-group">
+              <button
+                type="button"
+                className="prototype-icon-btn"
+                data-testid="prototype-back"
+                disabled={!state.history.length && !state.overlays.length}
+                aria-label={tr('返回')}
+                title={tr('返回')}
+                onClick={() => dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'back', durationMs: state.transitionMs }] })}
+              >
+                <ChevronLeft size={15} />
+              </button>
+              <button
+                type="button"
+                className="prototype-icon-btn"
+                data-testid="prototype-restart"
+                aria-label={tr('重新开始')}
+                title={`${tr('重新开始')} (R)`}
+                onClick={() => restartFrom()}
+              >
+                <RotateCcw size={14} />
+              </button>
+              {figmaOptionsPopover}
+              {onTogglePresent && (
+                <button
+                  type="button"
+                  className="prototype-icon-btn"
+                  data-testid="prototype-toggle-present"
+                  aria-label={locale === 'en' ? 'Present prototype' : '演示原型'}
+                  title={locale === 'en' ? 'Open in Present mode' : '在演示模式中打开'}
+                  onClick={onTogglePresent}
+                >
+                  <Maximize2 size={14} />
+                </button>
+              )}
+              <button
+                ref={closeButton}
+                type="button"
+                className="prototype-icon-btn prototype-close-btn"
+                onClick={onClose}
+                title={`${tr('关闭预览')} (Esc)`}
+                aria-label={tr('关闭预览')}
+              >
+                <X size={15} />
+                <span className="sr-only">{tr('关闭预览')}</span>
+              </button>
+            </div>
+          </header>
+        )}
+
+        {previewNotice && <div role="note" className="prototype-local-notice">{previewNotice}</div>}
+        {error && <p role="alert">{tr(error)}</p>}
+        {state.pendingLink && (
+          <div
+            role="region"
+            aria-label={tr('外部链接确认')}
+            data-testid="prototype-open-link-prompt"
+            className="prototype-link-confirm"
+            style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', background: '#fefce8', color: '#20202b', borderBottom: '1px solid #fde047', fontSize: 13 }}
+          >
+            <span>{tr('即将打开外部链接：')}<code>{state.pendingLink.url}</code></span>
+            <button
+              type="button"
+              onClick={() => {
+                const pending = state.pendingLink
+                setState(s => ({ ...s, pendingLink: undefined }))
+                if (!pending) return
+                const safe = normalizeSafePrototypeUrl(pending.url)
+                if (!safe) { setError('外部链接仅支持 http、https 或 mailto 协议'); return }
+                if (onOpenExternalLink) onOpenExternalLink({ url: safe, openInNewTab: pending.openInNewTab })
+                else if (typeof window !== 'undefined' && typeof window.open === 'function')
+                  window.open(safe, pending.openInNewTab ? '_blank' : '_self', 'noopener,noreferrer')
+              }}
+            >
+              {tr('打开链接')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setState(s => ({ ...s, pendingLink: undefined }))}
+            >
+              {tr('取消')}
+            </button>
+          </div>
+        )}
+
+        {presentMode ? (
+          <div className="prototype-present-body">
+            {showSidebar && (
+              <aside className="prototype-flows-sidebar" data-testid="prototype-flows-sidebar" aria-label={locale === 'en' ? 'Flows and frames' : '流程与画框'}>
+                {pageFlows.length > 0 && (
+                  <section>
+                    <h4>{locale === 'en' ? 'Flows' : '原型流程'}</h4>
+                    {pageFlows.map(flow => (
+                      <button
+                        key={flow.id || flow.startNode}
+                        type="button"
+                        className={current === flow.startNode ? 'active' : undefined}
+                        onClick={() => restartFrom(flow.startNode)}
+                      >
+                        <Play size={12} />
+                        <span>{flow.name}</span>
+                      </button>
+                    ))}
+                  </section>
+                )}
+                <section>
+                  <h4>{locale === 'en' ? 'Frames' : '页面画框'} ({steppableFrames.length})</h4>
+                  {steppableFrames.map((item, idx) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={current === item.id ? 'active' : undefined}
+                      onClick={() => restartFrom(item.id)}
+                    >
+                      <span className="prototype-frame-index">{idx + 1}</span>
+                      <span>{item.name || `${locale === 'en' ? 'Frame' : '画框'} ${idx + 1}`}</span>
+                    </button>
+                  ))}
+                </section>
+              </aside>
+            )}
+            <div ref={stageViewportRef} className="prototype-present-stage-viewport">
+              {stageContent}
+            </div>
+          </div>
+        ) : inline ? (
+          <div className="prototype-inline-stage">
+            {stageContent}
+          </div>
+        ) : (
+          stageContent
+        )}
+
+        {presentMode && !hideToolbar && (
+          <footer className="prototype-present-footer">
+            <div className="prototype-footer-pill">
+              <button
+                type="button"
+                className="prototype-icon-btn"
+                data-testid="prototype-prev-frame"
+                disabled={currentFrameIndex <= 0}
+                aria-label={locale === 'en' ? 'Previous frame' : '上一个画框'}
+                title={`${locale === 'en' ? 'Previous frame' : '上一个画框'} (←)`}
+                onClick={() => stepFrame(-1)}
+              >
+                <ChevronLeft size={16} />
+              </button>
+              <span className="prototype-frame-counter" data-testid="prototype-frame-counter">
+                {currentFrameIndex >= 0 ? currentFrameIndex + 1 : 1} / {Math.max(1, steppableFrames.length)}
+              </span>
+              <button
+                type="button"
+                className="prototype-icon-btn"
+                data-testid="prototype-next-frame"
+                disabled={currentFrameIndex < 0 || currentFrameIndex >= steppableFrames.length - 1}
+                aria-label={locale === 'en' ? 'Next frame' : '下一个画框'}
+                title={`${locale === 'en' ? 'Next frame' : '下一个画框'} (→)`}
+                onClick={() => stepFrame(1)}
+              >
+                <ChevronRight size={16} />
+              </button>
+              <span className="prototype-footer-divider" aria-hidden="true" />
+              <button
+                type="button"
+                className="prototype-footer-restart"
+                onClick={() => restartFrom()}
+                title={`${tr('重新开始')} (R)`}
+              >
+                <RotateCcw size={13} />
+                <span>{locale === 'en' ? 'Restart' : '重播'}</span>
+              </button>
+            </div>
+          </footer>
+        )}
+
+        {inline && (
+          <div
+            className="prototype-inline-resize-handle"
+            data-testid="prototype-inline-resize"
+            role="presentation"
+            title={locale === 'en' ? 'Drag to resize' : '拖动调整预览大小'}
+            onPointerDown={event => beginInlineDrag('resize', event)}
+            onPointerMove={moveInlineDrag}
+            onPointerUp={endInlineDrag}
+            onPointerCancel={endInlineDrag}
+          />
+        )}
       </div>
     </div>
   )
@@ -1139,9 +1895,7 @@ function Overlay({
     doc.nodes[id].children.forEach(visit)
   }
   visit(id)
-  const omit = sketch && !isSketchFrameFillIncludedInExport(doc, nodes[id])
-  const transparent = sketch && (omit || nodes[id].opacity !== 1 || nodes[id].radii.some(v => v > 0) ||
-    !nodes[id].fills.some(fill => fill.kind === 'solid' && fill.visible && fill.opacity === 1 && fill.color.length === 7))
+  const transparent = shouldUseTransparentOverlay(doc, nodes[id], sketch)
   const element = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const el = element.current, host = el?.closest<HTMLElement>('[data-prototype-overlay]')
@@ -1183,8 +1937,9 @@ function Overlay({
         position: 'relative',
         width: box.width * zoom,
         height: box.height * zoom,
-        background: sketch ? 'transparent' : 'white',
-        boxShadow: sketch ? undefined : '0 8px 40px #0005',
+        background: transparent || sketch ? 'transparent' : 'white',
+        boxShadow: sketch || transparent ? undefined : '0 8px 40px #0005',
+        filter: !sketch && transparent ? 'drop-shadow(0 12px 32px rgba(0, 0, 0, 0.28))' : undefined,
       }}
     >
       {transparent ? <TransparentOverlay doc={doc} id={id} pageId={pageId} box={box} zoom={zoom} /> :

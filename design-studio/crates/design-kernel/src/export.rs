@@ -1261,10 +1261,13 @@ pub fn encode_tagged_rgba(
     if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
         return Err("PNG RGBA buffer length differs from dimensions".into());
     }
-    let mut samples = rgba.to_vec();
-    if space == ColorSpace::DisplayP3 {
-        convert_srgb_straight_to_display_p3(&mut samples);
-    }
+    let samples: std::borrow::Cow<'_, [u8]> = if space == ColorSpace::DisplayP3 {
+        let mut owned = rgba.to_vec();
+        convert_srgb_straight_to_display_p3(&mut owned);
+        std::borrow::Cow::Owned(owned)
+    } else {
+        std::borrow::Cow::Borrowed(rgba)
+    };
     let mut output = Vec::new();
     let mut writer = begin_tagged_png(&mut output, width, height, space, false)?;
     writer
@@ -1404,11 +1407,12 @@ pub fn encode_color_png(
     let mut bytes = Vec::with_capacity(pixels.len() * 8);
     let transform = settings.prepare_output(output);
     for pixel in pixels {
-        for c in transform.apply(*pixel) {
-            bytes.extend_from_slice(
-                &((c.clamp(0., 1.) * 65535.).round_ties_even() as u16).to_be_bytes(),
-            );
+        let mut rgba = [0u8; 8];
+        for (channel, pair) in transform.apply(*pixel).into_iter().zip(rgba.chunks_exact_mut(2)) {
+            let value = (channel.clamp(0., 1.) * 65535.).round_ties_even() as u16;
+            pair.copy_from_slice(&value.to_be_bytes());
         }
+        bytes.extend_from_slice(&rgba);
     }
     let mut png = Vec::new();
     let mut info = png::Info::with_size(width, height);

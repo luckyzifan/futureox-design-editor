@@ -117,6 +117,7 @@ export function ResidentCompositeSurface(props: {
   const lastFrameSignature = useRef('')
   const deferredZoomSubmission = useRef(false)
   const deferredPanBacking = useRef(false)
+  const lastPublishedProjection = useRef<{ backing: ResidentAcknowledgement; x: number; y: number; zoom: number } | undefined>(undefined)
   const panDelivery = useRef<{handle:number; client:KernelClient; frame:ResidentAcknowledgement; source?:PresentedFrame; device?:ViewportPreviewDevice}|undefined>(undefined)
   const presentation = useRef(new ResidentPresentation())
   const actualPresentation=useRef<ResidentAcknowledgement|undefined>(undefined)
@@ -143,7 +144,15 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     // DOM only. A GPU submit still belongs to the committed frame, so the
     // present queue is not filled with samples the browser will coalesce.
     const commandJump = !!panOwner?.isCommandView?.(live) && !p.panGestureActive
-    projection.update(backing.actual, live, p.width, p.height, true, p.overview, false, commandJump)
+    const projected = projection.update(backing.actual, live, p.width, p.height, true, p.overview, false, commandJump)
+    const nativePanCovers = !p.overlay?.commands.measurements?.length &&
+      backing.source.gpuOverlayIdentity === p.overlay?.uiIdentity &&
+      nativePanBackingCovers(backing.actual, live, p.width, p.height, p.dpr)
+    if (p.panGestureActive && projected.active && projected.changed && !nativePanCovers) {
+      lastPublishedProjection.current = { backing: backing.actual, x: projected.view.x, y: projected.view.y, zoom: projected.view.zoom }
+      const actual = { ...backing.actual, view: projected.view, width: p.width, height: p.height, dpr: p.dpr, preview: true }
+      publishCameraFrame(actual, { ...backing.source, view: projected.view, width: p.width, height: p.height, pixelRatio: p.dpr, preview: true }, backing.device)
+    }
   }
   const projectLivePanRef = useRef(projectLivePan)
   projectLivePanRef.current = projectLivePan
@@ -284,11 +293,19 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       !p.overlay?.commands.measurements?.length &&
       camera.source.gpuOverlayIdentity === p.overlay?.uiIdentity &&
       nativePanBackingCovers(camera.actual, p.view, p.width, p.height, p.dpr)
-    if(projected?.active&&projected.changed&&camera&&!moved&&!nativePan){
-      // This receipt describes a DOM projection of previously accepted pixels,
-      // not a new worker submission. Exact readiness explicitly excludes it.
-      const actual={...camera.actual,view:projected.view,width:p.width,height:p.height,dpr:p.dpr,preview:true}
-      publishCameraFrame(actual,{...camera.source,view:projected.view,width:p.width,height:p.height,pixelRatio:p.dpr,preview:true},camera.device)
+    if (projected?.active && camera && !moved && !nativePan) {
+      const prev = lastPublishedProjection.current
+      const viewChanged = projected.changed || !prev || prev.backing !== camera.actual ||
+        prev.x !== projected.view.x || prev.y !== projected.view.y || prev.zoom !== projected.view.zoom
+      if (viewChanged) {
+        lastPublishedProjection.current = { backing: camera.actual, x: projected.view.x, y: projected.view.y, zoom: projected.view.zoom }
+        // This receipt describes a DOM projection of previously accepted pixels,
+        // not a new worker submission. Exact readiness explicitly excludes it.
+        const actual={...camera.actual,view:projected.view,width:p.width,height:p.height,dpr:p.dpr,preview:true}
+        publishCameraFrame(actual,{...camera.source,view:projected.view,width:p.width,height:p.height,pixelRatio:p.dpr,preview:true},camera.device)
+      }
+    } else {
+      lastPublishedProjection.current = undefined
     }
     const items =
       moved && moving?.mode === 'live-kernel'
@@ -392,6 +409,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     const cameraMatchesTarget = !!camera &&
       camera.actual.width === p.width && camera.actual.height === p.height && camera.actual.dpr === p.dpr &&
       camera.actual.view.x === p.view.x && camera.actual.view.y === p.view.y && camera.actual.view.zoom === p.view.zoom
+    // Inline edits can settle a draft before the selection chrome adopts it.
+    // Holding the old chrome after that point would also block the draft's ACK.
     const holdCommitTransition = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
       atomicCanvas.current && !p.progressiveBlurDragActive && !p.zoomInputActive && !p.panGestureActive &&
       !!camera && camera.client === p.client && cameraMatchesTarget &&
@@ -399,9 +418,9 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       camera.source.document.id === p.sourceDocument.id &&
       camera.source.pageId === p.pageId &&
       camera.source.epoch === (p.presentation?.epoch ?? p.presentationEpoch) &&
-      ((!p.interaction?.active &&
+      ((!p.interaction?.active && p.settledDocument !== p.sourceDocument &&
         (p.presentation?.document !== p.sourceDocument ||
-          (!!p.presentation?.preview && p.settledDocument !== p.sourceDocument &&
+          (!!p.presentation?.preview &&
             (camera.source.document !== p.sourceDocument || camera.actual.interaction)) ||
           (!!scopedOverlay && scopedOverlay.document.id === p.sourceDocument.id &&
             scopedOverlay.document !== p.sourceDocument && !!camera.actual.gpuOverlay))) ||

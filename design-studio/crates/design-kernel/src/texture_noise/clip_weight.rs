@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 use std::fmt;
+use std::sync::OnceLock;
 
 pub const ALPHA_COUNT: u32 = 4081;
 pub const TRIANGLE_ENTRIES: usize = 8_329_321;
@@ -27,7 +28,22 @@ pub const RESIDUAL_SHA256: &str =
     "18f4d377a83f5b76ded6e5574cd9aebd754f4db81cebe0741f3315e7dc1c6527";
 
 static ROOTS: &[u8; BASELINE_BYTES] = include_bytes!("clip-baseline-fifth-root.f32");
-static RESIDUALS: &[u8; RESIDUAL_BYTES] = include_bytes!("clip-residual-4bit.bin");
+
+fn residuals() -> &'static [u8] {
+    static DECOMPRESSED: OnceLock<Box<[u8]>> = OnceLock::new();
+    DECOMPRESSED
+        .get_or_init(|| {
+            const COMPRESSED: &[u8] = include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/texture_noise/clip-residual-4bit.bin.deflate"
+            ));
+            let decoded = miniz_oxide::inflate::decompress_to_vec(COMPRESSED)
+                .expect("decompress texture_noise/clip-residual-4bit.bin");
+            debug_assert_eq!(decoded.len(), RESIDUAL_BYTES);
+            decoded.into_boxed_slice()
+        })
+        .as_ref()
+}
 
 /// Shared immutable little-endian f32 fifth-root values, indexed by Q4 alpha.
 /// Backends may upload this numerical lookup without receiving painted colours.
@@ -39,7 +55,7 @@ pub fn baseline_root_bytes() -> &'static [u8] {
 /// `hi*(hi+1)/2+lo`; add RESIDUAL_MIN to the decoded nibble before correcting
 /// the baseline's positive float bit pattern. The final high nibble is unused.
 pub fn residual_bytes() -> &'static [u8] {
-    RESIDUALS
+    residuals()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,7 +106,7 @@ pub fn evaluate_indices(a: u32, b: u32) -> Result<f32, Error> {
     let high = a.max(b);
     let index = (high * (high + 1) / 2 + low) as usize;
     let baseline = (root(a) * root(b)).to_bits();
-    let code = (RESIDUALS[index / 2] >> ((index & 1) * 4)) & 15;
+    let code = (residuals()[index / 2] >> ((index & 1) * 4)) & 15;
     // The immutable table's residual range and every reconstructed float are
     // verified over the full finite domain. No wrapping/saturating conversion
     // or transcendental implementation is part of this operation.
