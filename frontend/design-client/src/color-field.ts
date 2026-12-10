@@ -241,12 +241,16 @@ export function swatchPaint(value: string, documentSpace?: string) {
   return /^color\(/i.test(value.trim()) ? value.trim() : null
 }
 
+function isOpaqueAlpha(alpha: number | undefined) {
+  return alpha === undefined || Math.abs(alpha - 1) <= 1e-6
+}
+
 export type GamutMark = { space: PickerSpace | 'hdr'; label: 'P3' | 'sRGB' | 'HDR'; out: boolean }
 export function gamutMark(color: string, documentSpace?: string): GamutMark | null {
   if (documentSpace !== 'display-p3' && HEX_COLOR.test(color)) return null
   const parsed = documentPickerColor(color, documentSpace)
   if (!parsed) return /^color\(/i.test(color.trim()) ? { space: 'hdr', label: 'HDR', out: false } : null
-  const hexLike = parsed.space === 'srgb' && parsed.alpha === undefined && inferChannelDepth(parsed.rgb) === 8
+  const hexLike = parsed.space === 'srgb' && isOpaqueAlpha(parsed.alpha) && inferChannelDepth(parsed.rgb) === 8
   if (hexLike) return null
   return {
     space: parsed.space,
@@ -260,10 +264,10 @@ export function paintReadout(color: string) {
   if (HEX_COLOR.test(text)) return text.slice(1).toUpperCase()
   const parsed = parsePickerColor(color)
   if (!parsed) return color.startsWith('#') ? color.slice(1).toUpperCase() : color
-  if (parsed.space === 'srgb' && parsed.alpha === undefined && inferChannelDepth(parsed.rgb) === 8) {
+  if (parsed.space === 'srgb' && isOpaqueAlpha(parsed.alpha) && inferChannelDepth(parsed.rgb) === 8) {
     return formatHex([parsed.rgb[0] * 255, parsed.rgb[1] * 255, parsed.rgb[2] * 255]).slice(1).toUpperCase()
   }
-  return parsed.rgb.map(formatUnit).join(' ')
+  return parsed.rgb.map(channel => String(Number(channel.toFixed(3)))).join(' ')
 }
 
 export function commitPaintReadout(text: string, previous: string, documentSpace?: string) {

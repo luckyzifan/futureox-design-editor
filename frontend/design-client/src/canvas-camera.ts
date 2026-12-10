@@ -1,6 +1,6 @@
 import type { Bounds, Point } from './model'
 
-export const MIN_CANVAS_ZOOM = .02
+export const MIN_CANVAS_ZOOM = .01
 export const MAX_CANVAS_ZOOM = 256
 // Screen density is independent of the UI percentage. 256× at DPR 16
 // remains admitted only when the existing pixel/coordinate budgets fit.
@@ -10,7 +10,7 @@ export const clampCanvasZoom = (zoom: number) => Math.max(MIN_CANVAS_ZOOM, Math.
 /** Keyboard and click-zoom stops. Mac Figma steps through 100% → 125% → 150% →
  * 200% instead of doubling. Wheel and pinch stay continuous. */
 export const ZOOM_STOPS: readonly number[] = Object.freeze([
-  0.02, 0.03, 0.05, 0.08, 0.1, 0.15, 0.25, 0.33, 0.5, 0.67, 0.75,
+  0.01, 0.02, 0.03, 0.05, 0.08, 0.1, 0.15, 0.25, 0.33, 0.5, 0.67, 0.75,
   1, 1.25, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256,
 ])
 export function zoomStep(zoom: number, direction: 1 | -1): number {

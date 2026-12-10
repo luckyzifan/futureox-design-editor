@@ -80,22 +80,31 @@ export async function parseFontFileBytes(
   const faces: ImportedFontFace[] = []
   for (const face of rawFaces) {
     const familyName = (face.typographicFamily || '').trim() || (face.family || '').trim()
-    const styleName = (face.typographicStyle || '').trim() || (face.style || '').trim()
+    let styleName = (face.typographicStyle || '').trim() || (face.style || '').trim()
     if (!familyName) continue
     const index = Number.isSafeInteger(face.index) && face.index >= 0 ? face.index : 0
     const id = `${digest}-${index}`
     const postscript = (face.postscript || '').trim()
-    const fullLabel = `${familyName} ${styleName}`.trim().slice(0, 200)
+    const axes = Array.isArray(face.axes) ? face.axes : []
+    const variable = !!face.variable
+    let weight = typeof face.weight === 'number' && Number.isFinite(face.weight) ? face.weight : 400
+    const wghtAxis = variable ? axes.find(axis => axis.tag === 'wght') : undefined
+    if (wghtAxis && wghtAxis.min <= 400 && wghtAxis.max >= 400 && weight <= 100 && (!styleName || /^(thin|hairline|extralight|ultralight)(\s+italic)?$/i.test(styleName))) {
+      weight = 400
+      styleName = face.italic ? 'Italic' : 'Regular'
+    }
+    const resolvedStyle = styleName || (face.italic ? 'Italic' : 'Regular')
+    const fullLabel = `${familyName} ${resolvedStyle}`.trim().slice(0, 200)
     faces.push({
       id,
       familyName,
-      styleName: styleName || 'Regular',
+      styleName: resolvedStyle,
       postscript,
       index,
-      weight: typeof face.weight === 'number' && Number.isFinite(face.weight) ? face.weight : 400,
+      weight,
       italic: !!face.italic,
-      variable: !!face.variable,
-      axes: Array.isArray(face.axes) ? face.axes : [],
+      variable,
+      axes,
       resource: {
         family: fullLabel,
         ...(postscript ? { postscript } : {}),

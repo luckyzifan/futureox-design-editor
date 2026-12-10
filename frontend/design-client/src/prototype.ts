@@ -499,7 +499,7 @@ export function prototypeFixedViews(doc: DesignDocument, root: string, allowOver
   }
   for (const id of top) mainNodes[id] = { ...mainNodes[id], visible: false }
   const fixedPages = base.document.pages.map(page => page.id === base.pageId
-    ? { ...page, background: 'rgba(0,0,0,0)' } : page)
+    ? { ...page, background: 'color(srgb 0 0 0 / 0)' } : page)
   return {
     main: { ...base.document, nodes: mainNodes },
     fixed: { ...base.document, nodes: fixedNodes, pages: fixedPages },

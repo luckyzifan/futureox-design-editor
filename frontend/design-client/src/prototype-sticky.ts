@@ -97,7 +97,7 @@ export function prototypeStickySplit(doc: DesignDocument, baseMain: DesignDocume
     if (!keep.has(id)) stickyNodes[id] = { ...stickyNodes[id], visible: false }
     else if (!pinned.has(id)) stickyNodes[id] = { ...stickyNodes[id], fills: [], strokes: [], effects: [] }
   }
-  const pages = base.document.pages.map(page => page.id === base.pageId ? { ...page, background: 'rgba(0,0,0,0)' } : page)
+  const pages = base.document.pages.map(page => page.id === base.pageId ? { ...page, background: 'color(srgb 0 0 0 / 0)' } : page)
   return {
     main: { ...baseMain, nodes: mainNodes },
     sticky: { ...base.document, nodes: stickyNodes, pages },

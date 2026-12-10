@@ -36,7 +36,7 @@ describe('sticky scroll preview', () => {
     expect(split?.layers.map(layer => layer.id)).toEqual([header.id])
     expect(split?.main.nodes[header.id].visible).toBe(false)
     expect(split?.sticky.nodes[header.id].visible).not.toBe(false)
-    expect(split?.sticky.pages[0].background).toBe('rgba(0,0,0,0)')
+    expect(split?.sticky.pages[0].background).toBe('color(srgb 0 0 0 / 0)')
     const moved = offsetStickyDocument(split!, 0, 320, { x: false, y: true })
     expect(moved.nodes[header.id].transform[5]).toBe(0)
     const released = offsetStickyDocument({

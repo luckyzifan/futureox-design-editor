@@ -176,10 +176,10 @@ function rowsFrom(turn: AgentTurn, previous: Row[]): Row[] {
   return next
 }
 
-const PERMISSION_LABELS: Record<PermissionMode, { zh: string; en: string; desc: string }> = {
-  plan: { zh: '规划', en: 'Plan', desc: '仅读取分析，不修改画布' },
-  ask: { zh: '确认', en: 'Ask', desc: '读取自动执行，写入前弹窗确认' },
-  auto: { zh: '自动', en: 'Auto', desc: '自动读写画布（支持单步撤销）' },
+const PERMISSION_LABELS: Record<PermissionMode, { zh: string; en: string; desc: string; descEn: string }> = {
+  plan: { zh: '规划', en: 'Plan', desc: '仅读取分析，不修改画布', descEn: 'Read and analyze only; no canvas edits' },
+  ask: { zh: '确认', en: 'Ask', desc: '读取自动执行，写入前弹窗确认', descEn: 'Auto-read; confirm before canvas writes' },
+  auto: { zh: '自动', en: 'Auto', desc: '自动读写画布（支持单步撤销）', descEn: 'Auto read/write canvas with single-step undo' },
 }
 
 export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, initial, onImport, active = true, focusSerial = 0, resumeSerial = 0 }: {
@@ -1059,7 +1059,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       setRows(current => rowsFrom(turn, current))
       const failed = !turn.operations.length ? turn.items.find(item => String(item.type) === 'McpToolCall' && String(item.status) === 'Failed') : undefined
       if (failed) setError(String(failed.error || turn.summary || '操作没有执行'))
-      if (turn.targetPageId && editor.state.doc.pages.some(item => item.id === turn.targetPageId)) {
+      if (turn.targetPageId && (pinned !== null || turn.targetPageId !== editor.state.page) && editor.state.doc.pages.some(item => item.id === turn.targetPageId)) {
         pinnedDocument.current = editor.state.doc.id
         setPinned(turn.targetPageId)
       }
@@ -1280,8 +1280,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         <button
           type="button"
           className="nomi-header-icon-btn"
-          aria-label="打开 AI 助手设置"
-          title="模型与套餐、路由隐私、用量、MCP、技能、设计记忆与知识库"
+          aria-label={locale === 'en' ? 'Open AI assistant settings' : '打开 AI 助手设置'}
+          title={locale === 'en' ? 'Models, privacy, usage, MCP, skills, design memory, and knowledge base' : '模型与套餐、路由隐私、用量、MCP、技能、设计记忆与知识库'}
           onClick={() => setSettingsOpen('models')}
         >
           <Settings size={13} />
@@ -1311,7 +1311,17 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           {tr(availability.text)}
         </p>
       )}
-      <p className="design-agent-target" data-target-page={target}>{targetLine}</p>
+      <p className="design-agent-target" data-target-page={target}>
+        {targetLine}
+        {pinned && !followingCurrent && page && (
+          <>
+            {' '}
+            <button type="button" className="design-agent-unpin" onClick={() => setPinned(null)}>
+              {locale === 'en' ? 'Follow current page' : '跟随当前页'}
+            </button>
+          </>
+        )}
+      </p>
       {actor && <p className="design-agent-actor" role="status">{tr(actor)}</p>}
 
       <div className="nomi-log-wrap">
@@ -1324,10 +1334,10 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                   : '用 @ 或「引用选区」插入 Frame / Graphic / Section / Stack / Component 图层胶囊，或悬停页面列表里的 AI 做定向修改。')
                 : tr('用一键出图生成一整页，或悬停页面列表里的 AI 做定向修改。')}</p>
               <div className="nomi-empty-hints">
-                <button type="button" className="nomi-empty-pill" onClick={() => void send('/mcp')}>/mcp 查看工具</button>
-                <button type="button" className="nomi-empty-pill" onClick={() => void send('/memory')}>/memory 设计记忆</button>
-                <button type="button" className="nomi-empty-pill" onClick={() => void send('/kb')}>/kb 规范知识库</button>
-                <button type="button" className="nomi-empty-pill" onClick={() => void send('/usage')}>/usage 用量账本</button>
+                <button type="button" className="nomi-empty-pill" onClick={() => void send('/mcp')}>{locale === 'en' ? '/mcp Tools' : '/mcp 查看工具'}</button>
+                <button type="button" className="nomi-empty-pill" onClick={() => void send('/memory')}>{locale === 'en' ? '/memory Design memory' : '/memory 设计记忆'}</button>
+                <button type="button" className="nomi-empty-pill" onClick={() => void send('/kb')}>{locale === 'en' ? '/kb Knowledge base' : '/kb 规范知识库'}</button>
+                <button type="button" className="nomi-empty-pill" onClick={() => void send('/usage')}>{locale === 'en' ? '/usage Usage ledger' : '/usage 用量账本'}</button>
               </div>
             </div>
           )}
@@ -1712,9 +1722,11 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                 void send(input)
               }
             }}
-            placeholder={busy ? tr('生成中，继续输入可加入排队…') : sketchMode
-              ? (locale === 'en' ? 'Ask about a Frame, Stack, Component, or Color Variable — type @ to insert layer:<ID> pill…' : '输入需求，输入 @ 引用图层胶囊，或 / 调用命令（/mcp /memory /kb）')
-              : tr('输入设计需求，或输入 / 调用命令（/mcp /memory /kb /usage /changes）')}
+            placeholder={busy
+              ? (locale === 'en' ? 'Generating… type to queue the next message' : '生成中，继续输入可加入排队…')
+              : sketchMode
+                ? (locale === 'en' ? 'Ask about a Frame, Stack, Component, or Color Variable — type @ to insert layer:<ID> pill…' : '输入需求，输入 @ 引用图层胶囊，或 / 调用命令（/mcp /memory /kb）')
+                : (locale === 'en' ? 'Describe your design request, or type / for commands (/mcp /memory /kb /usage /changes)' : '输入设计需求，或输入 / 调用命令（/mcp /memory /kb /usage /changes）')}
           />
 
           <div className="nomi-composer-bar">
@@ -1734,8 +1746,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               <button
                 type="button"
                 className="nomi-icon-btn"
-                title="上传参考图"
-                aria-label="上传参考图"
+                title={locale === 'en' ? 'Upload reference image' : '上传参考图'}
+                aria-label={locale === 'en' ? 'Upload reference image' : '上传参考图'}
                 onClick={() => imageInput.current?.click()}
               >
                 <ImagePlus size={14} />
@@ -1743,8 +1755,10 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               <button
                 type="button"
                 className="nomi-icon-btn"
-                title={sketchMode ? '附带当前选区/画框截图' : '附带当前选区/画板截图'}
-                aria-label="附带当前选区截图"
+                title={sketchMode
+                  ? (locale === 'en' ? 'Attach selection or frame screenshot' : '附带当前选区/画框截图')
+                  : (locale === 'en' ? 'Attach selection or canvas screenshot' : '附带当前选区/画板截图')}
+                aria-label={locale === 'en' ? 'Attach selection screenshot' : '附带当前选区截图'}
                 disabled={busy}
                 onClick={() => void captureCanvasAttachment()}
               >
@@ -1753,7 +1767,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               <button
                 type="button"
                 className="nomi-pill-btn"
-                title="查看已挂载的 MCP 工具与外部服务器"
+                title={locale === 'en' ? 'Inspect active MCP tools and external servers' : '查看已挂载的 MCP 工具与外部服务器'}
                 onClick={() => void send('/mcp')}
               >
                 <Plug size={12} />
@@ -1762,27 +1776,29 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               <button
                 type="button"
                 className={`nomi-pill-btn${useKnowledgeBase ? ' is-active' : ''}`}
-                title={useKnowledgeBase ? `已开启本地设计规范知识库（${kbDocCount} 篇生效）` : '开启后将自动检索本地设计规范知识库'}
+                title={locale === 'en'
+                  ? (useKnowledgeBase ? `Local design knowledge base enabled (${kbDocCount} active)` : 'Enable local design knowledge base search')
+                  : (useKnowledgeBase ? `已开启本地设计规范知识库（${kbDocCount} 篇生效）` : '开启后将自动检索本地设计规范知识库')}
                 aria-pressed={useKnowledgeBase}
                 onClick={() => setUseKnowledgeBase(v => !v)}
               >
                 <BookOpen size={12} />
-                <span>知识库{kbDocCount > 0 ? ` (${kbDocCount})` : ''}</span>
+                <span>{locale === 'en' ? 'KB' : '知识库'}{kbDocCount > 0 ? ` (${kbDocCount})` : ''}</span>
               </button>
               <button
                 type="button"
                 className={`nomi-pill-btn${showChanges || designChanges.length > 0 ? ' is-active' : ''}`}
-                title="查看 AI 画布图层属性变更对比"
+                title={locale === 'en' ? 'View AI canvas property diffs' : '查看 AI 画布图层属性变更对比'}
                 aria-pressed={showChanges}
                 onClick={() => setShowChanges(v => !v)}
               >
                 <GitCompare size={12} />
-                <span>变更{designChanges.length > 0 ? ` (${designChanges.length})` : ''}</span>
+                <span>{locale === 'en' ? 'Changes' : '变更'}{designChanges.length > 0 ? ` (${designChanges.length})` : ''}</span>
               </button>
               <button
                 type="button"
                 className={`nomi-pill-btn${permissionMode !== 'auto' ? ' is-active' : ''}`}
-                title={PERMISSION_LABELS[permissionMode].desc}
+                title={locale === 'en' ? PERMISSION_LABELS[permissionMode].descEn : PERMISSION_LABELS[permissionMode].desc}
                 onClick={cyclePermissionMode}
               >
                 <Shield size={12} />
@@ -1813,13 +1829,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               {busy ? (
                 <>
                   {input.trim() && (
-                    <button type="submit" className="nomi-pill-btn is-active" aria-label="加入发送队列">
-                      排队
+                    <button type="submit" className="nomi-pill-btn is-active" aria-label={locale === 'en' ? 'Queue message' : '加入发送队列'}>
+                      {locale === 'en' ? 'Queue' : '排队'}
                     </button>
                   )}
-                  <button type="button" className="nomi-send-btn is-stop" onClick={stopGeneration} aria-label="停止生成">
+                  <button type="button" className="nomi-send-btn is-stop" onClick={stopGeneration} aria-label={locale === 'en' ? 'Stop generating' : '停止生成'}>
                     <Square size={11} />
-                    <span>停止</span>
+                    <span>{locale === 'en' ? 'Stop' : '停止'}</span>
                   </button>
                 </>
               ) : (
@@ -1854,13 +1870,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           role="presentation"
           onClick={e => { if (e.target === e.currentTarget) setSettingsOpen(null) }}
         >
-          <section className="nomi-settings-modal" role="dialog" aria-modal="true" aria-label="AI 设计助手本地设置">
+          <section className="nomi-settings-modal" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'AI Design Assistant Local Settings' : 'AI 设计助手本地设置'}>
             <header className="nomi-settings-modal-head">
               <div className="nomi-settings-modal-title">
                 <Sparkles size={15} />
-                <h2>AI 设计助手设置（本地优先）</h2>
+                <h2>{locale === 'en' ? 'AI Design Assistant Settings (Local-first)' : 'AI 设计助手设置（本地优先）'}</h2>
               </div>
-              <button type="button" className="nomi-icon-btn" aria-label="关闭设置" onClick={() => setSettingsOpen(null)}>
+              <button type="button" className="nomi-icon-btn" aria-label={locale === 'en' ? 'Close settings' : '关闭设置'} onClick={() => setSettingsOpen(null)}>
                 <X size={14} />
               </button>
             </header>
