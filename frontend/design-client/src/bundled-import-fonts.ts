@@ -325,9 +325,14 @@ async function readBundledFont(face:Face):Promise<Uint8Array>{
       return bytes
     }
   } catch { /* The public file below is the same OFL face. */ }
-  const { readFileSync } = await import('node:fs')
-  const { dirname, resolve } = await import('node:path')
-  const { fileURLToPath } = await import('node:url')
+  // Node unit tests (without browser fetch origin) read the same OFL faces from public/fonts/.
+  // Use dynamic specifiers so Vite neither glob-copies public/fonts/ nor emits browser-external warnings.
+  const fsModule = 'node:fs'
+  const pathModule = 'node:path'
+  const urlModule = 'node:url'
+  const { readFileSync } = await import(/* @vite-ignore */ fsModule)
+  const { dirname, resolve } = await import(/* @vite-ignore */ pathModule)
+  const { fileURLToPath } = await import(/* @vite-ignore */ urlModule)
   return new Uint8Array(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../public/fonts', fontRelative(face))))
 }
 
