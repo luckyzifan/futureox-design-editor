@@ -15,6 +15,12 @@ function exactReply(value: unknown): { value: unknown; transfer: ArrayBuffer[] }
   return { value: value instanceof DataView ? new DataView(copy.buffer) : new Ctor(copy.buffer), transfer: [copy.buffer] }
 }
 
+/** Atomics.waitAsync is ES2024 and this project's lib stops at ES2022, so the
+ * slice used here is declared locally and read dynamically: older runtimes lack
+ * it. `not-equal` returns synchronously when the location already differs. */
+type WaitAsync = (flag: Int32Array, index: number, expected: number) => { async: false; value: 'not-equal' } | { async: true; value: Promise<'ok' | 'timed-out'> }
+const waitAsync = () => (Atomics as unknown as { waitAsync?: WaitAsync }).waitAsync
+
 /** Transport only: the preload sends jobs to a host Node worker + Rust child.
  * Browser builds retain their WASM preparation worker. GPU objects stay local. */
 export function connectNativePreparation(bridge: NonNullable<DesktopBridge['preparation']>, port: MessagePort, onFailure?: (error: Error) => void, record?: (fields: Record<string, number>) => void) {
@@ -62,12 +68,15 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
     const flag = typeof SharedArrayBuffer !== 'undefined' && cancellation instanceof SharedArrayBuffer && cancellation.byteLength === 4 ? new Int32Array(cancellation) : undefined
     // The {cancel} control message wakes this handler directly, so cancellable
     // jobs without a shared flag keep no timer at all while they wait. A shared
-    // cancellation flag (present only where SharedArrayBuffer is exposed) keeps
-    // the baseline 4ms poll: Atomics.waitAsync was evaluated and does not wake
-    // on the value change in current runtimes (Node 24.12 fulfills the waiter
-    // only on notify), so it cannot preserve the poll's cancel latency. The
-    // fence is unchanged: the request is registered before any cancel reaches
-    // the bridge, and the real reply still retires the job.
+    // cancellation flag (present only where SharedArrayBuffer is exposed) is
+    // watched through Atomics.waitAsync: the writer stores 1 and then notifies,
+    // and the waiter resolves on that notify only, never on the value change by
+    // itself. waitAsync compares the value and registers the waiter as one
+    // atomic step, so a cancel that landed earlier reads back as 'not-equal'
+    // rather than being lost. The 4ms poll remains only as the fallback for a
+    // missing, throwing or rejecting waitAsync. The fence is unchanged: the
+    // request is registered before any cancel reaches the bridge, and the real
+    // reply still retires the job.
     const notifyCancel = () => {
       if (!cancelled || notified || settled || closed || cancellationId === undefined || owner === undefined) return
       notified = true
@@ -110,7 +119,28 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
       // await above to the reply is synchronous: a cancel that arrived while
       // the session opened is flushed here, later ones via active.get(...).cancel.
       notifyCancel()
-      if (cancellationId !== undefined && flag) { timer = setInterval(poll, 4); poll() }
+      if (cancellationId !== undefined && flag) {
+        const startPolling = () => {
+          if (settled || cancelled) return
+          timer = setInterval(poll, 4); poll()
+        }
+        const wake = (waiter: WaitAsync): void => {
+          if (settled || cancelled) return
+          let wait: ReturnType<WaitAsync>
+          try { wait = waiter(flag, 0, 0) } catch { return startPolling() }
+          // 'not-equal' is the only synchronous outcome: the flag was set first.
+          if (!wait.async) { cancelled = true; notifyCancel(); return }
+          void wait.value.then(() => {
+            if (settled || cancelled) return
+            // A wake reports the writer's notify, never the value: re-read the
+            // flag. Re-arming returns before waiting again, so a spurious wake
+            // cannot spin.
+            if (Atomics.load(flag, 0)) { cancelled = true; notifyCancel() } else wake(waiter)
+          }, startPolling)
+        }
+        const waiter = waitAsync()
+        if (waiter) wake(waiter); else startPolling()
+      }
       const reply = await pending
       progress(6)
       if (closed) return

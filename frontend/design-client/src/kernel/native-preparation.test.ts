@@ -166,7 +166,88 @@ test('cancellation before the native session opens still reaches the bridge exac
     expect(bridge.request.mock.invocationCallOrder[0]).toBeLessThan(bridge.cancel.mock.invocationCallOrder[0])
   } finally { connection.close(); pair.port1.close(); pair.port2.close() }
 })
-test('shared-flag cancellation keeps one 4ms poll, cancels before the reply, and retires the interval', async () => {
+/** Atomics.waitAsync is ES2024 and this project's lib stops at ES2022: read it untyped. */
+const waitAsyncType = () => typeof Reflect.get(Atomics, 'waitAsync')
+test('shared-flag cancellation wakes through Atomics.waitAsync, cancels before the reply, and arms no interval', async () => {
+  expect(waitAsyncType()).toBe('function')
+  const pair = new MessageChannel()
+  const replies: { id?: number }[] = []
+  pair.port2.onmessage = event => replies.push(event.data)
+  let release!: () => void
+  const bridge = { open: async () => 'owned', close: vi.fn(async () => {}), cancel: vi.fn(async () => {}),
+    request: vi.fn((_session: string, request: { cancellationId?: number }) => request.cancellationId === 7
+      ? new Promise<{ id: number; value: string }>(resolve => { release = () => resolve({ id: 7, value: 'ok' }) })
+      : Promise.resolve({ id: request.cancellationId ?? 0, value: 'ok' })) }
+  const connection = connectNativePreparation(bridge, pair.port1)
+  const intervals = vi.spyOn(globalThis, 'setInterval')
+  try {
+    const flag = new Int32Array(new SharedArrayBuffer(4))
+    pair.port2.postMessage({ id: 7, lane: 'canvas', method: 'compile_gpu_packet', args: ['{}'], cancellable: true, cancellation: flag.buffer })
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    expect(intervals).not.toHaveBeenCalled()
+    // The writer stores then notifies. The waiter the transport registered is
+    // the only wake-up: notify reports that one agent, and no poll ever ran.
+    Atomics.store(flag, 0, 1)
+    expect(Atomics.notify(flag, 0)).toBe(1)
+    await vi.waitFor(() => expect(bridge.cancel).toHaveBeenCalledWith('owned', 7))
+    // The waiter woke while the request is still unresolved: the cancel keeps
+    // beating the reply, preserving the transport fence.
+    expect(replies.some(reply => reply.id === 7)).toBe(false)
+    expect(bridge.request.mock.invocationCallOrder[0]).toBeLessThan(bridge.cancel.mock.invocationCallOrder[0])
+    release()
+    await vi.waitFor(() => expect(replies.some(reply => reply.id === 7)).toBe(true))
+    // A second store+notify after the reply causes no further cancel.
+    Atomics.store(flag, 0, 1); Atomics.notify(flag, 0)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(bridge.cancel).toHaveBeenCalledTimes(1)
+    expect(intervals).not.toHaveBeenCalled()
+  } finally { connection.close(); pair.port1.close(); pair.port2.close() }
+})
+test('a shared flag set before the job message cancels exactly once on the not-equal path with no interval', async () => {
+  expect(waitAsyncType()).toBe('function')
+  const pair = new MessageChannel()
+  const replies: { id?: number }[] = []
+  pair.port2.onmessage = event => replies.push(event.data)
+  let release!: () => void
+  const bridge = { open: async () => 'owned', close: vi.fn(async () => {}), cancel: vi.fn(async () => {}),
+    request: vi.fn((_session: string, request: { cancellationId?: number }) => request.cancellationId === 8
+      ? new Promise<{ id: number; value: string }>(resolve => { release = () => resolve({ id: 8, value: 'ok' }) })
+      : Promise.resolve({ id: request.cancellationId ?? 0, value: 'ok' })) }
+  const connection = connectNativePreparation(bridge, pair.port1)
+  const intervals = vi.spyOn(globalThis, 'setInterval')
+  try {
+    const flag = new Int32Array(new SharedArrayBuffer(4))
+    Atomics.store(flag, 0, 1)
+    pair.port2.postMessage({ id: 8, lane: 'canvas', method: 'compile_gpu_packet', args: ['{}'], cancellable: true, cancellation: flag.buffer })
+    await vi.waitFor(() => expect(bridge.cancel).toHaveBeenCalledWith('owned', 8))
+    // waitAsync found the flag set when the request was issued: the cancel is
+    // immediate, trails the request, and no waiter is left parked on the flag.
+    expect(bridge.request.mock.invocationCallOrder[0]).toBeLessThan(bridge.cancel.mock.invocationCallOrder[0])
+    expect(replies.some(reply => reply.id === 8)).toBe(false)
+    expect(Atomics.notify(flag, 0)).toBe(0)
+    release()
+    await vi.waitFor(() => expect(replies.some(reply => reply.id === 8)).toBe(true))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(bridge.cancel).toHaveBeenCalledTimes(1)
+    expect(intervals).not.toHaveBeenCalled()
+  } finally { connection.close(); pair.port1.close(); pair.port2.close() }
+})
+/** Swap Atomics.waitAsync for one test; the original descriptor returns even when the test throws. */
+function replaceWaitAsync(value: unknown) {
+  const original = Object.getOwnPropertyDescriptor(Atomics, 'waitAsync')
+  Object.defineProperty(Atomics, 'waitAsync', { value, writable: true, enumerable: false, configurable: true })
+  return () => {
+    if (original) Object.defineProperty(Atomics, 'waitAsync', original)
+    else Reflect.deleteProperty(Atomics, 'waitAsync')
+  }
+}
+const unusableWaitAsync: [string, unknown][] = [
+  ['missing', undefined],
+  ['throwing', () => { throw new RangeError('too many async waiters') }],
+  ['rejecting', () => ({ async: true, value: Promise.reject(new RangeError('too many async waiters')) })],
+]
+test.each(unusableWaitAsync)('a %s Atomics.waitAsync keeps one 4ms poll, cancels before the reply, and retires the interval', async (_case, waitAsync) => {
+  const restore = replaceWaitAsync(waitAsync)
   const pair = new MessageChannel()
   const replies: { id?: number }[] = []
   pair.port2.onmessage = event => replies.push(event.data)
@@ -181,6 +262,8 @@ test('shared-flag cancellation keeps one 4ms poll, cancels before the reply, and
     const flag = new SharedArrayBuffer(4)
     pair.port2.postMessage({ id: 7, lane: 'canvas', method: 'compile_gpu_packet', args: ['{}'], cancellable: true, cancellation: flag })
     await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    // Negative control: without a usable waitAsync the previous behaviour returns,
+    // so the job stays cancellable by the poll while the request is pending.
     const poll = intervals.mock.calls.findIndex(([, delay]) => delay === 4)
     expect(poll).toBeGreaterThanOrEqual(0)
     expect(intervals.mock.calls.filter(([, delay]) => delay === 4)).toHaveLength(1)
@@ -192,7 +275,114 @@ test('shared-flag cancellation keeps one 4ms poll, cancels before the reply, and
     release()
     await vi.waitFor(() => expect(replies.some(reply => reply.id === 7)).toBe(true))
     expect(cleared).toHaveBeenCalledWith(intervals.mock.results[poll]?.value)
+  } finally { connection.close(); pair.port1.close(); pair.port2.close(); restore() }
+})
+test('a notify that lands after the real reply settled never reaches the bridge', async () => {
+  expect(waitAsyncType()).toBe('function')
+  const pair = new MessageChannel()
+  const replies: { id?: number }[] = []
+  pair.port2.onmessage = event => replies.push(event.data)
+  const bridge = { open: async () => 'owned', close: vi.fn(async () => {}), cancel: vi.fn(async () => {}),
+    request: vi.fn(async (_session: string, request: { cancellationId?: number }) => ({ id: request.cancellationId ?? 0, value: 'ok' })) }
+  const connection = connectNativePreparation(bridge, pair.port1)
+  try {
+    const flag = new Int32Array(new SharedArrayBuffer(4))
+    pair.port2.postMessage({ id: 6, lane: 'canvas', method: 'compile_gpu_packet', args: ['{}'], cancellable: true, cancellation: flag.buffer })
+    await vi.waitFor(() => expect(replies.some(reply => reply.id === 6)).toBe(true))
+    // The reply retired the job while its waiter was still registered: the late
+    // wake is real (one agent woken) and must stop at the settled job.
+    Atomics.store(flag, 0, 1)
+    expect(Atomics.notify(flag, 0)).toBe(1)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(bridge.cancel).not.toHaveBeenCalled()
   } finally { connection.close(); pair.port1.close(); pair.port2.close() }
+})
+test('a spurious notify re-arms the waiter without cancelling, so the real cancel still wakes it', async () => {
+  expect(waitAsyncType()).toBe('function')
+  const pair = new MessageChannel()
+  const replies: { id?: number }[] = []
+  pair.port2.onmessage = event => replies.push(event.data)
+  let release!: () => void
+  const bridge = { open: async () => 'owned', close: vi.fn(async () => {}), cancel: vi.fn(async () => {}),
+    request: vi.fn((_session: string, request: { cancellationId?: number }) => request.cancellationId === 5
+      ? new Promise<{ id: number; value: string }>(resolve => { release = () => resolve({ id: 5, value: 'ok' }) })
+      : Promise.resolve({ id: request.cancellationId ?? 0, value: 'ok' })) }
+  const connection = connectNativePreparation(bridge, pair.port1)
+  const intervals = vi.spyOn(globalThis, 'setInterval')
+  try {
+    const flag = new Int32Array(new SharedArrayBuffer(4))
+    pair.port2.postMessage({ id: 5, lane: 'canvas', method: 'compile_gpu_packet', args: ['{}'], cancellable: true, cancellation: flag.buffer })
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    // A notify while the flag is still zero carries no cancel: the flag is the
+    // truth, not the wake.
+    expect(Atomics.notify(flag, 0)).toBe(1)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(bridge.cancel).not.toHaveBeenCalled()
+    // The second notify wakes one waiter again, so the spurious wake re-armed it.
+    Atomics.store(flag, 0, 1)
+    expect(Atomics.notify(flag, 0)).toBe(1)
+    await vi.waitFor(() => expect(bridge.cancel).toHaveBeenCalledWith('owned', 5))
+    expect(bridge.request.mock.invocationCallOrder[0]).toBeLessThan(bridge.cancel.mock.invocationCallOrder[0])
+    release()
+    await vi.waitFor(() => expect(replies.some(reply => reply.id === 5)).toBe(true))
+    expect(bridge.cancel).toHaveBeenCalledTimes(1)
+    expect(intervals).not.toHaveBeenCalled()
+  } finally { connection.close(); pair.port1.close(); pair.port2.close() }
+})
+test('aborting a channel request wakes the native transport through the shared flag with no polling interval', async () => {
+  expect(waitAsyncType()).toBe('function')
+  const pair = new MessageChannel(), channel = new PreparationChannel(pair.port2)
+  let release!: () => void
+  const bridge = { open: async () => 'owned', close: vi.fn(async () => {}), cancel: vi.fn(async () => {}),
+    request: vi.fn((_session: string, request: { cancellationId?: number }) => new Promise<{ id: number; value: Uint8Array }>(resolve => {
+      release = () => resolve({ id: request.cancellationId ?? 0, value: new Uint8Array([1]) })
+    })) }
+  const connection = connectNativePreparation(bridge, pair.port1)
+  const intervals = vi.spyOn(globalThis, 'setInterval')
+  const controller = new AbortController()
+  try {
+    const cancelled = expect(channel.request('canvas', 'compile_gpu_packet', ['{}'], controller.signal)).rejects.toThrow('PREVIEW_CANCELLED')
+    await vi.waitFor(() => expect(bridge.request).toHaveBeenCalledTimes(1))
+    expect(bridge.request.mock.calls[0]![1].cancellationId).toBe(1)
+    controller.abort(); await cancelled
+    // The channel stored and notified its own shared flag: that wake-up reached
+    // the transport without any 4ms interval, and the fence held on both sides.
+    await vi.waitFor(() => expect(bridge.cancel).toHaveBeenCalledWith('owned', 1))
+    expect(bridge.request.mock.invocationCallOrder[0]).toBeLessThan(bridge.cancel.mock.invocationCallOrder[0])
+    expect(intervals).not.toHaveBeenCalled()
+    // The cancelled job still fences the physical slot until its real reply.
+    release()
+    await vi.waitFor(() => expect(channel.idle).toBe(true))
+    expect(bridge.cancel).toHaveBeenCalledTimes(1)
+  } finally { connection.close(); channel.close() }
+})
+test('a flag-less cancellable channel request still cancels through the {cancel} message with no timer', async () => {
+  vi.stubGlobal('SharedArrayBuffer', undefined)
+  const pair = new MessageChannel(), channel = new PreparationChannel(pair.port2)
+  // The transport owns the far end's onmessage, so the channel's own port is the
+  // witness of the control message it owes.
+  const sent = vi.spyOn(pair.port2, 'postMessage')
+  let release!: () => void
+  const bridge = { open: async () => 'owned', close: vi.fn(async () => {}), cancel: vi.fn(async () => {}),
+    request: vi.fn((_session: string, request: { cancellationId?: number }) => new Promise<{ id: number; value: Uint8Array }>(resolve => {
+      release = () => resolve({ id: request.cancellationId ?? 0, value: new Uint8Array([1]) })
+    })) }
+  const connection = connectNativePreparation(bridge, pair.port1)
+  const intervals = vi.spyOn(globalThis, 'setInterval')
+  const controller = new AbortController()
+  try {
+    const cancelled = expect(channel.request('canvas', 'compile_gpu_packet', ['{}'], controller.signal)).rejects.toThrow('PREVIEW_CANCELLED')
+    await vi.waitFor(() => expect(bridge.request).toHaveBeenCalledTimes(1))
+    // Without shared memory the request carries no flag at all.
+    expect(sent).toHaveBeenCalledWith({ id: 1, lane: 'canvas', method: 'compile_gpu_packet', args: ['{}'], cancellable: true })
+    controller.abort(); await cancelled
+    expect(sent).toHaveBeenCalledWith({ cancel: 1 })
+    await vi.waitFor(() => expect(bridge.cancel).toHaveBeenCalledWith('owned', 1))
+    expect(intervals).not.toHaveBeenCalled()
+    release()
+    await vi.waitFor(() => expect(channel.idle).toBe(true))
+    expect(bridge.cancel).toHaveBeenCalledTimes(1)
+  } finally { connection.close(); channel.close(); vi.unstubAllGlobals() }
 })
 test('closing the native transport retires pending cancellable jobs without late cancels or replies', async () => {
   const pair = new MessageChannel()
@@ -208,7 +398,8 @@ test('closing the native transport retires pending cancellable jobs without late
     pair.port2.postMessage({ id: 3, lane: 'canvas', method: 'compile_gpu_packet', args: ['{}'], cancellable: true, cancellation: flag })
     await vi.waitFor(() => expect(release).toBeTypeOf('function'))
     connection.close()
-    Atomics.store(new Int32Array(flag), 0, 1)
+    // The job's waiter is still registered: a real late wake, then the message path.
+    Atomics.store(new Int32Array(flag), 0, 1); Atomics.notify(new Int32Array(flag), 0)
     pair.port2.postMessage({ cancel: 3 })
     release?.({ id: 3, value: 'ok' })
     await new Promise(resolve => setTimeout(resolve, 30))
