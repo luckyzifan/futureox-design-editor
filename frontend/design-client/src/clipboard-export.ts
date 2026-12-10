@@ -4,6 +4,7 @@ import {interfacePreference} from './interface-preference'
 import {assertClipboardSize} from './clipboard-adapter'
 import { desktopBridge } from './desktop'
 import { commitExportEdits, ExportOwner } from './export-ownership'
+import { sketchCssAttributes } from './automation/export'
 const active = new WeakMap<Editor, ExportOwner>()
 export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'css') {
   if (!commitExportEdits(editor)) return
@@ -15,7 +16,6 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
   if (!request) { owner.dispose(); active.delete(editor); return }
   try {
     if (format === 'css') {
-      const { sketchCssAttributes } = await import('./automation/export')
       const current = () => request.isCurrent() && interfacePreference.getSnapshot().uiMode === 'sketch'
       const en = interfacePreference.getSnapshot().locale === 'en'
       if (!current()) return

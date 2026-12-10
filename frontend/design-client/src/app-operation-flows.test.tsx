@@ -2089,15 +2089,21 @@ test('Sketch Command-period, the canvas menu and the header toggle the same inte
   expect(minimized()).toBe(false)
   await act(async () => canvas().focus())
   await key('ContextMenu')
-  const menuItem = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent === '显示/隐藏界面')
-  expect(menuItem).toBeDefined()
-  await act(async () => menuItem!.click())
+  expect([...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent === '显示/隐藏界面')).toBeUndefined()
+  await key('Escape')
+  await key('\\', { code: 'Backslash', metaKey: true, shiftKey: true })
   expect(minimized()).toBe(true)
   await act(async () => applyInterfaceLayout('figma'))
   await toggle()
   expect(minimized()).toBe(false)
   await key('\\', { code: 'Backslash', metaKey: true, shiftKey: true })
   expect(minimized()).toBe(true)
+  await act(async () => canvas().focus())
+  await key('ContextMenu')
+  const menuItem = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent === '显示/隐藏界面')
+  expect(menuItem).toBeDefined()
+  await act(async () => menuItem!.click())
+  expect(document.querySelector('.app-shell')!.classList.contains('chrome-hidden')).toBe(true)
   await act(async () => applyInterfaceLayout('sketch'))
   expect(minimized()).toBe(true)
   await toggle()
@@ -2408,6 +2414,7 @@ test('layout switch keeps style ownership while Sketch and Figma edit it through
 
 
 test('Sketch keeps a separate prototype inspector and restores Figma controls on return', async () => {
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
   applyInterfaceLayout('figma')
   setPrototypeTab('design')
   await render()
@@ -2469,7 +2476,7 @@ test('Sketch releases Figma-only key events before dispatch, even with a shape s
     return event.defaultPrevented
   }
   const modifiers = { metaKey: true, shiftKey: true }
-  expect(await press('O', 'KeyO', modifiers)).toBe(false)
+  expect(await press('O', 'KeyO', { shiftKey: true })).toBe(false)
   expect(await press('b', 'KeyB')).toBe(false)
   expect(await press('C', 'KeyC', modifiers)).toBe(false)
   expect(editorInstance.state.tool).toBe('select')
@@ -2478,7 +2485,7 @@ test('Sketch releases Figma-only key events before dispatch, even with a shape s
   expect(editorInstance.canUndo).toBe(false)
 
   await act(async () => applyInterfaceLayout('figma'))
-  expect(await press('O', 'KeyO', modifiers)).toBe(true)
+  expect(await press('O', 'KeyO', { shiftKey: true })).toBe(true)
   expect(editorInstance.state.outlines).toBe(true)
   replaceCodeToolFontCache({ id: 'code-tool-test', family: 'Menlo', data: 'QQ==' })
   expect(await press('b', 'KeyB')).toBe(true)

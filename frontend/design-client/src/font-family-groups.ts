@@ -2,6 +2,7 @@ import { bundledFontPath, bundledImportFonts, digestSourceFonts, isBundledTypefa
 import { BUNDLED_NOTO_SANS_SC, catalogEntryFor, catalogFamilyForKey, parseFontStyle, recognizedFontStyle } from './font-catalog'
 import type { FontResource } from './font-matching'
 import type { DesignDocument } from './model'
+import { base64ToBytes } from './shared/encoding'
 
 export type FontFilterTab = 'all' | 'document' | 'builtin' | 'local'
 
@@ -515,7 +516,8 @@ export function resolveActiveFamilyAndStyle(
 
 // --- Live Font Preview Registration (Browser & Electron Chromium) ---
 
-const registeredPreviewIds = new Set<string>()
+const MAX_LIVE_PREVIEW_FACES = 64
+const livePreviewFaces = new Map<string, FontFace | null>()
 const registeredBundledPreviewFamilies = new Set<string>()
 
 export function previewCssFamilyForId(id: string): string {
@@ -587,19 +589,32 @@ export function ensureLiveFontPreviews(
 ): void {
   if (!canRegisterBrowserFontFaces()) return
   const merged = { ...(docFonts ?? {}), ...(draftFonts ?? {}) }
+  // Evict embedded preview FontFaces from previously opened documents so
+  // `document.fonts` never accumulates closed documents' font tables.
+  for (const [id, existingFace] of livePreviewFaces) {
+    if (!Object.hasOwn(merged, id)) {
+      if (existingFace) document.fonts.delete?.(existingFace)
+      livePreviewFaces.delete(id)
+    }
+  }
   for (const [id, resource] of Object.entries(merged)) {
-    // Bundled fonts are previewed lazily via immutable-cached URLs rather than main-thread atob().
+    // Bundled fonts are previewed lazily via immutable-cached URLs rather than main-thread base64 decode.
     if (isBundledTypeface(id)) continue
-    if (registeredPreviewIds.has(id) || (resource.index && resource.index > 0)) continue
-    if (registeredPreviewIds.size >= 96) break
-    registeredPreviewIds.add(id)
+    if (livePreviewFaces.has(id) || (resource.index && resource.index > 0)) continue
+    if (livePreviewFaces.size >= MAX_LIVE_PREVIEW_FACES) break
+    livePreviewFaces.set(id, null)
     try {
-      const binary = atob(resource.data)
-      const bytes = new Uint8Array(binary.length)
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+      const bytes = base64ToBytes(resource.data)
+      const view = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+        ? (bytes.buffer as ArrayBuffer)
+        : bytes.slice().buffer
       const cssName = previewCssFamilyForId(id)
-      const face = new FontFace(cssName, bytes.buffer)
-      void face.load().then((loaded) => document.fonts.add(loaded)).catch(() => {})
+      const face = new FontFace(cssName, view)
+      void face.load().then((loaded) => {
+        if (!livePreviewFaces.has(id)) return
+        livePreviewFaces.set(id, loaded)
+        document.fonts.add(loaded)
+      }).catch(() => {})
     } catch {
       // Malformed test bytes or collection containers simply fall back to OS / sans-serif
     }

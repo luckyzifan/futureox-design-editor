@@ -13,13 +13,17 @@ function ensureReady(wasmModule?: WebAssembly.Module) {
 }
 
 self.onmessage = async (e) => {
+  const data = e.data
+  const isObject = !!data && typeof data === 'object'
+  const id = isObject && 'id' in data && typeof data.id === 'number' ? data.id : undefined
   try {
-    const wrapped = e.data && typeof e.data === 'object' && 'wasmModule' in e.data && 'payload' in e.data
-    const payload = wrapped ? e.data.payload : e.data
-    await ensureReady(wrapped ? e.data.wasmModule : undefined)
+    const wrapped = isObject && ('wasmModule' in data || id !== undefined) && 'payload' in data
+    const payload = wrapped ? data.payload : data
+    await ensureReady(wrapped ? data.wasmModule : undefined)
     const results = JSON.parse(geometry_json(JSON.stringify(payload)))
-    self.postMessage({ results })
+    self.postMessage(id !== undefined ? { id, results } : { results })
   } catch (error) {
-    self.postMessage({ error: error instanceof Error ? error.message : String(error) })
+    const message = error instanceof Error ? error.message : String(error)
+    self.postMessage(id !== undefined ? { id, error: message } : { error: message })
   }
 }

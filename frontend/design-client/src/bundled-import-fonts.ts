@@ -325,14 +325,33 @@ async function readBundledFont(face:Face):Promise<Uint8Array>{
       return bytes
     }
   } catch { /* The public file below is the same OFL face. */ }
-  const { readFileSync } = await import('node:fs')
-  const { dirname, resolve } = await import('node:path')
-  const { fileURLToPath } = await import('node:url')
+  // Node unit tests (without browser fetch origin) read the same OFL faces from public/fonts/.
+  // Use dynamic specifiers so Vite neither glob-copies public/fonts/ nor emits browser-external warnings.
+  const fsModule = 'node:fs'
+  const pathModule = 'node:path'
+  const urlModule = 'node:url'
+  const { readFileSync } = await import(/* @vite-ignore */ fsModule)
+  const { dirname, resolve } = await import(/* @vite-ignore */ pathModule)
+  const { fileURLToPath } = await import(/* @vite-ignore */ urlModule)
   return new Uint8Array(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../public/fonts', fontRelative(face))))
 }
 
+const MAX_VERIFIED_BUNDLED_FONTS = 24
 const verifiedBundledFontCache = new Map<string, Readonly<FontResource>>()
 const inFlightBundledFontLoads = new Map<string, Promise<Readonly<FontResource>>>()
+
+export function clearVerifiedBundledFontCache(): void {
+  verifiedBundledFontCache.clear()
+}
+
+function rememberVerifiedBundledFont(key: string, resource: Readonly<FontResource>): void {
+  if (verifiedBundledFontCache.has(key)) verifiedBundledFontCache.delete(key)
+  else if (verifiedBundledFontCache.size >= MAX_VERIFIED_BUNDLED_FONTS) {
+    const oldest = verifiedBundledFontCache.keys().next().value
+    if (oldest !== undefined) verifiedBundledFontCache.delete(oldest)
+  }
+  verifiedBundledFontCache.set(key, resource)
+}
 
 function bundledFontCacheKey(face: Face, hash = face.sha): string {
   return `${hash}\0${face.family}\0${face.style}\0${face.postscript}\0${face.file ?? ''}`
@@ -344,7 +363,10 @@ async function verifyBundledFont(face: Face, bytes: Uint8Array): Promise<FontRes
   if (hash !== face.sha) throw new Error(`内置字体 ${face.family} ${face.style} 的文件校验不匹配`)
   const cacheKey = bundledFontCacheKey(face, hash)
   const cached = verifiedBundledFontCache.get(cacheKey)
-  if (cached) return { ...cached }
+  if (cached) {
+    rememberVerifiedBundledFont(cacheKey, cached)
+    return { ...cached }
+  }
   const faces = JSON.parse(font_faces_json(bytes)) as {
     family: string; typographicFamily?: string; postscript: string; index: number
   }[]
@@ -354,7 +376,7 @@ async function verifyBundledFont(face: Face, bytes: Uint8Array): Promise<FontRes
       actual.postscript !== face.postscript || actual.index !== 0)
     throw new Error(`内置字体 ${family} 的字形标识不匹配`)
   const verified = Object.freeze({ family, postscript: face.postscript, index: 0, data: encodeBase64(bytes) })
-  verifiedBundledFontCache.set(cacheKey, verified)
+  rememberVerifiedBundledFont(cacheKey, verified)
   return { ...verified }
 }
 

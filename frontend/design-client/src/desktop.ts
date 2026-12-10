@@ -482,6 +482,11 @@ export interface DesktopBridge {
   readonly gpuColdStartReference?: boolean
   /** Opt-in Windows host launch bit enabling deferred secondary GPU program builds. */
   readonly gpuColdStartPrograms?: boolean
+  /** Host-owned aggregate renderer-memory pressure. Levels only, never byte
+   * detail or process identifiers. Absent on the web and in tests. */
+  readonly memory?: {
+    onPressure(callback: (value: { level: 'elevated' | 'over' }) => void): () => void
+  }
   readonly nativeRender?: NativeRenderBridgeApi
   /** Desktop motion encode. Absent on the web. Never includes a filesystem path. */
   readonly videoEncode?: VideoEncodeBridge

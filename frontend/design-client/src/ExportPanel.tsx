@@ -14,6 +14,8 @@ import { fitBounds } from './canvas-camera'
 import { commitExportEdits } from './export-ownership'
 import { figPresetOmissionMessage } from './file-menu-messages'
 import { desktopBridge } from './desktop'
+import { download } from './persistence'
+import { createSvgArtifact } from './svg-artifact'
 import { KernelClient } from './kernel/client'
 import {
   encodeDesktopFrames,
@@ -162,8 +164,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     setAssets([])
     try {
       if(format==='fig'){
-        const [{selectedSketchDocument},{exportFigInWorker},{download},{filename}]=await Promise.all([
-          import('./sketch-selection-export'),import('./import-file-worker'),import('./persistence'),import('./export')
+        const [{selectedSketchDocument},{exportFigInWorker},{filename}]=await Promise.all([
+          import('./sketch-selection-export'),import('./import-file-worker'),import('./export')
         ])
         let exportDoc: DesignDocument
         let label: string
@@ -196,8 +198,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         if(exportSelectedSketch){
           name=await exportSelectedSketch()
         }else{
-          const [{selectedSketchDocument},{exportSketchInWorker},{download},{filename}]=await Promise.all([
-            import('./sketch-selection-export'),import('./import-file-worker'),import('./persistence'),import('./export')
+          const [{selectedSketchDocument},{exportSketchInWorker},{filename}]=await Promise.all([
+            import('./sketch-selection-export'),import('./import-file-worker'),import('./export')
           ])
           const label=selection.length===1?committed.doc.nodes[selection[0]].name:tx('选区','Selection')
           const document=selectedSketchDocument(committed.doc,selection,label)
@@ -238,7 +240,6 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         if ('bindExportSource' in exportModule) exportModule.bindExportSource?.(document, committed.doc)
         const { svgSource, filename } = exportModule
         if (options.fontMode === 'embed') {
-          const { createSvgArtifact } = await import('./svg-artifact')
           const artifact = await createSvgArtifact(document, page, target, options, controller.signal)
           if (controller.signal.aborted || request.current !== controller) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
           const url=URL.createObjectURL(artifact.blob); urls.current.push(url)
