@@ -6,6 +6,7 @@ import { importStep, type ImportRequest } from './import-ownership'
 import { initializeKernelModule } from './kernel/module'
 import type { DesignDocument } from './model'
 import { translateProperty } from './property-interface-messages'
+import { bytesToBase64 as encodeBase64, digestToHex } from './shared/encoding'
 
 export const FONT_IMPORT_ACCEPT = '.ttf,.otf,.ttc,.otc'
 export const MAX_IMPORT_FONT_BYTES = 20 * 1024 * 1024
@@ -50,19 +51,11 @@ type RawKernelFace = {
   axes?: ParsedFontAxis[]
 }
 
-function encodeBase64(bytes: Uint8Array): string {
-  let binary = ''
-  for (let i = 0; i < bytes.length; i += 32768) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 32768))
-  }
-  return btoa(binary)
-}
-
 async function sha256Hex(bytes: Uint8Array, request?: ImportRequest): Promise<string> {
   const digest = await (request
     ? importStep(request, () => crypto.subtle.digest('SHA-256', bytes as BufferSource))
     : crypto.subtle.digest('SHA-256', bytes as BufferSource))
-  return Array.from(new Uint8Array(digest), (v) => v.toString(16).padStart(2, '0')).join('')
+  return digestToHex(digest)
 }
 
 /**
