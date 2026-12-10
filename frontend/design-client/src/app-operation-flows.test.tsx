@@ -28,6 +28,10 @@ import { replaceCodeToolFontCache } from './tool-activation'
 import { setPrototypeTab } from './prototype-chrome'
 import { authorSketchHotspot, isSketchHotspot } from './sketch-hotspot'
 import * as localStore from './local-store'
+
+// The inline player loads on first use; have the module ready so it mounts
+// with the queued work of the command that opens it.
+await import('./PrototypePlayer')
 import * as startupPreview from './startup-preview'
 import type { DesktopBridge } from './desktop'
 
@@ -2867,7 +2871,8 @@ test('native Sketch Prototype commands edit through history and open the documen
   expect(current.state.doc.nodes[button.id].fills.length).toBeGreaterThan(0)
   expect(current.state.doc.prototype?.startNode).toBeUndefined()
   await act(async () => { current.select([frame.id]); command('set-prototype-start') })
-  await act(async () => command('preview-prototype'))
+  // The player loads on first use; draining the queued work mounts it.
+  await act(async () => { command('preview-prototype'); for (let i = 0; i < 40; i++) await Promise.resolve() })
   expect(document.querySelector('.prototype-player')).not.toBeNull()
   await act(async () => {
     [...document.querySelectorAll<HTMLButtonElement>('.prototype-player button')].find(item => item.textContent?.includes('关闭预览'))!.click()
