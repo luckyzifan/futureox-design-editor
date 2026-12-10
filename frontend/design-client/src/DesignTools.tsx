@@ -32,7 +32,7 @@ export type DesignToolsTab = 'variables' | 'styles' | 'libraries' | 'prototype'
 import { registerLibrarySource, librarySource, editLibrary } from './sketch-library-links'
 import { interfacePreference as sketchPreferences } from './interface-preference'
 
-export function DesignTools({ editor, onClose, initialTab = 'variables', embedded = false, allowPrototype = true }: { editor: Editor; onClose: () => void; initialTab?: DesignToolsTab; embedded?: boolean; allowPrototype?: boolean }) {
+export function DesignTools({ editor, onClose, initialTab = 'variables', embedded = false, allowPrototype = true, onPresent }: { editor: Editor; onClose: () => void; initialTab?: DesignToolsTab; embedded?: boolean; allowPrototype?: boolean; onPresent?: (startNode?: string) => void }) {
   const { locale, tr } = useProfessionalDialogText()
   const { doc, selection, page } = useSyncExternalStore(editor.subscribe, editor.panelSnapshot),
     system = doc.designSystem || emptySystem(),
@@ -319,7 +319,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
           {tab === 'prototype' && (
             <section>
               <PrototypeFlowsPanel editor={editor} doc={doc} pageId={page} selection={selection}
-                onPreview={startNode => setPreview({ startNode })} />
+                onPreview={startNode => onPresent ? onPresent(startNode) : setPreview({ startNode })} />
               {n && (
                 <>
                   {selection.length === 1 && n.kind === 'frame' && <label className="labeled-select">
@@ -1255,7 +1255,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
           )}
         </div>
       </div>
-      {allowPrototype && preview && <PrototypePlayer document={doc} inline={embedded} startNode={preview.startNode} pageId={page} onClose={() => setPreview(null)} />}
+      {allowPrototype && !onPresent && preview && <PrototypePlayer document={doc} presentation startNode={preview.startNode} pageId={page} onClose={() => setPreview(null)} />}
     </>
   )
 }

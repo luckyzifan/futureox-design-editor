@@ -81,7 +81,7 @@ const menuLabels = {
   'Group as Graphic': '编组图形', 'Hide/Show Layers': '隐藏/显示图层', 'Lock/Unlock Layers': '锁定/解锁图层',
   'View': '视图', 'Capture GUI test screenshot': '截取 GUI 测试截图',
   'Center Selection': '居中显示所选图层', 'Actual Size': '实际大小', 'Zoom In': '放大', 'Zoom Out': '缩小',
-  'Fit Canvas': '适应画布', 'Zoom to Selection': '缩放至所选内容', 'Toggle Pixel Grid': '切换像素网格',
+  'Fit Canvas': '适应画布', 'Zoom to Selection': '缩放至所选内容', 'Show Pixels on Zoom': '缩放时显示像素', 'Toggle Pixel Grid': '切换像素网格',
   'Previous Page': '上一页', 'Next Page': '下一页', 'Previous Frame': '上一画框', 'Next Frame': '下一画框',
   'Automation': '自动化', 'MCP connection and permissions…': 'MCP 连接与权限…', 'Enable local automation (read-only)…': '启用本机自动化（只读）…',
   'Enable local automation (read and edit)…': '启用本机自动化（读写）…', 'Disable local automation': '停用本机自动化',

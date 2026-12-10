@@ -310,6 +310,27 @@ export function sceneRootId(entry: SceneEntry): string {
   return entry.rootId ?? entry.ancestors[0] ?? entry.id
 }
 
+/** Ids of every entry strictly inside the moving ids' subtrees, collected once
+ * over parent links. Guide indexing used to walk each snapshot entry's full
+ * ancestor chain, so drag prep cost grew with tree depth; this walk only pays
+ * for the moved subtrees themselves. A scene traversal prunes hidden groups
+ * whole, so every ancestor in an entry's chain is an entry with a parent link. */
+export function movingSubtreeIds(entries: ReadonlyArray<{ id: string; parent: string }>, movingIds: ReadonlySet<string>): Set<string> {
+  const children = new Map<string, string[]>()
+  for (const entry of entries) {
+    const parent = entry.parent
+    const list = children.get(parent)
+    if (list) list.push(entry.id)
+    else children.set(parent, [entry.id])
+  }
+  const inside = new Set<string>()
+  const frontier = [...movingIds]
+  for (let id = frontier.pop(); id !== undefined; id = frontier.pop()) {
+    for (const child of children.get(id) ?? []) if (!inside.has(child)) { inside.add(child); frontier.push(child) }
+  }
+  return inside
+}
+
 // Keep the lazy getter in its own scope. Shared entries must not retain the
 // document or the array being assembled by a previous scene traversal.
 function sceneEntry(id: string, parent: string, wm: Matrix, lineage: SceneLineage | undefined,

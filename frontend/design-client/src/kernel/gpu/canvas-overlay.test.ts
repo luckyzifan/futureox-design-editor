@@ -24,6 +24,18 @@ test('grid is absent below four times zoom and remains bounded at high zoom', ()
   expect([...data].every(Number.isFinite)).toBe(true)
 })
 
+test('component-set and mask selections draw a dashed accent instead of a solid blue box', () => {
+  const corners = [{ x: 0, y: 0 }, { x: 40, y: 0 }, { x: 40, y: 24 }, { x: 0, y: 24 }]
+  const view = { x: 0, y: 0, zoom: 1 }
+  const solid = overlayVertices({ pixelGrid: false, selection: { corners, handles: false } }, view, 80, 40)
+  const purple = overlayVertices({ pixelGrid: false, selection: { corners, handles: false, chrome: 'component-set' } }, view, 80, 40)
+  const green = overlayVertices({ pixelGrid: false, selection: { corners, handles: false, chrome: 'mask' } }, view, 80, 40)
+  expect(solid.length).toBe(4 * 6 * 8)
+  expect(purple.length).toBeGreaterThan(solid.length)
+  expect(green.length).toBe(purple.length)
+  expect([purple[2], purple[3], purple[4], purple[5]]).toEqual(stored('#9747ff'))
+  expect([green[2], green[3], green[4], green[5]]).toEqual(stored('#1bc47d'))
+})
 test('a dashed spacing edge is broken into screen dashes and draws no end ticks', () => {
   const data = overlayVertices({
     pixelGrid: false,

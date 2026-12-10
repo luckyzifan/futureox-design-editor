@@ -770,6 +770,7 @@ const HOST_FONT_ID_PREFIX: &str = "\0host:";
 const MAX_HOST_FONT_BYTES: usize = 20 * 1024 * 1024;
 const MAX_HOST_FONTS: usize = 16;
 const MAX_HOST_FONT_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+const MAX_PLATFORM_FAMILIES: usize = 8;
 /// One-shot transfer budget for host platform fallback faces. It matches the
 /// resident host-font budget, so a WASM lane receives exactly the face set the
 /// native lane installed and its install cannot exceed the wasm budget.
@@ -2383,6 +2384,19 @@ impl Fonts {
         self.refresh_resources_stamp();
         Ok(id)
     }
+    fn document_face_count(&self) -> usize {
+        let platform: BTreeSet<&str> = self
+            .local
+            .platform_fallbacks
+            .iter()
+            .map(String::as_str)
+            .collect();
+        self.local
+            .faces
+            .keys()
+            .filter(|id| !platform.contains(id.as_str()))
+            .count()
+    }
     fn install_local_face(
         &mut self,
         bytes: Arc<Vec<u8>>,
@@ -2403,7 +2417,7 @@ impl Fonts {
             self.refresh_resources_stamp();
             return Ok(id);
         }
-        if self.local.faces.len() >= MAX_HOST_FONTS {
+        if self.document_face_count() >= MAX_HOST_FONTS {
             return Err(format!("At most {MAX_HOST_FONTS} host fonts are supported"));
         }
         let total = self.local.total_bytes.checked_add(bytes.len())
@@ -2435,8 +2449,12 @@ impl Fonts {
         let digest: [u8; 32] = Sha256::digest(bytes.as_slice()).into();
         let id = host_font_id(digest, index);
         if !self.local.faces.contains_key(&id) {
-            if self.local.faces.len() >= MAX_HOST_FONTS {
-                return Err(format!("At most {MAX_HOST_FONTS} host fonts are supported"));
+            // Platform fallbacks have their own payload budget and at most eight
+            // declared families; they must not consume the document-font slots.
+            if self.local.platform_fallbacks.len() >= MAX_PLATFORM_FAMILIES {
+                return Err(format!(
+                    "At most {MAX_PLATFORM_FAMILIES} platform fallback families are supported"
+                ));
             }
             let platform_total = self
                 .local
@@ -2828,7 +2846,12 @@ impl Fonts {
             if self.local_face_id(&name).is_some() {
                 continue;
             }
-            if self.local.faces.len() + best.len() >= MAX_HOST_FONTS && !best.contains_key(&name) {
+            let (installed, limit) = if platform_fallback {
+                (self.local.platform_fallbacks.len(), MAX_PLATFORM_FAMILIES)
+            } else {
+                (self.document_face_count(), MAX_HOST_FONTS)
+            };
+            if installed + best.len() >= limit && !best.contains_key(&name) {
                 continue;
             }
             let data = if let Some(data) = files.get(&path) {
@@ -8409,21 +8432,35 @@ mod fig_text_flow_tests {
         };
         let mut fonts = Fonts::new();
         fonts.load(&abeezee).unwrap();
-        let mut original: Vec<_> = (0..MAX_HOST_FONTS - 1)
+        // Platform fallbacks have their own eight-family ceiling and do not
+        // consume the document font slots.
+        let platform: Vec<_> = (0..MAX_PLATFORM_FAMILIES)
             .map(|variant| entry(variant, true))
             .collect();
-        original.push(entry(MAX_HOST_FONTS - 1, false));
         assert_eq!(
-            fonts.install_local_fonts_json(&serde_json::Value::Array(original).to_string()).unwrap(),
-            MAX_HOST_FONTS,
+            fonts.install_local_fonts_json(&serde_json::Value::Array(platform).to_string()).unwrap(),
+            MAX_PLATFORM_FAMILIES,
+        );
+        let document: Vec<_> = (0..MAX_HOST_FONTS)
+            .map(|variant| entry(MAX_PLATFORM_FAMILIES + variant, false))
+            .collect();
+        assert_eq!(
+            fonts.install_local_fonts_json(&serde_json::Value::Array(document).to_string()).unwrap(),
+            MAX_PLATFORM_FAMILIES + MAX_HOST_FONTS,
         );
         let before = fonts.resources_stamp;
-        let oversized = serde_json::json!([entry(MAX_HOST_FONTS, false), entry(MAX_HOST_FONTS + 1, false)]);
+        let oversized: Vec<_> = (0..=MAX_HOST_FONTS)
+            .map(|variant| entry(MAX_PLATFORM_FAMILIES + MAX_HOST_FONTS + variant, false))
+            .collect();
+        let oversized = serde_json::Value::Array(oversized);
 
         assert!(fonts.install_local_fonts_json(&oversized.to_string()).is_err());
         assert_eq!(fonts.resources_stamp, before);
-        assert_eq!(fonts.local.faces.len(), MAX_HOST_FONTS);
-        assert_eq!(fonts.local.platform_fallbacks.len(), MAX_HOST_FONTS - 1);
+        assert_eq!(
+            fonts.local.faces.len(),
+            MAX_PLATFORM_FAMILIES + MAX_HOST_FONTS
+        );
+        assert_eq!(fonts.local.platform_fallbacks.len(), MAX_PLATFORM_FAMILIES);
     }
 
     /// Native and WASM fallback frames must agree once the host has resolved

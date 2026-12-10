@@ -757,7 +757,12 @@ fn fig_export_reports_unrepresentable_paints_prototype_and_stroke_geometry() {
         "kind":"image","color":"#000000","image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
         "video":"data:video/webm;base64,GkXfo4EBAQEB"
     })).unwrap()];
-    assert!(fig::export_fig(&doc).unwrap_err().to_string().contains("video paint"));
+    assert!(fig::export_fig(&doc).is_ok());
+    doc.nodes.get_mut("node").unwrap().fills = vec![serde_json::from_value(json!({
+        "kind":"image","color":"#000000",
+        "video":"data:video/webm;base64,GkXfo4EBAQEB"
+    })).unwrap()];
+    assert!(fig::export_fig(&doc).unwrap_err().to_string().contains("image poster"));
     doc.nodes.get_mut("node").unwrap().fills.clear();
     doc.prototype = Some(Prototype {
         interactions: BTreeMap::from([("node".into(), vec![Interaction {

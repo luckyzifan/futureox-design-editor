@@ -18,7 +18,7 @@ test('the top export offers TIFF and explains bit depth and transparency', async
   try {
     await act(async () => root.render(<ExportPanel editor={editor} onClose={() => {}} />))
     const select = document.querySelector<HTMLSelectElement>('[aria-label="导出图像格式"]')!
-    expect([...select.options].map(option => option.value)).toEqual(['fig', 'sketch', 'svg', 'png', 'jpeg', 'webp', 'avif', 'tiff', 'heic', 'pdf', 'pdf-vector'])
+    expect([...select.options].map(option => option.value)).toEqual(['png', 'jpeg', 'webp', 'avif', 'svg', 'pdf-vector', 'pdf', 'tiff', 'heic', 'fig', 'sketch'])
     expect(select.querySelector('option[value="tiff"]')?.textContent).toBe('TIFF')
     expect(select.querySelector('option[value="heic"]')?.textContent).toBe('HEIC')
     await act(async () => { select.value = 'tiff'; select.dispatchEvent(new Event('change', { bubbles: true })) })

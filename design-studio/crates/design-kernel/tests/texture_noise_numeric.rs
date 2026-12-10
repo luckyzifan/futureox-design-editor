@@ -146,13 +146,14 @@ fn mathematical_assets_are_sha_bound() {
     );
     let mut total = bytes.len();
     for asset in texture_noise::RESIDUAL_ASSETS {
+        let asset_bytes = asset.bytes();
         assert_eq!(
-            (Sha256::digest(asset.bytes)).iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            (Sha256::digest(asset_bytes)).iter().map(|b| format!("{b:02x}")).collect::<String>(),
             asset.sha256,
             "{}",
             asset.name
         );
-        total += asset.bytes.len();
+        total += asset_bytes.len();
     }
     assert_eq!(total, texture_noise::TOTAL_MATH_BYTES);
     let mut seed_bytes = Vec::new();

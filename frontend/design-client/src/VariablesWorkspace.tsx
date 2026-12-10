@@ -29,9 +29,16 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
 }) {
   const { locale, tr } = useProfessionalDialogText()
   const host = useRef<HTMLElement>(null)
-  const [place, setPlace] = useState<Place>({ x: 280, y: 72, width: 720, height: 480 })
+  const [place, setPlace] = useState<Place>(() => clampPlace({ x: 280, y: 72, width: 720, height: 480 }))
   const placeRef = useRef(place)
   placeRef.current = place
+  useEffect(() => {
+    if (!floating) return
+    const onResize = () => setPlace(prev => clampPlace(prev))
+    onResize()
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [floating])
   const drag = useRef<{ pointer: number; x: number; y: number; width: number; height: number } | null>(null)
   const moveDrag = useRef<{ pointer: number; x: number; y: number; left: number; top: number } | null>(null)
   const resize = (width: number, height: number) => {

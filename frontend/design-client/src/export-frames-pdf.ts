@@ -1,4 +1,5 @@
 import { exportRasterBatch, filename } from './export'
+import { bytesToBase64 } from './shared/encoding'
 import { pdfVectorIssues } from './export-metadata'
 import { userPages } from './fig-document'
 import { scene } from './geometry'
@@ -36,12 +37,7 @@ const MAX_PDF_BOOK_FRAMES = 512
 const MAX_PDF_SIDE_POINTS = 14400
 
 function bytesToBase64DataUri(bytes: Uint8Array, mime: string): string {
-  let binary = ''
-  const chunk = 0x8000
-  for (let offset = 0; offset < bytes.length; offset += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunk))
-  }
-  return `data:${mime};base64,${btoa(binary)}`
+  return `data:${mime};base64,${bytesToBase64(bytes)}`
 }
 
 export function sortExportablePdfFrames(
