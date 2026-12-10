@@ -191,8 +191,8 @@ import { Inspector } from './Inspector'
 const AnimationPanel = lazy(() => import('./AnimationPanel').then(m => ({ default: m.AnimationPanel })))
 import { ColorPanel } from './ColorPanel'
 import { matchesAllAssetsShortcut } from './all-assets-shortcut'
-import { ExportFramesPdfDialog } from './ExportFramesPdfDialog'
-import { SketchDataDialog } from './SketchDataDialog'
+const ExportFramesPdfDialog = lazy(() => import('./ExportFramesPdfDialog').then(m => ({ default: m.ExportFramesPdfDialog })))
+const SketchDataDialog = lazy(() => import('./SketchDataDialog').then(m => ({ default: m.SketchDataDialog })))
 import { refreshSketchData } from './sketch-data'
 import { download, exportDocument, readDesignFile } from './persistence'
 import { createImportedCopy } from './import-identity'
@@ -2858,7 +2858,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         panelProps={{ editor, exportSelectedSketch: source?.exportSelectedSketch, initialTarget: exportEntry === 'merged' ? undefined : exportEntry, onOpenFramesPdf: () => setShowFramesPdf(true), onClose: () => { setShowExport(false); setExportEntry('merged') } }}
         fallback={<div className="feature-backdrop"><section className="design-tools export-panel" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Export' : '导出图像'}><p className="dialog-status-note" role="status">{locale === 'en' ? 'Loading panel…' : '正在加载面板…'}</p></section></div>}
         renderFailure={failure => <div className="feature-backdrop"><section className="design-tools export-panel" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Export' : '导出图像'}>{failure}</section></div>} />}
-      {showFramesPdf && <ExportFramesPdfDialog editor={editor} onClose={() => setShowFramesPdf(false)} />}
+      {showFramesPdf && <Suspense fallback={null}><ExportFramesPdfDialog editor={editor} onClose={() => setShowFramesPdf(false)} /></Suspense>}
       {findColor && uiMode==='sketch' && <SketchFindColor doc={findColor} editor={editor} close={()=>setFindColor(undefined)}/>}
       {libraryPreview && uiMode==='sketch' && <LibraryPreview {...libraryPreview} editor={editor} close={()=>setLibraryPreview(undefined)}/>}
       {showTools&&<DesignTools editor={editor} initialTab={showTools} allowPrototype={uiMode === 'figma'} onClose={()=>setShowTools(false)}
@@ -2890,7 +2890,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {sketchReplacement && <SketchReplacementDialog editor={editor} target={sketchReplacement} onClose={() => setSketchReplacement(null)} />}
       {sketchInsertion && <SketchInsertionDialog editor={editor} anchor={sketchInsertion} onClose={() => setSketchInsertion(null)} />}
       {sketchSymbol && <SketchSymbolDialog editor={editor} target={sketchSymbol} onClose={() => setSketchSymbol(null)} />}
-      {showSketchData && <SketchDataDialog editor={editor} onClose={() => setShowSketchData(false)} />}
+      {showSketchData && <Suspense fallback={null}><SketchDataDialog editor={editor} onClose={() => setShowSketchData(false)} /></Suspense>}
       {showHistory && !source && (
         <Suspense fallback={null}>
         <DocumentHistoryDialog

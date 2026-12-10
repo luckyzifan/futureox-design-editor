@@ -546,7 +546,7 @@ fn adapter_rank(device_type: wgpu::DeviceType) -> Option<u8> {
     adapter_rank_for(device_type, GpuPreference::Auto)
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn best_adapter_for(
     adapters: Vec<wgpu::Adapter>,
     preference: GpuPreference,

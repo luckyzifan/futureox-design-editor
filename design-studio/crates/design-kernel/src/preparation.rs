@@ -157,10 +157,13 @@ impl Preparation {
         let lazy_fork=false;
         #[cfg(not(target_arch="wasm32"))]
         if !lazy_fork {let lane=&mut self.lanes[0];if let Some(source)=&mut lane.source_access {source.ensure_complete(&mut lane.engine,&std::sync::atomic::AtomicBool::new(false))?;}}
-        let candidate = if lazy_fork {self.lanes[0].engine.snapshot_worker()} else {self.lanes[0].engine.snapshot_static_worker().ok_or("DERIVE_UNSUPPORTED_STATE")?};
+        let candidate = if lazy_fork {self.lanes[0].engine.snapshot_worker()} else {self.lanes[0].engine.snapshot_static_worker().ok_or(crate::error_codes::DERIVE_UNSUPPORTED_STATE)?};
+        #[cfg_attr(target_arch="wasm32", allow(unused_mut))]
         let mut settings=candidate.color_settings();
         #[cfg(not(target_arch="wasm32"))]
-        if lazy_fork {settings=self.lanes[0].source_access.as_ref().unwrap().settings();}
+        if lazy_fork && let Some(access) = self.lanes[0].source_access.as_ref() {
+            settings = access.settings();
+        }
         let settings = serde_json::to_string(&settings).map_err(|e|e.to_string())?;
         // All fallible work precedes publication. Immutable resources remain Arc-owned.
         self.lanes[1] = Lane { engine: candidate, reusable: true, source_storage:self.lanes[0].source_storage,
@@ -426,6 +429,7 @@ impl Preparation {
                 if let Some(mode) = rendered.2 { cpu_frame_mode = Some(mode); }
             }
             "stats" => {
+                #[cfg_attr(target_arch="wasm32", allow(unused_mut))]
                 let mut stats=None;
                 #[cfg(not(target_arch="wasm32"))]
                 if let Some(source)=&lane.source_access {stats=source.stats_json();}
@@ -437,6 +441,7 @@ impl Preparation {
         if bytes.len() > 128*1024*1024 { return Err("Preparation response exceeds 128 MiB".into()); }
         let settings = (source_load || matches!(method,"initialize"|"load_document"|"apply_document_patch_with_damage"))
             .then(|| {
+                #[cfg_attr(target_arch="wasm32", allow(unused_mut))]
                 let mut settings=engine.color_settings();
                 #[cfg(not(target_arch="wasm32"))]
                 if let Some(source)=lane.source_access.as_ref().filter(|s|s.is_lazy()) {settings=source.settings();}

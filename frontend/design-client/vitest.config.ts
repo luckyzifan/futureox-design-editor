@@ -1,7 +1,12 @@
+import { cpus } from 'node:os'
 import { defineConfig } from 'vitest/config'
+// Windows runners have many logical cores and every worker imports the real
+// WASM/font fixtures, so the default cpus-1 pool balloons peak memory.
+const windowsMaxWorkers = process.platform === 'win32' ? Math.max(1, Math.min(4, cpus().length)) : undefined
 // Node test suites (*.test.mjs and render-policy.test.ts) use node --test.
 export default defineConfig({
   test: {
+    ...(windowsMaxWorkers === undefined ? {} : { maxWorkers: windowsMaxWorkers }),
     // Functional suites decode and reshape real fonts with the portable scalar
     // dev WASM. Keep a finite bound without mistaking a >5s font fixture for a
     // failed assertion on slower CI hosts. Performance limits live in explicit
