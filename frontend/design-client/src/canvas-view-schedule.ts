@@ -7,12 +7,16 @@ import type { Editor } from './engine'
  *  only the final pose. The cold zoom-out pin then treated the whole jump as
  *  its base and the retained picture never slid with the pan. The caller
  *  flushes the zoom render before the pan is committed. A zoom-only burst
- *  and a pan that is already at the committed zoom stay on the coalesced path. */
+ *  and a pan that is already at the committed zoom stay on the coalesced path.
+ *  `flushPan` wraps only the pan commit of that pair: it defaults to `flush`,
+ *  and the camera-free canvas passes a plain call because a same-zoom pan
+ *  commit renders nothing there. The zoom flush is never relaxed. */
 export function scheduleCanvasView(
   editor: Pick<Editor, 'effectiveView' | 'state' | 'cameraCommitPending' | 'flushPendingView' | 'setViewCoalesced'>,
   next: CanvasCamera,
   flush: (run: () => void) => void,
   leadingPan = true,
+  flushPan: (run: () => void) => void = flush,
 ) {
   const parked = editor.effectiveView()
   const committed = editor.state.view
@@ -22,7 +26,7 @@ export function scheduleCanvasView(
     // Two flushes: the zoom render has to install the pin before the pan
     // render slides it. One combined snapshot would keep the old picture fixed.
     flush(() => { editor.flushPendingView() })
-    flush(() => { editor.setViewCoalesced(next, leadingPan && next.zoom === editor.effectiveView().zoom) })
+    flushPan(() => { editor.setViewCoalesced(next, leadingPan && next.zoom === editor.effectiveView().zoom) })
     return
   }
   editor.setViewCoalesced(next, leadingPan && next.zoom === editor.effectiveView().zoom)
