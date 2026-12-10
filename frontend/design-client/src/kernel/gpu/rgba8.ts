@@ -6,6 +6,29 @@ export function unorm8ToFloat32(bytes: Uint8Array): Float32Array<ArrayBuffer> {
   return values
 }
 
+/** Straight 8-bit RGBA from a linear-light readback: half-up of the clamped
+ * value times 255, for every input including NaN and infinity. Byte for byte
+ * what Uint8Array.from with a mapping callback produced, without a callback
+ * per element on the release path of the WebGL fallback. */
+export function linearToStraightRgba8(linear: Float32Array): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(linear.length)
+  for (let i = 0; i < linear.length; i++)
+    bytes[i] = Math.round(Math.max(0, Math.min(1, linear[i])) * 255)
+  return bytes
+}
+
+/** Tight copy of a mapped readback. bytesPerRow is padded to 256 bytes, so a
+ * padded row set is copied row by row; a row that is already tight, so that
+ * the padding would be empty, is one copy of the whole range. */
+export function packReadbackRows(
+  raw: Uint8Array, stride: number, rowBytes: number, rows: number,
+): Uint8Array<ArrayBuffer> {
+  const packed = new Uint8Array(rowBytes * rows)
+  if (stride === rowBytes) packed.set(raw.subarray(0, rowBytes * rows))
+  else for (let y = 0; y < rows; y++) packed.set(raw.subarray(y * stride, y * stride + rowBytes), y * rowBytes)
+  return packed
+}
+
 // Keep multiplication in byte space so UNORM normalization cannot perturb ties.
 function roundEven(v: number) {
   const lo = Math.floor(v),
