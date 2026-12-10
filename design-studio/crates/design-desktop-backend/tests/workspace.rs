@@ -611,6 +611,7 @@ async fn local_views_publish_peer_cursors_and_change_notifications_across_stores
         view: [0., 0., 1.],
         cursor: Some([12.25, 16.125]),
         selection: vec![],
+        writing: false,
     };
     let first = a
         .observe(

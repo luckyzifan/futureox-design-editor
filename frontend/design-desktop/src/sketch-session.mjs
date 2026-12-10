@@ -7,7 +7,7 @@ const fields = (v, keys) => { if (!v || typeof v !== 'object' || Array.isArray(v
 /** One process/window-scoped native session. No futureox-desgin handle or write API. */
 export class SketchSessionHost {
   #active; #epoch = 0; #busy = false
-  constructor(request, dialog, currentWindow) { this.request = request; this.dialog = dialog; this.currentWindow = currentWindow }
+  constructor(request, dialog, currentWindow, onSource = () => {}) { this.request = request; this.dialog = dialog; this.currentWindow = currentWindow; this.onSource = onSource }
   async #exclusive(action) {
     if (this.#busy) throw new Error('Sketch session operation is busy')
     this.#busy = true
@@ -40,7 +40,7 @@ export class SketchSessionHost {
     if (formatForNativePath(file) !== 'sketch') throw new Error('Choose a .sketch file')
     const owner = { kernel_id: 'sketch', document_schema: 'sketch-native-v1', document_id: randomUUID(), session_epoch: epoch }
     // Retain identity even when a reply is lost; do not retry or overwrite the native slot.
-    this.#active = { window, displayName: path.basename(file), status: { owner, active: true, revision: 0, savedRevision: 0, saveUncertain: false, undoCount: 0, redoCount: 0, layers: [], layersTruncated: false, dirty: false, persistence: 'memory-only-unsaved' } }
+    this.#active = { window, sourcePath: file, displayName: path.basename(file), status: { owner, active: true, revision: 0, savedRevision: 0, saveUncertain: false, undoCount: 0, redoCount: 0, layers: [], layersTruncated: false, dirty: false, persistence: 'memory-only-unsaved' } }
     let status
     try { status = admit(await this.request('sketch.session.open', { path: file, documentId: owner.document_id, sessionEpoch: epoch }), owner) }
     catch (error) {
@@ -49,9 +49,11 @@ export class SketchSessionHost {
       catch { throw Object.assign(new Error('Sketch open outcome is uncertain; reopen this dialog to reconcile the retained session, not replay open'), { code: 'SKETCH_OPEN_UNCERTAIN' }) }
     }
     this.#active.status = status
+    this.onSource(file)
     if (window !== this.currentWindow() || window.isDestroyed()) {
       await this.request('sketch.session.close', { owner, expectedRevision: 0, discard: false })
       this.#active = undefined
+      this.onSource(null)
       return { status: 'cancelled' }
     }
     return { status: 'ok', ...status, displayName: path.basename(file) }
@@ -161,6 +163,7 @@ export class SketchSessionHost {
       if (known.active) throw error
     }
     this.#active = undefined
+    this.onSource(null)
     return { status: 'ok' }
   }) }
   async beforeWindowClose() {

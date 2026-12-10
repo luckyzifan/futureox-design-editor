@@ -395,7 +395,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       suppressClick.current = true
       if (active.range) selectionAnchor.current = active.id
       else if (active.targetPage && payload.pageSelection) editor.moveLayersToPage(active.targetPage, payload.pageSelection)
-      else if (plan && payload.session === editor.sessionGeneration && payload.page === editor.state.page && commitPendingEdits(editor))
+      else if (!devMode && plan && payload.session === editor.sessionGeneration && payload.page === editor.state.page && commitPendingEdits(editor))
         editor.reparentMany(payload.ids, plan.parent, plan.before)
       else if (!active.range) notifyLockedDrag(payload.ids)
       armTrailingClickSuppression()
@@ -496,6 +496,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     return () => o.disconnect()
   }, [])
   function renameIntendedPage(pageId: string) {
+    if (devMode) return
     const session = editor.sessionGeneration, documentId = editor.state.doc.id, currentPage = editor.state.page
     const target = editor.state.doc.pages.find((page) => page.id === pageId)
     if (!target || session !== renderSession || documentId !== s.doc.id) return
@@ -657,7 +658,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   }
   function activateLayerToggle(event: React.MouseEvent<HTMLButtonElement>, id: string, kind: 'locked' | 'visible') {
     event.stopPropagation()
-    if (event.detail !== 0 || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
+    if (devMode || event.detail !== 0 || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
     const doc = editor.state.doc
     const node = doc.nodes[id]
     if (!node || (kind === 'locked' && !node.locked && hasLockedAncestor(doc, id, editor.parentMap()))) return
@@ -670,7 +671,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   function beginSweep(event: React.PointerEvent<HTMLButtonElement>, id: string, kind: 'locked' | 'visible') {
     event.stopPropagation()
     event.preventDefault()
-    if (event.button !== 0 || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
+    if (devMode || event.button !== 0 || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
     const node = editor.state.doc.nodes[id]
     if (!node) return
     if (kind === 'locked' && !node.locked && hasLockedAncestor(editor.state.doc, id, editor.parentMap())) return
@@ -915,7 +916,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 data-layer-id={id}
                 draggable={false}
                 onPointerDown={event => {
-                  if (event.button !== 0 || (event.target as Element).closest('button,input,textarea,select') || renaming || !commitPendingEdits(editor) || editor.interactionActive) return
+                  if (devMode || event.button !== 0 || (event.target as Element).closest('button,input,textarea,select') || renaming || !commitPendingEdits(editor) || editor.interactionActive) return
                   const selected = editor.state.selection.includes(id)
                   dragged.current = { session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id,
                     ids: orderedLayerRoots(editor.state.doc, editor.state.page, layerReorderIds(id)), revision: editor.state.version,
@@ -931,7 +932,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 onPointerCancel={() => cancelPointerDrag()}
                 onLostPointerCapture={() => { if (pointerDrag.current) cancelPointerDrag() }}
                 onDragStart={(e) => {
-                  if (renaming || !commitPendingEdits(editor)) { e.preventDefault(); return }
+                  if (devMode || renaming || !commitPendingEdits(editor)) { e.preventDefault(); return }
                   if (!editor.state.selection.includes(id)) editor.select([id])
                   dragged.current = { session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id, ids: orderedLayerRoots(editor.state.doc, editor.state.page, layerReorderIds(id)) }
                   e.dataTransfer.setData('application/x-forma-layer', id)
@@ -948,7 +949,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 onDrop={(e) => {
                   e.preventDefault()
                   e.stopPropagation()
-                  if (!commitPendingEdits(editor)) return
+                  if (devMode || !commitPendingEdits(editor)) return
                   const source = e.dataTransfer.getData('application/x-forma-layer'), payload = dragged.current
                   const bounds = e.currentTarget.getBoundingClientRect(), position = layerDropPosition(container(n), (e.clientY - bounds.top) / bounds.height), plan = dropPlan(id, position)
                   if (source && payload && plan) editor.reparentMany(payload.ids, plan.parent, plan.before)
@@ -976,7 +977,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 }}
                 onContextMenu={event => {
                   event.preventDefault(); event.stopPropagation()
-                  if (!commitPendingEdits(editor) || editor.interactionActive) return
+                  if (devMode || !commitPendingEdits(editor) || editor.interactionActive) return
                   if (!editor.state.selection.includes(id)) editor.select([id])
                   setContext({ x: event.clientX, y: event.clientY, id })
                 }}
@@ -1015,7 +1016,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   <DraftInput key={`${editor.sessionGeneration}:${id}`} editor={editor} aria-label={text.renameLayer} autoFocus value={n.name}
                     normalize={(value) => value.trim()} validate={(value) => !!value}
                     onCommit={(value) => { editor.update([id], { name: value }, '重命名图层'); setRenaming(null); restoreFocusAfterRename(id) }} />
-                </span> : <span className="layer-name" title={n.name} onDoubleClick={(event) => { event.stopPropagation(); if (commitPendingEdits(editor) && allowSketchLayerRename(editor,[id])) setRenaming(id) }}>
+                </span> : <span className="layer-name" title={n.name} onDoubleClick={(event) => { event.stopPropagation(); if (devMode || !commitPendingEdits(editor) || !allowSketchLayerRename(editor,[id])) return; setRenaming(id) }}>
                   {n.mask ? '◐ ' : ''}
                   {n.name}
                   {uiMode === 'figma' && explicitVariableModeLabel(effectiveNodeVariableModes(n)) &&

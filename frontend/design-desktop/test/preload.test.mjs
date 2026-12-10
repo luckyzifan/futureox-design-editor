@@ -89,6 +89,9 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'memory',
       'openPendingDocument',
       'acceptDocument',
+      'reloadDocument',
+      'releaseDocument',
+      'onFileAccess',
       'saveDocument',
       'saveDocumentDeflate',
       'exportProductFile',
@@ -434,10 +437,10 @@ test('Sketch session preload is frozen and maps named methods without accepting 
 
 })
 
-test('local window API stays frozen and uses only three fixed IPC methods',async()=>{
- const {api,calls}=load();assert.equal(Object.isFrozen(api.live),true);assert.deepEqual(Object.keys(api.live).sort(),['initial','observe','openWindow'].sort());
- await api.live.initial();await api.live.observe({documentId:'d',viewHash:''});await api.live.openWindow({id:'d'});
- assert.deepEqual(calls.map(c=>c[0]),['design-desktop:live-initial','design-desktop:live-observe','design-desktop:live-new-window']);
+test('local window API stays frozen and uses only fixed IPC methods',async()=>{
+ const {api,calls}=load();assert.equal(Object.isFrozen(api.live),true);assert.deepEqual(Object.keys(api.live).sort(),['claimWrite','initial','observe','openWindow'].sort());
+ await api.live.initial();await api.live.observe({documentId:'d',viewHash:''});await api.live.openWindow({id:'d'});await api.live.claimWrite({id:'d'});
+ assert.deepEqual(calls.map(c=>c[0]),['design-desktop:live-initial','design-desktop:live-observe','design-desktop:live-new-window','design-desktop:live-claim-write']);
 })
 
 test('memory pressure listener only forwards validated bounded host payloads and unsubscribes cleanly', () => {

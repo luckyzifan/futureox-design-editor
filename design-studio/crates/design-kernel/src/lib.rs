@@ -2589,6 +2589,14 @@ mod wasm {
 
         pub fn set_edit_scope_strict(&mut self, strict: bool) { self.inner.set_edit_scope_strict(strict); }
 
+        pub fn set_document_readonly(&mut self, readonly: bool) {
+            self.inner.set_document_readonly(readonly);
+        }
+
+        pub fn document_readonly(&self) -> bool {
+            self.inner.document_readonly()
+        }
+
         pub fn last_edit_scope_json(&self) -> Result<String, JsValue> {
             serde_json::to_string(&self.inner.last_commit_scope()).map_err(|e| JsValue::from_str(&e.to_string()))
         }

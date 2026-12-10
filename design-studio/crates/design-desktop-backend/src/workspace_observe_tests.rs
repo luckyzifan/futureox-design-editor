@@ -37,6 +37,7 @@ fn presence(n: usize) -> LocalPresence {
         view: [0., 0., 1.],
         cursor: Some([1., 2.]),
         selection: vec![],
+        writing: false,
     }
 }
 fn document(name: &str) -> Value {
@@ -462,4 +463,48 @@ async fn overlapping_observes_and_poisoned_cache_keep_exact_hashes() {
         "after poison"
     );
     store.close().await;
+}
+
+#[tokio::test]
+async fn second_window_cannot_commit_or_trash_until_it_claims_the_lease() {
+    let f = Fixture::new();
+    let store = WorkspaceStore::open(&f.db()).await.unwrap();
+    store.commit(&document("Design"), None, "create").await.unwrap();
+    let first = observe(&store, "", presence(1)).await.unwrap();
+    assert_eq!(first["writable"], true);
+    let second = observe(&store, first["viewHash"].as_str().unwrap(), presence(2)).await.unwrap();
+    assert_eq!(second["writable"], false);
+    assert_eq!(
+        store
+            .authorize_document_write(ID, Some(&presence(2).id))
+            .await
+            .unwrap_err()
+            .code,
+        "WORKSPACE_LOCKED"
+    );
+    store
+        .authorize_document_write(ID, Some(&presence(1).id))
+        .await
+        .unwrap();
+    assert!(store.claim_write(ID, &presence(2).id).await.unwrap());
+    store
+        .authorize_document_write(ID, Some(&presence(2).id))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .authorize_document_write(ID, Some(&presence(1).id))
+            .await
+            .unwrap_err()
+            .code,
+        "WORKSPACE_LOCKED"
+    );
+    assert_eq!(
+        store
+            .authorize_document_write(ID, Some("30000000-0000-0000-0000-000000000099"))
+            .await
+            .unwrap_err()
+            .code,
+        "WORKSPACE_LOCKED"
+    );
 }

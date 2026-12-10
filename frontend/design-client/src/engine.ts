@@ -343,9 +343,25 @@ class GeometryCancelled extends Error {}
 export type EditorEditEvent = { documentId: string; session: number; revision: number; source: 'user' | 'automation'; kind: 'edit' | 'undo' | 'redo'; summary: string }
 export class Editor {
   private mutationRestriction?:string
+  private mutationReasons=new Map<string,string>()
   /** A navigation-only view may share camera/chrome without pretending that
-   * its small UI document owns every cold source node. */
-  setMutationRestriction(message?:string){this.mutationRestriction=message}
+   * its small UI document owns every cold source node. Reasons stack: a
+   * file lock is not cleared by leaving Dev Mode. */
+  setMutationRestriction(message?:string,reason='session'){
+    if(message)this.mutationReasons.set(reason,message)
+    else this.mutationReasons.delete(reason)
+    this.mutationRestriction=undefined
+    for(const key of ['file-readonly','workspace-observer','session','large-document','figma-dev']){
+      const value=this.mutationReasons.get(key)
+      if(value){this.mutationRestriction=value;return}
+    }
+    this.mutationRestriction=this.mutationReasons.values().next().value
+  }
+  private restricted(label?:string){
+    if(!this.mutationRestriction)return false
+    const keys=[...this.mutationReasons.keys()]
+    return !(keys.length===1&&keys[0]==='figma-dev'&&(label==='标记待开发'||label==='清除交付状态'))
+  }
   private publishedScene?: CanvasSceneBorrow
   /** Borrow Canvas's two existing slots; no extra geometry/history cache. */
   bindPublishedScene(borrow: CanvasSceneBorrow | undefined) {
@@ -1011,7 +1027,7 @@ export class Editor {
     // Trusted local admission after materialization, before history/publication.
     admitResolved?: (document: DesignDocument) => void,
   ) {
-    if(this.mutationRestriction){this.lastChangeOutcome='rejected';this.notify(this.mutationRestriction);return {status:'rejected' as const,revision:this.state.version,message:this.mutationRestriction}}
+    if(this.restricted(label)){this.lastChangeOutcome='rejected';this.notify(this.mutationRestriction||'');return {status:'rejected' as const,revision:this.state.version,message:this.mutationRestriction||''}}
     if (!this.propertyPreviewWrite && !this.settleOwnedPropertyPreview('edit')) {
       this.lastChangeOutcome = 'rejected'
       return { status: 'rejected' as const, revision: this.state.version, message: '请先完成颜色输入' }
@@ -1731,7 +1747,7 @@ export class Editor {
     return { tool: 'vector', editingVertices, editingVertex }
   }
   undo(source: EditorEditEvent['source'] = 'user') {
-    if(this.mutationRestriction){this.notify(this.mutationRestriction);return}
+    if(this.restricted(this.undoStack.at(-1)?.label)){this.notify(this.mutationRestriction||'');return}
     this.repeatedDuplicate = null
     // First Undo only cancels the owned draft or active drag transaction, not the preceding authored edit.
     if (this.propertyPreview) { this.cancelProperty(this.propertyPreview.lease); return }
@@ -1774,7 +1790,7 @@ export class Editor {
     finally { action.finish() }
   }
   redo(source: EditorEditEvent['source'] = 'user') {
-    if(this.mutationRestriction){this.notify(this.mutationRestriction);return}
+    if(this.restricted(this.redoStack.at(-1)?.label)){this.notify(this.mutationRestriction||'');return}
     this.repeatedDuplicate = null
     if (!this.settleOwnedPropertyPreview('edit')) return
     const action = beginEditorAction(this, CanvasAction.redo, ActionSource.unknown, 229)
