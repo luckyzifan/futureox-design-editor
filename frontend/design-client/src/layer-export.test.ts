@@ -71,8 +71,11 @@ test('rotated and scaled slices retain their edge dimensions without mutating au
 test('SVG selection isolates descendants and parent transforms while honoring fractional region and scale',async()=>{
  const d=blank(),f=node('frame',100.125,50.375,300,200),n=node('ellipse',20.25,30.5,80,60),other=node('rectangle',200,100,50,50)
  f.children=[n.id];d.nodes=Object.fromEntries([f,n,other].map(n=>[n.id,n]));d.pages[0].children=[f.id,other.id]
- const target={kind:'selection' as const,nodeIds:[n.id]},svg=svgSource(d,d.pages[0].id,target,2)
+ const target={kind:'selection' as const,nodeIds:[n.id]}
+ // The inspector and Copy as SVG normalize the root viewBox to 0 0 W H.
+ const svg=svgSource(d,d.pages[0].id,target,2,undefined,'outlines','references',false,0,undefined,true)
  expect(svg.box).toEqual({x:120.375,y:80.875,width:80,height:60});expect(svg.source).toContain('width="160"');expect(svg.source).toContain('A40 30');expect(svg.source).not.toContain(other.id)
+ expect(svg.source).toContain('viewBox="0 0 80 60"');expect(svg.source).toContain('translate(-120.375 -80.875)')
  const exported=await exportImage(d,d.pages[0].id,'svg',2,undefined,undefined,target)
  expect(await exported.blob.text()).toBe(svg.source)
  expect(svgSource(d,d.pages[0].id,{kind:'slice',bounds:{x:.125,y:.375,width:50,height:40}}).source).toContain('viewBox="0.125 0.375 50 40"')

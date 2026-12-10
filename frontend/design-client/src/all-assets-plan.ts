@@ -1,6 +1,6 @@
-import { filename, rasterExportBounds } from './export'
+import { rasterExportBounds } from './export'
 import { kernelExportPlan } from './kernel/picking'
-import { SKETCH_EPS_REASON, formatLayerExportStem, readSketchExportAffixMode, readSketchExportSize, sketchExportScale, sliceExportTarget, type ExportAffixMode, type SketchExportSize } from './export-metadata'
+import { SKETCH_EPS_REASON, exportPathStem, formatLayerExportStem, readSketchExportAffixMode, readSketchExportSize, sketchExportScale, sliceExportTarget, type ExportAffixMode, type SketchExportSize } from './export-metadata'
 import type { DesignDocument, DesignNode, ExportSetting } from './model'
 
 /** Sketch lists every exportable preset from File → Export → All Assets.
@@ -52,7 +52,7 @@ export function allAssetPath(
   mode: ExportAffixMode = 'suffix',
 ): string {
   const extension = setting.format === 'jpeg' || setting.format === 'jpg' ? 'jpg' : setting.format === 'pdf-vector' ? 'pdf' : setting.format
-  return `${filename(formatLayerExportStem(nodeName, setting, mode))}.${extension}`
+  return `${exportPathStem(formatLayerExportStem(nodeName, setting, mode))}.${extension}`
 }
 
 function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting: ExportSetting, size: SketchExportSize, hidden: boolean): Pick<AllAssetTask, 'executable' | 'blockReason' | 'pixelCount'> & { scale?: number } {

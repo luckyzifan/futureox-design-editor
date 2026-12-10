@@ -10,9 +10,9 @@ import { Scene } from './Renderer'
 import {compatibleRamps, type CompatibleRamps} from './svg-perceptual'
 import { boundedVectorColors, hasExtendedSketchPreview } from './export-metadata'
 import { sketchMaskScene } from './render-outline-mask'
-import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, multiply, translate, type SceneEntry } from './geometry'
+import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, multiply, translate, worldMatrix, type SceneEntry } from './geometry'
 import { individualStrokeWeights } from './stroke-profile'
-import { maskChild, container, type DesignDocument, type Bounds, type Paint } from './model'
+import { maskChild, container, type DesignDocument, type Bounds, type Matrix, type Paint } from './model'
 import { KernelClient } from './kernel/client'
 import { clippedSiblingBounds, isSketchFrameFillIncludedInExport, orderedSketchMask, outwardDocumentEdge, pdfVectorIssues, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
@@ -178,11 +178,56 @@ function closeVectorExportSnapshot(shifted: DesignDocument, repeatedVisual: bool
 }
 function projectSlice(doc: DesignDocument, pageId: string, target: ExportTarget): DesignDocument {
   if(target.kind!=='slice'||!target.transform)return doc
-  const matrix=inverse(target.transform),page=doc.pages.find(p=>p.id===pageId)
+  return projectPageTransform(doc, pageId, target.transform)
+}
+
+function projectPageTransform(doc: DesignDocument, pageId: string, transform: Matrix): DesignDocument {
+  const matrix=inverse(transform),page=doc.pages.find(p=>p.id===pageId)
   if(!page)throw new Error('切片页面不存在')
   const nodes={...doc.nodes}
   for(const id of page.children)nodes[id]={...nodes[id],transform:multiply(matrix,nodes[id].transform)}
   return {...doc,nodes}
+}
+
+export type FrameLocalExport = { doc: DesignDocument; bounds: Bounds }
+
+/** Figma's frame export, and every frame page in the PDF book, uses the
+ * frame's own orthogonal viewport: a rotated 120×80 frame still exports as
+ * 120×80. The page is projected by the inverse of the frame's normalized
+ * world axes so the frame lands axis-aligned at the origin, exactly like the
+ * existing slice projection. Unrotated frames keep the ordinary selection
+ * path, and the authored document is never modified. */
+const frameLocalExports = new WeakMap<DesignDocument, Map<string, FrameLocalExport | null>>()
+
+export function frameLocalExport(doc: DesignDocument, pageId: string, nodeId: string): FrameLocalExport | undefined {
+  const node = doc.nodes[nodeId]
+  if (!node || node.kind !== 'frame' || !(node.width > 0) || !(node.height > 0)) return
+  let byId = frameLocalExports.get(doc)
+  if (!byId) {
+    byId = new Map()
+    frameLocalExports.set(doc, byId)
+  }
+  if (byId.has(nodeId)) return byId.get(nodeId) ?? undefined
+  const computed = (() => {
+    const m = worldMatrix(doc, nodeId)
+    if (!m.every(Number.isFinite)) return null
+    const sx = Math.hypot(m[0], m[1]), sy = Math.hypot(m[2], m[3])
+    if (!sx || !sy || !Number.isFinite(sx) || !Number.isFinite(sy)) return null
+    // Axis-aligned frames render through the ordinary selection path.
+    if (Math.abs(m[1]) <= 1e-9 && Math.abs(m[2]) <= 1e-9) return null
+    const transform: Matrix = [m[0] / sx, m[1] / sx, m[2] / sy, m[3] / sy, m[4], m[5]]
+    return {
+      doc: projectPageTransform(doc, pageId, transform),
+      bounds: { x: 0, y: 0, width: node.width * sx, height: node.height * sy },
+    }
+  })()
+  byId.set(nodeId, computed)
+  return computed ?? undefined
+}
+
+function singleFrameLocalExport(doc: DesignDocument, pageId: string, target: ExportTarget) {
+  if (target.kind !== 'selection' || target.nodeIds.length !== 1) return
+  return frameLocalExport(doc, pageId, target.nodeIds[0])
 }
 
 /** Page presentation retains its explicit historical 40-unit margin. */
@@ -367,6 +412,9 @@ function targetBoundsWithCache(
       Math.max(Math.abs(b.x), Math.abs(b.y), b.width, b.height) > 1e9) throw new Error('切片边界无效')
     return { ...b }
   }
+  // A rotated frame exports its authored local viewport, not the world AABB.
+  const localFrame = singleFrameLocalExport(doc, pageId, target)
+  if (localFrame) return { ...localFrame.bounds }
   const ids = new Set(target.nodeIds)
   if (!ids.size || ids.size > 1000) throw new Error('请选择当前页面的 1–1000 个可见图层')
   let index: PageSceneIndex | undefined
@@ -539,6 +587,7 @@ function svgSourceFromAuthored(
   embeddedFonts?: DesignDocument['fonts'],
   sessionScenes?: WeakMap<DesignDocument, Map<string, PageSceneIndex>>,
   allowCompatibleRamps = false,
+  localOriginRequested = false,
 ) {
   if (fontMode === 'embed' && (textMode !== 'editable' || !fontEmbeddingAllowed)) throw new Error('Explicit editable font redistribution permission is required')
   if (requiresSpatialRaster(authored, target.kind === 'selection' ? target.nodeIds : []))
@@ -549,7 +598,9 @@ function svgSourceFromAuthored(
   let doc: DesignDocument
   ;({ doc, target } = repeatExport(kernelSpatialDocument(authored), target))
   doc = projectSlice(doc, pageId, target)
-  let b = targetBoundsWithCache(doc, pageId, target, sessionScenes)
+  const localFrame = singleFrameLocalExport(doc, pageId, target)
+  if (localFrame) doc = localFrame.doc
+  let b = localFrame ? localFrame.bounds : targetBoundsWithCache(doc, pageId, target, sessionScenes)
   const clip = sketchSiblingClip(doc, target)
   if (clip === 'complex') throw new Error('SVG 暂不能保留此图层的 Sketch 蒙版，请导出 PNG')
   if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
@@ -583,7 +634,9 @@ function svgSourceFromAuthored(
   }
   if (scene(doc, pageId).some((entry) => doc.nodes[entry.id].effects.some((e) => e.visible && ['motion-blur', 'zoom-blur'].includes(e.kind)))) throw new Error('运动模糊或缩放模糊需要保留视觉效果的 SVG 或位图导出')
   if (scene(doc, pageId).some((entry) => doc.nodes[entry.id].effects.some((e) => e.visible && e.colorControls?.space === 'display-p3'))) throw new Error('Display-P3 编码域颜色调整需要保留视觉效果的 SVG 或位图导出')
-  const localOrigin = trim || !!clip
+  // Single-layer and slice SVG viewports start at 0 0 W H, as in Figma's
+  // "Copy as SVG" and Sketch's SVG code copy; the scene is translated into it.
+  const localOrigin = localOriginRequested || trim || !!clip
   const ramps=allowCompatibleRamps ? compatibleRamps(doc,doc.pages.find(page=>page.id===pageId)!.children) : undefined
   const issues=svgIssues(doc,pageId,ramps)
   if (ramps && issues.length)throw new Error(`SVG 暂不能保留${issues.join('、')}`)
@@ -610,14 +663,14 @@ function svgSourceFromAuthored(
 export function compatibleSketchSvg(doc:DesignDocument,pageId:string,target:ExportTarget,scale=1):ExportImageAsset {
   const authored=resolveExportLayout(doc)
   const {source}=svgSourceFromAuthored(authored,pageId,target,scale,undefined,'outlines','references',
-    false,0,undefined,undefined,true)
+    false,0,undefined,undefined,true,target.kind!=='page')
   return {name:filename(targetName(authored,target))+'.svg',blob:new Blob([source],{type:'image/svg+xml'})}
 }
 
-export function svgSource(doc: DesignDocument, pageId: string, target: ExportTarget = {kind:'page'}, scale = 1, precision?: number, textMode: 'outlines' | 'editable' = 'outlines', fontMode: 'references' | 'embed' = 'references', fontEmbeddingAllowed = false, fontByteLimit = 4 * 1024 * 1024, embeddedFonts?: DesignDocument['fonts']) {
+export function svgSource(doc: DesignDocument, pageId: string, target: ExportTarget = {kind:'page'}, scale = 1, precision?: number, textMode: 'outlines' | 'editable' = 'outlines', fontMode: 'references' | 'embed' = 'references', fontEmbeddingAllowed = false, fontByteLimit = 4 * 1024 * 1024, embeddedFonts?: DesignDocument['fonts'], localOrigin = false) {
   if (fontMode === 'embed' && (textMode !== 'editable' || !fontEmbeddingAllowed)) throw new Error('Explicit editable font redistribution permission is required')
   const authored = resolveExportLayout(doc)
-  return svgSourceFromAuthored(authored, pageId, target, scale, precision, textMode, fontMode, fontEmbeddingAllowed, fontByteLimit, embeddedFonts)
+  return svgSourceFromAuthored(authored, pageId, target, scale, precision, textMode, fontMode, fontEmbeddingAllowed, fontByteLimit, embeddedFonts, undefined, false, localOrigin)
 }
 
 export type RasterExportAsset = {
@@ -796,10 +849,15 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       const spatialProfile = isPng ? spatialPngProfile(authored, projected, pageId, target) : undefined
       let { doc: exportDoc, target: resolvedTarget } = repeatExport(projected, target)
       exportDoc = cachedProjectSlice(exportDoc, pageId, resolvedTarget)
+      const localFrame = singleFrameLocalExport(exportDoc, pageId, resolvedTarget)
+      if (localFrame) exportDoc = localFrame.doc
+      const materialLocalFrame = materialView
+        ? singleFrameLocalExport(materialView.document, pageId, resolvedTarget) : undefined
       const renderInput = materialView
-        ? cachedProjectSlice(materialView.document, pageId, resolvedTarget)
+        ? materialLocalFrame?.doc ?? cachedProjectSlice(materialView.document, pageId, resolvedTarget)
         : exportDoc
-      const rawBounds = pageRegion ?? targetBoundsWithCache(exportDoc, pageId, resolvedTarget, sessionScenes)
+      const rawBounds = pageRegion ?? localFrame?.bounds ?? materialLocalFrame?.bounds
+        ?? targetBoundsWithCache(exportDoc, pageId, resolvedTarget, sessionScenes)
       const box = pageRegion ? rawBounds : (isPng ? sketchGroupPngBounds(exportDoc, resolvedTarget, rawBounds) : rawBounds)
       resolved = { exportDoc, renderInput, resolvedTarget, materialView, spatialProfile, box }
       if (cacheKey) rasterTargetCache.set(cacheKey, resolved)
@@ -875,6 +933,8 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     let doc: DesignDocument
     ;({ doc, target } = repeatExport(kernelSpatialDocument(authored), target))
     doc = cachedProjectSlice(doc, pageId, target)
+    const localFrame = singleFrameLocalExport(doc, pageId, target)
+    if (localFrame) doc = localFrame.doc
     const issues = pdfVectorIssues(doc, pageId, target)
     if (issues.includes('扩展 sRGB 预览'))
       throw new Error('矢量 PDF 无法保留扩展 sRGB 分量。请导出 Sketch 保留原始数值。')
@@ -884,7 +944,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       const bitmap = (await runRasterBatch(pageId, [1], originalTarget, output, 'pdf'))[0]
       return { ...bitmap, scale: 1, vector: true, fallback: true }
     }
-    const viewport = targetBoundsWithCache(doc, pageId, target, sessionScenes)
+    const viewport = localFrame ? localFrame.bounds : targetBoundsWithCache(doc, pageId, target, sessionScenes)
     const clip = sketchSiblingClip(doc, target)
     const box = clip && clip !== 'complex' ? clippedSiblingBounds(viewport, clip) : viewport
     const width = Math.round(box.width),
@@ -958,6 +1018,8 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       4 * 1024 * 1024,
       undefined,
       sessionScenes,
+      false,
+      target.kind !== 'page',
     )
     if (issues.length)
       throw new Error(`SVG 暂不能无损保留${issues.join('、')}，请导出 PNG；原设计已保留`)

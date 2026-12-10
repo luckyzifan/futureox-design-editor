@@ -247,3 +247,22 @@ test('wide-gamut presets fail individually and do not clip the batch into a succ
   const chosen = await encodeAllAssetTask(plan.tasks.find(task => task.nodeId === wide.id)!, doc, new AbortController().signal, 'srgb')
   expect(chosen.bytes.byteLength).toBeGreaterThan(8)
 })
+
+test('a `/` folder name nests in the ZIP and does not collide with an underscore sibling', async () => {
+  const doc = blank('paths')
+  doc.schemaVersion = 10
+  const nested = node('rectangle', 0, 0, 8, 8)
+  const flat = node('rectangle', 20, 0, 8, 8)
+  nested.name = 'icons/arrow'
+  flat.name = 'icons_arrow'
+  for (const shape of [nested, flat]) shape.exportSettings = [{ id: shape.id, format: 'png', scale: 2, suffix: '@2x' }]
+  doc.nodes = { [nested.id]: nested, [flat.id]: flat }
+  doc.pages[0].children = [nested.id, flat.id]
+  const plan = planAllAssets(doc, { scope: 'page', pageId: doc.pages[0].id, revision: 1 })
+  expect(plan.tasks.map(task => task.path)).toEqual(['icons/arrow@2x.png', 'icons_arrow@2x.png'])
+  const encode: AllAssetEncoder = async task => ({ bytes: new TextEncoder().encode(task.path) })
+  const run = await runAllAssets({ document: doc, plan, selectedIds: new Set(plan.tasks.map(task => task.id)), encoding: '', encode })
+  expect(run.counts).toMatchObject({ delivered: 2, conflict: 0 })
+  const files = unzipSync(allAssetsZip(run))
+  expect(Object.keys(files).sort()).toEqual(['icons/arrow@2x.png', 'icons_arrow@2x.png', 'manifest.json'].sort())
+})

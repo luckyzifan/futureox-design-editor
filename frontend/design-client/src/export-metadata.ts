@@ -204,6 +204,46 @@ export function defaultLayerExportSetting(): ExportSetting {
   return { id: uid(), format: 'png', scale: 1, suffix: '' }
 }
 
+const WINDOWS_RESERVED_PATH_SEGMENT = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?=\.|$)/i
+
+function safeExportPathSegment(segment: string) {
+  const cleaned = Array.from(segment, (character) => (character.charCodeAt(0) < 32 ? '_' : character))
+    .join('')
+    .replace(/[\\:*?"<>|]/g, '_')
+    .replace(/^[. ]+|[. ]+$/g, '')
+  return WINDOWS_RESERVED_PATH_SEGMENT.test(cleaned)
+    ? cleaned.replace(WINDOWS_RESERVED_PATH_SEGMENT, '$1_')
+    : cleaned
+}
+
+/** Figma and Sketch treat `/` in a layer or slice name as a folder separator.
+ * Split and sanitize each segment on its own so `icons/arrow` exports to
+ * `icons/arrow.png` and no longer collides with a layer literally named
+ * `icons_arrow`. Empty, `.` and `..` segments are dropped, so the result is
+ * always a safe relative path, never absolute and never traversing. */
+export function exportPathStem(name: string): string {
+  const segmentsOf = (value: string) => value.split('/').map(safeExportPathSegment)
+    .filter((segment) => segment.length > 0 && segment !== '.' && segment !== '..')
+  const joined = segmentsOf(name).join('/')
+  const bounded = joined.length > 180 ? joined.slice(0, 180) : joined
+  // Truncation can leave an empty or reserved trailing segment; normalize again.
+  return segmentsOf(bounded).join('/') || 'design'
+}
+
+/** Next preset for the inspector's "+" button. Figma steps the multiplier and
+ * the automatic suffix together (1x, 2x @2x, 3x @3x, …), so tapping "+" twice
+ * can never queue two identical filenames. Any PNG preset whose suffix would
+ * write the same stem is skipped, including a hand-written empty suffix at a
+ * non-1x scale; a distinct hand-written suffix stays available. */
+export function nextLayerExportSetting(settings: readonly ExportSetting[] = []): ExportSetting {
+  const stem = (setting: ExportSetting) =>
+    setting.suffix || (setting.scale === 1 ? '' : `@${setting.scale}x`)
+  const used = new Set(settings.filter(setting => setting.format === 'png').map(stem))
+  let scale = 1
+  while (used.has(scale === 1 ? '' : `@${scale}x`) && scale < 16384) scale += 1
+  return { id: uid(), format: 'png', scale, suffix: scale === 1 ? '' : `@${scale}x` }
+}
+
 const DOCUMENT_POINT_SLOP = 1e-8
 
 /** Sketch flags off-grid exportable layers, including fractional positions

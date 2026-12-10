@@ -31,6 +31,11 @@ export interface ExportablePdfFrame {
   pageBackground: string
   vectorIssues: string[]
   layerIndex: number
+  /** A rotated frame pages at its own orthogonal viewport (width × height),
+   * exactly like Figma and the single-frame export; its page is rendered as
+   * an exact local-axis bitmap because one PDF page cannot un-rotate a shared
+   * vector scene. */
+  rotated?: boolean
 }
 
 const MAX_PDF_BOOK_FRAMES = 512
@@ -94,8 +99,12 @@ export function collectExportablePdfFrames(
           width: current.width,
           height: current.height,
         }
-        const width = Math.round(bounds.width)
-        const height = Math.round(bounds.height)
+        const matrix = entry?.matrix ?? current.transform
+        const sx = Math.hypot(matrix[0], matrix[1])
+        const sy = Math.hypot(matrix[2], matrix[3])
+        const rotated = !!sx && !!sy && (Math.abs(matrix[1]) > 1e-9 || Math.abs(matrix[2]) > 1e-9)
+        const width = Math.round(rotated ? current.width * sx : bounds.width)
+        const height = Math.round(rotated ? current.height * sy : bounds.height)
         if (width < 1 || height < 1) continue
         let issues: string[] = []
         try {
@@ -115,6 +124,7 @@ export function collectExportablePdfFrames(
           pageBackground: page.background,
           vectorIssues: issues,
           layerIndex: layerIndex++,
+          ...(rotated ? { rotated: true } : {}),
         })
       }
     }
@@ -131,6 +141,8 @@ export async function exportFramesToPdfBook(
     order?: FramePdfOrder
     includePageBackground?: boolean
     rasterScale?: number
+    /** Explicit SDR bitmap degrade for extended sRGB / linear HDR frames. */
+    sdrRasterFallback?: boolean
     signal?: AbortSignal
   },
 ): Promise<{
@@ -179,21 +191,19 @@ export async function exportFramesToPdfBook(
     if (frame.width < 1 || frame.height < 1 || frame.width > MAX_PDF_SIDE_POINTS || frame.height > MAX_PDF_SIDE_POINTS) {
       throw new Error(`Frame “${frame.name}” (${frame.width}×${frame.height} pt) exceeds PDF 1–14400 pt page bounds`)
     }
-    if (frame.vectorIssues.includes('扩展 sRGB 预览')) {
-      throw new Error(`Frame “${frame.name}” uses extended sRGB values that PDF cannot preserve losslessly`)
-    }
-    if (frame.vectorIssues.includes('线性光广色域/HDR 合成')) {
-      throw new Error(`Frame “${frame.name}” uses linear wide-gamut/HDR mask compositing; export PNG instead`)
+    const blockingColor = frame.vectorIssues.includes('扩展 sRGB 预览') || frame.vectorIssues.includes('线性光广色域/HDR 合成')
+    if (blockingColor && !options.sdrRasterFallback) {
+      throw new Error(`Frame “${frame.name}” uses extended sRGB or linear wide-gamut/HDR values that PDF cannot preserve losslessly`)
     }
 
     let rasterPngDataUri: string | undefined
-    if (frame.vectorIssues.length > 0) {
+    if (frame.vectorIssues.length > 0 || frame.rotated) {
       const rendered = await exportRasterBatch(
         inputDoc,
         frame.pageId,
         [rasterScale],
         { kind: 'selection', nodeIds: [frame.id] },
-        colorOutput,
+        blockingColor ? { space: 'srgb', toneMap: 'clip' } : colorOutput,
         options.signal,
         'png',
       )

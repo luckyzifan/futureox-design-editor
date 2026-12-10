@@ -2,13 +2,15 @@ import type { SketchExportSize } from './export-metadata'
 import type { ExportSetting } from './model'
 
 /** Sketch keeps every executable preset plus the round-trip EPS marker.
- * Figma's export row is PNG, JPG, SVG, and PDF. */
+ * Figma's export row is PNG, JPG, SVG, and PDF. Figma's PDF is the vector
+ * writer (pdf-vector); it keeps the exact bitmap fallback for effects the
+ * vector scope cannot express, instead of always emitting a raster PDF. */
 export const SKETCH_LAYER_EXPORT_FORMATS = [
   'png', 'svg', 'jpeg', 'jpg', 'webp', 'pdf', 'pdf-vector', 'tiff', 'heic', 'eps',
 ] as const satisfies readonly ExportSetting['format'][]
 
 export const FIGMA_LAYER_EXPORT_FORMATS = [
-  'png', 'jpeg', 'svg', 'pdf',
+  'png', 'jpeg', 'svg', 'pdf-vector',
 ] as const satisfies readonly ExportSetting['format'][]
 
 export function layerExportFormatOptions(
@@ -33,7 +35,7 @@ export function layerExportFormatLabel(
     case 'jpg': return tr('JPG（Sketch）')
     case 'webp': return 'WebP'
     case 'pdf': return 'PDF'
-    case 'pdf-vector': return tr('PDF（矢量）')
+    case 'pdf-vector': return figmaMode ? 'PDF' : tr('PDF（矢量）')
     case 'tiff': return 'TIFF'
     case 'heic': return 'HEIC'
     case 'eps': return tr('EPS（仅 Sketch 往返）')

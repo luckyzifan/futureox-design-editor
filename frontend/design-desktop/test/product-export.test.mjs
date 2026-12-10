@@ -61,6 +61,12 @@ test('asset ZIP admission binds the manifest to the delivered entries', () => {
   const manifest = items => Buffer.from(JSON.stringify({ kind: 'futureox-all-assets', version: 1, items }))
   const zip = makeZip([['manifest.json', manifest([item])], [item.path, PNG]], { method: 0 })
   assert.deepEqual(validateProductExport('assets-zip', zip), zip)
+  // A layer name's `/` folder nesting survives into the archive.
+  const nested = { ...item, path: 'icons/arrow.png' }
+  const nestedZip = makeZip([['manifest.json', manifest([nested])], [nested.path, PNG]], { method: 0 })
+  assert.deepEqual(validateProductExport('assets-zip', nestedZip), nestedZip)
+  const traversal = makeZip([['manifest.json', manifest([item])], ['icons/../arrow.png', PNG]], { method: 0 })
+  assert.equal(reason(() => validateProductExport('assets-zip', traversal)), 'name')
   assert.equal(reason(() => validateProductExport('html-zip', zip)), 'entries')
   const extra = makeZip([['manifest.json', manifest([item])], [item.path, PNG], ['payload.sh', Buffer.from('unsafe')]], { method: 0 })
   assert.equal(reason(() => validateProductExport('assets-zip', extra)), 'entries')

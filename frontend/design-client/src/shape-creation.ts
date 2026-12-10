@@ -1,6 +1,7 @@
 import { MAX_SHAPE_POINTS, defaultSizing, defaultTextStyle, node, uid, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Point } from './model'
 import { regularShapePoints, worldMatrix } from './geometry'
 import { kernelSnapPoint } from './kernel/picking'
+import { defaultLayerExportSetting } from './export-metadata'
 
 export type ShapeCreationKind = 'slice' | 'rectangle' | 'ellipse' | 'polygon' | 'star' | 'line' | 'arrow' | 'frame' | 'section' | 'text'
 export type ShapeCreationSeed = DesignNode & { kind: ShapeCreationKind }
@@ -26,10 +27,11 @@ export const SHAPE_CLICK_DISTANCE = 3
 export const CLICK_DEFAULT_SIZE = 100
 
 /** Repeatable creation tools stay armed after a successful drag, matching the
- * shape/frame/sticky tools in Figma. One-shot tools (select handoff, pen
+ * shape/frame/sticky tools in Figma. Slice is one-shot there: Figma returns to
+ * the move tool after a slice drag. One-shot tools (select handoff, pen
  * completion, text edit) still return to selection at their own call sites. */
 const armedCreationTools = new Set([
-  'rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'frame', 'section', 'slice',
+  'rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'frame', 'section',
   'pencil', 'marker', 'brush', 'washi-tape', 'sticky', 'table', 'code-block', 'sites-responsive-set',
   'shape-whiteboard-square', 'shape-whiteboard-ellipse', 'shape-whiteboard-rounded-rectangle',
   'shape-whiteboard-triangle-up', 'shape-whiteboard-triangle-down', 'shape-whiteboard-diamond',
@@ -67,6 +69,10 @@ export function createShapeSeed(kind: ShapeCreationKind | 'graphic', id: string 
     seed.fills = []
   }
   if (kind === 'polygon' || kind === 'star') seed.points = creationPointCount(points ?? (kind === 'polygon' ? 3 : 5), 0)
+  // Figma's slice tool draws a layer that is immediately exportable: the new
+  // slice carries one 1x PNG preset so the inspector and ⇧⌘E see it without
+  // a manual "+" step.
+  if (kind === 'slice') seed.exportSettings = [defaultLayerExportSetting()]
   return seed
 }
 

@@ -75,7 +75,10 @@ test('Figma hides Sketch formats and shows an imported 512w preset instead of sc
   const figma = renderToStaticMarkup(createElement(NodeExportPanel, {
     editor, node: editor.state.doc.nodes[shape.id], figmaMode: true,
   }))
-  expect(optionValues(figma, '导出格式 1')).toEqual(['png', 'jpeg', 'svg', 'pdf'])
+  // Figma's PDF row is the vector writer with an exact bitmap fallback,
+  // never the raster-only 'pdf' preset.
+  expect(optionValues(figma, '导出格式 1')).toEqual(['png', 'jpeg', 'svg', 'pdf-vector'])
+  expect(figma).toContain('>PDF<')
   expect(figma).toContain('>JPG<')
   expect(figma).not.toContain('EPS（仅 Sketch 往返）')
   expect(figma).not.toContain('导出预设')

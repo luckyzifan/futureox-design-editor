@@ -593,13 +593,47 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
 
 /** Sketch copies appearance attributes for each selected layer. Scene CSS,
  * generated elements and HTML are unnecessary for clipboard declarations. */
+const roundCssNumber = (value:number) => {
+  const rounded = Math.round(value * 1e6) / 1e6
+  return Object.is(rounded, -0) ? '0' : String(rounded)
+}
+
+/** Sketch's layer transform is a matrix with its authored placement in the
+ * translation. Copied CSS keeps the rotation (and a non-uniform scale) but
+ * not the world translation, so a rotated layer keeps `rotate(30deg)`
+ * instead of losing its orientation. */
+function cssLayerTransform(declaration:string):string|undefined {
+  const match = /^transform:matrix\(([^)]*)\)(.*)$/.exec(declaration)
+  if (!match) return declaration
+  const [a,b,c,d] = match[1].split(',').slice(0,4).map(Number)
+  if (![a,b,c,d].every(Number.isFinite)) return
+  const sx = Math.hypot(a,b), sy = Math.hypot(c,d)
+  if (!sx || !sy || Math.abs(a*c + b*d) > 1e-6 * sx * sy) return
+  // Resolved document matrices pass through float32, so 30° may read back as
+  // 30.000012°. Quantize to 1e-3° and ignore float-noise scale, as Sketch's
+  // rounded CSS copy does, instead of emitting float silt into the clipboard.
+  const angle = Math.round(Math.atan2(b,a) * 180 / Math.PI * 1e3) / 1e3
+  const scaled = Math.abs(sx - 1) > 1e-6 || Math.abs(sy - 1) > 1e-6
+  const turned = Math.abs(angle) > 1e-6 || scaled
+  if (!turned) return
+  const parts:string[] = []
+  if (Math.abs(angle) > 1e-6) parts.push(`rotate(${roundCssNumber(angle)}deg)`)
+  if (scaled) parts.push(`scale(${roundCssNumber(sx)}, ${roundCssNumber(sy)})`)
+  return `transform:${parts.join(' ')}${match[2]}`
+}
+
 export function sketchCssAttributes(document:DesignDocument,pageId:string,nodeIds:string[]) {
   if (!nodeIds.length) throw new Error('Select at least one layer')
   const blocks: string[] = []
   const result = generateDesignCode(document,{pageId,nodeIds},(node,declarations,border) => {
     const lines:string[] = []
     for (const declaration of declarations) {
-      if (/^(width|height|transform|position|overflow|outline|border-radius|z-index):/.test(declaration) ||
+      if (declaration.startsWith('transform:')) {
+        const transform = cssLayerTransform(declaration)
+        if (transform) lines.push(transform.replace(/^([a-z-]+):/, '$1: ') + ';')
+        continue
+      }
+      if (/^(width|height|position|overflow|outline|border-radius|z-index):/.test(declaration) ||
           declaration === 'opacity:1') continue
       lines.push(declaration.replace(/^([a-z-]+):/, '$1: ') + ';')
     }

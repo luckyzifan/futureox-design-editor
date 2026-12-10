@@ -3,6 +3,7 @@
 // Electron native-image conversion, OS clipboard acceptance, or GUI rendering.
 import { afterEach, expect, it, vi } from 'vitest'
 import { Editor } from './engine'
+import { defaultColorSettings } from './color'
 import { blank, node, paint } from './model'
 import { dispatchEditorCommand } from './editor-commands'
 import { VectorEngine } from './generated/design-kernel/design_kernel'
@@ -42,7 +43,8 @@ it('copy-as-svg writes actual selected SVG to native svg/text without editing so
     await dispatchEditorCommand(editor, 'copy-as-svg')
     expect(write).toHaveBeenCalledTimes(1)
     const payload = write.mock.calls[0][0]
-    expect(payload.svg).toBe(svgSource(before, editor.state.page, { kind: 'selection', nodeIds: [selected.id] }).source)
+    // Copy as SVG normalizes the root viewBox to 0 0 W H, like Figma.
+    expect(payload.svg).toBe(svgSource(before, editor.state.page, { kind: 'selection', nodeIds: [selected.id] }, 1, undefined, 'outlines', 'references', false, 0, undefined, true).source)
     expect(payload.text).toBe(payload.svg); expect(payload.svg).toContain('<svg')
     expect(payload.svg).not.toContain(unrelated.id); expect(payload.svg).not.toContain('Private blue')
     expect(payload.image).toBeUndefined(); expect(transport.requests).toHaveLength(0)
@@ -71,5 +73,26 @@ it('copy-as-png writes real CPU PNG bytes for only the selected region at 2x', a
     } finally { engine.free() }
     expect(payload.svg).toBeUndefined(); expect(editor.state.doc).toBe(before)
     expect(editor.state.version).toBe(version); expect(editor.canUndo).toBe(false)
+  } finally { editor.dispose() }
+})
+it('copy-as-png keeps working in a Display P3 document and encodes the document profile', async () => {
+  const d = blank('P3 document'), selected = node('rectangle', 10, 20, 8, 6)
+  d.schemaVersion = 38
+  selected.fills = [paint('#ff0000')]; selected.strokes = []; selected.effects = []
+  d.colorManagement = { ...defaultColorSettings(), documentSpace: 'display-p3', compositingSpace: 'display-p3' }
+  d.nodes = { [selected.id]: selected }; d.pages[0].children = [selected.id]
+  const editor = new Editor(d); editor.select([selected.id])
+  const before = editor.state.doc, version = editor.state.version
+  const write = vi.fn(async (_payload: any) => ({ status: 'ok' }))
+  vi.stubGlobal('window', { coreDesktop: { version: 1, clipboard: { write } } })
+  try {
+    await dispatchEditorCommand(editor, 'copy-as-png')
+    expect(write).toHaveBeenCalledTimes(1); expect(transport.requests).toHaveLength(1)
+    const payload = write.mock.calls[0][0]
+    expect(payload.image).toMatch(/^data:image\/png;base64,/)
+    const bytes = Buffer.from(payload.image.split(',')[1], 'base64')
+    expect([...bytes.subarray(0, 8)]).toEqual([137,80,78,71,13,10,26,10])
+    expect(transport.requests[0].options.colorOutput).toEqual({ space: 'display-p3', toneMap: 'clip' })
+    expect(editor.state.doc).toBe(before); expect(editor.state.version).toBe(version)
   } finally { editor.dispose() }
 })

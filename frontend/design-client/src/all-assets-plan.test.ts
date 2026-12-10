@@ -86,7 +86,13 @@ test('document scope includes another page and hidden or round-trip presets stay
   expect(whole.tasks.find(task => task.settingId === 'other-svg')).toMatchObject({ pageId: second.id, pageName: '页面 2', path: 'Other page@vector.svg', executable: true })
   expect(allAssetPath('图标', { format: 'jpg', scale: 1, suffix: '' })).toBe('图标.jpg')
   expect(allAssetPath('图标', { format: 'png', scale: 2, suffix: '' })).toBe('图标@2x.png')
-  expect(allAssetPath('a/b', { format: 'pdf-vector', scale: 1, suffix: '' })).toBe('a_b.pdf')
+  // `/` is a folder separator, as in Figma and Sketch: the subtree survives.
+  expect(allAssetPath('a/b', { format: 'pdf-vector', scale: 1, suffix: '' })).toBe('a/b.pdf')
+  expect(allAssetPath('icons/arrow', { format: 'png', scale: 2, suffix: '@2x' })).toBe('icons/arrow@2x.png')
+  expect(allAssetPath('icons_arrow', { format: 'png', scale: 2, suffix: '@2x' })).toBe('icons_arrow@2x.png')
+  // Unsafe segments are dropped instead of creating traversal or empty folders.
+  expect(allAssetPath('../CON/./a..b', { format: 'png', scale: 1, suffix: '' })).toBe('CON_/a..b.png')
+  expect(allAssetPath('assets//arrow', { format: 'png', scale: 1, suffix: '' })).toBe('assets/arrow.png')
 })
 
 test('All Assets keeps the Sketch shortcut and the shared file-menu label', () => {
@@ -122,4 +128,22 @@ test('Sketch width and height presets execute against the current layer size', a
   expect(plan()[1]).toMatchObject({ executable: true, scale: 1.4, path: 'small-矩形.jpg', pixelCount: 56 * 42 })
   rect.width = 100
   expect(plan()[0]).toMatchObject({ executable: true, scale: 0.5, pixelCount: 50 * 15 })
+})
+
+test('the inspector + steps the next PNG multiplier and suffix automatically', async () => {
+  const { nextLayerExportSetting, defaultLayerExportSetting } = await import('./export-metadata')
+  const first = defaultLayerExportSetting()
+  const second = nextLayerExportSetting([first])
+  expect([second.format, second.scale, second.suffix]).toEqual(['png', 2, '@2x'])
+  const third = nextLayerExportSetting([first, second])
+  expect([third.scale, third.suffix]).toEqual([3, '@3x'])
+  // A hand-written suffix leaves its scale free for the automatic stem.
+  const handwritten = { id: 'hand', format: 'png' as const, scale: 2, suffix: '-detail' }
+  expect(nextLayerExportSetting([handwritten]).scale).toBe(1)
+  const svg = { id: 'svg', format: 'svg' as const, scale: 1, suffix: '' }
+  expect(nextLayerExportSetting([svg]).scale).toBe(1)
+  // A preset that writes `@2x` at another scale still owns that stem.
+  const explicitTwo = { id: 'explicit2', format: 'png' as const, scale: 5, suffix: '@2x' }
+  const afterExplicit = nextLayerExportSetting([first, explicitTwo])
+  expect([afterExplicit.scale, afterExplicit.suffix]).toEqual([3, '@3x'])
 })

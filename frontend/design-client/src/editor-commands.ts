@@ -431,7 +431,9 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       if(!content?.text)throw Error('剪贴板中没有属性');applyProperties(content.text, command === 'paste-properties');return
     }
     if (command === 'sketch-copy-css') {
-      if (interfacePreference.getSnapshot().uiMode === 'sketch' && editor.state.selection.length) {
+      // Figma exposes Copy as CSS next to Copy as SVG/PNG; the generator is
+      // mode-independent, so the command is available in both UI modes.
+      if (editor.state.selection.length) {
         await copySelectionAsset(editor, 'css')
         action.result(ActionOutcome.observed)
       }

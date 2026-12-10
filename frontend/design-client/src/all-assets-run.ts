@@ -246,8 +246,14 @@ export function allAssetsManifest(run: AllAssetRun): AllAssetManifest {
 
 const WINDOWS_RESERVED_ZIP_SEGMENT = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i
 
+/** ZIP entries keep the layer folder structure (`icons/arrow.png`). Every `/`
+ * separated segment is validated the same way as a flat filename: no empty,
+ * `.` or `..` segments, no control characters, backslashes or reserved device
+ * names, so the archive can never contain an absolute or traversing path. */
 function safeZipPath(path: string): boolean {
-  return path.length > 0 && path.length < 240 && path !== 'manifest.json' && !path.includes('/') && !path.includes('\\') && !path.includes('\0') && !WINDOWS_RESERVED_ZIP_SEGMENT.test(path)
+  if (!path.length || path.length >= 240 || path === 'manifest.json' || /[\u0000-\u001f\u007f\\]/.test(path)) return false
+  return path.split('/').every(segment =>
+    segment.length > 0 && segment !== '.' && segment !== '..' && !WINDOWS_RESERVED_ZIP_SEGMENT.test(segment))
 }
 
 /** ZIP entries are the delivered bytes plus a manifest. A partial run stays partial in `complete`. */

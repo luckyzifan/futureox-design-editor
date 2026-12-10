@@ -134,6 +134,7 @@ const catalog: readonly Spec[] = [
   { command: 'copy-effects', layout: 'figma', zh: '复制效果', en: 'Copy effects', group: 'clipboard' },
   { command: 'copy-as-png', zh: '复制为 PNG', en: 'Copy as PNG', group: 'clipboard' },
   { command: 'copy-as-svg', zh: '复制为 SVG', en: 'Copy as SVG', group: 'clipboard' },
+  { command: 'sketch-copy-css', zh: '复制为 CSS', en: 'Copy as CSS', group: 'clipboard' },
   { command: 'bring-to-front', zh: '置于顶层', en: 'Bring to front', group: 'order' },
   { command: 'bring-forward', zh: '向上一层', en: 'Bring forward', group: 'order' },
   { command: 'send-backward', zh: '向下一层', en: 'Send backward', group: 'order' },
@@ -380,7 +381,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     if (command === 'previous-page' && index <= 0) return phrase(locale, '已经是第一页', 'Already on the first page')
     return undefined
   }
-  if (command === 'copy' || command === 'copy-as-png' || command === 'copy-as-svg') return nodes.length ? undefined : none
+  if (command === 'copy' || command === 'copy-as-png' || command === 'copy-as-svg' || command === 'sketch-copy-css') return nodes.length ? undefined : none
   if (command === 'copy-properties' || command === 'copy-fills' || command === 'copy-strokes' || command === 'copy-effects')
     return nodes.length === 1 ? undefined : phrase(locale, '请选择一个来源图层', 'Select one source layer')
   if (command === 'select-children') {

@@ -24,7 +24,7 @@ import { canAutoPinChild } from './layout-constraints'
 import { commitPendingEdits } from './pending-edits'
 import {
   applySketchExportPreset,
-  defaultLayerExportSetting,
+  nextLayerExportSetting,
   readSketchExportSize,
   setSketchExportSize,
   type SketchExportPresetId,
@@ -327,7 +327,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
               if (!preset || !commitPendingEdits(editor)) return
               editor.updateProperties(ids, (node, doc) => {
                 node.exportSettings ??= []
-                if (!node.exportSettings.length) node.exportSettings.push(defaultLayerExportSetting())
+                if (!node.exportSettings.length) node.exportSettings.push(nextLayerExportSetting(node.exportSettings))
                 const previous = readSketchExportSize(doc, node, 0)
                 setSketchExportSize(doc, node, 0, preset)
                 if (!sketch) {
@@ -351,7 +351,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
               if (!commitPendingEdits(editor)) return
               editor.updateProperties(ids, node => {
                 node.exportSettings ??= []
-                if (node.exportSettings.length < 16) node.exportSettings.push(defaultLayerExportSetting())
+                if (node.exportSettings.length < 16) node.exportSettings.push(nextLayerExportSetting(node.exportSettings))
               }, '添加图层导出设置')
             }}
           >＋</button>
