@@ -290,7 +290,11 @@ contextBridge.exposeInMainWorld(
     // Launch budget, not an execution policy: it only bounds how long the
     // first canvas waits for GPU programs before exact CPU presentation.
     ...(gpuColdStartFallbackMs === undefined ? {} : { gpuColdStartFallbackMs }),
+    // Launch policy, not an execution policy: a canvas may show its exact CPU
+    // picture while its first GPU programs compile; the GPU takes over after.
     ...(gpuColdStartReference ? { gpuColdStartReference: true } : {}),
+    // Launch policy, not an execution policy: Windows HLSL/DXC cold-start
+    // shader specialization, loop compaction and post-first-frame upgrades.
     ...(gpuColdStartPrograms ? { gpuColdStartPrograms: true } : {}),
     preparation: Object.freeze({
       terminalPortV1: typeof window !== 'undefined' && typeof ipcRenderer.postMessage === 'function',

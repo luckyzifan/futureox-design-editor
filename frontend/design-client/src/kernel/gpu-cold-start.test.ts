@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, expect, test, vi } from 'vitest'
 import {
-  MAX_GPU_COLD_START_FALLBACK_MS, MIN_GPU_COLD_START_FALLBACK_MS, PREVIEW_SILENCE_MS, gpuColdStartFallbackMs, previewSilenceMs,
+  MAX_GPU_COLD_START_FALLBACK_MS, MIN_GPU_COLD_START_FALLBACK_MS, PREVIEW_SILENCE_MS, gpuColdStartFallbackMs, gpuColdStartPrograms, gpuColdStartReference, previewSilenceMs,
 } from './gpu-cold-start'
 import { renderFailureFields } from './render-failure-telemetry'
 import { blank } from '../model'
@@ -24,6 +24,27 @@ test('the cold-start budget is launch policy from the bridge alone', () => {
   // A malformed value keeps the ordinary silence bound. Nothing coerces or clamps.
   for (const value of [undefined, null, '8000', 0, 999, 29001, 8000.5, NaN, Infinity, true, {}, []])
     expect(gpuColdStartFallbackMs({ gpuColdStartFallbackMs: value })).toBeUndefined()
+})
+
+test('the CPU picture first is launch policy from the bridge alone', () => {
+  expect(gpuColdStartReference(undefined)).toBe(false)
+  expect(gpuColdStartReference({})).toBe(false)
+  expect(gpuColdStartReference({ gpuColdStartReference: true })).toBe(true)
+  // A malformed value keeps the GPU as the only display. Nothing coerces.
+  for (const value of [undefined, null, 'true', 'on', 1, {}, []])
+    expect(gpuColdStartReference({ gpuColdStartReference: value })).toBe(false)
+  // No other bridge field, and no document field, allows it.
+  const elsewhere = { renderPolicy: { gpuColdStartReference: true }, gpuColdStartFallbackMs: 8000 } as unknown as { gpuColdStartReference?: unknown }
+  expect(gpuColdStartReference(elsewhere)).toBe(false)
+  expect(gpuColdStartReference({ gpuColdStartReference: elsewhere })).toBe(false)
+})
+
+test('the cold-start program policy comes from the bridge alone and stays off by default', () => {
+  expect(gpuColdStartPrograms(undefined)).toBe(false)
+  expect(gpuColdStartPrograms({})).toBe(false)
+  expect(gpuColdStartPrograms({ gpuColdStartPrograms: true })).toBe(true)
+  for (const value of [undefined, null, 'true', 'on', 1, {}, []])
+    expect(gpuColdStartPrograms({ gpuColdStartPrograms: value })).toBe(false)
 })
 
 test('only a preview constructing its GPU programs waits for the cold-start budget', () => {
@@ -75,40 +96,53 @@ async function waitForPosted(worker: WorkerStub) {
 }
 const preview = () =>
   ({ pageId: blank().pages[0].id, width: 20, height: 20, view: { x: 0, y: 0, zoom: 1 }, transparent: false, grid: false, tileViewport: [] })
+const timesGivenUp = (worker: WorkerStub) => worker.messages.filter(message => message.command === 'quiesce').length
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
-test('a preview still constructing GPU programs is reset at the launch budget, not the silence bound', async () => {
+test('a preview still constructing GPU programs is reset at the launch budget and quiesces instead of hard-terminating', async () => {
   vi.useFakeTimers()
   const KernelClient = await launch(8000), client = new KernelClient(), worker = WorkerStub.instances[0]
+  const stop = vi.spyOn(worker, 'terminate')
   try {
     const pending = client.render(blank(), preview(), false, 'cpu')
     const rejected = expect(pending).rejects.toThrow('GPU 画布程序准备超时')
-    const stop = vi.spyOn(worker, 'terminate')
     await vi.advanceTimersByTimeAsync(20000)
     worker.onmessage?.({ data: { id: worker.messages[0].id, gpuBuild: 1 } })
     await vi.advanceTimersByTimeAsync(7999)
+    expect(timesGivenUp(worker)).toBe(0)
     expect(stop).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
     await rejected
-    expect(stop).toHaveBeenCalledTimes(1)
+    expect(timesGivenUp(worker)).toBe(1)
+    // A worker that was building programs is not ended while they can still run,
+    // even after the GPU surface unmounts and disposes its client.
+    expect(stop).not.toHaveBeenCalled()
   } finally { client.dispose() }
+  expect(stop).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(180_000)
+  expect(stop).toHaveBeenCalledTimes(1)
 })
 
 test('the ordinary 30-second silence bound stays in force without a build announcement', async () => {
   vi.useFakeTimers()
   const KernelClient = await launch(8000), client = new KernelClient(), worker = WorkerStub.instances[0]
+  const stop = vi.spyOn(worker, 'terminate')
   try {
     const pending = client.render(blank(), preview(), false, 'cpu')
     const rejected = expect(pending).rejects.toThrow('画布预览超时')
     await vi.advanceTimersByTimeAsync(29999)
     expect(WorkerStub.instances).toHaveLength(1)
+    expect(stop).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
     await rejected
+    // No GPU program was ever announced for this worker: it is ended at once.
+    expect(timesGivenUp(worker)).toBe(0)
+    expect(stop).toHaveBeenCalledTimes(1)
   } finally { client.dispose() }
 })
 
-test('a host without a launch budget ignores a build announcement entirely', async () => {
+test('a host without a launch budget ignores a build announcement and terminates immediately (macOS/Linux negative control)', async () => {
   vi.useFakeTimers()
   const KernelClient = await launch(), client = new KernelClient(), worker = WorkerStub.instances[0]
   try {
@@ -119,9 +153,12 @@ test('a host without a launch budget ignores a build announcement entirely', asy
     await waitForPosted(worker)
     worker.onmessage?.({ data: { id: worker.messages[0].id, gpuBuild: 1 } })
     await vi.advanceTimersByTimeAsync(PREVIEW_SILENCE_MS - 1)
+    expect(timesGivenUp(worker)).toBe(0)
     expect(stop).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
     await rejected
+    expect(timesGivenUp(worker)).toBe(0)
+    expect(stop).toHaveBeenCalledTimes(1)
   } finally { client.dispose() }
 })
 
@@ -135,9 +172,11 @@ test('a malformed launch budget ignores a build announcement entirely', async ()
     await waitForPosted(worker)
     worker.onmessage?.({ data: { id: worker.messages[0].id, gpuBuild: 1 } })
     await vi.advanceTimersByTimeAsync(8000)
+    expect(timesGivenUp(worker)).toBe(0)
     expect(stop).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(PREVIEW_SILENCE_MS - 8000)
     await rejected
+    expect(stop).toHaveBeenCalledTimes(1)
   } finally { client.dispose() }
 })
 
@@ -146,17 +185,16 @@ test('the first proof of constructed programs restores the ordinary silence boun
   const KernelClient = await launch(8000), client = new KernelClient(), worker = WorkerStub.instances[0]
   try {
     const pending = client.render(blank(), preview(), false, 'cpu')
-    const stop = vi.spyOn(worker, 'terminate')
     await waitForPosted(worker)
     worker.onmessage?.({ data: { id: worker.messages[0].id, gpuBuild: 1 } })
     await vi.advanceTimersByTimeAsync(6000)
     worker.onmessage?.({ data: { id: worker.messages[0].id, workProgress: 1, workStage: 1 } })
     const rejected = expect(pending).rejects.toThrow('画布瓦片预览超时')
     await vi.advanceTimersByTimeAsync(PREVIEW_SILENCE_MS - 1)
-    expect(stop).not.toHaveBeenCalled()
+    expect(timesGivenUp(worker)).toBe(0)
     await vi.advanceTimersByTimeAsync(1)
-    expect(stop).toHaveBeenCalledTimes(1)
     await rejected
+    expect(timesGivenUp(worker)).toBe(1)
   } finally { client.dispose() }
 })
 
@@ -182,14 +220,47 @@ test('a build announcement for an unknown request changes nothing', async () => 
   try {
     const pending = client.render(blank(), preview(), false, 'cpu')
     const rejected = expect(pending).rejects.toThrow('画布预览超时')
-    const stop = vi.spyOn(worker, 'terminate')
     await waitForPosted(worker)
     worker.onmessage?.({ data: { id: worker.messages[0].id + 1, gpuBuild: 1 } })
     await vi.advanceTimersByTimeAsync(8000)
-    expect(stop).not.toHaveBeenCalled()
+    expect(timesGivenUp(worker)).toBe(0)
     await vi.advanceTimersByTimeAsync(PREVIEW_SILENCE_MS - 8000)
     await rejected
   } finally { client.dispose() }
+})
+
+test('cold-start quiesce lets a replacement exact CPU worker serve immediately without waiting for retired GPU builds', async () => {
+  vi.useFakeTimers()
+  const KernelClient = await launch(8000, { gpuColdStartPrograms: true })
+  const gpuClient = new KernelClient(), cpuClient = new KernelClient()
+  const [gpuWorker, cpuWorker] = WorkerStub.instances
+  const gpuStop = vi.spyOn(gpuWorker, 'terminate')
+  try {
+    const gpuPending = gpuClient.render(blank(), preview(), false, 'webgpu')
+    const gpuRejected = expect(gpuPending).rejects.toThrow('GPU 画布程序准备超时')
+    await waitForPosted(gpuWorker)
+    expect((gpuWorker.messages[0] as { coldStartPrograms?: boolean }).coldStartPrograms).toBe(true)
+    gpuWorker.onmessage?.({ data: { id: gpuWorker.messages[0].id, gpuBuild: 1 } })
+    await vi.advanceTimersByTimeAsync(8000)
+    await gpuRejected
+    expect(gpuWorker.messages.at(-1)).toEqual({ command: 'quiesce' })
+    expect(gpuStop).not.toHaveBeenCalled()
+    // Disposing the retired GPU surface does not hard-terminate the quiescing worker.
+    gpuClient.dispose()
+    expect(gpuStop).not.toHaveBeenCalled()
+    // Meanwhile the replacement exact CPU client submits and resolves immediately.
+    const cpuPending = cpuClient.render(blank(), preview(), false, 'cpu')
+    await waitForPosted(cpuWorker)
+    expect(cpuWorker.messages).toHaveLength(1)
+    cpuWorker.onmessage?.({ data: { id: cpuWorker.messages[0].id, backend: 'cpu', buffer: new ArrayBuffer(0), milliseconds: 12 } })
+    expect((await cpuPending).backend).toBe('cpu')
+    // Once the retired worker finishes builds and acks quiescence, it terminates cleanly.
+    gpuWorker.onmessage?.({ data: { quiesced: true } } as MessageEvent)
+    expect(gpuStop).toHaveBeenCalledTimes(1)
+  } finally {
+    gpuClient.dispose()
+    cpuClient.dispose()
+  }
 })
 
 test('opted-in gpuColdStartReference quiesces a compiling worker instead of hard-terminating immediately', async () => {

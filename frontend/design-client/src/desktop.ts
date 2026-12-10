@@ -478,10 +478,13 @@ export interface DesktopBridge {
   /** Launch budget for the first GPU program set of a canvas. Absent keeps the
    * ordinary preview silence bound. It is not part of the execution policy. */
   readonly gpuColdStartFallbackMs?: number
-  /** Opt-in Windows host launch bit enabling CPU-first cold-start takeover. */
-  readonly gpuColdStartReference?: boolean
-  /** Opt-in Windows host launch bit enabling deferred secondary GPU program builds. */
-  readonly gpuColdStartPrograms?: boolean
+  /** Launch policy for the first GPU program set of a canvas: an application
+   * surface shows its exact CPU picture meanwhile and the GPU takes over when
+   * its first frame is ready. It is not part of the execution policy. */
+  readonly gpuColdStartReference?: true
+  /** Launch policy for Windows HLSL/DXC cold-start shader specialization,
+   * loop-compacted sampling and post-first-frame display upgrades. */
+  readonly gpuColdStartPrograms?: true
   readonly nativeRender?: NativeRenderBridgeApi
   /** Desktop motion encode. Absent on the web. Never includes a filesystem path. */
   readonly videoEncode?: VideoEncodeBridge

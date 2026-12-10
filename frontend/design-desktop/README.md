@@ -167,11 +167,34 @@ band's CPU mapping when a frame needs multiple readback bands. Neither switch
 changes returned pixels, and an unset value keeps the previous code path exactly.
 
 The budget below is measured on the browser canvas path. On a cold program cache
-the first program took 74–155 s in the measured runs, and four programs of the
+the backend translator inlines every call before folding pipeline constants; on
+the exact (non-display-math) compositor module that made one generic entry with
+all blend modes cost 74–155 s in the measured runs, and several programs of the
 first frame did not finish within eight minutes. The canvas worker is silent
 while it waits, so the ordinary 30-second preview bound reset it and handed the
 surface to the exact CPU canvas.
 The result was a correct picture after a long blank wait, never a wrong one.
+
+On Windows (`CORE_GPU_COLD_START_PROGRAMS=auto`, enabled on Windows GPU launches,
+strictly disabled on macOS, Linux, and `--core-cpu-only` so Metal/Vulkan keep
+their unrolled sampling shaders, native pipeline constants, and eager
+first-frame `analyticSolidFragment` / `exactShadowOver` batching) the compositor
+module also carries specialized entries, compacts the four-call `bsBilinear4` /
+`exactShadowOver` expressions into single-call loops for DXC, and lets the first
+displayed frame run ahead of `exactShadowOver` and `analyticSolidFragment`:
+
+```sh
+CORE_GPU_COLD_START_PROGRAMS=off npm start   # generic entries and eager first-frame batching on Windows
+CORE_GPU_COLD_START_PROGRAMS=on npm start    # explicit enable on Windows GPU launches
+```
+
+For every pipeline constant the driver binds (a compositor mode) and every
+literal argument it passes, the module keeps a clone of the entry with the
+decided branches removed, and the pipeline selects that clone. The generic
+entries stay for the fallback. The module is validated once with the clones; a
+backend that rejects them keeps the generic programs and their constants.
+`VITE_DESIGN_SHADER_SPECIALIZATION=0` builds without the clones or loop
+compaction.
 
 On Windows the host therefore forwards a launch budget of 8000 ms. A preview whose
 worker has announced that it is constructing GPU programs is reset at that budget
@@ -193,6 +216,17 @@ and reference output do not pass through it. It shortens only the wait before th
 first frame. It does not make the GPU finish compiling, and it never applies to
 exports, native reference requests or a strict CPU launch.
 
+On hosts with a cold-start launch policy, the reset that hands over to the CPU
+canvas (or closes a surface while a worker is still building GPU programs) does
+not immediately hard-`terminate()` a render worker that announced GPU program
+construction. Instead it asks the worker to `quiesce`—wait until every
+asynchronous pipeline build has settled and then close itself (bounded by a
+180 s safety deadline, while holding its GPU permit until settled). Dropping a
+`GPUDevice` with Dawn/DXC builds in flight stalls Chromium's GPU compositor
+thread—which also presents CPU canvases—until those builds end; quiescing lets
+the replacement exact CPU worker present immediately while the retired worker
+drains in the background.
+
 The budget is a trade-off for a machine whose first frame compiles in more than
 the budget but less than 30 s: that canvas shows the exact CPU frame sooner, yet
 does not wait for its GPU frame. Programs that finished compiling stay in Dawn's
@@ -200,9 +234,42 @@ disk cache for later launches. On such a machine raise the budget or set `off`.
 A machine that needs minutes gets the CPU frame either way, only sooner.
 
 For a Windows GPU launch, set `CORE_GPU_SHADER_CACHE_LIMITS=on` to opt into
-Chromium's larger shader cache for compiled programs. `auto`, `off`, and an
-unset value keep Chromium's normal cache policy. The setting applies before
-the first window and respects an explicit Chromium feature disable.
+Chromium's `AggressiveShaderCacheLimits` feature (doubling Chromium's GPU disk
+cache limits from 6 MiB / 768 KiB per entry to 12 MiB / 1.5 MiB per entry so
+larger compiled WebGPU shaders can be retained across restarts). `auto`, `off`,
+and an unset value keep Chromium's normal cache policy on every platform, and
+non-Windows or `--core-cpu-only` launches never modify Chromium's feature flags.
+The setting applies before the first window and respects an explicit Chromium
+`disable-features` entry.
+
+### Windows: the CPU picture first, then the GPU
+
+The budget decides when a canvas stops waiting for its first GPU programs; until
+then it shows nothing. On Windows GPU launches the host enables
+`CORE_GPU_COLD_START_REFERENCE=auto`, letting the exact CPU reference display
+the document immediately while the first GPU programs compile, with the GPU
+taking over seamlessly once its first exact frame is ready:
+
+```sh
+CORE_GPU_COLD_START_REFERENCE=off npm start   # GPU is the only display on Windows
+CORE_GPU_COLD_START_REFERENCE=on npm start    # explicit enable on Windows GPU launches
+```
+
+The value accepts `auto` (enabled on Windows GPU launches), `on`, or `off`;
+invalid values fail closed with a launch error on Windows. macOS, Linux, and
+`--core-cpu-only` launches never enable or forward this flag.
+
+- The reference is the exact CPU canvas a fallback uses. It shows a page until
+  the GPU has presented that page; from then on the ordinary GPU display
+  applies unchanged.
+- The cold-start budget keeps its meaning: when it expires while the reference
+  already displays the document, the fallback commits immediately with no blank
+  flash and releases only the GPU surface. When the GPU presents first, the
+  reference unmounts at once and late CPU frames cannot take the display back.
+- An HDR host whose reference and GPU displays require different capabilities
+  for a color-managed document keeps the GPU as the only display.
+- While the reference displays, its status label describes the canvas and the
+  preparing GPU surface hides its duplicate status indicator.
 
 ## Native render loop (design-render serve mode)
 

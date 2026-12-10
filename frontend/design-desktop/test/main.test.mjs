@@ -30,6 +30,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     requests: [],
     backends: [],
     children: [],
+    switches: new Map(),
     relaunchCalls: 0,
     documents: new Map(),
     recoveries: new Map(),
@@ -67,6 +68,10 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     },
     getPath: () => root,
     getAppPath: () => root,
+    commandLine: {
+      getSwitchValue: name => state.switches.get(name) ?? '',
+      appendSwitch(name, value) { state.switches.set(name, value ?? '') },
+    },
     addRecentDocument: value => state.recent.push(value),
     quit() { state.quitCalls++ },
     relaunch() { state.relaunchCalls++; if (state.relaunchFailure) throw new Error('Relaunch failed') },
@@ -2255,5 +2260,49 @@ test('open-file-dialog opens native .fd, reads bounded import bytes without leak
     assert.equal(rejected.code, 'UNSUPPORTED_FORMAT')
   } finally {
     await state.dispose()
+  }
+})
+
+test('the real host gates Windows shader cache opt-in and cold-start launch flags by platform', async () => {
+  const savedCache = process.env.CORE_GPU_SHADER_CACHE_LIMITS
+  const savedReference = process.env.CORE_GPU_COLD_START_REFERENCE
+  const savedPrograms = process.env.CORE_GPU_COLD_START_PROGRAMS
+  try {
+    delete process.env.CORE_GPU_COLD_START_REFERENCE
+    delete process.env.CORE_GPU_COLD_START_PROGRAMS
+    for (const [platform, value, expectedCache, expectedColdStart] of [
+      ['win32', undefined, undefined, true],
+      ['win32', 'on', 'AggressiveShaderCacheLimits', true],
+      ['win32', 'off', undefined, true],
+      ['darwin', undefined, undefined, false],
+      ['darwin', 'on', undefined, false],
+      ['linux', 'on', undefined, false],
+    ]) {
+      if (value === undefined) delete process.env.CORE_GPU_SHADER_CACHE_LIMITS
+      else process.env.CORE_GPU_SHADER_CACHE_LIMITS = value
+      const state = await host({ platform })
+      try {
+        assert.equal(state.switches.get('enable-features'), expectedCache, `${platform} cache=${value}`)
+        const args = state.windows[0]?.options?.webPreferences?.additionalArguments ?? []
+        assert.equal(args.includes('--core-gpu-cold-start-reference'), expectedColdStart, `${platform} reference`)
+        assert.equal(args.includes('--core-gpu-cold-start-programs'), expectedColdStart, `${platform} programs`)
+      } finally { await state.dispose() }
+    }
+    process.env.CORE_GPU_COLD_START_REFERENCE = 'off'
+    process.env.CORE_GPU_COLD_START_PROGRAMS = 'off'
+    delete process.env.CORE_GPU_SHADER_CACHE_LIMITS
+    const winOff = await host({ platform: 'win32' })
+    try {
+      const args = winOff.windows[0]?.options?.webPreferences?.additionalArguments ?? []
+      assert.equal(args.includes('--core-gpu-cold-start-reference'), false)
+      assert.equal(args.includes('--core-gpu-cold-start-programs'), false)
+    } finally { await winOff.dispose() }
+  } finally {
+    if (savedCache === undefined) delete process.env.CORE_GPU_SHADER_CACHE_LIMITS
+    else process.env.CORE_GPU_SHADER_CACHE_LIMITS = savedCache
+    if (savedReference === undefined) delete process.env.CORE_GPU_COLD_START_REFERENCE
+    else process.env.CORE_GPU_COLD_START_REFERENCE = savedReference
+    if (savedPrograms === undefined) delete process.env.CORE_GPU_COLD_START_PROGRAMS
+    else process.env.CORE_GPU_COLD_START_PROGRAMS = savedPrograms
   }
 })
