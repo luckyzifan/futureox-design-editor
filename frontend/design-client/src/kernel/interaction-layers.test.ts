@@ -316,3 +316,65 @@ test('clipped artboards with a children[0] full-frame opaque rect shape mask sup
   frame.clip = false
   expect(planInteractionLayers(doc, doc.pages[0].id, [card.id])).toBeNull()
 })
+
+test('sparse above sibling intervals split across large empty gaps while preserving paint order', () => {
+  const doc = blank(), frame = node('frame', 0, 0, 1920, 1080)
+  frame.clip = true
+  frame.radii = [0, 0, 0, 0]
+  frame.fills = [{ ...frame.fills[0], color: '#091423', opacity: 1, visible: true }]
+  const bg = node('rectangle', 0, 0, 1920, 1080)
+  const map = node('rectangle', 450, 140, 1000, 800)
+  const bottomA = node('rectangle', 100, 860, 400, 180)
+  const bottomB = node('rectangle', 520, 860, 400, 180)
+  const topHeader = node('rectangle', 500, 10, 900, 120)
+  frame.children = [bg.id, map.id, bottomA.id, bottomB.id, topHeader.id]
+  for (const item of [frame, bg, map, bottomA, bottomB, topHeader]) doc.nodes[item.id] = item
+  doc.pages[0].children = [frame.id]
+
+  const plan = planInteractionLayers(doc, doc.pages[0].id, [map.id])
+  expect(plan).not.toBeNull()
+  const intervals = plan!.layers.map(l => l.interval)
+  expect(intervals).toEqual([
+    { parent: frame.id, start: 0, end: 1, paintParent: true, clipChildren: true },
+    { parent: frame.id, start: 1, end: 2, paintParent: false, clipChildren: false },
+    { parent: frame.id, start: 2, end: 4, paintParent: false, clipChildren: true },
+    { parent: frame.id, start: 4, end: 5, paintParent: false, clipChildren: true },
+  ])
+  const aboveArea = plan!.layers.slice(2).reduce((sum, l) => sum + l.bounds.width * l.bounds.height, 0)
+  expect(aboveArea).toBeLessThan(1_000_000)
+})
+
+test('clipped sibling artboards clamp stationary bounds to their clip frame and stay culled when off-viewport', () => {
+  const doc = blank()
+  const leftBoard = node('frame', 0, 0, 1920, 1080)
+  leftBoard.clip = true
+  leftBoard.radii = [0, 0, 0, 0]
+  const bg = node('rectangle', -600, -400, 3000, 1900)
+  const card = node('rectangle', 500, 200, 400, 300)
+  const badge = node('rectangle', 100, 100, 200, 80)
+  leftBoard.children = [bg.id, card.id, badge.id]
+
+  const rightBoard = node('frame', 2020, 0, 1920, 1080)
+  rightBoard.clip = true
+  rightBoard.radii = [0, 0, 0, 0]
+  const overflowGlow = node('rectangle', -1500, -300, 3600, 1800)
+  rightBoard.children = [overflowGlow.id]
+
+  for (const item of [leftBoard, bg, card, badge, rightBoard, overflowGlow]) doc.nodes[item.id] = item
+  doc.pages[0].children = [leftBoard.id, rightBoard.id]
+
+  // Viewport centered on leftBoard; rightBoard's clipped overflow must not enter this viewport.
+  const plan = planInteractionLayers(doc, doc.pages[0].id, [card.id], { x: 400, y: 100, width: 920, height: 800 })
+  expect(plan).not.toBeNull()
+  expect(plan!.layers.some(layer => layer.roots.includes(rightBoard.id))).toBe(false)
+  // Stationary below interval is clamped to leftBoard's frame (plus 2px AA pad) before viewport clipping.
+  const unclipped = planInteractionLayers(doc, doc.pages[0].id, [card.id])
+  expect(unclipped).not.toBeNull()
+  const below = unclipped!.layers[0]
+  expect(below.bounds.width).toBeLessThanOrEqual(1924)
+  expect(below.bounds.height).toBeLessThanOrEqual(1084)
+  const rightLayer = unclipped!.layers.find(layer => layer.roots.includes(rightBoard.id))
+  expect(rightLayer).toBeDefined()
+  expect(rightLayer!.bounds.x).toBeGreaterThanOrEqual(2018)
+  expect(rightLayer!.bounds.width).toBeLessThanOrEqual(1924)
+})

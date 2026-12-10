@@ -3916,6 +3916,8 @@ impl Engine {
                 && backdrop_chain;
             if regional_foreground {
                 viewport.expand(2)
+            } else if padding == 0 {
+                viewport
             } else {
                 // Every root is an independent subtree, and this bound is a
                 // pure maximum over them: evaluating the roots on the idle
@@ -4137,6 +4139,11 @@ impl Engine {
             }
             Some((leaf_id, parent_matrix, ancestor_rects))
         } else { None };
+        let keep_program_phase = cache_key.is_some() && self.source_compile_context.is_none();
+        if pose_leaf_plan.is_none() && (pose_samples || dense_samples) {
+            warm_pose_area_programs(doc, &prepared, &mut programs, extent, emission_guard,
+                options.raster_profile != crate::fidelity::RasterProfile::Analytic, keep_program_phase, device_shift, !pose_samples)?;
+        }
         // A whole-frame compile still visits every offscreen root only to
         // reject it on prepared bounds. A leaf's rejection reads immutable
         // inputs and returns an empty rect, which the parent's union treats as

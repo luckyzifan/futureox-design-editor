@@ -229,9 +229,30 @@ function journalCompile<T>(work: () => Promise<T>): Promise<T> {
   return work().finally(() => { if (generation === navigationCaptureGeneration) navigationJournal.record(5, { sequence }) })
 }
 const poseCurveArenas: CurveArenaSlot[] = []
-const acquirePoseArena = () => poseCurveArenas.pop() ?? createCurveArenaSlot()
-const releasePoseArena = (slot: CurveArenaSlot | undefined) => {
-  if (slot && poseCurveArenas.length < 2) poseCurveArenas.push(slot)
+const sceneUsesArena = (scene: GpuScene | undefined, buffer: ArrayBuffer) =>
+  !!scene && scene.curves instanceof Float32Array && scene.curves.buffer === buffer
+const poseArenaReferenced = (slot: CurveArenaSlot, activeAdvance?: { arena?: CurveArenaSlot }): boolean => {
+  const buf = slot.buffer.buffer
+  if (activeAdvance?.arena === slot) return true
+  if (poseSession && (sceneUsesArena(poseSession.scene, buf) || poseSession.poseLeafBaseCurves?.buffer === buf)) return true
+  if (sceneUsesArena(lanes.get('interaction').compiledScene?.scene, buf)) return true
+  if (sceneUsesArena(lanes.get('canvas').compiledScene?.scene, buf)) return true
+  return false
+}
+const acquirePoseArena = (activeAdvance?: { arena?: CurveArenaSlot }) => {
+  for (let i = poseCurveArenas.length - 1; i >= 0; i--) {
+    const candidate = poseCurveArenas[i]!
+    if (!poseArenaReferenced(candidate, activeAdvance)) {
+      poseCurveArenas.splice(i, 1)
+      return candidate
+    }
+  }
+  return createCurveArenaSlot()
+}
+const releasePoseArena = (slot: CurveArenaSlot | undefined, activeAdvance?: { arena?: CurveArenaSlot }) => {
+  if (!slot || poseCurveArenas.length >= 3 || poseCurveArenas.includes(slot)) return
+  if (poseArenaReferenced(slot, activeAdvance)) return
+  poseCurveArenas.push(slot)
 }
 const sameRect = (a?: Rect, b?: Rect) => !!a && !!b && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h
 function poseLeafCandidate(scene: GpuScene, leafId: string): boolean {
@@ -1498,7 +1519,9 @@ const terminal = pose.terminal && terminalOptions
             // A queued small leaf can finish in its existing capture when no
             // separate terminal view is required. Subtree packets stay motion-only.
             const usePoseLeaf = !!poseLeafId && !clippedBitmapPose && !terminal && (queuedLeaf || !pose.terminal)
-            if (canReusePoseArena && !clippedBitmapPose) poseArena = acquirePoseArena()
+            // Never back terminal scenes with a reusable pose arena: terminal
+            // scenes outlive the gesture in session/compiled caches.
+            if (canReusePoseArena && !clippedBitmapPose && !pose.terminal) poseArena = acquirePoseArena(advance)
             const compile = async () => {
               if (usePoseLeaf) {
                 try {
@@ -1632,7 +1655,7 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
                 const transforms = chooseTransforms(nextPose)
                 const work:Advance={pose:nextPose,transforms,sequence:nextPose.input.sequence,session,kernel,
                   previous:superseded?.previous ?? renderTransforms,mutated:false,motion,
-                  arena: canReusePoseArena ? acquirePoseArena() : undefined}
+                  arena: canReusePoseArena && !nextPose.terminal ? acquirePoseArena(superseded) : undefined}
                 advance=work
                 const signal=motion ? AbortSignal.any([session.controller.signal,motion.signal]) : session.controller.signal
                 const prepare=async()=>{
@@ -1749,7 +1772,10 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
           }
           session.scene=next
           if (session.native && !splicedLeaf && next.curves instanceof Float32Array && next.curves.buffer instanceof ArrayBuffer) {
-            session.poseLeafBaseCurves = next.curves as Float32Array<ArrayBuffer>
+            const arenaBacked = !!poseArena && next.curves.buffer === poseArena.buffer.buffer
+            session.poseLeafBaseCurves = arenaBacked
+              ? (next.curves.slice() as Float32Array<ArrayBuffer>)
+              : (next.curves as Float32Array<ArrayBuffer>)
           }
           if (poseArena && next.curves instanceof Float32Array && next.curves.buffer === poseArena.buffer.buffer) {
             // Transfer arena ownership to the active scene so the finally block
@@ -1759,7 +1785,7 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
             poseArena = undefined
             if (previousArena && previousArena !== session.retainedPoseArena &&
                 previousArena.buffer.buffer !== session.poseLeafBaseCurves?.buffer) {
-              releasePoseArena(previousArena)
+              releasePoseArena(previousArena, advance)
             }
           }
           session.firstInputWithoutCache = false
@@ -1818,7 +1844,7 @@ if(session.patch)session.patch.accept(next,renderTransforms)
             continue
           if(current()){console.warn('[resident-interaction] rebuilding capture',String(error));rebasePose(pose)}break}
         } finally {
-          if (poseArena && !bitmapRepairScene) releasePoseArena(poseArena)
+          if (poseArena && !bitmapRepairScene) releasePoseArena(poseArena, advance)
         }
       }
     }catch(error){
@@ -4592,7 +4618,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             } catch (recoveryError) { noteRetiredDevice(gpu); gpu = undefined; observation.end(deviceLifecyclePhase.recoveryFailed); throw recoveryError }
           }
           if (regionalInterval && previewBudget && preservedPreview && !executionPolicy.hdrCompositing &&
-              !renderOptions.pixelPreview && renderOptions.width * renderOptions.height <= 4_100_000) {
+              !renderOptions.pixelPreview && renderOptions.width * renderOptions.height <= 8_388_608) {
             try {
               await synchronizeDeferred()
               const tiledOptions = { ...renderOptions }
@@ -5103,7 +5129,8 @@ async function renderTiledPreview(
         preparedScene = undefined
         const regionRect = { x: (crop?.x || 0) + tile.x, y: (crop?.y || 0) + tile.y, w: tile.width, h: tile.height }
         const compileRegion = async () => {
-          const regionOptions = { ...options, width: tile.width, height: tile.height,
+          const { captureViewport: _ignoredCaptureViewport, ...baseOptions } = options
+          const regionOptions = { ...baseOptions, width: tile.width, height: tile.height,
           view: options.view, gpuViewport: regionRect,
           ...(prepareViewport ? { prepareViewport } : {}) }
           try { return await compilePacket(kernel,JSON.stringify(regionOptions),abortSignal) }

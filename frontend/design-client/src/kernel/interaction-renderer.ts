@@ -25,7 +25,7 @@ import { guardedForegroundSafe } from './guarded-foreground'
 import { KernelClient, type KernelOptions, type KernelResult } from './client'
 import type { BackendPreference } from './gpu/types'
 import type { CompositeItem, CompositeTile } from './gpu/tile-compositor'
-import { interactionOffsets, interactionPatchedDocument, interactionPatchedOffsets, interactionPatchedTransforms, InteractionAffinePlan, interactionPoseMatrices, interactionTransformsOnly, InteractionLayerPlanner,
+import { clipInteractionLayers, interactionOffsets, interactionPatchedDocument, interactionPatchedOffsets, interactionPatchedTransforms, InteractionAffinePlan, interactionPoseMatrices, interactionTransformsOnly, InteractionLayerPlanner,
   siblingIntervalClip, siblingIntervalOrder, siblingIntervalShift,
   type GpuMoveControl, type InteractionPlan, type InteractionProps, type InteractionInput } from './interaction-layers'
 
@@ -1363,10 +1363,10 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
     // layers only need a small gutter around the viewport instead of a 128px
     // pan margin (which otherwise inflates Retina layers past the per-layer cap).
     if (plan && viewport && plan.layers.some(layer => layer.interval)) {
-      const tightPad = 16 / view.zoom
+      const tightPad = 4 / view.zoom
       const tightViewport = { x: viewport.x - tightPad, y: viewport.y - tightPad,
         width: viewport.width + 2 * tightPad, height: viewport.height + 2 * tightPad }
-      plan = this.layerPlanner.plan(props.document, pageId, props.selection, tightViewport, layerOptions)
+      plan = clipInteractionLayers(plan, tightViewport)
     }
     if (plan && !this.layersFit(plan, view.zoom, dpr)) plan = null
     // A zoom-blur center edit is not a transform, so it used to drop the
@@ -1654,8 +1654,9 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
     if(r?.held)return undefined
     if(!r?.active||!overlay.transforms)return overlay
     // The GPU worker applies the last completed pose, not the latest pointer
-    // input, for an inline live scene.
-    if(r.live&&r.workerPoses)return overlay
+    // input, for an inline live scene. Once inline poses are disabled (rebased),
+    // fall through so chrome stays aligned with the last rendered non-inline pose.
+    if(r.live&&r.workerPoses&&!this.inlineDisabled)return overlay
     if (r.live && r.affine && r.displayedTransforms) {
       const matrices = interactionPoseMatrices(overlay.transforms, r.displayedTransforms, r.parentMatrices)
       return matrices ? { ...transformOverlay(overlay, matrices), transforms: undefined } : undefined

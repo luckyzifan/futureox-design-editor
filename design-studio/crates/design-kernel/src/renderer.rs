@@ -948,6 +948,7 @@ pub struct Engine {
     /// Display-only retry after a halo or compositing-budget failure. Exact
     /// export and the first attempt stay on the original path.
     display_degrade: bool,
+    display_budget_cache: Option<((u64, String, u64, u32, u32), bool)>,
     degrade_epoch: u64,
     degrade_frame: Option<DegradeFrame>,
     degrade_prepared: Option<DegradePrepared>,
@@ -1054,6 +1055,7 @@ impl Engine {
             budget_rejections: 0,
             last_rejection: None,
             display_degrade: false,
+            display_budget_cache: None,
             degrade_epoch: 0,
             degrade_frame: None,
             degrade_prepared: None,
@@ -1219,7 +1221,7 @@ impl Engine {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn release_source_compile_caches(&mut self){
         self.camera_prepare=None;self.cpu_geometry.clear();self.pending_cpu_geometry=None;self.line_basis.clear();self.world_support=None;self.camera_residency.clear();self.paths.clear();
-        self.local_strokes=Default::default();self.page_support=None;self.pose_prefix=None;self.clear_settled_cuts();
+        self.local_strokes=Default::default();self.page_support=None;self.pose_prefix=None;self.display_budget_cache=None;self.clear_settled_cuts();
     }
     pub(crate) fn authored_document(&self)->Option<&Document>{self.source_doc.as_deref()}
     #[cfg(not(target_arch="wasm32"))]
@@ -3241,7 +3243,7 @@ impl Engine {
     /// Analytic display whose viewport-plus-halo working set cannot hold the
     /// live surfaces. Figma profiles already tile inside `render_once`; color
     /// managed and pixel-preview frames keep that exact entry.
-    fn should_budget_display(&self, options: &RenderOptions) -> bool {
+    fn should_budget_display(&mut self, options: &RenderOptions) -> bool {
         if self.display_degrade || options.pixel_preview.is_some() {
             return false;
         }
@@ -3262,7 +3264,20 @@ impl Engine {
         }
         self.exact_display_exceeds_budget(options)
     }
-    fn exact_display_exceeds_budget(&self, options: &RenderOptions) -> bool {
+    fn exact_display_exceeds_budget(&mut self, options: &RenderOptions) -> bool {
+        let key = (
+            self.geo_revision,
+            options.page_id.clone(),
+            options.view.zoom.to_bits(),
+            options.width,
+            options.height,
+        );
+        if !self.layout_dirty
+            && let Some((cached_key, cached)) = &self.display_budget_cache
+            && *cached_key == key
+        {
+            return *cached;
+        }
         let Some(doc) = self.doc.as_ref() else {
             return false;
         };
@@ -3270,9 +3285,9 @@ impl Engine {
             return false;
         };
         let mut max_halo = 0.0f64;
-        let mut seen = HashSet::new();
-        fn walk(doc: &Document, id: &str, scale: f64, max_halo: &mut f64, seen: &mut HashSet<String>) -> bool {
-            if !seen.insert(id.to_owned()) {
+        let mut seen = HashSet::<&str>::new();
+        fn walk<'a>(doc: &'a Document, id: &'a str, scale: f64, max_halo: &mut f64, seen: &mut HashSet<&'a str>) -> bool {
+            if !seen.insert(id) {
                 return false;
             }
             let Some(n) = doc.nodes.get(id) else {
@@ -3291,25 +3306,29 @@ impl Engine {
                 return true;
             }
             *max_halo = max_halo.max(halo);
-            let children = n.children.clone();
-            children.into_iter().any(|child| walk(doc, &child, next, max_halo, seen))
+            n.children.iter().any(|child| walk(doc, child, next, max_halo, seen))
         }
         let unbounded = page
             .children
             .iter()
             .any(|id| walk(doc, id, options.view.zoom, &mut max_halo, &mut seen));
-        if unbounded || max_halo <= 0. {
-            return unbounded;
+        let result = if unbounded || max_halo <= 0. {
+            unbounded
+        } else {
+            let viewport = Rect::new(0, 0, options.width, options.height);
+            let halo = max_halo.ceil().min(2048.) as i32;
+            let extent = viewport.expand(halo.max(0));
+            let pixels = u64::from(extent.w).saturating_mul(u64::from(extent.h));
+            // Target, layer, and two filter buffers. This is a lower bound on a
+            // single effect stack, not a sum across sibling layers.
+            pixels.saturating_mul(4).saturating_mul(std::mem::size_of::<Pixel>() as u64)
+                > COMPOSITING_BYTES as u64
+                || pixels > 16_000_000
+        };
+        if !self.layout_dirty {
+            self.display_budget_cache = Some((key, result));
         }
-        let viewport = Rect::new(0, 0, options.width, options.height);
-        let halo = max_halo.ceil().min(2048.) as i32;
-        let extent = viewport.expand(halo.max(0));
-        let pixels = u64::from(extent.w).saturating_mul(u64::from(extent.h));
-        // Target, layer, and two filter buffers. This is a lower bound on a
-        // single effect stack, not a sum across sibling layers.
-        pixels.saturating_mul(4).saturating_mul(std::mem::size_of::<Pixel>() as u64)
-            > COMPOSITING_BYTES as u64
-            || pixels > 16_000_000
+        result
     }
     fn page_background_rgba8(&self, options: &RenderOptions) -> Result<[u8; 4], String> {
         if options.transparent {
@@ -5473,6 +5492,7 @@ impl Engine {
             budget_rejections: 0,
             last_rejection: None,
             display_degrade: false,
+            display_budget_cache: None,
             degrade_epoch: 0,
             degrade_frame: None,
             degrade_prepared: None,

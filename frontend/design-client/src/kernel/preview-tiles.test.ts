@@ -253,6 +253,12 @@ it('64 MiB sampling/parameter field budget splits spatially into exact subtiles 
   }
 })
 
+it('admits Retina-sized preview assemblies up to 8_388_608 pixels while still rejecting > 8_388_608', async () => {
+  const result = await renderPreviewRegions(2400, 2000, async () => {}, 512)
+  expect(result.tiles).toBeGreaterThan(0)
+  await expect(renderPreviewRegions(3000, 3000, async () => {}, 512)).rejects.toThrow('dimensions')
+})
+
 it('GPU float/image memory budgets split spatially into bounded quadrants and fail closed at 64px or device loss', async () => {
   for (const message of ['GPU 浮点图片内存预算超限', 'GPU 图片总内存预算超限', 'GPU 原图采样区域超出可用内存']) {
     const admission = new PreviewAdmission()

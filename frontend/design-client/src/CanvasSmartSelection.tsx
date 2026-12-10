@@ -34,6 +34,8 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
   const hostRect=useRef<{left:number;top:number}|null>(null)
   const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;doc:DesignDocument;model:SmartSelection;view:CanvasCamera;start:Point;axis?:'x'|'y';marked:string[];moved:boolean}|null>(null)
   const hoverBox=useRef<{left:number;top:number;right:number;bottom:number}|null>(null)
+  const visibleRef=useRef(visible)
+  visibleRef.current=visible
   const selectionKey=panel.selection.join('\n'),page=panel.page,session=editor.sessionGeneration
   const cancel=()=>{const a=active.current;active.current=null;setLabel(null);if(a?.session===editor.sessionGeneration&&a.page===editor.state.page)editor.cancel();a?.action.cancel()}
   useEffect(()=>{cancel();setMarked([]);setHover(false)},[session,page,selectionKey,panel.tool])
@@ -57,7 +59,7 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
   },[size.width,size.height])
   useEffect(()=>{
     const move=(event:PointerEvent)=>{
-      if(active.current||editor.interactionActive)return
+      if(active.current||!visibleRef.current||editor.interactionActive||event.buttons!==0)return
       const hostEl=host.current,area=hoverBox.current
       if(!hostEl||!area){setHover(value=>value?false:value);return}
       let rect=hostRect.current
@@ -85,14 +87,19 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
   const model = selectionModel || active.current?.model
   const tidyOffer = useMemo(
     () => !model && selection.length >= 3 && panel.tool === 'select' && canTidySelection(editor),
-    [editor, model, doc, page, selection, panel.tool],
+    [model, selection, panel.tool, editor, doc, page],
   )
-  const areaBox = useMemo(
-    () => (model
-      ? unionBounds(model.ids.map(id => model.boxes[id]))
-      : tidyOffer ? editor.selectionBounds() : null),
-    [editor, model, tidyOffer, doc, page, selection],
-  )
+  const areaBox = useMemo(() => {
+    if (model) return unionBounds(model.ids.map(id => model.boxes[id]))
+    if (!tidyOffer) return null
+    if (entries) {
+      const ids = new Set(editor.topSelection())
+      const boxes: Bounds[] = []
+      for (const entry of entries) if (ids.has(entry.id)) boxes.push(entry.bounds)
+      return unionBounds(boxes)
+    }
+    return editor.selectionBounds()
+  }, [model, tidyOffer, entries, editor, doc, page, selection])
   if (areaBox && Number.isFinite(areaBox.width) && Number.isFinite(areaBox.height)) {
     const pad = 16
     const extra = tidyOffer ? 40 : 0

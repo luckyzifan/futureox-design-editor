@@ -2825,16 +2825,16 @@ impl<'a> Frame<'a> {
         };
         let stride = (width * bpp).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let band_rows = (MAX_READBACK_STAGING_BYTES / u64::from(stride)).min(u64::from(height)) as u32;
-        if band_rows == 0 {
+        let single_band_rows = (MAX_READBACK_STAGING_BYTES / u64::from(stride)).min(u64::from(height)) as u32;
+        if single_band_rows == 0 {
             return Err("GPU readback row exceeds the staging budget".into());
         }
-        let staging_bytes = u64::from(stride) * u64::from(band_rows);
         let row_bytes = width as usize * bpp as usize;
         let mut rgba = Vec::new();
         rgba.try_reserve_exact(row_bytes * height as usize)
             .map_err(|_| "Cannot allocate GPU readback output".to_owned())?;
         if self.gpu.pipelined_readback {
+            let staging_bytes = u64::from(stride) * u64::from(single_band_rows);
             let readback_started = Instant::now();
             self.read_bands_pipelined(
                 output,
@@ -2843,7 +2843,7 @@ impl<'a> Frame<'a> {
                 origin_x,
                 origin_y,
                 stride,
-                band_rows,
+                single_band_rows,
                 staging_bytes,
                 row_bytes,
                 &mut rgba,
@@ -2851,26 +2851,46 @@ impl<'a> Frame<'a> {
             self.report_timings(readback_started.elapsed().as_secs_f64() * 1000.);
             return Ok(rgba);
         }
-        // Reuse one staging buffer after each completed map. Its ledger
-        // charge covers the actual allocation, even for a final partial band.
-        self.ledger.alloc(GpuMemoryCategory::Blob, staging_bytes);
-        let _blob = LedgerBlob(self.ledger.clone(), staging_bytes);
-        let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Padded RGBA readback"),
-            size: staging_bytes,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
         let deadline = Instant::now() + Duration::from_secs(10);
         let readback_started = Instant::now();
+        // Multi-band readbacks (> 32 MiB) double-buffer two <= 16 MiB staging
+        // buffers (combined peak <= MAX_READBACK_STAGING_BYTES) so GPU DMA for
+        // band k+1 overlaps CPU wait/memcpy for band k.
+        let half_band_rows = ((MAX_READBACK_STAGING_BYTES / 2) / u64::from(stride)).min(u64::from(height)) as u32;
+        let use_double_buffer = single_band_rows < height && half_band_rows > 0;
+        let band_rows = if use_double_buffer { half_band_rows } else { single_band_rows };
+        let staging_bytes = u64::from(stride) * u64::from(band_rows);
+        let buffer_count: u64 = if use_double_buffer { 2 } else { 1 };
+        let total_staging = staging_bytes * buffer_count;
+        self.ledger.alloc(GpuMemoryCategory::Blob, total_staging);
+        let _blob = LedgerBlob(self.ledger.clone(), total_staging);
+        let make_buffer = || {
+            self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Padded RGBA readback"),
+                size: staging_bytes,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            })
+        };
+        let buffers: Vec<wgpu::Buffer> = (0..buffer_count).map(|_| make_buffer()).collect();
         if let Some(timings) = self.gpu.timings.as_ref() {
             self.encoder
                 .as_mut()
                 .unwrap()
                 .write_timestamp(&timings.query_set, TIMESTAMP_COPY_START);
         }
-        for row_offset in (0..height).step_by(band_rows as usize) {
-            let rows = band_rows.min(height - row_offset);
+        let bands: Vec<(u32, u32)> = (0..height)
+            .step_by(band_rows as usize)
+            .map(|row_offset| (row_offset, band_rows.min(height - row_offset)))
+            .collect();
+        let mut inflight: Option<(
+            usize,
+            wgpu::SubmissionIndex,
+            u64,
+            std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+        )> = None;
+        for (band_index, &(row_offset, rows)) in bands.iter().enumerate() {
+            let slot = band_index % buffers.len();
             let band_bytes = u64::from(stride) * u64::from(rows);
             self.encoder.as_mut().unwrap().copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo {
@@ -2884,7 +2904,7 @@ impl<'a> Frame<'a> {
                     aspect: wgpu::TextureAspect::All,
                 },
                 wgpu::TexelCopyBufferInfo {
-                    buffer: &buffer,
+                    buffer: &buffers[slot],
                     layout: wgpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(stride),
@@ -2905,33 +2925,42 @@ impl<'a> Frame<'a> {
                     .unwrap()
                     .write_timestamp(&timings.query_set, TIMESTAMP_COPY_END);
             }
-            self.submit();
+            let submission = self.submit();
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
-            buffer.slice(0..band_bytes).map_async(wgpu::MapMode::Read, move |result| {
-                let _ = tx.send(result);
-            });
-            self.gpu
-                .device
-                .poll(wgpu::PollType::Wait {
-                    submission_index: None,
-                    timeout: Some(deadline.saturating_duration_since(Instant::now())),
-                })
-                .map_err(|e| format!("GPU completion: {e}"))?;
-            rx.recv_timeout(deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(1)))
-                .map_err(|e| format!("GPU mapping callback: {e}"))?
-                .map_err(|e| format!("GPU readback: {e}"))?;
-            let mapped = buffer
-                .get_mapped_range(0..band_bytes)
-                .map_err(|e| format!("GPU mapped range: {e}"))?;
-            if row_bytes == stride as usize {
-                rgba.extend_from_slice(&mapped);
+            buffers[slot]
+                .slice(0..band_bytes)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    let _ = tx.send(result);
+                });
+            let ready_to_drain = if use_double_buffer {
+                inflight.replace((slot, submission, band_bytes, rx))
             } else {
-                for row in mapped.chunks_exact(stride as usize) {
-                    rgba.extend_from_slice(&row[..row_bytes]);
-                }
+                Some((slot, submission, band_bytes, rx))
+            };
+            if let Some((drain_slot, drain_submission, drain_bytes, drain_rx)) = ready_to_drain {
+                self.consume_band(
+                    &buffers[drain_slot],
+                    drain_submission,
+                    drain_rx,
+                    drain_bytes,
+                    row_bytes,
+                    stride,
+                    deadline,
+                    &mut rgba,
+                )?;
             }
-            drop(mapped);
-            buffer.unmap();
+        }
+        if let Some((drain_slot, drain_submission, drain_bytes, drain_rx)) = inflight {
+            self.consume_band(
+                &buffers[drain_slot],
+                drain_submission,
+                drain_rx,
+                drain_bytes,
+                row_bytes,
+                stride,
+                deadline,
+                &mut rgba,
+            )?;
         }
         self.report_timings(readback_started.elapsed().as_secs_f64() * 1000.);
         Ok(rgba)
