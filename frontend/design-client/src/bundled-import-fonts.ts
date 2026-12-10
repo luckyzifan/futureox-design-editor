@@ -326,8 +326,9 @@ async function readBundledFont(face:Face):Promise<Uint8Array>{
     }
   } catch { /* The public file below is the same OFL face. */ }
   const { readFileSync } = await import('node:fs')
+  const { dirname, resolve } = await import('node:path')
   const { fileURLToPath } = await import('node:url')
-  return new Uint8Array(readFileSync(fileURLToPath(new URL(`../public/fonts/${fontRelative(face)}`, import.meta.url))))
+  return new Uint8Array(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../public/fonts', fontRelative(face))))
 }
 
 const verifiedBundledFontCache = new Map<string, Readonly<FontResource>>()
