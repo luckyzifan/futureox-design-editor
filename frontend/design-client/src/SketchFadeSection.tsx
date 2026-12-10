@@ -1,5 +1,5 @@
-import { ArrowLeftRight, Plus, RotateCw, Trash2, X } from 'lucide-react'
-import { useRef, useLayoutEffect } from 'react'
+import { ArrowLeftRight, ChevronDown, ChevronRight, Minus, Plus, RotateCw, Trash2, X } from 'lucide-react'
+import { useRef, useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { insertFadeStop } from './sketch-fade-geometry'
@@ -8,29 +8,21 @@ import { NumberField } from './fields'
 import type { DesignDocument, DesignNode, SketchFade } from './model'
 import { deleteSketchNodeBinding, readSketchNodeBinding } from './sketch-node-bindings'
 import { usePropertyText } from './property-interface-messages'
+import { canUseSketchFade, defaultSketchFade } from './sketch-shared-fade'
+
+export { canUseSketchFade, defaultSketchFade }
 
 type Update = (edit: (node: DesignNode, doc: DesignDocument) => void, label?: string) => void
-
-/** Component sources own the effect. Instances render their inherited
- * Fade after resolution but do not expose editable stops in Sketch. */
-export function canUseSketchFade(n: DesignNode) {
-  return (!n.mask || n.maskType === 'alpha' || n.maskType === 'shape') && !n.instance && !n.instanceOrigin && !n.spatial && !n.repeat && !n.vectorBrush &&
-    n.width > 0 && n.height > 0 &&
-    ['rectangle', 'ellipse', 'polygon', 'star', 'text', 'vector', 'group', 'frame', 'line'].includes(n.kind)
-}
-
-export const defaultSketchFade = (): SketchFade => ({
-  enabled: true, radial: false, from: [0.5, 0], to: [0.5, 1], ellipse: 0,
-  stops: [{ position: 0, alpha: 1 }, { position: 1, alpha: 0 }],
-})
 
 export function SketchFadeSection({ editor, node, doc, update }: { editor: Editor; node: DesignNode; doc: DesignDocument; update: Update }) {
   const { locale } = usePropertyText()
   const text = (zh: string, en: string) => locale === 'en' ? en : zh
   const trigger = useRef<HTMLButtonElement>(null), popup = useRef<HTMLDivElement>(null)
+  const [sectionOpen, setSectionOpen] = useState(true)
   const active = editor.state.sketchFadeEdit
   const fade = node.sketchFade
-  const open = active?.id === node.id && !!fade && canUseSketchFade(node)
+  const supported = canUseSketchFade(node)
+  const open = active?.id === node.id && !!fade && supported
   const close = () => {
     if (!commitPendingEdits(editor)) return
     editor.set({ sketchFadeEdit: undefined })
@@ -64,22 +56,75 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
       document.removeEventListener('pointerdown', outside, true)
     }
   }, [open, editor])
-  if (!fade && !readSketchNodeBinding(doc, node, 'sketchSourceFade')) return null
   const title = text('淡化', 'Fade')
-  if (!fade || !canUseSketchFade(node)) return <section aria-label={title}>
-    <h3>{title}</h3>
-    <p className="muted" role="note">{node.instance || node.instanceOrigin
-      ? text('此实例继承组件源的淡化。请在组件源编辑。', 'Edit the inherited Fade on the component source.')
-      : text('导回 .sketch 会保留淡化。此图层暂不支持淡化编辑、预览和图像导出。',
-        'Sketch files retain this Fade. Editing, preview and image exports cannot show Fade on this layer.')}</p>
-  </section>
-  const edit = (fn: (fade: SketchFade) => void) => update(target => {
-    if (target.sketchFade) fn(target.sketchFade)
+  if (!supported) {
+    if (!fade && !readSketchNodeBinding(doc, node, 'sketchSourceFade')) return null
+    return <section data-property-section="fade" aria-label={title}>
+      <h3>{title}</h3>
+      <p className="muted" role="note">{node.instance || node.instanceOrigin
+        ? text('此实例继承组件源的淡化。请在组件源编辑。', 'Edit the inherited Fade on the component source.')
+        : text('导回 .sketch 会保留淡化。此图层暂不支持淡化编辑、预览和图像导出。',
+          'Sketch files retain this Fade. Editing, preview and image exports cannot show Fade on this layer.')}</p>
+    </section>
+  }
+  const addFade = () => {
+    setSectionOpen(true)
+    update((target, document) => {
+      target.sketchFade = defaultSketchFade()
+      if (document.schemaVersion < 38) document.schemaVersion = 38
+    }, '添加淡化')
+    editor.set({ sketchFadeEdit: { id: node.id, stop: 0 } })
+  }
+  const removeFade = () => {
+    if (editor.state.sketchFadeEdit?.id === node.id) editor.set({ sketchFadeEdit: undefined })
+    update((target, document) => {
+      delete target.sketchFade
+      deleteSketchNodeBinding(document, target, 'sketchSourceFade')
+    }, '移除淡化')
+  }
+  const edit = (fn: (fade: SketchFade) => void) => update((target, document) => {
+    if (target.sketchFade) {
+      fn(target.sketchFade)
+      if (document.schemaVersion < 38) document.schemaVersion = 38
+    }
   }, '修改淡化')
   const select = (stop: number) => editor.set({ sketchFadeEdit: { id:node.id, stop } })
-  const at = Math.min(active?.stop ?? 0, fade.stops.length - 1)
   const button = (label: string, icon: React.ReactNode, click: () => void, disabled = false) =>
     <button type="button" title={label} aria-label={label} disabled={disabled} onClick={click}>{icon}</button>
+  const header = (
+    <h3 className="sketch-style-section-heading">
+      <input
+        type="checkbox"
+        className="sketch-style-check"
+        aria-label={text('启用淡化', 'Enable Fade')}
+        checked={!!fade?.enabled}
+        onChange={e => {
+          const enabled = e.currentTarget.checked
+          if (!fade) {
+            if (enabled) addFade()
+            return
+          }
+          edit(v => { v.enabled = enabled })
+        }}
+      />
+      <button type="button" className="sketch-style-disclosure" aria-expanded={sectionOpen} onClick={() => setSectionOpen(v => !v)}>
+        {sectionOpen ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
+        <span>{title}</span>
+      </button>
+      <span className="sketch-style-section-actions">
+        {fade
+          ? button(text('移除淡化', 'Remove Fade'), <Minus size={15} />, removeFade)
+          : button(text('添加淡化', 'Add Fade'), <Plus size={15} />, addFade)}
+      </span>
+    </h3>
+  )
+  if (!fade) {
+    return <section data-property-section="fade" aria-label={title}>
+      {header}
+      {sectionOpen && <p className="muted">{text('无淡化', 'No fade')}</p>}
+    </section>
+  }
+  const at = Math.min(active?.stop ?? 0, fade.stops.length - 1)
   const add = (position: number) => {
     const value = structuredClone(fade), index = insertFadeStop(value, position)
     if (index < 0) return
@@ -95,16 +140,11 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
   const color = (a: number) => `rgba(89,91,255,${a})`
   const bar = 'linear-gradient(90deg,' + fade.stops.map(s => color(s.alpha) + ' ' + 100*s.position + '%').join(',') + ')'
   return <section data-property-section="fade" aria-label={title}>
-    <div className="sketch-fade-row">
-      <label className="sketch-canvas-switch"><input type="checkbox" checked={fade.enabled} aria-label={text('启用淡化','Enable Fade')}
-        onChange={e => { const enabled = e.currentTarget.checked; edit(v => { v.enabled = enabled }) }} /></label>
+    {header}
+    {sectionOpen && <div className="sketch-fade-row">
       <button type="button" ref={trigger} aria-expanded={!!open} aria-label={text('编辑淡化','Edit Fade')}
-        onClick={() => open ? close() : select(0)}><i style={{background:bar}}/>{title}</button>
-      {button(text('移除淡化','Remove Fade'), <Trash2 size={14}/>, () => update((target, document) => {
-        delete target.sketchFade
-        deleteSketchNodeBinding(document, target, 'sketchSourceFade')
-      }, '移除淡化'))}
-    </div>
+        onClick={() => open ? close() : select(0)}><i style={{background:bar}}/>{fade.radial ? text('径向淡化','Radial Fade') : text('线性淡化','Linear Fade')}</button>
+    </div>}
     {open && createPortal(<div ref={popup} className="sketch-fade-popup" role="region" aria-label={title}
       onKeyDown={event => {
         if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing) return

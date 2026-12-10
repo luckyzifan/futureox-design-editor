@@ -1,0 +1,26 @@
+import type { Editor } from './engine'
+
+export type SketchWorkspaceAction =
+  | 'toggle-agents'
+  | 'start-agent-session'
+  | 'insert-frame-template'
+  | 'insert-graphic-template'
+  | 'show-in-assets'
+  | 'start-mcp-server'
+  | 'stop-mcp-server'
+
+const listeners = new WeakMap<Editor, (action: SketchWorkspaceAction) => void>()
+
+export function bindSketchWorkspaceActions(editor: Editor, handler: (action: SketchWorkspaceAction) => void) {
+  listeners.set(editor, handler)
+  return () => {
+    if (listeners.get(editor) === handler) listeners.delete(editor)
+  }
+}
+
+export function requestSketchWorkspaceAction(editor: Editor, action: SketchWorkspaceAction): boolean {
+  const handler = listeners.get(editor)
+  if (!handler) return false
+  handler(action)
+  return true
+}

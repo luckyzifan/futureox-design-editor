@@ -10,6 +10,9 @@ import { resolveShortcut, shortcutContextForLayout, type ShortcutBinding, type S
 import { applyFigmaTextShortcut, figmaTextCommandRepeats, isFigmaTextCommand } from './figma-text-shortcuts'
 import { applyWholeTextStyle, styleTextRange } from './text'
 import { commitPendingEdits } from './pending-edits'
+import { interfacePreference } from './interface-preference'
+import { requestSketchWorkspaceAction } from './sketch-workspace-actions'
+import { startOrResumeAgentSession, toggleAgentDock } from './design-ai/design-agent-dock'
 export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
   const binding = resolveShortcut(event, context)
   // Sketch also assigns this chord to a large frame crop. Nested layers which
@@ -149,6 +152,18 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
       else if (action === 'open-quick-insert' || action === 'open-sketch-components') requestCommandSearch(event.target, 'components')
       else if (action === 'open-layer-find') requestLayerFind(event.target)
       else requestShortcutReference(event.target)
+    }
+    return true
+  }
+  if (action === 'sketch-toggle-agents' || action === 'sketch-start-agent-session' || action === 'sketch-show-prototyping') {
+    if (!event.repeat && !editor.interactionActive && !editor.state.busy) {
+      if (action === 'sketch-show-prototyping') {
+        interfacePreference.set({ sketchPrototyping: !interfacePreference.getSnapshot().sketchPrototyping })
+      } else if (action === 'sketch-toggle-agents') {
+        if (!requestSketchWorkspaceAction(editor, 'toggle-agents')) toggleAgentDock()
+      } else if (!requestSketchWorkspaceAction(editor, 'start-agent-session')) {
+        startOrResumeAgentSession()
+      }
     }
     return true
   }

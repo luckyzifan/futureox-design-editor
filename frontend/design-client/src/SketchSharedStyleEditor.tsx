@@ -1,24 +1,59 @@
 import { ChevronDown, ChevronUp, Minus, Plus, AlignCenter, AlignLeft, AlignRight, AlignJustify } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { SketchCornerControls } from './SketchCornerControls'
+import { cloneValue } from './draft'
 import { applySharedCorners, captureSharedCorners, defaultSharedCorners } from './sketch-shared-corners'
+import { defaultSketchFade, readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
+import { createGlassEffect } from './GlassEffectPanel'
 import { ColorInput } from './ColorInput'
 import { DraftInput } from './DraftInput'
 import type { Editor } from './engine'
-import { effect, node, paint, stroke, type DesignDocument, type Effect, type Paint, type Stroke } from './model'
+import { effect, node, paint, stroke, type DesignDocument, type Effect, type Paint, type SketchFade, type Stroke } from './model'
 import { changedColor, colorFields } from './sketch-assets'
 import { type LayerStyle } from './sketch-layer-style'
 import { editAssetStyles, sourceFace, type Typography } from './sketch-shared-style'
 import './sketch-shared-style.css'
 
 type Part = Paint | Stroke | Effect
+type EditableEffectKind = 'shadow' | 'inner-shadow' | 'gaussian-blur' | 'motion-blur' | 'zoom-blur' | 'background-blur' | 'glass'
+
+function radToDeg(radians: number): number {
+  const degrees = (radians * 180) / Math.PI
+  const rounded = Math.round(degrees * 100) / 100
+  return Object.is(rounded, -0) ? 0 : Math.max(-180, Math.min(180, rounded))
+}
+
+function degToRad(degrees: number): number {
+  return (Math.max(-180, Math.min(180, degrees)) * Math.PI) / 180
+}
+
+function makeSharedEffect(kind: EditableEffectKind, id?: string, visible = true): Effect {
+  const created = kind === 'glass' ? createGlassEffect('sketch') : effect(kind)
+  if (id) created.id = id
+  created.visible = visible
+  if (kind === 'gaussian-blur' || kind === 'motion-blur' || kind === 'background-blur') created.radius = 10
+  if (kind === 'background-blur') created.sketchBackdrop = true
+  if (kind === 'motion-blur') created.motionAngle = 0
+  if (kind === 'zoom-blur') {
+    created.radius = 0
+    created.zoomBlur = { amount: 10, center: [0.5, 0.5] }
+  }
+  return created
+}
+
+function replaceSharedEffectKind(current: Effect, nextKind: EditableEffectKind) {
+  const fresh = makeSharedEffect(nextKind, current.id, current.visible)
+  for (const key of Object.keys(current)) delete (current as Record<string, unknown>)[key]
+  Object.assign(current, fresh)
+}
+
 export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
   doc: DesignDocument; id: string; editor?: Editor; en: boolean; disabled: boolean
 }) {
   const t = (zh: string, english: string) => en ? english : zh
   const style = doc.designSystem!.styles[id]
-  const update = (patch: (s: LayerStyle) => void) => {
-    if (editor && !disabled) editAssetStyles(editor, doc, [id], patch)
+  const update = (patch: (s: LayerStyle, draft: DesignDocument) => void) => {
+    if (editor && !disabled) editAssetStyles(editor, doc, [id], (s, draft) => patch(s, draft))
   }
   const field = (name: string, value: number, min: number, max: number, write: (value: number) => void, percent = false) =>
     <label><span>{name}</span><DraftInput aria-label={name} editor={editor} inputMode="decimal"
@@ -89,6 +124,14 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
   const rawCorners = (doc.designSystem?.sketchContainers?.sharedStyleFidelity as
     Record<string, { nativeCornerSettings?: { corners?: unknown } }> | undefined)?.[id]?.nativeCornerSettings
   const retained = !style.sketchCorners && rawCorners?.corners !== undefined
+  const sharedFade = style.kind === 'paint' ? readSharedStyleFade(doc, id) : undefined
+  const updateFade = (fn: (fade: SketchFade | undefined) => SketchFade | undefined) => {
+    update((_s, draft) => {
+      const current = readSharedStyleFade(draft, id)
+      const next = fn(current ? cloneValue(current) : undefined)
+      writeSharedStyleFade(draft, id, next)
+    })
+  }
   const action = (icon: ReactNode, title: string, use: () => void, inactive = false) =>
     <button aria-label={title} title={title} type="button" disabled={inactive} onClick={use}>{icon}</button>
   const stack = <T extends Part,>(name: string, get: (s: LayerStyle) => T[], add: () => T,
@@ -155,26 +198,135 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
           <option value="outside">{t('外部', 'Outside')}</option>
         </select>
       </>)}
+      <section aria-label={t('淡化', 'Fade')} data-shared-style-section="fade">
+        <header>
+          <strong>{t('淡化', 'Fade')}</strong>
+          {sharedFade
+            ? action(<Minus size={14}/>, t('移除淡化', 'Remove Fade'), () => updateFade(() => undefined))
+            : action(<Plus size={14}/>, t('添加淡化', 'Add Fade'), () => updateFade(() => defaultSketchFade()))}
+        </header>
+        {sharedFade && (
+          <div className="asset-style-part">
+            <header>
+              <label>
+                <input
+                  type="checkbox"
+                  aria-label={t('启用淡化', 'Enable Fade')}
+                  checked={sharedFade.enabled}
+                  onChange={e => {
+                    const enabled = e.target.checked
+                    updateFade(f => f ? { ...f, enabled } : undefined)
+                  }}
+                />
+                {t('启用淡化', 'Enable Fade')}
+              </label>
+            </header>
+            <select
+              aria-label={t('淡化类型', 'Fade type')}
+              value={sharedFade.radial ? 'radial' : 'linear'}
+              onChange={e => {
+                const radial = e.target.value === 'radial'
+                updateFade(f => f ? {
+                  ...f,
+                  radial,
+                  from: [radial ? 0.5 : 0.5, radial ? 0.5 : 0],
+                  to: [radial ? 1 : 0.5, radial ? 0.5 : 1],
+                  ellipse: radial ? 1 : 0,
+                } : undefined)
+              }}
+            >
+              <option value="linear">{t('线性', 'Linear')}</option>
+              <option value="radial">{t('径向', 'Radial')}</option>
+            </select>
+            {sharedFade.stops.map((stop, idx) => (
+              <div key={idx} className="asset-style-pair">
+                {field(t(`色标 ${idx + 1} 不透明度`, `Stop ${idx + 1} opacity`), stop.alpha * 100, 0, 100,
+                  value => updateFade(f => { if (f?.stops[idx]) f.stops[idx].alpha = value / 100; return f }), true)}
+                {field(t(`色标 ${idx + 1} 位置`, `Stop ${idx + 1} position`), stop.position * 100,
+                  (sharedFade.stops[idx - 1]?.position ?? 0) * 100,
+                  (sharedFade.stops[idx + 1]?.position ?? 1) * 100,
+                  value => updateFade(f => { if (f?.stops[idx]) f.stops[idx].position = value / 100; return f }), true)}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </>}
     {stack(t('效果', 'Effect'), s => s.kind === 'effect' ? s.value as Effect[] : s.effects ?? [],
       () => effect('shadow'), (item, set) => {
-        const kinds = { shadow: t('阴影', 'Shadow'), 'inner-shadow': t('内阴影', 'Inner shadow'),
-          'gaussian-blur': t('图层模糊', 'Layer blur'), 'background-blur': t('背景模糊', 'Background blur') }
+        const kinds: Record<EditableEffectKind, string> = {
+          shadow: t('阴影', 'Shadow'),
+          'inner-shadow': t('内阴影', 'Inner shadow'),
+          'gaussian-blur': t('图层模糊', 'Layer blur'),
+          'motion-blur': t('动感模糊', 'Motion blur'),
+          'zoom-blur': t('缩放模糊', 'Zoom blur'),
+          'background-blur': t('背景模糊', 'Background blur'),
+          glass: t('玻璃', 'Glass'),
+        }
+        const normalizedKind = item.kind === 'blur' ? 'gaussian-blur' : item.kind
         const shadow = item.kind === 'shadow' || item.kind === 'inner-shadow'
+        const motion = item.kind === 'motion-blur'
+        const zoom = item.kind === 'zoom-blur'
+        const glass = item.kind === 'glass'
         return <>
-          <select value={item.kind} aria-label={t('效果类型', 'Effect type')} onChange={e => {
-            const kind = e.target.value as Effect['kind']
-            set(current => Object.assign(current, effect(kind), { id: current.id, visible: current.visible }))
-          }} disabled={!(item.kind in kinds)}>
-            {!(item.kind in kinds) && <option value={item.kind}>{item.kind}</option>}
+          <select value={normalizedKind} aria-label={t('效果类型', 'Effect type')} onChange={e => {
+            const kind = e.target.value as EditableEffectKind
+            set(current => replaceSharedEffectKind(current, kind))
+          }} disabled={!(normalizedKind in kinds)}>
+            {!(normalizedKind in kinds) && <option value={item.kind}>{item.kind}</option>}
             {Object.entries(kinds).map(([v, name]) => <option key={v} value={v}>{name}</option>)}
           </select>
           {shadow && color(t('阴影颜色', 'Shadow color'), item.color, v => set(e => { e.color = v }))}
           <div className="asset-style-pair">
             {shadow && (['x','y'] as const).map(k => <div key={k}>{field(k.toUpperCase(), item[k], -10000, 10000, v => set(e => { e[k] = v }))}</div>)}
-            {(shadow || item.kind.endsWith('blur')) && field(t('半径', 'Radius'), item.radius, 0, 1000, v => set(e => { e.radius = v }))}
+            {(shadow || item.kind === 'blur' || item.kind === 'gaussian-blur' || item.kind === 'background-blur' || motion) &&
+              field(t('半径', 'Radius'), item.radius, 0, 1000, v => set(e => { e.radius = v }))}
             {shadow && field(t('扩展', 'Spread'), item.spread, -10000, 10000, v => set(e => { e.spread = v }))}
+            {motion && field(t('角度', 'Angle'), radToDeg(item.motionAngle ?? 0), -180, 180, v => set(e => { e.motionAngle = degToRad(v) }))}
+            {zoom && <>
+              {field(t('半径', 'Radius'), item.zoomBlur?.amount ?? 10, 0, 1000, v => set(e => {
+                e.zoomBlur = { amount: v, center: e.zoomBlur?.center ?? [0.5, 0.5] }
+              }))}
+              {field(t('原点 X', 'Origin X'), (item.zoomBlur?.center[0] ?? 0.5) * 100, -1000, 1000, v => set(e => {
+                const center: [number, number] = [...(e.zoomBlur?.center ?? [0.5, 0.5])] as [number, number]
+                center[0] = v / 100
+                e.zoomBlur = { amount: e.zoomBlur?.amount ?? 10, center }
+              }), true)}
+              {field(t('原点 Y', 'Origin Y'), (item.zoomBlur?.center[1] ?? 0.5) * 100, -1000, 1000, v => set(e => {
+                const center: [number, number] = [...(e.zoomBlur?.center ?? [0.5, 0.5])] as [number, number]
+                center[1] = v / 100
+                e.zoomBlur = { amount: e.zoomBlur?.amount ?? 10, center }
+              }), true)}
+            </>}
+            {glass && <>
+              {field(t('模糊', 'Blur'), item.radius, 0, 1000, v => set(e => { e.radius = v }))}
+              {field(t('折射', 'Refraction'), (item.glass?.refraction ?? 0.5) * 100, 0, 100, v => set(e => {
+                e.glass = { ...(e.glass ?? createGlassEffect('sketch').glass!), refraction: v / 100 }
+              }), true)}
+              {field(t('深度', 'Depth'), item.glass?.depth ?? 8, 0, 1000, v => set(e => {
+                e.glass = { ...(e.glass ?? createGlassEffect('sketch').glass!), depth: v }
+              }))}
+              {field(t('色差', 'Dispersion'), (item.glass?.dispersion ?? 0) * 100, 0, 100, v => set(e => {
+                e.glass = { ...(e.glass ?? createGlassEffect('sketch').glass!), dispersion: v / 100 }
+              }), true)}
+            </>}
           </div>
+          {glass && (
+            <label>
+              <input
+                type="checkbox"
+                aria-label={t('镜面高光', 'Specular highlights')}
+                checked={(item.glass?.lightIntensity ?? 0) !== 0}
+                onChange={e => {
+                  const on = e.target.checked
+                  set(fx => {
+                    fx.glass = { ...(fx.glass ?? createGlassEffect('sketch').glass!), lightIntensity: on ? 0.5 : 0 }
+                  })
+                }}
+              />
+              {t('镜面高光', 'Specular highlights')}
+            </label>
+          )}
           {shadow && opacity(item.opacity, v => set(e => { e.opacity = v }))}
         </>
       })}

@@ -55,6 +55,7 @@ import { sketchNumericAnchor } from './sketch-numeric-anchor'
 import { LayoutPanel } from './LayoutPanel'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { MultiSelectionInspector } from './MultiSelectionInspector'
+import { hasClosedVectorPath, readVectorFillRule, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
 import { dispatchEditorCommand } from './editor-commands'
 import { desktopBridge } from './desktop'
 import { shortcutLabel, shortcutPlatform } from './shortcut-profiles'
@@ -955,6 +956,23 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             </StylePropertyRow>
           ))}
           {!n.fills.length && uiMode !== 'figma' && <p className="muted">{tr("无填充")}</p>}
+          {hasClosedVectorPath(n) && (
+            <label className="labeled-select" data-testid="vector-fill-rule">
+              {locale === 'en' ? 'Fill Rule' : '填充规则'}
+              <select
+                aria-label={locale === 'en' ? 'Fill Rule' : '填充规则'}
+                value={readVectorFillRule(n) ?? 'nonzero'}
+                disabled={layerLocked || s.busy || editor.interactionActive}
+                onChange={event => {
+                  const rule = event.currentTarget.value as VectorFillRule
+                  setSelectionFillRule(editor, rule)
+                }}
+              >
+                <option value="nonzero">{locale === 'en' ? 'Non-Zero' : '非零'}</option>
+                <option value="evenodd">{locale === 'en' ? 'Even-Odd' : '奇偶'}</option>
+              </select>
+            </label>
+          )}
         </section>}
         <section data-property-section="stroke">
           <h3>{tr(uiMode === 'sketch' ? '边框' : '描边')}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="strokes" />}{stackButton('strokes', () => update(node => {

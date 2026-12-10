@@ -5,7 +5,7 @@ import { sketchBooleanCommands, sketchBooleanCommandIds } from './sketch-boolean
 
 export type ShortcutProfile = 'figma-like' | 'sketch-like'
 export type ShortcutPlatform = 'mac' | 'windows' | 'linux'
-export type ShortcutAction = EditorCommand | 'opacity-digit' | 'toggle-lock' | 'toggle-visibility' | 'open-command-search' | 'open-quick-insert' | 'open-sketch-components' | 'open-layer-find' | 'toggle-layout-guides' | 'toggle-pixel-grid' | 'toggle-pixel-snapping' | 'select-parent' | 'open-shortcut-reference' | 'keyboard-box-select' | 'decrease-font-size' | 'increase-font-size' | 'decrease-font-weight' | 'increase-font-weight' | 'decrease-letter-spacing' | 'increase-letter-spacing' | 'decrease-line-height' | 'increase-line-height' | 'toggle-text-underline' | 'text-bullet-list' | 'text-numbered-list'
+export type ShortcutAction = EditorCommand | 'opacity-digit' | 'toggle-lock' | 'toggle-visibility' | 'open-command-search' | 'open-quick-insert' | 'open-sketch-components' | 'open-layer-find' | 'toggle-layout-guides' | 'toggle-pixel-grid' | 'toggle-pixel-snapping' | 'select-parent' | 'open-shortcut-reference' | 'keyboard-box-select' | 'decrease-font-size' | 'increase-font-size' | 'decrease-font-weight' | 'increase-font-weight' | 'decrease-letter-spacing' | 'increase-letter-spacing' | 'decrease-line-height' | 'increase-line-height' | 'toggle-text-underline' | 'text-bullet-list' | 'text-numbered-list' | 'sketch-toggle-agents' | 'sketch-start-agent-session' | 'sketch-show-prototyping'
 export type ShortcutContext = { profile: ShortcutProfile; platform: ShortcutPlatform; desktop?: boolean; uiMode?: UiMode; keyboardLayout?: FigmaKeyboardLayout; figmaDraw?: boolean }
 export type ShortcutBinding = { command: ShortcutAction; combo: string; repeat?: boolean; preserveFrameContents?: true; physicalCode?: string }
 export type ShortcutKey = Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'repeat' | 'isComposing' | 'defaultPrevented'> & { keyCode?: number; getModifierState?: (key: string) => boolean }
@@ -139,6 +139,9 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
         { command: 'toggle-right-inspector', combo: 'Mod+Alt+2', physicalCode: 'Digit2' },
         { command: 'sketch-design-tab', combo: 'Mod+Shift+1', physicalCode: 'Digit1' },
         { command: 'sketch-prototype-tab', combo: 'Mod+Shift+2', physicalCode: 'Digit2' },
+        { command: 'sketch-toggle-agents', combo: platform === 'mac' ? 'Ctrl+J' : 'Ctrl+Alt+J', physicalCode: 'KeyJ' },
+        { command: 'sketch-start-agent-session', combo: 'Mod+J', physicalCode: 'KeyJ' },
+        { command: 'sketch-show-prototyping', combo: 'Alt+Mod+P', physicalCode: 'KeyP' },
       )
     }
     // Native Sketch is macOS-only. Windows and Linux keep the Sketch layout
@@ -418,7 +421,7 @@ export function recordSketchCommandBar(event: ShortcutKey): string | undefined {
     ...(event.shiftKey ? ['Shift'] : []), key].join('+')
   if (combo === 'Mod+K') return combo
   if (['Q','W','H','M','N','O','S','T'].includes(key) ||
-      ['Mod+P','Mod+Shift+J','Mod+Alt+F','Mod+Alt+Shift+F','Mod+Alt+R',
+      ['Mod+J','Mod+P','Mod+Alt+P','Mod+Shift+J','Mod+Alt+F','Mod+Alt+Shift+F','Mod+Alt+R',
        'Mod+Ctrl+G','Mod+Ctrl+L','Mod+Ctrl+F','Mod+Ctrl+C','Mod+Shift+C'].includes(combo)) return
   const bindings = shortcutBindings({ profile:'sketch-like', platform:'mac', desktop:true, uiMode:'sketch' })
   const physical = { metaKey:true, ctrlKey:event.ctrlKey, altKey:event.altKey, shiftKey:event.shiftKey,
