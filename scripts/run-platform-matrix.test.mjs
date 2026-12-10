@@ -2,8 +2,20 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { lstat } from 'node:fs/promises'
 import path from 'node:path'
-import { buildPlatformMatrix, SUPPORTED_PLATFORMS } from './run-platform-matrix.mjs'
+import { buildPlatformMatrix, MAX_MATRIX_CONCURRENCY, parseConcurrency, SUPPORTED_PLATFORMS } from './run-platform-matrix.mjs'
 import { createTestScratch } from './lib/test-scratch.mjs'
+
+test('parseConcurrency accepts auto and bounded integers and fails closed on invalid inputs', () => {
+  assert.equal(parseConcurrency(undefined, 1), 1)
+  assert.equal(parseConcurrency('1'), 1)
+  assert.equal(parseConcurrency('4'), 4)
+  assert.equal(parseConcurrency(String(MAX_MATRIX_CONCURRENCY)), MAX_MATRIX_CONCURRENCY)
+  const autoVal = parseConcurrency('auto')
+  assert.ok(Number.isInteger(autoVal) && autoVal >= 1 && autoVal <= 4)
+  for (const bad of ['0', '-1', '99', '1.5', '02', '', 'fast']) {
+    assert.throws(() => parseConcurrency(bad), TypeError)
+  }
+})
 
 test('every test file referenced across all platform matrices exists on disk', async () => {
   for (const platform of SUPPORTED_PLATFORMS) {

@@ -2,11 +2,13 @@
 // Platform-partitioned test & verification matrix runner (#2323).
 // Enforces strict OS isolation (Windows runs only Windows + shared suites;
 // macOS runs only macOS + shared suites; Linux runs only Linux + shared suites),
-// tracks explicit backend scope (cpu / webgpu / native), captures structured
-// timings, and guarantees post-test scratch & process-tree auto-cleanup.
+// tracks explicit backend scope (cpu / webgpu / native), supports bounded
+// concurrent execution (`--concurrency=N`) with per-suite isolated scratch dirs,
+// tracks every active child for signal teardown, and verifies zero leaked scratch dirs.
 
 import { spawn } from 'node:child_process'
-import { lstat, mkdir, readdir, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, writeFile } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createTestScratch, detachedTestProcess, stopTestTree } from './lib/test-scratch.mjs'
@@ -14,6 +16,20 @@ import { createTestScratch, detachedTestProcess, stopTestTree } from './lib/test
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const SUPPORTED_PLATFORMS = Object.freeze(['darwin', 'win32', 'linux'])
 export const SUPPORTED_BACKENDS = Object.freeze(['cpu', 'webgpu', 'native'])
+export const MAX_MATRIX_CONCURRENCY = 8
+
+export function parseConcurrency(raw, defaultValue = 1) {
+  if (raw === undefined) return defaultValue
+  if (raw === 'auto') return Math.max(1, Math.min(4, Math.floor((os.cpus().length || 2) / 2)))
+  if (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw)) {
+    throw new TypeError(`Invalid --concurrency value: ${raw}. Expected auto or integer 1..${MAX_MATRIX_CONCURRENCY}`)
+  }
+  const value = Number(raw)
+  if (!Number.isSafeInteger(value) || value < 1 || value > MAX_MATRIX_CONCURRENCY) {
+    throw new TypeError(`Invalid --concurrency value: ${raw}. Expected auto or integer 1..${MAX_MATRIX_CONCURRENCY}`)
+  }
+  return value
+}
 
 /** Build the platform- and backend-partitioned suite list.
  * Platform-exclusive suites NEVER enter another platform's plan. */
@@ -37,7 +53,6 @@ export function buildPlatformMatrix({
 
   /** @type {Array<{ id: string, scope: 'shared' | 'darwin' | 'win32' | 'linux', backend: 'shared' | 'cpu' | 'webgpu' | 'native', command: string, args: string[], cwd: string, timeoutMs: number }>} */
   const suites = [
-    // Shared cross-platform contracts & verification
     {
       id: 'repo-contracts',
       scope: 'shared',
@@ -52,7 +67,14 @@ export function buildPlatformMatrix({
       scope: 'shared',
       backend: 'shared',
       command: nodeCmd,
-      args: ['--test', 'scripts/repo-contracts.test.mjs', 'scripts/test-entrypoints.test.mjs', 'scripts/run-platform-matrix.test.mjs'],
+      args: [
+        '--test',
+        'scripts/repo-contracts.test.mjs',
+        'scripts/test-entrypoints.test.mjs',
+        'scripts/run-platform-matrix.test.mjs',
+        'scripts/capture-perf-report.test.mjs',
+        'scripts/run-acceptance.test.mjs',
+      ],
       cwd: REPO_ROOT,
       timeoutMs: 90_000,
     },
@@ -84,6 +106,8 @@ export function buildPlatformMatrix({
         'test/gpu-working-budget.test.mjs',
         'test/memory-cleanup.test.mjs',
         'test/async-error-hardening.test.mjs',
+        'test/concurrency-races.test.mjs',
+        'test/boundary-security-hosts.test.mjs',
         'test/preload.test.mjs',
         'test/visual-omission.test.mjs',
       ],
@@ -91,7 +115,7 @@ export function buildPlatformMatrix({
       timeoutMs: 120_000,
     },
     {
-      id: 'client-hierarchy-formats-and-errors',
+      id: 'client-hierarchy-formats-concurrency-and-boundaries',
       scope: 'shared',
       backend: 'cpu',
       command: bunCmd,
@@ -100,13 +124,16 @@ export function buildPlatformMatrix({
         'src/hierarchy-conversions-comprehensive.test.ts',
         'src/file-formats-comprehensive.test.ts',
         'src/error-boundary-and-cross-page-paste.test.tsx',
+        'src/concurrency-editor-and-save.test.ts',
+        'src/boundary-guards-comprehensive.test.ts',
+        'src/canvas-human-operations.test.tsx',
+        'src/spatial-index-perf.test.ts',
       ],
       cwd: REPO_ROOT,
       timeoutMs: 180_000,
     },
   ]
 
-  // Backend-partitioned suites
   if (backendSet.has('webgpu')) {
     suites.push({
       id: 'backend-webgpu-overlay-and-budgets',
@@ -236,7 +263,9 @@ export function buildPlatformMatrix({
   }
 }
 
-async function runSuite(suite, scratch) {
+async function runSuiteIsolated(suite, activeChildren, activeScratches) {
+  const scratch = await createTestScratch('futureox-suite-')
+  activeScratches.add(scratch)
   const startedAt = performance.now()
   let child
   let timedOut = false
@@ -252,6 +281,7 @@ async function runSuite(suite, scratch) {
       detached: detachedTestProcess,
       windowsHide: true,
     })
+    activeChildren.add(child)
     const exitCode = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         timedOut = true
@@ -271,12 +301,32 @@ async function runSuite(suite, scratch) {
       exitCode,
       timedOut,
       durationMs: Math.round(performance.now() - startedAt),
+      scratchRoot: scratch.root,
     }
   } finally {
-    if (child && child.exitCode === null && child.signalCode === null) {
-      await stopTestTree(child).catch(() => {})
+    if (child) {
+      if (child.exitCode === null && child.signalCode === null) {
+        await stopTestTree(child).catch(() => {})
+      }
+      activeChildren.delete(child)
     }
+    await scratch.remove().catch(() => {})
+    activeScratches.delete(scratch)
   }
+}
+
+async function runWithConcurrency(items, concurrency, worker) {
+  const results = new Array(items.length)
+  let nextIndex = 0
+  const lanes = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (true) {
+      const idx = nextIndex++
+      if (idx >= items.length) return
+      results[idx] = await worker(items[idx], idx)
+    }
+  })
+  await Promise.all(lanes)
+  return results
 }
 
 async function main() {
@@ -291,6 +341,7 @@ async function main() {
   const targetPlatform = flag('platform') || process.platform
   const backendsRaw = flag('backends')
   const backends = backendsRaw ? backendsRaw.split(',').filter(Boolean) : [...SUPPORTED_BACKENDS]
+  const concurrency = parseConcurrency(flag('concurrency'), 1)
   const reportPath = flag('report')
 
   if (!dryRun && targetPlatform !== process.platform) {
@@ -299,46 +350,56 @@ async function main() {
 
   const plan = buildPlatformMatrix({ platform: targetPlatform, backends, includeCargo })
   if (dryRun) {
-    console.log(JSON.stringify(plan, null, 2))
+    console.log(JSON.stringify({ ...plan, concurrency }, null, 2))
     return
   }
 
-  const scratch = await createTestScratch('futureox-matrix-')
-  let activeChild = null
+  const activeChildren = new Set()
+  const activeScratches = new Set()
   const onSignal = async () => {
-    if (activeChild) await stopTestTree(activeChild).catch(() => {})
-    await scratch.remove().catch(() => {})
+    await Promise.allSettled([...activeChildren].map(child => stopTestTree(child)))
+    await Promise.allSettled([...activeScratches].map(scratch => scratch.remove()))
     process.exit(130)
   }
   process.once('SIGINT', onSignal)
   process.once('SIGTERM', onSignal)
 
-  const results = []
   const startedAt = performance.now()
+  let rawResults
   try {
-    for (const suite of plan.suites) {
+    rawResults = await runWithConcurrency(plan.suites, concurrency, async (suite) => {
       console.log(`\n[matrix:${plan.platform}/${suite.backend}] Running ${suite.id}...`)
-      const res = await runSuite(suite, scratch)
-      results.push(res)
+      const res = await runSuiteIsolated(suite, activeChildren, activeScratches)
       if (!res.ok) {
         console.error(`[matrix:${plan.platform}] FAILED ${suite.id} (exit=${res.exitCode}, timedOut=${res.timedOut})`)
       }
-    }
+      return res
+    })
   } finally {
     process.removeListener('SIGINT', onSignal)
     process.removeListener('SIGTERM', onSignal)
-    await scratch.remove()
+    await Promise.allSettled([...activeChildren].map(child => stopTestTree(child)))
+    await Promise.allSettled([...activeScratches].map(scratch => scratch.remove()))
   }
 
-  const scratchStillExists = await lstat(scratch.root).then(() => true, () => false)
+  let leakedScratches = 0
+  const results = []
+  for (const row of rawResults) {
+    const exists = await lstat(row.scratchRoot).then(() => true, () => false)
+    if (exists) leakedScratches++
+    const { scratchRoot: _omitted, ...publicRow } = row
+    results.push({ ...publicRow, cleanupVerified: !exists })
+  }
+
   const report = {
     platform: plan.platform,
     arch: process.arch,
     backends: plan.backends,
+    concurrency,
     verificationScope: plan.verificationScope,
     totalDurationMs: Math.round(performance.now() - startedAt),
-    passed: results.every(r => r.ok) && !scratchStillExists,
-    cleanupVerified: !scratchStillExists,
+    passed: results.every(r => r.ok) && leakedScratches === 0,
+    cleanupVerified: leakedScratches === 0,
     results,
   }
   if (reportPath) {
