@@ -78,8 +78,13 @@ async function fixture(document = blank('MCP live document'), scope: 'read' | 'w
 }
 
 const evidence: Json[] = []
-const evidenceDir = join(process.env.FUTUREOX_TEST_RESULTS_DIR || 'test-results', 'input-schemas')
-async function capture(label: string, value: any) { evidence.push({label,value}); await mkdir(evidenceDir,{recursive:true}); await writeFile(join(evidenceDir, 'results.json'), JSON.stringify(evidence,null,2)) }
+const evidenceDir = process.env.FUTUREOX_TEST_RESULTS_DIR ? join(process.env.FUTUREOX_TEST_RESULTS_DIR, 'input-schemas') : ''
+async function capture(label: string, value: any) {
+  evidence.push({ label, value })
+  if (!evidenceDir) return
+  await mkdir(evidenceDir, { recursive: true })
+  await writeFile(join(evidenceDir, 'results.json'), JSON.stringify(evidence, null, 2))
+}
 describe('Typed native node inputs over real MCP JSON-RPC', () => {
  it('publishes every native patch field and shares the create/update descriptor', async () => {
   const f = await fixture()

@@ -5,7 +5,7 @@ import { chromium } from '@playwright/test'
 import { createServer } from 'vite'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -296,4 +296,8 @@ try {
 } catch (error) {
   await writeFile(path.join(output, 'failure.json'), JSON.stringify({ status: 'harness-failed', error: String(error), snapshot }, null, 2))
   throw error
-} finally { await browser?.close(); await server.close() }
+} finally {
+  await browser?.close()
+  await server.close()
+  await rm(snapshotRoot, { recursive: true, force: true }).catch(() => {})
+}

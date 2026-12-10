@@ -242,4 +242,4 @@ jobs:
           rm -f "$RUNNER_TEMP/futureox-sketch-font-outlines"
       - name: Run macOS-specific desktop host unit suites
         working-directory: frontend/design-desktop
-        run: node --test test/build-inputs.test.mjs test/build-runner.test.mjs test/main.test.mjs test/preload.test.mjs test/resident-document-codec.test.mjs test/window-state.test.mjs test/settings-shortcut.test.mjs test/sketch-menus.test.mjs
+        run: node --test test/build-inputs.test.mjs test/build-runner.test.mjs test/main.test.mjs test/preload.test.mjs test/resident-document-codec.test.mjs test/window-state.test.mjs test/settings-entry.test.mjs test/sketch-menubar-1264.test.mjs test/figma-menubar-1527.test.mjs test/app-identity.test.mjs test/memory-cleanup.test.mjs test/async-error-hardening.test.mjs
