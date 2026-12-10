@@ -185,6 +185,7 @@ import {
 import { reclaimAllKernelMemory, RETAINED_DOCUMENT_RELEASE_MS } from './kernel/client'
 import { initializePicking, releaseResidentComponentBase } from './kernel/picking'
 import { warmImportCanvas } from './kernel/import-canvas-warmup'
+import { releaseRetainedHomeMemory, scheduleRetainedRelease } from './retained-release'
 import { importPreparationRuntime, isPreparedDocument, prepareDesignInWorker, prepareDocument, type PreparedDocument } from './prepared-document'
 import { Canvas } from './Canvas'
 import { ErrorBoundary } from './ErrorBoundary'
@@ -1077,12 +1078,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     !desktopStatus.busy && !desktopStatus.transitioning && (!openingActivity || openingActivity.phase === 'ready')
   useEffect(() => {
     if (!homeRenderIdle) return
-    const timer = window.setTimeout(() => {
-      if (desktopSession?.status.busy || desktopSession?.status.transitioning) return
-      desktopSession?.releaseRetainedDocumentMemory()
-      releaseResidentComponentBase()
-    }, RETAINED_DOCUMENT_RELEASE_MS)
-    return () => window.clearTimeout(timer)
+    return scheduleRetainedRelease(releaseRetainedHomeMemory(desktopSession, releaseResidentComponentBase),
+      { delayMs: RETAINED_DOCUMENT_RELEASE_MS, setTimer: window.setTimeout, clearTimer: window.clearTimeout })
   }, [homeRenderIdle, desktopSession, s.doc.id])
   const switchGate = useRef<object | null>(null)
   const panelHost = useRef<HTMLDivElement>(null)
