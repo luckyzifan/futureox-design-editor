@@ -153,7 +153,7 @@ test('locale refreshes existing validation/status text without replacing pending
 test.each([false, true])('English settings retains accurate platform saving scope, diagnostics mount and busy guard, desktop=%s', async desktop => {
   await act(async () => root.render(<Harness desktop={desktop} />)); await click('画布辅助'); await change(language(), 'en'); await click('Saving and scope')
   expect(dialog().textContent).toContain(desktop ? interfaceText.en.savingDesktop : interfaceText.en.savingWeb)
-  await click('Nomi companion'); expect(dialog().textContent).toContain(desktop ? interfaceText.en.companionUnavailable : interfaceText.en.companionDesktopOnly)
+  expect([...dialog().querySelectorAll('[role="tab"]')].some(el => el.textContent?.includes('Nomi'))).toBe(false)
   await click('Error logs'); expect(button('Error logs').getAttribute('aria-selected')).toBe('true')
   await act(async () => root.render(<SettingsDialog editor={editor} busy onClose={() => { throw Error('must stay open') }} />))
   const close = dialog().querySelector<HTMLButtonElement>('[aria-label="Close settings"]')!

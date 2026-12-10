@@ -142,6 +142,14 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   })
   const update = (fn: Parameters<Editor['updateProperties']>[1], label = '修改属性') => editor.updateProperties(ids, fn, label)
   const [glassToOpen, setGlassToOpen] = useState<string | null>(null)
+  const selectionKey = ids.join(',')
+  useEffect(() => {
+    setContext(null)
+    setPresetFrameId(null)
+    setBlurToOpen(null)
+    setSpatialOpen(null)
+    setGlassToOpen(null)
+  }, [selectionKey])
   if (sketchStyles && s.tool === 'frame') return <SketchFrameTemplates editor={editor}/>
   if (sketchStyles && s.tool === 'graphic') return <GraphicTemplatePanel editor={editor} />
   if (s.tool === 'scale') return <ScaleInspector key={`${editor.sessionGeneration}:${s.page}:${s.selection.join(',')}`} editor={editor} />

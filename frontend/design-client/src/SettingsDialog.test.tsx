@@ -204,31 +204,16 @@ test('unmount with disconnected trigger restores canvas and releases every backg
 })
 
 
-test('desktop companion has its own tab, no model toggle before verification, and no old fallback', async () => {
-  desktopPet.configure('off')
-  await act(async () => root.render(<Harness desktop />))
-  await tab('Nomi 伙伴')
-  expect(dialog().querySelector('select[id$="-pet"]')).toBeNull()
-  expect(dialog().textContent).toContain('不会回退使用旧版素材')
-  expect(dialog().textContent).toContain('目前不可启用')
-  expect(dialog().textContent).not.toContain('请先关闭再开启')
-})
-
-test('old enabled preference can be turned off without enabling unverified replacement', async () => {
+test('retired companion placeholder tab is no longer shown in settings while restore defaults clears legacy pet preference', async () => {
   const configure = vi.fn().mockResolvedValue({ mode: 'off', phase: 'off', revision: 1000 })
   Object.defineProperty(window, 'coreDesktop', { configurable: true, value: { version: 1, petConfigure: configure } })
-  await act(async () => { desktopPet.configure('active'); root.render(<Harness desktop />) })
-  await tab('Nomi 伙伴')
-  await act(async () => button('关闭已保存的伙伴偏好').click())
+  desktopPet.configure('active')
+  await act(async () => root.render(<Harness desktop />))
+  expect([...dialog().querySelectorAll('[role="tab"]')].some(el => el.textContent?.includes('Nomi'))).toBe(false)
+  await act(async () => button('恢复偏好默认值').click())
   expect(desktopPet.snapshot()).toBe('off')
   expect(localStorage.getItem('core-desktop-pet-mode')).toBe('off')
   expect(configure.mock.calls).toEqual([['active'], ['off']])
-})
-
-test('web companion tab does not offer a desktop model toggle', async () => {
-  await act(async () => root.render(<Harness />)); await tab('Nomi 伙伴')
-  expect(dialog().textContent).toContain('Nomi 伙伴仅适用于桌面应用')
-  expect(dialog().querySelector('select[id$="-pet"]')).toBeNull()
 })
 
 

@@ -632,6 +632,7 @@ pub fn compile_preview(session: &Session, request: &PreviewRequest) -> Result<Pr
         roots: vec![],
         nodes: BTreeMap::new(),
         vertices: vec![],
+        cached_plan: std::sync::OnceLock::new(),
     };
     if boolean(page.root().fields(), "isVisible", true)? {
         let mut commands = 0;

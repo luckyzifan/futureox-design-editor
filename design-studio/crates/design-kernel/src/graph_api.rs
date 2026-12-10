@@ -22,6 +22,7 @@ pub enum Error {
     UnknownHandle(u32),
     UnknownFacet(String),
     Protocol(String),
+    ReadOnly,
 }
 
 impl std::fmt::Display for Error {
@@ -33,6 +34,7 @@ impl std::fmt::Display for Error {
             Error::UnknownHandle(raw) => write!(f, "stale or unknown handle {raw}"),
             Error::UnknownFacet(kind) => write!(f, "unknown facet `{kind}`"),
             Error::Protocol(e) => write!(f, "protocol error: {e}"),
+            Error::ReadOnly => write!(f, "document is read-only; write requires writeInReadonly scope"),
         }
     }
 }
@@ -75,6 +77,7 @@ pub struct GraphApi {
     redo: Vec<GraphSnapshot>,
     revision: u64,
     scope_strict: bool,
+    read_only: bool,
     /// Ambient edit-scope session (openEditScope/closeEditScope analogue).
     /// Commits while a scope is open attach the innermost scope.
     scope_stack: Vec<(EditScope, u32)>,
@@ -98,6 +101,7 @@ impl GraphApi {
             redo: Vec::new(),
             revision: 1,
             scope_strict: false,
+            read_only: false,
             scope_stack: Vec::new(),
             next_scope_token: 1,
             last_scope: None,
@@ -154,16 +158,30 @@ impl GraphApi {
     // -- edit scopes ----------------------------------------------------------
 
     fn scope_for_commit(&self, explicit: Option<EditScope>) -> Result<EditScope, Error> {
-        if let Some(scope) = explicit {
-            return Ok(scope);
-        }
-        if let Some((scope, _)) = self.scope_stack.last() {
-            return Ok(*scope);
-        }
-        if self.scope_strict {
+        let scope = if let Some(scope) = explicit {
+            scope
+        } else if let Some((scope, _)) = self.scope_stack.last() {
+            *scope
+        } else if self.scope_strict {
             return Err(Error::Protocol(NO_EDIT_SCOPE_ACTIVE.into()));
+        } else {
+            EditScope::default()
+        };
+        if self.read_only && !scope.write_in_readonly {
+            return Err(Error::ReadOnly);
         }
-        Ok(EditScope::default())
+        Ok(scope)
+    }
+
+    /// Enable or disable host-owned document read-only mode. When active,
+    /// commits fail closed with `Error::ReadOnly` unless the active or explicit
+    /// `EditScope` carries `write_in_readonly: true`.
+    pub fn set_read_only(&mut self, read_only: bool) {
+        self.read_only = read_only;
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     /// When true, every commit must declare a scope (explicit parameter or an
@@ -1246,8 +1264,8 @@ mod tests {
         )
         .unwrap();
         let scope = api.last_commit_scope().unwrap();
-        // write_in_readonly is recorded as an explicit authorization but has
-        // no readonly mode to bypass yet (reserved channel).
+        // write_in_readonly is recorded as an explicit authorization and
+        // enforced whenever host-owned read-only mode is active.
         assert!(scope.write_in_readonly && scope.ignore_undo_redo);
         assert_eq!(scope.source, EditSource::Ai);
         assert_eq!(
@@ -1255,6 +1273,30 @@ mod tests {
             0,
             "ignored typed batch left the (already undone) history intact"
         );
+    }
+
+    #[test]
+    fn read_only_mode_fails_closed_unless_write_in_readonly_is_authorized() {
+        let mut api = GraphApi::new(&document_json()).unwrap();
+        assert!(!api.is_read_only());
+        api.set_read_only(true);
+        assert!(api.is_read_only());
+
+        let before_rev = api.revision();
+        let blocked = api.apply_ops_json(r#"[{"type":"setName","id":"f1","name":"blocked"}]"#);
+        assert!(matches!(blocked, Err(Error::ReadOnly)), "expected Err(Error::ReadOnly), got {blocked:?}");
+        assert_eq!(api.revision(), before_rev);
+        assert!(!api.document_json().contains("blocked"));
+
+        let allowed = api.apply_ops_json(
+            r#"{"ops":[{"type":"setName","id":"f1","name":"authorized"}],"source":"system","writeInReadonly":true}"#,
+        );
+        assert!(allowed.is_ok(), "writeInReadonly scope must be allowed: {allowed:?}");
+        assert!(api.document_json().contains("authorized"));
+        assert!(api.last_commit_scope().unwrap().write_in_readonly);
+
+        api.set_read_only(false);
+        assert!(api.apply_ops_json(r#"[{"type":"setName","id":"f1","name":"normal"}]"#).is_ok());
     }
     #[test]
     fn replacement_reuses_unchanged_nodes_and_preserves_metadata() {
