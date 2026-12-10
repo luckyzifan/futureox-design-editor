@@ -1,0 +1,412 @@
+import { isRecord } from './framing.mjs'
+import { FIGMA_COMPATIBILITY_GAPS } from './figma-weave-tools.mjs'
+import { REMOTE_FIGMA_GAPS } from './figma-remote-tools.mjs'
+import { SIMPLE_NODE_ID, figmaGuidSchema, isMetadataNodeId, normalizeNodeId } from './figma-ids.mjs'
+
+/** Explicit compatibility surface for AI clients that already speak Figma MCP.
+ * These names are not added to the shared Design API registry. Every call is
+ * translated into that API. This module does not store a document, eval plugin
+ * code, or claim Figma account, library, or pixel parity. */
+export const FIGMA_MCP_INSTRUCTIONS = 'Futureox Design Figma-shaped MCP facade for the document whose desktop automation bridge is enabled. Tools call the existing Design API; this server applies document/session/revision fences itself. Loopback Streamable HTTP supports POST JSON-RPC, one GET text/event-stream per session, Mcp-Session-Id, MCP-Protocol-Version, and DELETE. The MCP endpoint and temporary asset URLs both require Authorization: Bearer; asset ids are unguessable and expire. fileKey selects the open document. get_metadata speaks connected node ids (1:2, instance ids such as I1:2, and three-part T ids such as T1:2;3:4;5:6), lists pages as Futureox canvas XML when nodeId is omitted or unknown, and has no cursor. It does not add a selection preamble or hasMotion. get_design_context returns React and Tailwind. get_screenshot returns a PNG URL (inline PNG only when enableBase64Response is true) and separates rendered size from natural size. get_variable_defs requires a node and returns the variables and styles used on it, including ones installed from a library. download_assets returns temporary URLs for up to 20 nodes in png, jpg, svg, or pdf, plus original uploaded images. use_figma runs JavaScript with the figma global on the editor Plugin API host. loadAllPagesAsync, setPluginData, and createImageAsync are unsupported. This process does not eval plugin source. upload_assets imports inline SVG or raster assets in one batch.apply because no upload-URL endpoint exists locally; a revision conflict commits none of that call. get_selection and open_document are Futureox extension tools, labeled [Futureox extension] and listed by default. Set FUTUREOX_FIGMA_STRICT_TOOLS=1 to omit those two from tools/list; calls stay available. Cancellation cannot undo a committed edit.'
+export const FIGMA_ASSET_LIMIT = 20
+export const FIGMA_EXTENSION_TOOLS = Object.freeze(['get_selection', 'open_document'])
+export const FUTUREOX_FIGMA_STRICT_TOOLS_ENV = 'FUTUREOX_FIGMA_STRICT_TOOLS'
+export const EXTENSION_TOOL_NAMES = new Set(FIGMA_EXTENSION_TOOLS)
+export const ASSET_BATCH_BYTES = 32 * 1024 * 1024
+export const ASSET_MIN_SCALE = 0.01
+export const ASSET_ONE_X_MAX = 4096
+export const FIND_PAGE = 1000
+export const OUTLINE_LIMIT = 2000
+export const VARIABLE_WALK = 200
+export const RESOLVE_LIMIT = 64
+export const SELECTION_DETAIL = 20
+export const SVG_ASSET_ATTEMPTS = FIGMA_ASSET_LIMIT * 2
+export const RAW_IMAGE_FORMAT = Object.freeze({ 'image/png': 'png', 'image/jpeg': 'jpeg', 'image/gif': 'gif', 'image/webp': 'webp' })
+
+const FILE_KEY_SCHEMA = { type: 'string', minLength: 22, maxLength: 128, pattern: '^[0-9a-zA-Z]{22,128}$', description: 'Key of the open document. A document UUID without hyphens is that key; any other document id uses the SHA-256 hex of futureox-file-key and the id. whoami returns it.' }
+const SIMPLE_NODE_SCHEMA = { type: 'string', pattern: '^\\d+[:-]\\d+$', description: 'Figma node id, for example 1:2 or the URL form 1-2.' }
+export const METADATA_NODE_HINT = 'a Figma id such as 1:2, an instance id such as I1:2, or a three-part T id such as T1:2;3:4;5:6'
+export const METADATA_NODE_ERROR = `nodeId must be ${METADATA_NODE_HINT}`
+const METADATA_NODE_SCHEMA = figmaGuidSchema('Connected node id: 1:2 or 1-2, an instance id such as I1:2 or I1:2;3:4, or a three-part T id such as T1:2;3:4;5:6. Omit it to list pages.')
+const DESIGN_CONTEXT_NODE_SCHEMA = figmaGuidSchema('Connected node id: 1:2 or 1-2, an instance id such as I1:2 or I1:2;3:4, or a three-part T id such as T1:2;3:4;5:6.')
+const CLIENT_LIST_SCHEMA = description => ({ type: 'string', maxLength: 2048, description })
+
+export const FIGMA_MCP_GAPS = Object.freeze([
+  { id: 'whoami', tool: 'whoami', status: 'local', detail: 'Returns the local Futureox identity, one local plan key, and the local owner seat. No Figma email, plan, team, or OAuth grant.' },
+  { id: 'create_new_file', tool: 'create_new_file', status: 'local', detail: 'Creates a blank local design through workspace.importCopy and returns a documentHandle. FigJam, Slides, and Make editor types return unsupported_editor_type.' },
+  { id: 'generate_figma_design', tool: 'generate_figma_design', status: 'unsupported', detail: 'Listed. Returns unsupported_remote_capability; no browser capture or live-site layer conversion.' },
+  { id: 'generate_diagram', tool: 'generate_diagram', status: 'unsupported', detail: 'Listed. Returns unsupported_remote_capability; no FigJam document type or Mermaid layout service.' },
+  { id: 'generate_image', tool: 'generate_image', status: 'unsupported', detail: 'Listed. Returns unsupported_remote_capability; no image model or AI-credit placement.' },
+  { id: 'html_to_figma', tool: 'html_to_figma', status: 'unsupported', detail: 'Listed. Returns unsupported_remote_capability; document.import explicitly rejects HTML and no HTML layout converter exists locally.' },
+  { id: 'upload_assets', tool: 'upload_assets', status: 'local', detail: 'Inline SVG imports as editable vectors; PNG, JPEG, GIF, and WebP become exact embedded image fills. All assets in one call share one batch.apply and one expected revision. A revision conflict commits none of them. No upload URLs or remote storage.' },
+  { id: 'send_code_to_figma', tool: 'send_code_to_figma', status: 'unsupported', detail: 'Listed. Returns unsupported_remote_capability; no Figma Make or code-layer build service.' },
+  { id: 'local_code_connect_map', tool: 'get_code_connect_map, get_code_connect_suggestions, add_code_connect_map, send_code_connect_mappings', status: 'partial', detail: 'Listed desktop/Dev Mode names. Reads and writes a bounded process-local Code Connect map keyed by the live document revision and validated against local component/instance identity. Not the Figma cloud Code Connect store, not durable across MCP processes, and it never modifies the design document. Requests with no local mapping return unsupported_remote_capability.' },
+  { id: 'figjam', tool: 'get_figjam', status: 'unsupported', detail: 'Listed and discoverable, but Futureox has no FigJam board model or connectors. Every call returns unsupported_remote_capability.' },
+  { id: 'motion_context', tool: 'get_motion_context', status: 'partial', detail: 'Reads authored local animation clips and keyframes plus authored prototype interactions, and derives a CSS snippet. Not Figma timeline playback, Motion code generation, or a rendered animation.' },
+  { id: 'shaders', tool: 'get_shader, list_shaders, list_file_shaders, create_shader, update_shader', status: 'unsupported', detail: 'All five are listed and discoverable, but Futureox has no shader library or shader source model. Every call returns unsupported_remote_capability and does not call the Design API.' },
+  { id: 'futureox_extension_tools', tool: 'get_selection, open_document', status: 'partial', detail: 'Futureox extension tools, not names in the Figma tools index. Descriptions are prefixed [Futureox extension] and the names are listed by default so existing clients keep working. FUTUREOX_FIGMA_STRICT_TOOLS=1 omits them from tools/list only; calls remain available.' },
+  ...REMOTE_FIGMA_GAPS.filter(gap => gap.id !== 'shaders'),
+  { id: 'use_figma_plugin_javascript', tool: 'use_figma', status: 'local', detail: 'Requires fileKey, code, and description. code runs on the editor QuickJS Plugin API host with the figma global. loadAllPagesAsync, setPluginData, and createImageAsync return unsupported_api. The MCP process does not eval the source. There is no operations array.' },
+  { id: 'download_assets_urls_pdf_raw', tool: 'download_assets', status: 'local', detail: 'Requires fileKey and nodeId. Up to 20 comma-separated Figma ids. The connected Figma schema pattern is one id; this server also accepts the tools-and-prompts list of up to 20. Explicit defaultFormat and defaultScale each override node export settings. Omitted values use the first png, jpg, svg, pdf, or pdf-vector setting, then png at scale 1. PDF is the product CPU bitmap PDF, including when the setting is pdf-vector. Returns temporary bearer-protected URLs for those renders, for up to 20 original JPEG, PNG, GIF, or WebP fills (format and rawImagesTruncated; no Figma imageHash), and for up to 20 SVG assets chosen by the local vector-subtree rule (not Figma\'s icon classifier). A 1x render that does not use a node export scale is capped at 4096 px.' },
+  { id: 'design_context_not_react', tool: 'get_design_context', status: 'local', detail: 'Requires fileKey and nodeId. Returns local React and Tailwind derived from context.get, not the Figma cloud code generator. clientFrameworks, clientLanguages, and skillNames are comma-separated strings; an array of names is still accepted. clientFrameworks filters stored Code Connect labels. Omit it, or pass unknown, to use the stored Dev Mode mappings. disableCodeConnect, excludeScreenshot, and forceCode are booleans. A screenshot is included unless excludeScreenshot is true. Image fills become URL constants when a remote URI or embedded bytes can be published. Other fields without a Tailwind equivalent stay in unmapped.' },
+  { id: 'screenshot_is_cpu_export', tool: 'get_screenshot', status: 'local', detail: 'Requires fileKey and a Figma node id. PNG only. maxDimension defaults to 1024 and caps at 65536. contentsOnly defaults to false and includes overlapping page content inside the node bounds; true renders the node alone. The default result is a temporary URL and curl instructions; enableBase64Response also includes the PNG. width/height are the rendered PNG and original_width/original_height are the node bounds. Pixels are the local product CPU export, not a window, the GPU canvas, or a Figma cloud render.' },
+  { id: 'file_key_ignored', tool: 'fileKey', status: 'local', detail: 'fileKey must match the open document. A different key is rejected and does not read another file. get_metadata speaks connected node ids: 1:2, instance ids such as I1:2, and three-part T ids such as T1:2;3:4;5:6. The first page that is not already one of those ids is 0:1. The outline is Futureox XML, capped at 2000 nodes, with no selection preamble and no hasMotion attribute.' },
+  { id: 'team_libraries', tool: 'get_variable_defs', status: 'partial', detail: 'Requires fileKey and nodeId. Returns variables and styles used on that node, including instance overrides and alias targets, with a resolved literal when variable.resolve is available. An installed document library is named only when the id is namespaced to designSystem.libraries. teamLibraries is false: team, organization, and Community libraries are not available, and local variables are not labeled as a library. This is not the Figma name-to-value map.' },
+  { id: 'streamable_http_get', tool: 'GET /mcp', status: 'partial', detail: 'POST JSON-RPC, one GET text/event-stream per session, Mcp-Session-Id, MCP-Protocol-Version and DELETE are implemented on loopback with the desktop bearer grant. There is no remote OAuth or multi-user service.' },
+  { id: 'no_remote_account', tool: 'remote MCP', status: 'absent', detail: 'Loopback HTTP and stdio only. No mcp.figma.com, OAuth, or multi-user account.' },
+  ...FIGMA_COMPATIBILITY_GAPS,
+])
+
+const KINDS = new Set(['slice', 'frame', 'section', 'group', 'rectangle', 'ellipse', 'polygon', 'star', 'line', 'vector', 'text'])
+const IGNORED = new Set()
+const EXPORT_SETTING_FORMATS = new Set(['png', 'jpg', 'jpeg', 'svg', 'pdf', 'pdf-vector'])
+const SVG_LEAF_KINDS = new Set(['vector', 'ellipse', 'polygon', 'star', 'line'])
+const SVG_CONTAINER_KINDS = new Set(['frame', 'group'])
+
+export const tool = (name, description, properties, required = [], annotations) => ({
+  name,
+  description,
+  inputSchema: { type: 'object', additionalProperties: false, properties: { ...properties,
+    sessionId: { type: 'string', minLength: 1, maxLength: 256, description: 'Optional local session assertion. Use the current HTTP Mcp-Session-Id or the packaged stdio session. A different value is rejected.' },
+  }, required },
+  annotations: annotations ?? { readOnlyHint: name !== 'use_figma' && name !== 'open_document', destructiveHint: name === 'use_figma' || name === 'open_document', idempotentHint: name !== 'use_figma' && name !== 'open_document', openWorldHint: false },
+})
+
+export const FIGMA_MCP_TOOLS = Object.freeze([
+  tool('get_metadata', 'Lightweight XML outline of ids, names, types, positions, and sizes. Omit nodeId to list top-level pages as canvas elements. The first page that is not already a connected guid is 0:1. nodeId is 1:2, an instance id such as I1:2 or I1:2;3:4, or a three-part T id such as T1:2;3:4;5:6. An unknown id in that form returns the page list. There is no cursor. This outline has no selection preamble and no hasMotion attribute.', {
+    fileKey: FILE_KEY_SCHEMA,
+    nodeId: METADATA_NODE_SCHEMA,
+  }, ['fileKey']),
+  tool('get_selection', '[Futureox extension] Read the active page and current selection. Up to 20 nodes include id, name, kind, size, and world bounds. This is not a name in the Figma MCP tools index; the Figma desktop server implies selection in other tools. Listed by default and omitted from tools/list when FUTUREOX_FIGMA_STRICT_TOOLS=1.', {}),
+  tool('get_design_context', 'Local React and Tailwind for one node in the open document, plus the variables and styles it uses. This is not the Figma cloud design-to-code service. A screenshot is included unless excludeScreenshot is true. clientFrameworks is a comma-separated list such as react or react,vue and filters stored Code Connect labels; omit it, or pass unknown, to use the stored Dev Mode mappings. disableCodeConnect skips those mappings. forceCode returns React and Tailwind when the node is larger than one context page. clientLanguages and skillNames are comma-separated strings and are recorded, not executed. Image fills become URL constants when the fill has a remote URI or its embedded bytes can be published on this loopback connection.', {
+    fileKey: FILE_KEY_SCHEMA,
+    nodeId: DESIGN_CONTEXT_NODE_SCHEMA,
+    clientFrameworks: CLIENT_LIST_SCHEMA('Comma-separated frameworks, for example react or react,vue. Filters stored Code Connect labels. Omit it, or pass unknown, to use the stored Dev Mode mappings. An array of names is also accepted.'),
+    clientLanguages: CLIENT_LIST_SCHEMA('Comma-separated languages, for example typescript. Recorded with the result. The generated source stays React and Tailwind. An array of names is also accepted.'),
+    disableCodeConnect: { type: 'boolean', description: 'Skip stored Code Connect snippets. Set this only when the caller asks to disable Code Connect.' },
+    excludeScreenshot: { type: 'boolean', description: 'Omit the screenshot. The default includes one.' },
+    forceCode: { type: 'boolean', description: 'Return React and Tailwind even when the node is larger than one context page.' },
+    skillNames: CLIENT_LIST_SCHEMA('Comma-separated skill names. Recorded for this call. This document session does not load or run skills. An array of names is also accepted.'),
+  }, ['fileKey', 'nodeId']),
+  tool('get_screenshot', 'PNG of one node from the local product CPU exporter. This is not an application window, the GPU canvas, or a Figma cloud render. The default result is a short-lived URL and curl instructions that send the same Authorization bearer as this connection. Set enableBase64Response to also include the PNG inline when it fits the MCP response. maxDimension defaults to 1024 and must be an integer from 1 to 65536. contentsOnly defaults to false and includes overlapping page content inside the node bounds; true renders the node alone. width and height are the PNG; original_width and original_height are the node bounds.', {
+    fileKey: FILE_KEY_SCHEMA,
+    nodeId: SIMPLE_NODE_SCHEMA,
+    maxDimension: { type: 'integer', minimum: 1, maximum: 65536, default: 1024, description: 'Longest rendered side. Default 1024. Positive integer, at most 65536.' },
+    contentsOnly: { type: 'boolean', default: false, description: 'Default false. Include overlapping page content inside the node bounds. True renders the node alone.' },
+    enableBase64Response: { type: 'boolean', default: false, description: 'Default false. True also includes the PNG inline when it fits the MCP response. The URL is always returned.' },
+  }, ['fileKey', 'nodeId']),
+  tool('get_variable_defs', 'Variables and styles used on one node, including instance overrides: colors, spacing, and typography. Requires fileKey and nodeId. A page id uses the layers on that page. Installed document libraries are named on the entries they contributed. Team, organization, and Community libraries are not available. Resolved literals come from variable.resolve. This is not the Figma name-to-value map.', {
+    fileKey: FILE_KEY_SCHEMA,
+    nodeId: SIMPLE_NODE_SCHEMA,
+    clientFrameworks: CLIENT_LIST_SCHEMA('Optional comma-separated frameworks, for example react or react,vue. An array of names is also accepted.'),
+    clientLanguages: CLIENT_LIST_SCHEMA('Optional comma-separated languages, for example typescript. An array of names is also accepted.'),
+  }, ['fileKey', 'nodeId']),
+  tool('download_assets', 'Export up to 20 nodes and return temporary bearer URLs. nodeId is one Figma id or a comma-separated list of up to 20. The connected Figma schema accepts one id; this server also accepts the public tools-and-prompts list. An explicit defaultFormat overrides the node export format, and an explicit defaultScale overrides the node export scale. Omitted values use the first png, jpg, svg, pdf, or pdf-vector export setting, then png at scale 1. PDF bytes are the product CPU bitmap PDF, not a vector PDF. Each call also returns up to 20 original JPEG, PNG, GIF, or WebP fills (format is png, jpeg, gif, webp, or original; there is no Figma imageHash) and up to 20 SVG URLs for a local vector subtree: vector, ellipse, polygon, star, and line nodes, or a frame or group whose descendants are only those kinds. That selection is not Figma\'s icon classifier and is not a set returned by get_design_context. SVG asset scale is 1. Scopes the SVG exporter rejects are omitted. A 1x render that does not use a node export scale is capped at 4096 px on the longest edge. Figma marks this tool remote-only; this loopback server implements the export for the open document and is not a Figma cloud call.', {
+    fileKey: FILE_KEY_SCHEMA,
+    nodeId: { type: 'string', minLength: 3, maxLength: 2000, description: 'One Figma node id, or a comma-separated list of up to 20 ids (1:2 or 1-2). The connected Figma schema pattern is a single id; this server accepts the list.' },
+    defaultFormat: { type: 'string', enum: ['png', 'jpg', 'svg', 'pdf'], description: 'When set, overrides the node export format. Otherwise the first png, jpg, svg, pdf, or pdf-vector export setting is used, then png. pdf and pdf-vector settings both export the product CPU bitmap PDF.' },
+    defaultScale: { type: 'number', minimum: ASSET_MIN_SCALE, maximum: 4, description: 'When set, overrides the node export scale. Otherwise an in-range export-setting scale is used, then 1. Range 0.01 to 4. A 1x render that does not use a node export scale is capped at 4096 px.' },
+  }, ['fileKey', 'nodeId']),
+  tool('use_figma', 'Run JavaScript with the figma global against the open document. code is Plugin API JavaScript, at most 50000 characters. description is required and at most 2000 characters. loadAllPagesAsync, setPluginData, and createImageAsync are not supported. This process does not eval code; the editor Plugin API host runs it. Figma marks this tool remote-only; it is listed here so a write client can run that code on the open document.', {
+    fileKey: FILE_KEY_SCHEMA,
+    code: { type: 'string', minLength: 1, maxLength: 50000, description: 'JavaScript with the figma global. loadAllPagesAsync, setPluginData, and createImageAsync are unsupported.' },
+    description: { type: 'string', minLength: 1, maxLength: 2000 },
+  }, ['fileKey', 'code', 'description']),
+  tool('open_document', '[Futureox extension] Open a saved local design through workspace.open. Requires rootHandle, documentHandle, and mutationId from a workspace grant. This is not Figma create_new_file or a Figma URL open, and it is not in the Figma MCP tools index. Listed by default and omitted from tools/list when FUTUREOX_FIGMA_STRICT_TOOLS=1. A successful open can end this automation session.', { rootHandle: { type: 'string', minLength: 1, maxLength: 512 }, documentHandle: { type: 'string', minLength: 1, maxLength: 512 }, mutationId: { type: 'string', minLength: 1, maxLength: 128 } }, ['rootHandle', 'documentHandle', 'mutationId']),
+])
+
+export const failure = (method, code, message, identity = {}, details) => ({
+  ok: false, method, documentId: identity.documentId ?? '', session: identity.session ?? 0, revision: identity.revision ?? 0,
+  error: { code, message, ...(details === undefined ? {} : { details }) },
+})
+export const done = (method, identity, result) => ({ ok: true, method, documentId: identity.documentId, session: identity.session, revision: identity.revision, result })
+export const identityOf = response => ({ documentId: response.documentId, session: response.session, revision: response.revision })
+
+export function clientList(value, key) {
+  if (value === undefined) return { values: undefined }
+  const items = typeof value === 'string'
+    ? (value.length > 2048 ? null : value.split(',').map(part => part.trim()).filter(Boolean))
+    : Array.isArray(value) ? value : null
+  if (!items || items.length > 20 || items.some(item => typeof item !== 'string' || !item.trim() || item.length > 128))
+    return { error: `${key} must be a comma-separated string of at most 20 names` }
+  return { values: items.map(item => item.trim()) }
+}
+
+export function imageConstName(assetId, used) {
+  const words = String(assetId).replace(/[^A-Za-z0-9]+/g, ' ').trim().split(/\s+/).filter(Boolean)
+  const body = words.map(word => word[0].toUpperCase() + word.slice(1)).join('').slice(0, 40)
+  let base = `img${body || 'Asset'}`
+  if (!/^img[A-Za-z][A-Za-z0-9]*$/.test(base)) base = 'imgAsset'
+  let name = base
+  let index = 2
+  while (used.has(name)) {
+    name = `${base}${index}`
+    index += 1
+  }
+  used.add(name)
+  return name
+}
+
+export function downloadNodeIds(value, nodeIdsArg) {
+  let rawParts
+  if (value === undefined && Array.isArray(nodeIdsArg)) {
+    if (!nodeIdsArg.length || nodeIdsArg.length > FIGMA_ASSET_LIMIT || nodeIdsArg.some(item => typeof item !== 'string' || !item.trim())) {
+      return { error: `nodeIds lists 1 to ${FIGMA_ASSET_LIMIT} node ids` }
+    }
+    rawParts = nodeIdsArg.map(part => part.trim())
+  } else {
+    if (typeof value !== 'string') return { error: 'nodeId is required' }
+    rawParts = value.split(',').map(part => part.trim()).filter(Boolean)
+    if (!rawParts.length || rawParts.length > FIGMA_ASSET_LIMIT) return { error: `nodeId lists 1 to ${FIGMA_ASSET_LIMIT} Figma node ids` }
+  }
+  const ids = []
+  for (const part of rawParts) {
+    const normalized = normalizeNodeId(part)
+    if (SIMPLE_NODE_ID.test(normalized) || isMetadataNodeId(normalized)) {
+      if (!ids.includes(normalized)) ids.push(normalized)
+      continue
+    }
+    if (/^[A-Za-z0-9_.:-]{1,128}$/.test(part) && !/^I\d/.test(part) && !/^T\d+[:-]\d+;/.test(part)) {
+      if (!ids.includes(part)) ids.push(part)
+      continue
+    }
+    return { error: 'Each nodeId must match ^\\d+[:-]\\d+$, for example 1:2 or 1-2, or be a valid local node id' }
+  }
+  return { ids }
+}
+
+function toolExportFormat(format) {
+  if (format === 'jpeg') return 'jpg'
+  if (format === 'pdf-vector') return 'pdf'
+  return format
+}
+
+/** Explicit arguments override one field at a time. Omitted fields use the
+ * first supported export setting, then png at scale 1. pdf-vector is the
+ * product's vector-PDF setting; this path still emits the CPU bitmap PDF. */
+export function exportPlan(node, args) {
+  const settings = Array.isArray(node?.exportSettings) ? node.exportSettings : []
+  const setting = settings.find(item => isRecord(item) && EXPORT_SETTING_FORMATS.has(item.format))
+  const settingFormat = setting ? toolExportFormat(setting.format) : null
+  const authoredScale = setting && Number.isFinite(setting.scale) ? setting.scale : null
+  const settingScale = authoredScale !== null && authoredScale >= ASSET_MIN_SCALE && authoredScale <= 4 ? authoredScale : null
+  const format = args.defaultFormat !== undefined ? args.defaultFormat : (settingFormat ?? 'png')
+  const scale = args.defaultScale !== undefined ? args.defaultScale : (settingScale ?? 1)
+  return {
+    format, scale,
+    scaleFromSettings: args.defaultScale === undefined && settingScale !== null,
+    pdfEncoding: format === 'pdf' ? 'bitmap' : undefined,
+    authoredScaleIgnored: args.defaultScale === undefined && authoredScale !== null && settingScale === null,
+  }
+}
+
+export function nodesInSubtree(nodes, rootId) {
+  const list = (Array.isArray(nodes) ? nodes : []).filter(node => isRecord(node) && typeof node.id === 'string')
+  const byId = new Map(list.map(node => [node.id, node]))
+  const inside = node => {
+    let current = node
+    const seen = new Set()
+    while (current && !seen.has(current.id)) {
+      if (current.id === rootId) return true
+      seen.add(current.id)
+      if (typeof current.parentId !== 'string') return false
+      current = byId.get(current.parentId)
+    }
+    return false
+  }
+  return list.filter(inside)
+}
+
+/** Local stand-in for "vector layers best represented as SVG". A pure frame
+ * or group is one asset and its descendants are not also exported. This is
+ * not Figma's icon classifier and not a set get_design_context returns. */
+export function selectSvgAssetNodes(nodes) {
+  const list = (Array.isArray(nodes) ? nodes : []).filter(node => isRecord(node) && typeof node.id === 'string')
+  const byId = new Map(list.map(node => [node.id, node]))
+  const childIds = new Map()
+  for (const node of list) {
+    const parent = typeof node.parentId === 'string' ? node.parentId : ''
+    if (!childIds.has(parent)) childIds.set(parent, [])
+    childIds.get(parent).push(node.id)
+  }
+  const descendantIds = (id, seen = new Set()) => {
+    const out = []
+    for (const child of childIds.get(id) ?? []) {
+      if (seen.has(child)) continue
+      seen.add(child)
+      out.push(child, ...descendantIds(child, seen))
+    }
+    return out
+  }
+  const pure = []
+  for (const node of list) {
+    if (!SVG_CONTAINER_KINDS.has(node.kind)) continue
+    const below = descendantIds(node.id)
+    if (below.length && below.every(id => SVG_LEAF_KINDS.has(byId.get(id)?.kind))) pure.push(node)
+  }
+  const pureIds = new Set(pure.map(node => node.id))
+  const insidePure = id => {
+    let current = byId.get(id)
+    const seen = new Set()
+    while (current && typeof current.parentId === 'string' && !seen.has(current.id)) {
+      seen.add(current.id)
+      if (pureIds.has(current.parentId)) return true
+      current = byId.get(current.parentId)
+    }
+    return false
+  }
+  const chosen = pure.filter(node => !insidePure(node.id))
+  const covered = new Set()
+  for (const node of chosen) {
+    covered.add(node.id)
+    for (const id of descendantIds(node.id)) covered.add(id)
+  }
+  for (const node of list) if (!covered.has(node.id) && SVG_LEAF_KINDS.has(node.kind)) chosen.push(node)
+  return chosen
+}
+
+export function bytesFromPreview(result, mime) {
+  const prefix = `data:${mime};base64,`
+  if (typeof result?.dataUrl === 'string' && result.dataUrl.startsWith(prefix)) return Buffer.from(result.dataUrl.slice(prefix.length), 'base64')
+  if (mime === 'image/svg+xml' && typeof result?.content === 'string') return Buffer.from(result.content)
+  return null
+}
+
+export function libraryCatalog(document) {
+  if (isRecord(document?.designSystem?.libraries)) return document.designSystem.libraries
+  if (isRecord(document?.libraries)) return document.libraries
+  return {}
+}
+
+export function libraryFor(entryOrId, libraries) {
+  const entry = isRecord(entryOrId) ? entryOrId : null
+  const id = entry ? entry.id : entryOrId
+  const explicitKey = entry && (typeof entry.libraryKey === 'string' && entry.libraryKey
+    ? entry.libraryKey
+    : typeof entry.libraryId === 'string' && entry.libraryId
+      ? entry.libraryId
+      : typeof entry.sourceLibraryId === 'string' && entry.sourceLibraryId ? entry.sourceLibraryId : null)
+  if (explicitKey) {
+    const library = libraries?.[explicitKey]
+    if (isRecord(library)) return { key: explicitKey, name: typeof library.name === 'string' && library.name ? library.name : explicitKey }
+    if (entry.isLibrary === true) return { key: explicitKey, name: typeof entry.libraryName === 'string' && entry.libraryName ? entry.libraryName : explicitKey }
+  }
+  if (typeof id !== 'string') return null
+  const slash = id.indexOf('/')
+  if (slash <= 0) return null
+  const key = id.slice(0, slash)
+  const library = libraries?.[key]
+  if (!isRecord(library)) return null
+  return { key, name: typeof library.name === 'string' && library.name ? library.name : key }
+}
+
+/** Authored instance overrides, token bags, and paint bindings carry variable/style references. */
+export function bindingRefs(source) {
+  if (!isRecord(source)) return []
+  const refs = [source]
+  if (isRecord(source.tokens)) refs.push(source.tokens)
+  for (const list of [source.fills, source.strokes]) {
+    if (!Array.isArray(list)) continue
+    for (const paint of list) {
+      if (!isRecord(paint) || paint.visible === false) continue
+      if (isRecord(paint.bindings)) refs.push(paint)
+      else if (typeof paint.variableId === 'string' && paint.variableId) refs.push({ bindings: { color: paint.variableId } })
+    }
+  }
+  const overrides = source.instance?.overrides
+  if (isRecord(overrides)) for (const fields of Object.values(overrides)) if (isRecord(fields)) refs.push(fields)
+  return refs
+}
+
+/** Instances and local mode maps change variable.resolve. Plain siblings do not. */
+export function modeSensitive(source) {
+  if (!isRecord(source)) return false
+  if (isRecord(source.variableModes) && Object.keys(source.variableModes).length > 0) return true
+  return isRecord(source.instance) && !source.instanceOrigin
+}
+
+export function unknownArguments(args, allowed) {
+  if (!isRecord(args)) return 'Tool arguments must be an object'
+  const extra = Object.keys(args).filter(key => !allowed.has(key) && !IGNORED.has(key))
+  if (extra.length) return `Unknown arguments: ${extra.join(', ')}`
+}
+
+function solidFill(color) {
+  if (typeof color !== 'string' || !/^#[0-9A-Fa-f]{6}$/.test(color)) {
+    return { error: 'fill must be a #RRGGBB color. Pass a Design API paint array as fills when the paint is not a solid hex color.' }
+  }
+  return { paint: { kind: 'solid', color, opacity: 1, angle: 0, stops: [] } }
+}
+
+function own(object, allowed) {
+  return Object.keys(object).filter(key => !allowed.includes(key))
+}
+
+function asId(value, label) {
+  if (typeof value !== 'string' || !value.trim() || value.length > 128) return `${label} must be a nonempty string of at most 128 characters`
+}
+
+/** Pure check of one structured use_figma operation. Position reads happen later. */
+export function validateFigmaOperation(operation) {
+  if (!isRecord(operation)) return 'Each operation must be an object'
+  const op = operation.op
+  if (op === 'create') {
+    const extra = own(operation, ['op', 'kind', 'parentId', 'id', 'index', 'x', 'y', 'width', 'height', 'name', 'text', 'fontSize', 'opacity', 'visible', 'fill', 'fills'])
+    if (extra.length) return `create does not accept ${extra.join(', ')}`
+    if (!KINDS.has(operation.kind)) return `create kind must be one of ${[...KINDS].join(', ')}`
+    if (operation.fill !== undefined && operation.fills !== undefined) return 'Pass fill or fills, not both'
+    if (operation.fill !== undefined && solidFill(operation.fill).error) return solidFill(operation.fill).error
+    if (operation.parentId !== undefined && asId(operation.parentId, 'parentId')) return asId(operation.parentId, 'parentId')
+    return null
+  }
+  if (op === 'update') {
+    const extra = own(operation, ['op', 'nodeId', 'name', 'text', 'fontSize', 'opacity', 'visible', 'locked', 'width', 'height', 'x', 'y', 'fill', 'fills', 'transform'])
+    if (extra.length) return `update does not accept ${extra.join(', ')}`
+    if (asId(operation.nodeId, 'nodeId')) return asId(operation.nodeId, 'nodeId')
+    if (operation.fill !== undefined && operation.fills !== undefined) return 'Pass fill or fills, not both'
+    if (operation.fill !== undefined && solidFill(operation.fill).error) return solidFill(operation.fill).error
+    if (operation.transform !== undefined && (!Array.isArray(operation.transform) || operation.transform.length !== 6)) return 'transform must be [a, b, c, d, tx, ty]'
+    if ((operation.x !== undefined || operation.y !== undefined) && operation.transform !== undefined) return 'Pass x/y or transform, not both'
+    if (!['name', 'text', 'fontSize', 'opacity', 'visible', 'locked', 'width', 'height', 'x', 'y', 'fill', 'fills', 'transform'].some(key => operation[key] !== undefined)) return 'update requires at least one property'
+    return null
+  }
+  if (op === 'delete') {
+    const extra = own(operation, ['op', 'nodeId', 'nodeIds'])
+    if (extra.length) return `delete does not accept ${extra.join(', ')}`
+    if (operation.nodeId !== undefined && operation.nodeIds !== undefined) return 'Pass nodeId or nodeIds, not both'
+    if (operation.nodeId === undefined && !Array.isArray(operation.nodeIds)) return 'delete requires nodeId or nodeIds'
+    return null
+  }
+  if (op === 'select') {
+    const extra = own(operation, ['op', 'nodeIds', 'pageId'])
+    if (extra.length) return `select does not accept ${extra.join(', ')}`
+    if (!Array.isArray(operation.nodeIds)) return 'select requires nodeIds'
+    return null
+  }
+  if (op === 'move') {
+    const extra = own(operation, ['op', 'nodeId', 'nodeIds', 'parentId', 'index'])
+    if (extra.length) return `move does not accept ${extra.join(', ')}`
+    if (operation.nodeId !== undefined && operation.nodeIds !== undefined) return 'Pass nodeId or nodeIds, not both'
+    if (asId(operation.parentId, 'parentId')) return asId(operation.parentId, 'parentId')
+    if (operation.nodeId === undefined && !Array.isArray(operation.nodeIds)) return 'move requires nodeId or nodeIds'
+    return null
+  }
+  return 'operation.op must be create, update, delete, select, or move'
+}
+
+export function summarize(result) {
+  const node = isRecord(result?.node) ? result.node : {}
+  const summary = isRecord(result) ? result : {}
+  return {
+    id: summary.id ?? node.id, name: summary.name ?? node.name, kind: summary.kind ?? node.kind,
+    width: summary.width ?? node.width, height: summary.height ?? node.height, worldBounds: summary.worldBounds,
+  }
+}
+
+export function asList(result) {
+  if (Array.isArray(result)) return result
+  if (Array.isArray(result?.variables)) return result.variables
+  if (Array.isArray(result?.styles)) return result.styles
+  if (Array.isArray(result?.items)) return result.items
+  return []
+}

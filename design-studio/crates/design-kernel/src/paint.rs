@@ -2423,6 +2423,7 @@ impl Sampler {
         if inverse[1] != 0. || inverse[2] != 0. {
             return None;
         }
+        #[cfg_attr(target_arch="wasm32", allow(irrefutable_let_patterns))]
         let SampleImage::Surface(image) = self.image.as_ref()? else {
             return None;
         };

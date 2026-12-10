@@ -30,6 +30,8 @@ import { isZoomSourceHaloAdmission } from './zoom-source-preview'
 import { sourceRenderSnapshot, type SourceRenderSnapshot } from './source-render-snapshot'
 import { createDesktopHostFontSource, resolveHostFontPayload } from './host-font-resolver'
 import { compiledKernelModule } from './module'
+import { subscribeDesktopMemoryPressure } from './memory-pressure'
+import { clearVerifiedBundledFontCache } from '../bundled-import-fonts'
 
 function figmaExportPngProfile(
   document: DesignDocument,
@@ -671,10 +673,14 @@ export class KernelClient {
     }
   >()
   private readonly hostFonts = wasmHostFontSource()
+  private readonly stopMemoryPressure?: () => void
   constructor() {
     activeClients.add(this)
     this.startWorker()
-
+    this.stopMemoryPressure = subscribeDesktopMemoryPressure(desktopHost?.memory, () => {
+      this.releaseRetainedDocument()
+      clearVerifiedBundledFontCache()
+    })
   }
   private startWorker() {
     if (this.worker || this.disposed) return
@@ -1410,6 +1416,7 @@ export class KernelClient {
   dispose() {
     if (this.disposed) return
     this.disposed = true
+    this.stopMemoryPressure?.()
     this.stopFrameObservers?.()
     this.gridMeasurements.flush();this.gridMeasurements.close()
     activeClients.delete(this)

@@ -140,6 +140,11 @@ const en = {
   exportTooLarge: 'The export exceeds the 64 MiB desktop limit.',
   tooManyPendingFiles: 'At most 16 design files can wait to open. Process the current files before opening more.',
   chooseExportFolder: 'Choose a folder to export assets',
+  rendererOutOfMemoryTitle: 'Canvas ran out of memory',
+  rendererOutOfMemoryMessage: 'The render process reached its memory limit.',
+  rendererOutOfMemoryDetail: 'Reload to reopen this window. Saved work stays intact.',
+  reload: 'Reload',
+  closeWindow: 'Close Window',
   openPlugin: 'Open a Figma plugin folder',
 }
 const zhCN = {
@@ -182,6 +187,11 @@ const zhCN = {
   exportTooLarge: '导出超过桌面端 64 MiB 的限制。',
   tooManyPendingFiles: '最多同时等待打开 16 个设计文件，请先处理当前文件后再打开。',
   chooseExportFolder: '选择导出资产的目标文件夹',
+  rendererOutOfMemoryTitle: '画布内存不足',
+  rendererOutOfMemoryMessage: '渲染进程已达到内存上限。',
+  rendererOutOfMemoryDetail: '重新载入可打开新窗口，已保存的工作不受影响。',
+  reload: '重新载入',
+  closeWindow: '关闭窗口',
   openPlugin: '打开 Figma 插件文件夹',
 }
 export const desktopText = Object.freeze({ en: Object.freeze(en), 'zh-CN': Object.freeze(zhCN) })

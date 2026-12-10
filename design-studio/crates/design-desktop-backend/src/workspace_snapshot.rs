@@ -294,7 +294,7 @@ pub fn encode(document: &Value) -> Result<Encoded> {
     let bytes = bounded_json(&envelope, snapshot_byte_limit(), "DOCUMENT_TOO_LARGE")?;
     Ok(Encoded { bytes, assets })
 }
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)]
 pub fn encode_owned(document: Value) -> Result<Encoded> {
     encode_owned_with_known(document, &BTreeMap::new(), |_| false)
 }
@@ -502,7 +502,7 @@ pub async fn checked_asset(
     }
     Ok(value)
 }
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)]
 pub async fn decode(
     connection: &mut SqliteConnection,
     bytes: &[u8],

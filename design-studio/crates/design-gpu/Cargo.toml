@@ -22,8 +22,17 @@ png.workspace = true
 sha2.workspace = true
 base64.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { workspace = true, features = ["metal"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+wgpu = { workspace = true, features = ["dx12", "vulkan"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+wgpu = { workspace = true, features = ["vulkan"] }
+
 [dev-dependencies]
-naga = "=30.0.1"
+naga = { version = "=30.0.1", features = ["wgsl-in", "hlsl-out"] }
 
 [[bench]]
 name = "tile_cache"

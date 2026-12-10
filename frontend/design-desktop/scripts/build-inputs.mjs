@@ -200,7 +200,14 @@ export function desktopRuntimeFiles(platform = process.platform) {
 
 export async function assertCurrentDesktopBuild(
   desktop,
-  { core = path.resolve(desktop, '../..'), output = path.join(desktop, 'dist'), expectedProfile } = {},
+  {
+    core = path.resolve(desktop, '../..'),
+    output = path.join(desktop, 'dist'),
+    expectedProfile,
+    expectedTarget,
+    expectedNativeFeatures,
+    expectedInputs,
+  } = {},
 ) {
   const reject = reason => { throw new Error(`${reason} in ${output}. Rebuild the desktop app first.`) }
   const directories = new Set()
@@ -229,7 +236,21 @@ export async function assertCurrentDesktopBuild(
     reject('Desktop build platform or architecture mismatch')
   if (!['debug', 'desktop-dev', 'release'].includes(manifest.profile) ||
       (expectedProfile !== undefined && manifest.profile !== expectedProfile)) reject('Desktop build profile mismatch')
+  if (expectedTarget !== undefined && (manifest.target ?? null) !== expectedTarget)
+    reject('Desktop build target mismatch')
+  if (expectedNativeFeatures !== undefined && !isDeepStrictEqual(manifest.nativeFeatures ?? [], expectedNativeFeatures))
+    reject('Desktop build native feature mismatch')
   for (const file of desktopRuntimeFiles()) await check(file)
-  if (!isDeepStrictEqual(manifest.sources, await buildInputs(core))) reject('Desktop build is stale relative to source')
+  const inputs = expectedInputs ?? await buildInputs(core)
+  if (!isDeepStrictEqual(manifest.sources, inputs)) reject('Desktop build is stale relative to source')
   return manifest
+}
+
+export async function isCurrentDesktopBuild(desktop, options = {}) {
+  try {
+    const manifest = await assertCurrentDesktopBuild(desktop, options)
+    return { current: true, manifest }
+  } catch (error) {
+    return { current: false, reason: error instanceof Error ? error.message : String(error) }
+  }
 }

@@ -7,6 +7,7 @@
   "scripts": {
     "build": "bun run build:kernel && tsc --noEmit && vite build",
     "build:kernel": "node ../../scripts/run-python.mjs ../../design-studio/scripts/build-web.py",
+    "build:kernel:reuse": "node ../../scripts/run-python.mjs ../../design-studio/scripts/build-web.py --profile desktop-dev --if-stale",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:render-diagnostics": "node --import ./scripts/node-ts-local-resolver.mjs --test src/kernel/render-diagnostics.test.mjs scripts/node-ts-local-resolver.test.mjs",
@@ -46,28 +47,28 @@
   },
   "dependencies": {
     "@xmldom/xmldom": "0.9.12",
-    "fflate": "0.8.3",
+    "fflate": "0.8.4",
     "fzstd": "0.1.1",
-    "immer": "11.1.21",
+    "immer": "11.2.14",
     "kiwi-schema": "0.5.0",
-    "lucide-react": "1.47.0",
+    "lucide-react": "1.89.0",
     "quickjs-emscripten": "0.32.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "svg-pathdata": "9.0.0"
   },
   "devDependencies": {
-    "@playwright/test": "1.63.0",
-    "@types/node": "26.1.1",
-    "@types/react": "19.3.0",
+    "@playwright/test": "1.65.2",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "6.1.1",
+    "@vitejs/plugin-react": "6.3.1",
     "@webgpu/types": "^0.1.74",
     "esbuild": "0.28.2",
     "jsdom": "26.1.0",
-    "postcss": "8.5.31",
+    "postcss": "8.5.34",
     "typescript": "7.0.2",
-    "vite": "8.3.3",
-    "vitest": "5.0.1"
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
   }
 }

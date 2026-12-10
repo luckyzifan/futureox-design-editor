@@ -112,6 +112,7 @@ impl NodeStore {
         Some(removed)
     }
 
+    #[cfg(test)]
     pub(crate) fn shares_node_ids(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.node_ids, &other.node_ids)
     }
