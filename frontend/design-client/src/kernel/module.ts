@@ -28,6 +28,9 @@ export function kernelModuleReady() { return ready }
 const initialization = new InitializationGate()
 const MAX_WASM_BYTES = 64 * 1024 * 1024
 
+export const isCompiledWasmModule = (value: unknown): boolean =>
+  typeof WebAssembly !== 'undefined' && typeof WebAssembly.Module === 'function' && value instanceof WebAssembly.Module
+
 /** Module readiness is independent of fonts, VectorEngine and rendering. */
 export function initializeKernelModule(wasm?: Uint8Array | WebAssembly.Module, memoryBytes?: number): Promise<void> {
   if (memoryBytes !== undefined) pinDocumentCapacity(memoryBytes)
@@ -36,11 +39,12 @@ export function initializeKernelModule(wasm?: Uint8Array | WebAssembly.Module, m
     let module: WebAssembly.Module
     let wasmSha256: string | undefined
     const bundled = wasm === undefined
-    if (wasm instanceof WebAssembly.Module) {
-      module = wasm
+    if (isCompiledWasmModule(wasm)) {
+      module = wasm as WebAssembly.Module
     } else {
-      if (wasm && wasm.byteLength > MAX_WASM_BYTES) throw new Error('内核资源超过大小限制')
-      const bytes = wasm ? new Uint8Array(wasm) : await readKernelAsset('/kernel/design_kernel_bg.wasm', MAX_WASM_BYTES, lease.signal)
+      const raw = wasm as Uint8Array | undefined
+      if (raw && raw.byteLength > MAX_WASM_BYTES) throw new Error('内核资源超过大小限制')
+      const bytes = raw ? new Uint8Array(raw) : await readKernelAsset('/kernel/design_kernel_bg.wasm', MAX_WASM_BYTES, lease.signal)
       lease.assertCurrent()
       // A fresh typed array owns an ArrayBuffer even when the caller supplied a
       // SharedArrayBuffer-backed view; compilation never reads caller-owned bytes.

@@ -15,7 +15,7 @@ import {
   assertPluginSource, missingPluginSource, parsePluginManifest as parseRichManifest, pluginBundleFromSources, pluginEditorType, pluginLaunchContext, pluginUiPaths,
   type PluginBundle, type PluginEditorType, type PluginLaunchMode,
 } from './rich-host/manifest'
-import type { PluginController } from './rich-host/runtime'
+import { openPlugin, type PluginController } from './rich-host/runtime'
 import type { PluginCodegenOutput } from './rich-host/session'
 import { pluginEditorEvents } from './rich-host/ui-document'
 import { samplePlugin } from './sample-plugin'
@@ -249,7 +249,6 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           throw new PluginApiError(code, saved.message)
         }
       }
-      const { openPlugin } = await import('./rich-host/runtime')
       const next = await openPlugin(editor, bundle, {
         command,
         mode: launch,
