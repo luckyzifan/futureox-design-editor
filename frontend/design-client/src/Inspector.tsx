@@ -723,8 +723,20 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot),
     ids = s.selection,
     n = s.doc.nodes[ids[0]]
-  const live = useSyncExternalStore(editor.subscribeLiveRotation, () => editor.liveRotation) as LiveRotation | null
-  const liveBlur = useSyncExternalStore(editor.subscribeLiveBlur, () => editor.liveBlur)
+  const activeNodeId = ids.length === 1 ? ids[0] : undefined
+  const liveText = useSyncExternalStore(editor.subscribeLiveRotation, () => {
+    const live = editor.liveRotation as LiveRotation | null
+    return activeNodeId && live && editor.interactionActive
+      && live.session === editor.sessionGeneration && live.page === s.page && live.documentId === s.doc.id
+      ? live.textById[activeNodeId] : undefined
+  })
+  const blurReadout = useSyncExternalStore(editor.subscribeLiveBlur, () => {
+    const liveBlur = editor.liveBlur
+    return activeNodeId && liveBlur && editor.interactionActive
+      && liveBlur.session === editor.sessionGeneration && liveBlur.page === s.page
+      && liveBlur.documentId === s.doc.id && liveBlur.nodeId === activeNodeId
+      ? liveBlur : undefined
+  })
   const update = (fn: Parameters<Editor['updateProperties']>[1], label = '修改属性') => editor.updateProperties(ids, fn, label)
   const [glassToOpen, setGlassToOpen] = useState<string | null>(null)
   if (sketchStyles && s.tool === 'frame') return <SketchFrameTemplates editor={editor}/>
@@ -839,10 +851,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     {uiMode === 'sketch' ? <><FrameGlyph size={15} aria-hidden/><span className="sr-only">{tr('选择模板')}</span></> : tr('画框尺寸预设')}
   </button> : null
   const units = propertyUnits(s.doc, n.id, parents)
-  const blurReadout = liveBlur && editor.interactionActive
-    && liveBlur.session === editor.sessionGeneration && liveBlur.page === s.page
-    && liveBlur.documentId === s.doc.id && liveBlur.nodeId === n.id
-    ? liveBlur : undefined
   const authoredFills = editor.authoredDocument.nodes[n.id]?.fills ?? n.fills
   const visibleFills = authoredFills.filter(paint => paint.visible && paint.opacity > 0)
   const opaqueFill = visibleFills.length === 1 && visibleFills[0].kind === 'solid'
@@ -850,8 +858,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     && /^#[0-9a-f]{6}$/i.test(visibleFills[0].color) ? visibleFills[0] : undefined
   const activeBackdrop = opaqueFill && backdropEffect(n.effects)
   const styleDescription = styleUnitDescription(s.doc, [n.id], parents)
-  const liveText = live && editor.interactionActive && live.session === editor.sessionGeneration && live.page === s.page && live.documentId === s.doc.id
-    ? live.textById[n.id] : undefined
   const angle = liveText !== undefined ? Number(liveText) : figmaRotationDegrees(n.transform),
     position = selectionParentBounds(s.doc, n.id)
   const constraintParent = s.doc.nodes[parents.get(n.id) || '']

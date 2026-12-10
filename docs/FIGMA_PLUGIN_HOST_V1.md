@@ -80,7 +80,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 
 ## API coverage
 
-`supported` runs with the behavior below. `partial` runs, with the difference in the note. `unsupported` throws `unsupported_api` or is absent. The same list is in `frontend/design-client/src/plugins/coverage.ts` and in the Plugins panel.
+`supported` runs with the behavior below. `partial` runs, with the difference in the note. `unsupported` throws `unsupported_api` or is absent. The same list is in `frontend/design-client/src/plugins/rich-host/coverage.ts` and in the Plugins panel.
 
 | API | Status | Notes |
 | --- | --- | --- |

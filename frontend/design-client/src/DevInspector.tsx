@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { exportDesignCode } from './automation/export'
 import { devStatusApplies, devStatusLocked, setDevStatus } from './dev-status'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
@@ -59,8 +58,11 @@ export function DevInspector({ editor, document, page, selection, locale }: {
     </section>)}
     <section aria-label="CSS">
       <h3>CSS</h3>
-      <button type="button" onClick={() => {
-        try { setCode(exportDesignCode(document, { pageId: page, nodeIds: selection }).css); setMessage('') }
+      <button type="button" onClick={async () => {
+        try {
+          const { exportDesignCode } = await import('./automation/export')
+          setCode(exportDesignCode(document, { pageId: page, nodeIds: selection }).css); setMessage('')
+        }
         catch (error) { setCode(''); setMessage(error instanceof Error ? error.message : String(error)) }
       }}>{en ? 'Generate CSS' : '生成 CSS'}</button>
       {code && <>
