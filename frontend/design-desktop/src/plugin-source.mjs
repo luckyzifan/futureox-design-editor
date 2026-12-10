@@ -55,7 +55,7 @@ export async function compilePluginTypeScript(source) {
       })
       worker.once('error', () => reject(unsupported()))
       worker.once('exit', () => reject(unsupported()))
-      timer = setTimeout(() => reject(unsupported()), 3000)
+      timer = setTimeout(() => reject(unsupported()), 10_000)
     })
   } finally {
     clearTimeout(timer)
