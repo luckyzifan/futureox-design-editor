@@ -5,12 +5,10 @@ import { defineConfig } from 'vitest/config'
 const windowsMaxWorkers = process.platform === 'win32' ? Math.max(1, Math.min(4, cpus().length)) : undefined
 // Node test suites (*.test.mjs and render-policy.test.ts) use node --test.
 export default defineConfig({
-  experimental: {
-    // Persist Vite/Vitest module transforms across runs so repeated test invocations
+  test: {
+    // Persist Vitest module transforms across runs so repeated test invocations
     // avoid re-transforming hundreds of unchanged TypeScript modules.
     fsModuleCache: true,
-  },
-  test: {
     ...(windowsMaxWorkers === undefined ? {} : { maxWorkers: windowsMaxWorkers }),
     // Functional suites decode and reshape real fonts with the portable scalar
     // dev WASM. Keep a finite bound without mistaking a >5s font fixture for a
