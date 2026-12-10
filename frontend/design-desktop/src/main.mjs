@@ -68,6 +68,8 @@ import { planLegacyUserDataMigration, runLegacyUserDataMigration } from './legac
 import { renderCheckConfig, renderCheckHandler } from './render-check.mjs'
 import { WorkspaceRoots, workspaceRootError } from './workspace-roots.mjs'
 import { selectGpuWorkingBudgetMiB } from './gpu-working-budget.mjs'
+import { createMemoryGovernor, selectMemoryGovernorPolicy } from './memory-policy.mjs'
+import { rendererJsFlags, selectRendererMaxOldSpaceMb } from './renderer-memory-policy.mjs'
 import {
   applyWindowsShaderCacheFeatures,
   gpuPreferenceSwitches,
@@ -102,6 +104,15 @@ const cpuOnly = process.argv.includes('--core-cpu-only') || smoke
 if (smoke && process.platform === 'darwin') app.setActivationPolicy('accessory')
 const gpuWorkingBudgetMiB = selectGpuWorkingBudgetMiB(process.env.CORE_GPU_WORKING_BUDGET_MIB,
   { platform: process.platform, arch: process.arch, ...STARTUP_MEMORY })
+const rendererMaxOldSpaceMb = selectRendererMaxOldSpaceMb(process.env.CORE_RENDERER_MAX_OLD_SPACE_MB,
+  { platform: process.platform, ...STARTUP_MEMORY })
+// Host-owned renderer working-set ceiling derived from the same trusted
+// document allowance the kernel admits against. Invalid host configuration
+// fails closed at startup instead of silently disabling the governor.
+const desktopMemoryPolicy = selectMemoryGovernorPolicy({
+  documentMemoryBytes: DOCUMENT_MEMORY_BYTES,
+  configured: process.env.CORE_DESKTOP_MEMORY_BUDGET_MIB,
+})
 const guiTest = process.argv.includes('--desktop-gui-test')
 // Manual/native UI validation uses its own catalog/recovery without running
 // the scripted GUI test menu or touching a developer's regular profile.
@@ -136,6 +147,10 @@ if (cpuOnly) {
   for (const name of gpuPreferenceSwitches(gpuPreference)) app.commandLine.appendSwitch(name)
 }
 applyWindowsShaderCacheFeatures(app.commandLine, process.env.CORE_GPU_SHADER_CACHE_LIMITS, { platform: process.platform, cpuOnly })
+// Host-owned V8 heap ceiling. Unset on non-Windows keeps the previous launch
+// byte-identical; invalid values fail closed above.
+const rendererFlags = rendererJsFlags(rendererMaxOldSpaceMb)
+if (rendererFlags.length) app.commandLine.appendSwitch('js-flags', rendererFlags.join(' '))
 const applicationName = app.isPackaged ? app.getName() : desktopProductName(process.platform)
 app.setName(applicationName)
 // Windows taskbar identity. It is set before any window exists so the first
@@ -1632,6 +1647,17 @@ async function buildWindow() {
   for (const event of ['resize', 'move', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen'])
     window.on(event, () => { clearTimeout(windowStateTimer); windowStateTimer = setTimeout(() => void saveWindowState(ownedWindow), 200) })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  // Bounded, aggregate-only pressure sampling. Only the editor renderer's own
+  // working set counts; it hears about a level, never pids or byte detail.
+  const memoryGovernor = createMemoryGovernor({
+    policy: desktopMemoryPolicy,
+    metrics: () => app.getAppMetrics?.(),
+    processId: () => ownedWindow.webContents.getOSProcessId?.(),
+    notify: ({ level }) => {
+      if (!ownedWindow.isDestroyed()) ownedWindow.webContents.send('design-desktop:memory-pressure', { level })
+    },
+  })
+  memoryGovernor.start()
 
   // Forward renderer console logs to terminal (for debugging)
   window.webContents.on('console-message', (event, level, message, line, sourceId) => {
@@ -1665,11 +1691,22 @@ async function buildWindow() {
       void automationBridge.close()
     }
   })
-  window.webContents.on('render-process-gone', () => {
+  let oomRecoveryPrompted = false
+  window.webContents.on('render-process-gone', (_event, details) => {
     prototypeWindow.close()
     void automationBridge.close()
     pluginStorage.clear()
     dirty = true
+    if (!details || details.reason !== 'oom' || oomRecoveryPrompted || quitRequested || permitClose ||
+        smoke || inactiveAcceptance || renderCheck) return
+    oomRecoveryPrompted = true
+    const text = desktopText[interfaceLocale]
+    const choice = dialog.showMessageBoxSync(window, {
+      type: 'warning', buttons: [text.reload, text.closeWindow], defaultId: 0, cancelId: 1, noLink: true,
+      message: text.rendererOutOfMemoryMessage, detail: text.rendererOutOfMemoryDetail,
+      title: text.rendererOutOfMemoryTitle,
+    })
+    if (choice === 0) window.webContents.reload()
   })
   window.once('ready-to-show', () => {
     if (smoke || inactiveAcceptance) return
@@ -1716,6 +1753,7 @@ async function buildWindow() {
     })
   }
   window.on('closed', () => {
+    memoryGovernor.stop()
     prototypeWindow.close()
     designAi.dispose()
     designAgent.dispose()
