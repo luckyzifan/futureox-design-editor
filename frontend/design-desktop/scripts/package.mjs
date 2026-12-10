@@ -132,6 +132,8 @@ await cp(repoLicensePath, path.join(projectLicense, 'LICENSE'))
 if (hashReadonlyFile(path.join(projectLicense, 'LICENSE')).sha256 !== hashReadonlyFile(repoLicensePath).sha256) {
   throw new Error('Staged project LICENSE does not match repository LICENSE')
 }
+const outDir = path.join(root, 'release', ...(local ? ['local'] : exact ? ['exact'] : preview ? ['preview'] : []), ...(buildTag ? [buildTag] : []))
+await rm(path.join(outDir, `${packageName}-${process.platform}-${process.arch}`), { recursive: true, force: true })
 const outputs = await packager({
   dir: staging,
   name: packageName,
@@ -157,7 +159,7 @@ const outputs = await packager({
     stageElectronNotices(buildPath, platform, electronVersion ?? metadata.devDependencies.electron)
   }],
   appVersion: metadata.version,
-  out: path.join(root, 'release', ...(local ? ['local'] : exact ? ['exact'] : preview ? ['preview'] : []), ...(buildTag ? [buildTag] : [])),
+  out: outDir,
   overwrite: true,
   asar: true,
   prune: false,

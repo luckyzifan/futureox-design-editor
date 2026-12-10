@@ -2,6 +2,11 @@ import { JsonLineReader, isRecord, isRequestId } from './framing.mjs'
 import { ArtifactResources, previewImage } from './artifacts.mjs'
 import { DESIGN_PROMPTS, getDesignPrompt } from './prompts.mjs'
 import { MODERN_PROTOCOL_VERSION, hasModernEnvelope, admitModern, modernResult, modernDiscovery } from './modern-protocol.mjs'
+import {
+  LOCAL_COLLABORATION_SCOPE,
+  isUnsupportedBranchingMergeTool,
+  unsupportedBranchingMergeFailure,
+} from './collaboration-scope.mjs'
 
 // Deliberately support this released, handshake-based revision, not an unversioned draft.
 export const PROTOCOL_VERSION = '2025-11-25'
@@ -275,7 +280,7 @@ export class DesignMcpServer {
       }
       return this.listTools({}, context).then(({ tools }) => {
         this.assertBackendSession()
-        return { contents: [{ uri: CAPABILITIES_URI, mimeType: 'application/json', text: JSON.stringify({ protocolVersion: context.modern ? MODERN_PROTOCOL_VERSION : PROTOCOL_VERSION, limits: this.limits, tools }) }] }
+        return { contents: [{ uri: CAPABILITIES_URI, mimeType: 'application/json', text: JSON.stringify({ protocolVersion: context.modern ? MODERN_PROTOCOL_VERSION : PROTOCOL_VERSION, limits: this.limits, collaboration: LOCAL_COLLABORATION_SCOPE, tools }) }] }
       })
     }
     if (method === 'prompts/list') { this.noCursor(params); return { prompts: DESIGN_PROMPTS } }
@@ -309,7 +314,13 @@ export class DesignMcpServer {
     if (typeof params.name !== 'string' || (params.arguments !== undefined && !isRecord(params.arguments))) throw invalid('tools/call requires a name and object arguments')
     if (params.task !== undefined) throw invalid('Task-augmented execution is not supported')
     const { tools } = await this.listTools({}, context)
-    if (!tools.some(tool => tool.name === params.name)) throw invalid('Unknown tool name')
+    if (!tools.some(tool => tool.name === params.name)) {
+      if (isUnsupportedBranchingMergeTool(params.name)) {
+        const failure = unsupportedBranchingMergeFailure(params.name)
+        throw new ProtocolError(-32602, failure.error.message, failure.error)
+      }
+      throw invalid('Unknown tool name')
+    }
     if (context.signal.aborted) throw context.signal.reason
     try {
       this.assertBackendSession()
@@ -339,7 +350,14 @@ export class DesignMcpServer {
     } catch (error) {
       if (this.closed || context.signal.aborted) throw error
       // Execution failures are tool results; malformed protocol/tool names are JSON-RPC errors.
-      const value = { ok: false, error: { code: typeof error?.code === 'string' ? error.code.slice(0, 128) : 'BACKEND_ERROR', message: typeof error?.message === 'string' ? error.message.slice(0, 1024) : 'Design operation failed' } }
+      const value = {
+        ok: false,
+        error: {
+          code: typeof error?.code === 'string' ? error.code.slice(0, 128) : 'BACKEND_ERROR',
+          ...(typeof error?.feature === 'string' ? { feature: error.feature.slice(0, 128) } : {}),
+          message: typeof error?.message === 'string' ? error.message.slice(0, 1024) : 'Design operation failed',
+        },
+      }
       return { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: value, isError: true }
     }
   }

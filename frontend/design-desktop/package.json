@@ -9,9 +9,10 @@
   "scripts": {
     "dev": "bun run install:runtime && bun run build --fast && bun run start",
     "build": "node scripts/build.mjs",
+    "clean": "node ../../scripts/clean-artifacts.mjs",
     "ffmpeg:windows": "node scripts/ffmpeg-fetch.mjs --download",
     "ffmpeg:windows:check": "node scripts/ffmpeg-fetch.mjs",
-    "build:host": "node --check src/main.mjs && node --check src/preload.cjs && node --check src/security.mjs && node --check src/sidecar.mjs && node --check src/ffmpeg-encode.mjs && node --check scripts/ffmpeg-bundle.mjs && node --check src/workspace-sqlite-worker.mjs && node --check src/workspace-sqlite-worker-host.mjs && node --check src/product-export.mjs && node --check src/process-tree.mjs && node --check src/font-fallbacks.mjs && node --check src/linux-mime.mjs && node --check src/windows-shell.mjs",
+    "build:host": "node --check src/main.mjs && node --check src/preload.cjs && node --check src/security.mjs && node --check src/sidecar.mjs && node --check src/ffmpeg-encode.mjs && node --check scripts/ffmpeg-bundle.mjs && node --check scripts/build-inputs.mjs && node --check scripts/build.mjs && node --check scripts/package.mjs && node --check ../../scripts/clean-artifacts.mjs && node --check src/workspace-sqlite-worker.mjs && node --check src/workspace-sqlite-worker-host.mjs && node --check src/product-export.mjs && node --check src/process-tree.mjs && node --check src/font-fallbacks.mjs && node --check src/linux-mime.mjs && node --check src/windows-shell.mjs",
     "start": "electron .",
     "test": "node --test test/*.test.mjs",
     "test:windows-ci": "node scripts/windows-ci-test.mjs",
