@@ -628,36 +628,60 @@ pub(crate) fn clipped_opaque_frame<'a>(doc: &'a Document, roots: &[String]) -> O
         && paints_opaque_clip_in_place(doc, node))
 }
 
-fn fitted_display_halo(viewport: Rect, mut halo: i32) -> i32 {
-    let cap = display_surface_pixel_cap();
-    while halo > 0 {
-        let extent = viewport.expand(halo);
-        let pixels = u64::from(extent.w).saturating_mul(u64::from(extent.h));
-        if pixels <= cap && extent.w <= 8192 && extent.h <= 8192 {
-            return halo;
-        }
-        halo /= 2;
+fn fitted_display_halo(viewport: Rect, halo: i32) -> i32 {
+    if halo <= 0 {
+        return 0;
     }
-    0
+    let cap = display_surface_pixel_cap();
+    let fits = |candidate: i32| {
+        let pad = u64::from(candidate as u32).saturating_mul(2);
+        let w = u64::from(viewport.w).saturating_add(pad);
+        let h = u64::from(viewport.h).saturating_add(pad);
+        w <= 8192 && h <= 8192 && w.saturating_mul(h) <= cap
+    };
+    if fits(halo) {
+        return halo;
+    }
+    if !fits(0) {
+        return 0;
+    }
+    let mut lo = 0_i32;
+    let mut hi = halo.min(4096);
+    while lo < hi {
+        let mid = lo + (hi - lo + 1) / 2;
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
 }
 
-/// Degraded display also drops an effect whose own support cannot share the
-/// ledger with the other live surfaces. Exact attempts never call this.
+/// Degraded display also drops an effect whose own working surface cannot
+/// share the ledger with the other live surfaces. Exact attempts never call
+/// this.
 fn effect_exceeds_display_budget(fx: &crate::scene::Effect, scale: f64, layer: Rect) -> bool {
     if effect_exceeds_display(fx, scale) {
         return true;
     }
-    let halo = if fx.sketch_backdrop {
-        fx.backdrop_outset(scale)
+    // `layer` is already expanded by `effect_outset` and clamped to the
+    // degraded tile's `extent`. Only rotated Sketch progressive backdrops
+    // allocate a local capture surface expanded beyond `layer`.
+    let (w, h) = if fx.sketch_backdrop && fx.sketch_ramp().is_some() {
+        let halo = fx.backdrop_outset(scale);
+        if !halo.is_finite() || halo.ceil() > 16_000_000. {
+            return true;
+        }
+        let pad = (halo.ceil().max(0.) as u64).saturating_mul(2);
+        (
+            u64::from(layer.w).saturating_add(pad),
+            u64::from(layer.h).saturating_add(pad),
+        )
     } else {
-        (fx.blur_radius() * 2. + fx.spread.abs() + fx.x.abs() + fx.y.abs() + fx.material_halo()) * scale
+        (u64::from(layer.w), u64::from(layer.h))
     };
-    if !halo.is_finite() || halo.ceil() > 16_000_000. {
-        return true;
-    }
-    let extent = layer.expand(halo.ceil() as i32);
-    let pixels = u64::from(extent.w).saturating_mul(u64::from(extent.h));
-    pixels > display_surface_pixel_cap()
+    w.saturating_mul(h) > display_surface_pixel_cap()
 }
 
 /// Oversized device-pixel filters are dropped on the degraded display retry.
@@ -7002,10 +7026,20 @@ impl Painter<'_> {
         let sigma = fx.radius * scale / 2.;
         let Ok(radii) = effects::gaussian_box_radii(sigma) else { return false };
         let support = radii.into_iter().sum::<u32>() as i32;
+        let spread = fx.spread.abs() * scale;
+        if !offset.x.is_finite()
+            || !offset.y.is_finite()
+            || !spread.is_finite()
+            || offset.x.abs().ceil() > i32::MAX as f64
+            || offset.y.abs().ceil() > i32::MAX as f64
+            || spread.ceil() > i32::MAX as f64
+        {
+            return false;
+        }
         let reach = support
             .saturating_add(offset.x.abs().ceil() as i32)
             .saturating_add(offset.y.abs().ceil() as i32)
-            .saturating_add(fx.spread.abs().ceil() as i32)
+            .saturating_add(spread.ceil() as i32)
             .saturating_add(2);
         let shape = if prepared.fill_program_bounds.empty() {
             prepared.bounds
