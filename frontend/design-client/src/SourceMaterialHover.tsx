@@ -3,7 +3,7 @@ import {screenToWorld,type CanvasCamera} from './canvas-camera'
 import type {SourceCanvasItem} from './desktop'
 import {deepSelectChord} from './figma-basic-ops'
 import {boxPoints} from './geometry'
-import {crispOutlinePath} from './kernel/gpu/canvas-overlay'
+import {crispScreenOutlinePath} from './kernel/gpu/canvas-overlay'
 import type {Point} from './model'
 import {HOVER_BLUE,HOVER_STROKE_PX} from './selection-blue'
 import {shortcutPlatform} from './shortcut-profiles'
@@ -39,9 +39,10 @@ export function SourceMaterialHover(props:Props){
       if(refined&&!refined.hit)hide()
       else{
         const node=refined?.hit?.nodeId??item.id,corners=refined?.hit?.corners??boxPoints(item.placed)
-        const key=[item.id,node,view.zoom,view.x,view.y,...corners.flatMap(p=>[p.x,p.y])].join('/')
+        const dpr = typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1
+        const key=[item.id,node,view.zoom,view.x,view.y,b.width,b.height,dpr,...corners.flatMap(p=>[p.x,p.y])].join('/')
         if(key!==drawn){
-          const d=crispOutlinePath(corners,view,HOVER_STROKE_PX)
+          const d=crispScreenOutlinePath(corners,view,HOVER_STROKE_PX,{width:b.width,height:b.height},dpr)
           if(!d)hide()
           else{drawn=key;outline.setAttribute('d',d);outline.dataset.materialId=item.id;outline.dataset.nodeId=node;outline.style.display=''}
         }
@@ -89,8 +90,6 @@ export function SourceMaterialHover(props:Props){
   },[props.host,props.detail])
   useLayoutEffect(()=>refresh.current(),[props.view.x,props.view.y,props.view.zoom,props.pick,props.panning])
   return <svg aria-hidden="true" className="source-material-hover" width="100%" height="100%" style={{position:'absolute',inset:0,overflow:'hidden',pointerEvents:'none'}}>
-    <g transform={`translate(${props.view.x} ${props.view.y}) scale(${props.view.zoom})`}>
-      <path ref={path} data-testid="source-hover-outline" fill={HOVER_BLUE} stroke="none" shapeRendering="crispEdges" style={{display:'none'}}/>
-    </g>
+    <path ref={path} data-testid="source-hover-outline" fill={HOVER_BLUE} stroke="none" shapeRendering="crispEdges" style={{display:'none'}}/>
   </svg>
 }

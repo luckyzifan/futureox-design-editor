@@ -370,7 +370,7 @@ function sceneVisitor(d: DesignDocument, result: SceneEntry[], includeHidden: bo
     if (!n || !n.visible && !includeHidden) return
     const hidden = includeHidden && (ancestorHidden || !n.visible)
     const wm = multiply(m, n.transform)
-    let b = (n.network || n.vectorGeometry || n.textPath || n.pathOffset) ? kernelBounds(n, wm) : null
+    let b = (n.network || n.vectorGeometry || n.textPath || n.pathOffset || n.dynamicStroke || n.vectorBrush) ? kernelBounds(n, wm) : null
     if (!b) {
       const localPoints = n.network
         ? [...n.network.vertices, ...n.network.edges.flatMap(e => [e.c1, e.c2].filter((p): p is Point => !!p))]
@@ -392,7 +392,7 @@ function sceneVisitor(d: DesignDocument, result: SceneEntry[], includeHidden: bo
       visit(c, id, wm, childLineage, locked || n.locked, hidden)
       if (result.length > start) childBounds.push(result[start].bounds)
     })
-    if (n.kind === 'group' && !hasSketchSmartLayout(d, n)) {
+    if (n.kind === 'group' && !hasSketchSmartLayout(d, n) && !n.booleanOperation) {
       if (childBounds.length) entry.bounds = unionBounds(childBounds)
     }
   }

@@ -2809,12 +2809,18 @@ export class Editor {
     ids = [...new Set(ids)]
     const d = this.state.doc, parents = allParents(d), selected = new Set(ids)
     const roots = ids.filter(id => {
-      if (!d.nodes[id] || d.nodes[id].locked) return false
+      if (!d.nodes[id] || d.nodes[id].locked || d.nodes[id].instanceOrigin) return false
       let p = parents.get(id)
-      while (p) { if (selected.has(p) || d.nodes[p]?.locked) return false; p = parents.get(p) }
+      while (p) { if (selected.has(p) || d.nodes[p]?.locked || d.nodes[p]?.instance || d.nodes[p]?.instanceOrigin) return false; p = parents.get(p) }
       return true
     })
     if (!roots.length || (d.nodes[parent] ? !container(d.nodes[parent]) || isEffectivelyLocked(d, parent, parents) : !d.pages.some(p => p.id === parent))) return
+    for (let cur: string | undefined = parent; cur && d.nodes[cur]; cur = parents.get(cur)) {
+      if (d.nodes[cur].instance || d.nodes[cur].instanceOrigin) {
+        this.notify('不能向组件实例内部移动图层')
+        return
+      }
+    }
     if (interfacePreference.getSnapshot().uiMode === 'sketch' && !canNestSketchRoots(d.nodes[parent], roots.map(id => d.nodes[id]))) return
     let ancestor: string | undefined = parent
     while (ancestor) {
@@ -3113,10 +3119,20 @@ export class Editor {
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
+  private pageOfId(id: string, doc: DesignDocument, parents: ReadonlyMap<string, string>): string | undefined {
+    let cur: string | undefined = id
+    const seen = new Set<string>()
+    while (cur && doc.nodes[cur]) {
+      if (seen.has(cur)) return undefined
+      seen.add(cur)
+      cur = parents.get(cur)
+    }
+    return cur && doc.pages.some(p => p.id === cur) ? cur : undefined
+  }
   /** Multi-selection paste whose live sources sit under different parents.
    * Each copy stays in that source's parent. `step` is parent-space X/Y;
-   * paste-in-place passes 0. A single shared parent, a chosen container, or a
-   * foreign clipboard keeps the existing destination. */
+   * paste-in-place passes 0. A single shared parent, a chosen container, a
+   * cross-page target, or a foreign clipboard keeps the existing destination. */
   private pasteUnderSourceParents(content: { roots: string[]; placements?: Record<string, { transform: Matrix }> }, before: DesignDocument, step = this.duplicateOffset, advanceStep = true): boolean {
     if (content.roots.length < 2) return false
     const parents = allParents(before)
@@ -3128,6 +3144,9 @@ export class Editor {
     if (located.some(item => !item)) return false
     const plan = located as { id: string; parent: string }[]
     if (plan.every(item => item.parent === plan[0].parent)) return false
+    // Cross-page paste must land on the active target page, never pull pasted
+    // clones back under source parents on another page.
+    if (plan.some(item => this.pageOfId(item.parent, before, parents) !== this.state.page)) return false
     for (const item of plan) {
       for (let id: string | undefined = item.parent; id && before.nodes[id]; id = parents.get(id)) {
         const n = before.nodes[id]
@@ -3181,6 +3200,7 @@ export class Editor {
     if (ids.length !== 1) return undefined
     const n = this.state.doc.nodes[ids[0]]
     if (!n || n.locked || n.instance || n.instanceOrigin || !container(n)) return undefined
+    if (this.pageOfId(ids[0], this.state.doc, this.parentMap()) !== this.state.page) return undefined
     return ids[0]
   }
   private figmaPasteFrame(point: Point): string | undefined {
