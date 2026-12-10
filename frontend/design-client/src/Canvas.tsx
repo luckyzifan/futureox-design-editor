@@ -107,6 +107,7 @@ import {
 import { profileTopology } from './stroke-profile'
 import React, { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor, Tool } from './engine'
+import type { AnimationSample } from './animation'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
 import { NativeSourceSurface, type NativeSourceStatus } from './kernel/NativeSourceSurface'
 import type { SourceCanvasSnapshot } from './desktop'
@@ -545,10 +546,11 @@ function MoveGapGuides({ gaps, zoom, crisp }: { gaps: NonNullable<SmartSnapResul
     testId="canvas-gap-snap" pillPrefix="canvas-gap-pill" />
 }
 
-export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onToggleUi, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false }: {
+export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onToggleUi, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false, animation }: {
   sketchPrototype?: boolean
   renderPaused?: boolean
   releaseRetainedSource?: boolean
+  animation?: AnimationSample
   editor: Editor; peers?:LocalPeer[]; zoomControlsTarget?: HTMLElement | null; compactChrome?: boolean
   blurEffectIndex?: number; blurStopIndex?: number; onSelectBlurStop?: (index: number) => void; onExitBlurEdit?: () => void
   editTextRef?: React.Ref<(id: string) => void>
@@ -736,6 +738,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const [size, setSize] = useState({ width: 1000, height: 800 })
   const sizeRef = useRef(size)
   sizeRef.current = size
+  useEffect(() => { editor.setViewportSize(size.width, size.height) }, [editor, size.width, size.height])
   const displayView = referenceOverlayCamera({
     cpu: presented?.computeBackend === 'cpu',
     live: state.view,
@@ -5560,6 +5563,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         grid={state.grid && !hidePanChrome}
         checkerboard={state.checkerboard}
         pixelPreview={state.pixelPreview}
+        animation={animation}
       />}
       {selectedMaterialBox && (openingSource||nativeSource) && <div aria-hidden="true" className="source-selected-material" style={{
         position:'absolute',pointerEvents:'none',boxSizing:'border-box',zIndex:3,outline:'1px solid #4597f7',

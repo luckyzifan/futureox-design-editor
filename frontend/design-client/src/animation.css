@@ -3,7 +3,7 @@
   padding: 12px 20px;
   background: #fff;
   border-top: 1px solid var(--workspace-border);
-  max-height: 285px;
+  max-height: 360px;
   overflow: auto;
   font-size: 12px;
 }
@@ -122,6 +122,161 @@
   width: 1px;
   background: #c9372c;
   pointer-events: none;
+}
+.animation-playhead-handle {
+  position: absolute;
+  top: 0;
+  width: 9px;
+  height: 9px;
+  transform: translateX(-50%);
+  background: #c9372c;
+  border-radius: 2px 2px 50% 50%;
+  pointer-events: none;
+}
+.animation-ruler-interactive {
+  cursor: ew-resize;
+  touch-action: none;
+}
+.animation-timeline-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+.animation-timeline-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.animation-timeline-zoom button {
+  padding: 3px 7px;
+  font-size: 11px;
+}
+.animation-timeline-zoom-level {
+  min-width: 42px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--workspace-muted);
+}
+.animation-timeline-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--workspace-border);
+  border-radius: 6px;
+  padding: 4px 6px;
+}
+.animation-timeline-canvas {
+  min-width: 100%;
+}
+.animation-track-expand {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--workspace-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.animation-subtrack {
+  height: 20px;
+  background: rgba(0, 0, 0, 0.015);
+}
+.animation-subtrack .animation-track-label {
+  padding-left: 16px;
+  font-size: 10px;
+}
+.animation-subtrack-add {
+  margin-left: auto;
+  padding: 0 5px;
+  height: 16px;
+  font-size: 10px;
+  line-height: 1;
+}
+.animation-easing-editor {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.animation-curve-card {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 8px;
+  background: var(--workspace-field);
+}
+.animation-curve-svg {
+  display: block;
+  width: 180px;
+  height: 120px;
+  background: #fff;
+  border: 1px solid var(--workspace-border);
+  border-radius: 6px;
+  touch-action: none;
+  user-select: none;
+}
+.animation-curve-handle {
+  cursor: grab;
+  touch-action: none;
+}
+.animation-curve-handle:active {
+  cursor: grabbing;
+}
+.animation-curve-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 180px;
+}
+.animation-panel .animation-curve-presets button {
+  padding: 2px 6px;
+  font-size: 10px;
+}
+.animation-easing-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 220px;
+}
+.animation-export-box {
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 8px;
+  background: var(--workspace-field);
+}
+.animation-export-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+.animation-export-code {
+  margin: 0;
+  max-height: 140px;
+  overflow: auto;
+  padding: 8px;
+  background: #fff;
+  border: 1px solid var(--workspace-border);
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.animation-export-warnings {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  color: #8a4b08;
+  font-size: 11px;
 }
 .animation-panel .animation-keyframe {
   position: absolute;

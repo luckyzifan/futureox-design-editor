@@ -189,6 +189,7 @@ import { Canvas } from './Canvas'
 import { Layers, type LayerDisclosures } from './Layers'
 import { Inspector } from './Inspector'
 import { AnimationPanel } from './AnimationPanel'
+import type { AnimationSample } from './animation'
 import { ColorPanel } from './ColorPanel'
 import { matchesAllAssetsShortcut } from './all-assets-shortcut'
 import { ExportPanel } from './ExportPanel'
@@ -285,7 +286,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [showSettings, setShowSettings] = useState(false)
   const [showPlugins, setShowPlugins] = useState(false)
   const [showAutomation, setShowAutomation] = useState(false)
-  const [pluginLaunch, setPluginLaunch] = useState<{ grant: string; token: number } | null>(null)
+  const [pluginLaunch, setPluginLaunch] = useState<{ grant?: string; pluginId?: string; command?: string; token: number } | null>(null)
   const pluginLaunchToken = useRef(0)
   const [sketchMode, setSketchMode] = useState<'inspect' | 'edit' | null>(null)
   const [largeDocument, setLargeDocument] = useState<{ file?: File; initialResult?: DesktopResult<LargeDocumentStatus>; openingToken?: number } | null>(null)
@@ -342,6 +343,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [exportEntry, setExportEntry] = useState<'merged' | 'assets' | 'selection-presets'>('merged')
   const [showSketchData, setShowSketchData] = useState(false)
   const [showAnimation, setShowAnimation] = useState(false)
+  const [liveAnimation, setLiveAnimation] = useState<AnimationSample | null>(null)
   const [desktop] = useState(desktopBridge)
   const insetWindowControls = !!desktop && /Mac OS X/.test(navigator.userAgent)
   const adaptivePanels = useAdaptivePanels(insetWindowControls)
@@ -2193,7 +2195,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               onPreviewSketchStart={sketchDocumentInspector ? requestSketchPreview : undefined}
               onOpenDocumentColors={sketchDocumentInspector ? () => { if (commitPendingEdits(editor)) setShowColor(true) } : undefined}
               onOpenPageStyles={uiMode === 'figma' && !source ? () => setShowTools('styles') : undefined}
-              onOpenPageExport={uiMode === 'figma' && !source ? () => openExportPanel() : undefined} />
+              onOpenPageExport={uiMode === 'figma' && !source ? () => openExportPanel() : undefined}
+              onRelaunchPlugin={({ pluginId, command }) => {
+                pluginLaunchToken.current += 1
+                setPluginLaunch({ pluginId, command, token: pluginLaunchToken.current })
+                setShowPlugins(true)
+              }} />
       </PendingEditContext.Provider>
   const vectorChrome = vectorEditChrome(s.tool, vectorLatch.current)
   vectorLatch.current = vectorChrome.latched
@@ -2943,6 +2950,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           {source&&<SourceDocumentStatus source={source}/>}
           {importReport?.documentId === s.doc.id && <ImportNotice warnings={importReport.warnings} onClose={() => setImportReport(null)} />}
           <HomeCanvasGate home={showHome}><Canvas sketchPrototype={uiMode === 'sketch' && activeProperties === 'prototype'} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
+            animation={showAnimation ? liveAnimation ?? undefined : undefined}
             suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
             editTextRef={editText} onToggleUi={uiMode === 'figma' ? toggleFigmaChrome : toggleUi} onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
@@ -3012,7 +3020,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         setSketchMode(null)
         window.setTimeout(() => file.current?.click(), 0)
       }} />}
-      {showAnimation && <AnimationPanel editor={editor} onClose={() => setShowAnimation(false)} />}
+      {showAnimation && <AnimationPanel editor={editor} onPreviewSample={setLiveAnimation} onClose={() => { setLiveAnimation(null); setShowAnimation(false) }} />}
       {showPlugins && <PluginPanel editor={editor} desktop={desktop} launch={pluginLaunch} returnFocus={fileMenuTrigger.current} onClose={() => { setShowPlugins(false); setPluginLaunch(null) }} />}
       {showSettings && <SettingsDialog editor={editor} desktop={!!desktop} returnFocus={showHome ? homeSettingsFocus.current : fileMenuTrigger.current}
         cloudControls={desktop?.cloud && cloudWorkspace && <DesktopCloudSettings status={cloudStatus} locale={locale} configure={configureDesktopCloud} />}

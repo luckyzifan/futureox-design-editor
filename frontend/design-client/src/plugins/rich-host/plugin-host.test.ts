@@ -264,8 +264,8 @@ describe('Figma plugin host', () => {
       if (!figma.viewport || typeof figma.viewport.zoom !== 'number') throw new Error('viewport missing')
       if (!figma.currentUser || figma.currentUser.id !== 'local' || figma.currentUser.name !== 'Local user') throw new Error('local user missing')
       if (figma.currentUser.photoUrl !== null || figma.currentUser.color !== '#0D99FF') throw new Error('local user shape')
-      figma.createGridStyle()
-    `))).rejects.toMatchObject({ code: 'grid_style_unavailable' })
+      figma.importComponentByKeyAsync('abc')
+    `))).rejects.toMatchObject({ code: 'library_unavailable' })
     expect(current.state.version).toBe(version + 1)
   })
 
@@ -1781,7 +1781,7 @@ describe('Figma Plugin API surface', () => {
     })
     const codes = JSON.parse(run.logs.slice(marker + 1).join(''))
     expect(codes).toEqual({
-      gridStyle: 'grid_style_unavailable', importStyle: 'library_unavailable', importComponent: 'library_unavailable',
+      gridStyle: 'resolved', importStyle: 'library_unavailable', importComponent: 'library_unavailable',
       annotate: 'annotations_unavailable', teamLibrary: 'permission_denied',
     })
     run.close()

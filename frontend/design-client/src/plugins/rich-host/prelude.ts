@@ -17,6 +17,7 @@ function host(op, payload) {
     showUI: 1, uiResize: 1, uiShow: 1, uiHide: 1, uiClose: 1, loadFont: 1, meta: 1, listen: 1,
     viewportRead: 1, clientStorageGet: 1, clientStorageKeys: 1,
     pluginDataGet: 1, pluginDataKeys: 1, sharedPluginDataGet: 1, sharedPluginDataKeys: 1, relaunchDataGet: 1,
+    gridStyleList: 1, gridStyleRead: 1,
   }
   if (!reading[op]) { cache.clear(); documentCache = null }
   const raw = __bridge(op, JSON.stringify(payload === undefined ? null : payload))
@@ -101,24 +102,26 @@ function pageProxy(id) {
     setRelaunchData: relaunch.setRelaunchData,
   }
 }
-function visit(id, callback, into, state) {
+function visit(id, callback, into, state, inInstance) {
   const children = host('children', { id: id }).ids
   for (let i = 0; i < children.length; i++) {
+    const childId = children[i]
+    const node = wrap(childId)
+    if (skipInvisibleInstanceChildren && inInstance && !node.visible) continue
     state.count += 1
     if (state.count > FIND_LIMIT) throw new Error('findAll visited more than ' + FIND_LIMIT + ' nodes')
-    const node = wrap(children[i])
     if (!callback || callback(node)) into.push(node)
-    visit(children[i], callback, into, state)
+    visit(childId, callback, into, state, inInstance || node.type === 'INSTANCE')
   }
 }
-function findAll(id, callback) {
+function findAll(id, callback, startInInstance) {
   const found = []
-  visit(id, callback, found, { count: 0 })
+  visit(id, callback, found, { count: 0 }, !!startInInstance)
   return found
 }
-function findOne(id, callback) {
+function findOne(id, callback, startInInstance) {
   const found = []
-  try { visit(id, function (node) { if (callback(node)) { found.push(node); throw found } return false }, [], { count: 0 }) }
+  try { visit(id, function (node) { if (callback(node)) { found.push(node); throw found } return false }, [], { count: 0 }, !!startInInstance) }
   catch (error) { if (error === found) return found[0] ; throw error }
   return null
 }
@@ -150,9 +153,9 @@ function wrap(id) {
       if (prop === 'clone') return function () { return wrap(host('clone', { id: nodeId }).id) }
       if (prop === 'appendChild') return function (child) { host('move', { id: child.id, parentId: nodeId }); return child }
       if (prop === 'insertChild') return function (index, child) { host('move', { id: child.id, parentId: nodeId, index: index }); return child }
-      if (prop === 'findAll') return function (callback) { return findAll(nodeId, callback) }
-      if (prop === 'findAllWithCriteria') return function (criteria) { return findAll(nodeId, function (node) { return criteriaMatch(criteria, node) }) }
-      if (prop === 'findOne') return function (callback) { return findOne(nodeId, callback) }
+      if (prop === 'findAll') return function (callback) { return findAll(nodeId, callback, read(nodeId).type === 'INSTANCE') }
+      if (prop === 'findAllWithCriteria') return function (criteria) { return findAll(nodeId, function (node) { return criteriaMatch(criteria, node) }, read(nodeId).type === 'INSTANCE') }
+      if (prop === 'findOne') return function (callback) { return findOne(nodeId, callback, read(nodeId).type === 'INSTANCE') }
       if (prop === 'findChildren') return function (callback) { return findChildren(nodeId, callback) }
       if (prop === 'createInstance') return function () { return wrap(host('instance', { componentId: nodeId }).id) }
       if (prop === 'detachInstance') return function () { host('detach', { id: nodeId }); return wrap(nodeId) }
@@ -191,7 +194,11 @@ function wrap(id) {
       if (prop === 'boundVariables') {
         const snap = read(nodeId).boundVariables || {}
         const bound = {}
-        for (const key in snap) if (snap[key]) bound[key] = variableProxy(snap[key])
+        for (const key in snap) {
+          const entry = snap[key]
+          if (Array.isArray(entry)) bound[key] = entry.map(function (item) { return Object.assign({}, item) })
+          else if (typeof entry === 'string' && entry) bound[key] = variableProxy(entry)
+        }
         return bound
       }
       if (prop === 'getStyledTextSegments' && read(nodeId).type === 'TEXT') return function (fields, start, end) {
@@ -286,6 +293,25 @@ function criteriaMatch(criteria, node) {
   if (criteria.pluginData || criteria.sharedPluginData) unsupported('findAllWithCriteria plugin data filter')
   for (let i = 0; i < criteria.types.length; i++) if (criteria.types[i] === node.type) return true
   return false
+}
+function gridStyleProxy(id) {
+  function read() {
+    const snap = host('gridStyleRead', { id: id })
+    if (!snap) throw new Error('Style does not exist')
+    return snap
+  }
+  return {
+    get id() { return id },
+    get type() { return 'GRID' },
+    get name() { return read().name },
+    set name(value) { host('gridStylePatch', { id: id, name: value }) },
+    get key() { return id },
+    get description() { return read().description || '' },
+    set description(value) { host('gridStylePatch', { id: id, description: String(value ?? '') }) },
+    get layoutGrids() { return read().layoutGrids },
+    set layoutGrids(value) { host('gridStylePatch', { id: id, layoutGrids: value }) },
+    remove: function () { host('gridStyleDelete', { id: id }) },
+  }
 }
 function styleProxy(id) {
   function read() {
@@ -701,24 +727,67 @@ const figma = {
   getLocalPaintStyles: function () { return host('styleList', { kind: 'paint' }).map(function (item) { return styleProxy(item.id) }) },
   getLocalTextStyles: function () { return host('styleList', { kind: 'text' }).map(function (item) { return styleProxy(item.id) }) },
   getLocalEffectStyles: function () { return host('styleList', { kind: 'effect' }).map(function (item) { return styleProxy(item.id) }) },
+  getLocalGridStyles: function () { return host('gridStyleList', null).map(function (item) { return gridStyleProxy(item.id) }) },
   getStyleById: function (id) {
     if (id == null) return null
     const snap = host('styleRead', { id: String(id) })
-    return snap ? styleProxy(snap.id) : null
+    if (!snap) return null
+    return snap.type === 'GRID' ? gridStyleProxy(snap.id) : styleProxy(snap.id)
   },
   createPaintStyle: function () { return styleProxy(host('styleCreate', { kind: 'paint' }).id) },
   createTextStyle: function () { return styleProxy(host('styleCreate', { kind: 'text' }).id) },
   createEffectStyle: function () { return styleProxy(host('styleCreate', { kind: 'effect' }).id) },
   base64Encode: function (data) {
-    const bytes = []
-    const view = data && typeof data.length === 'number' ? data : []
-    if (view.length > 262144) throw new Error('plugin_limit: base64Encode input is too large')
-    for (let i = 0; i < view.length; i++) bytes.push(view[i] & 255)
-    return host('base64Encode', { bytes: bytes })
+    const view = data && typeof data.length === 'number' ? data : null
+    if (!view) throw new Error('invalid_value: base64Encode expects bytes')
+    const maxBytes = (__pluginMeta.limits && __pluginMeta.limits.base64Bytes) || 8388608
+    if (view.length > maxBytes) throw new Error('plugin_limit: base64Encode input is too large')
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+    const chunks = []
+    let out = ''
+    const len = view.length
+    for (let i = 0; i < len; i += 3) {
+      const b0 = view[i] & 255
+      const has1 = i + 1 < len
+      const has2 = i + 2 < len
+      const b1 = has1 ? view[i + 1] & 255 : 0
+      const b2 = has2 ? view[i + 2] & 255 : 0
+      const triple = (b0 << 16) | (b1 << 8) | b2
+      out += alphabet[(triple >> 18) & 63] + alphabet[(triple >> 12) & 63] + (has1 ? alphabet[(triple >> 6) & 63] : '=') + (has2 ? alphabet[triple & 63] : '=')
+      if (out.length >= 16384) { chunks.push(out); out = '' }
+    }
+    if (out) chunks.push(out)
+    return chunks.join('')
   },
   base64Decode: function (data) {
-    const bytes = host('base64Decode', { data: String(data) })
-    return Uint8Array.from(bytes)
+    const str = String(data)
+    const maxChars = (__pluginMeta.limits && __pluginMeta.limits.base64Chars) || 12582912
+    if (str.length > maxChars) throw new Error('plugin_limit: base64Decode input is too large')
+    if (str.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(str)) throw new Error('invalid_value: base64Decode expects base64 text')
+    if (str.length === 0) return new Uint8Array(0)
+    const lookup = new Int16Array(128)
+    lookup.fill(-1)
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+    for (let i = 0; i < 64; i++) lookup[alphabet.charCodeAt(i)] = i
+    let pad = 0
+    if (str.charCodeAt(str.length - 1) === 61) pad++
+    if (str.length >= 2 && str.charCodeAt(str.length - 2) === 61) pad++
+    const out = new Uint8Array((str.length / 4) * 3 - pad)
+    let pos = 0
+    for (let i = 0; i < str.length; i += 4) {
+      const c0 = lookup[str.charCodeAt(i)]
+      const c1 = lookup[str.charCodeAt(i + 1)]
+      const ch2 = str.charCodeAt(i + 2)
+      const ch3 = str.charCodeAt(i + 3)
+      const c2 = ch2 === 61 ? 0 : lookup[ch2]
+      const c3 = ch3 === 61 ? 0 : lookup[ch3]
+      if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0) throw new Error('invalid_value: base64Decode expects base64 text')
+      const triple = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3
+      out[pos++] = (triple >> 16) & 255
+      if (ch2 !== 61) out[pos++] = (triple >> 8) & 255
+      if (ch3 !== 61) out[pos++] = triple & 255
+    }
+    return out
   },
   loadAllPagesAsync: function () { return Promise.resolve(host('loadAllPages', null)) },
   getNodeByIdAsync: function (id) { return Promise.resolve(figma.getNodeById(id)) },
@@ -727,6 +796,7 @@ const figma = {
   getLocalPaintStylesAsync: function () { return Promise.resolve(figma.getLocalPaintStyles()) },
   getLocalTextStylesAsync: function () { return Promise.resolve(figma.getLocalTextStyles()) },
   getLocalEffectStylesAsync: function () { return Promise.resolve(figma.getLocalEffectStyles()) },
+  getLocalGridStylesAsync: function () { return Promise.resolve(figma.getLocalGridStyles()) },
   importComponentByKeyAsync: function () {
     throw new Error('library_unavailable: Remote component keys need a published Figma library; this host has no cloud library')
   },
@@ -734,7 +804,7 @@ const figma = {
     throw new Error('library_unavailable: Remote style keys need a published Figma library; this host has no cloud library')
   },
   createGridStyle: function () {
-    throw new Error('grid_style_unavailable: The local document has no layout-grid style kind')
+    return gridStyleProxy(host('gridStyleCreate', null).id)
   },
   ui: {
     onmessage: null,
@@ -755,11 +825,54 @@ globalThis.__deliverPluginMessage = function (message) {
 globalThis.__deliverPluginRun = function () {
   const list = listeners.run.slice()
   for (let i = 0; i < list.length; i++) {
-    // Figma omits parameters when the parameter UI was skipped. This host has no
-    // prompt, so the property appears only when the launcher supplied values.
     const event = { command: __pluginMeta.command == null ? undefined : __pluginMeta.command }
     if (__pluginMeta.parameters != null) event.parameters = __pluginMeta.parameters
     list[i](event)
+  }
+}
+globalThis.__deliverPluginParameterInput = function (key, query, parameters) {
+  const entries = parameterListeners.slice()
+  const out = { suggestions: [], error: null, loadingMessage: null }
+  if (!entries.length) return JSON.stringify(out)
+  const result = {
+    setSuggestions: function (items) {
+      if (Array.isArray(items)) {
+        out.suggestions = items.slice(0, 50).map(function (item) {
+          return typeof item === 'string' ? { name: item, data: item } : { name: String(item && item.name || ''), data: item && 'data' in item ? item.data : String(item && item.name || '') }
+        })
+      }
+    },
+    setError: function (message) { out.error = String(message ?? '') },
+    setLoadingMessage: function (message) { out.loadingMessage = String(message ?? '') },
+  }
+  const event = { key: String(key), query: String(query ?? ''), parameters: parameters || {}, result: result }
+  for (let i = 0; i < entries.length; i++) {
+    entries[i].callback(event)
+    if (entries[i].once) {
+      const at = parameterListeners.indexOf(entries[i])
+      if (at >= 0) parameterListeners.splice(at, 1)
+    }
+  }
+  return JSON.stringify(out)
+}
+const promptWaiters = {}
+globalThis.__sketchPromptInput = function (message, options) {
+  return new Promise(function (resolve, reject) {
+    let res
+    try { res = host('promptInputBegin', { message: String(message ?? ''), options: options || {} }) }
+    catch (error) { reject(error); return }
+    if (res && res.pending) promptWaiters[res.pending] = { resolve: resolve, reject: reject }
+    else resolve(res)
+  })
+}
+globalThis.__finishPromptInput = function (id, payload) {
+  const waiter = promptWaiters[id]
+  delete promptWaiters[id]
+  if (!waiter) return
+  if (!payload || payload.ok === false) {
+    waiter.reject(new Error((payload && payload.code || 'ui_input_unavailable') + ': ' + (payload && payload.message || 'Interactive input prompt failed')))
+  } else {
+    waiter.resolve(payload.value)
   }
 }
 globalThis.__deliverPluginCodegen = function () {

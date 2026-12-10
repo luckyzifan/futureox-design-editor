@@ -22,11 +22,12 @@ export function PluginHostDialog({ editor, desktop, onClose }: { editor: Editor;
   const [log, setLog] = useState<string[]>([])
   const [ui, setUi] = useState<PluginController['ui']>(null)
   const [frameUrl, setFrameUrl] = useState('')
-  const [pending, setPending] = useState<PluginBundle | null>(null)
+  const [pending, setPending] = useState<{ bundle: PluginBundle; command?: string; step: 'commands' | 'parameters' } | null>(null)
+  const [paramValues, setParamValues] = useState<Record<string, string | boolean>>({})
   const [networkNote, setNetworkNote] = useState('')
   const text = en
-    ? { title: 'Plugins', close: 'Close plugins', lead: 'Run a Figma plugin on the open document. Load a folder or a .zip / .figma archive with manifest.json and code.js. The sample creates a labeled frame.', sample: 'Run sample', uiSample: 'Run UI sample', folder: 'Load plugin folder', archive: 'Load .zip / .figma', coverage: 'API coverage', commands: 'Choose a command', network: 'Network is limited to the domains in networkAccess. The UI frame still cannot connect, and there is no account or collaboration server.' }
-    : { title: '插件', close: '关闭插件', lead: '在当前文档上运行 Figma 插件。可以载入包含 manifest.json 和 code.js 的文件夹，或 .zip / .figma 压缩包。示例会创建一个带文字的画板。', sample: '运行示例', uiSample: '运行界面示例', folder: '载入插件文件夹', archive: '载入 .zip / .figma', coverage: 'API 覆盖', commands: '选择命令', network: '网络仅限 networkAccess 声明的域名。界面帧仍不能联网，也没有账号或协作服务器。' }
+    ? { title: 'Plugins', close: 'Close plugins', lead: 'Run a Figma plugin on the open document. Load a folder or a .zip / .figma archive with manifest.json and code.js. The sample creates a labeled frame.', sample: 'Run sample', uiSample: 'Run UI sample', folder: 'Load plugin folder', archive: 'Load .zip / .figma', coverage: 'API coverage', commands: 'Choose a command', parameters: 'Plugin parameters', runWithParams: 'Run with parameters', network: 'Network is limited to the domains in networkAccess. The UI frame still cannot connect, and there is no account or collaboration server.' }
+    : { title: '插件', close: '关闭插件', lead: '在当前文档上运行 Figma 插件。可以载入包含 manifest.json 和 code.js 的文件夹，或 .zip / .figma 压缩包。示例会创建一个带文字的画板。', sample: '运行示例', uiSample: '运行界面示例', folder: '载入插件文件夹', archive: '载入 .zip / .figma', coverage: 'API 覆盖', commands: '选择命令', parameters: '填写插件参数', runWithParams: '使用参数运行', network: '网络仅限 networkAccess 声明的域名。界面帧仍不能联网，也没有账号或协作服务器。' }
 
   useEffect(() => { folder.current?.setAttribute('webkitdirectory', ''); folder.current?.setAttribute('directory', '') }, [])
   useEffect(() => () => { controller.current?.close(); controller.current = null }, [])
@@ -81,17 +82,24 @@ export function PluginHostDialog({ editor, desktop, onClose }: { editor: Editor;
     })
   }, [editor])
 
-  async function run(load: () => Promise<PluginBundle>, command?: string) {
+  async function run(load: () => Promise<PluginBundle>, command?: string, parameters?: Record<string, string | boolean>) {
     setBusy(true); setError(''); setUi(null); setFrameUrl(''); setPending(null); queued.current = []
     controller.current?.close(); controller.current = null
     try {
       const bundle = await load()
       setNetworkNote(bundle.manifest.networkIgnored ? text.network : '')
-      if (!command && bundle.manifest.commands.length) { setPending(bundle); return }
+      if (!command && bundle.manifest.commands.length) { setPending({ bundle, step: 'commands' }); return }
+      if (parameters === undefined && bundle.manifest.parameters.length) {
+        const defaults: Record<string, string | boolean> = {}
+        for (const p of bundle.manifest.parameters) defaults[p.key] = p.type === 'boolean' ? false : ''
+        setParamValues(defaults)
+        setPending({ bundle, command, step: 'parameters' })
+        return
+      }
       pluginId.current = bundle.manifest.id
       const desktop = desktopBridge()
       const next = await openPlugin(editor, bundle, {
-        onPostMessage: postToFrame, onUi: setUi, command, storage: undefined,
+        onPostMessage: postToFrame, onUi: setUi, command, parameters, storage: undefined,
         systemFonts: desktop?.fonts ? {
           list: async () => { const listed = await desktop.fonts!.list(); return listed.status === 'ok' ? listed.fonts : null },
           read: async request => { const read = await desktop.fonts!.read(request); return read.status === 'ok' ? { face: read.font, data: read.data } : null },
@@ -127,10 +135,43 @@ export function PluginHostDialog({ editor, desktop, onClose }: { editor: Editor;
           if (file) void run(async () => pluginBundleFromZip(new Uint8Array(await file.arrayBuffer())))
         }} />
       </div>
-      {pending && <div className="plugin-host-commands">
+      {pending?.step === 'commands' && <div className="plugin-host-commands">
         <p>{text.commands}</p>
-        {pending.manifest.commands.map(item => <button key={item.command} type="button" disabled={busy} onClick={() => void run(async () => pending, item.command)}>{item.name}</button>)}
+        {pending.bundle.manifest.commands.map(item => <button key={item.command} type="button" disabled={busy} onClick={() => void run(async () => pending.bundle, item.command)}>{item.name}</button>)}
       </div>}
+      {pending?.step === 'parameters' && <form
+        className="plugin-host-commands"
+        data-testid="plugin-parameters-form"
+        onSubmit={event => {
+          event.preventDefault()
+          void run(async () => pending.bundle, pending.command, paramValues)
+        }}
+      >
+        <p>{text.parameters}</p>
+        {pending.bundle.manifest.parameters.map(param => (
+          <label key={param.key} style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 6 }}>
+            <span>{param.name}</span>
+            {param.type === 'boolean' ? (
+              <input
+                type="checkbox"
+                data-testid={`plugin-param-${param.key}`}
+                aria-label={param.name}
+                checked={Boolean(paramValues[param.key])}
+                onChange={event => setParamValues(prev => ({ ...prev, [param.key]: event.currentTarget.checked }))}
+              />
+            ) : (
+              <input
+                type="text"
+                data-testid={`plugin-param-${param.key}`}
+                aria-label={param.name}
+                value={String(paramValues[param.key] ?? '')}
+                onChange={event => setParamValues(prev => ({ ...prev, [param.key]: event.currentTarget.value }))}
+              />
+            )}
+          </label>
+        ))}
+        <button type="submit" className="primary" data-testid="plugin-parameters-submit" disabled={busy}>{text.runWithParams}</button>
+      </form>}
       {networkNote && <p role="status">{networkNote}</p>}
       {error && <p role="alert">{error}</p>}
       {log.length > 0 && <pre className="plugin-host-log" role="status">{log.join('\n')}</pre>}

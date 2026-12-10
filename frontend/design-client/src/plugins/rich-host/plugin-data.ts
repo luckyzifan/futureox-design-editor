@@ -17,15 +17,45 @@ type RelaunchBucket = Record<string, string>
 type RelaunchTarget = Record<string, Record<string, RelaunchBucket>>
 type RelaunchStore = { nodes?: RelaunchTarget; pages?: RelaunchTarget; root?: Record<string, RelaunchBucket> }
 
+export type FigmaLayoutGridColor = { r: number; g: number; b: number; a: number }
+export type StoredFigmaLayoutGrid = {
+  pattern: 'GRID' | 'COLUMNS' | 'ROWS'
+  sectionSize: number
+  visible?: boolean
+  color?: FigmaLayoutGridColor
+  alignment?: 'MIN' | 'MAX' | 'CENTER' | 'STRETCH'
+  gutterSize?: number
+  offset?: number
+  count?: number
+}
+export type StoredGridStyle = {
+  name: string
+  description?: string
+  layoutGrids: StoredFigmaLayoutGrid[]
+}
+export type StoredTextStyleMeta = {
+  fontSize?: number
+  textDecoration?: 'NONE' | 'UNDERLINE' | 'STRIKETHROUGH'
+}
+
 export type PluginDataStore = {
   nodes?: ByTarget
   pages?: ByTarget
   root?: ByPlugin
   shared?: Record<string, SharedGroup>
   relaunch?: RelaunchStore
+  gridStyles?: Record<string, StoredGridStyle>
+  nodeGridStyles?: Record<string, string>
+  textStyleMeta?: Record<string, StoredTextStyleMeta>
 }
 
 export type PluginDataScope = 'node' | 'page' | 'root'
+
+export type NodeRelaunchAction = {
+  pluginId: string
+  command: string
+  description: string
+}
 
 const UNSAFE = new Set(['__proto__', 'constructor', 'prototype'])
 
@@ -45,6 +75,43 @@ export function readPluginData(document: DesignDocument): PluginDataStore {
   const raw = document.fdCompatibility?.extensions?.[PLUGIN_DATA_NAMESPACE]
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
   return structuredClone(raw) as PluginDataStore
+}
+
+/** Collects persisted relaunch shortcuts attached to a node (across all plugins) for Inspector UI. */
+export function nodeRelaunchActions(document: DesignDocument, nodeId: string): NodeRelaunchAction[] {
+  const store = readPluginData(document)
+  const byPlugin = store.relaunch?.nodes?.[nodeId]
+  if (!byPlugin) return []
+  const actions: NodeRelaunchAction[] = []
+  for (const [pluginId, commands] of Object.entries(byPlugin)) {
+    if (!commands || typeof commands !== 'object') continue
+    for (const [command, description] of Object.entries(commands)) {
+      actions.push({ pluginId, command, description: typeof description === 'string' ? description : '' })
+    }
+  }
+  return actions
+}
+
+/** Collects persisted relaunch shortcuts attached to a page or document root for Page Inspector UI. */
+export function pageRelaunchActions(document: DesignDocument, pageId: string): NodeRelaunchAction[] {
+  const store = readPluginData(document)
+  const actions: NodeRelaunchAction[] = []
+  const seen = new Set<string>()
+  const collect = (byPlugin?: Record<string, RelaunchBucket>) => {
+    if (!byPlugin) return
+    for (const [pluginId, commands] of Object.entries(byPlugin)) {
+      if (!commands || typeof commands !== 'object') continue
+      for (const [command, description] of Object.entries(commands)) {
+        const key = `${pluginId}\0${command}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        actions.push({ pluginId, command, description: typeof description === 'string' ? description : '' })
+      }
+    }
+  }
+  collect(store.relaunch?.pages?.[pageId])
+  collect(store.relaunch?.root)
+  return actions
 }
 
 function bucket(store: PluginDataStore, scope: PluginDataScope, id: string, pluginId: string): Bucket {
@@ -127,6 +194,83 @@ export function relaunchDataSet(store: PluginDataStore, scope: PluginDataScope, 
   store.relaunch = group.nodes || group.pages || group.root ? group : undefined
 }
 
+export function gridStyleList(store: PluginDataStore): Array<{ id: string } & StoredGridStyle> {
+  return Object.entries(store.gridStyles ?? {}).map(([id, entry]) => ({ id, ...structuredClone(entry) }))
+}
+
+export function gridStyleGet(store: PluginDataStore, id: string): ({ id: string } & StoredGridStyle) | null {
+  const entry = store.gridStyles?.[id]
+  return entry ? { id, ...structuredClone(entry) } : null
+}
+
+export function gridStyleCreate(store: PluginDataStore, id: string, entry: StoredGridStyle) {
+  const styles = { ...(store.gridStyles ?? {}) }
+  if (!Object.prototype.hasOwnProperty.call(styles, id) && Object.keys(styles).length >= PLUGIN_LIMITS.gridStyles) {
+    throw new PluginApiError('plugin_limit', `At most ${PLUGIN_LIMITS.gridStyles} grid styles are supported`)
+  }
+  styles[id] = structuredClone(entry)
+  store.gridStyles = styles
+}
+
+export function gridStyleUpdate(store: PluginDataStore, id: string, patch: Partial<StoredGridStyle>) {
+  const existing = store.gridStyles?.[id]
+  if (!existing) throw new PluginApiError('not_found', 'Grid style does not exist')
+  store.gridStyles = {
+    ...store.gridStyles,
+    [id]: {
+      name: patch.name !== undefined ? patch.name : existing.name,
+      ...(patch.description !== undefined ? (patch.description ? { description: patch.description } : {}) : existing.description ? { description: existing.description } : {}),
+      layoutGrids: patch.layoutGrids !== undefined ? structuredClone(patch.layoutGrids) : structuredClone(existing.layoutGrids),
+    },
+  }
+}
+
+export function gridStyleDelete(store: PluginDataStore, id: string) {
+  if (!store.gridStyles?.[id]) throw new PluginApiError('not_found', 'Grid style does not exist')
+  const styles = { ...store.gridStyles }
+  delete styles[id]
+  store.gridStyles = Object.keys(styles).length ? styles : undefined
+  if (store.nodeGridStyles) {
+    const next = Object.fromEntries(Object.entries(store.nodeGridStyles).filter(([, styleId]) => styleId !== id))
+    store.nodeGridStyles = Object.keys(next).length ? next : undefined
+  }
+}
+
+export function nodeGridStyleGet(store: PluginDataStore, nodeId: string): string | null {
+  const styleId = store.nodeGridStyles?.[nodeId]
+  return styleId && store.gridStyles?.[styleId] ? styleId : null
+}
+
+export function nodeGridStyleSet(store: PluginDataStore, nodeId: string, styleId: string | null) {
+  const next = { ...(store.nodeGridStyles ?? {}) }
+  if (!styleId) {
+    delete next[nodeId]
+  } else {
+    if (!store.gridStyles?.[styleId]) throw new PluginApiError('not_found', 'Grid style does not exist')
+    next[nodeId] = styleId
+  }
+  store.nodeGridStyles = Object.keys(next).length ? next : undefined
+}
+
+export function textStyleMetaGet(store: PluginDataStore, styleId: string): StoredTextStyleMeta | undefined {
+  return store.textStyleMeta?.[styleId]
+}
+
+export function textStyleMetaSet(store: PluginDataStore, styleId: string, patch: StoredTextStyleMeta) {
+  const next = { ...(store.textStyleMeta ?? {}) }
+  const merged: StoredTextStyleMeta = { ...(next[styleId] ?? {}), ...patch }
+  if (merged.fontSize === undefined && merged.textDecoration === undefined) delete next[styleId]
+  else next[styleId] = merged
+  store.textStyleMeta = Object.keys(next).length ? next : undefined
+}
+
+export function textStyleMetaDelete(store: PluginDataStore, styleId: string) {
+  if (!store.textStyleMeta?.[styleId]) return
+  const next = { ...store.textStyleMeta }
+  delete next[styleId]
+  store.textStyleMeta = Object.keys(next).length ? next : undefined
+}
+
 function writeBucket(current: Bucket, key: string, value: string): Bucket | undefined {
   const next = { ...current }
   if (value === '') delete next[key]
@@ -193,7 +337,16 @@ export function sharedPluginDataSet(store: PluginDataStore, scope: PluginDataSco
 }
 
 export function pluginDataEmpty(store: PluginDataStore) {
-  return !store.nodes && !store.pages && !store.root && !store.shared && !store.relaunch
+  return (
+    !store.nodes &&
+    !store.pages &&
+    !store.root &&
+    !store.shared &&
+    !store.relaunch &&
+    !store.gridStyles &&
+    !store.nodeGridStyles &&
+    !store.textStyleMeta
+  )
 }
 
 function dropMissing(document: DesignDocument, store: PluginDataStore): PluginDataStore {
@@ -237,6 +390,22 @@ function dropMissing(document: DesignDocument, store: PluginDataStore): PluginDa
       if (kept.nodes || kept.pages || kept.root) shared[space] = kept
     }
     if (Object.keys(shared).length) next.shared = shared
+  }
+  if (store.gridStyles && Object.keys(store.gridStyles).length) {
+    next.gridStyles = store.gridStyles
+  }
+  if (store.nodeGridStyles && next.gridStyles) {
+    const kept = Object.fromEntries(
+      Object.entries(store.nodeGridStyles).filter(([nodeId, styleId]) => document.nodes[nodeId] && next.gridStyles?.[styleId]),
+    )
+    if (Object.keys(kept).length) next.nodeGridStyles = kept
+  }
+  if (store.textStyleMeta) {
+    const styles = document.designSystem?.styles ?? {}
+    const kept = Object.fromEntries(
+      Object.entries(store.textStyleMeta).filter(([styleId]) => styles[styleId]?.kind === 'text'),
+    )
+    if (Object.keys(kept).length) next.textStyleMeta = kept
   }
   return next
 }
