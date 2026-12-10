@@ -9,7 +9,7 @@ description = "Tokio agent core for Futureox page generation, detail edits, and 
 [dependencies]
 axum.workspace = true
 futures-core = "0.3.34"
-tokio = { workspace = true, features = ["time", "io-util"] }
+tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true

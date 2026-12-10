@@ -20,6 +20,7 @@
 *.mac-local.*
 /evidence/
 /futureoxdesgin/
+/.local/
 /frontend/design-client/verification/
 
 # Generated kernel outputs (rebuilt via design-client `build:kernel`)

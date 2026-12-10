@@ -43,7 +43,7 @@ export default defineConfig(async ({ command }) => {
     },
     server: { port: 1430 },
     build: {
-      sourcemap: true,
+      sourcemap: process.env.VITE_SOURCEMAP !== '0',
       rolldownOptions: {
         input: ['index.html', 'prototype.html'].map(entry => fileURLToPath(new URL(entry, import.meta.url))),
         output: {

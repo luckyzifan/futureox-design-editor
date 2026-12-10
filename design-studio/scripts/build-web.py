@@ -106,6 +106,8 @@ def _tool(variable, name, fallback=None):
 
 
 def _atomic_write(path, data):
+    if path.is_file() and path.stat().st_size == len(data) and path.read_bytes() == data:
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + '.', delete=False) as stream:
         temporary = Path(stream.name)

@@ -4,7 +4,7 @@ import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar } from './install-sidecar.mjs'
 import { stageRendererBuild } from './renderer-staging.mjs'
 import { runBuildCommand, runBuildCommandAsync } from './lib/run-command.mjs'
-import { mkdir, writeFile, copyFile } from 'node:fs/promises'
+import { mkdir, writeFile, copyFile, stat } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 
@@ -99,6 +99,7 @@ await Promise.all([
           '--emptyOutDir',
         ],
         path.join(core, 'frontend/design-client'),
+        profile === 'release' ? undefined : { env: { ...process.env, VITE_SOURCEMAP: '0' } },
       )
     })
   })(),
@@ -111,11 +112,19 @@ await Promise.all([
       path.join(design, 'Cargo.toml'),
       '-p',
       'futureox-design-desktop-backend',
+      '--bin',
+      'futureox-design-desktop-backend',
       '-p',
       'futureox-design-gpu',
+      '--bin',
+      'design-render',
       '-p',
       'futureox-design-kernel',
+      '--bin',
+      'design-prepare',
       '-p',
+      'futureox-design-agent',
+      '--bin',
       'futureox-design-agent',
       ...cargoProfileFlags,
       ...(triple ? ['--target', triple] : []),
@@ -149,8 +158,12 @@ await installSidecar(path.join(nativeDir, renderBinary), path.join(output, 'bin'
 const prepareBinary = `design-prepare${executable}`
 await installSidecar(path.join(nativeDir, prepareBinary), path.join(output, 'bin', prepareBinary), { expectedArch })
 if (targetHost.platform === 'darwin') {
-  run('xcrun', ['swiftc', '-O', path.join(design, 'crates/design-kernel/native/sketch_font_outline.swift'),
-    '-o', path.join(output, 'bin/futureox-sketch-font-outlines')], design)
+  const swiftSrc = path.join(design, 'crates/design-kernel/native/sketch_font_outline.swift')
+  const swiftOut = path.join(output, 'bin/futureox-sketch-font-outlines')
+  const [srcStat, outStat] = await Promise.all([stat(swiftSrc), stat(swiftOut).catch(() => null)])
+  if (!outStat || !outStat.isFile() || outStat.size <= 0 || outStat.mtimeMs < srcStat.mtimeMs) {
+    run('xcrun', ['swiftc', '-O', swiftSrc, '-o', swiftOut], design)
+  }
 }
 const agentBinary = `futureox-design-agent${executable}`
 await installSidecar(path.join(nativeDir, agentBinary), path.join(output, 'bin', agentBinary), { expectedArch })
