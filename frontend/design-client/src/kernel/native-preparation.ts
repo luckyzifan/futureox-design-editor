@@ -86,6 +86,9 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
       if (settled) return
       settled = true
       clearInterval(timer)
+      // A successful reply or close must also retire a pending waitAsync.
+      // Do not change the cancellation flag: the wake only releases the waiter.
+      if (flag && cancellationId !== undefined) Atomics.notify(flag, 0)
     }
     active.set(id, { cancel: () => { cancelled = true; notifyCancel() }, settle })
     const receivedAt = diagnostics ? performance.now() : 0
