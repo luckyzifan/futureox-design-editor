@@ -5,7 +5,17 @@ import type { DesignDocument } from './model'
 import { documentTransitionNodeIds } from './document-patch'
 import { immutableDocument } from './immutable-document'
 import { SystemFontPicker } from './SystemFontPicker'
-import { applySelectionFont, documentFontChoices, replaceFontReferences, searchFontChoices, unmatchedEditableSourceFonts } from './font-management'
+import {
+  applySelectionFont,
+  auditDocumentFonts,
+  documentFontChoices,
+  formatFontByteSize,
+  pruneUnusedEmbeddedFonts,
+  removeEmbeddedFont,
+  replaceFontReferences,
+  searchFontChoices,
+  unmatchedEditableSourceFonts,
+} from './font-management'
 import { abeezeeAbsentFaceDiagnosis } from './font-catalog'
 import { suggestDocumentFont, substituteMissingFonts, suggestionNote } from './font-substitution'
 
@@ -28,6 +38,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
   const choices = useMemo(() => documentFontChoices(doc, locale), [doc.fonts, locale])
   const [query, setQuery] = useState(''), [target, setTarget] = useState('default'), [source, setSource] = useState('default')
   const [scope, setScope] = useState('selection'), [fallbacks, setFallbacks] = useState(false), [localDetach, setLocalDetach] = useState(false)
+  const [auditOpen, setAuditOpen] = useState(false)
   const detach = detachSharedStyle ?? localDetach
   const setDetach = onDetachSharedStyleChange || setLocalDetach
   const [message, setMessage] = useState<PropertyStatus>('')
@@ -53,6 +64,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
     const faces = choices.map(font => ({ id: font.id, family: font.family, style: font.style, postscript: font.postscript }))
     return missingNames.map(name => ({ name, suggestion: suggestDocumentFont(name, faces) }))
   }, [choices, missingNames])
+  const fontAudit = useMemo(() => auditDocumentFonts(doc), [doc.fonts, doc.nodes, doc.designSystem, missingNames])
   const confirmMissing = (items: typeof missing) => {
     const result = substituteMissingFonts(editor, items.map(item => ({ name: item.name, fontId: item.suggestion.fontId || 'default' })))
     setMessage(result.status === 'blocked' || result.status === 'rejected' ? result.message : { zh: result.message, en: `Confirmed ${result.changedReferences} missing-font references in ${result.changedNodes} text layers.` })
@@ -85,6 +97,143 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
       })}
       <button type="button" onClick={() => confirmMissing(missing)}>{tr('用建议字体替换全部')}</button>
     </details>}
+    <details data-testid="embedded-fonts-audit" open={auditOpen}>
+      <summary onClick={event => { event.preventDefault(); setAuditOpen(value => !value) }}>
+        {locale === 'en'
+          ? `Document & embedded fonts (${fontAudit.totalEmbeddedCount} embedded · ${formatFontByteSize(fontAudit.totalEmbeddedBytes)})`
+          : `文档与嵌入字体审计（${fontAudit.totalEmbeddedCount} 已嵌入 · ${formatFontByteSize(fontAudit.totalEmbeddedBytes)}）`}
+      </summary>
+      {auditOpen && <div className="embedded-fonts-audit-body" style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+        <small role="note" data-testid="font-license-notice">
+          {locale === 'en'
+            ? 'License notice: only embed fonts you are licensed to redistribute in .fd / .sketch files.'
+            : '许可提示：嵌入 .fd / .sketch 文档前，请确认您拥有对应字体的嵌入与再分发授权。'}
+        </small>
+        {fontAudit.unusedEmbeddedIds.length > 0 && (
+          <button
+            type="button"
+            data-testid="prune-unused-embedded-fonts"
+            onClick={() => {
+              const res = pruneUnusedEmbeddedFonts(editor)
+              setMessage(
+                res.status === 'committed'
+                  ? {
+                      zh: res.message,
+                      en: `Pruned ${res.removedCount} unused embedded font(s) (${formatFontByteSize(res.freedBytes)} freed).`,
+                    }
+                  : res.message,
+              )
+            }}
+          >
+            {locale === 'en'
+              ? `Prune unused embedded (${fontAudit.unusedEmbeddedIds.length} · ${formatFontByteSize(fontAudit.unusedEmbeddedBytes)})`
+              : `清理未引用嵌入字体（${fontAudit.unusedEmbeddedIds.length} 项 · ${formatFontByteSize(fontAudit.unusedEmbeddedBytes)}）`}
+          </button>
+        )}
+        {fontAudit.entries.length === 0 ? (
+          <small>{locale === 'en' ? 'No fonts used or embedded in this document.' : '当前文档暂未使用或嵌入字体。'}</small>
+        ) : (
+          fontAudit.entries.map(entry => {
+            const replacement = entry.fontId && entry.fontId === targetId ? 'default' : targetId
+            const weightText = entry.weights.length ? entry.weights.join('/') : ''
+            const statusText =
+              entry.status === 'missing'
+                ? (locale === 'en' ? 'Missing' : '缺失')
+                : entry.status === 'builtin'
+                  ? (locale === 'en' ? 'Built-in' : '内置')
+                  : entry.unused
+                    ? (locale === 'en' ? 'Embedded · Unused' : '已嵌入 · 未引用')
+                    : (locale === 'en' ? 'Embedded' : '已嵌入')
+            return (
+              <div
+                key={entry.key}
+                data-testid="font-audit-row"
+                data-font-status={entry.status}
+                data-font-id={entry.fontId ?? ''}
+                style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '6px 8px', border: '1px solid var(--workspace-border, #e2e4ea)', borderRadius: 6 }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, alignItems: 'center' }}>
+                  <strong>{entry.family}{entry.postscript && entry.postscript !== entry.family ? ` (${entry.postscript})` : ''}</strong>
+                  <small>{statusText}</small>
+                </div>
+                <small>
+                  {locale === 'en'
+                    ? `${entry.layerCount} layer(s)${weightText ? ` · Weight ${weightText}` : ''}${entry.embedded ? ` · ${formatFontByteSize(entry.byteSize)}` : ''}`
+                    : `${entry.layerCount} 个图层${weightText ? ` · 字重 ${weightText}` : ''}${entry.embedded ? ` · ${formatFontByteSize(entry.byteSize)}` : ''}`}
+                </small>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                  {entry.embedded && entry.fontId && (
+                    <>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11 }}>
+                        <input
+                          type="checkbox"
+                          checked
+                          aria-label={locale === 'en' ? `Embed ${entry.family}` : `嵌入 ${entry.family}`}
+                          onChange={() => {
+                            const res = removeEmbeddedFont(editor, entry.fontId!, replacement)
+                            setMessage(
+                              res.status === 'committed'
+                                ? {
+                                    zh: res.message,
+                                    en: `Removed embedded font "${entry.family}" (${formatFontByteSize(res.freedBytes)} freed).`,
+                                  }
+                                : res.message,
+                            )
+                          }}
+                        />
+                        {locale === 'en' ? 'Embed in file' : '嵌入文档'}
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const res = removeEmbeddedFont(editor, entry.fontId!, replacement)
+                          setMessage(
+                            res.status === 'committed'
+                              ? {
+                                  zh: res.message,
+                                  en: `Removed embedded font "${entry.family}" (${formatFontByteSize(res.freedBytes)} freed).`,
+                                }
+                              : res.message,
+                          )
+                        }}
+                      >
+                        {locale === 'en' ? 'Remove binary' : '移除嵌入'}
+                      </button>
+                    </>
+                  )}
+                  {entry.fontId && entry.layerCount > 0 && entry.fontId !== targetId && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMessage(
+                          fontEditStatus(
+                            replaceFontReferences(editor, { kind: 'document' }, entry.fontId!, targetId, {
+                              includeFallbacks: fallbacks,
+                              detachSharedStyle: detach,
+                            }),
+                            'replace',
+                          ),
+                        )
+                      }
+                    >
+                      {locale === 'en' ? 'Replace in document' : '文档内批量替换'}
+                    </button>
+                  )}
+                  {entry.status === 'missing' && (() => {
+                    const found = missing.find(m => m.name === entry.family)
+                    return found ? (
+                      <button type="button" onClick={() => confirmMissing([found])}>
+                        {tr('替换这一项')}
+                      </button>
+                    ) : null
+                  })()}
+                </div>
+              </div>
+            )
+          })
+        )}
+      </div>}
+    </details>
     <details><summary>{tr("按原字体批量替换")}</summary>
       <label className="labeled-select">{tr("范围")}<select aria-label={tr("字体替换范围")} value={scope} onChange={event => setScope(event.target.value)}>
         <option value="selection">{tr("所选文字")}</option><option value="document">{tr("整个文档")}</option>

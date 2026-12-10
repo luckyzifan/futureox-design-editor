@@ -60,6 +60,12 @@ import { registerNativePreparation } from './preparation.mjs'
 import { formatForNativePath, sketchInspection } from './kernel-admission.mjs'
 import { DirectoryGrants } from './directory-grants.mjs'
 import { fitWindowState, readWindowState, writeWindowState, writeWindowStateSync, constrainWindowToDisplays } from './window-state.mjs'
+import {
+  applyWindowProgress,
+  macWindowOptions,
+  runHostPrint,
+  syncRepresentedFilename,
+} from './window-integration.mjs'
 import { handleQuerySessionEnd } from './session-end.mjs'
 import { planLegacyUserDataMigration, runLegacyUserDataMigration } from './legacy-user-data.mjs'
 import { renderCheckConfig, renderCheckHandler } from './render-check.mjs'
@@ -90,6 +96,7 @@ let sketchLibraryEdit = 'none'
 let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true, comments:true, resolved:false }
 let sketchFrameOrder='ltr'
 let figmaKeyboardLayout = 'us-qwerty'
+let guidesLocked = false
 let rebuildApplicationMenu = () => {}
 
 const renderDiagnosticsEnabled = !app.isPackaged && ['1','detail'].includes(process.env.CORE_RENDER_DIAGNOSTICS)
@@ -615,6 +622,32 @@ register('set-figma-keyboard-layout', value => {
   }
   return { status: 'ok' }
 }, false)
+register('set-guides-locked', value => {
+  if (typeof value !== 'boolean') throw new TypeError('Invalid guides lock state')
+  if (value !== guidesLocked) {
+    guidesLocked = value
+    rebuildApplicationMenu()
+  }
+  return { status: 'ok' }
+}, false)
+register('set-progress-bar', value => {
+  const progress = applyWindowProgress(window, value)
+  return { status: 'ok', progress }
+}, false)
+register('clear-represented-file', value => {
+  if (value !== undefined) throw new Error('Unexpected arguments')
+  syncRepresentedFilename(window, '', process.platform)
+  return { status: 'ok' }
+}, false)
+register('print-document', async value => runHostPrint({
+  BrowserWindow,
+  dialog,
+  parentWindow: window,
+  session: session.fromPartition('persist:forma-desktop'),
+  text: desktopText[interfaceLocale],
+  value,
+  writeFile,
+}))
 let petHost = null
 function getPetHost() {
   if (!petHost) {
@@ -1177,6 +1210,8 @@ register('open-file-dialog', async (value) => {
   }
   const file = await open(selected, 'r')
   const changed = () => Object.assign(new Error('Selected file changed while opening'), { code: 'FILE_CHANGED' })
+  const trackProgress = info.size >= 1024 * 1024
+  if (trackProgress) applyWindowProgress(window, 0.05)
   try {
     const sameFile = current => current.isFile() && current.dev === info.dev && current.ino === info.ino &&
       current.size === info.size && current.mtimeMs === info.mtimeMs
@@ -1187,6 +1222,9 @@ register('open-file-dialog', async (value) => {
       const { bytesRead } = await file.read(bytes, offset, bytes.byteLength - offset, offset)
       if (!bytesRead) throw changed()
       offset += bytesRead
+      if (trackProgress && bytes.byteLength > 0) {
+        applyWindowProgress(window, Math.min(1, offset / bytes.byteLength))
+      }
     }
     if (!sameFile(await file.stat())) throw changed()
     return {
@@ -1196,6 +1234,7 @@ register('open-file-dialog', async (value) => {
       bytes,
     }
   } finally {
+    if (trackProgress) applyWindowProgress(window, -1)
     await file.close()
   }
 })
@@ -1231,6 +1270,7 @@ register('document-accept', async (value) => {
     delete target.pendingPath
   }
   noteRecent(target.path)
+  syncRepresentedFilename(window, target.path, process.platform)
   return { status: 'ok' }
 })
 register('save', async (value) => {
@@ -1297,6 +1337,7 @@ register('save', async (value) => {
   else handle = grant(saved.path, saved.hash, undefined, undefined, sourcePath ?? null)
   activeHandle = handle
   noteRecent(saved.path)
+  syncRepresentedFilename(window, saved.path, process.platform)
   return {
     status: 'ok',
     handle,
@@ -1337,6 +1378,7 @@ register('export-product-file', async value => {
     const actual = typeof error?.actual === 'string' ? error.actual : ''
     return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message: text.productExportExtension(actual, expected) }
   }
+  applyWindowProgress(window, 0.25)
   try { await publishProductExport(choice, admitted) }
   catch (error) {
     if (error?.code === 'PRODUCT_EXPORT_REJECTED') {
@@ -1344,6 +1386,8 @@ register('export-product-file', async value => {
       return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message }
     }
     throw error
+  } finally {
+    applyWindowProgress(window, -1)
   }
   return { status: 'ok', displayName: choice.basename }
 })
@@ -1441,6 +1485,7 @@ register('recovery-accept', async (value) => {
   recoveryId = nextId
   recoveredSources.set(params.recoveryHandle, sourceId)
   recoveryGrants.delete(params.recoveryHandle)
+  syncRepresentedFilename(window, '', process.platform)
   return { status: 'ok' }
 })
 register(
@@ -1711,10 +1756,8 @@ async function buildWindow() {
     // bar. The renderer adds left padding only for data-window-controls="inset"
     // (Electron whose user agent reports Mac OS X). Dragging the empty part of
     // the bar moves the window; controls opt out with -webkit-app-region.
-    ...(process.platform === 'darwin' ? {
-      titleBarStyle: 'hiddenInset',
-      trafficLightPosition: { x: 12, y: 12 },
-    } : {}),
+    // tabbingIdentifier enables native macOS window tab grouping.
+    ...macWindowOptions(process.platform),
     webPreferences: {
       preload: path.join(here, 'preload.cjs'),
       additionalArguments: [
@@ -1783,11 +1826,13 @@ async function buildWindow() {
   window.webContents.on('will-attach-webview', (event) => event.preventDefault())
   window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
     if (isMainFrame && !isInPlace) {
+      applyWindowProgress(ownedWindow, -1)
       prototypeWindow.close()
       void automationBridge.close()
     }
   })
   window.webContents.on('render-process-gone', () => {
+    applyWindowProgress(ownedWindow, -1)
     prototypeWindow.close()
     void automationBridge.close()
     pluginStorage.clear()
@@ -1891,6 +1936,8 @@ async function buildWindow() {
         { label: 'Pixel Grid', accelerator: "Shift+'", registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
         { label: 'Layout Grids', accelerator: 'Shift+G', registerAccelerator: false, click: () => sendCommand('toggle-layout-grids') },
         { label: 'Rulers', accelerator: 'Shift+R', registerAccelerator: false, click: () => sendCommand('toggle-rulers') },
+        { label: 'Lock Guides', type: 'checkbox', checked: guidesLocked, click: item => { if (item) item.checked = guidesLocked; sendCommand('toggle-lock-guides') } },
+        { label: 'Reset Ruler Origin', click: () => sendCommand('reset-ruler-origin') },
         { label: 'Outlines', accelerator: 'Shift+O', registerAccelerator: false, click: () => sendCommand('toggle-outlines') },
         { label: 'Show/Hide UI', accelerator: 'CmdOrCtrl+\\', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
         { type: 'separator' },
@@ -1909,6 +1956,8 @@ async function buildWindow() {
           { label: 'Layer Selection', type:'checkbox', checked: sketchView.selection, click: item => { if (item) item.checked = sketchView.selection; sendCommand('sketch-show-selection') } },
           { label: 'Layer Highlight', type:'checkbox', checked: sketchView.highlight, click: item => { if (item) item.checked = sketchView.highlight; sendCommand('sketch-show-highlight') } },
           { label: 'All Guides', type:'checkbox', checked: sketchView.guides, click: item => { if (item) item.checked = sketchView.guides; sendCommand('sketch-show-guides') } },
+          { label: 'Lock Guides', type:'checkbox', checked: guidesLocked, click: item => { if (item) item.checked = guidesLocked; sendCommand('toggle-lock-guides') } },
+          { label: 'Reset Ruler Origin', click: () => sendCommand('reset-ruler-origin') },
         ] },
         { label: 'Comments', submenu: [
           { label:'Show Comments', type:'checkbox', checked:sketchView.comments, accelerator:'Control+N', registerAccelerator:false,
@@ -2007,6 +2056,17 @@ async function buildWindow() {
             label: 'Export PNG @2x',
             click: () => sendCommand('export-png'),
           },
+          { type: 'separator' },
+          {
+            label: 'Page Setup…',
+            click: () => sendCommand('page-setup'),
+          },
+          {
+            label: 'Print…',
+            ...(sketchMenu ? {} : { accelerator: 'CmdOrCtrl+P', registerAccelerator: false }),
+            click: () => sendCommand('print-document'),
+          },
+          { type: 'separator' },
           ...(interfaceMode === 'sketch' ? [
             { label: 'Command Bar', registerAccelerator:false,
               accelerator: sketchView.commandBar.replace('Mod+', 'CmdOrCtrl+'), click: () => sendCommand('command-search') },
@@ -2154,6 +2214,8 @@ async function buildWindow() {
             ] },
           ] },
           { label: 'Flatten Selection to Bitmap', click: () => sendCommand('flatten-to-bitmap') },
+          { label: 'Resize to Original Size', click: () => sendCommand('resize-to-original-size') },
+          { label: 'Edit Bitmap', click: () => sendCommand('edit-bitmap') },
           { label: 'Convert to Outlines', accelerator: 'CmdOrCtrl+Alt+O', click: () => sendCommand('outline-stroke') },
           { label: 'Convert to Vector', click: () => sendCommand('convert-vector') },
           { type: 'separator' },
@@ -2302,6 +2364,8 @@ async function buildWindow() {
           { type: 'separator' },
           { label: 'Flip Horizontal', accelerator: 'Shift+H', registerAccelerator: false, click: () => sendCommand('flip-horizontal') },
           { label: 'Flip Vertical', accelerator: 'Shift+V', registerAccelerator: false, click: () => sendCommand('flip-vertical') },
+          { label: 'Resize to Original Size', click: () => sendCommand('resize-to-original-size') },
+          { label: 'Edit Bitmap', click: () => sendCommand('edit-bitmap') },
           { label: 'Outline Stroke', accelerator: 'CmdOrCtrl+Shift+O', registerAccelerator: false, click: () => sendCommand('outline-stroke') },
           {
             label: 'Boolean Groups',

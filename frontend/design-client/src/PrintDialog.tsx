@@ -1,0 +1,532 @@
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { desktopBridge } from './desktop'
+import { withDesktopProgress } from './desktop-progress'
+import type { Editor } from './engine'
+import { commitExportEdits } from './export-ownership'
+import { useInterfacePreferences } from './interface-preference'
+import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import {
+  buildPrintableHtmlDocument,
+  collectPrintableSheets,
+  loadPageSetup,
+  normalizePageSetup,
+  pageDimensionsMm,
+  PAPER_SIZES_MM,
+  runWebPrintFallback,
+  savePageSetup,
+  toDesktopPrintRequest,
+  type PageSetupConfig,
+  type PrintMarginPreset,
+  type PrintOrientation,
+  type PrintPaperPreset,
+  type PrintScaleMode,
+  type PrintScope,
+  type RenderedPrintSheet,
+} from './print-setup'
+
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 32768) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 32768))
+  }
+  const mime = blob.type || 'image/png'
+  return `data:${mime};base64,${btoa(binary)}`
+}
+
+export type PrintDialogMode = 'page-setup' | 'print'
+
+export function PrintDialog({
+  editor,
+  initialMode = 'print',
+  onClose,
+  renderSheet,
+}: {
+  editor: Editor
+  initialMode?: PrintDialogMode
+  onClose: () => void
+  renderSheet?: (
+    plan: ReturnType<typeof collectPrintableSheets>[number],
+    signal: AbortSignal,
+  ) => Promise<RenderedPrintSheet>
+}) {
+  const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot)
+  const { locale } = useInterfacePreferences()
+  const tx = (zh: string, en: string) => (locale === 'en' ? en : zh)
+
+  const [mode, setMode] = useState<PrintDialogMode>(initialMode)
+  const [setup, setSetup] = useState<PageSetupConfig>(() => loadPageSetup())
+  const [scope, setScope] = useState<PrintScope>(() => {
+    const frames = collectPrintableSheets(s.doc, s.page, s.selection, 'page-frames')
+    if (frames.length > 0) return 'page-frames'
+    if (s.selection.length > 0) return 'selection'
+    return 'current-page'
+  })
+  const [busy, setBusy] = useState(false)
+  const [status, setStatus] = useState('')
+  const [previews, setPreviews] = useState<RenderedPrintSheet[]>([])
+  const abortRef = useRef<AbortController | null>(null)
+  const webCleanupRef = useRef<(() => void) | null>(null)
+  const backdrop = useRef<HTMLDivElement>(null)
+  const closeButton = useRef<HTMLButtonElement>(null)
+  useModalOwnership(backdrop, closeButton)
+
+  const plans = useMemo(
+    () => collectPrintableSheets(s.doc, s.page, s.selection, scope),
+    [s.doc, s.page, s.selection, scope],
+  )
+  const dims = useMemo(() => pageDimensionsMm(setup), [setup])
+  const desktop = desktopBridge()
+
+  useEffect(() => () => {
+    abortRef.current?.abort()
+    abortRef.current = null
+    webCleanupRef.current?.()
+    webCleanupRef.current = null
+  }, [])
+
+  const updateSetup = useCallback((patch: Partial<PageSetupConfig>) => {
+    setSetup(prev => normalizePageSetup({ ...prev, ...patch }))
+    setStatus('')
+  }, [])
+
+  const renderAllSheets = useCallback(async (signal: AbortSignal, onProgress?: (ratio: number) => void): Promise<RenderedPrintSheet[]> => {
+    if (!plans.length) throw new Error(tx('当前范围没有可打印内容', 'No printable content in the selected scope.'))
+    const rendered: RenderedPrintSheet[] = []
+    if (renderSheet) {
+      for (const [index, plan] of plans.entries()) {
+        if (signal.aborted) throw new Error(tx('打印已取消', 'Printing cancelled'))
+        rendered.push(await renderSheet(plan, signal))
+        onProgress?.(0.1 + (0.7 * (index + 1)) / plans.length)
+      }
+      return rendered
+    }
+    const { exportImage } = await import('./export')
+    const colorOutput = s.doc.colorManagement
+      ? { space: 'srgb' as const, toneMap: 'none' as const }
+      : undefined
+    for (const [index, plan] of plans.entries()) {
+      if (signal.aborted) throw new Error(tx('打印已取消', 'Printing cancelled'))
+      // Use exact CPU/vector rendering pipeline at 2x print density, never low-res canvas capture.
+      const asset = await exportImage(s.doc, plan.pageId, 'png', 2, colorOutput, signal, plan.target)
+      const dataUrl = await blobToDataUrl(asset.blob)
+      rendered.push({
+        id: plan.id,
+        title: plan.title,
+        pageName: plan.pageName,
+        dataUrl,
+        width: asset.width ?? plan.width,
+        height: asset.height ?? plan.height,
+      })
+      onProgress?.(0.1 + (0.7 * (index + 1)) / plans.length)
+    }
+    return rendered
+  }, [plans, renderSheet, s.doc, locale])
+
+  async function generatePreview() {
+    if (busy || !plans.length) return
+    if (!commitExportEdits(editor)) return
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    setBusy(true)
+    setStatus(tx('正在通过精确渲染管线生成打印预览…', 'Rendering exact print preview…'))
+    try {
+      const sheets = await withDesktopProgress(
+        report => renderAllSheets(controller.signal, report),
+        0.1,
+      )
+      if (controller.signal.aborted) return
+      setPreviews(sheets)
+      setStatus(tx(`已生成 ${sheets.length} 页打印预览`, `Prepared ${sheets.length} printable sheet(s).`))
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setStatus(error instanceof Error ? error.message : String(error))
+      }
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null
+        setBusy(false)
+      }
+    }
+  }
+
+  async function executePrint(outputMode: 'print' | 'pdf') {
+    if (busy || !plans.length) return
+    if (!commitExportEdits(editor)) return
+    savePageSetup(setup)
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    setBusy(true)
+    setStatus(
+      outputMode === 'pdf'
+        ? tx('正在生成打印 PDF…', 'Generating print PDF…')
+        : tx('正在准备打印页…', 'Preparing print sheets…'),
+    )
+    try {
+      const sheets = await withDesktopProgress(async report => {
+        const rendered = await renderAllSheets(controller.signal, report)
+        if (controller.signal.aborted) return rendered
+        setPreviews(rendered)
+        report(0.85)
+        const html = buildPrintableHtmlDocument(rendered, setup, s.doc.name)
+        if (desktop?.printDocument) {
+          const request = toDesktopPrintRequest(setup, {
+            mode: outputMode,
+            html,
+            filename: `${s.doc.name || 'Untitled'}.pdf`,
+          })
+          const result = await desktop.printDocument(request)
+          if (result.status === 'cancelled') {
+            setStatus(tx('已取消打印', 'Print cancelled.'))
+          } else if (result.status === 'ok') {
+            setStatus(
+              outputMode === 'pdf'
+                ? tx(`已保存打印 PDF：${result.displayName || 'output.pdf'}`, `Saved print PDF: ${result.displayName || 'output.pdf'}`)
+                : tx(`已发送 ${rendered.length} 页到打印机`, `Sent ${rendered.length} sheet(s) to printer.`),
+            )
+          } else {
+            setStatus(result.message)
+          }
+          return rendered
+        }
+        // Web fallback: cleanly frame exact rendered sheets via @media print and window.print().
+        webCleanupRef.current?.()
+        webCleanupRef.current = runWebPrintFallback(rendered, setup)
+        setStatus(tx(`已调用浏览器打印（共 ${rendered.length} 页）`, `Opened browser print dialog (${rendered.length} sheet(s)).`))
+        return rendered
+      }, 0.1)
+      if (!controller.signal.aborted && !sheets.length) {
+        setStatus(tx('没有可打印内容', 'Nothing to print.'))
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setStatus(error instanceof Error ? error.message : String(error))
+      }
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null
+        setBusy(false)
+      }
+    }
+  }
+
+  return (
+    <div
+      ref={backdrop}
+      className="modal-backdrop"
+      onPointerDown={event => {
+        if (event.target === event.currentTarget && !busy) onClose()
+      }}
+    >
+      <section
+        className="remote-modal dialog-structured print-dialog"
+        data-testid="print-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={mode === 'page-setup' ? tx('打印设置', 'Page Setup') : tx('打印文档', 'Print Document')}
+        tabIndex={-1}
+        style={{ width: 'min(620px, 94vw)', maxHeight: 'min(740px, 92vh)' }}
+        onKeyDown={event => modalKeyDown(event, () => { if (!busy) onClose() })}
+      >
+        <header className="dialog-header">
+          <div className="dialog-header-title">
+            <h2>{mode === 'page-setup' ? tx('打印设置', 'Page Setup') : tx('打印', 'Print')}</h2>
+            <span className="dialog-badge">
+              {dims.widthMm} × {dims.heightMm} mm · {plans.length} {tx('页', plans.length === 1 ? 'sheet' : 'sheets')}
+            </span>
+          </div>
+          <button
+            ref={closeButton}
+            type="button"
+            className="dialog-close-btn"
+            disabled={busy}
+            aria-label={tx('关闭打印对话框', 'Close print dialog')}
+            onClick={onClose}
+          >
+            ×
+          </button>
+        </header>
+
+        <div className="dialog-body">
+          <fieldset className="dialog-card" disabled={busy}>
+            <legend>{tx('纸张与方向', 'Paper & Orientation')}</legend>
+            <div className="dialog-grid-2">
+              <label className="dialog-field">
+                <span>{tx('纸张尺寸', 'Paper size')}</span>
+                <select
+                  aria-label={tx('纸张尺寸', 'Paper size')}
+                  value={setup.paperSize}
+                  onChange={event => updateSetup({ paperSize: event.target.value as PrintPaperPreset })}
+                >
+                  {(Object.keys(PAPER_SIZES_MM) as Exclude<PrintPaperPreset, 'custom'>[]).map(key => (
+                    <option key={key} value={key}>{PAPER_SIZES_MM[key].label}</option>
+                  ))}
+                  <option value="custom">{tx('自定义尺寸 (mm)', 'Custom size (mm)')}</option>
+                </select>
+              </label>
+
+              <label className="dialog-field">
+                <span>{tx('方向', 'Orientation')}</span>
+                <select
+                  aria-label={tx('纸张方向', 'Orientation')}
+                  value={setup.orientation}
+                  onChange={event => updateSetup({ orientation: event.target.value as PrintOrientation })}
+                >
+                  <option value="portrait">{tx('纵向', 'Portrait')}</option>
+                  <option value="landscape">{tx('横向', 'Landscape')}</option>
+                </select>
+              </label>
+            </div>
+
+            {setup.paperSize === 'custom' && (
+              <div className="dialog-grid-2" style={{ marginTop: 8 }}>
+                <label className="dialog-field">
+                  <span>{tx('宽度 (mm)', 'Width (mm)')}</span>
+                  <input
+                    aria-label={tx('自定义纸张宽度', 'Custom paper width')}
+                    type="number"
+                    min={50}
+                    max={1000}
+                    value={setup.customWidthMm}
+                    onChange={event => updateSetup({ customWidthMm: Number(event.target.value) })}
+                  />
+                </label>
+                <label className="dialog-field">
+                  <span>{tx('高度 (mm)', 'Height (mm)')}</span>
+                  <input
+                    aria-label={tx('自定义纸张高度', 'Custom paper height')}
+                    type="number"
+                    min={50}
+                    max={1000}
+                    value={setup.customHeightMm}
+                    onChange={event => updateSetup({ customHeightMm: Number(event.target.value) })}
+                  />
+                </label>
+              </div>
+            )}
+
+            <div className="dialog-grid-2" style={{ marginTop: 8 }}>
+              <label className="dialog-field">
+                <span>{tx('页边距', 'Margins')}</span>
+                <select
+                  aria-label={tx('页边距', 'Margins')}
+                  value={setup.marginPreset}
+                  onChange={event => updateSetup({ marginPreset: event.target.value as PrintMarginPreset })}
+                >
+                  <option value="default">{tx('默认 (10 mm)', 'Default (10 mm)')}</option>
+                  <option value="minimum">{tx('窄边距 (5 mm)', 'Minimum (5 mm)')}</option>
+                  <option value="none">{tx('无边距 (0 mm)', 'None (0 mm)')}</option>
+                  <option value="custom">{tx('自定义 (mm)', 'Custom (mm)')}</option>
+                </select>
+              </label>
+
+              <label className="dialog-field">
+                <span>{tx('缩放', 'Scale')}</span>
+                <select
+                  aria-label={tx('打印缩放', 'Print scale')}
+                  value={setup.scaleMode}
+                  onChange={event => updateSetup({ scaleMode: event.target.value as PrintScaleMode })}
+                >
+                  <option value="fit">{tx('适应纸张', 'Fit to page')}</option>
+                  <option value="actual">{tx('实际大小 (100%)', 'Actual size (100%)')}</option>
+                  <option value="custom">{tx('自定义比例', 'Custom scale')}</option>
+                </select>
+              </label>
+            </div>
+
+            {setup.scaleMode === 'custom' && (
+              <label className="dialog-field" style={{ marginTop: 8 }}>
+                <span>{tx('缩放比例 (%)', 'Scale (%)')}</span>
+                <input
+                  aria-label={tx('自定义打印缩放比例', 'Custom print scale percent')}
+                  type="number"
+                  min={10}
+                  max={400}
+                  value={setup.scalePercent}
+                  onChange={event => updateSetup({ scalePercent: Number(event.target.value) })}
+                />
+              </label>
+            )}
+
+            {setup.marginPreset === 'custom' && (
+              <div className="dialog-grid-4" style={{ marginTop: 8 }}>
+                {(['top', 'right', 'bottom', 'left'] as const).map(edge => (
+                  <label key={edge} className="dialog-field">
+                    <span>{tx({ top: '上', right: '右', bottom: '下', left: '左' }[edge], edge[0].toUpperCase() + edge.slice(1))}</span>
+                    <input
+                      aria-label={tx(`边距 ${edge}`, `Margin ${edge}`)}
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={setup.marginsMm[edge]}
+                      onChange={event =>
+                        updateSetup({
+                          marginsMm: { ...setup.marginsMm, [edge]: Number(event.target.value) },
+                        })
+                      }
+                    />
+                  </label>
+                ))}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: 16, marginTop: 10, flexWrap: 'wrap', fontSize: 12 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <input
+                  type="checkbox"
+                  checked={setup.printBackground}
+                  onChange={event => updateSetup({ printBackground: event.target.checked })}
+                />
+                <span>{tx('打印背景图形', 'Print backgrounds')}</span>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <input
+                  type="checkbox"
+                  checked={setup.showFrameTitles}
+                  onChange={event => updateSetup({ showFrameTitles: event.target.checked })}
+                />
+                <span>{tx('显示画板标题', 'Show artboard titles')}</span>
+              </label>
+            </div>
+          </fieldset>
+
+          {mode === 'print' && (
+            <fieldset className="dialog-card" disabled={busy}>
+              <legend>{tx('打印范围与分页预览', 'Print Scope & Preview')}</legend>
+              <div className="dialog-row" style={{ gap: 8, alignItems: 'flex-end' }}>
+                <label className="dialog-field" style={{ flex: 1 }}>
+                  <span>{tx('打印内容', 'Content')}</span>
+                  <select
+                    aria-label={tx('打印范围', 'Print scope')}
+                    value={scope}
+                    onChange={event => {
+                      setScope(event.target.value as PrintScope)
+                      setPreviews([])
+                      setStatus('')
+                    }}
+                  >
+                    <option value="page-frames">{tx('当前页面全部画板（分页）', 'All artboards on current page')}</option>
+                    <option value="all-frames">{tx('文档全部画板（分页）', 'All artboards in document')}</option>
+                    <option value="current-page">{tx('当前整页', 'Current page')}</option>
+                    <option value="selection" disabled={!s.selection.length}>{tx('当前选区', 'Current selection')}</option>
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  className="dialog-btn"
+                  disabled={busy || !plans.length}
+                  onClick={() => void generatePreview()}
+                >
+                  {tx('生成预览', 'Preview')}
+                </button>
+              </div>
+
+              {plans.length === 0 ? (
+                <p className="dialog-status-note" role="note" style={{ marginTop: 8 }}>
+                  {tx('当前范围内没有可打印的画板或图层。请切换到「当前整页」或创建画板。', 'No printable artboards or layers in this scope. Switch to Current page or create an artboard.')}
+                </p>
+              ) : (
+                <div className="print-sheet-list" style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 8, maxHeight: 200, overflowY: 'auto' }}>
+                  {plans.map((plan, index) => {
+                    const rendered = previews.find(item => item.id === plan.id)
+                    return (
+                      <div
+                        key={plan.id}
+                        data-testid="print-sheet-card"
+                        style={{
+                          width: 112,
+                          padding: 6,
+                          borderRadius: 6,
+                          border: '1px solid var(--workspace-border)',
+                          background: 'var(--workspace-field)',
+                          fontSize: 11,
+                        }}
+                      >
+                        <div
+                          style={{
+                            aspectRatio: `${dims.widthMm} / ${dims.heightMm}`,
+                            background: '#ffffff',
+                            border: '1px solid #d9dce3',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            overflow: 'hidden',
+                            marginBottom: 4,
+                          }}
+                        >
+                          {rendered ? (
+                            <img src={rendered.dataUrl} alt={plan.title} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
+                          ) : (
+                            <span style={{ color: '#8a909d', fontSize: 10 }}>#{index + 1}</span>
+                          )}
+                        </div>
+                        <div style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={plan.title}>
+                          {index + 1}. {plan.title}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </fieldset>
+          )}
+
+          {status && <p className="dialog-status-note" role="status" aria-live="polite">{status}</p>}
+        </div>
+
+        <footer className="dialog-footer" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '12px 16px', borderTop: '1px solid var(--workspace-border)' }}>
+          <button
+            type="button"
+            className="dialog-btn"
+            disabled={busy}
+            onClick={() => setMode(mode === 'page-setup' ? 'print' : 'page-setup')}
+          >
+            {mode === 'page-setup' ? tx('前往打印…', 'Continue to Print…') : tx('打印设置…', 'Page Setup…')}
+          </button>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="dialog-btn" disabled={busy} onClick={onClose}>
+              {tx('取消', 'Cancel')}
+            </button>
+            {mode === 'page-setup' ? (
+              <button
+                type="button"
+                className="dialog-btn primary"
+                disabled={busy}
+                onClick={() => {
+                  savePageSetup(setup)
+                  setStatus(tx('已保存页面设置', 'Page setup saved.'))
+                  onClose()
+                }}
+              >
+                {tx('保存设置', 'Save setup')}
+              </button>
+            ) : (
+              <>
+                {desktop?.printDocument && (
+                  <button
+                    type="button"
+                    className="dialog-btn"
+                    disabled={busy || !plans.length}
+                    onClick={() => void executePrint('pdf')}
+                  >
+                    {tx('存储为 PDF…', 'Save as PDF…')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="dialog-btn primary"
+                  disabled={busy || !plans.length}
+                  onClick={() => void executePrint('print')}
+                >
+                  {busy ? tx('准备中…', 'Preparing…') : tx('打印…', 'Print…')}
+                </button>
+              </>
+            )}
+          </div>
+        </footer>
+      </section>
+    </div>
+  )
+}

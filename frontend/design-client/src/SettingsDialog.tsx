@@ -16,11 +16,13 @@ import { settingsPreference, useSettingsPersistence, type CanvasSetting } from '
 import { pageMemoryPreference, useRenderMemoryTier } from './page-memory-preference'
 import { validRenderMemoryTier } from './kernel/page-memory-policy'
 import { AgentSettings } from './design-ai/AgentSettings'
+import { ExportPresetsManager } from './ExportPresetsManager'
+import { exportPresetsPreference } from './export-presets'
 import './settings-dialog.css'
 
-type SettingsSection = 'input' | 'canvas' | 'layers' | 'saving' | 'companion' | 'agent' | 'diagnostics'
+type SettingsSection = 'input' | 'canvas' | 'layers' | 'exports' | 'saving' | 'companion' | 'agent' | 'diagnostics'
 const commonSections: { id: SettingsSection; label: InterfaceMessageKey }[] = [
-  { id: 'input', label: 'inputTab' }, { id: 'canvas', label: 'canvasTab' }, { id: 'saving', label: 'savingTab' }, { id: 'companion', label: 'companionTab' }, { id: 'agent', label: 'agentTab' }, { id: 'diagnostics', label: 'diagnosticsTab' },
+  { id: 'input', label: 'inputTab' }, { id: 'canvas', label: 'canvasTab' }, { id: 'exports', label: 'exportsTab' }, { id: 'saving', label: 'savingTab' }, { id: 'companion', label: 'companionTab' }, { id: 'agent', label: 'agentTab' }, { id: 'diagnostics', label: 'diagnosticsTab' },
 ]
 const canvasControls: { key: CanvasSetting; label: InterfaceMessageKey; detail: InterfaceMessageKey }[] = [
   { key: 'snap', label: 'snap', detail: 'snapHelp' },
@@ -125,9 +127,10 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
     const canvasSaved = settingsPreference.reset()
     const keyboardSaved = shortcutPreference.set('figma-like')
     const nudgeSaved = nudgePreference.reset()
+    const presetsSaved = exportPresetsPreference.reset()
     const wheelSaved = setWheel(false)
     setKeyboardReset(value => value + 1)
-    setMessage(memorySaved && petSaved && interfaceSaved && canvasSaved && keyboardSaved && nudgeSaved && wheelSaved ? 'defaultsRestored' : 'defaultsTemporary')
+    setMessage(memorySaved && petSaved && interfaceSaved && canvasSaved && keyboardSaved && nudgeSaved && presetsSaved && wheelSaved ? 'defaultsRestored' : 'defaultsTemporary')
   }
 
   return createPortal(<div ref={backdrop} className="settings-backdrop"
@@ -224,6 +227,11 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   onChange={event => { setMessage(''); editor.set({ [key]: event.target.checked }) }} /><span>{text[label]}</span></label>
                 <p id={`${id}-${key}-help`} className="settings-help">{text[detail]}</p>
               </div>)}
+            </div>
+          </section>
+          <section role="tabpanel" id={`${id}-panel-exports`} aria-labelledby={`${id}-tab-exports`} hidden={section !== 'exports'}>
+            <div className="settings-card">
+              <ExportPresetsManager />
             </div>
           </section>
           <section role="tabpanel" id={`${id}-panel-saving`} aria-labelledby={`${id}-tab-saving`} hidden={section !== 'saving'}>

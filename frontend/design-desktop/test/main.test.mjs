@@ -89,6 +89,16 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
         send(...args) {
           state.sent.push(args)
         },
+        print(options, callback) {
+          state.printCalls = state.printCalls || []
+          state.printCalls.push(options)
+          if (typeof callback === 'function') callback(true, '')
+        },
+        async printToPDF(options) {
+          state.printPdfCalls = state.printPdfCalls || []
+          state.printPdfCalls.push(options)
+          return Buffer.from('%PDF-1.4\n%%EOF\n')
+        },
       })
       state.window = this
       state.windows.push(this)
@@ -96,7 +106,20 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     isDestroyed() {
       return Boolean(this.destroyed)
     }
+    destroy() {
+      this.destroyed = true
+    }
     setDocumentEdited() {}
+    setRepresentedFilename(filePath) {
+      this.representedFilename = filePath
+      state.representedFilenames = state.representedFilenames || []
+      state.representedFilenames.push(filePath)
+    }
+    setProgressBar(value) {
+      this.progressBar = value
+      state.progressBars = state.progressBars || []
+      state.progressBars.push(value)
+    }
     setBackgroundColor(color) { this.backgroundColor = color }
     getNormalBounds() { return this.bounds }
     getMinimumSize() { return this.minimum || [this.options.minWidth, this.options.minHeight] }

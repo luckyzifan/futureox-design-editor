@@ -170,6 +170,15 @@ import {
   subscribeImageCrop,
   subscribePlaceImage,
 } from './image-editing'
+import { BitmapEditOverlay } from './BitmapEditOverlay'
+import {
+  bitmapEditSnapshot,
+  closeBitmapEdit,
+  isBitmapLayer,
+  primaryImageFill,
+  requestBitmapEdit,
+  subscribeBitmapEdit,
+} from './bitmap-pixel-edit'
 import { PencilInput, freehandNode, type PencilSettings, type FreehandTool } from './freehand'
 import { brushPreviewSettings, DRAW_BRUSH_SCATTER_PRESETS, DRAW_BRUSH_STRETCH_PRESETS, isDrawBrushStyle } from './draw-brush-style'
 import { NumberField } from './fields'
@@ -1386,6 +1395,21 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const [cropRect, setCropRect] = useState<typeof emptyBox | null>(null)
   useEffect(() => setCropRect(null), [state.page, state.doc.id, state.tool])
   const cropTarget = useSyncExternalStore(subscribeImageCrop, imageCropSnapshot)
+  const bitmapEditTarget = useSyncExternalStore(subscribeBitmapEdit, bitmapEditSnapshot)
+  const activeBitmapEditNode = bitmapEditTarget &&
+    bitmapEditTarget.session === editor.sessionGeneration &&
+    bitmapEditTarget.docId === state.doc.id &&
+    bitmapEditTarget.pageId === state.page &&
+    state.doc.nodes[bitmapEditTarget.nodeId] &&
+    !!primaryImageFill(state.doc.nodes[bitmapEditTarget.nodeId], bitmapEditTarget.paintId)
+    ? state.doc.nodes[bitmapEditTarget.nodeId]
+    : undefined
+  const activeBitmapEditFill = activeBitmapEditNode
+    ? primaryImageFill(activeBitmapEditNode, bitmapEditTarget?.paintId)
+    : undefined
+  useEffect(() => {
+    if (bitmapEditTarget && !activeBitmapEditNode) closeBitmapEdit()
+  }, [bitmapEditTarget, activeBitmapEditNode])
   const placeImageState = useSyncExternalStore(subscribePlaceImage, placeImageSnapshot)
   const activeCropNode = cropTarget && cropTarget.session === editor.sessionGeneration &&
     cropTarget.docId === state.doc.id && cropTarget.pageId === state.page &&
@@ -5305,6 +5329,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           editor.notify('实例内容由主组件派生：右键“分离实例”后即可编辑子元素', { key: 'instanceDetachHint' })
         else if (!result?.changed && n?.instance && n.children.length > 0) editor.selectChildren()
         else if (followUp === 'edit-text' && id) setTextEdit(id)
+        else if (followUp === 'edit-vector' && id && n && isBitmapLayer(n) && !n.network && requestBitmapEdit(editor, id)) return
         else if (followUp === 'edit-vector') editor.set({ tool: 'vector', editingVertex: null, editingVertices: [] })
       }}
     >
@@ -5515,6 +5540,15 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         }
         return interceptGuide
       })()}/>
+      {activeBitmapEditNode && activeBitmapEditFill?.image && (
+        <BitmapEditOverlay
+          editor={editor}
+          node={activeBitmapEditNode}
+          paintId={activeBitmapEditFill.id}
+          imageUri={activeBitmapEditFill.image}
+          onClose={() => host.current?.focus({ preventScroll: true })}
+        />
+      )}
       {openingSource&&<SourceOpeningSurface coverage={thumbnailCoverage} onImageReady={onOpeningStatus ? openingThumbnailReady : undefined} nativeRegions={visibleSourceNativeRegions(sourceNativeCoverage,nativeSource,state.view,!!hideNative&&!renderExecutionPolicy.cpuOnly)} pageId={openingPage} focused={focusedMaterial} onDetail={onSourceDetail} onViewport={(box,density)=>onSourceViewport?.(box,overviewAnchor.current,density)} source={openingSource} view={state.view} width={size.width} height={size.height}/>}
       {openingSource&&focusedMaterial===undefined&&nativeSource?.materialKeys&&sourcePageBoxes&&
         <SourceOverviewImage source={nativeSource} materials={sourcePageBoxes} view={state.view} width={size.width} height={size.height}/>}

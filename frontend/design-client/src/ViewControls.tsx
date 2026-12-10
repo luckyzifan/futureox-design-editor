@@ -4,6 +4,7 @@ import { shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { useShortcutProfile } from './shortcut-preference'
 import { requestShortcutReference } from './shortcut-reference-session'
 import { interfacePreference, useInterfacePreferences, useInterfaceText } from './interface-preference'
+import { guidesLockedPreference, resetRulerOrigin, useGuidesLocked, useRulerOrigin } from './guides-preferences'
 import type { Editor } from './engine'
 import { zoomAt, zoomStep, MIN_CANVAS_ZOOM, MAX_CANVAS_ZOOM } from './canvas-camera'
 import { NumberField } from './fields'
@@ -40,6 +41,8 @@ export function ViewControls({
   const pixelSnapKey = shortcutLabel('toggle-pixel-snapping', shortcut)
   const shortcutReferenceKey = shortcutLabel('open-shortcut-reference', shortcut)
   const liveZoom = useSyncExternalStore(editor.subscribeCamera, () => editor.effectiveView().zoom, () => editor.state.view.zoom)
+  const guidesLocked = useGuidesLocked()
+  const rulerOrigin = useRulerOrigin(editor)
   const zoomPercentage = sketch ? Math.floor(liveZoom * 100 + 1e-9) : Number((liveZoom * 100).toFixed(1))
   const menu = useRef<HTMLDetailsElement>(null)
   const pixelId = useId()
@@ -289,6 +292,12 @@ export function ViewControls({
             {text.snap}
           </label>
           <label><input type="checkbox" checked={!!s.rulers} onChange={e=>editor.set({rulers:e.target.checked})}/>{text.rulers}<kbd>⇧R</kbd></label>
+          <label><input type="checkbox" checked={guidesLocked} onChange={e=>guidesLockedPreference.set(e.target.checked)}/>{label('锁定参考线', 'Lock guides')}</label>
+          {!!s.rulers && (rulerOrigin.x !== 0 || rulerOrigin.y !== 0) && (
+            <button type="button" onClick={() => { resetRulerOrigin(editor); closeMenu() }}>
+              {label('重设标尺原点', 'Reset ruler origin')}
+            </button>
+          )}
           {!sketch && outlineAvailable && <details className="view-outline-options">
             <summary>{label('轮廓', 'Outlines')}</summary>
             <label><input type="checkbox" checked={!!s.outlines} disabled={editor.interactionActive}

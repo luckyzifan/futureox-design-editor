@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { desktopPet } from './desktop-pet'
+import { withDesktopProgress } from './desktop-progress'
 import type { Editor } from './engine'
 import {
   collectExportablePdfFrames,
@@ -75,13 +76,16 @@ export function ExportFramesPdfDialog({
     try {
       const chosen = new Set(checkedIds)
       const orderedIds = frames.filter(frame => chosen.has(frame.id)).map(frame => frame.id)
-      const result = await exportFramesToPdfBook(editor.state.doc, {
-        frameIds: orderedIds,
-        pageId: scope === 'current-page' ? editor.state.page : undefined,
-        order,
-        includePageBackground,
-        signal: controller.signal,
-      })
+      const result = await withDesktopProgress(
+        () => exportFramesToPdfBook(editor.state.doc, {
+          frameIds: orderedIds,
+          pageId: scope === 'current-page' ? editor.state.page : undefined,
+          order,
+          includePageBackground,
+          signal: controller.signal,
+        }),
+        0.2,
+      )
       if (controller.signal.aborted) return
       download(result.name, result.blob)
       desktopPet.event('export')

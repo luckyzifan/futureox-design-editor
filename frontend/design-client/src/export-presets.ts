@@ -1,0 +1,387 @@
+import { useSyncExternalStore } from 'react'
+import {
+  setSketchExportAffixMode,
+  type ExportAffixMode,
+} from './export-metadata'
+import {
+  exportSuffixHasForbiddenCharacters,
+  uid,
+  type DesignDocument,
+  type DesignNode,
+  type ExportSetting,
+} from './model'
+
+export const EXPORT_PRESETS_STORAGE_KEY = 'forma.custom-export-presets.v1'
+export const MAX_EXPORT_PRESETS = 32
+export const MAX_ITEMS_PER_PRESET = 16
+export const MAX_EXPORT_PRESETS_BYTES = 64 * 1024
+
+export const EXPORT_PRESET_FORMATS = [
+  'png',
+  'jpeg',
+  'webp',
+  'svg',
+  'pdf',
+  'pdf-vector',
+  'tiff',
+  'heic',
+] as const
+
+export type ExportPresetFormat = (typeof EXPORT_PRESET_FORMATS)[number]
+
+export type ExportPresetItem = {
+  scale: number
+  suffix: string
+  format: ExportPresetFormat
+  mode?: ExportAffixMode
+}
+
+export type ExportPreset = {
+  id: string
+  name: string
+  builtin?: boolean
+  items: readonly ExportPresetItem[]
+}
+
+export const DEFAULT_EXPORT_PRESETS: readonly ExportPreset[] = Object.freeze([
+  Object.freeze({
+    id: 'ios',
+    name: 'iOS (@1x/@2x/@3x)',
+    builtin: true,
+    items: Object.freeze([
+      Object.freeze({ scale: 1, suffix: '', format: 'png' as const, mode: 'suffix' as const }),
+      Object.freeze({ scale: 2, suffix: '@2x', format: 'png' as const, mode: 'suffix' as const }),
+      Object.freeze({ scale: 3, suffix: '@3x', format: 'png' as const, mode: 'suffix' as const }),
+    ]),
+  }),
+  Object.freeze({
+    id: 'android',
+    name: 'Android (mdpi–xxxhdpi)',
+    builtin: true,
+    items: Object.freeze([
+      Object.freeze({ scale: 1, suffix: 'mdpi_', format: 'png' as const, mode: 'prefix' as const }),
+      Object.freeze({ scale: 1.5, suffix: 'hdpi_', format: 'png' as const, mode: 'prefix' as const }),
+      Object.freeze({ scale: 2, suffix: 'xhdpi_', format: 'png' as const, mode: 'prefix' as const }),
+      Object.freeze({ scale: 3, suffix: 'xxhdpi_', format: 'png' as const, mode: 'prefix' as const }),
+      Object.freeze({ scale: 4, suffix: 'xxxhdpi_', format: 'png' as const, mode: 'prefix' as const }),
+    ]),
+  }),
+  Object.freeze({
+    id: 'web',
+    name: 'Web (1x/2x WebP+PNG)',
+    builtin: true,
+    items: Object.freeze([
+      Object.freeze({ scale: 1, suffix: '', format: 'png' as const, mode: 'suffix' as const }),
+      Object.freeze({ scale: 2, suffix: '@2x', format: 'png' as const, mode: 'suffix' as const }),
+      Object.freeze({ scale: 1, suffix: '', format: 'webp' as const, mode: 'suffix' as const }),
+      Object.freeze({ scale: 2, suffix: '@2x', format: 'webp' as const, mode: 'suffix' as const }),
+    ]),
+  }),
+])
+
+type PreferenceStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+
+export function normalizePresetName(raw: unknown): string {
+  if (typeof raw !== 'string') throw new TypeError('Preset name must be a string')
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 64 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+    throw new TypeError('Preset name must be 1–64 printable characters')
+  }
+  return trimmed
+}
+
+export function normalizePresetItem(raw: unknown): ExportPresetItem {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new TypeError('Preset item must be an object')
+  }
+  const obj = raw as Record<string, unknown>
+  const scale = Number(obj.scale)
+  if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) {
+    throw new TypeError('Preset scale must be between 0.001 and 128')
+  }
+  const suffix = obj.suffix === undefined ? '' : String(obj.suffix)
+  if (suffix.length > 40 || exportSuffixHasForbiddenCharacters(suffix)) {
+    throw new TypeError('Preset suffix is invalid')
+  }
+  const rawFormat = obj.format === 'jpg' ? 'jpeg' : obj.format
+  if (typeof rawFormat !== 'string' || !EXPORT_PRESET_FORMATS.includes(rawFormat as ExportPresetFormat)) {
+    throw new TypeError('Unsupported export preset format')
+  }
+  const mode: ExportAffixMode = obj.mode === 'prefix' ? 'prefix' : 'suffix'
+  return {
+    scale: Number(scale.toFixed(4)),
+    suffix,
+    format: rawFormat as ExportPresetFormat,
+    mode,
+  }
+}
+
+export function normalizePresetList(raw: unknown): ExportPreset[] {
+  if (!Array.isArray(raw)) return cloneDefaultPresets()
+  const out: ExportPreset[] = []
+  const seen = new Set<string>()
+  for (const entry of raw) {
+    if (out.length >= MAX_EXPORT_PRESETS) break
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const obj = entry as Record<string, unknown>
+    try {
+      const id =
+        typeof obj.id === 'string' && obj.id.trim().length > 0 && obj.id.length <= 64 && !seen.has(obj.id)
+          ? obj.id.trim()
+          : uid()
+      const name = normalizePresetName(obj.name)
+      if (!Array.isArray(obj.items) || obj.items.length === 0 || obj.items.length > MAX_ITEMS_PER_PRESET) continue
+      const items = obj.items.map(normalizePresetItem)
+      seen.add(id)
+      out.push({
+        id,
+        name,
+        ...(obj.builtin === true ? { builtin: true } : {}),
+        items,
+      })
+    } catch {
+      // Skip malformed entry safely.
+    }
+  }
+  return out.length > 0 ? out : cloneDefaultPresets()
+}
+
+function cloneDefaultPresets(): ExportPreset[] {
+  return DEFAULT_EXPORT_PRESETS.map(preset => ({
+    id: preset.id,
+    name: preset.name,
+    builtin: preset.builtin,
+    items: preset.items.map(item => ({ ...item })),
+  }))
+}
+
+function freezePresets(list: readonly ExportPreset[]): readonly ExportPreset[] {
+  return Object.freeze(
+    list.map(preset =>
+      Object.freeze({
+        ...preset,
+        items: Object.freeze(preset.items.map(item => Object.freeze({ ...item }))),
+      }),
+    ),
+  )
+}
+
+export function createExportPresetsStore(storage: () => PreferenceStorage | undefined) {
+  let initialized = false
+  let snapshot: readonly ExportPreset[] = DEFAULT_EXPORT_PRESETS
+  let persistence: 'available' | 'session-only' = 'available'
+  const listeners = new Set<() => void>()
+  let eventWindow: Window | undefined
+
+  const notify = () => {
+    for (const listener of [...listeners]) listener()
+  }
+
+  const read = () => {
+    initialized = true
+    let raw: string | null = null
+    try {
+      const target = storage()
+      if (!target) { persistence = 'session-only'; return }
+      raw = target.getItem(EXPORT_PRESETS_STORAGE_KEY)
+      persistence = 'available'
+    } catch {
+      persistence = 'session-only'
+      return
+    }
+    if (raw === null) {
+      snapshot = DEFAULT_EXPORT_PRESETS
+      return
+    }
+    if (raw.length > MAX_EXPORT_PRESETS_BYTES) {
+      snapshot = DEFAULT_EXPORT_PRESETS
+      return
+    }
+    try {
+      snapshot = freezePresets(normalizePresetList(JSON.parse(raw)))
+    } catch {
+      snapshot = DEFAULT_EXPORT_PRESETS
+    }
+  }
+
+  const commit = (next: readonly ExportPreset[]): boolean => {
+    if (next.length > MAX_EXPORT_PRESETS) {
+      throw new RangeError(`At most ${MAX_EXPORT_PRESETS} export presets are allowed`)
+    }
+    const serialized = JSON.stringify(next)
+    if (serialized.length > MAX_EXPORT_PRESETS_BYTES) {
+      throw new RangeError('Export presets exceed storage size limit')
+    }
+    snapshot = freezePresets(next)
+    let persisted = false
+    try {
+      const target = storage()
+      target?.setItem(EXPORT_PRESETS_STORAGE_KEY, serialized)
+      persisted = !!target
+    } catch {
+      // Storage denial keeps session presets usable.
+    }
+    persistence = persisted ? 'available' : 'session-only'
+    notify()
+    return persisted
+  }
+
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== EXPORT_PRESETS_STORAGE_KEY && event.key !== null) return
+    if (event.storageArea) {
+      try { if (event.storageArea !== storage()) return } catch { return }
+    }
+    read()
+    notify()
+  }
+
+  const getSnapshot = () => {
+    if (!initialized) read()
+    return snapshot
+  }
+
+  return {
+    getSnapshot,
+    getPersistenceSnapshot: () => {
+      if (!initialized) read()
+      return persistence
+    },
+    createPreset(name: string, items: readonly ExportPresetItem[]): ExportPreset {
+      const current = getSnapshot()
+      if (current.length >= MAX_EXPORT_PRESETS) {
+        throw new RangeError(`最多保存 ${MAX_EXPORT_PRESETS} 个导出预设`)
+      }
+      const cleanName = normalizePresetName(name)
+      if (!Array.isArray(items) || items.length === 0 || items.length > MAX_ITEMS_PER_PRESET) {
+        throw new RangeError(`每个预设需包含 1–${MAX_ITEMS_PER_PRESET} 条导出规则`)
+      }
+      const cleanItems = items.map(normalizePresetItem)
+      const preset: ExportPreset = { id: uid(), name: cleanName, items: cleanItems }
+      commit([...current, preset])
+      return preset
+    },
+    updatePreset(id: string, patch: { name?: string; items?: readonly ExportPresetItem[] }): ExportPreset {
+      const current = getSnapshot()
+      const index = current.findIndex(item => item.id === id)
+      if (index < 0) throw new Error('未找到该导出预设')
+      const prev = current[index]
+      const cleanName = patch.name !== undefined ? normalizePresetName(patch.name) : prev.name
+      const cleanItems =
+        patch.items !== undefined
+          ? (() => {
+              if (!Array.isArray(patch.items) || patch.items.length === 0 || patch.items.length > MAX_ITEMS_PER_PRESET) {
+                throw new RangeError(`每个预设需包含 1–${MAX_ITEMS_PER_PRESET} 条导出规则`)
+              }
+              return patch.items.map(normalizePresetItem)
+            })()
+          : prev.items
+      const updated: ExportPreset = { ...prev, name: cleanName, items: cleanItems }
+      const next = [...current]
+      next[index] = updated
+      commit(next)
+      return updated
+    },
+    renamePreset(id: string, name: string): ExportPreset {
+      return this.updatePreset(id, { name })
+    },
+    deletePreset(id: string): boolean {
+      const current = getSnapshot()
+      const next = current.filter(item => item.id !== id)
+      if (next.length === current.length) return false
+      commit(next)
+      return true
+    },
+    reset(): boolean {
+      snapshot = DEFAULT_EXPORT_PRESETS
+      let persisted = false
+      try {
+        const target = storage()
+        target?.removeItem(EXPORT_PRESETS_STORAGE_KEY)
+        persisted = !!target
+      } catch {
+        // Session fallback.
+      }
+      persistence = persisted ? 'available' : 'session-only'
+      notify()
+      return persisted
+    },
+    exportJson(): string {
+      return JSON.stringify(getSnapshot(), null, 2)
+    },
+    importJson(raw: string): { imported: number; total: number } {
+      if (typeof raw !== 'string' || raw.length > MAX_EXPORT_PRESETS_BYTES) {
+        throw new RangeError('导入的预设 JSON 超出大小限制')
+      }
+      const parsed = JSON.parse(raw) as unknown
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        throw new TypeError('预设 JSON 必须为非空数组')
+      }
+      const current = [...getSnapshot()]
+      const existingIds = new Set(current.map(p => p.id))
+      let imported = 0
+      for (const entry of parsed) {
+        if (current.length >= MAX_EXPORT_PRESETS) break
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+        const obj = entry as Record<string, unknown>
+        const name = normalizePresetName(obj.name)
+        if (!Array.isArray(obj.items) || obj.items.length === 0 || obj.items.length > MAX_ITEMS_PER_PRESET) continue
+        const items = obj.items.map(normalizePresetItem)
+        const id =
+          typeof obj.id === 'string' && obj.id.trim().length > 0 && obj.id.length <= 64 && !existingIds.has(obj.id.trim())
+            ? obj.id.trim()
+            : uid()
+        existingIds.add(id)
+        current.push({ id, name, items })
+        imported += 1
+      }
+      if (!imported) throw new TypeError('未找到有效的导出预设条目')
+      commit(current)
+      return { imported, total: current.length }
+    },
+    subscribe(listener: () => void) {
+      getSnapshot()
+      listeners.add(listener)
+      if (listeners.size === 1 && typeof window !== 'undefined') {
+        eventWindow = window
+        eventWindow.addEventListener('storage', onStorage)
+      }
+      return () => {
+        listeners.delete(listener)
+        if (!listeners.size) {
+          eventWindow?.removeEventListener('storage', onStorage)
+          eventWindow = undefined
+        }
+      }
+    },
+  }
+}
+
+export const exportPresetsPreference = createExportPresetsStore(() =>
+  typeof localStorage === 'undefined' ? undefined : localStorage,
+)
+
+export function useExportPresets(): readonly ExportPreset[] {
+  return useSyncExternalStore(
+    exportPresetsPreference.subscribe,
+    exportPresetsPreference.getSnapshot,
+    () => DEFAULT_EXPORT_PRESETS,
+  )
+}
+
+/** Apply any built-in or custom ExportPreset to a DesignNode atomically inside an editor mutation. */
+export function applyExportPresetToNode(
+  doc: DesignDocument,
+  target: DesignNode,
+  preset: ExportPreset,
+): void {
+  target.exportSettings = preset.items.map(item => ({
+    id: uid(),
+    format: item.format as ExportSetting['format'],
+    scale: item.scale,
+    suffix: item.suffix,
+  }))
+  preset.items.forEach((item, index) => {
+    setSketchExportAffixMode(doc, target, index, item.mode === 'prefix' ? 'prefix' : 'suffix')
+  })
+  if (doc.schemaVersion < 8) doc.schemaVersion = 8
+}
