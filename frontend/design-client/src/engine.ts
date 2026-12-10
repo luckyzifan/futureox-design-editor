@@ -1,4 +1,5 @@
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
+import { compiledKernelModule } from './kernel/module'
 import type { CanvasSceneBorrow } from './canvas-scene-snapshots'
 import { PreviewLayout } from './kernel/preview-layout'
 import { PoseTopology, TranslationPreviewPlan, translationOnlyChanges } from './kernel/translation-preview'
@@ -4321,7 +4322,8 @@ export class Editor {
         finish(() => reject(new Error(e.message)))
       }
       try {
-        worker.postMessage(payload)
+        const wasmModule = compiledKernelModule()
+        worker.postMessage(wasmModule ? { payload, wasmModule } : payload)
       } catch (error) {
         finish(() => reject(error))
       }

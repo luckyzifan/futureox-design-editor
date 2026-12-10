@@ -36,15 +36,18 @@ export function packageSourceFilter(sourceRoot) {
   const root = path.resolve(sourceRoot)
   return source => {
     const relative = path.relative(root, source)
+    if (!relative) return true
+    if (/\.(?:test|spec)\.[cm]?js$|\.d\.[cm]?ts$/.test(relative)) return false
     return !retired.some(entry => relative === entry || relative.startsWith(entry + path.sep))
   }
 }
 
-export function packageRendererFilter(rendererRoot) {
+export function packageRendererFilter(rendererRoot, { externalizeNotoSansSc = false } = {}) {
   const root = path.resolve(rendererRoot)
   return source => {
     const relative = path.relative(root, source)
     if (!relative) return true
+    if (externalizeNotoSansSc && toPosix(relative) === 'fonts/NotoSansSC.ttf') return false
     return !isExcludedRendererPath(relative)
   }
 }

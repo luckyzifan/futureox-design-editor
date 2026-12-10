@@ -24,6 +24,33 @@ function key(key: string, overrides: Partial<ShortcutKey> & { target?: EventTarg
 function mod(context: ShortcutContext) { return context.platform === 'mac' ? { metaKey: true } : { ctrlKey: true } }
 const contexts: ShortcutContext[] = ['figma-like', 'sketch-like'].flatMap(profile => ['mac', 'windows', 'linux'].flatMap(platform => [false, true].map(desktop => ({ profile, platform, desktop } as ShortcutContext))))
 
+test('Windows and Linux Ctrl+Y follows the active editor layout', () => {
+  for (const platform of ['windows', 'linux'] as const) {
+    const context: ShortcutContext = { profile: 'figma-like', platform, desktop: true, uiMode: 'figma' }
+    const ctrlY = key('y', { ctrlKey: true })
+    expect(resolveShortcut(ctrlY, context)?.command).toBe('toggle-outlines')
+    expect(resolveShortcut(ctrlY, { ...context, uiMode: 'sketch' })?.command).toBe('redo')
+  }
+})
+
+test('Windows Sketch keeps the Mac-only Sketch commands reachable', () => {
+  const context: ShortcutContext = { profile: 'sketch-like', platform: 'windows', desktop: true, uiMode: 'sketch' }
+  const resolve = (value: string, overrides: Partial<ShortcutKey> = {}) => resolveShortcut(key(value, overrides), context)?.command
+  expect(resolve('d', { ctrlKey: true, shiftKey: true })).toBe('duplicate-behind')
+  expect(resolve('p', { ctrlKey: true, shiftKey: true })).toBe('round-to-pixel')
+  expect(resolve('4', { ctrlKey: true })).toBe('zoom-top-level-frame')
+  expect(resolve('Home')).toBe('zoom-previous-frame')
+  expect(resolve('End')).toBe('zoom-next-frame')
+  expect(resolve('a', { altKey: true })).toBe('align-left')
+  expect(resolve('d', { altKey: true })).toBe('align-right')
+  expect(resolve('w', { altKey: true })).toBe('align-top')
+  expect(resolve('s', { altKey: true })).toBe('align-bottom')
+  expect(resolve('h', { altKey: true })).toBe('align-horizontal-center')
+  expect(resolve('v', { altKey: true })).toBe('align-vertical-center')
+  const mac: ShortcutContext = { profile: 'sketch-like', platform: 'mac', desktop: true, uiMode: 'sketch' }
+  expect(resolveShortcut(key('a', { altKey: true }), mac)?.command).not.toBe('align-left')
+})
+
 test('German Windows type shortcuts use their own modifiers and reject AltGraph', () => {
   const context: ShortcutContext = { profile: 'figma-like', platform: 'windows', uiMode: 'figma', keyboardLayout: 'de-qwertz' }
   const resolve = (value: string, modifiers: Partial<ShortcutKey>) => resolveShortcut(key(value, modifiers), context)?.command
