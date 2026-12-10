@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { blank, node, paint } from './model'
 import { pointInContours } from './geometry'
-import { applyEraserEdits, createEraserPlanCache, eraseStrokeNetwork, planVectorEraser } from './vector-eraser'
+import { applyEraserEdits, createEraserPlanCache, downsampleEraserPoints, eraseStrokeNetwork, planVectorEraser } from './vector-eraser'
 import type { Network } from './model'
 
 test('a brush across an open stroke removes only the covered span and keeps both ends', () => {
@@ -125,13 +125,74 @@ test('cached eraser plans match a full recompute as samples accumulate', () => {
     for (const edit of full.edits) touched.add(edit.id)
     sawRejection ||= full.rejected > 0
   }
-  // The gesture must really cross both shapes and the locked layer, and reach
-  // enough samples that the 24-point resample rewrites earlier brush circles.
+  // The gesture must really cross both shapes and the locked layer, and keep
+  // all spaced samples without collapsing down to 24.
   expect([...touched]).toContain(rect.id)
   expect([...touched]).toContain(ellipse.id)
   expect([...touched]).toContain(line.id)
   expect(sawRejection).toBe(true)
-  expect(cache.prev.length).toBe(24)
+  expect(cache.prev.length).toBe(40)
+})
+
+test('a single long 620px or 660px swipe erases an entire 600px/640px stroke without gaps (#2292)', () => {
+  const doc = blank('long-swipe-eraser')
+  const stroke600 = node('vector', 40, 200, 600, 1)
+  stroke600.fills = []
+  stroke600.network = {
+    fillRule: 'evenodd',
+    vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 600, y: 0 }],
+    edges: [{ id: 'ab', from: 'a', to: 'b' }],
+  }
+  const stroke640 = node('vector', 40, 300, 640, 1)
+  stroke640.fills = []
+  stroke640.network = {
+    fillRule: 'evenodd',
+    vertices: [{ id: 'c', x: 0, y: 0 }, { id: 'd', x: 640, y: 0 }],
+    edges: [{ id: 'cd', from: 'c', to: 'd' }],
+  }
+  doc.nodes[stroke600.id] = stroke600
+  doc.nodes[stroke640.id] = stroke640
+  doc.pages[0].children = [stroke600.id, stroke640.id]
+
+  // Dense 620px swipe (~1px apart) must not decimate to 24 points and leave 11 fragments.
+  const dense620 = Array.from({ length: 621 }, (_, i) => ({ x: 30 + i, y: 200 }))
+  const sampled = downsampleEraserPoints(dense620, 12)
+  expect(sampled.length).toBeGreaterThan(100)
+  const plan600 = planVectorEraser(doc, doc.pages[0].id, dense620, 12)
+  expect(plan600.edits).toEqual([{ id: stroke600.id, kind: 'delete' }])
+
+  // Sparse fast-drag 660px swipe (only 12 mousemove samples, 60px apart) also erases smoothly with zero gaps.
+  const sparse660 = Array.from({ length: 12 }, (_, i) => ({ x: 30 + i * 60, y: 300 }))
+  const plan640 = planVectorEraser(doc, doc.pages[0].id, sparse660, 12)
+  expect(plan640.edits).toEqual([{ id: stroke640.id, kind: 'delete' }])
+})
+
+test('high-zoom small-radius and long filled-shape swipes stay continuous without gaps (#2292)', () => {
+  // High zoom (radius = 0.25 world px): spacing scales with radius instead of clamping at 0.5px.
+  const tinySwipe = Array.from({ length: 81 }, (_, i) => ({ x: i * 0.1, y: 0 }))
+  const tinySamples = downsampleEraserPoints(tinySwipe, 0.25)
+  expect(tinySamples.length).toBeGreaterThan(40)
+
+  // Long 620px swipe across a filled 600x100 rectangle cleanly carves one continuous slot.
+  const doc = blank('filled-long-swipe')
+  const rect = node('rectangle', 40, 150, 600, 100)
+  rect.fills = [paint('#3b82f6')]
+  doc.nodes[rect.id] = rect
+  doc.pages[0].children = [rect.id]
+  const swipe = Array.from({ length: 125 }, (_, i) => ({ x: 30 + i * 5, y: 200 }))
+  const plan = planVectorEraser(doc, doc.pages[0].id, swipe, 12)
+  expect(plan.edits).toHaveLength(1)
+  expect(plan.edits[0].kind).toBe('update')
+  if (plan.edits[0].kind !== 'update') return
+  const contours = walks(plan.edits[0].node.network!)
+  // Splitting horizontally leaves top and bottom strips in local node space (0..600 x 0..100),
+  // with no leftover islands along the cut line y = 50.
+  expect(contours.length).toBe(2)
+  for (let x = 10; x <= 590; x += 25) {
+    expect(pointInContours({ x, y: 50 }, contours, 'evenodd')).toBe(false)
+  }
+  expect(pointInContours({ x: 300, y: 15 }, contours, 'evenodd')).toBe(true)
+  expect(pointInContours({ x: 300, y: 85 }, contours, 'evenodd')).toBe(true)
 })
 
 function shape(edit: { id: string; kind: 'delete' } | { id: string; kind: 'update'; node: { network?: Network; kind: string; name: string } }) {
