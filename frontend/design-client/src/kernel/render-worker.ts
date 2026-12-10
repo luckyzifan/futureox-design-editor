@@ -495,10 +495,12 @@ function selectLane(name: RenderLaneName) {
 }
 
 
+let sharedWasmModule: WebAssembly.Module | undefined
+
 async function engine(state = laneState) {
   if (!state.enginePromise)
     state.enginePromise = (async () => {
-      const boot = () => initializeKernelModule()
+      const boot = () => initializeKernelModule(sharedWasmModule)
       // Warm only after a real request owns the render queue/GPU permit. Merely
       // constructing idle clients must not boot unlimited WASM/font workers.
       const font = preparation ? (await Promise.all([boot(), preparation.request(state.name, 'warm_resources')]), undefined) : await loadKernelResources(boot)
@@ -1891,6 +1893,12 @@ self.onmessage = (e) => {
     } catch { self.postMessage({ id: request.id, error: 'Invalid navigation diagnostic command' }) }
     return
   }
+  if (request.command === 'wasm-module') {
+    if (!sharedWasmModule && request.wasmModule instanceof WebAssembly.Module) {
+      sharedWasmModule = request.wasmModule
+    }
+    return
+  }
   if (request.command === 'prepare-port') {
     if (!preparation && !laneState.enginePromise && request.port instanceof MessagePort) preparation = new PreparationChannel(request.port, { enabled: () => terminalDiagnostics.enabled, owner: () => diagnosticRequestId, record: (event, fields) => terminalDiagnostics.record(event, fields) }, request.hostFonts === true)
     return
@@ -3139,6 +3147,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               const root = pose.baseDocument.nodes[id]
               return applyDocumentPatch(pose.baseDocument, { fields: {}, nodes: { [id]: { ...root, transform: exactPhaseCommit!.transform } } })
             }
+            const settledPoseOptions = settledPose ? JSON.parse(settledPose.options) : undefined
             if (channel === 'canvas' && request.documentPatch && !tileViewport.length && !canonicalOpticalDamage &&
                 !clippedBitmapRepair &&
                 renderIntent === 'canvas' && !request.readback && !renderOptions.grid && !renderOptions.checkerboard &&
@@ -3147,8 +3156,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 renderOptions.view.zoom === settledPose.scene.view.zoom &&
                 renderOptions.width === Math.ceil(displayFrame.width * displayFrame.dpr) &&
                 renderOptions.height === Math.ceil(displayFrame.height * displayFrame.dpr) &&
-                JSON.parse(settledPose.options).pageId === renderOptions.pageId &&
-                JSON.parse(settledPose.options).rasterProfile === renderOptions.rasterProfile &&
+                settledPoseOptions?.pageId === renderOptions.pageId &&
+                settledPoseOptions?.rasterProfile === renderOptions.rasterProfile &&
                 (!settledPose.renderedRoot || exactPhaseCommit) &&
                 canCommitResidentFrame(settledPose.scene, () => priorDisplayedPose(settledPose),
                   laneState.interactionDocument, displayFrame, settledPose.input)) {
