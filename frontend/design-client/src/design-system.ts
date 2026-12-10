@@ -348,6 +348,32 @@ export async function verifyLibrary(value: unknown): Promise<LibraryPackage> {
   if ((await digest(p.document)) !== p.digest) throw new Error('组件库摘要不匹配')
   return p
 }
+/** A mounted .fig/.fd library keeps one identity across re-imports. The browser
+ * File object exposes no stable path, so the selected file name is the only
+ * mount identity; hashing it avoids storing file names as library keys. It is
+ * UUID-shaped because the library record key uses that form, not a v4 UUID or
+ * a provenance claim. Renaming the source mounts a separate library. */
+export async function librarySourceId(name: string) {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(name.trim().toLowerCase())))
+  const hex = Array.from(hash, (value) => value.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
+
+/** Mount a local .fig/.fd design as a component/style snapshot. Figma and FD
+ * sources have native component nodes, so templates are not needed here. */
+export async function prepareDesignLibrary(source: DesignDocument, target: DesignDocument): Promise<LibraryPackage> {
+  const hasComponents = Object.values(source.nodes).some(node =>
+    (node.component || node.componentSet) && !node.instanceOrigin)
+  const hasStyles = Object.keys(source.designSystem?.styles ?? {}).length > 0
+  const hasVariables = Object.keys(source.designSystem?.variables ?? {}).length > 0
+  if (!hasComponents && !hasStyles && !hasVariables)
+    throw new Error('设计文件中没有组件、共享样式或变量')
+  const old = target.designSystem?.libraries[source.id]
+  const candidate = await publishLibrary(source, old?.version ?? 1)
+  if (old && candidate.digest !== old.digest) candidate.version = old.version + 1
+  return candidate
+}
+
 /** Explicit local file refresh. The native archive identity and template keys
  * are stable; content hashes determine a new local release. No network watch. */
 export async function prepareSketchLibrary(source: DesignDocument, target: DesignDocument): Promise<LibraryPackage> {
