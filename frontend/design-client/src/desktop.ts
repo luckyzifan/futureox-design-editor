@@ -462,6 +462,9 @@ export interface DesktopBridge {
     /** Host launch configuration for HDR/float display payloads. Defaults off;
      * a renderer or document can never enable it. */
     hdrDisplay?: boolean
+    /** Host launch configuration for 8-bit display dithering. Absent means off;
+     * it can only change the final canvas present, never an export/readback. */
+    displayDither?: boolean
     /** Zero-content primary display capability read by the host process. A
      * recognized color space replaces the CSS gamut query; bit depths are
      * advisory (see `host-display-policy.ts`). */

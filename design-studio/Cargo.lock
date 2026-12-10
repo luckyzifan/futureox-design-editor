@@ -667,7 +667,6 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "futureox-design-kernel",
- "half",
  "naga",
  "png",
  "serde",
@@ -683,7 +682,6 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "bytemuck",
- "either",
  "flo_curves",
  "half",
  "im",
