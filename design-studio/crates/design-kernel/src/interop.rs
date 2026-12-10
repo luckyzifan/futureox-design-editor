@@ -5304,20 +5304,17 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
                             .pointer("/MSAttributedStringFontAttribute/attributes/name")
                             .and_then(Value::as_str)
                             .unwrap_or("default");
+                        // Sketch weight coordinates are explicit; a fixed PostScript face
+                        // name (e.g. HelveticaNeue-Bold) never implies a variable wght axis,
+                        // matching text layer import and avoiding spurious wght variations.
                         let explicit_weight = attrs
                             .pointer("/MSAttributedStringFontAttribute/attributes/variation/2003265652")
                             .and_then(Value::as_f64)
                             .filter(|w| w.is_finite())
                             .map(|w| w.clamp(1., 1000.));
-                        let inferred_weight = explicit_weight.or_else(|| {
-                            font_id_str
-                                .rsplit_once('-')
-                                .and_then(|(_, suffix)| crate::fig::style_weight(suffix))
-                                .map(f64::from)
-                        });
                         let mut style = json!({
                             "fontId": font_id_str,
-                            "weight": inferred_weight.unwrap_or(400.),
+                            "weight": explicit_weight.unwrap_or(400.),
                             "letterSpacing": attrs.get("kerning").and_then(Value::as_f64).unwrap_or(0.),
                             "paragraphSpacing": para.get("paragraphSpacing").and_then(Value::as_f64).unwrap_or(0.),
                             "paragraphIndent": para.get("firstLineHeadIndent").and_then(Value::as_f64).unwrap_or(0.),

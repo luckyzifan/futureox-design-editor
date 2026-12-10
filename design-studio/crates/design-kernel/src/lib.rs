@@ -363,7 +363,7 @@ pub fn hit_test_device(
     if !individual_stroke::node_has_visible_stroke(node) {
         return Ok(false);
     }
-    let local_error = (ERROR / scale).clamp(1e-3, 1.);
+    let local_error = (ERROR / scale).min(1.);
     let lines = stroke_path.flatten(math::Transform::default(), local_error)?;
     for stroke in node
         .strokes

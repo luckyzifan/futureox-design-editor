@@ -62,6 +62,114 @@ fn nested_network_edges_keep_their_rendered_stroke_and_device_hit() {
     ).unwrap());
 }
 
+#[test]
+fn nested_tiny_strokes_preserve_rendering_and_hit_across_affines_profiles_and_caps() {
+    let scale = 2_f64.powi(38);
+    let parent = 2_f64.powi(19);
+    let make_doc = |affine: [f64; 4], profile: bool, cap: &str, tiny: bool| {
+        let units = if tiny { scale } else { 1. };
+        let p = if tiny { parent } else { 1. };
+        let vertices = [
+            ("a", 0., 24.),
+            ("b", 10., 4.),
+            ("c", 22., 24.),
+            ("d", 38., 6.),
+        ];
+        let edge_count = if profile { 4 } else { 3 };
+        let edges: Vec<Value> = (0..edge_count)
+            .map(|i| {
+                json!({
+                    "id": format!("e{i}"),
+                    "from": vertices[i].0,
+                    "to": vertices[(i + 1) % 4].0,
+                })
+            })
+            .collect();
+        let verts: Vec<Value> = vertices
+            .iter()
+            .map(|(id, x, y)| json!({"id": id, "x": x / units, "y": y / units}))
+            .collect();
+        let width_profile = if profile {
+            json!([
+                {"position": 0.0, "left": 0.5, "right": 1.0},
+                {"position": 0.4, "left": 1.5, "right": 0.5},
+                {"position": 1.0, "left": 0.5, "right": 1.0},
+            ])
+        } else {
+            json!([])
+        };
+        json!({
+            "schemaVersion": 1,
+            "id": "d",
+            "name": "stroke precision",
+            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["g"]}],
+            "nodes": {
+                "g": {
+                    "id": "g", "kind": "group", "width": 1, "height": 1,
+                    "transform": [p, 0., 0., p, 0., 0.],
+                    "children": ["n"]
+                },
+                "n": {
+                    "id": "n", "kind": "rectangle", "width": 40, "height": 28,
+                    "transform": [affine[0] * p, affine[1] * p, affine[2] * p, affine[3] * p, 20. / p, 0.],
+                    "network": {"vertices": verts, "edges": edges, "fillRule": "evenodd"},
+                    "strokes": [{
+                        "width": 2.75 / units,
+                        "cap": cap,
+                        "join": "round",
+                        "align": "center",
+                        "paint": {"kind": "solid", "color": "#223344"},
+                        "widthProfile": width_profile
+                    }]
+                }
+            }
+        })
+    };
+
+    for raster in ["analytic", "figma", "figmaSubpixel"] {
+        for affine in [
+            [1., 0., 0., 1.],
+            [-1., 0., 0.4, 1.],
+            [1., 0.25, 0.5, 1.],
+            [0.2, 0., 0.25, 1.],
+        ] {
+            for profile in [false, true] {
+                for cap in ["butt", "square", "round"] {
+                    let ordinary = make_doc(affine, profile, cap, false);
+                    let tiny_doc = make_doc(affine, profile, cap, true);
+                    let expected = render(ordinary, raster);
+                    let actual = render(tiny_doc.clone(), raster);
+                    assert_eq!(
+                        actual, expected,
+                        "raster={raster} affine={affine:?} profile={profile} cap={cap}"
+                    );
+                    assert!(
+                        actual.chunks_exact(4).any(|px| px[3] > 0),
+                        "tiny stroke vanished: raster={raster} affine={affine:?} profile={profile} cap={cap}"
+                    );
+                    let node: futureox_design_kernel::scene::Node =
+                        serde_json::from_value(tiny_doc["nodes"]["n"].clone()).unwrap();
+                    let x = affine[0] * 5. + affine[2] * 14. + 28.;
+                    let y = affine[1] * 5. + affine[3] * 14. + 8.;
+                    let matrix = futureox_design_kernel::math::Transform([
+                        affine[0] * scale,
+                        affine[1] * scale,
+                        affine[2] * scale,
+                        affine[3] * scale,
+                        28.,
+                        8.,
+                    ]);
+                    assert!(
+                        futureox_design_kernel::hit_test_device(&node, Point::new(x, y), matrix, 0.)
+                            .unwrap(),
+                        "hit_test_device missed: raster={raster} affine={affine:?} profile={profile} cap={cap}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 use futureox_design_kernel::{math::Point, path::Contour, scene::Stroke, stroke};
 fn style(cap: &str, join: &str, profile: bool) -> Stroke {
     serde_json::from_value(json!({"width":2.,"cap":cap,"join":join,"paint":{"kind":"solid","color":"#000000"},"widthProfile":if profile {json!([{"position":0.,"left":0.25,"right":0.5},{"position":0.4,"left":1.5,"right":0.8},{"position":1.,"left":1.,"right":1.}])}else{json!([])}})).unwrap()
