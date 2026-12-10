@@ -6,6 +6,7 @@ import { interfacePreference } from './interface-preference'
 import { activateDocumentFonts, kernelSvgPaths, kernelTextLayout } from './kernel/picking'
 import { container, node, paint, type DesignNode, type Matrix, type Network, type Point } from './model'
 import { pathNetwork } from './path-network'
+import { sketchLayerPreference } from './sketch-layer-preference'
 
 function hasLockedAncestorOrSelf(editor: Editor): boolean {
   const { doc, selection } = editor.state
@@ -79,7 +80,7 @@ export async function flattenSelectionToBitmap(editor: Editor): Promise<boolean>
   const colorOutput = before.colorManagement
     ? { space: before.colorManagement.documentSpace, toneMap: 'none' as const }
     : undefined
-  const asset = await exportImage(before, page, 'png', 2, colorOutput, undefined, target)
+  const asset = await exportImage(before, page, 'png', sketchLayerPreference.getSnapshot().flattenBitmapScale, colorOutput, undefined, target)
   const image = await blobToPngDataUrl(asset.blob)
   if (!current()) return false
 

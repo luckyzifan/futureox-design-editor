@@ -122,3 +122,82 @@ export function requestMakeGrid(editor: Editor) {
   const { doc, version, page, selection } = editor.state
   open({ document: doc, revision: version, session: editor.sessionGeneration, page, selection: [...selection], source })
 }
+
+/** One world-space slot of the live Make Grid preview. Existing cells stay in
+ * place; every other slot becomes a new copy when the grid is confirmed. */
+export type MakeGridPreviewRect = {
+  column: number
+  row: number
+  x: number
+  y: number
+  width: number
+  height: number
+  existing: boolean
+}
+
+export function computeMakeGridPreviewRects(target: MakeGridTarget, options: MakeGridOptions): MakeGridPreviewRect[] {
+  if (!validMakeGridOptions(target, options)) return []
+  const { originX, originY, cellWidth, cellHeight, cells } = target.source
+  const occupied = new Set(cells.map(cell => `${cell.row}:${cell.column}`))
+  const rects: MakeGridPreviewRect[] = []
+  for (let row = 0; row < options.rows; row++) {
+    for (let column = 0; column < options.columns; column++) {
+      rects.push({
+        column, row, existing: occupied.has(`${row}:${column}`),
+        x: originX + column * (cellWidth + options.gapX),
+        y: originY + row * (cellHeight + options.gapY),
+        width: cellWidth, height: cellHeight,
+      })
+    }
+  }
+  return rects
+}
+
+export type MakeGridPreviewState = { target: MakeGridTarget; options: MakeGridOptions }
+type PreviewChannel = {
+  state: MakeGridPreviewState | null
+  listeners: Set<() => void>
+}
+
+const previewChannels = new WeakMap<Editor, PreviewChannel>()
+
+function previewChannel(editor: Editor): PreviewChannel {
+  let channel = previewChannels.get(editor)
+  if (!channel) {
+    channel = { state: null, listeners: new Set() }
+    previewChannels.set(editor, channel)
+  }
+  return channel
+}
+
+function samePreview(a: MakeGridPreviewState | null, b: MakeGridPreviewState | null) {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.target === b.target && a.options.rows === b.options.rows && a.options.columns === b.options.columns &&
+    a.options.gapX === b.options.gapX && a.options.gapY === b.options.gapY
+}
+
+function publishPreview(editor: Editor, next: MakeGridPreviewState | null) {
+  const channel = previewChannel(editor)
+  if (samePreview(channel.state, next)) return
+  channel.state = next
+  for (const listener of channel.listeners) listener()
+}
+
+export function getMakeGridPreview(editor: Editor): MakeGridPreviewState | null {
+  return previewChannels.get(editor)?.state ?? null
+}
+
+export function setMakeGridPreview(editor: Editor, next: MakeGridPreviewState | null) {
+  publishPreview(editor, next)
+}
+
+export function clearMakeGridPreview(editor: Editor) {
+  publishPreview(editor, null)
+}
+
+export function subscribeMakeGridPreview(editor: Editor, listener: () => void): () => void {
+  const channel = previewChannel(editor)
+  channel.listeners.add(listener)
+  return () => { channel.listeners.delete(listener) }
+}

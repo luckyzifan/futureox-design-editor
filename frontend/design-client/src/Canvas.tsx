@@ -12,7 +12,7 @@ import { sketchStackArrowPlan } from './sketch-stack-commands'
 import { dragFade, type FadeHandle } from './sketch-fade-geometry'
 import { SketchFadeHandles } from './SketchFadeHandles'
 import { TextPathHandlesSvg } from './TextPathOverlay'
-import { RotateCopiesCanvasPreview, VectorEditBar, VectorPathHover, type VectorHoverProbe } from './VectorEditOverlay'
+import { MakeGridCanvasPreview, OffsetPathOriginalPreview, RotateCopiesCanvasPreview, VectorEditBar, VectorPathHover, type VectorHoverProbe } from './VectorEditOverlay'
 import { commitVectorBranch, isVectorBranchArmed, isVectorEditableNode, vectorVertexDegrees } from './vector-editing-depth'
 import { buildTextPathPolyline, projectPointOntoTextPathPolyline, sampleTextPathAtDistance, type TextPathPolyline } from './typography-advanced'
 import { canUseSketchFade } from './SketchFadeSection'
@@ -6684,6 +6684,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           <VectorPathHover editor={editor} hostRef={host} probeRef={hoverProbe} zoom={zoom} />
           <RotateCopiesCanvasPreview editor={editor} zoom={zoom} locale={locale}
             worldFromEvent={event => screenToWorld(displayViewRef.current, screenPoint(event))} />
+          <MakeGridCanvasPreview editor={editor} zoom={zoom} locale={locale} />
+          <OffsetPathOriginalPreview editor={editor} zoom={zoom} />
         </g>
         {creationGhost && <g transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`} pointerEvents="none">
           <g data-testid="creation-fill" data-fill={creationVisiblePaint(creationGhost)} transform={matrixString(creationGhostTransform!)}>

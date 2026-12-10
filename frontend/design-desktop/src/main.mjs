@@ -1977,6 +1977,7 @@ async function buildWindow() {
           ...(sketchMenu ? [
             { label: 'Open Workspace Document…', accelerator: 'Command+O', click: () => sendCommand('sketch-open-workspace') },
             { label: 'Document Settings…', accelerator: 'Shift+Command+,', click: () => sendCommand('sketch-document-settings') },
+            { id: 'sketch-convert-groups-to-frames', label: 'Convert Groups to Frames…', click: () => sendCommand('convert-groups-to-frames') },
           ] : []),
           { label: 'Open…', accelerator: sketchMenu ? 'Shift+Command+O' : 'CmdOrCtrl+O', click: () => { void openFromFileMenu().catch(reportWindowError) } },
           ...(pendingFiles.length > 0 ? [{ label: pendingNativeFileMenuLabel(process.platform), click: () => sendCommand('openPending') }] : []),
@@ -2119,17 +2120,37 @@ async function buildWindow() {
         submenu: [
           { id: 'sketch-edit-source', label: sketchLibraryEdit==='none'?'Edit':'Edit in Library',
             enabled: sketchLibraryEdit!=='unavailable', accelerator: 'CmdOrCtrl+Enter', click: () => sendCommand('edit-selection') },
+          { label: 'Edit Parent Component', accelerator: 'Shift+Command+Return', registerAccelerator: false, click: () => sendCommand('edit-selection') },
           { label: 'Size to Fit', accelerator: 'CmdOrCtrl+Shift+F', registerAccelerator: false, click: () => sendCommand('fit-frame-content') },
+          { label: 'Round to Pixel', accelerator: 'Shift+Command+P', registerAccelerator: false, click: () => sendCommand('round-to-pixel') },
           { label: 'Create Component', accelerator: 'CmdOrCtrl+Y', registerAccelerator: false, click: () => sendCommand('create-component') },
           { label: 'Component', submenu: [
             { id: 'sketch-send-components', label: 'Send to “Components” Page', click: () => sendCommand('sketch-send-components') },
             { label: 'Detach', accelerator: 'CmdOrCtrl+Shift+Y', registerAccelerator: false, click: () => sendCommand('detach-instance') },
             { label: 'Detach All Contents', accelerator: 'CmdOrCtrl+Alt+Shift+Y', registerAccelerator: false, click: () => sendCommand('sketch-detach-all-contents') },
           ] },
+          { label: 'Style', submenu: [
+            { label: 'Add Tint', click: () => sendCommand('style-add-tint') },
+            { label: 'Add Fill', click: () => sendCommand('style-add-fill') },
+            { label: 'Add Border', click: () => sendCommand('style-add-border') },
+            { label: 'Add Shadow', click: () => sendCommand('style-add-shadow') },
+            { label: 'Add Inner Shadow', click: () => sendCommand('style-add-inner-shadow') },
+            { type: 'separator' },
+            { label: 'Toggle Fills', accelerator: 'Shift+F', registerAccelerator: false, click: () => sendCommand('toggle-sketch-fills') },
+            { label: 'Toggle Borders', accelerator: 'Shift+B', registerAccelerator: false, click: () => sendCommand('toggle-sketch-borders') },
+            { label: 'Swap Fills and Borders', accelerator: 'Shift+X', registerAccelerator: false, click: () => sendCommand('swap-fills-and-strokes') },
+            { type: 'separator' },
+            { label: 'Pick Color', accelerator: 'Control+C', registerAccelerator: false, click: () => sendCommand('set-tool-eyedropper') },
+            { label: 'Remove Unused Styles', click: () => sendCommand('sketch-remove-unused-styles') },
+          ] },
           { type: 'separator' },
           { label: 'Transform', submenu: [
             { label: 'Flip Horizontal', click: () => sendCommand('flip-horizontal') },
             { label: 'Flip Vertical', click: () => sendCommand('flip-vertical') },
+          ] },
+          { label: 'Pin', submenu: [
+            { label: 'Auto Pin', accelerator: 'Shift+A', registerAccelerator: false, click: () => sendCommand('auto-pin-selection') },
+            { label: 'Auto Pin Contents', accelerator: 'Alt+Shift+A', registerAccelerator: false, click: () => sendCommand('auto-pin-contents') },
           ] },
           { label: 'Path', submenu: [
             { label: 'Join', click: () => sendCommand('join-paths') },
@@ -2139,6 +2160,7 @@ async function buildWindow() {
             { label: 'Reverse Order', click: () => sendCommand('reverse-order') },
             { type: 'separator' },
             { label: 'Rotate Copies…', click: () => sendCommand('rotate-copies') },
+            { label: 'Offset…', click: () => sendCommand('set-tool-offset-path') },
           ] },
           { label: 'Combine', submenu: [
             { label: 'Combine Shapes', click: () => sendCommand('boolean-add') },

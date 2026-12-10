@@ -1,24 +1,44 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
-import { applySketchGrid, bindMakeGridDialog, makeGridTargetIsCurrent, MAX_GRID_CELLS, validMakeGridOptions, type MakeGridTarget } from './sketch-make-grid'
+import {
+  applySketchGrid, bindMakeGridDialog, clearMakeGridPreview, makeGridTargetIsCurrent, MAX_GRID_CELLS,
+  setMakeGridPreview, validMakeGridOptions, type MakeGridTarget,
+} from './sketch-make-grid'
 import './frame-presets.css'
 
 export function SketchMakeGridDialog({ editor }: { editor: Editor }) {
   const [target, setTarget] = useState<MakeGridTarget | null>(null)
   useEffect(() => bindMakeGridDialog(editor, setTarget), [editor])
-  return target && <GridSettings editor={editor} target={target} onClose={() => setTarget(null)} />
+  useEffect(() => {
+    if (!target) clearMakeGridPreview(editor)
+    return () => clearMakeGridPreview(editor)
+  }, [editor, target])
+  return target && <GridSettings editor={editor} target={target} onClose={() => {
+    clearMakeGridPreview(editor)
+    setTarget(null)
+  }} />
 }
 
+/** Sketch Arrange > Make Grid: a non-blocking floating panel over a live canvas
+ * preview. Nothing is written to the document until the grid is confirmed, so
+ * Esc/Cancel leaves no residue and Create Grid is one undo step. */
 function GridSettings({ editor, target, onClose }: { editor: Editor; target: MakeGridTarget; onClose: () => void }) {
   const { locale } = useInterfacePreferences()
   const label = (zh: string, en: string) => locale === 'en' ? en : zh
   const title = label('制作网格', 'Make Grid')
   const dialog = useRef<HTMLElement>(null), first = useRef<HTMLInputElement>(null)
   useSyncExternalStore(editor.subscribe, editor.snapshot)
-  useModalOwnership(dialog, first)
+  useLayoutEffect(() => {
+    const panel = dialog.current
+    const previous = document.activeElement
+    first.current?.focus({ preventScroll: true })
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected && panel?.contains(document.activeElement))
+        previous.focus({ preventScroll: true })
+    }
+  }, [])
   const { existing, cells } = target.source
   const [fields, setFields] = useState(() => {
     const rows = Math.max(2, existing.rows), columns = Math.max(2, existing.columns)
@@ -37,12 +57,24 @@ function GridSettings({ editor, target, onClose }: { editor: Editor; target: Mak
       `Keep the existing rows and columns and enter nonnegative gaps. The grid can have up to ${MAX_GRID_CELLS} cells.`)
     : failure
 
-  return createPortal(<div className="frame-preset-backdrop" onPointerDown={event => {
-    event.stopPropagation()
-    if (event.target === event.currentTarget) onClose()
-  }}>
-    <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel" role="dialog"
-      aria-modal="true" aria-label={title} onKeyDown={event => modalKeyDown(event, onClose)}>
+  useEffect(() => {
+    if (!current || !valid) {
+      clearMakeGridPreview(editor)
+      return
+    }
+    setMakeGridPreview(editor, { target, options: { ...options } })
+    // `options` is derived from the four field strings above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor, target, current, fields.rows, fields.columns, fields.gapX, fields.gapY])
+
+  return createPortal(<div className="rotate-copies-floating-layer">
+    <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel rotate-copies-floating-hud"
+      role="dialog" aria-modal="false" aria-label={title} data-testid="make-grid-dialog" onKeyDown={event => {
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+        event.preventDefault()
+        event.stopPropagation()
+        if (!event.repeat) onClose()
+      }}>
       <header>
         <strong>{title}</strong>
         <button type="button" className="dialog-close-btn" aria-label={label('关闭', 'Close')} onClick={onClose}>×</button>
@@ -51,9 +83,13 @@ function GridSettings({ editor, target, onClose }: { editor: Editor; target: Mak
         event.preventDefault()
         if (!current || !valid) return
         const result = applySketchGrid(editor, target, options)
-        if (result?.status === 'committed' || result?.status === 'unchanged') onClose()
-        else setFailure(result?.status === 'rejected' ? result.message : label('无法制作网格。', 'Could not make the grid.'))
+        if (result?.status === 'committed' || result?.status === 'unchanged') {
+          clearMakeGridPreview(editor)
+          onClose()
+        } else setFailure(result?.status === 'rejected' ? result.message : label('无法制作网格。', 'Could not make the grid.'))
       }}>
+        <p className="dialog-status-note">{label('画布上的虚线是网格预览。确认后生成副本，Esc 取消。',
+          'Dashed outlines on the canvas preview the grid. Confirm to create the copies, or press Esc to cancel.')}</p>
         <div className="dialog-grid-2">
           {([
             ['rows', label('行数', 'Rows'), existing.rows, '1'],

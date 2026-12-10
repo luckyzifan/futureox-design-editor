@@ -1,10 +1,15 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
 import type { Editor, Tool } from './engine'
 import { editablePointNetwork } from './editable-network'
-import { add, matrixString, sub } from './geometry'
+import { add, matrixString, sub, worldMatrix } from './geometry'
+import { kernelSvgPaths } from './kernel/picking'
 import type { DesignNode, Matrix, Point } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { rotateCopiesTargetIsCurrent } from './sketch-rotate-copies'
+import {
+  computeMakeGridPreviewRects, getMakeGridPreview, makeGridTargetIsCurrent, subscribeMakeGridPreview,
+  type MakeGridPreviewState,
+} from './sketch-make-grid'
 import {
   computeRotateCopyPreviewOutlines,
   findPaintBucketHoverFace,
@@ -27,6 +32,15 @@ export function useRotateCopiesPreview(editor: Editor): RotateCopiesPreviewState
   useEffect(() => {
     setPreview(getRotateCopiesPreview(editor))
     return subscribeRotateCopiesPreview(editor, () => setPreview(getRotateCopiesPreview(editor)))
+  }, [editor])
+  return preview
+}
+
+export function useMakeGridPreview(editor: Editor): MakeGridPreviewState | null {
+  const [preview, setPreview] = useState<MakeGridPreviewState | null>(() => getMakeGridPreview(editor))
+  useEffect(() => {
+    setPreview(getMakeGridPreview(editor))
+    return subscribeMakeGridPreview(editor, () => setPreview(getMakeGridPreview(editor)))
   }, [editor])
   return preview
 }
@@ -223,6 +237,63 @@ export function VectorPathHover({
         </g>
       )}
     </>
+  )
+}
+
+/** Offset Path keeps the source contour visible while the inspected layer
+ * previews the offset result: a dashed overlay of the geometry without
+ * `pathOffset`, in the same place and transform as the live layer. */
+export function OffsetPathOriginalPreview({ editor, zoom }: { editor: Editor; zoom: number }) {
+  const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
+  const node = state.selection.length === 1 ? state.doc.nodes[state.selection[0]] : undefined
+  const original = useMemo(() => {
+    if (!node || !node.pathOffset) return null
+    const clone: DesignNode = { ...node }
+    delete clone.pathOffset
+    return clone
+  }, [node])
+  if (!node || !original) return null
+  const paths = kernelSvgPaths(original)
+  if (!paths?.fill) return null
+  let matrix: Matrix
+  try { matrix = worldMatrix(state.doc, node.id) } catch { return null }
+  if (!matrix.every(Number.isFinite)) return null
+  return (
+    <g data-testid="offset-path-original-preview" transform={matrixString(matrix)} pointerEvents="none">
+      <path d={paths.fill} fill="none" stroke="#0d99ff" strokeOpacity={0.7}
+        strokeWidth={1 / zoom} strokeDasharray={`${3 / zoom} ${3 / zoom}`} />
+    </g>
+  )
+}
+
+export function MakeGridCanvasPreview({ editor, zoom, locale }: {
+  editor: Editor
+  zoom: number
+  locale: 'zh-CN' | 'en'
+}) {
+  const preview = useMakeGridPreview(editor)
+  const current = !!preview && makeGridTargetIsCurrent(editor, preview.target)
+  const rects = useMemo(
+    () => preview && current ? computeMakeGridPreviewRects(preview.target, preview.options) : [],
+    [preview, current],
+  )
+  if (!preview || !current || !rects.length) return null
+  const added = rects.filter(rect => !rect.existing).length
+  return (
+    <g data-testid="make-grid-preview-overlay" data-added-copies={added} pointerEvents="none">
+      {rects.map(rect => rect.existing ? (
+        <rect key={`${rect.row}:${rect.column}`} data-testid="make-grid-existing" data-row={rect.row} data-column={rect.column}
+          x={rect.x} y={rect.y} width={rect.width} height={rect.height}
+          fill="none" stroke="#0d99ff88" strokeWidth={1 / zoom} />
+      ) : (
+        <rect key={`${rect.row}:${rect.column}`} data-testid="make-grid-ghost" data-row={rect.row} data-column={rect.column}
+          x={rect.x} y={rect.y} width={rect.width} height={rect.height}
+          fill="#0d99ff14" stroke="#0d99ff" strokeWidth={1.25 / zoom} strokeDasharray={`${4 / zoom} ${2.5 / zoom}`} />
+      ))}
+      <text x={rects[0].x} y={rects[0].y - 6 / zoom} fontSize={11 / zoom} fill="#0d99ff">
+        {locale === 'en' ? `${preview.options.rows} × ${preview.options.columns} · ${added} new` : `${preview.options.rows} × ${preview.options.columns} · 新增 ${added}`}
+      </text>
+    </g>
   )
 }
 
