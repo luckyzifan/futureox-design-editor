@@ -16,7 +16,7 @@ export type DesktopFontData = { font: DesktopFont; data: string; index: number; 
 export type SketchLayerAction = 'sketch-collapse-layers' | 'sketch-focus-layers' | 'sketch-find-layer' | 'sketch-reveal-layer'
 export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' | 'sketch-replace-selected-library' | 'sketch-show-comments' | 'sketch-include-resolved' | 'sketch-open-workspace' | 'sketch-document-settings' | 'sketch-show-selection' | 'sketch-show-highlight' | 'sketch-show-guides' |
   'sketch-select-next' | 'sketch-select-previous' | 'sketch-deselect' | 'sketch-show-canvas' | 'sketch-show-assets'
-export type DesktopCommand = SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'shortcut-reference' | 'settings' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'new' | 'recover' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection'
+export type DesktopCommand = SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'shortcut-reference' | 'settings' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'new' | 'recover' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-html' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection'
 export type PluginDirectoryGrant = { grant: string; manifestText: string; displayName: string }
 export type PluginStorageOrigin = { folderGrant: string } | { archiveDigest: string } | { sample: true }
 export interface PluginBridge {
@@ -518,6 +518,19 @@ export interface DesktopBridge {
     filename: string
     bytes: Uint8Array
   }): Promise<DesktopResult<{ displayName: string }>>
+  /** Single-file native Save dialog with host validation and atomic write. */
+  saveExportFile?(request: {
+    defaultName: string
+    bytes: Uint8Array
+    filters?: Array<{ name: string; extensions: string[] }>
+  }): Promise<DesktopResult<{ saved: true; displayName: string; revealToken: string }>>
+  /** Multi-asset native Folder export with strict filename validation and atomic writes. */
+  saveExportFolder?(request: {
+    files: Array<{ relativeName: string; bytes: Uint8Array }>
+    title?: string
+  }): Promise<DesktopResult<{ saved: true; count: number; directoryName: string; files: string[]; revealToken: string }>>
+  /** Reveals a recently exported file in Finder/Explorer using an opaque host token. */
+  revealExport?(request: { token: string }): Promise<DesktopResult>
   readRecovery(): Promise<DesktopResult<{ documentJson: string; displayName: string; recoveryHandle: string }>>
   acceptRecovery(request: { recoveryHandle: string }): Promise<DesktopResult>
   writeRecovery(request: {

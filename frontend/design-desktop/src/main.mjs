@@ -57,6 +57,16 @@ import {
   publishProductExport,
   validateProductExport,
 } from './product-export.mjs'
+import {
+  commitFolderExport,
+  inspectFolderExportTargets,
+  normalizeSingleExportChoice,
+  publishSingleExportFile,
+  sanitizeDefaultExportName,
+  validateExportBytes,
+  validateExportFilters,
+  validateFolderExportFiles,
+} from './export-save.mjs'
 import { registerVideoEncode } from './ffmpeg-encode.mjs'
 import { registerNativeRender } from './native-render.mjs'
 import { registerNativePreparation } from './preparation.mjs'
@@ -358,6 +368,16 @@ const directoryGrants = new DirectoryGrants()
 let activeHandle
 const recoveryGrants = new Map()
 const recoveredSources = new Map()
+const exportRevealTargets = new Map()
+function rememberExportReveal(targetPath) {
+  const token = randomUUID()
+  if (exportRevealTargets.size >= 16) {
+    const oldest = exportRevealTargets.keys().next().value
+    if (oldest) exportRevealTargets.delete(oldest)
+  }
+  exportRevealTargets.set(token, targetPath)
+  return token
+}
 const fileFilters = () => [{ name: desktopText[interfaceLocale].designFileFilter, extensions: ['fd'] }]
 const IMPORT_DESIGN_EXTENSIONS = new Set(['.json', '.svg', '.svgz', '.fig', '.sketch', '.pdf'])
 const IMPORT_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.bmp', '.tif', '.tiff'])
@@ -1345,6 +1365,142 @@ register('export-product-file', async value => {
   }
   return { status: 'ok', displayName: choice.basename }
 })
+// Single-file native Save dialog for raster/vector/archive exports.
+// Validates filename, extension allowlist, size bounds, and writes atomically.
+register('save-export-file', async value => {
+  const params = record(value, ['defaultName', 'bytes', 'filters'])
+  const text = desktopText[interfaceLocale]
+  let safeName
+  let safeBytes
+  let safeFilters
+  try {
+    safeName = sanitizeDefaultExportName(params.defaultName)
+    safeBytes = validateExportBytes(params.bytes)
+    safeFilters = validateExportFilters(params.filters, safeName.ext, text.exportFileFilter)
+  } catch (error) {
+    if (error?.code === 'EXPORT_SAVE_REJECTED') {
+      return { status: 'error', code: 'EXPORT_SAVE_REJECTED', message: text.exportSaveRejected }
+    }
+    throw error
+  }
+  const selection = await dialog.showSaveDialog(window, {
+    title: text.exportDesign,
+    defaultPath: safeName.name,
+    filters: safeFilters.filters,
+    properties: ['showOverwriteConfirmation', 'createDirectory'],
+  })
+  if (selection.canceled || !selection.filePath) {
+    return { status: 'cancelled', saved: false, cancelled: true }
+  }
+  let choice
+  try {
+    choice = normalizeSingleExportChoice(selection.filePath, safeFilters.allowedExtensions, safeName.ext)
+  } catch (error) {
+    if (error?.code === 'EXPORT_SAVE_REJECTED') {
+      const actual = typeof error?.actual === 'string' ? error.actual : ''
+      return {
+        status: 'error',
+        code: 'EXPORT_SAVE_REJECTED',
+        message: error.reason === 'extension'
+          ? text.productExportExtension(actual, `.${safeName.ext}`)
+          : text.exportSaveRejected,
+      }
+    }
+    throw error
+  }
+  let writtenPath
+  try {
+    writtenPath = await publishSingleExportFile(choice, safeBytes)
+  } catch (error) {
+    if (error?.code === 'EXPORT_SAVE_REJECTED') {
+      const message = error.reason === 'exists'
+        ? text.exportAppendedExists(`.${safeName.ext}`)
+        : text.exportSaveRejected
+      return { status: 'error', code: 'EXPORT_SAVE_REJECTED', message }
+    }
+    throw error
+  }
+  const revealToken = rememberExportReveal(writtenPath)
+  return { status: 'ok', saved: true, displayName: choice.basename, revealToken }
+})
+// Multi-asset native Folder export. Strict filename sanitization, bounded
+// file count/total bytes, symlink refusal, overwrite confirmation, atomic writes.
+register('save-export-folder', async value => {
+  const params = record(value, ['files', 'title'])
+  const text = desktopText[interfaceLocale]
+  let validated
+  try {
+    validated = validateFolderExportFiles(params.files)
+  } catch (error) {
+    if (error?.code === 'EXPORT_SAVE_REJECTED') {
+      return { status: 'error', code: 'EXPORT_SAVE_REJECTED', message: text.exportSaveRejected }
+    }
+    throw error
+  }
+  const customTitle = typeof params.title === 'string'
+    ? params.title.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 120)
+    : ''
+  const selection = await dialog.showOpenDialog(window, {
+    title: customTitle || text.exportFolderTitle,
+    properties: ['openDirectory', 'createDirectory'],
+  })
+  if (selection.canceled || selection.filePaths.length !== 1) {
+    return { status: 'cancelled', saved: false, cancelled: true }
+  }
+  let inspection
+  try {
+    inspection = await inspectFolderExportTargets(selection.filePaths[0], validated)
+  } catch (error) {
+    if (error?.code === 'EXPORT_SAVE_REJECTED') {
+      return { status: 'error', code: 'EXPORT_SAVE_REJECTED', message: text.exportSaveRejected }
+    }
+    throw error
+  }
+  if (inspection.existingNames.length > 0) {
+    const preview = inspection.existingNames.slice(0, 5).join(', ') +
+      (inspection.existingNames.length > 5 ? ` (+${inspection.existingNames.length - 5})` : '')
+    const answer = await dialog.showMessageBox(window, {
+      type: 'warning',
+      title: text.exportFolderReplaceTitle,
+      message: text.exportFolderReplaceMessage(inspection.existingNames.length),
+      detail: text.exportFolderReplaceDetail(preview),
+      buttons: [text.cancel, text.replace],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    })
+    if (answer.response !== 1) {
+      return { status: 'cancelled', saved: false, cancelled: true }
+    }
+  }
+  let written
+  try {
+    written = await commitFolderExport(inspection)
+  } catch (error) {
+    if (error?.code === 'EXPORT_SAVE_REJECTED') {
+      return { status: 'error', code: 'EXPORT_SAVE_REJECTED', message: text.exportSaveRejected }
+    }
+    throw error
+  }
+  const revealToken = rememberExportReveal(written.targets[0] || written.directory)
+  return {
+    status: 'ok',
+    saved: true,
+    count: written.writtenNames.length,
+    directoryName: written.directoryName,
+    files: written.writtenNames,
+    revealToken,
+  }
+})
+register('reveal-export', value => {
+  const params = record(value, ['token'])
+  const text = desktopText[interfaceLocale]
+  if (!validHandle(params.token) || !exportRevealTargets.has(params.token)) {
+    return { status: 'error', code: 'UNKNOWN_EXPORT_TOKEN', message: text.unknownExportToken }
+  }
+  shell.showItemInFolder(exportRevealTargets.get(params.token))
+  return { status: 'ok' }
+}, false)
 register('recovery-write', async (value) => {
   const params = record(value, ['handle', 'documentJson', 'documentDeflate', 'displayName'])
   if (

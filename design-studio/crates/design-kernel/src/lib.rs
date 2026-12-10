@@ -3539,6 +3539,25 @@ mod portable_wasm {
         export_formats::transcode_with_quality(png, format, scale, Some(quality))
             .map_err(|e| JsValue::from_str(&e))
     }
+    #[wasm_bindgen]
+    pub fn transcode_export_png_with_options(
+        png: &[u8],
+        format: &str,
+        scale: f64,
+        quality: u8,
+        matte_r: u8,
+        matte_g: u8,
+        matte_b: u8,
+    ) -> Result<Vec<u8>, JsValue> {
+        export_formats::transcode_with_options(
+            png,
+            format,
+            scale,
+            Some(quality),
+            Some([matte_r, matte_g, matte_b]),
+        )
+        .map_err(|e| JsValue::from_str(&e))
+    }
     /// Portable Forma files retain authored JSON, including extension fields.
     #[wasm_bindgen]
     pub fn forma_encode_json(json: &str) -> Result<Vec<u8>, JsValue> {

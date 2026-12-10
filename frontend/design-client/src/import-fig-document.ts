@@ -1,6 +1,8 @@
 import type { DesignDocument, Effect, Paint, RulerGuide, Stroke } from './model'
 import { defaultTextStyle } from './model'
 import { applyFigTextLayout, figTextCase, parseFigFontStyle } from './import-fig-text'
+import { isFigCodeLayerRecord, isFigShaderPaint } from './import-fig-nodes'
+import type { UnsupportedFeatureDiagnostic } from './import-svg'
 import { validVariableCode, validVariableDescription, type Variable } from './variable-editing'
 
 type FigRecord = Record<string, any>
@@ -98,6 +100,26 @@ function system(doc: DesignDocument) {
   doc.designSystem ??= { collections: {}, variables: {}, activeModes: {}, styles: {}, libraries: {} }
   doc.designSystem.sketchContainers ??= {}
   return doc.designSystem
+}
+
+export function detectFigUnsupportedFeatures(records: Map<string, FigRecord>): UnsupportedFeatureDiagnostic[] {
+  let codeLayers = 0
+  let shaderFills = 0
+  for (const record of records.values()) {
+    if (!record || record.type === 'DOCUMENT' || record.type === 'CANVAS' || record.internalOnly === true) continue
+    if (isFigCodeLayerRecord(record)) codeLayers += 1
+    for (const field of ['fillPaints', 'strokePaints', 'backgroundPaints'] as const) {
+      const paints = record[field]
+      if (!Array.isArray(paints)) continue
+      for (const paint of paints) {
+        if (isFigShaderPaint(paint)) shaderFills += 1
+      }
+    }
+  }
+  const diagnostics: UnsupportedFeatureDiagnostic[] = []
+  if (codeLayers > 0) diagnostics.push({ code: 'unsupported_feature', feature: 'figma_code_layer', count: codeLayers })
+  if (shaderFills > 0) diagnostics.push({ code: 'unsupported_feature', feature: 'figma_shader_fill', count: shaderFills })
+  return diagnostics
 }
 
 export function applyFigDocumentSemantics(
@@ -259,9 +281,19 @@ export function applyFigDocumentSemantics(
     node.componentSet = true
   }
 
+  const diagnostics = detectFigUnsupportedFeatures(records)
+  for (const diag of diagnostics) {
+    if (diag.feature === 'figma_code_layer') {
+      remember(notes, `unsupported_feature: figma_code_layer (${diag.count} layer(s) imported as non-executable placeholders; Figma Code Layers are not executed)`)
+    } else if (diag.feature === 'figma_shader_fill') {
+      remember(notes, `unsupported_feature: figma_shader_fill (${diag.count} paint(s) omitted; Figma Shader Fills are not executed or flattened to solid)`)
+    }
+  }
+
   const receipt: FigRecord = { source: 'figma', ...(document ? { documentId: guid(document.guid) } : {}), ...(internalPages.length ? { internalPages } : {}) }
   if (typeof document?.documentColorProfile === 'string') receipt.colorProfile = document.documentColorProfile
   else if (typeof document?.colorProfile === 'string') receipt.colorProfile = document.colorProfile
+  if (diagnostics.length) receipt.diagnostics = diagnostics
   if (notes.length) receipt.notes = notes
   system(doc).sketchContainers!.figDocument = receipt
   for (const note of notes) warnings.add(`FIG document: ${note}`)
@@ -661,7 +693,7 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
         if (!Array.isArray(paints)) continue
         let index = 0
         for (const paint of paints as FigRecord[]) {
-          if (paint?.type === 'PATTERN' || paint?.type === 'VIDEO' || paint?.type === 'EMOJI') continue
+          if (paint?.type === 'PATTERN' || paint?.type === 'VIDEO' || paint?.type === 'EMOJI' || isFigShaderPaint(paint)) continue
           if (index >= 16) break
           const currentIndex = index++
           const present = stroke ? node.strokes?.[currentIndex] : node.fills?.[currentIndex]

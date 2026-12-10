@@ -26,7 +26,17 @@ import { svgAbsoluteLength, svgNumber, svgNumberList, svgFraction, svgStrokeDash
 import { assignSvgProfile, svgColorParser } from './svg-color'
 import { svgGradientParser } from './svg-gradient'
 export { pathNetwork } from './path-network'
-export type ImportedDesign = { document: DesignDocument; warnings: string[]; droppedOccurrences?: number }
+export type UnsupportedFeatureDiagnostic = {
+  code: 'unsupported_feature'
+  feature: 'figma_code_layer' | 'figma_shader_fill'
+  count: number
+}
+export type ImportedDesign = {
+  document: DesignDocument
+  warnings: string[]
+  droppedOccurrences?: number
+  diagnostics?: UnsupportedFeatureDiagnostic[]
+}
 const transformArities: Record<string, number[]> = { matrix: [6], translate: [1, 2], scale: [1, 2], rotate: [1, 3], skewX: [1], skewY: [1] }
 export function svgTransform(value: string): Matrix {
   let result = identity(),

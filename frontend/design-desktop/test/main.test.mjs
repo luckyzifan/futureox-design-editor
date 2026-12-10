@@ -2262,3 +2262,95 @@ test('open-file-dialog opens native .fd, reads bounded import bytes without leak
     await state.dispose()
   }
 })
+
+test('save-export-file, save-export-folder, and reveal-export validate inputs, write atomically, and keep native paths host-owned', async () => {
+  const state = await host()
+  try {
+    const outDir = path.join(state.root, 'exports')
+    await mkdir(outDir, { recursive: true })
+    const pngBytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3])
+    const jpgBytes = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 4, 5])
+
+    // Single-file cancelled dialog
+    state.save.push({ canceled: true })
+    const cancelledSingle = await state.invoke('save-export-file', { defaultName: 'hero.png', bytes: pngBytes })
+    assert.deepEqual(cancelledSingle, { status: 'cancelled', saved: false, cancelled: true })
+
+    // Single-file invalid extension rejected before dialog
+    const badExt = await state.invoke('save-export-file', { defaultName: 'evil.sh', bytes: pngBytes })
+    assert.equal(badExt.status, 'error')
+    assert.equal(badExt.code, 'EXPORT_SAVE_REJECTED')
+
+    // Single-file atomic save + opaque reveal token (no raw path leaked to renderer)
+    const singleTarget = path.join(outDir, 'hero.png')
+    state.save.push({ canceled: false, filePath: singleTarget })
+    const savedSingle = await state.invoke('save-export-file', {
+      defaultName: 'hero.png',
+      bytes: pngBytes,
+      filters: [{ name: 'PNG', extensions: ['png'] }],
+    })
+    assert.equal(savedSingle.status, 'ok')
+    assert.equal(savedSingle.saved, true)
+    assert.equal(savedSingle.displayName, 'hero.png')
+    assert.ok(!('path' in savedSingle))
+    assert.deepEqual(new Uint8Array(await readFile(singleTarget)), pngBytes)
+
+    // Reveal uses opaque token only; unknown token fails closed.
+    const revealed = await state.invoke('reveal-export', { token: savedSingle.revealToken })
+    assert.equal(revealed.status, 'ok')
+    assert.equal(state.revealed.at(-1), await realpath(singleTarget))
+    const badReveal = await state.invoke('reveal-export', { token: '00000000-0000-0000-0000-000000000000' })
+    assert.equal(badReveal.status, 'error')
+    assert.equal(badReveal.code, 'UNKNOWN_EXPORT_TOKEN')
+
+    // Multi-asset folder export rejects traversal / separators before touching disk
+    const traversal = await state.invoke('save-export-folder', {
+      files: [{ relativeName: '../escape.png', bytes: pngBytes }],
+    })
+    assert.equal(traversal.status, 'error')
+    assert.equal(traversal.code, 'EXPORT_SAVE_REJECTED')
+
+    // Multi-asset folder export writes all files atomically and prompts on overwrite
+    const folderDir = path.join(state.root, 'batch-out')
+    await mkdir(folderDir, { recursive: true })
+    state.open.push({ canceled: false, filePaths: [folderDir] })
+    const savedFolder = await state.invoke('save-export-folder', {
+      title: 'Export Icons',
+      files: [
+        { relativeName: 'icon@1x.png', bytes: pngBytes },
+        { relativeName: 'icon@2x.jpg', bytes: jpgBytes },
+      ],
+    })
+    assert.equal(savedFolder.status, 'ok')
+    assert.equal(savedFolder.saved, true)
+    assert.equal(savedFolder.count, 2)
+    assert.equal(savedFolder.directoryName, 'batch-out')
+    assert.deepEqual(savedFolder.files, ['icon@1x.png', 'icon@2x.jpg'])
+    assert.ok(!('path' in savedFolder))
+    assert.deepEqual(new Uint8Array(await readFile(path.join(folderDir, 'icon@1x.png'))), pngBytes)
+    assert.deepEqual(new Uint8Array(await readFile(path.join(folderDir, 'icon@2x.jpg'))), jpgBytes)
+
+    // Second export to same folder prompts for overwrite; cancelling leaves files untouched.
+    state.open.push({ canceled: false, filePaths: [folderDir] })
+    state.messages.push({ response: 0 })
+    const overwriteCancelled = await state.invoke('save-export-folder', {
+      files: [{ relativeName: 'icon@1x.png', bytes: Uint8Array.from([9, 9, 9]) }],
+    })
+    assert.deepEqual(overwriteCancelled, { status: 'cancelled', saved: false, cancelled: true })
+    assert.deepEqual(new Uint8Array(await readFile(path.join(folderDir, 'icon@1x.png'))), pngBytes)
+
+    // Symlink escape inside destination folder fails closed without following symlink.
+    const outside = path.join(state.root, 'outside.png')
+    await writeFile(outside, 'keep')
+    await symlink(outside, path.join(folderDir, 'linked.png'))
+    state.open.push({ canceled: false, filePaths: [folderDir] })
+    const symlinkRejected = await state.invoke('save-export-folder', {
+      files: [{ relativeName: 'linked.png', bytes: pngBytes }],
+    })
+    assert.equal(symlinkRejected.status, 'error')
+    assert.equal(symlinkRejected.code, 'EXPORT_SAVE_REJECTED')
+    assert.equal(await readFile(outside, 'utf8'), 'keep')
+  } finally {
+    await state.dispose()
+  }
+})

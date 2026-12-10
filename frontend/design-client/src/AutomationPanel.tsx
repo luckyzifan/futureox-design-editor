@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { zipSync, strToU8 } from 'fflate'
 import type { Editor } from './engine'
 import type { DesktopBridge } from './desktop'
 import { documentCapacity } from './document-capacity'
@@ -8,33 +7,14 @@ import { automationScopeLabel, automationText } from './automation-interface-mes
 import { createEditorDesignAutomation } from './automation'
 import { captureDesignPreview, exportDesignCode, exportNativeDocument, exportDesignSvg } from './automation/export'
 import type { AutomationBridgeStatus, AutomationConfig, AutomationAuditRecord } from './automation/bridge'
+import { codeExportZip, sandboxedCodePreview } from './html-handoff'
+
+export { codeExportZip, sandboxedCodePreview }
 
 function download(name: string, bytes: BlobPart, type: string) {
   const url = URL.createObjectURL(new Blob([bytes], { type }))
   const link = document.createElement('a'); link.href = url; link.download = name; link.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
-}
-export function codeExportZip(result: ReturnType<typeof exportDesignCode>): Uint8Array {
-  const files: Record<string, Uint8Array> = {
-    'index.html': strToU8(result.html), 'styles.css': strToU8(result.css),
-    'design-manifest.json': strToU8(JSON.stringify({ ...result, html: undefined, css: undefined, assets: result.assets.map(a => ({ ...a, dataUrl: undefined })) }, null, 2)),
-  }
-  for (const asset of result.assets) {
-    if (!asset.emitted || !asset.dataUrl) continue
-    if (!/^assets\/[a-zA-Z0-9._-]+$/.test(asset.path)) throw new Error('Invalid asset output path')
-    const base64 = asset.dataUrl.split(',')[1]
-    if (!base64) throw new Error('Invalid embedded asset')
-    files[asset.path] = Uint8Array.from(atob(base64), c => c.charCodeAt(0))
-  }
-  return zipSync(files)
-}
-export function sandboxedCodePreview(result: ReturnType<typeof exportDesignCode>): string {
-  let css=result.css
-  for(const asset of result.assets)if(asset.emitted&&asset.dataUrl&&/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(asset.dataUrl))css=css.split(asset.path).join(asset.dataUrl)
-  // Inline only our generated stylesheet; CSS '<' must never close the HTML style element.
-  css=css.replace(/</g,'\\3c ')
-  const policy=`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'">`
-  return result.html.replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/gi,'').replace('<link rel="stylesheet" href="styles.css">',()=>`<style>${css}</style>`).replace('<head>',()=>`<head>${policy}`)
 }
 // Compatibility entry: callers keep the same public button component while
 // App imports its lightweight launcher without loading this optional dialog.
