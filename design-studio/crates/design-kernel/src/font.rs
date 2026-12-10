@@ -621,6 +621,23 @@ pub(super) fn name_keys_from_name_table(table: &[u8]) -> BTreeSet<String> {
     )
 }
 
+/// True for faces whose named style is intrinsically bold or slanted. Variable
+/// fonts may report a named instance such as Thin/Medium while still serving
+/// regular text through their axes, so only bold/slanted styles are excluded
+/// from representing a bare family.
+fn bold_or_italic_style(face: &ttf_parser::Face<'_>) -> bool {
+    face_name_value(
+        face,
+        &[ttf_parser::name_id::TYPOGRAPHIC_SUBFAMILY, ttf_parser::name_id::SUBFAMILY],
+    )
+    .map(|name| compact_font_name(&name))
+    .is_some_and(|style| {
+        ["bold", "black", "heavy", "italic", "oblique"]
+            .iter()
+            .any(|marker| style.contains(marker))
+    })
+}
+
 /// Rank a face against a requested source name. PostScript is the most exact
 /// identity; a bare family name prefers Regular/Book/Normal over the first
 /// collection face or a bold sibling file.
@@ -2721,8 +2738,20 @@ impl Fonts {
             return 0;
         }
         self.local_source_fonts = true;
-        let wanted: BTreeSet<String> = families.iter().cloned().collect();
-        let installed = self.install_indexed_names_mode(&local_sources::index(&dirs), &wanted, true);
+        let index = local_sources::index(&dirs);
+        let installed = self.install_indexed_names_ordered(&index, &families, true);
+        if std::env::var_os("FUTUREOX_FONT_FALLBACK_DIAGNOSTICS").is_some() {
+            let dropped = families
+                .iter()
+                .filter(|family| self.local_face_id(family).is_none())
+                .count();
+            eprintln!(
+                "font-fallbacks requested={} installed={} dropped={}",
+                families.len(),
+                installed,
+                dropped
+            );
+        }
         if installed > 0 {
             // The host list is the fallback priority; restore it after the
             // name-index install (which works in sorted name order).
@@ -2751,6 +2780,37 @@ impl Fonts {
         names: &BTreeSet<String>,
     ) -> usize {
         self.install_indexed_names_mode(index, names, false)
+    }
+    #[cfg(windows)]
+    fn install_indexed_names_ordered(
+        &mut self,
+        index: &local_sources::Index,
+        families: &[String],
+        platform_fallback: bool,
+    ) -> usize {
+        // Budget is spent in read order, so the host's declared family order
+        // must drive candidate order; the name index itself is name-sorted.
+        let priority = |name: &str| {
+            families
+                .iter()
+                .position(|family| family == name)
+                .unwrap_or(usize::MAX)
+        };
+        let wanted: BTreeSet<String> = families.iter().cloned().collect();
+        let mut first = index.candidates(&wanted);
+        first.sort_by_key(|(name, _)| priority(name));
+        let mut installed = self.install_source_candidates_mode(first, platform_fallback);
+        let missing: BTreeSet<String> = wanted
+            .iter()
+            .filter(|name| self.local_face_id(name).is_none())
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            let mut second = index.name_table_candidates(&missing);
+            second.sort_by_key(|(name, _)| priority(name));
+            installed += self.install_source_candidates_mode(second, platform_fallback);
+        }
+        installed
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn install_indexed_names_mode(
@@ -2829,6 +2889,12 @@ impl Fonts {
             for index in 0..faces {
                 let Ok(face) = ttf_parser::Face::parse(&data, index) else { continue };
                 let Some(rank) = source_face_rank(&face, &wanted) else { continue };
+                // A bare family request must not be satisfied by a bold/italic
+                // sibling: platform fallbacks are regular text, and letting a
+                // bold face register the family key paints body text bold.
+                if platform_fallback && rank == 3 && bold_or_italic_style(&face) {
+                    continue;
+                }
                 let replace = match best.get(&name) {
                     None => true,
                     Some(choice) => {
@@ -2844,6 +2910,14 @@ impl Fonts {
                         keys: face_name_keys(&face),
                     });
                 }
+            }
+            // Reading a file that no chosen face will use must not spend the
+            // transfer budget; otherwise bold/oversized siblings starve later
+            // families even though they were never installed.
+            if !best.values().any(|choice| choice.path == path)
+                && let Some(data) = files.remove(&path)
+            {
+                read_bytes = read_bytes.saturating_sub(data.len());
             }
         }
         let mut installed = 0usize;
@@ -8254,6 +8328,78 @@ mod fig_text_flow_tests {
         let node = engine.doc.as_ref().unwrap().nodes.get("t").unwrap();
         let latin = engine.fonts.node_measure(node, None).unwrap();
         assert!(latin.glyphs.iter().all(|glyph| glyph.font_id == "default"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires the real Windows font directory"]
+    fn windows_system_fallback_chain_resolves_regular_faces() {
+        let dirs = vec![std::path::PathBuf::from(r"C:\Windows\Fonts")];
+        let families = [
+            "Microsoft YaHei UI",
+            "Microsoft JhengHei UI",
+            "Yu Gothic UI",
+            "Malgun Gothic",
+            "Segoe UI Symbol",
+            "Segoe UI Emoji",
+            "Segoe UI",
+        ];
+        let spec = serde_json::json!({ "dirs": dirs, "families": families }).to_string();
+        let mut fonts = Fonts::new();
+        let installed = fonts.install_platform_fallbacks_json(&spec);
+        for family in families {
+            eprintln!(
+                "{family}: {}",
+                if fonts.local_face_id(family).is_some() { "installed" } else { "missing" }
+            );
+        }
+        assert!(installed >= 5, "installed only {installed} platform fallbacks");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn platform_fallback_declared_order_keeps_later_families_and_skips_bold_only_faces() {
+        let abeezee = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"
+        )).unwrap();
+        let bold = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/barlow/Barlow-Bold.ttf"
+        )).unwrap();
+        let noto = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+        )).unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "futureox-platform-order-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("zbold.ttf"), &bold).unwrap();
+        std::fs::write(dir.join("noto.ttf"), &noto).unwrap();
+        std::fs::write(dir.join("abeezee.ttf"), &abeezee).unwrap();
+        let spec = serde_json::json!({
+            "dirs": [dir],
+            "families": ["Barlow", "Noto Sans SC", "ABeeZee"]
+        }).to_string();
+        let mut fonts = Fonts::new();
+        let installed = fonts.install_platform_fallbacks_json(&spec);
+        assert_eq!(
+            installed, 2,
+            "a bold-only family must not consume a slot or register a fallback key"
+        );
+        assert!(
+            fonts.local_face_id("Barlow").is_none(),
+            "a bold sibling must not represent the family for regular text"
+        );
+        assert!(fonts.local_face_id("Noto Sans SC").is_some());
+        assert!(fonts.local_face_id("ABeeZee").is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 
