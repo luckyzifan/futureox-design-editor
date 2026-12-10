@@ -687,3 +687,31 @@ fn selected_frame_radius_64_exports_512_png_inside_the_worker_deadline() {
     let fill = image.get_pixel(256, 240).0;
     assert!(fill[2] > fill[0] && fill[3] == 255, "fill {fill:?}");
 }
+
+#[test]
+fn degraded_display_budget_does_not_double_expand_already_padded_shadow_surface() {
+    let shadow: crate::scene::Effect = serde_json::from_value(json!({
+        "kind": "shadow",
+        "visible": true,
+        "radius": 4.0,
+        "x": 0.0,
+        "y": 4.0,
+        "spread": 0.0,
+        "color": "#000000",
+        "opacity": 0.25,
+        "showShadowBehindNode": false
+    }))
+    .unwrap();
+    // On a 128x128 degraded tile at 32x, the 384px shadow halo is already
+    // included in `layer` (896x896 = 802,816 px <= 2,097,152 cap).
+    assert!(!effect_exceeds_display_budget(&shadow, 32.0, Rect::new(0, 0, 896, 896)));
+    // At 64x, `fitted_display_halo` keeps 660px (1448x1448 = 2,096,704 px <= cap).
+    let halo_64 = fitted_display_halo(Rect::new(0, 0, 128, 128), 768);
+    assert_eq!(halo_64, 660);
+    let tile_extent = Rect::new(0, 0, 128, 128).expand(halo_64);
+    assert!(!effect_exceeds_display_budget(&shadow, 64.0, tile_extent));
+    // Negative controls still fail closed on oversized surfaces or halos.
+    assert!(effect_exceeds_display_budget(&shadow, 32.0, Rect::new(0, 0, 1600, 1600)));
+    assert!(effect_exceeds_display_budget(&shadow, 256.0, Rect::new(0, 0, 128, 128)));
+    assert_eq!(fitted_display_halo(Rect::new(0, 0, 2000, 2000), 128), 0);
+}
