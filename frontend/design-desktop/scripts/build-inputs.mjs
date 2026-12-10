@@ -159,29 +159,47 @@ export async function buildOutput(desktop, args) {
   return output
 }
 
+function isExcludedBuildInput(name) {
+  return (
+    name === 'frontend/design-client/src/generated' ||
+    name === 'frontend/design-client/public/kernel' ||
+    name === 'frontend/design-client/public/fidelity' ||
+    /\.(?:test|spec)\.(?:[cm]?[jt]sx?)$/.test(name)
+  )
+}
+
 export async function buildInputs(core) {
-  const result = {}
+  const files = []
   async function visit(relative) {
-    if (
-      relative === 'frontend/design-client/src/generated' ||
-      relative === 'frontend/design-client/public/kernel'
-    )
-      return
+    if (isExcludedBuildInput(relative)) return
     const entries = await readdir(path.join(core, relative), { withFileTypes: true })
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       const name = `${relative}/${entry.name}`
       if (entry.isDirectory()) await visit(name)
-      else if (entry.isFile()) await add(name)
-      else throw new Error(`Unexpected build input: ${name}`)
+      else if (entry.isFile()) {
+        if (!isExcludedBuildInput(name)) files.push(name)
+      } else throw new Error(`Unexpected build input: ${name}`)
     }
   }
-  async function add(name) {
-    result[name] = createHash('sha256')
-      .update(await readFile(path.join(core, name)))
-      .digest('hex')
-  }
   for (const directory of BUILD_DIRECTORIES) await visit(directory)
-  for (const name of BUILD_FILES) await add(name)
+  for (const name of BUILD_FILES) files.push(name)
+
+  // Hash files with bounded concurrency while preserving deterministic key order.
+  const CONCURRENCY = 32
+  const hashes = new Array(files.length)
+  let next = 0
+  async function worker() {
+    while (next < files.length) {
+      const index = next++
+      const data = await readFile(path.join(core, files[index]))
+      hashes[index] = createHash('sha256').update(data).digest('hex')
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, files.length) }, worker))
+  const result = {}
+  for (let index = 0; index < files.length; index += 1) {
+    result[files[index]] = hashes[index]
+  }
   return result
 }
 

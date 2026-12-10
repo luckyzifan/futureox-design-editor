@@ -410,7 +410,14 @@ pub fn hit_test_device(
 }
 
 pub fn geometry(json: &str) -> Result<String, String> {
-    if serde_json::from_str::<serde_json::Value>(json).ok().and_then(|v| v.get("operation").and_then(|x| x.as_str()).map(str::to_owned)).as_deref() == Some("shape-builder") {
+    #[derive(serde::Deserialize)]
+    struct OperationPeek<'a> {
+        #[serde(default)]
+        operation: std::borrow::Cow<'a, str>,
+    }
+    if serde_json::from_str::<OperationPeek<'_>>(json)
+        .is_ok_and(|peek| peek.operation == "shape-builder")
+    {
         return shape_builder::json(json);
     }
     use math::{Point, Transform};

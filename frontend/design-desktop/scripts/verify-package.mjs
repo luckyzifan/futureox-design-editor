@@ -130,7 +130,7 @@ try {
   for (const [source, packaged, filter] of [
     [path.join(desktop, 'assets'), path.join(temporary, 'assets')],
     [path.join(desktop, 'src'), path.join(temporary, 'src'), packageSourceFilter(path.join(desktop, 'src'))],
-    [path.join(desktop, 'dist/renderer'), path.join(temporary, 'renderer'), packageRendererFilter(path.join(desktop, 'dist/renderer'))],
+    [path.join(desktop, 'dist/renderer'), path.join(temporary, 'renderer'), packageRendererFilter(path.join(desktop, 'dist/renderer'), { externalizeNotoSansSc: true })],
   ]) {
     const names = await files(source, '', filter)
     assert.deepEqual(

@@ -1,5 +1,6 @@
 import { cloneValue } from './draft'
 import { geometry_json } from './generated/design-kernel/design_kernel'
+import { compiledKernelModule } from './kernel/module'
 import { allParents, apply, bounds, inverse, multiply, worldMatrix } from './geometry'
 import { imageUvTransform } from './image-crop'
 import { node, type DesignDocument, type DesignNode, type Matrix, type Network, type Paint } from './model'
@@ -374,7 +375,8 @@ const defaultTransport: ShapeBuilderTransport = (payload, signal) => {
         finish(() => reject(new Error(event.message || '形状构建后台线程异常')))
       }
       try {
-        worker.postMessage(payload)
+        const wasmModule = compiledKernelModule()
+        worker.postMessage(wasmModule ? { payload, wasmModule } : payload)
       } catch (error) {
         finish(() => reject(error))
       }
