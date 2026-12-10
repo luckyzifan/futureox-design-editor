@@ -4,7 +4,7 @@ import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar } from './install-sidecar.mjs'
 import { stageRendererBuild } from './renderer-staging.mjs'
 import { runBuildCommand, runBuildCommandAsync } from './lib/run-command.mjs'
-import { mkdir, writeFile, copyFile, stat } from 'node:fs/promises'
+import { mkdir, writeFile, copyFile, stat, rm } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 
@@ -17,9 +17,6 @@ const output = await buildOutput(desktop, process.argv.slice(2))
 // the host target and every path and artifact is unchanged.
 const triple = buildTarget(process.argv.slice(2))
 const targetHost = targetDetails(triple)
-const bundledFfmpeg = await installBundledFfmpeg({ desktop, output, platform: targetHost.platform, arch: targetHost.arch })
-if (bundledFfmpeg.installed) console.log(`Bundled FFmpeg (${bundledFfmpeg.triple}) -> ${bundledFfmpeg.dest}`)
-else console.warn(`FFmpeg is not vendored for ${bundledFfmpeg.triple}; motion video export stays unavailable (only win32-x64 vendors a binary: run scripts/ffmpeg-fetch.mjs --download on a win32/x64 host)`)
 const profile = buildProfile(process.argv.slice(2))
 // Explicit native-only candidate. WASM/editor semantics keep their normal
 // build; the source wire format remains behind its runtime publication switch.
@@ -43,6 +40,15 @@ if (ifStale && !triple && !hasExplicitOutDir) {
     process.exit(0)
   }
 }
+// A Windows rebuild must start with a clean payload for the target machine.
+// The freshness check above needs access to the previously staged binaries.
+if (targetHost.platform === 'win32') {
+  await rm(path.join(output, 'bin'), { recursive: true, force: true })
+  await rm(path.join(output, 'sidecar'), { recursive: true, force: true })
+}
+const bundledFfmpeg = await installBundledFfmpeg({ desktop, output, platform: targetHost.platform, arch: targetHost.arch })
+if (bundledFfmpeg.installed) console.log(`Bundled FFmpeg (${bundledFfmpeg.triple}) -> ${bundledFfmpeg.dest}`)
+else console.warn(`FFmpeg is not vendored for ${bundledFfmpeg.triple}; motion video export stays unavailable (only win32-x64 vendors a binary: run scripts/ffmpeg-fetch.mjs --download on a win32/x64 host)`)
 // Arguments are passed as an argv array. On Windows the runner resolves the
 // real executable (bun.exe beside bun.cmd) so paths containing spaces, &, ^, or
 // % never depend on shell quoting; a .cmd shim is only used through cmd.exe when
