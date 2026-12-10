@@ -26,7 +26,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 png = "0.18.1"
 half = "2.7.1"
 flo_curves = "0.8.1"
-moxcms = { version = "0.9", features = ["extended_range"] }
+moxcms = { version = "0.8.1", features = ["extended_range"] }
 base64 = "0.23"
 ttf-parser = { version = "0.25.1", features = ["gvar-alloc"] }
 rustybuzz = "0.20.1"
@@ -38,9 +38,15 @@ wgpu = { version = "=30.0.1", default-features = false, features = ["std", "park
 [profile.dev]
 debug = 0
 
+[profile.dev.build-override]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+[profile.release.build-override]
+opt-level = 3
 
 # Desktop dev iteration (`bun run dev` → build.mjs --fast): keep release-shaped
 # artifacts (no debuginfo, stripped) but drop Thin LTO and the single codegen
@@ -52,6 +58,9 @@ opt-level = 1
 lto = false
 codegen-units = 16
 incremental = true
+
+[profile.desktop-dev.build-override]
+opt-level = 3
 
 [patch.crates-io]
 moxcms = { path = "../vendor/moxcms" }

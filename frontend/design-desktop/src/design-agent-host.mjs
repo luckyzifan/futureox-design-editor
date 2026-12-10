@@ -6,8 +6,9 @@
 // event with no listener becomes an uncaught exception, so the listener is
 // attached synchronously before the first await.
 import { spawn } from 'node:child_process'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
+import { writeFileAtomic } from './atomic-replace.mjs'
 import { windowsDocumentChildEnvironment } from './document-capacity.mjs'
 import { killProcessTree } from './process-tree.mjs'
 
@@ -302,14 +303,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
 
   async function writeJsonAtomic(file, data) {
     if (!file) return
-    await mkdir(path.dirname(file), { recursive: true })
-    const temporary = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`)
-    await writeFile(temporary, JSON.stringify(data))
-    try { await rename(temporary, file) }
-    catch (error) {
-      await rm(temporary, { force: true }).catch(() => {})
-      throw error
-    }
+    await writeFileAtomic(file, JSON.stringify(data))
   }
 
   async function persistUsageSnapshot() {
@@ -342,14 +336,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
   }
 
   async function writeSaved(file, saved) {
-    await mkdir(path.dirname(file), { recursive: true })
-    const temporary = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`)
-    await writeFile(temporary, JSON.stringify({ providers: saved.providers, active: saved.active }))
-    try { await rename(temporary, file) }
-    catch (error) {
-      await rm(temporary, { force: true }).catch(() => {})
-      throw error
-    }
+    await writeFileAtomic(file, JSON.stringify({ providers: saved.providers, active: saved.active }))
   }
 
   async function replay(saved) {

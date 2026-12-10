@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ResidentDocumentCodec } from './resident-document-codec.mjs'
+import { ResidentDocumentCodec } from '../src/resident-document-codec.mjs'
 const request = (document, sequence=1, base=0, previous) => ({owner:'test-owner',base,sequence,install:base===0,
  fieldOrder:Object.keys(document).filter(key=>document[key]!==undefined),nodeOrder:Object.keys(document.nodes),
  fields:Object.entries(document).filter(([key,value])=>key!=='nodes'&&value!==undefined&&(!previous||previous[key]!==value)),
