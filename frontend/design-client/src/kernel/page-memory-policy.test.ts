@@ -1,11 +1,11 @@
 import { expect, test } from 'vitest'
-import { estimatedTileResidencyBytes, MAX_ACTIVE_SURFACE_BUDGET_BYTES, TileResidencyLedger, PAGE_MEMORY_POLICIES, pageResidencyBudget, validRenderMemoryTier } from './page-memory-policy'
+import { estimatedTileResidencyBytes, TileResidencyLedger, PAGE_MEMORY_POLICIES, pageResidencyBudget, validRenderMemoryTier } from './page-memory-policy'
 const MiB = 1024 * 1024
-test('bounded tiers enlarge only inactive estimates without artificially clamping at 512 MiB', () => {
+test('bounded tiers enlarge only inactive estimates and never the active planner or renderer', () => {
   expect(pageResidencyBudget(128 * MiB, 'balanced')).toBe(224 * MiB)
-  expect(pageResidencyBudget(480 * MiB, 'expanded')).toBe(672 * MiB)
+  expect(pageResidencyBudget(480 * MiB, 'expanded')).toBe(512 * MiB)
   expect(PAGE_MEMORY_POLICIES.expanded.maxPages).toBe(16)
-  for (const value of [NaN, Infinity, -1, MAX_ACTIVE_SURFACE_BUDGET_BYTES + 1]) expect(() => pageResidencyBudget(value, 'balanced')).toThrow()
+  for (const value of [NaN, Infinity, -1, 513 * MiB]) expect(() => pageResidencyBudget(value, 'balanced')).toThrow()
   expect(validRenderMemoryTier('__proto__')).toBe(false)
 })
 test('shared payload buffers and resident GPU handles count once with actual SDR capture format', () => {

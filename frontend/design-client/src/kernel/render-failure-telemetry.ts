@@ -129,7 +129,7 @@ function failureBudgetFields(error: unknown): Record<string, number> {
   if (!budget || typeof budget !== 'object') return missing
   const own = (name: string) => Object.getOwnPropertyDescriptor(budget, name)?.value
   const requested = own('requestedBytes'), working = own('workingBytes'), limit = own('budgetBytes')
-  const bytes = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 1099511627776
+  const bytes = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 17179869184
   if (!bytes(requested) || !bytes(working) || !bytes(limit) || !limit || requested <= limit - working) return missing
   const out: Record<string, number> = { failureBudgetAvailable: 1, failureRequestedBytes: requested,
    failureWorkingBytes: working, failureBudgetBytes: limit }

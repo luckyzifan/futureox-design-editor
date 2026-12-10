@@ -856,15 +856,14 @@ private queuedNativeInteractionPresentation = false
     const al = adapter.limits
     const requiredLimits: Record<string, number> = {}
     if (al) {
-      // Request full hardware adapter limits without artificial static caps.
       if (typeof al.maxTextureDimension2D === 'number' && al.maxTextureDimension2D > 8192)
-        requiredLimits.maxTextureDimension2D = al.maxTextureDimension2D
+        requiredLimits.maxTextureDimension2D = Math.min(al.maxTextureDimension2D, 16384)
       if (typeof al.maxBufferSize === 'number' && al.maxBufferSize > 256 * 1024 * 1024)
-        requiredLimits.maxBufferSize = al.maxBufferSize
+        requiredLimits.maxBufferSize = Math.min(al.maxBufferSize, 512 * 1024 * 1024)
       if (typeof al.maxStorageBufferBindingSize === 'number' && al.maxStorageBufferBindingSize > 128 * 1024 * 1024)
-        requiredLimits.maxStorageBufferBindingSize = al.maxStorageBufferBindingSize
+        requiredLimits.maxStorageBufferBindingSize = Math.min(al.maxStorageBufferBindingSize, 256 * 1024 * 1024)
       if (typeof al.maxColorAttachmentBytesPerSample === 'number' && al.maxColorAttachmentBytesPerSample > 32)
-        requiredLimits.maxColorAttachmentBytesPerSample = al.maxColorAttachmentBytesPerSample
+        requiredLimits.maxColorAttachmentBytesPerSample = Math.min(al.maxColorAttachmentBytesPerSample, 64)
     }
     const deviceDescriptor: GPUDeviceDescriptor = Object.keys(requiredLimits).length
       ? { requiredFeatures, requiredLimits }

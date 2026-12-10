@@ -1,26 +1,25 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { workingSetBudget, UNLIMITED_GPU_WORKING_BUDGET_BYTES, usesNativeNavigationWorkingBudget } from './working-set-budget'
+import { workingSetBudget, usesNativeNavigationWorkingBudget } from './working-set-budget'
 import { GpuRenderer } from './renderer'
 import type { Driver, GpuScene } from './types'
 afterEach(() => vi.unstubAllEnvs())
-test('default admission is uncapped for every target without artificial static GPU limits', () => {
-  expect(workingSetBudget(512,512,false)).toBe(UNLIMITED_GPU_WORKING_BUDGET_BYTES)
-  expect(workingSetBudget(2560,1440,true)).toBe(UNLIMITED_GPU_WORKING_BUDGET_BYTES)
-  expect(workingSetBudget(5120,2880,true)).toBe(UNLIMITED_GPU_WORKING_BUDGET_BYTES)
-  expect(workingSetBudget(8192,8192,true)).toBe(UNLIMITED_GPU_WORKING_BUDGET_BYTES)
-  expect(workingSetBudget(Infinity,1,true)).toBe(UNLIMITED_GPU_WORKING_BUDGET_BYTES)
-  expect(workingSetBudget(8192,8192,false)).toBe(UNLIMITED_GPU_WORKING_BUDGET_BYTES)
-  expect(workingSetBudget(512,512,false,0,0)).toBe(UNLIMITED_GPU_WORKING_BUDGET_BYTES)
+test('default admission is 1 GiB for every target without pretending to query VRAM', () => {
+  const MiB=1024*1024
+  expect(workingSetBudget(512,512,false)).toBe(1024*MiB)
+  expect(workingSetBudget(2560,1440,true)).toBe(1024*MiB)
+  expect(workingSetBudget(5120,2880,true)).toBe(1024*MiB)
+  expect(workingSetBudget(8192,8192,true)).toBe(1024*MiB)
+  expect(workingSetBudget(Infinity,1,true)).toBe(1024*MiB)
+  expect(workingSetBudget(8192,8192,false)).toBe(1024*MiB)
 })
-test('an explicit host budget supports unlimited (0) and > 4 GiB without uint32 wrap or artificial 4096 MiB cap', () => {
+test('an explicit host budget supports 4 GiB without uint32 wrap or target-based substitution', () => {
   const MiB = 1024 * 1024
-  for (const configured of [256, 512, 1024, 1536, 2048, 4096, 8192, 16384]) {
+  for (const configured of [256, 512, 1024, 1536, 2048, 4096]) {
     expect(workingSetBudget(512, 512, false, 0, configured)).toBe(configured * MiB)
     expect(workingSetBudget(8192, 8192, true, 8192 ** 2, configured)).toBe(configured * MiB)
   }
   expect(workingSetBudget(512, 512, false, 0, 4096)).toBe(4_294_967_296)
-  expect(workingSetBudget(512, 512, false, 0, 16384)).toBe(17_179_869_184)
-  for (const invalid of [255, -1, 512.5, NaN, Infinity, '4096', null, true])
+  for (const invalid of [0, 255, 4097, -1, 512.5, NaN, Infinity, '4096', null, true])
     expect(() => workingSetBudget(1, 1, false, 0, invalid as number)).toThrow('Invalid GPU working budget')
 })
 test('the renderer receives a host budget without preallocating or changing other cache budgets', () => {
@@ -86,37 +85,36 @@ test('coherent resident and bitmap presentation use the existing native working 
     .toBe(workingSetBudget(5120, 2880, true))
 })
 
-test('flag-off scene hints, readback/export transport, HDR, software and other drivers retain the same uncapped default working budget', async () => {
+test('flag-off scene hints, readback/export transport, HDR, software and other drivers retain the same default working budget', async () => {
   const hints = { displayTentRadius: true, displayImageSource: true, nativeInteraction: true }
-  expect((await observedBudget(undefined, { capture: true, sceneExtra: hints })).workingBudgetBytes).toBe(UNLIMITED_GPU_WORKING_BUDGET_BYTES)
+  expect((await observedBudget(undefined, { capture: true, sceneExtra: hints })).workingBudgetBytes).toBe(1024 * 1024 * 1024)
   for (const excluded of [{ readback: true }, { present: false }, { hdr: true }, { managed: false },
     { software: true }, { driverName: 'webgl2' }])
-    expect((await observedBudget('1', { ...excluded, sceneExtra: hints })).workingBudgetBytes).toBe(UNLIMITED_GPU_WORKING_BUDGET_BYTES)
+    expect((await observedBudget('1', { ...excluded, sceneExtra: hints })).workingBudgetBytes).toBe(1024 * 1024 * 1024)
   expect((await observedBudget('1', { readback: true,
     sceneExtra: { resolve: { width: 1710, height: 1776, offsetX: 0, offsetY: 0, scale: .5 } } })).workingBudgetBytes)
-    .toBe(UNLIMITED_GPU_WORKING_BUDGET_BYTES)
+    .toBe(1024 * 1024 * 1024)
 })
 
-test('noncoherent captures and ordinary outputs share the uncapped default budget', async () => {
+test('noncoherent captures and ordinary outputs share the default budget', async () => {
   for (const flag of [undefined, '0', '1']) for (const readback of [false, true])
     expect((await observedBudget(flag, { capture: true, coherent: false, readback })).workingBudgetBytes)
       .toBe(workingSetBudget(1710, 1776, true))
-  expect((await observedBudget(undefined, { capture: false, coherent: false })).workingBudgetBytes).toBe(UNLIMITED_GPU_WORKING_BUDGET_BYTES)
+  expect((await observedBudget(undefined, { capture: false, coherent: false })).workingBudgetBytes).toBe(1024 * 1024 * 1024)
 })
 
 test('explicit host limits still override new native display admission without changing cache policies or preallocating', async () => {
-  for (const configured of [256, 512, 1024, 4096, 16384]) {
+  for (const configured of [256, 512, 1024, 4096]) {
     const budget = await observedBudget('1', { configured })
     expect(budget.workingBudgetBytes).toBe(configured * 1024 * 1024)
     expect(budget.interactionBudgetBytes).toBe(64 * 1024 * 1024)
   }
-  expect((await observedBudget('1', { configured: 0 })).workingBudgetBytes).toBe(UNLIMITED_GPU_WORKING_BUDGET_BYTES)
 })
 
 
-test('default uncapped allocation boundary stays finite and explicit host limits remain valid', () => {
+test('default allocation boundary stays finite and explicit lower limits remain valid', () => {
   const MiB = 1024 * 1024
-  for (const [configured, budget] of [[undefined, UNLIMITED_GPU_WORKING_BUDGET_BYTES], [0, UNLIMITED_GPU_WORKING_BUDGET_BYTES], [256, 256 * MiB], [4096, 4096 * MiB], [16384, 16384 * MiB]] as const) {
+  for (const [configured, budget] of [[undefined, 1024 * MiB], [256, 256 * MiB], [4096, 4096 * MiB]] as const) {
     const driver = { scratchBytes: 0 } as unknown as Driver
     const renderer = new GpuRenderer(driver, true, true, undefined, false, false, configured) as any
     expect(renderer.memoryPolicy().workingBudgetBytes).toBe(budget)

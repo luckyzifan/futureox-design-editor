@@ -1,6 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { GpuRenderer } from './renderer'
-import { UNLIMITED_GPU_WORKING_BUDGET_BYTES } from './working-set-budget'
 import type { Driver, GpuScene } from './types'
 import { RenderFailureAttempts, renderFailureFields } from '../render-failure-telemetry'
 import { renderErrorWithBudget } from '../render-diagnostics'
@@ -43,7 +42,7 @@ test('real public render captures rejected allocation before finally clears acti
   const rows:any[]=[];setGpuDiagnosticSink((event,fields)=>rows.push({event,fields}))
   const gpu=driver(), renderer=new GpuRenderer(gpu) as any
   gpu.prepareScene=()=>{
-    renderer.bytes=UNLIMITED_GPU_WORKING_BUDGET_BYTES;renderer.fieldBuilds=5;renderer.fieldUploadBytes=64;renderer.imageAxisFields=2;renderer.imageFieldBytes=128
+    renderer.bytes=1024*1024**2;renderer.fieldBuilds=5;renderer.fieldUploadBytes=64;renderer.imageAxisFields=2;renderer.imageFieldBytes=128
     expect(renderer.overBudget(16,1,1)).toBe(true)
     throw renderer.budgetError('GPU 表面内存预算超限',1)
   }
@@ -53,8 +52,8 @@ test('real public render captures rejected allocation before finally clears acti
   renderer.bytes=0
   const fields=renderFailureFields(renderErrorWithBudget(rejected,'PREVIEW_BUDGET: private'))
   expect(fields).toMatchObject({failureCode:20,failureStage:13,failureAllocationKind:1,
-    failureLedgerTotalBytes:UNLIMITED_GPU_WORKING_BUDGET_BYTES,failureWorkingBytes:UNLIMITED_GPU_WORKING_BUDGET_BYTES,failureRequestedBytes:16,
-    runtimeWorkingBudgetBytes:UNLIMITED_GPU_WORKING_BUDGET_BYTES,runtimeBudgetSource:1,
+    failureLedgerTotalBytes:1073741824,failureWorkingBytes:1073741824,failureRequestedBytes:16,
+    runtimeWorkingBudgetBytes:1073741824,runtimeBudgetSource:1,
     failureMaterialFieldBuilds:5,failureMaterialFieldUploadBytes:64,failureImageAxisFields:2,failureImageFieldBytes:128})
   expect(rows.some(row=>row.event==='failure-origin'&&row.fields.failureOriginCode===1)).toBe(true)
   expect(renderFailureFields(new Error('GPU 表面内存预算超限'))).not.toHaveProperty('failureAllocationKind')
