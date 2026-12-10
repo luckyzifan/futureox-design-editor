@@ -12,28 +12,53 @@ pub mod clip_weight;
 pub mod gabor;
 
 use std::fmt;
+use std::sync::OnceLock;
 
-const SINC: &[u8; 2_097_156] = include_bytes!("texture_noise/sine-q19.bin");
-pub const LUT_BYTES: usize = SINC.len();
-/// Shared immutable numerical data for backend upload; no second LUT allocation.
+macro_rules! deflated_lut {
+    ($fn_name:ident, $file:literal) => {
+        fn $fn_name() -> &'static [u8] {
+            static DECOMPRESSED: OnceLock<Box<[u8]>> = OnceLock::new();
+            DECOMPRESSED
+                .get_or_init(|| {
+                    const COMPRESSED: &[u8] =
+                        include_bytes!(concat!(env!("OUT_DIR"), "/texture_noise/", $file, ".deflate"));
+                    miniz_oxide::inflate::decompress_to_vec(COMPRESSED)
+                        .expect(concat!("decompress texture_noise/", $file))
+                        .into_boxed_slice()
+                })
+                .as_ref()
+        }
+    };
+}
+
+deflated_lut!(sinc_bytes, "sine-q19.bin");
+deflated_lut!(q22_residual_bytes, "q22-complete-residual-3bit.bin");
+deflated_lut!(gradient_low_residual_bytes, "gradient-low-q25-3bit.bin");
+deflated_lut!(coordinate_low_residual_bytes, "coordinate-low-q22-3bit.bin");
+deflated_lut!(coordinate_composed_residual_bytes, "coordinate-composed-q22-3bit.bin");
+deflated_lut!(positive_exp_m2_bytes, "positive-exponent--2-3bit.bin");
+deflated_lut!(positive_exp_m1_bytes, "positive-exponent--1-3bit.bin");
+deflated_lut!(positive_exp_0_bytes, "positive-exponent-0-3bit.bin");
+deflated_lut!(positive_exp_1_bytes, "positive-exponent-1-3bit.bin");
+deflated_lut!(rsqrt_residual_bytes, "rsqrt-residual.bin");
+
+pub const LUT_BYTES: usize = 2_097_156;
+/// Shared immutable numerical data for backend upload; decompressed lazily once.
 pub fn sine_table_bytes() -> &'static [u8] {
-    SINC
+    sinc_bytes()
 }
 pub const LUT_SHA256: &str = "7700b8984942195a45b7e9b4fa9b571666c44cad67013521d851cb5af5654622";
 pub const SEED_PLAN_SHA256: &str =
     "fc76acc1fe985f718afcdbc27f9ae4a4d778a48ca2bc187eb5bf2ad7546457d3";
-const Q22_RESIDUAL: &[u8] = include_bytes!("texture_noise/q22-complete-residual-3bit.bin");
-const GRADIENT_LOW_RESIDUAL: &[u8] = include_bytes!("texture_noise/gradient-low-q25-3bit.bin");
-const COORDINATE_LOW_RESIDUAL: &[u8] = include_bytes!("texture_noise/coordinate-low-q22-3bit.bin");
-const COORDINATE_COMPOSED_RESIDUAL: &[u8] =
-    include_bytes!("texture_noise/coordinate-composed-q22-3bit.bin");
-const POSITIVE_RESIDUALS: [&[u8]; 4] = [
-    include_bytes!("texture_noise/positive-exponent--2-3bit.bin"),
-    include_bytes!("texture_noise/positive-exponent--1-3bit.bin"),
-    include_bytes!("texture_noise/positive-exponent-0-3bit.bin"),
-    include_bytes!("texture_noise/positive-exponent-1-3bit.bin"),
-];
-const RSQRT_RESIDUAL: &[u8] = include_bytes!("texture_noise/rsqrt-residual.bin");
+fn positive_residual(slot: usize) -> &'static [u8] {
+    match slot {
+        0 => positive_exp_m2_bytes(),
+        1 => positive_exp_m1_bytes(),
+        2 => positive_exp_0_bytes(),
+        3 => positive_exp_1_bytes(),
+        _ => unreachable!(),
+    }
+}
 /// Shared Q19 bytes plus exact arithmetic residual data, before compression.
 pub const TOTAL_MATH_BYTES: usize = 26_686_749;
 /// SHA bindings for all additional independently generated mathematical assets.
@@ -41,47 +66,47 @@ pub static RESIDUAL_ASSETS: &[NumericAsset] = &[
     NumericAsset {
         name: "q22-complete-residual-3bit.bin",
         sha256: "801db65d1316ff0fb06ae796d0053a852f594710e0d1db6f3c82ca6305dd039b",
-        bytes: include_bytes!("texture_noise/q22-complete-residual-3bit.bin"),
+        loader: q22_residual_bytes,
     },
     NumericAsset {
         name: "gradient-low-q25-3bit.bin",
         sha256: "3c7a1abccdc84e053dead4b1327df4ba0eaaffec6192d1eef0fc8252b890e840",
-        bytes: include_bytes!("texture_noise/gradient-low-q25-3bit.bin"),
+        loader: gradient_low_residual_bytes,
     },
     NumericAsset {
         name: "positive-exponent--2-3bit.bin",
         sha256: "78d86087fa7bd5aec980660269a8ace44e6adfcf67cc7ed6be6c181a31ab8d11",
-        bytes: include_bytes!("texture_noise/positive-exponent--2-3bit.bin"),
+        loader: positive_exp_m2_bytes,
     },
     NumericAsset {
         name: "positive-exponent--1-3bit.bin",
         sha256: "0464506536a460785110ce03d795fb9d2987f6f0e8ca7fdfb63503232dd6e1ee",
-        bytes: include_bytes!("texture_noise/positive-exponent--1-3bit.bin"),
+        loader: positive_exp_m1_bytes,
     },
     NumericAsset {
         name: "positive-exponent-0-3bit.bin",
         sha256: "3085da58c32fa6c860ba3517ae1f1f515326a4cdd8d6437aec04a9af36fac8b1",
-        bytes: include_bytes!("texture_noise/positive-exponent-0-3bit.bin"),
+        loader: positive_exp_0_bytes,
     },
     NumericAsset {
         name: "positive-exponent-1-3bit.bin",
         sha256: "d9c69da32a1d04dbb45abfeea4f4cb9b23653628943a906c304615c529b2d808",
-        bytes: include_bytes!("texture_noise/positive-exponent-1-3bit.bin"),
+        loader: positive_exp_1_bytes,
     },
     NumericAsset {
         name: "coordinate-low-q22-3bit.bin",
         sha256: "f18a10a8408155590c42756c1b8d0bee972661ce46851ed558c93f9c5f863b90",
-        bytes: include_bytes!("texture_noise/coordinate-low-q22-3bit.bin"),
+        loader: coordinate_low_residual_bytes,
     },
     NumericAsset {
         name: "coordinate-composed-q22-3bit.bin",
         sha256: "fb22ec959558f0ef2d9a096716e890eb6bebba5c85243b461685e5d8df18310f",
-        bytes: include_bytes!("texture_noise/coordinate-composed-q22-3bit.bin"),
+        loader: coordinate_composed_residual_bytes,
     },
     NumericAsset {
         name: "rsqrt-residual.bin",
         sha256: "5c81e7f88a7ec172e9a2100e32d80d472e21bb639991ac32197ea70e22fd38c2",
-        bytes: include_bytes!("texture_noise/rsqrt-residual.bin"),
+        loader: rsqrt_residual_bytes,
     },
 ];
 
@@ -178,12 +203,13 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 fn table(index: usize) -> f32 {
+    let sinc = sinc_bytes();
     let start = index * 4;
     f32::from_bits(u32::from_le_bytes([
-        SINC[start],
-        SINC[start + 1],
-        SINC[start + 2],
-        SINC[start + 3],
+        sinc[start],
+        sinc[start + 1],
+        sinc[start + 2],
+        sinc[start + 3],
     ]))
 }
 fn fraction(v: f32) -> f32 {
@@ -201,7 +227,13 @@ fn checked(v: f32, stage: &'static str) -> Result<f32, Error> {
 pub struct NumericAsset {
     pub name: &'static str,
     pub sha256: &'static str,
-    pub bytes: &'static [u8],
+    loader: fn() -> &'static [u8],
+}
+
+impl NumericAsset {
+    pub fn bytes(&self) -> &'static [u8] {
+        (self.loader)()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -270,7 +302,7 @@ fn grid_sine(q: Quarter) -> Option<ResolvedSine> {
     if key == key.floor() {
         let key = key as usize;
         return Some(ResolvedSine {
-            value: corrected(q, Q22_RESIDUAL, key - key / 8 - 1),
+            value: corrected(q, q22_residual_bytes(), key - key / 8 - 1),
             q19: false,
         });
     }
@@ -300,13 +332,13 @@ fn resolve_sine(value: f32, mode: SineMode) -> Result<ResolvedSine, Error> {
         let bits = value.to_bits();
         corrected(
             q,
-            POSITIVE_RESIDUALS[((bits >> 23) - 125) as usize],
+            positive_residual(((bits >> 23) - 125) as usize),
             (bits & 0x7f_ffff) as usize,
         )
     } else if value > 0.0 && value < 0.25 {
         let gradient_index = value * 33_554_432.0;
         if gradient_index == gradient_index.floor() {
-            corrected(q, GRADIENT_LOW_RESIDUAL, gradient_index as usize)
+            corrected(q, gradient_low_residual_bytes(), gradient_index as usize)
         } else {
             const SCALE: f32 = f32::from_bits(0x402d_f84d) * (1.0 / 4_194_304.0);
             let index = (value / SCALE).round();
@@ -316,7 +348,7 @@ fn resolve_sine(value: f32, mode: SineMode) -> Result<ResolvedSine, Error> {
                     value_bits: value.to_bits(),
                 });
             }
-            corrected(q, COORDINATE_LOW_RESIDUAL, index as usize)
+            corrected(q, coordinate_low_residual_bytes(), index as usize)
         }
     } else {
         return Err(Error::UnsupportedDomain {
@@ -371,7 +403,7 @@ fn resolve_coordinate_sine(remainder: f32) -> Result<ResolvedSine, Error> {
         });
     }
     Ok(ResolvedSine {
-        value: corrected(q, COORDINATE_COMPOSED_RESIDUAL, index as usize),
+        value: corrected(q, coordinate_composed_residual_bytes(), index as usize),
         q19: false,
     })
 }
@@ -407,7 +439,7 @@ pub fn reciprocal_sqrt(value: f32) -> Result<f32, Error> {
     let normalized = (bits & 0x7f_ffff) | (((127 + exponent.rem_euclid(2)) as u32) << 23);
     let key = (normalized - (127 << 23)) as usize;
     let base = (1.0 / f64::from(f32::from_bits(normalized)).sqrt()) as f32;
-    let code = (RSQRT_RESIDUAL[key / 4] >> (2 * (key % 4))) & 3;
+    let code = (rsqrt_residual_bytes()[key / 4] >> (2 * (key % 4))) & 3;
     let corrected = i64::from(base.to_bits()) + i64::from(code) - 1;
     Ok(f32::from_bits(
         (corrected - (i64::from(scale) << 23)) as u32,

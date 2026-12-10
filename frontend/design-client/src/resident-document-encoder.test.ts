@@ -61,6 +61,20 @@ test('keeps a compressed receipt tied to the exact JSON used for persistence', a
   expect(await encoder.encode(before)).toBe(JSON.stringify(before))
 })
 
+test('releaseRetainedText drops cached JSON and the next edit stays incremental', async () => {
+  const codec = new ResidentDocumentCodec(2 ** 20)
+  const sent: CodecDelta[] = []
+  const encoder = new ResidentDocumentEncoder(async request => { sent.push(request); return codec.encode(request) })
+  const before = blank('retained')
+  await encoder.encode(before)
+  expect(encoder.retainedTextBytes()).toBeGreaterThan(0)
+  encoder.releaseRetainedText()
+  expect(encoder.retainedTextBytes()).toBe(0)
+  const changed = { ...before, name: 'next' }
+  expect(await encoder.encode(changed)).toBe(JSON.stringify(changed))
+  expect(sent.at(-1)?.install).toBe(false)
+})
+
 test('compares exact snapshot text across chunk boundaries and plain saved baselines', async () => {
   const text = '前缀'.repeat(400_000)
   const json = text + '🧪a'

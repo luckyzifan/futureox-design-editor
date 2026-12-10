@@ -107,7 +107,7 @@ test('width can bind, switch, cancel and undo a number variable from the inspect
   expect(document.body.textContent).toContain('gapQa2')
 })
 
-test('text content binds a number variable, keeps strings, and updates with the mode', async () => {
+test('Figma binds text without an inspector content field and preserves the Sketch field', async () => {
   const text = node('text', 0, 0, 120, 32)
   const doc = editor.state.doc
   doc.schemaVersion = 6
@@ -122,6 +122,8 @@ test('text content binds a number variable, keeps strings, and updates with the 
   editor.select([text.id])
   const original = editor.state.doc.nodes[text.id].text
   await show()
+  const contentField = () => document.querySelector('[data-property-section="typography"] textarea')
+  expect(contentField()).toBeNull()
   await act(async () => button('应用文字变量').click())
   const options = [...document.querySelectorAll<HTMLButtonElement>('[data-variable-path="text"] [role="option"]')]
   expect(options.map(option => option.dataset.variableId).sort()).toEqual(['gap', 'title'])
@@ -131,6 +133,7 @@ test('text content binds a number variable, keeps strings, and updates with the 
   expect(editor.state.doc.nodes[text.id].bindings?.text).toBe('gap')
   expect(editor.state.doc.nodes[text.id].text).toBe('42.50')
   expect(button('文字变量 Gap QA 2')).toBeTruthy()
+  expect(contentField()).toBeNull()
   choose('Primitives 图层局部模式', 'mode:Mode 2')
   expect(editor.state.doc.nodes[text.id].text).toBe('73')
   expect(editor.state.doc.nodes[text.id].bindings?.text).toBe('gap')
@@ -147,6 +150,9 @@ test('text content binds a number variable, keeps strings, and updates with the 
   await act(async () => document.querySelector<HTMLButtonElement>('[data-variable-id="title"]')!.click())
   expect(editor.state.doc.nodes[text.id].text).toBe('Hello')
   expect(editor.state.doc.nodes[text.id].bindings?.text).toBe('title')
+  await act(async () => { interfacePreference.set({ uiMode: 'sketch' }) })
+  expect(contentField()).not.toBeNull()
+  expect(button('应用文字变量')).toBeUndefined()
 })
 
 test('appearance can switch one or many layer modes, including Auto, undo and reopen', async () => {

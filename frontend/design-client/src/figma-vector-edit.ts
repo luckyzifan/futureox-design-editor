@@ -1,0 +1,34 @@
+import type { Tool } from './engine'
+import type { DesignNode } from './model'
+
+/** Tools that stay inside an entered vector-edit session. A normal pen
+ * session never latches, so the design toolbar stays in place. */
+export const VECTOR_EDIT_CHROME_TOOLS = new Set<Tool>(['vector', 'pen', 'bend', 'paint-bucket', 'cut'])
+
+export function vectorEditChrome(tool: Tool, latched: boolean) {
+  const active = tool === 'vector' || (latched && VECTOR_EDIT_CHROME_TOOLS.has(tool))
+  const nextLatched = tool === 'vector' || (active && VECTOR_EDIT_CHROME_TOOLS.has(tool))
+  return { active, latched: nextLatched }
+}
+
+/** Rectangle corner order matches `radii`: top-left, top-right, bottom-right, bottom-left. */
+export function rectangleAnchorCorner(node: DesignNode, point: { x: number; y: number }): 0 | 1 | 2 | 3 | null {
+  if (node.kind !== 'rectangle' || node.network || !(node.width > 0) || !(node.height > 0)) return null
+  const corners = [
+    { index: 0 as const, x: 0, y: 0 },
+    { index: 1 as const, x: node.width, y: 0 },
+    { index: 2 as const, x: node.width, y: node.height },
+    { index: 3 as const, x: 0, y: node.height },
+  ]
+  let best = corners[0]
+  let bestDistance = Infinity
+  for (const corner of corners) {
+    const distance = Math.hypot(point.x - corner.x, point.y - corner.y)
+    if (distance < bestDistance) {
+      best = corner
+      bestDistance = distance
+    }
+  }
+  const limit = Math.max(1.5, Math.min(node.width, node.height) * 0.45)
+  return bestDistance <= limit ? best.index : null
+}

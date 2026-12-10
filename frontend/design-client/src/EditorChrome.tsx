@@ -52,8 +52,11 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
             height: toolBox.height,
           }
         : toolBox
+      const helpBtn = figma && capsule ? canvas.querySelector<HTMLElement>(':scope > .figma-help-trigger') : null
+      const helpBox = helpBtn?.getBoundingClientRect()
+      const rightReserve = helpBox && helpBox.width > 0 ? Math.ceil(canvasBox.right - helpBox.left + 8) : 0
       const offset = figma && capsule && capsuleBox
-        ? figmaViewCapsuleOffset(canvasBox, effectiveToolBox, capsuleBox)
+        ? figmaViewCapsuleOffset(canvasBox, effectiveToolBox, capsuleBox, 16, 16, rightReserve)
         : null
 
       // Write phase
