@@ -1,8 +1,7 @@
 //! Local native renderer. Does not start a service or connect to the ecosystem.
 #![forbid(unsafe_code)]
 use base64::Engine as _;
-mod serve_protocol;
-use serve_protocol::{Correlation, Protocol, Reply};
+use futureox_design_gpu::serve_protocol::{self, ChunkedLoadAssembler, ChunkedLoadOutcome, Correlation, Protocol, Reply};
 use futureox_design_gpu::{
     Backends, DesktopAdmission, DesktopPrepare, NativeGpu, TileCache, TiledFrameHost, encode_png,
 };
@@ -300,7 +299,19 @@ async fn run() -> Result<(), String> {
         let mut engine=Engine::new();engine.fonts.enable_local_sketch_ui();engine.fonts.enable_local_source_fonts();
         #[cfg(windows)]
         if let Ok(spec) = std::env::var("FUTUREOX_FONT_FALLBACKS") {
-            engine.fonts.install_platform_fallbacks_json(&spec);
+            let report = engine.fonts.install_platform_fallbacks_report_json(&spec);
+            if report.dropped > 0 {
+                eprintln!(
+                    "platform_font_fallbacks installed={} requested={} dropped={} dropped_budget={} dropped_too_large={} dropped_missing={} retained_bytes={}",
+                    report.installed,
+                    report.requested,
+                    report.dropped,
+                    report.dropped_budget,
+                    report.dropped_too_large,
+                    report.dropped_missing,
+                    report.retained_bytes,
+                );
+            }
         }
         if let Some(font) = font { engine.load_font(&font)?; }
         engine.load_document(&input.document.to_string())?;
@@ -568,20 +579,21 @@ fn serve_loop(
     let mut total_render_ms = 0_f64;
     let mut input = stdin.lock();
     let mut correlation: Option<Correlation> = None;
+    let mut chunked_load = ChunkedLoadAssembler::new(
+        futureox_design_kernel::capacity::document_byte_limit()
+            .min(serve_protocol::MAX_CHUNKED_DOCUMENT_BYTES),
+    );
     loop {
         let mut line = String::new();
-        let read = if protocol == Protocol::Frb1 {
-            input.by_ref().take((serve_protocol::MAX_REQUEST_BYTES + 2) as u64).read_line(&mut line)
-        } else {
-            input.read_line(&mut line)
-        };
+        let read = input
+            .by_ref()
+            .take((serve_protocol::MAX_REQUEST_BYTES + 2) as u64)
+            .read_line(&mut line);
         if matches!(read, Ok(0)) { break; }
-        if protocol == Protocol::Frb1 && (line.len() > serve_protocol::MAX_REQUEST_BYTES + 1 || !line.ends_with('\n')) {
-            return Err("Native render command exceeds limit or is truncated".into());
-        }
         let line = match read.map(|_| line) {
             Ok(line) => line,
             Err(e) => {
+                chunked_load.clear();
                 if protocol == Protocol::Frb1 { return Err(format!("Stdin read failed: {e}")); }
                 if serve_protocol::emit(&mut out, protocol, Reply::error(format!("Stdin read failed: {e}")), None).is_err() {
                     break;
@@ -589,6 +601,12 @@ fn serve_loop(
                 continue;
             }
         };
+        if line.len() > serve_protocol::MAX_REQUEST_BYTES + 1
+            || (protocol == Protocol::Frb1 && !line.ends_with('\n'))
+        {
+            chunked_load.clear();
+            return Err("Native render command exceeds limit or is truncated".into());
+        }
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -596,6 +614,7 @@ fn serve_loop(
         let message: serde_json::Value = match serde_json::from_str(line) {
             Ok(message) => message,
             Err(e) => {
+                chunked_load.clear();
                 if protocol == Protocol::Frb1 { return Err(format!("Invalid command line: {e}")); }
                 if serve_protocol::emit(&mut out, protocol, Reply::error(format!("Invalid command line: {e}")), None).is_err() {
                     break;
@@ -606,7 +625,22 @@ fn serve_loop(
         if protocol == Protocol::Frb1 {
             correlation = Some(Correlation::read(&message, correlation.as_ref())?);
         }
-        let result = match message.get("cmd").and_then(|cmd| cmd.as_str()) {
+        let cmd = message.get("cmd").and_then(|cmd| cmd.as_str());
+        if chunked_load.is_active() && !matches!(cmd, Some("loadChunk") | Some("stop")) {
+            chunked_load.clear();
+            let written = serve_protocol::emit_with_shm(
+                &mut out,
+                protocol,
+                Reply::error("Interrupted chunked load transfer"),
+                correlation.as_ref(),
+                frame_shm.as_mut(),
+            );
+            if written.is_err() {
+                break;
+            }
+            continue;
+        }
+        let result = match cmd {
             Some("load") => serve_load(&message, &font, gpu.as_mut(), cpu_tiled, &mut engine, &mut host)
                 .map(|()| {
                     // A replacement engine starts content revision again.
@@ -614,6 +648,35 @@ fn serve_loop(
                     native_tiles.cache.clear();
                     Reply::control(json!({"type":"loaded"}))
                 }),
+            Some("loadChunk") => match chunked_load.accept(&message) {
+                Ok(ChunkedLoadOutcome::Accepted {
+                    upload_id,
+                    index,
+                    received_bytes,
+                }) => Ok(Reply::control(json!({
+                    "type": "loadChunkAck",
+                    "uploadId": upload_id,
+                    "index": index,
+                    "receivedBytes": received_bytes,
+                }))),
+                Ok(ChunkedLoadOutcome::Completed {
+                    document,
+                    extra_font,
+                }) => serve_load_document(
+                    &document,
+                    extra_font.as_deref(),
+                    &font,
+                    gpu.as_mut(),
+                    cpu_tiled,
+                    &mut engine,
+                    &mut host,
+                )
+                .map(|()| {
+                    native_tiles.cache.clear();
+                    Reply::control(json!({"type":"loaded"}))
+                }),
+                Err(err) => Err(err),
+            },
             Some("frame") => {
                 if let Err(err) = recover_lost_gpu(
                     &mut gpu,
@@ -672,8 +735,11 @@ fn serve_loop(
                     .map_err(|e| e.to_string()),
                 None => Err("Stats requested before a document was loaded".into()),
             },
-            Some("stop") => break,
-            _ => Err("Unknown command; expected load, frame, stats or stop".into()),
+            Some("stop") => {
+                chunked_load.clear();
+                break;
+            }
+            _ => Err("Unknown command; expected load, loadChunk, frame, stats or stop".into()),
         };
         let written = match result {
             Ok(reply) => serve_protocol::emit_with_shm(&mut out, protocol, reply, correlation.as_ref(), frame_shm.as_mut()),
@@ -700,21 +766,58 @@ fn serve_load(
         .get("document")
         .and_then(|document| document.as_str())
         .ok_or("Load command requires a document string")?;
+    let extra_font = match message.get("font").and_then(|font| font.as_str()) {
+        Some(extra) => Some(
+            base64::engine::general_purpose::STANDARD
+                .decode(extra)
+                .map_err(|e| e.to_string())?,
+        ),
+        None => None,
+    };
+    serve_load_document(
+        document,
+        extra_font.as_deref(),
+        font,
+        gpu,
+        cpu_tiled,
+        engine_slot,
+        host_slot,
+    )
+}
+
+fn serve_load_document(
+    document: &str,
+    extra_font: Option<&[u8]>,
+    font: &Option<Vec<u8>>,
+    gpu: Option<&mut NativeGpu>,
+    cpu_tiled: bool,
+    engine_slot: &mut Option<Engine>,
+    host_slot: &mut Option<TiledFrameHost>,
+) -> Result<(), String> {
     let mut engine = Engine::new();
     engine.fonts.enable_local_sketch_ui();
     engine.fonts.enable_local_source_fonts();
     #[cfg(windows)]
     if let Ok(spec) = std::env::var("FUTUREOX_FONT_FALLBACKS") {
-        engine.fonts.install_platform_fallbacks_json(&spec);
+        let report = engine.fonts.install_platform_fallbacks_report_json(&spec);
+        if report.dropped > 0 {
+            eprintln!(
+                "platform_font_fallbacks installed={} requested={} dropped={} dropped_budget={} dropped_too_large={} dropped_missing={} retained_bytes={}",
+                report.installed,
+                report.requested,
+                report.dropped,
+                report.dropped_budget,
+                report.dropped_too_large,
+                report.dropped_missing,
+                report.retained_bytes,
+            );
+        }
     }
     if let Some(font) = font {
         engine.load_font(font)?;
     }
-    if let Some(extra) = message.get("font").and_then(|font| font.as_str()) {
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(extra)
-            .map_err(|e| e.to_string())?;
-        engine.load_font(&bytes)?;
+    if let Some(bytes) = extra_font {
+        engine.load_font(bytes)?;
     }
     engine.load_document(document)?;
     if cpu_tiled {

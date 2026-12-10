@@ -65,6 +65,7 @@ export const PROMOTED_DEFAULT_ON_FLAGS = [
   'VITE_DESIGN_COLD_FIRST_MOVED_CAPTURE',
   'VITE_DESIGN_COLD_INNER_SHADOW_SCOPE',
   'VITE_DESIGN_COLD_POSE_BOOTSTRAP',
+  'VITE_DESIGN_CPU_TILE_POOL',
   'VITE_DESIGN_CULL_EMPTY_LOCAL_GAUSSIAN',
   'VITE_DESIGN_CULL_RELEASE_GAUSSIAN',
   'VITE_DESIGN_DYNAMIC_UNIFORMS',
@@ -99,6 +100,7 @@ export type RenderGenerationStatus = 'current' | 'stale' | 'invalid'
 export const RENDER_INVARIANT_BOUNDS = Object.freeze({
   maxPreviewScaleRatio: 2,
   gpuWorkingBudgetMiB: Object.freeze({ min: 256, max: 4096 }),
+  cpuTileWorkers: Object.freeze({ min: 1, defaultMax: 8, hardMax: 16 }),
   desktopFullMathDefault: true,
 })
 

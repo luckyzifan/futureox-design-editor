@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { buildInputs, buildOutput, buildProfile, buildTarget, cargoArtifactDirectory, targetDetails } from './build-inputs.mjs'
+import { buildInputs, buildOutput, buildProfile, buildTarget, cargoArtifactDirectory, targetCrtContract, targetDetails } from './build-inputs.mjs'
 import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar } from './install-sidecar.mjs'
+import { assertStaticMsvcCrtFile } from './pe-imports.mjs'
 import { stageRendererBuild } from './renderer-staging.mjs'
 import { runBuildCommand } from './lib/run-command.mjs'
 import { mkdir, writeFile, copyFile } from 'node:fs/promises'
@@ -17,6 +18,7 @@ const output = await buildOutput(desktop, process.argv.slice(2))
 // the host target and every path and artifact is unchanged.
 const triple = buildTarget(process.argv.slice(2))
 const targetHost = targetDetails(triple)
+const crtContract = targetCrtContract(triple)
 const bundledFfmpeg = await installBundledFfmpeg({ desktop, output, platform: targetHost.platform, arch: targetHost.arch })
 if (bundledFfmpeg.installed) console.log(`Bundled FFmpeg (${bundledFfmpeg.triple}) -> ${bundledFfmpeg.dest}`)
 else console.warn(`FFmpeg is not vendored for ${bundledFfmpeg.triple}; motion video export stays unavailable (only win32-x64 vendors a binary: run scripts/ffmpeg-fetch.mjs --download on a win32/x64 host)`)
@@ -112,6 +114,19 @@ if (targetHost.platform === 'darwin') {
 }
 const agentBinary = `futureox-design-agent${executable}`
 await installSidecar(path.join(nativeDir, agentBinary), path.join(output, 'bin', agentBinary), { expectedArch })
+if (targetHost.windows && crtContract.crt === 'static-msvc') {
+  for (const relative of [
+    `sidecar/${binary}`,
+    `bin/${renderBinary}`,
+    `bin/${prepareBinary}`,
+    `bin/${agentBinary}`,
+  ]) {
+    await assertStaticMsvcCrtFile(path.join(output, ...relative.split('/')), {
+      label: relative,
+      expectedArch,
+    })
+  }
+}
 const font = path.join(core, 'frontend/design-client/public/fonts/NotoSansSC.ttf')
 await mkdir(path.join(output, 'fonts'), { recursive: true })
 await copyFile(font, path.join(output, 'fonts', 'NotoSansSC.ttf'))
@@ -139,6 +154,8 @@ await writeFile(
       platform: targetHost.platform,
       arch: targetHost.arch,
       target: triple,
+      rustTarget: crtContract.rustTarget,
+      crt: crtContract.crt,
       profile,
       nativeFeatures,
       sources: inputs,

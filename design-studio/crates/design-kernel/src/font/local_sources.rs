@@ -125,6 +125,55 @@ impl Index {
         output
     }
 
+    /// Stem candidates for one requested name, preferring regular-looking stems
+    /// before path order so priority-ordered installs never sort families alphabetically.
+    #[cfg(any(windows, test))]
+    pub(super) fn candidates_for_name(&self, name: &str) -> Vec<PathBuf> {
+        let key = compact_name(name);
+        if key.chars().count() < 4 {
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        for font in &self.fonts {
+            let stem = font.stem.as_str();
+            if stem.len() >= 4 && (stem == key || stem.contains(&key) || key.contains(stem)) {
+                found.push(font.path.clone());
+            }
+        }
+        found.sort_by(|left, right| {
+            name_candidate_rank(left)
+                .cmp(&name_candidate_rank(right))
+                .then(left.cmp(right))
+        });
+        found.dedup();
+        found.truncate(MAX_CANDIDATES_PER_NAME);
+        found
+    }
+
+    /// Name-table candidates for one requested name, reading cached `name` tables only.
+    #[cfg(any(windows, test))]
+    pub(super) fn name_table_candidates_for_name(&self, name: &str) -> Vec<PathBuf> {
+        let key = compact_name(name);
+        if key.chars().count() < 4 {
+            return Vec::new();
+        }
+        let mut paths = Vec::new();
+        for font in &self.fonts {
+            let keys = font.cached_names(&self.name_bytes);
+            if keys.contains(&key) {
+                paths.push(font.path.clone());
+            }
+        }
+        paths.sort_by(|left, right| {
+            name_candidate_rank(left)
+                .cmp(&name_candidate_rank(right))
+                .then(left.cmp(right))
+        });
+        paths.dedup();
+        paths.truncate(MAX_CANDIDATES_PER_NAME);
+        paths
+    }
+
     pub(super) fn name_bytes_read(&self) -> usize {
         self.name_bytes.load(Ordering::Relaxed)
     }

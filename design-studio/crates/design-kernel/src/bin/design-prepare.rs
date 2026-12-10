@@ -121,7 +121,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     session.enable_local_source_fonts();
     #[cfg(windows)]
     if let Ok(spec) = std::env::var("FUTUREOX_FONT_FALLBACKS") {
-        session.install_platform_fallbacks_json(&spec);
+        let report = session.install_platform_fallbacks_report_json(&spec);
+        if report.dropped > 0 {
+            eprintln!(
+                "platform_font_fallbacks installed={} requested={} dropped={} dropped_budget={} dropped_too_large={} dropped_missing={} retained_bytes={}",
+                report.installed,
+                report.requested,
+                report.dropped,
+                report.dropped_budget,
+                report.dropped_too_large,
+                report.dropped_missing,
+                report.retained_bytes,
+            );
+        }
     }
     // The bounded reader remains available while Rust computes. A stateless
     // packet and an in-flight CPU frame can be cancelled; ordered edits and

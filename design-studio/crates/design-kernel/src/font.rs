@@ -9,7 +9,7 @@ use crate::{
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 use std::path::PathBuf;
 use std::str::FromStr as _;
 use std::{
@@ -387,6 +387,11 @@ struct LocalFonts {
     /// Separate byte accounting for host-installed platform fallback faces so
     /// large OS fallback sets (~60 MiB on Windows) never starve document fonts.
     platform_bytes: usize,
+    /// Content-free install counters from the last host platform fallback scan.
+    platform_install_dropped: usize,
+    platform_install_dropped_budget: usize,
+    platform_install_dropped_too_large: usize,
+    platform_install_dropped_missing: usize,
 }
 
 fn host_font_id(digest: [u8; 32], index: u32) -> String {
@@ -490,6 +495,96 @@ fn face_name_keys(face: &ttf_parser::Face<'_>) -> BTreeSet<String> {
         ),
         face_name_value(face, &[ttf_parser::name_id::POST_SCRIPT_NAME]),
     )
+}
+
+/// Static bold/heavy faces (`weight >= 600` or explicit bold subfamily) must
+/// never hijack a bare family key when a Regular face is absent, because static
+/// faces normalize requested weights (including body text weight 400) to 0.
+/// Variable fonts can still shape Regular (`wght=400`), so they remain eligible.
+fn is_static_bold_face(face: &ttf_parser::Face<'_>) -> bool {
+    if face.is_variable() {
+        return false;
+    }
+    if face.is_bold() || face.weight().to_number() >= 600 {
+        return true;
+    }
+    face_name_value(
+        face,
+        &[ttf_parser::name_id::TYPOGRAPHIC_SUBFAMILY, ttf_parser::name_id::SUBFAMILY],
+    )
+    .map(|style| compact_font_name(&style))
+    .is_some_and(|style| {
+        matches!(
+            style.as_str(),
+            "bold"
+                | "bolditalic"
+                | "boldoblique"
+                | "semibold"
+                | "semibolditalic"
+                | "semiboldoblique"
+                | "demibold"
+                | "demibolditalic"
+                | "demiboldoblique"
+                | "extrabold"
+                | "extrabolditalic"
+                | "extraboldoblique"
+                | "ultrabold"
+                | "ultrabolditalic"
+                | "ultraboldoblique"
+                | "black"
+                | "blackitalic"
+                | "blackoblique"
+                | "heavy"
+                | "heavyitalic"
+                | "heavyoblique"
+        )
+    })
+}
+
+fn bare_family_keys(face: &ttf_parser::Face<'_>) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
+    for id in [ttf_parser::name_id::TYPOGRAPHIC_FAMILY, ttf_parser::name_id::FAMILY] {
+        if let Some(name) = face_name_value(face, &[id]) {
+            let key = compact_font_name(&name);
+            if !key.is_empty() {
+                keys.insert(key);
+            }
+        }
+    }
+    keys
+}
+
+/// Registration keys for installing a face into `self.local.names`. Unlike
+/// `face_name_keys` (which matches raw `name`-table discovery for all styles),
+/// static bold faces never claim the bare family key unless it is also their
+/// explicit PostScript or `family + style` identity.
+fn face_registration_keys(face: &ttf_parser::Face<'_>) -> BTreeSet<String> {
+    let mut keys = face_name_keys(face);
+    if !is_static_bold_face(face) {
+        return keys;
+    }
+    let postscript = face_name_value(face, &[ttf_parser::name_id::POST_SCRIPT_NAME])
+        .map(|name| compact_font_name(&name));
+    let family = face_name_value(
+        face,
+        &[ttf_parser::name_id::TYPOGRAPHIC_FAMILY, ttf_parser::name_id::FAMILY],
+    );
+    let style = face_name_value(
+        face,
+        &[ttf_parser::name_id::TYPOGRAPHIC_SUBFAMILY, ttf_parser::name_id::SUBFAMILY],
+    );
+    let family_style = match (&family, &style) {
+        (Some(f), Some(s)) => Some(compact_font_name(&format!("{f} {s}"))),
+        _ => None,
+    };
+    for bare in bare_family_keys(face) {
+        if postscript.as_deref() != Some(bare.as_str())
+            && family_style.as_deref() != Some(bare.as_str())
+        {
+            keys.remove(&bare);
+        }
+    }
+    keys
 }
 
 struct NameTableRecord {
@@ -646,12 +741,15 @@ fn source_face_rank(face: &ttf_parser::Face<'_>, wanted: &str) -> Option<u8> {
         return Some(1);
     }
     if family.as_deref() == Some(wanted) {
+        if is_static_bold_face(face) {
+            return None;
+        }
         return Some(match style.as_deref() {
             Some("regular" | "book" | "normal") => 2,
             _ => 3,
         });
     }
-    face_name_keys(face).contains(wanted).then_some(4)
+    face_registration_keys(face).contains(wanted).then_some(4)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -736,13 +834,28 @@ struct LocalFontInput {
     #[serde(default)]
     platform_fallback: bool,
 }
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 #[derive(serde::Deserialize)]
 struct PlatformFallbackSpec {
     #[serde(default)]
     dirs: Vec<PathBuf>,
     #[serde(default)]
     families: Vec<String>,
+}
+
+/// Content-free diagnostics from installing host-owned platform fallback fonts.
+/// Never carries filesystem paths, font names, or document identifiers.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformFallbackInstallReport {
+    pub requested: usize,
+    pub installed: usize,
+    pub dropped: usize,
+    pub dropped_budget: usize,
+    pub dropped_too_large: usize,
+    pub dropped_missing: usize,
+    pub retained_bytes: usize,
 }
 
 // Internal shaping IDs cannot be stored as document font resources. The
@@ -770,6 +883,10 @@ pub(crate) struct PlatformFontPayload {
     pub faces: usize,
     pub dropped: usize,
     pub bytes: usize,
+    pub install_dropped: usize,
+    pub dropped_budget: usize,
+    pub dropped_too_large: usize,
+    pub dropped_missing: usize,
 }
 
 #[cfg(target_os = "macos")]
@@ -820,7 +937,18 @@ fn system_sketch_ui_face(id: &str) -> Option<&'static FontData> {
 #[cfg(not(target_os = "macos"))]
 fn system_sketch_ui_face(_: &str) -> Option<&'static FontData> { None }
 
-#[cfg(any(test, all(target_os = "macos", not(target_arch = "wasm32"))))]
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_COLLECTION_SOURCE_BYTES: usize = 128 * 1024 * 1024;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TtcExtractError {
+    TooLarge,
+    Unsupported,
+    Invalid,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn sfnt_checksum(bytes: &[u8]) -> u32 {
     bytes.chunks(4).fold(0u32, |sum, chunk| {
         let mut word = [0u8; 4];
@@ -830,87 +958,100 @@ fn sfnt_checksum(bytes: &[u8]) -> u32 {
 }
 
 /// Relocate one TTC/OTC face into a standalone `sfnt` binary within the 20 MiB
-/// host-font budget, updating `head.checkSumAdjustment` so both native and
-/// WASM `ttf-parser`/`rustybuzz` lanes consume identical single-face bytes.
-#[cfg(any(test, all(target_os = "macos", not(target_arch = "wasm32"))))]
-fn extract_ttc_face_sfnt(bytes: &[u8], index: u32) -> Option<Vec<u8>> {
-    const MAX_COLLECTION_SOURCE_BYTES: usize = 128 * 1024 * 1024;
-    if !bytes.starts_with(b"ttcf") || bytes.len() > MAX_COLLECTION_SOURCE_BYTES || bytes.len() < 12 {
-        return None;
+/// per-face host-font budget, updating `head.checkSumAdjustment` so both native
+/// and WASM `ttf-parser`/`rustybuzz` lanes consume identical single-face bytes.
+#[cfg(not(target_arch = "wasm32"))]
+fn extract_ttc_face_sfnt_checked(bytes: &[u8], index: u32) -> Result<Vec<u8>, TtcExtractError> {
+    if !bytes.starts_with(b"ttcf") || bytes.len() < 12 {
+        return Err(TtcExtractError::Invalid);
     }
-    let u32_be = |at: usize| -> Option<u32> {
-        Some(u32::from_be_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?))
+    if bytes.len() > MAX_COLLECTION_SOURCE_BYTES {
+        return Err(TtcExtractError::TooLarge);
+    }
+    let u32_be = |at: usize| -> Result<u32, TtcExtractError> {
+        let end = at.checked_add(4).ok_or(TtcExtractError::Invalid)?;
+        let slice = bytes.get(at..end).ok_or(TtcExtractError::Invalid)?;
+        Ok(u32::from_be_bytes(slice.try_into().map_err(|_| TtcExtractError::Invalid)?))
     };
     let version = u32_be(4)?;
     if !matches!(version, 0x0001_0000 | 0x0002_0000) {
-        return None;
+        return Err(TtcExtractError::Unsupported);
     }
     let face_count = u32_be(8)?;
     if !(1..=64).contains(&face_count) || index >= face_count {
-        return None;
+        return Err(TtcExtractError::Invalid);
     }
-    let offsets_end = 12usize.checked_add((face_count as usize).checked_mul(4)?)?;
+    let offsets_end = 12usize
+        .checked_add((face_count as usize).checked_mul(4).ok_or(TtcExtractError::Invalid)?)
+        .ok_or(TtcExtractError::Invalid)?;
     let header_end = if version == 0x0002_0000 {
-        let dsig_end = offsets_end.checked_add(12)?;
-        bytes.get(offsets_end..dsig_end)?;
+        let dsig_end = offsets_end.checked_add(12).ok_or(TtcExtractError::Invalid)?;
+        bytes.get(offsets_end..dsig_end).ok_or(TtcExtractError::Invalid)?;
         if [offsets_end, offsets_end + 4, offsets_end + 8]
             .into_iter()
-            .any(|at| u32_be(at).is_some_and(|v| v != 0))
+            .any(|at| u32_be(at).is_ok_and(|v| v != 0))
         {
-            return None;
+            return Err(TtcExtractError::Unsupported);
         }
         dsig_end
     } else {
-        bytes.get(..offsets_end)?;
+        bytes.get(..offsets_end).ok_or(TtcExtractError::Invalid)?;
         offsets_end
     };
     let dir_offset = u32_be(12 + index as usize * 4)? as usize;
     if dir_offset < header_end || !dir_offset.is_multiple_of(4) {
-        return None;
+        return Err(TtcExtractError::Invalid);
     }
     let sfnt_version = u32_be(dir_offset)?;
     if !matches!(sfnt_version, 0x0001_0000 | 0x4f54_544f | 0x7472_7565) {
-        return None;
+        return Err(TtcExtractError::Unsupported);
     }
-    let table_count = usize::from(read_be_u16(bytes, dir_offset + 4)?);
+    let table_count = usize::from(read_be_u16(bytes, dir_offset + 4).ok_or(TtcExtractError::Invalid)?);
     if table_count == 0 || table_count > 256 {
-        return None;
+        return Err(TtcExtractError::Invalid);
     }
-    let dir_end = dir_offset.checked_add(12 + table_count * 16)?;
-    bytes.get(dir_offset..dir_end)?;
+    let dir_end = dir_offset
+        .checked_add(12 + table_count * 16)
+        .ok_or(TtcExtractError::Invalid)?;
+    bytes.get(dir_offset..dir_end).ok_or(TtcExtractError::Invalid)?;
     let mut out_len = 12 + table_count * 16;
     let mut tables: Vec<([u8; 4], std::ops::Range<usize>)> = Vec::with_capacity(table_count);
     let mut has_head = false;
     for i in 0..table_count {
         let rec = dir_offset + 12 + i * 16;
-        let tag: [u8; 4] = bytes.get(rec..rec + 4)?.try_into().ok()?;
+        let tag: [u8; 4] = bytes
+            .get(rec..rec + 4)
+            .ok_or(TtcExtractError::Invalid)?
+            .try_into()
+            .map_err(|_| TtcExtractError::Invalid)?;
         if tag == *b"DSIG" {
-            return None;
+            return Err(TtcExtractError::Unsupported);
         }
         let src_off = u32_be(rec + 8)? as usize;
         let src_len = u32_be(rec + 12)? as usize;
-        let src_end = src_off.checked_add(src_len)?;
+        let src_end = src_off.checked_add(src_len).ok_or(TtcExtractError::Invalid)?;
         if !src_off.is_multiple_of(4) || src_off < header_end || src_end > bytes.len() {
-            return None;
+            return Err(TtcExtractError::Invalid);
         }
         if src_off < dir_end && dir_offset < src_end {
-            return None;
+            return Err(TtcExtractError::Invalid);
         }
         if tag == *b"head" {
             if src_len < 54 {
-                return None;
+                return Err(TtcExtractError::Invalid);
             }
             has_head = true;
         }
-        out_len = out_len.checked_add(src_len.checked_add(3)? & !3)?;
+        let aligned_len = src_len.checked_add(3).ok_or(TtcExtractError::Invalid)? & !3;
+        out_len = out_len.checked_add(aligned_len).ok_or(TtcExtractError::TooLarge)?;
         if out_len > MAX_HOST_FONT_BYTES {
-            return None;
+            return Err(TtcExtractError::TooLarge);
         }
         tables.push((tag, src_off..src_end));
     }
     tables.sort_by_key(|(tag, _)| *tag);
     if !has_head || tables.windows(2).any(|w| w[0].0 == w[1].0) {
-        return None;
+        return Err(TtcExtractError::Invalid);
     }
     let mut out = vec![0u8; out_len];
     out[..4].copy_from_slice(&sfnt_version.to_be_bytes());
@@ -938,10 +1079,15 @@ fn extract_ttc_face_sfnt(bytes: &[u8], index: u32) -> Option<Vec<u8>> {
         dst += (len + 3) & !3;
     }
     let adjustment = 0xb1b0_afbau32.wrapping_sub(sfnt_checksum(&out));
-    let head = head_at?;
+    let head = head_at.ok_or(TtcExtractError::Invalid)?;
     out[head + 8..head + 12].copy_from_slice(&adjustment.to_be_bytes());
-    ttf_parser::Face::parse(&out, 0).ok()?;
-    Some(out)
+    ttf_parser::Face::parse(&out, 0).map_err(|_| TtcExtractError::Invalid)?;
+    Ok(out)
+}
+
+#[cfg(any(test, all(target_os = "macos", not(target_arch = "wasm32"))))]
+fn extract_ttc_face_sfnt(bytes: &[u8], index: u32) -> Option<Vec<u8>> {
+    extract_ttc_face_sfnt_checked(bytes, index).ok()
 }
 
 #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
@@ -2211,12 +2357,18 @@ impl Fonts {
         }
         let face = ttf_parser::Face::parse(data, index)
             .map_err(|_| format!("Font face {index} missing from host font"))?;
-        let mut keys = face_name_keys(&face);
-        for name in std::iter::once(family).chain(postscript) {
-            let key = compact_font_name(name);
+        let mut keys = face_registration_keys(&face);
+        let bold_static = is_static_bold_face(&face);
+        let bare_families = if bold_static { bare_family_keys(&face) } else { BTreeSet::new() };
+        if let Some(ps) = postscript {
+            let key = compact_font_name(ps);
             if !key.is_empty() {
                 keys.insert(key);
             }
+        }
+        let family_key = compact_font_name(family);
+        if !family_key.is_empty() && (!bold_static || !bare_families.contains(&family_key) || keys.is_empty()) {
+            keys.insert(family_key);
         }
         self.install_local_face(Arc::new(data.to_vec()), index, keys)
     }
@@ -2245,12 +2397,20 @@ impl Fonts {
             }
             let face = ttf_parser::Face::parse(&bytes, input.index)
                 .map_err(|_| format!("Font face {} missing from host font", input.index))?;
-            let mut keys = face_name_keys(&face);
-            for name in std::iter::once(input.family.as_str()).chain(input.postscript.as_deref()) {
-                let key = compact_font_name(name);
+            let mut keys = face_registration_keys(&face);
+            let bold_static = is_static_bold_face(&face);
+            let bare_families = if bold_static { bare_family_keys(&face) } else { BTreeSet::new() };
+            if let Some(ps) = input.postscript.as_deref() {
+                let key = compact_font_name(ps);
                 if !key.is_empty() {
                     keys.insert(key);
                 }
+            }
+            let family_key = compact_font_name(input.family.as_str());
+            if !family_key.is_empty()
+                && (!bold_static || !bare_families.contains(&family_key) || keys.is_empty())
+            {
+                keys.insert(family_key);
             }
             prepared.push((
                 Arc::new(bytes),
@@ -2393,6 +2553,15 @@ impl Fonts {
         index: u32,
         keys: BTreeSet<String>,
     ) -> Result<String, String> {
+        self.install_platform_fallback_face_within(bytes, index, keys, MAX_PLATFORM_PAYLOAD_BYTES)
+    }
+    fn install_platform_fallback_face_within(
+        &mut self,
+        bytes: Arc<Vec<u8>>,
+        index: u32,
+        keys: BTreeSet<String>,
+        budget: usize,
+    ) -> Result<String, String> {
         if keys.is_empty() {
             return Err("Host font has no usable name".into());
         }
@@ -2412,7 +2581,7 @@ impl Fonts {
                 .platform_bytes
                 .checked_add(bytes.len())
                 .ok_or_else(|| "Platform font budget overflow".to_string())?;
-            if platform_total > MAX_PLATFORM_PAYLOAD_BYTES {
+            if platform_total > budget {
                 return Err("Platform fallback fonts exceed their total byte budget".into());
             }
             self.local.platform_bytes = platform_total;
@@ -2434,7 +2603,13 @@ impl Fonts {
     /// fallback set with its priority order. `install_local_fonts_json` calls
     /// this for every new document payload, on native and WASM lanes alike.
     fn platform_fallbacks_from(previous: &LocalFonts) -> LocalFonts {
-        let mut kept = LocalFonts::default();
+        let mut kept = LocalFonts {
+            platform_install_dropped: previous.platform_install_dropped,
+            platform_install_dropped_budget: previous.platform_install_dropped_budget,
+            platform_install_dropped_too_large: previous.platform_install_dropped_too_large,
+            platform_install_dropped_missing: previous.platform_install_dropped_missing,
+            ..LocalFonts::default()
+        };
         for id in &previous.platform_fallbacks {
             if let Some(face) = previous.faces.get(id) {
                 kept.platform_bytes += face.bytes.len();
@@ -2459,9 +2634,15 @@ impl Fonts {
         if self.local_source_fonts {
             #[cfg(windows)]
             {
-                // Keep the host's face order across document reloads.
+                // Keep the host's face order and content-free install report across document reloads.
                 let platform_fallbacks = std::mem::take(&mut self.local.platform_fallbacks);
-                let mut local = LocalFonts::default();
+                let mut local = LocalFonts {
+                    platform_install_dropped: self.local.platform_install_dropped,
+                    platform_install_dropped_budget: self.local.platform_install_dropped_budget,
+                    platform_install_dropped_too_large: self.local.platform_install_dropped_too_large,
+                    platform_install_dropped_missing: self.local.platform_install_dropped_missing,
+                    ..LocalFonts::default()
+                };
                 for id in &platform_fallbacks {
                     if let Some(face) = self.local.faces.remove(id) {
                         local.platform_bytes += face.bytes.len();
@@ -2605,7 +2786,16 @@ impl Fonts {
         self.host_platform_font_payload_json_within(MAX_PLATFORM_PAYLOAD_BYTES)
     }
     fn host_platform_font_payload_json_within(&self, limit: usize) -> PlatformFontPayload {
-        let mut report = PlatformFontPayload { json: "[]".into(), faces: 0, dropped: 0, bytes: 0 };
+        let mut report = PlatformFontPayload {
+            json: "[]".into(),
+            faces: 0,
+            dropped: 0,
+            bytes: 0,
+            install_dropped: self.local.platform_install_dropped,
+            dropped_budget: self.local.platform_install_dropped_budget,
+            dropped_too_large: self.local.platform_install_dropped_too_large,
+            dropped_missing: self.local.platform_install_dropped_missing,
+        };
         if !self.local_source_fonts || self.local.platform_fallbacks.is_empty() {
             return report;
         }
@@ -2695,17 +2885,42 @@ impl Fonts {
     /// Install host-owned platform fallback faces from trusted directories.
     /// The host supplies both the directories and the ordered family list;
     /// nothing here is derived from document content.
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     pub fn install_platform_fallbacks_json(&mut self, spec: &str) -> usize {
+        self.install_platform_fallbacks_report_json(spec).installed
+    }
+    /// Priority-ordered platform fallback installation with content-free
+    /// dropped-family diagnostics. Families are scanned and admitted strictly
+    /// in declared `families` priority order, the 20 MiB per-face limit is
+    /// enforced on each extracted single face (not the whole TTC container),
+    /// and the 64 MiB budget charges only retained face bytes.
+    #[cfg(any(windows, test))]
+    pub fn install_platform_fallbacks_report_json(
+        &mut self,
+        spec: &str,
+    ) -> PlatformFallbackInstallReport {
+        self.install_platform_fallbacks_report_json_within(spec, MAX_PLATFORM_PAYLOAD_BYTES)
+    }
+    #[cfg(any(windows, test))]
+    fn install_platform_fallbacks_report_json_within(
+        &mut self,
+        spec: &str,
+        retained_budget: usize,
+    ) -> PlatformFallbackInstallReport {
         let Ok(spec): Result<PlatformFallbackSpec, _> = serde_json::from_str(spec) else {
-            return 0;
+            return PlatformFallbackInstallReport::default();
         };
-        if spec.families.is_empty() || spec.families.len() > 8 {
-            return 0;
+        if spec.families.is_empty() || spec.families.len() > MAX_PLATFORM_FAMILIES {
+            return PlatformFallbackInstallReport::default();
         }
-        let dirs: Vec<PathBuf> = spec.dirs.into_iter().filter(|dir| dir.is_absolute()).take(8).collect();
+        let dirs: Vec<PathBuf> = spec
+            .dirs
+            .into_iter()
+            .filter(|dir| dir.is_absolute())
+            .take(8)
+            .collect();
         if dirs.is_empty() {
-            return 0;
+            return PlatformFallbackInstallReport::default();
         }
         let mut families: Vec<String> = Vec::new();
         for family in spec.families {
@@ -2718,19 +2933,163 @@ impl Fonts {
             }
         }
         if families.is_empty() {
-            return 0;
+            return PlatformFallbackInstallReport::default();
         }
         self.local_source_fonts = true;
-        let wanted: BTreeSet<String> = families.iter().cloned().collect();
-        let installed = self.install_indexed_names_mode(&local_sources::index(&dirs), &wanted, true);
-        if installed > 0 {
-            // The host list is the fallback priority; restore it after the
-            // name-index install (which works in sorted name order).
+        let index = local_sources::index(&dirs);
+        let mut report = PlatformFallbackInstallReport {
+            requested: families.len(),
+            ..PlatformFallbackInstallReport::default()
+        };
+        let mut installed_ids: Vec<String> = Vec::with_capacity(families.len());
+
+        struct PlatformChoice {
+            rank: u8,
+            path: PathBuf,
+            source_index: u32,
+            data: Vec<u8>,
+            face_index: u32,
+            keys: BTreeSet<String>,
+        }
+
+        for family in &families {
+            if let Some(existing_id) = self.local_face_id(family).map(str::to_owned) {
+                if !installed_ids.iter().any(|id| id == &existing_id) {
+                    installed_ids.push(existing_id);
+                }
+                continue;
+            }
+            if self.local.platform_fallbacks.len() >= MAX_PLATFORM_FAMILIES {
+                report.dropped += 1;
+                report.dropped_budget += 1;
+                continue;
+            }
+            let wanted = compact_font_name(family);
+            let mut candidate_paths = index.candidates_for_name(family);
+            for path in index.name_table_candidates_for_name(family) {
+                if !candidate_paths.contains(&path) {
+                    candidate_paths.push(path);
+                }
+            }
+            let mut best: Option<PlatformChoice> = None;
+            let mut saw_too_large = false;
+            let mut saw_budget_reject = false;
+            for path in candidate_paths {
+                let Ok(metadata) = std::fs::metadata(&path) else { continue };
+                if !metadata.is_file() {
+                    continue;
+                }
+                let is_collection_ext = path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "ttc" | "otc"));
+                let source_limit = if is_collection_ext {
+                    MAX_COLLECTION_SOURCE_BYTES
+                } else {
+                    MAX_HOST_FONT_BYTES
+                };
+                if metadata.len() > source_limit as u64 {
+                    saw_too_large = true;
+                    continue;
+                }
+                let Ok(bytes) = std::fs::read(&path) else { continue };
+                if bytes.len() > source_limit {
+                    saw_too_large = true;
+                    continue;
+                }
+                let is_ttc = bytes.starts_with(b"ttcf");
+                if !is_ttc && bytes.len() > MAX_HOST_FONT_BYTES {
+                    saw_too_large = true;
+                    continue;
+                }
+                let face_count = ttf_parser::fonts_in_collection(&bytes).unwrap_or(1).min(64);
+                for face_idx in 0..face_count {
+                    let Ok(face) = ttf_parser::Face::parse(&bytes, face_idx) else { continue };
+                    let Some(rank) = source_face_rank(&face, &wanted) else { continue };
+                    let better = match &best {
+                        None => true,
+                        Some(current) => {
+                            rank < current.rank
+                                || (rank == current.rank
+                                    && (&path, face_idx) < (&current.path, current.source_index))
+                        }
+                    };
+                    if !better {
+                        continue;
+                    }
+                    let (face_bytes, resolved_index) = if is_ttc {
+                        match extract_ttc_face_sfnt_checked(&bytes, face_idx) {
+                            Ok(extracted) => (extracted, 0u32),
+                            Err(TtcExtractError::TooLarge) => {
+                                saw_too_large = true;
+                                continue;
+                            }
+                            Err(TtcExtractError::Unsupported)
+                                if bytes.len() <= MAX_HOST_FONT_BYTES =>
+                            {
+                                (bytes.clone(), face_idx)
+                            }
+                            Err(_) => continue,
+                        }
+                    } else {
+                        (bytes.clone(), 0u32)
+                    };
+                    // Charge the 64 MiB retained budget strictly against retained
+                    // face bytes, never against discarded candidates or sibling
+                    // TTC faces.
+                    if self.local.platform_bytes.saturating_add(face_bytes.len()) > retained_budget
+                    {
+                        saw_budget_reject = true;
+                        continue;
+                    }
+                    best = Some(PlatformChoice {
+                        rank,
+                        path: path.clone(),
+                        source_index: face_idx,
+                        data: face_bytes,
+                        face_index: resolved_index,
+                        keys: face_registration_keys(&face),
+                    });
+                }
+            }
+            if let Some(choice) = best {
+                match self.install_platform_fallback_face_within(
+                    Arc::new(choice.data),
+                    choice.face_index,
+                    choice.keys,
+                    retained_budget,
+                ) {
+                    Ok(id) => {
+                        report.installed += 1;
+                        if !installed_ids.iter().any(|existing| existing == &id) {
+                            installed_ids.push(id);
+                        }
+                    }
+                    Err(_) => {
+                        report.dropped += 1;
+                        report.dropped_budget += 1;
+                    }
+                }
+            } else {
+                report.dropped += 1;
+                if saw_budget_reject {
+                    report.dropped_budget += 1;
+                } else if saw_too_large {
+                    report.dropped_too_large += 1;
+                } else {
+                    report.dropped_missing += 1;
+                }
+            }
+        }
+        report.retained_bytes = self.local.platform_bytes;
+        self.local.platform_install_dropped = report.dropped;
+        self.local.platform_install_dropped_budget = report.dropped_budget;
+        self.local.platform_install_dropped_too_large = report.dropped_too_large;
+        self.local.platform_install_dropped_missing = report.dropped_missing;
+        if report.installed > 0 {
             let mut ordered = Vec::with_capacity(self.local.platform_fallbacks.len());
-            for family in &families {
-                if let Some(id) = self.local_face_id(family).map(str::to_owned)
-                    && !ordered.iter().any(|existing| existing == &id)
-                {
+            for id in installed_ids {
+                if !ordered.iter().any(|existing| existing == &id) {
                     ordered.push(id);
                 }
             }
@@ -2742,7 +3101,7 @@ impl Fonts {
             self.local.platform_fallbacks = ordered;
             self.refresh_resources_stamp();
         }
-        installed
+        report
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn install_indexed_names(
@@ -2812,14 +3171,29 @@ impl Fonts {
                     continue;
                 }
                 let Ok(metadata) = std::fs::metadata(&path) else { continue };
-                if !metadata.is_file() || metadata.len() > MAX_HOST_FONT_BYTES as u64 {
+                let is_collection_ext = path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "ttc" | "otc"));
+                let source_limit = if is_collection_ext {
+                    MAX_COLLECTION_SOURCE_BYTES
+                } else {
+                    MAX_HOST_FONT_BYTES
+                };
+                if !metadata.is_file() || metadata.len() > source_limit as u64 {
                     continue;
                 }
                 let Ok(bytes) = std::fs::read(&path) else { continue };
-                if bytes.len() > MAX_HOST_FONT_BYTES || read_bytes + bytes.len() > READ_BUDGET {
+                if bytes.len() > source_limit {
                     continue;
                 }
-                read_bytes += bytes.len();
+                let is_ttc = bytes.starts_with(b"ttcf");
+                if !is_ttc && (bytes.len() > MAX_HOST_FONT_BYTES || read_bytes + bytes.len() > READ_BUDGET) {
+                    continue;
+                }
+                if !is_ttc {
+                    read_bytes += bytes.len();
+                }
                 let data = Arc::new(bytes);
                 files.insert(path.clone(), Arc::clone(&data));
                 data
@@ -2841,18 +3215,29 @@ impl Fonts {
                         rank,
                         path: path.clone(),
                         index,
-                        keys: face_name_keys(&face),
+                        keys: face_registration_keys(&face),
                     });
                 }
             }
         }
         let mut installed = 0usize;
         for (_, choice) in best {
-            let Some(data) = files.get(&choice.path).cloned() else { continue };
-            let installed_face = if platform_fallback {
-                self.install_platform_fallback_face(data, choice.index, choice.keys)
+            let Some(raw) = files.get(&choice.path).cloned() else { continue };
+            let (data, index) = if raw.starts_with(b"ttcf") {
+                match extract_ttc_face_sfnt_checked(&raw, choice.index) {
+                    Ok(extracted) => (Arc::new(extracted), 0u32),
+                    Err(TtcExtractError::Unsupported) if raw.len() <= MAX_HOST_FONT_BYTES => {
+                        (raw, choice.index)
+                    }
+                    Err(_) => continue,
+                }
             } else {
-                self.install_local_face(data, choice.index, choice.keys)
+                (raw, choice.index)
+            };
+            let installed_face = if platform_fallback {
+                self.install_platform_fallback_face(data, index, choice.keys)
+            } else {
+                self.install_local_face(data, index, choice.keys)
             };
             if installed_face.is_ok() {
                 installed += 1;
@@ -8447,6 +8832,240 @@ mod fig_text_flow_tests {
         let (wasm_rgba, wasm_png) = render_pair(&mut wasm);
         assert_eq!(wasm_rgba, native_rgba, "WASM platform payload RGBA differed from native");
         assert_eq!(wasm_png, native_png, "WASM platform payload PNG differed from native");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn build_two_face_ttc(face0: &[u8], face1: &[u8], face1_extra_table_bytes: usize) -> Vec<u8> {
+        let parse_tables = |sfnt: &[u8]| -> (u32, Vec<([u8; 4], Vec<u8>)>) {
+            let version = u32::from_be_bytes(sfnt[0..4].try_into().unwrap());
+            let count = u16::from_be_bytes(sfnt[4..6].try_into().unwrap()) as usize;
+            let mut tables = Vec::with_capacity(count);
+            for i in 0..count {
+                let rec = 12 + i * 16;
+                let tag: [u8; 4] = sfnt[rec..rec + 4].try_into().unwrap();
+                let off = u32::from_be_bytes(sfnt[rec + 8..rec + 12].try_into().unwrap()) as usize;
+                let len = u32::from_be_bytes(sfnt[rec + 12..rec + 16].try_into().unwrap()) as usize;
+                tables.push((tag, sfnt[off..off + len].to_vec()));
+            }
+            (version, tables)
+        };
+        let (v0, t0) = parse_tables(face0);
+        let (v1, mut t1) = parse_tables(face1);
+        if face1_extra_table_bytes > 0 {
+            t1.push((*b"XBIG", vec![0u8; face1_extra_table_bytes]));
+            t1.sort_by_key(|(tag, _)| *tag);
+        }
+        let header_size = 20usize; // TTC v1.0 with 2 face offsets
+        let dir0_off = header_size;
+        let dir0_len = 12 + t0.len() * 16;
+        let dir1_off = dir0_off + dir0_len;
+        let dir1_len = 12 + t1.len() * 16;
+        let mut out = vec![0u8; dir1_off + dir1_len];
+        out[..4].copy_from_slice(b"ttcf");
+        out[4..8].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        out[8..12].copy_from_slice(&2u32.to_be_bytes());
+        out[12..16].copy_from_slice(&(dir0_off as u32).to_be_bytes());
+        out[16..20].copy_from_slice(&(dir1_off as u32).to_be_bytes());
+
+        let write_face = |buf: &mut Vec<u8>, dir_off: usize, version: u32, tables: Vec<([u8; 4], Vec<u8>)>| {
+            let count = tables.len();
+            let selector = (usize::BITS - 1 - count.leading_zeros()) as u16;
+            let search_range = (1u16 << selector) * 16;
+            buf[dir_off..dir_off + 4].copy_from_slice(&version.to_be_bytes());
+            buf[dir_off + 4..dir_off + 6].copy_from_slice(&(count as u16).to_be_bytes());
+            buf[dir_off + 6..dir_off + 8].copy_from_slice(&search_range.to_be_bytes());
+            buf[dir_off + 8..dir_off + 10].copy_from_slice(&selector.to_be_bytes());
+            buf[dir_off + 10..dir_off + 12].copy_from_slice(&((count as u16) * 16 - search_range).to_be_bytes());
+            for (i, (tag, data)) in tables.into_iter().enumerate() {
+                while !buf.len().is_multiple_of(4) {
+                    buf.push(0);
+                }
+                let data_off = buf.len();
+                let data_len = data.len();
+                let sum = sfnt_checksum(&data);
+                buf.extend_from_slice(&data);
+                let rec = dir_off + 12 + i * 16;
+                buf[rec..rec + 4].copy_from_slice(&tag);
+                buf[rec + 4..rec + 8].copy_from_slice(&sum.to_be_bytes());
+                buf[rec + 8..rec + 12].copy_from_slice(&(data_off as u32).to_be_bytes());
+                buf[rec + 12..rec + 16].copy_from_slice(&(data_len as u32).to_be_bytes());
+            }
+        };
+        write_face(&mut out, dir0_off, v0, t0);
+        write_face(&mut out, dir1_off, v1, t1);
+        out
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn platform_fallbacks_respect_declared_priority_order_and_retained_budget_with_dropped_counts() {
+        let abeezee = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"
+        )).unwrap();
+        let barlow = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/barlow/Barlow-Regular.ttf"
+        )).unwrap();
+        let cousine = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/cousine/Cousine-Regular.ttf"
+        )).unwrap();
+
+        let dir = std::env::temp_dir().join(format!(
+            "futureox-platform-priority-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Alphabetically earliest file is unrelated junk; ABeeZee is alphabetically
+        // earlier than Barlow and Cousine, but declared LAST in priority order.
+        std::fs::write(dir.join("000-unrelated.ttf"), vec![0u8; 2 * 1024 * 1024]).unwrap();
+        std::fs::write(dir.join("aaa-abeezee.ttf"), &abeezee).unwrap();
+        std::fs::write(dir.join("mmm-barlow.ttf"), &barlow).unwrap();
+        std::fs::write(dir.join("zzz-cousine.ttf"), &cousine).unwrap();
+
+        let mut fonts = Fonts::new();
+        fonts.load(&abeezee).unwrap();
+        let spec = serde_json::json!({
+            "dirs": [dir],
+            "families": ["Cousine", "Barlow", "ABeeZee"]
+        }).to_string();
+        // Tight retained budget fits Cousine + Barlow, not ABeeZee, and is much
+        // smaller than the discarded 2 MiB unrelated file.
+        let tight_budget = cousine.len() + barlow.len() + 16;
+        let report = fonts.install_platform_fallbacks_report_json_within(&spec, tight_budget);
+        assert_eq!(report.requested, 3);
+        assert_eq!(report.installed, 2);
+        assert_eq!(report.dropped, 1);
+        assert_eq!(report.dropped_budget, 1);
+        assert_eq!(report.dropped_too_large, 0);
+        assert_eq!(report.dropped_missing, 0);
+        assert_eq!(report.retained_bytes, cousine.len() + barlow.len());
+        assert!(fonts.local_face_id("Cousine").is_some());
+        assert!(fonts.local_face_id("Barlow").is_some());
+        assert!(fonts.local_face_id("ABeeZee").is_none());
+        assert_eq!(
+            fonts.local.platform_fallbacks,
+            vec![
+                fonts.local_face_id("Cousine").unwrap().to_owned(),
+                fonts.local_face_id("Barlow").unwrap().to_owned(),
+            ]
+        );
+        let payload = fonts.host_platform_font_payload_json();
+        assert_eq!(payload.faces, 2);
+        assert_eq!(payload.install_dropped, 1);
+        assert_eq!(payload.dropped_budget, 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn platform_fallbacks_enforce_20mib_limit_per_extracted_ttc_face_not_whole_container() {
+        let abeezee = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"
+        )).unwrap();
+        let cousine = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/cousine/Cousine-Regular.ttf"
+        )).unwrap();
+        // Construct an unsigned > 20 MiB TTC where face 0 (ABeeZee) is small
+        // (< 100 KiB) and face 1 (Cousine) alone exceeds 20 MiB.
+        let ttc = build_two_face_ttc(&abeezee, &cousine, MAX_HOST_FONT_BYTES + 128 * 1024);
+        assert!(ttc.len() > MAX_HOST_FONT_BYTES);
+
+        let dir = std::env::temp_dir().join(format!(
+            "futureox-platform-ttc-per-face-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("msjh-synthetic.ttc"), &ttc).unwrap();
+
+        let mut fonts = Fonts::new();
+        fonts.load(&abeezee).unwrap();
+        let spec = serde_json::json!({
+            "dirs": [dir],
+            "families": ["ABeeZee", "Cousine"]
+        }).to_string();
+        let report = fonts.install_platform_fallbacks_report_json(&spec);
+        assert_eq!(report.requested, 2);
+        assert_eq!(report.installed, 1);
+        assert_eq!(report.dropped, 1);
+        assert_eq!(report.dropped_too_large, 1);
+        assert!(fonts.local_face_id("ABeeZee").is_some(), "small face inside >20 MiB TTC must be extracted and admitted");
+        assert!(fonts.local_face_id("Cousine").is_none(), "single extracted face >20 MiB must be rejected");
+        assert!(
+            report.retained_bytes <= abeezee.len() + 4096,
+            "retained budget must charge only the extracted face, not the whole TTC ({})",
+            report.retained_bytes
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn static_bold_face_never_hijacks_bare_family_key_when_regular_is_missing() {
+        let barlow_bold = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/barlow/Barlow-Bold.ttf"
+        )).unwrap();
+        let barlow_semibold = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/barlow/Barlow-SemiBold.ttf"
+        )).unwrap();
+        let roboto_var = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/roboto/Roboto-Variable.ttf"
+        )).unwrap();
+
+        let bold_face = ttf_parser::Face::parse(&barlow_bold, 0).unwrap();
+        assert!(is_static_bold_face(&bold_face));
+        assert_eq!(source_face_rank(&bold_face, &compact_font_name("Barlow")), None);
+        assert!(source_face_rank(&bold_face, &compact_font_name("Barlow Bold")).is_some());
+        assert!(source_face_rank(&bold_face, &compact_font_name("Barlow-Bold")).is_some());
+
+        let semibold_face = ttf_parser::Face::parse(&barlow_semibold, 0).unwrap();
+        assert!(is_static_bold_face(&semibold_face));
+        assert_eq!(source_face_rank(&semibold_face, &compact_font_name("Barlow")), None);
+
+        let var_face = ttf_parser::Face::parse(&roboto_var, 0).unwrap();
+        assert!(!is_static_bold_face(&var_face));
+        assert!(source_face_rank(&var_face, &compact_font_name("Roboto")).is_some());
+
+        let dir = std::env::temp_dir().join(format!(
+            "futureox-platform-bold-no-hijack-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Barlow-Bold.ttf"), &barlow_bold).unwrap();
+        std::fs::write(dir.join("Barlow-SemiBold.ttf"), &barlow_semibold).unwrap();
+        std::fs::write(dir.join("Roboto-Variable.ttf"), &roboto_var).unwrap();
+
+        let mut fonts = Fonts::new();
+        fonts.load(&barlow_bold).unwrap();
+        let spec = serde_json::json!({
+            "dirs": [dir],
+            "families": ["Barlow", "Roboto"]
+        }).to_string();
+        let report = fonts.install_platform_fallbacks_report_json(&spec);
+        assert_eq!(report.requested, 2);
+        assert_eq!(report.installed, 1);
+        assert_eq!(report.dropped, 1);
+        assert_eq!(report.dropped_missing, 1);
+        assert!(fonts.local_face_id("Barlow").is_none(), "Bold must not hijack bare family key");
+        assert!(fonts.local_face_id("Roboto").is_some(), "Variable font remains eligible for bare family key");
+
+        // Explicit local install of Bold must register Bold keys without claiming bare family key.
+        fonts
+            .install_local_font("Barlow", Some("Barlow-Bold"), &barlow_bold, 0)
+            .unwrap();
+        assert!(fonts.local_face_id("Barlow-Bold").is_some());
+        assert!(fonts.local_face_id("Barlow Bold").is_some());
+        assert!(fonts.local_face_id("Barlow").is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -29,6 +29,7 @@ import { interactionDocumentSource, poseOrigin } from './interaction-document-so
 import { isZoomSourceHaloAdmission } from './zoom-source-preview'
 import { sourceRenderSnapshot, type SourceRenderSnapshot } from './source-render-snapshot'
 import { createDesktopHostFontSource, resolveHostFontPayload } from './host-font-resolver'
+import { CpuTileWorkerPool, selectCpuTileWorkerCount } from './cpu-tile-worker-pool'
 
 function figmaExportPngProfile(
   document: DesignDocument,
@@ -625,6 +626,9 @@ export class KernelClient {
   private worker?: Worker
   private retiredWorkers = new RetiredWorkerQuiesce()
   private preparationWorker?: Worker
+  /** Lazily initialized ONLY when multi-tile CPU rendering runs on multi-core hosts.
+   * Default WebGPU/WebGL2 sessions never instantiate pool workers. */
+  private cpuTilePool?: CpuTileWorkerPool
   private closeNativePreparation?: () => void
   private serializeNative?: (value: unknown) => Promise<string>
   private nativeSubmission: Promise<void> = Promise.resolve()
@@ -902,6 +906,8 @@ export class KernelClient {
     }
     this.preparationWorker?.terminate()
     this.preparationWorker = undefined
+    this.cpuTilePool?.reset(error)
+    this.cpuTilePool = undefined
     this.closeNativePreparation?.()
     this.closeNativePreparation = undefined
     this.serializeNative = undefined
@@ -1054,6 +1060,51 @@ export class KernelClient {
     const cancelled = () => signal?.aborted || ((!!options.tileViewport || options.livePreview === true) && this.previewEpochs[channel] !== previewEpoch) ||
       (channel === 'canvas' && !!options.tileViewport && this.tileFillEpoch !== tileEpoch) ||
       (channel === 'interaction' && this.interactionScope !== interactionScope)
+    // Bounded multi-worker CPU tile dispatch: activates strictly for multi-tile
+    // CPU batches (never on GPU paths, PNG exports, readbacks, or single tiles).
+    const cpuPoolWorkers =
+      backend === 'cpu' &&
+      !png &&
+      !readback &&
+      !options.exportFormat &&
+      !options.exportRegion &&
+      !options.pixelPreview &&
+      !options.interactionChannel &&
+      Array.isArray(options.tileViewport) &&
+      options.tileViewport.length > 1 &&
+      typeof Worker !== 'undefined'
+        ? selectCpuTileWorkerCount({
+            hardwareConcurrency: typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : 1,
+            hostCap: desktopHost?.renderPolicy?.cpuTileWorkers,
+            enabled: import.meta.env.VITE_DESIGN_CPU_TILE_POOL !== '0',
+          })
+        : 1
+    if (cpuPoolWorkers > 1 && Array.isArray(options.tileViewport)) {
+      if (!this.cpuTilePool) {
+        this.cpuTilePool = new CpuTileWorkerPool({
+          maxWorkers: cpuPoolWorkers,
+          executionPolicy: renderExecutionPolicy,
+          documentMemoryBytes: documentCapacity().memoryBytes,
+        })
+      }
+      const rasterProfile =
+        options.rasterProfile ||
+        figmaExportPngProfile(document, options, false) ||
+        document.rasterProfile ||
+        (document.colorManagement ? 'figma' : 'analytic')
+      const hostFonts = this.hostFonts
+      const serializer = this.serializeNative
+      return this.cpuTilePool.renderTiles({
+        document,
+        serializeDocument: (doc) => serializeDocumentForWorker(doc, serializer),
+        resolveLocalFonts: hostFonts ? (serialized, doc) => resolveHostFontPayload(serialized, hostFonts, doc) : undefined,
+        options: { ...options, rasterProfile },
+        tiles: options.tileViewport,
+        progress,
+        signal,
+        cancelled,
+      })
+    }
     // A GPU-capable request may initialize a worker-held device; wait for a
     // page GPU slot first. CPU-only requests never queue, and the
     // immediately-granted path stays synchronous so message order (and thus
@@ -1313,6 +1364,7 @@ export class KernelClient {
   }
   cancelTileFill(abandonedDensity?: number, liveDensity?: number, reversing?: boolean) {
     this.tileFillEpoch++
+    this.cpuTilePool?.cancelGeneration('tile-fill')
     // Let the running tile publish; stop the obsolete batch before its next
     // tile. Unlike content cancellation, useful same-document pixels survive.
     this.worker?.postMessage({ command: 'cancel-tile-fill', executionPolicy: renderExecutionPolicy,
@@ -1322,6 +1374,7 @@ export class KernelClient {
   }
   cancelPreview(channel: 'canvas' | 'interaction' = 'canvas') {
     this.previewEpochs[channel]++
+    if (channel === 'canvas') this.cpuTilePool?.cancelGeneration('preview')
     // The worker can already have messages in flight. Fence delivery locally at
     // the API cancellation point as well as sending the worker control message.
     for (const [id, pending] of this.pending) {
@@ -1400,11 +1453,14 @@ export class KernelClient {
     this.documentSnapshot = undefined
     this.interactionSnapshot = undefined
     this.authoredPreparation.invalidate()
+    this.cpuTilePool?.releaseRetainedDocument()
     this.worker?.postMessage({ command: 'release-retained-document' })
   }
   dispose() {
     if (this.disposed) return
     this.disposed = true
+    this.cpuTilePool?.dispose()
+    this.cpuTilePool = undefined
     this.stopFrameObservers?.()
     this.gridMeasurements.flush();this.gridMeasurements.close()
     activeClients.delete(this)

@@ -115,12 +115,28 @@ impl Preparation {
         }
     }
     /// Install host-owned platform fallback faces in every preparation lane.
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     pub fn install_platform_fallbacks_json(&mut self, spec: &str) -> usize {
         self.lanes
             .iter_mut()
             .map(|lane| lane.engine.fonts.install_platform_fallbacks_json(spec))
             .sum()
+    }
+    /// Install host-owned platform fallback faces in every preparation lane and
+    /// return the content-free install diagnostics report for the canvas lane.
+    #[cfg(any(windows, test))]
+    pub fn install_platform_fallbacks_report_json(
+        &mut self,
+        spec: &str,
+    ) -> crate::font::PlatformFallbackInstallReport {
+        let mut first = crate::font::PlatformFallbackInstallReport::default();
+        for (idx, lane) in self.lanes.iter_mut().enumerate() {
+            let report = lane.engine.fonts.install_platform_fallbacks_report_json(spec);
+            if idx == 0 {
+                first = report;
+            }
+        }
+        first
     }
     fn mint(&mut self, index: usize, previous: Option<StateReceipt>, new_document: bool) -> StateReceipt {
         self.sequence = self.sequence.checked_add(1).expect("preparation receipt exhausted");
@@ -296,6 +312,10 @@ impl Preparation {
                     "faces": payload.faces,
                     "dropped": payload.dropped,
                     "bytes": payload.bytes,
+                    "installDropped": payload.install_dropped,
+                    "droppedBudget": payload.dropped_budget,
+                    "droppedTooLarge": payload.dropped_too_large,
+                    "droppedMissing": payload.dropped_missing,
                 }));
             }
             "warm_resources" => (),
