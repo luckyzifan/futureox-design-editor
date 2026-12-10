@@ -1678,11 +1678,9 @@ for (const platform of ['darwin', 'win32', 'linux']) {
       }
       assert.deepEqual(await state.invoke('set-interface-mode', 'sketch'), { status: 'ok' })
       const sketchFile = state.menu.find(item => item.label === 'File').submenu
-      if (platform === 'darwin') {
-        assert.equal(sketchFile.find(item => item.label === 'Close Document').accelerator, 'CmdOrCtrl+W')
-        assert.equal(sketchFile.find(item => item.label === 'Open Workspace Document…').accelerator, 'Command+O')
-        assert.equal(sketchFile.find(item => item.label === 'Open…').accelerator, 'Shift+Command+O')
-      } else assert.equal(sketchFile.find(item => item.role === 'close').role, 'close')
+      assert.equal(sketchFile.find(item => item.label === 'Close Document').accelerator, 'CmdOrCtrl+W')
+      assert.equal(sketchFile.find(item => item.label === 'Open Workspace Document…').accelerator, platform === 'darwin' ? 'Command+O' : 'CmdOrCtrl+O')
+      assert.equal(sketchFile.find(item => item.label === 'Open…').accelerator, platform === 'darwin' ? 'Shift+Command+O' : 'CmdOrCtrl+Shift+O')
       const manualSave = sketchFile.find(item => item.label === 'Save')
       assert.equal(manualSave.accelerator, 'CmdOrCtrl+S')
       const duplicateDocument = sketchFile.find(item => item.label === 'Duplicate document')
@@ -1693,24 +1691,22 @@ for (const platform of ['darwin', 'win32', 'linux']) {
       assert.deepEqual(state.sent, ['save', 'duplicate-document', 'saveAs'].map(command => ['design-desktop:command', command]))
       const sketchArrange = state.menu.find(item => item.label === 'Arrange')?.submenu ?? []
       const alignment = [
-        ['Align', 'Left', 'Control+Command+Left', 'align-left'],
-        ['Align', 'Horizontally', 'Control+Command+H', 'align-horizontal-center'],
-        ['Align', 'Right', 'Control+Command+Right', 'align-right'],
-        ['Align', 'Top', 'Control+Command+Up', 'align-top'],
-        ['Align', 'Vertically', 'Control+Command+V', 'align-vertical-center'],
-        ['Align', 'Bottom', 'Control+Command+Down', 'align-bottom'],
+        ['Align', 'Left', platform === 'darwin' ? 'Control+Command+Left' : 'Alt+A', 'align-left'],
+        ['Align', 'Horizontally', platform === 'darwin' ? 'Control+Command+H' : 'Alt+H', 'align-horizontal-center'],
+        ['Align', 'Right', platform === 'darwin' ? 'Control+Command+Right' : 'Alt+D', 'align-right'],
+        ['Align', 'Top', platform === 'darwin' ? 'Control+Command+Up' : 'Alt+W', 'align-top'],
+        ['Align', 'Vertically', platform === 'darwin' ? 'Control+Command+V' : 'Alt+V', 'align-vertical-center'],
+        ['Align', 'Bottom', platform === 'darwin' ? 'Control+Command+Down' : 'Alt+S', 'align-bottom'],
         ['Distribute', 'Horizontally', undefined, 'distribute-horizontal'],
         ['Distribute', 'Vertically', undefined, 'distribute-vertical'],
       ]
       state.sent = []
       for (const [group, label, accelerator, command] of alignment) {
         const item = sketchArrange.find(item => item.label === group)?.submenu.find(item => item.label === label)
-        if (platform === 'darwin') {
-          assert.ok(item)
-          assert.equal(item.accelerator, accelerator)
-          item.click()
-          assert.deepEqual(state.sent.pop(), ['design-desktop:command', command])
-        } else assert.equal(item, undefined)
+        assert.ok(item)
+        assert.equal(item.accelerator, accelerator)
+        item.click()
+        assert.deepEqual(state.sent.pop(), ['design-desktop:command', command])
       }
       const sketchMenu = state.menu
       assert.equal((await state.invoke('set-interface-mode', 'other')).status, 'error')

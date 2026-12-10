@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ChevronLeft, Play, RotateCcw } from 'lucide-react'
+import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import type { Editor } from './engine'
 import { commitPendingEdits } from './pending-edits'
 import { sketchFlowOverlay, setSketchFlowOverlay, sketchOverlay } from './sketch-overlay'
@@ -35,7 +36,7 @@ export function SketchPrototypePopup({ editor, armed, english, preview, close }:
             })
           }}><RotateCcw size={15} /></button>}
       <button type="button" aria-label={english ? 'Preview Prototype' : '预览交互原型'} disabled={!preview}
-        title="⌘P" onClick={preview}><Play size={14}/></button>
+        title={formatShortcutCombo('Mod+P', shortcutPlatform())} onClick={preview}><Play size={14}/></button>
       <button type="button" aria-label={english ? 'Close Prototyping' : '关闭原型设计'} onClick={close}>×</button>
     </header>
     {visible ? <SketchOverlayOptions editor={editor} frame={frame} source={source} english={english} />

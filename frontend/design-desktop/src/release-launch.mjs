@@ -1,17 +1,25 @@
-// Host launch policy for a packaged acceptance profile and for opening .fd
-// paths that Linux/Windows put on argv. The renderer never chooses these paths.
+// Host launch policy for a packaged acceptance profile and for opening
+// supported design paths (.fd, .fig, .sketch) that Linux/Windows put on argv.
+// The renderer never chooses these paths.
 import path from 'node:path'
 import { lstatSync, realpathSync } from 'node:fs'
 
 const PROFILE_FLAG = '--desktop-acceptance-profile='
+export const LAUNCH_FILE_EXTENSIONS = Object.freeze(new Set(['.fd', '.fig', '.sketch']))
+
+export function isSupportedLaunchFilePath(value, platform = process.platform) {
+  if (typeof value !== 'string' || value.startsWith('-')) return false
+  if (value.length > 32 * 1024 || value.includes('\0')) return false
+  const pathApi = platform === 'win32' ? path.win32 : path.posix
+  if (!pathApi.isAbsolute(value)) return false
+  return LAUNCH_FILE_EXTENSIONS.has(pathApi.extname(value).toLowerCase())
+}
 
 export function launchFilesFromArgv(argv, platform) {
   if (platform === 'darwin' || !Array.isArray(argv)) return []
   const files = []
   for (const value of argv) {
-    if (typeof value !== 'string' || value.startsWith('-')) continue
-    if (value.length > 32 * 1024 || value.includes('\0')) continue
-    if (!path.isAbsolute(value) || path.extname(value).toLowerCase() !== '.fd') continue
+    if (!isSupportedLaunchFilePath(value, platform)) continue
     files.push(value)
   }
   return files

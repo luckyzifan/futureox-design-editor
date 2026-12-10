@@ -768,7 +768,10 @@ export class DesktopSession {
     return id ? this.openWorkspace(id) : true
   }
 
-  async start(onPendingOpened?: () => void, { deferLatest = false } = {}) {
+  async start(
+    onPendingOpened?: () => void,
+    { deferLatest = false, onPendingDelegated }: { deferLatest?: boolean; onPendingDelegated?: (payload: Exclude<DesktopOpenDialogResult, { kind: 'fd' }>) => Promise<boolean | void> | boolean | void } = {},
+  ) {
     this.publish()
     const result = await this.run('recover', async () => {
       if(this.bridge.live){
@@ -801,7 +804,7 @@ export class DesktopSession {
       return true
     })
     this.started = true
-    if (this.bridge.openPendingDocument && await this.openPending()) onPendingOpened?.()
+    if (this.bridge.openPendingDocument && await this.openPending(onPendingDelegated)) onPendingOpened?.()
     if (this.editor.state.version !== 0 && this.dirty) await this.updateRecovery()
     return result
   }
@@ -970,17 +973,29 @@ export class DesktopSession {
     const open = this.bridge.openPickedFile
     return open ? this.openFile(() => open(file), true) : Promise.resolve(false)
   }
-  openPending() {
-    if (!this.bridge.openPendingDocument) return Promise.resolve(false)
+  async openPending(
+    onDelegated?: (payload: Exclude<DesktopOpenDialogResult, { kind: 'fd' }>) => Promise<boolean | void> | boolean | void,
+  ): Promise<boolean> {
+    if (!this.bridge.openPendingDocument) return false
     let remaining = 0
-    return this.openFile(async () => {
+    let delegated: Exclude<DesktopOpenDialogResult, { kind: 'fd' }> | undefined
+    const opened = await this.openFile(async () => {
       const result = await this.bridge.openPendingDocument!()
-      if (result.status === 'ok') remaining = result.pendingCount || 0
-      return result
-    }).then(opened => {
-      if (opened && remaining > 0 && !this.disposed) void this.openPending()
-      return opened
+      if (result.status !== 'ok') return result
+      remaining = result.pendingCount || 0
+      if ('kind' in result && (result.kind === 'import' || result.kind === 'image' || result.kind === 'large')) {
+        delegated = result
+        return { status: 'cancelled' }
+      }
+      return result as DesktopResult<DesktopFile>
     })
+    let handled = opened
+    if (delegated && onDelegated && !this.disposed) {
+      const delegatedResult = await onDelegated(delegated)
+      handled = delegatedResult !== false
+    }
+    if (handled && remaining > 0 && !this.disposed) void this.openPending(onDelegated)
+    return handled
   }
 
   openCatalogFile(request: { directoryHandle: string; fileId: string }) {

@@ -1,5 +1,6 @@
 import { Orbit, Scan, LayoutGrid, List, Paintbrush, Plus, Search, SquarePen, Type } from 'lucide-react'
 import { useContext, useId, useMemo, useState, useSyncExternalStore, type RefObject } from 'react'
+import { formatAriaKeyShortcuts, formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { placeSketchTemplate } from './sketch-templates'
 import { sketchComponentEntries } from './sketch-variants'
 import { validColor } from './color'
@@ -271,10 +272,12 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   return <section className="sketch-components-view" aria-label={tr('资源视图')} data-view-mode={viewMode}>
     <div className="sketch-components-bar">
       <div className="layer-tabs" role="tablist" aria-label={tr('资源视图')}>
-        {sketchComponentCategories.map(([key, label, CategoryIcon], index) =>
-          <button key={key} type="button" role="tab" id={`${id}-${key}`} aria-controls={`${id}-panel`}
+        {sketchComponentCategories.map(([key, label, CategoryIcon], index) => {
+          const platform = shortcutPlatform()
+          const combo = `Mod+${index + 1}`
+          return <button key={key} type="button" role="tab" id={`${id}-${key}`} aria-controls={`${id}-panel`}
             aria-selected={category === key} aria-pressed={category === key} tabIndex={category === key ? 0 : -1}
-            title={tr(label)+' · ⌘'+(index+1)} aria-keyshortcuts={`Meta+${index + 1}`} onClick={() => onCategory(key)} onKeyDown={event => {
+            title={`${tr(label)} · ${formatShortcutCombo(combo, platform)}`} aria-keyshortcuts={formatAriaKeyShortcuts(combo, platform)} onClick={() => onCategory(key)} onKeyDown={event => {
               if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
               const count = sketchComponentCategories.length
               const next = event.key === 'Home' ? 0 : event.key === 'End' ? count - 1 :
@@ -284,7 +287,8 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
               const target = sketchComponentCategories[next][0]
               onCategory(target)
               event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus()
-            }}><CategoryIcon size={19} aria-hidden="true" /><span>{label === '图层样式' && locale === 'en' ? 'Layer styles' : tr(label)}</span></button>)}
+            }}><CategoryIcon size={19} aria-hidden="true" /><span>{label === '图层样式' && locale === 'en' ? 'Layer styles' : tr(label)}</span></button>
+        })}
       </div>
       <div className="sketch-components-controls">
         {category === 'color' && activeEditor && (

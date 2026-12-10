@@ -22,7 +22,9 @@ export function resolveLinuxMimeDataHome(env = process.env, homeDir = os.homedir
 }
 
 export function pendingNativeFileMenuLabel(platform = process.platform) {
-  return platform === 'darwin' ? 'Open Pending Finder File' : 'Open Pending External File'
+  if (platform === 'darwin') return 'Open Pending Finder File'
+  if (platform === 'win32') return 'Open Pending Explorer File'
+  return 'Open Pending File Manager File'
 }
 
 function defaultRunUpdateMimeDatabase(mimeDir) {

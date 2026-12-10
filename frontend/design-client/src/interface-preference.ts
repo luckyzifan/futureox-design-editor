@@ -79,7 +79,7 @@ function readInspectorWidths(value: Record<string, unknown>): InspectorWidths {
   return Object.freeze({ figma: legacy, sketch: legacy })
 }
 export function createInterfacePreference(storage: () => Pick<Storage, 'getItem' | 'setItem'> | undefined) {
-  let snapshot = DEFAULT_INTERFACE_PREFERENCES, initialized = false, persisted = true
+  let snapshot = DEFAULT_INTERFACE_PREFERENCES, initialized = false, persisted = true, savedLocale = false
   const listeners = new Set<() => void>()
   const sanitize = (input: unknown): InterfacePreferences => {
     const value = input && typeof input === 'object' ? input as Record<string, unknown> : {}
@@ -109,7 +109,19 @@ export function createInterfacePreference(storage: () => Pick<Storage, 'getItem'
       figmaPropertyLabels: value.figmaPropertyLabels === true,
     })
   }
-  const read = () => { initialized = true; try { const target = storage(); snapshot = sanitize(JSON.parse(target?.getItem(INTERFACE_PREFERENCE_KEY) || '{}')); persisted = !!target } catch { persisted = false } }
+  const read = () => {
+    initialized = true
+    try {
+      const target = storage()
+      const raw = JSON.parse(target?.getItem(INTERFACE_PREFERENCE_KEY) || '{}')
+      savedLocale = !!raw && typeof raw === 'object' && (raw.locale === 'en' || raw.locale === 'zh-CN')
+      snapshot = sanitize(raw)
+      persisted = !!target
+    } catch {
+      savedLocale = false
+      persisted = false
+    }
+  }
   const getSnapshot = () => { if (!initialized) read(); return snapshot }
   const external = (event: StorageEvent) => {
     // A sessionStorage event must not replace an unsaved local preference.
@@ -118,6 +130,7 @@ export function createInterfacePreference(storage: () => Pick<Storage, 'getItem'
   return {
     getSnapshot,
     getPersistenceSnapshot: () => { getSnapshot(); return persisted },
+    hasSavedLocale: () => { getSnapshot(); return savedLocale },
     set(patch: Partial<InterfacePreferences>) {
       const current = getSnapshot()
       const nextMode: UiMode = patch.uiMode === 'sketch' ? 'sketch' : patch.uiMode === 'figma' ? 'figma' : current.uiMode
@@ -139,6 +152,7 @@ export function createInterfacePreference(storage: () => Pick<Storage, 'getItem'
         leftOpen: patch.leftOpen ?? visibility[nextMode].leftOpen,
         rightOpen: patch.rightOpen ?? visibility[nextMode].rightOpen,
       } }
+      if (patch.locale === 'en' || patch.locale === 'zh-CN') savedLocale = true
       snapshot = sanitize({ ...current, ...patch, uiMode: nextMode, leftWidths, inspectorWidths, panelVisibility })
       try { const target = storage(); target?.setItem(INTERFACE_PREFERENCE_KEY, JSON.stringify(snapshot)); persisted = !!target } catch { persisted = false }
       listeners.forEach(listener => listener()); return persisted

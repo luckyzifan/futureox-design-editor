@@ -63,13 +63,19 @@ test('ensureLinuxFdMimeRegistered installs futureox-design.xml under XDG_DATA_HO
   }
 })
 
-test('File menu hides pending item when queue is empty and uses platform-neutral label outside macOS (#1976)', async () => {
+test('File menu hides pending item when queue is empty and uses platform-appropriate label outside macOS (#1976, #2250)', async () => {
   assert.equal(pendingNativeFileMenuLabel('darwin'), 'Open Pending Finder File')
-  assert.equal(pendingNativeFileMenuLabel('linux'), 'Open Pending External File')
-  assert.equal(pendingNativeFileMenuLabel('win32'), 'Open Pending External File')
+  assert.equal(pendingNativeFileMenuLabel('linux'), 'Open Pending File Manager File')
+  assert.equal(pendingNativeFileMenuLabel('win32'), 'Open Pending Explorer File')
+  assert.equal(pendingNativeFileMenuLabel('linux').includes('Finder'), false)
+  assert.equal(pendingNativeFileMenuLabel('win32').includes('Finder'), false)
 
-  const localizedZh = localizeNativeMenu([{ label: 'Open Pending External File' }], 'zh-CN')
-  assert.equal(localizedZh[0].label, '打开等待中的外部文件')
+  const localizedWinZh = localizeNativeMenu([{ label: 'Open Pending Explorer File' }], 'zh-CN')
+  assert.equal(localizedWinZh[0].label, '打开等待中的文件资源管理器文件')
+  const localizedLinuxZh = localizeNativeMenu([{ label: 'Open Pending File Manager File' }], 'zh-CN')
+  assert.equal(localizedLinuxZh[0].label, '打开等待中的文件管理器文件')
+  const localizedMacZh = localizeNativeMenu([{ label: 'Open Pending Finder File' }], 'zh-CN')
+  assert.equal(localizedMacZh[0].label, '打开等待中的访达文件')
 
   const mainSource = await readFile(mainMjsPath, 'utf8')
   assert.match(mainSource, /pendingFiles\.length > 0 \? \[\{ label: pendingNativeFileMenuLabel\(process\.platform\)/)
