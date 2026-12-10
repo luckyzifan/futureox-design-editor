@@ -96,6 +96,7 @@ import {
   hasStrokeMarkers,
   hasLayerExports,
   validateStructure,
+  validateMovedStructure,
   identity,
   defaultLayout,
   defaultSizing,
@@ -1642,7 +1643,13 @@ export class Editor {
         if (candidate.schemaVersion < 22 && hasSchema22Features(featureDocOf())) candidate.schemaVersion = 22
         if (candidate.schemaVersion < 8 && (hasStrokeMarkers(featureDocOf()) || hasLayerExports(featureDocOf()))) candidate.schemaVersion = Math.max(8,candidate.schemaVersion) as 8 | 9 | 10
         const visible=move?this.movePreviewDocument(candidate, move):candidate
-        if (visible !== candidate) validateStructure(visible)
+        if (visible !== candidate) {
+          // A draft this sample relocated is checked through the lists it changed.
+          // Anything else, such as a retained placement, keeps the whole-document check.
+          const fresh=this.freshMovePreview
+          if(fresh?.document===visible&&fresh.base===candidate)validateMovedStructure(candidate,visible,fresh.moving,fresh.target,fresh.parents)
+          else validateStructure(visible)
+        }
         return visible
       })
       const layoutStarted = performance.now()
@@ -3542,7 +3549,11 @@ export class Editor {
       }
     })
   }
+  /** The draft the last movePreviewDocument relocated from `base`, with the
+   *   ids it moved and between which lists. Cleared unless it produced one. */
+  private freshMovePreview: { base: DesignDocument; document: DesignDocument; moving: string[]; target: string; parents: ReadonlyMap<string, string> } | undefined
   private movePreviewDocument(source: DesignDocument, move: CanvasMoveIntent): DesignDocument {
+    this.freshMovePreview = undefined
     const tx=this.transaction
     if(!tx || move.preserveParent)return source
     const plan=this.movePlacement(source, move)
@@ -3567,6 +3578,7 @@ export class Editor {
     })
     // The next pointer sample starts again from previewBase. Only this visible
     // draft is reparented, keeping matrices independent of pointer event count.
+    this.freshMovePreview = { base: source, document: next, moving, target, parents }
     return next
   }
   finishCanvasMove(point: Point, force = false, absolute = false, preserveParent = false, allowOversize = false) {
