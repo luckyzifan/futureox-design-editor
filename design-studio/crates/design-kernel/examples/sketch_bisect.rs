@@ -91,7 +91,7 @@ fn main() {
         doc_with(node, &id)
     };
     let bytes = interop::export_sketch(&doc).expect("export");
-    let path = format!("/tmp/fxdk-{id}.sketch");
+    let path = std::env::temp_dir().join(format!("fxdk-{id}.sketch"));
     std::fs::write(&path, &bytes).unwrap();
-    println!("wrote {path}");
+    println!("wrote {}", path.display());
 }

@@ -99,6 +99,20 @@ test('desktop display defaults off, is desktop-only and cannot change inside a w
   for (const value of [undefined, '1', 1, null, {}])
     assert.equal(pinRenderPolicy(undefined, { ...on, desktopDisplay: value }).desktopDisplay, false)
 })
+test('display dither is a host-only bit that survives pinning and cannot flip in a worker', () => {
+  assert.equal(hostRenderPolicy(true, false).displayDither, undefined)
+  assert.equal(hostRenderPolicy(true, false, false, false, false, true, undefined, true).displayDither, true)
+  // Never inferred for a non-desktop host, and never for a non-boolean value.
+  assert.equal(hostRenderPolicy(false, false, false, false, false, true, undefined, true).displayDither, undefined)
+  for (const value of [undefined, '1', 1, null, {}] as const)
+    assert.equal(hostRenderPolicy(true, false, false, false, false, true, undefined, value as unknown as boolean).displayDither, undefined)
+  const on = createRenderPolicy(false, false, false, false, true, true, undefined, true)
+  const pinned = pinRenderPolicy(undefined, structuredClone(on))
+  assert.equal(pinned.displayDither, true)
+  assert.equal(pinRenderPolicy(pinned, structuredClone(on)), pinned)
+  assert.equal(pinRenderPolicy(undefined, structuredClone(createRenderPolicy(false))).displayDither, undefined)
+  assert.throws(() => pinRenderPolicy(pinned, structuredClone(createRenderPolicy(false))), /cannot change/)
+})
 test('HQ resolve and pixel-preview never consume an unconverted interaction window',()=>{
   assert.equal(allowsInteractionWindow(true,{}),true)
   assert.equal(allowsInteractionWindow(false,{}),false)

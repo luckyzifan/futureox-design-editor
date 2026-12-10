@@ -63,7 +63,7 @@ A **Rust kernel** owns the document, geometry, layout, history, and file meaning
 | Area | What is in the tree today | Read next |
 | --- | --- | --- |
 | **Vector and interface design** | Shapes, pen and path editing, layers, text, fills, strokes, and masks | Capability review (Chinese) |
-| **Layout and reuse** | Auto layout, components and instances, variants, local variables, and styles | [Feature index](docs/README.md#5-编辑功能) |
+| **Layout and reuse** | Auto layout, components and instances, variants, local variables, and styles | [Feature index](docs/README.md) |
 | **Local workspace** | Rust and SQLite on disk, save, and recovery | [Desktop development](frontend/design-desktop/README.md) |
 | **Design files** | Native `.fd` documents. Import entry points for FIG, Sketch, SVG, and PDF, plus the export paths those notes actually describe | File contract |
 | **Automation** | A local MCP adapter for query, edit, and export through the shared transaction | [MCP guide](frontend/design-mcp/README.md) |

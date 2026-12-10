@@ -1,4 +1,5 @@
-import { getQuickJS, shouldInterruptAfterDeadline, type QuickJSContext, type QuickJSHandle, type QuickJSRuntime } from 'quickjs-emscripten'
+import { newQuickJSWASMModuleFromVariant, shouldInterruptAfterDeadline, type QuickJSContext, type QuickJSHandle, type QuickJSRuntime, type QuickJSWASMModule } from 'quickjs-emscripten-core'
+import RELEASE_SYNC from '@jitl/quickjs-wasmfile-release-sync'
 import { AutomationError } from '../../automation/types'
 import type { PluginStorage, PluginStorageRequest } from './client-storage'
 import { PluginApiError, PluginClosed } from './errors'
@@ -13,10 +14,10 @@ import type { PluginDocumentChanges } from './document-changes'
 import type { PluginEditorEvent } from './ui-document'
 
 const CLOSED_PREFIX = '__futureox_plugin_closed__:'
-let quickJsModule: ReturnType<typeof getQuickJS> | null = null
+let quickJsModule: Promise<QuickJSWASMModule> | null = null
 
 async function quickJs() {
-  quickJsModule ??= getQuickJS()
+  quickJsModule ??= newQuickJSWASMModuleFromVariant(RELEASE_SYNC)
   return quickJsModule
 }
 

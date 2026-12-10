@@ -122,6 +122,24 @@ export function hitPrototypeLink(links: readonly PrototypeLink[], point: Point, 
   return null
 }
 
+/** Screen-size arrow at `tip`, pointing away from `toward` (the incoming tangent). */
+export function prototypeArrowPoints(tip: Point, toward: Point, zoom: number): [Point, Point, Point] {
+  const dx = tip.x - toward.x
+  const dy = tip.y - toward.y
+  const len = Math.hypot(dx, dy) || 1
+  const ux = dx / len
+  const uy = dy / len
+  const size = 11 / Math.max(zoom, 0.02)
+  const wing = size * 0.62
+  const baseX = tip.x - ux * size
+  const baseY = tip.y - uy * size
+  return [
+    tip,
+    { x: baseX - uy * wing, y: baseY + ux * wing },
+    { x: baseX + uy * wing, y: baseY - ux * wing },
+  ]
+}
+
 export function hitPrototypeHead(link: PrototypeLink, point: Point, zoom: number): boolean {
   return Math.hypot(link.to.x - point.x, link.to.y - point.y) <= 12 / Math.max(zoom, 0.02)
 }

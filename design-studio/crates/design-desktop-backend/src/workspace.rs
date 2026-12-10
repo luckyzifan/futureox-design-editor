@@ -248,6 +248,18 @@ fn migration_step(error: sqlx::Error) -> BackendError {
 fn invalid(message: &str) -> BackendError {
     BackendError::new("INVALID_REQUEST", message)
 }
+fn is_read_only_fs_error(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        // EROFS; Windows raw code 30 is ERROR_BAD_UNIT, not a read-only filesystem.
+        error.raw_os_error() == Some(30)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = error;
+        false
+    }
+}
 fn corrupt(message: &str) -> BackendError {
     BackendError::new("WORKSPACE_CORRUPT", message)
 }
@@ -480,7 +492,7 @@ pub(crate) fn prepare_database_file(path: &Path) -> Result<()> {
         if matches!(
             error.kind(),
             std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
-        ) || error.raw_os_error() == Some(30)
+        ) || is_read_only_fs_error(&error)
         {
             BackendError::new(
                 "WORKSPACE_WRITE_FAILED",

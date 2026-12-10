@@ -19,6 +19,7 @@ use std::time::Instant;
 const VIEW_W: u32 = 2048;
 const VIEW_H: u32 = 1536;
 
+#[cfg(target_os = "linux")]
 fn rss_kib() -> u64 {
     std::fs::read_to_string("/proc/self/status")
         .ok()
@@ -33,6 +34,12 @@ fn rss_kib() -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(not(target_os = "linux"))]
+fn rss_kib() -> u64 {
+    0
+}
+
+#[cfg(target_os = "linux")]
 fn hwm_kib() -> u64 {
     std::fs::read_to_string("/proc/self/status")
         .ok()
@@ -45,6 +52,11 @@ fn hwm_kib() -> u64 {
                 .flatten()
         })
         .unwrap_or(0)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn hwm_kib() -> u64 {
+    0
 }
 
 fn rect(id: &str, x: f64, y: f64, w: f64, h: f64, color: &str) -> Node {

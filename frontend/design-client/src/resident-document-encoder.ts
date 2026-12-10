@@ -347,6 +347,14 @@ export class ResidentDocumentEncoder {
       this.text = { json: prepared.json }
     }
   }
+  /** Drop cached JSON after a delta save. The codec base and previous root stay. */
+  releaseRetainedText() {
+    this.installJson = undefined
+    this.text = undefined
+  }
+  retainedTextBytes() {
+    return (this.text?.json.length ?? 0) + (this.installJson?.length ?? 0)
+  }
   async encode(document: DesignDocument): Promise<string> {
     return materializeDocumentJson(await this.encodeText(document))
   }

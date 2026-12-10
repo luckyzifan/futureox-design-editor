@@ -112,10 +112,31 @@ pub fn default_db() -> PathBuf {
     if let Ok(path) = std::env::var("CCSWITCH_DB") {
         return PathBuf::from(path);
     }
-    let home = std::env::var_os("HOME").or_else(|| {
-        if cfg!(windows) { std::env::var_os("USERPROFILE") } else { None }
-    });
-    home.map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join(".cc-switch").join("cc-switch.db")
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let legacy = home
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".cc-switch")
+        .join("cc-switch.db");
+    let mut candidates = vec![legacy.clone()];
+    #[cfg(windows)]
+    for key in ["APPDATA", "LOCALAPPDATA"] {
+        if let Some(dir) = std::env::var_os(key) {
+            candidates.push(PathBuf::from(dir).join("cc-switch").join("cc-switch.db"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = home {
+        candidates.push(
+            home.join("Library")
+                .join("Application Support")
+                .join("cc-switch")
+                .join("cc-switch.db"),
+        );
+    }
+    candidates.iter().find(|path| path.exists()).cloned().unwrap_or(legacy)
 }
 
 pub async fn load_catalog(db: &Path) -> Catalog {
