@@ -236,6 +236,16 @@ test('macOS native menus match Figma 126 and Sketch 2025 without duplicate or le
     const figmaEditLabels = top('Edit').submenu.filter(item => item.label).map(item => item.label)
     assert.equal(figmaEditLabels.includes('Settings…'), false)
     assert.equal(figmaEditLabels.includes('Delete'), true)
+    // Figma Edit > Select all with… maps every signature query to its command.
+    const selectWith = top('Edit').submenu.find(item => item.label === 'Select All with')
+    assert.deepEqual(selectWith.submenu.map(item => item.label),
+      ['Same Properties', 'Same Fill', 'Same Stroke', 'Same Effect', 'Same Text Properties', 'Same Font', 'Same Instance'])
+    for (const [label, command] of [['Same Fill', 'select-fill'], ['Same Stroke', 'select-stroke'], ['Same Font', 'select-font']]) {
+      state.sent = []
+      selectWith.submenu.find(item => item.label === label).click()
+      assert.deepEqual(state.sent, [['design-desktop:command', command]])
+    }
+    assert.equal(top('Edit').submenu.find(item => item.label === 'Select Children')?.registerAccelerator, false)
 
     // Switch to Sketch layout: View has no duplicate Canvas item, Edit uses Copy/Paste Style, Arrange uses Move Forward/Back.
     await state.invoke('set-interface-mode', 'sketch')

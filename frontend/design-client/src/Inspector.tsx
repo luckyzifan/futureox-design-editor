@@ -731,6 +731,15 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       && liveBlur.documentId === s.doc.id && liveBlur.nodeId === activeNodeId
       ? liveBlur : undefined
   })
+  // A move/resize/scale transaction holds the panel snapshot. The inspector
+  // reads the pointer-sampled patch for this layer so X/Y/W/H stay live.
+  const livePatch = useSyncExternalStore(editor.subscribeLiveGeometry, () => {
+    const liveGeometry = editor.liveGeometry
+    return activeNodeId && liveGeometry && editor.interactionActive
+      && liveGeometry.session === editor.sessionGeneration && liveGeometry.page === s.page
+      && liveGeometry.documentId === s.doc.id
+      ? liveGeometry.patches[activeNodeId] : undefined
+  })
   const update = (fn: Parameters<Editor['updateProperties']>[1], label = '修改属性') => editor.updateProperties(ids, fn, label)
   const [glassToOpen, setGlassToOpen] = useState<string | null>(null)
   if (sketchStyles && s.tool === 'frame') return <SketchFrameTemplates editor={editor}/>
@@ -828,6 +837,13 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const autoLayoutLabel = tr(hasAutoLayout ? '移除自动布局' : '添加自动布局')
   const parents = editor.parentMap(s.doc)
   const layerLocked = isEffectivelyLocked(s.doc, n.id, parents)
+  const liveNode = livePatch ? {
+    ...n,
+    ...(livePatch.transform ? { transform: livePatch.transform } : {}),
+    ...(livePatch.width !== undefined ? { width: livePatch.width } : {}),
+    ...(livePatch.height !== undefined ? { height: livePatch.height } : {}),
+  } : n
+  const geometryDocument = liveNode === n ? s.doc : { ...s.doc, nodes: { ...s.doc.nodes, [n.id]: liveNode } }
   const sketchPropertyLock = uiMode === 'sketch' && layerLocked
   const presetGate = frameSizePresetGate(s.doc, s.page, ids, parents)
   const showFramePreset = presetGate === 'ready' || presetGate === 'locked' || presetGate === 'instance'
@@ -837,7 +853,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     onClick={() => { if (commitPendingEdits(editor) && frameSizePresetGate(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap()) === 'ready') setPresetFrameId(n.id) }}>
     {uiMode === 'sketch' ? <><FrameGlyph size={15} aria-hidden/><span className="sr-only">{tr('选择模板')}</span></> : tr('画框尺寸预设')}
   </button> : null
-  const units = propertyUnits(s.doc, n.id, parents)
+  const units = propertyUnits(geometryDocument, n.id, parents)
   const authoredFills = editor.authoredDocument.nodes[n.id]?.fills ?? n.fills
   const visibleFills = authoredFills.filter(paint => paint.visible && paint.opacity > 0)
   const opaqueFill = visibleFills.length === 1 && visibleFills[0].kind === 'solid'
@@ -846,7 +862,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const activeBackdrop = opaqueFill && backdropEffect(n.effects)
   const styleDescription = styleUnitDescription(s.doc, [n.id], parents)
   const angle = liveText !== undefined ? Number(liveText) : figmaRotationDegrees(n.transform),
-    position = selectionParentBounds(s.doc, n.id)
+    position = selectionParentBounds(geometryDocument, n.id)
   const constraintParent = s.doc.nodes[parents.get(n.id) || '']
   const frameDistance = uiMode === 'sketch' ? sketchFrameDistance(s.doc, n.id, parents) : undefined
   const frameNode = frameDistance ? s.doc.nodes[frameDistance.frameId] : undefined
@@ -924,7 +940,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     caption="∠" formatValue={formatAngleDegrees} value={angle}
     onChange={v => update(node => rotateNode(node, nodeDegreesForFigmaAngle(v), selectionLocalBounds(editor.state.doc, node.id)))} />
   const dimensionField = (field: 'width' | 'height') => {
-    const label = field === 'width' ? 'W' : 'H', value = selectionMetric(n, field, s.doc, units)
+    const label = field === 'width' ? 'W' : 'H', value = selectionMetric(liveNode, field, geometryDocument, units)
     if (uiMode === 'figma' && n.kind === 'text' && n.sizing?.[field] === 'hug') return <CalculatedDimension label={label} value={value} />
     if (n.sizing?.[field] === 'relative' && !n.sizing.absolute &&
         (constraintParent?.layout?.mode === 'horizontal' || constraintParent?.layout?.mode === 'vertical'))

@@ -24,6 +24,30 @@ export function selectionLocalBounds(doc: DesignDocument, id: string): Bounds {
 export function selectionParentBounds(doc: DesignDocument, id: string, transform: Matrix = doc.nodes[id].transform): Bounds {
   return bounds(boxPoints(selectionLocalBounds(doc, id)).map(point => apply(transform, point)))
 }
+/** Pointer-sampled drag geometry while a move/resize/scale transaction holds
+ * the panel snapshot. Panels overlay these patches on the last authored tree;
+ * nothing here is an edit, a commit or a history entry. */
+export type LiveGeometryPatch = { transform?: Matrix; width?: number; height?: number }
+export type LiveGeometry = {
+  session: number
+  page: string
+  documentId: string
+  patches: Readonly<Record<string, LiveGeometryPatch>>
+}
+export function sameLiveGeometry(a: LiveGeometry | null, b: LiveGeometry | null) {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (a.session !== b.session || a.page !== b.page || a.documentId !== b.documentId) return false
+  const keys = Object.keys(a.patches)
+  if (keys.length !== Object.keys(b.patches).length) return false
+  return keys.every(id => {
+    const x = a.patches[id], y = b.patches[id]
+    if (!x) return false
+    return (x.transform === y.transform ||
+        (!!x.transform && !!y.transform && x.transform.every((value, index) => value === y.transform![index]))) &&
+      x.width === y.width && x.height === y.height
+  })
+}
 export function parentBounds(n: DesignNode): Bounds {
   return bounds(boxPoints(localBounds(n)).map((p) => apply(n.transform, p)))
 }
@@ -100,6 +124,21 @@ export function createBox(a: Point, b: Point, snap: boolean): Bounds {
     height: Math.abs(b.y - a.y),
   }
 }
+export function resizeAnchorPoint(box: Bounds, corner: number, center: boolean): Point {
+  const corners = [
+    { x: box.x, y: box.y },
+    { x: box.x + box.width, y: box.y },
+    { x: box.x + box.width, y: box.y + box.height },
+    { x: box.x, y: box.y + box.height },
+  ]
+  const edge = corner >= 4 ? corner - 4 : -1
+  if (center) return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  if (edge >= 0) {
+    const opposite = (edge + 2) % 4
+    return { x: (corners[opposite].x + corners[(opposite + 1) % 4].x) / 2, y: (corners[opposite].y + corners[(opposite + 1) % 4].y) / 2 }
+  }
+  return corners[(corner + 2) % 4]
+}
 export function resizeInBasis(
   basis: Matrix,
   box: Bounds,
@@ -115,18 +154,8 @@ export function resizeInBasis(
   const inv = inverse(basis),
     a = apply(inv, start),
     b = apply(inv, end)
-  const corners = [
-    { x: box.x, y: box.y },
-    { x: box.x + box.width, y: box.y },
-    { x: box.x + box.width, y: box.y + box.height },
-    { x: box.x, y: box.y + box.height },
-  ]
   const edge = corner >= 4 ? corner - 4 : -1
-  const opposite = edge >= 0 ? (edge + 2) % 4 : -1
-  const anchor = center
-    ? { x: box.x + box.width / 2, y: box.y + box.height / 2 }
-    : edge >= 0 ? { x: (corners[opposite].x + corners[(opposite+1)%4].x)/2, y: (corners[opposite].y + corners[(opposite+1)%4].y)/2 }
-    : corners[(corner + 2) % 4]
+  const anchor = resizeAnchorPoint(box, corner, center)
   const horizontal = edge < 0 || edge % 2 === 1, vertical = edge < 0 || edge % 2 === 0
   let sx = horizontal && box.width > 1e-10 ? (b.x - anchor.x) / (a.x - anchor.x || 1) : 1,
     sy = vertical && box.height > 1e-10 ? (b.y - anchor.y) / (a.y - anchor.y || 1) : 1

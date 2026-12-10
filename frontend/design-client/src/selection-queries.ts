@@ -9,15 +9,34 @@ function normalized(value:unknown):unknown {
   if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([key])=>key!=='id').sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,normalized(v)]))
   return value
 }
+/** Only paints the canvas actually shows may match. A hidden entry is not an
+ * authored appearance the user can point at. */
+function visibleEntries<T extends {visible?: boolean}>(items:readonly T[]):T[] {
+  return items.filter(item=>item.visible!==false)
+}
 function signature(n:DesignNode,kind:SelectionQuery){
   switch(kind){
-    case 'fill':return [n.fills,n.styleRefs?.fills]
-    case 'stroke':return [n.strokes,n.styleRefs?.strokes]
-    case 'effect':return [n.effects,n.styleRefs?.effects]
-    case 'font':return n.kind==='text'?[n.textStyle?.fontId||'default',n.textStyle?.weight||400]:undefined
+    case 'fill':{
+      const fills=visibleEntries(n.fills)
+      // An absent appearance is no shared trait: matching it page-wide would
+      // select every container, group and text that simply has no fill.
+      return fills.length||n.styleRefs?.fills?[fills,n.styleRefs?.fills]:undefined
+    }
+    case 'stroke':{
+      const strokes=visibleEntries(n.strokes)
+      return strokes.length||n.styleRefs?.strokes?[strokes,n.styleRefs?.strokes]:undefined
+    }
+    case 'effect':{
+      const effects=visibleEntries(n.effects)
+      return effects.length||n.styleRefs?.effects?[effects,n.styleRefs?.effects]:undefined
+    }
+    case 'font':return n.kind==='text'?[n.textStyle?.fontId||'default',n.textStyle?.weight||400,
+      n.textRuns?.map(r=>[r.fontId||'default',r.weight??400,!!r.italic])]:undefined
     case 'text':return n.kind==='text'?[n.fontSize,n.textStyle,n.textRuns?.map(r=>({...r,start:undefined,end:undefined}))]:undefined
     case 'instance':return n.instance?.componentId
-    default:return [n.kind,n.width,n.height,n.opacity,n.blend,n.fills,n.strokes,n.effects,n.radii,n.smoothing,n.fontSize,n.textStyle,n.bindings,n.styleRefs]
+    // Appearance only: two equal-looking layers match regardless of size.
+    default:return [n.kind,n.opacity,n.blend,visibleEntries(n.fills),visibleEntries(n.strokes),visibleEntries(n.effects),
+      n.radii,n.smoothing,n.fontSize,n.textStyle,n.bindings,n.styleRefs]
   }
 }
 /** Matching objects share their named/type path below a top-level container.

@@ -2069,6 +2069,20 @@ async function buildWindow() {
           { label: 'Select Inverse', accelerator: 'CmdOrCtrl+Shift+A',
             registerAccelerator: process.platform !== 'darwin', click: () => sendCommand('select-inverse') },
           { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: () => sendCommand('select-all') },
+          // Figma Edit > Select all with… The command itself is a no-op when
+          // the selection has no such visible appearance, so an always-enabled
+          // item can never select empty-attribute layers page-wide.
+          { label: 'Select All with', submenu: [
+            { id: 'select-same-properties', label: 'Same Properties', click: () => sendCommand('select-properties') },
+            { id: 'select-same-fill', label: 'Same Fill', click: () => sendCommand('select-fill') },
+            { id: 'select-same-stroke', label: 'Same Stroke', click: () => sendCommand('select-stroke') },
+            { id: 'select-same-effect', label: 'Same Effect', click: () => sendCommand('select-effect') },
+            { id: 'select-same-text', label: 'Same Text Properties', click: () => sendCommand('select-text') },
+            { id: 'select-same-font', label: 'Same Font', click: () => sendCommand('select-font') },
+            { id: 'select-same-instance', label: 'Same Instance', click: () => sendCommand('select-instance') },
+          ] },
+          { label: 'Select Children', accelerator: 'Enter', registerAccelerator: false, click: () => sendCommand('select-children') },
+          { label: 'Select Parent', accelerator: 'Shift+Enter', registerAccelerator: false, click: () => sendCommand('select-parent') },
         ] : []),
         ...(sketchMenu ? [
           { label: 'Select', submenu: [
