@@ -104,6 +104,8 @@ export function buildPlatformMatrix({
       args: [
         '--test',
         'test/gpu-working-budget.test.mjs',
+        'test/memory-policy.test.mjs',
+        'test/renderer-memory-policy.test.mjs',
         'test/memory-cleanup.test.mjs',
         'test/async-error-hardening.test.mjs',
         'test/concurrency-races.test.mjs',
