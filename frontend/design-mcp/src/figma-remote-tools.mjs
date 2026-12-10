@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { inspectMediaDimensions } from './figma-shared.mjs'
 import { isRecord } from './framing.mjs'
 import { fileKeyForDocument } from './figma-ids.mjs'
 
@@ -353,31 +354,8 @@ function rasterInfo(dataUrl) {
   if (!match) return null
   const mime = `image/${match[1]}`
   const bytes = Buffer.from(match[2], 'base64')
-  if (mime === 'image/png' && bytes.length >= 24) return { mime, bytes, width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }
-  if (mime === 'image/gif' && bytes.length >= 10) return { mime, bytes, width: bytes.readUInt16LE(6), height: bytes.readUInt16LE(8) }
-  if (mime === 'image/webp' && bytes.length >= 30 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') {
-    const kind = bytes.toString('ascii', 12, 16)
-    if (kind === 'VP8X') return { mime, bytes, width: 1 + bytes.readUIntLE(24, 3), height: 1 + bytes.readUIntLE(27, 3) }
-    if (kind === 'VP8 ' && bytes.length >= 30) return { mime, bytes, width: bytes.readUInt16LE(26) & 0x3fff, height: bytes.readUInt16LE(28) & 0x3fff }
-    if (kind === 'VP8L' && bytes.length >= 25) {
-      const bits = bytes.readUInt32LE(21)
-      return { mime, bytes, width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 }
-    }
-  }
-  if (mime === 'image/jpeg' && bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
-    let at = 2
-    while (at + 9 < bytes.length) {
-      if (bytes[at] !== 0xff) { at += 1; continue }
-      const marker = bytes[at + 1]
-      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { at += 2; continue }
-      const length = bytes.readUInt16BE(at + 2)
-      if (length < 2) break
-      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker))
-        return { mime, bytes, width: bytes.readUInt16BE(at + 7), height: bytes.readUInt16BE(at + 5) }
-      at += 2 + length
-    }
-  }
-  return { mime, bytes, width: null, height: null }
+  const { width, height } = inspectMediaDimensions(bytes, mime)
+  return { mime, bytes, width, height }
 }
 
 function blankDocument(fileName) {

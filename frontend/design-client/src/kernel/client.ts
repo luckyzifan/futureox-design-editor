@@ -30,6 +30,7 @@ import { isZoomSourceHaloAdmission } from './zoom-source-preview'
 import { sourceRenderSnapshot, type SourceRenderSnapshot } from './source-render-snapshot'
 import { createDesktopHostFontSource, resolveHostFontPayload } from './host-font-resolver'
 import { retireWorker } from './retired-worker'
+import { compiledKernelModule } from './module'
 
 function figmaExportPngProfile(
   document: DesignDocument,
@@ -688,6 +689,8 @@ export class KernelClient {
     const worker = new Worker(new URL('./render-worker.ts', import.meta.url), { type: 'module' })
     this.worker = worker
     this.workerBuildsPrograms = false
+    const precompiledWasm = compiledKernelModule()
+    if (precompiledWasm) worker.postMessage({ command: 'wasm-module', wasmModule: precompiledWasm })
     if (this.terminalDiagnostics.enabled) worker.postMessage({command:'terminal-diagnostics',session:this.diagnosticSession,detail:this.terminalDiagnostics.detail})
     if (desktopHost?.preparation) {
       const channel = new MessageChannel()
@@ -702,7 +705,8 @@ export class KernelClient {
       const preparation = new Worker(new URL('./preparation-worker.ts', import.meta.url), { type: 'module' })
       this.preparationWorker = preparation
       const channel = new MessageChannel()
-      preparation.postMessage({ port: channel.port1, memoryBytes: documentCapacity().memoryBytes }, [channel.port1])
+      const wasmModule = compiledKernelModule()
+      preparation.postMessage({ port: channel.port1, memoryBytes: documentCapacity().memoryBytes, ...(wasmModule ? { wasmModule } : {}) }, [channel.port1])
       worker.postMessage({ command: 'prepare-port', port: channel.port2, documentMemoryBytes: documentCapacity().memoryBytes }, [channel.port2])
       preparation.onerror = event => { if (this.preparationWorker === preparation) this.reset(new Error(event.message || 'CPU 准备线程失败'), 3) }
     }

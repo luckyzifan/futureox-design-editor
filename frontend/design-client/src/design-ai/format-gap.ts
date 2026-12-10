@@ -1,6 +1,5 @@
 import { userPages } from '../fig-document'
 import { import_sketch_json } from '../generated/design-kernel/design_kernel'
-import { importFig } from '../import-fig'
 import type { DesignDocument, DesignNode } from '../model'
 import { exportSketchDocument } from '../automation/sketch'
 
@@ -45,6 +44,7 @@ export function compareOutlines(current: DesignOutline, reference: DesignOutline
 export async function compareUserFile(current: DesignDocument, file: File): Promise<DesignGap[]> {
   const bytes = new Uint8Array(await file.arrayBuffer())
   if (/\.fig$/i.test(file.name)) {
+    const { importFig } = await import('../import-fig')
     const imported = importFig(bytes, file.name.replace(/\.fig$/i, ''))
     return compareOutlines(outlineDocument(current), outlineDocument(imported.document), file.name)
   }

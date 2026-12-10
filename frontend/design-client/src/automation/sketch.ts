@@ -4,6 +4,7 @@ import { kernelModuleReady } from '../kernel/module'
 import { uid, validateDocument, type DesignDocument } from '../model'
 import { emptySystem } from '../design-system'
 import { importNativeDocument } from './export'
+import { bytesToBase64 } from '../shared/encoding'
 import { AutomationError, type AutomationContext, type AutomationExtension } from './types'
 import type { DesignAutomationWarning } from './context'
 
@@ -31,11 +32,6 @@ function hasUnembeddedTextFonts(document: DesignDocument) {
 }
 function requireKernel() {
   if (!kernelModuleReady()) throw new AutomationError('kernel_not_ready', 'The shared Sketch codec is not initialized; wait for the editor to finish loading')
-}
-function bytesToBase64(bytes: Uint8Array) {
-  let binary = ''
-  for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768))
-  return btoa(binary)
 }
 function decodeArchive(value: unknown): Uint8Array {
   if (typeof value !== 'string' || !value.length || value.length > SKETCH_LIMITS.transferBytes || value.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(value))

@@ -1261,10 +1261,13 @@ pub fn encode_tagged_rgba(
     if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
         return Err("PNG RGBA buffer length differs from dimensions".into());
     }
-    let mut samples = rgba.to_vec();
-    if space == ColorSpace::DisplayP3 {
-        convert_srgb_straight_to_display_p3(&mut samples);
-    }
+    let samples: std::borrow::Cow<'_, [u8]> = if space == ColorSpace::DisplayP3 {
+        let mut owned = rgba.to_vec();
+        convert_srgb_straight_to_display_p3(&mut owned);
+        std::borrow::Cow::Owned(owned)
+    } else {
+        std::borrow::Cow::Borrowed(rgba)
+    };
     let mut output = Vec::new();
     let mut writer = begin_tagged_png(&mut output, width, height, space, false)?;
     writer

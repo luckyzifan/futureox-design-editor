@@ -496,10 +496,12 @@ function selectLane(name: RenderLaneName) {
 }
 
 
+let sharedWasmModule: WebAssembly.Module | undefined
+
 async function engine(state = laneState) {
   if (!state.enginePromise)
     state.enginePromise = (async () => {
-      const boot = () => initializeKernelModule()
+      const boot = () => initializeKernelModule(sharedWasmModule)
       // Warm only after a real request owns the render queue/GPU permit. Merely
       // constructing idle clients must not boot unlimited WASM/font workers.
       const font = preparation ? (await Promise.all([boot(), preparation.request(state.name, 'warm_resources')]), undefined) : await loadKernelResources(boot)
@@ -1265,8 +1267,11 @@ const terminalTransport = session.native && !session.affine && ownsSelection && 
           session.boundedLeaf && session.patch && !session.affine && ids.length === 1 &&
           session.baseDocument.nodes[ids[0]]?.kind === 'vector' && session.scene.view.zoom < 2
         const leafOutput = session.scene.output
+        const boundedInnerShadow = session.boundedLeaf && !!session.patch && ids.length === 1 &&
+          session.scene.interactionLocalFootprint === true && !!leafOutput && leafOutput.w * leafOutput.h <= 262144 &&
+          isInnerShadowFill(session.baseDocument.nodes[ids[0]])
         const queuedLeaf = import.meta.env.VITE_DESIGN_QUEUED_NATIVE_LEAF !== '0' && session.native &&
-          (boundedTextPatch || boundedVectorQueue) && ownsSelection && !session.affine && !session.softEffectPreview &&
+          (boundedTextPatch || boundedVectorQueue || boundedInnerShadow) && ownsSelection && !session.affine && !session.softEffectPreview &&
           !session.bitmapPreviewOnly && !session.scene.softwareRaster && !session.scene.colorManagement &&
           !session.scene.displayFilters && !session.scene.displayMaterialSource && !session.scene.displayImageSource &&
           !session.scene.displayTentRadius && session.scene.coherentSamples === false &&
@@ -1895,6 +1900,12 @@ self.onmessage = (e) => {
     } catch { self.postMessage({ id: request.id, error: 'Invalid navigation diagnostic command' }) }
     return
   }
+  if (request.command === 'wasm-module') {
+    if (!sharedWasmModule && request.wasmModule instanceof WebAssembly.Module) {
+      sharedWasmModule = request.wasmModule
+    }
+    return
+  }
   if (request.command === 'prepare-port') {
     if (!preparation && !laneState.enginePromise && request.port instanceof MessagePort) preparation = new PreparationChannel(request.port, { enabled: () => terminalDiagnostics.enabled, owner: () => diagnosticRequestId, record: (event, fields) => terminalDiagnostics.record(event, fields) }, request.hostFonts === true)
     return
@@ -2454,9 +2465,15 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         renderIntent==='preview' && !!tileOwner && renderOptions.view.zoom<=1 && backend==='webgpu' &&
         renderOptions.rasterProfile==='figmaSubpixel'&&!executionPolicy.hdrCompositing&&!request.referenceGpu&&!request.png&&!request.readback&&
         !exportFormat&&!renderOptions.exportRegion&&!renderOptions.pixelPreview&&!renderOptions.animation || undefined
+      // Native local poses can repair the authored canvas only when both
+      // compilers sample the same surrounding paint and backdrop fields.
+      const localPoseCanvasSampling = channel === 'interaction' && retainInteraction &&
+        executionPolicy.desktopFullMath && interactionNative === true && interactionLocalFootprint === true &&
+        interactionBoundedLeaf === true && !interactionAffine && renderOptions.rasterProfile === 'analytic' &&
+        !!renderOptions.captureViewport && renderOptions.width * renderOptions.height <= 262144
       const sourceFilterFields=import.meta.env.VITE_DESIGN_SOURCE_FILTER_LOD!=='0' && import.meta.env.VITE_DESIGN_GAUSSIAN_REGIONS!=='0' &&
         import.meta.env.VITE_DESIGN_GAUSSIAN_PREFIX!=='0' &&
-        channel==='canvas' && (renderIntent==='preview' || renderIntent==='canvas') &&
+        (channel==='canvas' || localPoseCanvasSampling) && (renderIntent==='preview' || renderIntent==='canvas') &&
         (!!request.sourceSnapshot ? (!!tileOwner && renderOptions.view.zoom>=2) : renderOptions.view.zoom>=1) &&
         backend==='webgpu' && !executionPolicy.hdrCompositing && !request.referenceGpu &&
         !request.png && !request.readback && !exportFormat && !renderOptions.exportRegion &&
@@ -3137,6 +3154,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               const root = pose.baseDocument.nodes[id]
               return applyDocumentPatch(pose.baseDocument, { fields: {}, nodes: { [id]: { ...root, transform: exactPhaseCommit!.transform } } })
             }
+            const settledPoseOptions = settledPose ? JSON.parse(settledPose.options) : undefined
             if (channel === 'canvas' && request.documentPatch && !tileViewport.length && !canonicalOpticalDamage &&
                 !clippedBitmapRepair &&
                 renderIntent === 'canvas' && !request.readback && !renderOptions.grid && !renderOptions.checkerboard &&
@@ -3145,8 +3163,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 renderOptions.view.zoom === settledPose.scene.view.zoom &&
                 renderOptions.width === Math.ceil(displayFrame.width * displayFrame.dpr) &&
                 renderOptions.height === Math.ceil(displayFrame.height * displayFrame.dpr) &&
-                JSON.parse(settledPose.options).pageId === renderOptions.pageId &&
-                JSON.parse(settledPose.options).rasterProfile === renderOptions.rasterProfile &&
+                settledPoseOptions?.pageId === renderOptions.pageId &&
+                settledPoseOptions?.rasterProfile === renderOptions.rasterProfile &&
                 (!settledPose.renderedRoot || exactPhaseCommit) &&
                 canCommitResidentFrame(settledPose.scene, () => priorDisplayedPose(settledPose),
                   laneState.interactionDocument, displayFrame, settledPose.input)) {
@@ -3273,11 +3291,13 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 try {
                   repair=driver.beginViewportRepair!(priorRepairOwner,owner,contract,view,width,height,region,origin)
                   if(repair){
-                    const pose=localRepairSource(settledPose,laneState.interactionDocument,driver,view,contract,region,owner,overviewBitmapCommit)
+                    const captureViewport = { ...region, x: region.x + origin.x, y: region.y + origin.y }
+                    const rejected = terminalDiagnostics.detail ? (pageCommitReason:number) =>
+                      terminalDiagnostics.record('cache',{reasonCode:976,pageCommitStage:2,pageCommitReason,requestId:request.id}) : undefined
+                    const pose=localRepairSource(settledPose,laneState.interactionDocument,driver,view,contract,captureViewport,owner,overviewBitmapCommit,rejected)
                     if (pose) output=repair.finish(pose.id,pose)
                     if (!output) {
                       const at=performance.now()
-                      const captureViewport = { ...region, x: region.x + origin.x, y: region.y + origin.y }
                       // The native compiler checks that stroke-only Gaussian
                       // inputs cannot reach this exact translated damage.
                       const cullEmptyGaussian = import.meta.env.VITE_DESIGN_CULL_RELEASE_GAUSSIAN !== '0' &&
