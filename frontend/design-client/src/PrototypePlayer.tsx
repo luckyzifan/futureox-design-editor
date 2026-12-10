@@ -691,6 +691,13 @@ export function PrototypePlayer({
   useEffect(() => () => {
     if (videoAsset) URL.revokeObjectURL(videoAsset.url)
   }, [videoAsset])
+  // exportTransition resumes after its awaits. The effect above only revokes URLs that
+  // reached state, so a player that unmounted meanwhile must not create one.
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   async function exportTransition(format: 'mp4' | 'webm') {
     const bridge = desktopBridge()?.videoEncode
     if (!bridge || !transition || !state.transitionMs) {
@@ -724,9 +731,11 @@ export function PrototypePlayer({
           transparent: false,
           rasterProfile: source.rasterProfile || 'analytic',
         }, true)
+        if (!mounted.current) return
         frames.push(rendered.bytes)
       }
       const encoded = await encodeDesktopFrames(bridge, { format, fps: MOTION_PREVIEW_FPS, frames })
+      if (!mounted.current) return
       setVideoAsset({
         url: URL.createObjectURL(new Blob([encoded.bytes], { type: encoded.mime })),
         name: `prototype-transition.${format}`,
