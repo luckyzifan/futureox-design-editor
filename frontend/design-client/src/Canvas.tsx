@@ -25,7 +25,7 @@ import { rotationChromeHeldToTexture, rotationDocumentChromeSuppressed, rotation
 import { selectionMemberCorners, sharedRotationFrame } from './selection-outline'
 import { referenceOverlayCamera } from './kernel/reference-zoom-frame'
 import { canvasOverlayCommands, canvasGpuOverlayOwnsUi, selectionChromeChipWidth } from './canvas-overlay-commands'
-import { ALIGNMENT_GUIDE, crispOutlinePath, crispSegmentPath } from './kernel/gpu/canvas-overlay'
+import { ALIGNMENT_GUIDE, clipSegmentToViewport, clippedScreenEdgesPath, crispOutlinePath, crispScreenOutlinePath, crispSegmentPath } from './kernel/gpu/canvas-overlay'
 import { anchorPlacementBox, diagramFromLines, guidePositionReadout, guideSpacingAvailable, measureAnchors, measureGuideSpacing, readoutAtPoint, spacingInteraction, DISTANCE_PILL_BASELINE_LEAD, DISTANCE_PILL_EXTRA_HEIGHT, DISTANCE_PILL_PAD_X, DISTANCE_PILL_RADIUS, measurementTicks, SPACING_RED, textMeasurementBounds, type Measurement, type SpacingPill } from './canvas-measurements'
 import { canvasText } from './canvas-interface-messages'
 import { sketchSectionCoversViewport } from './sketch-sections'
@@ -2176,9 +2176,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     canTransform:showTransformHandles,selected:showSelectionChrome ? selected : [],owners:selectionFeedback.ids,frameTitles,localSelection,
     selectionCorners:spatialOutline ?? selectionCorners,selectionBox,
     orientedFrame:sharedOutline,measurementTarget:measurementTarget&&measurementBounds?{id:measurementTarget,bounds:measurementBounds}:null,
-    directMeasurement, zoom, uiMode, activeGesture,
+    directMeasurement, zoom, uiMode, activeGesture, alignmentReference: state.alignmentReference,
   }), [interactionDocument,state.page,state.tool,showPixelGrid,editor.sessionGeneration,frameTitles,showSelectionChrome,showTransformHandles,selected,
-    measurementTarget,measurementBounds,directMeasurement,spatialOutline,selectionCorners,selectionBox,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeGesture])
+    measurementTarget,measurementBounds,directMeasurement,spatialOutline,selectionCorners,selectionBox,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeGesture,state.alignmentReference])
   const frameTitleLabels = useMemo(() => new Map(overlay.commands.labels.filter(label =>
     label.kind === 'frame-title' || label.kind === 'section-title').map(label => [label.owners?.at(-1), label])), [overlay])
   const measurements = overlay.commands.measurements || []
@@ -6067,7 +6067,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               ))
             })
           })()}
-          {!hidePanChrome && hover &&
+          {zoom <= 16 && !hidePanChrome && hover &&
             (!selection.has(hover) || contextMenu?.layerPickerOnly) &&
             hover !== measurementTarget &&
             !drag.current &&
@@ -6082,6 +6082,21 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 fill={uiMode === 'sketch' ? selectionColor : HOVER_BLUE} stroke="none" shapeRendering="crispEdges" pointerEvents="none" />
             })()}
         </g>
+        {zoom > 16 && !hidePanChrome && hover &&
+          (!selection.has(hover) || contextMenu?.layerPickerOnly) &&
+          hover !== measurementTarget &&
+          !drag.current &&
+          (exactOverlayMatches || ownedDrag?.kind === 'width') &&
+          (() => {
+            const e = currentScene.entry(hover)
+            if (!e || !state.doc.nodes[hover]) return null
+            const points = selectionMemberCorners(state.doc, hover, e.matrix)
+            if (!points) return null
+            const d = crispScreenOutlinePath(points, displayView, size.width, size.height, HOVER_STROKE_PX)
+            if (!d) return null
+            return <path data-testid="canvas-hover-outline" data-chrome="hover" data-node-id={hover} d={d}
+              fill={uiMode === 'sketch' ? selectionColor : HOVER_BLUE} stroke="none" shapeRendering="crispEdges" pointerEvents="none" />
+          })()}
         {/* Selection is document feedback, not part of the raster result.
             Keep it above tiles and responsive while that result refines. */}
         <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
@@ -6477,36 +6492,61 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         </g>
         {zoom > 16 && selectionChromeOn && (() => {
           const toScreen = (p: Point): Point => ({ x: p.x * zoom + displayView.x, y: p.y * zoom + displayView.y })
+          const outlineCorners = spatialOutline ?? drawnCorners
+          const dashedOutline = selectionDash ?? (cropFrame ? '5 3' : undefined)
           return (
-            <g data-canvas-camera-pan={cameraFreeFlag ? 'screen' : undefined} className="selection selection-screen-chrome" data-selection-readonly={selectionFeedback.readOnly} data-selection-locked={selectionFeedback.locked || undefined} data-selection-count={chromeSelected.length}>
+            <g
+              data-canvas-camera-pan={cameraFreeFlag ? 'screen' : undefined}
+              className="selection selection-screen-chrome"
+              data-screen-zoom={zoom}
+              data-screen-vx={displayView.x}
+              data-screen-vy={displayView.y}
+              data-selection-readonly={selectionFeedback.readOnly}
+              data-selection-locked={selectionFeedback.locked || undefined}
+              data-selection-count={chromeSelected.length}>
               {chromeSelected.length > 1 && chromeSelected.map((entry, index) => {
                 const geometric = heldRotationMembers?.[index] ?? selectionMemberCorners(chromeDocument, entry.id, entry.matrix)
                 if (!geometric?.length) return null
                 const reference = uiMode === 'sketch' && state.alignmentReference === entry.id
-                const points = geometric.map(point => { const s = toScreen(point); return `${s.x},${s.y}` }).join(' ')
-                return <polygon key={entry.id} data-testid="canvas-selection-member" data-node-id={entry.id} points={points}
+                const strokePx = reference ? 2 * SELECTION_MEMBER_STROKE_PX : SELECTION_MEMBER_STROKE_PX
+                const d = crispScreenOutlinePath(geometric, displayView, size.width, size.height, strokePx)
+                return <path key={entry.id} data-testid="canvas-selection-member" data-node-id={entry.id} d={d}
                   opacity={documentChromeOpacity}
-                  data-alignment-reference={reference || undefined} fill="none" stroke={selectionColor}
-                  strokeWidth={reference ? 2 * SELECTION_MEMBER_STROKE_PX : SELECTION_MEMBER_STROKE_PX}
+                  data-alignment-reference={reference || undefined} fill={selectionColor} stroke="none"
                   shapeRendering={uiMode === 'figma' ? 'crispEdges' : undefined} pointerEvents="none" />
               })}
-              {showSelectionChrome && <polygon
-                data-testid="canvas-selection-outline"
-                data-selection-role={chromeSelected.length > 1 ? 'union' : 'object'}
-                data-selection-chrome={selectionChromeKind}
-                data-selection-held={heldRotationMembers ? 'texture' : undefined}
-                opacity={cropFrame ? 1 : documentChromeOpacity}
-                points={(spatialOutline ?? drawnCorners).map(p => { const s = toScreen(p); return `${s.x},${s.y}` }).join(' ')}
-                fill="none"
-                stroke={selectionAccent}
-                strokeWidth={SELECTION_UNION_STROKE_PX}
-                strokeDasharray={selectionDash ?? (cropFrame ? '5 3' : undefined)}
-                strokeLinejoin="miter"
-                shapeRendering="crispEdges"
-                pointerEvents="none"
-              />}
+              {showSelectionChrome && (dashedOutline ? (
+                <path
+                  data-testid="canvas-selection-outline"
+                  data-selection-role={chromeSelected.length > 1 ? 'union' : 'object'}
+                  data-selection-chrome={selectionChromeKind}
+                  data-selection-held={heldRotationMembers ? 'texture' : undefined}
+                  opacity={cropFrame ? 1 : documentChromeOpacity}
+                  d={clippedScreenEdgesPath(outlineCorners, displayView, size.width, size.height)}
+                  fill="none"
+                  stroke={selectionAccent}
+                  strokeWidth={SELECTION_UNION_STROKE_PX}
+                  strokeDasharray={dashedOutline}
+                  strokeLinejoin="miter"
+                  shapeRendering="crispEdges"
+                  pointerEvents="none"
+                />
+              ) : (
+                <path
+                  data-testid="canvas-selection-outline"
+                  data-selection-role={chromeSelected.length > 1 ? 'union' : 'object'}
+                  data-selection-chrome={selectionChromeKind}
+                  data-selection-held={heldRotationMembers ? 'texture' : undefined}
+                  opacity={cropFrame ? 1 : documentChromeOpacity}
+                  d={crispScreenOutlinePath(outlineCorners, displayView, size.width, size.height, SELECTION_UNION_STROKE_PX)}
+                  fill={selectionAccent}
+                  stroke="none"
+                  shapeRendering="crispEdges"
+                  pointerEvents="none"
+                />
+              ))}
               {showSelectionChrome && selectionFeedback.locked && <LockedSelectionChrome mode={uiMode}
-                corners={spatialOutline ?? drawnCorners} zoom={zoom} project={toScreen}
+                corners={outlineCorners} zoom={zoom} project={toScreen}
                 label={locale === 'en' ? 'Unlock' : '解锁图层'}
                 onUnlock={() => {
                   if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
@@ -6514,8 +6554,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 }} />}
               {showTransformHandles && drawnHandles.map(h => {
                 const a = toScreen(h.point), b = toScreen(h.next)
+                const clipped = clipSegmentToViewport(a, b, size.width, size.height, 24)
+                if (!clipped) return null
                 return <line key={`edge-${h.index}`} data-testid={`resize-edge-${h.index}`}
-                  x1={a.x} y1={a.y} x2={b.x} y2={b.y}
+                  x1={clipped.a.x} y1={clipped.a.y} x2={clipped.b.x} y2={clipped.b.y}
                   stroke="transparent" strokeWidth={8} pointerEvents="stroke" style={{cursor:h.edgeCursor}}
                   onPointerDown={e=>{e.stopPropagation();start(e,'resize',h.index+4)}} />
               })}
@@ -6531,10 +6573,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                   start(event, 'resize', index)
                 }} />}
               {showTransformHandles&&origin.current.visible&&(()=>{const p=toScreen(drag.current?.kind==='rotate'?drag.current.rotationCenter!:originWorld());return <g
-                data-testid="rotation-origin" transform={`translate(${p.x} ${p.y})`} style={{cursor:'move'}}
+                data-testid="rotation-origin" style={{cursor:'move'}}
                 onPointerDown={e=>{e.stopPropagation();start(e,'pivot')}} onDoubleClick={e=>{e.stopPropagation();setOrigin({x:.5,y:.5},true)}}>
-                <circle r={10} fill="transparent" pointerEvents="all"/><circle r={5} fill="white" stroke={SELECTION_BLUE} strokeWidth={1}/>
-                <path d="M-9 0H9 M0 -9V9" fill="none" stroke={SELECTION_BLUE} strokeWidth={1}/><title>{chromeCopy.rotateOrigin}</title>
+                <g transform={`translate(${p.x} ${p.y})`}>
+                  <circle r={10} fill="transparent" pointerEvents="all"/><circle r={5} fill="white" stroke={SELECTION_BLUE} strokeWidth={1}/>
+                  <path d="M-9 0H9 M0 -9V9" fill="none" stroke={SELECTION_BLUE} strokeWidth={1}/><title>{chromeCopy.rotateOrigin}</title>
+                </g>
               </g>})()}
             </g>
           )

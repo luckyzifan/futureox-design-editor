@@ -645,6 +645,7 @@ main {
 }
 .stage {
   display: block;
+  overflow: visible;
 }
 .canvas-caption {
   position: absolute;

@@ -392,7 +392,7 @@ function sceneVisitor(d: DesignDocument, result: SceneEntry[], includeHidden: bo
       visit(c, id, wm, childLineage, locked || n.locked, hidden)
       if (result.length > start) childBounds.push(result[start].bounds)
     })
-    if (n.kind === 'group' && !hasSketchSmartLayout(d, n)) {
+    if (n.kind === 'group' && !n.booleanOperation && !hasSketchSmartLayout(d, n)) {
       if (childBounds.length) entry.bounds = unionBounds(childBounds)
     }
   }
