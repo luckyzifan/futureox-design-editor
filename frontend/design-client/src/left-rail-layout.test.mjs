@@ -1,6 +1,4 @@
-// Issue #334. Computed boxes at 1440×960, DPR 1, from the real shell stylesheet.
-// A hidden rail class is not enough: the first grid track must also be 0px,
-// or the pages/layers sidebar and the canvas stay shifted by 57 or 44.
+// Computed boxes at 1440×960, DPR 1, from the workspace stylesheets.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -19,11 +17,8 @@ test('Figma and Sketch sidebars start at the window edge and the canvas starts a
   assert.equal(measured.viewport.dpr, 1)
   for (const mode of ['figma', 'sketch']) {
     const box = measured[mode]
-    assert.equal(box.rail.display, 'none', mode)
-    assert.equal(box.rail.w, 0, `${mode} rail ${box.rail.w}`)
-    assert.equal(box.rail.h, 0, `${mode} rail height`)
     assert.equal(box.sidebar.x, 0, `${mode} sidebar x ${box.sidebar.x}`)
-    assert.equal(box.sidebar.w, 248, `${mode} sidebar width is a different ticket`)
+    assert.equal(box.sidebar.w, mode === 'figma' ? 302 : 248, `${mode} sidebar width`)
     assert.equal(box.canvas.x, box.sidebar.x + box.sidebar.w, `${mode} canvas x ${box.canvas.x}`)
     assert.equal(box.inspector.w, 280, `${mode} inspector width is a different ticket`)
     assert.equal(box.inspector.x, 1440 - box.inspector.w, `${mode} inspector x`)
@@ -31,6 +26,10 @@ test('Figma and Sketch sidebars start at the window edge and the canvas starts a
     assert.ok(box.brand.x >= box.sidebar.x && box.brand.x + box.brand.w <= box.sidebar.x + box.sidebar.w, `${mode} mark column ${JSON.stringify(box.brand)}`)
     assert.equal(box.columns.startsWith('0px'), true, box.columns)
   }
+  assert.ok(measured.figma.actions.h > 0)
+  assert.ok(measured.figma.actions.x >= measured.figma.sidebar.x)
+  assert.ok(measured.figma.actions.y + measured.figma.actions.h <= measured.figma.sidebar.y + 38)
+  assert.equal(measured.sketch.actions.h, 0)
   assert.equal(measured.figma.canvas.y, 38)
   assert.equal(measured.figma.sidebar.y, 38)
   assert.equal(measured.sketch.canvas.y, 53)
@@ -43,6 +42,7 @@ function probeHtml() {
   return `<!doctype html><html><head><meta charset="utf-8">
 <link rel="stylesheet" href="${href('styles.css')}">
 <link rel="stylesheet" href="${href('chrome-polish.css')}">
+<link rel="stylesheet" href="${href('figma-editor-workspace.css')}">
 <style>html,body{margin:0;width:1440px;height:960px}*,*::before,*::after{animation:none!important;transition:none!important}</style>
 </head><body>
 <div class="app-shell editor-shell" data-ui-mode="figma" data-density="wide" style="width:1440px;height:960px;--workspace-layers-width:min(248px, var(--workspace-panel-cap, max(260px, 26vw)));--workspace-inspector-width:min(280px, var(--workspace-panel-cap, max(260px, 26vw)))">
@@ -57,14 +57,13 @@ function probeHtml() {
     <div class="header-right"></div>
   </header>
   <main class="editor-workspace">
-    <nav class="workspace-rail" id="rail" aria-label="工作区">
-      <button type="button">文件</button>
-      <button type="button">图层</button>
-      <button type="button">资源</button>
-      <button type="button">工具</button>
-      <button type="button">变量</button>
-    </nav>
-    <div class="adaptive-layers-shell" id="sidebar"><aside class="layers-panel"></aside></div>
+    <div class="adaptive-layers-shell" id="sidebar" data-workspace-host="figma-layers">
+      <div class="layers-document-title">
+        <div class="workspace-sidebar-document"><input value="未命名" aria-label="文档名称"></div>
+        <div class="workspace-sidebar-actions" id="actions"><button type="button">工具</button><button type="button">变量</button></div>
+      </div>
+      <div class="workspace-sidebar-content"><aside class="layers-panel"></aside></div>
+    </div>
     <div class="canvas-workspace" id="canvas"></div>
     <div class="properties-workspace" id="inspector"></div>
   </main>
@@ -79,9 +78,13 @@ const box = (el) => {
 const read = (mode) => {
   shell.setAttribute('data-ui-mode', mode)
   const canvas = document.getElementById('canvas')
+  const sidebar = document.getElementById('sidebar')
+  const actions = document.getElementById('actions')
+  sidebar.dataset.workspaceHost = mode + '-layers'
+  actions.style.display = mode === 'figma' ? '' : 'none'
   return {
-    rail: box(document.getElementById('rail')),
-    sidebar: box(document.getElementById('sidebar')),
+    actions: box(actions),
+    sidebar: box(sidebar),
     canvas: { ...box(canvas), gridRow: getComputedStyle(canvas).gridRow },
     inspector: box(document.getElementById('inspector')),
     brand: box(document.getElementById('brand')),

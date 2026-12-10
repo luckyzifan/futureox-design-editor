@@ -2220,8 +2220,8 @@ test('native undo finalizes only the owned keyboard nudge, while modal text comm
 test('mounted App workspace rail preserves section on pending-input veto, busy state and active interaction', async () => {
   const { registerPendingEdit } = await import('./pending-edits')
   await render(); expect(editor).toBeDefined()
-  const assets = () => document.querySelector<HTMLButtonElement>('.workspace-rail [title="组件与资源"]')!
-  const layers = () => document.querySelector<HTMLButtonElement>('.workspace-rail [title="页面与图层"]')!
+  const assets = () => document.querySelector<HTMLButtonElement>('.layer-tabs [role="tab"][aria-controls$="-assets-panel"]')!
+  const layers = () => document.querySelector<HTMLButtonElement>('.layer-tabs [role="tab"][aria-controls$="-layers-panel"]')!
   let valid = false, dirty = true
   const commit = vi.fn(() => { if (valid) dirty = false; return valid })
   const unregister = registerPendingEdit(editor!, { dirty: () => dirty, commit })
@@ -2550,17 +2550,26 @@ test('layout round trip replaces the chrome hosts while keeping the canvas, page
   const view = { ...current.state.view }, originalCanvas = canvas()
   const hosts = () => [...document.querySelectorAll('[data-workspace-host], .figma-workspace-tools, .sketch-window-tools')]
   const file = () => document.querySelector<HTMLButtonElement>('button[aria-label="文件菜单"]')!
+  expect(file().closest('[data-workspace-host="figma-layers"]')).not.toBeNull()
+  expect(document.querySelectorAll('[data-workspace-host="figma-layers"] .layer-tabs [role="tab"]')).toHaveLength(2)
   await act(async () => file().click())
   expect(document.querySelector('.figma-file-menu')).not.toBeNull()
   const before = hosts()
   expect(before).toHaveLength(3)
   await key('ß', { code: 'KeyS', altKey: true, metaKey: true })
   expect(document.querySelector('.figma-file-menu')).toBeNull()
-  expect(document.querySelector('.workspace-rail')).toBeNull()
+  expect(document.querySelector('.workspace-sidebar-actions')).toBeNull()
   expect(document.querySelector('[data-workspace-host="sketch-layers"]')).not.toBeNull()
   expect(document.querySelector('[data-workspace-host="sketch-inspector"]')).not.toBeNull()
   expect(before.every(host => !host.isConnected)).toBe(true)
   expect(canvas()).toBe(originalCanvas)
+  const prototypeTab = document.querySelector<HTMLButtonElement>('#prototype-properties-tab')!
+  await act(async () => prototypeTab.click())
+  const prototypePanel = document.getElementById(prototypeTab.getAttribute('aria-controls')!)!
+  expect(prototypePanel.getAttribute('role')).toBe('tabpanel')
+  expect(prototypePanel.closest('[data-workspace-host="sketch-inspector"]')).not.toBeNull()
+  expect(prototypePanel.querySelector('.sketch-prototype-inspector')).not.toBeNull()
+  await act(async () => document.querySelector<HTMLButtonElement>('#design-properties-tab')!.click())
 
   await act(async () => file().click())
   expect(document.querySelector('.sketch-file-menu')).not.toBeNull()
@@ -2571,7 +2580,7 @@ test('layout round trip replaces the chrome hosts while keeping the canvas, page
   expect(document.querySelector('.sketch-file-menu')).toBeNull()
   expect(document.querySelector('[data-workspace-host="figma-layers"]')).not.toBeNull()
   expect(document.querySelector('[data-workspace-host="figma-inspector"]')).not.toBeNull()
-  expect(document.querySelector('.workspace-rail')).not.toBeNull()
+  expect(document.querySelector('[data-workspace-host="figma-layers"] .layers-document-title .workspace-sidebar-actions')).not.toBeNull()
   expect(canvas()).toBe(originalCanvas)
   expect(current.authoredDocument).toBe(initial)
   expect(current.state.version).toBe(version)

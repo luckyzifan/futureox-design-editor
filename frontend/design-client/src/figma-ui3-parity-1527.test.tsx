@@ -158,15 +158,17 @@ test('Mounted Figma App hides idle shortcut footer, removes unavailable tool dum
   expect(footer.hidden).toBe(true)
   expect(footer.textContent).not.toContain('空格拖动画布')
 
-  // Open Utility tools flyout and confirm placeholder dump is gone.
-  const utilityArrow = document.querySelector<HTMLButtonElement>('.figma-workspace-tools button[aria-label="实用工具"]')!
-  expect(utilityArrow).not.toBeNull()
-  await act(async () => utilityArrow.click())
-  const menu = document.querySelector<HTMLElement>('[role="menu"]')!
-  expect(menu).not.toBeNull()
-  expect(menu.textContent).not.toContain('已解码但尚未提供')
-  expect(menu.textContent).not.toContain('未提供')
-  await act(async () => utilityArrow.click())
+  const toolbar = document.querySelector('.figma-workspace-tools')!
+  expect(toolbar.querySelector('button[aria-label="实用工具"]')).toBeNull()
+  expect(toolbar.querySelector('button[aria-label="代码块"]')).toBeNull()
+  const tools = document.querySelector<HTMLButtonElement>('.workspace-sidebar-actions button[aria-label="工具"], .workspace-sidebar-actions button[title="设计工具"]')!
+  expect(tools).not.toBeNull()
+  await act(async () => tools.click())
+  const browser = document.querySelector<HTMLElement>('.workspace-tool-panel')!
+  expect(browser.querySelector('button[aria-label="代码块"]')).not.toBeNull()
+  expect(browser.textContent).not.toContain('已解码但尚未提供')
+  expect(browser.textContent).not.toContain('未提供')
+  await act(async () => tools.click())
 
   // Native Show/Hide UI menu command toggles chrome-hidden cleanly.
   const shell = document.querySelector<HTMLElement>('.editor-shell')!
