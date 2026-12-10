@@ -1,6 +1,7 @@
 import { desktopText, localizeNativeMenu } from './native-locale.mjs'
 import { appUserModelId, desktopProductName } from './app-identity.mjs'
 import { ensureLinuxFdMimeRegistered, pendingNativeFileMenuLabel } from './linux-mime.mjs'
+import { jumpListCommandFromArgv, windowBackgroundColor, windowsJumpListTasks } from './windows-shell.mjs'
 import { createDesignAiHost } from './design-ai.mjs'
 import { createDesignAgentHost, resolveDesignAgentBinary } from './design-agent-host.mjs'
 import { createExternalMcpHost } from './external-mcp-host.mjs'
@@ -22,7 +23,7 @@ import { assertIndependentExport } from './independent-export.mjs'
 import { launchFilesFromArgv, resolveAcceptanceProfile, selectDesktopProfile } from './release-launch.mjs'
 import { killProcessTree } from './process-tree.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
-import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } from 'electron'
 import path from 'node:path'
 import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -73,7 +74,7 @@ import {
   selectGpuPreference,
   selectNativeRenderTimeoutMs,
 } from './gpu-preference.mjs'
-import { displayCapabilityArguments, selectHdrDisplay } from './display-policy.mjs'
+import { displayCapabilityArguments, selectDisplayDither, selectHdrDisplay } from './display-policy.mjs'
 import { createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
@@ -113,6 +114,13 @@ const gpuColdStartPrograms = selectGpuColdStartPrograms(process.env.CORE_GPU_COL
 const hdrDisplay = !cpuOnly && selectHdrDisplay({
   flag: process.argv.includes('--desktop-hdr-display'),
   env: process.env.CORE_HDR_DISPLAY,
+})
+// Host-owned 8-bit display dither launch policy, default off. It only changes
+// the final canvas present (never a texture pass), so exports and readbacks stay
+// byte-identical; a strict CPU launch has no display surface to dither.
+const displayDither = !cpuOnly && selectDisplayDither({
+  flag: process.argv.includes('--desktop-display-dither'),
+  env: process.env.CORE_DISPLAY_DITHER,
 })
 // Host-owned request bound for the native design-render sidecar. It is read only
 // from the trusted host environment: a renderer or document never selects it.
@@ -383,6 +391,16 @@ function enqueueNativeFile(filePath) {
   return true
 }
 for (const filePath of launchFilesFromArgv(process.argv, process.platform)) enqueueNativeFile(filePath)
+const initialJumpCommand = process.platform === 'win32' ? jumpListCommandFromArgv(process.argv) : undefined
+if (initialJumpCommand) pendingCommands.push(initialJumpCommand)
+function refreshWindowsJumpList() {
+  if (process.platform !== 'win32' || smoke || renderCheck || guiTest) return
+  try {
+    app.setUserTasks?.(windowsJumpListTasks({ execPath: process.execPath, locale: interfaceLocale }))
+  } catch (error) {
+    console.warn('Could not register Windows Jump List tasks:', error.message)
+  }
+}
 function reportPendingOverflow() {
   if (!pendingOverflow) return
   pendingOverflow = false
@@ -787,6 +805,9 @@ const closeNativeRender = registerNativeRender(ipcMain, {
   resourcesRoot: app.isPackaged ? process.resourcesPath : assets,
   cpuOnly,
   timeoutMs: nativeRenderTimeoutMs,
+  gpuPreference,
+  gpuWorkingBudgetMiB,
+  pipelineCacheDir: path.join(app.getPath('userData'), 'gpu-pipeline-cache'),
   assertSender: (event) => assertSender(event, window),
 })
 const closeNativePreparation = registerNativePreparation(ipcMain, {
@@ -1644,14 +1665,19 @@ async function buildWindow() {
         if (smoke) smokeProtocolFailures++
         return new Response('Forbidden', { status: 403 })
       }
-      const resource = await resourcePath(rendererRoot, request.url)
+      const asset = new URL(request.url)
+      // Packaged Electron apps ship NotoSansSC.ttf once in Resources/fonts/ rather than
+      // duplicating the 17.77 MiB font inside app.asar/renderer/fonts/.
+      const sharedFontsRoot = app.isPackaged ? process.resourcesPath : assets
+      const resource = asset.pathname === '/fonts/NotoSansSC.ttf'
+        ? await resourcePath(sharedFontsRoot, request.url).catch(() => resourcePath(rendererRoot, request.url))
+        : await resourcePath(rendererRoot, request.url)
       const mime = MIME[path.extname(resource)]
       if (!mime) {
         if (smoke) smokeProtocolFailures++
         return new Response('Not found', { status: 404 })
       }
       const bytes = await readFile(resource)
-      const asset = new URL(request.url)
       const immutable = /^\/assets\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|woff2?|ttf)$/.test(asset.pathname) ||
         (asset.pathname === '/kernel/design_kernel_bg.wasm' || /^\/fonts\/[A-Za-z0-9_./-]+\.ttf$/.test(asset.pathname)) && /^[0-9a-f]{64}$/.test(asset.searchParams.get('v') ?? '')
       return new Response(bytes, {
@@ -1679,7 +1705,7 @@ async function buildWindow() {
     minHeight: placement.minHeight,
     title: applicationName,
     show: false,
-    backgroundColor: '#e8eaee',
+    backgroundColor: windowBackgroundColor(nativeTheme),
     // The editor draws its own top bar; keep the native menu reachable with Alt
     // on Windows instead of a permanent second menu row.
     autoHideMenuBar: process.platform === 'win32',
@@ -1703,6 +1729,7 @@ async function buildWindow() {
         `--core-document-memory-bytes=${DOCUMENT_MEMORY_BYTES}`,
         ...(cpuOnly ? ['--core-cpu-only'] : []),
         ...(hdrDisplay ? ['--desktop-hdr-display'] : []),
+        ...(displayDither ? ['--desktop-display-dither'] : []),
         ...displayCapabilityArguments(screen.getPrimaryDisplay()),
         ...(gpuWorkingBudgetMiB === undefined ? [] : [`--core-gpu-working-budget-mib=${gpuWorkingBudgetMiB}`]),
         ...(gpuColdStartFallbackMs === undefined || cpuOnly ? [] : [`--core-gpu-cold-start-fallback-ms=${gpuColdStartFallbackMs}`]),
@@ -1870,7 +1897,7 @@ async function buildWindow() {
       }, { type: 'separator' }] : []),
       ...(figmaMenu ? [
         { label: 'Pixel Grid', accelerator: "Shift+'", registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
-        { label: 'Layout Grids', accelerator: 'Control+G', registerAccelerator: false, click: () => sendCommand('toggle-layout-grids') },
+        { label: 'Layout Grids', accelerator: 'Shift+G', registerAccelerator: false, click: () => sendCommand('toggle-layout-grids') },
         { label: 'Rulers', accelerator: 'Shift+R', registerAccelerator: false, click: () => sendCommand('toggle-rulers') },
         { label: 'Outlines', accelerator: 'Shift+O', registerAccelerator: false, click: () => sendCommand('toggle-outlines') },
         { label: 'Show/Hide UI', accelerator: 'CmdOrCtrl+\\', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
@@ -1883,7 +1910,7 @@ async function buildWindow() {
         { label: 'Sidebar', submenu: [
           { label: 'Show/Hide Sidebar', accelerator: 'Alt+Command+1', registerAccelerator: false, click: () => sendCommand('toggle-left-sidebar') },
           { label: 'Focus Layer List', accelerator: 'Control+F', registerAccelerator: false, click: () => sendCommand('sketch-focus-layers') },
-          { label: 'Collapse All Groups', click: () => sendCommand('sketch-collapse-layers') },
+          { label: 'Collapse All Groups', accelerator: 'Control+Command+C', registerAccelerator: false, click: () => sendCommand('sketch-collapse-layers') },
           { label: 'Reveal Selection in Layer List', accelerator: 'Shift+Command+J', registerAccelerator: false, click: () => sendCommand('sketch-reveal-layer') },
         ] },
         { label: 'Canvas Display', submenu: [
@@ -1908,6 +1935,7 @@ async function buildWindow() {
         { type: 'separator' },
         { label: 'Fit Canvas', accelerator: 'CmdOrCtrl+1', click: () => sendCommand('zoom-fit') },
         { label: 'Zoom to Selection', accelerator: 'CmdOrCtrl+2', click: () => sendCommand('zoom-selection') },
+        { label: 'Show Pixels on Zoom', accelerator: 'Control+P', registerAccelerator: false, click: () => sendCommand('toggle-pixel-preview') },
         { label: 'Toggle Pixel Grid', accelerator: 'Control+X', registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
         { type: 'separator' },
       ] : figmaMenu ? [
@@ -2019,7 +2047,7 @@ async function buildWindow() {
         { label: 'Copy as SVG', click: () => sendCommand('copy-as-svg') },
         { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: () => sendCommand('paste') },
         ...(!sketchMenu ? [
-          { label: 'Paste to Replace', accelerator: 'CmdOrCtrl+Shift+R', click: () => sendCommand('paste-to-replace') },
+          { label: 'Paste to Replace', accelerator: figmaMenu ? 'CmdOrCtrl+Shift+Alt+V' : 'CmdOrCtrl+Shift+R', click: () => sendCommand('paste-to-replace') },
         ] : []),
         { label: 'Paste Over Selection', accelerator: 'CmdOrCtrl+Shift+V', click: () => sendCommand('paste-over-selection') },
         { label: 'Paste in Place', click: () => sendCommand('paste-in-place') },
@@ -2387,7 +2415,14 @@ if (!app.requestSingleInstanceLock()) app.quit()
 else {
   app.on('second-instance', (_event, argv = []) => {
     if (process.platform !== 'darwin') for (const value of argv) enqueueNativeFile(value)
-    if (hostReady) void createWindow().catch(reportWindowError)
+    const jumpCommand = process.platform === 'win32' ? jumpListCommandFromArgv(argv) : undefined
+    if (hostReady) {
+      void createWindow().then(() => {
+        if (jumpCommand) sendCommand(jumpCommand)
+      }).catch(reportWindowError)
+    } else if (jumpCommand) {
+      pendingCommands.push(jumpCommand)
+    }
   })
   app.on('activate', () => { if (hostReady && !quitRequested) void createWindow().catch(reportWindowError) })
   app.on('window-all-closed', () => { if (process.platform !== 'darwin' || quitRequested) void shutdown() })
@@ -2433,6 +2468,10 @@ else {
       const constrainWindow = () => constrainEditorWindow(window)
       screen.on('display-removed', constrainWindow)
       screen.on('display-metrics-changed', constrainWindow)
+      nativeTheme?.on?.('updated', () => {
+        if (window && !window.isDestroyed()) window.setBackgroundColor?.(windowBackgroundColor(nativeTheme))
+      })
+      refreshWindowsJumpList()
       await createWindow()
       if (!quitRequested) void loadDeclaredPlugins().catch(() => console.warn('Local plugin scan skipped'))
       if (process.platform === 'linux' && !quitRequested && !smoke && !renderCheck) {

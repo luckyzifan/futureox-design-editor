@@ -61,6 +61,19 @@ export class ResidentDocumentCodec {
     this.state = undefined
   }
 
+  reset() {
+    this.state = undefined
+  }
+
+  retainedBytes() {
+    const state = this.state
+    if (!state) return 0
+    let bytes = 0
+    if (state.nodeEntries) for (const entry of state.nodeEntries) bytes += entry.utf8?.byteLength || 0
+    if (state.fields) for (const field of state.fields.values()) bytes += field.utf8?.byteLength || 0
+    return bytes
+  }
+
   encode(request, options) {
     const { owner, base, sequence, install, fieldOrder, nodeOrder, fields, nodes } = request || {}
     if (

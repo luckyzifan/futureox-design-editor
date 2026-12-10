@@ -34,6 +34,7 @@ const phrases = {
   brushPressure: ['笔压', 'Pressure'],
   brushHelp: ['鼠标 / 触控笔绘制 · Esc 取消 · V 选择', 'Draw with mouse or stylus · Esc cancels · V selects'],
   penHint: ['单击角点，拖出曲线。Shift 45°，⌥ 单侧手柄。Esc 保留开放路径。', 'Click corners, drag curves. Shift 45°, Option for one handle. Esc keeps the open path.'],
+  penClosedHint: ['路径已闭合。Esc、Enter 或完成将结束绘制并返回选择工具。', 'Path closed. Esc, Enter, or Done finishes and returns to the move tool.'],
   penToolHint: ['单击角点 · 拖出曲线 · Shift 45° · ⌥ 单侧 · Esc 完成', 'Click corners · Drag curves · Shift 45° · Option one side · Esc finishes'],
   eraserToolHint: ['拖动擦除笔画 · 填充形状减去笔刷 · 锁定图层跳过', 'Drag to erase strokes · Filled shapes subtract the brush · Locked layers stay'],
   penDone: ['完成 ↵', 'Done ↵'],

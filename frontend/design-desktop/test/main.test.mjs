@@ -42,6 +42,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     platform,
     windows: [],
     recent: [],
+    userTasks: [],
     revealed: [],
     quitCalls: 0,
     stopCalls: 0,
@@ -56,6 +57,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   Object.assign(app, {
     setName() {},
     setAppUserModelId() {},
+    setUserTasks(tasks) { state.userTasks = tasks },
     enableSandbox() {},
     isPackaged: false,
     requestSingleInstanceLock: () => true,
@@ -95,6 +97,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       return Boolean(this.destroyed)
     }
     setDocumentEdited() {}
+    setBackgroundColor(color) { this.backgroundColor = color }
     getNormalBounds() { return this.bounds }
     getMinimumSize() { return this.minimum || [this.options.minWidth, this.options.minHeight] }
     setMinimumSize(width, height) { this.minimum = [width, height] }
@@ -147,9 +150,15 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   state.displays = displays ?? [{ id: 1, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }]
   Object.assign(screen, { getAllDisplays: () => state.displays, getPrimaryDisplay: () => state.displays[0] })
   state.screen = screen
+  const nativeTheme = Object.assign(new EventEmitter(), {
+    shouldUseDarkColors: false,
+    shouldUseHighContrastColors: false,
+  })
+  state.nativeTheme = nativeTheme
   state.electron = {
     app,
     screen,
+    nativeTheme,
     BrowserWindow: Window,
     dialog,
     ipcMain: {
@@ -270,8 +279,8 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   const src = new URL('../src/main.mjs', import.meta.url)
   let source = await readFile(src, 'utf8')
   source = source.replace(
-    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell \} from 'electron'/,
-    `const { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } = globalThis[${JSON.stringify(key)}].electron`,
+    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell \} from 'electron'/,
+    `const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } = globalThis[${JSON.stringify(key)}].electron`,
   )
   source = source.replace("from './render-terminal-diagnostics.mjs'", `from ${JSON.stringify(new URL('../src/render-terminal-diagnostics.mjs', import.meta.url).href)}`)
   source = source.replace("from './pet/host.mjs'", `from ${JSON.stringify(new URL('../src/pet/host.mjs', import.meta.url).href)}`)
@@ -461,11 +470,14 @@ test('native modified clipboard shortcuts retain their meaning before menu dispa
   state.startupStopCalls = state.stopCalls
   state.stopCalls = 0
   state.sent=[]
-  for(const [key,shift,command] of [['c',false,'copy'],['r',true,'paste-to-replace']]){
+  for(const [key,extra,command] of [['c',{},'copy'],['v',{shift:true,alt:true,code:'KeyV'},'paste-to-replace']]){
    let prevented=false
-   state.window.webContents.emit('before-input-event',{preventDefault(){prevented=true}},{type:'keyDown',key,meta:true,control:false,alt:false,shift})
+   state.window.webContents.emit('before-input-event',{preventDefault(){prevented=true}},{type:'keyDown',key,meta:true,control:false,alt:false,shift:false,...extra})
    assert.equal(prevented,true);assert.deepEqual(state.sent.at(-1),['design-desktop:command',command])
   }
+  state.sent=[]
+  state.window.webContents.emit('before-input-event',{preventDefault(){assert.fail('Figma Shift+Command+R is not Paste to Replace')}},{type:'keyDown',key:'r',meta:true,control:false,alt:false,shift:true})
+  assert.deepEqual(state.sent,[])
  }finally{await state.dispose()}
 })
 
@@ -1379,7 +1391,7 @@ for (const platform of ['darwin', 'win32', 'linux']) {
       assert.ok(over, 'Paste Over Selection must be available in the native Edit menu')
       assert.equal(over.accelerator, 'CmdOrCtrl+Shift+V')
       assert.equal(inPlace.accelerator, undefined, 'Paste in Place must not compete for Shift+Mod+V')
-      assert.equal(replace.accelerator, 'CmdOrCtrl+Shift+R')
+      assert.equal(replace.accelerator, 'CmdOrCtrl+Shift+Alt+V')
       assert.equal(paste.accelerator, 'CmdOrCtrl+V')
       const menuItems = items => items.flatMap(item => [item, ...menuItems(item.submenu || [])])
       assert.deepEqual(menuItems(state.menu).filter(item => item.accelerator === 'CmdOrCtrl+Shift+V'), [over])
@@ -1412,16 +1424,21 @@ for (const platform of ['darwin', 'win32', 'linux']) {
         emit(extra)
         assert.equal(state.ignoreMenuShortcuts, true)
       }
-      for (const extra of [{ type: 'keyUp' }, { control: true, meta: true }, { alt: true }]) emit(extra)
+      for (const extra of [{ type: 'keyUp' }, { control: true, meta: true }]) emit(extra)
       assert.equal(state.sent.length, 1)
       assert.equal(prevented, 2)
+      emit({ alt: true })
+      if (platform === 'darwin') {
+        assert.deepEqual(state.sent.at(-1), ['design-desktop:command', 'paste-to-replace'])
+        assert.equal(prevented, 3)
+      } else {
+        assert.equal(state.sent.length, 1)
+        assert.equal(prevented, 2)
+      }
       emit({})
-      assert.deepEqual(state.sent, [
-        ['design-desktop:command', 'paste-over-selection'],
-        ['design-desktop:command', 'paste-over-selection'],
-      ])
+      assert.equal(state.sent.at(-1)[1], 'paste-over-selection')
       assert.equal(state.ignoreMenuShortcuts, false)
-      assert.equal(prevented, 3)
+      assert.equal(prevented, platform === 'darwin' ? 4 : 3)
     } finally { await state.dispose() }
   })
 }

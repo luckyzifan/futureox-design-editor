@@ -74,7 +74,7 @@
 }
 .variables-workspace[data-floating=true] {
   position: fixed;
-  z-index: 40;
+  z-index: 44;
   margin: 0;
   max-width: calc(100vw - 16px);
   max-height: calc(100vh - 16px);
@@ -152,7 +152,7 @@
   color: var(--workspace-text);
   background: var(--workspace-field);
 }
-.variables-workspace button:hover:not(:disabled),
+.variables-workspace button:not(.variables-resize):hover:not(:disabled),
 .variables-workspace .variables-collections [aria-pressed=true] { background: var(--workspace-selected); }
 @container (max-width: 650px) {
   .variables-workspace .variables-layout { grid-template-columns: 1fr; }

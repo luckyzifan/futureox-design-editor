@@ -163,6 +163,54 @@ test('a collapsed native-style tree reveals selected ancestors and remembers dis
   editor.dispose()
 })
 
+test('Figma Option+L collapses an expanded group and Sketch Control+Command+C collapses frames', async () => {
+  const doc = blank('折叠'), group = node('group', 0, 0, 80, 40), child = node('rectangle', 8, 8, 20, 20)
+  doc.nodes = { [group.id]: group, [child.id]: child }
+  doc.pages[0].children = [group.id]
+  group.children = [child.id]
+  const editor = new Editor(doc), host = document.createElement('div')
+  document.body.append(host); root = createRoot(host)
+  const row = (id: string) => document.querySelector(`[data-layer-id="${id}"]`)
+  const press = (init: KeyboardEventInit) => {
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+    window.dispatchEvent(event)
+    return event
+  }
+  await act(async () => root!.render(<Layers editor={editor} />))
+  expect(row(group.id)?.getAttribute('aria-expanded')).toBe('false')
+  await act(async () => row(group.id)!.querySelector<HTMLButtonElement>('button.disclosure')!.click())
+  expect(row(group.id)?.getAttribute('aria-expanded')).toBe('true')
+  const before = editor.state.doc
+  let collapsed!: KeyboardEvent
+  await act(async () => { collapsed = press({ key: '¬', code: 'KeyL', altKey: true }) })
+  expect(collapsed.defaultPrevented).toBe(true)
+  expect(row(group.id)?.getAttribute('aria-expanded')).toBe('false')
+  expect(row(child.id)).toBeNull()
+  expect(editor.state.doc).toBe(before)
+  expect(editor.canUndo).toBe(false)
+  await act(async () => row(group.id)!.querySelector<HTMLButtonElement>('button.disclosure')!.click())
+  const field = document.createElement('input')
+  document.body.append(field)
+  field.focus()
+  await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', code: 'KeyL', altKey: true, bubbles: true, cancelable: true })))
+  expect(row(group.id)?.getAttribute('aria-expanded')).toBe('true')
+  field.remove()
+  await act(async () => interfacePreference.set({ uiMode: 'sketch' }))
+  const frame = node('frame', 0, 0, 120, 80)
+  const nested = node('rectangle', 4, 4, 16, 16)
+  const sketchDoc = blank('Sketch collapse')
+  sketchDoc.nodes = { [frame.id]: frame, [nested.id]: nested }
+  sketchDoc.pages[0].children = [frame.id]
+  frame.children = [nested.id]
+  await act(async () => editor.load(sketchDoc))
+  expect(row(frame.id)?.getAttribute('aria-expanded')).toBe('true')
+  await act(async () => press({ key: 'c', code: 'KeyC', metaKey: true, ctrlKey: true }))
+  expect(row(frame.id)?.getAttribute('aria-expanded')).toBe('false')
+  expect(row(nested.id)).toBeNull()
+  expect(editor.canUndo).toBe(false)
+  editor.dispose()
+})
+
 test('Sketch layer styles can be created, applied, updated and detached without changing the resolved paint', async () => {
   const doc = blank('样式'), first = node('rectangle', 0, 0, 120, 60), second = node('rectangle', 140, 0, 120, 60)
   first.fills[0].color = '#cc3311'
