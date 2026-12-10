@@ -317,8 +317,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     println!("{report}");
     if env::var("POSE_PACKET_DUMP").ok().as_deref() == Some("1") {
-        std::fs::write("/tmp/pose-raw.bin", &raw)?;
-        std::fs::write("/tmp/pose-lz4.bin", &inline_lz4)?;
+        std::fs::write(env::temp_dir().join("pose-raw.bin"), &raw)?;
+        std::fs::write(env::temp_dir().join("pose-lz4.bin"), &inline_lz4)?;
     }
     Ok(())
 }

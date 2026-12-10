@@ -206,7 +206,7 @@ export function CanvasTextEditor({
   const [draft, setDraft] = useState(() => structuredClone(node)),
     [selection, setSelection] = useState<[number, number]>([0, node.text.length]),
     [error, setError] = useState(''),
-    [toolbarSize, setToolbarSize] = useState({ width: 760, height: 44 }),
+    [toolbarSize, setToolbarSize] = useState({ width: 420, height: 44 }),
     [draftFontsRevision, setDraftFontsRevision] = useState(0)
   const input = useRef<HTMLTextAreaElement>(null),
     root = useRef<HTMLDivElement>(null),

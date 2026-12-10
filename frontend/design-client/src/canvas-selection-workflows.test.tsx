@@ -1059,3 +1059,25 @@ test('canvas right-click commits and blurs valid inspector inputs, and blocks me
   await act(async () => { unregisterValid() })
   field.remove()
 })
+
+test('escape after the canvas context menu returns focus to the canvas', async () => {
+  await act(async () => applyInterfaceLayout('figma'))
+  await render([])
+  const button = document.createElement('button')
+  button.textContent = '工具'
+  document.body.append(button)
+  button.focus()
+  expect(document.activeElement).toBe(button)
+  await act(async () => {
+    host().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 240, clientY: 180, button: 2 }))
+  })
+  const menu = document.querySelector<HTMLElement>('[role="menu"]')
+  expect(menu).not.toBeNull()
+  expect(document.activeElement?.tagName).toBe('BUTTON')
+  await act(async () => {
+    menu!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  })
+  expect(document.querySelector('[role="menu"]')).toBeNull()
+  expect(document.activeElement).toBe(host())
+  button.remove()
+})

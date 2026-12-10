@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest'
+import { prepareDocumentForEditing } from './kernel/picking'
 import { blank, node, uid, validateDocument } from './model'
 import { primitivePoints } from './geometry'
 import { breakOpenPageMaskChain, createShapeSeed, creationGhostNode, creationGhostWorldTransform, creationPointCount, creationPreviewPoints, creationToolStaysArmed, creationVisiblePaint, hasOpenSiblingMaskChain, resolveShapeCreation, retainHeldCreation, translateCreationAnchor, type ShapeCreationKind } from './shape-creation'
@@ -60,13 +61,36 @@ test('click threshold uses CSS screen distance; narrow and returning drags never
 })
 
 test('click defaults are 100 squares for frames and shapes; centre creation retains the anchor', () => {
-  for (const kind of ['rectangle', 'ellipse', 'frame', 'text'] as const) {
+  for (const kind of ['rectangle', 'ellipse', 'frame'] as const) {
     const result = resolveShapeCreation(createShapeSeed(kind), { ...options, screenDistance: 0, alt: true, snap: true })
     expect(result.bounds.width).toBe(100)
     expect(result.bounds.height).toBe(100)
     expect(result.bounds.x + result.bounds.width / 2).toBe(10)
     expect(result.bounds.y + result.bounds.height / 2).toBe(-10)
   }
+})
+
+test('a text click is auto width and a text drag is a fixed wrapping box', () => {
+  const click = resolveShapeCreation(createShapeSeed('text', uid()), { ...options, screenDistance: 0 })
+  expect(click.click).toBe(true)
+  expect(click.node.sizing).toMatchObject({ width: 'hug', height: 'hug' })
+  expect(click.node.textStyle?.wrap).toBe(false)
+  expect(creationVisiblePaint(click.node)).toBe('none')
+  const drag = resolveShapeCreation(createShapeSeed('text', 'drag-text'), options)
+  expect(drag.click).toBe(false)
+  expect(drag.bounds).toEqual({ x: 10.25, y: -9.75, width: 21.625, height: 14.875 })
+  expect(drag.node.sizing).toMatchObject({ width: 'fixed', height: 'fixed' })
+  expect(drag.node.textStyle?.wrap).toBe(true)
+  expect(creationVisiblePaint(drag.node)).toBe('none')
+  const doc = blank()
+  doc.nodes[click.node.id] = click.node
+  doc.pages[0].children = [click.node.id]
+  expect(() => validateDocument(doc)).not.toThrow()
+  const prepared = prepareDocumentForEditing(structuredClone(doc))
+  const laid = prepared.nodes[click.node.id]
+  expect(laid.sizing).toMatchObject({ width: 'hug', height: 'hug' })
+  expect(laid.height).toBeLessThan(80)
+  expect(laid.width).not.toBe(100)
 })
 
 test('a frame click and a frame drag share one fill, and the drag keeps the pointer span', () => {

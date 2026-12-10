@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
-import { displayCapabilityArguments, parseHdrDisplay, selectHdrDisplay } from '../src/display-policy.mjs'
+import { displayCapabilityArguments, parseDisplayDither, parseHdrDisplay, selectDisplayDither, selectHdrDisplay } from '../src/display-policy.mjs'
 
 test('HDR display launches stay off unless the host explicitly opts in', () => {
   assert.equal(parseHdrDisplay(undefined), false)
@@ -25,6 +25,31 @@ test('unknown HDR launch values fail closed instead of enabling or ignoring', ()
   for (const value of ['', 'on', 'true', 'yes', ' 1', '1\n', 1, true, {}, []])
     assert.throws(() => parseHdrDisplay(value), /CORE_HDR_DISPLAY.*0.*1.*auto/)
   assert.throws(() => selectHdrDisplay({ flag: true, env: 'nope' }), /CORE_HDR_DISPLAY/)
+})
+
+test('display dither launches stay off unless the host explicitly opts in', () => {
+  assert.equal(parseDisplayDither(undefined), false)
+  assert.equal(parseDisplayDither('auto'), false)
+  assert.equal(parseDisplayDither('0'), false)
+  assert.equal(parseDisplayDither('1'), true)
+  assert.equal(selectDisplayDither(), false)
+  assert.equal(selectDisplayDither({ env: undefined }), false)
+  assert.equal(selectDisplayDither({ env: 'auto' }), false)
+  assert.equal(selectDisplayDither({ flag: true, env: undefined }), true)
+  assert.equal(selectDisplayDither({ flag: true, env: '0' }), true)
+  assert.equal(selectDisplayDither({ flag: false, env: '1' }), true)
+  assert.equal(selectDisplayDither({ flag: '1', env: undefined }), false)
+  // Unknown values fail closed instead of enabling or silently ignoring.
+  for (const value of ['', 'on', 'true', 'yes', ' 1', '1\n', 1, true, {}, []])
+    assert.throws(() => parseDisplayDither(value), /CORE_DISPLAY_DITHER.*0.*1.*auto/)
+  assert.throws(() => selectDisplayDither({ flag: true, env: 'nope' }), /CORE_DISPLAY_DITHER/)
+})
+
+test('main forwards the dither bit only when the host launch policy selects it', async () => {
+  const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
+  assert.match(main, /const displayDither = !cpuOnly && selectDisplayDither\(\{\s*flag: process\.argv\.includes\('--desktop-display-dither'\),\s*env: process\.env\.CORE_DISPLAY_DITHER,\s*\}\)/)
+  assert.ok(main.indexOf('const displayDither = ') < main.indexOf('.whenReady()'), 'The dither bit must be fixed before the first window')
+  assert.match(main, /\.\.\.\(displayDither \? \['--desktop-display-dither'\] : \[\]\)/)
 })
 
 test('only recognized display capability fields are forwarded to the renderer preload', () => {

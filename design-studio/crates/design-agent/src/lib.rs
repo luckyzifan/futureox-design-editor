@@ -488,12 +488,54 @@ pub fn bind_failure(bind: &str, error: &std::io::Error) -> String {
 }
 
 pub async fn serve(bind: &str) -> Result<(), String> {
+    serve_with_stdin_watch(bind, false).await
+}
+
+pub async fn serve_with_stdin_watch(bind: &str, watch_stdin: bool) -> Result<(), String> {
+    if !watch_stdin {
+        return serve_until(bind, std::future::pending()).await;
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    // When Electron holds the write end of stdin open, a normal shutdown or a
+    // hard Task Manager / crash termination closes the pipe immediately in the
+    // OS kernel, producing EOF here so no orphan process holds port 3927.
+    std::thread::Builder::new()
+        .name("design-agent-stdin-watch".into())
+        .spawn(move || {
+            use std::io::Read as _;
+            let mut stdin = std::io::stdin().lock();
+            let mut buf = [0u8; 64];
+            loop {
+                match stdin.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => continue,
+                }
+            }
+            let _ = tx.send(());
+            // Ensure an open SSE keep-alive cannot trap the exiting orphan.
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            std::process::exit(0);
+        })
+        .map_err(|error| format!("AGENT_WATCH {error}"))?;
+    serve_until(bind, async move {
+        let _ = rx.await;
+    })
+    .await
+}
+
+pub async fn serve_until<F>(bind: &str, shutdown: F) -> Result<(), String>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
     if !(bind.starts_with("127.0.0.1:") || bind.starts_with("localhost:")) {
         return Err("the agent only binds to loopback".into());
     }
     let listener = tokio::net::TcpListener::bind(bind).await.map_err(|error| bind_failure(bind, &error))?;
     let core = AgentCore::from_env();
-    axum::serve(listener, core.router()).await.map_err(|error| error.to_string())
+    axum::serve(listener, core.router())
+        .with_graceful_shutdown(shutdown)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -759,5 +801,31 @@ mod session_tests {
         let port = listener.local_addr().unwrap().port();
         let error = serve(&format!("127.0.0.1:{port}")).await.expect_err("taken port");
         assert!(error.starts_with(&format!("AGENT_PORT 127.0.0.1:{port} ")), "{error}");
+    }
+
+    #[tokio::test]
+    async fn issue_2037_serve_until_gracefully_releases_port_on_shutdown() {
+        let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let addr = format!("127.0.0.1:{port}");
+        let server = tokio::spawn(async move {
+            serve_until(&addr, async move {
+                let _ = rx.await;
+            })
+            .await
+        });
+        // Give the server a brief moment to bind, then trigger graceful shutdown.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let _ = tx.send(());
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), server)
+            .await
+            .expect("server exits promptly")
+            .expect("task join");
+        assert!(outcome.is_ok(), "unexpected server error: {outcome:?}");
+        // Port must be immediately bindable again once shutdown finishes.
+        let rebound = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await;
+        assert!(rebound.is_ok(), "port remained occupied after graceful shutdown");
     }
 }
