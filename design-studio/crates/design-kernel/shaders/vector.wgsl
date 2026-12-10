@@ -199,7 +199,31 @@ fn colourMix(a:f32,b:f32,t:f32)->f32{
 }
 fn paintUV(q:vec2<f32>)->vec2<f32>{let uv=vec2<f32>(divideRN(q.x,u(6).z),divideRN(q.y,u(6).w));if(u(62).z>0.5){return vec2<f32>(dot(uv,u(61).xz),dot(uv,u(61).yw))+u(62).xy;}return uv;}
 fn projectiveLocal(q:vec2<f32>)->vec2<f32>{let h=vec3<f32>(q,1.);let w=dot(u(51).xyz,h);if(!(abs(w)>1e-6)){return q;}return vec2<f32>(dot(u(48).xyz,h),dot(u(50).xyz,h))/w*u(6).zw;}
-fn gradientT(p:vec2<f32>,q:vec2<f32>,kind:i32)->f32{let uv=paintUV(q);let delta=(uv-0.5)*2.;var t=sqrt(delta.x*delta.x+delta.y*delta.y);if(delta.x==0.){t=abs(delta.y);}else if(delta.y==0.){t=abs(delta.x);}if(kind==1){if(u(63).x>=24.){t=fixedLinear(p+u(46).xy);}else if(u(62).z>0.5){t=uv.x;}else if(u(50).w>0.5){let relative=p+u(46).xy-u(51).xy;t=dot(relative,u(50).xy)+u(50).z;}else{t=dot(uv-0.5,u(49).xy)/max(u(49).z,1e-8)+0.5;}}else if(kind==4){let a=(atan2(uv.y-0.5,uv.x-0.5)-u(8).y)/6.28318530718;t=a-floor(a);}else if(kind==5){let d=uv-0.5;t=2.*max(abs(dot(d,u(49).xy)),abs(dot(d,vec2<f32>(-u(49).y,u(49).x))));}return clamp(t,0.,1.);}
+// Portable IEEE-RN atan2 using only addRN/mulRN/divideRN so D3D12/FXC, Metal,
+// Vulkan, and WebGPU agree bit-for-bit within 1 ULP of binary32 (f64 oracle).
+fn atan2RN(y:f32,x:f32)->f32{
+ let ax=abs(x);let ay=abs(y);
+ if(ax==0.&&ay==0.){return 0.;}
+ let swap=ay>ax;
+ let z=select(divideRN(ay,ax),divideRN(ax,ay),swap);
+ var u=z;var base=0.;
+ if(z>0.41421357){u=divideRN(addRN(z,-1.),addRN(z,1.));base=0.7853981633974483;}
+ let u2=mulRN(u,u);
+ var p=-0.06666667;
+ p=addRN(mulRN(p,u2),0.07692308);
+ p=addRN(mulRN(p,u2),-0.09090909);
+ p=addRN(mulRN(p,u2),0.11111111);
+ p=addRN(mulRN(p,u2),-0.14285715);
+ p=addRN(mulRN(p,u2),0.2);
+ p=addRN(mulRN(p,u2),-0.33333334);
+ let poly=addRN(u,mulRN(mulRN(u,u2),p));
+ var a=addRN(base,poly);
+ if(swap){a=addRN(1.5707963267948966,-a);}
+ if(x<0.){a=addRN(3.141592653589793,-a);}
+ if(y<0.){a=-a;}
+ return a;
+}
+fn gradientT(p:vec2<f32>,q:vec2<f32>,kind:i32)->f32{let uv=paintUV(q);let dx=mulRN(addRN(uv.x,-0.5),2.);let dy=mulRN(addRN(uv.y,-0.5),2.);var t=sqrtRN(addRN(mulRN(dx,dx),mulRN(dy,dy)));if(dx==0.){t=abs(dy);}else if(dy==0.){t=abs(dx);}if(kind==1){if(u(63).x>=24.){t=fixedLinear(p+u(46).xy);}else if(u(62).z>0.5){t=uv.x;}else if(u(50).w>0.5){let relative=p+u(46).xy-u(51).xy;t=dot(relative,u(50).xy)+u(50).z;}else{t=dot(uv-0.5,u(49).xy)/max(u(49).z,1e-8)+0.5;}}else if(kind==4){let angle=addRN(atan2RN(addRN(uv.y,-0.5),addRN(uv.x,-0.5)),-u(8).y);let a=divideRN(angle,6.28318530718);t=addRN(a,-floor(a));if(t>=1.){t=0.;}}else if(kind==5){let d=uv-0.5;t=2.*max(abs(dot(d,u(49).xy)),abs(dot(d,vec2<f32>(-u(49).y,u(49).x))));}return clamp(t,0.,1.);}
 // Gradient-modulated blur, composited in one pass (mode 46). The projection
 // t along the node-space gradient segment is affine in the device pixel, so
 // the host precomputes f64 coefficients (u(9).xyz); the shader evaluates the
@@ -342,7 +366,7 @@ fn progressiveGaussian(p:vec2<f32>)->vec4<f32>{
  let bounds=u(1);
  if(!(sigma>=0.1)){return at(sourceA,p,bounds);}
  let s2=mulRN(sigma,sigma);
- var lower=i32(floor(sqrt(fmaRN(4.,s2,1.))));
+ var lower=i32(floor(sqrtRN(fmaRN(4.,s2,1.))));
  if((lower&1)==0){lower=lower-1;}
  lower=max(lower,1);
  let wLow=f32(lower);
@@ -415,7 +439,7 @@ fn sketchBlurBox(p:vec2<f32>)->vec4<f32>{
  let q=p+vec2<f32>(settings.w,u(12).x);
  let x=fmaRN(a.x,q.x,fmaRN(a.y,q.y,a.z));
  let y=fmaRN(b.x,q.x,fmaRN(b.y,q.y,b.z));
- let position=clamp(select(x,sqrt(x*x+y*y),a.w>0.5),0.,1.);
+ let position=clamp(select(x,sqrtRN(addRN(mulRN(x,x),mulRN(y,y))),a.w>0.5),0.,1.);
  var previous=sketchBlurStop(0u);
  var strength=previous.y;
  for(var i=1u;i<u32(b.w);i++){
@@ -467,8 +491,8 @@ fn sketchBlurBox(p:vec2<f32>)->vec4<f32>{
   if(sharp_weight>0.){return mix(kept,at(sourceB,p,u(2)),sharp_weight);}
   return kept;
  }
- let variance=sigma*sigma/boxes;
- let r=floor((sqrt(12.*variance+1.)-1.)*0.5);
+ let variance=divideRN(mulRN(sigma,sigma),boxes);
+ let r=floor(mulRN(addRN(sqrtRN(addRN(mulRN(12.,variance),1.)),-1.),0.5));
  let edge=r+1.;
  let denom=2.*(edge*edge-variance);
  let fraction=select(0.,clamp((2.*r+1.)*(variance-r*edge/3.)/denom,0.,1.),denom!=0.);
@@ -1329,8 +1353,8 @@ fn sketchPerceptual(left:u32,right:u32,t:f32)->vec4<f32>{
   let cb:f32=length(b.yz);
   var ha:f32=0.;
   var hb:f32=0.;
-  if(ca>=0.000004){ha=atan2(a.z,a.y);}
-  if(cb>=0.000004){hb=atan2(b.z,b.y);}else{hb=ha;}
+  if(ca>=0.000004){ha=atan2RN(a.z,a.y);}
+  if(cb>=0.000004){hb=atan2RN(b.z,b.y);}else{hb=ha;}
   if(ca<0.000004){ha=hb;}
   if(hb-ha>3.141592654){hb=hb-6.283185307;}
   if(hb-ha< -3.141592654){hb=hb+6.283185307;}

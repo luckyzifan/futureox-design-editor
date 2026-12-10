@@ -7,7 +7,7 @@ import {MATERIAL_BAND,sourceBandDefersWholePresent} from './source-display-band'
 import { ResidentPoseReuse, samePoseTransforms, newerPoseDisposition, terminalPoseDisposition } from './resident-pose-reuse'
 import { MAX_CANVAS_RASTER_SCALE } from '../canvas-camera'
 import { documentCapacity, pinDocumentCapacity } from '../document-capacity'
-import { initializeKernelModule } from './module'
+import { initializeKernelModule, isCompiledWasmModule } from './module'
 import { createTileCostDiagnostics } from './tile-cost-diagnostics'
 import { setDeviceDiagnosticRequestContext, beginDeviceRecovery, deviceDiagnosticFields, deviceLifecyclePhase, type DeviceDiagnosticFields } from './gpu/device-lifecycle-diagnostics'
 import { GridMeasurements } from './grid-measurements'
@@ -516,10 +516,12 @@ function selectLane(name: RenderLaneName) {
 }
 
 
+let sharedWasmModule: WebAssembly.Module | undefined
+
 async function engine(state = laneState) {
   if (!state.enginePromise)
     state.enginePromise = (async () => {
-      const boot = () => initializeKernelModule()
+      const boot = () => initializeKernelModule(sharedWasmModule)
       // Warm only after a real request owns the render queue/GPU permit. Merely
       // constructing idle clients must not boot unlimited WASM/font workers.
       const font = preparation ? (await Promise.all([boot(), preparation.request(state.name, 'warm_resources')]), undefined) : await loadKernelResources(boot)
@@ -1285,8 +1287,11 @@ const terminalTransport = session.native && !session.affine && ownsSelection && 
           session.boundedLeaf && session.patch && !session.affine && ids.length === 1 &&
           session.baseDocument.nodes[ids[0]]?.kind === 'vector' && session.scene.view.zoom < 2
         const leafOutput = session.scene.output
+        const boundedInnerShadow = session.boundedLeaf && !!session.patch && ids.length === 1 &&
+          session.scene.interactionLocalFootprint === true && !!leafOutput && leafOutput.w * leafOutput.h <= 262144 &&
+          isInnerShadowFill(session.baseDocument.nodes[ids[0]])
         const queuedLeaf = import.meta.env.VITE_DESIGN_QUEUED_NATIVE_LEAF !== '0' && session.native &&
-          (boundedTextPatch || boundedVectorQueue) && ownsSelection && !session.affine && !session.softEffectPreview &&
+          (boundedTextPatch || boundedVectorQueue || boundedInnerShadow) && ownsSelection && !session.affine && !session.softEffectPreview &&
           !session.bitmapPreviewOnly && !session.scene.softwareRaster && !session.scene.colorManagement &&
           !session.scene.displayFilters && !session.scene.displayMaterialSource && !session.scene.displayImageSource &&
           !session.scene.displayTentRadius && session.scene.coherentSamples === false &&
@@ -1914,6 +1919,12 @@ self.onmessage = (e) => {
     } catch { self.postMessage({ id: request.id, error: 'Invalid navigation diagnostic command' }) }
     return
   }
+  if (request.command === 'wasm-module') {
+    if (!sharedWasmModule && isCompiledWasmModule(request.wasmModule)) {
+      sharedWasmModule = request.wasmModule as WebAssembly.Module
+    }
+    return
+  }
   if (request.command === 'prepare-port') {
     if (!preparation && !laneState.enginePromise && request.port instanceof MessagePort) preparation = new PreparationChannel(request.port, { enabled: () => terminalDiagnostics.enabled, owner: () => diagnosticRequestId, record: (event, fields) => terminalDiagnostics.record(event, fields) }, request.hostFonts === true)
     return
@@ -2156,6 +2167,19 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
       executionPolicy = pinRenderPolicy(executionPolicy, request.executionPolicy)
       for (const wait of packetWaits) if (wait.requestId === request.requestId) wait.controller.abort()
     } catch { /* malformed control envelope has no effect */ }
+    return
+  }
+  if (request.command === 'release-retained-document') {
+    const stub = '{"schemaVersion":2,"rasterProfile":"analytic","id":"released-layout","name":"released","pages":[{"id":"released-page","name":"page","children":[],"background":"#ffffff"}],"nodes":{}}'
+    void queue.run(async () => {
+      const kernels = lanes.releaseRetainedSources()
+      synchronizedAuthored.clear()
+      for (const pending of kernels) {
+        const kernel = await pending
+        if (!kernel) continue
+        try { await kernel.load_document(stub) } catch { /* The next admitted document replaces this lane. */ }
+      }
+    }, 0)
     return
   }
   if (request.command === 'cancel-preview') {
@@ -2460,9 +2484,15 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         renderIntent==='preview' && !!tileOwner && renderOptions.view.zoom<=1 && backend==='webgpu' &&
         renderOptions.rasterProfile==='figmaSubpixel'&&!executionPolicy.hdrCompositing&&!request.referenceGpu&&!request.png&&!request.readback&&
         !exportFormat&&!renderOptions.exportRegion&&!renderOptions.pixelPreview&&!renderOptions.animation || undefined
+      // Native local poses can repair the authored canvas only when both
+      // compilers sample the same surrounding paint and backdrop fields.
+      const localPoseCanvasSampling = channel === 'interaction' && retainInteraction &&
+        executionPolicy.desktopFullMath && interactionNative === true && interactionLocalFootprint === true &&
+        interactionBoundedLeaf === true && !interactionAffine && renderOptions.rasterProfile === 'analytic' &&
+        !!renderOptions.captureViewport && renderOptions.width * renderOptions.height <= 262144
       const sourceFilterFields=import.meta.env.VITE_DESIGN_SOURCE_FILTER_LOD!=='0' && import.meta.env.VITE_DESIGN_GAUSSIAN_REGIONS!=='0' &&
         import.meta.env.VITE_DESIGN_GAUSSIAN_PREFIX!=='0' &&
-        channel==='canvas' && (renderIntent==='preview' || renderIntent==='canvas') &&
+        (channel==='canvas' || localPoseCanvasSampling) && (renderIntent==='preview' || renderIntent==='canvas') &&
         (!!request.sourceSnapshot ? (!!tileOwner && renderOptions.view.zoom>=2) : renderOptions.view.zoom>=1) &&
         backend==='webgpu' && !executionPolicy.hdrCompositing && !request.referenceGpu &&
         !request.png && !request.readback && !exportFormat && !renderOptions.exportRegion &&
@@ -3143,6 +3173,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               const root = pose.baseDocument.nodes[id]
               return applyDocumentPatch(pose.baseDocument, { fields: {}, nodes: { [id]: { ...root, transform: exactPhaseCommit!.transform } } })
             }
+            const settledPoseOptions = settledPose ? JSON.parse(settledPose.options) : undefined
             if (channel === 'canvas' && request.documentPatch && !tileViewport.length && !canonicalOpticalDamage &&
                 !clippedBitmapRepair &&
                 renderIntent === 'canvas' && !request.readback && !renderOptions.grid && !renderOptions.checkerboard &&
@@ -3151,8 +3182,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 renderOptions.view.zoom === settledPose.scene.view.zoom &&
                 renderOptions.width === Math.ceil(displayFrame.width * displayFrame.dpr) &&
                 renderOptions.height === Math.ceil(displayFrame.height * displayFrame.dpr) &&
-                JSON.parse(settledPose.options).pageId === renderOptions.pageId &&
-                JSON.parse(settledPose.options).rasterProfile === renderOptions.rasterProfile &&
+                settledPoseOptions?.pageId === renderOptions.pageId &&
+                settledPoseOptions?.rasterProfile === renderOptions.rasterProfile &&
                 (!settledPose.renderedRoot || exactPhaseCommit) &&
                 canCommitResidentFrame(settledPose.scene, () => priorDisplayedPose(settledPose),
                   laneState.interactionDocument, displayFrame, settledPose.input)) {
@@ -3279,11 +3310,13 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 try {
                   repair=driver.beginViewportRepair!(priorRepairOwner,owner,contract,view,width,height,region,origin)
                   if(repair){
-                    const pose=localRepairSource(settledPose,laneState.interactionDocument,driver,view,contract,region,owner,overviewBitmapCommit)
+                    const captureViewport = { ...region, x: region.x + origin.x, y: region.y + origin.y }
+                    const rejected = terminalDiagnostics.detail ? (pageCommitReason:number) =>
+                      terminalDiagnostics.record('cache',{reasonCode:976,pageCommitStage:2,pageCommitReason,requestId:request.id}) : undefined
+                    const pose=localRepairSource(settledPose,laneState.interactionDocument,driver,view,contract,captureViewport,owner,overviewBitmapCommit,rejected)
                     if (pose) output=repair.finish(pose.id,pose)
                     if (!output) {
                       const at=performance.now()
-                      const captureViewport = { ...region, x: region.x + origin.x, y: region.y + origin.y }
                       // The native compiler checks that stroke-only Gaussian
                       // inputs cannot reach this exact translated damage.
                       const cullEmptyGaussian = import.meta.env.VITE_DESIGN_CULL_RELEASE_GAUSSIAN !== '0' &&
@@ -3596,6 +3629,12 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               import.meta.env.VITE_DESIGN_IMAGE_RESOLVE_FUSION !== '0'
             let filterColumnPlans = 0, filterColumnReorders = 0
             const ahead = new PrepareAhead<{ bytes: CompiledScenePacket; ms: number; tile: RasterTile; packetOptions?: string; demand?: Rect; parts?: Rect[] }>()
+            // Strict opt-in second speculation slot. Both preparation backends
+            // execute one compile at a time, so the flag never runs two compiles
+            // in parallel: it only lets a second compile_gpu_packet wait inside
+            // the serial compiler while the consumer digests the previous packet.
+            const parallelTileCompile = import.meta.env.VITE_DESIGN_PARALLEL_TILE_COMPILE === '1'
+            const aheadFar = parallelTileCompile ? new PrepareAhead<{ bytes: CompiledScenePacket; ms: number; tile: RasterTile; packetOptions?: string; demand?: Rect; parts?: Rect[] }>() : undefined
             let preparationWaitMs = 0, overlappedPreparations = 0
             const cancelOversampledTile = displayBackpressure && renderIntent === 'canvas' && !!tileOwner &&
               !!displayCanvas && !request.referenceGpu && !cameraDependent && !renderOptions.animation && backend === 'webgpu'
@@ -3765,7 +3804,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               }
               let prunedTile = false
               const prepareTile = async () => {
-                const prefetched = await ahead.take(tileIndex)
+                const prefetched = (await ahead.take(tileIndex)) ?? (aheadFar ? await aheadFar.take(tileIndex) : undefined)
                 if (prefetched && !prefetched.demand) return prefetched
                 if (repairDemand && kernel.canPrepareConcurrently &&
                     import.meta.env.VITE_DESIGN_CANONICAL_TILE_COMPILE !== '0') repair = beginRepair()
@@ -3786,6 +3825,38 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   }
                 }
                 return compileTile(tile)
+              }
+              // Speculation for one order position into the first free slot.
+              // Every input is decode-independent, so the flag-gated early call
+              // can run before the previous packet is decoded. Filter-column
+              // reordering mutates order indices from the decoded scene, so
+              // early and two-ahead calls are skipped when it is allowed.
+              const speculate = (position: number) => {
+                const index = order.indexAt(position)
+                const target = index === undefined ? undefined : tileViewport[index] as RasterTile
+                if (!target || ahead.pendingIndex === index || aheadFar?.pendingIndex === index ||
+                    target.prefetch || !current() || !kernel.canPrepareConcurrently ||
+                    import.meta.env.VITE_DESIGN_PREPARE_PIPELINE === '0' ||
+                    (disableExactCache || request.debug?.disableCertifiedTileReuse || !tileCache.certified(slot(target)))) return
+                let work: () => Promise<{ bytes: CompiledScenePacket; ms: number; tile: RasterTile; packetOptions?: string; demand?: Rect; parts?: Rect[] }>
+                if (!repairPlan || import.meta.env.VITE_DESIGN_CANONICAL_TILE_COMPILE === '0') work = () => compileTile(target)
+                else if (target.zoom === repairPlan.damage.zoom &&
+                    import.meta.env.VITE_DESIGN_CANONICAL_TILE_COMPILE_AHEAD !== '0') {
+                  const x = target.x+Math.floor(renderOptions.view.x), y = target.y+Math.floor(renderOptions.view.y)
+                  const camera = {x:renderOptions.view.x-x,y:renderOptions.view.y-y,zoom:target.zoom}
+                  const part = viewportDamage({full:false,rects:repairPlan.damage.rects},camera,target.width,target.height)
+                  if (!part) return
+                  const demand = guardedPixelWindow({...part,x:part.x+x,y:part.y+y})
+                  const parts = compileParts(copyParts(repairPlan.damage.rects,camera,target.width,target.height),{x,y})
+                  work = () => compileTile(target,demand,parts).catch(error => {
+                    if (!String(error).includes('CANONICAL_TILE_DEMAND_UNAVAILABLE') &&
+                        !isDisplayBudgetError(error) && !isCompilerSpatialBudget(error) &&
+                        !/GPU surface budget exceeded|GPU 表面内存预算超限/.test(String(error))) throw error
+                    return compileTile(target)
+                  })
+                } else return
+                if (ahead.pendingIndex === undefined) { ahead.start(index, work); overlappedPreparations++ }
+                else if (aheadFar && aheadFar.pendingIndex === undefined) { aheadFar.start(index, work); overlappedPreparations++ }
               }
               if (!result && repairPlan && repairDemand && repairDriver && current() &&
                   import.meta.env.VITE_DESIGN_CANONICAL_TILE_POSE_SOURCE !== '0' &&
@@ -3822,7 +3893,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               }
               let cameraFallback = false
               let wholeCompileFailure: unknown
-              if (result) { await ahead.drain(); certifiedHits++ }
+              if (result) { await ahead.drain(); if (aheadFar) await aheadFar.drainThrough(tileIndex); certifiedHits++ }
               else try {
                 const waiting = performance.now()
                 const prepared = await prepareTile()
@@ -3853,6 +3924,11 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 // Optional page backing yields to a new viewport. Only an
                 // already prepared visible tile may supply useful pixels.
                 cameraFallback = preparedChoice === 'cover-gap'
+                // Flag-gated early issue: request the next packet before this
+                // tile's decode so the serial compiler never idles behind
+                // consumer-side reply processing. Reorderable filter-column
+                // orders keep their existing post-decode timing instead.
+                if (parallelTileCompile && !allowFilterOrder) speculate(tileOrderIndex + 1)
                 if (!prunedTile) witness = () => scenePacketWitness(rawScene)
                 result = !witness || disableExactCache ? undefined : tileCache.get(cacheKey, witness)
                 preparedScene = result ? undefined : decodeScenePacket(rawScene)
@@ -3882,37 +3958,10 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 // No packet is ever consumed using a mutable order position.
                 nextColumnPlan = order.chooseNext(tileOrderIndex, support || undefined)
                 if (nextColumnPlan.changed) filterColumnReorders++
-                const nextIndex = order.indexAt(tileOrderIndex + 1)
-                const next = nextIndex === undefined ? undefined : tileViewport[nextIndex] as RasterTile
-                if (next && current() && !next.prefetch && kernel.canPrepareConcurrently &&
-                    import.meta.env.VITE_DESIGN_PREPARE_PIPELINE !== '0' &&
-                    (disableExactCache || request.debug?.disableCertifiedTileReuse || !tileCache.certified(slot(next)))) {
-                  if (!repairPlan || import.meta.env.VITE_DESIGN_CANONICAL_TILE_COMPILE === '0') {
-                    ahead.start(nextIndex, () => compileTile(next))
-                    overlappedPreparations++
-                  } else if (next.zoom === repairPlan.damage.zoom &&
-                      import.meta.env.VITE_DESIGN_CANONICAL_TILE_COMPILE_AHEAD !== '0') {
-                    const x = next.x+Math.floor(renderOptions.view.x), y = next.y+Math.floor(renderOptions.view.y)
-                    const camera = {x:renderOptions.view.x-x,y:renderOptions.view.y-y,zoom:next.zoom}
-                    const part = viewportDamage({full:false,rects:repairPlan.damage.rects},camera,next.width,next.height)
-                    if (part) {
-                      const demand = guardedPixelWindow({...part,x:part.x+x,y:part.y+y})
-                      const parts = compileParts(copyParts(repairPlan.damage.rects,camera,next.width,next.height),{x,y})
-                      // Only the CPU packet is speculative. The following
-                      // tile still acquires its own exact resident copy lease.
-                      ahead.start(nextIndex,async () => {
-                        try { return await compileTile(next,demand,parts) }
-                        catch (error) {
-                          if (!String(error).includes('CANONICAL_TILE_DEMAND_UNAVAILABLE') &&
-                              !isDisplayBudgetError(error) && !isCompilerSpatialBudget(error) &&
-                              !/GPU surface budget exceeded|GPU 表面内存预算超限/.test(String(error))) throw error
-                          return compileTile(next)
-                        }
-                      })
-                      overlappedPreparations++
-                    }
-                  }
-                }
+                speculate(tileOrderIndex + 1)
+                // Two positions ahead only when the order cannot be mutated by
+                // the decoded scene's filter-column support (see speculate).
+                if (parallelTileCompile && !allowFilterOrder) speculate(tileOrderIndex + 2)
                 const preparedCameraFallback=cameraFallback
                 // A pan may arrive AFTER the first draw, not just during
                 // compilation. Finish this one native-density world tile if
@@ -4123,7 +4172,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 if (undelivered?.gpuTile) gpu?.driver.releasePresented?.([undelivered.gpuTile])
               }
             } } finally {
-              try { await ahead.drain() }
+              try { await ahead.drain(); if (aheadFar) await aheadFar.drain() }
               finally { gpu?.releaseFilterBatch(filterBatchLease) }
             }
             self.postMessage({
@@ -4292,6 +4341,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 !!executionPolicy?.imageAtlas,
                 displayMath,
                 executionPolicy.gpuWorkingBudgetMiB,
+                executionPolicy.displayDither === true,
               )
               observation.end(deviceLifecyclePhase.recoveryReady, gpu.driver)
             previousDeviceDiagnostic = {}
@@ -4975,6 +5025,7 @@ async function renderTiledPreview(
               !!executionPolicy?.imageAtlas,
               displayMath,
               executionPolicy?.gpuWorkingBudgetMiB,
+              executionPolicy?.displayDither === true,
             )
             observation.end(deviceLifecyclePhase.recoveryReady, gpu.driver)
             previousDeviceDiagnostic = {}
@@ -5151,6 +5202,7 @@ async function renderTiledPreview(
               !!executionPolicy?.imageAtlas,
               displayMath,
               executionPolicy?.gpuWorkingBudgetMiB,
+              executionPolicy?.displayDither === true,
             )
             observation.end(deviceLifecyclePhase.recoveryReady, gpu.driver)
             previousDeviceDiagnostic = {}

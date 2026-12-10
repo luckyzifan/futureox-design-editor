@@ -194,6 +194,29 @@ float colourMix(float a,float b,float t){
 }
 vec2 paintUV(vec2 q){vec2 uv=vec2(divideRN(q.x,u[6].z),divideRN(q.y,u[6].w));if(u[62].z>.5)return vec2(dot(uv,u[61].xz),dot(uv,u[61].yw))+u[62].xy;return uv;}
 vec2 projectiveLocal(vec2 q){vec3 h=vec3(q,1.);float w=dot(u[51].xyz,h);if(!(abs(w)>1e-6))return q;return vec2(dot(u[48].xyz,h),dot(u[50].xyz,h))/w*u[6].zw;}
+// Portable IEEE-RN atan2 using only addRN/mulRN/divideRN so WebGL2 matches WGSL bit-for-bit.
+float atan2RN(float y,float x){
+ float ax=abs(x),ay=abs(y);
+ if(ax==0.&&ay==0.)return 0.;
+ bool swap=ay>ax;
+ float z=swap?divideRN(ax,ay):divideRN(ay,ax);
+ float v=z,base=0.;
+ if(z>0.41421357){v=divideRN(addRN(z,-1.),addRN(z,1.));base=0.7853981633974483;}
+ float u2=mulRN(v,v);
+ float p=-0.06666667;
+ p=addRN(mulRN(p,u2),0.07692308);
+ p=addRN(mulRN(p,u2),-0.09090909);
+ p=addRN(mulRN(p,u2),0.11111111);
+ p=addRN(mulRN(p,u2),-0.14285715);
+ p=addRN(mulRN(p,u2),0.2);
+ p=addRN(mulRN(p,u2),-0.33333334);
+ float poly=addRN(v,mulRN(mulRN(v,u2),p));
+ float a=addRN(base,poly);
+ if(swap)a=addRN(1.5707963267948966,-a);
+ if(x<0.)a=addRN(3.141592653589793,-a);
+ if(y<0.)a=-a;
+ return a;
+}
 float gradientT(vec2 p,vec2 q,int kind){vec2 uv=paintUV(q);vec2 delta=(uv-.5)*2.;float t=sqrt(delta.x*delta.x+delta.y*delta.y);if(delta.x==0.)t=abs(delta.y);else if(delta.y==0.)t=abs(delta.x);if(kind==1)t=u[63].x>=24.?fixedLinear(p+u[46].xy):u[62].z>.5?uv.x:(u[50].w>.5?dot(p+u[46].xy-u[51].xy,u[50].xy)+u[50].z:dot(uv-.5,u[49].xy)/max(u[49].z,1e-8)+.5);else if(kind==4){float a=(atan(uv.y-.5,uv.x-.5)-u[8].y)/6.28318530718;t=a-floor(a);}else if(kind==5){vec2 d=uv-.5;t=2.*max(abs(dot(d,u[49].xy)),abs(dot(d,vec2(-u[49].y,u[49].x))));}return clamp(t,0.,1.);}
 // Gradient-modulated blur, composited in one pass (mode 46), mirroring
 // vector.wgsl. The host precomputes f64 affine field coefficients (u[9].xyz,
@@ -1089,8 +1112,8 @@ vec4 sketchPerceptual(uint left,uint right,float t){
   float cb=length(b.yz);
   float ha=0.;
   float hb=0.;
-  if(ca>=0.000004){ha=atan(a.z,a.y);}
-  if(cb>=0.000004){hb=atan(b.z,b.y);}else{hb=ha;}
+  if(ca>=0.000004){ha=atan2RN(a.z,a.y);}
+  if(cb>=0.000004){hb=atan2RN(b.z,b.y);}else{hb=ha;}
   if(ca<0.000004){ha=hb;}
   if(hb-ha>3.141592654){hb=hb-6.283185307;}
   if(hb-ha< -3.141592654){hb=hb+6.283185307;}
