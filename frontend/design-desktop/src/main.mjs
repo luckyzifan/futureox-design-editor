@@ -92,7 +92,7 @@ let interfaceMode = 'figma'
 let sketchSmartLayoutPause = null
 let sketchLibrarySwap = 'none'
 let sketchLibraryEdit = 'none'
-let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true, comments:true, resolved:false }
+let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true, comments:true, resolved:false, prototyping:false }
 let sketchFrameOrder='ltr'
 let figmaKeyboardLayout = 'us-qwerty'
 let rebuildApplicationMenu = () => {}
@@ -584,9 +584,11 @@ register('set-interface-mode', value => {
   return { status: 'ok' }
 }, false)
 register('set-sketch-view-options', value => {
+  const requiredBooleans = ['selection', 'highlight', 'guides', 'comments', 'resolved']
   if (!value || typeof value.commandBar !== 'string' ||
       !/^Mod[+](?:Ctrl[+])?(?:Alt[+])?(?:Shift[+])?[A-Z]$/.test(value.commandBar) ||
-      !Object.keys(sketchView).every(key => key === 'commandBar' || typeof value[key] === 'boolean'))
+      !requiredBooleans.every(key => typeof value[key] === 'boolean') ||
+      (value.prototyping !== undefined && typeof value.prototyping !== 'boolean'))
     throw new TypeError('Unsupported Sketch view options')
   const librarySwap = value.librarySwap ?? 'none'
   if (!['none','all','selection'].includes(librarySwap)) throw new TypeError('Unsupported library scope')
@@ -594,12 +596,21 @@ register('set-sketch-view-options', value => {
   if (!['none','available','unavailable'].includes(libraryEdit)) throw new TypeError('Unsupported library state')
   const frameOrder = value.frameOrder === undefined ? 'ltr' : value.frameOrder
   if (!['ltr','rtl'].includes(frameOrder)) throw new TypeError('Unsupported Sketch frame order')
-  if (sketchFrameOrder !== frameOrder || sketchLibraryEdit !== libraryEdit || sketchLibrarySwap !== librarySwap || Object.keys(sketchView).some(key => value[key] !== sketchView[key])) {
+  const prototyping = value.prototyping ?? sketchView.prototyping
+  const nextView = {
+    commandBar: value.commandBar,
+    selection: value.selection,
+    highlight: value.highlight,
+    guides: value.guides,
+    comments: value.comments,
+    resolved: value.resolved,
+    prototyping,
+  }
+  if (sketchFrameOrder !== frameOrder || sketchLibraryEdit !== libraryEdit || sketchLibrarySwap !== librarySwap || Object.keys(sketchView).some(key => nextView[key] !== sketchView[key])) {
     sketchFrameOrder = frameOrder
     sketchLibrarySwap = librarySwap
     sketchLibraryEdit = libraryEdit
-    const { commandBar, selection, highlight, guides, comments, resolved } = value
-    sketchView = { commandBar, selection, highlight, guides, comments, resolved }
+    sketchView = nextView
     if (interfaceMode === 'sketch') rebuildApplicationMenu()
   }
   return { status:'ok' }
@@ -1838,6 +1849,10 @@ async function buildWindow() {
             ...(interfaceMode === 'sketch' ? [
               { label: 'Command Bar', registerAccelerator: false,
                 accelerator: sketchView.commandBar.replace('Mod+', 'CmdOrCtrl+'), click: () => sendCommand('command-search') },
+              ...(sketchMenu ? [
+                { label: 'Show or Hide Agents', accelerator: 'Control+J', registerAccelerator: false, click: () => sendCommand('sketch-toggle-agents') },
+                { label: 'Start or Resume Session', accelerator: 'Command+J', registerAccelerator: false, click: () => sendCommand('sketch-start-agent-session') },
+              ] : []),
             ] : []),
             { label: 'Recover unsaved design…', click: () => sendCommand('recover') },
             { type: 'separator' },

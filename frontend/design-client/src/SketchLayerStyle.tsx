@@ -7,7 +7,8 @@ import type { Editor } from './engine'
 import { type DesignDocument, type DesignNode, uid } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { usePropertyText } from './property-interface-messages'
-import { applySketchLayerStyle, captureLayerStyle, copyLayerStyle, updateSketchLayerStyle } from './sketch-layer-style'
+import { applySketchLayerStyle, bumpStyleEffectsSchema, captureLayerStyle, copyLayerStyle, updateSketchLayerStyle } from './sketch-layer-style'
+import { readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
 
 export function SketchLayerStyle({ editor, node }: { editor: Editor; node: DesignNode }) {
   const { tr, locale } = usePropertyText()
@@ -52,7 +53,7 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
         change('应用共享样式', (draft, selected) => {
           const style = draft.designSystem?.styles[id]
           if (style?.kind !== 'paint') return
-          applySketchLayerStyle(selected, id, style)
+          applySketchLayerStyle(selected, id, style, draft)
         })
       }}>
       <option value="">{tr('无图层样式')}</option>
@@ -96,11 +97,16 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
       if (change('保存共享样式', (draft, selected) => {
         const system = (draft.designSystem ??= emptySystem()), id = uid()
         const previous = system.styles[selected.styleRefs?.fills || '']
-        if (previous?.kind === 'paint' && !selected.sketchLayerStyleOverridden) copyLayerStyle(selected, previous)
+        if (previous?.kind === 'paint' && !selected.sketchLayerStyleOverridden) {
+          copyLayerStyle(selected, previous, readSharedStyleFade(draft, selected.styleRefs!.fills), draft)
+        }
         delete selected.sketchLayerStyleOverridden
-        system.styles[id] = captureLayerStyle(selected, title)
+        const captured = captureLayerStyle(selected, title)
+        system.styles[id] = captured
+        if (selected.sketchFade) writeSharedStyleFade(draft, id, selected.sketchFade)
         selected.styleRefs = { ...selected.styleRefs, fills: id }
         draft.schemaVersion = Math.max(12, draft.schemaVersion) as DesignDocument['schemaVersion']
+        bumpStyleEffectsSchema(draft, captured.effects, selected.sketchFade)
       })) { setCreating(false); setName('') }
     }}>
       <input autoFocus aria-label={locale === 'en' ? 'Layer style name' : '图层样式名称'} value={name} maxLength={200}
