@@ -73,12 +73,16 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
       cache = { docs: [] }
       return cache
     }
+    let parsed
     try {
-      const parsed = JSON.parse(raw)
-      cache = { docs: Array.isArray(parsed?.docs) ? parsed.docs : [] }
+      parsed = JSON.parse(raw)
     } catch {
-      cache = { docs: [] }
+      throw Object.assign(new Error('本机知识库文件已损坏，未覆盖或清空现有文档。'), { code: 'KNOWLEDGE_STORE_CORRUPT' })
     }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw Object.assign(new Error('本机知识库文件格式无效，未覆盖现有文档。'), { code: 'KNOWLEDGE_STORE_CORRUPT' })
+    }
+    cache = { docs: Array.isArray(parsed.docs) ? parsed.docs : [] }
     return cache
   }
 

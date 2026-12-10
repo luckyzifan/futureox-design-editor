@@ -319,8 +319,8 @@ test('Figma Draw constructs, uniform FLEX GRID, dormant layout bindings, and pix
   expect(() => importFig(buildCanvas(malformed))).toThrow(/stackMode=GRID/)
 })
 
-const DRAW_PLAYGROUND_PATH = process.env.DRAW_PLAYGROUND_FIG ?? '/Users/Apple/Downloads/Figma Draw Playground (Community).fig'
-test.skipIf(!existsSync(DRAW_PLAYGROUND_PATH))('real Figma Draw Playground (Community).fig opens and prepares for editing (#1362)', async () => {
+const DRAW_PLAYGROUND_PATH = process.env.DRAW_PLAYGROUND_FIG || ''
+test.skipIf(!DRAW_PLAYGROUND_PATH || !existsSync(DRAW_PLAYGROUND_PATH))('real Figma Draw Playground (Community).fig opens and prepares for editing (#1362)', async () => {
   await initializePicking()
   const sha = 'cae93e80a516c494dc866a1f092c29bdbef3427ec92044651cdeb0be8e48da90'
   const bytes = readCheckedFixture(DRAW_PLAYGROUND_PATH, sha)
@@ -341,8 +341,8 @@ test.skipIf(!existsSync(DRAW_PLAYGROUND_PATH))('real Figma Draw Playground (Comm
   readCheckedFixture(DRAW_PLAYGROUND_PATH, sha)
 }, 180_000)
 
-const GOLD_PREVIEW_PATH = process.env.GOLD_PREVIEW_FIG ?? '/Users/Apple/Downloads/Futureox-public-design-samples-20261104.s6PFHY/gold-preview.fig'
-test.skipIf(!existsSync(GOLD_PREVIEW_PATH))('real gold-preview.fig expands 38,323 nodes, edits, round-trips .fd, and compiles GPU packet (#1367)', async () => {
+const GOLD_PREVIEW_PATH = process.env.GOLD_PREVIEW_FIG || ''
+test.skipIf(!GOLD_PREVIEW_PATH || !existsSync(GOLD_PREVIEW_PATH))('real gold-preview.fig expands 38,323 nodes, edits, round-trips .fd, and compiles GPU packet (#1367)', async () => {
   await initializePicking()
   const sha = '8e54efe5f1e11a1bf3cce669a4de8e3fa42047f4325472da2d8cd3b152c2da33'
   const bytes = readCheckedFixture(GOLD_PREVIEW_PATH, sha)
