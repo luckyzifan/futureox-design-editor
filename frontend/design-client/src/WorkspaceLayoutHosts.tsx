@@ -69,12 +69,16 @@ export function FigmaPropertiesWorkspace({ panelRef, label, resize, children, ag
   </div>
 }
 
-export function SketchPropertiesWorkspace({ panelRef, label, resize, children, agent, titles, documentView }:
-  RightPanel & Pick<InspectorTabs, 'titles'> & { documentView: boolean }) {
+export function SketchPropertiesWorkspace({ panelRef, label, resize, children, agent, titles, documentView, tab = 'design', onTab, prototype }:
+  RightPanel & Pick<InspectorTabs, 'titles'> & { documentView: boolean; tab?: PropertiesTab; onTab?: InspectorTabs['onTab']; prototype?: ReactNode }) {
+  const layered = !documentView && !!onTab
   return <div ref={panelRef} className="properties-workspace" data-workspace-host="sketch-inspector">
     {resize}
-    <div className="properties-content" role="region" id={documentView ? undefined : 'design-properties'}
-      aria-label={documentView ? label : titles.design}>{children}</div>
+    {layered && onTab && <div className="properties-tabs">
+      <PropertyTabs label={label} tab={tab} onTab={onTab} titles={titles} />
+    </div>}
+    {layered && tab === 'prototype' ? prototype : <div className="properties-content" role="region" id={documentView ? undefined : 'design-properties'}
+      aria-label={documentView ? label : titles.design}>{children}</div>}
     {agent}
   </div>
 }

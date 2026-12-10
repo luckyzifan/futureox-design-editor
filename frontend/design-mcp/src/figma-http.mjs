@@ -1,32 +1,23 @@
 import http from 'node:http'
-import { randomUUID, timingSafeEqual } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { PassThrough } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import { DesignMcpServer, PROTOCOL_VERSION } from './server.mjs'
 import { FIGMA_ASSET_LIMIT, FIGMA_MCP_INSTRUCTIONS, FigmaFacade } from './figma-facade.mjs'
 import { TemporaryAssetStore, assetIdFromPath } from './figma-assets.mjs'
+import { bearerAuthorized as authorized, loopbackAddressAllowed } from './figma-shared.mjs'
 import { MODERN_PROTOCOL_VERSION } from './modern-protocol.mjs'
 import { SocketDesignBackend } from './socket-backend.mjs'
 import { isDirectInvocation, parseOptions } from './cli.mjs'
 import { isRequestId } from './framing.mjs'
 
+export { loopbackAddressAllowed }
 export const DEFAULT_FIGMA_MCP_PORT = 3845
 const MAX_BODY = 1024 * 1024
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const MAX_SESSIONS = 8
 const MAX_PENDING_REQUESTS = 32
 const SESSION_IDLE_MS = 30 * 60 * 1000
-
-export function loopbackAddressAllowed(address) {
-  return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1'
-}
-
-function authorized(header, token) {
-  if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false
-  const presented = Buffer.from(header.slice('Bearer '.length))
-  const expected = Buffer.from(token)
-  return presented.length === expected.length && timingSafeEqual(presented, expected)
-}
 
 /** One server-initiated MCP event stream. The stream carries JSON-RPC
  * notifications emitted by the per-client server; POST still owns request

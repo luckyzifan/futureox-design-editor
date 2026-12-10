@@ -453,3 +453,53 @@ test('Sketch mode shares unified font picker, loads previews lazily on open, exp
   expect(editor.state.doc.fonts?.[robotoId]).toBeUndefined()
   expect(Object.keys(editor.state.doc.fonts ?? {})).toHaveLength(1)
 })
+
+test('font popover sits left of a right-edge inspector and each row previews its own family', async () => {
+  const doc = blank('Font popover place')
+  const t = node('text', 20, 20, 200, 40)
+  t.text = 'Hello'
+  t.textStyle = { ...defaultTextStyle(), fontId: 'default' }
+  doc.nodes[t.id] = t
+  doc.pages[0].children = [t.id]
+  const editor = new Editor(doc)
+  editor.select([t.id])
+  editors.push(editor)
+  function Live() {
+    const snap = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+    return <TextStylePanel editor={editor} ids={[t.id]} node={snap.doc.nodes[t.id]} />
+  }
+  await act(async () => root.render(<Live />))
+  Object.defineProperty(dom.window, 'innerWidth', { configurable: true, value: 1440 })
+  Object.defineProperty(dom.window, 'innerHeight', { configurable: true, value: 940 })
+  vi.spyOn(dom.window.HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.getAttribute('data-testid') === 'figma-font-picker-trigger') {
+      return { x: 1200, y: 180, left: 1200, top: 180, right: 1380, bottom: 208, width: 180, height: 28, toJSON() { return {} } }
+    }
+    return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, toJSON() { return {} } }
+  })
+  await act(async () => mount.querySelector<HTMLButtonElement>('[data-testid="figma-font-picker-trigger"]')!.click())
+  await settle(() => !!document.querySelector('[data-testid="figma-font-popover"]'))
+  const popover = document.querySelector<HTMLElement>('[data-testid="figma-font-popover"]')!
+  expect(Number.parseFloat(popover.style.left)).toBe(884)
+  expect(Number.parseFloat(popover.style.left) + 300).toBeLessThan(1200)
+  const sample = [...popover.querySelectorAll<HTMLElement>('.figma-font-item')].find((item) => item.textContent?.includes('ABeeZee'))!
+  expect(sample.style.fontFamily).toContain('ABeeZee')
+  expect(sample.style.fontFamily.startsWith('Inter,')).toBe(false)
+  const search = popover.querySelector<HTMLInputElement>('input[aria-label="搜索字体"]')!
+  const icon = popover.querySelector<HTMLElement>('.figma-font-glyph-icon')!
+  expect(dom.window.getComputedStyle(icon).position).toBe('absolute')
+  const searchBox = dom.window.getComputedStyle(search.parentElement!)
+  expect(parseFloat(searchBox.paddingLeft)).toBeGreaterThanOrEqual(22)
+
+  const shell = document.createElement('div')
+  shell.className = 'editor-shell'
+  shell.dataset.uiMode = 'figma'
+  shell.innerHTML = `<div class="inspector properties-content"><section data-property-section="typography"><div class="text-style-panel"><details open><label class="number-field"><span>段落最小行高</span><input value="0"></label></details><div class="figma-type-align-row"><select aria-label="文本垂直对齐"><option>顶部</option></select></div></div></section></div>`
+  document.body.append(shell)
+  expect(dom.window.getComputedStyle(shell.querySelector('.number-field > span')!).maxWidth).toBe('none')
+  expect(dom.window.getComputedStyle(shell.querySelector('select')!).paddingTop).toBe('0px')
+  const sketch = document.createElement('div')
+  sketch.innerHTML = `<div class="text-style-panel"><label class="check-row"><input type="checkbox">按文本框宽度换行</label></div>`
+  document.body.append(sketch)
+  expect(dom.window.getComputedStyle(sketch.querySelector('label')!).justifyContent).toBe('flex-start')
+})
