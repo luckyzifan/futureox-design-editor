@@ -38,6 +38,9 @@ export default defineConfig(async ({ command }) => {
         requireWasm: command === 'build',
       }),
     ],
+    worker: {
+      plugins: () => [dedupeKernelWasmAsset()],
+    },
     server: { port: 1430 },
     build: {
       sourcemap: true,
