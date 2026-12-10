@@ -26,7 +26,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 png = "0.18.1"
 half = "2.7.1"
 flo_curves = "0.8.1"
-moxcms = { version = "0.8.1", features = ["extended_range"] }
+moxcms = { version = "0.9", features = ["extended_range"] }
 base64 = "0.23"
 ttf-parser = { version = "0.25.1", features = ["gvar-alloc"] }
 rustybuzz = "0.20.1"

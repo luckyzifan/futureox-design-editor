@@ -43,11 +43,14 @@ package source revision remains a release-verification task.
 - Noto Sans SC 2.004-H2: SIL OFL-1.1; `public/fonts/OFL.txt`, `public/fonts/source.json`, and
   `licenses/NotoSansSC-OFL.txt`. Copyright 2014-2021 Adobe; Reserved Font Name Source.
   Preserve the OFL and copyright notice, including with embedded or bundled fonts.
-- moxcms 0.8.1 and 0.9.1: BSD-3-Clause OR Apache-2.0. The kernel depends on 0.9.1.
-  `image` 0.25.10 pulls the patched 0.8.1 tree under `vendor/moxcms/`. The BSD
-  and Apache texts of those two versions are byte-identical; both are preserved
-  under `vendor/moxcms/` and `public/licenses/moxcms-*.txt`. No new license
-  election is made.
+- moxcms 0.8.1 and 0.9.1: BSD-3-Clause OR Apache-2.0. `futureox-design-kernel`
+  links the patched 0.9.1 tree under `vendor/moxcms/` through the
+  `[patch.crates-io]` path. `image` 0.25.10 requires `moxcms ^0.8.0`, so it
+  resolves the unpatched crates.io 0.8.1 archive; it uses moxcms only for the
+  CICP metadata helpers, which the kernel does not call. The BSD and Apache
+  texts of those two versions are byte-identical; both are preserved under
+  `vendor/moxcms/` and `public/licenses/moxcms-*.txt`. No new license election
+  is made.
 
 - flo_curves 0.8.1: Apache-2.0; original license in `vendor/flo_curves/LICENSE`
   and `public/licenses/flo_curves-Apache-2.0.txt`. The local ray-collision ordering

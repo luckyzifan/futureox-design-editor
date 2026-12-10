@@ -92,6 +92,38 @@ test('negative control: catches React or presentation imports in pure kernel pol
   assert.ok(res.violations.some(v => v.rule === 'pure-policy-no-react'))
 })
 
+test('negative control: catches a vendored moxcms version that no longer satisfies the workspace requirement', async t => {
+  const dir = await createTempRepo(t, {
+    'design-studio/Cargo.toml': '[workspace.dependencies]\nmoxcms = { version = "0.9", features = ["extended_range"] }\n\n[patch.crates-io]\nmoxcms = { path = "../vendor/moxcms" }\n',
+    'vendor/moxcms/Cargo.toml': '[package]\nname = "moxcms"\nversion = "0.8.1"\n',
+    'design-studio/Cargo.lock': '[[package]]\nname = "futureox-design-kernel"\nversion = "0.1.0"\ndependencies = [\n "moxcms 0.9.1",\n]\n\n[[package]]\nname = "moxcms"\nversion = "0.8.1"\n\n[[package]]\nname = "moxcms"\nversion = "0.9.1"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "396077b717181ce3f9a6b66739b269b82d756be5ec0f76be0bc40a7c51775830"\n',
+  })
+  const res = checkRepoContracts(dir)
+  assert.equal(res.ok, false)
+  assert.ok(res.violations.some(v => v.rule === 'vendored-patch-semver' && v.file === 'vendor/moxcms/Cargo.toml'))
+})
+
+test('negative control: catches a Cargo.lock that links registry moxcms past a valid vendor patch', async t => {
+  const dir = await createTempRepo(t, {
+    'design-studio/Cargo.toml': '[workspace.dependencies]\nmoxcms = { version = "0.9", features = ["extended_range"] }\n\n[patch.crates-io]\nmoxcms = { path = "../vendor/moxcms" }\n',
+    'vendor/moxcms/Cargo.toml': '[package]\nname = "moxcms"\nversion = "0.9.1"\n',
+    'design-studio/Cargo.lock': '[[package]]\nname = "futureox-design-kernel"\nversion = "0.1.0"\ndependencies = [\n "moxcms 0.9.1",\n]\n\n[[package]]\nname = "moxcms"\nversion = "0.9.1"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "396077b717181ce3f9a6b66739b269b82d756be5ec0f76be0bc40a7c51775830"\n',
+  })
+  const res = checkRepoContracts(dir)
+  assert.equal(res.ok, false)
+  assert.ok(res.violations.some(v => v.rule === 'vendored-patch-semver' && v.file === 'design-studio/Cargo.lock'))
+})
+
+test('negative control: accepts a matching vendored moxcms version and lock linkage', async t => {
+  const dir = await createTempRepo(t, {
+    'design-studio/Cargo.toml': '[workspace.dependencies]\nmoxcms = { version = "0.9", features = ["extended_range"] }\n\n[patch.crates-io]\nmoxcms = { path = "../vendor/moxcms" }\n',
+    'vendor/moxcms/Cargo.toml': '[package]\nname = "moxcms"\nversion = "0.9.1"\n',
+    'design-studio/Cargo.lock': '[[package]]\nname = "futureox-design-kernel"\nversion = "0.1.0"\ndependencies = [\n "moxcms 0.9.1",\n]\n\n[[package]]\nname = "moxcms"\nversion = "0.8.1"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"\n\n[[package]]\nname = "moxcms"\nversion = "0.9.1"\n',
+  })
+  const res = checkRepoContracts(dir)
+  assert.deepEqual(res.violations.filter(v => v.rule === 'vendored-patch-semver'), [])
+})
+
 test('negative control: catches corrupted Markdown control characters', async t => {
   const dir = await createTempRepo(t, {
     'testing/README.md': 'powershell --log-dir .\\test-results\n`\\.\\pipe\x0cutureox-design-*`\n',
