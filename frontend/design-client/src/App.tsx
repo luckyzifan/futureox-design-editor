@@ -1707,7 +1707,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         return
       }
       // Sketch ⌃1/⌃2 is the Control key on every platform. Linux has no Command key,
-      // so the same Control chord opens the canvas and the components view there.
+      // so the same Control chord opens the canvas and the components view there (Shift+1/2 still zoom).
       if ((!editable || componentSearchFocused) && !event.shiftKey && event.ctrlKey && !event.metaKey && !event.altKey &&
           (event.code === 'Digit1' || event.code === 'Digit2')) {
         if (switchSketchWorkspace(event.code === 'Digit2')) {

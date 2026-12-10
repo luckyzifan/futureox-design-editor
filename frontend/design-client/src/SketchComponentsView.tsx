@@ -1,7 +1,7 @@
 import { Orbit, Scan, LayoutGrid, List, Paintbrush, Plus, Search, SquarePen, Type } from 'lucide-react'
 import { useContext, useId, useMemo, useState, useSyncExternalStore, type RefObject } from 'react'
 import { placeSketchTemplate } from './sketch-templates'
-import { sketchComponentEntries } from './sketch-variants'
+import { sketchSymbolItems } from './sketch-variants'
 import { validColor } from './color'
 import { SketchAssetBrowser, type AssetCommandRef } from './SketchAssetBrowser'
 import { assetDescription, type Asset as Item } from './sketch-assets'
@@ -58,8 +58,7 @@ function itemsFor(doc: DesignDocument, category: SketchComponentCategory): Item[
   }
   const libraryNodes = new Set(Object.values(system?.libraries ?? {})
     .flatMap(library => [...library.componentIds, ...Object.values(library.nodeMap)]))
-  if (category === 'symbols') return sketchComponentEntries(doc).filter(item => !libraryNodes.has(item.id))
-    .map(item => ({ ...item, detail: Object.values(doc.nodes[item.id].component!.variants).join(' / ') }))
+  if (category === 'symbols') return sketchSymbolItems(doc)
   return Object.values(doc.nodes).flatMap(node => {
     if (node.instanceOrigin || libraryNodes.has(node.id)) return []
     if (!node.sketchTemplate || (category === 'graphics') !== !!node.graphic) return []
@@ -93,9 +92,16 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   const en = locale === 'en'
   const contextEditor = useContext(PendingEditContext)
   const activeEditor = propEditor ?? contextEditor ?? lookupDocumentEditor(sourceDocument)
-  useSyncExternalStore(activeEditor ? activeEditor.subscribe : noopSubscribe, () => activeEditor ? activeEditor.panelSnapshot() : null)
+  const panel = useSyncExternalStore(activeEditor ? activeEditor.subscribe : noopSubscribe, () => activeEditor ? activeEditor.panelSnapshot() : null)
   if (activeEditor) rememberDocumentEditor(activeEditor)
-  const document = activeEditor ? activeEditor.authoredDocument : sourceDocument
+  const authored = activeEditor ? activeEditor.authoredDocument : sourceDocument
+  const live = panel?.doc && panel.doc !== authored ? panel.doc : undefined
+  const symbolCount = (doc: DesignDocument) => {
+    let count = 0
+    for (const node of Object.values(doc.nodes)) if (node.component && !node.instanceOrigin) count++
+    return count
+  }
+  const document = live && symbolCount(live) > symbolCount(authored) ? live : authored
 
   const id = useId()
   const [query, setQuery] = useState('')
@@ -310,7 +316,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
         </label>
         <label className="layer-search">
           <Search size={14} aria-hidden="true" />
-          <input ref={searchField} aria-label={tr('搜索组件')} placeholder={tr('搜索本地组件…')}
+          <input ref={searchField} className="sketch-component-search" aria-label={tr('搜索组件')} placeholder={tr('搜索本地组件…')}
             value={query} onChange={event => setQuery(event.target.value)}
             onKeyDown={event => {
               if (event.key === 'Escape' && query) { event.stopPropagation(); setQuery('') }

@@ -1,4 +1,6 @@
+import { ExportLivePreview } from './ExportLivePreview'
 import { ExportRegionPicker } from './ExportRegionPicker'
+import { sketchExportArtboards } from './export-pixel-size'
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
 import { desktopPet } from './desktop-pet'
@@ -40,7 +42,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   onOpenFramesPdf?: () => void
 }) {
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot)
-  const { locale } = useInterfacePreferences()
+  const { locale, uiMode } = useInterfacePreferences()
   const tx = (zh: string, en: string) => locale === 'en' ? en : zh
   const selectionPresets = initialTarget === 'selection-presets'
   const [kind, setKind] = useState<ExportTarget['kind'] | 'assets'>(initialTarget ? 'assets' : s.selection.length ? 'selection' : 'page')
@@ -56,6 +58,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     return { x: String(b.x), y: String(b.y), width: String(b.width), height: String(b.height) }
   })
   const [format, setFormat] = useState<'png'|'jpeg'|'webp'|'tiff'|'heic'|'pdf'|'pdf-vector'|'svg'|'sketch'|'fig'>('png')
+  const [pngDepth, setPngDepth] = useState<8 | 16>(() => editor.state.doc.colorManagement ? 16 : 8)
+  const [exportArtboards, setExportArtboards] = useState(false)
+  const [chosenArtboards, setChosenArtboards] = useState<string[] | null>(null)
   const [jpegQuality, setJpegQuality] = useState(100)
   const [figmaTarget, setFigmaTarget] = useState<'document' | import('./export').FigmaPngTarget>('document')
   const [gamut, setGamut] = useState<'srgb' | 'display-p3'>('srgb')
@@ -293,13 +298,36 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       if ('bindExportSource' in exportModule) exportModule.bindExportSource?.(document, committed.doc)
       const { exportRasterBatch } = exportModule
       const colorOutput = gamut === 'display-p3' ? { space: 'display-p3' as const, toneMap: 'clip' as const } : undefined
+      const reference = format === 'png' && !document.colorManagement && figmaTarget !== 'document' ? figmaTarget : undefined
+      const depth = format === 'png' && !reference ? pngDepth : undefined
+      const sortedScales = [...scales].sort((a, b) => a - b)
+      const separateArtboards = exportArtboards && uiMode === 'sketch' && format === 'png'
+      const artboardIds = separateArtboards
+        ? (chosenArtboards ?? sketchExportArtboards(document, page).map(board => board.id)).filter(id => document.nodes[id])
+        : []
+      if (separateArtboards && !artboardIds.length) throw new Error(tx('请勾选至少一个画板', 'Choose at least one artboard'))
+      if (artboardIds.length) {
+        const results = []
+        for (const id of artboardIds) {
+          const part = await exportRasterBatch(document, page, sortedScales, { kind: 'selection', nodeIds: [id] }, colorOutput, controller.signal, 'png', undefined, undefined, depth)
+          if (controller.signal.aborted || request.current !== controller) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
+          results.push(...part)
+        }
+        const next = results.map(asset => {
+          const url = URL.createObjectURL(asset.blob)
+          urls.current.push(url)
+          return { name: asset.name, url, width: asset.width, height: asset.height, scale: asset.scale, pdf: false, pdfVector: false }
+        })
+        trace.result(ActionOutcome.observed)
+        desktopPet.event('export')
+        setAssets(next)
+        setStatus(tx(`已生成 ${next.length} 个画板 PNG`, `Generated ${next.length} artboard PNG file${next.length === 1 ? '' : 's'}.`))
+        return
+      }
       const customJpegQuality = format === 'jpeg' && jpegQuality < 100
-      const args: Parameters<typeof exportRasterBatch> = [
-        document, page, [...scales].sort((a, b) => a - b), target, colorOutput, controller.signal, customJpegQuality ? 'png' : format,
-      ]
-      if (format === 'png' && !document.colorManagement && figmaTarget !== 'document')
-        args.push(undefined, figmaTarget)
-      let results = await exportRasterBatch(...args)
+      let results = await exportRasterBatch(
+        document, page, sortedScales, target, colorOutput, controller.signal, customJpegQuality ? 'png' : format, undefined, reference, depth,
+      )
       if (customJpegQuality) {
         const { kernelTranscodeExportPngWithQuality } = await import('./kernel/picking')
         results = await Promise.all(results.map(async (asset) => {
@@ -407,6 +435,20 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       }
     }
   }
+  const previewTarget = useMemo((): ExportTarget | null => {
+    if (kind === 'assets') return null
+    if (kind === 'page') {
+      const pad = Number(padding)
+      return { kind: 'page', padding: Number.isFinite(pad) ? pad : 0 }
+    }
+    if (kind === 'selection') return s.selection.length ? { kind: 'selection', nodeIds: s.selection } : null
+    const bounds = { x: Number(region.x), y: Number(region.y), width: Number(region.width), height: Number(region.height) }
+    if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) || bounds.width <= 0 || bounds.height <= 0) return null
+    return { kind: 'slice', bounds }
+  }, [kind, padding, region, s.selection])
+  const artboards = uiMode === 'sketch' ? sketchExportArtboards(s.doc, s.page) : []
+  const checkedArtboards = chosenArtboards ?? artboards.map(board => board.id)
+  const previewScale = scales.find(value => value > 0) ?? 1
   if(pickCanvas)return <ExportRegionPicker editor={editor} canvas={pickCanvas} english={locale==='en'} onCancel={stopPicking} onPick={box=>{
     setRegion({x:String(box.x),y:String(box.y),width:String(box.width),height:String(box.height)})
     setKind('slice');stopPicking();release();setAssets([]);setStatus('')
@@ -528,6 +570,37 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
             )}
           </fieldset>
 
+          {previewTarget && format !== 'sketch' && format !== 'fig' && format !== 'svg' && format !== 'pdf-vector' && (
+            <div className="dialog-card export-preview-card">
+              <ExportLivePreview doc={s.doc} pageId={s.page} target={previewTarget} scale={previewScale} label={tx} />
+              {uiMode === 'sketch' && format === 'png' && !!artboards.length && (
+                <fieldset className="export-artboard-grid" disabled={busy}>
+                  <legend>{tx('画板', 'Artboards')}</legend>
+                  <label className="check-row">
+                    <input type="checkbox" checked={exportArtboards} onChange={event => setExportArtboards(event.target.checked)} />
+                    {tx('分别导出勾选的画板', 'Export each checked artboard')}
+                  </label>
+                  <ul>
+                    {artboards.map(board => (
+                      <li key={board.id}>
+                        <label>
+                          <input type="checkbox" checked={checkedArtboards.includes(board.id)} onChange={event => {
+                            const next = new Set(checkedArtboards)
+                            if (event.target.checked) next.add(board.id)
+                            else next.delete(board.id)
+                            setChosenArtboards([...next])
+                          }} />
+                          <span>{board.name}</span>
+                          <small>{Math.round(board.width)} × {Math.round(board.height)}</small>
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                </fieldset>
+              )}
+            </div>
+          )}
+
           {kind === 'assets' && <Suspense fallback={<p role="status">{tx('正在读取导出预设…', 'Loading export presets…')}</p>}><AllAssetsExport editor={editor} selectionOnly={selectionPresets} /></Suspense>}
 
           {kind !== 'assets' && (
@@ -568,6 +641,16 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                     <select aria-label={tx('导出色彩空间', 'Export color space')} value={gamut} disabled={busy} onChange={event => setGamut(event.target.value as 'srgb' | 'display-p3')}>
                       <option value="srgb">sRGB</option>
                       <option value="display-p3">Display P3</option>
+                    </select>
+                  </label>
+                )}
+                {format === 'png' && (s.doc.colorManagement || figmaTarget === 'document') && (
+                  <label className="dialog-field">
+                    <span>{tx('色深', 'Color depth')}</span>
+                    <select aria-label={tx('导出色深', 'Export color depth')} value={String(pngDepth)} disabled={busy}
+                      onChange={event => { setPngDepth(event.target.value === '16' ? 16 : 8); release(); setAssets([]); setStatus('') }}>
+                      <option value="8">8-bit</option>
+                      <option value="16">16-bit</option>
                     </select>
                   </label>
                 )}
