@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { blank, node, paint } from './model'
+import { blank, node, paint, validateDocument } from './model'
 import {
   emptySystem,
   installLibrary,
@@ -72,8 +72,14 @@ describe('local design library mount', () => {
     const source = { ...imported.document, id }
     const target = blank('Consumer')
     const library = await prepareDesignLibrary(source, target)
-    installLibrary(target, library)
+    installLibrary(target, library, true)
     expect(library.format).toBe('forma-library')
     expect(target.designSystem!.libraries[id].componentIds.length).toBeGreaterThan(0)
+    expect(validateDocument(target).colorManagement).toEqual(imported.document.colorManagement)
+
+    const populated = designWithComponent('Unmanaged consumer').doc
+    const before = structuredClone(populated)
+    expect(() => installLibrary(populated, library, true)).toThrow('组件库和当前文档的色彩设置不同')
+    expect(populated).toEqual(before)
   })
 })

@@ -352,6 +352,7 @@ export const surfaceEnglish: Readonly<Record<string, string>> = Object.freeze({
   "组件库标识无效": "The library ID is invalid",
   "组件库版本倒退或同版本内容冲突": "The library version went backwards, or the same version has conflicting content",
   "组件库字体标识冲突": "A library font ID conflicts",
+  "组件库和当前文档的色彩设置不同，请先统一色彩设置": "Match the library and document color settings before importing",
 
   "表达式深度超过限制": "The expression is deeper than the limit",
   "表达式": "Expression",

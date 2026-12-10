@@ -7,6 +7,7 @@ import {
   type TextStyle,
 } from './model'
 import { cloneValue } from './draft'
+import { defaultColorSettings } from './color'
 import { equalValue } from './document-patch'
 import { installSketchResources, inheritSketchTypography } from './sketch-library-resources'
 import { applySharedCorners } from './sketch-shared-corners'
@@ -485,13 +486,31 @@ function embeddedSketchLibrary(doc: DesignDocument, p: LibraryPackage): DesignSy
 }
 /** Import immutable releases with stable local IDs; normal component resolution
  * reapplies the consuming document's instance overrides after each update. */
-export function installLibrary(doc: DesignDocument, p: LibraryPackage) {
+export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSnapshot = false) {
   if (p.id !== p.document.id || !/^[0-9a-f-]{36}$/i.test(p.id)) throw new Error('组件库标识无效')
-  const s = (doc.designSystem ??= emptySystem()),
-    old = s.libraries[p.id] || embeddedSketchLibrary(doc,p)
+  const old = doc.designSystem?.libraries[p.id] || embeddedSketchLibrary(doc,p)
   if (old && (p.version < old.version || (p.version === old.version && p.digest !== old.digest)))
     throw new Error('组件库版本倒退或同版本内容冲突')
   if (old?.version === p.version && old.digest === p.digest) return
+  if (designSnapshot) {
+    const sourceColor = p.document.colorManagement
+    if (sourceColor) {
+      const targetColor = doc.colorManagement || defaultColorSettings()
+      const hasDesignContent = !!doc.colorManagement || Object.keys(doc.nodes).length > 0 ||
+        Object.keys(doc.designSystem?.styles || {}).length > 0 || Object.keys(doc.designSystem?.variables || {}).length > 0
+      // Match append import's profile policy before touching the consuming document.
+      if (hasDesignContent && (sourceColor.documentSpace !== targetColor.documentSpace ||
+          sourceColor.referenceWhiteNits !== targetColor.referenceWhiteNits ||
+          sourceColor.peakLuminanceNits !== targetColor.peakLuminanceNits || doc.rasterProfile === 'analytic'))
+        throw new Error('组件库和当前文档的色彩设置不同，请先统一色彩设置')
+      if (!doc.colorManagement) {
+        doc.colorManagement = cloneValue(sourceColor)
+        if (!hasDesignContent) doc.rasterProfile = p.document.rasterProfile
+      }
+    }
+    doc.schemaVersion = Math.max(doc.schemaVersion, p.document.schemaVersion) as DesignDocument['schemaVersion']
+  }
+  const s = (doc.designSystem ??= emptySystem())
   // Instance descendants are derived by the kernel from owner + template key.
   // Import only authored nodes; random IDs for derived nodes break upgrades.
   const authored = Object.entries(p.document.nodes).filter(([, n]) => !n.instanceOrigin)

@@ -305,7 +305,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             return importStep(request, () => verifyLibrary(JSON.parse(source)))
                           })()
                     request.assertCurrent()
-                    const result=editor.change('安装组件库', (d) => installLibrary(d, p))
+                    const result=editor.change('安装组件库', (d) => installLibrary(d, p, sourceFormat === 'fig' || sourceFormat === 'fd'))
                     if(f.name.toLowerCase().endsWith('.sketch') && result.status!=='rejected' &&
                       request.isCurrent() && editor.state.doc.designSystem?.libraries[p.id]?.digest===p.digest){
                       registerLibrarySource(editor,p.id,f)
@@ -313,7 +313,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                     }
                     setError(editor.state.doc === target && editor.state.message !== '安装组件库' ? editor.state.message : warnings.join('；'))
                   } catch (e) {
-                    if (request.isCurrent()) setError(String(e))
+                    if (request.isCurrent()) setError(e instanceof Error ? e.message : String(e))
                   }
                 }}
               />
