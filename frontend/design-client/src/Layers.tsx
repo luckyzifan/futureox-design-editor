@@ -93,6 +93,7 @@ import { pageOfNode, readyForDevelopment } from './dev-status'
 import { LayerFindPanel } from './LayerFindPanel'
 import { closeLayerFind, layerFindRefocus, layerFindReturnTarget, layerFindSnapshot, requestLayerFind, subscribeLayerFind } from './layer-find-session'
 import { rememberDocumentEditor } from './sketch-document-editor'
+import { usePanelSnapshot } from './deferred-panel-release'
 
 export type LayerDisclosures = {
   session: number
@@ -198,7 +199,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   const { uiMode, locale } = useInterfacePreferences()
   const windowFocused = useSyncExternalStore(subscribeWindowFocus, () => (typeof document !== 'undefined' ? document.hasFocus() : true), () => true)
   const devMode = useFigmaDevMode() && uiMode === 'figma'
-  const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  const s = usePanelSnapshot(editor)
   rememberDocumentEditor(editor)
   // Both editors display a stack in visual flow order. Storage can be
   // reversed to represent first-on-top painting.
