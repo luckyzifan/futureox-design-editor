@@ -130,7 +130,9 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
         const elements = sourceHost.current?.querySelectorAll<SVGElement>('[data-testid="canvas-selection-outline"],[data-testid="canvas-selection-member"],[data-testid="canvas-selection-size"],[data-testid="canvas-selection-name"],[data-testid^="resize-"],[data-selection-resize-inset],[data-testid^="rotate-"],[data-testid="rotation-origin"],[data-testid^="corner-radius-"],[data-testid^="shape-"],[data-testid="material-handles"]') || []
         for (const element of elements) {
           if (!movedOverlays.current.has(element)) movedOverlays.current.set(element, element.style.transform)
-          element.style.transform = `translate(${offset.x}px,${offset.y}px)`
+          const screenGroup = element.closest<SVGElement>('.selection-screen-chrome')
+          const scale = screenGroup ? view.zoom : 1
+          element.style.transform = `translate(${offset.x * scale}px,${offset.y * scale}px)`
         }
         directSamples.current.push(performance.now() - started)
         directSamples.current = directSamples.current.slice(-60)

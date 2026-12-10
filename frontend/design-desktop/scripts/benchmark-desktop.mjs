@@ -85,8 +85,9 @@ for(const variant of order){
   await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+96,y+32,{steps:24})
   const release=performance.now();await page.mouse.up();await settle()
   operations.push({kind:'drag-release-to-detail',ms:performance.now()-release})
-  await canvas.focus();await page.keyboard.press('Meta+z');await settle()
-  await canvas.focus();await page.keyboard.press('Meta+s')
+  const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
+  await canvas.focus();await page.keyboard.press(`${mod}+z`);await settle()
+  await canvas.focus();await page.keyboard.press(`${mod}+s`)
   await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:120000})
   // Flush the host IPC ordering after the saved status is published, before
   // quitting. Closing while autosave is pending correctly asks the user.

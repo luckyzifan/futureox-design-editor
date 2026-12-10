@@ -1,7 +1,37 @@
 import type { InteractionPoseFeedback } from './kernel/interaction-layers'
 
-/** Feedback lives in world-coordinate SVG groups. Titles get a translation
- * wrapper so moving them never overwrites their authored matrix transform. */
+/** Compute the CSS transform string for an overlay element. Elements inside
+ * `.selection-screen-chrome` (`zoom > 16`) live in pre-projected CSS screen
+ * pixels rather than world coordinates, so world translations/matrices are
+ * conjugated by the screen camera `S(p) = (p.x * z + vx, p.y * z + vy)`. */
+export function feedbackTransformForElement(
+  element: Element,
+  offset: { x: number; y: number },
+  matrix?: readonly [number, number, number, number, number, number],
+): string {
+  const screenGroup = typeof element.closest === 'function'
+    ? element.closest<SVGElement>('.selection-screen-chrome')
+    : null
+  if (screenGroup) {
+    const z = Number(screenGroup.getAttribute('data-screen-zoom'))
+    const vx = Number(screenGroup.getAttribute('data-screen-vx'))
+    const vy = Number(screenGroup.getAttribute('data-screen-vy'))
+    if (z > 0 && Number.isFinite(z) && Number.isFinite(vx) && Number.isFinite(vy)) {
+      if (matrix) {
+        const [a, b, c, d, tx, ty] = matrix
+        const sx = vx * (1 - a) - vy * c + tx * z
+        const sy = vy * (1 - d) - vx * b + ty * z
+        return `matrix(${a},${b},${c},${d},${sx},${sy})`
+      }
+      return `translate(${offset.x * z}px,${offset.y * z}px)`
+    }
+  }
+  return matrix ? `matrix(${matrix.join(',')})` : `translate(${offset.x}px,${offset.y}px)`
+}
+
+/** Feedback lives in world-coordinate SVG groups (or `.selection-screen-chrome`
+ * at `zoom > 16`). Titles get a translation wrapper so moving them never
+ * overwrites their authored matrix transform. */
 export function moveCanvasFeedback(host: ParentNode, ids: readonly string[], offset: InteractionPoseFeedback,
   originals: Map<SVGElement, string>) {
   const moving = new Set(ids)
@@ -19,7 +49,7 @@ export function moveCanvasFeedback(host: ParentNode, ids: readonly string[], off
     const matrix = rotation && (testId === 'canvas-selection-outline' || testId === 'canvas-selection-member' ||
       testId?.startsWith('resize-') || isInset || testId?.startsWith('rotate-')) ? rotation : offset.matrix
     if (!originals.has(element)) originals.set(element, element.style.transform)
-    element.style.transform = matrix ? `matrix(${matrix.join(',')})` : `translate(${offset.x}px,${offset.y}px)`
+    element.style.transform = feedbackTransformForElement(element, offset, matrix)
   }
 }
 

@@ -1802,6 +1802,33 @@ export class ResidentPresenter {
     this.payload.close('lost')
     this.report({ ...this.diagnosticFields(), error: `GPU display device lost: ${message}` })
   }
+  /** Release idle/transient presentation surfaces (zoom basis, navigation backing,
+   * linear/backbuffer targets) without tearing down the presenter or swapchain. */
+  reclaimIdle() {
+    if (this.disposed) return
+    this.clearBitmapPresentation()
+    if (this.navigationBacking) {
+      this.payload.retire(this.navigationBacking)
+      this.navigationBacking = undefined
+    }
+    if (this.navigationTransfer) this.releaseNavigationTransfer(this.navigationTransfer.token)
+    if (this.linearTarget) {
+      this.payload.retire(this.linearTarget.payload)
+      this.linearTarget.texture.destroy()
+      this.linearTarget = undefined
+    }
+    if (this.zoomBasis) {
+      this.payload.retire(this.zoomBasis.payload)
+      this.zoomBasis.texture.destroy()
+      this.zoomBasis = undefined
+    }
+    if (this.backbuffer) {
+      this.payload.retire(this.backbuffer.payload)
+      this.backbuffer.texture.destroy()
+      this.backbuffer = undefined
+      this.drawn = undefined
+    }
+  }
   dispose() {
     if (this.disposed) return
     this.disposed = true

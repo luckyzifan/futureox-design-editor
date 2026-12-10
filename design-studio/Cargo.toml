@@ -10,9 +10,9 @@ license = "MIT"
 
 [workspace.dependencies]
 axum = "0.8.9"
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "fs"] }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "fs", "io-util", "io-std", "time"] }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
-serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+serde_json = { version = "1.0.154", features = ["float_roundtrip", "raw_value"] }
 uuid = { version = "1.29.0", features = ["v4", "serde"] }
 sha2 = "0.11"
 wasm-bindgen = "=0.2.130"

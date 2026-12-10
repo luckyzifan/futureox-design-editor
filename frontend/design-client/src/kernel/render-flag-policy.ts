@@ -1,7 +1,7 @@
 /** Typed single-source-of-truth registry for critical render execution flags,
  * generation-gate semantics, and precision invariants. Pure zero-DOM/React
  * module so contract checks execute without browser or framework packages. */
-import { hostRenderPolicy, validGpuWorkingBudgetMiB } from './render-policy'
+import { hostRenderPolicy, MAX_GPU_WORKING_BUDGET_MIB, UNLIMITED_GPU_WORKING_BUDGET_MIB, validGpuWorkingBudgetMiB } from './render-policy'
 import { usesDisplayTentRadiusIntent } from './display-tent-radius-intent'
 
 /** Experimental render paths that MUST remain strict opt-in (`=== '1'`).
@@ -99,7 +99,7 @@ export type RenderGenerationStatus = 'current' | 'stale' | 'invalid'
 
 export const RENDER_INVARIANT_BOUNDS = Object.freeze({
   maxPreviewScaleRatio: 2,
-  gpuWorkingBudgetMiB: Object.freeze({ min: 256, max: 4096 }),
+  gpuWorkingBudgetMiB: Object.freeze({ min: 256, max: MAX_GPU_WORKING_BUDGET_MIB, unlimited: UNLIMITED_GPU_WORKING_BUDGET_MIB }),
   desktopFullMathDefault: true,
 })
 
@@ -154,11 +154,13 @@ export function assertExactRenderInvariantDefaults(): void {
     throw new Error('Display tent radius must never activate on PNG/exact exports')
   }
   if (
+    !validGpuWorkingBudgetMiB(RENDER_INVARIANT_BOUNDS.gpuWorkingBudgetMiB.unlimited) ||
     validGpuWorkingBudgetMiB(RENDER_INVARIANT_BOUNDS.gpuWorkingBudgetMiB.min - 1) ||
     !validGpuWorkingBudgetMiB(RENDER_INVARIANT_BOUNDS.gpuWorkingBudgetMiB.min) ||
+    !validGpuWorkingBudgetMiB(16384) ||
     !validGpuWorkingBudgetMiB(RENDER_INVARIANT_BOUNDS.gpuWorkingBudgetMiB.max) ||
     validGpuWorkingBudgetMiB(RENDER_INVARIANT_BOUNDS.gpuWorkingBudgetMiB.max + 1)
   ) {
-    throw new Error('CORE_GPU_WORKING_BUDGET_MIB bounds drifted from [256, 4096]')
+    throw new Error('CORE_GPU_WORKING_BUDGET_MIB bounds drifted from {0, >= 256}')
   }
 }

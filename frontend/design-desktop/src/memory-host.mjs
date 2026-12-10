@@ -35,14 +35,18 @@ export function createDesignMemoryHost({ storePath } = {}) {
       cache = { enabled: true, items: [] }
       return cache
     }
+    let parsed
     try {
-      const parsed = JSON.parse(raw)
-      cache = {
-        enabled: parsed?.enabled !== false,
-        items: Array.isArray(parsed?.items) ? parsed.items : [],
-      }
+      parsed = JSON.parse(raw)
     } catch {
-      cache = { enabled: true, items: [] }
+      throw Object.assign(new Error('本机设计记忆文件已损坏，未覆盖或清空现有记忆。'), { code: 'MEMORY_STORE_CORRUPT' })
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw Object.assign(new Error('本机设计记忆文件格式无效，未覆盖现有记忆。'), { code: 'MEMORY_STORE_CORRUPT' })
+    }
+    cache = {
+      enabled: parsed.enabled !== false,
+      items: Array.isArray(parsed.items) ? parsed.items : [],
     }
     return cache
   }

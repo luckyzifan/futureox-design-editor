@@ -36,6 +36,13 @@ export function residentFrameMessage(frame: ResidentFrame): ResidentFrame {
     terminalQuality: terminalQualityMessage(frame.terminalQuality),
     overlay: frame.overlay ? { pixelGrid: frame.overlay.pixelGrid, selection: frame.overlay.selection ? {
       ...(frame.overlay.selection.uiMode === 'sketch' ? { uiMode: 'sketch' } : {}),
+      ...(frame.overlay.selection.chrome ? { chrome: frame.overlay.selection.chrome } : {}),
+      ...(frame.overlay.selection.members?.length ? {
+        members: frame.overlay.selection.members.map(member => ({
+          corners: member.corners.map(p => ({ x: p.x, y: p.y })),
+          ...(member.reference ? { reference: true } : {}),
+        })),
+      } : {}),
       handles: frame.overlay.selection.handles, owners:frame.overlay.selection.owners?.slice(), corners: frame.overlay.selection.corners.map(p => ({ x: p.x, y: p.y })) } : undefined,
       labels:frame.overlay.labels?.map(label=>({anchor:{x:label.anchor.x,y:label.anchor.y},offset:{x:label.offset.x,y:label.offset.y},
         text:label.text,size:label.size,color:label.color,basis:label.basis?.slice() as typeof label.basis,centered:label.centered,halo:label.halo,...(label.frame==='pill'||label.frame==='accent'||label.frame==='measure'?{frame:label.frame}:{}),...(label.accent?{accent:label.accent}:{}),...(label.chip?{chip:label.chip}:{}),...(label.bold?{bold:true as const}:{}),owners:label.owners?.slice()})),

@@ -416,8 +416,8 @@ test('analytic artboard move, rotate, resize, property-edit, and undo execute si
   }
 })
 
-const realProductsPath = '/Users/Apple/Downloads/Figma-817-native-original.fig'
-test.runIf(existsSync(realProductsPath))('real 9,403-node 02_E-Commerce_Products single-crop repair compiles faster than full-plan tiles (#1507)', async () => {
+const realProductsPath = process.env.FIGMA_817_FIXTURE_PATH || ''
+test.runIf(Boolean(realProductsPath) && existsSync(realProductsPath))('real 9,403-node 02_E-Commerce_Products single-crop repair compiles faster than full-plan tiles (#1507)', async () => {
   await (await import('./module')).initializeKernelModule(wasm)
   const { VectorEngine } = await import('../generated/design-kernel/design_kernel')
   const { paintDamageIntersects, viewportDamage } = await import('./paint-damage')

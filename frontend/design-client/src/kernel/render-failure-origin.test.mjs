@@ -57,7 +57,7 @@ test('allocation snapshot rejects getters, inherited values, strings and overflo
   Object.defineProperty(input,'failureLedgerTotalBytes',{get(){calls++;throw Error('private')}})
   assert.deepEqual(sanitizeFailureAllocation(input),{failureAllocationSnapshotVersion:1});assert.equal(calls,0)
   assert.deepEqual(sanitizeFailureAllocation(Object.create({failureAllocationSnapshotVersion:1,failureAllocationKind:1})),{})
-  for(const bad of [-1,1.5,NaN,Infinity,17179869185,'1',{},true])
+  for(const bad of [-1,1.5,NaN,Infinity,1099511627777,'1',{},true])
     assert(!('failureLedgerTotalBytes' in sanitizeFailureAllocation({failureAllocationSnapshotVersion:1,failureLedgerTotalBytes:bad})))
   assert(!('failureAllocationKind' in sanitizeFields({failureAllocationSnapshotVersion:1,failureAllocationKind:13})))
 })

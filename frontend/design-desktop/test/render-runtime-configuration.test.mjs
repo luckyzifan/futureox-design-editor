@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { sanitizeRuntimeConfiguration, markRuntimeConfiguration, runtimeConfigurationFields, inheritRuntimeConfiguration } from '../src/render-runtime-configuration.mjs'
+import { RUNTIME_CONFIGURATION_LIMITS, sanitizeRuntimeConfiguration, markRuntimeConfiguration, runtimeConfigurationFields, inheritRuntimeConfiguration } from '../src/render-runtime-configuration.mjs'
 import { createRenderDiagnostics, sanitizeFields, sanitizeBatch } from '../src/render-terminal-diagnostics.mjs'
 const config = { runtimeConfigVersion: 1, runtimeImageAtlas: 0, runtimeImageMips: 1,
   runtimeDriverCode: 2, runtimeDriverManaged: 1, runtimeHdr: 0, runtimeFloatUpload: 1,
@@ -16,7 +16,8 @@ test('only bounded own numeric fields pass; no getters, strings, paths or payloa
   assert.deepEqual(sanitizeRuntimeConfiguration({ ...config, env: 'secret', document: 'private' }), config)
   for (const invalid of [NaN, Infinity, -1, .5, 2, '1', true, {}])
     assert(!('runtimeImageAtlas' in sanitizeFields({ runtimeConfigVersion: 1, runtimeImageAtlas: invalid })))
-  assert(!('runtimeWorkingBudgetBytes' in sanitizeFields({ runtimeConfigVersion: 1, runtimeWorkingBudgetBytes: 4294967297 })))
+  assert(!('runtimeWorkingBudgetBytes' in sanitizeFields({ runtimeConfigVersion: 1, runtimeWorkingBudgetBytes: RUNTIME_CONFIGURATION_LIMITS.runtimeWorkingBudgetBytes + 1 })))
+  assert.equal(sanitizeFields({ runtimeConfigVersion: 1, runtimeWorkingBudgetBytes: RUNTIME_CONFIGURATION_LIMITS.runtimeWorkingBudgetBytes }).runtimeWorkingBudgetBytes, RUNTIME_CONFIGURATION_LIMITS.runtimeWorkingBudgetBytes)
   assert.deepEqual(sanitizeRuntimeConfiguration({ runtimeConfigVersion: 2, runtimeImageAtlas: 1 }), {})
 })
 

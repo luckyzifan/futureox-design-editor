@@ -246,7 +246,12 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
 
   async function ensure() {
     if (base) return base
-    if (!starting) starting = start().finally(() => { starting = null })
+    if (!starting) {
+      const pending = start()
+      starting = pending
+      const clear = () => { if (starting === pending) starting = null }
+      pending.then(clear, clear)
+    }
     return starting
   }
 
@@ -268,8 +273,9 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
     if (file && base) {
       const raw = await readFile(file, 'utf8').catch(() => '')
       if (raw) {
-        const saved = JSON.parse(raw)
-        if (Array.isArray(saved.providers)) {
+        let saved
+        try { saved = JSON.parse(raw) } catch { saved = null }
+        if (saved && Array.isArray(saved.providers)) {
           await Promise.all(saved.providers.map(provider => postDirect('/v1/providers', provider).catch(() => {})))
           if (saved.active) {
             const row = saved.providers.find(item => item?.id === saved.active)
