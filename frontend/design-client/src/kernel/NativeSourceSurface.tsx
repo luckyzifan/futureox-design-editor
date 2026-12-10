@@ -16,6 +16,9 @@ import {acceptTranslatedCoverage,coverageBeyondBacking,releaseInFlightForDemand,
 import {prioritizeUncoveredTiles} from './coverage-priority'
 import {tileBatchPrepareViewport} from './tile-prepare-viewport'
 import {nativeSourceBadgeText} from './native-source-status'
+import {optionalPrefetchBatchLimit,type PowerSnapshot} from './power-policy'
+import {currentPowerSnapshot,subscribePowerState} from './power-source'
+import {yieldToHost} from './host-yield'
 import {densityCertifiesDemand,settledCoverageChoice} from './frame-handoff'
 import {acceptFrameClarity,type ViewportCoverage} from './frame-acceptance'
 import {scheduleZoomRefine,type RefineFacts} from './zoom-refine-schedule'
@@ -83,6 +86,10 @@ export function NativeSourceSurface(props:Props){
     if(parked.current&&parked.current.owner!==owner){parked.current.client.dispose();parked.current=undefined}
     const client=parked.current?.client??warming.current??new KernelClient(),element=document.createElement('canvas'),badge=document.createElement('span')
     parked.current=undefined;warming.current=undefined
+    // Host-reported AC/battery state caps optional prefetch only. AC, unknown
+    // and a disabled host switch keep the existing batch exactly.
+    let power:PowerSnapshot=currentPowerSnapshot()
+    const stopPower=subscribePowerState(next=>{power=next})
     const diagnostics=createRenderDiagnostics({enabled:window.coreDesktop?.renderDiagnostics===true,session:Math.floor(Math.random()*1e12),sink:record=>console.log(PREFIX+JSON.stringify(record))})
     const preference=backendPreference()
     const profile=canvasSamplingProfile(renderExecutionPolicy,source.rasterProfile,preference,source.colorManaged)
@@ -709,9 +716,13 @@ export function NativeSourceSurface(props:Props){
           // only raster owner. The quiet strip still waits for exact tiles.
           const {decision,missing,panWorld,translated,p,ratio,raster,tiles,staged}=decideRefine(plan(),'run')
           const optional=missing.length===0
+          // Battery hosts lower only the optional prefetch burst. Exact work
+          // and every AC/unknown host keep the kernel's schedule unchanged.
+          const batchLimit=optional?optionalPrefetchBatchLimit(decision.batchLimit,power):decision.batchLimit
           element.dataset.refineTrace=decision.trace
           element.dataset.refineCohort=decision.cohort
-          element.dataset.refineBatch=String(decision.batchLimit)
+          element.dataset.refineBatch=String(batchLimit)
+          element.dataset.powerState=power.state
           element.dataset.refineRelease='0'
           if(decision.gate==='paint'){schedulePaint();break}
           if(decision.gate==='defer'){
@@ -736,11 +747,11 @@ export function NativeSourceSurface(props:Props){
           const holeFirst=decision.reorderHoles
             ?prioritizeUncoveredTiles(ordered,[...cache.values()],panWorld)
             :ordered
-          const batch=holeFirst.slice(0,decision.batchLimit)
+          const batch=holeFirst.slice(0,batchLimit)
           diagnostics.record('cache',{count:batch.length,prefetch:optional?1:0,reasonCode:optional?7:5,
-            refineCohort:decision.cohortCode,refineTrace:decision.traceCode,refineBatch:decision.batchLimit,
+            refineCohort:decision.cohortCode,refineTrace:decision.traceCode,refineBatch:batchLimit,
             refinePriority:decision.priority,refineRelease:0})
-          const work=workQueue.begin(batch,decision.batchLimit)
+          const work=workQueue.begin(batch,batchLimit)
           if(decision.wantStrip&&translated)element.dataset.sourceCoverageExtend='pan'
           const camera = decision.cohort==='strip'&&stripOverview ? stripOverview.view : decision.cohort==='overview'&&overview ? overview.view : raster.camera
           const batchStarted=performance.now()
@@ -784,7 +795,9 @@ export function NativeSourceSurface(props:Props){
           if(skippedPrefetch.size>32)for(const key of skippedPrefetch)if(!plan().prefetchKeys.has(key) && !overview?.tiles.some(tile=>tile.key===key))skippedPrefetch.delete(key)
           // Yield host bookkeeping; native preparation and GPU work already
           // use their existing independent threads and bounded task queues.
-          if(optional) await new Promise<void>(resolve=>setTimeout(resolve,0))
+          // MessageChannel/scheduler.yield avoids Chromium's nested-timer 4 ms
+          // floor; the loop still re-checks liveness after resuming.
+          if(optional) await yieldToHost()
         }
       }catch(error){if(alive)fail(error)}finally{running=false}
     }
@@ -1177,7 +1190,7 @@ export function NativeSourceSurface(props:Props){
       }catch(error){if(alive)fail(error)}
     })()
     return()=>{
-      alive=false;wake.current=()=>{};syncBadge.current=()=>{}
+      alive=false;wake.current=()=>{};syncBadge.current=()=>{};stopPower()
       if(underlayCovers)Object.assign(surface.style,SOURCE_PASTEBOARD)
       if(hover&&hover.pick===pick){delete hover.pick;hover.refresh?.()}
       const settled=mounted.current&&!!bitmapContext&&!!source.materialKeys&&initialized&&!failed&&

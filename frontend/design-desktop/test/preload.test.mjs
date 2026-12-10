@@ -49,6 +49,8 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'petConfigure',
       'petEvent',
       'onPetStatus',
+      'powerState',
+      'onPowerState',
       'diagnostics',
       'automation',
       'setInterfaceLocale',
@@ -565,6 +567,26 @@ test('pet health subscription validates payload, strips IPC event and unsubscrib
   events.emit('design-desktop:pet-status',{}, {mode:'active',phase:'unknown',revision:4})
   assert.equal(received.length,3)
   unsubscribe(); assert.equal(events.listenerCount('design-desktop:pet-status'),0)
+})
+
+test('power state subscription accepts only fixed host snapshots and unsubscribes', async () => {
+  const { api, events, calls } = load(), received = []
+  const unsubscribe = api.onPowerState(value => received.push(value))
+  events.emit('design-desktop:power-state', {}, { version: 1, state: 'battery', adaptive: true })
+  events.emit('design-desktop:power-state', {}, { version: 1, state: 'ac', adaptive: false })
+  events.emit('design-desktop:power-state', {}, { version: 1, state: 'unknown', adaptive: true })
+  events.emit('design-desktop:power-state', {}, { version: 2, state: 'battery', adaptive: true })
+  events.emit('design-desktop:power-state', {}, { version: 1, state: 'charging', adaptive: true })
+  events.emit('design-desktop:power-state', {}, { version: 1, state: 'battery', adaptive: 'yes' })
+  events.emit('design-desktop:power-state', {}, { state: 'battery' })
+  assert.deepEqual(received, [
+    { version: 1, state: 'battery', adaptive: true },
+    { version: 1, state: 'ac', adaptive: false },
+    { version: 1, state: 'unknown', adaptive: true },
+  ])
+  unsubscribe(); assert.equal(events.listenerCount('design-desktop:power-state'), 0)
+  assert.deepEqual(await api.powerState(), { status: 'ok' })
+  assert.deepEqual(calls.at(-1), ['design-desktop:power-state', undefined])
 })
 
 test('local plugin preload lists startup plugins and accepts only a grant launch', async () => {

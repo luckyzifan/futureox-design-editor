@@ -75,6 +75,7 @@ import {
   selectNativeRenderTimeoutMs,
 } from './gpu-preference.mjs'
 import { displayCapabilityArguments, selectDisplayDither, selectHdrDisplay } from './display-policy.mjs'
+import { createPowerHost } from './power-policy.mjs'
 import { createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
@@ -625,6 +626,20 @@ function getPetHost() {
 }
 register('pet-configure', mode => getPetHost().configure(mode), false)
 register('pet-event', event => petHost ? petHost.event(event) : { ok: true, accepted: false }, false)
+// Host-owned AC/battery state for render budgets. Only powerMonitor (trusted
+// main process) feeds it; the switch and the state never come from renderers.
+// Electron exposes powerMonitor only after `ready`, so the host is created on
+// the first renderer handshake instead of at module evaluation.
+let powerHost
+function getPowerHost() {
+  powerHost ??= createPowerHost({
+    powerMonitor,
+    policy: process.env.CORE_POWER_POLICY,
+    send: value => { if (window && !window.isDestroyed() && rendererReady) window.webContents.send('design-desktop:power-state', value) },
+  })
+  return powerHost
+}
+register('power-state', () => getPowerHost().snapshot(), false)
 let pluginDirectories = null
 let pluginUi = null
 let localPlugins = []
@@ -792,6 +807,8 @@ register('renderer-ready', (value) => {
   rendererReady = true
   for (const command of pendingCommands.splice(0)) sendCommand(command)
   flushPluginLaunch()
+  // The renderer pulls the power snapshot through 'power-state' on start and
+  // receives later transitions as pushes; no initial push changes send order.
   return { status: 'ok' }
 }, false)
 
@@ -2493,6 +2510,7 @@ async function shutdown() {
     shutdownPromise = (async () => {
       pluginCatalogWatcher?.close()
       petHost?.dispose()
+      powerHost?.dispose()
       await automationBridge.close()
       await windowStateWrites
       await windowCleanup

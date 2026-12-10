@@ -212,6 +212,11 @@ contextBridge.exposeInMainWorld(
     onPetStatus: callback => subscribe('design-desktop:pet-status', callback, value => value &&
       ['off', 'quiet', 'active'].includes(value.mode) && ['off', 'starting', 'ready', 'unavailable'].includes(value.phase) &&
       Number.isSafeInteger(value.revision) && value.revision >= 0),
+    // Host-owned AC/battery state. The steady sample is the same fixed shape the
+    // host sends on transitions; malformed values are dropped, never guessed.
+    powerState: () => invoke('power-state'),
+    onPowerState: callback => subscribe('design-desktop:power-state', callback, value => !!value && typeof value === 'object' &&
+      value.version === 1 && ['ac', 'battery', 'unknown'].includes(value.state) && typeof value.adaptive === 'boolean'),
     diagnostics: Object.freeze({ read: () => invoke('diagnostics-read'), write: value => invoke('diagnostics-write', value),
       onError: callback => { if (typeof callback !== 'function') throw new TypeError('Expected a callback'); diagnosticListeners.add(callback); return () => diagnosticListeners.delete(callback) },
     }),
