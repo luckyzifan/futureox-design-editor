@@ -33,10 +33,10 @@ bun frontend/design-client/scripts/benchmark-nested-drag.mjs <checkout> {300|300
 ```
 
 - 需要 `<checkout>` 下有与源码指纹一致的 `frontend/design-desktop/dist/build-manifest.json`。脚本通过 `buildInputs` 校验本次检出的桌面构建。
-- `--thresholds`（默认 `report`）：`report` 只计算并打印 `PASS/FAIL/NOT_ASSERTED`，从不因阈值失败；`strict` 超阈值以退出码 1 结束（`NOT_ASSERTED` 不算失败，但会明确打印未断言数量）；`off` 完全不计算门禁。
+- `--thresholds`（默认 `report`）：`report` 只计算并打印 `PASS/FAIL/NOT_ASSERTED`，从不因阈值失败；`strict` 超阈值以退出码 1 结束；`strict` 下若本轮没有任何已断言的检查（全部 `NOT_ASSERTED`），以退出码 3 结束——零断言的 strict 运行不能当作门禁通过；`off` 完全不计算门禁。`report` 模式下 `NOT_ASSERTED` 仍只打印未断言数量，不算失败。
 - `--display-hz=60|120` 显式选档：强制 120Hz 而宿主未上报或上报 < 100Hz 时，收敛到 60Hz 档并打印原因（fail closed）。
 - `--json-out` 写入结构化 JSON（变体、节点数、`nodesTotal`、`displayHz`、`tierHz`、rAF P50/P95/max、>25ms 计数、逐轮与最差 `releaseMs`、像素哈希、采样说明、逐项门禁结果），不含本机路径。
-- 无参数打印用法并以退出码 2 结束；`--variant=bogus`、未知参数、非法计数同样报错退出 2。纯函数（阈值表、分位数、预热丢弃、档位选择、判定、变体方案）由 `frontend/design-client/scripts/drag-benchmark-gates.test.mjs` 单测覆盖，无需桌面构建。
+- 无参数打印用法并以退出码 2 结束；`--variant=bogus`、未知参数、非法计数同样报错退出 2。纯函数（阈值表、分位数、预热丢弃、档位选择、判定、退出码、变体方案）由 `frontend/design-client/scripts/drag-benchmark-gates.test.mjs` 单测覆盖，无需桌面构建。
 
 ## 变体
 
