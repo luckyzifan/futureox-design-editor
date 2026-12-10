@@ -4,7 +4,7 @@ import { hasLogic } from './prototype-logic'
 import { normalizePrototypeKey, type PrototypeTrigger } from './prototype-triggers'
 import { validatePrototype } from './automation/interactions'
 import { modalKeyDown } from './modal-keyboard'
-import { VariablesPanel } from './VariablesPanel'
+import { DeferredPanel } from './deferred-panel'
 import { commitPendingEdits } from './pending-edits'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
@@ -21,7 +21,6 @@ import { importFileInWorker } from './import-file-worker'
 import { download } from './persistence'
 import type { Interaction, PrototypeAction, PrototypeOverflow, PrototypeScrollBehavior } from './prototype'
 import { assignPrototypeScrollBehavior, hasSchemaExtras, readPrototypeScrollBehavior } from './prototype'
-import { PrototypePlayer } from './PrototypePlayer'
 import { PrototypeFlowsPanel } from './PrototypeFlowsPanel'
 import { addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { jumpToNode } from './canvas-navigation'
@@ -30,6 +29,12 @@ import { SketchLibraryReplacement } from './SketchLibraryReplacement'
 
 export type DesignToolsTab = 'variables' | 'styles' | 'libraries' | 'prototype'
 import { registerLibrarySource, librarySource, editLibrary } from './sketch-library-links'
+
+/** Opened on first use, like the other secondary panels. A static import
+ * here kept both modules in the startup chunk, although App already loads
+ * its own PrototypePlayer on demand. */
+const loadVariablesPanel = () => import('./VariablesPanel').then(module => ({ default: module.VariablesPanel }))
+const loadPrototypePlayer = () => import('./PrototypePlayer').then(module => ({ default: module.PrototypePlayer }))
 import { interfacePreference as sketchPreferences } from './interface-preference'
 
 export function DesignTools({ editor, onClose, initialTab = 'variables', embedded = false, allowPrototype = true, onPresent }: { editor: Editor; onClose: () => void; initialTab?: DesignToolsTab; embedded?: boolean; allowPrototype?: boolean; onPresent?: (startNode?: string) => void }) {
@@ -124,7 +129,9 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
             ))}
           </nav>}
           {error && <p role="alert">{tr(error)}</p>}
-          {tab === 'variables' && <VariablesPanel key={`${doc.id}:${editor.sessionGeneration}`} editor={editor} />}
+          {tab === 'variables' && <DeferredPanel key={`${doc.id}:${editor.sessionGeneration}`} load={loadVariablesPanel} locale={locale}
+            component="variables-panel" panelProps={{ editor }}
+            fallback={<p className="dialog-status-note" role="status">{locale === 'en' ? 'Loading panel…' : '正在加载面板…'}</p>} />}
           {tab === 'styles' && (
             <section className="design-tools-section">
               <div className="dialog-toolbar">
@@ -1040,7 +1047,8 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
           )}
         </div>
       </div>
-      {allowPrototype && !onPresent && preview && <PrototypePlayer document={doc} presentation startNode={preview.startNode} pageId={page} onClose={() => setPreview(null)} />}
+      {allowPrototype && !onPresent && preview && <DeferredPanel load={loadPrototypePlayer} locale={locale} component="prototype-player"
+        panelProps={{ document: doc, presentation: true, startNode: preview.startNode, pageId: page, onClose: () => setPreview(null) }} fallback={null} />}
     </>
   )
 }
