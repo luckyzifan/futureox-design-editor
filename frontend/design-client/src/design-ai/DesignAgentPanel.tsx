@@ -1466,7 +1466,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
 
           <textarea
             aria-label={tr('设计对话')}
-            rows={2}
+            rows={3}
             value={input}
             maxLength={4000}
             onChange={event => {

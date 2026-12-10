@@ -84,6 +84,51 @@ export function buildProfile(args) {
   return 'release'
 }
 
+/**
+ * The Rust target selected for the native build: `--target <triple>`,
+ * `--target=<triple>`, or CARGO_BUILD_TARGET. No triple keeps the host target,
+ * which is the byte-identical default every existing caller gets.
+ */
+export function buildTarget(args, env = process.env) {
+  const values = []
+  for (const [index, arg] of args.entries()) {
+    if (arg === '--target') {
+      const value = args[index + 1]
+      if (!value || value.startsWith('--')) throw Error('--target requires a Rust target triple')
+      values.push(value)
+    } else if (arg.startsWith('--target=')) {
+      const value = arg.slice('--target='.length)
+      if (!value) throw Error('--target requires a Rust target triple')
+      values.push(value)
+    }
+  }
+  const fromEnv = env.CARGO_BUILD_TARGET?.trim() ?? ''
+  if (values.length > 1) throw Error(`Choose one --target (got ${values.join(', ')})`)
+  // One triple only: the host target and an explicit cross target cannot both apply.
+  if (values.length && fromEnv) throw Error('Provide either --target or CARGO_BUILD_TARGET, not both')
+  const triple = values[0] ?? fromEnv
+  if (!triple) return null
+  if (!/^[a-z0-9_]+(?:-[a-z0-9_]+)+$/.test(triple)) throw Error(`Unsupported Rust target triple: ${triple}`)
+  return triple
+}
+
+/** The platform, architecture, and .exe-ness of one target triple. */
+export function targetDetails(triple, hostPlatform = process.platform, hostArch = process.arch) {
+  if (!triple) {
+    return { platform: hostPlatform, arch: hostArch, windows: hostPlatform === 'win32' }
+  }
+  const platform = /-windows-/.test(triple) ? 'win32' : /-apple-darwin$/.test(triple) ? 'darwin' : /-linux-/.test(triple) ? 'linux' : null
+  if (!platform) throw Error(`Unsupported Rust target platform: ${triple}`)
+  const arch = /^x86_64-/.test(triple) ? 'x64' : /^aarch64-/.test(triple) ? 'arm64' : /^i686-/.test(triple) ? 'x86' : null
+  if (!arch) throw Error(`Unsupported Rust target architecture: ${triple}`)
+  return { platform, arch, windows: platform === 'win32' }
+}
+
+/** Cargo writes `target/<triple>/<profile>/` for a cross build and `target/<profile>/` otherwise. */
+export function cargoArtifactDirectory(base, triple, profile) {
+  return triple ? path.join(base, triple, profile) : path.join(base, profile)
+}
+
 /** Explicit isolated build output must be fresh: Vite empties renderer/. */
 export async function buildOutput(desktop, args) {
   const selected = args.filter(arg => arg.startsWith('--out-dir='))
@@ -94,29 +139,47 @@ export async function buildOutput(desktop, args) {
   return output
 }
 
+function isExcludedBuildInput(name) {
+  return (
+    name === 'frontend/design-client/src/generated' ||
+    name === 'frontend/design-client/public/kernel' ||
+    name === 'frontend/design-client/public/fidelity' ||
+    /\.(?:test|spec)\.(?:[cm]?[jt]sx?)$/.test(name)
+  )
+}
+
 export async function buildInputs(core) {
-  const result = {}
+  const files = []
   async function visit(relative) {
-    if (
-      relative === 'frontend/design-client/src/generated' ||
-      relative === 'frontend/design-client/public/kernel'
-    )
-      return
+    if (isExcludedBuildInput(relative)) return
     const entries = await readdir(path.join(core, relative), { withFileTypes: true })
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       const name = `${relative}/${entry.name}`
       if (entry.isDirectory()) await visit(name)
-      else if (entry.isFile()) await add(name)
-      else throw new Error(`Unexpected build input: ${name}`)
+      else if (entry.isFile()) {
+        if (!isExcludedBuildInput(name)) files.push(name)
+      } else throw new Error(`Unexpected build input: ${name}`)
     }
   }
-  async function add(name) {
-    result[name] = createHash('sha256')
-      .update(await readFile(path.join(core, name)))
-      .digest('hex')
-  }
   for (const directory of BUILD_DIRECTORIES) await visit(directory)
-  for (const name of BUILD_FILES) await add(name)
+  for (const name of BUILD_FILES) files.push(name)
+
+  // Hash files with bounded concurrency while preserving deterministic key order.
+  const CONCURRENCY = 32
+  const hashes = new Array(files.length)
+  let next = 0
+  async function worker() {
+    while (next < files.length) {
+      const index = next++
+      const data = await readFile(path.join(core, files[index]))
+      hashes[index] = createHash('sha256').update(data).digest('hex')
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, files.length) }, worker))
+  const result = {}
+  for (let index = 0; index < files.length; index += 1) {
+    result[files[index]] = hashes[index]
+  }
   return result
 }
 

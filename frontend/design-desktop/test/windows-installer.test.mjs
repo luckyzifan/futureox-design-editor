@@ -50,7 +50,8 @@ test('the generated installer registers uninstall information, associations, and
     assert.match(script, new RegExp(`"${value}"`), `missing uninstall value ${value}`)
   }
   assert.match(script, /WriteRegDWORD HKCU "[^"]*" "EstimatedSize" 2/)
-  assert.match(script, /futureox-design-setup-\$\{PRODUCT_VERSION\}-x64\.exe/)
+  assert.match(script, /!define PRODUCT_ARCH "x64"/)
+  assert.match(script, /OutFile "futureox-design-setup-\$\{PRODUCT_VERSION\}-\$\{PRODUCT_ARCH\}\.exe"/)
   assert.match(script, /AppUserModelId\\\$\{AUMID\}/)
   assert.match(script, /"com\.futureox\.design"/)
   for (const ext of ['.fd', '.fig', '.sketch']) {
@@ -64,8 +65,8 @@ test('without makensis the artifact is explicitly script-only and never a fake i
   const pkg = await packageTree(t)
   assert.ok(treeSizeBytes(pkg) > 0)
   const outDir = path.join(path.dirname(pkg), 'installer')
-  await assert.rejects(buildWindowsInstaller({ packageDir: pkg, outDir, env: {}, platform: 'win32' }), /makensis is unavailable/)
-  const result = await buildWindowsInstaller({ packageDir: pkg, outDir, env: {}, platform: 'win32', scriptOnly: true })
+  await assert.rejects(buildWindowsInstaller({ packageDir: pkg, outDir, makensis: null, env: {}, platform: 'win32' }), /makensis is unavailable/)
+  const result = await buildWindowsInstaller({ packageDir: pkg, outDir, makensis: null, env: {}, platform: 'win32', scriptOnly: true })
   assert.equal(result.status, 'script_only')
   assert.equal(result.installerPath, null)
   const report = JSON.parse(await readFile(path.join(outDir, 'installer-report.json'), 'utf8'))
@@ -99,4 +100,35 @@ test('a compiled installer is hashed and a makensis failure fails closed', async
     platform: 'win32',
     run: () => ({ status: 1, stderr: 'compile error' }),
   }), /makensis failed/)
+})
+
+test('the installer names its architecture and rejects one it cannot contain', async t => {
+  const arm = installerScript({ packageDir: 'C:\build\futureox-design-win32-arm64', version: '0.1.0', installBytes: 1024, arch: 'arm64' })
+  assert.match(arm, /!define PRODUCT_ARCH "arm64"/)
+  assert.match(arm, /OutFile "futureox-design-setup-\$\{PRODUCT_VERSION\}-\$\{PRODUCT_ARCH\}\.exe"/)
+  assert.throws(() => installerScript({ packageDir: 'C:\build', version: '0.1.0', installBytes: 1, arch: 'ia32' }), /Unsupported installer architecture/)
+
+  const pkg = await packageTree(t)
+  const outDir = path.join(path.dirname(pkg), 'installer-arm')
+  const compiled = await buildWindowsInstaller({
+    packageDir: pkg,
+    outDir,
+    arch: 'arm64',
+    makensis: 'C:\NSIS\makensis.exe',
+    env: {},
+    platform: 'win32',
+    run: (_command, _args, options) => {
+      writeFileSync(path.join(options.cwd, 'futureox-design-setup-0.1.0-arm64.exe'), 'installer bytes')
+      return { status: 0, stdout: '', stderr: '' }
+    },
+  })
+  assert.equal(compiled.arch, 'arm64')
+  assert.equal(compiled.installer, 'futureox-design-setup-0.1.0-arm64.exe')
+  // The absolute path is returned to the caller; the retained record keeps the name only.
+  assert.equal(compiled.installerPath, path.join(outDir, 'futureox-design-setup-0.1.0-arm64.exe'))
+  const report = JSON.parse(await readFile(path.join(outDir, 'installer-report.json'), 'utf8'))
+  assert.equal(report.arch, 'arm64')
+  assert.equal(report.installerPath, undefined)
+  await assert.rejects(buildWindowsInstaller({ packageDir: pkg, outDir, arch: 'ia32', scriptOnly: true, env: {}, platform: 'win32' }),
+    /Unsupported installer architecture/)
 })

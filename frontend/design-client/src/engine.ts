@@ -1,4 +1,5 @@
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
+import { compiledKernelModule } from './kernel/module'
 import type { CanvasSceneBorrow } from './canvas-scene-snapshots'
 import { PreviewLayout } from './kernel/preview-layout'
 import { PoseTopology, TranslationPreviewPlan, translationOnlyChanges } from './kernel/translation-preview'
@@ -11,7 +12,7 @@ import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from '.
 import { restoreSketchContainerFit } from './sketch-container-sizing'
 import { prepareLayoutAdd, applyLayoutAdd, prepareLayoutRemove, applyLayoutRemove, layoutCommandAdmission } from './commands/layout-command'
 import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
-import { SelectionCommandError, containerContentBounds, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper,
+import { SelectionCommandError, containerContentBounds, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper,
   applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
 import { frameCropPatches } from './selection-properties'
 import type { SketchDistributionRequest } from './sketch-distribution'
@@ -33,6 +34,7 @@ import { sameLiveRotation, type LiveRotation } from './rotation-field'
 import { sameLiveBlur, type LiveBlur } from './live-blur'
 import { selectedTopLevelFrameId } from './canvas-navigation'
 import { pageMoveRoots } from './layer-drop'
+import { isEffectivelyLocked } from './layer-lock'
 import { interfacePreference } from './interface-preference'
 import { CameraState, savedCamera } from './camera-state'
 import { zoomAt } from './canvas-camera'
@@ -50,9 +52,9 @@ import { keepSketchLayerStyleEdit } from './sketch-layer-style'
 import { validStroke, validProfiles } from './stroke-profile'
 import { isMotionVariable, MOTION_VARIABLE_SCHEMA, remapDesignDependencies } from './design-system'
 import { pruneAnimations, promoteLayoutSpacingSchema } from './animation'
-import { prunePrototypeReferences, prototypeNeedsSchema12 } from './prototype'
+import { prunePrototypeReferences, prototypeNeedsSchema12, prototypeNeedsSchema39 } from './prototype'
 import { invalidatedFlowStarts } from './prototype-flows'
-import { hasExtendedPrototypeTriggers, PROTOTYPE_FIXED_SCHEMA, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA } from './model'
+import { hasExtendedPrototypeTriggers, PROTOTYPE_FIXED_SCHEMA, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_STICKY_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA } from './model'
 import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, hasClipboardSemantics } from './clipboard-semantics'
 import { editableNetwork } from './editable-network'
 import { defaultPencil, defaultBrush, defaultMarker, defaultTape, SKETCH_PENCIL_COLOR, type PencilSettings } from './freehand'
@@ -186,6 +188,14 @@ function collectHierarchyLeaves(h: InferredHierarchyNode, into: Set<string>) {
   else for (const child of h.children) collectHierarchyLeaves(child, into)
 }
 
+const GENERIC_DEFAULT_SHAPE_NAME = /^(切片|画板|画框|分区|编组|矩形|椭圆|多边形|星形|直线|矢量|文字|自动布局|层叠|Slice|Frame|Artboard|Section|Group|Rectangle|Ellipse|Oval|Polygon|Star|Line|Vector|Text|Auto layout|Stack)(\s+\d+)?$/i
+
+function autoLayoutWrapperName(singleTarget: DesignNode | undefined, fallback: string): string {
+  const trimmed = singleTarget?.name?.trim() ?? ''
+  if (trimmed.length > 0 && trimmed.length <= 200 && !GENERIC_DEFAULT_SHAPE_NAME.test(trimmed)) return trimmed
+  return fallback
+}
+
 function applyInferredHierarchyToFrame(doc: DesignDocument, frameId: string, rootTree: InferredHierarchyNode | null) {
   if (!rootTree || rootTree.kind !== 'stack') return false
   const rootFrame = doc.nodes[frameId]
@@ -211,7 +221,8 @@ function applyInferredHierarchyToFrame(doc: DesignDocument, frameId: string, roo
     }
     const [bx, by, bw, bh] = item.bounds
     const sub = node('frame', bx - originX, by - originY, Math.max(1, bw), Math.max(1, bh))
-    sub.name = item.direction === 'horizontal' ? '自动布局行' : '自动布局列'
+    const en = interfacePreference.getSnapshot().locale === 'en'
+    sub.name = item.direction === 'horizontal' ? (en ? 'Auto layout row' : '自动布局行') : (en ? 'Auto layout column' : '自动布局列')
     sub.fills = []
     sub.strokes = []
     sub.effects = []
@@ -1094,6 +1105,8 @@ export class Editor {
           draft.schemaVersion = PROTOTYPE_FLOW_SCHEMA
         if (draft.schemaVersion < PROTOTYPE_FIXED_SCHEMA && featureNodesOf(authored).some(n => n.fixedToViewport !== undefined))
           draft.schemaVersion = PROTOTYPE_FIXED_SCHEMA
+        if (draft.schemaVersion < PROTOTYPE_STICKY_SCHEMA && prototypeNeedsSchema39(authored))
+          draft.schemaVersion = PROTOTYPE_STICKY_SCHEMA
         if (draft.schemaVersion < PROTOTYPE_TRIGGER_SCHEMA && hasExtendedPrototypeTriggers(draft))
           draft.schemaVersion = PROTOTYPE_TRIGGER_SCHEMA
         if (draft.schemaVersion < MOTION_VARIABLE_SCHEMA && authored.designSystem !== before.doc.designSystem &&
@@ -1954,6 +1967,19 @@ export class Editor {
       return true
     })
   }
+  /** Locked and unlocked layers together must not be partly moved or deleted. */
+  selectionSplitsLocked() {
+    if (this.state.selection.length < 2) return false
+    const doc = this.state.doc, parents = this.parentMap()
+    let locked = false, open = false
+    for (const id of this.state.selection) {
+      if (!doc.nodes[id]) continue
+      if (isEffectivelyLocked(doc, id, parents)) locked = true
+      else open = true
+      if (locked && open) return true
+    }
+    return false
+  }
   entries() {
     const entries = this.publishedScene?.entriesFor(this.state.doc, this.state.page, this.sessionGeneration)
     return entries ? [...entries] : scene(this.state.doc, this.state.page)
@@ -2118,15 +2144,21 @@ export class Editor {
     // Pointer previews are aggregated by their gesture owner, not logged per update.
     const commandCode = typeof patch !== 'function' && Object.hasOwn(patch, 'locked') ? 241 : typeof patch !== 'function' && Object.hasOwn(patch, 'visible') ? 242 : 240
     const sketchProperties = source === 'properties' && interfacePreference.getSnapshot().uiMode === 'sketch'
+    const exempt = label === '切换锁定' || label === '切换可见性' || label === '重命名图层'
+    const checkLayerLock = !exempt && (source !== 'properties' || sketchProperties)
+    const parents = checkLayerLock ? this.parentMap() : undefined
     const action = this.interactionActive ? undefined : beginEditorAction(this, CanvasAction.layer, source === 'properties' ? ActionSource.properties : ActionSource.unknown, commandCode)
     try {
+    // Sketch treats a locked layer, including one under a locked parent, as
+    // read-only in the inspector. Figma still edits that layer from the sidebar.
+    if (sketchProperties && !exempt && ids.some(id => this.state.doc.nodes[id] && isEffectivelyLocked(this.state.doc, id, parents))) return
     const result = this.change(
       label,
       (d) => {
         for (const id of ids) {
           const n = d.nodes[id]
           if (n) {
-            if (n.locked && source !== 'properties' && !['切换锁定', '切换可见性', '重命名图层'].includes(label)) continue
+            if (checkLayerLock && isEffectivelyLocked(d, id, parents)) continue
             const drawBrush = n.vectorBrush ? {
               strokeWidth: n.strokes[0]?.width,
               brushWidth: n.vectorBrush.width,
@@ -2159,6 +2191,7 @@ export class Editor {
   remove() {
     const action = beginEditorAction(this, CanvasAction.delete, ActionSource.unknown, 204)
     try {
+    if (this.selectionSplitsLocked()) return
     const ids = this.topSelection()
     // Figma clears the selection. Sketch stays on the next Layer List sibling.
     const selection = interfacePreference.getSnapshot().uiMode === 'sketch'
@@ -2243,10 +2276,11 @@ export class Editor {
     const assertOwner = (doc: DesignDocument) => {
       if (doc.id !== documentId || this.sessionGeneration !== session || this.state.version !== revision) throw new Error('Layout command owner was superseded')
     }
-    const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+    const pref = interfacePreference.getSnapshot()
+    const sketch = pref.uiMode === 'sketch'
     const createdName = sketch
-      ? (interfacePreference.getSnapshot().locale === 'en' ? 'Stack' : '层叠')
-      : '自动布局'
+      ? (pref.locale === 'en' ? 'Stack' : '层叠')
+      : (pref.locale === 'en' ? 'Auto layout' : '自动布局')
     if (sketch && requestedMode !== 'none' && ids.length > 1 && ids.some(id => this.state.doc.nodes[id]?.kind === 'section'))
       throw new SelectionCommandError('invalid_parent', 'Sections cannot be nested in a frame')
     if (requestedMode === undefined) {
@@ -2280,27 +2314,43 @@ export class Editor {
         if (result.status === 'rejected') throw new Error(result.message)
         return result
       }
-      const parent = admitted.parents.get(roots[0])!
-      if (roots.some(id => admitted.parents.get(id) !== parent)) throw new Error('请先选中同一容器中的图层')
+      const parent = lowestCommonParent(this.state.doc, roots, admitted.parents, admitted.pageId)
       const outset = interfacePreference.getSnapshot().uiMode === 'figma' ? 0 : 16
-      const chosen = new Set(roots), box = unionBounds(this.entries().filter(entry => chosen.has(entry.id)).map(entry => entry.bounds)),
-        pm = worldMatrix(this.state.doc, parent), frame = node('frame', 0, 0, Math.max(1, box.width + 2 * outset), Math.max(1, box.height + 2 * outset))
-      frame.name = createdName; frame.fills = []; frame.clip = false
+      const chosen = new Set(roots)
+      const entryBoxes = this.entries().filter(entry => chosen.has(entry.id)).map(entry => entry.bounds)
+      const box = entryBoxes.length === roots.length
+        ? unionBounds(entryBoxes)
+        : unionBounds(roots.map(id => {
+            const n = this.state.doc.nodes[id]
+            const wm = worldMatrix(this.state.doc, id, admitted.parents)
+            return bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(wm, point)))
+          }))
+      const pm = worldMatrix(this.state.doc, parent, admitted.parents), frame = node('frame', 0, 0, Math.max(1, box.width + 2 * outset), Math.max(1, box.height + 2 * outset))
+      frame.name = roots.length === 1 ? autoLayoutWrapperName(this.state.doc.nodes[roots[0]], createdName) : createdName
+      frame.fills = []
+      frame.clip = false
       frame.layout = defaultLayout(); frame.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
       frame.transform = multiply(inverse(pm), translate(box.x - outset, box.y - outset))
       const result = this.change('创建自动布局', doc => {
         assertOwner(doc); layoutCommandAdmission(doc, ids)
+        const docParents = allParents(doc)
+        const worldById = new Map(roots.map(id => [id, worldMatrix(doc, id, docParents)]))
         const siblings = doc.nodes[parent]?.children || doc.pages.find(page => page.id === parent)!.children
-        const at = Math.min(...roots.map(id => siblings.indexOf(id))), world = multiply(pm, frame.transform)
+        const at = Math.min(...roots.map(id => siblings.indexOf(directChildInParent(id, parent, docParents)))), world = multiply(pm, frame.transform)
         frame.children = [...roots].sort((a, b) => {
-          const x = apply(inverse(world), apply(worldMatrix(doc, a), { x: 0, y: 0 })), y = apply(inverse(world), apply(worldMatrix(doc, b), { x: 0, y: 0 }))
+          const x = apply(inverse(world), apply(worldById.get(a)!, { x: 0, y: 0 })), y = apply(inverse(world), apply(worldById.get(b)!, { x: 0, y: 0 }))
           return x.x - y.x
         })
-        for (const id of roots) {
-          doc.nodes[id].transform = multiply(inverse(world), worldMatrix(doc, id))
-          const index = siblings.indexOf(id); if (index >= 0) siblings.splice(index, 1)
-        }
         doc.nodes[frame.id] = frame
+        siblings.splice(at, 0, frame.id)
+        for (const id of roots) {
+          doc.nodes[id].transform = multiply(inverse(world), worldById.get(id)!)
+          if (doc.nodes[id].constraints)
+            doc.nodes[id].constraints = { ...doc.nodes[id].constraints!, referenceWidth: null, referenceHeight: null }
+          const srcParent = docParents.get(id)!
+          const srcList = doc.nodes[srcParent]?.children || doc.pages.find(page => page.id === srcParent)!.children
+          const index = srcList.indexOf(id); if (index >= 0) srcList.splice(index, 1)
+        }
         const inferred = JSON.parse(inferred_layout_json(JSON.stringify(doc), frame.id))
         if (!applyInferredFrame(doc, frame.id, inferred) && roots.length >= 2) {
           const tree = JSON.parse(
@@ -2312,7 +2362,6 @@ export class Editor {
           ) as InferredHierarchyNode | null
           applyInferredHierarchyToFrame(doc, frame.id, tree)
         }
-        siblings.splice(at, 0, frame.id)
       }, [frame.id])
       if (result.status === 'rejected') throw new Error(result.message)
       return result
@@ -2325,7 +2374,8 @@ export class Editor {
     }
     const options = { mode: requestedMode === 'vertical' ? 'vertical' as const : 'horizontal' as const }
     const singleContainer = ids.length === 1 && !!this.state.doc.nodes[ids[0]] && container(this.state.doc.nodes[ids[0]])
-    const named = singleContainer ? options : { ...options, name: createdName }
+    const wrapperName = ids.length === 1 ? autoLayoutWrapperName(this.state.doc.nodes[ids[0]], createdName) : createdName
+    const named = singleContainer ? options : { ...options, name: wrapperName }
     const initial = prepareLayoutAdd(this.state.doc, ids, named, state, sketch)
     const wrapperId = initial.wrapper?.id
     const result = this.change('设置自动布局', doc => {
@@ -2519,7 +2569,9 @@ export class Editor {
     if (!this.admitPageMutation() || !ownsDocument()) { action.result(ActionOutcome.blocked, this.interactionActive || this.state.busy ? ActionReason.busy : ActionReason.validation); return false }
     const p = {
       id: uid(),
-      name: `页面 ${this.state.doc.pages.length + 1}`,
+      name: interfacePreference.getSnapshot().locale === 'en'
+        ? `Page ${this.state.doc.pages.length + 1}`
+        : `页面 ${this.state.doc.pages.length + 1}`,
       children: [],
       background: '#eeeff3',
     }
@@ -2702,6 +2754,9 @@ export class Editor {
           if (interfacePreference.getSnapshot().uiMode === 'sketch') {
             draft.nodes[plan.ids[0]].maskType ??= 'shape'
             if (draft.schemaVersion < 4) draft.schemaVersion = 4
+          } else {
+            draft.nodes[plan.ids[0]].maskType ??= 'alpha'
+            if (draft.schemaVersion < 4) draft.schemaVersion = 4
           }
         }
         if (group.graphic && draft.schemaVersion < 23) draft.schemaVersion = 23
@@ -2759,12 +2814,20 @@ export class Editor {
       while (p) { if (selected.has(p) || d.nodes[p]?.locked) return false; p = parents.get(p) }
       return true
     })
-    if (!roots.length || (d.nodes[parent] ? !container(d.nodes[parent]) || d.nodes[parent].locked : !d.pages.some(p => p.id === parent))) return
+    if (!roots.length || (d.nodes[parent] ? !container(d.nodes[parent]) || isEffectivelyLocked(d, parent, parents) : !d.pages.some(p => p.id === parent))) return
     if (interfacePreference.getSnapshot().uiMode === 'sketch' && !canNestSketchRoots(d.nodes[parent], roots.map(id => d.nodes[id]))) return
     let ancestor: string | undefined = parent
     while (ancestor) {
       if (roots.includes(ancestor)) { this.notify('不能将图层放入自身的后代'); return }
       ancestor = parents.get(ancestor)
+    }
+    if (roots.every(id => parents.get(id) === parent)) {
+      const current = d.nodes[parent]?.children || d.pages.find(p => p.id === parent)!.children
+      const moved = new Set(roots)
+      const after = current.filter(id => !moved.has(id))
+      const insertAt = before ? after.indexOf(before) : -1
+      after.splice(insertAt < 0 ? after.length : insertAt, 0, ...roots)
+      if (after.length === current.length && after.every((id, index) => id === current[index])) return
     }
     const transforms = new Map(roots.map(id => [id, worldMatrix(d, id)])), pm = inverse(worldMatrix(d, parent))
     return this.change('移动图层层级', next => {
@@ -3635,6 +3698,7 @@ export class Editor {
     } catch (error) { this.notify(String(error)); return false }
   }
   transformSelection(m: Matrix, label = '变换图层') {
+    if (this.selectionSplitsLocked()) return
     const ids = this.topSelection(),
       parents = allParents(this.state.doc)
     this.change(label, (d) => {
@@ -3896,13 +3960,28 @@ export class Editor {
     if (this.state.busy) return
     const parents = allParents(d),
       parent = parents.get(ids[0])!
-    if (ids.some((id) => parents.get(id) !== parent)) {
+    if (ids.some((id) => !parents.get(id))) return
+    if (operation !== 'outline' && ids.some((id) => parents.get(id) !== parent)) {
       this.notify('几何运算需要选择同一容器内的图层')
       return
     }
-    const siblings = d.nodes[parent]?.children || d.pages.find((p) => p.id === parent)!.children
-    ids.sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
-    const position = Math.min(...ids.map((id) => siblings.indexOf(id)))
+    let position = 0
+    if (operation === 'outline') {
+      const order = new Map<string, number>()
+      const page = d.pages.find((p) => p.id === this.state.page)
+      const stack = [...(page?.children ?? [])].reverse()
+      while (stack.length) {
+        const currentId = stack.pop()!
+        order.set(currentId, order.size)
+        const children = d.nodes[currentId]?.children ?? []
+        for (let i = children.length - 1; i >= 0; i--) stack.push(children[i])
+      }
+      ids.sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0))
+    } else {
+      const siblings = d.nodes[parent]?.children || d.pages.find((p) => p.id === parent)!.children
+      ids.sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
+      position = Math.min(...ids.map((id) => siblings.indexOf(id)))
+    }
     const parentMatrix = worldMatrix(d, parent, parents)
     const outlineStyles = ids.flatMap((id) =>
       d.nodes[id].strokes
@@ -4014,10 +4093,11 @@ export class Editor {
             for (const child of next.nodes[id]?.children || []) remove(child)
             delete next.nodes[id]
           }
-          const list = next.nodes[parent]?.children || next.pages.find((p) => p.id === parent)!.children
           for (const id of ids) {
+            const nodeParent = parents.get(id)!
+            const list = next.nodes[nodeParent]?.children || next.pages.find((p) => p.id === nodeParent)!.children
             const at = list.indexOf(id)
-            list.splice(at, 1, ...roots.get(id)!.map((n) => n.id))
+            if (at >= 0) list.splice(at, 1, ...roots.get(id)!.map((n) => n.id))
             remove(id)
           }
           for (const n of additions) next.nodes[n.id] = n
@@ -4121,7 +4201,8 @@ export class Editor {
         finish(() => reject(new Error(e.message)))
       }
       try {
-        worker.postMessage(payload)
+        const wasmModule = compiledKernelModule()
+        worker.postMessage(wasmModule ? { payload, wasmModule } : payload)
       } catch (error) {
         finish(() => reject(error))
       }

@@ -19,22 +19,17 @@ import {
 } from './design-system'
 import { importFileInWorker } from './import-file-worker'
 import { download } from './persistence'
-import type { Interaction, PrototypeAction, PrototypeOverflow } from './prototype'
-import { hasSchemaExtras } from './prototype'
+import type { Interaction, PrototypeAction, PrototypeOverflow, PrototypeScrollBehavior } from './prototype'
+import { assignPrototypeScrollBehavior, hasSchemaExtras, readPrototypeScrollBehavior } from './prototype'
 import { LazyPrototypePlayer } from './LazyPrototypePlayer'
 import { PrototypeFlowsPanel } from './PrototypeFlowsPanel'
 import { addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
 import {
   DEVICE_FRAME_PRESETS,
-  readOverlayBackdropConfig,
   readPrototypeDevicePreset,
-  readPrototypeScrollBehavior,
   smartAnimateMatchedLayers,
-  writeOverlayBackdropConfig,
   writePrototypeDevicePreset,
-  writePrototypeScrollBehavior,
   type DeviceFramePresetId,
-  type PrototypeScrollBehavior,
 } from './prototype-presentation'
 import { jumpToNode } from './canvas-navigation'
 import { ImportOwner, importStep } from './import-ownership'
@@ -44,7 +39,7 @@ export type DesignToolsTab = 'variables' | 'styles' | 'libraries' | 'prototype'
 import { registerLibrarySource, librarySource, editLibrary } from './sketch-library-links'
 import { interfacePreference as sketchPreferences } from './interface-preference'
 
-export function DesignTools({ editor, onClose, initialTab = 'variables', embedded = false, allowPrototype = true }: { editor: Editor; onClose: () => void; initialTab?: DesignToolsTab; embedded?: boolean; allowPrototype?: boolean }) {
+export function DesignTools({ editor, onClose, initialTab = 'variables', embedded = false, allowPrototype = true, onPresent }: { editor: Editor; onClose: () => void; initialTab?: DesignToolsTab; embedded?: boolean; allowPrototype?: boolean; onPresent?: (startNode?: string) => void }) {
   const { locale, tr } = useProfessionalDialogText()
   const { doc, selection, page } = useSyncExternalStore(editor.subscribe, editor.panelSnapshot),
     system = doc.designSystem || emptySystem(),
@@ -331,7 +326,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
           {tab === 'prototype' && (
             <section>
               <PrototypeFlowsPanel editor={editor} doc={doc} pageId={page} selection={selection}
-                onPreview={startNode => setPreview({ startNode })} />
+                onPreview={startNode => onPresent ? onPresent(startNode) : setPreview({ startNode })} />
               {n && (
                 <>
                   {selection.length === 1 && n.kind === 'frame' && (
@@ -374,28 +369,18 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                       </label>
                     </>
                   )}
-                  {selection.length === 1 && outerPrototypeFrame(doc, n.id) && outerPrototypeFrame(doc, n.id) !== n.id && (
-                    <label className="labeled-select">
-                      {locale === 'en' ? 'Scroll behavior' : '滚动定位行为'}
-                      <select
-                        aria-label={locale === 'en' ? 'Scroll behavior' : '滚动定位行为'}
-                        data-testid="prototype-scroll-behavior-select"
-                        value={readPrototypeScrollBehavior(doc, n)}
-                        disabled={n.locked}
-                        onChange={event => {
-                          const behavior = event.target.value as PrototypeScrollBehavior
-                          editor.change('设置滚动定位行为', draft => {
-                            const target = draft.nodes[n.id]
-                            if (target) writePrototypeScrollBehavior(draft, target, behavior)
-                          })
-                        }}
-                      >
-                        <option value="scroll">{locale === 'en' ? 'Scroll with parent' : '随内容滚动'}</option>
-                        <option value="fixed">{locale === 'en' ? 'Fixed (stay in place)' : '固定在视口 (Fixed)'}</option>
-                        <option value="sticky">{locale === 'en' ? 'Sticky (stop at top edge)' : '滚动吸顶 (Sticky)'}</option>
-                      </select>
-                    </label>
-                  )}
+                  {selection.length === 1 && outerPrototypeFrame(doc, n.id) && outerPrototypeFrame(doc, n.id) !== n.id && <label className="labeled-select">
+                    {locale === 'en' ? 'Scroll behavior' : '滚动定位'}
+                    <select aria-label={locale === 'en' ? 'Scroll behavior' : '滚动定位'} data-testid="prototype-scroll-behavior" value={readPrototypeScrollBehavior(n)} disabled={n.locked}
+                      onChange={event => {
+                        const behavior = event.target.value as PrototypeScrollBehavior
+                        editor.updateProperties([n.id], layer => { assignPrototypeScrollBehavior(layer, behavior) }, '设置滚动定位行为')
+                      }}>
+                      <option value="scroll">{locale === 'en' ? 'Scroll with parent' : '随内容滚动'}</option>
+                      <option value="fixed">{locale === 'en' ? 'Fixed' : '固定位置'}</option>
+                      <option value="sticky">{locale === 'en' ? 'Sticky' : '吸顶'}</option>
+                    </select>
+                  </label>}
                   <h3>{interactionsHeading(n.name, locale)}</h3>
                   <button
                     type="button"
@@ -760,12 +745,14 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                     const origin = ev.target.value as NonNullable<
                                       NonNullable<PrototypeAction['overlayPosition']>['origin']
                                     >
+                                    const previous = a.overlayPosition
                                     e.actions[j].overlayPosition = {
+                                      ...previous,
                                       origin,
-                                      x: origin === 'manual' ? (a.overlayPosition?.x ?? 0) : undefined,
-                                      y: origin === 'manual' ? (a.overlayPosition?.y ?? 0) : undefined,
-                                      padding: a.overlayPosition?.padding ?? 24,
-                                      background: a.overlayPosition?.background ?? true,
+                                      x: origin === 'manual' ? (previous?.x ?? 0) : undefined,
+                                      y: origin === 'manual' ? (previous?.y ?? 0) : undefined,
+                                      padding: previous?.padding ?? 24,
+                                      background: previous?.background ?? true,
                                     }
                                   })
                                 }
@@ -829,54 +816,38 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                 />
                                 {tr('背景遮罩')}
                               </label>
-                              {a.target && doc.nodes[a.target] && (() => {
-                                const overlayTarget = doc.nodes[a.target]
-                                const backdrop = readOverlayBackdropConfig(doc, overlayTarget)
-                                const updateOverlayBackdrop = (patch: Partial<typeof backdrop>) => {
-                                  editor.change('设置浮层遮罩', draft => {
-                                    const target = draft.nodes[a.target!]
-                                    if (target) writeOverlayBackdropConfig(draft, target, patch)
-                                  })
-                                }
-                                return (
-                                  <div className="overlay-backdrop-controls" data-testid="overlay-backdrop-controls">
-                                    {(a.overlayPosition?.background ?? true) && (
-                                      <div className="overlay-backdrop-row">
-                                        <label>
-                                          {locale === 'en' ? 'Backdrop' : '遮罩色'}
-                                          <input
-                                            type="color"
-                                            aria-label={locale === 'en' ? 'Overlay backdrop color' : '浮层遮罩颜色'}
-                                            value={backdrop.color}
-                                            onChange={ev => updateOverlayBackdrop({ color: ev.target.value })}
-                                          />
-                                        </label>
-                                        <label>
-                                          {locale === 'en' ? 'Opacity %' : '透明度 %'}
-                                          <input
-                                            type="number"
-                                            min={0}
-                                            max={100}
-                                            step={5}
-                                            aria-label={locale === 'en' ? 'Overlay backdrop opacity' : '浮层遮罩透明度'}
-                                            value={Math.round(backdrop.opacity * 100)}
-                                            onChange={ev => updateOverlayBackdrop({ opacity: Number(ev.target.value) / 100 })}
-                                          />
-                                        </label>
-                                      </div>
-                                    )}
-                                    <label className="check-row">
-                                      <input
-                                        type="checkbox"
-                                        aria-label={locale === 'en' ? 'Close when clicking outside' : '点击外部关闭浮层'}
-                                        checked={backdrop.closeOnOutsideClick}
-                                        onChange={ev => updateOverlayBackdrop({ closeOnOutsideClick: ev.target.checked })}
-                                      />
-                                      {locale === 'en' ? 'Close when clicking outside' : '点击外部关闭浮层'}
-                                    </label>
-                                  </div>
-                                )
-                              })()}
+                              {(a.overlayPosition?.background ?? true) && <div className="overlay-backdrop-row">
+                                <label>
+                                  {locale === 'en' ? 'Backdrop' : '遮罩色'}
+                                  <input type="color" aria-label={locale === 'en' ? 'Overlay backdrop color' : '浮层遮罩颜色'}
+                                    value={a.overlayPosition?.backgroundColor ?? '#000000'}
+                                    onChange={ev => interaction(i, e => {
+                                      e.actions[j].overlayPosition ??= { origin: 'center', padding: 24, background: true }
+                                      e.actions[j].overlayPosition.backgroundColor = ev.target.value
+                                      if (e.actions[j].overlayPosition.backgroundOpacity === undefined) e.actions[j].overlayPosition.backgroundOpacity = 0.333
+                                    })} />
+                                </label>
+                                <label>
+                                  {locale === 'en' ? 'Opacity %' : '透明度 %'}
+                                  <input type="number" min={0} max={100} step={1} aria-label={locale === 'en' ? 'Overlay backdrop opacity' : '浮层遮罩透明度'}
+                                    value={Math.round((a.overlayPosition?.backgroundOpacity ?? 0.333) * 100)}
+                                    onChange={ev => interaction(i, e => {
+                                      e.actions[j].overlayPosition ??= { origin: 'center', padding: 24, background: true }
+                                      const opacity = Number(ev.target.value) / 100
+                                      e.actions[j].overlayPosition.backgroundOpacity = Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : 0.333
+                                    })} />
+                                </label>
+                              </div>}
+                              <label className="check-row">
+                                <input type="checkbox" aria-label={locale === 'en' ? 'Close when clicking outside' : '点击外部关闭浮层'}
+                                  checked={a.overlayPosition?.closeOnOutsideClick === true}
+                                  onChange={ev => interaction(i, e => {
+                                    e.actions[j].overlayPosition ??= { origin: 'center', padding: 24, background: true }
+                                    if (ev.target.checked) e.actions[j].overlayPosition.closeOnOutsideClick = true
+                                    else delete e.actions[j].overlayPosition.closeOnOutsideClick
+                                  })} />
+                                {locale === 'en' ? 'Close when clicking outside' : '点击外部关闭'}
+                              </label>
                             </div>
                           )}
                           <details className="action-advanced">
@@ -1123,7 +1094,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
           )}
         </div>
       </div>
-      {allowPrototype && preview && <LazyPrototypePlayer document={doc} inline={embedded} startNode={preview.startNode} pageId={page} onClose={() => setPreview(null)} />}
+      {allowPrototype && !onPresent && preview && <LazyPrototypePlayer document={doc} presentation startNode={preview.startNode} pageId={page} onClose={() => setPreview(null)} />}
     </>
   )
 }

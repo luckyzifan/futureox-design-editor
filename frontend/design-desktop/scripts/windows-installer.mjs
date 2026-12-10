@@ -19,6 +19,9 @@ export const INSTALL_SUBDIRECTORY = 'Futureox Design'
 export const PUBLISHER = 'Cookieboty and contributors'
 export const PRODUCT_NAME = 'Futureox Design'
 export const OPEN_FILTERS = ['fd', 'fig', 'sketch']
+// The architectures whose packaged tree this installer may contain. x64 is the
+// default and the only one verified on hardware; arm64 is a build-chain target.
+export const INSTALLER_ARCHES = ['x64', 'arm64']
 
 const PROGID = {
   fd: 'FutureoxDesign.Document',
@@ -45,9 +48,14 @@ export function treeSizeBytes(directory) {
   return total
 }
 
-/** The NSIS source for one packaged tree. Pure: same inputs, same bytes. */
-export function installerScript({ packageDir, version, installBytes, executable = 'futureox-design.exe' }) {
+/**
+ * The NSIS source for one packaged tree. Pure: same inputs, same bytes.
+ * `arch` names the architecture of the packaged tree, not the NSIS stub, which
+ * is 32-bit for every makensis build; it only selects the output file name.
+ */
+export function installerScript({ packageDir, version, installBytes, executable = 'futureox-design.exe', arch = 'x64' }) {
   if (!/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) throw new Error('A numeric installer version is required')
+  if (!INSTALLER_ARCHES.includes(arch)) throw new Error(`Unsupported installer architecture: ${arch}`)
   const estimatedKb = Math.max(1, Math.ceil(installBytes / 1024))
   const packagePath = path.win32.isAbsolute(packageDir) ? path.win32 : path
   const associations = OPEN_FILTERS.map(ext => [
@@ -72,9 +80,10 @@ Unicode true
 !define PRODUCT_PUBLISHER ${q(PUBLISHER)}
 !define AUMID ${q(AUMID)}
 !define EXECUTABLE ${q(executable)}
+!define PRODUCT_ARCH ${q(arch)}
 
 Name "\${PRODUCT_NAME} \${PRODUCT_VERSION}"
-OutFile "futureox-design-setup-\${PRODUCT_VERSION}-x64.exe"
+OutFile "futureox-design-setup-\${PRODUCT_VERSION}-\${PRODUCT_ARCH}.exe"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\\Programs\\${INSTALL_SUBDIRECTORY}"
 InstallDirRegKey HKCU "Software\\Futureox\\Design" "InstallLocation"
@@ -168,11 +177,13 @@ export async function buildWindowsInstaller({
   packageDir,
   outDir,
   makensis,
+  arch = 'x64',
   env = process.env,
   platform = process.platform,
   scriptOnly = false,
   run = (command, args, opts) => spawnSync(command, args, opts),
 }) {
+  if (!INSTALLER_ARCHES.includes(arch)) throw new Error(`Unsupported installer architecture: ${arch}`)
   if (!packageDir || !existsSync(packageDir) || !statSync(packageDir).isDirectory()) throw new Error('A packaged Windows directory is required')
   const archive = path.join(packageDir, 'resources', 'app.asar')
   if (!existsSync(archive)) throw new Error('The package has no resources/app.asar')
@@ -181,15 +192,17 @@ export async function buildWindowsInstaller({
   const executable = 'futureox-design.exe'
   if (!existsSync(path.join(packageDir, executable))) throw new Error(`Missing packaged executable ${executable}`)
   const installBytes = treeSizeBytes(packageDir)
-  const script = installerScript({ packageDir: path.resolve(packageDir), version, installBytes, executable })
+  const script = installerScript({ packageDir: path.resolve(packageDir), version, installBytes, executable, arch })
   await mkdir(outDir, { recursive: true })
   const scriptPath = path.join(outDir, 'installer.nsi')
   await writeFile(scriptPath, script)
+  const installerName = `futureox-design-setup-${version}-${arch}.exe`
 
   const report = {
     schema: 1,
     product: PRODUCT_NAME,
     version,
+    arch,
     aumid: AUMID,
     uninstallKey: UNINSTALL_KEY,
     fileAssociations: OPEN_FILTERS,
@@ -197,7 +210,7 @@ export async function buildWindowsInstaller({
     script: 'installer.nsi',
     status: 'script_only',
   }
-  const tool = makensis ?? findMakensis({ env, platform })
+  const tool = scriptOnly ? null : (makensis === undefined ? findMakensis({ env, platform }) : makensis)
   if (!tool) {
     if (!scriptOnly) throw new Error('makensis is unavailable; pass --script-only to record an uncompiled installer script')
     await writeFile(path.join(outDir, 'installer-report.json'), `${JSON.stringify(report, null, 2)}\n`)
@@ -206,9 +219,11 @@ export async function buildWindowsInstaller({
   const result = run(tool, ['/V2', scriptPath], { cwd: outDir, encoding: 'utf8', windowsHide: true, timeout: 600000 })
   if (result.error) throw new Error(`Unable to run makensis: ${result.error.message}`)
   if (result.status !== 0) throw new Error(`makensis failed (exit ${result.status ?? result.signal}): ${(result.stderr || result.stdout || '').slice(-320)}`)
-  const installerPath = path.join(outDir, `futureox-design-setup-${version}-x64.exe`)
-  if (!existsSync(installerPath)) throw new Error('makensis reported success but wrote no installer')
-  const compiled = { ...report, status: 'compiled', installer: path.basename(installerPath), installerSha256: await sha256File(installerPath) }
+  const installerPath = path.join(outDir, installerName)
+  if (!existsSync(installerPath)) throw new Error(`makensis reported success but wrote no ${installerName}`)
+  const compiled = { ...report, status: 'compiled', installer: installerName, installerSha256: await sha256File(installerPath) }
+  // The retained report keeps the artifact name and digest; the absolute path is
+  // returned to the caller only, so a runner path never enters the record.
   await writeFile(path.join(outDir, 'installer-report.json'), `${JSON.stringify(compiled, null, 2)}\n`)
   return { ...compiled, scriptPath, installerPath }
 }
@@ -229,10 +244,17 @@ if (invoked) {
     const result = await buildWindowsInstaller({
       packageDir: args['package-dir'],
       outDir: args['out-dir'],
+      arch: args.arch ?? 'x64',
       scriptOnly: args['script-only'] === true,
       ...(args.makensis ? { makensis: args.makensis } : {}),
     })
-    console.log(JSON.stringify({ status: result.status, installer: result.installer ?? null, script: result.scriptPath }, null, 2))
+    console.log(JSON.stringify({
+      status: result.status,
+      arch: result.arch,
+      installer: result.installer ?? null,
+      installerPath: result.installerPath,
+      script: result.scriptPath,
+    }, null, 2))
   } catch (error) {
     console.error(`ERROR: ${error.message}`)
     process.exitCode = 1

@@ -7,12 +7,16 @@ export type DesktopResult<T = Record<never, never>> =
   | { status: 'cancelled' }
   | { status: 'error' | 'conflict'; code: string; message: string }
 export type DesktopFile = { pendingCount?: number; handle: string; displayName: string; documentJson?: string; warning?: string }
+export type DesktopOpenDialogResult =
+  | ({ kind: 'fd' } & DesktopFile)
+  | { kind: 'import' | 'image'; displayName: string; bytes: Uint8Array }
+  | { kind: 'large'; displayName: string; large: DesktopResult<LargeDocumentStatus> }
 export type DesktopFont = { id: string; family: string; style: string; postscript: string; index: number; sourceIndex?: number; weight?: number; italic?: boolean; variable?: boolean; axes?: ReadonlyArray<{ tag: string; min: number; max: number; default: number }> }
 export type DesktopFontData = { font: DesktopFont; data: string; index: number; sourceIndex: number; extracted: boolean }
 export type SketchLayerAction = 'sketch-collapse-layers' | 'sketch-focus-layers' | 'sketch-find-layer' | 'sketch-reveal-layer'
 export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' | 'sketch-replace-selected-library' | 'sketch-show-comments' | 'sketch-include-resolved' | 'sketch-open-workspace' | 'sketch-document-settings' | 'sketch-show-selection' | 'sketch-show-highlight' | 'sketch-show-guides' |
   'sketch-select-next' | 'sketch-select-previous' | 'sketch-deselect' | 'sketch-show-canvas' | 'sketch-show-assets'
-export type DesktopCommand = SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'shortcut-reference' | 'settings' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'new' | 'recover' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection'
+export type DesktopCommand = SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'shortcut-reference' | 'settings' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'new' | 'recover' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection'
 export type PluginDirectoryGrant = { grant: string; manifestText: string; displayName: string }
 export type PluginStorageOrigin = { folderGrant: string } | { archiveDigest: string } | { sample: true }
 export interface PluginBridge {
@@ -91,6 +95,8 @@ export interface WorkspaceBridge {
   trash(request: { id: string; expectedRevision: number; mutationId: string; deleted?: boolean }): Promise<DesktopResult<WorkspaceDocument>>
   revisions(request: { id: string; beforeRevision?: number }): Promise<DesktopResult<{ revisions: WorkspaceDocument[]; hasMore?: boolean; nextBeforeRevision?: number }>>
   restore(request: { id: string; revision: number; expectedRevision: number; mutationId: string }): Promise<DesktopResult<WorkspaceOpened>>
+  /** Shows the local workspace library in the system file manager. The host chooses the path; callers cannot supply one. */
+  reveal?(): Promise<DesktopResult>
 }
 export type DesktopClipboard = { forma?: string; text?: string; svg?: string; image?: string }
 export type SketchSessionOwner = Readonly<{ kernel_id: 'sketch'; document_schema: 'sketch-native-v1'; document_id: string; session_epoch: number }>
@@ -128,7 +134,7 @@ export type SourceCanvasSnapshot={viewportSubset?:boolean;openingMaterial?:numbe
 export type OpeningPage = [id:string,name:string,materials:number]
 export type SourceOpeningResult = {phase:'pending'|'unavailable'} | {
   phase:'available';indexing?:boolean;moreDetails?:boolean;detailPending?:boolean;detailBase?:number;nextDetailCursor?:number;detail?:{index:number;png:string}|null;materialDisplay?:SourceCanvasSnapshot;cacheHit:boolean;rendered:number;owner:LargeDocumentOwner;revision:0;bounds:SourceCanvasBox;total:number;pages:OpeningPage[]|null;
-  offset:number;items:SourceCanvasItem[];nextOffset:number;cursor:number;moreImages:boolean;images:{index:number;png:string}[];finished:boolean;windowLimit?:string|null
+  offset:number;items:SourceCanvasItem[];nextOffset:number;cursor:number;moreImages:boolean;images:{index:number;png:string}[];finished:boolean;pageFinished?:boolean;windowLimit?:string|null
 }
 export interface LargeDocumentBridge {
   /** Read the host document when the renderer binding was dropped. Absent on older preloads. */
@@ -412,7 +418,7 @@ export interface DesktopBridge {
   petConfigure?(mode: import('./desktop-pet').PetMode): Promise<unknown>
   petEvent?(event: import('./desktop-pet').PetEvent): Promise<unknown>
   readonly automation?: import('./automation/bridge').DesktopAutomationTransport
-  readonly documentCodec?: { readonly decoding?: 'json-parse-v1'; readonly encoding?: 'json-stringify-v1'; encode(document: unknown): Promise<string>; decode(json: string): Promise<unknown>; encodeIncremental?(request: import('./resident-document-encoder').CodecDelta): Promise<import('./resident-document-encoder').CodecReceipt> }
+  readonly documentCodec?: { readonly decoding?: 'json-parse-v1'; readonly encoding?: 'json-stringify-v1'; encode(document: unknown): Promise<string>; decode(json: string): Promise<unknown>; encodeIncremental?(request: import('./resident-document-encoder').CodecDelta): Promise<import('./resident-document-encoder').CodecReceipt>; reset?(): Promise<boolean> }
   readonly preparation?: {
     readonly terminalPortV1?: boolean
     readonly canvasPatchPortV1?: boolean
@@ -451,10 +457,31 @@ export interface DesktopBridge {
   }
   readonly plugins?: PluginBridge
   readonly documentCapacity?: Readonly<{ memoryBytes: number }>
-  readonly renderPolicy: Readonly<{ cpuOnly: boolean; gpuWorkingBudgetMiB?: number }>
+  readonly renderPolicy: Readonly<{
+    cpuOnly: boolean
+    /** Host launch configuration for HDR/float display payloads. Defaults off;
+     * a renderer or document can never enable it. */
+    hdrDisplay?: boolean
+    /** Host launch configuration for 8-bit display dithering. Absent means off;
+     * it can only change the final canvas present, never an export/readback. */
+    displayDither?: boolean
+    /** Zero-content primary display capability read by the host process. A
+     * recognized color space replaces the CSS gamut query; bit depths are
+     * advisory (see `host-display-policy.ts`). */
+    display?: Readonly<{
+      colorSpace?: 'srgb' | 'display-p3'
+      depthPerComponent?: number
+      colorDepth?: number
+    }>
+    gpuWorkingBudgetMiB?: number
+  }>
   /** Launch budget for the first GPU program set of a canvas. Absent keeps the
    * ordinary preview silence bound. It is not part of the execution policy. */
   readonly gpuColdStartFallbackMs?: number
+  /** Opt-in Windows host launch bit enabling CPU-first cold-start takeover. */
+  readonly gpuColdStartReference?: boolean
+  /** Opt-in Windows host launch bit enabling deferred secondary GPU program builds. */
+  readonly gpuColdStartPrograms?: boolean
   readonly nativeRender?: NativeRenderBridgeApi
   /** Desktop motion encode. Absent on the web. Never includes a filesystem path. */
   readonly videoEncode?: VideoEncodeBridge
@@ -465,6 +492,7 @@ export interface DesktopBridge {
   openCatalogFile(request: { directoryHandle: string; fileId: string }): Promise<DesktopResult<DesktopFile>>
   openPendingDocument?(): Promise<DesktopResult<DesktopFile>>
   openDocument(): Promise<DesktopResult<DesktopFile>>
+  openFileDialog?(): Promise<DesktopResult<DesktopOpenDialogResult>>
   onSketchDownload?(callback: (receipt: {url:string; completed:boolean})=>void): () => void
   openPickedFile?(file: File): Promise<DesktopResult<DesktopFile>>
   inspectSketch?(): Promise<DesktopResult<import('./sketch-inspection').SketchInspection>>

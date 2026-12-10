@@ -1,8 +1,11 @@
 import { KernelClient, renderExecutionPolicy, type KernelResult } from './client'
 import { ColorPresenter } from './color-presenter'
 import { initializeKernelModule } from './module'
+import { bridgeDisplayCapability } from './host-display-policy'
+import { displayPresentationPlan } from './display-presentation-plan'
 import type { DesignDocument } from '../model'
 const output = document.querySelector<HTMLElement>('#results')!, canvas = document.querySelector<HTMLCanvasElement>('#preview')!
+const plan = displayPresentationPlan(bridgeDisplayCapability(), renderExecutionPolicy.hdrCompositing)
 const gpu = new KernelClient(), cpu = new KernelClient()
 let presenter: ColorPresenter | undefined
 const rows: unknown[] = []
@@ -15,7 +18,7 @@ try {
   const input = await response.json(), document = (input.document || input) as DesignDocument
   if (!document.colorManagement) throw Error('A color-managed fixture is required')
   const root = document.nodes[document.pages[0].children[0]], center = { x: root.transform[4] + root.width / 2, y: root.transform[5] + root.height / 2 }
-  presenter = await ColorPresenter.create(canvas)
+  presenter = await ColorPresenter.create(canvas, renderExecutionPolicy.hdrCompositing)
   for (const zoom of [2, 4]) {
     const options = { pageId: document.pages[0].id, width: 64, height: 64, view: { x: 32 - center.x * zoom, y: 32 - center.y * zoom, zoom },
       grid: false, transparent: false, rasterProfile: 'figma' as const, renderIntent: 'settled' as const }
@@ -49,7 +52,12 @@ try {
     if (mismatchedBits) throw Error(`HDR exact oracle differs in ${mismatchedBits} float words`)
   }
   output.textContent = JSON.stringify({ status: cpuReferenceLimited ? 'passed-with-cpu-reference-limit' : 'passed', nodes: Object.keys(document.nodes).length, rows,
-    displaySpace: presenter.space, hardwareHdrReported: presenter.hdr, scope: 'Real color-managed crop float comparison; explicitly reports CPU budget failures and dense-GPU substitute; not physical luminance calibration' }, null, 2)
+    displaySpace: presenter.space, hardwareHdrReported: presenter.hdr,
+    // Content-free transport facts: the plan may never claim 10-bit, and the
+    // float presenter is the only surface tagged with the presentation space.
+    displayPlan: { mode: plan.mode, bits: plan.bits, space: plan.space,
+      reportedDepthPerComponent: plan.reportedDepthPerComponent ?? 0, surfaceSpace: presenter.space },
+    scope: 'Real color-managed crop float comparison; explicitly reports CPU budget failures and dense-GPU substitute; not physical luminance calibration' }, null, 2)
 } catch (error) { output.textContent = JSON.stringify({ status: 'failed', rows, error: String(error) }, null, 2) }
 finally { gpu.dispose(); cpu.dispose() }
 window.addEventListener('pagehide', () => presenter?.dispose(), { once: true })

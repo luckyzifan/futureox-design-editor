@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { readFile, readdir, realpath } from 'node:fs/promises'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { pythonCommand } from './lib/resolve-tools'
 import { figmaFixture, referenceScale, referenceSize, type ReferenceCase } from '../src/figma-fixtures'
 import { initSync, VectorEngine } from '../src/generated/design-kernel/design_kernel'
 
@@ -129,7 +130,7 @@ async function compareCase(pack: Pack, manifest: string, entry: ManifestCase, fo
   let expected: Buffer
   try {
     const bytes = size.width * size.height * 4
-    expected = execFileSync('python3', ['-c', decode], { input: png, maxBuffer: bytes + 65536, stdio: ['pipe', 'pipe', 'pipe'] })
+    expected = execFileSync(pythonCommand(), ['-c', decode], { input: png, maxBuffer: bytes + 65536, stdio: ['pipe', 'pipe', 'pipe'] })
     if (expected.length !== bytes) throw Error('Decoded PNG differs from the pinned dimensions')
   } catch (error) {
     return { ...row, status: 'invalid', reason: reason(error) }

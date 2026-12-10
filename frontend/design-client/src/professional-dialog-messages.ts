@@ -88,6 +88,9 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "画板尺寸未应用": "The frame size was not applied.",
   "移除全部横向参考线": "Remove all horizontal guides",
   "移除全部纵向参考线": "Remove all vertical guides",
+  "移除全部参考线": "Remove all guides",
+  "锁定参考线": "Lock guides",
+  "重置标尺原点": "Reset Ruler Origins",
   "横向标尺操作": "Horizontal ruler actions",
   "纵向标尺操作": "Vertical ruler actions",
   "隐私与保留说明": "Privacy and retention",
@@ -115,6 +118,16 @@ const dynamicPatterns: ReadonlyArray<{ pattern: RegExp; format: (groups: string[
   { pattern: /^此层不可编辑位置\/尺寸：([\s\S]*)$/, format: ([detail]) => `This layer’s position and size cannot be edited: ${translateProfessional(detail, 'en')}` },
   { pattern: /^正在生成 revision (\d+) 的原生页面快照…$/, format: ([revision]) => `Creating the native page snapshot for revision ${revision}…` },
   { pattern: /^(\d+) 个图层已选择$/, format: ([count]) => `${count} ${count === '1' ? 'layer' : 'layers'} selected` },
+  { pattern: /^已打开本机设计 · 版本 (\d+)$/, format: ([revision]) => `Opened local design · Version ${revision}` },
+  { pattern: /^自动保存失败，当前修改已保留：([\s\S]*)$/, format: ([detail]) => `Autosave failed; current changes were kept: ${translateProfessional(detail, 'en')}` },
+  { pattern: /^桌面关闭保护同步失败：([\s\S]*)$/, format: ([detail]) => `Failed to sync desktop close protection: ${translateProfessional(detail, 'en')}` },
+  { pattern: /^设计已写入，但持久化确认有警告：([\s\S]*)$/, format: ([detail]) => `Design written, but persistence confirmation reported a warning: ${translateProfessional(detail, 'en')}` },
+  { pattern: /^工作副本已写入，但持久化确认有警告：([\s\S]*)$/, format: ([detail]) => `Working copy written, but persistence confirmation reported a warning: ${translateProfessional(detail, 'en')}` },
+  { pattern: /^已保存「([\s\S]+)」的先前版本；当前还有未保存的修改$/, format: ([name]) => `Saved an earlier version of “${name}”; newer unsaved changes remain` },
+  { pattern: /^文件已被外部修改。当前画布已保留，请另存为，或重新打开磁盘文件：([\s\S]*)$/, format: ([detail]) => `The file was modified outside the app. The current canvas was kept. Save as a new file or reopen from disk: ${translateProfessional(detail, 'en')}` },
+  { pattern: /^操作失败，当前画布已保留：([\s\S]*)$/, format: ([detail]) => `Operation failed; the current canvas was kept: ${translateProfessional(detail, 'en')}` },
+  { pattern: /^图片加载失败:\s*([\s\S]*)$/, format: ([detail]) => `Failed to load image: ${translateProfessional(detail, 'en')}` },
+  { pattern: /^已加载 (\d+) 张图片，单击或拖拽画布依次置入$/, format: ([count]) => `Loaded ${count} images. Click or drag on the canvas to place them in order.` },
 ]
 function translateKnownSegments(source: string): string | null {
   const parts = source.split('；')

@@ -221,6 +221,15 @@ fn db(error: sqlx::Error) -> BackendError {
     };
     BackendError::new(code, message)
 }
+/// The reopen reserve, checkpoint, and read-only replay all assume committed
+/// frames sit in a WAL, so a volume that refuses WAL is refused explicitly
+/// rather than run in rollback-journal mode with different recovery rules.
+pub(crate) fn journal_unavailable() -> BackendError {
+    BackendError::new(
+        "WORKSPACE_JOURNAL_UNAVAILABLE",
+        "This location cannot provide the write-ahead journal the local document library requires. Move the library to a local disk and reopen it.",
+    )
+}
 fn migration_failure(error: BackendError) -> BackendError {
     match error.code {
         "WORKSPACE_STORAGE_FULL" | "WORKSPACE_WRITE_FAILED" | "WORKSPACE_BUSY" | "WORKSPACE_FUTURE_SCHEMA" | "WORKSPACE_MIGRATION" => error,
@@ -238,6 +247,18 @@ fn migration_step(error: sqlx::Error) -> BackendError {
 }
 fn invalid(message: &str) -> BackendError {
     BackendError::new("INVALID_REQUEST", message)
+}
+fn is_read_only_fs_error(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        // EROFS; Windows raw code 30 is ERROR_BAD_UNIT, not a read-only filesystem.
+        error.raw_os_error() == Some(30)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = error;
+        false
+    }
 }
 fn corrupt(message: &str) -> BackendError {
     BackendError::new("WORKSPACE_CORRUPT", message)
@@ -471,7 +492,7 @@ pub(crate) fn prepare_database_file(path: &Path) -> Result<()> {
         if matches!(
             error.kind(),
             std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
-        ) || error.raw_os_error() == Some(30)
+        ) || is_read_only_fs_error(&error)
         {
             BackendError::new(
                 "WORKSPACE_WRITE_FAILED",
@@ -714,8 +735,10 @@ impl WorkspaceStore {
     }
 
     async fn open_prepared(path: &Path, mode: StartupMode) -> Result<Self> {
+        // SQLite needs the extended path on Windows. Keep the input spelling
+        // for the reserve marker so workspaces from earlier builds still reopen.
         let options = SqliteConnectOptions::new()
-            .filename(path)
+            .filename(crate::storage::normalize_long_path(path))
             .create_if_missing(false)
             .foreign_keys(true)
             .busy_timeout(Duration::from_secs(2));
@@ -814,10 +837,7 @@ impl WorkspaceStore {
                 .await
                 .map_err(db)?;
             if !journal.eq_ignore_ascii_case("wal") {
-                return Err(BackendError::new(
-                    "WORKSPACE_ERROR",
-                    "WAL journal mode is unavailable; workspace retained",
-                ));
+                return Err(journal_unavailable());
             }
             Ok(())
         }
@@ -1068,7 +1088,7 @@ impl WorkspaceStore {
             return Err(no_reopen_reserve());
         }
         let options = SqliteConnectOptions::new()
-            .filename(&self.database)
+            .filename(crate::storage::normalize_long_path(&self.database))
             .create_if_missing(false)
             .foreign_keys(true)
             .busy_timeout(Duration::from_secs(2));
@@ -1096,10 +1116,7 @@ impl WorkspaceStore {
             .map_err(db)?;
         if !journal.eq_ignore_ascii_case("wal") {
             fresh.close().await;
-            return Err(BackendError::new(
-                "WORKSPACE_ERROR",
-                "WAL journal mode is unavailable; workspace retained",
-            ));
+            return Err(journal_unavailable());
         }
         let old = {
             let mut slot = self.pool.lock().await;
@@ -1854,6 +1871,32 @@ mod autosave_recovery_tests {
             }],
             "nodes": {}
         })
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn deep_host_directory_opens_a_workspace_database() {
+        let test_root = std::env::temp_dir().join(format!("futureox-workspace-deep-{}", crate::unique_id()));
+        fs::create_dir(&test_root).unwrap();
+        let base = test_root.canonicalize().unwrap();
+        let mut root = PathBuf::from(base.to_string_lossy().strip_prefix(r"\\?\").unwrap());
+        while root.as_os_str().len() <= 260 {
+            root.push("futureox-workspace-deep-segment");
+        }
+        let extended = crate::storage::normalize_long_path(&root);
+        fs::create_dir_all(&extended).unwrap();
+        let db = root.join("workspace.sqlite3");
+        assert!(db.as_os_str().len() > 260);
+        let store = WorkspaceStore::open(&db).await.unwrap();
+        let saved = store
+            .commit(&document("deep"), None, "deep-create")
+            .await
+            .unwrap();
+        store.close().await;
+        let reopened = WorkspaceStore::open(&db).await.unwrap();
+        assert_eq!(reopened.read(ID, None).await.unwrap().entry.hash, saved.hash);
+        reopened.close().await;
+        fs::remove_dir_all(test_root).unwrap();
     }
 
     #[tokio::test]

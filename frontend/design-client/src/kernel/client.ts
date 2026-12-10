@@ -18,7 +18,8 @@ import type { DesignDocument } from '../model'
 import type { BackendPreference } from './gpu/types'
 import type { TextureAttribution } from './gpu/resource-ledger'
 import { hostRenderPolicy, effectiveBackend, allowsResidentSdr } from './render-policy'
-import { PREVIEW_SILENCE_MS, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, previewSilenceMs } from './gpu-cold-start'
+import { hdrCompositingSetting as hostHdrCompositingSetting } from './host-display-policy'
+import { PREVIEW_SILENCE_MS, RetiredWorkerQuiesce, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, gpuColdStartReferenceEnabled as launchGpuColdStartReferenceEnabled, previewSilenceMs } from './gpu-cold-start'
 import {residentFrameMessage} from './gpu/resident-frame'
 import { recordRenderProfile } from './render-profile'
 import { connectNativePreparation } from './native-preparation'
@@ -28,6 +29,7 @@ import { interactionDocumentSource, poseOrigin } from './interaction-document-so
 import { isZoomSourceHaloAdmission } from './zoom-source-preview'
 import { sourceRenderSnapshot, type SourceRenderSnapshot } from './source-render-snapshot'
 import { createDesktopHostFontSource, resolveHostFontPayload } from './host-font-resolver'
+import { compiledKernelModule } from './module'
 
 function figmaExportPngProfile(
   document: DesignDocument,
@@ -91,19 +93,28 @@ const wasmHostFontSource = () =>
 /** HDR presentation is opt-in configuration, default off. Managed documents
  * retain linear computation for color correctness; this bit controls float
  * display payloads/presenters and optional unmanaged float composition. SDR
- * byte display payloads are the production default. Precedence: the build-time env forces
- * the bit for gated checks (check-hdr-memory spawns VITE_DESIGN_HDR=1); an
- * explicit localStorage key lets a host toggle without rebuilding. The value
- * is pinned once per page load into the frozen render policy. */
+ * byte display payloads are the production default.
+ *
+ * Precedence, documented in `host-display-policy.ts`: the immutable desktop
+ * preload bit (`renderPolicy.hdrDisplay`, host launch configuration) is
+ * authoritative when present; only hosts that report no bit keep the explicit
+ * dev override chain (build-time VITE_DESIGN_HDR=1 for owned checks, then the
+ * `forma.render.hdr` localStorage toggle). The value is pinned once per page
+ * load into the frozen render policy. */
 function hdrCompositingSetting(): boolean {
-  if (import.meta.env.VITE_DESIGN_HDR === '1') return true
-  if (import.meta.env.VITE_DESIGN_HDR === '0') return false
+  return hostHdrCompositingSetting({
+    hostRenderPolicy: desktopHost?.renderPolicy,
+    buildFlag: import.meta.env.VITE_DESIGN_HDR,
+    storedFlag: storedRenderFlag('forma.render.hdr'),
+  })
+}
+function storedRenderFlag(key: string): string | null {
   try {
-    return localStorage.getItem('forma.render.hdr') === '1'
+    return localStorage.getItem(key)
   } catch {
-    /* Storage is optional; SDR stays the default. */
+    /* Storage is optional; the documented default stays in effect. */
+    return null
   }
-  return false
 }
 /** Image mip-chain sampling is opt-in configuration, default off. Level
  * selection changes minified image bytes, so it ships behind the same
@@ -142,6 +153,9 @@ export const renderExecutionPolicy = hostRenderPolicy(
   // desktop effect/coverage contract or enable native display arithmetic.
   import.meta.env.VITE_DESIGN_DESKTOP_DISPLAY !== '0',
   desktopHost?.renderPolicy?.gpuWorkingBudgetMiB,
+  // Presentation-only 8-bit dither, pinned from the immutable host bridge. Any
+  // value other than `true` (absent on web/older bridges) stays off.
+  desktopHost?.renderPolicy?.displayDither === true,
 )
 export function backendPreference(): BackendPreference {
   // One product renderer. Legacy per-browser choices must not silently put a
@@ -157,6 +171,7 @@ export function canWarmDesktopCanvas(): boolean {
 // Pinned once per page load from the immutable bridge. It only bounds how long
 // a preview waits for its first GPU programs; it never selects a renderer.
 const gpuColdStartFallbackMs = launchGpuColdStartFallbackMs(desktopHost)
+const gpuColdStartReference = launchGpuColdStartReferenceEnabled(desktopHost)
 
 /** Page-wide GPU holder limit. Every KernelClient owns one render worker, and
  * that worker holds at most one GPU device (plus its pool budget) for its
@@ -326,6 +341,8 @@ export type KernelOptions = {
   tilePrepareViewport?: import('./gpu/types').Rect
   /** Page coverage survives camera-plan cancellation; content cancellation still fences it. */
   coverageTiles?: boolean
+  /** Transfer encoded SDR tile bytes after a float display surface rejects presentation. */
+  sdrTilePresentation?: boolean
   /** Explicit displayed-document session owner for exact tile reuse. */
   tileOwner?: { documentId: string; sessionEpoch: number }
   exportRegion?: { bounds: import('../model').Bounds; scale: number; nodeIds?: string[]; trimTransparentPixels?: boolean; fitTrimmed?: import('../export-metadata').FitTrimmed }
@@ -496,6 +513,9 @@ async function serializePatchForWorker(
   return JSON.stringify(patch)
 }
 
+/** Home may keep the canvas mounted. After this idle, drop retained source copies. */
+export const RETAINED_DOCUMENT_RELEASE_MS = 1500
+
 export class KernelClient {
   private sourceCanvas = false
   private sourceSnapshotToken?: string
@@ -604,6 +624,7 @@ export class KernelClient {
     tile.bitmap=undefined;return result.gpuTile
   }
   private worker?: Worker
+  private retiredWorkers = new RetiredWorkerQuiesce()
   private preparationWorker?: Worker
   private closeNativePreparation?: () => void
   private serializeNative?: (value: unknown) => Promise<string>
@@ -658,6 +679,8 @@ export class KernelClient {
     if (this.worker || this.disposed) return
     const worker = new Worker(new URL('./render-worker.ts', import.meta.url), { type: 'module' })
     this.worker = worker
+    const precompiledWasm = compiledKernelModule()
+    if (precompiledWasm) worker.postMessage({ command: 'wasm-module', wasmModule: precompiledWasm })
     if (this.terminalDiagnostics.enabled) worker.postMessage({command:'terminal-diagnostics',session:this.diagnosticSession,detail:this.terminalDiagnostics.detail})
     if (desktopHost?.preparation) {
       const channel = new MessageChannel()
@@ -672,7 +695,8 @@ export class KernelClient {
       const preparation = new Worker(new URL('./preparation-worker.ts', import.meta.url), { type: 'module' })
       this.preparationWorker = preparation
       const channel = new MessageChannel()
-      preparation.postMessage({ port: channel.port1, memoryBytes: documentCapacity().memoryBytes }, [channel.port1])
+      const wasmModule = compiledKernelModule()
+      preparation.postMessage({ port: channel.port1, memoryBytes: documentCapacity().memoryBytes, ...(wasmModule ? { wasmModule } : {}) }, [channel.port1])
       worker.postMessage({ command: 'prepare-port', port: channel.port2, documentMemoryBytes: documentCapacity().memoryBytes }, [channel.port2])
       preparation.onerror = event => { if (this.preparationWorker === preparation) this.reset(new Error(event.message || 'CPU 准备线程失败'), 3) }
     }
@@ -868,11 +892,18 @@ export class KernelClient {
       this.presentationAttached=false
       this.onPresentation?.({error:`GPU 显示线程已重置: ${error.message}`})
     }
-    // The worker (and any device it held) is gone: release the page GPU slot
-    // and hand it to the next queued client.
-    this.releaseGpuPermit(error)
-    this.worker?.terminate()
+    const retiringWorker = this.worker
     this.worker = undefined
+    const quiesceColdBuild = gpuColdStartReference && !this.disposed && resetCode === 1 &&
+      [...this.pending.values()].some(pending => pending.gpuBuild !== undefined)
+    if (retiringWorker && quiesceColdBuild) {
+      // The retired worker can still hold its device until its deadline.
+      const release = this.detachGpuPermit(error)
+      void this.retiredWorkers.retire(retiringWorker).then(release)
+    } else {
+      if (retiringWorker) void this.retiredWorkers.retire(retiringWorker, true)
+      this.releaseGpuPermit(error)
+    }
     this.preparationWorker?.terminate()
     this.preparationWorker = undefined
     this.closeNativePreparation?.()
@@ -960,6 +991,9 @@ export class KernelClient {
    * queued client. An acquisition still waiting in the queue is rejected with
    * the reset reason instead. */
   private releaseGpuPermit(closedWith: Error) {
+    this.detachGpuPermit(closedWith)?.()
+  }
+  private detachGpuPermit(closedWith: Error): (() => void) | undefined {
     const waiter = this.gpuPermitWaiter
     if (waiter) {
       const index = gpuClientQueue.indexOf(waiter)
@@ -973,11 +1007,13 @@ export class KernelClient {
       return
     }
     this.gpuPermit = 'none'
-    activeGpuClients--
-    const next = gpuClientQueue.shift()
-    if (next) {
-      console.debug('[kernel-client] GPU slot handed to the next queued client')
-      next.resolve()
+    return () => {
+      activeGpuClients--
+      const next = gpuClientQueue.shift()
+      if (next) {
+        console.debug('[kernel-client] GPU slot handed to the next queued client')
+        next.resolve()
+      }
     }
   }
   private fail(error: Error) {
@@ -1358,6 +1394,18 @@ export class KernelClient {
     })
     return result.finally(() => cleanup?.())
   }
+  /** Drop retained document strings and the native source mirror. The worker and
+   * its display stay mounted so the next frame can reload the open document. */
+  releaseRetainedDocument() {
+    if (this.disposed) return
+    this.cancelPreview('canvas')
+    this.cancelPreview('interaction')
+    this.cancelTileFill()
+    this.documentSnapshot = undefined
+    this.interactionSnapshot = undefined
+    this.authoredPreparation.invalidate()
+    this.worker?.postMessage({ command: 'release-retained-document' })
+  }
   dispose() {
     if (this.disposed) return
     this.disposed = true
@@ -1365,6 +1413,7 @@ export class KernelClient {
     this.gridMeasurements.flush();this.gridMeasurements.close()
     activeClients.delete(this)
     this.reset(new Error('渲染器已关闭'))
+    this.retiredWorkers.disposeAll()
     this.terminalDiagnostics.flush(); this.terminalDiagnostics.close()
   }
 }

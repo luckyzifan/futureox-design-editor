@@ -5,6 +5,7 @@ import { stripTypeScriptTypes } from 'node:module'
 import vm from 'node:vm'
 import { dragThresholdPassed } from './canvas-pointer-intent.ts'
 import { placedSmartGuides } from './canvas-smart-guides.ts'
+import { movingSubtreeIds } from './geometry.ts'
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 const canvas = read('./Canvas.tsx'), view = read('./canvas-view.ts')
@@ -27,7 +28,7 @@ function boundary(source, start, end) {
 // rounding plus a JS twin of the kernel's smart_guides::snap contract
 // (integer-grid rects, smallest non-zero delta, one guide per axis, guide
 // extent spans the union of moving rect and matched target).
-const helpers = boundary(view, 'export function snapMove(', 'export function createBox(')
+const helpers = boundary(view, 'const EXTREME_ZOOM_PIXEL_SNAP_THRESHOLD', 'export function createBox(')
   .replaceAll('export ', '')
 // Snapping lives in the production gesture helper. The move branch reaches it
 // only after the layout-reorder gate, so both slices stay the code under test.
@@ -48,7 +49,7 @@ ${moveGate}
 movePointer`)
 
 const target = (x, y, id = 'other', ancestors = []) => ({
-  id, ancestors, bounds: { x, y, width: 30, height: 30 },
+  id, parent: ancestors.at(-1) ?? 'page', ancestors, bounds: { x, y, width: 30, height: 30 },
 })
 const roundRect = r => ({
   x: Math.round(r.x), y: Math.round(r.y),
@@ -109,7 +110,7 @@ function drag({ delta = { x: 10, y: 2 }, shift = true, alt = false, ctrl = false
     setGuides: value => { guides = { ...value } },
     translate: (x, y) => ({ x, y }),
     kernelSnapPoint: p => { pixelCalls++; return { x: Math.round(p.x), y: Math.round(p.y) } },
-    smartGuidesSnapWorld, placedSmartGuides,
+    smartGuidesSnapWorld, placedSmartGuides, movingSubtreeIds,
     releaseGuideIndex: () => { guideIndex.current = null },
     dropGestureFollow() {}, clearMoveGuides() {},
     // The native index is the only kernel call in this branch. Same contract

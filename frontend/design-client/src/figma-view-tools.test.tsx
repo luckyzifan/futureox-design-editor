@@ -63,6 +63,17 @@ async function openEditor() {
   for (let i = 0; i < 20; i++) await Promise.resolve()
 }
 
+test('the comment tool keeps a single pressed toolbar icon', async () => {
+  await openEditor()
+  const comments = document.querySelector<HTMLButtonElement>('.floating-toolbar button[aria-label="评论"]')!
+  expect(comments).not.toBeNull()
+  await act(async () => comments.click())
+  const pressed = [...document.querySelectorAll<HTMLButtonElement>('.floating-toolbar button[aria-pressed="true"]')]
+    .filter(button => button.getAttribute('aria-label') === '评论')
+  expect(pressed).toHaveLength(1)
+  expect(editor?.state.tool).toBe('comments')
+})
+
 test('Figma docks view controls in the inspector, keeps a canvas fallback, and Sketch uses the header', async () => {
   await openEditor()
   expect(document.querySelector('.editor-shell')?.getAttribute('data-ui-mode')).toBe('figma')
@@ -97,7 +108,7 @@ test('Figma docks view controls in the inspector, keeps a canvas fallback, and S
   expect(document.querySelector('.prototype-preview-button')).toBeNull()
   expect(document.querySelector('[data-workspace-host="figma-inspector"]')).toBeNull()
   expect(document.querySelector('[data-workspace-host="sketch-inspector"]')).not.toBeNull()
-  expect(tools.querySelector('button[aria-label="编辑"]')).toBeNull()
+  expect(tools.querySelector<HTMLButtonElement>('button[aria-label="编辑"]')?.disabled).toBe(true)
   expect(insert.classList.contains('sketch-insert-tool')).toBe(true)
   expect(tools.querySelector('button[aria-label="画框"]')?.classList.contains('sketch-main-tool')).toBe(true)
   await act(async () => insert.click())

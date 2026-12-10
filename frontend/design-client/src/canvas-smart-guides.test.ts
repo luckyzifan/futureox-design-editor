@@ -1,5 +1,7 @@
 import { expect, test } from 'vitest'
 import { flatRects, parseSmartSnap, smartGuidesSnapWorld } from './canvas-smart-guides'
+import { movingSubtreeIds } from './geometry'
+import type { Bounds } from './model'
 // The shared test-setup.ts already initialized the real kernel module.
 
 test('flatRects packs world rects into flat four-value rows', () => {
@@ -95,4 +97,108 @@ test('fractional world rects snap to the exact fractional target', () => {
   )
   expect(snap.dx).toBe(1.125)
   expect(snap.guides[0]?.position).toBe(111.375)
+})
+
+type GuideEntry = { id: string; parent: string; ancestors: string[]; bounds: Bounds }
+
+/** The exact expressions ensureGuideIndex used before movingSubtreeIds,
+ * including the ancestor-chain walks this change removes. */
+function legacyGuideCollections(entries: GuideEntry[], movingIds: Set<string>) {
+  const others = entries.filter(v => !movingIds.has(v.id) && !v.ancestors.some(id => movingIds.has(id)))
+  const moving = new Set(entries.filter(v => movingIds.has(v.id) || v.ancestors.some(id => movingIds.has(id))).map(v => v.id))
+  return { others, moving }
+}
+
+/** The unchanged spacing derivation Canvas runs on top of `others`. */
+function spacingTargetsOf(entries: GuideEntry[], others: GuideEntry[], movingEntry: GuideEntry | undefined, originalIds: string[]) {
+  if (!movingEntry) return undefined
+  const movingParent = movingEntry.ancestors.at(-1)
+  const sources = new Set(originalIds.length ? originalIds : [movingEntry.id])
+  if (entries.filter(entry => sources.has(entry.id) && entry.ancestors.at(-1) === movingParent).length === sources.size) {
+    return others.filter(entry => entry.ancestors.at(-1) === movingParent)
+  }
+  return undefined
+}
+
+function randomGuideTree(seed: number, nodeCount: number): GuideEntry[] {
+  let state = seed
+  const random = () => { state = (state * 1103515245 + 12345) % 2147483648; return state / 2147483648 }
+  const entries: GuideEntry[] = []
+  for (let i = 0; i < nodeCount; i++) {
+    const parent = i === 0 || random() < 0.15 ? 'page' : entries[Math.floor(random() * entries.length)].id
+    const anchor = parent === 'page' ? undefined : entries.find(entry => entry.id === parent)
+    entries.push({ id: `n${i}`, parent, ancestors: parent === 'page' ? [] : [...(anchor?.ancestors ?? []), parent],
+      bounds: { x: i * 3, y: i, width: 10 + i, height: 10 } })
+  }
+  return entries
+}
+
+test('movingSubtreeIds reproduces the ancestor-chain filters exactly on random trees', () => {
+  for (const seed of [1, 7, 42, 1337, 90210]) {
+    const entries = randomGuideTree(seed, 120)
+    for (let pick = 0; pick < 24; pick++) {
+      let state = seed * 1000 + pick
+      const random = () => { state = (state * 48271) % 2147483647; return state / 2147483647 }
+      const count = 1 + Math.floor(random() * 5)
+      const movingIds = new Set(Array.from({ length: count }, () => entries[Math.floor(random() * entries.length)].id))
+      const originalIds = [...movingIds]
+      const movingEntry = entries.find(v => v.id === (originalIds[0] || [...movingIds][0]))
+      // The legacy path, for reference.
+      const legacy = legacyGuideCollections(entries, movingIds)
+      // The new path, exactly as ensureGuideIndex consumes it now.
+      const insideMoving = movingSubtreeIds(entries, movingIds)
+      const others = entries.filter(v => !movingIds.has(v.id) && !insideMoving.has(v.id))
+      const moving = new Set(entries.filter(v => movingIds.has(v.id) || insideMoving.has(v.id)).map(v => v.id))
+      expect(others.map(v => v.id)).toEqual(legacy.others.map(v => v.id))
+      expect([...moving]).toEqual([...legacy.moving])
+      // spacingTargets is derived from `others` by unchanged Canvas code, so
+      // the identical others array must yield the identical spacing targets.
+      expect(spacingTargetsOf(entries, others, movingEntry, originalIds)?.map(v => v.id))
+        .toEqual(spacingTargetsOf(entries, legacy.others, movingEntry, originalIds)?.map(v => v.id))
+    }
+  }
+  // Selections containing ids that are not in the scene exclude nothing extra.
+  const entries = randomGuideTree(5, 40)
+  const selection = new Set(['absent', entries[0].id])
+  const inside = movingSubtreeIds(entries, selection)
+  const legacy = legacyGuideCollections(entries, selection)
+  expect(inside.has('absent')).toBe(false)
+  // insideMoving is strictly below the moving ids; legacy.moving also carries
+  // the moving entry itself, which the filter below removes on both sides.
+  expect([...inside].sort()).toEqual([...legacy.moving].filter(id => !selection.has(id)).sort())
+  expect(entries.filter(v => !selection.has(v.id) && !inside.has(v.id)).map(v => v.id))
+    .toEqual(legacy.others.map(v => v.id))
+})
+
+test('movingSubtreeIds work is one parent read per entry and never grows with depth', () => {
+  const build = (nodeCount: number, branching: (index: number) => string, chainOf?: (index: number) => string[]) => {
+    let parentReads = 0, ancestorsReads = 0
+    const entries = Array.from({ length: nodeCount }, (_, i): GuideEntry => ({
+      id: `n${i}`,
+      get parent() { parentReads++; return branching(i) },
+      get ancestors() { ancestorsReads++; return chainOf ? chainOf(i) : [] },
+      bounds: { x: i, y: i, width: 10, height: 10 },
+    }))
+    return { entries, reads: () => ({ parentReads, ancestorsReads }) }
+  }
+  // The replaced per-entry chain walk, instrumented step by step.
+  const legacyChainSteps = (entries: GuideEntry[], movingIds: Set<string>) => {
+    let steps = 0
+    for (const v of entries) for (const id of v.ancestors) { steps++; if (movingIds.has(id)) break }
+    return steps
+  }
+  // 400-deep single chain versus 400 shallow roots: same entry count.
+  const deep = build(400, i => (i === 0 ? 'page' : `n${i - 1}`), i => Array.from({ length: i }, (_, k) => `n${i - 1 - k}`))
+  const shallow = build(400, () => 'page')
+  const movingIds = new Set(['n0'])
+  const deepInside = movingSubtreeIds(deep.entries, movingIds)
+  const shallowInside = movingSubtreeIds(shallow.entries, movingIds)
+  expect(deepInside.size).toBe(399)
+  expect(shallowInside.size).toBe(0)
+  // One parent read per entry, independent of depth; ancestors untouched.
+  expect(deep.reads()).toEqual({ parentReads: 400, ancestorsReads: 0 })
+  expect(shallow.reads()).toEqual({ parentReads: 400, ancestorsReads: 0 })
+  // For contrast, the replaced chain walk grows linearly with depth.
+  expect(legacyChainSteps(deep.entries, movingIds)).toBeGreaterThan(40000)
+  expect(legacyChainSteps(shallow.entries, movingIds)).toBe(0)
 })

@@ -7,6 +7,7 @@ import {
   type Bounds,
   type DesignNode,
   type ImageAdjust,
+  type Matrix,
   type Paint,
   type Point,
 } from './model'
@@ -33,12 +34,14 @@ export const IMAGE_ADJUST_FIELDS: readonly { key: keyof ImageAdjust; zh: string;
   { key: 'shadows', zh: '阴影', en: 'Shadows' },
 ]
 
-/** Infer canonical 4-state image fill mode from an authored Paint. */
-export function imageFillMode(p: Pick<Paint, 'fit' | 'tile' | 'transform'>, cropping = false): ImageFillMode {
+/** Infer canonical 4-state image fill mode from an authored Paint.
+ * Stretch is Sketch's extra placement and is not one of the four modes. */
+export function imageFillMode(p: Pick<Paint, 'fit' | 'tile' | 'transform'>, cropping = false): ImageFillMode | 'stretch' {
   if (cropping) return 'crop'
   if (p.tile && p.tile.mode !== 'none') return 'tile'
   if (p.transform) return 'crop'
   if (p.fit === 'contain') return 'fit'
+  if (p.fit === 'stretch') return 'stretch'
   return 'fill'
 }
 
@@ -128,6 +131,7 @@ export function requestImageCrop(editor: Editor, nodeId: string, paintId?: strin
   if (!n || n.locked || n.network) return false
   const fill = n.fills.find(f => f.kind === 'image' && f.visible && f.image && (paintId === undefined || f.id === paintId))
   if (!fill) return false
+  rememberCropBaseline(nodeId, fill)
   activeCropTarget = {
     nodeId,
     paintId: fill.id,
@@ -143,6 +147,126 @@ export function closeImageCrop() {
   if (!activeCropTarget) return
   activeCropTarget = null
   emitCrop()
+}
+
+/** True while Fill-mode Crop holds one history transaction. */
+let cropEditOwned = false
+type CropBaseline = { nodeId: string; paintId: string; fit: Paint['fit']; transform?: Matrix; tile?: Paint['tile'] }
+let cropBaseline: CropBaseline | null = null
+
+function rememberCropBaseline(nodeId: string, fill: Paint) {
+  if (cropBaseline?.nodeId === nodeId && cropBaseline.paintId === fill.id) return
+  cropBaseline = {
+    nodeId,
+    paintId: fill.id,
+    fit: fill.fit,
+    transform: fill.transform ? [...fill.transform] as Matrix : undefined,
+    tile: fill.tile ? { ...fill.tile } : undefined,
+  }
+}
+
+function fillMatchesBaseline(fill: Paint, baseline: CropBaseline) {
+  const transformSame = baseline.transform ? sameTransform(fill.transform, baseline.transform) : !fill.transform
+  const tileSame = (baseline.tile?.mode && baseline.tile.mode !== 'none')
+    ? fill.tile?.mode === baseline.tile.mode
+    : !fill.tile || fill.tile.mode === 'none'
+  return fill.fit === baseline.fit && transformSame && tileSame
+}
+
+export function imageCropEditOwned() {
+  return cropEditOwned
+}
+
+function releaseStaleCropEdit(editor: Editor) {
+  if (cropEditOwned && !editor.interactionActive) cropEditOwned = false
+}
+
+/** Open the crop transaction for the current drag. Pointer release commits it. */
+export function beginImageCropEdit(editor: Editor): boolean {
+  releaseStaleCropEdit(editor)
+  if (cropEditOwned) return editor.interactionActive
+  if (editor.interactionActive || editor.state.busy) return false
+  editor.begin('裁剪图片')
+  cropEditOwned = editor.interactionActive
+  return cropEditOwned
+}
+
+function sameTransform(a: Matrix | undefined, b: Matrix) {
+  return !!a && a.length === b.length && a.every((value, index) => value === b[index])
+}
+
+/** Live-update one image fill's transform. The node frame stays unchanged. */
+export function previewImageCrop(editor: Editor, nodeId: string, paintId: string, transform: Matrix): boolean {
+  if (!transform.every(Number.isFinite)) return false
+  if (!beginImageCropEdit(editor)) return false
+  const node = editor.state.doc.nodes[nodeId]
+  if (!node || node.locked) return false
+  const current = node.fills.find(fill => fill.id === paintId && fill.kind === 'image' && fill.image)
+  if (!current) return false
+  if (!current.tile && sameTransform(current.transform, transform)) return true
+  let found = false
+  const fills = node.fills.map(fill => {
+    if (fill.id !== paintId || fill.kind !== 'image' || !fill.image) return fill
+    found = true
+    const next: Paint = { ...fill, transform: [...transform] as Matrix }
+    delete next.tile
+    return next
+  })
+  if (!found) return false
+  return editor.preview({ [nodeId]: { fills } })
+}
+
+/** Commit the crop transaction as one history entry. */
+export function commitImageCropEdit(editor: Editor): boolean {
+  releaseStaleCropEdit(editor)
+  if (!cropEditOwned) return false
+  cropEditOwned = false
+  if (!editor.interactionActive) return false
+  const result = editor.commit()
+  return result?.status === 'committed'
+}
+
+/** Drop an in-progress crop gesture without touching earlier committed pans. */
+export function cancelImageCropEdit(editor: Editor) {
+  releaseStaleCropEdit(editor)
+  if (!cropEditOwned) return
+  cropEditOwned = false
+  if (editor.interactionActive) editor.cancel()
+}
+
+/** Keep the crop and leave the session. One history entry per drag. */
+export function finishImageCropEdit(editor: Editor) {
+  commitImageCropEdit(editor)
+  cropBaseline = null
+  closeImageCrop()
+}
+
+/** Leave the session and put the fill back to the placement from when Crop opened. */
+export function cancelImageCropSession(editor: Editor) {
+  cancelImageCropEdit(editor)
+  const baseline = cropBaseline
+  cropBaseline = null
+  closeImageCrop()
+  if (!baseline) return
+  const node = editor.state.doc.nodes[baseline.nodeId]
+  const fill = node?.fills.find(item => item.id === baseline.paintId)
+  if (!fill || fillMatchesBaseline(fill, baseline)) return
+  editor.update([baseline.nodeId], draft => {
+    const target = draft.fills.find(item => item.id === baseline.paintId)
+    if (!target) return
+    target.fit = baseline.fit
+    if (baseline.transform) target.transform = [...baseline.transform] as Matrix
+    else delete target.transform
+    if (baseline.tile && baseline.tile.mode !== 'none') target.tile = { ...baseline.tile }
+    else delete target.tile
+  }, '取消裁剪')
+}
+
+/** Close the session without restoring, so a mode switch can replace the fill. */
+export function releaseImageCropSession(editor: Editor) {
+  cancelImageCropEdit(editor)
+  cropBaseline = null
+  closeImageCrop()
 }
 
 /** Multi-image batch placement shell session (⇧⌘K / Place Image). */
@@ -191,7 +315,7 @@ export function requestPlaceImagePicker() {
 export function enqueuePlaceImages(editor: Editor, items: PlaceImageItem[]) {
   if (!items.length || !items.every(item => !!item.uri && Number.isFinite(item.width) && item.width > 0 &&
     Number.isFinite(item.height) && item.height > 0)) return false
-  closeImageCrop()
+  finishImageCropEdit(editor)
   placeState = {
     items: [...items],
     total: items.length,

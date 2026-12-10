@@ -1,0 +1,25 @@
+{
+  "family": "Bebas Neue",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/bebasneue",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/bebasneue/OFL.txt",
+      "bytes": 4337,
+      "sha1": "8840e44beeeb3f39210397a6fbb461b6bf86388c",
+      "sha256": "72082f6cb4d04be2ecf7cc7d9e1e7d73787f0af8a5a278a47cade70c16b78341"
+    },
+    {
+      "file": "BebasNeue-Regular.ttf",
+      "upstreamFile": "BebasNeue-Regular.ttf",
+      "style": "Regular",
+      "postscript": "BebasNeue-Regular",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/bebasneue/BebasNeue-Regular.ttf",
+      "bytes": 61400,
+      "sha1": "76057d206a498d40aa4779d0d5a382ad7554dd80",
+      "sha256": "08e4623805102d819f58601e46e345648846075e363b2ceb23313c2d1c83ec73"
+    }
+  ]
+}

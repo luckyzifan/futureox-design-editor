@@ -30,6 +30,9 @@ const PLATFORM_TREES = [
   { id: 'x86_64-unknown-linux-gnu', target: 'x86_64-unknown-linux-gnu', crates: SHIPPED_CRATES },
   { id: 'aarch64-apple-darwin', target: 'aarch64-apple-darwin', crates: SHIPPED_CRATES },
   { id: 'x86_64-pc-windows-msvc', target: 'x86_64-pc-windows-msvc', crates: SHIPPED_CRATES },
+  // The arm64 Windows build chain ships the same crates; i686 is unsupported and
+  // deliberately absent so an x86 release cannot be described by this inventory.
+  { id: 'aarch64-pc-windows-msvc', target: 'aarch64-pc-windows-msvc', crates: SHIPPED_CRATES },
   WASM_TREE,
 ]
 const NATIVE_BINARIES = [
@@ -614,8 +617,8 @@ function buildFontsAndPublic(root) {
   }
   const licenseInputs = [
     { path: 'LICENSE', full: path.join(root, 'LICENSE') },
-    { path: 'frontend/design-desktop/third-party-notices/cargo/moxcms/0.9.1/LICENSE.md', full: path.join(root, 'frontend/design-desktop/third-party-notices/cargo/moxcms/0.9.1/LICENSE.md') },
-    { path: 'frontend/design-desktop/third-party-notices/cargo/moxcms/0.9.1/LICENSE-APACHE.md', full: path.join(root, 'frontend/design-desktop/third-party-notices/cargo/moxcms/0.9.1/LICENSE-APACHE.md') },
+    { path: 'frontend/design-desktop/third-party-notices/cargo/moxcms/0.8.1/LICENSE.md', full: path.join(root, 'frontend/design-desktop/third-party-notices/cargo/moxcms/0.8.1/LICENSE.md') },
+    { path: 'frontend/design-desktop/third-party-notices/cargo/moxcms/0.8.1/LICENSE-APACHE.md', full: path.join(root, 'frontend/design-desktop/third-party-notices/cargo/moxcms/0.8.1/LICENSE-APACHE.md') },
   ].filter(item => existsSync(item.full)).map(item => ({
     path: item.path,
     sha256: sha256File(item.full),

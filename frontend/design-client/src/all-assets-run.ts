@@ -1,4 +1,5 @@
 import { strToU8, zipSync } from 'fflate'
+import { digestToHex } from './shared/encoding'
 import {
   ALL_ASSETS_BUDGET_REASON,
   ALL_ASSETS_CANCEL_REASON,
@@ -80,8 +81,7 @@ export function bytesBlob(bytes: Uint8Array, type?: string): Blob {
 }
 
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', arrayBuffer(bytes))
-  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('')
+  return digestToHex(await crypto.subtle.digest('SHA-256', arrayBuffer(bytes)))
 }
 
 /** One preset, one target. JPG is the existing JPEG encoder. EPS and a zero scale never reach it. */
@@ -244,8 +244,10 @@ export function allAssetsManifest(run: AllAssetRun): AllAssetManifest {
   }
 }
 
+const WINDOWS_RESERVED_ZIP_SEGMENT = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i
+
 function safeZipPath(path: string): boolean {
-  return path.length > 0 && path.length < 240 && path !== 'manifest.json' && !path.includes('/') && !path.includes('\\') && !path.includes('\0')
+  return path.length > 0 && path.length < 240 && path !== 'manifest.json' && !path.includes('/') && !path.includes('\\') && !path.includes('\0') && !WINDOWS_RESERVED_ZIP_SEGMENT.test(path)
 }
 
 /** ZIP entries are the delivered bytes plus a manifest. A partial run stays partial in `complete`. */

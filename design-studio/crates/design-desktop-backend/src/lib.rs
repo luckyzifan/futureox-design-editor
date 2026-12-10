@@ -55,14 +55,14 @@ pub(crate) fn is_storage_full_io(error: &std::io::Error) -> bool {
         return true;
     }
     match error.raw_os_error() {
-        // POSIX ENOSPC (28); platform quota/disk-full codes below.
-        Some(28) => true,
+        #[cfg(unix)]
+        Some(28) => true, // POSIX ENOSPC; Windows 28 is ERROR_OUT_OF_PAPER
         #[cfg(target_os = "macos")]
         Some(69) => true, // EDQUOT on macOS/BSD
         #[cfg(target_os = "linux")]
         Some(122) => true, // EDQUOT on Linux
         #[cfg(windows)]
-        Some(39 | 112) => true, // ERROR_HANDLE_DISK_FULL | ERROR_DISK_FULL
+        Some(39 | 112 | 129) => true, // ERROR_HANDLE_DISK_FULL | ERROR_DISK_FULL | ERROR_DISK_QUOTA_EXCEEDED
         _ => false,
     }
 }
@@ -121,9 +121,11 @@ impl BackendError {
             | "IO_ERROR"
             | "WORKSPACE_ERROR"
             | "WORKSPACE_UNAVAILABLE"
+            | "WORKSPACE_JOURNAL_UNAVAILABLE"
             | "CATALOG_ERROR"
             | "CATALOG_UNAVAILABLE"
             | "AUTOMATION_STORAGE_ERROR"
+            | "PLUGIN_STORAGE_JOURNAL_UNAVAILABLE"
             | "PLUGIN_STORAGE_FAILED" => "io_error",
             "WORKSPACE_NOT_FOUND" | "NOT_FOUND" | "FONT_NOT_FOUND" => "not_found",
             "WORKSPACE_DELETED" => "deleted",
@@ -257,6 +259,7 @@ impl Backend {
             "WORKSPACE_WRITE_FAILED" => "WORKSPACE_WRITE_FAILED",
             "WORKSPACE_MIGRATION" => "WORKSPACE_MIGRATION",
             "WORKSPACE_BUSY" => "WORKSPACE_BUSY",
+            "WORKSPACE_JOURNAL_UNAVAILABLE" => "WORKSPACE_JOURNAL_UNAVAILABLE",
             _ => "WORKSPACE_ERROR",
         });
         self
@@ -269,6 +272,9 @@ impl Backend {
                 reason,
                 "Local workspace storage is full. Free space and reopen the workspace to recover the last committed revision. The database is retained.",
             );
+        }
+        if reason == "WORKSPACE_JOURNAL_UNAVAILABLE" {
+            return workspace::journal_unavailable();
         }
         BackendError::new(
             "WORKSPACE_UNAVAILABLE",

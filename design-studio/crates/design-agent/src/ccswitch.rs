@@ -6,12 +6,16 @@
 //! a token plan. Selecting one profile is the whole switch: the next design
 //! turn calls that endpoint. Failover queues, the local proxy, circuit
 //! breakers, OAuth, and the CC Switch app UI are not included.
+//!
+//! Reads go through the bundled SQLite library in this process, so no host has
+//! to ship a `sqlite3` command-line tool.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqliteRow};
+use sqlx::{AssertSqlSafe, Column, Connection, Row, Sqlite, TypeInfo, ValueRef};
 
 use crate::providers::{Provider, ProviderKind, Wire};
 
@@ -108,15 +112,39 @@ pub fn default_db() -> PathBuf {
     if let Ok(path) = std::env::var("CCSWITCH_DB") {
         return PathBuf::from(path);
     }
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join(".cc-switch").join("cc-switch.db")
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let legacy = home
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".cc-switch")
+        .join("cc-switch.db");
+    let mut candidates = vec![legacy.clone()];
+    #[cfg(windows)]
+    for key in ["APPDATA", "LOCALAPPDATA"] {
+        if let Some(dir) = std::env::var_os(key) {
+            candidates.push(PathBuf::from(dir).join("cc-switch").join("cc-switch.db"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = home {
+        candidates.push(
+            home.join("Library")
+                .join("Application Support")
+                .join("cc-switch")
+                .join("cc-switch.db"),
+        );
+    }
+    candidates.iter().find(|path| path.exists()).cloned().unwrap_or(legacy)
 }
 
-pub fn load_catalog(db: &Path) -> Catalog {
+pub async fn load_catalog(db: &Path) -> Catalog {
     let database = db.display().to_string();
     if !db.exists() {
         return Catalog { database, detail: format!("CC Switch database is not at {}", db.display()), ..Catalog::default() };
     }
-    match read_rows(db) {
+    match read_rows(db).await {
         Ok(profiles) => Catalog { database, profiles, detail: String::new() },
         Err(detail) => Catalog { database, detail, ..Catalog::default() },
     }
@@ -130,8 +158,8 @@ pub fn select_profile<'a>(catalog: &'a Catalog, profile_id: &str) -> Option<&'a 
     catalog.profiles.iter().find(|profile| profile.current && profile.routed())
 }
 
-pub fn candidate_providers(active: &Provider, db: &Path) -> Vec<Provider> {
-    let catalog = load_catalog(db);
+pub async fn candidate_providers(active: &Provider, db: &Path) -> Vec<Provider> {
+    let catalog = load_catalog(db).await;
     if let Some(profile) = select_profile(&catalog, &active.profile_id) {
         return vec![profile.as_provider()];
     }
@@ -141,8 +169,8 @@ pub fn candidate_providers(active: &Provider, db: &Path) -> Vec<Provider> {
     Vec::new()
 }
 
-fn read_rows(db: &Path) -> Result<Vec<Profile>, String> {
-    let columns = table_columns(db, "providers")?;
+async fn read_rows(db: &Path) -> Result<Vec<Profile>, String> {
+    let columns = table_columns(db, "providers").await?;
     if !columns.contains("id") || !columns.contains("name") {
         return Err("providers table is missing id and name".into());
     }
@@ -153,7 +181,7 @@ fn read_rows(db: &Path) -> Result<Vec<Profile>, String> {
     let sql = format!(
         "SELECT id, {app} AS app_type, name, {settings} AS settings_config, {meta} AS meta, {current} AS is_current FROM providers ORDER BY app_type, name LIMIT 80"
     );
-    let rows = sqlite_json(db, &sql)?;
+    let rows = sqlite_json(db, &sql).await?;
     let mut profiles = Vec::new();
     for row in rows {
         let settings = parse_json_cell(row.get("settings_config"));
@@ -225,9 +253,9 @@ fn secret_from_anthropic(settings: &Value) -> bool {
         || settings.pointer("/env/ANTHROPIC_API_KEY").and_then(Value::as_str).is_some_and(|value| !value.trim().is_empty())
 }
 
-fn table_columns(db: &Path, table: &str) -> Result<std::collections::BTreeSet<String>, String> {
+async fn table_columns(db: &Path, table: &str) -> Result<std::collections::BTreeSet<String>, String> {
     if !table.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') { return Err("invalid table".into()); }
-    let rows = sqlite_json(db, &format!("PRAGMA table_info({table})"))?;
+    let rows = sqlite_json(db, &format!("PRAGMA table_info({table})")).await?;
     Ok(rows.into_iter().filter_map(|row| row.get("name").and_then(Value::as_str).map(str::to_string)).collect())
 }
 
@@ -247,15 +275,45 @@ fn flag(row: &Value, key: &str) -> bool {
     row.get(key).and_then(Value::as_i64).unwrap_or(0) == 1 || row.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
-fn sqlite_json(db: &Path, sql: &str) -> Result<Vec<Value>, String> {
-    let output = Command::new("sqlite3").arg("-json").arg(db).arg(sql).output().map_err(|error| format!("sqlite3: {error}"))?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+/// Rows as JSON objects, matching what `sqlite3 -json` printed: an empty
+/// result is an empty list, and a SQL failure is the readable error text.
+async fn sqlite_json(db: &Path, sql: &str) -> Result<Vec<Value>, String> {
+    let mut connection = open(db).await?;
+    // The statement is built only from fixed column names, never from caller input.
+    let rows = sqlx::query::<Sqlite>(AssertSqlSafe(sql)).fetch_all(&mut connection).await.map_err(|error| error.to_string())?;
+    Ok(rows.iter().map(row_json).collect())
+}
+
+/// Read the existing catalog without creating or changing its database.
+async fn open(db: &Path) -> Result<SqliteConnection, String> {
+    let options = SqliteConnectOptions::new().filename(db).read_only(true).create_if_missing(false);
+    SqliteConnection::connect_with(&options).await.map_err(|error| format!("sqlite: {error}"))
+}
+
+fn row_json(row: &SqliteRow) -> Value {
+    let mut object = Map::new();
+    for (index, column) in row.columns().iter().enumerate() {
+        object.insert(column.name().to_string(), cell(row, index));
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let text = text.trim();
-    if text.is_empty() { return Ok(Vec::new()); }
-    serde_json::from_str(text).map_err(|error| error.to_string())
+    Value::Object(object)
+}
+
+fn cell(row: &SqliteRow, index: usize) -> Value {
+    let Ok(value) = row.try_get_raw(index) else { return Value::Null };
+    if value.is_null() { return Value::Null; }
+    match value.type_info().name() {
+        "INTEGER" | "BOOLEAN" => row.try_get::<i64, _>(index).map(Value::from).unwrap_or(Value::Null),
+        "REAL" => row.try_get::<f64, _>(index).map(Value::from).unwrap_or(Value::Null),
+        _ => row.try_get::<String, _>(index).map(Value::String).unwrap_or(Value::Null),
+    }
+}
+
+/// Test-only: build a fixture database with the same bundled SQLite.
+#[cfg(test)]
+pub(crate) async fn write_test_db(db: &Path, sql: &str) {
+    let options = SqliteConnectOptions::new().filename(db).create_if_missing(true);
+    let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+    sqlx::raw_sql(AssertSqlSafe(sql)).execute(&mut connection).await.unwrap();
 }
 
 #[cfg(test)]
@@ -294,8 +352,8 @@ mod tests {
         assert!(view.contains("token_plan"));
     }
 
-    #[test]
-    fn a_database_lists_profiles_and_hides_the_stored_key() {
+    #[tokio::test]
+    async fn a_database_lists_profiles_and_hides_the_stored_key() {
         let dir = std::env::temp_dir().join(format!("ccswitch-route-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("cc-switch.db");
@@ -305,8 +363,8 @@ mod tests {
             PRIMARY KEY (id, app_type));
         INSERT INTO providers VALUES ('api','codex','Shop API','{"env":{"OPENAI_BASE_URL":"https://api.example/v1","OPENAI_API_KEY":"do-not-leak"}}','{}',1);
         INSERT INTO providers VALUES ('plan','codex','Shop plan','{"base_url":"https://plan.example/v1","api_key":"plan-secret","model":"plan-model"}','{"usageScript":{"templateType":"token_plan"}}',0);"#;
-        assert!(Command::new("sqlite3").arg(&db).arg(sql).status().unwrap().success());
-        let catalog = load_catalog(&db);
+        write_test_db(&db, sql).await;
+        let catalog = load_catalog(&db).await;
         let snapshot = catalog.snapshot();
         let dumped = serde_json::to_string(&snapshot).unwrap();
         assert!(!dumped.contains("do-not-leak"));
@@ -315,6 +373,19 @@ mod tests {
         assert_eq!(select_profile(&catalog, "codex:plan").unwrap().name, "Shop plan");
         assert_eq!(select_profile(&catalog, "").unwrap().name, "Shop API");
         assert!(snapshot.providers.iter().all(|item| item.has_secret));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn empty_results_are_empty_and_sql_errors_stay_readable() {
+        let dir = std::env::temp_dir().join(format!("ccswitch-empty-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("cc-switch.db");
+        write_test_db(&db, "CREATE TABLE providers (id TEXT NOT NULL, name TEXT NOT NULL);").await;
+        assert!(sqlite_json(&db, "SELECT id, name FROM providers").await.unwrap().is_empty());
+        assert!(sqlite_json(&db, "PRAGMA table_info(absent)").await.unwrap().is_empty());
+        let error = sqlite_json(&db, "SELECT id FROM absent").await.unwrap_err();
+        assert!(error.contains("no such table"), "{error}");
         std::fs::remove_dir_all(dir).ok();
     }
 }

@@ -509,6 +509,8 @@ export type DesignNode = {
   prototypeOverflow?: import('./prototype').PrototypeOverflow
   /** Sketch "Fix position when scrolling". Presence requires schema 37. */
   fixedToViewport?: boolean
+  /** Figma sticky scroll. Presence requires schema 39 and excludes fixedToViewport. */
+  stickyScroll?: boolean
 
   exportSettings?: ExportSetting[]
   arc?: EllipseArc
@@ -691,7 +693,7 @@ export type DesignDocument = {
   rasterProfile?: 'analytic' | 'figma' | 'figmaSoftware'
   fonts?: Record<string, { family: string; data: string; index?: number; postscript?: string }>
   animations?: AnimationClip[]
-  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38
+  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39
   id: string
   name: string
   pages: Page[]
@@ -803,6 +805,12 @@ export function blank(name = '未命名设计'): DesignDocument {
     nodes: {},
   }
 }
+export function blankForLocale(locale: 'zh-CN' | 'en', name?: string): DesignDocument {
+  if (locale !== 'en') return blank(name)
+  const document = blank(name ?? 'Untitled')
+  document.pages[0].name = 'Page 1'
+  return document
+}
 export function demo(): DesignDocument {
   const d = blank('futureox-desgin · 探索画布')
   d.schemaVersion = 5
@@ -898,6 +906,8 @@ const wellFormed = (value: string) => {
 export const PROTOTYPE_FLOW_SCHEMA = 35
 /** Sketch "fix position when scrolling" layer flag. */
 export const PROTOTYPE_FIXED_SCHEMA = 37
+/** Figma sticky scroll and overlay backdrop color, opacity, and outside-click. */
+export const PROTOTYPE_STICKY_SCHEMA = 39
 export const validFlowName = (name: string) => !!name.trim() && [...name].length <= 200 && wellFormed(name)
 export function validatePrototypeFlows(doc: DesignDocument, value: unknown) {
   if (value === undefined) return
@@ -1048,7 +1058,7 @@ export type DocumentValidationScope = { pageId: string; ids: readonly string[] }
 export function validateDocument(value: unknown, scope?: DocumentValidationScope): DesignDocument {
   if (
     !isObject(value) ||
-    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38].includes(value.schemaVersion as number) ||
+    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39].includes(value.schemaVersion as number) ||
     typeof value.id !== 'string' ||
     typeof value.name !== 'string' ||
     !Array.isArray(value.pages) ||
@@ -1398,6 +1408,10 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       throw new Error('原型溢出设置需要版本12，且只能属于画板')
     if (n?.fixedToViewport !== undefined && (typeof n.fixedToViewport !== 'boolean' || d.schemaVersion < PROTOTYPE_FIXED_SCHEMA))
       throw new Error('滚动固定图层需要设计文件版本 37')
+    if (n?.stickyScroll !== undefined && (typeof n.stickyScroll !== 'boolean' || d.schemaVersion < PROTOTYPE_STICKY_SCHEMA))
+      throw new Error('滚动吸顶需要设计文件版本 39')
+    if (n?.stickyScroll === true && n.fixedToViewport === true)
+      throw new Error('滚动吸顶不能同时固定在视口')
     if (n?.strokeWeights !== undefined) {
       if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA) throw new Error('独立四边描边需要设计文件版本 38')
       if (!supportsIndividualStrokes(n) || !Array.isArray(n.strokeWeights) || n.strokeWeights.length !== 4 ||

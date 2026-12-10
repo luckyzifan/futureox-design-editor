@@ -39,7 +39,9 @@ jobs:
     # skipped script entry points. The Rust toolchain is pinned to the version
     # in rust-toolchain.toml instead of whatever the image ships.
     runs-on: windows-2025
-    timeout-minutes: 60
+    # The GPU and splash crates are part of the native check now, so the job
+    # carries their cold wgpu/FreeType build on top of the host suites.
+    timeout-minutes: 75
     env:
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       FREETYPE2_NO_PKG_CONFIG: '1'
@@ -82,7 +84,16 @@ jobs:
       - name: Check the native crates for this host
         shell: pwsh
         run: |
-          cargo check --locked --manifest-path design-studio/Cargo.toml -p futureox-design-desktop-backend -p futureox-design-kernel --all-targets
+          # Every workspace member except the GPU and splash crates, so a new
+          # host crate cannot be left out of the Windows check.
+          cargo check --locked --manifest-path design-studio/Cargo.toml --workspace --exclude futureox-design-gpu --exclude splash-glyph --all-targets
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Check the GPU and splash crates for this host
+        shell: pwsh
+        run: |
+          # These two used to sit outside the Windows check; keep them in their
+          # own step so a failure names the crate that broke.
+          cargo check --locked --manifest-path design-studio/Cargo.toml -p futureox-design-gpu -p splash-glyph --all-targets
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Run the Windows workspace durability test
         shell: pwsh
@@ -91,6 +102,50 @@ jobs:
           $manifest = Join-Path $env:GITHUB_WORKSPACE design-studio/Cargo.toml
           cargo test --locked --manifest-path $manifest -p futureox-design-desktop-backend --test workspace windows_drive_workspace_reopens_the_same_sqlite_document -- --exact
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Run packaging and Windows release script tests
+        working-directory: frontend/design-desktop
+        run: node --test test/release-windows-zip.test.mjs test/ffmpeg-bundle.test.mjs test/windows-sign.test.mjs test/windows-installer.test.mjs test/windows-update-feed.test.mjs test/release-windows-current.test.mjs
+      - name: Run the MCP host contracts
+        working-directory: frontend/design-mcp
+        shell: pwsh
+        run: |
+          npm run check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run test:integration
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+  repo-contracts-windows-2022:
+    # Verify Windows 10 / Server 2022 host contracts, desktop unit suites, and
+    # packaging scripts alongside windows-2025 (Issue #2023).
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check repository architecture, hygiene, and link contracts
+        run: node scripts/check-repo-contracts.mjs
+      - name: Run repository contract and script hygiene tests
+        run: node --test scripts/repo-contracts.test.mjs scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs
+      - name: Install the locked desktop dependencies
+        shell: pwsh
+        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
+      - name: Install the locked client dependencies
+        shell: pwsh
+        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-client --frozen-lockfile
+      - name: Check the Electron host sources
+        working-directory: frontend/design-desktop
+        run: npm run build:host
+      - name: Run the desktop host unit suites
+        working-directory: frontend/design-desktop
+        run: npm run test:windows-ci
       - name: Run packaging and Windows release script tests
         working-directory: frontend/design-desktop
         run: node --test test/release-windows-zip.test.mjs test/ffmpeg-bundle.test.mjs test/windows-sign.test.mjs test/windows-installer.test.mjs test/windows-update-feed.test.mjs test/release-windows-current.test.mjs

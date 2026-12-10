@@ -173,6 +173,15 @@ export function prototypeStickyViews(
   }
 }
 
+export function readAuthoredOverlayBackdropConfig(
+  doc: DesignDocument,
+  node: DesignNode | undefined,
+): OverlayBackdropConfig | null {
+  const raw = node ? readSketchNodeBinding(doc, node, PROTOTYPE_OVERLAY_BACKDROP_KEY) : undefined
+  if (!raw) return null
+  return readOverlayBackdropConfig(doc, node)
+}
+
 export function readOverlayBackdropConfig(
   doc: DesignDocument,
   node: DesignNode | undefined,

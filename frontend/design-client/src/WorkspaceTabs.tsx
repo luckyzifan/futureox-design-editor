@@ -1,14 +1,30 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronsDownUp, ChevronsUpDown, File, CirclePlus, X } from 'lucide-react'
 import type { DesktopSession } from './desktop-session'
-import { useInterfacePreferences } from './interface-preference'
+import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import type { Editor } from './engine'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
+import { shortcutPlatform } from './shortcut-profiles'
 import { commitPendingEdits } from './pending-edits'
 import { DraftInput } from './DraftInput'
-import { blank } from './model'
+import { blankForLocale } from './model'
+import { ActionContextMenu } from './ActionContextMenu'
+import { desktopBridge } from './desktop'
 
 const sketchOrders = new WeakMap<DesktopSession, string[]>()
+const figmaOrders = new WeakMap<DesktopSession, string[]>()
+
+function revealWorkspaceLabel(platform: ReturnType<typeof shortcutPlatform>, en: boolean) {
+  if (platform === 'mac') return en ? 'Show workspace folder in Finder' : '在访达中显示工作区目录'
+  if (platform === 'windows') return en ? 'Show workspace folder in File Explorer' : '在文件资源管理器中显示工作区目录'
+  return en ? 'Show workspace folder in File Manager' : '在文件管理器中显示工作区目录'
+}
+
+function revealWorkspaceError(platform: ReturnType<typeof shortcutPlatform>, en: boolean) {
+  if (platform === 'mac') return en ? 'Could not show the workspace in Finder' : '无法在访达中显示工作副本'
+  if (platform === 'windows') return en ? 'Could not show the workspace in File Explorer' : '无法在文件资源管理器中显示工作副本'
+  return en ? 'Could not show the workspace in File Manager' : '无法在文件管理器中显示工作副本'
+}
 
 export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOpenNewTab, newDocumentTab, onActivateDocument }: {
   session: DesktopSession; activeId: string; sidebar?: boolean; editor?: Editor; onOpenNewTab?: () => void
@@ -20,37 +36,69 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
   const en = locale === 'en'
   const [busy, setBusy] = useState(false)
   const [expanded, setExpanded] = useState(true)
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null)
   const listId = useId()
-  async function open(work: () => Promise<boolean>) { if (busy) return; setBusy(true); try { await work() } finally { setBusy(false) } }
-  const newDocument = () => void open(() => session.replace(blank()))
+  async function open(work: () => Promise<boolean>) { if (busy) return; setBusy(true); try { return await work() } finally { setBusy(false) } }
+  const newDocument = () => void open(() => session.replace(blankForLocale(interfacePreference.getSnapshot().locale)))
   const activateDocument = (id: string) => {
-    if (id === activeId) { void session.requestWorkspaceTab(id); onActivateDocument?.(); return }
-    void open(async () => {
+    if (id === activeId) { void session.requestWorkspaceTab(id); onActivateDocument?.(); return Promise.resolve(true) }
+    return open(async () => {
       const switched = await session.requestWorkspaceTab(id)
       if (switched) onActivateDocument?.()
       return switched
     })
   }
   const [renaming, rename] = useState<string>()
-  useEffect(() => rename(undefined), [activeId])
-  const drag = useRef<string | null>(null)
-  // Reordering in the Sketch document list does not rearrange Figma's tab strip.
-  const [order, setOrder] = useState(() => sketchOrders.get(session) ?? [])
-  const rank = new Map(order.map((id, i) => [id, i]))
-  const shown = sidebar && order.length ? [...tabs].sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length)) : tabs
+  const pendingRename = useRef<string | null>(null)
   useEffect(() => {
-    if (!sidebar || !editor) return
+    if (pendingRename.current === activeId) {
+      pendingRename.current = null
+      if (editor && !editor.state.busy && !editor.interactionActive && commitPendingEdits(editor)) rename(activeId)
+      else rename(undefined)
+      return
+    }
+    rename(undefined)
+  }, [activeId, editor])
+  const drag = useRef<string | null>(null)
+  // Each layout keeps its own order. Reordering the Sketch document list does not rearrange Figma's tab strip.
+  const orders = sidebar ? sketchOrders : figmaOrders
+  const [order, setOrder] = useState(() => orders.get(session) ?? [])
+  const rank = new Map(order.map((id, i) => [id, i]))
+  const shown = order.length ? [...tabs].sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length)) : tabs
+  useEffect(() => {
+    if (!editor) return
     const switchDocument = (event: KeyboardEvent) => {
-      if (event.key !== 'Tab' || !event.ctrlKey || event.altKey || event.metaKey ||
-          event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
           shortcutTargetOwnsKeyboard(event.target) || busy || editor.state.busy || editor.interactionActive ||
           document.querySelector('.home-route-active')) return
       const available = shown.filter(tab => tab.id === activeId || tab.persisted)
-      const index = available.findIndex(tab => tab.id === activeId)
-      if (index < 0 || available.length < 2) return
+      if (event.key === 'Tab' && event.ctrlKey && !event.altKey && !event.metaKey) {
+        const index = available.findIndex(tab => tab.id === activeId)
+        if (index < 0 || available.length < 2) return
+        event.preventDefault()
+        const step = event.shiftKey ? -1 : 1
+        void activateDocument(available[(index + step + available.length) % available.length].id)
+        return
+      }
+      if (sidebar) return
+      const mac = shortcutPlatform() === 'mac'
+      if (mac ? (!event.metaKey || event.ctrlKey) : (!event.ctrlKey || event.metaKey)) return
+      if (event.shiftKey && !event.altKey &&
+          (event.code === 'BracketLeft' || event.code === 'BracketRight' || event.key === '{' || event.key === '}')) {
+        const index = available.findIndex(tab => tab.id === activeId)
+        if (index < 0 || available.length < 2) return
+        event.preventDefault()
+        const step = (event.code === 'BracketLeft' || event.key === '{') ? -1 : 1
+        void activateDocument(available[(index + step + available.length) % available.length].id)
+        return
+      }
+      if (event.shiftKey || event.altKey) return
+      const digit = /^Digit([1-9])$/.exec(event.code)
+      if (!digit) return
+      const index = Number(digit[1]) - 1
+      if (index >= available.length) return
       event.preventDefault()
-      const step = event.shiftKey ? -1 : 1
-      activateDocument(available[(index + step + available.length) % available.length].id)
+      void activateDocument(available[index].id)
     }
     window.addEventListener('keydown', switchDocument)
     return () => window.removeEventListener('keydown', switchDocument)
@@ -61,6 +109,47 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
   const closeChooserLabel = en ? 'Close new design tab' : '关闭新建设计标签'
   const docsLabel = en ? 'Documents' : '文档'
   const disclosureLabel = en ? (expanded ? 'Hide Document List' : 'Show Document List') : (expanded ? '隐藏文档列表' : '显示文档列表')
+  const menuTab = menu ? shown.find(tab => tab.id === menu.id) : undefined
+  function beginRename(id: string) {
+    setMenu(null)
+    if (!editor || busy || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+    if (id === activeId) { rename(id); return }
+    pendingRename.current = id
+    void activateDocument(id).then(ok => { if (!ok) pendingRename.current = null })
+  }
+  async function closeOtherTabs(id: string) {
+    setMenu(null)
+    if (busy) return
+    if (id !== activeId) {
+      const switched = await activateDocument(id)
+      if (!switched) return
+    }
+    const others = session.tabsSnapshot().filter(tab => tab.id !== id)
+    if (!others.length) return
+    setBusy(true)
+    try {
+      for (const tab of others) {
+        if (!await session.closeWorkspaceTab(tab.id)) break
+      }
+    } finally { setBusy(false) }
+  }
+  async function duplicateTab(id: string) {
+    setMenu(null)
+    if (!editor || busy || editor.state.busy || editor.interactionActive) return
+    if (id !== activeId) {
+      pendingRename.current = null
+      const switched = await activateDocument(id)
+      if (!switched) return
+    }
+    await open(() => session.duplicateDocument())
+  }
+  async function revealWorkspace() {
+    setMenu(null)
+    const reveal = desktopBridge()?.workspace?.reveal
+    if (!reveal) return
+    const result = await reveal()
+    if (result.status === 'error') editor?.notify(revealWorkspaceError(shortcutPlatform(), en))
+  }
   return <nav className={sidebar ? 'workspace-tabs sketch-document-list' : 'workspace-tabs'}
     data-workspace-tabs data-document-chooser-strip={newDocumentTab?.selected || undefined}
     aria-label={sidebar ? docsLabel : en ? 'Design document tabs' : '设计文档标签'}>
@@ -85,26 +174,32 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
       hidden={sidebar && !expanded}>
       {shown.map(tab => {
         const selected = tab.id === activeId && !newDocumentTab?.selected
-        const canRename = sidebar && selected && !!editor && !editor.state.busy && !busy
+        const canRename = selected && !!editor && !editor.state.busy && !editor.interactionActive && !busy
         return <div key={tab.id} className={selected ? 'workspace-tab active' : 'workspace-tab'}
-          draggable={sidebar && !renaming || undefined}
-          onDragStart={sidebar ? event => {
+          draggable={!renaming || undefined}
+          onContextMenu={event => {
+            event.preventDefault()
+            event.stopPropagation()
+            setMenu({ id: tab.id, x: event.clientX, y: event.clientY })
+          }}
+          onDragStart={event => {
             drag.current = tab.id
             event.dataTransfer.setData('application/x-futureox-document-tab', tab.id)
             event.dataTransfer.effectAllowed = 'move'
-          } : undefined}
-          onDragOver={sidebar ? event => { if (drag.current) event.preventDefault() } : undefined}
-          onDragEnd={sidebar ? () => { drag.current = null } : undefined}
-          onDrop={sidebar ? event => {
+          }}
+          onDragOver={event => { if (drag.current) event.preventDefault() }}
+          onDragEnd={() => { drag.current = null }}
+          onDrop={event => {
             const id = drag.current
             if (!id || id === tab.id || !shown.some(item => item.id === id)) return
             event.preventDefault(); drag.current = null
             const rect = event.currentTarget.getBoundingClientRect()
+            const after = sidebar ? event.clientY >= rect.top + rect.height / 2 : event.clientX >= rect.left + rect.width / 2
             const ids = shown.map(item => item.id).filter(item => item !== id)
-            ids.splice(ids.indexOf(tab.id) + Number(event.clientY >= rect.top + rect.height / 2), 0, id)
-            sketchOrders.set(session, ids)
+            ids.splice(ids.indexOf(tab.id) + Number(after), 0, id)
+            orders.set(session, ids)
             setOrder(ids)
-          } : undefined}>
+          }}>
           {editor && selected && renaming === tab.id
             ? <span className="sketch-document-rename"
                 onBlur={() => { if (commitPendingEdits(editor)) rename(undefined) }}
@@ -120,8 +215,8 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
               </span>
             : <button type="button" role="tab" aria-selected={selected} disabled={busy || (!tab.persisted && tab.id !== activeId)}
             tabIndex={sidebar && tab.id !== activeId ? -1 : undefined}
-            title={sidebar ? tab.name : undefined} onClick={() => activateDocument(tab.id)}
-            onDoubleClick={canRename ? () => { if (commitPendingEdits(editor!)) rename(tab.id) } : undefined}>
+            title={tab.name} onClick={() => void activateDocument(tab.id)}
+            onDoubleClick={canRename ? () => beginRename(tab.id) : undefined}>
             {sidebar && <File size={13} aria-hidden="true" />}<span>{tab.name}</span>
           </button>}
           <button type="button" className="workspace-tab-close" aria-label={en ? `Close ${tab.name}` : `关闭文档 ${tab.name}`}
@@ -137,5 +232,20 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
     </div>
     {!sidebar && <button type="button" className="workspace-tab-new" aria-label={tabLabel} title={tabLabel}
       disabled={busy} onClick={onOpenNewTab ?? newDocument}>＋</button>}
+    {menu && menuTab && <ActionContextMenu className="document-tab-menu" point={{ x: menu.x, y: menu.y }}
+      label={en ? 'Document tab' : '文档标签'} onClose={() => setMenu(null)}>
+      <button type="button" role="menuitem" data-menu-command="close-tab" disabled={busy}
+        onClick={() => { setMenu(null); void open(() => session.closeWorkspaceTab(menuTab.id)) }}>{en ? 'Close' : '关闭'}</button>
+      <button type="button" role="menuitem" data-menu-command="close-other-tabs" disabled={busy || shown.length < 2}
+        onClick={() => void closeOtherTabs(menuTab.id)}>{en ? 'Close other tabs' : '关闭其他标签'}</button>
+      <button type="button" role="menuitem" data-menu-command="rename-tab"
+        disabled={!editor || busy || editor.state.busy || editor.interactionActive}
+        onClick={() => beginRename(menuTab.id)}>{en ? 'Rename' : '重命名'}</button>
+      <button type="button" role="menuitem" data-menu-command="duplicate-document"
+        disabled={!editor || busy || editor.state.busy || editor.interactionActive}
+        onClick={() => void duplicateTab(menuTab.id)}>{en ? 'Duplicate document' : '复制文档'}</button>
+      <button type="button" role="menuitem" data-menu-command="reveal-workspace" disabled={!desktopBridge()?.workspace?.reveal}
+        onClick={() => void revealWorkspace()}>{revealWorkspaceLabel(shortcutPlatform(), en)}</button>
+    </ActionContextMenu>}
   </nav>
 }

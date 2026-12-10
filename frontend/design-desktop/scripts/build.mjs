@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { buildInputs, buildOutput, buildProfile } from './build-inputs.mjs'
+import { buildInputs, buildOutput, buildProfile, buildTarget, cargoArtifactDirectory, targetDetails } from './build-inputs.mjs'
 import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar } from './install-sidecar.mjs'
 import { stageRendererBuild } from './renderer-staging.mjs'
-import { runBuildCommand } from './lib/run-command.mjs'
+import { runBuildCommand, runBuildCommandAsync } from './lib/run-command.mjs'
 import { mkdir, writeFile, copyFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
@@ -12,9 +12,14 @@ const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const core = path.resolve(desktop, '../..')
 const design = path.join(core, 'design-studio')
 const output = await buildOutput(desktop, process.argv.slice(2))
-const bundledFfmpeg = await installBundledFfmpeg({ desktop, output })
+// An explicit cross target (`--target <triple>` or CARGO_BUILD_TARGET) redirects
+// cargo's artifacts to target/<triple>/<profile>/. Without one the build stays on
+// the host target and every path and artifact is unchanged.
+const triple = buildTarget(process.argv.slice(2))
+const targetHost = targetDetails(triple)
+const bundledFfmpeg = await installBundledFfmpeg({ desktop, output, platform: targetHost.platform, arch: targetHost.arch })
 if (bundledFfmpeg.installed) console.log(`Bundled FFmpeg (${bundledFfmpeg.triple}) -> ${bundledFfmpeg.dest}`)
-else console.warn(`FFmpeg is not vendored for ${bundledFfmpeg.triple}; motion video encode stays unavailable (win32-x64: run scripts/ffmpeg-fetch.mjs --download)`)
+else console.warn(`FFmpeg is not vendored for ${bundledFfmpeg.triple}; motion video export stays unavailable (only win32-x64 vendors a binary: run scripts/ffmpeg-fetch.mjs --download on a win32/x64 host)`)
 const profile = buildProfile(process.argv.slice(2))
 // Explicit native-only candidate. WASM/editor semantics keep their normal
 // build; the source wire format remains behind its runtime publication switch.
@@ -30,58 +35,87 @@ function run(command, args, cwd) {
   runBuildCommand(command, args, cwd)
 }
 // Build the existing React client and its real Rust/WASM kernel, not a second renderer.
-run(bun, ['run', 'build:kernel'], path.join(core, 'frontend/design-client'))
-run(bun, ['run', 'typecheck'], path.join(core, 'frontend/design-client'))
-await stageRendererBuild(output, (stagedRenderer) => {
-  run(
-    bun,
-    [
-      'run',
-      'vite',
-      'build',
-      '--base',
-      './',
-      '--outDir',
-      stagedRenderer,
-      '--emptyOutDir',
-    ],
-    path.join(core, 'frontend/design-client'),
-  )
-})
+// Forward `--fast` (`desktop-dev`) and `--debug` (`dev`) to build-web.py so dev
+// iterations avoid full Thin LTO / single-CGU release WASM compilation.
+const wasmProfile = profile === 'debug' ? 'dev' : profile
+const kernelBuildArgs = wasmProfile === 'release'
+  ? ['run', 'build:kernel']
+  : ['run', 'build:kernel', '--', '--profile', wasmProfile]
+run(bun, kernelBuildArgs, path.join(core, 'frontend/design-client'))
 // 'debug' needs no flag (cargo dev profile); 'desktop-dev' and 'release' are
-// selected explicitly. Artifacts land in target/<profile>/ for all three.
+// selected explicitly. Artifacts land in target/<profile>/ for all three, or
+// target/<triple>/<profile>/ for an explicit cross target.
 const cargoProfileFlags =
   profile === 'release'
     ? ['--release']
     : profile === 'desktop-dev'
       ? ['--profile', 'desktop-dev']
       : []
-run(
-  'cargo',
-  [
-    'build',
-    '--locked',
-    '--manifest-path',
-    path.join(design, 'Cargo.toml'),
-    '-p',
-    'futureox-design-desktop-backend',
-    '-p',
-    'futureox-design-gpu',
-    '-p',
-    'futureox-design-kernel',
-    '-p',
-    'futureox-design-agent',
-    ...cargoProfileFlags,
-    ...(nativeFeatures.length ? ['--features', nativeFeatures.join(',')] : []),
-  ],
-  design,
-)
-const target = process.env.CARGO_TARGET_DIR
+const nativeCargoEnv = (() => {
+  if (profile !== 'release') return process.env
+  const env = { ...process.env }
+  if (env.CARGO_ENCODED_RUSTFLAGS) {
+    env.CARGO_ENCODED_RUSTFLAGS = `${env.CARGO_ENCODED_RUSTFLAGS}\x1f-C\x1fstrip=symbols`
+  } else {
+    env.RUSTFLAGS = [env.RUSTFLAGS, '-C', 'strip=symbols'].filter(Boolean).join(' ')
+  }
+  return env
+})()
+// Run frontend typecheck + Vite bundle in parallel with native Cargo builds.
+await Promise.all([
+  (async () => {
+    await runBuildCommandAsync(bun, ['run', 'typecheck'], path.join(core, 'frontend/design-client'))
+    await stageRendererBuild(output, async (stagedRenderer) => {
+      await runBuildCommandAsync(
+        bun,
+        [
+          'run',
+          'vite',
+          'build',
+          '--base',
+          './',
+          '--outDir',
+          stagedRenderer,
+          '--emptyOutDir',
+        ],
+        path.join(core, 'frontend/design-client'),
+      )
+    })
+  })(),
+  runBuildCommandAsync(
+    'cargo',
+    [
+      'build',
+      '--locked',
+      '--manifest-path',
+      path.join(design, 'Cargo.toml'),
+      '-p',
+      'futureox-design-desktop-backend',
+      '-p',
+      'futureox-design-gpu',
+      '-p',
+      'futureox-design-kernel',
+      '-p',
+      'futureox-design-agent',
+      ...cargoProfileFlags,
+      ...(triple ? ['--target', triple] : []),
+      ...(nativeFeatures.length ? ['--features', nativeFeatures.join(',')] : []),
+    ],
+    design,
+    { env: nativeCargoEnv },
+  ),
+])
+const targetRoot = process.env.CARGO_TARGET_DIR
   ? path.resolve(design, process.env.CARGO_TARGET_DIR)
   : path.join(design, 'target')
-const binary = `futureox-design-desktop-backend${process.platform === 'win32' ? '.exe' : ''}`
+const nativeDir = cargoArtifactDirectory(targetRoot, triple, profile)
+const executable = targetHost.windows ? '.exe' : ''
+// A cross target builds another architecture; every PE image we stage must carry
+// that architecture, and the manifest records it rather than the host's.
+const expectedArch = targetHost.windows ? targetHost.arch : null
+const binary = `futureox-design-desktop-backend${executable}`
 await mkdir(path.join(output, 'sidecar'), { recursive: true })
-await installSidecar(path.join(target, profile, binary), path.join(output, 'sidecar', binary))
+await installSidecar(path.join(nativeDir, binary), path.join(output, 'sidecar', binary), { expectedArch })
 // Native render loop (item ④): the design-render serve-mode binary and the
 // CJK text font land where the main process resolves them (dist in dev,
 // process.resourcesPath when packaged — see src/native-render.mjs).
@@ -89,17 +123,17 @@ await installSidecar(path.join(target, profile, binary), path.join(output, 'side
 // avoiding a second kernel build with a different union of dependency features.
 // --debug is explicit. The agent is installed beside design-render so the host
 // loads dist/bin (or resources/bin when packaged), not a debug cargo path.
-const renderBinary = `design-render${process.platform === 'win32' ? '.exe' : ''}`
+const renderBinary = `design-render${executable}`
 await mkdir(path.join(output, 'bin'), { recursive: true })
-await installSidecar(path.join(target, profile, renderBinary), path.join(output, 'bin', renderBinary))
-const prepareBinary = `design-prepare${process.platform === 'win32' ? '.exe' : ''}`
-await installSidecar(path.join(target, profile, prepareBinary), path.join(output, 'bin', prepareBinary))
-if (process.platform === 'darwin') {
+await installSidecar(path.join(nativeDir, renderBinary), path.join(output, 'bin', renderBinary), { expectedArch })
+const prepareBinary = `design-prepare${executable}`
+await installSidecar(path.join(nativeDir, prepareBinary), path.join(output, 'bin', prepareBinary), { expectedArch })
+if (targetHost.platform === 'darwin') {
   run('xcrun', ['swiftc', '-O', path.join(design, 'crates/design-kernel/native/sketch_font_outline.swift'),
     '-o', path.join(output, 'bin/futureox-sketch-font-outlines')], design)
 }
-const agentBinary = `futureox-design-agent${process.platform === 'win32' ? '.exe' : ''}`
-await installSidecar(path.join(target, profile, agentBinary), path.join(output, 'bin', agentBinary))
+const agentBinary = `futureox-design-agent${executable}`
+await installSidecar(path.join(nativeDir, agentBinary), path.join(output, 'bin', agentBinary), { expectedArch })
 const font = path.join(core, 'frontend/design-client/public/fonts/NotoSansSC.ttf')
 await mkdir(path.join(output, 'fonts'), { recursive: true })
 await copyFile(font, path.join(output, 'fonts', 'NotoSansSC.ttf'))
@@ -107,7 +141,8 @@ for (const notice of ['OFL.txt', 'source.json']) {
   await copyFile(path.join(path.dirname(font), notice), path.join(output, 'fonts', notice))
 }
 console.log(
-  `Built ${process.platform}/${process.arch} desktop renderer, Rust sidecar, and design agent in ${output}`,
+  `Built ${targetHost.platform}/${targetHost.arch} desktop renderer, Rust sidecar, and design agent in ${output}` +
+    `${triple ? ` (target ${triple})` : ''}`,
 )
 
 assert.deepEqual(
@@ -121,8 +156,11 @@ await writeFile(
     {
       format: 1,
       builtAt: new Date().toISOString(),
-      platform: process.platform,
-      arch: process.arch,
+      // The platform and architecture of the staged binaries, which differ from
+      // the host for a cross target; packaging then refuses an unverified tree.
+      platform: targetHost.platform,
+      arch: targetHost.arch,
+      target: triple,
       profile,
       nativeFeatures,
       sources: inputs,

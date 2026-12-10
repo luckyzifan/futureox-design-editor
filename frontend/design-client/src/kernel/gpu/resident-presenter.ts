@@ -20,6 +20,14 @@ import { cameraPreviewCoverage, cameraPreviewShader, type CameraPreview } from '
 import { retainedPreviewUnderlay } from '../zoom-underlay'
 import { paintDamageIntersects, paintDamageRects, viewportDamage, type PaintDamage, type PaintRect } from '../paint-damage'
 import { dirtyPresentRegions, ordinaryZoom, scissorIntersection, type PresentFragment } from './dirty-tile-present'
+import { bridgeDisplayCapability, type HostDisplayColorSpace } from '../host-display-policy'
+import {
+  displayPresentationPlan,
+  displayPresentationModeCode,
+  displaySurfaceColorSpace,
+  displaySurfaceOutcome,
+  displaySurfaceSpaceCode,
+} from '../display-presentation-plan'
 
 const QUEUED_FRAME_WAIT_MS = 150
 /** Dynamic-offset slots for the transient motion-preview affine uniforms. The
@@ -308,6 +316,14 @@ export class ResidentPresenter {
   private imports = 0
   private bytes = 0
   private disposed = false
+  /** Pinned at first construction, never re-derived per frame: this presenter
+   * only ever presents the SDR byte surface, so its transport is SDR8 and its
+   * compositor shaders emit sRGB-encoded primaries. */
+  private readonly presentation = displayPresentationPlan(bridgeDisplayCapability(), false)
+  private readonly surfaceSpace = displaySurfaceColorSpace('srgb-encoded', this.presentation)
+  /** 1 when the browser refused the requested canvas tag and the surface was
+   * re-configured with sRGB. Diagnostic scalar only; never document content. */
+  private surfaceFallback = 0
   private overlay?: CanvasOverlayRenderer
   private alphaTrace?: PresenterAlphaTrace
   private readonly traceAlpha = import.meta.env.VITE_DESIGN_PRESENT_ALPHA_TRACE === '1'
@@ -316,7 +332,33 @@ export class ResidentPresenter {
     const payload = this.payloadStats
     return { ...deviceDiagnosticFields(this), deviceCounterMask: 15, devicePendingCaptures: payload.pendingCaptures,
       devicePendingCapturePayloadBytes: payload.captureReservedBytes, devicePendingReadbacks: payload.pendingReadbacks,
-      deviceLogicalPayloadBytes: this.residentBytes, deviceRetiringPayloadBytes: payload.retiringBytes }
+      deviceLogicalPayloadBytes: this.residentBytes, deviceRetiringPayloadBytes: payload.retiringBytes,
+      displayPresentationMode: displayPresentationModeCode[this.presentation.mode],
+      displayPresentationBits: this.presentation.bits,
+      displaySurfaceSpace: displaySurfaceSpaceCode[this.surfaceSpace], displaySurfaceFallback: this.surfaceFallback }
+  }
+  /** Configure the display canvas with the frozen surface tag. `configure()`
+   * returning does not prove the tag was honored, so a rejection — or a
+   * retained tag other than the request — fails closed to sRGB with a
+   * structured reason instead of presenting the wrong primaries. */
+  private configureDisplaySurface() {
+    const request = (colorSpace: HostDisplayColorSpace) => {
+      this.context.configure({
+        device: this.device,
+        format: this.format,
+        alphaMode: 'premultiplied',
+        colorSpace,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST,
+      })
+      return typeof this.context.getConfiguration === 'function'
+        ? this.context.getConfiguration()?.colorSpace
+        : undefined
+    }
+    let retained: unknown, rejected = false
+    try { retained = request(this.surfaceSpace) } catch { rejected = true }
+    const outcome = displaySurfaceOutcome({ requested: this.surfaceSpace, retained, rejected })
+    if (outcome.fallback) request(outcome.space)
+    this.surfaceFallback = outcome.fallback ? 1 : 0
   }
   attachCanvas(canvas: OffscreenCanvas, atomic = false) {
     if (this.canvas === canvas && this.atomic === atomic) return
@@ -325,13 +367,7 @@ export class ResidentPresenter {
     this.canvas = canvas
     this.context = canvas.getContext('webgpu')!
     if (!this.context) throw Error('WebGPU display canvas unavailable')
-    this.context.configure({
-      device: this.device,
-      format: this.format,
-      alphaMode: 'premultiplied',
-      colorSpace: 'srgb',
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST,
-    })
+    this.configureDisplaySurface()
     // Reattachment may happen while latest is still incomplete. The accepted
     // backing survives independently of its tile handles, so restore it without
     // acknowledging the pending camera or trying to resurrect retired tiles.
@@ -370,8 +406,7 @@ export class ResidentPresenter {
     })
     this.context = canvas.getContext('webgpu')!
     if (!this.context) throw Error('WebGPU display canvas unavailable')
-    this.context.configure({ device, format, alphaMode: 'premultiplied', colorSpace: 'srgb',
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST })
+    this.configureDisplaySurface()
     const makeLayout = (array=false) => device.createBindGroupLayout({
       entries: [
         {
@@ -1742,7 +1777,8 @@ export class ResidentPresenter {
       frame.overlayPose ? translateOverlay(base, new Map(Object.entries(frame.overlayPose))) : base
     // Guide coordinates already describe this sampled pose and its stationary
     // targets. Never affine-transform them with the selected object again.
-    this.overlay.draw(encoder, output, { ...overlay, guides }, frame.view, frame.width, frame.height, frame.dpr)
+    this.overlay.draw(encoder, output, { ...overlay, guides }, frame.view,
+      output.width / frame.dpr, output.height / frame.dpr, frame.dpr)
   }
   get residentBytes() {
     return (
@@ -1754,6 +1790,15 @@ export class ResidentPresenter {
     )
   }
   lost(message: string) {
+    // Release presented bitmap/navigation surfaces and unconfigure the swapchain
+    // immediately so Chromium never leaves a frozen stale frame on screen after TDR.
+    this.clearBitmapPresentation()
+    if (this.navigationBacking) {
+      this.payload.retire(this.navigationBacking)
+      this.navigationBacking = undefined
+    }
+    if (this.navigationTransfer) this.releaseNavigationTransfer(this.navigationTransfer.token)
+    try { this.context.unconfigure() } catch {}
     this.payload.close('lost')
     this.report({ ...this.diagnosticFields(), error: `GPU display device lost: ${message}` })
   }

@@ -80,6 +80,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'scanCatalogDirectory',
       'openCatalogFile',
       'openDocument',
+      'openFileDialog',
       'openPickedFile',
       'onSketchDownload',
       'inspectSketch',
@@ -179,6 +180,7 @@ test('preload request methods map only to the fixed desktop IPC allowlist', asyn
     ['scanCatalogDirectory', 'catalog-scan', { directoryHandle: 'opaque' }],
     ['openCatalogFile', 'catalog-open', { directoryHandle: 'opaque', fileId: 'file' }],
     ['openDocument', 'open', undefined],
+    ['openFileDialog', 'open-file-dialog', undefined],
     ['inspectSketch', 'sketch-inspect', undefined],
     ['openPendingDocument', 'open-pending', undefined],
     ['acceptDocument', 'document-accept', { handle: '10000000-0000-0000-0000-000000000001' }],
@@ -208,7 +210,7 @@ test('command subscription strips IPC event, rejects invalid payloads and remove
   const observed = []
   const event = { sender: { dangerous: 'never expose' } }
   const unsubscribe = api.onCommand((...args) => observed.push(args))
-  const commands = ['plugins', 'copy-properties','paste-properties','select-matching','select-inverse','new', 'new-page', 'open', 'openPending', 'save', 'saveAs', 'recover', 'zoomIn', 'zoomOut', 'zoom100', 'undo', 'redo', 'cut', 'copy', 'paste', 'copy-as-png', 'copy-as-svg', 'paste-to-replace', 'paste-over-selection', 'paste-in-place', 'select-all', 'duplicate', 'group', 'ungroup', 'delete', 'zoom-fit', 'zoom-selection', 'center-selection',
+  const commands = ['plugins', 'copy-properties','paste-properties','select-matching','select-inverse','new', 'new-page', 'open', 'openPending', 'save', 'saveAs', 'export-all-assets', 'export-png', 'recover', 'zoomIn', 'zoomOut', 'zoom100', 'undo', 'redo', 'cut', 'copy', 'paste', 'copy-as-png', 'copy-as-svg', 'paste-to-replace', 'paste-over-selection', 'paste-in-place', 'select-all', 'duplicate', 'group', 'ungroup', 'delete', 'zoom-fit', 'zoom-selection', 'center-selection',
     'align-left', 'align-horizontal-center', 'align-right', 'align-top', 'align-vertical-center', 'align-bottom', 'distribute-horizontal', 'distribute-vertical']
   for (const command of commands) {
     events.emit('design-desktop:command', event, command)
@@ -290,6 +292,59 @@ test('render policy is captured from trusted preload argv and deeply frozen', ()
   assert.equal(load(['?cpuOnly=true']).api.renderPolicy.cpuOnly, false)
 })
 
+test('HDR display is an off-by-default host launch bit pinned into the render policy', () => {
+  assert.equal(load().api.renderPolicy.hdrDisplay, false)
+  assert.equal(load(['?hdrDisplay=true']).api.renderPolicy.hdrDisplay, false)
+  const argv = ['--desktop-hdr-display']
+  const { api } = load(argv)
+  assert.equal(api.renderPolicy.hdrDisplay, true)
+  assert.equal(Object.isFrozen(api.renderPolicy), true)
+  argv.length = 0
+  assert.equal(api.renderPolicy.hdrDisplay, true)
+  assert.throws(() => { api.renderPolicy.hdrDisplay = false }, TypeError)
+  // Value forms and duplicates fail closed before a bridge exists.
+  for (const invalid of [['--desktop-hdr-display=1'], ['--desktop-hdr-display=false'],
+    ['--desktop-hdr-display', '--desktop-hdr-display']])
+    assert.throws(() => load(invalid), /--desktop-hdr-display/, invalid.join(' '))
+})
+
+test('display dither is an off-by-default host launch bit absent from a default policy', () => {
+  assert.equal(Object.hasOwn(load().api.renderPolicy, 'displayDither'), false)
+  assert.equal(Object.hasOwn(load(['?displayDither=true']).api.renderPolicy, 'displayDither'), false)
+  const argv = ['--desktop-display-dither']
+  const { api } = load(argv)
+  assert.equal(api.renderPolicy.displayDither, true)
+  assert.equal(Object.isFrozen(api.renderPolicy), true)
+  argv.length = 0
+  assert.equal(api.renderPolicy.displayDither, true)
+  assert.throws(() => { api.renderPolicy.displayDither = false }, TypeError)
+  // Value forms and duplicates fail closed before a bridge exists.
+  for (const invalid of [['--desktop-display-dither=1'], ['--desktop-display-dither=false'],
+    ['--desktop-display-dither', '--desktop-display-dither']])
+    assert.throws(() => load(invalid), /--desktop-display-dither/, invalid.join(' '))
+})
+
+test('host display capability is forwarded as an advisory immutable snapshot', () => {
+  const { api } = load([
+    '--desktop-display-color-space=display-p3',
+    '--desktop-display-depth-per-component=10',
+    '--desktop-display-color-depth=30',
+  ])
+  assert.deepEqual({ ...api.renderPolicy.display }, { colorSpace: 'display-p3', depthPerComponent: 10, colorDepth: 30 })
+  assert.equal(Object.isFrozen(api.renderPolicy.display), true)
+  assert.throws(() => { api.renderPolicy.display.colorSpace = 'srgb' }, TypeError)
+  // Unknown or malformed entries are dropped so the renderer keeps CSS behavior.
+  assert.equal(Object.hasOwn(load().api.renderPolicy, 'display'), false)
+  assert.equal(Object.hasOwn(load(['--desktop-display-color-space=rec2020']).api.renderPolicy, 'display'), false)
+  assert.deepEqual(
+    load(['--desktop-display-color-space=srgb', '--desktop-display-color-space=display-p3']).api.renderPolicy.display,
+    undefined,
+  )
+  assert.equal(Object.hasOwn(load(['--desktop-display-depth-per-component=0']).api.renderPolicy, 'display'), false)
+  assert.equal(Object.hasOwn(load(['--desktop-display-depth-per-component=10.5']).api.renderPolicy, 'display'), false)
+  assert.equal(Object.hasOwn(load(['--desktop-display-color-depth=65']).api.renderPolicy, 'display'), false)
+})
+
 test('GPU cold-start budget is an optional immutable launch argument, outside the execution policy', () => {
   assert.equal(Object.hasOwn(load().api, 'gpuColdStartFallbackMs'), false)
   assert.equal(Object.hasOwn(load(['--core-cpu-only']).api, 'gpuColdStartFallbackMs'), false)
@@ -314,7 +369,7 @@ test('malformed or duplicate GPU cold-start arguments reject before exposing a b
 })
 
 test('GPU working budget is an optional immutable launch argument, separate from CPU policy', () => {
-  assert.deepEqual(Object.keys(load().api.renderPolicy), ['cpuOnly'])
+  assert.deepEqual(Object.keys(load().api.renderPolicy), ['cpuOnly', 'hdrDisplay'])
   assert.equal(Object.hasOwn(load().api.renderPolicy, 'gpuWorkingBudgetMiB'), false)
   for (const value of [256, 1024, 4096]) {
     const argv = [`--core-gpu-working-budget-mib=${value}`]
@@ -350,6 +405,8 @@ test('workspace, font and clipboard APIs are frozen fixed-method bridges', async
   await api.clipboard.write({ text: 'hello' }); assert.deepEqual(calls.at(-1), ['design-desktop:clipboard-write', {text:'hello'}])
   await api.fonts.list(); assert.deepEqual(calls.at(-1), ['design-desktop:fonts-list', undefined])
   await api.fonts.read({id:'font'}); assert.deepEqual(calls.at(-1), ['design-desktop:fonts-read', {id:'font'}])
+  await api.workspace.reveal('/tmp/secret')
+  assert.deepEqual(calls.at(-1), ['design-desktop:workspace-reveal', undefined])
   await api.performTextCommand('copy'); assert.deepEqual(calls.at(-1), ['design-desktop:text-command', 'copy'])
 })
 

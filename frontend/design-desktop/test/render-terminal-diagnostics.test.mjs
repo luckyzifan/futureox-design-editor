@@ -152,8 +152,9 @@ test('capture and physical preparation detail remains numeric and excludes autho
   assert.equal(fields.documentEnvelope,1);assert.equal(fields.retainInteractionGraph,true)
   assert.equal(fields.interactionNative,true);assert.equal(fields.interactionOwner,2);assert.equal(fields.interactionGeneration,3)
   const row=sanitizeRecord({v:1,session:1,seq:1,at:1,source:'worker',event:'preparation',requestId:9,
-    preparationId:10,methodCode:3,activePreparationId:10,phase:4,durationMs:20,documentFork:true,document:'secret'})
-  assert.equal(row.methodCode,3);assert.equal(row.documentFork,1);assert(!('document'in row))
+    preparationId:10,methodCode:3,activePreparationId:10,overlappedPreparations:2,phase:4,durationMs:20,documentFork:true,document:'secret'})
+  assert.equal(row.methodCode,3);assert.equal(row.documentFork,1);assert.equal(row.overlappedPreparations,2)
+  assert(!('document'in row))
   assert.equal(sanitizeRecord({...row,event:'load-stage',phase:2}).phase,2)
 })
 
@@ -164,7 +165,7 @@ test('DETAIL resource context is bounded numeric metadata, never resource conten
   assert.deepEqual(sanitizeFields({sourceCodeUnits:32*1024*1024+1,embeddedFontCount:1.5,embeddedFontCodeUnits:true}),{})
   assert.deepEqual(snapshotResourceFields(123,Object.fromEntries(Array.from({length:33},(_,i)=>[i,{data:''}]))),{sourceCodeUnits:123})
   assert.deepEqual(snapshotResourceFields(123,{a:{data:null}}),{sourceCodeUnits:123})
-  const worker=readFileSync(new URL('../../design-client/src/kernel/render-worker.ts',import.meta.url),'utf8')
+  const worker=readFileSync(new URL('../../design-client/src/kernel/render-worker.ts',import.meta.url),'utf8').replaceAll('\r\n','\n')
   assert(worker.includes('terminalDiagnostics.detail\n          ? snapshotResourceFields(derivedSource ? 0 : request.document.length, laneState.interactionDocument.fonts) : {}'))
 })
 
