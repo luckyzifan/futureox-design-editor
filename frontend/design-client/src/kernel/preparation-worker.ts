@@ -1,5 +1,5 @@
 import { pinDocumentCapacity } from '../document-capacity'
-import { initializeKernelModule } from './module'
+import { initializeKernelModule, isCompiledWasmModule } from './module'
 import { VectorEngine } from '../generated/design-kernel/design_kernel'
 import { renderCpuFrame } from './cpu-frame'
 import type { PreparationMethod } from './preparation-channel'
@@ -37,7 +37,7 @@ let attached = false
 self.onmessage = event => {
   if (attached || !(event.data.port instanceof MessagePort)) return
   if (event.data.memoryBytes !== undefined) pinDocumentCapacity(event.data.memoryBytes, 'trusted-worker-bootstrap')
-  if (event.data.wasmModule instanceof WebAssembly.Module) sharedWasmModule = event.data.wasmModule
+  if (isCompiledWasmModule(event.data.wasmModule)) sharedWasmModule = event.data.wasmModule as WebAssembly.Module
   attached = true
   const port = event.data.port as MessagePort
   let queue = Promise.resolve()

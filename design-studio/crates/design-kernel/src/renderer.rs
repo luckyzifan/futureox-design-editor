@@ -8463,7 +8463,7 @@ impl Painter<'_> {
                 });
             }
             if self.compatible {
-                target.quantize_rgba8();
+                target.quantize_rgba8_after_composite(shadow.rect);
             }
         }
         if n.passes_backdrop() {
@@ -8516,7 +8516,9 @@ impl Painter<'_> {
             });
         }
         if self.compatible {
-            target.quantize_rgba8();
+            // Each composite above wrote exactly target ∩ layer; the rest of
+            // the target is already byte-rounded (see Surface).
+            target.quantize_rgba8_after_composite(layer.rect);
         }
 
         Ok(())

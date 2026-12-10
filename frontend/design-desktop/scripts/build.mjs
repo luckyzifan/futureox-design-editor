@@ -51,6 +51,16 @@ const cargoProfileFlags =
     : profile === 'desktop-dev'
       ? ['--profile', 'desktop-dev']
       : []
+const nativeCargoEnv = (() => {
+  if (profile !== 'release') return process.env
+  const env = { ...process.env }
+  if (env.CARGO_ENCODED_RUSTFLAGS) {
+    env.CARGO_ENCODED_RUSTFLAGS = `${env.CARGO_ENCODED_RUSTFLAGS}\x1f-C\x1fstrip=symbols`
+  } else {
+    env.RUSTFLAGS = [env.RUSTFLAGS, '-C', 'strip=symbols'].filter(Boolean).join(' ')
+  }
+  return env
+})()
 // Run frontend typecheck + Vite bundle in parallel with native Cargo builds.
 // Dev/fast profiles disable Vite sourcemaps for faster rebuilds while release
 // builds retain sourcemaps for bundle attribution and diagnostics.
@@ -106,6 +116,7 @@ await Promise.all([
       ...(nativeFeatures.length ? ['--features', nativeFeatures.join(',')] : []),
     ],
     design,
+    { env: nativeCargoEnv },
   ),
 ])
 const targetRoot = process.env.CARGO_TARGET_DIR

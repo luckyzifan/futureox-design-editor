@@ -31,6 +31,7 @@ export type LeaveDecision = 'save' | 'discard' | 'cancel'
 export type LeaveReason = 'open' | 'new' | 'recover' | 'close'
 export type DesktopStatus = {
   dirty: boolean
+  pristineBlank: boolean
   busy: boolean
   transitioning: boolean
   /** The displayed document has been adopted; the file operation still owns its initial write. */
@@ -592,7 +593,7 @@ export class DesktopSession {
       this.recoveryWaitingForInput = false
       await this.updateRecovery()
     },
-    error => this.editor.notify(`自动保存失败，当前修改已保留：${String(error)}`),
+    error => this.editor.notify(`自动保存失败，当前修改已保留：${error instanceof Error ? error.message : String(error)}`),
   )
   private recoveryQueue: Promise<void> = Promise.resolve()
   private recoveryError?: string
@@ -738,9 +739,15 @@ export class DesktopSession {
       this.publish()
     }
   }
+  private get isPristineBlank() {
+    return this.pristineBlankGeneration === this.generation && !hasPendingEdits(this.editor) &&
+      !(!!this.editor.interactionActive && (this.editor.authoredDocument ?? this.editor.state.doc) !== this.currentDocument)
+  }
+
   get status(): DesktopStatus {
     return {
       dirty: this.dirty,
+      pristineBlank: this.isPristineBlank,
       busy: this.operation !== 'idle',
       transitioning: this.operation !== 'idle' && this.operation !== 'save',
       persistingAdoptedDocument: this.postAdoptPersisting,
@@ -772,11 +779,22 @@ export class DesktopSession {
 
   async start(onPendingOpened?: () => void, { deferLatest = false } = {}) {
     this.publish()
+    let openedInitialDocument = false
     const result = await this.run('recover', async () => {
-      if(this.bridge.live){
-        const initial=await this.bridge.live.initial()
-        if(initial.status!=='ok')return initial.status==='cancelled'?true:this.failed(initial)
-        if(initial.documentId&&this.bridge.workspace){const result=await this.bridge.workspace.open({id:initial.documentId});if(result.status!=='ok')return result.status==='cancelled'?false:this.failed(result);const document=await this.parse(result.documentJson);return this.generation===0&&!this.disposed?this.adoptWorkspace(document,result):true}
+      if (this.bridge.live) {
+        const initial = await this.bridge.live.initial()
+        if (initial.status !== 'ok') return initial.status === 'cancelled' ? true : this.failed(initial)
+        if (initial.documentId && this.bridge.workspace) {
+          const opened = await this.bridge.workspace.open({ id: initial.documentId })
+          if (opened.status !== 'ok') return opened.status === 'cancelled' ? false : this.failed(opened)
+          const document = await this.parse(opened.documentJson)
+          if (this.generation === 0 && !this.disposed) {
+            const adopted = this.adoptWorkspace(document, opened)
+            if (adopted) openedInitialDocument = true
+            return adopted
+          }
+          return true
+        }
       }
       const recovery = await this.bridge.readRecovery()
       if (recovery.status === 'cancelled') {
@@ -803,6 +821,7 @@ export class DesktopSession {
       return true
     })
     this.started = true
+    if (openedInitialDocument) onPendingOpened?.()
     if (this.bridge.openPendingDocument && await this.openPending()) onPendingOpened?.()
     if (this.editor.state.version !== 0 && this.dirty) await this.updateRecovery()
     return result
@@ -1831,7 +1850,7 @@ export class DesktopSession {
       }
     })).catch((error: unknown) => {
       this.workspaceBusyRetries = 0
-      this.editor.notify(`自动保存失败，当前修改已保留：${String(error)}`)
+      this.editor.notify(`自动保存失败，当前修改已保留：${error instanceof Error ? error.message : String(error)}`)
     }).finally(() => {
       // A known-busy retry may meet a draft/gesture/busy gate without writing.
       // Keep its bounded retry alive; cancel-only gestures need not emit a new
