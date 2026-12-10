@@ -693,6 +693,20 @@ export class Editor {
       .some(key => next[key] !== this.panelState![key])) this.panelState = next
     return this.panelState
   }
+  private canvasState: Omit<EditorState, 'view'> | undefined
+  /** View-free snapshot for the canvas shell. Unlike panelSnapshot nothing is
+   * held back during a canvas transaction: overlays must see drag previews, so
+   * every committed change republishes and only camera-only writes keep the
+   * previous identity. Camera readout goes through subscribeCamera, not here. */
+  canvasSnapshot = () => {
+    const { view: _view, ...next } = this.state
+    if (!this.canvasState || (Object.keys(next) as (keyof typeof next)[])
+      .some(key => next[key] !== this.canvasState![key])) this.canvasState = next
+    return this.canvasState
+  }
+  /** Committed camera for canvas children that follow every view write. The
+   * identity changes with each camera commit, pan or zoom alike. */
+  viewSnapshot = () => this.state.view
   private pencilColorTuned = false
   private applyingPencilLayout = false
   set(patch: Partial<EditorState>) {
