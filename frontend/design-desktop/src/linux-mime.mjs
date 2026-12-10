@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { writeFileAtomic } from './atomic-replace.mjs'
 
 export const FUTUREOX_FD_MIME_TYPE = 'application/vnd.futureox.design'
 export const FUTUREOX_FD_MIME_FILENAME = 'futureox-design.xml'
@@ -59,14 +60,7 @@ export async function ensureLinuxFdMimeRegistered({
   }
   await mkdir(packagesDir, { recursive: true })
   if (existing !== xml) {
-    const tempPath = `${targetPath}.${process.pid}.tmp`
-    await writeFile(tempPath, xml, 'utf8')
-    try {
-      await rename(tempPath, targetPath)
-    } catch (error) {
-      await rm(tempPath, { force: true }).catch(() => {})
-      throw error
-    }
+    await writeFileAtomic(targetPath, xml)
   }
   const updatedDatabase = Boolean(await runUpdateMimeDatabase(mimeDir))
   return { registered: true, updatedDatabase, targetPath }
