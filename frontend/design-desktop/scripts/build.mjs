@@ -3,7 +3,7 @@ import { buildInputs, buildOutput, buildProfile, buildTarget, cargoArtifactDirec
 import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar } from './install-sidecar.mjs'
 import { stageRendererBuild } from './renderer-staging.mjs'
-import { runBuildCommand } from './lib/run-command.mjs'
+import { runBuildCommand, runBuildCommandAsync } from './lib/run-command.mjs'
 import { mkdir, rm, writeFile, copyFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
@@ -42,24 +42,13 @@ function run(command, args, cwd) {
   runBuildCommand(command, args, cwd)
 }
 // Build the existing React client and its real Rust/WASM kernel, not a second renderer.
-run(bun, ['run', 'build:kernel'], path.join(core, 'frontend/design-client'))
-run(bun, ['run', 'typecheck'], path.join(core, 'frontend/design-client'))
-await stageRendererBuild(output, (stagedRenderer) => {
-  run(
-    bun,
-    [
-      'run',
-      'vite',
-      'build',
-      '--base',
-      './',
-      '--outDir',
-      stagedRenderer,
-      '--emptyOutDir',
-    ],
-    path.join(core, 'frontend/design-client'),
-  )
-})
+// Forward `--fast` (`desktop-dev`) and `--debug` (`dev`) to build-web.py so dev
+// iterations avoid full Thin LTO / single-CGU release WASM compilation.
+const wasmProfile = profile === 'debug' ? 'dev' : profile
+const kernelBuildArgs = wasmProfile === 'release'
+  ? ['run', 'build:kernel']
+  : ['run', 'build:kernel', '--', '--profile', wasmProfile]
+run(bun, kernelBuildArgs, path.join(core, 'frontend/design-client'))
 // 'debug' needs no flag (cargo dev profile); 'desktop-dev' and 'release' are
 // selected explicitly. Artifacts land in target/<profile>/ for all three, or
 // target/<triple>/<profile>/ for an explicit cross target.
@@ -69,27 +58,49 @@ const cargoProfileFlags =
     : profile === 'desktop-dev'
       ? ['--profile', 'desktop-dev']
       : []
-run(
-  'cargo',
-  [
-    'build',
-    '--locked',
-    '--manifest-path',
-    path.join(design, 'Cargo.toml'),
-    '-p',
-    'futureox-design-desktop-backend',
-    '-p',
-    'futureox-design-gpu',
-    '-p',
-    'futureox-design-kernel',
-    '-p',
-    'futureox-design-agent',
-    ...cargoProfileFlags,
-    ...(triple ? ['--target', triple] : []),
-    ...(nativeFeatures.length ? ['--features', nativeFeatures.join(',')] : []),
-  ],
-  design,
-)
+// Run frontend typecheck + Vite bundle in parallel with native Cargo builds.
+await Promise.all([
+  (async () => {
+    await runBuildCommandAsync(bun, ['run', 'typecheck'], path.join(core, 'frontend/design-client'))
+    await stageRendererBuild(output, async (stagedRenderer) => {
+      await runBuildCommandAsync(
+        bun,
+        [
+          'run',
+          'vite',
+          'build',
+          '--base',
+          './',
+          '--outDir',
+          stagedRenderer,
+          '--emptyOutDir',
+        ],
+        path.join(core, 'frontend/design-client'),
+      )
+    })
+  })(),
+  runBuildCommandAsync(
+    'cargo',
+    [
+      'build',
+      '--locked',
+      '--manifest-path',
+      path.join(design, 'Cargo.toml'),
+      '-p',
+      'futureox-design-desktop-backend',
+      '-p',
+      'futureox-design-gpu',
+      '-p',
+      'futureox-design-kernel',
+      '-p',
+      'futureox-design-agent',
+      ...cargoProfileFlags,
+      ...(triple ? ['--target', triple] : []),
+      ...(nativeFeatures.length ? ['--features', nativeFeatures.join(',')] : []),
+    ],
+    design,
+  ),
+])
 const targetRoot = process.env.CARGO_TARGET_DIR
   ? path.resolve(design, process.env.CARGO_TARGET_DIR)
   : path.join(design, 'target')

@@ -327,6 +327,10 @@ export function rotatedLocalCaptureRect(
   const iy1 = Math.min(fullH - 1, oy1 + pad)
   return { x: ix0, y: iy0, w: ix1 - ix0 + 1, h: iy1 - iy0 + 1 }
 }
+const CONSTANT_RGBA_F32 = new Float32Array(4)
+const CONSTANT_RGBA_U32 = new Uint32Array(CONSTANT_RGBA_F32.buffer)
+const numKey = (value: number) => Object.is(value, -0) ? '-0' : String(value)
+
 function materialFieldKey(inputs: unknown[]): string {
   return JSON.stringify(inputs, (_key, value) => Object.is(value, -0) ? '-0' : value)
 }
@@ -800,7 +804,7 @@ export class GpuRenderer {
       ?movingBackdropKey(this.scene,n):undefined
     if(movingProof && exactBlendLattice([capture]) && capture.w*capture.h<=4_194_304){
       this.backdropEligibleFrames++
-      const lease=this.scene.interactionLease!,key=JSON.stringify([movingProof,sigma])
+      const lease=this.scene.interactionLease!,key=`${movingProof}|${numKey(sigma)}`
       const old=this.movingBackdrop
       const overlap=old?.lease===lease&&old.key===key?backdropOverlap(old.plane.rect,capture,support):undefined
       const area=capture.w*capture.h,needed=area*16
@@ -842,7 +846,7 @@ export class GpuRenderer {
         } finally { this.interactionCapturing=previousCapturing }
       }
     }
-    const key=proof===undefined?undefined:JSON.stringify([proof,sigma,capture])
+    const key=proof===undefined?undefined:`${proof}|${numKey(sigma)}|${numKey(capture.x)},${numKey(capture.y)},${numKey(capture.w)},${numKey(capture.h)}`
     const lease=this.scene.interactionLease||sceneIndex(this.scene),known=this.stationaryBackdrop
     if(known&&known.lease===lease&&known.key===key){
       this.used.add(known.plane.texture);this.interactionHits++
@@ -2227,8 +2231,12 @@ export class GpuRenderer {
     ) ? constantColor : undefined
   }
   private constantTargetKey(bounds: Rect, color: string) {
-    const rgba = new Float32Array([...this.color(color), 1])
-    return JSON.stringify([bounds, [...new Uint32Array(rgba.buffer)]], (_key, value) => Object.is(value, -0) ? '-0' : value)
+    const [r, g, b] = this.color(color)
+    CONSTANT_RGBA_F32[0] = r
+    CONSTANT_RGBA_F32[1] = g
+    CONSTANT_RGBA_F32[2] = b
+    CONSTANT_RGBA_F32[3] = 1
+    return `${numKey(bounds.x)},${numKey(bounds.y)},${numKey(bounds.w)},${numKey(bounds.h)}|${CONSTANT_RGBA_U32[0]},${CONSTANT_RGBA_U32[1]},${CONSTANT_RGBA_U32[2]},${CONSTANT_RGBA_U32[3]}`
   }
   private opaqueConstantTarget(dst: Surface, color: string): Surface {
     const bounds = dst.logicalBounds || dst.rect
