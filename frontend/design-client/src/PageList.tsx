@@ -102,6 +102,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
           else { setCollapsed(value => ({ ...value, figma: false })); setFilterOpen(true) }
         }}><Search size={15} /></button>}
       <button type="button" title={text.addPage} aria-label={text.addPage} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage() } }}>{uiMode === 'sketch' ? <CirclePlus size={16}/> : <Plus size={15} />}</button>
+      <button type="button" data-testid="add-page-divider" title={locale === 'en' ? 'Add page divider (---)' : '添加页面分隔线 (---)'} aria-label={locale === 'en' ? 'Add page divider' : '添加页面分隔线'} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); if (editor.addPage()) editor.renamePage('---') } }}>―</button>
       {uiMode === 'sketch' && <button type="button" className="sketch-pages-toggle" data-testid="sketch-pages-toggle"
         title={open ? text.collapsePages : text.expandPages}
         aria-label={locale === 'en' ? (open ? 'Collapse page list' : 'Expand page list') : (open ? '折叠页面列表' : '展开页面列表')}
@@ -120,7 +121,9 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
       }} /></label>}
     <nav ref={list} className="pages" aria-label={text.pageList}>
       {pages.map(page => {
-        return <div className="page-row" key={page.id} draggable data-layer-drop-page={page.id}
+        const divider = /^-{3,}$/.test(page.name.trim())
+        return <div className={divider ? 'page-row page-divider' : 'page-row'} key={page.id} draggable data-layer-drop-page={page.id}
+          data-testid={divider ? 'page-divider-row' : undefined}
           data-layer-drop-target={layerDropPage === page.id || undefined}
           onMouseOver={() => setHoverPage(page.id)} onMouseLeave={() => setHoverPage(current => current === page.id ? null : current)}
           onContextMenu={event => {
@@ -144,16 +147,20 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
             const at = editor.state.doc.pages.findIndex(value => value.id === page.id)
             editor.reorderPage(payload.id, after ? editor.state.doc.pages[at + 1]?.id : page.id)
           }}>
-          <button type="button" className={state.page === page.id ? 'page active' : 'page'} aria-current={state.page === page.id ? 'page' : undefined}
-            onClick={() => editor.switchPage(page.id)} onDoubleClick={() => onRename(page.id)}>
-            <span className="page-name" title={page.name}>{page.name}</span>{state.page === page.id && <span className="page-dot" />}
-          </button>
-          <button type="button" className={`page-ai${hoverPage === page.id ? ' visible' : ''}`} tabIndex={hoverPage === page.id ? 0 : -1} aria-hidden={hoverPage !== page.id || undefined} aria-label={`${locale === 'en' ? 'Edit with AI' : '用 AI 修改'} ${page.name}`} onMouseDown={event => event.stopPropagation()} onClick={event => {
+          {divider ? (
+            <hr className="page-divider-line" aria-label={locale === 'en' ? 'Page divider' : '页面分隔线'} />
+          ) : (
+            <button type="button" className={state.page === page.id ? 'page active' : 'page'} aria-current={state.page === page.id ? 'page' : undefined}
+              onClick={() => editor.switchPage(page.id)} onDoubleClick={() => onRename(page.id)}>
+              <span className="page-name" title={page.name}>{page.name}</span>{state.page === page.id && <span className="page-dot" />}
+            </button>
+          )}
+          {!divider && <button type="button" className={`page-ai${hoverPage === page.id ? ' visible' : ''}`} tabIndex={hoverPage === page.id ? 0 : -1} aria-hidden={hoverPage !== page.id || undefined} aria-label={`${locale === 'en' ? 'Edit with AI' : '用 AI 修改'} ${page.name}`} onMouseDown={event => event.stopPropagation()} onClick={event => {
             event.stopPropagation()
             if (!canMutatePages() || !commitPendingEdits(editor)) return
             editor.switchPage(page.id)
             requestAgentTarget({ pageId: page.id, prompt: locale === 'en' ? `Refine: edit “${page.name}”` : `细节调整：修改「${page.name}」`, send: false })
-          }}>AI</button>
+          }}>AI</button>}
           <button type="button" className="page-options" aria-label={`${text.pageActions}：${page.name}`} onClick={event => {
             if (!commitPendingEdits(editor)) return
             const box = event.currentTarget.getBoundingClientRect()

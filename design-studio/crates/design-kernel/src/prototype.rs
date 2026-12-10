@@ -68,6 +68,13 @@ pub fn valid_prototype_key(key: &str) -> bool {
             suffix.parse::<u8>().ok().is_some_and(|button| button <= 16 && suffix == button.to_string())
         })
 }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpringParams {
+    pub mass: f64,
+    pub stiffness: f64,
+    pub damping: f64,
+}
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Action {
@@ -91,6 +98,12 @@ pub struct Action {
     /// "linear" | "ease-in" | "ease-out" | "ease-in-out" | "spring".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub easing_curve: Option<String>,
+    /// Named spring preset ("gentle" | "quick" | "bouncy" | "slow" | "custom").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spring_preset: Option<String>,
+    /// Custom spring physics parameters (mass, stiffness, damping).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spring_params: Option<SpringParams>,
     /// Overlay placement for `overlay` and `swap-overlay` actions (kiwi
     /// `OverlayPositionType`: nine-grid + MANUAL with a relative offset).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -277,7 +290,7 @@ pub fn valid_easing(curve: &str) -> bool {
             | "ease-in-expo" | "ease-out-expo" | "ease-in-out-expo"
             | "ease-in-circ" | "ease-out-circ" | "ease-in-out-circ"
             // Spring presets from its JS schema.
-            | "gentle-spring" | "custom-spring" | "custom-cubic"
+            | "gentle-spring" | "quick-spring" | "bouncy-spring" | "slow-spring" | "custom-spring" | "custom-cubic"
     ) || valid_bezier_easing(curve)
 }
 pub fn valid_overlay_origin(origin: &str) -> bool {
@@ -528,6 +541,22 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                             "slide-right",
                             "slide-top",
                             "slide-bottom",
+                            "slide-out-left",
+                            "slide-out-right",
+                            "slide-out-top",
+                            "slide-out-bottom",
+                            "move-in-left",
+                            "move-in-right",
+                            "move-in-top",
+                            "move-in-bottom",
+                            "move-out-left",
+                            "move-out-right",
+                            "move-out-top",
+                            "move-out-bottom",
+                            "push-left",
+                            "push-right",
+                            "push-top",
+                            "push-bottom",
                         ]
                         .contains(&v),
                         "change-to" => ["none", "dissolve"].contains(&v),
@@ -536,6 +565,21 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                     if doc.schema_version < 20 || !valid_for_kind {
                         return Err("Invalid directional prototype transition".into());
                     }
+                }
+                if let Some(preset) = a.spring_preset.as_deref()
+                    && !matches!(preset, "gentle" | "quick" | "bouncy" | "slow" | "custom")
+                {
+                    return Err("Invalid prototype spring preset".into());
+                }
+                if let Some(sp) = &a.spring_params
+                    && (!sp.mass.is_finite()
+                        || !(0.01..=100.).contains(&sp.mass)
+                        || !sp.stiffness.is_finite()
+                        || !(1. ..=10_000.).contains(&sp.stiffness)
+                        || !sp.damping.is_finite()
+                        || !(0.1..=1000.).contains(&sp.damping))
+                {
+                    return Err("Invalid prototype spring parameters".into());
                 }
                 if a.duration_ms > 10000 {
                     return Err("Prototype transition too long".into());
@@ -1034,5 +1078,48 @@ mod tests {
             validate(&slide_change).unwrap_err(),
             "Invalid directional prototype transition"
         );
+    }
+
+    #[test]
+    fn extended_transitions_and_spring_params_validate_2115() {
+        let mut d = doc(39);
+        let mut act: Action = serde_json::from_value(json!({
+            "kind": "navigate",
+            "target": "o",
+            "transitionStyle": "push-left",
+            "durationMs": 320,
+            "easingCurve": "bouncy-spring",
+            "springPreset": "bouncy",
+            "springParams": { "mass": 1.0, "stiffness": 600.0, "damping": 15.0 }
+        }))
+        .unwrap();
+        d.prototype = Some(Prototype {
+            start_node: Some("a".into()),
+            interactions: [(
+                "a".into(),
+                vec![Interaction {
+                    trigger: "click".into(),
+                    actions: vec![act.clone()],
+                    delay_ms: 0,
+                    condition: None,
+                    key: None,
+                    end_actions: None,
+                }],
+            )]
+            .into(),
+            flows: None,
+        });
+        assert!(validate(&d).is_ok());
+
+        for style in ["move-in-right", "move-out-top", "slide-out-bottom", "push-top"] {
+            act.transition_style = Some(style.into());
+            d.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap()[0].actions[0] = act.clone();
+            assert!(validate(&d).is_ok(), "style {style} should validate");
+        }
+
+        // Reject out-of-bounds spring params (fail closed)
+        act.spring_params = Some(SpringParams { mass: 0.0, stiffness: 600.0, damping: 15.0 });
+        d.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap()[0].actions[0] = act;
+        assert!(validate(&d).is_err());
     }
 }

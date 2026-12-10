@@ -13,6 +13,11 @@ import { desktopBridge } from './desktop'
 
 const sketchOrders = new WeakMap<DesktopSession, string[]>()
 const figmaOrders = new WeakMap<DesktopSession, string[]>()
+const closedTabsBySession = new WeakMap<DesktopSession, { id: string; name: string }[]>()
+export const REOPEN_CLOSED_TAB_EVENT = 'futureox-reopen-closed-tab'
+export function requestReopenClosedTab() {
+  if (typeof window !== 'undefined') window.dispatchEvent(new window.CustomEvent(REOPEN_CLOSED_TAB_EVENT))
+}
 
 function revealWorkspaceLabel(platform: ReturnType<typeof shortcutPlatform>, en: boolean) {
   if (platform === 'mac') return en ? 'Show workspace folder in Finder' : '在访达中显示工作区目录'
@@ -39,6 +44,35 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null)
   const listId = useId()
   async function open(work: () => Promise<boolean>) { if (busy) return; setBusy(true); try { return await work() } finally { setBusy(false) } }
+  const [closedVersion, setClosedVersion] = useState(0)
+  const closedTabs = closedTabsBySession.get(session) ?? []
+  const closeTabWithHistory = async (tab: { id: string; name: string }) => {
+    const ok = await session.closeWorkspaceTab(tab.id)
+    if (ok) {
+      const stack = closedTabsBySession.get(session) ?? []
+      const next = [...stack.filter(item => item.id !== tab.id), { id: tab.id, name: tab.name }].slice(-20)
+      closedTabsBySession.set(session, next)
+      setClosedVersion(v => v + 1)
+    }
+    return ok
+  }
+  const reopenClosedTab = async () => {
+    const stack = closedTabsBySession.get(session)
+    if (!stack?.length || busy) return false
+    const last = stack[stack.length - 1]
+    const opened = await open(() => session.requestWorkspaceTab(last.id))
+    if (opened) {
+      closedTabsBySession.set(session, stack.slice(0, -1))
+      setClosedVersion(v => v + 1)
+      onActivateDocument?.()
+    }
+    return !!opened
+  }
+  useEffect(() => {
+    const onReopen = () => { void reopenClosedTab() }
+    window.addEventListener(REOPEN_CLOSED_TAB_EVENT, onReopen)
+    return () => window.removeEventListener(REOPEN_CLOSED_TAB_EVENT, onReopen)
+  }, [session, busy, closedVersion])
   const newDocument = () => void open(() => session.replace(blankForLocale(interfacePreference.getSnapshot().locale)))
   const activateDocument = (id: string) => {
     if (id === activeId) { void session.requestWorkspaceTab(id); onActivateDocument?.(); return Promise.resolve(true) }
@@ -83,6 +117,13 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
       if (sidebar) return
       const mac = shortcutPlatform() === 'mac'
       if (mac ? (!event.metaKey || event.ctrlKey) : (!event.ctrlKey || event.metaKey)) return
+      if (event.shiftKey && !event.altKey && (event.code === 'KeyT' || event.key.toLowerCase() === 't')) {
+        if ((closedTabsBySession.get(session)?.length ?? 0) > 0) {
+          event.preventDefault()
+          void reopenClosedTab()
+        }
+        return
+      }
       if (event.shiftKey && !event.altKey &&
           (event.code === 'BracketLeft' || event.code === 'BracketRight' || event.key === '{' || event.key === '}')) {
         const index = available.findIndex(tab => tab.id === activeId)
@@ -129,7 +170,7 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
     setBusy(true)
     try {
       for (const tab of others) {
-        if (!await session.closeWorkspaceTab(tab.id)) break
+        if (!await closeTabWithHistory(tab)) break
       }
     } finally { setBusy(false) }
   }
@@ -220,7 +261,7 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
             {sidebar && <File size={13} aria-hidden="true" />}<span>{tab.name}</span>
           </button>}
           <button type="button" className="workspace-tab-close" aria-label={en ? `Close ${tab.name}` : `关闭文档 ${tab.name}`}
-            disabled={busy} onClick={() => void open(() => session.closeWorkspaceTab(tab.id))}>{sidebar ? <X size={13} /> : '×'}</button>
+            disabled={busy} onClick={() => void open(() => closeTabWithHistory(tab))}>{sidebar ? <X size={13} /> : '×'}</button>
         </div>
       })}
       {newDocumentTab && <div className={newDocumentTab.selected ? 'workspace-tab active' : 'workspace-tab'}>
@@ -235,9 +276,11 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
     {menu && menuTab && <ActionContextMenu className="document-tab-menu" point={{ x: menu.x, y: menu.y }}
       label={en ? 'Document tab' : '文档标签'} onClose={() => setMenu(null)}>
       <button type="button" role="menuitem" data-menu-command="close-tab" disabled={busy}
-        onClick={() => { setMenu(null); void open(() => session.closeWorkspaceTab(menuTab.id)) }}>{en ? 'Close' : '关闭'}</button>
+        onClick={() => { setMenu(null); void open(() => closeTabWithHistory(menuTab)) }}>{en ? 'Close' : '关闭'}</button>
       <button type="button" role="menuitem" data-menu-command="close-other-tabs" disabled={busy || shown.length < 2}
         onClick={() => void closeOtherTabs(menuTab.id)}>{en ? 'Close other tabs' : '关闭其他标签'}</button>
+      {closedTabs.length > 0 && <button type="button" role="menuitem" data-menu-command="reopen-closed-tab" disabled={busy}
+        onClick={() => { setMenu(null); void reopenClosedTab() }}>{en ? 'Reopen closed tab' : '重新打开已关闭标签页'}</button>}
       <button type="button" role="menuitem" data-menu-command="rename-tab"
         disabled={!editor || busy || editor.state.busy || editor.interactionActive}
         onClick={() => beginRename(menuTab.id)}>{en ? 'Rename' : '重命名'}</button>

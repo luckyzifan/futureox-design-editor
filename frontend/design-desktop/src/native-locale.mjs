@@ -2,6 +2,9 @@
 const menuLabels = {
   'Edits are saved automatically': '编辑会自动保存', 'Export design copy (.fd)…': '导出设计副本 (.fd)…', 'Export…': '导出图像 / 资产…', 'Export Frames to PDF…': '将画框导出为 PDF…', 'Export PNG @2x': '导出 PNG @2x', 'Save': '保存', 'Duplicate document': '复制文档',
   'File': '文件', 'New': '新建', 'New Page': '新建页面', 'Open…': '打开…', 'Open Pending Finder File': '打开等待中的 Finder 文件', 'Open Pending External File': '打开等待中的外部文件',
+  'Reopen Closed Tab': '重新打开已关闭的标签页',
+  'Interface Scale': '界面缩放', 'Make Bigger': '放大界面', 'Make Smaller': '缩小界面', 'Reset to Default': '重置界面缩放',
+  'Move Tab to New Window': '将标签页移至新窗口', 'Merge All Windows': '合并所有窗口',
   'Select All Including Locked and Hidden': '选择包括锁定和隐藏的全部项目',
   'Select All Frames and Graphics': '选择所有画框和图形', 'Select Next': '选择下一项', 'Select Previous': '选择上一项',
   'Select Matching Layers': '选择匹配的图层', 'Select Containing Component': '选择包含的组件', 'Deselect': '取消选择',

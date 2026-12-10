@@ -40,7 +40,15 @@ export function DocumentHistoryDialog({
   } | null>(null)
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
-  const [diff, setDiff] = useState<{ from: number; to: number; changes: DocumentChange[] } | null>(null)
+  const [diff, setDiff] = useState<{
+    from: number
+    to: number
+    changes: DocumentChange[]
+    beforeDoc: DesignDocument
+    afterDoc: DesignDocument
+  } | null>(null)
+  const [compareMode, setCompareMode] = useState<'side-by-side' | 'overlay'>('side-by-side')
+  const [overlayOpacity, setOverlayOpacity] = useState(50)
   const [error, setError] = useState('')
   const [preview, setPreview] = useState<{ document: DesignDocument; revision: number } | null>(null)
   const [pending, setPending] = useState<number | null>(null)
@@ -184,7 +192,13 @@ export function DocumentHistoryDialog({
                     const previous = page.entries[index + 1]
                     const [before, after] = await Promise.all([history.load(documentId, previous.revision), history.load(documentId, entry.revision)])
                     if (!before || !after) throw new Error('版本已不存在，请刷新列表')
-                    setDiff({ from: before.revision, to: after.revision, changes: diffDocuments(before.document, after.document) })
+                    setDiff({
+                      from: before.revision,
+                      to: after.revision,
+                      changes: diffDocuments(before.document, after.document),
+                      beforeDoc: before.document,
+                      afterDoc: after.document,
+                    })
                   })}
                 >{tr('与上一版本比较')}</button>
                 <button
@@ -235,6 +249,53 @@ export function DocumentHistoryDialog({
               </ul>
             )}
             {diff.changes.length > 500 && <p className="dialog-status-note">{tr('仅显示前 500 项变化，请分版本查看。')}</p>}
+            <div className="visual-compare-changes" data-testid="visual-compare-changes" style={{ marginTop: 10 }}>
+              <div className="dialog-row" style={{ marginBottom: 6 }}>
+                <strong style={{ fontSize: 12 }}>{locale === 'en' ? 'Visual Compare' : '视觉对比'}</strong>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    className={compareMode === 'side-by-side' ? 'dialog-btn primary' : 'dialog-btn'}
+                    data-testid="compare-mode-side-by-side"
+                    aria-pressed={compareMode === 'side-by-side'}
+                    onClick={() => setCompareMode('side-by-side')}
+                  >
+                    {locale === 'en' ? 'Side by side' : '并排对比'}
+                  </button>
+                  <button
+                    type="button"
+                    className={compareMode === 'overlay' ? 'dialog-btn primary' : 'dialog-btn'}
+                    data-testid="compare-mode-overlay"
+                    aria-pressed={compareMode === 'overlay'}
+                    onClick={() => setCompareMode('overlay')}
+                  >
+                    {locale === 'en' ? 'Overlay' : '叠层对比'}
+                  </button>
+                  {compareMode === 'overlay' && (
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11 }}>
+                      <span>{overlayOpacity}%</span>
+                      <input
+                        type="range"
+                        data-testid="compare-overlay-opacity"
+                        min={0}
+                        max={100}
+                        value={overlayOpacity}
+                        onChange={(e) => setOverlayOpacity(Number(e.target.value))}
+                      />
+                    </label>
+                  )}
+                </div>
+              </div>
+              <VisualCompareViewport
+                beforeDoc={diff.beforeDoc}
+                afterDoc={diff.afterDoc}
+                fromRev={diff.from}
+                toRev={diff.to}
+                mode={compareMode}
+                overlayOpacity={overlayOpacity}
+                locale={locale}
+              />
+            </div>
             <p className="dialog-status-note">{tr('按稳定图层 ID 比较已保存快照；资源内容不展开。恢复与撤销编辑独立，会建立新的保存版本。')}</p>
           </section>}
         </div>
@@ -253,6 +314,80 @@ export function DocumentHistoryDialog({
           }}
         />
       )}
+    </div>
+  )
+}
+
+function VisualCompareViewport({
+  beforeDoc,
+  afterDoc,
+  fromRev,
+  toRev,
+  mode,
+  overlayOpacity,
+  locale,
+}: {
+  beforeDoc: DesignDocument
+  afterDoc: DesignDocument
+  fromRev: number
+  toRev: number
+  mode: 'side-by-side' | 'overlay'
+  overlayOpacity: number
+  locale: 'zh-CN' | 'en'
+}) {
+  const beforePage = beforeDoc.pages[0]
+  const afterPage = afterDoc.pages.find((p) => p.id === beforePage?.id) ?? afterDoc.pages[0]
+  const frame = useMemo(() => {
+    const b1 = beforePage ? scene(beforeDoc, beforePage.id).map((entry) => entry.bounds) : []
+    const b2 = afterPage ? scene(afterDoc, afterPage.id).map((entry) => entry.bounds) : []
+    const all = [...b1, ...b2]
+    if (!all.length) return { x: 0, y: 0, width: 320, height: 180 }
+    const x = Math.min(...all.map((b) => b.x))
+    const y = Math.min(...all.map((b) => b.y))
+    return {
+      x,
+      y,
+      width: Math.max(1, Math.max(...all.map((b) => b.x + b.width)) - x),
+      height: Math.max(1, Math.max(...all.map((b) => b.y + b.height)) - y),
+    }
+  }, [beforeDoc, afterDoc, beforePage, afterPage])
+  if (!beforePage || !afterPage) return null
+  const width = mode === 'side-by-side' ? 240 : 480
+  const height = 180
+  const zoom = Math.min(1, width / frame.width, height / frame.height)
+  const view = { x: -frame.x * zoom, y: -frame.y * zoom, zoom }
+  if (mode === 'overlay') {
+    return (
+      <div
+        data-testid="visual-compare-overlay-stage"
+        style={{ position: 'relative', width, height, overflow: 'hidden', borderRadius: 6, border: '1px solid var(--workspace-border)', background: '#fff' }}
+      >
+        <div style={{ position: 'absolute', inset: 0 }}>
+          <KernelSurface document={beforeDoc} pageId={beforePage.id} width={width} height={height} view={view} grid={false} />
+        </div>
+        <div style={{ position: 'absolute', inset: 0, opacity: overlayOpacity / 100, pointerEvents: 'none' }}>
+          <KernelSurface document={afterDoc} pageId={afterPage.id} width={width} height={height} view={view} grid={false} />
+        </div>
+      </div>
+    )
+  }
+  return (
+    <div
+      data-testid="visual-compare-side-by-side-stage"
+      style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}
+    >
+      <div>
+        <div style={{ fontSize: 11, marginBottom: 4 }}>{locale === 'en' ? `Before (r${fromRev})` : `变更前 (r${fromRev})`}</div>
+        <div style={{ width, height, overflow: 'hidden', borderRadius: 6, border: '1px solid var(--workspace-border)', background: '#fff' }}>
+          <KernelSurface document={beforeDoc} pageId={beforePage.id} width={width} height={height} view={view} grid={false} />
+        </div>
+      </div>
+      <div>
+        <div style={{ fontSize: 11, marginBottom: 4 }}>{locale === 'en' ? `After (r${toRev})` : `变更后 (r${toRev})`}</div>
+        <div style={{ width, height, overflow: 'hidden', borderRadius: 6, border: '1px solid var(--workspace-border)', background: '#fff' }}>
+          <KernelSurface document={afterDoc} pageId={afterPage.id} width={width} height={height} view={view} grid={false} />
+        </div>
+      </div>
     </div>
   )
 }

@@ -153,6 +153,7 @@ fn solid(id: String, value: String) -> Paint {
         stops: vec![],
         image: None,
         video: None,
+        video_settings: None,
         fit: "cover".into(),
         blend: "normal".into(),
         adjust: None,

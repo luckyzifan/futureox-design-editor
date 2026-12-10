@@ -581,8 +581,9 @@ export function importFigTextLists(node: { text: string; textStyle?: TextStyle; 
       noteOnce(warnings, seen, `maxLines=${record.maxLines} is not applied`)
     }
   }
-  if (record?.hangingList === true) noteOnce(warnings, seen, 'hangingList is not applied; list markers indent the text')
-  else if (record?.hangingList !== undefined && record.hangingList !== false) {
+  if (record?.hangingList === true) style.hangingList = true
+  else if (record?.hangingList === false) style.hangingList = false
+  else if (record?.hangingList !== undefined) {
     noteOnce(warnings, seen, 'hangingList is not a boolean and was not applied')
   }
 }

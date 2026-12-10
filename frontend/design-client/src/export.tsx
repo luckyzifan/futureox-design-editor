@@ -655,7 +655,7 @@ export type FigmaPngTarget = 'browser' | 'mcp'
 export type ExportSession = {
   exportImage: (
     pageId: string,
-    format: 'svg' | 'png' | 'jpeg' | 'webp' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic',
+    format: 'svg' | 'png' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic',
     scale?: number,
     colorOutput?: import('./color').ColorOutput,
     target?: ExportTarget,
@@ -669,11 +669,45 @@ export type ExportSession = {
     scales: number[],
     target?: ExportTarget,
     colorOutput?: import('./color').ColorOutput,
-    format?: 'png' | 'jpeg' | 'webp' | 'pdf' | 'tiff' | 'heic',
+    format?: 'png' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'tiff' | 'heic',
     pageRegion?: Bounds,
     figmaTarget?: FigmaPngTarget,
   ) => Promise<RasterExportAsset[]>
   dispose: () => void
+}
+
+/** Fail-closed AVIF encoder built on top of the exact CPU PNG reference bytes.
+ * Never silently substitutes PNG bytes when the host lacks native AVIF encoding. */
+export async function encodePngBytesToAvifBlob(pngBytes: Uint8Array): Promise<Blob> {
+  if (typeof createImageBitmap !== 'function') {
+    throw new Error('当前运行环境不支持 AVIF 编码，请导出 PNG 或 WebP')
+  }
+  const pngBlob = new Blob([new Uint8Array(pngBytes)], { type: 'image/png' })
+  const bitmap = await createImageBitmap(pngBlob)
+  try {
+    let encoded: Blob | null = null
+    if (typeof OffscreenCanvas !== 'undefined') {
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error('当前运行环境不支持 AVIF 编码，请导出 PNG 或 WebP')
+      ctx.drawImage(bitmap, 0, 0)
+      encoded = await canvas.convertToBlob({ type: 'image/avif', quality: 0.9 })
+    } else if (typeof document !== 'undefined') {
+      const canvas = document.createElement('canvas')
+      canvas.width = bitmap.width
+      canvas.height = bitmap.height
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error('当前运行环境不支持 AVIF 编码，请导出 PNG 或 WebP')
+      ctx.drawImage(bitmap, 0, 0)
+      encoded = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/avif', 0.9))
+    }
+    if (!encoded || encoded.type !== 'image/avif' || encoded.size === 0) {
+      throw new Error('当前运行环境不支持 AVIF 编码，请导出 PNG 或 WebP')
+    }
+    return encoded
+  } finally {
+    bitmap.close?.()
+  }
 }
 
 function targetCacheKey(pageId: string, target: ExportTarget): string {
@@ -826,6 +860,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     for (const [index, scale] of scales.entries()) {
       assertActive()
       const plan = plans[index]
+      const isAvif = format === 'avif'
       const result = await client.render(
         renderInput,
         {
@@ -841,16 +876,19 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
           grid: false,
           rasterProfile: targetProfile ?? spatialProfile,
           colorOutput,
-          ...(isPng ? {} : { exportFormat: format }),
+          ...(isPng || isAvif ? {} : { exportFormat: format }),
         },
         true,
         'cpu',
       )
       assertActive()
       if (result.backend !== 'cpu') throw new Error('PNG 导出必须使用 CPU 内核')
+      const blob = isAvif
+        ? await encodePngBytesToAvifBlob(new Uint8Array(result.bytes))
+        : new Blob([new Uint8Array(result.bytes)], { type: format === 'pdf' ? 'application/pdf' : `image/${format}` })
       assets.push({
         name: `${filename(targetName(exportDoc, resolvedTarget))}${colorOutput ? `-${colorOutput.space}` : ''}@${scale}x.${format === 'jpeg' ? 'jpg' : format}`,
-        blob: new Blob([new Uint8Array(result.bytes)], { type: format === 'pdf' ? 'application/pdf' : `image/${format}` }),
+        blob,
         backend: 'cpu',
         width: result.exportSize?.width ?? plan.width,
         height: result.exportSize?.height ?? plan.height,
@@ -934,7 +972,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     colorOutput,
     target = { kind: 'page' },
   ) => {
-    if (!['png', 'svg', 'jpeg', 'webp', 'pdf', 'pdf-vector', 'tiff', 'heic'].includes(format))
+    if (!['png', 'svg', 'jpeg', 'webp', 'avif', 'pdf', 'pdf-vector', 'tiff', 'heic'].includes(format))
       throw new Error(`不支持的导出格式 ${String(format)}`)
     if (format === 'pdf-vector') {
       if (inputDoc.colorManagement?.compositingSpace === 'display-p3' && colorOutput && colorOutput.space !== 'display-p3')
@@ -993,7 +1031,7 @@ export async function exportPdfVector(
 export async function exportImage(
   doc: DesignDocument,
   pageId: string,
-  format: 'svg' | 'png' | 'jpeg' | 'webp' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic',
+  format: 'svg' | 'png' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic',
   scale = format === 'png' ? 2 : 1,
   colorOutput?: import('./color').ColorOutput,
   signal?: AbortSignal,
@@ -1021,7 +1059,7 @@ export async function exportPngBatch(
 export async function exportRasterBatch(
   doc: DesignDocument, pageId: string, scales: number[], target: ExportTarget = { kind: 'page' },
   colorOutput?: import('./color').ColorOutput, signal?: AbortSignal,
-  format: 'png' | 'jpeg' | 'webp' | 'pdf' | 'tiff' | 'heic' = 'png',
+  format: 'png' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'tiff' | 'heic' = 'png',
   pageRegion?: Bounds,
   figmaTarget?: FigmaPngTarget,
 ) {

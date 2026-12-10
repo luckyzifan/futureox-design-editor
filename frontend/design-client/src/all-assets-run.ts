@@ -97,7 +97,7 @@ export async function encodeAllAssetTask(
   const node = document.nodes[task.nodeId]
   if (!node) throw new Error('图层不存在')
   if (task.format === 'eps' || task.scale === 0) throw new Error(task.blockReason || '该预设不能导出')
-  const format = (task.format === 'jpg' ? 'jpeg' : task.format) as 'png' | 'svg' | 'jpeg' | 'webp' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
+  const format = (task.format === 'jpg' ? 'jpeg' : task.format) as 'png' | 'svg' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
   const target = fitSketchExport(node.kind === 'slice' ? sliceExportTarget(document, node.id)
     : { kind: 'selection', nodeIds: [node.id] }, task.absoluteSize, remainingPixels)
   const colorOutput = layerExportColorOutput(document, node.id, encoding)

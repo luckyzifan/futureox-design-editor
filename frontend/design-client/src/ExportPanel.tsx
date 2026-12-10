@@ -53,7 +53,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       : { x: 0, y: 0, width: 24, height: 24 }
     return { x: String(b.x), y: String(b.y), width: String(b.width), height: String(b.height) }
   })
-  const [format, setFormat] = useState<'png'|'jpeg'|'webp'|'tiff'|'heic'|'pdf'|'pdf-vector'|'svg'|'sketch'|'fig'>('png')
+  const [format, setFormat] = useState<'png'|'jpeg'|'webp'|'avif'|'tiff'|'heic'|'pdf'|'pdf-vector'|'svg'|'sketch'|'fig'>('png')
   const [jpegQuality, setJpegQuality] = useState(100)
   const [figmaTarget, setFigmaTarget] = useState<'document' | import('./export').FigmaPngTarget>('document')
   const [gamut, setGamut] = useState<'srgb' | 'display-p3'>('srgb')
@@ -148,7 +148,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     }
   }, [release])
   async function generate() {
-    const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 350 + ['png','jpeg','webp','pdf','pdf-vector','svg','tiff','heic'].indexOf(format))
+    const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 350 + ['png','jpeg','webp','avif','pdf','pdf-vector','svg','tiff','heic'].indexOf(format))
     try {
     if (kind === 'assets') { trace.result(ActionOutcome.blocked, ActionReason.validation); return }
     if (request.current) { trace.result(ActionOutcome.blocked, ActionReason.busy); return }
@@ -539,6 +539,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                       <option value="png">PNG</option>
                       <option value="jpeg">JPEG</option>
                       <option value="webp">{tx('WebP（无损）', 'WebP (lossless)')}</option>
+                      <option value="avif">AVIF</option>
                       <option value="svg">{tx('SVG / SVGZ（矢量）', 'SVG / SVGZ (vector)')}</option>
                       <option value="pdf-vector" disabled={vectorIssues.length>0}>{tx('PDF（矢量）', 'PDF (vector)')}</option>
                       <option value="pdf">{tx('PDF（精确位图）', 'PDF (exact bitmap)')}</option>
@@ -561,7 +562,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                     </select>
                   </label>
                 )}
-                {(format === 'png' || format === 'jpeg' || format === 'webp' || format === 'tiff' || format === 'heic' || format === 'pdf') && (
+                {(format === 'png' || format === 'jpeg' || format === 'webp' || format === 'avif' || format === 'tiff' || format === 'heic' || format === 'pdf') && (
                   <label className="dialog-field">
                     <span>{tx('色彩空间', 'Color space')}</span>
                     <select aria-label={tx('导出色彩空间', 'Export color space')} value={gamut} disabled={busy} onChange={event => setGamut(event.target.value as 'srgb' | 'display-p3')}>
