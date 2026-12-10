@@ -1673,14 +1673,19 @@ async function buildWindow() {
         if (smoke) smokeProtocolFailures++
         return new Response('Forbidden', { status: 403 })
       }
-      const resource = await resourcePath(rendererRoot, request.url)
+      const asset = new URL(request.url)
+      // Packaged Electron apps ship NotoSansSC.ttf once in Resources/fonts/ rather than
+      // duplicating the 17.77 MiB font inside app.asar/renderer/fonts/.
+      const sharedFontsRoot = app.isPackaged ? process.resourcesPath : assets
+      const resource = asset.pathname === '/fonts/NotoSansSC.ttf'
+        ? await resourcePath(sharedFontsRoot, request.url).catch(() => resourcePath(rendererRoot, request.url))
+        : await resourcePath(rendererRoot, request.url)
       const mime = MIME[path.extname(resource)]
       if (!mime) {
         if (smoke) smokeProtocolFailures++
         return new Response('Not found', { status: 404 })
       }
       const bytes = await readFile(resource)
-      const asset = new URL(request.url)
       const immutable = /^\/assets\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|woff2?|ttf)$/.test(asset.pathname) ||
         (asset.pathname === '/kernel/design_kernel_bg.wasm' || /^\/fonts\/[A-Za-z0-9_./-]+\.ttf$/.test(asset.pathname)) && /^[0-9a-f]{64}$/.test(asset.searchParams.get('v') ?? '')
       return new Response(bytes, {
