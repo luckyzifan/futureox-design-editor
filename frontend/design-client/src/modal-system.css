@@ -1076,7 +1076,22 @@ fieldset.dialog-card > legend + * {
   height: 112px;
   object-fit: contain;
   border-radius: 4px;
-  background: repeating-conic-gradient(#eceff3 0% 25%, #ffffff 0% 50%) 0 / 12px 12px;
+  background: transparent;
+}
+
+.export-preview-checkerboard {
+  width: 100%;
+  border-radius: 5px;
+  overflow: hidden;
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  background-color: #ffffff;
+  background-image:
+    linear-gradient(45deg, #d8dde6 25%, transparent 25%),
+    linear-gradient(-45deg, #d8dde6 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #d8dde6 75%),
+    linear-gradient(-45deg, transparent 75%, #d8dde6 75%);
+  background-size: 12px 12px;
+  background-position: 0 0, 0 6px, 6px -6px, -6px 0;
 }
 
 .export-assets-grid figcaption {

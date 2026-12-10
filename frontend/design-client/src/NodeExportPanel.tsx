@@ -19,11 +19,16 @@ import {
   layerExportColorOutput,
   pdfVectorIssues,
   readSketchExportAffixMode,
+  readSliceBackgroundColor,
+  readSliceExportGroupContentsOnly,
   removeSketchExportFormatIndex,
   setSketchExportAffixMode,
   setSketchFrameFillIncludedInExport,
+  setSliceBackgroundColor,
+  setSliceExportGroupContentsOnly,
   sketchGroupPngBounds,
   sliceExportTarget,
+  sliceParentContainerId,
   subtreeNeedsExplicitColorEncoding,
   type ExportAffixMode,
   type SketchExportPresetId,
@@ -55,15 +60,37 @@ import { validColor } from './color'
 import { commitExportEdits, ExportOwner } from './export-ownership'
 import { figReceipt } from './fig-document'
 import { commitPendingEdits } from './pending-edits'
-import { download } from './persistence'
+import { desktopBridge } from './desktop'
+import { revealSavedExport, saveMultipleExports, saveSingleExport } from './export-delivery'
+import {
+  DEFAULT_JPEG_MATTE,
+  needsCustomJpegTranscode,
+  needsLossyWebpTranscode,
+  normalizeMatteHex,
+  transcodePngBlob,
+} from './export-transcode'
+import { copyDesignHtml, exportDesignHtmlZip } from './html-handoff'
 import { usePropertyText } from './property-interface-messages'
 import { breakOpenPageMaskChain } from './shape-creation'
 
-type Preview = { name: string; url: string; pdf: boolean; pdfVector: boolean; tiff: boolean; heic: boolean }
+type Preview = { name: string; url: string; blob: Blob; pdf: boolean; pdfVector: boolean; tiff: boolean; heic: boolean }
 export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;node:DesignNode;figmaMode?:boolean}) {
   const { locale, tr } = usePropertyText()
   const en = locale === 'en'
   const [busy,setBusy]=useState(false),[message,setMessage]=useState(''),[previews,setPreviews]=useState<Preview[]>([])
+  const [jpegQuality, setJpegQuality] = useState(100)
+  const [jpegMatteColor, setJpegMatteColor] = useState(DEFAULT_JPEG_MATTE)
+  const [webpLossless, setWebpLossless] = useState(true)
+  const [webpQuality, setWebpQuality] = useState(90)
+  const [revealToken, setRevealToken] = useState<string | null>(null)
+  const desktop = desktopBridge()
+  const hasNativeSave = Boolean(desktop?.saveExportFile)
+  const hasNativeFolder = Boolean(desktop?.saveExportFolder)
+  const hasJpegSetting = !!node.exportSettings?.some(s => s.format === 'jpeg' || s.format === 'jpg')
+  const hasWebpSetting = !!node.exportSettings?.some(s => s.format === 'webp')
+  const sliceGroupParent = node.kind === 'slice' ? sliceParentContainerId(editor.state.doc, node.id) : undefined
+  const sliceGroupOnly = node.kind === 'slice' ? readSliceExportGroupContentsOnly(editor.state.doc, node) : false
+  const sliceBgColor = node.kind === 'slice' ? readSliceBackgroundColor(editor.state.doc, node) : undefined
   const managed=!!editor.state.doc.colorManagement
   const explicit=managed && subtreeNeedsExplicitColorEncoding(editor.state.doc, node.id)
   const [encoding,setEncoding]=useState<'srgb' | 'display-p3' | ''>('')
@@ -165,13 +192,13 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     })
     if (result.status === 'committed' && sliceId) editor.select([sliceId])
   }
-  async function generate(save = false) {
+  async function generate(save: false | 'single' | 'folder' = false) {
     if(busy || !commitExportEdits(editor))return
     const request=owner.current.begin(editor,'layer-export');if(!request)return
     const target=node.kind==='slice' ? sliceExportTarget(request.document,node.id) : {kind:'selection' as const,nodeIds:[node.id]}
     const settings=request.document.nodes[node.id].exportSettings || []
-    if(!settings.length || save && settings.length !== 1){owner.current.cancel(request);return}
-    setBusy(true);setMessage('正在生成导出预览…');release();setPreviews([])
+    if(!settings.length || (save === 'single' && settings.length !== 1)){owner.current.cancel(request);return}
+    setBusy(true);setRevealToken(null);setMessage('正在生成导出预览…');release();setPreviews([])
     try {
       // Ordinary sRGB uses the same explicit clip encoding as the top bar.
       // Wide-gamut, HDR and negative channels stay blocked until that choice
@@ -194,6 +221,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
       let remaining = 64_000_000 - batch.reduce((total, item) => total + item.pixels, 0)
       if (remaining < 0) throw new Error('批量导出总尺寸超过 6400 万像素，请拆分设置')
       const next:Preview[]=[]
+      let webpFallback = false
       for (const [settingIndex, {setting, size, scale, pixels}] of batch.entries()) {
         const format=(setting.format==='jpg'?'jpeg':setting.format) as 'png'|'svg'|'jpeg'|'webp'|'pdf'|'pdf-vector'|'tiff'|'heic'
         const { document: source } = request
@@ -215,29 +243,68 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
           document = { ...source, designSystem: { ...source.designSystem, sketchContainers: rest } }
         }
         const fitted = fitSketchExport(target, size, remaining + pixels)
-        const asset = format==='svg' && approximate
+        const rasterOpts = { jpegQuality, jpegMatteColor, webpLossless, webpQuality }
+        const customJpeg = format === 'jpeg' && needsCustomJpegTranscode(rasterOpts)
+        const customWebp = format === 'webp' && needsLossyWebpTranscode(rasterOpts)
+        const needsTranscode = customJpeg || customWebp
+        const rawAsset = format==='svg' && approximate
           ? compatibleSketchSvg(document,request.page,fitted,scale)
-          : await exportImage(document, request.page, format, scale, colorOutput, request.signal, fitted)
-        if (pixels && asset.width && asset.height) remaining += pixels - asset.width * asset.height
+          : await exportImage(document, request.page, needsTranscode ? 'png' : format, scale, colorOutput, request.signal, fitted)
+        let blob = rawAsset.blob
+        if (needsTranscode && (format === 'jpeg' || format === 'webp')) {
+          const transcoded = await transcodePngBlob(rawAsset.blob, format, scale, rasterOpts)
+          blob = transcoded.blob
+          if (transcoded.usedLosslessFallback) webpFallback = true
+        }
+        if (pixels && rawAsset.width && rawAsset.height) remaining += pixels - rawAsset.width * rawAsset.height
         if(!request.isCurrent())throw new Error('导出已取消：图层或文档已变化')
         const affixMode = readSketchExportAffixMode(request.document, layer, settingIndex)
         const naming = size.unit === 'x' ? setting : { ...setting, scale: 1 }
         const name=filename(formatLayerExportStem(layer.name,naming,affixMode))+'.'+(setting.format==='jpeg'?'jpg':setting.format==='pdf-vector'?'pdf':setting.format)
-        if(save){
-          download(name,asset.blob)
+        if(save === 'single'){
+          const saved = await saveSingleExport(name, blob, { title: en ? 'Export layer' : '导出图层' })
+          if (saved.status === 'cancelled') {
+            setMessage(en ? 'Export cancelled' : '导出已取消')
+            return
+          }
+          if (saved.status !== 'ok') throw new Error(saved.message)
+          setRevealToken(saved.revealToken ?? null)
           desktopPet.event('export')
-          setMessage(`已生成 1 个文件`)
+          setMessage(saved.usedNativeDialog
+            ? (en ? `Saved ${saved.displayName}` : `已保存 ${saved.displayName}`)
+            : `已生成 1 个文件`)
           return
         }
-        const url=URL.createObjectURL(asset.blob);urls.current.push(url)
+        const url=URL.createObjectURL(blob);urls.current.push(url)
         if(next.some(p=>p.name===name))throw new Error('导出设置生成了同名文件，请填写不同后缀')
-        next.push({name,url,pdf:setting.format==='pdf'||setting.format==='pdf-vector',pdfVector:setting.format==='pdf-vector'&&!asset.fallback,tiff:setting.format==='tiff',heic:setting.format==='heic'})
+        next.push({name,url,blob,pdf:setting.format==='pdf'||setting.format==='pdf-vector',pdfVector:setting.format==='pdf-vector'&&!rawAsset.fallback,tiff:setting.format==='tiff',heic:setting.format==='heic'})
       }
-      if(request.isCurrent()){desktopPet.event('export');setPreviews(next);setMessage(`已生成 ${next.length} 个文件`)}
+      if(request.isCurrent()){
+        desktopPet.event('export')
+        setPreviews(next)
+        if (save === 'folder') {
+          const saved = await saveMultipleExports(
+            next.map(item => ({ relativeName: item.name, blob: item.blob })),
+            { title: en ? 'Choose export folder' : '选择导出文件夹' },
+          )
+          if (saved.status === 'cancelled') {
+            setMessage(en ? 'Export cancelled' : '导出已取消')
+          } else if (saved.status !== 'ok') {
+            setMessage(saved.message)
+          } else {
+            setRevealToken(saved.revealToken ?? null)
+            setMessage(en ? `Saved ${saved.savedCount} files to ${saved.directoryName}` : `已保存 ${saved.savedCount} 个文件到 ${saved.directoryName}`)
+          }
+        } else if (webpFallback) {
+          setMessage(en ? `Generated ${next.length} files (lossy WebP unavailable; fell back to lossless)` : `已生成 ${next.length} 个文件（当前环境不支持有损 WebP，已回退为无损编码）`)
+        } else {
+          setMessage(`已生成 ${next.length} 个文件`)
+        }
+      }
     } catch(error){if(request.isCurrent())desktopPet.event('error');release();if(mounted.current)setMessage(request.signal.aborted?'导出已取消':String(error))}
     finally{owner.current.cancel(request);if(mounted.current)setBusy(false)}
   }
-  const includeFrameFill = !figmaMode && node.kind === 'frame' && !node.graphic
+  const includeFrameFill = node.kind === 'frame' && !node.graphic
     ? isSketchFrameFillIncludedInExport(editor.state.doc, node) : true
   return <section aria-label={tr('图层导出设置')} className="node-export-panel" data-property-section="export">
     <div className="section-title">
@@ -292,6 +359,80 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
         />
         {en ? 'Include fill in exports' : '导出中包含背景色'}
       </label>
+    )}
+    {figmaMode && node.kind === 'frame' && !node.graphic && (
+      <label className="check-row figma-export-transparent-bg">
+        <input
+          type="checkbox"
+          aria-label={en ? 'Transparent background' : '透明背景'}
+          checked={!includeFrameFill}
+          disabled={busy || exportLocked}
+          onChange={event => {
+            const transparent = event.currentTarget.checked
+            if (!commitPendingEdits(editor)) return
+            editor.updateProperties([node.id], (target, doc) => {
+              setSketchFrameFillIncludedInExport(doc, target, !transparent)
+            }, '修改画板背景导出')
+          }}
+        />
+        {en ? 'Transparent background' : '透明背景'}
+      </label>
+    )}
+    {node.kind === 'slice' && (
+      <div className="slice-export-options" style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6 }}>
+        <label className="check-row">
+          <input
+            type="checkbox"
+            aria-label={en ? 'Export group contents only' : '仅导出组内内容'}
+            checked={sliceGroupOnly && Boolean(sliceGroupParent)}
+            disabled={busy || exportLocked || !sliceGroupParent}
+            onChange={event => {
+              const checked = event.currentTarget.checked
+              if (!commitPendingEdits(editor)) return
+              editor.updateProperties([node.id], (target, doc) => {
+                setSliceExportGroupContentsOnly(doc, target, checked)
+              }, '修改切片组内容导出')
+            }}
+          />
+          {en ? 'Export group contents only' : '仅导出组内内容'}
+        </label>
+        {!sliceGroupParent && (
+          <p className="muted" style={{ margin: 0, fontSize: 11 }}>
+            {en ? 'Place slice inside a group or frame to isolate group contents.' : '将切片放入编组或画框内即可启用「仅导出组内内容」。'}
+          </p>
+        )}
+        <label className="check-row" style={{ gap: 6 }}>
+          <input
+            type="checkbox"
+            aria-label={en ? 'Background color' : '切片背景色'}
+            checked={Boolean(sliceBgColor)}
+            disabled={busy || exportLocked}
+            onChange={event => {
+              const checked = event.currentTarget.checked
+              if (!commitPendingEdits(editor)) return
+              editor.updateProperties([node.id], (target, doc) => {
+                setSliceBackgroundColor(doc, target, checked ? '#ffffff' : undefined)
+              }, '修改切片背景色')
+            }}
+          />
+          <span>{en ? 'Background color' : '切片背景色'}</span>
+          {sliceBgColor && (
+            <input
+              type="color"
+              aria-label={en ? 'Slice background color value' : '切片背景色值'}
+              value={normalizeMatteHex(sliceBgColor)}
+              disabled={busy || exportLocked}
+              onChange={event => {
+                const value = normalizeMatteHex(event.currentTarget.value)
+                if (!commitPendingEdits(editor)) return
+                editor.updateProperties([node.id], (target, doc) => {
+                  setSliceBackgroundColor(doc, target, value)
+                }, '修改切片背景色')
+              }}
+            />
+          )}
+        </label>
+      </div>
     )}
     {(node.exportSettings||[]).map((setting,i)=>{
       const affixMode = readSketchExportAffixMode(editor.state.doc, node, i)
@@ -424,12 +565,73 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     {svgMode==='blocked' && <p role="note" className="muted">{en
       ? 'Use bounded sRGB linear or radial gradients. Supported layers include simple fills and unfilled rectangles with one centered border. Keep this layer in Sketch.'
       : '兼容 SVG 支持有界 sRGB 的线性或径向渐变，可用于简单填充或无填充矩形的单条居中描边。请保留此图层的 Sketch 文件。'}</p>}
-    {node.exportSettings?.length === 1 && <button type="button" className="wide-button" disabled={blocked} onClick={()=>void generate(true)}>{tr('导出此图层…')}</button>}
-    {!!node.exportSettings?.length && <button type="button" className="wide-button" disabled={blocked} onClick={()=>void generate()}>{busy?tr('生成中…'):tr('预览并导出此图层')}</button>}
+    {hasJpegSetting && (
+      <div className="node-export-quality" style={{ display: 'flex', flexDirection: 'column', gap: 6, margin: '8px 0' }}>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+          <span>{en ? 'JPEG quality' : 'JPEG 质量'}</span>
+          <input
+            aria-label={en ? 'Layer JPEG quality' : '图层 JPEG 质量'}
+            type="range"
+            min={1}
+            max={100}
+            step={1}
+            value={jpegQuality}
+            disabled={busy}
+            style={{ flex: 1 }}
+            onChange={event => setJpegQuality(Math.max(1, Math.min(100, Number(event.target.value) || 100)))}
+          />
+          <span style={{ minWidth: 32, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{jpegQuality}%</span>
+        </label>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+          <span>{en ? 'Matte color' : '透明底色'}</span>
+          <input
+            aria-label={en ? 'Layer JPEG matte color' : '图层 JPEG 底色'}
+            type="color"
+            value={jpegMatteColor}
+            disabled={busy}
+            onChange={event => setJpegMatteColor(normalizeMatteHex(event.target.value))}
+          />
+          <span style={{ fontFamily: 'monospace', fontSize: 11 }}>{normalizeMatteHex(jpegMatteColor)}</span>
+        </label>
+      </div>
+    )}
+    {hasWebpSetting && (
+      <div className="node-export-webp" style={{ display: 'flex', flexDirection: 'column', gap: 6, margin: '8px 0' }}>
+        <label className="check-row">
+          <input
+            type="checkbox"
+            aria-label={en ? 'Lossless WebP' : 'WebP 无损编码'}
+            checked={webpLossless}
+            disabled={busy}
+            onChange={event => setWebpLossless(event.currentTarget.checked)}
+          />
+          {en ? 'Lossless WebP' : 'WebP 无损编码'}
+        </label>
+        {!webpLossless && (
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+            <span>{en ? 'WebP quality' : 'WebP 质量'}</span>
+            <input
+              aria-label={en ? 'Layer WebP quality' : '图层 WebP 质量'}
+              type="range"
+              min={1}
+              max={99}
+              step={1}
+              value={webpQuality}
+              disabled={busy}
+              style={{ flex: 1 }}
+              onChange={event => setWebpQuality(Math.max(1, Math.min(99, Number(event.target.value) || 90)))}
+            />
+            <span style={{ minWidth: 32, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{webpQuality}%</span>
+          </label>
+        )}
+      </div>
+    )}
+    {node.exportSettings?.length === 1 && <button type="button" className="wide-button" disabled={blocked} onClick={()=>void generate('single')}>{tr('导出此图层…')}</button>}
+    {(node.exportSettings?.length ?? 0) > 1 && hasNativeFolder && <button type="button" className="wide-button" disabled={blocked} onClick={()=>void generate('folder')}>{en ? 'Export to folder…' : '导出到文件夹…'}</button>}
+    {!!node.exportSettings?.length && <button type="button" className="wide-button" disabled={blocked} onClick={()=>void generate(false)}>{busy?tr('生成中…'):tr('预览并导出此图层')}</button>}
     {busy && <button type="button" className="wide-button" onClick={()=>owner.current.close()}>{tr('取消导出')}</button>}
+    {revealToken && <button type="button" className="wide-button" onClick={()=>void revealSavedExport(revealToken)}>{en ? 'Reveal in folder' : '在文件夹中显示'}</button>}
     {node.exportSettings?.some(s => s.format === 'eps') && <p role="note" className="muted">{tr(SKETCH_EPS_REASON)}</p>}
-    {node.exportSettings?.some(s=>s.format==='jpeg')&&<p className="muted">{tr('JPEG 使用质量 100，透明区域填充为白色。')}</p>}
-    {node.exportSettings?.some(s=>s.format==='webp')&&<p className="muted">{tr('WebP 使用无损编码。')}</p>}
     {colorNotice && <p role="note" className="muted">{colorNotice}</p>}
     {p3Svg && svgMode==='none' && !colorNotice && <p role="note" className="muted">{en
       ? 'SVG preserves Display P3 values. Use a viewer that supports CSS Color 4.'
@@ -440,7 +642,45 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     {message&&<p role="status">{present(message)}</p>}
     {node.exportSettings?.some(s=>s.format==='tiff')&&<p className="muted">{locale === 'en' ? 'TIFF exports uncompressed 8-bit RGBA with transparency and the sRGB or Display P3 profile. 16-bit samples are quantized to 8-bit.' : 'TIFF 导出未压缩的 8 位 RGBA，保留透明度以及 sRGB 或 Display P3 配置。16 位样本会量化为 8 位。'}</p>}
     {node.exportSettings?.some(s=>s.format==='heic')&&<p className="muted">{locale === 'en' ? 'HEIC is lossless HEVC (I_PCM, 4:4:4) with straight transparency and the sRGB or Display P3 profile. 16-bit samples are quantized to 8-bit.' : 'HEIC 是无损 HEVC（I_PCM，4:4:4），保留直线透明度以及 sRGB 或 Display P3 配置。16 位样本会量化为 8 位。'}</p>}
-    {previews.map((p,i)=><div key={p.url} className="node-export-preview">{p.pdf?<span>{p.pdfVector?tr('PDF · 矢量'):tr('PDF · 精确位图')}</span>:p.tiff?<span>{locale === 'en' ? 'TIFF · 8-bit uncompressed' : 'TIFF · 8 位未压缩'}</span>:p.heic?<span>{locale === 'en' ? 'HEIC · lossless 4:4:4' : 'HEIC · 无损 4:4:4'}</span>:<img src={p.url} alt={indexed('图层导出预览', 'Layer export preview', i)}/>}<a href={p.url} download={p.name}>{p.name}</a></div>)}
+    {previews.map((p,i)=><div key={p.url} className="node-export-preview">{p.pdf?<span>{p.pdfVector?tr('PDF · 矢量'):tr('PDF · 精确位图')}</span>:p.tiff?<span>{locale === 'en' ? 'TIFF · 8-bit uncompressed' : 'TIFF · 8 位未压缩'}</span>:p.heic?<span>{locale === 'en' ? 'HEIC · lossless 4:4:4' : 'HEIC · 无损 4:4:4'}</span>:<div className="export-preview-checkerboard" data-checkerboard="true"><img src={p.url} alt={indexed('图层导出预览', 'Layer export preview', i)}/></div>}{hasNativeSave ? <button type="button" className="wide-button" onClick={()=>void (async()=>{const saved=await saveSingleExport(p.name,p.blob,{title:en?'Save exported file':'保存导出文件'});if(saved.status==='ok'){setRevealToken(saved.revealToken??null);setMessage(en?`Saved ${saved.displayName}`:`已保存 ${saved.displayName}`)}else if(saved.status==='error')setMessage(saved.message)})()}>{en ? `Save ${p.name}…` : `保存 ${p.name}…`}</button> : <a href={p.url} download={p.name}>{p.name}</a>}</div>)}
+    <div className="node-export-html-handoff" style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+      <button
+        type="button"
+        className="text-button"
+        disabled={busy}
+        style={{ flex: 1 }}
+        onClick={() => void (async () => {
+          try {
+            await copyDesignHtml(editor.state.doc, { pageId: editor.state.page, nodeIds: [node.id] })
+            setMessage(en ? 'Copied HTML + CSS (approximate layout)' : '已复制 HTML + CSS（近似语义布局）')
+          } catch (error) {
+            setMessage(error instanceof Error ? error.message : String(error))
+          }
+        })()}
+      >
+        {en ? 'Copy as HTML' : '复制为 HTML'}
+      </button>
+      <button
+        type="button"
+        className="text-button"
+        disabled={busy}
+        style={{ flex: 1 }}
+        onClick={() => void (async () => {
+          try {
+            const out = await exportDesignHtmlZip(editor.state.doc, node.name || 'layer', { pageId: editor.state.page, nodeIds: [node.id] })
+            if (out.status === 'cancelled') setMessage(en ? 'Export cancelled' : '已取消导出')
+            else {
+              if (out.revealToken) setRevealToken(out.revealToken)
+              setMessage(en ? `Exported ${out.displayName ?? 'layer-html.zip'}` : `已导出 ${out.displayName ?? 'layer-html.zip'}`)
+            }
+          } catch (error) {
+            setMessage(error instanceof Error ? error.message : String(error))
+          }
+        })()}
+      >
+        {en ? 'HTML ZIP' : '导出 HTML 包'}
+      </button>
+    </div>
   </section>
 }
 

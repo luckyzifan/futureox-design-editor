@@ -19,6 +19,8 @@ import { immutableDocument } from './immutable-document'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { desktopBridge } from './desktop'
+import { revealSavedExport, saveMultipleExports, saveSingleExport } from './export-delivery'
+import { DEFAULT_JPEG_MATTE, normalizeMatteHex } from './export-transcode'
 
 const messageEnglish: Record<string, string> = {
   'Sketch 2026 无法生成 EPS。预设已保留，请选择 SVG 或 PDF。': 'Sketch 2026 cannot export EPS. Your preset is preserved. Choose SVG or PDF.',
@@ -67,6 +69,14 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
   const [busy, setBusy] = useState(false)
   const [run, setRun] = useState<AllAssetRun | null>(null)
   const [progress, setProgress] = useState('')
+  const [jpegQuality, setJpegQuality] = useState(100)
+  const [jpegMatteColor, setJpegMatteColor] = useState(DEFAULT_JPEG_MATTE)
+  const [webpLossless, setWebpLossless] = useState(true)
+  const [webpQuality, setWebpQuality] = useState(90)
+  const [savingFolder, setSavingFolder] = useState(false)
+  const [revealToken, setRevealToken] = useState<string | null>(null)
+  const hasNativeSave = Boolean(desktop?.saveExportFile)
+  const hasNativeFolder = Boolean(desktop?.saveExportFolder)
   const plan = useMemo(
     () => planAllAssets(snap.doc, { scope, pageId: snap.page, revision: snap.version,
       nodeIds: selectionIsCurrent ? selection?.ids : undefined }),
@@ -149,6 +159,48 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
       setProgress(String(error instanceof Error ? error.message : error))
     } finally { setSavingZip(false) }
   }
+  async function saveFolder() {
+    if (!run || savingFolder) return
+    const delivered = run.items.filter(item => item.status === 'delivered' && item.bytes?.byteLength)
+    if (!delivered.length) return
+    setSavingFolder(true)
+    try {
+      const saved = await saveMultipleExports(
+        delivered.map(item => ({ relativeName: item.task.path, blob: bytesBlob(item.bytes!) })),
+        { title: text('选择导出文件夹', 'Choose export folder') },
+      )
+      if (saved.status === 'cancelled') {
+        setProgress(text('已取消保存', 'Save cancelled'))
+      } else if (saved.status !== 'ok') {
+        throw new Error(saved.message)
+      } else {
+        setRevealToken(saved.revealToken ?? null)
+        setProgress(
+          text(
+            `已保存 ${saved.savedCount} 个文件到 ${saved.directoryName}`,
+            `Saved ${saved.savedCount} files to ${saved.directoryName}`,
+          ),
+        )
+      }
+    } catch (error) {
+      setProgress(String(error instanceof Error ? error.message : error))
+    } finally {
+      setSavingFolder(false)
+    }
+  }
+  async function saveSingleItem(path: string, bytes: Uint8Array) {
+    try {
+      const saved = await saveSingleExport(path, bytesBlob(bytes), { title: text('保存资产文件', 'Save asset file') })
+      if (saved.status === 'ok') {
+        setRevealToken(saved.revealToken ?? null)
+        setProgress(text(`已保存 ${saved.displayName}`, `Saved ${saved.displayName}`))
+      } else if (saved.status === 'error') {
+        setProgress(saved.message)
+      }
+    } catch (error) {
+      setProgress(String(error instanceof Error ? error.message : error))
+    }
+  }
   function toggleIds(tasks: readonly AllAssetTask[], on: boolean) {
     setChecked(previous => {
       const next = new Set(previous)
@@ -191,6 +243,12 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
         encoding: encodingForRun,
         signal: controller.signal,
         encode,
+        rasterOptions: {
+          jpegQuality,
+          jpegMatteColor,
+          webpLossless,
+          webpQuality,
+        },
         onItem: () => {
           seen += 1
           setProgress(text(`正在导出 ${seen}/${total}…`, `Exporting ${seen}/${total}…`))
@@ -269,6 +327,67 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
         </section>
       })}
     </div>}
+    {(formats.includes('jpeg') || formats.includes('jpg')) && (
+      <div className="dialog-card" style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 8 }}>
+        <div className="dialog-row" style={{ gap: 8, alignItems: 'center' }}>
+          <span style={{ fontSize: 12 }}>{text('JPEG 质量', 'JPEG quality')}</span>
+          <input
+            aria-label={text('批量 JPEG 质量', 'Batch JPEG quality')}
+            type="range"
+            min={1}
+            max={100}
+            step={1}
+            value={jpegQuality}
+            disabled={busy}
+            style={{ flex: 1 }}
+            onChange={event => setJpegQuality(Math.max(1, Math.min(100, Number(event.target.value) || 100)))}
+          />
+          <span style={{ fontSize: 12, minWidth: 34, textAlign: 'right' }}>{jpegQuality}%</span>
+        </div>
+        <div className="dialog-row" style={{ gap: 8, alignItems: 'center' }}>
+          <span style={{ fontSize: 12 }}>{text('JPEG 透明底色', 'JPEG matte color')}</span>
+          <input
+            aria-label={text('批量 JPEG 底色', 'Batch JPEG matte color')}
+            type="color"
+            value={jpegMatteColor}
+            disabled={busy}
+            onChange={event => setJpegMatteColor(normalizeMatteHex(event.target.value))}
+          />
+          <span style={{ fontFamily: 'monospace', fontSize: 11 }}>{normalizeMatteHex(jpegMatteColor)}</span>
+        </div>
+      </div>
+    )}
+    {formats.includes('webp') && (
+      <div className="dialog-card" style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 8 }}>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+          <input
+            type="checkbox"
+            aria-label={text('批量 WebP 无损编码', 'Batch lossless WebP')}
+            checked={webpLossless}
+            disabled={busy}
+            onChange={event => setWebpLossless(event.target.checked)}
+          />
+          <span>{text('WebP 无损编码', 'Lossless WebP')}</span>
+        </label>
+        {!webpLossless && (
+          <div className="dialog-row" style={{ gap: 8, alignItems: 'center' }}>
+            <span style={{ fontSize: 12 }}>{text('WebP 质量', 'WebP quality')}</span>
+            <input
+              aria-label={text('批量 WebP 质量', 'Batch WebP quality')}
+              type="range"
+              min={1}
+              max={99}
+              step={1}
+              value={webpQuality}
+              disabled={busy}
+              style={{ flex: 1 }}
+              onChange={event => setWebpQuality(Math.max(1, Math.min(99, Number(event.target.value) || 90)))}
+            />
+            <span style={{ fontSize: 12, minWidth: 34, textAlign: 'right' }}>{webpQuality}%</span>
+          </div>
+        )}
+      </div>
+    )}
     {!!snap.doc.colorManagement && <div className="dialog-row"><label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 12 }}><span>{text('输出编码', 'Output encoding')}</span> <select aria-label={text('全部资产输出编码', 'All assets output encoding')} value={encodingForRun} disabled={busy} onChange={event => setEncoding(event.target.value as 'srgb' | 'display-p3' | '')}>
       {needsChoice.size > 0 && <option value="">{text('请选择', 'Choose')}</option>}
       <option value="srgb">sRGB</option>
@@ -278,12 +397,20 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     {!!run?.items.length && <ul className="all-assets-results dialog-card" style={{ maxHeight: 160, overflow: 'auto' }}>
       {run.items.map(item => <li key={item.task.id} data-status={item.status} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
         <span>{item.task.path} · {item.status}{item.message ? ` · ${present(item.message)}` : ''}</span>
-        {item.status === 'delivered' && links.files.get(item.task.id) && <a href={links.files.get(item.task.id)} download={item.task.path}>{text('下载', 'Download')} {item.task.path}</a>}
+        {item.status === 'delivered' && (hasNativeSave && item.bytes
+          ? <button type="button" className="dialog-btn" onClick={() => void saveSingleItem(item.task.path, item.bytes!)}>{text('保存…', 'Save…')} {item.task.path}</button>
+          : links.files.get(item.task.id) && <a href={links.files.get(item.task.id)} download={item.task.path}>{text('下载', 'Download')} {item.task.path}</a>)}
       </li>)}
     </ul>}
     <div className="dialog-row feature-row" style={{ margin: 0, paddingTop: 8, borderTop: '1px solid var(--workspace-border)' }}>
       <p className="dialog-status-note" role="status" aria-live="polite" style={{ flex: 1 }}>{progress || (run ? allAssetsStatusText(run, english) : '')}</p>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        {revealToken && <button type="button" className="dialog-btn" onClick={() => void revealSavedExport(revealToken)}>{text('在文件夹中显示', 'Reveal in folder')}</button>}
+        {!!run?.counts.delivered && hasNativeFolder && (
+          <button type="button" className="dialog-btn" disabled={savingFolder} onClick={() => void saveFolder()}>
+            {text(`保存到文件夹…（${run.counts.delivered} 个文件）`, `Save to folder… (${run.counts.delivered} files)`)}
+          </button>
+        )}
         {!!run?.counts.delivered && (desktop
           ? <button type="button" className="dialog-btn" disabled={savingZip} onClick={() => void saveZip()}>{text(`保存 ZIP（${run.counts.delivered} 个文件和清单）`, `Save ZIP (${run.counts.delivered} files and manifest)`)}</button>
           : links.zip && <a className="dialog-btn" style={{ textDecoration: 'none' }} href={links.zip} download={`${filenameBase(snap.doc.name)}-assets.zip`}>{text(`下载 ZIP（${run.counts.delivered} 个文件和清单）`, `Download ZIP (${run.counts.delivered} files and manifest)`)}</a>)}

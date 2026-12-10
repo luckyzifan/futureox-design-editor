@@ -62,7 +62,7 @@ export const canvasCommandEnglish: Readonly<Record<string, string>> = {
   'select-all-force': 'Select all including hidden and locked', 'select-all-top-level': 'Select all top-level frames and graphics',
   undo: 'Undo', redo: 'Redo', 'paste-over-selection': 'Paste over selection (keep targets)', 'paste-to-replace': 'Paste to replace',
   'copy-properties': 'Copy properties', 'paste-properties': 'Paste properties', 'copy-fills': 'Copy fills', 'copy-strokes': 'Copy strokes', 'copy-effects': 'Copy effects',
-  'copy-as-png': 'Copy as PNG', 'copy-as-svg': 'Copy as SVG', copy: 'Copy', cut: 'Cut', 'paste-here': 'Paste here', 'paste-in-place': 'Paste in place',
+  'copy-as-png': 'Copy as PNG', 'copy-as-svg': 'Copy as SVG', 'copy-as-html': 'Copy as HTML', copy: 'Copy', cut: 'Cut', 'paste-here': 'Paste here', 'paste-in-place': 'Paste in place',
   'select-matching': 'Select matching layers', 'select-properties': 'Select same properties', 'select-fill': 'Select same fill', 'select-stroke': 'Select same stroke', 'select-effect': 'Select same effects', 'select-text': 'Select same text properties', 'select-font': 'Select same font', 'select-instance': 'Select instances of the same component', 'select-inverse': 'Invert selection',
   rename: 'Rename', duplicate: 'Duplicate', 'flip-horizontal': 'Flip horizontal', 'flip-vertical': 'Flip vertical',
   'bring-to-front': 'Bring to front', 'bring-forward': 'Bring forward', 'send-backward': 'Send backward', 'send-to-back': 'Send to back',

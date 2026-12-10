@@ -11,6 +11,12 @@ import {
 } from './all-assets-plan'
 import { createExportSession, exportImage, type ExportSession } from './export'
 import { fitSketchExport, layerExportColorOutput, sliceExportTarget } from './export-metadata'
+import {
+  needsCustomJpegTranscode,
+  needsLossyWebpTranscode,
+  transcodePngBlob,
+  type RasterEncodeOptions,
+} from './export-transcode'
 import type { DesignDocument } from './model'
 
 export type AllAssetEncoded = { bytes: Uint8Array; width?: number; height?: number }
@@ -19,6 +25,7 @@ export type AllAssetEncoder = (
   document: DesignDocument,
   signal: AbortSignal,
   encoding: 'srgb' | 'display-p3' | '',
+  rasterOptions?: RasterEncodeOptions,
 ) => Promise<AllAssetEncoded>
 export type AllAssetStatus = 'delivered' | 'failed' | 'cancelled' | 'conflict' | 'blocked'
 export type AllAssetItem = {
@@ -92,6 +99,7 @@ export async function encodeAllAssetTask(
   encoding: 'srgb' | 'display-p3' | '',
   session?: ExportSession,
   remainingPixels = ALL_ASSETS_PIXEL_BUDGET,
+  rasterOptions?: RasterEncodeOptions,
 ): Promise<AllAssetEncoded> {
   if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
   const node = document.nodes[task.nodeId]
@@ -101,11 +109,20 @@ export async function encodeAllAssetTask(
   const target = fitSketchExport(node.kind === 'slice' ? sliceExportTarget(document, node.id)
     : { kind: 'selection', nodeIds: [node.id] }, task.absoluteSize, remainingPixels)
   const colorOutput = layerExportColorOutput(document, node.id, encoding)
+  const customJpeg = format === 'jpeg' && needsCustomJpegTranscode(rasterOptions)
+  const lossyWebp = format === 'webp' && needsLossyWebpTranscode(rasterOptions)
+  const renderFormat = customJpeg || lossyWebp ? 'png' : format
   const asset = session
-    ? await session.exportImage(task.pageId, format, task.scale, colorOutput, target)
-    : await exportImage(document, task.pageId, format, task.scale, colorOutput, signal, target)
+    ? await session.exportImage(task.pageId, renderFormat, task.scale, colorOutput, target)
+    : await exportImage(document, task.pageId, renderFormat, task.scale, colorOutput, signal, target)
   if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
-  const bytes = new Uint8Array(await asset.blob.arrayBuffer())
+  const finalBlob = customJpeg
+    ? (await transcodePngBlob(asset.blob, 'jpeg', task.scale, rasterOptions)).blob
+    : lossyWebp
+      ? (await transcodePngBlob(asset.blob, 'webp', task.scale, rasterOptions)).blob
+      : asset.blob
+  if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
+  const bytes = new Uint8Array(await finalBlob.arrayBuffer())
   return { bytes, width: asset.width, height: asset.height }
 }
 
@@ -137,6 +154,7 @@ export async function runAllAssets(input: {
   signal?: AbortSignal
   encode?: AllAssetEncoder
   onItem?: (item: AllAssetItem) => void
+  rasterOptions?: RasterEncodeOptions
 }): Promise<AllAssetRun> {
   const customEncode = input.encode
   const signal = input.signal ?? idle
@@ -166,9 +184,9 @@ export async function runAllAssets(input: {
       else {
         try {
           const encoded = customEncode
-            ? await customEncode(task, input.document, signal, input.encoding)
+            ? await customEncode(task, input.document, signal, input.encoding, input.rasterOptions)
             : await encodeAllAssetTask(task, input.document, signal, input.encoding, session,
-              ALL_ASSETS_PIXEL_BUDGET - pixels + task.pixelCount)
+              ALL_ASSETS_PIXEL_BUDGET - pixels + task.pixelCount, input.rasterOptions)
           if (task.absoluteSize && task.pixelCount && encoded.width && encoded.height)
             pixels += encoded.width * encoded.height - task.pixelCount
           if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)

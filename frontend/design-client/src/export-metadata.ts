@@ -13,7 +13,15 @@ export type FitTrimmed = { axis: 'width' | 'height'; remainingPixels: number }
 export type ExportTarget = (
   | { kind: 'page'; padding?: number }
   | { kind: 'selection'; nodeIds: string[] }
-  | { kind: 'slice'; bounds: Bounds; transform?: Matrix; trimTransparentPixels?: boolean }
+  | {
+      kind: 'slice'
+      bounds: Bounds
+      transform?: Matrix
+      trimTransparentPixels?: boolean
+      exportGroupContentsOnly?: boolean
+      groupNodeId?: string
+      backgroundColor?: string
+    }
 ) & { fitTrimmed?: FitTrimmed }
 
 export type ExportAffixMode = 'suffix' | 'prefix'
@@ -223,6 +231,31 @@ export function setSketchExportTrim(doc: DesignDocument, node: DesignNode, trim:
   writeNodeMetadataBinding(doc, node, 'sketchTrimTransparentPixels', trim ? 'true' : undefined)
 }
 
+export function sliceParentContainerId(doc: DesignDocument, sliceId: string): string | undefined {
+  const parentId = snapshotParent(doc, sliceId)
+  return parentId && doc.nodes[parentId] ? parentId : undefined
+}
+
+export function readSliceExportGroupContentsOnly(doc: DesignDocument, node: DesignNode): boolean {
+  return (node.bindings?.exportGroupContentsOnly ?? readNodeMetadataBindings(doc, node.id)?.exportGroupContentsOnly) === 'true'
+}
+
+export function setSliceExportGroupContentsOnly(doc: DesignDocument, node: DesignNode, enabled: boolean) {
+  writeNodeMetadataBinding(doc, node, 'exportGroupContentsOnly', enabled ? 'true' : undefined)
+}
+
+export function readSliceBackgroundColor(doc: DesignDocument, node: DesignNode): string | undefined {
+  const raw = node.bindings?.sliceBackgroundColor ?? readNodeMetadataBindings(doc, node.id)?.sliceBackgroundColor
+  return typeof raw === 'string' && /^#[0-9a-f]{6}$/i.test(raw) ? raw.toLowerCase() : undefined
+}
+
+export function setSliceBackgroundColor(doc: DesignDocument, node: DesignNode, color: string | undefined) {
+  const normalized = typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color.trim())
+    ? color.trim().toLowerCase()
+    : undefined
+  writeNodeMetadataBinding(doc, node, 'sliceBackgroundColor', normalized)
+}
+
 /** Pull a document edge out to an integer point. A value already within
  * 1e-8 of an integer is that integer: real Sketch frames carry binary dust
  * such as 819.9999999999999, and flooring the dust adds a full empty point. */
@@ -305,15 +338,19 @@ export function sketchGroupPngBounds(doc: DesignDocument, target: ExportTarget, 
 
 /** An authored slice exports in its own axes; an AABB would change its
  * dimensions and include unwanted pixels after rotation. */
-export function sliceExportTarget(doc: DesignDocument, id: string): ExportTarget {
+export function sliceExportTarget(doc: DesignDocument, id: string): Extract<ExportTarget, { kind: 'slice' }> {
   const n=doc.nodes[id]
   if(!n||n.kind!=='slice')throw new Error('切片不存在')
   const m=worldMatrix(doc,id),sx=Math.hypot(m[0],m[1]),sy=Math.hypot(m[2],m[3])
   if(!sx||!sy)throw new Error('切片变换不可逆')
   const trim = sketchTrimsExport(doc, n) ? { trimTransparentPixels: true } : {}
+  const groupNodeId = readSliceExportGroupContentsOnly(doc, n) ? sliceParentContainerId(doc, id) : undefined
+  const groupOnly = groupNodeId ? { exportGroupContentsOnly: true, groupNodeId } : {}
+  const sliceBg = readSliceBackgroundColor(doc, n)
+  const bg = sliceBg ? { backgroundColor: sliceBg } : {}
   if(m[1]===0&&m[2]===0&&m[0]>0&&m[3]>0)
-    return {kind:'slice', ...trim, bounds:{x:m[4],y:m[5],width:n.width*sx,height:n.height*sy}}
-  return {kind:'slice', ...trim, bounds:{x:0,y:0,width:n.width*sx,height:n.height*sy},transform:[m[0]/sx,m[1]/sx,m[2]/sy,m[3]/sy,m[4],m[5]]}
+    return {kind:'slice', ...trim, ...groupOnly, ...bg, bounds:{x:m[4],y:m[5],width:n.width*sx,height:n.height*sy}}
+  return {kind:'slice', ...trim, ...groupOnly, ...bg, bounds:{x:0,y:0,width:n.width*sx,height:n.height*sy},transform:[m[0]/sx,m[1]/sx,m[2]/sy,m[3]/sy,m[4],m[5]]}
 }
 export function orderedSketchMask(n: DesignNode) {
   return n.mask && (n.maskType === 'shape' || n.maskType === 'alpha' && !!n.maskChain)
