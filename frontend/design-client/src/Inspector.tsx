@@ -84,6 +84,15 @@ import { addSpatialEffect, PreserveDepthControl, SpatialEffectRow, type SpatialK
 import { frameSizePresetGate } from './frame-presets'
 import type { PencilCap } from './freehand'
 import { canFitFrameContents, editableFrameCrop, figmaPositionOffset, frameCropPatches, resizeNodeDimension, selectionMetric, setNodePosition } from './selection-properties'
+import { canSizeToFill } from './sketch-sizing-commands'
+import {
+  canReduceImageSize,
+  canRemoveImageBackground,
+  canReplaceImageLayer,
+  canReplaceImageWithFill,
+  canTrimImageTransparency,
+  isImageLayer,
+} from './sketch-image-commands'
 import { SketchPointControls } from './SketchPointControls'
 import { FigmaVectorPointControls } from './FigmaVectorPointControls'
 import { frameEdgeDisplayLocal, sketchFrameDistance, sketchFrameEdges, sketchNestedFramePins } from './sketch-frame-distance'
@@ -1269,6 +1278,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 title={tr('调整尺寸以适应内容') + (sketchStyles ? ' ' + shortcutLabel('fit-frame-content', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge() }) : '')}
                 disabled={layerLocked || !canFitFrameContents(s.doc, n, sketchStyles)}
                 onClick={() => void dispatchEditorCommand(editor, 'fit-frame-content')}><Minimize2 size={15} /></button>}
+              {sketchStyles && <button type="button" data-testid="sketch-size-to-fill"
+                aria-label={locale === 'en' ? 'Size to Fill' : '调整为填充'}
+                title={locale === 'en' ? 'Size to Fill' : '调整为填充'}
+                disabled={layerLocked || !canSizeToFill(s.doc, ids, parents)}
+                onClick={() => void dispatchEditorCommand(editor, 'size-to-fill')}><Maximize size={15} /></button>}
               {n.kind !== 'slice' && !n.graphic && <button type="button" aria-label={autoLayoutLabel} title={autoLayoutLabel}
                 disabled={layerLocked || s.busy || editor.interactionActive} onClick={() => void dispatchEditorCommand(editor,
                   hasAutoLayout ? 'remove-auto-layout' : 'auto-layout')}>
@@ -1394,6 +1408,37 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             </>
           })()}
         </section>}
+        {sketchStyles && isImageLayer(n) && (
+          <section data-property-section="image" data-testid="sketch-image-actions">
+            <h3>{locale === 'en' ? 'Image' : '图像'}</h3>
+            <div className="field-grid">
+              <button type="button" data-testid="sketch-image-replace" disabled={layerLocked || !canReplaceImageLayer(editor)}
+                onClick={() => void dispatchEditorCommand(editor, 'sketch-image-replace')}>
+                {locale === 'en' ? 'Replace…' : '替换…'}
+              </button>
+              <button type="button" data-testid="sketch-image-trim" disabled={layerLocked || !canTrimImageTransparency(editor)}
+                onClick={() => void dispatchEditorCommand(editor, 'sketch-image-trim-transparency')}>
+                {locale === 'en' ? 'Trim Transparency' : '裁剪透明区域'}
+              </button>
+              <button type="button" data-testid="sketch-image-reduce" disabled={layerLocked || !canReduceImageSize(editor)}
+                onClick={() => void dispatchEditorCommand(editor, 'sketch-image-reduce-size')}>
+                {locale === 'en' ? 'Reduce Image Size…' : '减小图像大小…'}
+              </button>
+              <button type="button" data-testid="sketch-image-to-fill" disabled={layerLocked || !canReplaceImageWithFill(editor)}
+                onClick={() => void dispatchEditorCommand(editor, 'sketch-image-replace-with-fill')}>
+                {locale === 'en' ? 'Replace Image with Fill' : '将图像替换为填充'}
+              </button>
+              <button type="button" data-testid="sketch-image-bg-people" disabled={layerLocked || !canRemoveImageBackground(editor)}
+                onClick={() => void dispatchEditorCommand(editor, 'sketch-image-remove-bg-people')}>
+                {locale === 'en' ? 'Remove Background from People' : '从人物移除背景'}
+              </button>
+              <button type="button" data-testid="sketch-image-bg-object" disabled={layerLocked || !canRemoveImageBackground(editor)}
+                onClick={() => void dispatchEditorCommand(editor, 'sketch-image-remove-bg-object')}>
+                {locale === 'en' ? 'Remove Background from Object' : '从对象移除背景'}
+              </button>
+            </div>
+          </section>
+        )}
         {n.kind === 'text' && (
             <section data-property-section="typography">
               <h3>{tr(uiMode === 'sketch' ? '字符' : '排版')}{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="textStyle" />}</h3>

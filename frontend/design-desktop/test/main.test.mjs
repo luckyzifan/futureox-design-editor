@@ -486,18 +486,22 @@ test('Copy as PNG uses the active layout shortcut and a separate native menu act
   try {
     await state.invoke('renderer-ready')
     assert.equal((await state.invoke('set-interface-locale', 'en')).status, 'ok')
-    const copyAsPng = () => state.menu.find(menu => menu.label === 'Edit').submenu
-      .find(item => item.label === 'Copy as PNG')
+    const copyAsPng = mode => {
+      const edit = state.menu.find(menu => menu.label === 'Edit').submenu
+      return mode === 'sketch'
+        ? edit.find(item => item.label === 'Copy').submenu.find(item => item.label === 'Copy as PNG')
+        : edit.find(item => item.label === 'Copy as PNG')
+    }
     for (const mode of ['figma', 'sketch', 'figma']) {
       await state.invoke('set-interface-mode', mode)
-      assert.equal(copyAsPng().accelerator, mode === 'figma' ? 'CmdOrCtrl+Shift+C' : undefined)
-      assert.equal(copyAsPng().registerAccelerator, false)
+      assert.equal(copyAsPng(mode).accelerator, mode === 'figma' ? 'CmdOrCtrl+Shift+C' : undefined)
+      assert.equal(copyAsPng(mode).registerAccelerator, false)
       state.sent = []
       state.window.webContents.emit('before-input-event', {
         preventDefault() { assert.fail('Clipboard shortcut must remain available to the renderer') },
       }, { type: 'keyDown', key: 'C', code: 'KeyC', meta: true, control: false, alt: false, shift: true })
       assert.deepEqual(state.sent, [])
-      copyAsPng().click()
+      copyAsPng(mode).click()
       assert.deepEqual(state.sent, [['design-desktop:command', 'copy-as-png']])
     }
   } finally { await state.dispose() }
@@ -1790,7 +1794,7 @@ test('Sketch menu bar follows the native 2025.1.3 groups and every leaf dispatch
     const deleteItem = edit.find(item => item.label === 'Delete')
     assert.equal(deleteItem.accelerator, 'Backspace')
     assert.equal(deleteItem.registerAccelerator, false)
-    assert.equal(edit.find(item => item.label === 'Duplicate Behind').accelerator, 'CmdOrCtrl+Shift+D')
+    assert.equal(edit.find(item => item.label === 'Duplicate').submenu.find(item => item.label === 'Duplicate Behind').accelerator, 'CmdOrCtrl+Shift+D')
     assert.equal(edit.find(item => item.label === 'Rename').accelerator, 'CmdOrCtrl+R')
     const arrange = top('Arrange').submenu
     assert.equal(arrange.find(item => item.label === 'Align').submenu.find(item => item.label === 'Left').accelerator, 'Control+Command+Left')

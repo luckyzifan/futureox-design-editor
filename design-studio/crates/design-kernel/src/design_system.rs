@@ -883,16 +883,29 @@ pub(crate) fn resolve_node(
                 continue;
             }
             let mut value = style_with_defaults(shared)?;
-            // Sketch shares typography. Text box wrapping and its fixed line
-            // box baseline are properties of the layer receiving that style.
+            // Sketch shares typography. Text box wrapping, fixed line box baseline,
+            // and un-included alignment belong to the layer receiving that style.
             if field == "textStyle"
-                && s.sketch_containers.get("sharedStyleFidelity").and_then(|styles| styles.get(id)).is_some()
                 && let Some(local) = &n.text_style
             {
-                value["wrap"] = Value::Bool(local.wrap);
-                value["lineBoxBaseline"] = Value::String(local.line_box_baseline.clone());
-                value["lineHeightAuto"] = Value::Bool(local.line_height_auto);
-                value["verticalAlign"] = Value::String(local.vertical_align.clone());
+                if shared
+                    .value
+                    .get("includeAlignment")
+                    .and_then(Value::as_bool)
+                    == Some(false)
+                {
+                    value["align"] = Value::String(local.align.clone());
+                }
+                if s.sketch_containers
+                    .get("sharedStyleFidelity")
+                    .and_then(|styles| styles.get(id))
+                    .is_some()
+                {
+                    value["wrap"] = Value::Bool(local.wrap);
+                    value["lineBoxBaseline"] = Value::String(local.line_box_baseline.clone());
+                    value["lineHeightAuto"] = Value::Bool(local.line_height_auto);
+                    value["verticalAlign"] = Value::String(local.vertical_align.clone());
+                }
             }
             json[field] = value;
             // A paint style carrying borders/shadows (full Sketch layer
@@ -1353,5 +1366,35 @@ mod mode_scope_tests {
             .unwrap()
             .description = "\u{0001}".into();
         assert!(validate(&doc).is_err());
+    }
+
+    #[test]
+    fn text_style_with_include_alignment_false_preserves_target_alignment() {
+        let mut doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 6, "id": "d", "name": "TextAlign",
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["t"]}],
+            "nodes": {
+                "t": {"id": "t", "kind": "text", "name": "Label", "text": "Hi", "fontSize": 16.0,
+                    "width": 80.0, "height": 24.0, "transform": [1, 0, 0, 1, 0, 0],
+                    "textStyle": {"align": "end", "weight": 400},
+                    "fills": [{"kind": "solid", "color": "#111111"}],
+                    "styleRefs": {"textStyle": "ts1"}}
+            },
+            "designSystem": {
+                "styles": {
+                    "ts1": {
+                        "name": "Body",
+                        "kind": "text",
+                        "value": {"align": "start", "weight": 700, "includeAlignment": false, "includeColor": false}
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        validate(&doc).unwrap();
+        resolve(&mut doc).unwrap();
+        let resolved = doc.nodes["t"].text_style.as_ref().unwrap();
+        assert_eq!(resolved.weight, 700.0);
+        assert_eq!(resolved.align, "end");
     }
 }

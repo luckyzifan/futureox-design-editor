@@ -49,12 +49,14 @@ export function numberFigmaSiblingCopies(doc: DesignDocument, sources: readonly 
 /** Copy inside one native document. Existing resource/variable references stay
  * local, copied component/interaction targets are remapped together. */
 export function duplicateGraph(target: DesignDocument, content: GraphCopy,
-  options: { page?: string; wrapAnimated?: boolean; transforms?: Map<string, Matrix>; behindSource?: boolean; numberFigmaCopies?: boolean } = {}): Duplication {
+  options: { page?: string; wrapAnimated?: boolean; transforms?: Map<string, Matrix>; behindSource?: boolean; numberFigmaCopies?: boolean; omitInteractions?: boolean } = {}): Duplication {
   const source = content.document, parents = allParents(source)
   const siblingOffset = options.behindSource ? 0 : 1
   const master = content.roots.length === 1 ? source.nodes[content.roots[0]] : undefined
-  const behavior = Object.keys(source.prototype?.interactions || {}).some(id => content.nodes[id]) ||
-    source.prototype?.flows?.some(flow => content.nodes[flow.startNode]) ||
+  const behavior = (!options.omitInteractions && (
+    Object.keys(source.prototype?.interactions || {}).some(id => content.nodes[id]) ||
+    source.prototype?.flows?.some(flow => content.nodes[flow.startNode])
+  )) ||
     source.animations?.some(clip => clip.tracks.some(track => content.nodes[track.nodeId]))
   // Duplicating an ordinary master creates a linked instance. A page copy or a
   // master carrying authored motion/behavior keeps its complete definition.
@@ -117,7 +119,7 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     roots.push(root)
   }
   if (options.numberFigmaCopies) numberFigmaSiblingCopies(target, content.roots, roots)
-  if (source.prototype) {
+  if (source.prototype && !options.omitInteractions) {
     target.prototype ??= { interactions: {} }
     const flows = source.prototype.flows?.flatMap(flow => {
       const startNode = ids.get(flow.startNode)

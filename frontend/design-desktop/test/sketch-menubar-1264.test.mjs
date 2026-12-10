@@ -227,14 +227,14 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     )
     assert.equal(top('Object'), undefined)
 
-    // Installed Sketch 2025.1.3 exposes selection alignment and frame alignment as separate leaves.
+    // Installed Sketch 2026.4.1 exposes Move to Parent / Move to Canvas, selection alignment, and frame alignment.
     const arrange = top('Arrange').submenu
-    assert.equal(arrange.find(item => item.label === 'Move Up').accelerator, 'CmdOrCtrl+Alt+Shift+Up')
+    assert.equal(arrange.find(item => item.label === 'Move to Parent').accelerator, 'CmdOrCtrl+Alt+Shift+Up')
     state.sent = []
-    arrange.find(item => item.label === 'Move Up').click()
+    arrange.find(item => item.label === 'Move to Parent').click()
     arrange.find(item => item.label === 'Move to Frame').click()
     assert.equal(allowPreload('sketch-move-to-frame'), 'sketch-move-to-frame')
-    arrange.find(item => item.label === 'Move to Top').click()
+    arrange.find(item => item.label === 'Move to Canvas').click()
     assert.deepEqual(state.sent.map(([, id]) => id), ['sketch-move-up', 'sketch-move-to-frame', 'sketch-move-to-top'])
     const send = arrange.find(item => item.label === 'Send To')
     const componentActions = top('Layer').submenu.find(item => item.label === 'Component')
@@ -274,15 +274,29 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
       ['Direction', [['Horizontal', 'horizontal'], ['Vertical', 'vertical']]],
       ['Align Main-Axis', [['Start', 'main-start'], ['Center', 'main-center'], ['End', 'main-end'],
         ['Space Between', 'main-between'], ['Space Evenly', 'main-evenly'], ['Space Around', 'main-around']]],
-      ['Align Cross-Axis', [['Start', 'cross-start'], ['Center', 'cross-center'], ['End', 'cross-end']]],
+      ['Align Cross-Axis', [['Start', 'cross-start'], ['Center', 'cross-center'], ['End', 'cross-end'], ['Stretch', 'cross-stretch']]],
+      ['Wrap Alignment', [['Start', 'wrap-start'], ['Center', 'wrap-center'], ['End', 'wrap-end'],
+        ['Space Between', 'wrap-between'], ['Space Evenly', 'wrap-evenly'], ['Space Around', 'wrap-around']]],
+      ['Layering', [['First on top', 'layering-first'], ['Last on top', 'layering-last']]],
     ]) {
       const items = stack.find(item => item.label === section).submenu
       assert.deepEqual(items.map(item => item.label), choices.map(([label]) => label))
       state.sent = []
-      items.forEach(item => item.click())
+      items.forEach(item => item.click(item))
       assert.deepEqual(state.sent.map(([, command]) => command), choices.map(([, suffix]) => `sketch-stack-${suffix}`))
     }
+    state.sent = []
+    stack.find(item => item.label === 'Wrap').click()
+    stack.find(item => item.label === 'Include Borders').click()
+    assert.deepEqual(state.sent.map(([, command]) => command), ['sketch-stack-wrap', 'sketch-stack-include-borders'])
     assert.equal(arrange.find(item => item.label === 'Ignore Stack').accelerator, 'CmdOrCtrl+Shift+I')
+    const pixelFitItem = arrange.find(item => item.label === 'Fit Layers to Pixel Bounds')
+    assert.equal(pixelFitItem.type, 'checkbox')
+    assert.equal(pixelFitItem.accelerator, 'Control+Command+X')
+    assert.equal(pixelFitItem.registerAccelerator, false)
+    state.sent = []
+    pixelFitItem.click(pixelFitItem)
+    assert.deepEqual(state.sent, [['design-desktop:command', 'toggle-pixel-snapping']])
 
     const smartItems = () => top('Arrange').submenu.find(item => item.label === 'Smart Layout (Legacy)').submenu.filter(item => item.click)
     const pause = () => smartItems().find(item => item.label === 'Pause Smart Layout')
@@ -296,11 +310,11 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     state.sent = []
     smartItems().forEach(item => item.click(item))
     const containerMenu = arrange.find(item => item.label === 'Container').submenu
-    assert.deepEqual(containerMenu.filter(item => item.click).map(item => item.label), ['Frame', 'Graphic', 'Group', 'Section', 'Set as Template'])
-    containerMenu.filter(item => item.click).forEach(item => item.click())
+    assert.deepEqual(containerMenu.filter(item => item.click).map(item => item.label), ['Frame', 'Graphic', 'Group', 'Section', 'Set as Template', 'Set as Thumbnail'])
+    containerMenu.filter(item => item.click).forEach(item => item.click(item))
     assert.deepEqual(state.sent.map(([, id]) => id), ['sketch-smart-none', 'sketch-smart-ttb', 'sketch-smart-v-center', 'sketch-smart-btt',
       'sketch-smart-ltr', 'sketch-smart-h-center', 'sketch-smart-rtl', 'sketch-choose-smart-layout', 'sketch-toggle-smart-layout-pause',
-      'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group', 'sketch-container-section', 'sketch-toggle-template'])
+      'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group', 'sketch-container-section', 'sketch-toggle-template', 'sketch-set-thumbnail'])
 
     const component = top('Layer').submenu.find(item => item.label === 'Component').submenu
     state.sent = []
@@ -395,13 +409,60 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     const collapseGroups = top('View').submenu.find(item => item.label === 'Sidebar').submenu.find(item => item.label === 'Collapse All Groups')
     assert.equal(collapseGroups.accelerator, 'Control+Command+C')
     assert.equal(collapseGroups.registerAccelerator, false)
-    assert.equal(top('Edit').submenu.find(item => item.label === 'Paste to Replace'), undefined)
+
+    // Sketch 2026.4.1 File > Reduce File Size…, Edit > Copy/Paste/Duplicate, Layer > Image/Shared Style/Corners/Size to Fill.
+    assert.ok(top('File').submenu.some(item => item.label === 'Reduce File Size…'))
+    const editCopy = top('Edit').submenu.find(item => item.label === 'Copy').submenu
+    assert.deepEqual(editCopy.filter(item => item.label).map(item => item.label), [
+      'Copy', 'Copy Properties', 'Copy CSS Code', 'Copy SVG Code', 'Copy as PNG',
+    ])
+    const editPaste = top('Edit').submenu.find(item => item.label === 'Paste').submenu
+    assert.equal(editPaste.find(item => item.label === 'Paste and Replace').accelerator, 'CmdOrCtrl+Shift+R')
+    assert.equal(editPaste.find(item => item.label === 'Paste as Rich Text').accelerator, 'Alt+Shift+Command+V')
+    assert.equal(editPaste.find(item => item.label === 'Paste Style').accelerator, 'CmdOrCtrl+Alt+V')
+    assert.equal(editPaste.find(item => item.label === 'Paste Style with Corners').accelerator, 'Control+Alt+Command+V')
+    const editDuplicate = top('Edit').submenu.find(item => item.label === 'Duplicate').submenu
+    assert.deepEqual(editDuplicate.map(item => item.label), ['Duplicate', 'Duplicate Behind', 'Duplicate Without Interactions'])
+
+    const layerMenu = top('Layer').submenu
+    assert.ok(layerMenu.some(item => item.label === 'Size to Fill'))
+    assert.deepEqual(layerMenu.find(item => item.label === 'Image').submenu.filter(item => item.label).map(item => item.label), [
+      'Replace…', 'Remove Background from People', 'Remove Background from Object',
+      'Trim Transparency', 'Reduce Image Size…', 'Replace Image with Fill',
+    ])
+    assert.deepEqual(layerMenu.find(item => item.label === 'Shared Style').submenu.filter(item => item.label).map(item => item.label), [
+      'Create Style', 'Detach from Style', 'Update Style', 'Reset Overrides', 'Unlink from Library', 'Unlink and Update Style',
+      'Include Corners', 'Include Color', 'Include Alignment', 'Select Layers Using Style', 'Open in Assets View',
+    ])
+    assert.deepEqual(layerMenu.find(item => item.label === 'Corners').submenu.filter(item => item.label).map(item => item.label), [
+      'Auto', 'Max', 'Rounded', 'Smooth', 'Angled', 'Inside Square', 'Inside Arc', 'Reset to Default',
+    ])
+
+    // Dynamic Sketch 2026 checkbox sync via set-sketch-view-options.
+    assert.deepEqual(await state.invoke('set-sketch-view-options', {
+      commandBar: 'Mod+K', selection: true, highlight: true, guides: true, comments: true, resolved: false,
+      pixelFitting: true, thumbnail: true,
+      stack: { active: true, direction: 'horizontal', justify: 'center', align: 'stretch', wrap: true, wrapAlignment: 'space-around', includeBorders: true, layering: 'first-on-top' },
+      sharedStyle: { kind: 'text', linked: true, library: false, overridden: true, includeCorners: false, includeColor: false, includeAlignment: true },
+    }), { status: 'ok' })
+    const syncedArrange = top('Arrange').submenu
+    assert.equal(syncedArrange.find(item => item.label === 'Fit Layers to Pixel Bounds').checked, true)
+    assert.equal(syncedArrange.find(item => item.label === 'Container').submenu.find(item => item.label === 'Set as Thumbnail').checked, true)
+    const syncedStack = syncedArrange.find(item => item.label === 'Stack').submenu
+    assert.equal(syncedStack.find(item => item.label === 'Wrap').checked, true)
+    assert.equal(syncedStack.find(item => item.label === 'Include Borders').checked, true)
+    assert.equal(syncedStack.find(item => item.label === 'Align Cross-Axis').submenu.find(item => item.label === 'Stretch').checked, true)
+    assert.equal(syncedStack.find(item => item.label === 'Wrap Alignment').submenu.find(item => item.label === 'Space Around').checked, true)
+    assert.equal(syncedStack.find(item => item.label === 'Layering').submenu.find(item => item.label === 'First on top').checked, true)
+    const syncedShared = top('Layer').submenu.find(item => item.label === 'Shared Style').submenu
+    assert.equal(syncedShared.find(item => item.label === 'Include Color').checked, false)
+    assert.equal(syncedShared.find(item => item.label === 'Include Alignment').checked, true)
 
     // Every command dispatched from every Sketch menu leaf passes the preload allowlist.
     const leaves = menu => (menu.submenu ?? [])
       .filter(item => item.type !== 'separator')
       .flatMap(item => item.submenu ? leaves(item) : item.role ? [] : [item])
-    for (const group of ['Insert', 'Layer', 'Text', 'Prototype', 'Arrange', 'View', 'Help']) {
+    for (const group of ['Edit', 'Insert', 'Layer', 'Text', 'Prototype', 'Arrange', 'View', 'Help']) {
       for (const item of leaves(top(group))) {
         if (!item.click || item.enabled === false) continue
         state.sent = []
@@ -411,6 +472,10 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
         assert.equal(allowPreload(command), command, `preload admits ${group} > ${item.label} (${command})`)
       }
     }
+    state.sent = []
+    top('File').submenu.find(item => item.label === 'Reduce File Size…').click()
+    assert.deepEqual(state.sent, [['design-desktop:command', 'sketch-reduce-file-size']])
+    assert.equal(allowPreload('sketch-reduce-file-size'), 'sketch-reduce-file-size')
 
     // Chinese localization translates every new Sketch menu item cleanly.
     await state.invoke('set-interface-locale', 'zh-CN')
@@ -419,11 +484,24 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
       ['全选','选择包括锁定和隐藏的全部项目','选择所有画框和图形','选择匹配的图层',
         '选择下一项','选择上一项','选择子级','选择父级','选择包含的组件','取消选择','查找图层'],
     )
-    assert.ok(top('排列').submenu.some(item => item.label === '上移'))
+    assert.ok(top('文件').submenu.some(item => item.label === '减小文件大小…'))
+    assert.ok(top('编辑').submenu.find(item => item.label === '粘贴').submenu.some(item => item.label === '粘贴并替换'))
+    assert.ok(top('编辑').submenu.find(item => item.label === '粘贴').submenu.some(item => item.label === '粘贴样式及圆角'))
+    assert.ok(top('编辑').submenu.find(item => item.label === '创建副本').submenu.some(item => item.label === '复制但不含交互'))
+    assert.ok(top('图层').submenu.some(item => item.label === '调整为填充'))
+    assert.ok(top('图层').submenu.find(item => item.label === '图像').submenu.some(item => item.label === '裁剪透明区域'))
+    assert.ok(top('图层').submenu.find(item => item.label === '共享样式').submenu.some(item => item.label === '包括颜色'))
+    assert.ok(top('图层').submenu.find(item => item.label === '圆角').submenu.some(item => item.label === '内弧角'))
+    assert.ok(top('排列').submenu.some(item => item.label === '移至父级'))
+    assert.ok(top('排列').submenu.some(item => item.label === '移至画布'))
+    assert.ok(top('排列').submenu.some(item => item.label === '将图层对齐到像素边缘'))
+    assert.ok(top('排列').submenu.find(item => item.label === '容器').submenu.some(item => item.label === '设为文档缩略图'))
     assert.ok(top('图层').submenu.find(item => item.label === '结合').submenu.some(item => item.label === '合并'))
     assert.ok(top('图层').submenu.some(item => item.label === '拼合选中图像'))
     assert.ok(top('文本').submenu.some(item => item.label === '轮廓化'))
     assert.ok(top('排列').submenu.find(item => item.label === '层叠').submenu.some(item => item.label === '添加层叠布局'))
+    assert.ok(top('排列').submenu.find(item => item.label === '层叠').submenu.some(item => item.label === '换行'))
+    assert.ok(top('排列').submenu.find(item => item.label === '层叠').submenu.some(item => item.label === '层级顺序'))
     assert.ok(top('排列').submenu.some(item => item.label === '制作网格…'))
     assert.ok(top('视图').submenu.some(item => item.label === '切换像素网格'))
     assert.ok(top('视图').submenu.some(item => item.label === '缩放时显示像素'))

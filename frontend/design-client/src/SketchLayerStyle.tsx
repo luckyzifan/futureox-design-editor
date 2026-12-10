@@ -1,20 +1,37 @@
 import { SketchLibraryActions } from './SketchLibraryActions'
 import { assetLink, unlinkAsset } from './sketch-library-links'
 import { useState } from 'react'
-import { Link2Off, Plus, Upload, Paintbrush } from 'lucide-react'
+import { ExternalLink, Layers, Link2Off, Paintbrush, Plus, RotateCcw, Type, Upload } from 'lucide-react'
 import { emptySystem } from './design-system'
 import type { Editor } from './engine'
 import { type DesignDocument, type DesignNode, uid } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { usePropertyText } from './property-interface-messages'
-import { applySketchLayerStyle, captureLayerStyle, copyLayerStyle, updateSketchLayerStyle } from './sketch-layer-style'
+import { applySketchLayerStyle, captureLayerStyle, copyLayerStyle, resetSketchLayerStyle, updateSketchLayerStyle } from './sketch-layer-style'
+import { defaultSharedCorners } from './sketch-shared-corners'
+import { editAssetStyles, type Typography } from './sketch-shared-style'
+import {
+  applySketchTextStyle,
+  createSketchTextStyle,
+  detachSketchTextStyle,
+  isSketchTextStyleOverridden,
+  requestOpenAssetInView,
+  resetSketchTextStyle,
+  selectLayersUsingSharedStyle,
+  updateSketchTextStyle,
+} from './sketch-text-style'
 
 export function SketchLayerStyle({ editor, node }: { editor: Editor; node: DesignNode }) {
   const { tr, locale } = usePropertyText()
+  const en = locale === 'en'
   const { doc } = editor.state, session = editor.sessionGeneration
-  const styles = Object.entries(doc.designSystem?.styles || {}).filter(([, style]) => style.kind === 'paint')
-  const current = styles.find(([id]) => id === node.styleRefs?.fills)
-  const linked=current && assetLink(doc,'layer',current[0])
+  const isText = node.kind === 'text'
+  const styles = Object.entries(doc.designSystem?.styles || {}).filter(([, style]) => style.kind === (isText ? 'text' : 'paint'))
+  const currentRef = isText ? node.styleRefs?.textStyle : node.styleRefs?.fills
+  const current = styles.find(([id]) => id === currentRef)
+  const category = isText ? 'text' : 'layer'
+  const linked = current && assetLink(doc, category, current[0])
+  const overridden = !!current && (isText ? isSketchTextStyleOverridden(doc, node) : !!node.sketchLayerStyleOverridden)
   const [creating, setCreating] = useState(false), [name, setName] = useState('')
   const [choosingUpdateTarget, setChoosingUpdateTarget] = useState(false)
   const canEdit = () => editor.state.doc.id === doc.id && editor.sessionGeneration === session &&
@@ -29,6 +46,10 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
   }
   const detach = () => {
     if (!current) return
+    if (isText) {
+      detachSketchTextStyle(editor)
+      return
+    }
     change('解除图层样式', (draft, selected) => {
       const shared = draft.designSystem?.styles[current[0]]
       if (shared?.kind !== 'paint' || selected.styleRefs?.fills !== current[0]) return
@@ -36,56 +57,149 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
       // detaching a modified layer restores the original library style.
       delete selected.sketchLayerStyleOverridden
       delete selected.styleRefs.fills
-      const meta=draft.designSystem?.sketchContainers?.nodeMetadata as Record<string,{styleRefs?:Record<string,string>}>|undefined
-      if(meta?.[node.id]?.styleRefs)delete meta[node.id].styleRefs!.sketchSharedStyleID
+      const meta = draft.designSystem?.sketchContainers?.nodeMetadata as Record<string, { styleRefs?: Record<string, string> }> | undefined
+      if (meta?.[node.id]?.styleRefs) delete meta[node.id].styleRefs!.sketchSharedStyleID
       if (!Object.keys(selected.styleRefs).length) delete selected.styleRefs
     })
   }
   const update = (id: string) => {
-    if (canEdit() && updateSketchLayerStyle(editor, id)) setChoosingUpdateTarget(false)
+    if (!canEdit()) return
+    const ok = isText ? updateSketchTextStyle(editor, id) : updateSketchLayerStyle(editor, id)
+    if (ok) setChoosingUpdateTarget(false)
   }
-  return <div className="sketch-layer-style" data-testid="sketch-layer-style">
-    <label>{tr('图层样式')}<Paintbrush size={14} className="style-icon" aria-hidden /><select aria-label={tr('图层样式')} value={current?.[0] || ''} disabled={!canEdit()}
-      onChange={event => {
-        const id = event.target.value
-        if (!id) { detach(); return }
-        change('应用共享样式', (draft, selected) => {
-          const style = draft.designSystem?.styles[id]
-          if (style?.kind !== 'paint') return
-          applySketchLayerStyle(selected, id, style)
-        })
-      }}>
-      <option value="">{tr('无图层样式')}</option>
-      {styles.map(([id, style]) => <option key={id} value={id}>{style.name}</option>)}
-    </select></label>
+  const reset = () => {
+    if (!canEdit() || !current) return
+    if (isText) resetSketchTextStyle(editor)
+    else resetSketchLayerStyle(editor)
+  }
+
+  const labelText = isText ? (en ? 'Text Style' : '字符样式') : tr('图层样式')
+  const emptyText = isText ? (en ? 'No Text Style' : '无字符样式') : tr('无图层样式')
+  const createLabel = isText ? (en ? 'Create Text Style' : '创建字符样式') : tr('创建图层样式')
+  const updateLabel = isText ? (en ? 'Update Text Style' : '更新字符样式') : tr('更新图层样式')
+  const detachLabel = isText ? (en ? 'Detach Text Style' : '解除字符样式') : tr('解除图层样式')
+  const resetLabel = en ? 'Reset Overrides' : '重设覆盖项'
+  const selectLayersLabel = en ? 'Select Layers Using Style' : '选择使用此样式的图层'
+  const openAssetsLabel = en ? 'Open in Assets View' : '在资源视图中打开'
+
+  const textStyleValue = isText && current ? current[1].value as Typography : undefined
+
+  return <div className="sketch-layer-style" data-testid={isText ? 'sketch-text-style' : 'sketch-layer-style'} data-style-mode={category}>
+    <label>
+      {labelText}
+      {isText ? <Type size={14} className="style-icon" aria-hidden /> : <Paintbrush size={14} className="style-icon" aria-hidden />}
+      <select aria-label={labelText} data-testid={isText ? 'sketch-text-style-select' : 'sketch-layer-style-select'} value={current?.[0] || ''} disabled={!canEdit()}
+        onChange={event => {
+          const id = event.target.value
+          if (!id) { detach(); return }
+          if (isText) {
+            change('应用字符样式', (draft, selected) => {
+              const style = draft.designSystem?.styles[id]
+              if (style?.kind !== 'text') return
+              applySketchTextStyle(draft, selected, id, style)
+              if (draft.schemaVersion < 4) draft.schemaVersion = 4
+            })
+          } else {
+            change('应用共享样式', (draft, selected) => {
+              const style = draft.designSystem?.styles[id]
+              if (style?.kind !== 'paint') return
+              applySketchLayerStyle(selected, id, style)
+            })
+          }
+        }}>
+        <option value="">{emptyText}</option>
+        {styles.map(([id, style]) => <option key={id} value={id}>{style.name}</option>)}
+      </select>
+    </label>
     <div className="sketch-layer-style-actions">
-      <button type="button" aria-label={tr('创建图层样式')} title={tr('创建图层样式')} disabled={!canEdit()}
+      <button type="button" aria-label={createLabel} title={createLabel} disabled={!canEdit()}
         aria-expanded={creating} onClick={() => { setCreating(open => !open); setName('') }}>
-        <Plus size={13} />{locale === 'en' ? 'Create' : '创建'}
+        <Plus size={13} />{en ? 'Create' : '创建'}
       </button>
-      <button type="button" aria-label={tr('更新图层样式')} title={tr('更新图层样式')} disabled={!!linked || !styles.length || !canEdit()}
+      <button type="button" aria-label={updateLabel} title={updateLabel} disabled={!!linked || !styles.length || !canEdit()}
+        data-overridden={overridden || undefined}
         onClick={() => {
           if (current) update(current[0])
           else setChoosingUpdateTarget(value => !value)
         }}>
-        <Upload size={13} />{locale === 'en' ? 'Update' : '更新'}
+        <Upload size={13} />{en ? 'Update' : '更新'}
       </button>
-      <button type="button" aria-label={tr('解除图层样式')} title={tr('解除图层样式')} disabled={!current || !canEdit()} onClick={detach}>
-        <Link2Off size={13} />{locale === 'en' ? 'Detach' : '解绑'}
+      <button type="button" aria-label={detachLabel} title={detachLabel} disabled={!current || !canEdit()} onClick={detach}>
+        <Link2Off size={13} />{en ? 'Detach' : '解绑'}
       </button>
+      {current && (
+        <button type="button" aria-label={resetLabel} title={resetLabel}
+          disabled={!overridden || !canEdit()} data-overridden={overridden || undefined}
+          onClick={reset}>
+          <RotateCcw size={13} />{en ? 'Reset' : '重设'}
+        </button>
+      )}
     </div>
-    {linked && <SketchLibraryActions editor={editor} category="layer" id={linked.id}/>}
-    {linked && node.sketchLayerStyleOverridden && <button type="button"
-      disabled={!canEdit() || !!node.styleRefs?.strokes || !!node.styleRefs?.effects}
-      onClick={()=>{if(canEdit() && commitPendingEdits(editor))unlinkAsset(editor,doc,linked,node.id)}}>
-      {locale==='en'?'Unlink and Update Style':'取消关联并更新样式'}
+    {current && !linked && (
+      <div className="sketch-style-include-flags">
+        {isText && textStyleValue ? (
+          <>
+            <label className="check-row">
+              <input type="checkbox" data-testid="sketch-text-style-include-color" disabled={!canEdit()} checked={textStyleValue.includeColor !== false}
+                onChange={e => {
+                  const include = e.currentTarget.checked
+                  editAssetStyles(editor, doc, [current[0]], style => {
+                    const val = style.value as Typography
+                    if (include) delete val.includeColor
+                    else val.includeColor = false
+                  })
+                }} />
+              {en ? 'Include Color' : '包括颜色'}
+            </label>
+            <label className="check-row">
+              <input type="checkbox" data-testid="sketch-text-style-include-alignment" disabled={!canEdit()} checked={textStyleValue.includeAlignment !== false}
+                onChange={e => {
+                  const include = e.currentTarget.checked
+                  editAssetStyles(editor, doc, [current[0]], style => {
+                    const val = style.value as Typography
+                    if (include) delete val.includeAlignment
+                    else val.includeAlignment = false
+                  })
+                }} />
+              {en ? 'Include Alignment' : '包括对齐'}
+            </label>
+          </>
+        ) : (
+          <label className="check-row">
+            <input type="checkbox" data-testid="sketch-layer-style-include-corners" disabled={!canEdit()} checked={!!current[1].sketchCorners?.enabled}
+              onChange={e => {
+                const enabled = e.currentTarget.checked
+                editAssetStyles(editor, doc, [current[0]], style => {
+                  ;(style.sketchCorners ??= defaultSharedCorners()).enabled = enabled
+                })
+              }} />
+            {en ? 'Include Corners' : '包括圆角'}
+          </label>
+        )}
+      </div>
+    )}
+    {current && (
+      <div className="sketch-layer-style-links">
+        <button type="button" aria-label={selectLayersLabel} title={selectLayersLabel}
+          onClick={() => selectLayersUsingSharedStyle(editor, { category, styleId: current[0] })}>
+          <Layers size={13} />{selectLayersLabel}
+        </button>
+        <button type="button" aria-label={openAssetsLabel} title={openAssetsLabel}
+          onClick={() => requestOpenAssetInView(category, current[0])}>
+          <ExternalLink size={13} />{openAssetsLabel}
+        </button>
+      </div>
+    )}
+    {linked && <SketchLibraryActions editor={editor} category={category} id={linked.id} />}
+    {linked && overridden && <button type="button"
+      disabled={!canEdit() || (!isText && (!!node.styleRefs?.strokes || !!node.styleRefs?.effects))}
+      onClick={() => { if (canEdit() && commitPendingEdits(editor)) unlinkAsset(editor, doc, linked, node.id) }}>
+      {en ? 'Unlink and Update Style' : '取消关联并更新样式'}
     </button>}
-    {node.kind==='text' && node.styleRefs?.textStyle && <SketchLibraryActions editor={editor}
-      category="text" id={node.styleRefs.textStyle}/>}
-    {choosingUpdateTarget && <label>{tr('用所选图层更新样式')}
-      <select aria-label={tr('用所选图层更新样式')} value="" disabled={!canEdit()}
+    {choosingUpdateTarget && <label>{isText ? (en ? 'Update Text Style with Selection' : '用所选图层更新字符样式') : tr('用所选图层更新样式')}
+      <select aria-label={isText ? (en ? 'Update Text Style with Selection' : '用所选图层更新字符样式') : tr('用所选图层更新样式')} value="" disabled={!canEdit()}
         onChange={event => { if (event.target.value) update(event.target.value) }}>
-        <option value="" disabled>{tr('图层样式')}</option>
+        <option value="" disabled>{labelText}</option>
         {styles.map(([id, style]) => <option key={id} value={id}>{style.name}</option>)}
       </select>
     </label>}
@@ -93,6 +207,10 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
       event.preventDefault()
       const title = name.trim()
       if (!title) return
+      if (isText) {
+        if (createSketchTextStyle(editor, title)) { setCreating(false); setName('') }
+        return
+      }
       if (change('保存共享样式', (draft, selected) => {
         const system = (draft.designSystem ??= emptySystem()), id = uid()
         const previous = system.styles[selected.styleRefs?.fills || '']
@@ -103,12 +221,12 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
         draft.schemaVersion = Math.max(12, draft.schemaVersion) as DesignDocument['schemaVersion']
       })) { setCreating(false); setName('') }
     }}>
-      <input autoFocus aria-label={locale === 'en' ? 'Layer style name' : '图层样式名称'} value={name} maxLength={200}
+      <input autoFocus aria-label={isText ? (en ? 'Text style name' : '字符样式名称') : (en ? 'Layer style name' : '图层样式名称')} value={name} maxLength={200}
         onChange={event => setName(event.target.value)}
         onKeyDown={event => {
           if (event.key === 'Escape') { event.stopPropagation(); setCreating(false) }
         }} />
-      <button type="submit" disabled={!name.trim() || !canEdit()}>{locale === 'en' ? 'Save' : '保存'}</button>
+      <button type="submit" disabled={!name.trim() || !canEdit()}>{en ? 'Save' : '保存'}</button>
     </form>}
   </div>
 }

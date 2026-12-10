@@ -103,9 +103,10 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   if (uiMode === 'sketch' && platform === 'mac') bindings.unshift(
     { command: 'create-component', combo: 'Mod+Y' },
     { command: 'section-selection', combo: 'Ctrl+S' },
-    { command: 'fit-pixel-bounds', combo: 'Ctrl+Mod+X' },
+    { command: 'toggle-pixel-snapping', combo: 'Ctrl+Mod+X' },
     { command: 'round-to-pixel', combo: 'Mod+Shift+P' },
-    { command: 'paste-properties-no-corners', combo: 'Ctrl+Alt+Mod+V' },
+    { command: 'paste-properties-with-corners', combo: 'Ctrl+Alt+Mod+V' },
+    { command: 'paste-as-rich-text', combo: 'Alt+Shift+Mod+V', physicalCode: 'KeyV' },
     { command: 'duplicate-behind', combo: 'Mod+Shift+D' },
   )
   if (uiMode === 'sketch' && platform === 'mac' && desktop) bindings.unshift(

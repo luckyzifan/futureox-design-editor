@@ -1,0 +1,364 @@
+/** Sketch 2026.4.1 Text Shared Styles, Include Color/Alignment/Corners, and Layer > Shared Style (11 commands). */
+import { emptySystem } from './design-system'
+import { cloneValue } from './draft'
+import type { Editor } from './engine'
+import { interfacePreference } from './interface-preference'
+import { defaultTextStyle, uid, type DesignDocument, type DesignNode } from './model'
+import { commitPendingEdits } from './pending-edits'
+import { editableAsset } from './sketch-assets'
+import {
+  captureLayerStyle,
+  copyLayerStyle,
+  linkedLayerStyle,
+  resetSketchLayerStyle,
+  updateSketchLayerStyle,
+  type LayerStyle,
+} from './sketch-layer-style'
+import { assetLink, unlinkAsset } from './sketch-library-links'
+import { defaultSharedCorners } from './sketch-shared-corners'
+import { applyAssetTextStyle, editAssetStyles, type Typography } from './sketch-shared-style'
+import { pageOfNode } from './canvas-navigation'
+
+export const sketchSharedStyleCommandIds = [
+  'sketch-style-create',
+  'sketch-style-detach',
+  'sketch-style-update',
+  'sketch-style-reset',
+  'sketch-style-unlink',
+  'sketch-style-unlink-update',
+  'sketch-style-include-corners',
+  'sketch-style-include-color',
+  'sketch-style-include-alignment',
+  'sketch-style-select-layers',
+  'sketch-style-open-assets',
+] as const
+
+export type SketchSharedStyleCommand = (typeof sketchSharedStyleCommandIds)[number]
+
+export function isSketchSharedStyleCommand(command: string): command is SketchSharedStyleCommand {
+  return (sketchSharedStyleCommandIds as readonly string[]).includes(command)
+}
+
+export function captureTextStyle(node: DesignNode, name: string, existing?: Typography): LayerStyle {
+  const base = { ...defaultTextStyle(), ...cloneValue(node.textStyle) }
+  const solid = node.fills.find(f => f.kind === 'solid' && f.visible) ?? node.fills[0]
+  const value: Typography = {
+    ...base,
+    fontSize: node.fontSize,
+    ...(solid?.kind === 'solid' ? { color: solid.color } : existing?.color ? { color: existing.color } : {}),
+    ...(existing?.includeColor === false ? { includeColor: false } : {}),
+    ...(existing?.includeAlignment === false ? { includeAlignment: false } : {}),
+  }
+  return { kind: 'text', name, value }
+}
+
+export function applySketchTextStyle(doc: DesignDocument, node: DesignNode, id: string, style: LayerStyle) {
+  if (style.kind !== 'text' || node.kind !== 'text') return
+  applyAssetTextStyle(doc, node, id, style.value as Typography)
+  node.styleRefs = { ...node.styleRefs, textStyle: id }
+}
+
+export function linkedTextStyle(doc: DesignDocument, node: DesignNode) {
+  if (node.kind !== 'text') return undefined
+  const id = node.styleRefs?.textStyle
+  const style = id && doc.designSystem?.styles[id]
+  if (id && style && style.kind === 'text') return { id, style }
+  return undefined
+}
+
+export function isSketchTextStyleOverridden(doc: DesignDocument, node: DesignNode): boolean {
+  const linked = linkedTextStyle(doc, node)
+  if (!linked) return false
+  const shared = linked.style.value as Typography
+  const current = { ...defaultTextStyle(), ...node.textStyle }
+  if (shared.fontSize !== undefined && Math.abs(node.fontSize - shared.fontSize) > 1e-6) return true
+  if (shared.fontId !== undefined && current.fontId !== shared.fontId) return true
+  if (shared.weight !== undefined && current.weight !== shared.weight) return true
+  if (shared.letterSpacing !== undefined && Math.abs(current.letterSpacing - shared.letterSpacing) > 1e-6) return true
+  if (shared.lineHeightPixels !== undefined) {
+    if (current.lineHeightPixels === undefined || Math.abs(current.lineHeightPixels - shared.lineHeightPixels) > 1e-6) return true
+  } else if (shared.lineHeight !== undefined && Math.abs(current.lineHeight - shared.lineHeight) > 1e-6) {
+    return true
+  }
+  if (shared.paragraphSpacing !== undefined && (current.paragraphSpacing ?? 0) !== shared.paragraphSpacing) return true
+  if (shared.paragraphIndent !== undefined && (current.paragraphIndent ?? 0) !== shared.paragraphIndent) return true
+  if (shared.includeAlignment !== false && shared.align !== undefined && current.align !== shared.align) return true
+  if (shared.includeColor !== false && shared.color !== undefined) {
+    const primaryColor = node.fills[0]?.kind === 'solid' ? node.fills[0].color : undefined
+    if (primaryColor?.toLowerCase() !== shared.color.toLowerCase()) return true
+  }
+  return false
+}
+
+function mutableSingleSelection(editor: Editor): DesignNode | undefined {
+  if (editor.state.busy || editor.interactionActive || editor.state.selection.length !== 1) return undefined
+  const id = editor.state.selection[0]
+  if (editor.topSelection()[0] !== id) return undefined
+  const node = editor.state.doc.nodes[id]
+  if (!node || node.locked || node.instance || node.instanceOrigin) return undefined
+  return node
+}
+
+export function detachSketchTextStyle(editor: Editor): boolean {
+  const node = mutableSingleSelection(editor)
+  if (!node || !linkedTextStyle(editor.state.doc, node)) return false
+  if (!commitPendingEdits(editor)) return false
+  const res = editor.change('解除字符样式', draft => {
+    const selected = draft.nodes[node.id]
+    if (!selected || selected.kind !== 'text' || !selected.styleRefs?.textStyle) return
+    delete selected.styleRefs.textStyle
+    if (!Object.keys(selected.styleRefs).length) delete selected.styleRefs
+  })
+  return res.status === 'committed'
+}
+
+export function resetSketchTextStyle(editor: Editor): boolean {
+  const node = mutableSingleSelection(editor)
+  const linked = node ? linkedTextStyle(editor.state.doc, node) : undefined
+  if (!node || !linked) return false
+  if (!commitPendingEdits(editor)) return false
+  const res = editor.change('还原字符样式', draft => {
+    const selected = draft.nodes[node.id]
+    const style = draft.designSystem?.styles[linked.id]
+    if (!selected || selected.kind !== 'text' || style?.kind !== 'text') return
+    applyAssetTextStyle(draft, selected, linked.id, style.value as Typography)
+  })
+  return res.status === 'committed' || res.status === 'unchanged'
+}
+
+export function updateSketchTextStyle(editor: Editor, styleId?: string): boolean {
+  const node = mutableSingleSelection(editor)
+  if (!node || node.kind !== 'text') return false
+  const targetId = styleId ?? node.styleRefs?.textStyle
+  if (!targetId) return false
+  const style = editor.state.doc.designSystem?.styles[targetId]
+  if (!style || style.kind !== 'text' || !editableAsset(editor.state.doc, 'text', targetId)) return false
+  if (!commitPendingEdits(editor)) return false
+  const res = editor.change('更新字符样式', draft => {
+    const source = draft.nodes[node.id]
+    const current = draft.designSystem?.styles[targetId]
+    if (!source || source.kind !== 'text' || current?.kind !== 'text') return
+    const next = captureTextStyle(source, current.name, current.value as Typography)
+    Object.assign(current, next)
+    if (draft.schemaVersion < 4) draft.schemaVersion = 4
+    source.styleRefs = { ...source.styleRefs, textStyle: targetId }
+    for (const candidate of Object.values(draft.nodes)) {
+      if (candidate.kind !== 'text' || candidate.instanceOrigin || candidate.styleRefs?.textStyle !== targetId) continue
+      if (candidate.id === source.id) continue
+      applyAssetTextStyle(draft, candidate, targetId, next.value as Typography)
+    }
+  })
+  return res.status === 'committed' || res.status === 'unchanged'
+}
+
+export function createSketchTextStyle(editor: Editor, name: string): string | null {
+  const title = name.trim()
+  const node = mutableSingleSelection(editor)
+  if (!title || !node || node.kind !== 'text') return null
+  if (!commitPendingEdits(editor)) return null
+  let createdId: string | null = null
+  const res = editor.change('保存字符样式', draft => {
+    const selected = draft.nodes[node.id]
+    if (!selected || selected.kind !== 'text') return
+    const system = (draft.designSystem ??= emptySystem())
+    const id = uid()
+    system.styles[id] = captureTextStyle(selected, title)
+    selected.styleRefs = { ...selected.styleRefs, textStyle: id }
+    if (draft.schemaVersion < 4) draft.schemaVersion = 4
+    createdId = id
+  })
+  return res.status === 'committed' ? createdId : null
+}
+
+/** Select all layers on the current page using the active shared style. */
+export function selectLayersUsingSharedStyle(
+  editor: Editor,
+  explicit?: { category: 'layer' | 'text'; styleId: string },
+): string[] {
+  const doc = editor.state.doc
+  const page = editor.state.page
+  let category = explicit?.category
+  let styleId = explicit?.styleId
+  if (!styleId || !category) {
+    const first = editor.state.selection.length === 1 ? doc.nodes[editor.state.selection[0]] : undefined
+    if (!first) return []
+    const textLink = linkedTextStyle(doc, first)
+    const layerLink = linkedLayerStyle(doc, first)
+    if (textLink) {
+      category = 'text'
+      styleId = textLink.id
+    } else if (layerLink) {
+      category = 'layer'
+      styleId = layerLink.id
+    }
+  }
+  if (!styleId || !category) return []
+  const matches = Object.values(doc.nodes)
+    .filter(n => {
+      if (n.instanceOrigin || pageOfNode(doc, n.id) !== page) return false
+      return category === 'text'
+        ? n.kind === 'text' && n.styleRefs?.textStyle === styleId
+        : n.styleRefs?.fills === styleId
+    })
+    .map(n => n.id)
+  if (matches.length) editor.select(matches)
+  const en = interfacePreference.getSnapshot().locale === 'en'
+  editor.notify(
+    matches.length
+      ? (en ? `Selected ${matches.length} layer(s) using style` : `已选中 ${matches.length} 个使用此样式的图层`)
+      : (en ? 'No layers on this page use this style' : '当前页面没有图层使用此样式'),
+  )
+  return matches
+}
+
+// ── Open in Assets View request bus ──────────────────────────────────────────
+
+export type OpenAssetRequest = { category: 'layer' | 'text'; assetId: string; seq: number }
+let openAssetSeq = 1
+const openAssetListeners = new Set<(req: OpenAssetRequest) => void>()
+
+export function subscribeOpenAssetInView(listener: (req: OpenAssetRequest) => void) {
+  openAssetListeners.add(listener)
+  return () => { openAssetListeners.delete(listener) }
+}
+
+export function requestOpenAssetInView(category: 'layer' | 'text', assetId: string): boolean {
+  const req: OpenAssetRequest = { category, assetId, seq: openAssetSeq++ }
+  for (const listener of [...openAssetListeners]) listener(req)
+  return openAssetListeners.size > 0
+}
+
+export type SketchSharedStyleMenuState = {
+  kind: 'none' | 'layer' | 'text'
+  linked: boolean
+  library: boolean
+  overridden: boolean
+  includeCorners: boolean
+  includeColor: boolean
+  includeAlignment: boolean
+}
+
+export function sketchSharedStyleMenuState(editor: Editor): SketchSharedStyleMenuState {
+  const empty: SketchSharedStyleMenuState = {
+    kind: 'none',
+    linked: false,
+    library: false,
+    overridden: false,
+    includeCorners: false,
+    includeColor: true,
+    includeAlignment: true,
+  }
+  const node = mutableSingleSelection(editor)
+  if (!node || node.kind === 'slice') return empty
+  const doc = editor.state.doc
+  if (node.kind === 'text') {
+    const linked = linkedTextStyle(doc, node)
+    const typ = linked?.style.value as Typography | undefined
+    return {
+      kind: 'text',
+      linked: !!linked,
+      library: !!(linked && assetLink(doc, 'text', linked.id)),
+      overridden: !!linked && isSketchTextStyleOverridden(doc, node),
+      includeCorners: false,
+      includeColor: typ ? typ.includeColor !== false : true,
+      includeAlignment: typ ? typ.includeAlignment !== false : true,
+    }
+  }
+  const linked = linkedLayerStyle(doc, node)
+  return {
+    kind: 'layer',
+    linked: !!linked,
+    library: !!(linked && assetLink(doc, 'layer', linked.id)),
+    overridden: !!linked && !!node.sketchLayerStyleOverridden,
+    includeCorners: !!linked?.style.sketchCorners?.enabled,
+    includeColor: true,
+    includeAlignment: true,
+  }
+}
+
+export function editSketchSharedStyle(editor: Editor, command: SketchSharedStyleCommand): boolean {
+  const node = mutableSingleSelection(editor)
+  if (!node || node.kind === 'slice') return false
+  const doc = editor.state.doc
+  const isText = node.kind === 'text'
+  const textLink = isText ? linkedTextStyle(doc, node) : undefined
+  const layerLink = !isText ? linkedLayerStyle(doc, node) : undefined
+  const activeId = isText ? textLink?.id : layerLink?.id
+  const activeCategory: 'text' | 'layer' = isText ? 'text' : 'layer'
+  const libraryRef = activeId ? assetLink(doc, activeCategory, activeId) : undefined
+
+  switch (command) {
+    case 'sketch-style-create': {
+      const title = node.name.trim() || (isText ? 'Text Style' : 'Layer Style')
+      if (isText) return createSketchTextStyle(editor, title) !== null
+      if (!commitPendingEdits(editor)) return false
+      return editor.change('保存共享样式', draft => {
+        const selected = draft.nodes[node.id]
+        if (!selected || selected.locked) return
+        const system = (draft.designSystem ??= emptySystem())
+        const id = uid()
+        const previous = system.styles[selected.styleRefs?.fills || '']
+        if (previous?.kind === 'paint' && !selected.sketchLayerStyleOverridden) copyLayerStyle(selected, previous)
+        delete selected.sketchLayerStyleOverridden
+        system.styles[id] = captureLayerStyle(selected, title)
+        selected.styleRefs = { ...selected.styleRefs, fills: id }
+        draft.schemaVersion = Math.max(12, draft.schemaVersion) as DesignDocument['schemaVersion']
+      }).status === 'committed'
+    }
+    case 'sketch-style-detach': {
+      if (isText) return detachSketchTextStyle(editor)
+      if (!layerLink) return false
+      if (!commitPendingEdits(editor)) return false
+      return editor.change('解除图层样式', draft => {
+        const selected = draft.nodes[node.id]
+        if (!selected || selected.styleRefs?.fills !== layerLink.id) return
+        delete selected.sketchLayerStyleOverridden
+        delete selected.styleRefs.fills
+        if (!Object.keys(selected.styleRefs).length) delete selected.styleRefs
+      }).status === 'committed'
+    }
+    case 'sketch-style-update':
+      if (libraryRef) return false
+      return isText ? updateSketchTextStyle(editor) : updateSketchLayerStyle(editor)
+    case 'sketch-style-reset':
+      return isText ? resetSketchTextStyle(editor) : resetSketchLayerStyle(editor)
+    case 'sketch-style-unlink':
+      if (!libraryRef) return false
+      if (!commitPendingEdits(editor)) return false
+      return !!unlinkAsset(editor, doc, libraryRef)
+    case 'sketch-style-unlink-update':
+      if (!libraryRef) return false
+      if (!commitPendingEdits(editor)) return false
+      return !!unlinkAsset(editor, doc, libraryRef, node.id)
+    case 'sketch-style-include-corners': {
+      if (!layerLink || libraryRef) return false
+      const enabled = !layerLink.style.sketchCorners?.enabled
+      return editAssetStyles(editor, doc, [layerLink.id], style => {
+        ;(style.sketchCorners ??= defaultSharedCorners()).enabled = enabled
+      })
+    }
+    case 'sketch-style-include-color': {
+      if (!textLink || libraryRef) return false
+      const next = (textLink.style.value as Typography).includeColor === false
+      return editAssetStyles(editor, doc, [textLink.id], style => {
+        const val = style.value as Typography
+        if (next) delete val.includeColor
+        else val.includeColor = false
+      })
+    }
+    case 'sketch-style-include-alignment': {
+      if (!textLink || libraryRef) return false
+      const next = (textLink.style.value as Typography).includeAlignment === false
+      return editAssetStyles(editor, doc, [textLink.id], style => {
+        const val = style.value as Typography
+        if (next) delete val.includeAlignment
+        else val.includeAlignment = false
+      })
+    }
+    case 'sketch-style-select-layers':
+      return selectLayersUsingSharedStyle(editor).length > 0
+    case 'sketch-style-open-assets':
+      if (!activeId) return false
+      return requestOpenAssetInView(activeCategory, activeId)
+  }
+}

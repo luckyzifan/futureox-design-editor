@@ -8,7 +8,12 @@ import { type LayerStyle } from './sketch-layer-style'
 import { inheritSketchTypography } from './sketch-library-resources'
 import { setSketchNodeBinding } from './sketch-node-bindings'
 
-export type Typography = Partial<TextStyle> & { fontSize?: number; color?: string }
+export type Typography = Partial<TextStyle> & {
+  fontSize?: number
+  color?: string
+  includeColor?: boolean
+  includeAlignment?: boolean
+}
 
 export function sourceFace(doc: DesignDocument, id: string) {
   const stored = doc.designSystem?.sketchContainers?.sharedStyleFidelity as
@@ -17,14 +22,17 @@ export function sourceFace(doc: DesignDocument, id: string) {
   return typeof name === 'string' && name !== 'default' && name.length <= 128 && !/\p{Cc}/u.test(name) ? name : undefined
 }
 
-/** Color and size are layer properties. Do not leak them into TextStyle. */
+/** Color, size, and Sketch include flags are style-level options. Never leak them into TextStyle. */
 export function applyAssetTextStyle(doc: DesignDocument, n: DesignNode, id: string, shared: Typography) {
   // Unwrap the draft before destructuring it. A plain rest object can
   // still contain nested proxies for fallbacks, features and variations.
-  const { color, fontSize, ...typography } = cloneValue(shared)
+  const { color, fontSize, includeColor, includeAlignment, ...typography } = cloneValue(shared)
+  const applyColor = includeColor !== false
+  const applyAlignment = includeAlignment !== false
+  if (!applyAlignment) delete typography.align
   n.textStyle = { ...defaultTextStyle(), ...cloneValue(n.textStyle), ...typography }
   if (fontSize && Number.isFinite(fontSize) && fontSize >= 1 && fontSize <= 4096) n.fontSize = fontSize
-  if (color && validColor(color, true)) {
+  if (applyColor && color && validColor(color, true)) {
     n.fills = [paint(color)]
     for (const r of n.textRuns ?? []) delete r.color
   }
@@ -45,6 +53,9 @@ export function editAssetStyles(editor: Editor, snapshot: DesignDocument, ids: s
     const styles = draft.designSystem!.styles
     for (const id of selected) change(styles[id])
     if (draft.schemaVersion < 12 && kind === 'paint') draft.schemaVersion = 12
+    if (kind === 'paint' && [...selected].some(id => styles[id].sketchCorners !== undefined) && draft.schemaVersion < 38) {
+      draft.schemaVersion = 38
+    }
     for (const n of Object.values(draft.nodes)) {
       if (!n.styleRefs || n.instanceOrigin) continue
       const ref = n.styleRefs

@@ -78,7 +78,7 @@ function placementPoint(editor: Editor): Point {
   }
 }
 
-export function SketchComponentsView({ document: sourceDocument, editor: propEditor, category, onCategory, searchField, onInsert, commandRef }: {
+export function SketchComponentsView({ document: sourceDocument, editor: propEditor, category, onCategory, searchField, onInsert, commandRef, initialAssetId }: {
   commandRef?: AssetCommandRef
   document: DesignDocument
   editor?: Editor
@@ -86,6 +86,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   onCategory: (category: SketchComponentCategory) => void
   searchField: RefObject<HTMLInputElement | null>
   onInsert: (id: string) => void
+  initialAssetId?: string
 }) {
   const { tr, locale } = usePropertyText()
   const en = locale === 'en'
@@ -335,6 +336,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
     )}
     <SketchAssetBrowser key={document.id+':'+category} id={id} doc={document} items={items}
       editor={activeEditor ?? undefined} commandRef={commandRef} category={category} en={en}
+      initialAssetId={initialAssetId}
       title={category==='layer' && en ? 'Layer styles' : tr(active[1])} needle={needle}
       empty={tr(needle ? '暂无匹配的组件' : '此类别暂无本地资源')} icon={<Icon size={17}/>}
       returnToCanvas={returnToCanvas} insert={insert} actions={item=>

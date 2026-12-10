@@ -28,7 +28,22 @@ import { canCloseSelectionPath, canJoinSelectionPaths, canReverseSelectionOrder 
 import { canFlattenSelectionToBitmap, canSketchConvertToOutlines } from './sketch-flatten-bitmap'
 import { canRotateCopies } from './sketch-rotate-copies'
 import { canConvertToHotspot, canRemovePrototypeLinks, canSetPrototypeStart } from './sketch-prototype-actions'
-import { editableFrameCrop } from './selection-properties'
+import { canFitFrameContents, editableFrameCrop } from './selection-properties'
+import { isSketchSelectivePasteCommand, sketchSelectivePasteCommandIds, sketchSelectivePasteSpecs } from './sketch-selective-paste'
+import {
+  canReduceFileSize,
+  canReduceImageSize,
+  canRemoveImageBackground,
+  canReplaceImageLayer,
+  canReplaceImageWithFill,
+  canTrimImageTransparency,
+  isSketchImageCommand,
+} from './sketch-image-commands'
+import { isSketchSharedStyleCommand, sketchSharedStyleMenuState } from './sketch-text-style'
+import { canEditSketchCorners, isSketchCornerCommand, sketchCornerCommandIds, sketchCornerSpecs } from './sketch-corner-commands'
+import { canSizeToFill } from './sketch-sizing-commands'
+import { canSetSketchThumbnail } from './sketch-thumbnail'
+import { isSketchStackCommand, sketchStackMenuState } from './sketch-stack-commands'
 import { commitPendingEdits } from './pending-edits'
 import { componentSources } from './components'
 import { formatShortcutCombo, shortcutBindings, shortcutContextForLayout, type ShortcutContext } from './shortcut-profiles'
@@ -106,9 +121,11 @@ const catalog: readonly Spec[] = [
   { command: 'paste', zh: '粘贴', en: 'Paste', group: 'clipboard' },
   { command: 'paste-here', zh: '粘贴到此处', en: 'Paste here', group: 'clipboard' },
   { command: 'paste-in-place', zh: '粘贴到原位', en: 'Paste in place', group: 'clipboard' },
-  { command: 'paste-to-replace', zh: '粘贴替换', en: 'Paste to replace', group: 'clipboard' },
+  { command: 'paste-to-replace', zh: '粘贴替换', en: 'Paste to replace', group: 'clipboard', aliases: ['paste and replace', '粘贴并替换'] },
   { command: 'paste-over-selection', zh: '覆盖粘贴（保留目标）', en: 'Paste over selection (keep targets)', group: 'clipboard' },
+  { command: 'paste-as-rich-text', layout: 'sketch', zh: '粘贴为富文本', en: 'Paste as Rich Text', group: 'clipboard', aliases: ['rich text', '富文本'] },
   { command: 'duplicate', zh: '创建副本', en: 'Duplicate', group: 'clipboard', aliases: ['duplicate', '副本'] },
+  { command: 'duplicate-without-interactions', layout: 'sketch', zh: '复制但不含交互', en: 'Duplicate Without Interactions', group: 'clipboard', aliases: ['duplicate without interactions', '不含交互'] },
   { command: 'make-grid', layout: 'sketch', zh: '制作网格', en: 'Make Grid', group: 'arrange' },
   { command: 'edit-selection', layout: 'sketch', zh: '进入编辑', en: 'Edit selection', group: 'structure' },
   { command: 'close-path', layout: 'sketch', zh: '闭合路径', en: 'Close Path', group: 'path' },
@@ -127,8 +144,59 @@ const catalog: readonly Spec[] = [
   { command: 'round-to-pixel', layout: 'sketch', zh: '舍入到像素', en: 'Round to pixel', group: 'transform' },
   { command: 'swap-fills-and-strokes', layout: 'sketch', zh: '交换填充和边框', en: 'Swap fills and borders', group: 'geometry' },
   { command: 'delete', zh: '删除', en: 'Delete', group: 'clipboard' },
-  { command: 'copy-properties', zh: '复制属性', en: 'Copy properties', group: 'clipboard' },
-  { command: 'paste-properties', zh: '粘贴属性', en: 'Paste properties', group: 'clipboard' },
+  { command: 'copy-properties', zh: '复制属性', en: 'Copy properties', group: 'clipboard', aliases: ['copy style', '拷贝样式', '拷贝属性'] },
+  { command: 'paste-properties', zh: '粘贴属性', en: 'Paste properties', group: 'clipboard', aliases: ['paste style', '粘贴样式'] },
+  { command: 'paste-properties-with-corners', layout: 'sketch', zh: '粘贴样式及圆角', en: 'Paste Style with Corners', group: 'clipboard', aliases: ['paste style with corners', '粘贴样式包含圆角'] },
+  ...sketchSelectivePasteCommandIds.map((command): Spec => ({
+    command,
+    layout: 'sketch',
+    zh: sketchSelectivePasteSpecs[command].zh,
+    en: sketchSelectivePasteSpecs[command].en,
+    group: 'clipboard',
+  })),
+  { command: 'sketch-image-replace', layout: 'sketch', zh: '替换图像…', en: 'Replace Image…', group: 'geometry', aliases: ['replace image', '替换…'] },
+  { command: 'sketch-image-remove-bg-people', layout: 'sketch', zh: '从人物移除背景', en: 'Remove Background from People', group: 'geometry', aliases: ['remove background people', '抠图', '人像抠图'] },
+  { command: 'sketch-image-remove-bg-object', layout: 'sketch', zh: '从对象移除背景', en: 'Remove Background from Object', group: 'geometry', aliases: ['remove background object', '抠图', '对象抠图'] },
+  { command: 'sketch-image-trim-transparency', layout: 'sketch', zh: '裁剪透明区域', en: 'Trim Transparency', group: 'geometry', aliases: ['trim transparency', '裁切透明'] },
+  { command: 'sketch-image-reduce-size', layout: 'sketch', zh: '减小图像大小…', en: 'Reduce Image Size…', group: 'geometry', aliases: ['reduce image size', '压缩图片'] },
+  { command: 'sketch-image-replace-with-fill', layout: 'sketch', zh: '将图像替换为填充', en: 'Replace Image with Fill', group: 'geometry', aliases: ['replace image with fill', '图像填充'] },
+  { command: 'sketch-reduce-file-size', layout: 'sketch', zh: '减小文件大小…', en: 'Reduce File Size…', group: 'view', aliases: ['reduce file size', '压缩文件'] },
+  { command: 'sketch-style-create', layout: 'sketch', zh: '创建样式', en: 'Create Style', group: 'style', aliases: ['create shared style', 'create text style', 'create layer style'] },
+  { command: 'sketch-style-detach', layout: 'sketch', zh: '取消样式链接', en: 'Detach from Style', group: 'style', aliases: ['detach style', '解除样式'] },
+  { command: 'sketch-style-update', layout: 'sketch', zh: '更新样式', en: 'Update Style', group: 'style', aliases: ['update shared style'] },
+  { command: 'sketch-style-reset', layout: 'sketch', zh: '重置覆盖项', en: 'Reset Overrides', group: 'style', aliases: ['reset style', '重置样式'] },
+  { command: 'sketch-style-unlink', layout: 'sketch', zh: '取消库链接', en: 'Unlink from Library', group: 'style', aliases: ['unlink library'] },
+  { command: 'sketch-style-unlink-update', layout: 'sketch', zh: '取消链接并更新样式', en: 'Unlink and Update Style', group: 'style' },
+  { command: 'sketch-style-include-corners', layout: 'sketch', zh: '包含圆角', en: 'Include Corners', group: 'style', aliases: ['shared style corners'] },
+  { command: 'sketch-style-include-color', layout: 'sketch', zh: '包括颜色', en: 'Include Color', group: 'style', aliases: ['text style color'] },
+  { command: 'sketch-style-include-alignment', layout: 'sketch', zh: '包括对齐', en: 'Include Alignment', group: 'style', aliases: ['text style alignment'] },
+  { command: 'sketch-style-select-layers', layout: 'sketch', zh: '选择使用此样式的图层', en: 'Select Layers Using Style', group: 'style' },
+  { command: 'sketch-style-open-assets', layout: 'sketch', zh: '在资源视图中打开', en: 'Open in Assets View', group: 'style', aliases: ['open in components view'] },
+  ...sketchCornerCommandIds.map((command): Spec => ({
+    command,
+    layout: 'sketch',
+    zh: `圆角：${sketchCornerSpecs[command].zh}`,
+    en: `Corners: ${sketchCornerSpecs[command].en}`,
+    group: 'geometry',
+    aliases: ['corners', '圆角', sketchCornerSpecs[command].zh, sketchCornerSpecs[command].en],
+  })),
+  { command: 'size-to-fill', layout: 'sketch', zh: '调整为填充', en: 'Size to Fill', group: 'layout', aliases: ['size to fill', '填满父级'] },
+  { command: 'size-to-fill-width', layout: 'sketch', zh: '宽度调整为填充', en: 'Width: Size to Fill', group: 'layout', aliases: ['width size to fill'] },
+  { command: 'size-to-fill-height', layout: 'sketch', zh: '高度调整为填充', en: 'Height: Size to Fill', group: 'layout', aliases: ['height size to fill'] },
+  { command: 'fit-frame-width', layout: 'sketch', zh: '宽度调整为适应内容', en: 'Width: Size to Fit', group: 'layout', aliases: ['width size to fit'] },
+  { command: 'fit-frame-height', layout: 'sketch', zh: '高度调整为适应内容', en: 'Height: Size to Fit', group: 'layout', aliases: ['height size to fit'] },
+  { command: 'sketch-stack-cross-stretch', layout: 'sketch', zh: '层叠交叉轴：拉伸', en: 'Stack Cross Alignment: Stretch', group: 'layout', aliases: ['stretch', '交叉轴拉伸'] },
+  { command: 'sketch-stack-wrap', layout: 'sketch', zh: '层叠换行', en: 'Stack Wrap', group: 'layout', aliases: ['wrap', '自动换行'] },
+  { command: 'sketch-stack-wrap-start', layout: 'sketch', zh: '层叠换行对齐：起始', en: 'Stack Wrap Alignment: Start', group: 'layout' },
+  { command: 'sketch-stack-wrap-center', layout: 'sketch', zh: '层叠换行对齐：居中', en: 'Stack Wrap Alignment: Center', group: 'layout' },
+  { command: 'sketch-stack-wrap-end', layout: 'sketch', zh: '层叠换行对齐：末尾', en: 'Stack Wrap Alignment: End', group: 'layout' },
+  { command: 'sketch-stack-wrap-between', layout: 'sketch', zh: '层叠换行对齐：两端对齐', en: 'Stack Wrap Alignment: Space Between', group: 'layout' },
+  { command: 'sketch-stack-wrap-evenly', layout: 'sketch', zh: '层叠换行对齐：均匀分布', en: 'Stack Wrap Alignment: Space Evenly', group: 'layout' },
+  { command: 'sketch-stack-wrap-around', layout: 'sketch', zh: '层叠换行对齐：环绕分布', en: 'Stack Wrap Alignment: Space Around', group: 'layout' },
+  { command: 'sketch-stack-include-borders', layout: 'sketch', zh: '层叠包含边框', en: 'Stack Include Borders', group: 'layout', aliases: ['include borders'] },
+  { command: 'sketch-stack-layering-first', layout: 'sketch', zh: '层叠层级：首个置顶', en: 'Stack Layering: First on top', group: 'layout', aliases: ['first on top'] },
+  { command: 'sketch-stack-layering-last', layout: 'sketch', zh: '层叠层级：末个置顶', en: 'Stack Layering: Last on top', group: 'layout', aliases: ['last on top'] },
+  { command: 'sketch-set-thumbnail', layout: 'sketch', zh: '设为文档缩略图', en: 'Set as Thumbnail', group: 'structure', aliases: ['set as thumbnail', 'thumbnail', '缩略图'] },
   { command: 'copy-fills', layout: 'figma', zh: '复制填充', en: 'Copy fills', group: 'clipboard' },
   { command: 'copy-strokes', layout: 'figma', zh: '复制描边', en: 'Copy strokes', group: 'clipboard' },
   { command: 'copy-effects', layout: 'figma', zh: '复制效果', en: 'Copy effects', group: 'clipboard' },
@@ -142,8 +210,8 @@ const catalog: readonly Spec[] = [
   { command: 'sketch-send-new-page', layout: 'sketch', zh: '发送至新建页面…', en: 'Send to New Page…', group: 'order' },
   { command: 'sketch-send-components', layout: 'sketch', zh: '发送至“组件”页面', en: 'Send to “Components” Page', group: 'order', aliases: ['Send to Symbols Page'] },
   { command: 'sketch-move-to-frame', layout: 'sketch', zh: '移到画框', en: 'Move to Frame', group: 'order' },
-  { command: 'sketch-move-up', layout: 'sketch', zh: '上移', en: 'Move Up', group: 'order', aliases: ['move up', '上移一级'] },
-  { command: 'sketch-move-to-top', layout: 'sketch', zh: '移至顶部', en: 'Move to Top', group: 'order', aliases: ['move to top'] },
+  { command: 'sketch-move-up', layout: 'sketch', zh: '移至父级', en: 'Move to Parent', group: 'order', aliases: ['move up', '上移', '上移一级', 'move to parent'] },
+  { command: 'sketch-move-to-top', layout: 'sketch', zh: '移至画布', en: 'Move to Canvas', group: 'order', aliases: ['move to top', '移至顶部', 'move to canvas'] },
   { command: 'group', zh: '编组', en: 'Group selection', group: 'structure', aliases: ['group'] },
   { command: 'fit-frame-content', layout: 'sketch', zh: '调整尺寸以适应内容', en: 'Size to Fit', group: 'structure' },
   { command: 'section-selection', layout: 'sketch', zh: '编组为分区', en: 'Group as Section', group: 'structure' },
@@ -202,7 +270,7 @@ const catalog: readonly Spec[] = [
   { command: 'toggle-layout-grids', zh: '显示/隐藏布局网格', en: 'Toggle Layout Grids', group: 'view', aliases: ['layout grid', '布局网格', '布局辅助线', '网格'] },
   { command: 'toggle-outlines', zh: '显示轮廓', en: 'Show Outlines', group: 'view', aliases: ['outlines', 'wireframe', '轮廓', '线框'] },
   { command: 'toggle-pixel-grid', zh: '切换像素网格', en: 'Toggle Pixel Grid', group: 'view', aliases: ['pixel grid', '像素网格'] },
-  { command: 'toggle-pixel-snapping', zh: '对齐像素网格', en: 'Snap to Pixel Grid', group: 'view', aliases: ['snap to pixel', '像素对齐'] },
+  { command: 'toggle-pixel-snapping', zh: '对齐像素网格', en: 'Snap to Pixel Grid', group: 'view', aliases: ['snap to pixel', '像素对齐', 'fit layers to pixel bounds', 'pixel fitting', '将图层对齐到像素边缘'] },
   { command: 'toggle-left-sidebar', zh: '切换左侧图层栏', en: 'Toggle Left Sidebar', group: 'view', aliases: ['left sidebar', 'layers panel', '图层面板'] },
   { command: 'toggle-right-inspector', zh: '切换右侧检查器', en: 'Toggle Right Inspector', group: 'view', aliases: ['right sidebar', 'inspector', '检查器'] },
   { command: 'toggle-pixel-preview', layout: 'sketch', zh: '缩放时显示像素', en: 'Show Pixels on Zoom', group: 'view', aliases: ['pixel preview', '像素预览'] },
@@ -361,7 +429,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (command.startsWith('set-tool-')) return unavailableReason(command, locale) ?? undefined
   if (command === 'undo') return editor.canUndo ? undefined : phrase(locale, '没有可撤销的操作', 'Nothing to undo')
   if (command === 'redo') return editor.canRedo ? undefined : phrase(locale, '没有可重做的操作', 'Nothing to redo')
-  if (command === 'zoom-in' || command === 'zoom-out' || command === 'zoom-100' || command === 'paste' || command === 'paste-in-place' || command === 'new-page' || command === 'eraser-or-prototype' || command === 'toggle-pixel-grid' || command === 'toggle-pixel-preview' || command === 'toggle-rulers' || command === 'toggle-layout-grids' || command === 'toggle-outlines' || command === 'toggle-pixel-snapping' || command === 'toggle-left-sidebar' || command === 'toggle-right-inspector') return undefined
+  if (command === 'zoom-in' || command === 'zoom-out' || command === 'zoom-100' || command === 'paste' || command === 'paste-in-place' || command === 'paste-as-rich-text' || command === 'new-page' || command === 'eraser-or-prototype' || command === 'toggle-pixel-grid' || command === 'toggle-pixel-preview' || command === 'toggle-rulers' || command === 'toggle-layout-grids' || command === 'toggle-outlines' || command === 'toggle-pixel-snapping' || command === 'toggle-left-sidebar' || command === 'toggle-right-inspector') return undefined
   if (command === 'select-all' || command === 'zoom-fit') return page?.children.length ? undefined : phrase(locale, '当前页面没有图层', 'This page has no layers')
   if (command === 'select-all-force') return page?.children.length ? undefined : phrase(locale, '当前页面没有图层', 'This page has no layers')
   if (command === 'select-all-top-level') return selectTopLevelCanvasIds(doc, editor.state.page).length ? undefined
@@ -504,6 +572,82 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     if (owned) return owned
     const result = selectionCommandAdmission(doc, editor.state.selection, 'unwrap', editor.parentMap())
     return result.ok ? undefined : result.message
+  }
+  if (isSketchSelectivePasteCommand(command) || command === 'paste-properties-with-corners' || command === 'duplicate-without-interactions') {
+    return mutable()
+  }
+  if (isSketchImageCommand(command)) {
+    if (command === 'sketch-reduce-file-size') {
+      return canReduceFileSize(editor) ? undefined : phrase(locale, '当前文档没有可优化的嵌入图像', 'This document has no embedded images to reduce')
+    }
+    if (command === 'sketch-image-replace') {
+      return canReplaceImageLayer(editor) ? undefined : phrase(locale, '请选择一个未锁定的图像图层', 'Select one unlocked image layer')
+    }
+    if (command === 'sketch-image-trim-transparency') {
+      return canTrimImageTransparency(editor) ? undefined : phrase(locale, '请选择未锁定的嵌入位图图层', 'Select unlocked embedded bitmap layers')
+    }
+    if (command === 'sketch-image-reduce-size') {
+      return canReduceImageSize(editor) ? undefined : phrase(locale, '请选择未锁定的图像图层', 'Select unlocked image layers')
+    }
+    if (command === 'sketch-image-replace-with-fill') {
+      return canReplaceImageWithFill(editor) ? undefined : phrase(locale, '请选择未锁定的图像图层', 'Select unlocked image layers')
+    }
+    return canRemoveImageBackground(editor) ? undefined : phrase(locale, '请选择一个未锁定的嵌入位图图层', 'Select one unlocked embedded bitmap layer')
+  }
+  if (isSketchSharedStyleCommand(command)) {
+    const owned = mutable()
+    if (owned) return owned
+    const state = sketchSharedStyleMenuState(editor)
+    if (state.kind === 'none') return phrase(locale, '请选择单个图层', 'Select one layer')
+    if (command === 'sketch-style-create') return undefined
+    if (!state.linked) return phrase(locale, '所选图层未应用共享样式', 'The selected layer has no linked shared style')
+    if (command === 'sketch-style-unlink' || command === 'sketch-style-unlink-update') {
+      return state.library ? undefined : phrase(locale, '所选样式不是库样式', 'This style is not linked to a library')
+    }
+    if (command === 'sketch-style-update') {
+      return !state.library ? undefined : phrase(locale, '库样式请先取消库链接后再更新', 'Unlink from library before updating')
+    }
+    if (command === 'sketch-style-reset') {
+      return state.overridden ? undefined : phrase(locale, '当前样式没有覆盖项', 'This style has no overrides to reset')
+    }
+    if (command === 'sketch-style-include-corners') {
+      return state.kind === 'layer' && !state.library ? undefined : phrase(locale, '仅本地图层样式支持“包含圆角”', 'Available for local layer styles only')
+    }
+    if (command === 'sketch-style-include-color' || command === 'sketch-style-include-alignment') {
+      return state.kind === 'text' && !state.library ? undefined : phrase(locale, '仅本地文本样式支持该选项', 'Available for local text styles only')
+    }
+    return undefined
+  }
+  if (isSketchCornerCommand(command)) {
+    return canEditSketchCorners(editor) ? undefined : phrase(locale, '请选择支持圆角的形状、画框或分区', 'Select unlocked rectangles, frames, or sections')
+  }
+  if (command === 'size-to-fill' || command === 'size-to-fill-width' || command === 'size-to-fill-height') {
+    const owned = mutable()
+    if (owned) return owned
+    return canSizeToFill(doc, editor.topSelection(), editor.parentMap())
+      ? undefined
+      : phrase(locale, '请选择位于容器内的图层', 'Select layers inside a parent container')
+  }
+  if (command === 'fit-frame-width' || command === 'fit-frame-height') {
+    const owned = mutable()
+    if (owned) return owned
+    const roots = editor.topSelection()
+    return roots.length === 1 && canFitFrameContents(doc, doc.nodes[roots[0]], true)
+      ? undefined
+      : phrase(locale, '请选择单个文字图层或包含内容的画框、分区', 'Select one text layer or a frame or section with content')
+  }
+  if (command === 'sketch-set-thumbnail') {
+    return canSetSketchThumbnail(editor) ? undefined : phrase(locale, '请选择单个未锁定的普通画框', 'Select one unlocked frame')
+  }
+  if (isSketchStackCommand(command)) {
+    const owned = mutable()
+    if (owned) return owned
+    const stackState = sketchStackMenuState(editor)
+    if (!stackState.active) return phrase(locale, '请选择启用了层叠布局的容器', 'Select a Stack container')
+    if (command.startsWith('sketch-stack-wrap-') && !stackState.wrap) {
+      return phrase(locale, '请先启用层叠换行', 'Enable Stack Wrap first')
+    }
+    return undefined
   }
   if (command === 'group' || command === 'frame-selection' || command === 'create-component' || command === 'auto-layout'
     || command === 'cut' || command === 'delete' || command === 'duplicate' || command === 'paste-to-replace' || command === 'paste-properties'

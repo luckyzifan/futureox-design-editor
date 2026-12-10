@@ -437,8 +437,45 @@ export interface DesktopBridge {
   }
   setInterfaceLocale?(locale: 'zh-CN' | 'en'): Promise<DesktopResult>
   setInterfaceMode?(mode: 'figma' | 'sketch'): Promise<DesktopResult>
-  setSketchViewOptions?(options: { frameOrder?: 'ltr'|'rtl'; libraryEdit?: 'none' | 'available' | 'unavailable'; librarySwap?: 'none' | 'all' | 'selection'; commandBar: string; selection: boolean; highlight: boolean; guides: boolean; comments: boolean; resolved: boolean }): Promise<DesktopResult>
+  setSketchViewOptions?(options: {
+    frameOrder?: 'ltr' | 'rtl'
+    libraryEdit?: 'none' | 'available' | 'unavailable'
+    librarySwap?: 'none' | 'all' | 'selection'
+    commandBar: string
+    selection: boolean
+    highlight: boolean
+    guides: boolean
+    comments: boolean
+    resolved: boolean
+    pixelFitting?: boolean
+    thumbnail?: boolean
+    stack?: {
+      active: boolean
+      direction?: 'horizontal' | 'vertical'
+      justify?: string
+      align?: string
+      wrap?: boolean
+      wrapAlignment?: string
+      includeBorders?: boolean
+      layering?: 'first-on-top' | 'last-on-top'
+    } | null
+    sharedStyle?: {
+      kind: 'none' | 'layer' | 'text'
+      linked: boolean
+      library: boolean
+      overridden: boolean
+      includeCorners: boolean
+      includeColor: boolean
+      includeAlignment: boolean
+    } | null
+  }): Promise<DesktopResult>
   setSketchSmartLayoutPause?(paused: boolean | null): Promise<DesktopResult>
+  /** Host-policy-gated local vision background removal (never uploads to network). */
+  readonly imageSegmentation?: {
+    status(): Promise<DesktopResult<{ available: boolean; provider?: string; modes?: ('people' | 'object')[]; reason?: string }>>
+    removeBackground(request: { requestId: string; mode: 'people' | 'object'; image: string }): Promise<DesktopResult<{ image: string }>>
+    cancel(request: { requestId: string }): Promise<DesktopResult>
+  }
   setFigmaKeyboardLayout?(layout: import('./interface-preference').FigmaKeyboardLayout): Promise<DesktopResult>
   rendererReady?(): Promise<DesktopResult>
   performTextCommand?(command: 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'delete' | 'selectAll'): Promise<DesktopResult>

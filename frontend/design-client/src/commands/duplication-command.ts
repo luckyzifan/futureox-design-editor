@@ -198,8 +198,8 @@ function accommodateFigmaDuplicateSections(doc: DesignDocument, created: Duplica
     if (expandSection(doc, next, pending.get(next)!)) enqueue(sourceParents.get(next), next)
   }
 }
-export function applyDuplication(doc: DesignDocument, plan: DuplicationPlan, behindSource = false): Duplication {
-  const created = duplicateGraph(doc, plan.content, { transforms: plan.transforms, behindSource, numberFigmaCopies: plan.figmaDefault })
+export function applyDuplication(doc: DesignDocument, plan: DuplicationPlan, behindSource = false, omitInteractions = false): Duplication {
+  const created = duplicateGraph(doc, plan.content, { transforms: plan.transforms, behindSource, numberFigmaCopies: plan.figmaDefault, omitInteractions })
   if (plan.figmaDefault) accommodateFigmaDuplicateSections(doc, created, allParents(plan.content.document))
   return created
 }
