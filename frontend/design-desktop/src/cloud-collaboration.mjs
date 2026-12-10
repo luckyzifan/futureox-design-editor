@@ -33,6 +33,12 @@ function credential(value) {
 function route(method, target) {
   if (method === 'GET' && target === '/documents') return target
   if (typeof target !== 'string' || target.length > 110) throw failure('云端请求路径无效')
+  if (/\/(?:branches?|merge|conflicts?)(?:\/|\?|$)/i.test(target)) {
+    throw Object.assign(
+      new Error('当前本地优先客户端不支持文档分支、合并或冲突解决接口，请通过独立 .fd 副本或外部 Git 协作。'),
+      { code: 'unsupported_feature', feature: 'document_branching_merge' },
+    )
+  }
   const parts = /^\/documents\/([^/?]+)(?:\/(versions|changes)(?:\/(\d+)|\?after=(\d+)))?$/.exec(target)
   if (!parts || !uuid.test(parts[1])) throw failure('云端请求路径无效')
   const [, , endpoint, version, after] = parts

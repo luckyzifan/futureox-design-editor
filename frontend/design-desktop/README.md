@@ -50,6 +50,7 @@ when packaged). `DESIGN_AGENT_BIN` still overrides it. Generated WASM remains a
 release build.
 
 ```sh
+bun run clean          # remove stale dist/, release/, and test-results/ inside the repo (--dry-run / --kernel / --cargo / --all)
 bun run build:host
 bun run test
 bun run install:runtime

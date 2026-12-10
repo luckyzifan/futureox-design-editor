@@ -13,11 +13,13 @@ import {
   BookOpen,
   Brain,
   Cpu,
+  Image as ImageIcon,
   Plug,
   Shield,
   Sparkles,
 } from 'lucide-react'
 import { agentAvailability, AGENT_CONNECTION_CHANGED } from './agent-availability'
+import { DesignImageAssistant } from './DesignImageAssistant'
 import type { Editor } from '../engine'
 import { desktopBridge, type DesktopResult } from '../desktop'
 import {
@@ -49,6 +51,7 @@ export type AgentSettingsSectionId =
   | 'usage'
   | 'mcp'
   | 'skills'
+  | 'images'
   | 'memory'
   | 'knowledge'
 
@@ -341,6 +344,7 @@ export function AgentSettings({
       items: [
         { id: 'mcp', label: 'MCP 服务器', icon: Plug, badge: mcpServers.length ? `${mcpServers.filter(s => s.connected).length}/${mcpServers.length}` : undefined },
         { id: 'skills', label: '设计技能', icon: Sparkles, badge: skills.length ? String(skills.filter(s => s.enabled).length) : undefined },
+        { id: 'images', label: '图像生成', icon: ImageIcon },
       ],
     },
     {
@@ -602,6 +606,19 @@ export function AgentSettings({
 
         {section === 'skills' && (
           <SkillsSection skills={skills} onRefresh={() => refresh(false)} onNotify={notify} />
+        )}
+
+        {section === 'images' && (
+          <div className="nomi-sec-stack">
+            <div className="settings-card">
+              <h3>{tr('图像生成与图层分解')}</h3>
+              {editor ? (
+                <DesignImageAssistant editor={editor} bridge={desktop?.designAi} />
+              ) : (
+                <p role="status">{tr('请先打开设计画布后再使用图像生成助手。')}</p>
+              )}
+            </div>
+          </div>
         )}
 
         {section === 'memory' && (
