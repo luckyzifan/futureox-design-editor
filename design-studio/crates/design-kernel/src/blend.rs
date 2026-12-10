@@ -393,6 +393,10 @@ pub struct Surface {
     pub rect: Rect,
     pub pixels: Vec<Pixel>,
     allocation: Option<crate::memory::Allocation>,
+    /// The compatible painter byte-rounds a node target after every composite.
+    /// Set once the whole surface has been rounded; each later composite then
+    /// rounds only the pixels it wrote.
+    byte_rounded: bool,
 }
 pub(crate) fn sample_rgba8_index_from(x: f32, y: f32, opacity: f32, at:impl Fn(i32,i32)->Pixel) -> Pixel {
         let (ix, iy) = (x.floor() as i32, y.floor() as i32);
@@ -450,6 +454,29 @@ impl Surface {
             *p = p.rgba8_quantized();
         }
     }
+    /// Byte-round a node target after one compatible composite of `source`.
+    /// Every composite writes exactly the target/source intersection, and
+    /// nothing else writes a node target between composites, so after the
+    /// first composite rounded the whole surface only that intersection can
+    /// hold unrounded values. Pixels are identical to rounding the whole
+    /// target after every node.
+    pub(crate) fn quantize_rgba8_after_composite(&mut self, source: Rect) {
+        if !self.byte_rounded {
+            self.quantize_rgba8();
+            self.byte_rounded = true;
+            return;
+        }
+        let r = self.rect.intersect(source);
+        if r.empty() {
+            return;
+        }
+        for y in r.y..r.bottom() {
+            let first = self.rect.index(r.x, y).expect("intersection");
+            for p in &mut self.pixels[first..first + r.w as usize] {
+                *p = p.rgba8_quantized();
+            }
+        }
+    }
     pub(crate) fn apply_tint(&mut self, tint: Pixel, mode: &str, quantize_rgba8: bool) {
         if tint.0[3] <= 0. {
             return;
@@ -497,6 +524,7 @@ impl Surface {
             rect,
             pixels,
             allocation,
+            byte_rounded: false,
         })
     }
     pub(crate) fn new_like(&self, rect: Rect) -> Result<Self, String> {
