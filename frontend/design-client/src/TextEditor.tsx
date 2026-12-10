@@ -20,7 +20,8 @@ import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
 import { equalValue } from './document-patch'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { matchesTypefaceShortcut, openTypefaceSelect } from './typeface-shortcut'
-import { resolveShortcut, shortcutPlatform, shortcutProfileForUiMode } from './shortcut-profiles'
+import { resolveShortcut, shortcutPlatform } from './shortcut-profiles'
+import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
 import { commitFigmaTextCommand, commitListIndent, figmaTextCommandRepeats, isFigmaTextCommand, textSelectionIsList } from './figma-text-shortcuts'
 
 function textLayerTitle(text: string) {
@@ -937,8 +938,9 @@ export function CanvasTextEditor({
             return
           }
           const shortcut = resolveShortcut(e.nativeEvent, {
-            profile: shortcutProfileForUiMode(snapshot.uiMode), platform: shortcutPlatform(),
+            profile: getShortcutProfile(), platform: shortcutPlatform(),
             uiMode: snapshot.uiMode, keyboardLayout: snapshot.figmaKeyboardLayout,
+            profileExplicit: isShortcutProfileExplicit(),
           })?.command
           if (shortcut && isFigmaTextCommand(shortcut)) {
             e.preventDefault()

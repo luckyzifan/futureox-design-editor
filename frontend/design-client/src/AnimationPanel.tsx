@@ -29,6 +29,7 @@ import { scene, unionBounds } from './geometry'
 import { fitBounds } from './canvas-camera'
 import { desktopBridge } from './desktop'
 import { useProfessionalDialogText } from './professional-dialog-messages'
+import { useInterfacePreferences } from './interface-preference'
 import {
   encodeDesktopFrames,
   motionFileName,
@@ -40,6 +41,7 @@ import './animation.css'
 
 function EasingControls({ value, onChange }: { value: Easing; onChange: (value: Easing) => void }) {
   const { tr } = useProfessionalDialogText()
+  const { uiMode } = useInterfacePreferences()
   const field = (key: string, label: string, v: number, min: number, max: number) => (
     <label key={key}>
       {label}
@@ -81,7 +83,7 @@ function EasingControls({ value, onChange }: { value: Easing; onChange: (value: 
           <option value="cubic">{tr('贝塞尔')}</option>
           <option value="spring">{tr('弹簧')}</option>
           <option value="hold">{tr('保持到下一帧')}</option>
-          <optgroup label={tr('Figma 缓动预设')}>
+          <optgroup label={uiMode === 'sketch' ? tr('缓动预设') : tr('Figma 缓动预设')}>
             <option value="named:ease-in-sine">{tr('Sine 入')}</option>
             <option value="named:ease-out-sine">{tr('Sine 出')}</option>
             <option value="named:ease-in-out-sine">{tr('Sine 入出')}</option>
@@ -767,6 +769,7 @@ export function AnimationPreview({
 
 export function AnimationPanel({ editor, onClose }: { editor: Editor; onClose: () => void }) {
   const { tr } = useProfessionalDialogText()
+  const { uiMode } = useInterfacePreferences()
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot),
     clips = s.doc.animations?.filter((c) => c.pageId === s.page) || []
   const [selected, setSelected] = useState(''),
@@ -791,7 +794,7 @@ export function AnimationPanel({ editor, onClose }: { editor: Editor; onClose: (
     if (key) setEasing(structuredClone(key.easing))
   }, [clip?.id, selectedNode, time])
   return (
-    <section className="animation-panel" aria-label={tr('动画时间轴')}>
+    <section className="animation-panel" data-ui-mode={uiMode} aria-label={tr('动画时间轴')}>
       <div className="animation-heading">
         <strong>{tr('动画')}</strong>
         <select

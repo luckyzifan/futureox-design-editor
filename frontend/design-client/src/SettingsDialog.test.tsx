@@ -109,7 +109,8 @@ test('existing keyboard component changes real shortcut dispatch after close; re
   expect(settingsPreference.getSnapshot()).toEqual(DEFAULT_CANVAS_SETTINGS)
   expect(editor.state).toMatchObject(DEFAULT_CANVAS_SETTINGS)
   expect(editor.state.scrollWheelZoom).toBe(false); expect(shortcutPreference.getSnapshot()).toBe('figma-like')
-  expect(dialog().querySelector('select')!.value).toBe('figma-like')
+  expect(shortcutPreference.getMode()).toBe('follow-layout')
+  expect(dialog().querySelector('select')!.value).toBe('follow-layout')
   expect(dialog().textContent).toContain('已恢复当前配置的偏好默认值')
 })
 

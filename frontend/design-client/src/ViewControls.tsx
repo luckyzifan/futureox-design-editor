@@ -1,7 +1,7 @@
 import { dispatchEditorCommand } from './editor-commands'
 import { desktopBridge } from './desktop'
 import { shortcutLabel, shortcutPlatform } from './shortcut-profiles'
-import { useShortcutProfile } from './shortcut-preference'
+import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { requestShortcutReference } from './shortcut-reference-session'
 import { interfacePreference, useInterfacePreferences, useInterfaceText } from './interface-preference'
 import type { Editor } from './engine'
@@ -29,7 +29,8 @@ export function ViewControls({
   const preferences = useInterfacePreferences()
   const { locale, uiMode, figmaPropertyLabels } = preferences
   const profile = useShortcutProfile()
-  const shortcut = { profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode }
+  const profileMode = useShortcutProfileMode()
+  const shortcut = { profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: profileMode !== 'follow-layout' }
   const sketch = uiMode === 'sketch'
   const label = (zh: string, en: string) => locale === 'en' ? en : zh
   const centerKey = shortcutLabel('center-selection', shortcut)

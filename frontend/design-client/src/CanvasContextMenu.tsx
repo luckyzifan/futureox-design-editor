@@ -9,7 +9,7 @@ import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
 import { sendSelection, sendTargets } from './sketch-send'
 import { componentsPage } from './sketch-symbol'
 import { canvasContextItems, clampContextMenu, lockedSelectionIds, moveToPageIndex, pluginsMenuIndex, type ContextMenuOrigin } from './canvas-menu-model'
-import { useShortcutProfile } from './shortcut-preference'
+import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { shortcutPlatform } from './shortcut-profiles'
 import { desktopBridge } from './desktop'
 import { userPages } from './fig-document'
@@ -101,6 +101,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   if (context.current.x !== x || context.current.y !== y)
     context.current = { x, y, session: editor.sessionGeneration, page: state.page, version: state.version, selection: state.selection.join('\n') }
   const profile = useShortcutProfile()
+  const profileMode = useShortcutProfileMode()
   const figma = uiMode === 'figma', empty = origin === 'empty-canvas'
   const primaryBranch = layerPickerOnly ? 'layers' : null
   const flyout = !layerPickerOnly ? branch : null
@@ -116,7 +117,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     geometry: locale === 'en' ? 'Geometry' : '几何',
     layers: figma || layerPickerOnly ? text.selectLayer : locale === 'en' ? 'Select' : '选择', pages: send ? (locale === 'en' ? 'Send To' : '发送至') : text.moveToPage, plugins: text.plugins, 'copy-as': text.copyAs, selection: text.selectSame,
   }
-  const items = layerPickerOnly ? [] : canvasContextItems(editor, { profile, platform: shortcutPlatform(), desktop: !!desktopBridge() }, uiMode, origin)
+  const items = layerPickerOnly ? [] : canvasContextItems(editor, { profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: profileMode !== 'follow-layout' }, uiMode, origin)
   const parents = editor.parentMap(state.doc), locked = !layerPickerOnly && !!lockedSelectionIds(editor).length
   const visible = candidates.filter((candidate) => {
     let id: string | undefined = candidate.id

@@ -6,13 +6,14 @@ import { sketchBooleanCommands, sketchBooleanCommandIds } from './sketch-boolean
 export type ShortcutProfile = 'figma-like' | 'sketch-like'
 export type ShortcutPlatform = 'mac' | 'windows' | 'linux'
 export type ShortcutAction = EditorCommand | 'opacity-digit' | 'toggle-lock' | 'toggle-visibility' | 'open-command-search' | 'open-quick-insert' | 'open-sketch-components' | 'open-layer-find' | 'toggle-layout-guides' | 'toggle-pixel-grid' | 'toggle-pixel-snapping' | 'select-parent' | 'open-shortcut-reference' | 'keyboard-box-select' | 'decrease-font-size' | 'increase-font-size' | 'decrease-font-weight' | 'increase-font-weight' | 'decrease-letter-spacing' | 'increase-letter-spacing' | 'decrease-line-height' | 'increase-line-height' | 'toggle-text-underline' | 'text-bullet-list' | 'text-numbered-list'
-export type ShortcutContext = { profile: ShortcutProfile; platform: ShortcutPlatform; desktop?: boolean; uiMode?: UiMode; keyboardLayout?: FigmaKeyboardLayout; figmaDraw?: boolean }
+export type ShortcutContext = { profile: ShortcutProfile; platform: ShortcutPlatform; desktop?: boolean; uiMode?: UiMode; keyboardLayout?: FigmaKeyboardLayout; figmaDraw?: boolean; profileExplicit?: boolean }
 export type ShortcutBinding = { command: ShortcutAction; combo: string; repeat?: boolean; preserveFrameContents?: true; physicalCode?: string }
 export type ShortcutKey = Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'repeat' | 'isComposing' | 'defaultPrevented'> & { keyCode?: number; getModifierState?: (key: string) => boolean }
 export function shortcutProfileForUiMode(mode: UiMode): ShortcutProfile {
   return mode === 'sketch' ? 'sketch-like' : 'figma-like'
 }
 export function shortcutContextForLayout(context: ShortcutContext): ShortcutContext {
+  if (context.profileExplicit) return context
   const profile = context.uiMode ? shortcutProfileForUiMode(context.uiMode) : context.profile
   return profile === context.profile ? context : { ...context, profile }
 }
@@ -70,7 +71,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   const keyboardLayout = context.keyboardLayout ?? (uiMode === 'figma' ? interfacePreference.getSnapshot().figmaKeyboardLayout : 'us-qwerty')
   const commandBar = profile === 'sketch-like' && platform === 'mac'
     ? interfacePreference.getSnapshot().sketchCommandBar : 'Mod+K'
-  const cacheKey = `${commandBar}:${profile}:${platform}:${desktop}:${uiMode ?? ''}:${keyboardLayout}:${figmaDraw ? 'draw' : 'design'}`
+  const cacheKey = `${commandBar}:${profile}:${platform}:${desktop}:${uiMode ?? ''}:${keyboardLayout}:${figmaDraw ? 'draw' : 'design'}:${layout.profileExplicit ? 'explicit' : 'layout'}`
   const cached = bindingCache.get(cacheKey)
   if (cached) return cached
   const tools = new Map<string, string | undefined>(TOOL_COMMANDS.filter(c => c.tool && c.shortcut).map(c => [c.id, c.shortcut]))
@@ -80,7 +81,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   const bindings = common.filter(binding => (uiMode !== 'sketch' || binding.command !== 'select-matching') &&
     (!sketchMacSelection || binding.command !== 'select-inverse'))
     .map(binding => ({ ...binding }))
-  if (uiMode === 'sketch' || !uiMode && profile === 'sketch-like') {
+  const useSketchProfile = layout.profileExplicit ? profile === 'sketch-like' : (uiMode === 'sketch' || (!uiMode && profile === 'sketch-like'))
+  if (useSketchProfile) {
     for (const command of ['set-tool-brush', 'set-tool-annotate']) tools.delete(command)
   } else bindings.push(...figmaBindings, {
     command: 'go-to-main-component',
@@ -89,11 +91,11 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   })
   // Figma Design: B selects Code (the code-block tool). The same account's Draw mode still uses B for the brush.
   // https://help.figma.com/hc/en-us/articles/44193259600535-Code-layers-in-Figma-Design
-  if (profile === 'figma-like' && uiMode !== 'sketch' && !figmaDraw) {
+  if (profile === 'figma-like' && (layout.profileExplicit || uiMode !== 'sketch') && !figmaDraw) {
     tools.delete('set-tool-brush')
     tools.set('set-tool-code-block', 'B')
   }
-  if (profile === 'figma-like' && uiMode !== 'sketch' && figmaDraw) {
+  if (profile === 'figma-like' && (layout.profileExplicit || uiMode !== 'sketch') && figmaDraw) {
     tools.set('set-tool-shape-builder', 'M')
   }
   if (uiMode === 'sketch') for (const command of sketchBooleanCommandIds) {
@@ -276,7 +278,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
         : { command: 'paste-to-replace', combo: 'Mod+Shift+R' },
     )
   }
-  if (uiMode === 'sketch') {
+  if (uiMode === 'sketch' && (!layout.profileExplicit || profile === 'sketch-like')) {
     const front = platform === 'mac' ? 'Ctrl+Alt+Mod+ArrowUp' : 'Alt+Shift+Mod+ArrowUp'
     const back = platform === 'mac' ? 'Ctrl+Alt+Mod+ArrowDown' : 'Alt+Shift+Mod+ArrowDown'
     for (const binding of bindings) {
@@ -290,7 +292,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   bindings.push({ command: 'mask-selection', combo: platform === 'mac' ? 'Mod+Ctrl+M' : 'Mod+Alt+M' })
   // Command+E is the chord menus and the shortcut panel advertise.
   // Option+Shift+F remains a Mac alias and must not outrank that label.
-  if (uiMode !== 'sketch') bindings.push({ command: 'flatten', combo: 'Mod+E' })
+  if (layout.profileExplicit ? profile === 'figma-like' : uiMode !== 'sketch') bindings.push({ command: 'flatten', combo: 'Mod+E' })
   if (profile === 'figma-like' && platform === 'mac')
     bindings.push({ command: 'flatten', combo: 'Alt+Shift+F', physicalCode: 'KeyF' })
   for (const [command, combo] of tools) if (combo) bindings.push({ command: command as EditorCommand, combo })

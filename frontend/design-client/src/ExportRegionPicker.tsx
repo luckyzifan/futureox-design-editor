@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { screenToWorld, type CanvasCamera } from './canvas-camera'
+import { useInterfacePreferences } from './interface-preference'
 import type { Bounds, Point } from './model'
 import type { Editor } from './engine'
 
@@ -13,6 +14,7 @@ export function ExportRegionPicker({ editor, canvas, english, onPick, onCancel }
   onPick: (box: Bounds) => void
   onCancel: () => void
 }) {
+  const { uiMode } = useInterfacePreferences()
   const overlay = useRef<HTMLDivElement>(null)
   const drag = useRef<Drag | null>(null)
   const [rect, setRect] = useState<Bounds>()
@@ -34,7 +36,7 @@ export function ExportRegionPicker({ editor, canvas, english, onPick, onCancel }
   function bounds(a: Point,b: Point) {
     return {x:Math.min(a.x,b.x),y:Math.min(a.y,b.y),width:Math.abs(a.x-b.x),height:Math.abs(a.y-b.y)}
   }
-  return createPortal(<div ref={overlay} tabIndex={-1} role="dialog" aria-label={english?'Draw export region':'框选导出区域'} className="export-region-picker"
+  return createPortal(<div ref={overlay} tabIndex={-1} role="dialog" aria-label={english?'Draw export region':'框选导出区域'} className="export-region-picker" data-ui-mode={uiMode}
     onWheel={event=>event.stopPropagation()} onClick={event=>event.stopPropagation()} onDoubleClick={event=>event.stopPropagation()}
     onPointerDown={event=>{
       event.stopPropagation()
@@ -66,7 +68,7 @@ export function ExportRegionPicker({ editor, canvas, english, onPick, onCancel }
       else setRect(undefined)
     }}>
     <div className="export-region-prompt" onPointerDown={e=>e.stopPropagation()} onPointerUp={e=>e.stopPropagation()}>
-      <span>{english?'Drag to choose the export area':'拖动框选要导出的区域'}</span><button type="button" onClick={onCancel}>{english?'Cancel':'取消'}</button>
+      <span>{uiMode === 'sketch' ? (english ? 'Drag to choose slice export area' : '拖动框选切片导出区域') : (english ? 'Drag to choose the export area' : '拖动框选要导出的区域')}</span><button type="button" onClick={onCancel}>{english?'Cancel':'取消'}</button>
     </div>
     {rect&&<div className="export-region-outline" style={{left:rect.x,top:rect.y,width:rect.width,height:rect.height}}/>}
   </div>,canvas)

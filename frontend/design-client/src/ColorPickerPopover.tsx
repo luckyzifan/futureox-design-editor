@@ -3,7 +3,8 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type
 import { createPortal } from 'react-dom'
 import { ColorEditSession, type ColorDraft } from './color-edit-session'
 import { PendingEditContext } from './pending-edit-context'
-import { hasCanvasColorPicker, requestCanvasColor } from './canvas-color-picker'
+import { hasCanvasColorPicker, requestCanvasColor, requestScreenColor, sampledColorValue, supportsScreenEyeDropper } from './canvas-color-picker'
+import { recentColorsStore, useRecentColors } from './recent-colors'
 import type { PaintColorTarget } from './property-preview'
 import { MAX_GRADIENT_STOPS, paint, type Blend, type Paint } from './model'
 import { validColor } from './color'
@@ -12,7 +13,7 @@ import {
   gamutMark, hsbToRgb, hueCss, inferChannelDepth, nearestStopIndex, normalizePaintHex, notationReadout, pageBackgroundRgb, parseCssColorEntry, parsePickerColor, pickerCss,
   reencodeParsed, rgbToHsb, swatchPaint, type ChannelDepth, type ColorNotation,
 } from './color-field'
-import { eyedropperChord, rememberPaintChannel, type PaintChannel } from './eyedropper-target'
+import { eyedropperChord, rememberGradientStop, rememberPaintChannel, type PaintChannel } from './eyedropper-target'
 import { useInterfacePreferences } from './interface-preference'
 import { executeDesignSystemOperation } from './automation/design-system'
 import { variableVisibleForBinding } from './variable-editing'
@@ -93,18 +94,31 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   const { tr } = usePropertyText()
   const editor = useContext(PendingEditContext), trigger = useRef<HTMLButtonElement>(null)
   const [session, setSession] = useState<ColorEditSession | null>(null), [error, setError] = useState('')
+  const [boundDraft, setBoundDraft] = useState<ColorDraft | null>(null)
   useEffect(() => () => { session?.dispose() }, [session])
+  const bindingPath = target.kind === 'solid-fill' ? `fills.${target.fillIndex}.color` : `strokes.${target.strokeIndex}.paint.color`
+  const boundVariableId = editor?.state.doc.nodes[target.nodeId]?.bindings?.[bindingPath]
+  const boundVariable = boundVariableId ? editor?.state.doc.designSystem?.variables[boundVariableId] : undefined
   const open = () => {
     rememberPaintChannel(editor, channel)
     if (!editor) { setError('颜色编辑需要有效文档'); return }
-    if (session?.active) return
+    if (session?.active || boundDraft) return
     const next = ColorEditSession.open(editor, target)
-    if (!next) { setError('请先结束当前操作；引用填充需先转为本地填充'); return }
-    setError(''); setSession(next)
+    if (next) { setError(''); setSession(next); return }
+    if (boundVariableId && boundVariable && !editor.state.busy && !editor.interactionActive) {
+      const sourceNode = editor.authoredDocument.nodes[target.nodeId] ?? editor.state.doc.nodes[target.nodeId]
+      const sourcePaint = target.kind === 'solid-fill' ? sourceNode?.fills[target.fillIndex] : sourceNode?.strokes[target.strokeIndex]?.paint
+      setError('')
+      setBoundDraft({ color: sourcePaint?.color ?? value, opacity: String((sourcePaint?.opacity ?? 1) * 100) })
+      return
+    }
+    setError('请先结束当前操作；引用填充需先转为本地填充')
   }
+  const managed = !!editor?.state.doc.colorManagement
+  const boundValid = !!boundDraft && validColor(boundDraft.color, managed) && /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(boundDraft.opacity.trim()) && Number(boundDraft.opacity) >= 0 && Number(boundDraft.opacity) <= 100
   return <span className="color-input" data-property-preview-trigger>
     <button ref={trigger} type="button" className={opacity ? 'paint-opacity-trigger' : 'color-swatch-trigger'}
-      aria-label={label} aria-haspopup="dialog" aria-expanded={!!session?.active}
+      aria-label={label} aria-haspopup="dialog" aria-expanded={!!session?.active || !!boundDraft}
       style={opacity ? undefined : { background: swatchPaint(value, editor?.state.doc.colorManagement?.documentSpace) ?? value }} onClick={open}>
       {buttonText ?? (opacity ? `${value}%` : <span className="sr-only">{label}</span>)}
     </button>
@@ -112,6 +126,69 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
     {error && <span role="alert">{tr(error)}</span>}
     {session && <ColorPickerPopover session={session} trigger={trigger} focusOpacity={opacity} kind={kind} onKind={onKind}
       onVideo={onVideo} fillTarget={target} blend={blend} onBlend={onBlend} onClose={() => setSession(null)} />}
+    {!session && boundDraft && editor && boundVariableId && <MacColorDialog
+      trigger={trigger} focusOpacity={opacity} preview={false}
+      color={boundDraft.color} opacity={boundDraft.opacity} valid={boundValid} error={error} kind={kind}
+      bindingPath={bindingPath} boundVariableId={boundVariableId}
+      blend={blend} onBlend={onBlend}
+      onUpdate={patch => { setError(''); setBoundDraft(cur => cur ? { ...cur, ...patch } : cur) }}
+      onComposition={() => {}}
+      onCommit={() => {
+        if (!boundValid) { setError('请输入有效颜色和 0–100 的填充不透明度'); return false }
+        const nextColor = boundDraft.color, nextOpacity = Number(boundDraft.opacity) / 100
+        recentColorsStore.record(nextColor)
+        editor.change('解绑并修改颜色', document => {
+          executeDesignSystemOperation(document, 'variable.unbind', { nodeId: target.nodeId, path: bindingPath }, { pageId: editor.state.page, selection: editor.state.selection })
+          const node = document.nodes[target.nodeId]
+          const p = target.kind === 'solid-fill' ? node?.fills[target.fillIndex] : node?.strokes[target.strokeIndex]?.paint
+          if (p) { p.color = nextColor; p.opacity = nextOpacity }
+        })
+        setBoundDraft(null)
+        return true
+      }}
+      onCancel={() => setBoundDraft(null)}
+      onSample={() => {
+        const priorColor = boundDraft.color
+        void requestCanvasColor(editor, undefined, undefined, {
+          onPreview: color => setBoundDraft(cur => cur ? { ...cur, color } : cur),
+          onCancelPreview: () => setBoundDraft(cur => cur ? { ...cur, color: priorColor } : cur),
+        }).then(res => setBoundDraft(cur => cur ? { ...cur, color: sampledColorValue(res) } : cur))
+          .catch(reason => { if ((reason as Error).name !== 'AbortError') setError('画布取色失败，请重试') })
+      }}
+      onScreenSample={supportsScreenEyeDropper() ? () => {
+        void requestScreenColor().then(res => setBoundDraft(cur => cur ? { ...cur, color: sampledColorValue(res) } : cur))
+          .catch(reason => { if ((reason as Error).name !== 'AbortError') setError(String(reason)) })
+      } : undefined}
+      onDetachVariable={() => {
+        editor.change('解绑颜色变量', document => {
+          executeDesignSystemOperation(document, 'variable.unbind', { nodeId: target.nodeId, path: bindingPath }, { pageId: editor.state.page, selection: editor.state.selection })
+        })
+        setBoundDraft(null)
+      }}
+      onUpdateVariable={() => {
+        if (!boundValid) return
+        const system = editor.state.doc.designSystem
+        const variable = system?.variables[boundVariableId]
+        const collection = variable ? system?.collections[variable.collection] : undefined
+        const mode = collection?.defaultMode ?? (variable ? Object.keys(variable.values)[0] : undefined)
+        if (!mode) return
+        const nextColor = boundDraft.color
+        recentColorsStore.record(nextColor)
+        editor.change('更新颜色变量值', document => {
+          const v = document.designSystem?.variables[boundVariableId]
+          if (v) v.values[mode] = nextColor
+        })
+        setBoundDraft(null)
+      }}
+      onRenameVariable={nextName => {
+        const trimmed = nextName.trim()
+        if (!trimmed) return
+        editor.change('重命名颜色变量', document => {
+          const v = document.designSystem?.variables[boundVariableId]
+          if (v) v.name = trimmed
+        })
+      }}
+    />}
   </span>
 }
 
@@ -155,16 +232,29 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, onChange, on
       onComposition={() => {}}
       onCommit={() => {
         if (!valid) { setError('请输入有效颜色和 0–100 的填充不透明度'); return false }
+        recentColorsStore.record(draft.color)
         onChange({ color: draft.color, opacity: Number(draft.opacity) / 100 }); setOpen(null); return true
       }}
       onCancel={() => setOpen(null)}
       onSample={() => {
         if (!editor) return
-        void requestCanvasColor(editor).then(result => {
-          setDraft(value => ({ ...value, color: result.sRGBHex }))
-          onChange({ color: result.sRGBHex, opacity: Number(opacityNow.current) / 100 })
+        const priorColor = draft.color
+        void requestCanvasColor(editor, undefined, undefined, {
+          onPreview: color => setDraft(value => ({ ...value, color })),
+          onCancelPreview: () => setDraft(value => ({ ...value, color: priorColor })),
+        }).then(result => {
+          const picked = sampledColorValue(result)
+          setDraft(value => ({ ...value, color: picked }))
+          onChange({ color: picked, opacity: Number(opacityNow.current) / 100 })
         }).catch(reason => { if ((reason as Error).name !== 'AbortError') setError('画布取色失败，请重试') })
       }}
+      onScreenSample={supportsScreenEyeDropper() ? () => {
+        void requestScreenColor().then(result => {
+          const picked = sampledColorValue(result)
+          setDraft(value => ({ ...value, color: picked }))
+          onChange({ color: picked, opacity: Number(opacityNow.current) / 100 })
+        }).catch(reason => { if ((reason as Error).name !== 'AbortError') setError(String(reason)) })
+      } : undefined}
       onKind={kindName => {
         const keepOpen = isEditableGradient(kindName)
         setOpen(null)
@@ -243,16 +333,60 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
       }, { pageId: page, selection })
     })
   }
+  const boundVariableId = fillTarget && bindingPath
+    ? session.editor.state.doc.nodes[fillTarget.nodeId]?.bindings?.[bindingPath]
+    : undefined
+  const detachVariable = () => {
+    if (!fillTarget || !bindingPath || !boundVariableId || !session.active) return
+    const editor = session.editor
+    const { nodeId } = fillTarget
+    const generation = editor.sessionGeneration, { page, selection } = editor.state
+    session.cancel()
+    if (editor.sessionGeneration !== generation || editor.state.page !== page) return
+    editor.change('解绑颜色变量', document => {
+      executeDesignSystemOperation(document, 'variable.unbind', { nodeId, path: bindingPath }, { pageId: page, selection })
+    })
+  }
+  const updateVariableValue = () => {
+    if (!fillTarget || !boundVariableId || !session.active || !session.canCommit) return
+    const editor = session.editor
+    const nextColor = session.draft.color
+    const system = editor.state.doc.designSystem
+    const variable = system?.variables[boundVariableId]
+    if (!variable) return
+    const collection = system?.collections[variable.collection]
+    const mode = collection?.defaultMode ?? Object.keys(variable.values)[0]
+    if (!mode) return
+    session.cancel()
+    editor.change('更新颜色变量值', document => {
+      const target = document.designSystem?.variables[boundVariableId]
+      if (target) target.values[mode] = nextColor
+    })
+  }
+  const renameVariable = (nextName: string) => {
+    const trimmed = nextName.trim()
+    if (!fillTarget || !boundVariableId || !trimmed || !session.active) return
+    const editor = session.editor
+    editor.change('重命名颜色变量', document => {
+      const target = document.designSystem?.variables[boundVariableId]
+      if (target) target.name = trimmed
+    })
+  }
   return <MacColorDialog trigger={trigger} focusOpacity={focusOpacity} preview
     color={draft.color} opacity={draft.opacity} valid={session.canCommit} error={session.error} kind={kind}
     bindingPath={bindingPath}
+    boundVariableId={boundVariableId}
+    onDetachVariable={boundVariableId ? detachVariable : undefined}
+    onUpdateVariable={boundVariableId ? updateVariableValue : undefined}
+    onRenameVariable={boundVariableId ? renameVariable : undefined}
     blend={blend}
     onBlend={onBlend}
     onUpdate={patch => { session.update(patch); render(value => value + 1) }}
     onComposition={composing => session.setComposing(composing)}
     onCommit={() => session.commit()}
     onCancel={() => session.cancel()}
-    onSample={() => void session.sample((signal, lease) => requestCanvasColor(session.editor, signal, lease))}
+    onSample={() => void session.sample((signal, lease, callbacks) => requestCanvasColor(session.editor, signal, lease, callbacks))}
+    onScreenSample={supportsScreenEyeDropper() ? () => void session.sample((signal) => requestScreenColor(signal)) : undefined}
     onKind={onKind ? kindName => {
       const keepOpen = isEditableGradient(kindName)
       if (!session.commit()) return
@@ -267,35 +401,55 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
 /** Viewport-clamped color popover for legacy hex/color swatches (selection colors,
  * shadows, page background) so clicking a swatch inside the right inspector never
  * triggers an unpositioned native picker clipped by the right window edge. */
-export function InlineColorDialog({ trigger, color, onCommit, onCancel, onSample }: {
+export function InlineColorDialog({ trigger, color, opacity, onCommit, onCancel, onSample }: {
   trigger: RefObject<HTMLElement | null>
   color: string
-  onCommit: (nextColor: string) => void
+  opacity?: number
+  onCommit: (nextColor: string, nextOpacity?: number) => void
   onCancel: () => void
   onSample: () => void
 }) {
   const editor = useContext(PendingEditContext)
-  const [draft, setDraft] = useState<ColorDraft>({ color, opacity: '100' })
+  const initialOpacity = opacity !== undefined && Number.isFinite(opacity)
+    ? opacityDraft(Math.max(0, Math.min(1, opacity)))
+    : '100'
+  const [draft, setDraft] = useState<ColorDraft>({ color, opacity: initialOpacity })
   const [error, setError] = useState('')
   const managed = !!editor?.state.doc.colorManagement
-  const valid = validColor(draft.color, managed)
+  const opacityOk = (value: string) => /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim()) && Number(value) >= 0 && Number(value) <= 100
+  const valid = validColor(draft.color, managed) && opacityOk(draft.opacity)
+  const hasOpacitySupport = opacity !== undefined
   return <MacColorDialog trigger={trigger} focusOpacity={false} preview={false}
     color={draft.color} opacity={draft.opacity} valid={valid} error={error}
     onUpdate={patch => { setError(''); setDraft(value => ({ ...value, ...patch })) }}
     onComposition={() => {}}
     onCommit={() => {
-      if (!valid) { setError('请输入有效颜色'); return false }
-      onCommit(draft.color); return true
+      if (!valid) { setError('请输入有效颜色和 0–100 的填充不透明度'); return false }
+      recentColorsStore.record(draft.color)
+      const nextAlpha = Number(draft.opacity) / 100
+      if (hasOpacitySupport || draft.opacity !== initialOpacity) onCommit(draft.color, nextAlpha)
+      else onCommit(draft.color)
+      return true
     }}
     onCancel={onCancel}
     onSample={() => { onCancel(); onSample() }}
+    onScreenSample={supportsScreenEyeDropper() ? () => {
+      void requestScreenColor().then(result => {
+        const picked = sampledColorValue(result)
+        setDraft(value => ({ ...value, color: picked }))
+      }).catch(reason => { if ((reason as Error).name !== 'AbortError') setError(String(reason)) })
+    } : undefined}
   />
 }
 
-function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opacity: opacityValue, valid, error, kind, bindingPath, blend, onBlend, onUpdate, onComposition, onCommit, onCancel, onUndo, onSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
+function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opacity: opacityValue, valid, error, kind, bindingPath, boundVariableId, onDetachVariable, onUpdateVariable, onRenameVariable, blend, onBlend, onUpdate, onComposition, onCommit, onCancel, onUndo, onSample, onScreenSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
   trigger: RefObject<HTMLElement | null>; focusOpacity: boolean; preview: boolean
   color: string; opacity: string; valid: boolean; error: string; kind?: Paint['kind']
   bindingPath?: string
+  boundVariableId?: string
+  onDetachVariable?: () => void
+  onUpdateVariable?: () => void
+  onRenameVariable?: (name: string) => void
   blend?: Blend
   onBlend?: (blend: Blend) => void
   onUpdate: (patch: Partial<ColorDraft>) => void
@@ -304,6 +458,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   onCancel: () => void
   onUndo?: () => void
   onSample: () => void
+  onScreenSample?: () => void
   onKind?: (kind: KindChoice, patch?: KindPatch) => void
   onVideo?: () => void
   isVideo?: boolean
@@ -328,6 +483,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   const [tab, setTab] = useState<'custom' | 'libraries'>('custom')
   const [variablesOpen, setVariablesOpen] = useState(false)
   const [styleName, setStyleName] = useState<string | null>(null)
+  const [renamingVariable, setRenamingVariable] = useState<string | null>(null)
   const [menu, setMenu] = useState(false)
   const [displayMode, setDisplayMode] = useState<'native' | 'hex'>('native')
   const [cssDraft, setCssDraft] = useState<string | null>(null)
@@ -432,8 +588,11 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
     const next = hsbToRgb(hue, saturation, brightness)
     update({ color: formatPickerColor(parsed.space, [next[0] / 255, next[1] / 255, next[2] / 255], depth, parsed.alpha, documentSpace) })
   }
-  const fileColors = tab === 'libraries' && editor ? collectFileColors(editor.state.doc, editor.state.page) : { styles: [], colors: [] }
+  const fileColors = useMemo(() => editor ? collectFileColors(editor.state.doc, editor.state.page) : { styles: [], colors: [] },
+    [editor, editor?.state.doc, editor?.state.page])
+  const recentColors = useRecentColors()
   const system = editor?.state.doc.designSystem
+  const boundVariable = boundVariableId ? system?.variables[boundVariableId] : undefined
   const colorVariables = variablesOpen ? Object.entries(system?.variables ?? {}).filter(([, variable]) =>
     bindingPath ? variableVisibleForBinding(variable, bindingPath) : variable.kind === 'color') : []
   const canBindVariable = preview && kind === 'solid' && !!onBindVariable
@@ -548,7 +707,11 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
         {hsb && <i style={{ left: `${hsb.s * 100}%`, top: `${(1 - hsb.b) * 100}%`, background: pickerCss(parsed) }} />}
       </div>}
       <div className="property-color-sliders">
-        <button type="button" className="property-color-dropper" aria-label={tr('从画布取色')} onClick={() => onSample()}>{dropperIcon()}</button>
+        <div className="property-color-droppers">
+          <button type="button" className="property-color-dropper" aria-label={tr('从画布取色')} onClick={() => onSample()}>{dropperIcon()}</button>
+          {onScreenSample && <button type="button" className="property-color-dropper property-color-screen-dropper"
+            aria-label={tr('屏幕取色')} title={tr('跨窗口屏幕取色')} onClick={() => onScreenSample()}>⌖</button>}
+        </div>
         <div>
           {editable && parsed && <input type="range" className="property-color-hue" aria-label={tr('色相滑块')} min={0} max={360} step={1} value={Math.round(hue)}
             {...rangeEvents} onChange={event => {
@@ -581,8 +744,8 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
           setDepth(next)
           update({ color: formatPickerColor(parsed.space, parsed.rgb, next, parsed.alpha, documentSpace) })
         }}>
-          <option value="8">8-bit</option>
-          <option value="16">16-bit</option>
+          <option value="8">8-bit (0–255)</option>
+          <option value="16">16-bit (0–1)</option>
         </select></label>
       </div>}
       <div className="property-color-mode">
@@ -643,6 +806,56 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
         <option value="native">{tr('原始颜色 / CSS')}</option><option value="hex">{tr('HEX 预览')}</option>
       </select></label>}
       {((!editable && displayMode === 'hex') || (editable && notation === 'HEX' && !eightBitSrgb)) && <p className="muted">{tr('宽色域 / HDR 保留原始值，不转换为 8 位 HEX。')}</p>}
+      {boundVariable && (onUpdateVariable || onDetachVariable || onRenameVariable) && (
+        <div className="property-color-variable-bar" data-testid="color-variable-quick-bar">
+          {renamingVariable !== null ? (
+            <form onKeyDown={e => { if (e.key === 'Enter' || e.key === 'Escape') e.stopPropagation() }}
+              onSubmit={e => { e.preventDefault(); if (renamingVariable.trim()) { onRenameVariable?.(renamingVariable.trim()); setRenamingVariable(null) } }}>
+              <input aria-label={tr('重命名颜色变量')} value={renamingVariable} autoFocus
+                onChange={e => setRenamingVariable(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); setRenamingVariable(null) } }} />
+              <button type="submit" disabled={!renamingVariable.trim()}>{tr('保存')}</button>
+            </form>
+          ) : (
+            <>
+              <span className="property-color-variable-name" title={boundVariable.name}>{boundVariable.name}</span>
+              {onUpdateVariable && <button type="button" onClick={onUpdateVariable}>{tr('更新变量')}</button>}
+              {onRenameVariable && <button type="button" onClick={() => setRenamingVariable(boundVariable.name)}>{tr('重命名')}</button>}
+              {onDetachVariable && <button type="button" onClick={onDetachVariable}>{tr('解绑')}</button>}
+            </>
+          )}
+        </div>
+      )}
+      {(fileColors.colors.length > 0 || recentColors.length > 0) && (
+        <div className="property-color-quick-swatches" data-testid="color-popover-swatches">
+          {fileColors.colors.length > 0 && (
+            <div className="property-color-swatch-section" data-testid="document-colors-grid">
+              <span className="property-color-swatch-title">{tr('文档颜色')}</span>
+              <div className="property-color-swatches">
+                {fileColors.colors.slice(0, 16).map(swatch => (
+                  <button type="button" key={`doc:${swatch}`}
+                    aria-label={`${tr('文档颜色')} ${swatch}`} title={swatch}
+                    onClick={() => update({ color: /^#[0-9a-f]{6}$/i.test(swatch) ? swatch.toLowerCase() : swatch })}
+                    style={{ background: swatchPaint(swatch, documentSpace) ?? swatch }} />
+                ))}
+              </div>
+            </div>
+          )}
+          {recentColors.length > 0 && (
+            <div className="property-color-swatch-section" data-testid="recent-colors-grid">
+              <span className="property-color-swatch-title">{tr('最近使用')}</span>
+              <div className="property-color-swatches">
+                {recentColors.slice(0, 12).map(swatch => (
+                  <button type="button" key={`recent:${swatch}`}
+                    aria-label={`${tr('最近使用')} ${swatch}`} title={swatch}
+                    onClick={() => update({ color: /^#[0-9a-f]{6}$/i.test(swatch) ? swatch.toLowerCase() : swatch })}
+                    style={{ background: swatchPaint(swatch, documentSpace) ?? swatch }} />
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </>}
     {error && <p role="alert">{tr(error)}</p>}
     {!liveColor && <div className="property-color-actions">
@@ -700,7 +913,11 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
   }, [editor])
   const selected = Math.min(stopAt, Math.max(0, source.stops.length - 1))
   const stop = source.stops[selected] ?? { offset: 0, color: source.color }
-  useEffect(() => { setDraft({}) }, [selected, source.kind])
+  useEffect(() => {
+    setDraft({})
+    rememberGradientStop(editor, { channel: 'fill', stopIndex: selected })
+    return () => { rememberGradientStop(editor, null) }
+  }, [editor, selected, source.kind])
   const color = draft.color ?? stop.color
   const opacity = draft.opacity ?? opacityDraft(source.opacity)
   const opacityOk = (value: string) => /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim()) && Number(value) >= 0 && Number(value) <= 100
@@ -755,15 +972,30 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
       if (!editor) return
       const index = selected
       const generation = editor.sessionGeneration
+      const beforeStops = paintRef.current.stops
       sampling.current?.abort()
       const controller = new AbortController()
       sampling.current = controller
-      void requestCanvasColor(editor, controller.signal).then(result => {
+      void requestCanvasColor(editor, controller.signal, undefined, {
+        onPreview: previewColor => {
+          if (controller.signal.aborted || editor.sessionGeneration !== generation) return
+          const current = paintRef.current
+          const stops = current.stops.map((item, at) => at === index ? { ...item, color: previewColor } : item)
+          setDraft({ color: previewColor })
+          write({ ...current, stops, color: stops[0]?.color ?? previewColor })
+        },
+        onCancelPreview: () => {
+          if (editor.sessionGeneration !== generation) return
+          setDraft({})
+          write({ ...paintRef.current, stops: beforeStops, color: beforeStops[0]?.color ?? paintRef.current.color })
+        },
+      }).then(result => {
         if (controller.signal.aborted || editor.sessionGeneration !== generation) return
+        const picked = sampledColorValue(result)
         const current = paintRef.current
-        const stops = current.stops.map((item, at) => at === index ? { ...item, color: result.sRGBHex } : item)
+        const stops = current.stops.map((item, at) => at === index ? { ...item, color: picked } : item)
         setDraft({})
-        write({ ...current, stops, color: stops[0]?.color ?? result.sRGBHex })
+        write({ ...current, stops, color: stops[0]?.color ?? picked })
       }).catch(() => {}).finally(() => {
         if (sampling.current === controller) sampling.current = null
       })
