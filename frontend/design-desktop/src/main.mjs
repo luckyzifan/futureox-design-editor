@@ -22,6 +22,7 @@ import { LargeDocumentHost } from './large-document.mjs'
 import { publishedDocumentJson } from './document-json.mjs'
 import { assertIndependentExport } from './independent-export.mjs'
 import { isSupportedLaunchFilePath, launchFilesFromArgv, resolveAcceptanceProfile, selectDesktopProfile } from './release-launch.mjs'
+import { cleanupLocalWindowProfile, createLocalWindowProfile, sweepOrphanedLocalWindowProfiles } from './local-window-profile.mjs'
 import { killProcessTree } from './process-tree.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } from 'electron'
@@ -183,13 +184,22 @@ const peerWindowId=process.argv.find(value=>value.startsWith('--local-peer='))?.
 const localSessionId=randomUUID()
 let workspaceRoot=app.getPath('userData')
 let initialWorkspaceId
+let peerProfilePath = null
 if(peerWindowId!==undefined){
   if(!/^[0-9a-f-]{36}$/.test(peerWindowId)||!process.env.FORMA_LOCAL_WORKSPACE_ROOT||!path.isAbsolute(process.env.FORMA_LOCAL_WORKSPACE_ROOT))throw new Error('Invalid local window launch')
-  workspaceRoot=realpathSync(process.env.FORMA_LOCAL_WORKSPACE_ROOT)
-  const profile=mkdtempSync(path.join(workspaceRoot,'local-window-'))
-  app.setPath('userData',profile);app.setPath('sessionData',profile)
+  const created = createLocalWindowProfile(process.env.FORMA_LOCAL_WORKSPACE_ROOT)
+  workspaceRoot = created.root
+  peerProfilePath = created.profile
+  app.setPath('userData', peerProfilePath); app.setPath('sessionData', peerProfilePath)
+  process.once('exit', () => {
+    if (peerProfilePath) cleanupLocalWindowProfile(workspaceRoot, peerProfilePath)
+  })
   initialWorkspaceId=process.env.FORMA_LOCAL_DOCUMENT_ID
-  if(!/^[0-9a-f-]{36}$/.test(initialWorkspaceId||''))throw new Error('Invalid local document launch')
+  if(!/^[0-9a-f-]{36}$/.test(initialWorkspaceId||'')){
+    cleanupLocalWindowProfile(workspaceRoot, peerProfilePath)
+    peerProfilePath = null
+    throw new Error('Invalid local document launch')
+  }
 }
 const localChildren=new Set()
 let pendingPeerLaunches = 0
@@ -926,7 +936,15 @@ register('live-new-window',async value=>{
       detached:true,stdio:'ignore',env:windowsDocumentChildEnvironment({...process.env,FORMA_LOCAL_WORKSPACE_ROOT:workspaceRoot,FORMA_LOCAL_DOCUMENT_ID:request.id}),
     })
     // Track before waiting for spawn; a simultaneous native close cannot overlook it.
-    localChildren.add(child);child.once('exit',()=>localChildren.delete(child));child.once('error',()=>localChildren.delete(child))
+    localChildren.add(child)
+    child.once('exit', () => {
+      localChildren.delete(child)
+      sweepOrphanedLocalWindowProfiles(workspaceRoot)
+    })
+    child.once('error', () => {
+      localChildren.delete(child)
+      sweepOrphanedLocalWindowProfiles(workspaceRoot)
+    })
     await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject)})
     child.unref()
     return {status:'ok',windowId:id}
@@ -1721,14 +1739,19 @@ async function buildWindow() {
         if (smoke) smokeProtocolFailures++
         return new Response('Forbidden', { status: 403 })
       }
-      const resource = await resourcePath(rendererRoot, request.url)
+      const asset = new URL(request.url)
+      // Packaged Electron apps ship NotoSansSC.ttf once in Resources/fonts/ rather than
+      // duplicating the 17.77 MiB font inside app.asar/renderer/fonts/.
+      const sharedFontsRoot = app.isPackaged ? process.resourcesPath : assets
+      const resource = asset.pathname === '/fonts/NotoSansSC.ttf'
+        ? await resourcePath(sharedFontsRoot, request.url).catch(() => resourcePath(rendererRoot, request.url))
+        : await resourcePath(rendererRoot, request.url)
       const mime = MIME[path.extname(resource)]
       if (!mime) {
         if (smoke) smokeProtocolFailures++
         return new Response('Not found', { status: 404 })
       }
       const bytes = await readFile(resource)
-      const asset = new URL(request.url)
       const immutable = /^\/assets\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|woff2?|ttf)$/.test(asset.pathname) ||
         (asset.pathname === '/kernel/design_kernel_bg.wasm' || /^\/fonts\/[A-Za-z0-9_./-]+\.ttf$/.test(asset.pathname)) && /^[0-9a-f]{64}$/.test(asset.searchParams.get('v') ?? '')
       return new Response(bytes, {
@@ -2491,7 +2514,7 @@ else {
     }
   })
   app.on('activate', () => { if (hostReady && !quitRequested) void createWindow().catch(reportWindowError) })
-  app.on('window-all-closed', () => { if (process.platform !== 'darwin' || quitRequested) void shutdown() })
+  app.on('window-all-closed', () => { if (process.platform !== 'darwin' || quitRequested || peerWindowId !== undefined) void shutdown() })
   app.on('before-quit', (event) => {
     if (shutdownComplete) return
     event.preventDefault()
@@ -2515,6 +2538,7 @@ else {
         const selected = await workspaceRoots.startup({ isolated: !!desktopProfile || !!renderCheck })
         if (!selected) { shutdownComplete = true; app.quit(); return }
         workspaceRoot = selected.storagePath
+        sweepOrphanedLocalWindowProfiles(workspaceRoot)
       } else {
         // The spawning native host supplied this root. Peers cannot change it or
         // persist the main profile's selection, and keep their own Electron profile.
@@ -2561,6 +2585,7 @@ else {
       pluginCatalogWatcher?.close()
       await backend?.stop()
       await sqliteCodec.close()
+      if (peerProfilePath) cleanupLocalWindowProfile(workspaceRoot, peerProfilePath)
       app.exit(1)
     })
 }
@@ -2592,6 +2617,8 @@ async function shutdown() {
       grants.clear()
       recoveryGrants.clear()
       recoveredSources.clear()
+      if (peerProfilePath) cleanupLocalWindowProfile(workspaceRoot, peerProfilePath)
+      else sweepOrphanedLocalWindowProfiles(workspaceRoot)
       shutdownComplete = true
       app.quit()
     })()

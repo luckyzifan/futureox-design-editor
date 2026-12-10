@@ -1,6 +1,10 @@
-// Mounted DOM/state tests only. jsdom does not validate rendered pixel geometry.
+// Mounted DOM/state tests plus stylesheet-source contracts. jsdom validates neither
+// rendered pixel geometry nor the CSS cascade, so the sheets are read as text.
 // @ts-expect-error jsdom is a test runtime dependency.
 import { JSDOM } from 'jsdom'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { act } from 'react'
 import type { ReactNode } from 'react'
 import type { Root } from 'react-dom/client'
@@ -62,4 +66,42 @@ test('the ordinary editor regains body state when the large-document editor exit
   expect(body().dataset.uiMode).toBe('figma')
   expect(body().dataset.windowControls).toBe('inset')
   expect(body().dataset.colorPicking).toBe('false')
+})
+
+const srcDir = fileURLToPath(new URL('.', import.meta.url))
+const stripComments = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, '')
+
+test('body:has( stays allowlisted to the modal-open popover rule', () => {
+  // Prose mentions (the modal-system.css header) go with the comments; a hit names its file and selector.
+  const hits = readdirSync(srcDir).filter(name => name.endsWith('.css')).sort().flatMap(file =>
+    [...stripComments(readFileSync(join(srcDir, file), 'utf8')).matchAll(/body:has\([^\s{]*/g)]
+      .map(hit => `${file}: ${hit[0]}`))
+  expect(hits).toEqual(['modal-system.css: body:has(:is('])
+})
+
+// Declarations a rule applies to its own element: between its braces, outside comments and nested rules.
+function ownDeclarations(css: string, selector: string) {
+  const source = stripComments(css), open = source.indexOf(`${selector} {`)
+  if (open < 0) throw new Error(`no rule for ${selector}`)
+  let depth = 1, own = ''
+  for (let index = source.indexOf('{', open) + 1; depth > 0 && index < source.length; index++) {
+    const char = source[index]
+    if (char === '{') { if (depth === 1) own = own.slice(0, own.lastIndexOf(';') + 1); depth++ }
+    else if (char === '}') { depth--; continue }
+    if (depth === 1) own += char
+  }
+  return own.split(';').map(declaration => declaration.trim()).filter(Boolean)
+}
+
+test('the Sketch context menu declares an opaque surface and no backdrop filter', () => {
+  const sketchCss = readFileSync(join(srcDir, 'sketch-workspace.css'), 'utf8')
+  const menu = ownDeclarations(sketchCss, '.canvas-context-menu[data-ui-mode="sketch"]')
+  // Anchored on the property name, so -webkit-backdrop-filter is caught alongside the unprefixed form.
+  expect(menu.filter(declaration => /^(?:-webkit-)?backdrop-filter:/.test(declaration))).toEqual([])
+  expect(menu.filter(declaration => /^(?:--context-menu-surface|background):/.test(declaration))).toEqual([
+    '--context-menu-surface: #f9f9fa', 'background: #f9f9fa',
+  ])
+  // The dark appearance re-declares the surface variable; it stays opaque as well.
+  expect(ownDeclarations(sketchCss, '.canvas-context-menu[data-ui-mode=sketch]'))
+    .toContain('--context-menu-surface: #242424')
 })

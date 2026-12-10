@@ -38,11 +38,11 @@ import { appendImageFiles, appendVideoFile, captureImageImportAnchor, StaleImage
 import { LOCAL_VIDEO_ACCEPT } from './local-video-fill'
 import { enqueuePlaceImages, finishImageCropEdit, placeImagePickerGeneration, requestPlaceImagePicker, subscribePlaceImage, type PlaceImageItem } from './image-editing'
 import { assertImportInputBytes } from './import-input-policy'
-import { imageData, RASTER_FILE_ACCEPT, RASTER_IMPORT_EXTENSION } from './image-import'
+import { imageData, RASTER_FILE_ACCEPT, RASTER_IMPORT_EXTENSION, rasterMimeFromName } from './image-import'
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
 import { desktopPet } from './desktop-pet'
-import { ShapeBuilderDialog } from './ShapeBuilderDialog'
+const ShapeBuilderDialog = lazy(() => import('./ShapeBuilderDialog').then(m => ({ default: m.ShapeBuilderDialog })))
 import { recordLocalError } from './local-diagnostics'
 import { keyboardNudgeActive, keyboardNudgeOwnsKey } from './keyboard-nudge-gesture'
 import { BatchRenameDialog } from './BatchRenameDialog'
@@ -50,7 +50,8 @@ import { CommandSearch } from './CommandSearch'
 import { commandSearchCopy } from './command-search'
 import { closeCommandSearch, commandSearchSnapshot, requestCommandSearch, subscribeCommandSearch } from './command-search-session'
 import { NativeSketchDialog } from './NativeSketchDialog'
-import { LargeDocumentWorkspace, type SourceWorkspace } from './LargeDocumentWorkspace'
+import type { SourceWorkspace } from './LargeDocumentWorkspace'
+const LargeDocumentWorkspace = lazy(() => import('./LargeDocumentWorkspace').then(m => ({ default: m.LargeDocumentWorkspace })))
 import { SourceDocumentStatus } from './SourceDocumentStatus'
 import { SketchLibraryLocate } from './SketchLibraryLocate'
 import { sketchOpenBlock } from './sketch-library-locate'
@@ -76,7 +77,6 @@ import { shortcutPlatform, toolShortcutLabel, shortcutLabel, shortcutLabels, for
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { NativeAutomationDialog } from './AutomationPanelLauncher'
 import { DesignAgentLauncher } from './design-ai/DesignAgentLauncher'
-import { DesignAgentDock } from './design-ai/DesignAgentDock'
 import { getAgentDock, subscribeAgentDock } from './design-ai/design-agent-dock'
 import { FigmaPropertiesWorkspace, SketchPropertiesWorkspace, workspaceLayoutHosts } from './WorkspaceLayoutHosts'
 import { editorBottomChrome } from './figma-toolbar-layout'
@@ -105,20 +105,20 @@ import { PendingEditContext } from './pending-edit-context'
 import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, pendingEditsChanged, registerPendingEdit, subscribePendingEdits } from './pending-edits'
 import { modalOwnsKeyboard } from './modal-keyboard'
 import { DesignTools, type DesignToolsTab } from './DesignTools'
-import { VariablesWorkspace } from './VariablesWorkspace'
 import { sketchPreviewStart } from './sketch-prototype-actions'
 import { SketchPrototypePopup } from './SketchPrototypePopup'
 import { bindExportSelectedRequest } from './export-request'
 import { WorkspaceRail, DesignToolbar, ToolPopover, type WorkspaceSection } from './EditorChrome'
 import { WorkspaceTools, type WorkspaceToolGroup } from './WorkspaceTools'
 import { SketchDesktopPreview } from './SketchDesktopPreview'
-import { PrototypePlayer } from './PrototypePlayer'
+const PrototypePlayer = lazy(() => import('./PrototypePlayer').then(m => ({ default: m.PrototypePlayer })))
 import { WorkspaceLibrary } from './WorkspaceLibrary'
+import { DeferredPanel } from './deferred-panel'
 import { CloudWorkspacePanel } from './CloudWorkspacePanel'
 import { CloudWorkspace, type CloudWorkspaceStatus } from './cloud-workspace'
 import { BackgroundLocalSave } from './background-local-save'
 import { BufferedAutosave } from './buffered-autosave'
-import { DocumentHistoryDialog } from './DocumentHistoryDialog'
+const DocumentHistoryDialog = lazy(() => import('./DocumentHistoryDialog').then(m => ({ default: m.DocumentHistoryDialog })))
 import { ImportNotice, actionableImportWarnings } from './ImportNotice'
 import { dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand } from './editor-commands'
 import { localizedToolLabel } from './tool-registry'
@@ -129,7 +129,7 @@ import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
 import { DocumentOpening, openingMatches, useDocumentOpening, type DocumentOpeningStage } from './document-opening'
 import { activityKind, activityLabel, activityText } from './activity-chrome'
 import { toolGlyph, type GlyphIcon } from './chrome-icons'
-import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import {
   Settings as SettingsIcon,
@@ -165,7 +165,7 @@ import {
 import { Editor, type Tool } from './engine'
 import { desktopBridge, type DesktopCloudStatus, type DesktopOpenDialogResult, type DesktopResult, type LargeDocumentStatus, type SketchLayerAction, type DesktopCommand } from './desktop'
 import { renderExecutionPolicy } from './kernel/client'
-import { PluginPanel } from './plugins/PluginPanel'
+const PluginPanel = lazy(() => import('./plugins/PluginPanel').then(m => ({ default: m.PluginPanel })))
 import { OPEN_PLUGINS_EVENT, pluginLaunchGrant } from './plugins/open-plugins'
 import { DesktopCatalog } from './DesktopCatalog'
 import { DesktopLeaveDialog } from './DesktopLeaveDialog'
@@ -188,10 +188,9 @@ import { importPreparationRuntime, isPreparedDocument, prepareDesignInWorker, pr
 import { Canvas } from './Canvas'
 import { Layers, type LayerDisclosures } from './Layers'
 import { Inspector } from './Inspector'
-import { AnimationPanel } from './AnimationPanel'
+const AnimationPanel = lazy(() => import('./AnimationPanel').then(m => ({ default: m.AnimationPanel })))
 import { ColorPanel } from './ColorPanel'
 import { matchesAllAssetsShortcut } from './all-assets-shortcut'
-import { ExportPanel } from './ExportPanel'
 import { ExportFramesPdfDialog } from './ExportFramesPdfDialog'
 import { SketchDataDialog } from './SketchDataDialog'
 import { refreshSketchData } from './sketch-data'
@@ -237,12 +236,24 @@ const figmaToolbarTools = new Set<Tool>([
   ...utilityToolItems.map(({ id }) => id), ...figmaCommandTools, ...(Object.keys(boardToolNames) as BoardTool[]),
 ])
 const figmaDrawExtraTools = new Set<Tool>([...figmaDrawPaintTools, ...figmaDrawUtilityTools, 'vector'])
+// Secondary panels load on the user's first open instead of at startup; the
+// loaders stay module-level so App re-renders never restart an in-flight
+// import (see ./deferred-panel). Only load timing changes — panel behavior,
+// props and rendered output are identical to the previous static imports.
+const loadExportPanel = () => import('./ExportPanel').then(module => ({ default: module.ExportPanel }))
+const loadVariablesWorkspace = () => import('./VariablesWorkspace').then(module => ({ default: module.VariablesWorkspace }))
+const loadAgentDock = () => import('./design-ai/DesignAgentDock').then(module => ({ default: module.DesignAgentDock }))
 export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWorkspace}={}) {
   const { locale, uiMode, figmaKeyboardLayout } = useInterfacePreferences()
   const figmaDev = useFigmaDevMode() && uiMode === 'figma'
   const germanFigmaKeyboard = uiMode === 'figma' && figmaKeyboardLayout === 'de-qwertz'
   const { Layers: WorkspaceLayers, FileMenu: WorkspaceFileMenu } = workspaceLayoutHosts[uiMode]
   const agentDockOpen = useSyncExternalStore(subscribeAgentDock, () => getAgentDock().open, () => false)
+  // The docked chat module loads on the first open; afterwards the dock stays
+  // mounted (hidden when closed) exactly like the previous always-mounted
+  // static import, so toggling never restarts a chat session.
+  const [agentDockMounted, setAgentDockMounted] = useState(false)
+  useEffect(() => { if (agentDockOpen) setAgentDockMounted(true) }, [agentDockOpen])
   const toolbarText = canvasText[locale]
   const menuText = fileMenuText[locale]
   const commandSearchLabels = commandSearchCopy(uiMode, locale)
@@ -770,7 +781,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
   }, [fileImports])
   const [desktopState, setDesktopStatus] = useState<DesktopStatus>({
-    dirty: true, busy: false, transitioning: false, operation: 'idle', conflict: false,
+    dirty: true, pristineBlank: false, busy: false, transitioning: false, operation: 'idle', conflict: false,
   })
   const desktopStatus=source?{...desktopState,busy:source.busy,transitioning:source.locked}:desktopState
   const transitionBlocksInput = desktopStatus.transitioning && (source !== undefined || !desktopStatus.persistingAdoptedDocument)
@@ -1953,7 +1964,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
     const bytes = new Uint8Array(payload.bytes.byteLength)
     bytes.set(payload.bytes)
-    const picked = new File([bytes], payload.displayName)
+    const mime = payload.kind === 'image' ? rasterMimeFromName(payload.displayName) : null
+    const picked = new File([bytes], payload.displayName, mime ? { type: mime } : undefined)
     if (payload.kind === 'image') {
       if (showHome) {
         const message = '请先打开画布，再导入图片'
@@ -2057,7 +2069,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const fileActivity = activityKind({ ready, switching, transitioning: !!(desktopStatus.transitioning && !desktopPrompt), importing })
   const canvasEmpty = !source && (s.doc.pages.find(page => page.id === s.page)?.children.length ?? 0) === 0
   const vectorLatch = useRef(false)
-  if (largeDocument && desktop?.largeDocument) return <><LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file} initialResult={largeDocument.initialResult}
+  if (largeDocument && desktop?.largeDocument) return <><Suspense fallback={null}><LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file} initialResult={largeDocument.initialResult}
     onInitialOpening={largeOpeningToken !== undefined ? onLargeOpening : undefined}
     renderWorkbench={workspace=><App sourceWorkspace={workspace}/>}
     onExit={file=>{onLargeOpening('failed');setLargeDocument(null);if(file)queueMicrotask(()=>void importDesignFile(file))}} onWindowClose={async requestId=>{
@@ -2065,7 +2077,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const allow=approved&&!!desktopSession?.closeReady
       const response=await desktop.respondToClose({allow,requestId})
       if(!allow||!response.accepted)desktopSession?.cancelClose()
-    }}/>{openingOverlay}</>
+    }}/></Suspense>{openingOverlay}</>
   const saveStatusSource = source
     ? (source.error ? '自动保存或加载失败' : source.busy ? '处理中…' : source.dirty ? '自动保存中…' : '已自动保存到工作副本')
     : desktopSession
@@ -2073,7 +2085,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         : desktopStatus.operation === 'save' ? '自动保存中…'
         : desktopStatus.conflict ? (desktopSession.supportsWorkspace ? '本机库存在新版本' : '文件已被外部修改')
         : desktopStatus.error ? '操作失败，修改已保留'
-        : desktopStatus.dirty ? (desktopStatus.recoveryWarning ? '自动保存有警告' : desktopSession.supportsWorkspace ? '自动保存中…' : '未保存到文件')
+        : desktopStatus.dirty
+          ? (desktopStatus.recoveryWarning ? '自动保存有警告'
+            : desktopStatus.pristineBlank ? (desktopSession.supportsWorkspace ? '编辑后自动保存' : '未保存到文件')
+            : desktopSession.supportsWorkspace ? '自动保存中…' : '未保存到文件')
         : desktopStatus.warning ? '已写入，有持久化警告'
         : desktopSession.supportsWorkspace ? '已自动保存到工作副本'
         : '已保存到文件')
@@ -2081,9 +2096,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const saveStatusText = translateProfessional(saveStatusSource, locale)
   const saveStatusError = source ? source.error : desktopSession ? desktopStatus.error : saved.includes('失败') ? saved : ''
   const saveStatusDetail = saveStatusError || (!source && desktopSession ? desktopStatus.warning || desktopStatus.recoveryWarning : '')
-  const saveStatusDirty = source ? source.dirty : !!desktopSession && desktopStatus.dirty
+  const saveStatusPristine = !source && !!desktopSession && ready && desktopStatus.operation === 'idle' &&
+    !desktopStatus.conflict && !desktopStatus.error && !desktopStatus.recoveryWarning && desktopStatus.dirty && desktopStatus.pristineBlank
+  const saveStatusDirty = source ? source.dirty : !!desktopSession && desktopStatus.dirty && !saveStatusPristine
   const saveStatusHelp = source || desktopSession
-    ? translateProfessional(saveStatusDetail || '编辑自动保存到独立工作副本，原文件保持不变', locale)
+    ? translateProfessional(
+        saveStatusDetail || (saveStatusPristine && desktopSession?.supportsWorkspace ? '编辑后将自动保存到本机文档库' : '编辑自动保存到独立工作副本，原文件保持不变'),
+        locale,
+      )
     : ''
   const saveStatusTitle = saveStatusHelp && saveStatusHelp !== saveStatusText ? `${saveStatusText} — ${saveStatusHelp}` : saveStatusText
   const toolbarDisabled = !ready || switching || desktopStatus.transitioning || !!source?.nativeCanvas ||
@@ -2185,7 +2205,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const propertyHost = {
     panelRef: rightPanel, label: menuText.propertiesWorkspace,
     resize: <PanelResizeHandle side="right" blocked={editor.interactionActive || hasPendingEdits(editor)} canResize={() => !editor.interactionActive && !hasPendingEdits(editor)} />,
-    agent: <DesignAgentDock editor={editor} desktop={desktop} onImport={(file, mode) => void importDesignFile(file, mode)} />,
+    agent: agentDockMounted
+      ? <DeferredPanel load={loadAgentDock} locale={locale} component="design-agent-dock"
+          panelProps={{ editor, desktop, onImport: (file, mode) => void importDesignFile(file, mode) }}
+          fallback={<div id="design-agent-dock" className="design-agent-dock"><p className="dialog-status-note" role="status">{locale === 'en' ? 'Loading assistant…' : '正在加载智能助手…'}</p></div>} />
+      : <div id="design-agent-dock" className="design-agent-dock" hidden />,
   }
   const inspectorContent = source && !source.showLayers ? <SourcePageInspector source={source} editor={editor} />
     : figmaDev ? <DevInspector key={`${s.version}:${s.selection.join(',')}`} editor={editor} document={s.doc} page={s.page} selection={s.selection} locale={locale} />
@@ -2373,7 +2397,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       title={saveStatusTitle}
       role="status"
     >
-      {saveStatusDirty || saveStatusError ? <span aria-hidden="true">●</span> : <Check size={13} />}
+      {saveStatusDirty || saveStatusError ? <span aria-hidden="true">●</span> : saveStatusPristine ? null : <Check size={13} />}
       <span className="save-status-label" title={saveStatusTitle}>{saveStatusText}</span>
     </span>
     {desktopSession&&ready&&<LocalWindowControl editor={editor} session={desktopSession} live={localWindows}/>}
@@ -2838,22 +2862,25 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <button type="button" disabled={desktopStatus.busy} onClick={() => void (desktopSession?.supportsWorkspace ? desktopSession.saveCopy() : desktopSession?.save(true))}>{translateProfessional(desktopSession?.supportsWorkspace ? '保存本机副本' : '另存为', locale)}</button>
         <button type="button" disabled={desktopStatus.busy} onClick={() => { fileImports.invalidate(); if (desktopSession?.supportsWorkspace) setShowWorkspaceLibrary(true); else void desktopSession?.open() }}>{translateProfessional(desktopSession?.supportsWorkspace ? '打开本机库' : '打开磁盘文件', locale)}</button>
       </div>}
-      {showExport && <ExportPanel editor={editor} exportSelectedSketch={source?.exportSelectedSketch} initialTarget={exportEntry === 'merged' ? undefined : exportEntry} onOpenFramesPdf={() => setShowFramesPdf(true)} onClose={() => { setShowExport(false); setExportEntry('merged') }} />}
+      {showExport && <DeferredPanel load={loadExportPanel} locale={locale} component="export-panel"
+        panelProps={{ editor, exportSelectedSketch: source?.exportSelectedSketch, initialTarget: exportEntry === 'merged' ? undefined : exportEntry, onOpenFramesPdf: () => setShowFramesPdf(true), onClose: () => { setShowExport(false); setExportEntry('merged') } }}
+        fallback={<div className="feature-backdrop"><section className="design-tools export-panel" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Export' : '导出图像'}><p className="dialog-status-note" role="status">{locale === 'en' ? 'Loading panel…' : '正在加载面板…'}</p></section></div>}
+        renderFailure={failure => <div className="feature-backdrop"><section className="design-tools export-panel" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Export' : '导出图像'}>{failure}</section></div>} />}
       {showFramesPdf && <ExportFramesPdfDialog editor={editor} onClose={() => setShowFramesPdf(false)} />}
       {findColor && uiMode==='sketch' && <SketchFindColor doc={findColor} editor={editor} close={()=>setFindColor(undefined)}/>}
       {libraryPreview && uiMode==='sketch' && <LibraryPreview {...libraryPreview} editor={editor} close={()=>setLibraryPreview(undefined)}/>}
       {showTools&&<DesignTools editor={editor} initialTab={showTools} allowPrototype={uiMode === 'figma'} onClose={()=>setShowTools(false)}
         onPresent={startNode => setShowPrototype({ kind: 'present', startNode })} />}
-      {uiMode === 'figma' && showPrototype && <PrototypePlayer key={`${showPrototype.startNode || ''}:${s.doc.id}:${s.page}`} inline={showPrototype.kind === 'inline'} presentation={showPrototype.kind !== 'inline'} document={s.doc} pageId={s.page}
+      {uiMode === 'figma' && showPrototype && <Suspense fallback={null}><PrototypePlayer key={`${showPrototype.startNode || ''}:${s.doc.id}:${s.page}`} inline={showPrototype.kind === 'inline'} presentation={showPrototype.kind !== 'inline'} document={s.doc} pageId={s.page}
         startNode={resolveInitialFigmaStartNode(s.doc, s.page, s.selection, showPrototype.startNode, showPrototype.kind === 'inline')}
         onTogglePresent={() => setShowPrototype(prev => prev ? { ...prev, kind: prev.kind === 'inline' ? 'present' : 'inline' } : false)}
-        onClose={() => setShowPrototype(false)} />}
+        onClose={() => setShowPrototype(false)} /></Suspense>}
       {uiMode === 'sketch' && !showHome && sketchPreview?.session === editor.sessionGeneration && sketchStart &&
         (desktop?.prototypePreview
           ? <SketchDesktopPreview key={editor.sessionGeneration} editor={editor} host={desktop.prototypePreview}
               locale={locale} start={sketchStart} restart={!!sketchPreview.from} sequence={sketchPreview.request} close={() => setSketchPreview(undefined)} />
-          : <PrototypePlayer sketch key={sketchPreview.request} document={s.doc} pageId={s.page} startNode={sketchStart}
-              onClose={() => setSketchPreview(undefined)} />)}
+          : <Suspense fallback={null}><PrototypePlayer sketch key={sketchPreview.request} document={s.doc} pageId={s.page} startNode={sketchStart}
+              onClose={() => setSketchPreview(undefined)} /></Suspense>)}
       {showWorkspaceLibrary && desktopSession && <WorkspaceLibrary session={desktopSession} onClose={() => setShowWorkspaceLibrary(false)} />}
       {showCloudWorkspace && cloudWorkspace && desktopSession && <CloudWorkspacePanel workspace={cloudWorkspace} status={cloudStatusInWorkspace} documentId={s.doc.id}
         canSync={ready && !showHome && !switching} locale={locale}
@@ -2873,6 +2900,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {sketchSymbol && <SketchSymbolDialog editor={editor} target={sketchSymbol} onClose={() => setSketchSymbol(null)} />}
       {showSketchData && <SketchDataDialog editor={editor} onClose={() => setShowSketchData(false)} />}
       {showHistory && !source && (
+        <Suspense fallback={null}>
         <DocumentHistoryDialog
           key={s.doc.id}
           session={desktopSession}
@@ -2894,6 +2922,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           }}
           onClose={() => setShowHistory(false)}
         />
+        </Suspense>
       )}
       {!showHome && libraryWorkspace.bar}
       <main className={`editor-workspace ${hideLeftChrome ? 'hide-layers' : ''} ${figmaChromeHidden || !selectionShowsInspector ? 'hide-inspector' : ''} ${uiMinimized ? 'ui-minimized' : ''}`}
@@ -2993,9 +3022,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 : null}>
               {inspectorContent}
             </SketchPropertiesWorkspace>}
-        {variablesVisible && <VariablesWorkspace editor={editor} floating={!variablesExpanded}
-          onToggleFloating={() => setVariableWorkspace(state => state === 'expanded' ? 'floating' : 'expanded')}
-          onClose={returnFromVariables} />}
+        {variablesVisible && <DeferredPanel load={loadVariablesWorkspace} locale={locale} component="variables-workspace"
+          panelProps={{ editor, floating: !variablesExpanded,
+            onToggleFloating: () => setVariableWorkspace(state => state === 'expanded' ? 'floating' : 'expanded'),
+            onClose: returnFromVariables }}
+          fallback={<div className="variables-workspace"><p className="dialog-status-note" role="status">{locale === 'en' ? 'Loading panel…' : '正在加载面板…'}</p></div>} />}
       </main>
       <input ref={placeImageInput} type="file" accept={RASTER_FILE_ACCEPT} multiple hidden data-testid="place-image-input"
         onChange={e => {
@@ -3013,15 +3044,15 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {uiMode === 'sketch' && <SketchDistributionDialog editor={editor} />}
       <CommandSearch editor={editor} />
       {uiMode === 'figma' && !showHome && <ShortcutReference />}
-      {showShapeBuilder && <ShapeBuilderDialog editor={editor} onClose={() => setShowShapeBuilder(false)} />}
+      {showShapeBuilder && <Suspense fallback={null}><ShapeBuilderDialog editor={editor} onClose={() => setShowShapeBuilder(false)} /></Suspense>}
       {sketchMode && desktop && <NativeSketchDialog bridge={desktop} mode={sketchMode} suspended={!!desktopPrompt} onClose={() => setSketchMode(null)} returnFocus={fileMenuTrigger.current} onImportCompatibility={() => {
         fileImports.invalidate()
         importMode.current = 'open'
         setSketchMode(null)
         window.setTimeout(() => file.current?.click(), 0)
       }} />}
-      {showAnimation && <AnimationPanel editor={editor} onClose={() => setShowAnimation(false)} />}
-      {showPlugins && <PluginPanel editor={editor} desktop={desktop} launch={pluginLaunch} returnFocus={fileMenuTrigger.current} onClose={() => { setShowPlugins(false); setPluginLaunch(null) }} />}
+      {showAnimation && <Suspense fallback={null}><AnimationPanel editor={editor} onClose={() => setShowAnimation(false)} /></Suspense>}
+      {showPlugins && <Suspense fallback={null}><PluginPanel editor={editor} desktop={desktop} launch={pluginLaunch} returnFocus={fileMenuTrigger.current} onClose={() => { setShowPlugins(false); setPluginLaunch(null) }} /></Suspense>}
       {showSettings && <SettingsDialog editor={editor} desktop={!!desktop} returnFocus={showHome ? homeSettingsFocus.current : fileMenuTrigger.current}
         cloudControls={desktop?.cloud && cloudWorkspace && <DesktopCloudSettings status={cloudStatus} locale={locale} configure={configureDesktopCloud} />}
         busy={workspaceRootBusy} workspaceControls={desktop?.workspaceRoot && <>{!ready && <p role="status">{translateProfessional('设计尚未就绪，暂不能切换工作区目录。', locale)}</p>}<WorkspaceRootControls bridge={desktop.workspaceRoot}

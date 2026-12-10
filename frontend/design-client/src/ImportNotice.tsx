@@ -1,5 +1,6 @@
 import type { InterfaceLocale } from './interface-preference'
 import { useProfessionalDialogText } from './professional-dialog-messages'
+import { translateSketchKernelDiagnostic } from './sketch-import-warning-catalog'
 
 const STALE_OVERRIDE_DETAIL = /^Sketch stale override ignored \(retained for export\): instance "(.*)" \(([^()]+)\) -> `([^`]+)` \(target layer `([^`]+)` not in symbol tree\)\.$/s
 const MISSING_SWAP = /^Sketch nested replacement ([A-Fa-f0-9-]{36}) is missing\. The original symbol is used and the override retained for export\.$/
@@ -169,6 +170,8 @@ export function importWarningText(message: string, locale: InterfaceLocale = 'zh
       ? 'Some elliptical radial gradients are shown approximately while preserving their original parameters.'
       : '部分椭圆径向渐变仍为近似显示，原始渐变参数已保留。'
   }
+  const diagnostic = translateSketchKernelDiagnostic(message, locale)
+  if (diagnostic) return diagnostic
   if (locale === 'en') return translateFigWarningToEnglish(message)
   return message
 }
