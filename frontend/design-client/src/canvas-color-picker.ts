@@ -2,17 +2,72 @@ import { useLayoutEffect, useEffect, useState, useRef, type RefObject } from 're
 import { contentPlane } from './kernel/content-plane'
 import type { Editor } from './engine'
 import type { PropertyPreviewLease } from './property-preview'
-import { paint } from './model'
+import { paint, type DesignNode, type Paint } from './model'
+import { displayColorHex, validColor } from './color'
 import { commitPendingEdits } from './pending-edits'
 import { desktopBridge } from './desktop'
 import { clearWholeTextRunColor } from './text'
-import { eyedropperReadout, type ColorNotation } from './color-field'
-import { rememberedPaintChannel } from './eyedropper-target'
+import { eyedropperReadout, formatPickerColor, parsePickerColor, type ColorNotation } from './color-field'
+import { rememberedGradientStop, rememberedPaintChannel, type GradientStopContext, type PaintChannel } from './eyedropper-target'
+import { recentColorsStore } from './recent-colors'
 
 export type SampleColorModel = 'HEX' | 'RGB' | 'HSL' | 'HSB'
 export const sampleColorModels: SampleColorModel[] = ['HEX','RGB','HSL','HSB']
+export type SampledColorResult = { sRGBHex: string; color?: string }
+export type CanvasColorRequestOptions = {
+  onPreview?: (color: string) => void
+  onCancelPreview?: () => void
+}
+const HEX6 = /^#[\da-f]{6}$/i
+const GRADIENT_KINDS = new Set<Paint['kind']>(['linear', 'radial', 'angular', 'diamond'])
+
+export function isValidSampledColor(color: string): boolean {
+  const trimmed = color.trim()
+  return HEX6.test(trimmed) || validColor(trimmed, true)
+}
+
+export function sampledColorValue(result: SampledColorResult): string {
+  return result.color ?? result.sRGBHex
+}
+
+function toSampleResult(color: string): SampledColorResult {
+  const trimmed = color.trim()
+  if (HEX6.test(trimmed)) return { sRGBHex: trimmed }
+  const fallbackHex = displayColorHex(trimmed)?.toLowerCase() ?? trimmed
+  return { sRGBHex: fallbackHex, color: trimmed }
+}
+
+function nativeEyeDropperCtor(): (new () => { open(options?: { signal?: AbortSignal }): Promise<{ sRGBHex: string }> }) | null {
+  const g = (globalThis as unknown as { EyeDropper?: unknown }).EyeDropper
+  if (typeof g === 'function') return g as new () => { open(options?: { signal?: AbortSignal }): Promise<{ sRGBHex: string }> }
+  const w = typeof window !== 'undefined' ? (window as unknown as { EyeDropper?: unknown }).EyeDropper : undefined
+  return typeof w === 'function' ? w as new () => { open(options?: { signal?: AbortSignal }): Promise<{ sRGBHex: string }> } : null
+}
+
+export function supportsScreenEyeDropper(): boolean {
+  return nativeEyeDropperCtor() !== null
+}
+
+/** Invoke the browser/OS native EyeDropper API when supported, failing closed with an explicit error otherwise. */
+export async function requestScreenColor(signal?: AbortSignal): Promise<SampledColorResult> {
+  if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError')
+  const NativeEyeDropper = nativeEyeDropperCtor()
+  if (!NativeEyeDropper) {
+    throw new Error('当前环境不支持跨窗口屏幕取色，请在画布内取色')
+  }
+  const result = await new NativeEyeDropper().open(signal ? { signal } : undefined)
+  if (!result?.sRGBHex || !isValidSampledColor(result.sRGBHex)) {
+    throw new Error('取样颜色无效')
+  }
+  const normalized = toSampleResult(result.sRGBHex)
+  recentColorsStore.record(sampledColorValue(normalized))
+  return normalized
+}
+
 const models = new WeakMap<Editor, SampleColorModel>()
-export function sampleColorLabel(hex: string, model: SampleColorModel): string {
+export function sampleColorLabel(color: string, model: SampleColorModel): string {
+  const hex = HEX6.test(color) ? color : (displayColorHex(color) ?? color)
+  if (!HEX6.test(hex)) return color
   const rgb = [1,3,5].map(at=>parseInt(hex.slice(at,at+2),16))
   if(model==='HEX')return hex.toUpperCase()
   if(model==='RGB')return `rgb(${rgb.join(', ')})`
@@ -25,69 +80,147 @@ export function sampleColorLabel(hex: string, model: SampleColorModel): string {
 type Request = {
   session: number; page: string; version: number
   lease?: PropertyPreviewLease
+  onPreview?: (color: string) => void
+  onCancelPreview?: () => void
   finish: (color?: string) => void
 }
 const pending = new WeakMap<Editor, Request>()
 export const hasCanvasColorPicker = (editor: Editor) => pending.has(editor)
-export function cancelCanvasColorPicker(editor: Editor) { pending.get(editor)?.finish() }
-export function acceptCanvasColor(editor: Editor, color:string) {
-  if(!/^#[\da-f]{6}$/i.test(color))throw new Error('取样颜色无效')
-  const r=pending.get(editor)
-  if(!r)return
-  if((r.lease && !editor.isPropertyPreviewCurrent(r.lease))||r.session!==editor.sessionGeneration||r.page!==editor.state.page||r.version!==editor.state.version){r.finish();return}
+export function cancelCanvasColorPicker(editor: Editor) {
+  const active = pending.get(editor)
+  active?.onCancelPreview?.()
+  active?.finish()
+}
+export function previewCanvasColor(editor: Editor, color: string) {
+  if (!isValidSampledColor(color)) return
+  const r = pending.get(editor)
+  if (!r?.onPreview) return
+  if ((r.lease && !editor.isPropertyPreviewCurrent(r.lease)) || r.session !== editor.sessionGeneration || r.page !== editor.state.page || r.version !== editor.state.version) return
+  r.onPreview(color)
+}
+export function acceptCanvasColor(editor: Editor, color: string) {
+  if (!isValidSampledColor(color)) throw new Error('取样颜色无效')
+  const r = pending.get(editor)
+  if (!r) return
+  if ((r.lease && !editor.isPropertyPreviewCurrent(r.lease)) || r.session !== editor.sessionGeneration || r.page !== editor.state.page || r.version !== editor.state.version) {
+    r.onCancelPreview?.()
+    r.finish()
+    return
+  }
+  recentColorsStore.record(color)
   r.finish(color)
 }
 
 /** A local picker reads the published canvas, not authored fill/stroke data.
  * Electron exposes EyeDropper in some builds without a working native chooser. */
-export function requestCanvasColor(editor: Editor, signal?: AbortSignal, lease?: PropertyPreviewLease): Promise<{sRGBHex:string}> {
+export function requestCanvasColor(
+  editor: Editor,
+  signal?: AbortSignal,
+  lease?: PropertyPreviewLease,
+  options?: CanvasColorRequestOptions,
+): Promise<SampledColorResult> {
   if(editor.state.busy||(editor.interactionActive && (!lease || !editor.isPropertyPreviewCurrent(lease))))return Promise.reject(new Error('请结束当前操作后取色'))
   cancelCanvasColorPicker(editor)
   if(signal?.aborted)return Promise.reject(new DOMException('Cancelled','AbortError'))
   return new Promise((resolve,reject)=>{
-    const owner:Request={session:editor.sessionGeneration,page:editor.state.page,version:editor.state.version,lease,finish(color){
-      if(pending.get(editor)!==owner)return
-      pending.delete(editor);signal?.removeEventListener('abort',abort)
-      const restore=()=>{if(editor.state.tool==='eyedropper'&&editor.sessionGeneration===owner.session&&!pending.has(editor))editor.set({tool:'select'})}
-      // Give the consumer its color before tool cleanup aborts its signal.
-      if(color){resolve({sRGBHex:color});queueMicrotask(restore)}
-      else{restore();reject(new DOMException('Cancelled','AbortError'))}
-    }}
-    const abort=()=>owner.finish()
+    const owner:Request={
+      session:editor.sessionGeneration,
+      page:editor.state.page,
+      version:editor.state.version,
+      lease,
+      onPreview: options?.onPreview,
+      onCancelPreview: options?.onCancelPreview,
+      finish(color){
+        if(pending.get(editor)!==owner)return
+        pending.delete(editor);signal?.removeEventListener('abort',abort)
+        const restore=()=>{if(editor.state.tool==='eyedropper'&&editor.sessionGeneration===owner.session&&!pending.has(editor))editor.set({tool:'select'})}
+        // Give the consumer its color before tool cleanup aborts its signal.
+        if(color){resolve(toSampleResult(color));queueMicrotask(restore)}
+        else{restore();reject(new DOMException('Cancelled','AbortError'))}
+      },
+    }
+    const abort=()=>{ owner.onCancelPreview?.(); owner.finish() }
     pending.set(editor,owner);signal?.addEventListener('abort',abort,{once:true})
-    editor.set({tool:'eyedropper',message:'点击画布取色 · Esc 取消'})
+    editor.set({tool:'eyedropper',message:'按住拖动或点击画布取色 · Esc 取消'})
   })
+}
+
+/** Apply a sampled color to a node, respecting active stroke channel and gradient stop context. */
+export function applySampledColorToNode(
+  n: DesignNode,
+  sampledColor: string,
+  channel: PaintChannel,
+  stopContext: GradientStopContext | null,
+) {
+  if (n.kind === 'slice') return
+  const updatePaint = (target: Paint, matchingStop: boolean): Paint => {
+    if (GRADIENT_KINDS.has(target.kind) && target.stops.length > 0 && matchingStop) {
+      const idx = Math.max(0, Math.min(target.stops.length - 1, stopContext?.stopIndex ?? 0))
+      const stops = target.stops.map((stop, at) => at === idx ? { ...stop, color: sampledColor } : stop)
+      return { ...target, stops, color: stops[0]?.color ?? sampledColor }
+    }
+    return { ...target, kind: 'solid', color: sampledColor, transform: undefined }
+  }
+  if (channel === 'stroke') {
+    const strokeAt = n.strokes.findIndex(s => s.visible && s.paint.visible)
+    if (strokeAt >= 0) {
+      const target = n.strokes[strokeAt].paint
+      const matchingStop = !!stopContext && stopContext.channel === 'stroke'
+      n.strokes[strokeAt].paint = updatePaint(target, matchingStop)
+      return
+    }
+  }
+  const at = n.fills.findIndex(p => p.visible)
+  if (at < 0) n.fills.push(paint(sampledColor))
+  else {
+    const matchingStop = !!stopContext && stopContext.channel === 'fill'
+    n.fills[at] = updatePaint(n.fills[at], matchingStop)
+  }
+  clearWholeTextRunColor(n)
+}
+
+function previewSampledColorOnSelection(
+  editor: Editor,
+  ids: readonly string[],
+  color: string,
+  channel: PaintChannel,
+  stopContext: GradientStopContext | null,
+) {
+  const patches: Record<string, Partial<DesignNode>> = {}
+  for (const id of ids) {
+    const existing = editor.state.doc.nodes[id]
+    if (!existing || existing.kind === 'slice' || existing.locked) continue
+    const clone = structuredClone(existing)
+    applySampledColorToNode(clone, color, channel, stopContext)
+    patches[id] = { fills: clone.fills, strokes: clone.strokes, textRuns: clone.textRuns }
+  }
+  if (Object.keys(patches).length) editor.preview(patches)
 }
 
 export async function pickSelectionColor(editor: Editor, signal?: AbortSignal) {
   if(!commitPendingEdits(editor))return
   const session=editor.sessionGeneration,version=editor.state.version,page=editor.state.page,
     ids=editor.topSelection(),selection=editor.state.selection.join(',')
-  const {sRGBHex}=await requestCanvasColor(editor,signal)
+  const channel = rememberedPaintChannel(editor)
+  const stopContext = rememberedGradientStop(editor)
+  const result = await requestCanvasColor(editor, signal)
+  const picked = sampledColorValue(result)
   if(signal?.aborted||session!==editor.sessionGeneration||version!==editor.state.version||page!==editor.state.page||selection!==editor.state.selection.join(','))return
-  if(ids.length)editor.updateProperties(ids,n=>{
-    if(n.kind==='slice')return
-    if(rememberedPaintChannel(editor)==='stroke'){
-      const strokeAt=n.strokes.findIndex(s=>s.visible&&s.paint.visible)
-      if(strokeAt>=0){
-        n.strokes[strokeAt].paint={...n.strokes[strokeAt].paint,kind:'solid',color:sRGBHex,transform:undefined}
-        return
-      }
-    }
-    const at=n.fills.findIndex(p=>p.visible)
-    if(at<0)n.fills.push(paint(sRGBHex))
-    else n.fills[at]={...n.fills[at],kind:'solid',color:sRGBHex,transform:undefined}
-    clearWholeTextRunColor(n)
-  },'画布取色')
-  else {
-    const text=eyedropperReadout(sRGBHex,(models.get(editor)||'HSB') as ColorNotation), clipboard=desktopBridge()?.clipboard
-    if(clipboard){const result=await clipboard.write({text});if(result.status!=='ok')throw new Error(result.status==='cancelled'?'复制颜色已取消':result.message)}
+  if(ids.length) {
+    editor.updateProperties(ids, n => {
+      applySampledColorToNode(n, picked, channel, stopContext)
+    }, '画布取色')
+    recentColorsStore.record(picked)
+  } else {
+    const text=eyedropperReadout(result.sRGBHex,(models.get(editor)||'HSB') as ColorNotation), clipboard=desktopBridge()?.clipboard
+    if(clipboard){const writeResult=await clipboard.write({text});if(writeResult.status!=='ok')throw new Error(writeResult.status==='cancelled'?'复制颜色已取消':writeResult.message)}
     else if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(text)
     else throw new Error('当前环境不能写入剪贴板')
+    recentColorsStore.record(picked)
     if(session===editor.sessionGeneration&&page===editor.state.page)editor.notify(`已复制 ${text}`)
     return
   }
-  editor.notify(`已取样 ${sRGBHex.toUpperCase()}`)
+  editor.notify(`已取样 ${HEX6.test(picked) ? picked.toUpperCase() : picked}`)
 }
 
 function visible(element: HTMLElement) {
@@ -106,7 +239,7 @@ function backdropLayers(canvas: HTMLCanvasElement): Backdrop[] {
   }
   return layers
 }
-function compositeHex(pixel: ArrayLike<number>, layers: readonly Backdrop[]) {
+function compositeRgb(pixel: ArrayLike<number>, layers: readonly Backdrop[]): [number, number, number] {
   let alpha = pixel[3] / 255, rgb = [pixel[0] * alpha, pixel[1] * alpha, pixel[2] * alpha]
   for (const layer of layers) {
     if (alpha >= 1) break
@@ -114,9 +247,21 @@ function compositeHex(pixel: ArrayLike<number>, layers: readonly Backdrop[]) {
     rgb = rgb.map((value, index) => value + layer.rgb[index] * weight)
     alpha += weight
   }
-  return '#' + rgb.map(value => Math.round(Math.max(0, Math.min(255, value + 255 * (1 - alpha)))).toString(16).padStart(2, '0')).join('')
+  return [
+    Math.max(0, Math.min(255, rgb[0] + 255 * (1 - alpha))),
+    Math.max(0, Math.min(255, rgb[1] + 255 * (1 - alpha))),
+    Math.max(0, Math.min(255, rgb[2] + 255 * (1 - alpha))),
+  ]
 }
-function pixelHex(pixel: ArrayLike<number>, canvas: HTMLCanvasElement) {
+function compositeHex(pixel: ArrayLike<number>, layers: readonly Backdrop[]) {
+  const rgb = compositeRgb(pixel, layers)
+  return '#' + rgb.map(value => Math.round(value).toString(16).padStart(2, '0')).join('')
+}
+function pixelColor(pixel: ArrayLike<number>, canvas: HTMLCanvasElement, documentSpace?: string) {
+  if (documentSpace === 'display-p3') {
+    const rgb = compositeRgb(pixel, backdropLayers(canvas))
+    return formatPickerColor('display-p3', [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255], 8, undefined, 'display-p3')
+  }
   return compositeHex(pixel, backdropLayers(canvas))
 }
 export const LOUPE_SPAN = 9
@@ -168,40 +313,47 @@ export function canvasPixelGrid(host: HTMLElement, x: number, y: number, span = 
   const layers = backdropLayers(hit.canvas)
   return Array.from({ length: span * span }, (_, index) => compositeHex(pixels.subarray(index * 4, index * 4 + 4), layers))
 }
-export async function canvasContentPixelAt(host:HTMLElement,x:number,y:number):Promise<string> {
-  const viewport=host.getBoundingClientRect()
-  if(x<viewport.left||y<viewport.top||x>=viewport.right||y>=viewport.bottom)throw Error('请在画布内取色')
-  for(const canvas of [...host.querySelectorAll<HTMLCanvasElement>('canvas[data-frame-visible="true"]')].reverse()){
-    const r=canvas.getBoundingClientRect()
-    if(!visible(canvas)||!r.width||!r.height||x<r.left||y<r.top||x>=r.right||y>=r.bottom)continue
-    const reader=contentPlane(canvas)
-    if(reader)return pixelHex(await reader.pixel((x-r.left)/r.width,(y-r.top)/r.height),canvas)
+export async function canvasContentPixelAt(host: HTMLElement, x: number, y: number, documentSpace?: string): Promise<string> {
+  const viewport = host.getBoundingClientRect()
+  if (x < viewport.left || y < viewport.top || x >= viewport.right || y >= viewport.bottom) throw Error('请在画布内取色')
+  for (const canvas of [...host.querySelectorAll<HTMLCanvasElement>('canvas[data-frame-visible="true"]')].reverse()) {
+    const r = canvas.getBoundingClientRect()
+    if (!visible(canvas) || !r.width || !r.height || x < r.left || y < r.top || x >= r.right || y >= r.bottom) continue
+    const reader = contentPlane(canvas)
+    if (reader) {
+      const sample = await reader.pixel((x - r.left) / r.width, (y - r.top) / r.height)
+      return pixelColor(sample, canvas, documentSpace)
+    }
     break
   }
-  return canvasPixelAt(host,x,y)
+  return canvasPixelAt(host, x, y, documentSpace)
 }
 /** Read the already-published device pixel at a CSS pointer position. */
-export function canvasPixelAt(host: HTMLElement, x:number, y:number): string {
-  const viewport=host.getBoundingClientRect()
-  if(x<viewport.left||y<viewport.top||x>=viewport.right||y>=viewport.bottom)throw new Error('请在画布内取色')
-  for(const canvas of [...host.querySelectorAll<HTMLCanvasElement>('canvas[data-frame-visible="true"]')].reverse()){
-    const r=canvas.getBoundingClientRect()
-    if(!canvas.width||!canvas.height||!r.width||!r.height||x<r.left||y<r.top||x>=r.right||y>=r.bottom||!visible(canvas))continue
-    const ix=Math.min(canvas.width-1,Math.max(0,Math.floor((x-r.left)*canvas.width/r.width)))
-    const iy=Math.min(canvas.height-1,Math.max(0,Math.floor((y-r.top)*canvas.height/r.height)))
-    let context=canvas.dataset.compositor ? null : canvas.getContext('2d')
+export function canvasPixelAt(host: HTMLElement, x: number, y: number, documentSpace?: string): string {
+  const viewport = host.getBoundingClientRect()
+  if (x < viewport.left || y < viewport.top || x >= viewport.right || y >= viewport.bottom) throw new Error('请在画布内取色')
+  for (const canvas of [...host.querySelectorAll<HTMLCanvasElement>('canvas[data-frame-visible="true"]')].reverse()) {
+    const r = canvas.getBoundingClientRect()
+    if (!canvas.width || !canvas.height || !r.width || !r.height || x < r.left || y < r.top || x >= r.right || y >= r.bottom || !visible(canvas)) continue
+    const ix = Math.min(canvas.width - 1, Math.max(0, Math.floor((x - r.left) * canvas.width / r.width)))
+    const iy = Math.min(canvas.height - 1, Math.max(0, Math.floor((y - r.top) * canvas.height / r.height)))
+    let context = canvas.dataset.compositor ? null : canvas.getContext('2d')
     let pixel: Uint8ClampedArray
-    if(context) pixel=context.getImageData(ix,iy,1,1).data
+    if (context) pixel = context.getImageData(ix, iy, 1, 1).data
     else {
       // GPU canvases cannot acquire a second 2D context. Copy only the requested
       // published pixel; this readback is an eyedropper operation, never a frame.
-      context=gpuReadback.get(canvas) || null
-      if(!context){const copy=document.createElement('canvas');copy.width=copy.height=1;context=copy.getContext('2d',{willReadFrequently:true});if(context)gpuReadback.set(canvas,context)}
-      if(!context)continue
-      context.clearRect(0,0,1,1);context.drawImage(canvas,ix,iy,1,1,0,0,1,1)
-      pixel=context.getImageData(0,0,1,1).data
+      context = gpuReadback.get(canvas) || null
+      if (!context) { const copy = document.createElement('canvas'); copy.width = copy.height = 1; context = copy.getContext('2d', { willReadFrequently: true }); if (context) gpuReadback.set(canvas, context) }
+      if (!context) continue
+      context.clearRect(0, 0, 1, 1); context.drawImage(canvas, ix, iy, 1, 1, 0, 0, 1, 1)
+      pixel = context.getImageData(0, 0, 1, 1).data
+      // WebGPU swapchains may not preserve the drawing buffer; fail closed rather than silently reading blank white.
+      if (canvas.dataset.compositor === 'webgpu' && pixel[0] === 0 && pixel[1] === 0 && pixel[2] === 0 && pixel[3] === 0) {
+        throw new Error('当前 WebGPU 画面未保留可读像素缓冲；请等待保留帧就绪或使用屏幕取色')
+      }
     }
-    return pixelHex(pixel,canvas)
+    return pixelColor(pixel, canvas, documentSpace)
   }
   throw new Error('当前画面尚无可读取的 sRGB 像素；请等待绘制完成')
 }
@@ -217,17 +369,61 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
   },[editor,editor.state.tool,editor.state.page,editor.state.version,editor.sessionGeneration])
   useEffect(()=>{
     let alive=true,previewBusy=false,sampling=false,queued:{x:number;y:number}|null=null
+    let drag: null | {
+      pointerId: number
+      mode: 'callback' | 'standalone'
+      lastColor: string | null
+      committedInitial: boolean
+      initialVersion: number
+      previewing: boolean
+      ids: string[]
+      channel: PaintChannel
+      stopContext: GradientStopContext | null
+      session: number
+      page: string
+    } = null
+    const documentSpace = () => editor.state.doc.colorManagement?.documentSpace
+    const displayCell = (color: string) => HEX6.test(color) ? color : (displayColorHex(color) ?? color)
+    const updateLoupe = async (x: number, y: number): Promise<string | null> => {
+      const target = host.current
+      if (!target) return null
+      const color = await canvasContentPixelAt(target, x, y, documentSpace())
+      const centerHex = displayCell(color)
+      let cells: string[]
+      try { cells = canvasPixelGrid(target, x, y) } catch { cells = Array(LOUPE_SPAN * LOUPE_SPAN).fill(centerHex) }
+      cells[(LOUPE_SPAN * LOUPE_SPAN - 1) / 2] = centerHex
+      if (alive && editor.state.tool === 'eyedropper') {
+        const r = target.getBoundingClientRect()
+        setHover({ x: x - r.left, y: y - r.top, color, cells })
+      }
+      return color
+    }
     const pumpPreview=async()=>{
       if(previewBusy||sampling)return
       previewBusy=true
       try{while(alive&&queued&&editor.state.tool==='eyedropper'&&!sampling){
         const p=queued;queued=null
-        try{const target=host.current;if(!target)return;const color=await canvasContentPixelAt(target,p.x,p.y)
-          let cells:string[]
-          try{cells=canvasPixelGrid(target,p.x,p.y)}catch{cells=Array(LOUPE_SPAN*LOUPE_SPAN).fill(color)}
-          cells[(LOUPE_SPAN*LOUPE_SPAN-1)/2]=color
-          if(alive&&!queued&&!sampling&&editor.state.tool==='eyedropper'){const r=target.getBoundingClientRect();setHover({x:p.x-r.left,y:p.y-r.top,color,cells})}
-        }catch{if(alive&&!queued)setHover(null)}
+        try{
+          const color = await updateLoupe(p.x, p.y)
+          if (color && drag && alive && !queued) {
+            drag.lastColor = color
+            if (drag.mode === 'callback') {
+              previewCanvasColor(editor, color)
+            } else if (drag.ids.length > 0 && drag.session === editor.sessionGeneration && drag.page === editor.state.page) {
+              if (drag.committedInitial && !drag.previewing && editor.state.version === drag.initialVersion && editor.canUndo) {
+                editor.undo()
+                drag.committedInitial = false
+              }
+              if (!drag.previewing && !editor.interactionActive) {
+                editor.begin('画布取色')
+                drag.previewing = editor.interactionActive
+              }
+              if (drag.previewing) {
+                previewSampledColorOnSelection(editor, drag.ids, color, drag.channel, drag.stopContext)
+              }
+            }
+          }
+        }catch{if(alive&&!queued&&!drag)setHover(null)}
       }}finally{previewBusy=false}
     }
     const preview=(x:number,y:number)=>{
@@ -240,28 +436,156 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       sampling=true;queued=null
       if(!pending.has(editor))void pickSelectionColor(editor).catch(e=>{if(e?.name!=='AbortError')editor.notify(String(e))})
       const session=editor.sessionGeneration,version=editor.state.version,page=editor.state.page
-      try{const color=await canvasContentPixelAt(host.current,x,y)
+      try{
+        const color = await canvasContentPixelAt(host.current, x, y, documentSpace())
         if(alive&&session===editor.sessionGeneration&&version===editor.state.version&&page===editor.state.page&&editor.state.tool==='eyedropper')acceptCanvasColor(editor,color)
       }catch(e){if(alive)editor.notify(String(e))}finally{sampling=false;if(alive&&queued)void pumpPreview()}
     }
+    const finishDrag = (commit: boolean) => {
+      const current = drag
+      drag = null
+      if (!current) return
+      if (current.mode === 'callback') {
+        if (commit && current.lastColor) acceptCanvasColor(editor, current.lastColor)
+        else cancelCanvasColorPicker(editor)
+        return
+      }
+      if (current.previewing) {
+        if (commit) {
+          editor.commit()
+          if (current.lastColor) {
+            recentColorsStore.record(current.lastColor)
+            editor.notify(`已取样 ${HEX6.test(current.lastColor) ? current.lastColor.toUpperCase() : current.lastColor}`)
+          }
+        } else {
+          editor.cancel()
+        }
+      } else if (!commit && current.committedInitial && editor.state.version === current.initialVersion && editor.canUndo) {
+        editor.undo()
+      }
+      if (!commit) cancelCanvasColorPicker(editor)
+      if (editor.state.tool === 'eyedropper' && !pending.has(editor)) editor.set({ tool: 'select' })
+    }
     const move=(event:PointerEvent)=>{
       if(editor.state.tool!=='eyedropper'||!host.current)return
+      if (drag && event.pointerId !== drag.pointerId) return
       preview(event.clientX,event.clientY)
     }
     const down=(event:PointerEvent)=>{
       if(pending.get(editor)?.lease && (!host.current?.contains(event.target as Node) || (event.target as Element)?.closest?.('[data-property-preview]')))return
       if(editor.state.tool!=='eyedropper'||event.button!==0||!host.current)return
-      event.preventDefault();event.stopImmediatePropagation()
-      sample(event.clientX,event.clientY)
+      const targetEl = event.target as Element | null
+      if (targetEl?.closest?.('[data-property-preview]')) return
+      const rect = host.current.getBoundingClientRect()
+      const outside = event.clientX < rect.left || event.clientY < rect.top || event.clientX >= rect.right || event.clientY >= rect.bottom
+      if (outside) {
+        if (supportsScreenEyeDropper()) {
+          event.preventDefault(); event.stopImmediatePropagation()
+          void requestScreenColor().then(res => {
+            if (!alive) return
+            const picked = sampledColorValue(res)
+            if (pending.has(editor)) acceptCanvasColor(editor, picked)
+            else {
+              const ids = editor.topSelection()
+              const channel = rememberedPaintChannel(editor)
+              const stopContext = rememberedGradientStop(editor)
+              if (ids.length) {
+                editor.updateProperties(ids, n => applySampledColorToNode(n, picked, channel, stopContext), '屏幕取色')
+              }
+              editor.set({ tool: 'select' })
+            }
+          }).catch(e => { if (alive && (e as Error)?.name !== 'AbortError') editor.notify(String(e)) })
+        }
+        return
+      }
+      event.preventDefault(); event.stopImmediatePropagation()
+      const activeReq = pending.get(editor)
+      if (activeReq?.onPreview) {
+        drag = {
+          pointerId: event.pointerId,
+          mode: 'callback',
+          lastColor: null,
+          committedInitial: false,
+          initialVersion: editor.state.version,
+          previewing: true,
+          ids: [],
+          channel: 'fill',
+          stopContext: null,
+          session: editor.sessionGeneration,
+          page: editor.state.page,
+        }
+        preview(event.clientX, event.clientY)
+        return
+      }
+      const ids = editor.topSelection()
+      const channel = rememberedPaintChannel(editor)
+      const stopContext = rememberedGradientStop(editor)
+      const session = editor.sessionGeneration
+      const page = editor.state.page
+      const beforeVersion = editor.state.version
+      drag = {
+        pointerId: event.pointerId,
+        mode: 'standalone',
+        lastColor: null,
+        committedInitial: false,
+        initialVersion: beforeVersion,
+        previewing: false,
+        ids,
+        channel,
+        stopContext,
+        session,
+        page,
+      }
+      void (async () => {
+        sampling = true
+        queued = null
+        try {
+          if (!pending.has(editor)) void pickSelectionColor(editor).catch(e => { if (e?.name !== 'AbortError') editor.notify(String(e)) })
+          const color = await updateLoupe(event.clientX, event.clientY)
+          if (!color || !alive || !drag || drag.pointerId !== event.pointerId) return
+          drag.lastColor = color
+          if (session === editor.sessionGeneration && beforeVersion === editor.state.version && page === editor.state.page && editor.state.tool === 'eyedropper') {
+            acceptCanvasColor(editor, color)
+            // Keep eyedropper active while the pointer stays pressed so press-and-drag coalesces smoothly.
+            await Promise.resolve()
+            if (drag && drag.pointerId === event.pointerId && alive) {
+              drag.committedInitial = editor.state.version > beforeVersion
+              drag.initialVersion = editor.state.version
+              if (editor.state.tool !== 'eyedropper') editor.set({ tool: 'eyedropper' })
+            }
+          }
+        } catch (e) {
+          if (alive) editor.notify(String(e))
+          drag = null
+        } finally {
+          sampling = false
+          if (alive && queued) void pumpPreview()
+        }
+      })()
+    }
+    const up=(event:PointerEvent)=>{
+      if (!drag || event.pointerId !== drag.pointerId) return
+      event.preventDefault(); event.stopImmediatePropagation()
+      finishDrag(true)
+    }
+    const cancel=(event:PointerEvent)=>{
+      if (!drag || event.pointerId !== drag.pointerId) return
+      finishDrag(false)
     }
     const key=(event:KeyboardEvent)=>{
       const lease=pending.get(editor)?.lease
       if(lease && (event.target as Element)?.closest?.('[data-property-preview]'))return
+      if (drag && event.key === 'Escape') {
+        event.preventDefault(); event.stopImmediatePropagation()
+        finishDrag(false)
+        if (lease) editor.cancelProperty(lease)
+        return
+      }
       if(lease && event.key==='Escape') {event.preventDefault();event.stopImmediatePropagation();cancelCanvasColorPicker(editor);editor.cancelProperty(lease);return}
       if(editor.state.tool==='eyedropper'&&host.current&&(event.key.startsWith('Arrow')||event.key==='Enter')){
         event.preventDefault();event.stopImmediatePropagation()
         const r=host.current.getBoundingClientRect(),p=pointer.current||{x:r.left+r.width/2,y:r.top+r.height/2}
-        if(event.key==='Enter')sample(p.x,p.y)
+        if(event.key==='Enter')void sample(p.x,p.y)
         else{
           const step=1/(globalThis.devicePixelRatio||1)
           preview(Math.max(r.left,Math.min(r.right-step,p.x+(event.key==='ArrowRight'?step:event.key==='ArrowLeft'?-step:0))),
@@ -276,9 +600,9 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       }
       if(event.key==='Escape'&&(pending.has(editor)||editor.state.tool==='eyedropper')){event.preventDefault();event.stopImmediatePropagation();cancelCanvasColorPicker(editor);if(editor.state.tool==='eyedropper')editor.set({tool:'select'})}
     }
-    window.addEventListener('pointermove',move,true);window.addEventListener('pointerdown',down,true);window.addEventListener('keydown',key,true)
-    return()=>{alive=false;queued=null;window.removeEventListener('pointermove',move,true);window.removeEventListener('pointerdown',down,true);window.removeEventListener('keydown',key,true);cancelCanvasColorPicker(editor)}
+    window.addEventListener('pointermove',move,true);window.addEventListener('pointerdown',down,true);window.addEventListener('pointerup',up,true);window.addEventListener('pointercancel',cancel,true);window.addEventListener('keydown',key,true)
+    return()=>{alive=false;queued=null;if(drag)finishDrag(false);window.removeEventListener('pointermove',move,true);window.removeEventListener('pointerdown',down,true);window.removeEventListener('pointerup',up,true);window.removeEventListener('pointercancel',cancel,true);window.removeEventListener('keydown',key,true);cancelCanvasColorPicker(editor)}
   },[editor,host])
-  const label=hover?(model==='HEX'?hover.color.toUpperCase():eyedropperReadout(hover.color,model)):''
+  const label=hover?(parsePickerColor(hover.color)?.space === 'display-p3' ? `P3 ${hover.color}` : (model==='HEX'?hover.color.toUpperCase():eyedropperReadout(hover.color,model))):''
   return hover?{...hover,label,model,span:LOUPE_SPAN,center:(LOUPE_SPAN*LOUPE_SPAN-1)/2}:null
 }

@@ -1,0 +1,167 @@
+import { useSyncExternalStore } from 'react'
+
+export const LOCAL_HOME_META_KEY = 'forma.home-meta.v1'
+export type HomeDesignFormat = 'fd' | 'fig' | 'sketch'
+export type LocalHomeMeta = Readonly<{
+  pinned: readonly string[]
+  folders: Readonly<Record<string, string>>
+  folderNames: readonly string[]
+  thumbnails: Readonly<Record<string, string>>
+}>
+
+const MAX_PINNED = 64
+const MAX_FOLDERS = 32
+const MAX_THUMBNAILS = 24
+const MAX_THUMBNAIL_BYTES = 262_144
+const SAFE_THUMBNAIL_URL = /^(?:data:image\/(?:png|jpeg|webp|svg\+xml);base64,[a-z0-9+/=]+|blob:[^\s]+)$/i
+
+const EMPTY_META: LocalHomeMeta = Object.freeze({
+  pinned: Object.freeze([]),
+  folders: Object.freeze({}),
+  folderNames: Object.freeze([]),
+  thumbnails: Object.freeze({}),
+})
+
+export function isSafeHomeThumbnail(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= MAX_THUMBNAIL_BYTES && SAFE_THUMBNAIL_URL.test(value.trim())
+}
+
+export function inferHomeEntryFormat(entry: { name: string; format?: string }): HomeDesignFormat {
+  if (entry.format === 'fig' || entry.format === 'sketch' || entry.format === 'fd') return entry.format
+  const lower = entry.name.trim().toLowerCase()
+  if (lower.endsWith('.fig')) return 'fig'
+  if (lower.endsWith('.sketch')) return 'sketch'
+  return 'fd'
+}
+
+export function isSupportedHomeDropFile(file: Pick<File, 'name'>): boolean {
+  return /\.(?:fd|fig|sketch|json)$/i.test(file.name.trim())
+}
+
+function sanitizeMeta(input: unknown): LocalHomeMeta {
+  if (!input || typeof input !== 'object') return EMPTY_META
+  const record = input as Record<string, unknown>
+  const pinned = Array.isArray(record.pinned)
+    ? Object.freeze([...new Set(record.pinned.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 256))].slice(0, MAX_PINNED))
+    : EMPTY_META.pinned
+  const folderNamesSet = new Set<string>()
+  if (Array.isArray(record.folderNames)) {
+    for (const name of record.folderNames) {
+      if (typeof name === 'string' && name.trim() && name.trim().length <= 64 && folderNamesSet.size < MAX_FOLDERS) {
+        folderNamesSet.add(name.trim())
+      }
+    }
+  }
+  const folders: Record<string, string> = {}
+  if (record.folders && typeof record.folders === 'object' && !Array.isArray(record.folders)) {
+    for (const [id, folder] of Object.entries(record.folders as Record<string, unknown>)) {
+      if (id.length > 0 && id.length <= 256 && typeof folder === 'string' && folder.trim() && folder.trim().length <= 64) {
+        const clean = folder.trim()
+        folders[id] = clean
+        if (folderNamesSet.size < MAX_FOLDERS) folderNamesSet.add(clean)
+      }
+    }
+  }
+  const thumbnails: Record<string, string> = {}
+  if (record.thumbnails && typeof record.thumbnails === 'object' && !Array.isArray(record.thumbnails)) {
+    let count = 0
+    for (const [id, url] of Object.entries(record.thumbnails as Record<string, unknown>)) {
+      if (count >= MAX_THUMBNAILS) break
+      if (id.length > 0 && id.length <= 256 && isSafeHomeThumbnail(url)) {
+        thumbnails[id] = url
+        count++
+      }
+    }
+  }
+  return Object.freeze({
+    pinned,
+    folders: Object.freeze(folders),
+    folderNames: Object.freeze([...folderNamesSet]),
+    thumbnails: Object.freeze(thumbnails),
+  })
+}
+
+export function createLocalHomeMetaStore(storage: () => Pick<Storage, 'getItem' | 'setItem'> | undefined) {
+  let snapshot: LocalHomeMeta = EMPTY_META
+  let initialized = false
+  const listeners = new Set<() => void>()
+  const emit = () => { for (const listener of listeners) listener() }
+  const read = () => {
+    initialized = true
+    try {
+      const raw = storage()?.getItem(LOCAL_HOME_META_KEY)
+      snapshot = raw ? sanitizeMeta(JSON.parse(raw)) : EMPTY_META
+    } catch {
+      snapshot = EMPTY_META
+    }
+  }
+  const write = (next: LocalHomeMeta) => {
+    snapshot = sanitizeMeta(next)
+    try { storage()?.setItem(LOCAL_HOME_META_KEY, JSON.stringify(snapshot)) } catch { /* Session fallback if storage unavailable. */ }
+    emit()
+  }
+  const external = (event: StorageEvent) => {
+    if (event.key === LOCAL_HOME_META_KEY || event.key === null) {
+      read()
+      emit()
+    }
+  }
+  return {
+    getSnapshot: (): LocalHomeMeta => {
+      if (!initialized) read()
+      return snapshot
+    },
+    togglePin(id: string) {
+      const current = this.getSnapshot()
+      const has = current.pinned.includes(id)
+      const pinned = has ? current.pinned.filter(item => item !== id) : [id, ...current.pinned].slice(0, MAX_PINNED)
+      write({ ...current, pinned })
+    },
+    addFolder(name: string) {
+      const clean = name.trim()
+      if (!clean || clean.length > 64) return false
+      const current = this.getSnapshot()
+      if (current.folderNames.includes(clean) || current.folderNames.length >= MAX_FOLDERS) return false
+      write({ ...current, folderNames: [...current.folderNames, clean] })
+      return true
+    },
+    setEntryFolder(id: string, folder: string | null) {
+      const current = this.getSnapshot()
+      const folders = { ...current.folders }
+      const folderNames = new Set(current.folderNames)
+      const clean = folder?.trim() || ''
+      if (clean) {
+        folders[id] = clean
+        folderNames.add(clean)
+      } else {
+        delete folders[id]
+      }
+      write({ ...current, folders, folderNames: [...folderNames] })
+    },
+    setThumbnail(id: string, dataUrl: string) {
+      if (!isSafeHomeThumbnail(dataUrl)) return false
+      const current = this.getSnapshot()
+      const entries = Object.entries(current.thumbnails).filter(([key]) => key !== id).slice(-(MAX_THUMBNAILS - 1))
+      const thumbnails = Object.fromEntries([...entries, [id, dataUrl]])
+      write({ ...current, thumbnails })
+      return true
+    },
+    reset() {
+      write(EMPTY_META)
+    },
+    subscribe(listener: () => void) {
+      if (!initialized) read()
+      listeners.add(listener)
+      if (listeners.size === 1 && typeof window !== 'undefined') window.addEventListener('storage', external)
+      return () => {
+        listeners.delete(listener)
+        if (!listeners.size && typeof window !== 'undefined') window.removeEventListener('storage', external)
+      }
+    },
+  }
+}
+
+export const localHomeMetaStore = createLocalHomeMetaStore(() => typeof localStorage === 'undefined' ? undefined : localStorage)
+export function useLocalHomeMeta(): LocalHomeMeta {
+  return useSyncExternalStore(localHomeMetaStore.subscribe, localHomeMetaStore.getSnapshot, () => EMPTY_META)
+}

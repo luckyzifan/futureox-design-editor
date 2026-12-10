@@ -4,6 +4,7 @@ import { commandTitleForShortcuts } from './command-search'
 import { desktopBridge } from './desktop'
 import { interfacePreference, useInterfacePreferences, type FigmaKeyboardLayout, type InterfaceLocale } from './interface-preference'
 import { formatShortcutCombo, shortcutBindings, shortcutPlatform, type ShortcutAction, type ShortcutBinding } from './shortcut-profiles'
+import { shortcutPreference, useShortcutProfile, useShortcutProfileMode, type ShortcutProfileMode } from './shortcut-preference'
 import { closeShortcutReference, shortcutReferenceOpen, shortcutUseKey, subscribeShortcutReference, subscribeUsedShortcuts, usedShortcutSnapshot } from './shortcut-reference-session'
 import { localizedToolCommands } from './tool-registry'
 import { useFigmaDrawMode } from './figma-toolbelt'
@@ -11,8 +12,8 @@ import { useFigmaDrawMode } from './figma-toolbelt'
 const tabs = ['tools', 'edit', 'view', 'layout'] as const
 type Tab = typeof tabs[number]
 const copy = {
-  'zh-CN': { title: '键盘快捷键', close: '关闭快捷键一览', tools: '工具', edit: '编辑与选区', view: '视图', layout: '布局', keyboard: '键盘布局', used: '已使用' },
-  en: { title: 'Keyboard shortcuts', close: 'Close keyboard shortcuts', tools: 'Tools', edit: 'Edit and selection', view: 'View', layout: 'Layout', keyboard: 'Keyboard layout', used: 'Used' },
+  'zh-CN': { title: '键盘快捷键', close: '关闭快捷键一览', tools: '工具', edit: '编辑与选区', view: '视图', layout: '布局', keyboard: '键盘布局', profile: '快捷键方案', follow: '跟随布局', used: '已使用' },
+  en: { title: 'Keyboard shortcuts', close: 'Close keyboard shortcuts', tools: 'Tools', edit: 'Edit and selection', view: 'View', layout: 'Layout', keyboard: 'Keyboard layout', profile: 'Shortcut profile', follow: 'Follow Layout', used: 'Used' },
 } as const
 const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'open-shortcut-reference': ['键盘快捷键', 'Keyboard shortcuts'],
@@ -53,7 +54,9 @@ export function ShortcutReference() {
 }
 
 function ShortcutDock() {
-  const { locale, figmaKeyboardLayout } = useInterfacePreferences()
+  const { locale, uiMode, figmaKeyboardLayout } = useInterfacePreferences()
+  const profileMode = useShortcutProfileMode()
+  const profile = useShortcutProfile()
   const figmaDraw = useFigmaDrawMode()
   const used = useSyncExternalStore(subscribeUsedShortcuts, usedShortcutSnapshot)
   const [tab, setTab] = useState<Tab>('tools')
@@ -63,8 +66,9 @@ function ShortcutDock() {
     for (const tool of localizedToolCommands(locale)) if (!map.has(tool.id)) map.set(tool.id, tool.label)
     return map
   }, [locale])
-  const bindings = shortcutBindings({ profile: 'figma-like', uiMode: 'figma', platform,
-    desktop: !!desktopBridge(), keyboardLayout: figmaKeyboardLayout, figmaDraw })
+  const bindings = shortcutBindings({ profile, uiMode, platform,
+    desktop: !!desktopBridge(), keyboardLayout: figmaKeyboardLayout, figmaDraw: uiMode === 'figma' && figmaDraw,
+    profileExplicit: profileMode !== 'follow-layout' })
   const rows = useMemo(() => {
     const result = new Map<ShortcutAction, ShortcutBinding[]>()
     for (const binding of bindings) {
@@ -75,14 +79,26 @@ function ShortcutDock() {
     }
     return [...result]
   }, [bindings, tab])
+  const layoutName = uiMode === 'sketch' ? 'Sketch' : 'Figma'
 
-  return <section className="shortcut-reference" aria-label={text.title} onKeyDown={event => {
+  return <section className="shortcut-reference" data-ui-mode={uiMode} data-shortcut-profile={profile} aria-label={text.title} onKeyDown={event => {
     event.stopPropagation()
     if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
     event.preventDefault()
     if (!event.repeat) closeShortcutReference()
   }}>
-    <header><strong>{text.title}</strong><button type="button" aria-label={text.close} onClick={() => closeShortcutReference()}>
+    <header>
+      <strong>{text.title}</strong>
+      <label className="shortcut-reference-profile">
+        <span className="sr-only">{text.profile}</span>
+        <select aria-label={text.profile} value={profileMode}
+          onChange={event => shortcutPreference.setMode(event.currentTarget.value as ShortcutProfileMode)}>
+          <option value="follow-layout">{`${text.follow} (${layoutName})`}</option>
+          <option value="figma-like">Figma-like</option>
+          <option value="sketch-like">Sketch-like</option>
+        </select>
+      </label>
+      <button type="button" aria-label={text.close} onClick={() => closeShortcutReference()}>
       <X size={16} />
     </button></header>
     <div role="tablist" aria-label={text.title} onKeyDown={event => {

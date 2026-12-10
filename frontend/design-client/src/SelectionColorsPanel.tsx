@@ -68,8 +68,13 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
         onPointerEnter={sketch ? () => editor.set({ sketchColorHover: selectionColorLayerIds(group) }) : undefined}
         onPointerLeave={sketch ? clearHover : undefined}>
         {linked ? <span className="linked-color" title={pathOf(group) || tr("此颜色引用变量或共享样式")}>{pathOf(group) || group.color}</span> :
-          <ColorInput editableHex label={`${tr("选区颜色")} ${index + 1}`} value={group.color} onChange={color => editor.updateProperties(
-            [...new Set(group.uses.map(use => use.id))], node => replaceSelectionColor(node, group.uses, color), '修改选区颜色')} />}
+          <ColorInput editableHex label={`${tr("选区颜色")} ${index + 1}`} value={group.color}
+            opacity={typeof opacity === 'number' ? opacity : undefined}
+            onChange={(color, nextOpacity) => editor.updateProperties(
+              [...new Set(group.uses.map(use => use.id))], node => {
+                replaceSelectionColor(node, group.uses, color)
+                if (nextOpacity !== undefined && Number.isFinite(nextOpacity)) updateSelectionColorOpacity(node, group, nextOpacity)
+              }, '修改选区颜色')} />}
         {opacity !== undefined && <label className="sketch-selection-opacity" title={references}>
           <DraftInput aria-label={en ? 'Selection color opacity' : '选区颜色不透明度'} inputMode="decimal"
             placeholder={en ? 'Mixed' : '混合'} onFocus={event => event.currentTarget.select()}

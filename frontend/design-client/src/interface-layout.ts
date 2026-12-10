@@ -23,6 +23,7 @@ export const SKETCH_LAYOUT_COMBO = 'Mod+Alt+S'
 
 export function applyInterfaceLayout(mode: UiMode) {
   const layoutSaved = interfacePreference.set({ uiMode: mode })
+  if (shortcutPreference.getMode() !== 'follow-layout') return layoutSaved
   const keyboardSaved = shortcutPreference.set(shortcutProfileForUiMode(mode))
   return layoutSaved && keyboardSaved
 }

@@ -2,6 +2,7 @@ import type { Editor } from './engine'
 import { validColor } from './color'
 import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
 import type { PaintColorTarget, PropertyPreviewLease, PropertyPreviewResult } from './property-preview'
+import { recentColorsStore } from './recent-colors'
 
 export type ColorDraft = Readonly<{ color: string; opacity: string }>
 /** Local UI draft. The Editor retains all target/transaction authority. */
@@ -67,8 +68,13 @@ export class ColorEditSession {
   commit(): boolean {
     if (!this.active) return this.closed
     if (!this.canCommit) { this.error = '请先完成有效颜色输入'; this.emit(); return false }
+    const committedColor = this.value.color
+    const changed = this.dirty
     const result = this.editor.commitProperty(this.lease)
-    if (result === 'committed' || result === 'unchanged') { this.finish(); return true }
+    if (result === 'committed' || result === 'unchanged') {
+      if (changed) recentColorsStore.record(committedColor)
+      this.finish(); return true
+    }
     this.error = '颜色提交失败，输入已保留'; this.emit(); return false
   }
   cancel() { if (this.active) this.editor.cancelProperty(this.lease); this.finish() }
@@ -81,20 +87,54 @@ export class ColorEditSession {
     this.emit()
   }
   dispose() { this.cancel(); this.listeners.clear() }
+  /** Preview a color during a live drag without invalidating the sampling generation. */
+  previewSample(color: string) {
+    if (!this.active || this.composing) return
+    if (!validColor(color, !!this.editor.authoredDocument.colorManagement)) return
+    this.value = { ...this.value, color }
+    const opacity = this.value.opacity.trim()
+    this.valid = /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(opacity) && Number(opacity) >= 0 && Number(opacity) <= 100
+    this.error = ''
+    this.editor.setPropertyPreviewValidity(this.lease, this.valid)
+    if (this.valid) {
+      this.editor.previewProperty(this.lease, {
+        color,
+        opacity: this.value.opacity === this.original.opacity ? this.originalOpacity : Number(opacity) / 100,
+      })
+    }
+    this.emit()
+  }
   /** Every await retains both the lease and local draft generation. Typing,
    * cancellation, session reset or a newer request rejects an old sample. */
-  async sample(read: (signal: AbortSignal, lease: PropertyPreviewLease) => Promise<{ sRGBHex: string }>) {
+  async sample(read: (
+    signal: AbortSignal,
+    lease: PropertyPreviewLease,
+    callbacks: { onPreview: (color: string) => void; onCancelPreview: () => void },
+  ) => Promise<{ sRGBHex: string; color?: string }>) {
     if (!this.active || this.composing) return
     this.controller?.abort()
     const controller = new AbortController(), generation = ++this.generation
+    const preSampleColor = this.value.color
     this.controller = controller
     try {
-      const result = await read(controller.signal, this.lease)
+      const result = await read(controller.signal, this.lease, {
+        onPreview: color => {
+          if (controller.signal.aborted || !this.active || generation !== this.generation) return
+          this.previewSample(color)
+        },
+        onCancelPreview: () => {
+          if (!this.active || generation !== this.generation) return
+          this.previewSample(preSampleColor)
+        },
+      })
       if (controller.signal.aborted || !this.active || generation !== this.generation) return
-      if (!/^#[\da-f]{6}$/i.test(result.sRGBHex)) throw new Error('invalid sample')
-      this.update({ color: result.sRGBHex })
+      const picked = result.color ?? result.sRGBHex
+      const managed = !!this.editor.authoredDocument.colorManagement
+      if (!validColor(picked, managed)) throw new Error('invalid sample')
+      this.update({ color: picked })
     } catch (error) {
       if (!controller.signal.aborted && this.active && generation === this.generation && (error as Error).name !== 'AbortError') {
+        this.previewSample(preSampleColor)
         this.error = '画布取色失败，请重试'; this.emit()
       }
     } finally { if (this.controller === controller) this.controller = null }

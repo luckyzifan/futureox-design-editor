@@ -34,7 +34,7 @@ import { LOCAL_VIDEO_ACCEPT, localVideoObjectUrl, readLocalVideoFill } from './l
 import { commitPaintReadout, nearestStopIndex, paintReadout } from './color-field'
 import { colorSpaceName, validColor } from './color'
 import { InputFamily } from './input-diagnostics'
-import { rememberPaintChannel } from './eyedropper-target'
+import { rememberGradientStop, rememberPaintChannel } from './eyedropper-target'
 import type { PaintColorTarget } from './property-preview'
 import { FigmaLinkedStyleBadge, FigmaSharedStylePicker } from './FigmaSharedStylePicker'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
@@ -76,7 +76,7 @@ import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { dispatchEditorCommand } from './editor-commands'
 import { desktopBridge } from './desktop'
 import { shortcutLabel, shortcutPlatform } from './shortcut-profiles'
-import { useShortcutProfile } from './shortcut-preference'
+import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { sketchGradientStopOffset } from './canvas-material-handles'
 import { FramePresetPanel } from './FramePresetPanel'
@@ -360,7 +360,10 @@ function PaintEditor({
         </> : <LoosePaintColor label={tr('颜色')} color={p.color} opacity={p.opacity} hex={hex} kind={p.kind} channel={channel} onKind={changeKind}
           blend={p.blend} onBlend={blend => onChange({ ...p, blend })}
           onVideo={chooseVideo} isVideo={!!p.video}
-          imageControls={p.kind === 'image' && p.image && !p.video ? <ImageAdjustControls paint={p} onChange={onChange} /> : null}
+          imageControls={p.kind === 'image' && !p.video ? <div className="popover-image-controls" data-testid="popover-image-controls">
+            <ImageModeControls p={p} onChange={onChange} editor={editor} />
+            {p.image && <ImageAdjustControls paint={p} onChange={onChange} />}
+          </div> : null}
           onChange={patch => onChange({ ...p, ...patch })} />}
       </div>
       {gradientKind && gradientPicker && <GradientPaintDialog trigger={gradientTrigger} paint={p} focusOpacity={gradientPicker.focusOpacity}
@@ -420,12 +423,14 @@ function PaintEditor({
               if ((event.target as Element).closest('button')) return
               const rect = event.currentTarget.getBoundingClientRect()
               if (!rect.width) return
-              setStopAt(nearestStopIndex(p.stops, Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width))))
+              const nextStop = nearestStopIndex(p.stops, Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)))
+              setStopAt(nextStop)
+              rememberGradientStop(editor, { channel, stopIndex: nextStop })
             }}
           >
             {p.stops.map((stop, index) => <button type="button" key={index} className="gradient-stop-thumb" aria-pressed={index === stopAt}
               aria-label={`${tr('选择色标')} ${index + 1}`} style={{ left: `${stop.offset * 100}%`, background: stop.color }}
-              onClick={() => setStopAt(index)}
+              onClick={() => { setStopAt(index); rememberGradientStop(editor, { channel, stopIndex: index }) }}
               onKeyDown={event => {
                 if (interfacePreference.getSnapshot().uiMode !== 'sketch' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
                     event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || !/^[0-9=]$/.test(event.key)) return
@@ -709,6 +714,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const sketchStyles = uiMode === 'sketch'
   const removeStacks = useSketchStyleOptions(sketchStyles)
   const shortcutProfile = useShortcutProfile()
+  const shortcutProfileMode = useShortcutProfileMode()
   const { locale, tr } = usePropertyText()
   const [context, setContext] = useState<{ x: number; y: number } | null>(null)
   const [presetFrameId, setPresetFrameId] = useState<string | null>(null)
@@ -729,7 +735,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     const space = s.doc.colorManagement?.documentSpace
     const defaultProfile = s.doc.designSystem?.sketchContainers?.sketchDocumentColorSpace === 1 ? 'sRGB' : tr('sRGB（默认）')
     const profile = space ? colorSpaceName(space) : defaultProfile
-    const sketchColor = !!onOpenDocumentColors || (allowSourceCanvasColor && uiMode === 'sketch' && s.page === s.doc.pages[0].id)
+    const sketchColor = (sketchStyles && !!onOpenDocumentColors) || (allowSourceCanvasColor && uiMode === 'sketch' && s.page === s.doc.pages[0].id)
     const PageColorRow = sketchColor ? 'div' : 'label'
     const page = s.doc.pages.find(p => p.id === s.page)!
     const canvasColor = sketchColor ? sketchPageColor(s.doc, page) : undefined
@@ -746,7 +752,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     return (
       <aside className={uiMode === 'figma' ? 'inspector page-inspector' : 'inspector'} data-geometry-mode={uiMode} aria-label={tr('页面')}>
         <div className={uiMode === 'figma' ? 'inspector-scroll' : 'sketch-page-properties'}>
-        {onOpenDocumentColors && <section data-property-section="document">
+        {sketchStyles && onOpenDocumentColors && <section data-property-section="document">
           <h3>{tr('文档')}
             <button type="button" title={locale === 'en' ? 'Document Settings · ⇧⌘,' : '文档设置 · ⇧⌘,'}
               aria-label={locale === 'en' ? 'Document settings' : '文档设置'} onClick={onOpenDocumentColors}><DocumentSettings size={15}/></button>
@@ -782,10 +788,17 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             />
             {!sketchColor && <span>{tr("画布背景")}</span>}
           </PageColorRow>
-          {onOpenDocumentColors ? <details className="sketch-document-view-options">
+          {sketchStyles && onOpenDocumentColors ? <details className="sketch-document-view-options">
             <summary>{tr('视图选项')}</summary>{viewOptions}
           </details> : viewOptions}
         </section>
+        {!sketchStyles && onOpenDocumentColors && <section data-property-section="color-profile" className="page-inspector-action">
+          <h3>{tr('色彩配置文件')}
+            <button type="button" aria-label={tr('色彩配置文件')} aria-haspopup="dialog" onClick={onOpenDocumentColors}>
+              {profile}
+            </button>
+          </h3>
+        </section>}
         {sketchStyles && onPreviewSketchStart && <SketchStartPoints editor={editor} english={locale === 'en'} play={onPreviewSketchStart} />}
         {uiMode === 'figma' && s.tool === 'pencil' && <PencilCapSection editor={editor} cap={s.pencil.cap ?? 'round'} />}
         {onOpenPageStyles && <section data-property-section="styles" className="page-inspector-action">
@@ -1266,7 +1279,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               {sketchStyles && framePresetButton}
               {(n.kind === 'frame' || (sketchStyles && (n.kind === 'text' || n.kind === 'section'))) &&
                 <button type="button" aria-label={tr('调整尺寸以适应内容')}
-                title={tr('调整尺寸以适应内容') + (sketchStyles ? ' ' + shortcutLabel('fit-frame-content', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge() }) : '')}
+                title={tr('调整尺寸以适应内容') + (sketchStyles ? ' ' + shortcutLabel('fit-frame-content', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: shortcutProfileMode !== 'follow-layout' }) : '')}
                 disabled={layerLocked || !canFitFrameContents(s.doc, n, sketchStyles)}
                 onClick={() => void dispatchEditorCommand(editor, 'fit-frame-content')}><Minimize2 size={15} /></button>}
               {n.kind !== 'slice' && !n.graphic && <button type="button" aria-label={autoLayoutLabel} title={autoLayoutLabel}
@@ -1941,9 +1954,15 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   <ColorInput
                     label={tr("阴影颜色")}
                     value={fx.color}
-                    onChange={(color) =>
+                    opacity={fx.opacity}
+                    onChange={(color, nextOpacity) =>
                       update((n) => {
-                        if (n.effects[i]) n.effects[i].color = color
+                        if (n.effects[i]) {
+                          n.effects[i].color = color
+                          if (nextOpacity !== undefined && Number.isFinite(nextOpacity)) {
+                            n.effects[i].opacity = Math.max(0, Math.min(1, nextOpacity))
+                          }
+                        }
                       })
                     }
                   />

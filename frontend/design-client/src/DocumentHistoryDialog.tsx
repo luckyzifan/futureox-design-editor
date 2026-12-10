@@ -8,6 +8,7 @@ import { diffDocuments, changeLabels, type DocumentChange } from './document-dif
 import { scene } from './geometry'
 import { userPages } from './fig-document'
 import { KernelSurface } from './kernel/Surface'
+import { useInterfacePreferences } from './interface-preference'
 
 /**
  * The local revision history panel. The list, read-only snapshot preview and
@@ -32,6 +33,7 @@ export function DocumentHistoryDialog({
   onClose: () => void
 }) {
   const { locale, tr } = useProfessionalDialogText()
+  const { uiMode } = useInterfacePreferences()
   const history = useMemo(() => createDocumentHistory(session), [session])
   const [page, setPage] = useState<{
     entries: HistoryEntry[]
@@ -102,7 +104,7 @@ export function DocumentHistoryDialog({
 
   return (
     <div ref={backdrop} className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) dismiss() }} onKeyDown={event => modalKeyDown(event, dismiss)}>
-      <section className="remote-modal dialog-structured workspace-library" role="dialog" aria-modal="true" aria-label={tr('历史版本')} tabIndex={-1}>
+      <section className="remote-modal dialog-structured workspace-library" data-ui-mode={uiMode} role="dialog" aria-modal="true" aria-label={tr('历史版本')} tabIndex={-1}>
         <header className="dialog-header">
           <div className="dialog-header-title">
             <h2>{tr('历史版本')}</h2>

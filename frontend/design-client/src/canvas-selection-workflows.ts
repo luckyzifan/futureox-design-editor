@@ -114,15 +114,19 @@ export function marqueeReleasePlan(input: {
   multiselect: boolean
   startedAdditive: boolean
   passedThreshold: boolean
+  containByDefault?: boolean
 }): { apply: false } | { apply: true; deep: boolean; contained: boolean; additive: boolean; toggle: boolean } {
   if (!input.passedThreshold) return { apply: false }
   const additive = input.sketch
     ? input.shift || input.multiselect
     : input.shift || input.startedAdditive || input.multiselect
+  const contained = input.containByDefault
+    ? !input.alt
+    : (input.sketch && input.alt)
   return {
     apply: true,
     deep: input.deep,
-    contained: input.sketch && input.alt,
+    contained,
     additive,
     toggle: input.sketch && additive,
   }

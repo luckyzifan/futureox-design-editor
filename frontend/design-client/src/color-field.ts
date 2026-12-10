@@ -512,18 +512,24 @@ export function collectFileColors(doc: {
     visit.add(id)
     const node = doc.nodes[id]
     if (!node) return
-    for (const paint of node.fills ?? []) {
-      if (paint.visible === false || paint.kind !== 'solid' || !paint.color || !/^#[0-9a-f]{6}$/i.test(paint.color)) continue
-      const key = paint.color.toLowerCase()
-      if (seen.has(key)) continue
-      seen.add(key); colors.push(paint.color.toUpperCase())
+    const record = (raw: string | undefined) => {
+      if (!raw || !validColor(raw, !!doc.colorManagement) || colors.length >= 32) return
+      const trimmed = raw.trim()
+      const key = HEX_COLOR.test(trimmed) ? trimmed.toLowerCase() : trimmed
+      if (seen.has(key)) return
+      seen.add(key); colors.push(HEX_COLOR.test(trimmed) ? trimmed.toUpperCase() : trimmed)
     }
+    const collectPaint = (paint: { visible?: boolean; kind?: string; color?: string; stops?: readonly { color?: string }[] } | undefined) => {
+      if (!paint || paint.visible === false) return
+      if (paint.kind === 'solid') record(paint.color)
+      else if (Array.isArray(paint.stops)) {
+        for (const stop of paint.stops) record(stop?.color)
+      }
+    }
+    for (const paint of node.fills ?? []) collectPaint(paint)
     for (const stroke of node.strokes ?? []) {
-      const paint = stroke.paint
-      if (stroke.visible === false || paint?.visible === false || paint?.kind !== 'solid' || !paint.color || !/^#[0-9a-f]{6}$/i.test(paint.color)) continue
-      const key = paint.color.toLowerCase()
-      if (seen.has(key)) continue
-      seen.add(key); colors.push(paint.color.toUpperCase())
+      if (stroke.visible === false) continue
+      collectPaint(stroke.paint)
     }
     for (const child of node.children ?? []) walk(child, depth + 1)
   }

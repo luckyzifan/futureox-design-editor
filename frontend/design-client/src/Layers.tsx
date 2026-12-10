@@ -100,16 +100,38 @@ export type LayerDisclosures = {
   byLayout: Record<UiMode, ReadonlyMap<string, boolean>>
 }
 
-export type SketchLayerFilter = 'text' | 'shape' | 'image' | 'group' | 'symbol' | 'prototyping' | 'exportable'
+export type SketchLayerFilter = 'frame' | 'text' | 'shape' | 'image' | 'group' | 'symbol' | 'prototyping' | 'exportable'
 const SKETCH_LAYER_FILTERS: readonly [SketchLayerFilter, string, string][] = [
+  ['frame', '画板', 'Frames'],
   ['text', '文字', 'Text'],
-  ['shape', '形状', 'Shape'],
-  ['image', '图像', 'Image'],
-  ['group', '编组', 'Group'],
-  ['symbol', '组件', 'Component'],
+  ['shape', '形状', 'Shapes'],
+  ['image', '图像', 'Images'],
+  ['group', '编组', 'Groups'],
+  ['symbol', '组件', 'Components'],
   ['prototyping', '原型', 'Prototyping'],
   ['exportable', '可导出', 'Exportable'],
 ]
+const FIGMA_LAYER_FILTERS: readonly [SketchLayerFilter, string, string][] = [
+  ['frame', '画板', 'Frames'],
+  ['text', '文字', 'Text'],
+  ['image', '图像', 'Images'],
+  ['symbol', '组件', 'Components'],
+  ['shape', '形状', 'Shapes'],
+]
+
+function renderHighlightedLayerName(name: string, query: string): ReactNode {
+  const needle = query.trim()
+  if (!needle) return name
+  const lower = name.toLocaleLowerCase()
+  const idx = lower.indexOf(needle.toLocaleLowerCase())
+  if (idx < 0) return name
+  const end = idx + needle.length
+  return <>
+    {name.slice(0, idx)}
+    <mark className="layer-search-highlight">{name.slice(idx, end)}</mark>
+    {name.slice(end)}
+  </>
+}
 
 function isImageLayer(node: DesignNode): boolean {
   return node.fills.some(fill => fill.kind === 'image' || !!fill.image || !!fill.video)
@@ -147,6 +169,8 @@ function layerGlyphForNode(n: DesignNode, uiMode: UiMode, sketchSet: boolean) {
 
 function matchesSketchLayerFilter(doc: DesignDocument, node: DesignNode, filter: SketchLayerFilter): boolean {
   switch (filter) {
+    case 'frame':
+      return (node.kind === 'frame' || node.kind === 'section') && !node.component && !node.instance && !node.componentSet
     case 'text':
       return node.kind === 'text'
     case 'image':
@@ -525,8 +549,8 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   }
   // A session owns one cache; unmount/editor replacement releases it.
   const rowCache = useMemo(() => new LayerRowsCache(), [editor, renderSession])
-  const layerQuery = uiMode === 'sketch' ? search : ''
-  const activeTypeFilters = uiMode === 'sketch' && typeFilters.size > 0
+  const layerQuery = search
+  const activeTypeFilters = typeFilters.size > 0
   const filterRelated = uiMode === 'sketch' && relatedOnly
   const allRows = useMemo(() => {
     if (!activeTypeFilters) return rowCache.read(s.doc, s.page, expansion, layerQuery, visualFlow)
@@ -796,6 +820,25 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       </div>
       <div id={`${tabId}-layers-panel`} role={railNavigation ? 'region' : 'tabpanel'} className="layers-tabpanel" hidden={tab !== 'layers'}
         aria-label={railNavigation || uiMode === 'sketch' ? text.layerTree : undefined} aria-labelledby={railNavigation || uiMode === 'sketch' ? undefined : `${tabId}-layers-tab`}>
+      {uiMode === 'figma' && !findOpen && <div className="figma-layer-type-filters" data-testid="figma-layer-type-filters" role="group" aria-label={filterLabel}>
+        {FIGMA_LAYER_FILTERS.map(([key, zh, en]) => (
+          <button key={key} type="button" className="figma-layer-filter-chip"
+            data-layer-filter={key} aria-pressed={typeFilters.has(key)}
+            onClick={() => {
+              setTypeFilters(previous => {
+                const next = new Set(previous)
+                if (next.has(key)) next.delete(key)
+                else next.add(key)
+                return next
+              })
+              setScroll(0)
+              if (list.current) list.current.scrollTop = 0
+            }}>{locale === 'en' ? en : zh}</button>
+        ))}
+        {activeTypeFilters && <button type="button" className="figma-layer-filter-clear"
+          data-testid="clear-layer-filters" aria-label={clearLabel} title={clearLabel}
+          onClick={() => { setTypeFilters(new Set()); setScroll(0); if (list.current) list.current.scrollTop = 0 }}>×</button>}
+      </div>}
       {devMode && <ReadyForDevelopment editor={editor} document={s.doc} page={s.page} locale={locale} />}
       {findOpen ? <LayerFindPanel editor={editor} generation={findGeneration} refocus={findRefocus} /> : <div
         className="layer-list"
@@ -1017,7 +1060,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                     onCommit={(value) => { editor.update([id], { name: value }, '重命名图层'); setRenaming(null); restoreFocusAfterRename(id) }} />
                 </span> : <span className="layer-name" title={n.name} onDoubleClick={(event) => { event.stopPropagation(); if (commitPendingEdits(editor) && allowSketchLayerRename(editor,[id])) setRenaming(id) }}>
                   {n.mask ? '◐ ' : ''}
-                  {n.name}
+                  {renderHighlightedLayerName(n.name, layerQuery)}
                   {uiMode === 'figma' && explicitVariableModeLabel(effectiveNodeVariableModes(n)) &&
                     <span className="layer-mode-badge">{explicitVariableModeLabel(effectiveNodeVariableModes(n))}</span>}
                 </span>}

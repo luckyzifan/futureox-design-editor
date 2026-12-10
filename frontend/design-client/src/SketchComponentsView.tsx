@@ -40,30 +40,72 @@ export type SketchComponentsViewMode = 'list' | 'grid'
 
 const noopSubscribe = () => () => {}
 
-function itemsFor(doc: DesignDocument, category: SketchComponentCategory): Item[] {
+export type SketchComponentsSourceFilter = 'all' | 'document' | string
+
+function libraryOwnerForItem(doc: DesignDocument, category: SketchComponentCategory, id: string): { id: string; name: string } | null {
+  const libraries = doc.designSystem?.libraries ?? {}
+  const installedStyles = doc.designSystem?.sketchContainers?.sketchInstalledStyles as Record<string, string> | undefined
+  for (const [libId, library] of Object.entries(libraries)) {
+    if (category === 'symbols' || category === 'frames' || category === 'graphics') {
+      if (library.componentIds.includes(id) || Object.values(library.nodeMap).includes(id)) {
+        return { id: libId, name: library.name || libId }
+      }
+    } else if (category === 'text' || category === 'layer') {
+      if (id.startsWith(`${libId}/`) || installedStyles?.[id] === libId) {
+        return { id: libId, name: library.name || libId }
+      }
+    } else if (category === 'color') {
+      if (id.startsWith(`${libId}/`)) {
+        return { id: libId, name: library.name || libId }
+      }
+    }
+  }
+  return null
+}
+
+function itemsFor(doc: DesignDocument, category: SketchComponentCategory, sourceFilter: SketchComponentsSourceFilter = 'all'): Item[] {
   const system = doc.designSystem
+  const matchesSource = (id: string) => {
+    const owner = libraryOwnerForItem(doc, category, id)
+    if (sourceFilter === 'all') return { ok: true, owner }
+    if (sourceFilter === 'document') return { ok: !owner, owner }
+    return { ok: owner?.id === sourceFilter, owner }
+  }
   if (category === 'text' || category === 'layer') {
     const kind = category === 'text' ? 'text' : 'paint'
-    return Object.entries(system?.styles ?? {}).flatMap(([id, style]) =>
-      style.kind === kind || (category === 'layer' && style.kind === 'effect') ? [{ id, name: style.name }] : [])
+    return Object.entries(system?.styles ?? {}).flatMap(([id, style]) => {
+      if (!(style.kind === kind || (category === 'layer' && style.kind === 'effect'))) return []
+      const { ok, owner } = matchesSource(id)
+      if (!ok) return []
+      return [{ id, name: style.name, ...(owner ? { detail: owner.name } : {}) }]
+    })
   }
   if (category === 'color') {
     if (!system) return []
     return Object.entries(system.variables).flatMap(([id, variable]) => {
       if (variable.kind !== 'color') return []
+      const { ok, owner } = matchesSource(id)
+      if (!ok) return []
       let color: unknown
       try { color = variableValue(system, id) } catch { /* The name is still available. */ }
-      return [{ id, name: variable.name, color: typeof color === 'string' ? color : undefined, detail: typeof color === 'string' ? color : undefined }]
+      const detail = [typeof color === 'string' ? color : '', owner?.name ?? ''].filter(Boolean).join(' · ') || undefined
+      return [{ id, name: variable.name, color: typeof color === 'string' ? color : undefined, detail }]
     })
   }
-  const libraryNodes = new Set(Object.values(system?.libraries ?? {})
-    .flatMap(library => [...library.componentIds, ...Object.values(library.nodeMap)]))
-  if (category === 'symbols') return sketchComponentEntries(doc).filter(item => !libraryNodes.has(item.id))
-    .map(item => ({ ...item, detail: Object.values(doc.nodes[item.id].component!.variants).join(' / ') }))
+  if (category === 'symbols') return sketchComponentEntries(doc).flatMap(item => {
+    const { ok, owner } = matchesSource(item.id)
+    if (!ok) return []
+    const variants = Object.values(doc.nodes[item.id].component!.variants).join(' / ')
+    const detail = [variants, owner?.name ?? ''].filter(Boolean).join(' · ')
+    return [{ ...item, detail }]
+  })
   return Object.values(doc.nodes).flatMap(node => {
-    if (node.instanceOrigin || libraryNodes.has(node.id)) return []
+    if (node.instanceOrigin) return []
     if (!node.sketchTemplate || (category === 'graphics') !== !!node.graphic) return []
-    return [{ id: node.id, name: node.name, detail: `${node.width} × ${node.height}` }]
+    const { ok, owner } = matchesSource(node.id)
+    if (!ok) return []
+    const size = `${node.width} × ${node.height}`
+    return [{ id: node.id, name: node.name, detail: owner ? `${size} · ${owner.name}` : size }]
   })
 }
 
@@ -78,7 +120,7 @@ function placementPoint(editor: Editor): Point {
   }
 }
 
-export function SketchComponentsView({ document: sourceDocument, editor: propEditor, category, onCategory, searchField, onInsert, commandRef }: {
+export function SketchComponentsView({ document: sourceDocument, editor: propEditor, category, onCategory, searchField, onInsert, onReturnToCanvas, commandRef }: {
   commandRef?: AssetCommandRef
   document: DesignDocument
   editor?: Editor
@@ -86,6 +128,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   onCategory: (category: SketchComponentCategory) => void
   searchField: RefObject<HTMLInputElement | null>
   onInsert: (id: string) => void
+  onReturnToCanvas?: () => void
 }) {
   const { tr, locale } = usePropertyText()
   const en = locale === 'en'
@@ -97,21 +140,26 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
 
   const id = useId()
   const [query, setQuery] = useState('')
+  const [sourceFilter, setSourceFilter] = useState<SketchComponentsSourceFilter>('all')
   const [viewMode, setViewMode] = useState<SketchComponentsViewMode>('grid')
   const [creatingColor, setCreatingColor] = useState(false)
   const [colorName, setColorName] = useState('')
   const [colorValue, setColorValue] = useState('#007aff')
 
-  const items = useMemo(() => itemsFor(document, category).map(item => ({...item, keywords:assetDescription(document,category,item.id)})), [document, category])
+  const libraries = useMemo(() => Object.entries(document.designSystem?.libraries ?? {}).map(([libId, library]) => ({
+    id: libId,
+    name: library.name || libId,
+  })), [document.designSystem?.libraries])
+  const effectiveSource = sourceFilter === 'all' || sourceFilter === 'document' || libraries.some(lib => lib.id === sourceFilter)
+    ? sourceFilter : 'all'
+  const items = useMemo(() => itemsFor(document, category, effectiveSource).map(item => ({...item, keywords:assetDescription(document,category,item.id)})), [document, category, effectiveSource])
   const needle = query.trim().toLocaleLowerCase()
   const active = sketchComponentCategories.find(([key]) => key === category)!
   const Icon = active[2]
 
   const canMutate = () => !!activeEditor && !activeEditor.state.busy && !activeEditor.interactionActive && commitPendingEdits(activeEditor)
   const returnToCanvas = () => {
-    globalThis.document?.querySelector<HTMLButtonElement>(
-      '.sketch-workspace-switch button[aria-label="显示画布"], .sketch-workspace-switch button[aria-label="Show canvas"]',
-    )?.click()
+    onReturnToCanvas?.()
   }
 
   const selectedIds = activeEditor?.state.selection ?? []
@@ -287,6 +335,14 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
             }}><CategoryIcon size={19} aria-hidden="true" /><span>{label === '图层样式' && locale === 'en' ? 'Layer styles' : tr(label)}</span></button>)}
       </div>
       <div className="sketch-components-controls">
+        <label className="asset-source-filter" title={en ? 'Component source' : '资源来源'}>
+          <select value={effectiveSource} aria-label={en ? 'Component source' : '资源来源'} data-testid="sketch-components-source"
+            onChange={e => setSourceFilter(e.target.value)}>
+            <option value="all">{en ? 'All Libraries' : '全部资源库'}</option>
+            <option value="document">{en ? 'Current Document' : '当前文档'}</option>
+            {libraries.map(lib => <option key={lib.id} value={lib.id}>{lib.name}</option>)}
+          </select>
+        </label>
         {category === 'color' && activeEditor && (
           <button type="button" className="asset-new" title={en ? 'New Color Variable' : '新建颜色变量'} aria-expanded={creatingColor}
             aria-label={en ? 'New Color Variable' : '新建颜色变量'} onClick={openCreateColor}>

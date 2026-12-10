@@ -9,8 +9,8 @@ import { displayColorHex, validColor } from './color'
 import { commitPaintReadout, paintReadout, swatchPaint } from './color-field'
 import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits } from './pending-edits'
-import { requestCanvasColor } from './canvas-color-picker'
-type ColorInputProps = { value: string; onChange: (value: string) => void; label: string; target?: PaintColorTarget; editableHex?: boolean }
+import { requestCanvasColor, sampledColorValue } from './canvas-color-picker'
+type ColorInputProps = { value: string; opacity?: number; onChange: (value: string, opacity?: number) => void; label: string; target?: PaintColorTarget; editableHex?: boolean }
 export function ColorInput(props: ColorInputProps) {
   return props.target ? <SolidFillColorInput target={props.target} value={props.value} label={props.label} /> : <LegacyColorInput {...props} />
 }
@@ -24,12 +24,14 @@ function normalizeHexEntry(input: string) {
  * adapters remain unchanged until their separately reviewed target slice. */
 function LegacyColorInput({
   value,
+  opacity,
   onChange,
   label,
   editableHex,
 }: {
   value: string
-  onChange: (value: string) => void
+  opacity?: number
+  onChange: (value: string, opacity?: number) => void
   label: string
   editableHex?: boolean
 }) {
@@ -44,10 +46,10 @@ function LegacyColorInput({
     [error, setError] = useState('')
   const diagnostic = useMemo(() => createInputDiagnostics(editor, InputFamily.color), [editor])
   useEffect(() => () => diagnostic.dispose(), [diagnostic])
-  const applyColor = (next: string) => {
+  const applyColor = (next: string, nextOpacity?: number) => {
     diagnostic.start()
     const before = editor?.state.doc
-    current.current.onChange(next)
+    current.current.onChange(next, nextOpacity)
     diagnostic.finish(!!editor && editor.state.doc !== before, !!editor && (editor.state.doc !== before || next === current.current.value))
   }
   current.current = { value, onChange }
@@ -91,8 +93,9 @@ function LegacyColorInput({
           : current.current.value !== original
       )
         throw new Error('取样期间属性已变化，请重试')
-      if (!/^#[\da-f]{6}$/i.test(result.sRGBHex)) throw new Error('取样颜色无效')
-      applyColor(result.sRGBHex)
+      const picked = sampledColorValue(result)
+      if (!validColor(picked, !!editor?.state.doc.colorManagement)) throw new Error('取样颜色无效')
+      applyColor(picked)
     } catch (e) {
       if (owner.signal.aborted || (e as Error).name === 'AbortError') diagnostic.cancel(); else { diagnostic.valid(false); diagnostic.finish(false, false) }
       if (!owner.signal.aborted && (e as Error).name !== 'AbortError' && mounted.current) setError(String(e))
@@ -131,8 +134,8 @@ function LegacyColorInput({
               setPickerOpen(open => !open)
             }}
             onFocus={() => diagnostic.event(InputPhase.focus)} onBlur={() => diagnostic.event(InputPhase.blur)} onChange={(e) => applyColor(e.target.value)} />
-          {pickerOpen && <InlineColorDialog trigger={swatch} color={shown.toLowerCase()}
-            onCommit={next => { setPickerOpen(false); applyColor(next.toLowerCase()) }}
+          {pickerOpen && <InlineColorDialog trigger={swatch} color={shown.toLowerCase()} opacity={opacity}
+            onCommit={(next, nextOpacity) => { setPickerOpen(false); applyColor(/^#[0-9a-f]{6}$/i.test(next) ? next.toLowerCase() : next, nextOpacity) }}
             onCancel={() => setPickerOpen(false)}
             onSample={() => void sample()} />}
           {editableHex ? (
@@ -153,8 +156,8 @@ function LegacyColorInput({
               setPickerOpen(open => !open)
             }} />
           <GamutBadge color={value} />
-          {pickerOpen && <InlineColorDialog trigger={wideSwatch} color={value}
-            onCommit={next => { setPickerOpen(false); applyColor(next) }}
+          {pickerOpen && <InlineColorDialog trigger={wideSwatch} color={value} opacity={opacity}
+            onCommit={(next, nextOpacity) => { setPickerOpen(false); applyColor(next, nextOpacity) }}
             onCancel={() => setPickerOpen(false)}
             onSample={() => void sample()} />}
           {editableHex ? (

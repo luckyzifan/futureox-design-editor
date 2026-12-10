@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { exportDesignCode } from './automation/export'
 import { devStatusApplies, devStatusLocked, setDevStatus } from './dev-status'
 import type { Editor } from './engine'
+import { useInterfacePreferences } from './interface-preference'
 import type { DesignDocument } from './model'
 
 export function DevInspector({ editor, document, page, selection, locale }: {
@@ -9,16 +10,17 @@ export function DevInspector({ editor, document, page, selection, locale }: {
 }) {
   const [code, setCode] = useState('')
   const [message, setMessage] = useState('')
+  const { uiMode } = useInterfacePreferences()
   const en = locale === 'en'
   const formatNumber = (value: number) => value.toLocaleString(locale, { maximumFractionDigits: 3 })
   const layers = selection.flatMap(id => document.nodes[id] ?? [])
   const handoff = layers.filter(devStatusApplies)
   const marked = handoff.length > 0 && handoff.every(layer => layer.devStatus === 'ready' || layer.devStatus === 'completed')
   const locked = handoff.some(layer => devStatusLocked(document, layer.id))
-  if (!layers.length) return <div className="dev-inspector">
+  if (!layers.length) return <div className="dev-inspector" data-ui-mode={uiMode}>
     <p>{en ? 'Select a layer to inspect its properties.' : '选择图层以检查属性。'}</p>
   </div>
-  return <div className="dev-inspector">
+  return <div className="dev-inspector" data-ui-mode={uiMode}>
     {handoff.length > 0 && <section aria-label={en ? 'Ready for dev' : '待开发'}>
       <h3>{en ? 'Ready for dev' : '待开发'}</h3>
       <label className="dev-status-toggle">
@@ -46,7 +48,7 @@ export function DevInspector({ editor, document, page, selection, locale }: {
             [en ? 'Font size' : '字号', layer.fontSize],
           ] : []),
           ...layer.fills.flatMap(fill => fill.visible && fill.kind === 'solid' && fill.color
-            ? [[en ? 'Fill' : '填充', fill.color]] : []),
+            ? [[uiMode === 'sketch' ? (en ? 'Color' : '颜色') : (en ? 'Fill' : '填充'), fill.color]] : []),
           ...Object.entries(layer.bindings || {}).flatMap(([path, variableId]) => {
             const web = document.designSystem?.variables[variableId]?.codeSyntax?.WEB
             return web ? [[en ? `${path} web code` : `${path} Web 代码名`, web]] : []
