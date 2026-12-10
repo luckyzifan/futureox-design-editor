@@ -78,6 +78,12 @@ def _tool(variable, name, fallback=None):
 
 
 def _atomic_write(path, data):
+    if path.is_file():
+        try:
+            if path.read_bytes() == data:
+                return False
+        except OSError:
+            pass
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + '.', delete=False) as stream:
         temporary = Path(stream.name)
@@ -86,6 +92,7 @@ def _atomic_write(path, data):
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+    return True
 
 
 def reject_unisolated_experiment(args):

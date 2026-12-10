@@ -18,8 +18,10 @@ export type RenderPolicy = Readonly<{ cpuOnly: boolean; hdrCompositing: boolean;
   displayDither?: boolean }>
 /** Explicit host admission budget, not preallocation or an adapter-memory
  * query. Never derive it from documents or individual render requests. */
+export const MIN_GPU_WORKING_BUDGET_MIB = 256
+export const MAX_GPU_WORKING_BUDGET_MIB = 16384
 export function validGpuWorkingBudgetMiB(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 256 && value <= 4096
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= MIN_GPU_WORKING_BUDGET_MIB && value <= MAX_GPU_WORKING_BUDGET_MIB
 }
 export type RenderBackend = 'auto' | 'webgpu' | 'webgl2' | 'cpu'
 export type DisplayRenderRequest = {
@@ -101,7 +103,7 @@ export function prefersNativeBackend(preference: unknown): preference is NativeB
 export function createRenderPolicy(cpuOnly: boolean, hdrCompositing = false, imageMips = false, imageAtlas = false,
   desktopFullMath = false, desktopDisplay = false, gpuWorkingBudgetMiB?: number, displayDither = false): RenderPolicy {
   if (gpuWorkingBudgetMiB !== undefined && !validGpuWorkingBudgetMiB(gpuWorkingBudgetMiB))
-    throw Error('Invalid GPU working budget; expected an integer from 256 to 4096 MiB')
+    throw Error(`Invalid GPU working budget; expected an integer from ${MIN_GPU_WORKING_BUDGET_MIB} to ${MAX_GPU_WORKING_BUDGET_MIB} MiB`)
   return Object.freeze({ cpuOnly, hdrCompositing, imageMips, imageAtlas, desktopFullMath, desktopDisplay,
     ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),
     ...(displayDither ? { displayDither: true } : {}) })

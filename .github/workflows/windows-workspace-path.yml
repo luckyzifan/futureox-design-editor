@@ -66,6 +66,13 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           bun --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Cache Bun package downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('frontend/design-client/bun.lock', 'frontend/design-desktop/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - name: Install the repository Rust toolchain and WASM support
         shell: pwsh
         run: |
@@ -77,6 +84,10 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo install wasm-bindgen-cli --version 0.2.130 --locked
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Cache Rust workspace artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: design-studio
       - name: Create and reopen the same database through both path spellings
         shell: pwsh
         working-directory: ${{ runner.temp }}

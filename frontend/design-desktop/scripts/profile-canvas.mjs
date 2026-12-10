@@ -25,6 +25,16 @@ const zooms=(process.env.DESIGN_PROFILE_ZOOMS||'50,100,47.3').split(',').map(Num
 assert(zooms.length&&zooms.every(n=>Number.isFinite(n)&&n>0&&n<=6400),'Invalid profile zooms')
 const scratch=await createTestScratch()
 let app,page,child;const events=[],rows=[];let phase='startup'
+const logQueues=new Map()
+function enqueueLog(filename,chunk){
+ const target=path.join(output,filename)
+ const prev=logQueues.get(target)??Promise.resolve()
+ const next=prev.then(()=>appendFile(target,chunk)).catch(()=>{})
+ logQueues.set(target,next)
+}
+async function flushLogs(){
+ await Promise.allSettled([...logQueues.values()])
+}
 try{
  const host=path.join(scratch.root,'host');await mkdir(path.join(host,'dist'),{recursive:true})
  await cp(path.join(desktop,'src'),path.join(host,'src'),{recursive:true})
@@ -59,8 +69,8 @@ try{
   args:[host,'--desktop-gui-test'],chromiumSandbox:true,timeout:60000,
   env:scratch.environment(Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^(ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/.test(k))))})
  child=app.process()
- for(const [name,stream] of [['stdout',child.stdout],['stderr',child.stderr]])stream?.on('data',data=>void appendFile(path.join(output,`host-${name}.log`),data))
- child.on('exit',(code,signal)=>{events.push({phase,at:Date.now(),event:'host-exit',code,signal});void appendFile(path.join(output,'host-exit.jsonl'),JSON.stringify({at:Date.now(),code,signal})+'\n')})
+ for(const [name,stream] of [['stdout',child.stdout],['stderr',child.stderr]])stream?.on('data',data=>enqueueLog(`host-${name}.log`,data))
+ child.on('exit',(code,signal)=>{events.push({phase,at:Date.now(),event:'host-exit',code,signal});enqueueLog('host-exit.jsonl',JSON.stringify({at:Date.now(),code,signal})+'\n')})
  page=await app.firstWindow();page.on('crash',()=>events.push({phase,at:Date.now(),event:'renderer-crash'}));page.on('close',()=>events.push({phase,at:Date.now(),event:'page-close'}));await page.waitForURL(/^design-app:/)
  page.on('console',m=>{if(m.text().startsWith('DESIGN_')||['warning','error'].includes(m.type()))events.push({phase,at:Date.now(),type:m.type(),text:m.text()})})
  page.on('pageerror',e=>events.push({phase,error:String(e)}))
@@ -122,7 +132,10 @@ try{
  }
  if(process.env.DESIGN_PROFILE_FIT!=='0'){
  phase='fit-selection'
- const group=Object.values(document.nodes).find(n=>n.name==='组合 51');assert(group)
+ const preferredTarget=process.env.DESIGN_PROFILE_TARGET_NODE||'组合 51'
+ const nodes=Object.values(document.nodes||{})
+ const group=nodes.find(n=>n.name===preferredTarget)||nodes.find(n=>n.kind==='group'||n.kind==='frame')||nodes[0]
+ assert(group,`Missing profile target node (${preferredTarget})`)
  await page.getByLabel('搜索图层',{exact:true}).fill(group.name);await page.getByTestId(`layer-${group.id}`).click();await page.getByLabel('搜索图层',{exact:true}).fill('')
  await page.getByTestId('canvas').focus();const fitStart=performance.now();await page.keyboard.press('Shift+2')
  try{await settle();rows.push({phase,ms:performance.now()-fitStart,tiles:await tiles.evaluate(e=>({...e.dataset}))})}catch(e){rows.push({phase,ms:performance.now()-fitStart,error:String(e),fallback:await surface.getAttribute('data-fallback-reason'),tiles:await tiles.evaluate(e=>({...e.dataset}))})}
@@ -137,6 +150,9 @@ try{
  await writeFile(path.join(output,'events.json'),JSON.stringify(events))
  await writeFile(path.join(output,'results.json'),JSON.stringify({rows,profilerErrors:profiles.errors},null,2))
  console.log(JSON.stringify({output,profiles:profiles.profiles.map(p=>p.target),rows:rows.map(({phase,ms,error,fallback,drawing})=>({phase,ms,error,fallback,sha256:drawing?.sha256}))}))
- await page.getByTestId('canvas').focus();await page.keyboard.press(process.platform==='darwin'?'Meta+s':'Control+s');await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:120000})
+ await page.getByTestId('canvas').focus();await page.keyboard.press(process.platform==='darwin'?'Meta+s':'Control+s');await expect(page.locator('.save-status')).toHaveText(/已保存到本机|已自动保存到工作副本/,{timeout:120000})
 }catch(error){await writeFile(path.join(output,'events.json'),JSON.stringify(events));throw error}
-finally{await closeTestElectron(scratch,app,child)}
+finally{
+ await closeTestElectron(scratch,app,child)
+ await flushLogs()
+}

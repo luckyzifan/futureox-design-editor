@@ -1,3 +1,5 @@
+import { validGpuWorkingBudgetMiB } from './render-policy'
+
 /** World-aligned geometric tiles. Raster owners additionally key their exact
  * computation camera, document revision and render contract; algebraically
  * translating an old float computation is not a proof of bitwise equivalence. */
@@ -28,20 +30,40 @@ export type RasterTile = {
 export const TILE_SIDE = 512
 export const MIN_DISPLAY_TILE_BYTES = 128 * 1024 * 1024
 export const MAX_DISPLAY_TILE_BYTES = 512 * 1024 * 1024
+export const MAX_HOST_DISPLAY_TILE_BYTES = 2048 * 1024 * 1024
 
-/** Display residency is distinct from the renderer's 256 MiB working pool.
+export function maxDisplayTileBytes(gpuWorkingBudgetMiB?: number): number {
+  if (gpuWorkingBudgetMiB === undefined) return MAX_DISPLAY_TILE_BYTES
+  if (!validGpuWorkingBudgetMiB(gpuWorkingBudgetMiB)) {
+    throw new Error('Invalid GPU working budget for display tile cache')
+  }
+  return Math.max(
+    MAX_DISPLAY_TILE_BYTES,
+    Math.min(MAX_HOST_DISPLAY_TILE_BYTES, Math.floor(gpuWorkingBudgetMiB * 1024 * 1024 * 0.5)),
+  )
+}
+
+/** Display residency is distinct from the renderer's working pool.
  * Reserve a complete old frame, a complete incoming frame and its payloads.
  * Include gutters and the extra row/column exposed by any sub-tile pan. The
- * viewport determines this allowance; zoom and document size cannot grow it.
+ * viewport and trusted host GPU working budget determine this allowance;
+ * zoom and document size cannot grow it.
  */
-export function displayTileBudget(width: number, height: number, dpr: number, hdr: boolean): number {
+export function displayTileBudget(
+  width: number,
+  height: number,
+  dpr: number,
+  hdr: boolean,
+  gpuWorkingBudgetMiB?: number,
+): number {
   if (![width, height, dpr].every(Number.isFinite) || width < 0 || height < 0 || dpr <= 0)
     throw new Error('Invalid display tile viewport')
   const columns = Math.ceil(width * dpr / TILE_SIDE) + 1
   const rows = Math.ceil(height * dpr / TILE_SIDE) + 1
   const resident = hdr ? 8 : 4, payload = hdr ? 20 : 4
   const bytes = columns * rows * (TILE_SIDE + 2) ** 2 * (2 * resident + payload)
-  if (columns * rows > 256 || bytes > MAX_DISPLAY_TILE_BYTES)
+  const ceiling = maxDisplayTileBytes(gpuWorkingBudgetMiB)
+  if (columns * rows > 256 || bytes > ceiling)
     throw new Error('Display viewport exceeds supported tile memory budget')
   return Math.max(MIN_DISPLAY_TILE_BYTES, Math.ceil(bytes / 1048576) * 1048576)
 }

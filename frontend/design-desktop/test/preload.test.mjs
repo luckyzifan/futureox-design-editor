@@ -371,7 +371,7 @@ test('malformed or duplicate GPU cold-start arguments reject before exposing a b
 test('GPU working budget is an optional immutable launch argument, separate from CPU policy', () => {
   assert.deepEqual(Object.keys(load().api.renderPolicy), ['cpuOnly', 'hdrDisplay'])
   assert.equal(Object.hasOwn(load().api.renderPolicy, 'gpuWorkingBudgetMiB'), false)
-  for (const value of [256, 1024, 4096]) {
+  for (const value of [256, 1024, 4096, 8192, 16384]) {
     const argv = [`--core-gpu-working-budget-mib=${value}`]
     const { api } = load(argv)
     assert.equal(api.renderPolicy.gpuWorkingBudgetMiB, value)
@@ -381,14 +381,14 @@ test('GPU working budget is an optional immutable launch argument, separate from
     assert.equal(api.renderPolicy.gpuWorkingBudgetMiB, value)
     assert.throws(() => { api.renderPolicy.gpuWorkingBudgetMiB = 512 }, TypeError)
   }
-  assert.equal(load(['--core-cpu-only', '--core-gpu-working-budget-mib=4096']).api.renderPolicy.cpuOnly, true)
+  assert.equal(load(['--core-cpu-only', '--core-gpu-working-budget-mib=16384']).api.renderPolicy.cpuOnly, true)
   assert.equal(Object.hasOwn(load(['?gpuWorkingBudgetMiB=4096']).api.renderPolicy, 'gpuWorkingBudgetMiB'), false)
 })
 
 test('malformed or duplicate host GPU budget arguments reject before exposing a bridge', () => {
-  for (const value of ['', 'auto', '256 ', '256\n', '4096\r\n', '0256', '+256', '-256', '256.0', '1e3', '0x100', '255', '4097', 'Infinity'])
-    assert.throws(() => load([`--core-gpu-working-budget-mib=${value}`]), /core-gpu-working-budget-mib.*256.*4096/)
-  assert.throws(() => load(['--core-gpu-working-budget-mib']), /core-gpu-working-budget-mib.*256.*4096/)
+  for (const value of ['', 'auto', '256 ', '256\n', '4096\r\n', '0256', '+256', '-256', '256.0', '1e3', '0x100', '255', '16385', 'Infinity'])
+    assert.throws(() => load([`--core-gpu-working-budget-mib=${value}`]), /core-gpu-working-budget-mib.*256.*16384/)
+  assert.throws(() => load(['--core-gpu-working-budget-mib']), /core-gpu-working-budget-mib.*256.*16384/)
   assert.throws(() => load(['--core-gpu-working-budget-mib=256', '--core-gpu-working-budget-mib=4096']), /must occur once/)
 })
 

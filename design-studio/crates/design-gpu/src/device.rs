@@ -25,7 +25,9 @@ pub(crate) const MAX_SCENE_NODES: usize = 20_000;
 pub(crate) const MAX_SCENE_CURVE_WORDS: usize = 2_000_000;
 pub(crate) const SCENE_WORK_BUDGET_ERROR: &str = "GPU scene work budget exceeded";
 const DEFAULT_MAX_SURFACES: u64 = 256 * 1024 * 1024;
-const MAX_NATIVE_SURFACES_CEILING: u64 = 512 * 1024 * 1024;
+const MIN_GPU_WORKING_BUDGET_MIB: u64 = 256;
+const MAX_GPU_WORKING_BUDGET_MIB: u64 = 16_384;
+const MAX_NATIVE_SURFACES_CEILING: u64 = MAX_GPU_WORKING_BUDGET_MIB * 1024 * 1024;
 const MAX_PIPELINE_JOURNAL_BYTES: usize = 64 * 1024;
 const MAX_INSTANCES: usize = 20_000 * 20;
 // Bound native command-buffer work independently of uniform memory. Mobile
@@ -563,30 +565,33 @@ fn best_adapter_for(
 
 /// Match the renderer WebGPU device limit policy (`webgpu.ts`) so documents
 /// admitted by Chromium's WebGPU canvas are never rejected by lower default
-/// limits on the native sidecar, while never exceeding hardware capabilities.
+/// limits on the native sidecar, while utilizing real hardware capabilities
+/// up to finite safe ceilings without exceeding adapter limits.
 fn native_required_limits(adapter_limits: &wgpu::Limits) -> wgpu::Limits {
     let mut required = wgpu::Limits::default();
     if adapter_limits.max_texture_dimension_2d > required.max_texture_dimension_2d {
-        required.max_texture_dimension_2d = adapter_limits.max_texture_dimension_2d.min(16_384);
+        required.max_texture_dimension_2d = adapter_limits.max_texture_dimension_2d.min(32_768);
     }
     if adapter_limits.max_buffer_size > required.max_buffer_size {
-        required.max_buffer_size = adapter_limits.max_buffer_size.min(512 * 1024 * 1024);
+        required.max_buffer_size = adapter_limits.max_buffer_size.min(4 * 1024 * 1024 * 1024);
     }
     if adapter_limits.max_storage_buffer_binding_size > required.max_storage_buffer_binding_size {
         required.max_storage_buffer_binding_size =
-            adapter_limits.max_storage_buffer_binding_size.min(256 * 1024 * 1024);
+            adapter_limits.max_storage_buffer_binding_size.min(2 * 1024 * 1024 * 1024);
     }
     if adapter_limits.max_color_attachment_bytes_per_sample
         > required.max_color_attachment_bytes_per_sample
     {
         required.max_color_attachment_bytes_per_sample =
-            adapter_limits.max_color_attachment_bytes_per_sample.min(64);
+            adapter_limits.max_color_attachment_bytes_per_sample.min(128);
     }
     required
 }
 
 /// Host-owned native surface budget derived from `CORE_GPU_WORKING_BUDGET_MIB`.
-/// Defaults to 256 MiB and never widens past the 512 MiB native surface ceiling.
+/// Defaults to 256 MiB when unset/auto, accepts 256..=16384 MiB strictly
+/// (failing closed on malformed or out-of-range values), and honors the host's
+/// configured budget without silently truncating to 512 MiB.
 fn native_surface_budget_bytes(raw: Option<&str>) -> Result<u64, String> {
     match raw {
         None | Some("auto") => Ok(DEFAULT_MAX_SURFACES),
@@ -595,19 +600,19 @@ fn native_surface_budget_bytes(raw: Option<&str>) -> Result<u64, String> {
                 || value.starts_with('0')
                 || !value.bytes().all(|b| b.is_ascii_digit())
             {
-                return Err(
-                    "CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from 256 to 4096"
-                        .into(),
-                );
+                return Err(format!(
+                    "CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from {MIN_GPU_WORKING_BUDGET_MIB} to {MAX_GPU_WORKING_BUDGET_MIB}"
+                ));
             }
             let mib: u64 = value.parse().map_err(|_| {
-                "CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from 256 to 4096"
+                format!(
+                    "CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from {MIN_GPU_WORKING_BUDGET_MIB} to {MAX_GPU_WORKING_BUDGET_MIB}"
+                )
             })?;
-            if !(256..=4096).contains(&mib) {
-                return Err(
-                    "CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from 256 to 4096"
-                        .into(),
-                );
+            if !(MIN_GPU_WORKING_BUDGET_MIB..=MAX_GPU_WORKING_BUDGET_MIB).contains(&mib) {
+                return Err(format!(
+                    "CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from {MIN_GPU_WORKING_BUDGET_MIB} to {MAX_GPU_WORKING_BUDGET_MIB}"
+                ));
             }
             Ok((mib * 1024 * 1024).min(MAX_NATIVE_SURFACES_CEILING))
         }
@@ -1130,7 +1135,10 @@ impl NativeGpu {
             image_texture_bytes: std::cell::Cell::new(0),
             image_generation: std::cell::Cell::new(0),
             image_domain: None,
-            ledger: GpuMemoryLedger::default(),
+            ledger: GpuMemoryLedger::new(
+                surface_budget_bytes
+                    .max(futureox_design_kernel::memory::DEFAULT_GPU_MEMORY_LIMIT_BYTES),
+            ),
             last_passes: std::cell::Cell::new(0),
             instanced_area_batch: std::cell::Cell::new(true),
             pooled_frame_buffers: std::cell::RefCell::new(None),
@@ -3456,10 +3464,21 @@ mod tests {
         high.max_storage_buffer_binding_size = 1024 * 1024 * 1024;
         high.max_color_attachment_bytes_per_sample = 128;
         let requested = native_required_limits(&high);
-        assert_eq!(requested.max_texture_dimension_2d, 16_384);
-        assert_eq!(requested.max_buffer_size, 512 * 1024 * 1024);
-        assert_eq!(requested.max_storage_buffer_binding_size, 256 * 1024 * 1024);
-        assert_eq!(requested.max_color_attachment_bytes_per_sample, 64);
+        assert_eq!(requested.max_texture_dimension_2d, 32_768);
+        assert_eq!(requested.max_buffer_size, 2 * 1024 * 1024 * 1024);
+        assert_eq!(requested.max_storage_buffer_binding_size, 1024 * 1024 * 1024);
+        assert_eq!(requested.max_color_attachment_bytes_per_sample, 128);
+
+        let mut extreme = wgpu::Limits::default();
+        extreme.max_texture_dimension_2d = 65_536;
+        extreme.max_buffer_size = 16 * 1024 * 1024 * 1024;
+        extreme.max_storage_buffer_binding_size = 8 * 1024 * 1024 * 1024;
+        extreme.max_color_attachment_bytes_per_sample = 256;
+        let bounded = native_required_limits(&extreme);
+        assert_eq!(bounded.max_texture_dimension_2d, 32_768);
+        assert_eq!(bounded.max_buffer_size, 4 * 1024 * 1024 * 1024);
+        assert_eq!(bounded.max_storage_buffer_binding_size, 2 * 1024 * 1024 * 1024);
+        assert_eq!(bounded.max_color_attachment_bytes_per_sample, 128);
 
         let base = wgpu::Limits::default();
         assert_eq!(native_required_limits(&base).max_texture_dimension_2d, base.max_texture_dimension_2d);
@@ -3468,8 +3487,11 @@ mod tests {
         assert_eq!(native_surface_budget_bytes(Some("auto")), Ok(256 * 1024 * 1024));
         assert_eq!(native_surface_budget_bytes(Some("384")), Ok(384 * 1024 * 1024));
         assert_eq!(native_surface_budget_bytes(Some("512")), Ok(512 * 1024 * 1024));
-        assert_eq!(native_surface_budget_bytes(Some("2048")), Ok(512 * 1024 * 1024));
+        assert_eq!(native_surface_budget_bytes(Some("2048")), Ok(2048 * 1024 * 1024));
+        assert_eq!(native_surface_budget_bytes(Some("8192")), Ok(8192 * 1024 * 1024));
+        assert_eq!(native_surface_budget_bytes(Some("16384")), Ok(16_384 * 1024 * 1024));
         assert!(native_surface_budget_bytes(Some("128")).is_err());
+        assert!(native_surface_budget_bytes(Some("16385")).is_err());
         assert!(native_surface_budget_bytes(Some("0512")).is_err());
     }
 

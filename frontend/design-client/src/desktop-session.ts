@@ -124,6 +124,8 @@ export class DesktopSession {
     }
     if (this.tabRequest?.id === id) this.cancelTabRequest()
     this.forgetWorkspaceSnapshot(id)
+    this.workspaceHeads.delete(id)
+    if (this.workspaceDeltaBase?.document.id === id) this.workspaceDeltaBase = undefined
     this.workspacePreviews.delete(id)
     this.presentedWorkspaceRevisions.delete(id)
     this.editor.forgetSketchSmartLayoutPause?.(id)
@@ -1200,15 +1202,21 @@ export class DesktopSession {
     this.resetResidentCodec()
     this.wakePostAdoptDeferral?.()
     this.workspaceCopyPending = undefined
+    this.workspacePending = undefined
+    this.workspaceDeltaPending = undefined
     this.cancelTabRequest()
     this.workspaceCache.clear()
     this.workspaceCacheBytes = 0
+    this.workspaceHeads.clear()
     this.workspacePreviews.clear()
     this.presentedWorkspaceRevisions.clear()
     this.visitPreview = undefined
     this.workspaceDeltaBase = undefined
+    this.residentEncoder = undefined
     for (const controller of this.documentPreparations) controller.abort()
     this.documentPreparations.clear()
+    this.recoveryHandles.clear()
+    this.tabListeners.clear()
     cancelPendingOperations(this.editor)
     this.recoverySave.cancel()
     this.unsubscribe()

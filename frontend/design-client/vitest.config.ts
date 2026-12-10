@@ -8,6 +8,7 @@ export default defineConfig({
     // benchmarks; the runner still rejects hangs/nonzero exits and all-skips.
     testTimeout: 30_000,
     hookTimeout: 30_000,
+    fsModuleCache: true,
     setupFiles: ['./src/test-setup.ts'],
     include: ['src/**/*.test.{ts,tsx}'],
     exclude: ['src/kernel/render-policy.test.ts', '**/node_modules/**', '**/dist/**'],

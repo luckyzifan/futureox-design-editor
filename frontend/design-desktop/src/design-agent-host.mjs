@@ -46,6 +46,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
   let starting = null
   let tail = Promise.resolve()
   let generation = 0
+  let lastCorruptConfigRaw = null
   const activeStreams = new Map()
   const root = () => `http://127.0.0.1:${port}`
   const store = () => typeof storePath === 'function' ? storePath() : storePath
@@ -460,12 +461,39 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
     async setConfig(value) {
       return enqueue(async () => {
         try {
-          const view = await request('POST', '/v1/config', value)
           const cfile = cfgFile()
+          let prev = {}
           if (cfile) {
-            const prevRaw = await readFile(cfile, 'utf8').catch(() => '')
-            let prev = {}
-            try { prev = prevRaw ? JSON.parse(prevRaw) : {} } catch {}
+            const prevRaw = await readFile(cfile, 'utf8').catch(err => (err?.code === 'ENOENT' ? '' : Promise.reject(err)))
+            if (prevRaw.trim()) {
+              let parsed
+              try {
+                parsed = JSON.parse(prevRaw)
+              } catch {
+                if (lastCorruptConfigRaw !== prevRaw) {
+                  lastCorruptConfigRaw = prevRaw
+                  try { await writeFileAtomic(`${cfile}.corrupt-${Date.now()}.bak`, prevRaw, { mode: 0o600 }) } catch {}
+                }
+                throw Object.assign(
+                  new Error('本机设计助手配置文件已损坏，已保留原文件与备份，未继续覆写。'),
+                  { code: 'AGENT_CONFIG_CORRUPT' },
+                )
+              }
+              if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                if (lastCorruptConfigRaw !== prevRaw) {
+                  lastCorruptConfigRaw = prevRaw
+                  try { await writeFileAtomic(`${cfile}.corrupt-${Date.now()}.bak`, prevRaw, { mode: 0o600 }) } catch {}
+                }
+                throw Object.assign(
+                  new Error('本机设计助手配置文件结构无效，已保留原文件与备份，未继续覆写。'),
+                  { code: 'AGENT_CONFIG_CORRUPT' },
+                )
+              }
+              prev = parsed
+            }
+          }
+          const view = await request('POST', '/v1/config', value)
+          if (cfile) {
             const merged = {
               ...prev,
               ...value,
@@ -479,6 +507,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
                     : {}),
               },
             }
+            lastCorruptConfigRaw = null
             await writeJsonAtomic(cfile, merged)
           }
           return { status: 'ok', config: view }

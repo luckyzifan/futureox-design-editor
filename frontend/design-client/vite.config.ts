@@ -40,7 +40,7 @@ export default defineConfig(async ({ command }) => {
     ],
     server: { port: 1430 },
     build: {
-      sourcemap: true,
+      sourcemap: process.env.FUTUREOX_VITE_SOURCEMAP === 'false' ? false : true,
       rolldownOptions: {
         input: ['index.html', 'prototype.html'].map(entry => fileURLToPath(new URL(entry, import.meta.url))),
         output: {

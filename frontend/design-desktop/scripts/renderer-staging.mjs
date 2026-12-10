@@ -55,6 +55,36 @@ export async function assertCompleteRendererOutput(rendererDir) {
   }
 }
 
+function defaultIsPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
+  }
+}
+
+/** Remove orphaned `.renderer-staging-<pid>-*` / `.renderer-previous-<pid>-*`
+ * directories left behind by a previously SIGKILLed build without touching any
+ * live concurrent build process. */
+export async function pruneStaleRendererStaging(outputDir, { isPidAlive = defaultIsPidAlive } = {}) {
+  const resolvedOutput = path.resolve(outputDir)
+  const entries = await readdir(resolvedOutput, { withFileTypes: true }).catch(() => [])
+  const removed = []
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    const match = /^\.renderer-(?:staging|previous)-([1-9][0-9]*)-[0-9a-f]+$/i.exec(entry.name)
+    if (!match) continue
+    const ownerPid = Number(match[1])
+    if (ownerPid === process.pid || isPidAlive(ownerPid)) continue
+    const stalePath = path.join(resolvedOutput, entry.name)
+    await rm(stalePath, { recursive: true, force: true }).catch(() => {})
+    removed.push(entry.name)
+  }
+  return removed
+}
+
 // Build into a sibling staging directory and atomically swap into outputDir/renderer
 // only after verifying index.html, prototype.html, branding, NotoSansSC.ttf, and
 // design_kernel_bg.wasm are all present as non-empty regular files. Prevents live
@@ -62,6 +92,7 @@ export async function assertCompleteRendererOutput(rendererDir) {
 export async function stageRendererBuild(outputDir, buildIntoStaging) {
   const resolvedOutput = path.resolve(outputDir)
   await mkdir(resolvedOutput, { recursive: true })
+  await pruneStaleRendererStaging(resolvedOutput)
   const token = `${process.pid}-${randomUUID().slice(0, 8)}`
   const stagingDir = path.join(resolvedOutput, `.renderer-staging-${token}`)
   const targetDir = path.join(resolvedOutput, 'renderer')

@@ -1,6 +1,13 @@
 'use strict'
 // Sandboxed preloads can require Electron, but must not expose it or ipcRenderer.
-const { contextBridge, ipcRenderer, webUtils } = require('electron')
+const { contextBridge, ipcRenderer, webFrame, webUtils } = require('electron')
+// Allow the trusted main process to trigger renderer Blink cache eviction on
+// window hide/minimize/suspend/close without exposing webFrame to page scripts.
+if (webFrame && typeof webFrame.clearCache === 'function') {
+  ipcRenderer.on?.('design-desktop:memory-trim', () => {
+    try { webFrame.clearCache() } catch {}
+  })
+}
 // Sandboxed preload cannot import local host modules. Accept only the host's
 // canonical numeric argument, with the same launch bounds as the pure parser.
 const gpuBudgetPrefix = '--core-gpu-working-budget-mib='
@@ -8,10 +15,10 @@ const gpuBudgetArguments = process.argv.filter(value => value === '--core-gpu-wo
 let gpuWorkingBudgetMiB
 if (gpuBudgetArguments.length) {
   const raw = gpuBudgetArguments[0].slice(gpuBudgetPrefix.length)
-  const invalid = () => new TypeError('--core-gpu-working-budget-mib must occur once with a decimal integer from 256 to 4096 MiB')
+  const invalid = () => new TypeError('--core-gpu-working-budget-mib must occur once with a decimal integer from 256 to 16384 MiB')
   if (gpuBudgetArguments.length !== 1 || !/^[1-9][0-9]*$/.test(raw)) throw invalid()
   gpuWorkingBudgetMiB = Number(raw)
-  if (!Number.isSafeInteger(gpuWorkingBudgetMiB) || String(gpuWorkingBudgetMiB) !== raw || gpuWorkingBudgetMiB < 256 || gpuWorkingBudgetMiB > 4096) throw invalid()
+  if (!Number.isSafeInteger(gpuWorkingBudgetMiB) || String(gpuWorkingBudgetMiB) !== raw || gpuWorkingBudgetMiB < 256 || gpuWorkingBudgetMiB > 16384) throw invalid()
 }
 // Same canonical numeric argument and launch bounds as the host's pure parser.
 const gpuColdStartPrefix = '--core-gpu-cold-start-fallback-ms='

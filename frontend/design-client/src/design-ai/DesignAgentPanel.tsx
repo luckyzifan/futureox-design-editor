@@ -229,6 +229,15 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const chosen = useRef<File | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
 
+  useEffect(() => () => {
+    abortRef.current?.abort()
+    abortRef.current = null
+    if (permResolverRef.current) {
+      permResolverRef.current('deny')
+      permResolverRef.current = null
+    }
+  }, [])
+
   const target = pinned && pinnedDocument.current === snapshot.doc.id ? pinned : snapshot.page
   const page = snapshot.doc.pages.find(item => item.id === target)
   const followingCurrent = target === snapshot.page
@@ -744,9 +753,14 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     }
 
     if (text.startsWith('/') && !options?.useLocalRules) {
-      const handled = await executeSlashCommand(text)
-      if (handled) {
-        setInput('')
+      try {
+        const handled = await executeSlashCommand(text)
+        if (handled) {
+          setInput('')
+          return
+        }
+      } catch (slashErr) {
+        setError(slashErr instanceof Error ? slashErr.message : String(slashErr))
         return
       }
     }
@@ -1591,7 +1605,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                 model={selectedModel || activeProvider?.model}
                 autoCompactTokens={autoCompactTokens}
                 canCompact={!busy && llmMessages.current.length > 4}
-                onCompact={() => void executeSlashCommand('/compact')}
+                onCompact={() => void executeSlashCommand('/compact').catch(err => setError(err instanceof Error ? err.message : String(err)))}
               />
               {busy ? (
                 <>

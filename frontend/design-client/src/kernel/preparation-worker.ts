@@ -13,7 +13,13 @@ let initialized: Promise<Uint8Array> | undefined
 let sharedWasmModule: WebAssembly.Module | undefined
 const engines = new Map<string, VectorEngine>()
 function resources() {
-  initialized ??= loadKernelResources(() => initializeKernelModule(sharedWasmModule))
+  if (!initialized) {
+    const attempt = loadKernelResources(() => initializeKernelModule(sharedWasmModule)).catch(error => {
+      if (initialized === attempt) initialized = undefined
+      throw error
+    })
+    initialized = attempt
+  }
   return initialized
 }
 async function engine(lane: string) {

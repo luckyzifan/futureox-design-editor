@@ -157,12 +157,10 @@ impl GpuMemoryUsage {
     }
 }
 
-/// Default policy limit. Figma derives its limit from an adapter capability
-/// query (WebGPU field `[backend+444]`, GL `[[this+32]+188]+96`); wgpu
-/// exposes no VRAM byte limit, so this is a fixed admission-policy constant
-/// the host may override. 512 MiB comfortably contains the compositor's own
-/// 256 MiB surface cap plus the uniform/instance arenas.
-pub const DEFAULT_GPU_MEMORY_LIMIT_BYTES: u64 = 512 * 1024 * 1024;
+/// Default policy limit. wgpu exposes no VRAM byte limit, so this is a bounded
+/// host admission default aligned with the renderer's 1024 MiB working budget
+/// that the trusted host may override via `GpuMemoryLedger::new(limit_bytes)`.
+pub const DEFAULT_GPU_MEMORY_LIMIT_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Four-bucket GPU memory ledger. `Clone` shares the state, so a native host
 /// can install one ledger into both the wgpu device side (which feeds it)

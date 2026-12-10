@@ -5,7 +5,7 @@ import { chromium } from '@playwright/test'
 import { createServer } from 'vite'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -18,33 +18,34 @@ await mkdir(output, { recursive: true })
 if ((await readdir(output)).length) throw Error('Refusing nonempty evidence output')
 const snapshotRoot = await mkdtemp(path.join(tmpdir(), 'forma-io-import-source-'))
 const snapshot = path.join(snapshotRoot, 'frontend/design-client')
-await mkdir(snapshot, { recursive: true })
-await cp(path.join(core, 'design-studio/crates/design-kernel/shaders'), path.join(snapshotRoot, 'design-studio/crates/design-kernel/shaders'), { recursive: true })
-await cp(path.join(client, 'src'), path.join(snapshot, 'src'), { recursive: true })
-for (const relative of ['kernel/design_kernel_bg.wasm', 'fonts/NotoSansSC.ttf']) {
-  await mkdir(path.dirname(path.join(snapshot, 'public', relative)), { recursive: true })
-  await cp(path.join(client, 'public', relative), path.join(snapshot, 'public', relative))
-}
-await symlink(path.join(client, 'node_modules'), path.join(snapshot, 'node_modules'), 'dir')
-const baseline = execFileSync('git', ['show', 'HEAD:frontend/design-client/src/import-svg.ts'], { cwd: core, encoding: 'utf8' })
-const baselineModule = new Bun.Transpiler({ loader: 'ts', target: 'browser' })
-  .transformSync(baseline.replaceAll("from './", "from '/src/"))
-const server = await createServer({ configFile: false, root: snapshot,
-  server: { host: '127.0.0.1', port: 0, strictPort: true, fs: { allow: [await realpath(snapshotRoot), await realpath(path.join(core, 'frontend/node_modules'))] } },
-  plugins: [{ name: 'isolated-io-page',
-    resolveId(id) { if (id === 'virtual:io-baseline') return '\0io-baseline.ts' },
-    load(id) { if (id === '\0io-baseline.ts') return baselineModule },
-    configureServer(instance) {
-      instance.middlewares.use('/__io-check', (_request, response) => {
-        response.setHeader('Content-Type', 'text/html')
-        response.end('<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"></head><body>CPU import audit</body></html>')
-      })
-    },
-  }],
-})
+let server: Awaited<ReturnType<typeof createServer>> | undefined
 let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined
 const errors: string[] = []
 try {
+  await mkdir(snapshot, { recursive: true })
+  await cp(path.join(core, 'design-studio/crates/design-kernel/shaders'), path.join(snapshotRoot, 'design-studio/crates/design-kernel/shaders'), { recursive: true })
+  await cp(path.join(client, 'src'), path.join(snapshot, 'src'), { recursive: true })
+  for (const relative of ['kernel/design_kernel_bg.wasm', 'fonts/NotoSansSC.ttf']) {
+    await mkdir(path.dirname(path.join(snapshot, 'public', relative)), { recursive: true })
+    await cp(path.join(client, 'public', relative), path.join(snapshot, 'public', relative))
+  }
+  await symlink(path.join(client, 'node_modules'), path.join(snapshot, 'node_modules'), 'dir')
+  const baseline = execFileSync('git', ['show', 'HEAD:frontend/design-client/src/import-svg.ts'], { cwd: core, encoding: 'utf8' })
+  const baselineModule = new Bun.Transpiler({ loader: 'ts', target: 'browser' })
+    .transformSync(baseline.replaceAll("from './", "from '/src/"))
+  server = await createServer({ configFile: false, root: snapshot,
+    server: { host: '127.0.0.1', port: 0, strictPort: true, fs: { allow: [await realpath(snapshotRoot), await realpath(path.join(core, 'frontend/node_modules'))] } },
+    plugins: [{ name: 'isolated-io-page',
+      resolveId(id) { if (id === 'virtual:io-baseline') return '\0io-baseline.ts' },
+      load(id) { if (id === '\0io-baseline.ts') return baselineModule },
+      configureServer(instance) {
+        instance.middlewares.use('/__io-check', (_request, response) => {
+          response.setHeader('Content-Type', 'text/html')
+          response.end('<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"></head><body>CPU import audit</body></html>')
+        })
+      },
+    }],
+  })
   await server.listen()
   const base = server.resolvedUrls!.local[0]
   browser = await chromium.launch({ headless: true, chromiumSandbox: true,
@@ -296,4 +297,8 @@ try {
 } catch (error) {
   await writeFile(path.join(output, 'failure.json'), JSON.stringify({ status: 'harness-failed', error: String(error), snapshot }, null, 2))
   throw error
-} finally { await browser?.close(); await server.close() }
+} finally {
+  await browser?.close().catch(() => {})
+  await server?.close().catch(() => {})
+  await rm(snapshotRoot, { recursive: true, force: true }).catch(() => {})
+}

@@ -492,23 +492,23 @@ function recordDamage(damage: TileDamage) {
 // nativeSerializer for small payloads and serialize large documents/patches
 // directly with the exact same JSON.stringify codec.
 const NATIVE_SERIALIZER_MAX_NODES = 2048
-async function serializeDocumentForWorker(
+function serializeDocumentForWorker(
   document: DesignDocument,
   serializer?: (value: unknown) => Promise<string>,
-): Promise<string> {
+): string | Promise<string> {
   const prepared = currentPreparedDocumentJson(document)
   if (prepared !== undefined) return prepared
   if (serializer && Object.keys(document.nodes).length < NATIVE_SERIALIZER_MAX_NODES) {
-    return await serializer(document)
+    return serializer(document)
   }
   return JSON.stringify(document)
 }
-async function serializePatchForWorker(
+function serializePatchForWorker(
   patch: ReturnType<typeof documentPatch>,
   serializer?: (value: unknown) => Promise<string>,
-): Promise<string> {
+): string | Promise<string> {
   if (serializer && Object.keys(patch.nodes).length < NATIVE_SERIALIZER_MAX_NODES) {
-    return await serializer(patch)
+    return serializer(patch)
   }
   return JSON.stringify(patch)
 }
@@ -578,8 +578,14 @@ export class KernelClient {
   presentationInputOwner?:string
   private presentationAttached = false
   attachPresentation(canvas: OffscreenCanvas, atomic=false) {
+    if (this.disposed) return
+    const blocked = this.ensureWorker()
+    if (blocked || !this.worker) {
+      this.onPresentation?.({ error: blocked?.message || 'GPU 显示线程不可用' })
+      return
+    }
     this.presentationAttached = true
-    this.worker!.postMessage({ command: 'display-attach', canvas, atomic, executionPolicy: renderExecutionPolicy, documentMemoryBytes: documentCapacity().memoryBytes }, [canvas])
+    this.worker.postMessage({ command: 'display-attach', canvas, atomic, executionPolicy: renderExecutionPolicy, documentMemoryBytes: documentCapacity().memoryBytes }, [canvas])
   }
   acceptPresentation(token:number|undefined,accepted=true){if(Number.isSafeInteger(token)&&token!>0)this.worker?.postMessage({command:'display-accept',token,accepted})}
   presentationDiagnosticsEnabled() { return this.terminalDiagnostics.detail }
@@ -618,10 +624,19 @@ export class KernelClient {
   settleResidentInteraction(slot:number,sequence:number){this.worker?.postMessage({command:'interaction-settle',slot,sequence,owner:this.presentationInputOwner})}
   stopResidentInteraction(slot:number) {this.worker?.postMessage({command:'interaction-pose-stop',slot})}
   async importPresentation(tile: {bitmap?:ImageBitmap;bytes:Uint8Array;width:number;height:number}):Promise<number> {
-    const bitmap=tile.bitmap || await createImageBitmap(new ImageData(new Uint8ClampedArray(tile.bytes),tile.width,tile.height))
-    const result=await this.request({command:'display-import',bitmap},undefined,[bitmap])
-    if(!result.gpuTile)throw Error('Missing imported display texture')
-    tile.bitmap=undefined;return result.gpuTile
+    const created = !tile.bitmap
+    const bitmap = tile.bitmap || await createImageBitmap(new ImageData(new Uint8ClampedArray(tile.bytes), tile.width, tile.height))
+    try {
+      const result = await this.request({ command: 'display-import', bitmap }, undefined, [bitmap])
+      if (!result.gpuTile) throw Error('Missing imported display texture')
+      tile.bitmap = undefined
+      return result.gpuTile
+    } catch (error) {
+      if (created) {
+        try { bitmap.close() } catch {}
+      }
+      throw error
+    }
   }
   private worker?: Worker
   private retiredWorkers = new RetiredWorkerQuiesce()
@@ -635,6 +650,14 @@ export class KernelClient {
   private next = 0
   private displaySequence = 0
   private disposed = false
+  private resetTimestamps: number[] = []
+  private consecutiveResets = 0
+  private nextRestartAt = 0
+  private terminalError?: Error
+  private readonly maxConsecutiveResets: number
+  private readonly resetWindowMs: number
+  private readonly resetBackoffBaseMs: number
+  private readonly resetBackoffMaxMs: number
   /** Patch-damage sink. Assigned by the surface that owns this client; fires
    * before any tile message of the same request so residents can be evicted
    * before replacements arrive. */
@@ -670,13 +693,43 @@ export class KernelClient {
     }
   >()
   private readonly hostFonts = wasmHostFontSource()
-  constructor() {
+  constructor(options?: {
+    maxConsecutiveResets?: number
+    resetWindowMs?: number
+    resetBackoffBaseMs?: number
+    resetBackoffMaxMs?: number
+  }) {
+    this.maxConsecutiveResets = Math.max(1, Math.trunc(options?.maxConsecutiveResets ?? 5))
+    this.resetWindowMs = Math.max(100, Math.trunc(options?.resetWindowMs ?? 10_000))
+    this.resetBackoffBaseMs = Math.max(0, Math.trunc(options?.resetBackoffBaseMs ?? 150))
+    this.resetBackoffMaxMs = Math.max(this.resetBackoffBaseMs, Math.trunc(options?.resetBackoffMaxMs ?? 2_000))
     activeClients.add(this)
     this.startWorker()
 
   }
+  get fatalError(): Error | undefined {
+    return this.terminalError
+  }
+  private ensureWorker(): Error | undefined {
+    if (this.disposed) return new Error('渲染器已关闭')
+    if (this.terminalError) return this.terminalError
+    if (this.worker) return undefined
+    const remainingMs = this.nextRestartAt - Date.now()
+    if (remainingMs > 0) {
+      return Object.assign(new Error('渲染线程恢复冷却中，请稍后重试'), {
+        code: 'KERNEL_RESTART_BACKOFF',
+        retryAfterMs: remainingMs,
+      })
+    }
+    this.startWorker()
+    if (!this.worker) {
+      return this.terminalError ?? new Error('渲染线程未就绪')
+    }
+    return undefined
+  }
   private startWorker() {
-    if (this.worker || this.disposed) return
+    if (this.worker || this.disposed || this.terminalError) return
+    if (this.nextRestartAt > Date.now()) return
     const worker = new Worker(new URL('./render-worker.ts', import.meta.url), { type: 'module' })
     this.worker = worker
     const precompiledWasm = compiledKernelModule()
@@ -699,6 +752,7 @@ export class KernelClient {
       preparation.postMessage({ port: channel.port1, memoryBytes: documentCapacity().memoryBytes, ...(wasmModule ? { wasmModule } : {}) }, [channel.port1])
       worker.postMessage({ command: 'prepare-port', port: channel.port2, documentMemoryBytes: documentCapacity().memoryBytes }, [channel.port2])
       preparation.onerror = event => { if (this.preparationWorker === preparation) this.reset(new Error(event.message || 'CPU 准备线程失败'), 3) }
+      preparation.onmessageerror = () => { if (this.preparationWorker === preparation) this.reset(new Error('CPU 准备线程消息反序列化失败'), 3) }
     }
     worker.onmessage = (e) => {
       if(e.data.renderDiagnostics) {
@@ -858,6 +912,9 @@ export class KernelClient {
         if (budget) recordRenderDiagnostic({ kind: 'error', errorCode: 'budget', ...budget })
         p.reject(error)
       } else {
+        this.consecutiveResets = 0
+        this.resetTimestamps.length = 0
+        this.nextRestartAt = 0
         if (e.data.gpuMemory === undefined && typeof e.data.compileMs === 'number')
           recordRenderProfile(p.channel === 'interaction' ? '交互准备' : '渲染请求', e.data, performance.now() - p.started)
         // Control-command replies (gpuMemory) carry no render accounting;
@@ -883,14 +940,34 @@ export class KernelClient {
     worker.onerror = (e) => {
       if (this.worker === worker) this.reset(new Error(e.message || '渲染线程失败'), 2)
     }
+    worker.onmessageerror = () => {
+      if (this.worker === worker) this.reset(new Error('渲染线程消息反序列化失败'), 2)
+    }
   }
   private reset(error: Error, resetCode = 0) {
     this.frameMeasurements.reset();this.gridMeasurements.close()
     this.terminalDiagnostics.record('error',{reasonCode:this.disposed?3:2,renderResetCode:this.disposed?5:resetCode,...renderFailureFields(error)})
     this.navigationJournal.stop(/device lost|GPU device|设备已丢失/i.test(error.message) ? 5 : 4)
+    if (!this.disposed && !this.terminalError) {
+      const now = Date.now()
+      this.resetTimestamps = this.resetTimestamps.filter(ts => now - ts <= this.resetWindowMs)
+      this.resetTimestamps.push(now)
+      this.consecutiveResets++
+      if (this.consecutiveResets >= this.maxConsecutiveResets && this.resetTimestamps.length >= this.maxConsecutiveResets) {
+        this.terminalError = Object.assign(
+          new Error('渲染线程连续异常重置，已停止自动重启，请重新加载页面'),
+          { code: 'KERNEL_RESET_LOOP' },
+        )
+        this.nextRestartAt = Number.POSITIVE_INFINITY
+      } else if (this.consecutiveResets >= 2 && this.resetBackoffBaseMs > 0) {
+        const delayMs = Math.min(this.resetBackoffMaxMs, this.resetBackoffBaseMs * (2 ** (this.consecutiveResets - 2)))
+        this.nextRestartAt = now + delayMs
+      }
+    }
+    const effectiveError = this.terminalError ?? error
     if(this.presentationAttached&&!this.disposed){
       this.presentationAttached=false
-      this.onPresentation?.({error:`GPU 显示线程已重置: ${error.message}`})
+      this.onPresentation?.({error:`GPU 显示线程已重置: ${effectiveError.message}`})
     }
     const retiringWorker = this.worker
     this.worker = undefined
@@ -917,7 +994,7 @@ export class KernelClient {
     this.documentSnapshot = undefined
     this.interactionSnapshot = undefined
     this.sourceSnapshotToken = undefined
-    this.fail(error)
+    this.fail(effectiveError)
   }
   private renewPreviewWatchdogs() {
     // One worker serializes viewport requests and can yield to interaction.
@@ -1111,8 +1188,10 @@ export class KernelClient {
               Object.keys(document.nodes).length > 0 &&
               Object.keys(snapshot.nodes).every(id => Object.hasOwn(transition.patch.nodes, id)) &&
               Object.keys(document.nodes).every(id => !!transition.patch.nodes[id])
-            if (completeNativeWorkset) serialized = await serializeDocumentForWorker(document, nativeSerializer)
-            else {
+            if (completeNativeWorkset) {
+              const maybeDoc = serializeDocumentForWorker(document, nativeSerializer)
+              serialized = typeof maybeDoc === 'string' ? maybeDoc : await maybeDoc
+            } else {
               const bitmap = !interaction && options.renderIntent==='canvas' && options.tileViewport?.length===0 &&
                 !png && !readback && bitmapRotationPatch(snapshot, transition.patch)
               bitmapRotation = !!bitmap
@@ -1141,13 +1220,19 @@ export class KernelClient {
                     (!n.vectorGeometry.stroke || n.vectorGeometry.stroke.length <= 256))))
               const inline = !compact && !interaction && !!nativeSerializer && smallInlineNodes &&
                 (inlineHistory || inlineRelease) ? JSON.stringify(transition.patch) : undefined
-              patch = bitmap ? JSON.stringify(bitmap)
-                : compact ? JSON.stringify(compact)
-                : inline && boundedPatchWire(inline) ? inline
-                : await serializePatchForWorker(transition.patch, nativeSerializer)
+              if (bitmap) patch = JSON.stringify(bitmap)
+              else if (compact) patch = JSON.stringify(compact)
+              else if (inline && boundedPatchWire(inline)) patch = inline
+              else {
+                const maybePatch = serializePatchForWorker(transition.patch, nativeSerializer)
+                patch = typeof maybePatch === 'string' ? maybePatch : await maybePatch
+              }
               if (beforeReceipt && transition.canAcknowledge && boundedPatchWire(patch)) patchBaseReceipt = beforeReceipt
             }
-          } else serialized = await serializeDocumentForWorker(document, nativeSerializer)
+          } else {
+            const maybeDoc = serializeDocumentForWorker(document, nativeSerializer)
+            serialized = typeof maybeDoc === 'string' ? maybeDoc : await maybeDoc
+          }
           if (serialized !== undefined && this.hostFonts)
             localFonts = await resolveHostFontPayload(serialized, this.hostFonts, document)
           if (this.disposed || this.worker !== worker) throw new Error('渲染器已关闭')
@@ -1347,6 +1432,13 @@ export class KernelClient {
     if (this.disposed) { rejectSubmission?.(); synchronize?.settled?.(); return Promise.reject(new Error('渲染器已关闭')) }
     if (signal?.aborted) { rejectSubmission?.(); synchronize?.settled?.(); return Promise.reject(new Error('PREVIEW_CANCELLED')) }
     if (synchronize && this.synchronizationInputs.size >= 128) { rejectSubmission?.(); synchronize.settled?.(); return Promise.reject(new Error('Document synchronization input budget exceeded')) }
+    const workerBlocked = this.ensureWorker()
+    if (workerBlocked || !this.worker) {
+      rejectSubmission?.()
+      synchronize?.settled?.()
+      return Promise.reject(workerBlocked ?? new Error('渲染线程未就绪'))
+    }
+    const activeWorker = this.worker
     const id = ++this.next
     if (synchronize) this.synchronizationInputs.set(id, synchronize)
     let cleanup: (() => void) | undefined
@@ -1386,10 +1478,20 @@ export class KernelClient {
         if (this.navigationJournal.recording && options?.view) this.navigationJournal.record(1, {
           requestId: id, channel: (payload as {channel?:string}).channel === 'interaction' ? 1 : 0,
           x: options.view?.x, y: options.view?.y, zoom: options.view?.zoom, width: options.width, height: options.height })
-        this.worker!.postMessage({ id, ...payload, executionPolicy: renderExecutionPolicy, documentMemoryBytes: documentCapacity().memoryBytes },transfer)
+        activeWorker.postMessage({ id, ...payload, executionPolicy: renderExecutionPolicy, documentMemoryBytes: documentCapacity().memoryBytes },transfer)
       } catch (error) {
         rejectSubmission?.()
-        this.reset(error instanceof Error ? error : new Error(String(error)))
+        const wrapped = error instanceof Error ? error : new Error(String(error))
+        if (this.worker === activeWorker) this.reset(wrapped)
+        else {
+          clearTimeout(timer)
+          this.pending.delete(id)
+          if (synchronize) {
+            this.synchronizationInputs.delete(id)
+            synchronize.settled?.()
+          }
+          reject(wrapped)
+        }
       }
     })
     return result.finally(() => cleanup?.())

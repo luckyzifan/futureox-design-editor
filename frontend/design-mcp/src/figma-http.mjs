@@ -365,6 +365,11 @@ export async function startLoopbackFigmaMcp({
     const chunks = []
     let bytes = 0
     let failed = false
+    request.on('error', () => {
+      failed = true
+      chunks.length = 0
+      if (!response.writableEnded && !response.destroyed) response.destroy()
+    })
     request.on('data', chunk => {
       if (failed) return
       bytes += chunk.length
@@ -377,52 +382,58 @@ export async function startLoopbackFigmaMcp({
       chunks.push(chunk)
     })
     request.on('end', async () => {
-      if (failed || response.writableEnded) return
-      let message
-      try { message = JSON.parse(UTF8_DECODER.decode(Buffer.concat(chunks))) }
-      catch {
-        response.writeHead(400, { 'content-type': 'application/json' })
-        response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON' } }))
-        return
-      }
-      if (!message || message.jsonrpc !== '2.0' || typeof message.method !== 'string'
-        || Object.hasOwn(message, 'id') && !isRequestId(message.id)) {
-        respond(response, 400, rpcError(-32600, 'Expected one JSON-RPC request or notification'))
-        return
-      }
-      if (existing) {
-        if (message.method === 'initialize') {
-          respond(response, 400, rpcError(-32600, 'Initialize without an MCP-Session-Id', message.id))
+      try {
+        if (failed || response.writableEnded) return
+        let message
+        try { message = JSON.parse(UTF8_DECODER.decode(Buffer.concat(chunks))) }
+        catch {
+          response.writeHead(400, { 'content-type': 'application/json' })
+          response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON' } }))
           return
         }
-        const result = await existing.dispatch(message)
-        respond(response, result.status, result.body, {}, { sse: ssePost })
-        return
-      }
-      if (message.method !== 'initialize' || !Object.hasOwn(message, 'id')) {
-        respond(response, 400, rpcError(-32600, 'MCP-Session-Id is required', message.id))
-        return
-      }
-      if (closing || sharedBackend.terminalSignal?.aborted) {
-        respond(response, 404, rpcError(-32000, 'The desktop authorization has ended'))
-        return
-      }
-      if (sessions.size >= MAX_SESSIONS) {
-        respond(response, 429, rpcError(-32000, 'HTTP session limit reached; end an unused session', message.id))
-        return
-      }
-      const clientId = randomUUID()
-      const session = new HttpMcpSession(sharedBackend, clientId)
-      sessions.set(clientId, session)
-      void session.server.done.then(() => retire(clientId, session))
-      const result = await session.dispatch(message)
-      const negotiated = result.body?.result?.protocolVersion
-      if (typeof negotiated === 'string' && sessions.has(clientId) && !response.destroyed) {
-        session.protocolVersion = negotiated
-        respond(response, result.status, result.body, { 'Mcp-Session-Id': clientId }, { sse: ssePost })
-      } else {
-        await retire(clientId, session)
-        respond(response, result.status, result.body)
+        if (!message || message.jsonrpc !== '2.0' || typeof message.method !== 'string'
+          || Object.hasOwn(message, 'id') && !isRequestId(message.id)) {
+          respond(response, 400, rpcError(-32600, 'Expected one JSON-RPC request or notification'))
+          return
+        }
+        if (existing) {
+          if (message.method === 'initialize') {
+            respond(response, 400, rpcError(-32600, 'Initialize without an MCP-Session-Id', message.id))
+            return
+          }
+          const result = await existing.dispatch(message)
+          respond(response, result.status, result.body, {}, { sse: ssePost })
+          return
+        }
+        if (message.method !== 'initialize' || !Object.hasOwn(message, 'id')) {
+          respond(response, 400, rpcError(-32600, 'MCP-Session-Id is required', message.id))
+          return
+        }
+        if (closing || sharedBackend.terminalSignal?.aborted) {
+          respond(response, 404, rpcError(-32000, 'The desktop authorization has ended'))
+          return
+        }
+        if (sessions.size >= MAX_SESSIONS) {
+          respond(response, 429, rpcError(-32000, 'HTTP session limit reached; end an unused session', message.id))
+          return
+        }
+        const clientId = randomUUID()
+        const session = new HttpMcpSession(sharedBackend, clientId)
+        sessions.set(clientId, session)
+        void session.server.done.then(() => retire(clientId, session))
+        const result = await session.dispatch(message)
+        const negotiated = result.body?.result?.protocolVersion
+        if (typeof negotiated === 'string' && sessions.has(clientId) && !response.destroyed) {
+          session.protocolVersion = negotiated
+          respond(response, result.status, result.body, { 'Mcp-Session-Id': clientId }, { sse: ssePost })
+        } else {
+          await retire(clientId, session)
+          respond(response, result.status, result.body)
+        }
+      } catch {
+        if (!response.writableEnded && !response.destroyed) {
+          respond(response, 500, rpcError(-32603, 'Internal MCP server error'))
+        }
       }
     })
   })

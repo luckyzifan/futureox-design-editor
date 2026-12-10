@@ -13,20 +13,56 @@ env:
 
 jobs:
   repo-contracts:
+    # Common cross-platform contracts, Linux host suites, MCP integration, and
+    # native Rust workspace check. Runs once on Linux instead of duplicating
+    # cross-platform static checks across every Windows runner.
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      FREETYPE2_NO_PKG_CONFIG: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Cache Bun package downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('frontend/design-client/bun.lock', 'frontend/design-desktop/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+          rustc --version
+      - name: Cache Rust workspace artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: design-studio
       - name: Check repository architecture, hygiene, and link contracts
         run: node scripts/check-repo-contracts.mjs
-      - name: Run repository contract and script hygiene tests
-        run: node --test scripts/repo-contracts.test.mjs scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs
+      - name: Run repository contract, acceptance matrix, and script hygiene tests
+        run: node --test scripts/repo-contracts.test.mjs scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs scripts/run-acceptance-matrix.test.mjs
       - name: Run zero-dependency kernel policy and diagnostics contracts
         working-directory: frontend/design-client
-        run: node --import ./scripts/node-ts-local-resolver.mjs --test src/kernel/render-flag-policy.test.mjs src/kernel/render-diagnostics.test.mjs scripts/node-ts-local-resolver.test.mjs
+        run: node --import ./scripts/node-ts-local-resolver.mjs --test src/kernel/render-flag-policy.test.mjs src/kernel/render-diagnostics.test.mjs src/kernel/render-policy.test.ts scripts/node-ts-local-resolver.test.mjs
+      - name: Install locked frontend dependencies
+        run: |
+          npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
+          npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-client --frozen-lockfile
+      - name: Run Linux desktop host unit suites
+        working-directory: frontend/design-desktop
+        run: |
+          npm run build:host
+          node --test test/gpu-working-budget.test.mjs test/preload.test.mjs test/workspace-sqlite-worker.test.mjs test/automation-bridge.test.mjs test/resilience-and-cleanup-2320-2321.test.mjs test/linux-mime-and-pending-menu.test.mjs
+      - name: Run client common Vitest contracts (GPU/cache/resilience)
+        working-directory: frontend/design-client
+        run: npm exec --yes --package=bun@1.4.0 -- bun run test --maxWorkers=2 src/kernel/gpu/byte-driver-lifetime.test.ts src/kernel/gpu/presenter-payload-retirement.test.ts src/kernel/tile-cache.test.ts
+      - name: Check Rust workspace crates on Linux
+        run: cargo check --locked --manifest-path design-studio/Cargo.toml --workspace --all-targets
       - name: Run MCP adapter syntax and unit tests
         working-directory: frontend/design-mcp
         run: npm run check && npm test
@@ -34,13 +70,48 @@ jobs:
         working-directory: frontend/design-mcp
         run: npm run test:integration
 
+  macos-platform:
+    # macOS-isolated platform verification: Apple Silicon / Metal GPU policy,
+    # desktop host suites, and native Rust crates on Darwin.
+    runs-on: macos-latest
+    timeout-minutes: 50
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      FREETYPE2_NO_PKG_CONFIG: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Cache Bun package downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('frontend/design-client/bun.lock', 'frontend/design-desktop/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+          rustc --version
+      - name: Cache Rust workspace artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: design-studio
+      - name: Install the locked desktop dependencies
+        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
+      - name: Run macOS platform acceptance lane
+        run: node scripts/run-acceptance-matrix.mjs --platform=darwin --scope=platform --json
+      - name: Check native Rust workspace crates on macOS
+        run: cargo check --locked --manifest-path design-studio/Cargo.toml --workspace --all-targets
+
   repo-contracts-windows:
-    # Same contracts and host suites on Windows: no POSIX-only shortcuts, no
-    # skipped script entry points. The Rust toolchain is pinned to the version
-    # in rust-toolchain.toml instead of whatever the image ships.
+    # Windows-isolated platform contracts, host suites, and native crates on
+    # windows-2025. Cross-platform static checks live in repo-contracts (Linux).
     runs-on: windows-2025
-    # The GPU and splash crates are part of the native check now, so the job
-    # carries their cold wgpu/FreeType build on top of the host suites.
     timeout-minutes: 75
     env:
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
@@ -52,6 +123,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Cache Bun package downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('frontend/design-client/bun.lock', 'frontend/design-desktop/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - name: Install the pinned Rust toolchain
         shell: pwsh
         run: |
@@ -61,10 +139,10 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           rustc --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Check repository architecture, hygiene, and link contracts
-        run: node scripts/check-repo-contracts.mjs
-      - name: Run repository contract and script hygiene tests
-        run: node --test scripts/repo-contracts.test.mjs scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs
+      - name: Cache Rust workspace artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: design-studio
       - name: Install the locked desktop dependencies
         shell: pwsh
         run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
@@ -76,11 +154,8 @@ jobs:
       - name: Check the Electron host sources
         working-directory: frontend/design-desktop
         run: npm run build:host
-      - name: Run the desktop host unit suites
-        # Runs every suite that passes on Windows and prints each excluded
-        # suite or case with its measured reason; nothing is a silent pass.
-        working-directory: frontend/design-desktop
-        run: npm run test:windows-ci
+      - name: Run Windows platform acceptance lane
+        run: node scripts/run-acceptance-matrix.mjs --platform=win32 --scope=platform --json
       - name: Check the native crates for this host
         shell: pwsh
         run: |
@@ -102,10 +177,7 @@ jobs:
           $manifest = Join-Path $env:GITHUB_WORKSPACE design-studio/Cargo.toml
           cargo test --locked --manifest-path $manifest -p futureox-design-desktop-backend --test workspace windows_drive_workspace_reopens_the_same_sqlite_document -- --exact
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Run packaging and Windows release script tests
-        working-directory: frontend/design-desktop
-        run: node --test test/release-windows-zip.test.mjs test/ffmpeg-bundle.test.mjs test/windows-sign.test.mjs test/windows-installer.test.mjs test/windows-update-feed.test.mjs test/release-windows-current.test.mjs
-      - name: Run the MCP host contracts
+      - name: Run the MCP host contracts on Windows
         working-directory: frontend/design-mcp
         shell: pwsh
         run: |
@@ -117,8 +189,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
   repo-contracts-windows-2022:
-    # Verify Windows 10 / Server 2022 host contracts, desktop unit suites, and
-    # packaging scripts alongside windows-2025 (Issue #2023).
+    # Verify Windows 10 / Server 2022 host contracts and Windows packaging
+    # scripts alongside windows-2025 (Issue #2023), without repeating
+    # cross-platform static checks already verified on Linux.
     runs-on: windows-2022
     timeout-minutes: 30
     env:
@@ -130,10 +203,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Check repository architecture, hygiene, and link contracts
-        run: node scripts/check-repo-contracts.mjs
-      - name: Run repository contract and script hygiene tests
-        run: node --test scripts/repo-contracts.test.mjs scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs
+      - name: Cache Bun package downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('frontend/design-client/bun.lock', 'frontend/design-desktop/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - name: Install the locked desktop dependencies
         shell: pwsh
         run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
@@ -143,22 +219,8 @@ jobs:
       - name: Check the Electron host sources
         working-directory: frontend/design-desktop
         run: npm run build:host
-      - name: Run the desktop host unit suites
-        working-directory: frontend/design-desktop
-        run: npm run test:windows-ci
-      - name: Run packaging and Windows release script tests
-        working-directory: frontend/design-desktop
-        run: node --test test/release-windows-zip.test.mjs test/ffmpeg-bundle.test.mjs test/windows-sign.test.mjs test/windows-installer.test.mjs test/windows-update-feed.test.mjs test/release-windows-current.test.mjs
-      - name: Run the MCP host contracts
-        working-directory: frontend/design-mcp
-        shell: pwsh
-        run: |
-          npm run check
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm test
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm run test:integration
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Run Windows platform acceptance lane
+        run: node scripts/run-acceptance-matrix.mjs --platform=win32 --scope=platform --json
 
   wasm-kernel-windows:
     # Optional WASM/kernel build on Windows. This validates the wasm-bindgen and
@@ -174,6 +236,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Cache Bun package downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('frontend/design-client/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - name: Install the pinned Rust toolchain and WASM target
         shell: pwsh
         run: |
@@ -183,6 +252,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           rustup target add wasm32-unknown-unknown
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Cache Rust workspace artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: design-studio
+          key: wasm-kernel
       - name: Install the pinned wasm-bindgen CLI
         shell: pwsh
         run: |

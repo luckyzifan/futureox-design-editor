@@ -4,7 +4,7 @@ import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar } from './install-sidecar.mjs'
 import { stageRendererBuild } from './renderer-staging.mjs'
 import { runBuildCommand, runBuildCommandAsync } from './lib/run-command.mjs'
-import { mkdir, writeFile, copyFile } from 'node:fs/promises'
+import { mkdir, writeFile, copyFile, stat } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 
@@ -52,6 +52,11 @@ const cargoProfileFlags =
       ? ['--profile', 'desktop-dev']
       : []
 // Run frontend typecheck + Vite bundle in parallel with native Cargo builds.
+// Dev/fast profiles disable Vite sourcemaps for faster rebuilds while release
+// builds retain sourcemaps for bundle attribution and diagnostics.
+const viteEnv = profile === 'release'
+  ? process.env
+  : { ...process.env, FUTUREOX_VITE_SOURCEMAP: process.env.FUTUREOX_VITE_SOURCEMAP ?? 'false' }
 await Promise.all([
   (async () => {
     await runBuildCommandAsync(bun, ['run', 'typecheck'], path.join(core, 'frontend/design-client'))
@@ -69,6 +74,7 @@ await Promise.all([
           '--emptyOutDir',
         ],
         path.join(core, 'frontend/design-client'),
+        { env: viteEnv },
       )
     })
   })(),
@@ -86,6 +92,14 @@ await Promise.all([
       '-p',
       'futureox-design-kernel',
       '-p',
+      'futureox-design-agent',
+      '--bin',
+      'futureox-design-desktop-backend',
+      '--bin',
+      'design-render',
+      '--bin',
+      'design-prepare',
+      '--bin',
       'futureox-design-agent',
       ...cargoProfileFlags,
       ...(triple ? ['--target', triple] : []),
@@ -118,8 +132,19 @@ await installSidecar(path.join(nativeDir, renderBinary), path.join(output, 'bin'
 const prepareBinary = `design-prepare${executable}`
 await installSidecar(path.join(nativeDir, prepareBinary), path.join(output, 'bin', prepareBinary), { expectedArch })
 if (targetHost.platform === 'darwin') {
-  run('xcrun', ['swiftc', '-O', path.join(design, 'crates/design-kernel/native/sketch_font_outline.swift'),
-    '-o', path.join(output, 'bin/futureox-sketch-font-outlines')], design)
+  const swiftSrc = path.join(design, 'crates/design-kernel/native/sketch_font_outline.swift')
+  const swiftOut = path.join(output, 'bin/futureox-sketch-font-outlines')
+  const needsSwiftBuild = await (async () => {
+    try {
+      const [srcStat, outStat] = await Promise.all([stat(swiftSrc), stat(swiftOut)])
+      return outStat.size === 0 || srcStat.mtimeMs > outStat.mtimeMs
+    } catch {
+      return true
+    }
+  })()
+  if (needsSwiftBuild) {
+    run('xcrun', ['swiftc', '-O', swiftSrc, '-o', swiftOut], design)
+  }
 }
 const agentBinary = `futureox-design-agent${executable}`
 await installSidecar(path.join(nativeDir, agentBinary), path.join(output, 'bin', agentBinary), { expectedArch })

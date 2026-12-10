@@ -1,7 +1,7 @@
 /** Typed single-source-of-truth registry for critical render execution flags,
  * generation-gate semantics, and precision invariants. Pure zero-DOM/React
  * module so contract checks execute without browser or framework packages. */
-import { hostRenderPolicy, validGpuWorkingBudgetMiB } from './render-policy'
+import { hostRenderPolicy, MAX_GPU_WORKING_BUDGET_MIB, MIN_GPU_WORKING_BUDGET_MIB, validGpuWorkingBudgetMiB } from './render-policy'
 import { usesDisplayTentRadiusIntent } from './display-tent-radius-intent'
 
 /** Experimental render paths that MUST remain strict opt-in (`=== '1'`).
@@ -98,7 +98,7 @@ export type RenderGenerationStatus = 'current' | 'stale' | 'invalid'
 
 export const RENDER_INVARIANT_BOUNDS = Object.freeze({
   maxPreviewScaleRatio: 2,
-  gpuWorkingBudgetMiB: Object.freeze({ min: 256, max: 4096 }),
+  gpuWorkingBudgetMiB: Object.freeze({ min: MIN_GPU_WORKING_BUDGET_MIB, max: MAX_GPU_WORKING_BUDGET_MIB }),
   desktopFullMathDefault: true,
 })
 

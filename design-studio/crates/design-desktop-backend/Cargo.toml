@@ -23,7 +23,7 @@ zip.workspace = true
 flate2 = { version = "=1.1.10", default-features = false, features = ["zlib-rs"] }
 ttf-parser.workspace = true
 fs2 = "=0.4.3"
-tokio = { workspace = true, features = ["io-util", "io-std", "time"] }
+tokio.workspace = true
 sqlx = { version = "0.9.0", default-features = false, features = ["sqlite", "runtime-tokio"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -36,4 +36,4 @@ fs2 = "=0.4.3"
 serde_json.workspace = true
 sha2.workspace = true
 sqlx = { version = "0.9.0", default-features = false, features = ["sqlite", "runtime-tokio"] }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+tokio.workspace = true

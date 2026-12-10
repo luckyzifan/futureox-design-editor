@@ -12,7 +12,7 @@ import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 
 /** Mirrors design-kernel memory.rs DEFAULT_GPU_MEMORY_LIMIT_BYTES; the
  * kernel breakdown carries its own limitBytes, which wins when present. */
-const KERNEL_POLICY_LIMIT_BYTES = 512 * 1024 * 1024
+const KERNEL_POLICY_LIMIT_BYTES = 1024 * 1024 * 1024
 const POLL_MS = 1000
 
 /** VectorEngine.gpu_memory_breakdown() JSON shape (serde camelCase). */

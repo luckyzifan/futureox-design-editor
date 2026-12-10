@@ -17,6 +17,7 @@ export class FrozenResidentOverlayPoses {
   constructor(private readonly limit=64*1024) {}
   private bind(owner:object){if(owner!==this.owner){this.entries.clear();this.bytes=0;this.owner=owner}}
   release(slots:readonly number[]){for(const slot of slots){const entry=this.entries.get(slot);if(entry){this.bytes-=entry.bytes;this.entries.delete(slot)}}}
+  clear(){this.entries.clear();this.bytes=0;this.owner=undefined}
   freeze(owner:object,slot:number,scene:GpuScene,renderedRoot?:RenderedRootPose):boolean {
     this.bind(owner);this.release([slot])
     const ids=scene.interactionSelection||[],parents=sceneIndex(scene).parents

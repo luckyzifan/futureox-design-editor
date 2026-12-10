@@ -5,6 +5,9 @@
 **/release/
 **/test-results/
 **/playwright-report/
+**/.cache/
+**/*.tsbuildinfo
+.local/
 
 # Keep local verification dumps out of Git. These paths admit maintained
 # documentation and dedicated regression inputs alongside existing fixtures.

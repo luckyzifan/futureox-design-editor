@@ -18,6 +18,7 @@ class WorkerStub {
     WorkerStub.instances.push(this)
   }
   postMessage(value: (typeof this.messages)[number]) {
+    if (value.command === 'wasm-module') return
     this.messages.push(value)
   }
   terminate() {}

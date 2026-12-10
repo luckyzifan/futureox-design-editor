@@ -3,6 +3,8 @@ use std::path::Path;
 mod preparation_protocol_source;
 
 fn main() {
+    println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rerun-if-changed=src/preparation_protocol_source.rs");
     generate_preparation_methods();
     compress_texture_noise_assets();
     let manifest = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../..");
@@ -13,7 +15,7 @@ fn main() {
         &card,
         card.is_file() && posting.is_file(),
     );
-    println!("cargo::rerun-if-changed={}", posting.display());
+    rerun_if_optional_path_changes(&posting);
     let official = manifest.join("testing/fixtures/sketch-official/reference-files/files");
     optional_cfg(
         "futureox_has_sketch_official_files",
@@ -98,11 +100,35 @@ fn generate_preparation_methods() {
     }
     generated.push_str("];\npub fn known_preparation_method(method: &str) -> bool {\n    PREPARATION_METHODS.contains(&method)\n}\n");
     let out = Path::new(&std::env::var("OUT_DIR").unwrap()).join("preparation_methods.rs");
-    std::fs::write(out, generated).expect("write preparation methods");
+    write_if_changed(&out, generated.as_bytes());
+}
+
+fn write_if_changed(path: &Path, contents: &[u8]) {
+    if std::fs::read(path).ok().as_deref() == Some(contents) {
+        return;
+    }
+    std::fs::write(path, contents)
+        .unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
+}
+
+/// Emit `cargo::rerun-if-changed` without pointing Cargo at a missing path.
+/// Cargo treats any non-existent `rerun-if-changed` target as permanently stale,
+/// forcing `build.rs` and downstream crates to rebuild on every invocation.
+/// When an optional fixture is absent, watch its nearest existing ancestor
+/// directory so adding the fixture still invalidates the build cleanly.
+fn rerun_if_optional_path_changes(path: &Path) {
+    let mut watched = Some(path);
+    while let Some(candidate) = watched {
+        if candidate.exists() {
+            println!("cargo::rerun-if-changed={}", candidate.display());
+            return;
+        }
+        watched = candidate.parent();
+    }
 }
 
 fn optional_cfg(name: &str, path: &Path, present: bool) {
-    println!("cargo::rerun-if-changed={}", path.display());
+    rerun_if_optional_path_changes(path);
     println!("cargo::rustc-check-cfg=cfg({name})");
     if present {
         println!("cargo::rustc-cfg={name}");

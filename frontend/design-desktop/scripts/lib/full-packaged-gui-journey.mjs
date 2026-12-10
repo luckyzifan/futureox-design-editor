@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, statSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -135,6 +135,7 @@ export async function runFullPackagedGuiJourney({
   figFixture = path.join(repoRoot, 'testing/fixtures/design/fig-interop-v106.fig'),
   sketchFixture = path.join(repoRoot, 'testing/fixtures/regression/canvas-spatial-blur.sketch'),
   fdFixture = path.join(repoRoot, 'docs/branding/futureox-desgin.fd'),
+  keepJourneyDir = process.env.FUTUREOX_KEEP_JOURNEY_DIR === '1',
 }) {
   const { _electron: electron, expect } = requireClient('@playwright/test')
   const { unzipSync, strFromU8 } = requireClient('fflate')
@@ -601,5 +602,8 @@ export async function runFullPackagedGuiJourney({
     return result
   } finally {
     await closePackaged(app)
+    if (!keepJourneyDir) {
+      await rm(journeyDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
+    }
   }
 }

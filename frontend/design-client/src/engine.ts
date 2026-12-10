@@ -4216,6 +4216,10 @@ export class Editor {
     this.releaseCameraLifecycle = undefined
     if (this.propertyPreview) this.cancelProperty(this.propertyPreview.lease)
     this.disposed = true
+    this.historyCore?.free()
+    this.historyCore = null
+    this.pageViews.clear()
+    this.pageViewsScope = ''
     this.clearDeferredPanelCommit()
     closeCanvasActions(this)
     this.operationDiagnostics.close()

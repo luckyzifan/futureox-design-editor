@@ -9,7 +9,7 @@ description = "Tokio agent core for Futureox page generation, detail edits, and 
 [dependencies]
 axum.workspace = true
 futures-core = "0.3.34"
-tokio = { workspace = true, features = ["time", "io-util"] }
+tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
@@ -19,4 +19,4 @@ reqwest = { version = "0.12.24", default-features = false, features = ["json", "
 sqlx = { version = "0.9.0", default-features = false, features = ["sqlite", "runtime-tokio"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["time", "io-util", "macros", "rt-multi-thread"] }
+tokio.workspace = true

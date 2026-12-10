@@ -98,7 +98,8 @@ test('issue #2026: shader compile progress heartbeats extend idle wait up to bou
 
 test('issue #2028: host GPU preference, working budget, and pipeline cache dir reach native sidecar', async () => {
   const GiB = 1024 ** 3
-  assert.equal(selectGpuWorkingBudgetMiB('auto', { platform: 'win32', arch: 'x64', total: 16 * GiB, available: 6 * GiB }), 512)
+  assert.equal(selectGpuWorkingBudgetMiB('auto', { platform: 'win32', arch: 'x64', total: 16 * GiB, available: 6 * GiB }), 1024)
+  assert.equal(selectGpuWorkingBudgetMiB('auto', { platform: 'win32', arch: 'x64', total: 32 * GiB, available: 10 * GiB }), 2048)
   assert.equal(selectGpuWorkingBudgetMiB('auto', { platform: 'win32', arch: 'x64', total: 8 * GiB, available: 4 * GiB }), undefined)
   assert.equal(selectGpuWorkingBudgetMiB('auto', { platform: 'win32', arch: 'x64', total: 16 * GiB, available: 2 * GiB }), undefined)
 

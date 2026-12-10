@@ -83,7 +83,7 @@ export class NativePreparation {
    // native work and allocation limits. Closing the owned session stops its child.
    const timer=sourceWork||request.method==='render_region_png'?undefined:setTimeout(()=>this.close(Error('Native preparation timed out')),120000)
    const complete=reply=>{
-    if(!reply.error){
+    if(reply && !reply.error && !Object.hasOwn(reply,'error')){
      this.sourceLanes??=new Set()
      if(sourceSnapshot||request.method==='derive_document_v1'&&this.sourceLanes.has('canvas'))this.sourceLanes.add(request.lane)
      else if(request.method==='load_document'||request.method==='derive_document_v1'||request.method==='reset_interaction_document')this.sourceLanes.delete(request.lane)
@@ -109,7 +109,10 @@ export class NativePreparation {
   if(this.closed)return this.done;this.closed=true
   for(const p of this.pending.values()){clearTimeout(p.timer);p.reject(error)}this.pending.clear()
   this.diagnostics.flush();this.diagnostics.close()
-  try{this.worker.postMessage({stop:true})}catch{void this.worker.terminate()}
+  const forceTerminate=setTimeout(()=>{void this.worker.terminate().catch(()=>{})},3000)
+  forceTerminate.unref?.()
+  void this.done.finally(()=>clearTimeout(forceTerminate))
+  try{this.worker.postMessage({stop:true})}catch{clearTimeout(forceTerminate);void this.worker.terminate().catch(()=>{})}
   return this.done
  }
 }

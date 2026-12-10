@@ -61,7 +61,7 @@ function validateEditor(value) {
 
 /** Ephemeral, explicitly enabled local endpoint. No TCP, discovery file, or durable credential. */
 export class LocalAutomationBridge {
-  constructor({ dispatch, workspaceHost, onChange = () => {}, onAudit = () => {}, timeoutMs, captureTimeoutMs, frameBytes = MAX_AUTOMATION_FRAME_BYTES, temporaryRoot = tmpdir() }) {
+  constructor({ dispatch, workspaceHost, onChange = () => {}, onAudit = () => {}, timeoutMs, captureTimeoutMs, frameBytes = MAX_AUTOMATION_FRAME_BYTES, temporaryRoot = tmpdir(), removeDirectory = (dir) => rm(dir, { recursive: true, force: true }) }) {
     this.dispatch = dispatch
     this.workspaceHost = workspaceHost
     this.onChange = onChange
@@ -71,6 +71,7 @@ export class LocalAutomationBridge {
     this.captureTimeoutMs = captureTimeoutMs ?? (timeoutMs === undefined ? CAPTURE_EXPORT_TIMEOUT_MS : this.timeoutMs)
     this.frameBytes = frameBytes
     this.temporaryRoot = temporaryRoot
+    this.removeDirectory = removeDirectory
     this.editor = null
     this.active = null
     this.closing = Promise.resolve()
@@ -81,7 +82,7 @@ export class LocalAutomationBridge {
     const next = value == null ? null : validateEditor(value)
     const same = next && this.editor && next.documentId === this.editor.documentId && next.session === this.editor.session
     if (same) return
-    void this.close()
+    void this.close().catch(() => {})
     this.editor = next
     this.onChange()
   }
@@ -138,7 +139,7 @@ export class LocalAutomationBridge {
         state.server.once('error', reject)
         state.server.listen(endpoint, () => { state.server.removeListener('error', reject); resolve() })
       })
-      state.server.on('error', () => { if (this.active === state) void this.close() })
+      state.server.on('error', () => { if (this.active === state) void this.close().catch(() => {}) })
       if (directory) await chmod(endpoint, 0o600)
       if (generation !== this.generation || expectedEditor !== this.editor) throw fail('STALE_SESSION', 'The editor changed while enabling automation')
       this.active = state
@@ -148,7 +149,7 @@ export class LocalAutomationBridge {
       this.workspaceHost?.revoke(sessionId)
       for (const socket of state.sockets) socket.destroy()
       await new Promise(resolve => state.server.close(resolve))
-      if (directory) await rm(directory, { recursive: true, force: true })
+      if (directory) await this.removeDirectory(directory).catch(() => {})
       throw error
     }
   }
@@ -162,10 +163,18 @@ export class LocalAutomationBridge {
       this.audit(state, { method: 'bridge.disable', status: 'ok' })
       for (const pending of state.pending) pending.abort(fail('SESSION_CLOSED', 'Local automation was disabled'))
       for (const socket of state.sockets) socket.destroy()
-      this.closing = this.closing.then(async () => {
-        await new Promise(resolve => state.server.close(resolve))
-        if (state.directory) await rm(state.directory, { recursive: true, force: true })
-      })
+      const cleanup = async () => {
+        try {
+          await new Promise(resolve => state.server.close(resolve))
+        } finally {
+          if (state.directory) await this.removeDirectory(state.directory)
+        }
+      }
+      // Keep the internal queue healthy even if one directory cleanup fails,
+      // while still surfacing the cleanup error to the caller of that close().
+      const pendingClose = this.closing.then(cleanup, cleanup)
+      this.closing = pendingClose.catch(() => {})
+      return pendingClose
     }
     return this.closing
   }
@@ -478,7 +487,7 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
         ...(openPermissions ? [{ label: 'MCP connection and permissions…', click: openPermissions }, { type: 'separator' }] : []),
         { label: 'Enable local automation (read-only)…', click: () => { void enable('read') } },
         { label: 'Enable local automation (read and edit)…', click: () => { void enable('write') } },
-        { label: 'Disable local automation', click: () => { void bridge.close() } },
+        { label: 'Disable local automation', click: () => { void bridge.close().catch(() => {}) } },
       ],
     },
   }

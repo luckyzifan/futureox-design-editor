@@ -11,6 +11,14 @@ let activeSpanBytes=0
 // looks idle and cancels the still-pending reply. Electron can still exit once
 // the queue is empty.
 function pinSampler(){if(service)requests.size?service.ref():service.unref()}
+export function closeSourceBitmapSampler(){
+ const worker=service
+ service=undefined
+ for(const job of requests.values())job.reject(Error('Source sampler closed'))
+ requests.clear()
+ activeSpanBytes=0
+ return worker?worker.terminate().catch(()=>0):Promise.resolve(0)
+}
 function sample(file,iw,ih,body,pairs,span=false){
  if(requests.size>=8)throw Error('Source sampler busy')
  let spanBytes=0

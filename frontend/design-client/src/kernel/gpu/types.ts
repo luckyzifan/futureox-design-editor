@@ -381,6 +381,7 @@ export interface Driver {
   waitForQueuedFrame?(frame: import('./resident-presenter').ResidentFrame, signal?: AbortSignal): Promise<void> | undefined
   presentFrame?(frame: import('./resident-presenter').ResidentFrame): void
   releasePresented?(ids: number[]): void
+  releaseCachedPresentation?(): void
   replacePresented?(slot:number,next:number):void
   saveClippedBackground?(slot: number, hole: Rect, sample: { x: number; y: number }): number | undefined
   snapshotExactClippedViewport?(owner: object, contract: string, view: GpuScene['view'], output: Rect, allowSubset?: boolean): number | undefined

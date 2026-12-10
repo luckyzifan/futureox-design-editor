@@ -391,8 +391,9 @@ export class ResidentPresenter {
     private report: (stats: Record<string, unknown>) => void,
     private atomic = false,
     private observeQueueCompletion?: (completion: Promise<void>) => void,
+    budgetBytes = DISPLAY_TEXTURE_BUDGET,
   ) {
-    this.payload = new PresenterPayloadLedger(() => device.queue.onSubmittedWorkDone(), DISPLAY_TEXTURE_BUDGET, () => this.overlay?.residentBytes || 0)
+    this.payload = new PresenterPayloadLedger(() => device.queue.onSubmittedWorkDone(), budgetBytes, () => this.overlay?.residentBytes || 0)
     const diagnosticIdentity = registerDeviceDiagnosticOwner(this, device, 2)
     const payload = this.payload
     // A healthy parked driver is disposed but deliberately retains this
@@ -1802,6 +1803,24 @@ export class ResidentPresenter {
     this.payload.close('lost')
     this.report({ ...this.diagnosticFields(), error: `GPU display device lost: ${message}` })
   }
+  /** Release cached tile/presentation textures while keeping the presenter
+   * mounted for a subsequent document or revived parked driver. */
+  releaseCachedSurfaces() {
+    if (this.disposed) return
+    this.clearBitmapPresentation()
+    if (this.navigationBacking) {
+      this.payload.retire(this.navigationBacking)
+      this.navigationBacking = undefined
+    }
+    if (this.navigationTransfer) this.releaseNavigationTransfer(this.navigationTransfer.token)
+    this.release([...this.textures.keys()])
+    this.latest = undefined
+    this.drawn = undefined
+    this.drawnPreview = false
+    this.drawnIds.length = 0
+    this.drawnContent = undefined
+    this.translatedProof = undefined
+  }
   dispose() {
     if (this.disposed) return
     this.disposed = true
@@ -1820,6 +1839,12 @@ export class ResidentPresenter {
     this.uniforms.destroy()
     this.affineUniforms?.destroy()
     this.affineBinds.clear()
+    this.latest = undefined
+    this.drawn = undefined
+    this.drawnPreview = false
+    this.drawnIds.length = 0
+    this.drawnContent = undefined
+    this.translatedProof = undefined
     this.context.unconfigure()
   }
 }

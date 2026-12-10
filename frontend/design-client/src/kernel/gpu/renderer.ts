@@ -593,7 +593,14 @@ export class GpuRenderer {
   /** Retained subtree pixels have their own cap; they are not scratch. */
   private get workingBytes() { return this.bytes - (this.driver.captureDisplay ? this.interactionBytes - this.nestedPrefixBytes - (this.coherentSubtreeBytes||0) : 0) }
   private get interactionBudget() {
-    return this.driver.captureDisplay ? 512 * 1024 * 1024 : 64 * 1024 * 1024
+    const MiB = 1024 * 1024
+    if (this.gpuWorkingBudgetMiB !== undefined) {
+      const hostBytes = this.gpuWorkingBudgetMiB * MiB
+      return this.driver.captureDisplay
+        ? Math.max(512 * MiB, Math.min(4096 * MiB, Math.floor(hostBytes * 0.5)))
+        : Math.max(64 * MiB, Math.min(512 * MiB, Math.floor(hostBytes * 0.25)))
+    }
+    return this.driver.captureDisplay ? 512 * MiB : 64 * MiB
   }
   private coherentSubtreeEnabled=true
   private coherentSubtreePressure=false
@@ -10923,9 +10930,67 @@ export class GpuRenderer {
       this.meshBits = new Uint32Array(0)
     }
   }
+  /** Release retained textures and per-document caches while keeping the GPU
+   * device and display presenter mounted for the next document. */
+  releaseDocumentCaches() {
+    this.imageResidencyOwner = undefined
+    this.imageResidencyPolicy = undefined
+    this.retiredImageAssets.clear()
+    this.displayMaterial = undefined
+    this.analyticBackdropBatch = undefined
+    this.sequentialImagePins.clear()
+    this.horizontalFilters.clear()
+    this.staticImageBlurs.dispose()
+    this.interactionPrefix = undefined
+    this.nestedPrefix = undefined
+    this.nestedPrefixBytes = 0
+    this.retireCoherentSubtrees()
+    this.stationaryBackdrop = undefined
+    this.movingBackdrop = undefined
+    this.retireInteractionRoots()
+    this.analyticPrefixes.clear()
+    this.materialFields.clear()
+    this.coverage.clear()
+    this.kernelCache.abandon()
+    this.focusPrefixes.abandon()
+    this.focusPrefixRecords.clear()
+    this.retiredKernels.length = 0
+    for (const surface of this.images.values()) this.driver.destroy(surface.texture)
+    this.images.clear()
+    this.imageDims.clear()
+    this.imageOrigins.clear()
+    this.sourceSrgbKeys.clear()
+    this.sourcePngProofs.clear()
+    this.sourceWindowKeys.clear()
+    for (const surface of this.blurKernels.values()) this.driver.destroy(surface.texture)
+    this.blurKernels.clear()
+    for (const surface of this.certifiedKernels.values()) this.driver.destroy(surface.texture)
+    this.certifiedKernels.clear()
+    for (const pool of this.free.values()) {
+      for (const texture of pool) this.driver.destroy(texture)
+    }
+    this.free.clear()
+    this.lastUsed.clear()
+    this.imageGrids.clear()
+    this.gradientLookups.clear()
+    this.textureLookups.clear()
+    this.constantTargets.clear()
+    this.masks.clear()
+    this.sharedMasks.clear()
+    this.maskOwners.clear()
+    this.admissionPins.clear()
+    this.pendingImageTableSources.clear()
+    this.used.clear()
+    this.busy.clear()
+    this.bytes = 0
+    this.driver.releaseCachedPresentation?.()
+  }
   dispose() {
     this.imageResidencyOwner = undefined; this.imageResidencyPolicy = undefined
     this.retiredImageAssets.clear()
+    this.reportedRuntimeConfigurations.clear()
+    this.admissionPins.clear()
+    this.pendingImageTableSources.clear()
     this.displayMaterial = undefined
     this.analyticBackdropBatch = undefined
     this.sequentialImagePins.clear()
@@ -10938,6 +11003,8 @@ export class GpuRenderer {
     this.coherentSubtrees.clear();this.coherentSubtreeBytes=0;this.coherentProofNodes=0
     this.stationaryBackdrop = undefined
     this.interactionRoots.clear(); this.interactionTextures.clear(); this.interactionBytes = 0
+    this.analyticPrefixes.clear()
+    this.nativeChanging.clear()
     this.movingBackdrop=undefined
     this.materialFields.clear()
     this.coverage.clear()
@@ -10947,6 +11014,11 @@ export class GpuRenderer {
     this.retiredKernels.length = 0
     this.driver.dispose()
     this.images.clear()
+    this.imageDims.clear()
+    this.imageOrigins.clear()
+    this.sourceSrgbKeys.clear()
+    this.sourcePngProofs.clear()
+    this.sourceWindowKeys.clear()
     this.blurKernels.clear()
     this.certifiedKernels.clear()
     this.free.clear()
@@ -10956,11 +11028,15 @@ export class GpuRenderer {
     this.imageGrids.clear()
     this.gradientLookups.clear()
     this.textureLookups.clear()
+    this.gradientPhaseDeclined.clear()
     this.textureMath = undefined
     this.replayParameters = undefined
+    this.used.clear()
     this.busy.clear()
     this.ledger.forgetOwners()
     this.constantTargets.clear()
+    this.masks.clear()
+    this.sharedMasks.clear()
     this.maskOwners.clear()
     this.bytes = 0
   }

@@ -47,10 +47,11 @@ for(const variant of order){
   const importAt=performance.now();await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixture)
   await expect(page.getByLabel('文档名称',{exact:true})).toHaveValue(fixtureDocument.name,{timeout:120000})
   await expect(page.locator('.document-transition')).toHaveCount(0,{timeout:120000});await settle()
-  await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:120000})
+  await expect(page.locator('.save-status')).toHaveText(/已保存到本机|已自动保存到工作副本/,{timeout:120000})
   const importedMs=performance.now()-importAt
   const doc=await page.evaluate(async()=>{const list=await window.coreDesktop.workspace.list();if(list.status!=='ok')throw Error('Workspace list failed');const latest=[...list.documents].sort((a,b)=>b.updatedAt-a.updatedAt)[0];const opened=await window.coreDesktop.workspace.open({id:latest.id});if(opened.status!=='ok')throw Error('Workspace open failed');return JSON.parse(opened.documentJson)})
-  assert.equal(Object.keys(doc.nodes).length,752)
+  const expectedNodes=Object.keys(fixtureDocument.nodes||{}).length
+  if(expectedNodes>0)assert.equal(Object.keys(doc.nodes||{}).length,expectedNodes)
   const operations=[]
   for(const percent of [50,100,47.3,100]){
    const at=performance.now()
@@ -70,7 +71,10 @@ for(const variant of order){
   })
   const drawingPng=Buffer.from(drawing.png,'base64')
   await writeFile(path.join(output,`drawing-${run}-${variant}.png`),drawingPng)
-  const group=Object.values(doc.nodes).find(n=>n.name==='组合 51');assert(group)
+  const preferredTarget=process.env.DESIGN_BENCH_TARGET_NODE||'组合 51'
+  const nodes=Object.values(doc.nodes||{})
+  const group=nodes.find(n=>n.name===preferredTarget)||nodes.find(n=>n.kind==='group'||n.kind==='frame')||nodes[0]
+  assert(group,`Missing benchmark target node (${preferredTarget})`)
   await page.getByLabel('搜索图层',{exact:true}).fill(group.name);await page.getByTestId(`layer-${group.id}`).click();await page.getByLabel('搜索图层',{exact:true}).fill('')
   await canvas.focus();const fitStart=performance.now();await page.keyboard.press('Shift+2')
   let fitSelection
@@ -85,9 +89,10 @@ for(const variant of order){
   await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+96,y+32,{steps:24})
   const release=performance.now();await page.mouse.up();await settle()
   operations.push({kind:'drag-release-to-detail',ms:performance.now()-release})
-  await canvas.focus();await page.keyboard.press('Meta+z');await settle()
-  await canvas.focus();await page.keyboard.press('Meta+s')
-  await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:120000})
+  const mod=process.platform==='darwin'?'Meta':'Control'
+  await canvas.focus();await page.keyboard.press(`${mod}+z`);await settle()
+  await canvas.focus();await page.keyboard.press(`${mod}+s`)
+  await expect(page.locator('.save-status')).toHaveText(/已保存到本机|已自动保存到工作副本/,{timeout:120000})
   // Flush the host IPC ordering after the saved status is published, before
   // quitting. Closing while autosave is pending correctly asks the user.
   await page.evaluate(()=>window.coreDesktop.workspace.list())

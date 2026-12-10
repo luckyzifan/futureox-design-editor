@@ -16,7 +16,7 @@ import { crossPlatformAccelerator, forwardNativeEditorShortcut, nativeSettingsAc
 import { registerAutomationBridge } from './automation-bridge.mjs'
 import { desktopMcpClientConfig, startDesktopFigmaMcp } from './figma-mcp-host.mjs'
 import { SketchSessionHost } from './sketch-session.mjs'
-import { serveSourceBitmap } from './source-bitmap.mjs'
+import { closeSourceBitmapSampler, serveSourceBitmap } from './source-bitmap.mjs'
 import { LargeDocumentHost } from './large-document.mjs'
 import { publishedDocumentJson } from './document-json.mjs'
 import { assertIndependentExport } from './independent-export.mjs'
@@ -1560,6 +1560,13 @@ async function buildWindow() {
   })
   permitClose = !!renderCheck; closePending = false; closeRequestId = undefined; dirty = !renderCheck; rendererReady = false
   const isolated = session.fromPartition('persist:forma-desktop')
+  const trimDesktopMemory = async () => {
+    try { await isolated.clearCache() } catch {}
+    try { await session.defaultSession?.clearCache?.() } catch {}
+    if (ownedWindow && !ownedWindow.isDestroyed() && !ownedWindow.webContents?.isDestroyed?.()) {
+      try { ownedWindow.webContents.send('design-desktop:memory-trim') } catch {}
+    }
+  }
   if (!sessionConfigured) {
   isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   isolated.setPermissionCheckHandler(() => false)
@@ -1755,6 +1762,8 @@ async function buildWindow() {
   ownedWindow.on('move', () => constrainEditorWindow(ownedWindow, { fitBounds: false }))
   for (const event of ['unmaximize', 'leave-full-screen'])
     ownedWindow.on(event, () => constrainEditorWindow(ownedWindow))
+  for (const event of ['hide', 'minimize'])
+    ownedWindow.on(event, () => { void trimDesktopMemory() })
   petHost?.attachEditor(ownedWindow)
   for (const event of ['resize', 'move', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen'])
     window.on(event, () => { clearTimeout(windowStateTimer); windowStateTimer = setTimeout(() => void saveWindowState(ownedWindow), 200) })
@@ -1794,7 +1803,11 @@ async function buildWindow() {
   })
   window.webContents.on('render-process-gone', () => {
     prototypeWindow.close()
-    void automationBridge.close()
+    void automationBridge.close().catch(() => {})
+    void largeDocuments.resetForWindowClose()
+    void sketchSessions.resetForWindowClose()
+    void closeSourceBitmapSampler()
+    fontListing = undefined
     pluginStorage.clear()
     dirty = true
   })
@@ -1858,8 +1871,19 @@ async function buildWindow() {
     pendingPluginLaunch = null
     activeHandle = undefined
     grants.clear(); recoveryGrants.clear(); recoveredSources.clear()
+    fontListing = undefined
     recoveryId = randomUUID()
-    windowCleanup = Promise.all([directoryGrants.clear(), closeNativeRender(), closeNativePreparation(), automationBridge.close()])
+    windowCleanup = Promise.all([
+      directoryGrants.clear(),
+      closeNativeRender(),
+      closeNativePreparation(),
+      automationBridge.close().catch(() => {}),
+      largeDocuments.resetForWindowClose(),
+      sketchSessions.resetForWindowClose(),
+      closeSourceBitmapSampler(),
+      sqliteCodec.close(),
+      trimDesktopMemory(),
+    ])
     if (process.platform !== 'darwin' || quitRequested) void shutdown()
   })
   rebuildApplicationMenu = () => {
@@ -2428,7 +2452,7 @@ else {
     event.preventDefault()
     quitRequested = true
     if (window && !window.isDestroyed()) window.close()
-    else if (windowOpening) void windowOpening.then(() => window ? window.close() : shutdown())
+    else if (windowOpening) void windowOpening.then(() => (window && !window.isDestroyed() ? window.close() : shutdown()), () => shutdown())
     else void shutdown()
   })
   app
@@ -2458,6 +2482,15 @@ else {
       const constrainWindow = () => constrainEditorWindow(window)
       screen.on('display-removed', constrainWindow)
       screen.on('display-metrics-changed', constrainWindow)
+      const trimOnSystemIdle = () => {
+        try { void session.fromPartition('persist:forma-desktop').clearCache().catch(() => {}) } catch {}
+        try { void session.defaultSession?.clearCache?.().catch(() => {}) } catch {}
+        if (window && !window.isDestroyed() && !window.webContents?.isDestroyed?.()) {
+          try { window.webContents.send('design-desktop:memory-trim') } catch {}
+        }
+      }
+      powerMonitor?.on?.('suspend', trimOnSystemIdle)
+      powerMonitor?.on?.('lock-screen', trimOnSystemIdle)
       nativeTheme?.on?.('updated', () => {
         if (window && !window.isDestroyed()) window.setBackgroundColor?.(windowBackgroundColor(nativeTheme))
       })
@@ -2493,9 +2526,12 @@ async function shutdown() {
     shutdownPromise = (async () => {
       pluginCatalogWatcher?.close()
       petHost?.dispose()
-      await automationBridge.close()
+      await automationBridge.close().catch(() => {})
       await windowStateWrites
       await windowCleanup
+      await largeDocuments.resetForWindowClose()
+      await sketchSessions.resetForWindowClose()
+      await closeSourceBitmapSampler()
       await closeNativeRender()
       await closeNativePreparation()
       let leaseTimer

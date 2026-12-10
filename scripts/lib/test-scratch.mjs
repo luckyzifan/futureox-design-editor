@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process'
 import { lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -36,14 +37,31 @@ export async function createTestScratch(prefix = 'futureox-test-run-') {
 
 export const detachedTestProcess = process.platform !== 'win32'
 
-function signalTestTree(child, signal) {
+export function killWindowsProcessTree(pid, {
+  platform = process.platform,
+  execFileImpl = execFile,
+  env = process.env,
+  timeoutMs = 5_000,
+} = {}) {
+  if (platform !== 'win32' || !Number.isInteger(pid) || pid <= 0) return Promise.resolve(false)
+  const systemRoot = env.SystemRoot || env.windir
+  const executable = systemRoot ? `${systemRoot}\\System32\\taskkill.exe` : 'taskkill'
+  return new Promise(resolve => {
+    execFileImpl(executable, ['/PID', String(pid), '/T', '/F'], {
+      windowsHide: true,
+      timeout: timeoutMs,
+    }, error => resolve(!error))
+  })
+}
+
+function signalTestTree(child, signal, { platform = process.platform, killImpl = process.kill } = {}) {
   if (!child?.pid) return false
-  if (!detachedTestProcess) {
+  if (platform === 'win32') {
     if (child.exitCode !== null || child.signalCode !== null) return false
     return signal === 0 || child.kill(signal)
   }
   try {
-    process.kill(-child.pid, signal)
+    killImpl(-child.pid, signal)
     return true
   } catch (error) {
     if (error.code === 'ESRCH') return false
@@ -54,20 +72,51 @@ function signalTestTree(child, signal) {
   }
 }
 
-async function waitForTestTree(child, milliseconds) {
+async function waitForTestTree(child, milliseconds, options) {
   const until = performance.now() + milliseconds
-  while (signalTestTree(child, 0)) {
+  while (signalTestTree(child, 0, options)) {
     if (performance.now() >= until) return false
     await delay(25)
   }
   return true
 }
 
-// The CLI and Playwright each launch a private process group on POSIX.
-export async function stopTestTree(child, signal = 'SIGTERM', graceMs = 2000) {
-  if (!signalTestTree(child, signal) || await waitForTestTree(child, graceMs)) return
-  signalTestTree(child, 'SIGKILL')
-  if (!(await waitForTestTree(child, 2000))) throw new Error(`Test process tree ${child.pid} did not stop`)
+// On POSIX each test spawns a detached process group and we signal `-child.pid`.
+// On Windows `child.kill()` only terminates the direct PID and orphans Chromium,
+// Electron, and Rust sidecar children, so we invoke `taskkill /PID <pid> /T /F`
+// before falling back to `child.kill()`.
+export async function stopTestTree(child, signal = 'SIGTERM', graceMs = 2000, options = {}) {
+  if (!child?.pid) return
+  const platform = options.platform ?? process.platform
+  if (platform === 'win32') {
+    const killedTree = await killWindowsProcessTree(child.pid, {
+      platform,
+      execFileImpl: options.execFileImpl ?? execFile,
+      env: options.env ?? process.env,
+      timeoutMs: Math.max(graceMs, 3_000),
+    })
+    if (child.exitCode === null && child.signalCode === null) {
+      if (!killedTree) {
+        try { child.kill(signal) } catch {}
+      }
+      if (await waitForTestTree(child, graceMs, { platform })) return
+      await killWindowsProcessTree(child.pid, {
+        platform,
+        execFileImpl: options.execFileImpl ?? execFile,
+        env: options.env ?? process.env,
+        timeoutMs: 3_000,
+      })
+      try { child.kill('SIGKILL') } catch {}
+      if (!(await waitForTestTree(child, 2000, { platform }))) {
+        throw new Error(`Test process tree ${child.pid} did not stop`)
+      }
+    }
+    return
+  }
+  const signalOptions = { platform, killImpl: options.killImpl ?? process.kill }
+  if (!signalTestTree(child, signal, signalOptions) || await waitForTestTree(child, graceMs, signalOptions)) return
+  signalTestTree(child, 'SIGKILL', signalOptions)
+  if (!(await waitForTestTree(child, 2000, signalOptions))) throw new Error(`Test process tree ${child.pid} did not stop`)
 }
 
 // Keep the failed assertion as the thrown error. A close timeout is its cause,

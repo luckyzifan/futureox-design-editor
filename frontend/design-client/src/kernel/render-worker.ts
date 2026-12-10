@@ -498,18 +498,27 @@ function selectLane(name: RenderLaneName) {
 let sharedWasmModule: WebAssembly.Module | undefined
 
 async function engine(state = laneState) {
-  if (!state.enginePromise)
-    state.enginePromise = (async () => {
-      const boot = () => initializeKernelModule(sharedWasmModule)
-      // Warm only after a real request owns the render queue/GPU permit. Merely
-      // constructing idle clients must not boot unlimited WASM/font workers.
-      const font = preparation ? (await Promise.all([boot(), preparation.request(state.name, 'warm_resources')]), undefined) : await loadKernelResources(boot)
-      const engine = new RenderKernel(new VectorEngine(), state.name, preparation)
-      // The execution policy is pinned by the first envelope before any task
-      // reaches this point and can never change afterwards.
-      await engine.initialize(executionPolicy?.imageMips === true, font)
-      return engine
+  if (!state.enginePromise) {
+    let attempt: Promise<RenderKernel> | undefined
+    const pending = (async () => {
+      try {
+        const boot = () => initializeKernelModule(sharedWasmModule)
+        // Warm only after a real request owns the render queue/GPU permit. Merely
+        // constructing idle clients must not boot unlimited WASM/font workers.
+        const font = preparation ? (await Promise.all([boot(), preparation.request(state.name, 'warm_resources')]), undefined) : await loadKernelResources(boot)
+        const engine = new RenderKernel(new VectorEngine(), state.name, preparation)
+        // The execution policy is pinned by the first envelope before any task
+        // reaches this point and can never change afterwards.
+        await engine.initialize(executionPolicy?.imageMips === true, font)
+        return engine
+      } catch (error) {
+        if (attempt && state.enginePromise === attempt) state.enginePromise = undefined
+        throw error
+      }
     })()
+    attempt = pending
+    state.enginePromise = pending
+  }
   return state.enginePromise
 }
 /** Deterministic asset access through the wasm engine: base decode for level
@@ -2148,6 +2157,22 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
     void queue.run(async () => {
       const kernels = lanes.releaseRetainedSources()
       synchronizedAuthored.clear()
+      diskImageCache.clear()
+      tileCaches.clear()
+      poseCurveArenas.length = 0
+      regionAdmissions.clear()
+      wholeViewportBudgetRejected.clear()
+      discardUnusedCanvasPacket()
+      progressiveRepairBasis = undefined
+      frozenOverlayPoses.clear()
+      if (heldCanvasViewport) releaseHeldCanvasViewport(false)
+      heldBitmapViewport = undefined
+      bitmapRelease = undefined
+      gpu?.releaseDocumentCaches()
+      try {
+        const { WebGpuDriver } = await import('./gpu/webgpu')
+        WebGpuDriver.reapParkedNow()
+      } catch {}
       for (const pending of kernels) {
         const kernel = await pending
         if (!kernel) continue

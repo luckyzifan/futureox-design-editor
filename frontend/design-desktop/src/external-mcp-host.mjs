@@ -418,6 +418,16 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
   /** @type {Map<string, { entry: any, client: any, connected: boolean, status: string, error: string, tools: any[] }>} */
   const runtimes = new Map()
   let serversCache = null
+  let lastBackedUpCorruptRaw = null
+
+  async function quarantineCorruptConfig(file, raw) {
+    if (lastBackedUpCorruptRaw === raw) return
+    lastBackedUpCorruptRaw = raw
+    const backup = `${file}.corrupt-${Date.now()}.bak`
+    try {
+      await writeFileAtomic(backup, raw, { mode: 0o600 })
+    } catch {}
+  }
 
   async function loadConfig() {
     if (serversCache) return serversCache
@@ -429,14 +439,30 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
     const raw = await readFile(file, 'utf8').catch(err => (err?.code === 'ENOENT' ? '' : Promise.reject(err)))
     const map = new Map()
     if (raw.trim()) {
+      let parsed
       try {
-        const parsed = JSON.parse(raw)
-        const bag = parsed?.mcpServers && typeof parsed.mcpServers === 'object' ? parsed.mcpServers : {}
-        for (const [name, cfg] of Object.entries(bag)) {
-          try { map.set(name, normalizeServerEntry(name, cfg)) } catch {}
-        }
-      } catch {}
+        parsed = JSON.parse(raw)
+      } catch {
+        await quarantineCorruptConfig(file, raw)
+        throw Object.assign(
+          new Error('外部 MCP 配置文件已损坏，已保留原文件与备份，未继续覆写。'),
+          { code: 'MCP_CONFIG_CORRUPT' },
+        )
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+          (parsed.mcpServers !== undefined && (!parsed.mcpServers || typeof parsed.mcpServers !== 'object' || Array.isArray(parsed.mcpServers)))) {
+        await quarantineCorruptConfig(file, raw)
+        throw Object.assign(
+          new Error('外部 MCP 配置文件结构无效，已保留原文件与备份，未继续覆写。'),
+          { code: 'MCP_CONFIG_CORRUPT' },
+        )
+      }
+      const bag = parsed.mcpServers ?? {}
+      for (const [name, cfg] of Object.entries(bag)) {
+        try { map.set(name, normalizeServerEntry(name, cfg)) } catch {}
+      }
     }
+    lastBackedUpCorruptRaw = null
     serversCache = map
     return serversCache
   }

@@ -39,7 +39,7 @@ function next(){
  send()
 }
 child.on('error',fail)
-child.on('exit',(code,signal)=>{if(!stopped){stopped=true;parentPort.postMessage({fatal:`Native preparation exited (${code??signal})`})}parentPort.close()})
+child.on('close',(code,signal)=>{if(!stopped){stopped=true;parentPort.postMessage({fatal:`Native preparation exited (${code??signal})`})}parentPort.close()})
 child.stdin.on('error',fail);child.stdout.on('error',fail)
 child.stdout.on('data',part=>{
  try{
@@ -129,6 +129,6 @@ parentPort.on('message',message=>{
   if(stopped||queue.length>=32||bytes.length>DOCUMENT_TRANSFER_BYTES||queuedBytes+bytes.length>DOCUMENT_TRANSFER_BYTES+8*1024*1024)
    throw Error('Native preparation request budget exceeded')
   queue.push({id:message.id,method:message.method,bytes,diagnostics,receivedAt});queuedBytes+=bytes.length;next()
- }catch(error){parentPort.postMessage({id:message.id,reply:{id:message.id,error:error.message}})}
+ }catch(error){const reason=error instanceof Error&&error.message?error.message:String(error||'Native preparation failed');parentPort.postMessage({id:message.id,reply:{id:message.id,error:reason}})}
 })
 parentPort.on('close',()=>{if(!stopped){if(process.platform==='win32'&&Number.isInteger(child.pid))void killProcessTree(child.pid).catch(()=>{});child.kill('SIGTERM')}})

@@ -6,8 +6,10 @@ import { documentChildEnvironment } from './document-capacity.mjs'
 export const SQLITE_OFFTHREAD_BYTES = 32 * 1024
 
 class WorkspaceSqliteWorker {
-  constructor() {
-    this.worker = new Worker(new URL('./workspace-sqlite-worker.mjs', import.meta.url), { env: documentChildEnvironment(process.env) })
+  constructor({ workerUrl = new URL('./workspace-sqlite-worker.mjs', import.meta.url), timeoutMs = 60_000, onClose } = {}) {
+    this.worker = new Worker(workerUrl, { env: documentChildEnvironment(process.env) })
+    this.timeoutMs = timeoutMs
+    this.onClose = onClose
     this.pending = new Map()
     this.closed = false
     this.worker.on('message', (message) => {
@@ -26,7 +28,11 @@ class WorkspaceSqliteWorker {
         }
       } else pending.resolve(message)
     })
-    this.worker.on('error', (error) => this.fail(error))
+    this.worker.on('error', (error) => this.failAndTerminate(error))
+    this.worker.on('messageerror', () => this.failAndTerminate(new Error('SQLite worker message deserialization failed')))
+    this.worker.on('exit', (code) => {
+      this.fail(new Error(code === 0 ? 'SQLite worker exited' : `SQLite worker exited with code ${code}`))
+    })
   }
 
   fail(error) {
@@ -37,6 +43,12 @@ class WorkspaceSqliteWorker {
       pending.reject(error)
     }
     this.pending.clear()
+    try { this.onClose?.(this) } catch {}
+  }
+
+  failAndTerminate(error) {
+    this.fail(error)
+    return this.worker.terminate().catch(() => 0)
   }
 
   call(op, fields, transfer) {
@@ -44,9 +56,9 @@ class WorkspaceSqliteWorker {
     const id = randomUUID()
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(id)
-        reject(Object.assign(new Error('SQLite payload worker timed out'), { code: 'BACKEND_TIMEOUT' }))
-      }, 60_000)
+        const timeoutError = Object.assign(new Error('SQLite payload worker timed out'), { code: 'BACKEND_TIMEOUT' })
+        void this.failAndTerminate(timeoutError)
+      }, this.timeoutMs)
       this.pending.set(id, { resolve, reject, timer, op })
       try { this.worker.postMessage({ id, op, ...fields }, transfer) }
       catch (error) {
@@ -80,17 +92,30 @@ class WorkspaceSqliteWorker {
 
   close() {
     this.fail(new Error('SQLite worker closed'))
-    return this.worker.terminate()
+    return this.worker.terminate().catch(() => 0)
   }
 }
 
 // The thread starts on the first large SQLite payload, not at process import.
-export function createWorkspaceSqliteCodec() {
+// If the worker crashes, exits, or times out, it is terminated and evicted so
+// the next request spins up a clean worker instead of failing permanently.
+export function createWorkspaceSqliteCodec(options = {}) {
   let worker
-  const current = () => (worker ??= new WorkspaceSqliteWorker())
+  const current = () => {
+    if (!worker || worker.closed) {
+      worker = new WorkspaceSqliteWorker({
+        ...options,
+        onClose: (instance) => {
+          if (worker === instance) worker = undefined
+        },
+      })
+    }
+    return worker
+  }
   return {
     encodeRequest: (requestId, method, params) => current().encodeRequest(requestId, method, params),
     decodeResponse: (frame) => current().decodeResponse(frame),
+    isRunning: () => Boolean(worker && !worker.closed),
     close: () => {
       const running = worker
       worker = undefined

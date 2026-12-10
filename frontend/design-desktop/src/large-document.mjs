@@ -373,6 +373,15 @@ export class LargeDocumentHost {
     const active=this.#check(value,['owner','expectedRevision'])
     await this.request('large.close',value);this.#rememberedScenes.clear();this.#active=undefined;return {status:'ok'}
   }) }
+  async resetForWindowClose() {
+    const active=this.#active
+    this.#rememberedScenes.clear()
+    this.#active=undefined
+    if(!active)return
+    try{
+      await this.request('large.close',{owner:active.status.owner,expectedRevision:active.status.revision})
+    }catch{}
+  }
   async cancel(value) {
     if(value!==undefined||!this.#active||this.#active.window!==this.window()||this.#active.window.isDestroyed()||typeof this.cancelWork!=='function')throw Error('No owned large document operation can be cancelled')
     return {status:'ok',...await this.cancelWork()}

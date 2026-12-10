@@ -680,7 +680,7 @@ export function ProgressiveSurfaceImpl(
       // After an atomic resize/DPR swap the old full frame no longer needs
       // protection. Retire history now, rather than retaining a large-monitor
       // allocation above the new viewport's allowance until another delivery.
-      const budget = displayTileBudget(plan.width, plan.height, plan.samplingDensity, plan.managed)
+      const budget = displayTileBudget(plan.width, plan.height, plan.samplingDensity, plan.managed, renderExecutionPolicy.gpuWorkingBudgetMiB)
       const previousBacking = nativePageBacking.current
       if (previousBacking && (previousBacking.contract !== contract ||
           [...previousBacking.keys].some(key => !tileRef.current.has(key) || !ready.current.has(key)) ||
@@ -897,8 +897,8 @@ export function ProgressiveSurfaceImpl(
   // Budget the sampled pixels, including density headroom and a held frame.
   const displayBudget = (() => {
     try {
-      return Math.max(displayTileBudget(width, height, rasterPlan.density, hdrCompositing && !!doc.colorManagement),
-        displayed ? displayTileBudget(displayed.width, displayed.height, displayed.samplingDensity || displayed.dpr, displayed.managed) : 0)
+      return Math.max(displayTileBudget(width, height, rasterPlan.density, hdrCompositing && !!doc.colorManagement, renderExecutionPolicy.gpuWorkingBudgetMiB),
+        displayed ? displayTileBudget(displayed.width, displayed.height, displayed.samplingDensity || displayed.dpr, displayed.managed, renderExecutionPolicy.gpuWorkingBudgetMiB) : 0)
     }
     catch { return 128 * 1024 * 1024 }
   })()
@@ -2545,7 +2545,7 @@ export function ProgressiveSurfaceImpl(
           const native = canvasRasterPlan(target, dpr, width, height, { rasterProfile, exactPhase: false })
           const bounds = { x: -target.x / target.zoom, y: -target.y / target.zoom,
             width: width / target.zoom, height: height / target.zoom }
-          const fullTiles = planTilesAligned(bounds, native.scale, budgetTileLimit(displayTileBudget(width, height, dpr, false), false), native.phase)
+          const fullTiles = planTilesAligned(bounds, native.scale, budgetTileLimit(displayTileBudget(width, height, dpr, false, renderExecutionPolicy.gpuWorkingBudgetMiB), false), native.phase)
           // Use a smaller exact crop for one interruptible detail turn on a
           // filtered page. The full settled tile plan keeps its own keys.
           const candidates = filteredContent && !zoomOutCoverage && target.zoom > 1 && target.zoom < 2 && !cameraDependent ? fullTiles.flatMap(tile => {
@@ -2744,7 +2744,7 @@ export function ProgressiveSurfaceImpl(
           if (!allowsReducedSampling(target.zoom)) return false
           const lattice = canvasRasterPlan(target, dpr, width, height, { rasterProfile, exactPhase: true })
           const world = navigationCoverageBounds(target, width, height)
-          const budget = displayTileBudget(width, height, dpr, false)
+          const budget = displayTileBudget(width, height, dpr, false, renderExecutionPolicy.gpuWorkingBudgetMiB)
           const plan = planTilesAligned(world, lattice.scale, budgetTileLimit(budget, false), lattice.phase)
             .map(tile => ({ ...tile, key: tileComputationKey(tile, lattice.camera, false) }))
           const bytes = plan.reduce((sum, tile) => sum + tile.width * tile.height * 4, 0)
@@ -3218,7 +3218,7 @@ export function ProgressiveSurfaceImpl(
           moduleInitialized.current = true
         }
         if (!current()) return
-        const budget = displayTileBudget(width, height, rasterPlan.density, hdrCompositing && !!doc.colorManagement)
+        const budget = displayTileBudget(width, height, rasterPlan.density, hdrCompositing && !!doc.colorManagement, renderExecutionPolicy.gpuWorkingBudgetMiB)
         // Prefetch rim (Figma off-screen prefetch parity, see tile-plan-aligned
         // .ts): the exact plan keeps its viewport-only semantics for frame
         // completion; rim tiles ride the same request as budget-gated

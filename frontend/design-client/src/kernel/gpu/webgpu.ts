@@ -60,7 +60,7 @@ import { ResidentPresenter, type ResidentFrame } from './resident-presenter'
 import { RasterQueuePacer, RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
 import { gradientWindowSource } from './gradient-window-source'
 import { gradientPhaseFieldLayout, gradientPhaseSource } from './gradient-phase-field'
-import { isDisplayBudgetError } from './display-budget'
+import { displayTextureBudgetBytes, isDisplayBudgetError } from './display-budget'
 import byteSamplingShader from '../../../../../design-studio/crates/design-kernel/shaders/byte-sampling.wgsl?raw'
 import { areaShaderWgsl } from './area-shader'
 import { sampleOnlyAreaShaderWgsl } from './sample-only-area-shader'
@@ -101,7 +101,7 @@ type ImageTableRetirement = {
  * re-entry reuse the device and pipelines instead of paying a full
  * adapter/device/pipeline rebuild. Idle entries are reaped so the memory
  * returns when no recovery follows (freeGPUMemoryForWorker semantics). */
-const PARKED_REAP_MS = 30_000
+const PARKED_REAP_MS = 10_000
 function boundedDisplayRadius(radius: number, limit: number, channels = 15) {
   return Number.isFinite(limit) && limit > 0 && limit <= 32 && Number.isFinite(radius) &&
     radius > 0 && radius <= limit && channels === 15 && Math.ceil(Math.fround(radius)) === Math.ceil(radius)
@@ -320,7 +320,8 @@ export class WebGpuDriver implements Driver {
   attachPresenter(canvas: OffscreenCanvas, report: (stats: Record<string, unknown>) => void, atomic=false) {
     if(this.presenter)this.presenter.attachCanvas(canvas,atomic)
     else this.presenter=new ResidentPresenter(this.presentationDevice||this.device, canvas, this.format, report,atomic,
-      this.presentationDevice ? undefined : completion=>this.observeResidentRasterCompletion(completion))
+      this.presentationDevice ? undefined : completion=>this.observeResidentRasterCompletion(completion),
+      displayTextureBudgetBytes(this.gpuWorkingBudgetMiB))
   }
   private observeResidentRasterCompletion(completion: Promise<void>) {
     // Snapshot the last fully validated raster before awaiting the compositor
@@ -347,6 +348,7 @@ export class WebGpuDriver implements Driver {
   waitForQueuedFrame(frame:ResidentFrame, signal?:AbortSignal) { return this.presenter?.waitForQueuedFrame(frame, signal) }
   presentFrame(frame: ResidentFrame) { this.presenter?.draw(frame); this.schedulePipelineWarmup() }
   releasePresented(ids: number[]) { this.presenter?.release(ids) }
+  releaseCachedPresentation() { this.presenter?.releaseCachedSurfaces() }
   replacePresented(slot:number,next:number){this.presenter?.replace(slot,next)}
   snapshotExactClippedViewport(...args: Parameters<ResidentPresenter['snapshotExactClippedViewport']>) { return this.presenter?.snapshotExactClippedViewport(...args) }
   reserveRetainedPoseSlot(width: number, height: number) { return this.presenter?.capture(width, height).id }
@@ -776,19 +778,31 @@ private queuedNativeInteractionPresentation = false
     readonly linearLight = managed,
     readonly certifiedFilter = managed,
     readonly displayMath = false,
+    readonly gpuWorkingBudgetMiB?: number,
   ) {}
   private get layerFormat(): ManagedLayerFormat {
     return selectManagedLayerFormat(this.managed, this.hdr, this.displayMath, this.displayHalfFloatEnabled)
   }
-  static async create(managed = false, hdr = false, linearLight = managed, certified = true, displayMath = false) {
+  /** Immediately tear down any parked driver (e.g. on document close / idle trim). */
+  static reapParkedNow() {
+    const parked = WebGpuDriver.parkedDriver
+    if (!parked) return
+    WebGpuDriver.parkedDriver = undefined
+    clearTimeout(parked.reaper)
+    void parked.settled.then(
+      () => parked.driver.destroyDeviceNow(),
+      () => parked.driver.destroyDeviceNow(),
+    )
+  }
+  static async create(managed = false, hdr = false, linearLight = managed, certified = true, displayMath = false, gpuWorkingBudgetMiB?: number) {
     displayMath = displayMath && managed && !hdr
-    const poolKey = JSON.stringify([managed, hdr, linearLight, certified, displayMath])
+    const poolKey = JSON.stringify([managed, hdr, linearLight, certified, displayMath, gpuWorkingBudgetMiB ?? null])
     const revived = await WebGpuDriver.reviveParked(poolKey)
     if (revived) {
       revived.prefixEnabled = managed && certified && import.meta.env.VITE_DESIGN_EXACT_PREFIX !== '0'
       return revived
     }
-    const driver = new WebGpuDriver(managed, hdr, linearLight, managed && certified && import.meta.env.VITE_DESIGN_CERTIFIED_FILTER !== '0', displayMath)
+    const driver = new WebGpuDriver(managed, hdr, linearLight, managed && certified && import.meta.env.VITE_DESIGN_CERTIFIED_FILTER !== '0', displayMath, gpuWorkingBudgetMiB)
     try {
       await driver.initialize()
       if (driver.terminal) throw new Error('WebGPU 设备已丢失')
@@ -857,13 +871,13 @@ private queuedNativeInteractionPresentation = false
     const requiredLimits: Record<string, number> = {}
     if (al) {
       if (typeof al.maxTextureDimension2D === 'number' && al.maxTextureDimension2D > 8192)
-        requiredLimits.maxTextureDimension2D = Math.min(al.maxTextureDimension2D, 16384)
+        requiredLimits.maxTextureDimension2D = Math.min(al.maxTextureDimension2D, 32768)
       if (typeof al.maxBufferSize === 'number' && al.maxBufferSize > 256 * 1024 * 1024)
-        requiredLimits.maxBufferSize = Math.min(al.maxBufferSize, 512 * 1024 * 1024)
+        requiredLimits.maxBufferSize = Math.min(al.maxBufferSize, 4 * 1024 * 1024 * 1024)
       if (typeof al.maxStorageBufferBindingSize === 'number' && al.maxStorageBufferBindingSize > 128 * 1024 * 1024)
-        requiredLimits.maxStorageBufferBindingSize = Math.min(al.maxStorageBufferBindingSize, 256 * 1024 * 1024)
+        requiredLimits.maxStorageBufferBindingSize = Math.min(al.maxStorageBufferBindingSize, 2 * 1024 * 1024 * 1024)
       if (typeof al.maxColorAttachmentBytesPerSample === 'number' && al.maxColorAttachmentBytesPerSample > 32)
-        requiredLimits.maxColorAttachmentBytesPerSample = Math.min(al.maxColorAttachmentBytesPerSample, 64)
+        requiredLimits.maxColorAttachmentBytesPerSample = Math.min(al.maxColorAttachmentBytesPerSample, 128)
     }
     const deviceDescriptor: GPUDeviceDescriptor = Object.keys(requiredLimits).length
       ? { requiredFeatures, requiredLimits }
@@ -4539,6 +4553,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       if (!this.parkedForReuse || this.lost) return
       await this.retireByteTentSnapshot(byteTentSnapshot, coveredCompletion)
       this.releaseFrameResources()
+      // Reclaim cached resident presentation textures immediately on park so
+      // parked devices do not retain hundreds of MiB while idle.
+      this.presenter?.releaseCachedSurfaces()
       // A failed frame can leave its validation scope open. Its error was
       // already thrown to the caller; pop the scope so a revived driver's
       // scope stack is balanced for its next frame.
