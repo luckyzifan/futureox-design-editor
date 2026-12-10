@@ -5,7 +5,7 @@ import initialize, { geometry_json } from '../generated/design-kernel/design_ker
 let moduleReady: Promise<unknown> | undefined
 function ensureReady(wasmModule?: WebAssembly.Module) {
   moduleReady ??= initialize({
-    module_or_path: wasmModule instanceof WebAssembly.Module
+    module_or_path: typeof WebAssembly !== 'undefined' && typeof WebAssembly.Module === 'function' && wasmModule instanceof WebAssembly.Module
       ? wasmModule
       : webPath('/kernel/design_kernel_bg.wasm'),
   })

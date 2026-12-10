@@ -197,7 +197,9 @@ test('Sketch Command-E marks only the missing selection presets and opens the se
   await act(async () => { editor!.load(doc); editor!.select([]); canvas().focus() })
   const authored = () => editor!.authoredDocument
   const initial = authored()
-  const exportKey = () => key('e', { code: 'KeyE', metaKey: true })
+  // The export panel module loads on first open: settle it inside act so its
+  // mount is observed like any other update.
+  const exportKey = async () => { await key('e', { code: 'KeyE', metaKey: true }); await act(async () => { await vi.dynamicImportSettled() }) }
   await exportKey()
   expect(authored()).toBe(initial)
   expect(document.querySelector('[role="dialog"]')).toBeNull()

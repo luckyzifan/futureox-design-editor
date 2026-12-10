@@ -3303,6 +3303,10 @@ export const Canvas = memo(function Canvas({ editor, peers = [], zoomControlsTar
     }
     if (s.tool === 'pen' && !space.current && e.button === 0 && !kind) {
       let draft = penRef.current
+      if (draft?.closed) {
+        finishPen('select')
+        return
+      }
       const continuingDraft = !!draft
       const selectedNode = s.selection.length === 1 ? s.doc.nodes[s.selection[0]] : null
       const penEditable = !!selectedNode && ['line', 'vector', 'rectangle', 'ellipse', 'polygon', 'star'].includes(selectedNode.kind)
@@ -3350,7 +3354,10 @@ export const Canvas = memo(function Canvas({ editor, peers = [], zoomControlsTar
       setPen(next)
       penRef.current = next
       pendingEditsChanged(editor)
-      if (!placed.dragVertex) return
+      if (!placed.dragVertex) {
+        if (next.closed) finishPen('select')
+        return
+      }
       drag.current = {
         pointerId: e.pointerId,
         session: editor.sessionGeneration, page: s.page,
@@ -4671,6 +4678,7 @@ export const Canvas = memo(function Canvas({ editor, peers = [], zoomControlsTar
       host.current.releasePointerCapture(e.pointerId)
     if (penRef.current && d.kind === 'vertex' && !d.node) {
       finishDragTrace(d, ActionOutcome.observed, ActionReason.unobserved)
+      if (penRef.current.closed) finishPen('select')
       return
     }
     if (d.kind === 'create') {
@@ -5149,6 +5157,7 @@ export const Canvas = memo(function Canvas({ editor, peers = [], zoomControlsTar
         drag.current = null
         setPanning(false)
         setRubber(null)
+        if (cancelledDraft?.kind === 'vertex' && !cancelledDraft.node && penRef.current?.closed) finishPen('select')
         restoreCancelledMarqueeSelection(cancelledDraft)
       }}
       onLostPointerCapture={(e) => {
