@@ -1,4 +1,4 @@
-import { startTransition, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { startTransition, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor, EditorState } from './engine'
 import { isOptInFlagEnabled } from './kernel/render-flag-policy'
 
@@ -27,17 +27,19 @@ function useDeferredRelease(editor: Editor): PanelSnapshot {
   // What a release shows until its transition lands: the last snapshot that
   // was not a release still waiting for it.
   const settled = useRef<PanelSnapshot>(snapshot)
-  if (!release || settled.current === snapshot) settled.current = snapshot
-  const [, land] = useState(0)
+  const [adoptedVersion, adopt] = useState(snapshot.version)
+  useLayoutEffect(() => {
+    if (!release || adoptedVersion === snapshot.version) settled.current = snapshot
+  }, [adoptedVersion, release, snapshot])
   useEffect(() => {
-    if (!editor.isPanelRelease(snapshot) || settled.current === snapshot) return
-    startTransition(() => {
-      // A newer change may have been adopted meanwhile; land only this release.
-      if (editor.isPanelRelease(snapshot) && settled.current !== snapshot) {
-        settled.current = snapshot
-        land(count => count + 1)
-      }
+    if (!release || settled.current === snapshot) return
+    const frame = requestAnimationFrame(() => {
+      // Give pending input and the release frame a turn before work on the
+      // stale layer list. Adoption itself is interruptible.
+      if (editor.panelSnapshot() === snapshot && editor.isPanelRelease(snapshot))
+        startTransition(() => adopt(snapshot.version))
     })
-  }, [editor, snapshot])
-  return release ? settled.current : snapshot
+    return () => cancelAnimationFrame(frame)
+  }, [editor, release, snapshot])
+  return release && adoptedVersion !== snapshot.version ? settled.current : snapshot
 }

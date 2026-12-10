@@ -21,6 +21,7 @@ type Hook = (editor: Editor) => PanelSnapshot
 let dom: any, root: Root, mount: HTMLDivElement, editor: Editor, id: string, rendered: boolean
 // Set before each render; one test never mixes the two variants of the hook.
 let usePanelSnapshot: Hook
+let frameCallbacks: Map<number, FrameRequestCallback>
 beforeEach(() => {
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
   for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 'Node', 'Event', 'localStorage', 'SVGElement'])
@@ -28,6 +29,13 @@ beforeEach(() => {
   // No act environment on purpose: the urgent render and the transition must
   // stay two separate pieces of work for these assertions.
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false)
+  frameCallbacks = new Map()
+  let nextFrame = 0
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frameCallbacks.set(++nextFrame, callback)
+    return nextFrame
+  })
+  vi.stubGlobal('cancelAnimationFrame', (frame: number) => frameCallbacks.delete(frame))
   localStorage.clear()
   const doc = blank('Deferred panel release'), rect = node('rectangle', 0, 0, 100, 80)
   doc.nodes[rect.id] = rect; doc.pages[0].children = [rect.id]
@@ -48,6 +56,11 @@ const text = () => mount.querySelector('[data-testid="probe"]')?.textContent ?? 
 const task = () => new Promise<void>(resolve => setImmediate(resolve))
 /** Let exactly the work React has queued so far run: its next scheduler task. */
 async function nextTask() { await task(); await microtasks() }
+function drawFrame() {
+  const scheduled = [...frameCallbacks.values()]
+  frameCallbacks.clear()
+  for (const callback of scheduled) callback(performance.now())
+}
 /** Yield to the scheduler until the probe reads `want`; fails after 200 tasks. */
 async function until(want: string) {
   for (let i = 0; i < 200 && text() !== want; i++) await nextTask()
@@ -117,6 +130,8 @@ test('with the flag on a release lands one transition later and every other chan
   expect(editor.state.doc.nodes[id].transform![4]).toBe(30)
   expect(editor.panelSnapshot().doc.nodes[id].transform![4]).toBe(30)
   expect(text()).toBe(before)
+  for (let turn = 0; turn < 4 && !frameCallbacks.size; turn++) await nextTask()
+  drawFrame()
   await until(shown(editor.panelSnapshot()))
   // A later non-release change is adopted by the render that observed it.
   editor.set({ message: 'typed in a panel' })
@@ -125,6 +140,20 @@ test('with the flag on a release lands one transition later and every other chan
   editor.change('Rename', d => { d.name = 'renamed' })
   await nextTask()
   expect(text()).toBe(shown(editor.panelSnapshot()))
+})
+
+test('undo before the release frame prevents the old snapshot from landing', async () => {
+  await mountProbe('1')
+  editor.begin('移动图层')
+  editor.preview({ [id]: { transform: [1, 0, 0, 1, 30, 40] } })
+  editor.commit()
+  await nextTask()
+  editor.undo()
+  await until(shown(editor.panelSnapshot()))
+  drawFrame()
+  await nextTask()
+  expect(text()).toBe(shown(editor.panelSnapshot()))
+  expect(editor.state.doc.nodes[id].transform![4]).toBe(0)
 })
 
 test('Layers and PageList read through usePanelSnapshot; the Inspector stays synchronous', () => {
