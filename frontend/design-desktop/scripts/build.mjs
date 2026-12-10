@@ -4,7 +4,7 @@ import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar } from './install-sidecar.mjs'
 import { stageRendererBuild } from './renderer-staging.mjs'
 import { runBuildCommand, runBuildCommandAsync } from './lib/run-command.mjs'
-import { mkdir, writeFile, copyFile } from 'node:fs/promises'
+import { mkdir, writeFile, copyFile, rm } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 
@@ -17,6 +17,11 @@ const output = await buildOutput(desktop, process.argv.slice(2))
 // the host target and every path and artifact is unchanged.
 const triple = buildTarget(process.argv.slice(2))
 const targetHost = targetDetails(triple)
+// dist/bin and dist/sidecar are copied into the package wholesale. A build for
+// another target, profile or vendor set must not inherit the previous build's
+// binaries (for example a host win32-x64 ffmpeg.exe inside an arm64 package).
+await rm(path.join(output, 'bin'), { recursive: true, force: true })
+await rm(path.join(output, 'sidecar'), { recursive: true, force: true })
 const bundledFfmpeg = await installBundledFfmpeg({ desktop, output, platform: targetHost.platform, arch: targetHost.arch })
 if (bundledFfmpeg.installed) console.log(`Bundled FFmpeg (${bundledFfmpeg.triple}) -> ${bundledFfmpeg.dest}`)
 else console.warn(`FFmpeg is not vendored for ${bundledFfmpeg.triple}; motion video export stays unavailable (only win32-x64 vendors a binary: run scripts/ffmpeg-fetch.mjs --download on a win32/x64 host)`)
