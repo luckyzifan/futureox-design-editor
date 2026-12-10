@@ -248,6 +248,9 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
     proc = null
     buffer = ''
     bufferBytes = 0
+    // Closing the read end now makes backpressure effective while an async
+    // Windows process-tree termination is still running.
+    target?.stdout?.destroy()
     if (!target || target.exitCode != null || target.signalCode != null) return
     // A shim launched through ComSpec makes cmd.exe the direct child only;
     // the server itself is a grandchild, so terminate the tree on Windows.
