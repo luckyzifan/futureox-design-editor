@@ -657,6 +657,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "ttf-parser",
+ "winreg",
  "zip",
 ]
 
@@ -666,7 +667,6 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "futureox-design-kernel",
- "half",
  "naga",
  "png",
  "serde",
@@ -682,7 +682,6 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "bytemuck",
- "either",
  "flo_curves",
  "half",
  "im",
@@ -691,7 +690,7 @@ dependencies = [
  "lz4_flex",
  "memmap2",
  "miniz_oxide 0.9.1",
- "moxcms 0.9.1",
+ "moxcms",
  "ouroboros",
  "plist",
  "png",
@@ -1163,7 +1162,7 @@ dependencies = [
  "color_quant",
  "gif",
  "image-webp",
- "moxcms 0.8.1",
+ "moxcms",
  "num-traits",
  "png",
  "tiff 0.11.3",
@@ -1386,16 +1385,6 @@ dependencies = [
 [[package]]
 name = "moxcms"
 version = "0.8.1"
-dependencies = [
- "num-traits",
- "pxfm",
-]
-
-[[package]]
-name = "moxcms"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "396077b717181ce3f9a6b66739b269b82d756be5ec0f76be0bc40a7c51775830"
 dependencies = [
  "num-traits",
  "pxfm",
@@ -3507,6 +3496,16 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+
+[[package]]
+name = "winreg"
+version = "0.56.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
+dependencies = [
+ "cfg-if",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "wit-bindgen"

@@ -506,6 +506,7 @@ export interface Driver {
   /** Prepared for this display call only, cleared before every exact request. */
   readonly gestureSoftEffects?: boolean
   readonly sourceSoftEffects?: boolean
+  readonly displayPyramidBlur?: boolean
   readonly gradientPhaseFields?: boolean
   uploadGradientPhaseField?(values:Uint32Array):Texture
   readonly managed?: boolean

@@ -32,10 +32,11 @@ export function SourceOverviewImage({source,materials,view,width,height}:{source
   const old=preview.snapshot
   if(old.owner.documentId!==source.owner.documentId||old.owner.sessionEpoch!==source.owner.sessionEpoch||
     old.revision!==source.revision||old.pageId!==source.pageId||old.colorManaged!==source.colorManaged||old.rasterProfile!==source.rasterProfile)return null
+  const dpr=typeof window!=='undefined'&&window.devicePixelRatio>0?window.devicePixelRatio:1
   const boxes=materials.filter(b=>b.materialKey&&old.materialKeys?.includes(b.materialKey)&&b.previewScale!==undefined&&b.previewScale<preview.scale)
   if(!boxes.length)return null
   const b=preview.bounds,s=view.zoom/preview.scale
-  return <div className="source-overview-image" aria-hidden="true" data-world-scale={preview.scale}
+  return <div className="source-overview-image" aria-hidden="true" data-world-scale={preview.scale} data-preview-dpr={String(dpr)}
     style={{position:'absolute',inset:0,pointerEvents:'none',overflow:'hidden',clipPath:sourcePageClip(boxes,view,width,height)}}>
     <img alt="" src={preview.src} draggable={false} style={{position:'absolute',left:0,top:0,maxWidth:'none',
       width:preview.width*s,height:preview.height*s,transform:`translate(${view.x+b.x*view.zoom}px,${view.y+b.y*view.zoom}px)`}}/>

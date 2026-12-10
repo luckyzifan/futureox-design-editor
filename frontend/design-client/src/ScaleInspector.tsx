@@ -33,7 +33,7 @@ export function ScaleInspector({ editor }: { editor: Editor }) {
         <div className="field-grid">
           <label>{tr("宽度")}<DraftInput aria-label={tr("缩放宽度")} disabled={disabled || frame.width === 0} value={String(frame.width)} validate={v => valid(v, frame.width)} onCommit={v => commit(scaleInputFactor(v, frame.width))} /></label>
           <label>{tr("高度")}<DraftInput aria-label={tr("缩放高度")} disabled={disabled || frame.height === 0} value={String(frame.height)} validate={v => valid(v, frame.height)} onCommit={v => commit(scaleInputFactor(v, frame.height))} /></label>
-          <label>{tr("倍率")}<DraftInput data-tool-autofocus="true" autoFocus onFocus={e => e.currentTarget.select()} aria-label={tr("缩放倍率")} disabled={disabled} value="1x" validate={v => valid(v)} onCommit={v => commit(scaleInputFactor(v))} /></label>
+          <label>{tr("倍率")}<DraftInput onFocus={e => e.currentTarget.select()} aria-label={tr("缩放倍率")} disabled={disabled} value="1x" validate={v => valid(v)} onCommit={v => commit(scaleInputFactor(v))} /></label>
           <div className="scale-anchor" role="radiogroup" aria-label={tr("缩放锚点")} onKeyDown={e => {
             const offset = ({ ArrowLeft: -1, ArrowRight: 1, ArrowUp: -3, ArrowDown: 3 } as Record<string, number>)[e.key]
             if (offset === undefined) return

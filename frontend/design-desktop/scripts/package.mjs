@@ -38,7 +38,7 @@ for (const name of ['figma-blur-verify.html', 'canvas-chrome-verify.html', 'sdf-
 }
 await cp(path.join(root, 'dist/renderer'), path.join(staging, 'renderer'), {
   recursive: true,
-  filter: packageRendererFilter(path.join(root, 'dist/renderer')),
+  filter: packageRendererFilter(path.join(root, 'dist/renderer'), { externalizeNotoSansSc: true }),
 })
 assertCleanRendererStaging(staging)
 const metadata = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
@@ -138,10 +138,12 @@ const outputs = await packager({
   appBundleId: bundleId,
   icon: path.join(root, 'assets/branding', `futureox-desgin.${process.platform === 'darwin' ? 'icns' : process.platform === 'win32' ? 'ico' : 'png'}`),
   extendInfo: {
+    CFBundleDisplayName: 'Futureox Design',
+    CFBundleName: 'Futureox Design',
     NSHighResolutionCapable: true,
-    CFBundleDocumentTypes: [{ CFBundleTypeName: 'futureox-desgin Document', CFBundleTypeRole: 'Editor',
+    CFBundleDocumentTypes: [{ CFBundleTypeName: 'Futureox Design Document', CFBundleTypeRole: 'Editor',
       LSHandlerRank: 'Alternate', LSItemContentTypes: ['com.futureox.desgin.document'], CFBundleTypeExtensions: ['fd'] }],
-    UTExportedTypeDeclarations: [{ UTTypeIdentifier: 'com.futureox.desgin.document', UTTypeDescription: 'futureox-desgin Document',
+    UTExportedTypeDeclarations: [{ UTTypeIdentifier: 'com.futureox.desgin.document', UTTypeDescription: 'Futureox Design Document',
       UTTypeConformsTo: ['public.data', 'public.content'], UTTypeTagSpecification: { 'public.filename-extension': ['fd'], 'public.mime-type': ['application/vnd.futureox-desgin'] } }],
   },
   executableName: product,

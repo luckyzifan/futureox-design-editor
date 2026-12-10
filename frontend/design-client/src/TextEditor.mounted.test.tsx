@@ -69,15 +69,30 @@ test('a newly chosen bundled face is rendered in the text draft and committed wi
   expect(editor.state.doc.nodes[text.id].textRuns?.some(run => run.fontId === face.id)).toBeFalsy()
   expect(editor.state.doc.fonts?.[face.id]).toBeUndefined()
 })
+test('a range bold shortcut previews partial weight before the edit is committed', async () => {
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Linux' })
+  await render([1, 0, 0, 1, 40, 40])
+  const area = input()
+  await act(async () => {
+    area.focus()
+    area.setSelectionRange(6, 10)
+  })
+  const event = new KeyboardEvent('keydown', { key: 'b', code: 'KeyB', ctrlKey: true, bubbles: true, cancelable: true })
+  await act(async () => area.dispatchEvent(event))
+  expect(event.defaultPrevented).toBe(true)
+  const draft = preview.mock.calls.at(-1)![0]
+  expect(draft.textRuns).toEqual(expect.arrayContaining([expect.objectContaining({ start: 6, end: 10, weight: 700 })]))
+})
+
 test('screen-space toolbar has constant CSS width at 32x and 0.025x and clamps on pan/resize', async () => {
   for (const zoom of [32, 0.025]) {
     await render([zoom, 0, 0, zoom, 100, 200])
     const bar = toolbar()
-    expect(dom.window.getComputedStyle(bar).width).toBe('760px')
+    expect(dom.window.getComputedStyle(bar).width).toBe('420px')
     expect(bar.parentElement!.style.transform).toBe(''); expect(bar.style.transform).toBe('')
     expect(mount.querySelector('svg')!.parentElement!.style.transform).toBe(`matrix(${zoom},0,0,${zoom},100,200)`)
     expect(bar.style.left).toBe('100px'); expect(bar.style.top).toBe('148px')
-    await render([zoom, 0, 0, zoom, 300, 250]); expect(bar.style.left).toBe('232px'); expect(bar.style.top).toBe('198px')
+    await render([zoom, 0, 0, zoom, 300, 250]); expect(bar.style.left).toBe('300px'); expect(bar.style.top).toBe('198px')
     await render([zoom, 0, 0, zoom, -100000, -100000]); expect(bar.style.left).toBe('8px'); expect(bar.style.top).toBe('8px')
     await render([zoom, 0, 0, zoom, 100000, 100000], 320, 240)
     expect(bar.style.left).toBe('8px'); expect(bar.style.top).toBe('188px'); expect(bar.style.maxWidth).toBe('304px')

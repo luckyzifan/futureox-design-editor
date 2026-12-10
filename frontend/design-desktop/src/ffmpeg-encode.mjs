@@ -102,9 +102,16 @@ export async function encodeVideoWithSidecar({ sidecar, ffmpegPath, format, fps,
   try {
     const framesDir = path.join(root, 'frames')
     await mkdir(framesDir)
-    for (let index = 0; index < buffers.length; index += 1) {
-      await writeFile(path.join(framesDir, `frame_${String(index + 1).padStart(6, '0')}.png`), buffers[index])
+    // Write PNG frames with bounded concurrency instead of serializing up to 300 disk writes.
+    const WRITE_CONCURRENCY = 16
+    let nextFrame = 0
+    const writeWorker = async () => {
+      while (nextFrame < buffers.length) {
+        const index = nextFrame++
+        await writeFile(path.join(framesDir, `frame_${String(index + 1).padStart(6, '0')}.png`), buffers[index])
+      }
     }
+    await Promise.all(Array.from({ length: Math.min(WRITE_CONCURRENCY, buffers.length) }, writeWorker))
     const outputPath = path.join(root, `motion.${format}`)
     await sidecar.request('video.encode', {
       ffmpegPath,

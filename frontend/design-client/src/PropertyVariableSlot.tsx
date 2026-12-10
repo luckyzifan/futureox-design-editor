@@ -46,7 +46,7 @@ export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveFiel
   filterLabel: string
   listLabel: string
   emptyLabel: string
-  children: ReactNode
+  children?: ReactNode
 }) {
   const { locale, tr } = usePropertyText()
   const opener = useRef<HTMLButtonElement>(null)
@@ -90,14 +90,13 @@ export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveFiel
     listLabel={tr(listLabel)} emptyLabel={tr(emptyLabel)} onSelect={bind} onCancel={close} />
   const displayValue = formatBoundPropertyValue(node, path)
   return <div className="property-variable-slot" data-variable-path={path}>
-    {bound && !preserveField ? <button ref={opener} type="button" className="variable-capsule" aria-pressed="true" aria-expanded={open}
-      aria-label={boundLabel} onClick={() => setOpen(value => !value)}>
-      <b>{bound.name}</b>{displayValue && <span>{displayValue}</span>}
-    </button> : <div className="property-variable-field">{children}
+    {(!bound || (preserveField && children != null)) && <div className="property-variable-field">{children}
       {!bound && <button ref={opener} type="button" aria-label={tr(applyLabel)} aria-expanded={open} onClick={() => setOpen(value => !value)}>{tr('应用变量')}</button>}
     </div>}
-    {bound && preserveField && <button ref={opener} type="button" className="variable-capsule" aria-pressed="true" aria-expanded={open}
-      aria-label={boundLabel} onClick={() => setOpen(value => !value)}><b>{bound.name}</b></button>}
+    {bound && <button ref={opener} type="button" className="variable-capsule" aria-pressed="true" aria-expanded={open}
+      aria-label={boundLabel} onClick={() => setOpen(value => !value)}>
+      <b>{bound.name}</b>{!preserveField && displayValue && <span>{displayValue}</span>}
+    </button>}
     {bound && <button type="button" aria-label={tr(unbindLabel)} onClick={unbind}>×</button>}
     {picker}
   </div>

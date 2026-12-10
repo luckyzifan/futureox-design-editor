@@ -210,7 +210,7 @@ export async function buildWindowsInstaller({
     script: 'installer.nsi',
     status: 'script_only',
   }
-  const tool = makensis ?? findMakensis({ env, platform })
+  const tool = scriptOnly ? null : (makensis === undefined ? findMakensis({ env, platform }) : makensis)
   if (!tool) {
     if (!scriptOnly) throw new Error('makensis is unavailable; pass --script-only to record an uncompiled installer script')
     await writeFile(path.join(outDir, 'installer-report.json'), `${JSON.stringify(report, null, 2)}\n`)

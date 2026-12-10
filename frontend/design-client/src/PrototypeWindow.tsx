@@ -16,18 +16,29 @@ type Playback = Omit<PrototypeWindowState, 'snapshot'> & { doc: DesignDocument; 
 
 function Preview({ host }: { host: PrototypeWindowBridge }) {
   // Browser-initiated key events may skip Electron's native accelerator
-  // route. Closing is available even if no player control owns focus.
+  // route. Cmd/Ctrl+W closes immediately; Escape closes overlays first via
+  // PrototypePlayer and falls back to closing the window if unhandled.
   useEffect(() => {
-    const dismiss = (event: KeyboardEvent) => {
+    const closeShortcut = (event: KeyboardEvent) => {
       if (event.repeat || event.isComposing || event.shiftKey || event.altKey) return
       const mod = /Mac/.test(navigator.platform) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
-      if (!(mod && event.code === 'KeyW') && !(event.key === 'Escape' && !event.ctrlKey && !event.metaKey)) return
+      if (!(mod && event.code === 'KeyW')) return
       event.preventDefault()
       event.stopPropagation()
       void host.close()
     }
-    window.addEventListener('keydown', dismiss, true)
-    return () => window.removeEventListener('keydown', dismiss, true)
+    const escapeFallback = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      void host.close()
+    }
+    window.addEventListener('keydown', closeShortcut, true)
+    window.addEventListener('keydown', escapeFallback, false)
+    return () => {
+      window.removeEventListener('keydown', closeShortcut, true)
+      window.removeEventListener('keydown', escapeFallback, false)
+    }
   }, [host])
   const current = useRef<string | undefined>(undefined)
   const [playback, setPlayback] = useState<Playback>()
@@ -47,7 +58,9 @@ function Preview({ host }: { host: PrototypeWindowBridge }) {
           if (!mounted) return
           const doc = snapshot === undefined ? previous?.doc : prepareDocumentJsonForEditing(snapshot)
           if (!doc || doc.nodes[value.start]?.kind !== 'frame') throw new Error('Missing prototype start frame')
-          document.title = value.locale === 'en' ? 'Preview' : '预览'
+          const frameName = doc.nodes[value.start]?.name?.trim()
+          const suffix = value.locale === 'en' ? 'Preview' : '预览'
+          document.title = frameName ? `${frameName} — ${suffix}` : suffix
           interfacePreference.set({ uiMode: 'sketch', locale: value.locale, sketchFrameOrder:value.frameOrder ?? 'ltr' })
           const replay = previous?.playbackRequest !== value.playbackRequest
           let target = replay ? value.start : current.current ?? value.start
@@ -73,7 +86,12 @@ function Preview({ host }: { host: PrototypeWindowBridge }) {
   return <PrototypePlayer key={playback.generation} sketch document={playback.doc} startNode={playback.initial}
     nativePreview={{
       follow: playback.follow, floating: playback.floating,
-      onCurrent: id => { current.current = id },
+      onCurrent: id => {
+        current.current = id
+        const frameName = playback.doc.nodes[id]?.name?.trim()
+        const suffix = playback.locale === 'en' ? 'Preview' : '预览'
+        document.title = frameName ? `${frameName} — ${suffix}` : suffix
+      },
       onFollow: enabled => void host.follow(enabled).catch(error => setError(String(error))),
       onFloating: enabled => void host.floating(enabled).catch(error => setError(String(error))),
       page: playback.page,

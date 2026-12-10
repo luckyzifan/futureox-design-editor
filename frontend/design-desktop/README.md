@@ -2,7 +2,7 @@
 
 Electron hosts the shared React editor and Rust/WASM kernel. The native backend owns local file authorization boundaries, validation, atomic writes, recovery, SQLite workspace revisions and the project directory catalog. The desktop starts in local mode and can connect to the separately maintained collaboration service from Settings.
 
-Open `.fd` for the native editable document. The file menu imports Sketch, FIG, SVG and PDF with format-specific reporting. The original remains available while edits persist to an independent working copy. For product steps and platform responsibilities, see the [desktop guide](../../docs/USAGE.zh-CN.md) and architecture.
+Open `.fd` for the native editable document. The file menu opens native `.fd` and JSON documents. Its import entry accepts Sketch, FIG, SVG, SVGZ, and PDF files and reports format-specific results. The original remains available while edits persist to an independent working copy. For product steps and platform responsibilities, see the [desktop guide](../../docs/USAGE.zh-CN.md) and architecture.
 
 ## Develop and test
 
@@ -158,6 +158,14 @@ compiler:
   Dawn stack translates WGSL through Tint to HLSL and compiles it with its own
   DX compiler and the display driver.
 
+Two further Rust-side switches are diagnostics/throughput opt-ins and stay off by
+default. `FUTUREOX_GPU_TIMESTAMPS=1` requests timestamp queries when the adapter
+supports them and prints one bounded `gpu_timings encode_us=… copy_us=… readback_us=…`
+line; without support it logs `gpu_timings unavailable=adapter` once.
+`FUTUREOX_PIPELINED_READBACK=1` overlaps the next band's GPU copy with the current
+band's CPU mapping when a frame needs multiple readback bands. Neither switch
+changes returned pixels, and an unset value keeps the previous code path exactly.
+
 The budget below is measured on the browser canvas path. On a cold program cache
 the first program took 74–155 s in the measured runs, and four programs of the
 first frame did not finish within eight minutes. The canvas worker is silent
@@ -231,6 +239,33 @@ fails closed with a launch error instead of silently falling back. The bound app
 to every `native-render:load/frame/stats` request and only decides when the host
 stops waiting and retires the sidecar. It changes no pixel and never relaxes an
 export, readback or reference path.
+
+### Experimental frame slot transport
+
+`CORE_FRAME_TRANSPORT=shm` is an experimental, host-owned opt-in that is off by
+default; unset and every other value keep the current behaviour. It is a
+file-backed slot rather than a cross-process `mmap`: the renderer crate forbids
+unsafe code and memmap2's file mappings are unsafe constructors. The win is
+removing the per-frame stdout pipe and JSON base64 hop, not zero-copy pixels. It applies only
+when the bridge also runs the correlated `frb1` protocol
+(`CORE_NATIVE_RENDER_PROTOCOL=frb1`); under `json` it is ignored with one warning.
+
+```sh
+CORE_NATIVE_RENDER_PROTOCOL=frb1 CORE_FRAME_TRANSPORT=shm npm start
+```
+
+For each spawn the host creates a `futureox-shm-*` directory under the OS temp
+directory with a preallocated 48 MiB `frame.rgba` and passes `--frame-shm <path>`.
+The renderer only opens that file (read/write, never create or truncate): a
+missing, relative, non-regular or undersized slot is a startup error. A frame
+reply is written to slot offset 0 before stdout carries a 12-byte `FRS1` header
+(metadata length, pixel length) plus metadata; no pixels cross stdout. The host
+reads through the same OS file cache, so no per-frame fsync is performed. `loaded`, `stats` and `error` replies keep the `FRB1` wire. The bridge
+keeps exactly one request pending, so one serial slot is sufficient, and the
+host removes the directory after the child exits (retrying on Windows).
+
+This changes only the transport: pixels, encoding, export, readback and
+reference paths are identical, and the default path creates no files.
 
 Use `design-render --cpu-tiled` with `--backend auto` or `--backend cpu` to
 select the CPU tile host before native GPU initialization. A batch render with

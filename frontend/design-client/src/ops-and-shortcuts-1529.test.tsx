@@ -414,10 +414,10 @@ describe('Issue #1529 — Figma & Sketch 2025.1.3 Shortcuts and Canvas Operation
     editor.undo()
     editor.undo()
 
-    // 2. Rotate 90° Right, Rotate 90° Left, Rotate 180° in context menu & commands.
+    // 2. Rotate commands still transform the shape. Figma UI3's object menu does not list them.
     editor.select([shape.id])
     const menuCmds = canvasContextItems(editor, figmaMac, 'figma').map(item => item.command)
-    expect(menuCmds).toEqual(expect.arrayContaining(['rotate-180', 'rotate-90-left', 'rotate-90-right']))
+    for (const command of ['rotate-180', 'rotate-90-left', 'rotate-90-right'] as const) expect(menuCmds).not.toContain(command)
     const beforeRot = editor.state.doc
     await dispatchEditorCommand(editor, 'rotate-90-right')
     expect(editor.state.doc.nodes[shape.id].transform.slice(0, 4).map(v => Math.round(v))).toEqual([0, 1, -1, 0])
@@ -697,20 +697,25 @@ describe('Issue #1529 — Figma & Sketch 2025.1.3 Shortcuts and Canvas Operation
     await pressKey(canvasEl(), '™', { code: 'Digit2', metaKey: true, altKey: true })
     expect(shell().classList.contains('chrome-hide-inspector')).toBe(false)
 
-    // ⇧⌘2 switches Sketch right panel to Prototype tab; ⇧⌘1 switches back to Design tab.
+    // ⇧⌘2 opens the Sketch prototype popup; ⇧⌘1 returns to design editing.
     await pressKey(canvasEl(), '@', { code: 'Digit2', metaKey: true, shiftKey: true })
-    expect(document.querySelector('.properties-workspace [role="tab"][aria-selected="true"]')?.textContent).toMatch(/原型|Prototype/)
+    expect(document.querySelector('.sketch-prototype-popup')).not.toBeNull()
     await pressKey(canvasEl(), '!', { code: 'Digit1', metaKey: true, shiftKey: true })
-    expect(document.querySelector('.properties-workspace [role="tab"][aria-selected="true"]')?.textContent).toMatch(/设计|Design/)
+    expect(document.querySelector('.sketch-prototype-popup')).toBeNull()
+    expect(document.querySelector('[data-workspace-host="sketch-inspector"] [data-property-section="fill"]')).not.toBeNull()
 
     // C opens Sketch Components view; pressing C on non-input (or Ctrl+1) returns to canvas.
     await pressKey(canvasEl(), 'c', { code: 'KeyC' })
     expect(document.querySelector('[role="dialog"][aria-label="置入组件"]')).not.toBeNull()
     await pressKey(document.activeElement as HTMLElement, 'Escape', { code: 'Escape' })
-    await pressKey(canvasEl(), '2', { code: 'Digit2', ctrlKey: true })
-    expect(document.querySelector('[data-testid="canvas"]')).toBeNull()
+    const keptCanvas = canvasEl()
+    await pressKey(keptCanvas, '2', { code: 'Digit2', ctrlKey: true })
+    expect(canvasEl()).toBe(keptCanvas)
+    expect(shell().hasAttribute('data-sketch-assets')).toBe(true)
+    expect(document.querySelector('.sketch-components-view')).not.toBeNull()
     await pressKey(document.body, '1', { code: 'Digit1', ctrlKey: true })
-    expect(document.querySelector('[data-testid="canvas"]')).not.toBeNull()
+    expect(canvasEl()).toBe(keptCanvas)
+    expect(shell().hasAttribute('data-sketch-assets')).toBe(false)
     appEditor?.dispose()
   })
 

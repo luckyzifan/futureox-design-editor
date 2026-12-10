@@ -104,19 +104,16 @@ test.each(['layers', 'inspector', 'canvas'] as const)('Figma %s menu keeps struc
     worldPoint={{ x: 30, y: 40 }} origin={origin} onClose={() => {}}
     onCollapseLayers={origin === 'layers' ? () => {} : undefined} />))
   const ordered = labels()
-  const anchor = ordered.indexOf('置于底层')
-  const structure = ordered.slice(anchor < 0 ? ordered.indexOf('转换为分区') : anchor + 1, ordered.indexOf('展平') + 1)
-  expect(structure).toEqual(origin === 'canvas' ? ['转换为分区', '编组', '创建选区画板', '解除编组', '展平']
-    : ['转换为分区', '编组', '创建选区画板', '解除编组', '重命名', '展平'])
-  if (origin === 'layers') {
-    expect(ordered.slice(0, 5)).toEqual(['复制', '剪切', '粘贴替换', '创建副本', '删除'])
-    expect(ordered).toContain('折叠图层')
-    expect(ordered).toContain('排列')
-    expect(ordered).toContain('变换')
-    expect(ordered).not.toContain('水平翻转')
-    expect(menuItem('删除').querySelector('kbd')?.textContent).toBe('⌫')
-  }
-  expect(menuItem(structure[0]).parentElement!.querySelector('[role="separator"]')).toBeTruthy()
+  const structure = ['编组', '创建选区画板', '解除编组', '重命名', '转换为分区']
+  const start = ordered.indexOf(structure[0])
+  expect(ordered.slice(start, start + structure.length)).toEqual(structure)
+  expect(ordered.indexOf('添加自动布局')).toBeGreaterThan(ordered.indexOf('转换为分区'))
+  expect(ordered.indexOf('建议自动布局…')).toBeGreaterThan(ordered.indexOf('添加自动布局'))
+  expect(ordered.indexOf('展平')).toBeGreaterThan(ordered.indexOf('创建组件'))
+  expect(ordered.indexOf('移动到页面')).toBeGreaterThan(ordered.indexOf('垂直翻转'))
+  if (ordered.includes('选择图层')) expect(ordered.indexOf('选择图层')).toBeGreaterThan(ordered.indexOf('垂直翻转'))
+  expect(ordered).not.toContain('旋转 180°')
+  expect(menuItem('编组').parentElement!.querySelector('[role="separator"]')).toBeTruthy()
   for (const command of structure.slice(1))
     expect(menuItem(command).parentElement!.querySelector('[role="separator"]')).toBeNull()
 })
@@ -140,7 +137,7 @@ test('empty native paste reports feedback without reviving a stale clip; real pa
       worldPoint={{ x: 300, y: 400 }} onClose={() => root.render(null)} />))
     await act(async () => menuItem(label).click())
   }
-  for (const label of ['粘贴到此处', '粘贴替换']) {
+  for (const label of ['粘贴替换']) {
     editor.set({ message: '' })
     await choose(label)
     expect(editor.state.message).toBe('剪贴板中没有可粘贴的图层、图片或文字')
@@ -149,10 +146,10 @@ test('empty native paste reports feedback without reviving a stale clip; real pa
     expect(editor.canUndo).toBe(false)
   }
   await choose('复制')
-  await choose('粘贴到此处')
+  await choose('粘贴')
   const pasted = editor.state.doc.nodes[editor.state.selection[0]]
   expect(pasted.id).not.toBe(rect.id)
-  expect(pasted.transform.slice(4)).toEqual([300, 400])
+  expect(pasted.transform.slice(4)).toEqual([30, 40])
   expect(editor.state.version).toBe(version + 1)
   await act(async () => editor.undo())
   expect(editor.state.doc).toEqual(before)
@@ -312,10 +309,13 @@ test('the selected rectangle menu follows the Mac order and opens plugins withou
   window.addEventListener(OPEN_PLUGINS_EVENT, hear)
   await act(async () => root.render(<CanvasContextMenu editor={editor} x={40} y={40} worldPoint={{ x: 30, y: 40 }} candidates={[{ id: rect.id, name: rect.name, locked: false }]} onClose={() => {}} />))
   expect(labels()).toEqual([
-    '复制', '粘贴到此处', '粘贴替换', '复制／粘贴为', '选择图层', '移动到页面',
-    '置于顶层', '置于底层', '编组', '创建选区画板', '展平', '轮廓化描边', '用作蒙版',
-    '添加自动布局', '创建组件', '插件', '显示/隐藏', '锁定/解锁', '水平翻转', '垂直翻转',
-    '旋转 180°', '向左旋转 90°', '向右旋转 90°',
+    '复制', '粘贴', '粘贴替换', '复制／粘贴为',
+    '置于顶层', '向上一层', '向下一层', '置于底层',
+    '编组', '创建选区画板', '重命名',
+    '添加自动布局', '创建组件',
+    '展平', '轮廓化描边', '用作蒙版',
+    '显示/隐藏', '锁定/解锁', '水平翻转', '垂直翻转',
+    '插件', '选择图层', '移动到页面',
   ])
   const outline = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(button => button.getAttribute('aria-label') === '轮廓化描边')
   expect(outline?.disabled).toBe(true)
@@ -350,6 +350,7 @@ test('mounted empty-canvas menus list the Mac Figma and Sketch rows', async () =
   expect(commands()).toEqual([
     'paste-here', 'select-all', 'zoom-100', 'zoom-fit', 'toggle-rulers', 'toggle-grid', 'toggle-layout-grids', 'set-tool-frame', 'set-tool-rectangle', 'set-tool-ellipse', 'set-tool-text',
   ])
-  expect(labels()).toContain('插入画板')
+  expect(labels()).toContain('插入画框')
+  expect(labels()).not.toContain('显示/隐藏界面')
   interfacePreference.set({ uiMode: 'figma' })
 })

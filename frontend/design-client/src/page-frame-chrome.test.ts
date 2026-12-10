@@ -4,7 +4,7 @@ import { blank, node, paint } from './model'
 import { canvasOverlayCommands } from './canvas-overlay-commands'
 import { selectionLocalBounds } from './canvas-view'
 import {
-  frameChromeLabel, frameTitleShown, sectionLabelColor,
+  COMPONENT_SET_PURPLE, frameChromeLabel, frameTitleShown, sectionLabelColor,
 } from './page-frame-chrome'
 
 test('frame titles and section labels use their own display styles', () => {
@@ -15,6 +15,12 @@ test('frame titles and section labels use their own display styles', () => {
   expect(frameChromeLabel(section, true).color).toBe('#4597f7')
   expect(frameChromeLabel(frame, false)).toMatchObject({ kind: 'frame-title', color: '#73778b', offset: { x: 0, y: -12 } })
   expect(sectionLabelColor('#e7e8ef')).toBe('#1e1e1e')
+  const set = node('section', 0, 0, 240, 160)
+  set.componentSet = true
+  set.name = '矩形 组件集'
+  expect(frameChromeLabel(set, false, 'figma')).toEqual({ offset: { x: 0, y: -12 }, color: COMPONENT_SET_PURPLE, kind: 'section-title' })
+  expect(frameChromeLabel(set, true, 'figma').color).toBe(COMPONENT_SET_PURPLE)
+  expect(frameChromeLabel(set, true, 'figma').chip).toBeUndefined()
 })
 
 test('a selected frame reveals direct child frame titles and the overlay chips a section', () => {

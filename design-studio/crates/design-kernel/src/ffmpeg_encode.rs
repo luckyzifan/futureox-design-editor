@@ -62,11 +62,19 @@ pub fn encode_png_sequence(
     if cancel.load(Ordering::Acquire) {
         return Err("Video encode was cancelled".into());
     }
-    let mut child = Command::new(&plan.ffmpeg)
+    let mut command = Command::new(&plan.ffmpeg);
+    command
         .args(&plan.args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command
         .spawn()
         .map_err(|error| format!("could not start ffmpeg: {error}"))?;
     let stderr = child
@@ -263,12 +271,35 @@ fn path_text(path: &Path) -> Result<String, String> {
     Ok(text.to_string())
 }
 
+/// Strip Windows extended-length verbatim prefixes (`\\?\C:\...`, `\\?\UNC\...`)
+/// produced by `fs::canonicalize` so FFmpeg receives standard Win32 paths when
+/// joining `%06d` image sequence patterns.
+pub(crate) fn strip_windows_verbatim_str(text: &str) -> String {
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        text.to_string()
+    }
+}
+
+fn normalize_ffmpeg_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(text) = path.to_str() {
+        return PathBuf::from(strip_windows_verbatim_str(text));
+    }
+    path
+}
+
 fn require_absolute_file(path: &Path, label: &str) -> Result<PathBuf, String> {
     path_text(path)?;
     if !path.is_absolute() {
         return Err(format!("{label} path must be absolute"));
     }
-    let canon = fs::canonicalize(path).map_err(|_| format!("{label} is unavailable"))?;
+    let canon = normalize_ffmpeg_path(
+        fs::canonicalize(path).map_err(|_| format!("{label} is unavailable"))?,
+    );
     let meta = fs::symlink_metadata(&canon).map_err(|_| format!("{label} is unavailable"))?;
     if !meta.file_type().is_file() {
         return Err(format!("{label} must be a regular file"));
@@ -282,7 +313,9 @@ fn require_absolute_dir(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err("directory path must be absolute".into());
     }
-    let canon = fs::canonicalize(path).map_err(|_| "directory is unavailable".to_string())?;
+    let canon = normalize_ffmpeg_path(
+        fs::canonicalize(path).map_err(|_| "directory is unavailable".to_string())?,
+    );
     if !canon.is_dir() {
         return Err("directory is unavailable".into());
     }
@@ -622,5 +655,21 @@ esac
                 .unwrap();
         }
         bytes
+    }
+
+    #[test]
+    fn issue_2031_strips_windows_verbatim_prefixes_before_ffmpeg() {
+        assert_eq!(
+            strip_windows_verbatim_str(r"\\?\C:\Users\demo\frames"),
+            r"C:\Users\demo\frames"
+        );
+        assert_eq!(
+            strip_windows_verbatim_str(r"\\?\UNC\server\share\frames"),
+            r"\\server\share\frames"
+        );
+        assert_eq!(
+            strip_windows_verbatim_str("/tmp/futureox/frames"),
+            "/tmp/futureox/frames"
+        );
     }
 }

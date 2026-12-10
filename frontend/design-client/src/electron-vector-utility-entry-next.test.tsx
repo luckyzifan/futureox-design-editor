@@ -9,6 +9,7 @@ import { Canvas } from './Canvas'
 import { Editor } from './engine'
 import { blank, node, uid, stroke, type DesignNode } from './model'
 import { shortcutPreference } from './shortcut-preference'
+import { interfacePreference } from './interface-preference'
 import { setPrototypeTab } from './prototype-chrome'
 import { scene, worldMatrix, apply } from './geometry'
 import { dispatchEditorCommand } from './editor-commands'
@@ -169,6 +170,41 @@ test('set-tool-pen: Shift snaps to 45 degrees, Option breaks the mirror, and clo
   const closed = editor.state.doc.nodes[editor.state.selection[0]]
   expect(closed.network!.edges).toHaveLength(3)
   expect(closed.fills.some(fill => fill.visible && fill.color === '#818cf8')).toBe(true)
+})
+test('set-tool-pen: closing the path and pressing Escape returns to the move tool', async () => {
+  interfacePreference.reset()
+  await render([])
+  await activate('set-tool-pen')
+  await clickPoint(100, 100); await clickPoint(180, 100); await clickPoint(140, 170); await clickPoint(100, 100)
+  expect(mount.querySelector('[data-testid="pen-hint"]')?.getAttribute('data-pen-closed')).toBe('true')
+  expect(editor.state.tool).toBe('pen')
+  await act(async () => key('Escape'))
+  expect(editor.state.tool).toBe('select')
+  expect(editor.state.selection).toHaveLength(1)
+  const closed = editor.state.doc.nodes[editor.state.selection[0]]
+  expect(closed.network!.edges).toHaveLength(3)
+  expect(closed.fills.some(fill => fill.visible)).toBe(true)
+  expect(mount.querySelector('[data-testid="pen-hint"]')).toBeNull()
+  expect(mount.querySelectorAll('[data-testid="pen-anchor"]')).toHaveLength(0)
+})
+test('set-tool-pen: switching layout commits a closed draft and leaves the pen tool', async () => {
+  interfacePreference.reset()
+  await render([])
+  await activate('set-tool-pen')
+  await clickPoint(100, 100); await clickPoint(180, 100); await clickPoint(140, 170); await clickPoint(100, 100)
+  expect(editor.state.tool).toBe('pen')
+  expect(mount.querySelector('[data-testid="pen-hint"]')).not.toBeNull()
+  await act(async () => { interfacePreference.set({ uiMode: 'sketch' }) })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 150)) })
+  expect(editor.state.tool).toBe('select')
+  expect(editor.state.doc.pages[0].children).toHaveLength(1)
+  expect(mount.querySelector('[data-testid="pen-hint"]')).toBeNull()
+  await act(async () => pointer('pointerdown', 40, 40))
+  await act(async () => pointer('pointerup', 40, 40))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 150)) })
+  expect(mount.querySelectorAll('[data-testid="pen-anchor"]')).toHaveLength(0)
+  expect(editor.state.tool).toBe('select')
+  await act(async () => { interfacePreference.reset() })
 })
 test('set-tool-pen: command-z drops the last point without a document edit', async () => {
   await render([]); const before = editor.state.doc

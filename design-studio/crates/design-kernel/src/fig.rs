@@ -164,15 +164,31 @@ pub struct TypeDef {
     pub(super) fields: Vec<FieldDef>,
 }
 
+const FIG_MAX_SCHEMA_TYPES: usize = 65_536;
+const FIG_MAX_SCHEMA_FIELDS: usize = 4_096;
+const FIG_MAX_SCHEMA_TOTAL_FIELDS: usize = 262_144;
+
 fn parse_schema(data: &[u8]) -> Result<Vec<TypeDef>, Error> {
     let mut r = Reader { b: data, p: 0 };
-    let count = r.uint()? as usize;
-    let mut types = Vec::with_capacity(count);
+    let count = usize::try_from(r.uint()?)
+        .ok()
+        .filter(|&n| n <= FIG_MAX_SCHEMA_TYPES)
+        .ok_or_else(|| Error::Malformed("FIG schema type count exceeds limit".into()))?;
+    let mut types = Vec::with_capacity(count.min(4096));
+    let mut total_fields = 0usize;
     for _ in 0..count {
         let name = r.string()?;
         let kind = r.byte()?;
-        let mut fields = Vec::new();
-        for _ in 0..r.uint()? {
+        let field_count = usize::try_from(r.uint()?)
+            .ok()
+            .filter(|&n| n <= FIG_MAX_SCHEMA_FIELDS)
+            .ok_or_else(|| Error::Malformed("FIG schema field count exceeds limit".into()))?;
+        total_fields = total_fields
+            .checked_add(field_count)
+            .filter(|&n| n <= FIG_MAX_SCHEMA_TOTAL_FIELDS)
+            .ok_or_else(|| Error::Malformed("FIG schema total field count exceeds limit".into()))?;
+        let mut fields = Vec::with_capacity(field_count.min(256));
+        for _ in 0..field_count {
             fields.push(FieldDef {
                 name: r.string()?,
                 type_id: r.int()?,
@@ -253,9 +269,10 @@ fn decode_value_limited(
             _ => return Err(Error::Malformed(format!("bad builtin {type_id}"))),
         });
     }
-    let ty = types
-        .get(type_id as usize)
-        .ok_or(Error::Malformed(format!("type {type_id} out of range")))?;
+    let ty = usize::try_from(type_id)
+        .ok()
+        .and_then(|i| types.get(i))
+        .ok_or_else(|| Error::Malformed(format!("type {type_id} out of range")))?;
     match ty.kind {
         0 => {
             // enum: uvarint → member name
@@ -1406,6 +1423,15 @@ struct FigImporter {
     kiwi_blobs: Vec<Vec<u8>>,
 }
 
+impl FigImporter {
+    fn kiwi_blob(&self, index: u64) -> Option<&[u8]> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| self.kiwi_blobs.get(i))
+            .map(Vec::as_slice)
+    }
+}
+
 /// Shared by the native importer and the browser's Kiwi reader.
 pub(crate) const STROKE_CAPS: &[(&str, &str, Marker)] = &[
     ("NONE", "butt", Marker::None),
@@ -1430,7 +1456,7 @@ impl FigImporter {
             if let Some(bytes) = self.images.get(name) { return Ok(bytes); }
         }
         if let Some(index) = image.get("dataBlob").and_then(Value::as_u64) {
-            if let Some(bytes) = self.kiwi_blobs.get(index as usize) { return Ok(bytes); }
+            if let Some(bytes) = self.kiwi_blob(index) { return Ok(bytes); }
         }
         Err(Error::Malformed("FIG image resource missing (hash/dataBlob)".into()))
     }
@@ -2431,8 +2457,7 @@ impl FigImporter {
                 })
                 .unwrap_or((1., 1.));
             let blob = self
-                .kiwi_blobs
-                .get(blob_id as usize)
+                .kiwi_blob(blob_id)
                 .ok_or_else(|| Error::Malformed("FIG vector blob is missing".into()))?;
             let mut decoded = crate::fig_geometry::decode_network(blob, scale.0, scale.1)
                 .or_else(|err| {
@@ -2572,7 +2597,7 @@ impl FigImporter {
             return Err(Error::Unsupported("Mixed FIG fill geometry requires an ordinary vector layer".into()));
         }
         let source = &record["vectorData"];
-        let blob = source["vectorNetworkBlob"].as_u64().and_then(|id| self.kiwi_blobs.get(id as usize))
+        let blob = source["vectorNetworkBlob"].as_u64().and_then(|id| self.kiwi_blob(id))
             .ok_or_else(|| Error::Malformed("Mixed FIG fill geometry has no source network".into()))?;
         let mut without_geometry = record.clone();
         if let Some(fields) = without_geometry.as_object_mut() {
@@ -3048,7 +3073,7 @@ impl FigImporter {
                     )
                 })
                 .unwrap_or((1., 1.));
-            let blob = self.kiwi_blobs.get(blob_id as usize)?;
+            let blob = self.kiwi_blob(blob_id)?;
             let decoded = crate::fig_geometry::decode_network_stroke(blob, scale.0, scale.1).ok()?;
             if let Some(net) = decoded.network
                 && net.vertices.len() <= 4096
@@ -8592,6 +8617,57 @@ mod tests {
                 laid_out.glyphs.len() < full_layout.glyphs.len(),
                 "maxLines=2 truncation replaces overflow with ellipsis"
             );
+        }
+
+        #[test]
+        fn issue_2032_parse_schema_rejects_huge_type_and_field_counts() {
+            // 0xffffffffffff0f encodes > 2^40 types in a 7-byte varint.
+            let huge_types = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x0f];
+            let err = parse_schema(&huge_types).expect_err("huge type count must fail closed");
+            assert!(
+                matches!(err, Error::Malformed(_)),
+                "expected Malformed for huge type count, got {err:?}"
+            );
+            // 1 type named "A" (kind=2=MESSAGE) with a huge field count varint.
+            let huge_fields = [1u8, b'A', 0, 2, 0xff, 0xff, 0xff, 0xff, 0x0f];
+            let err = parse_schema(&huge_fields).expect_err("huge field count must fail closed");
+            assert!(
+                matches!(err, Error::Malformed(_)),
+                "expected Malformed for huge field count, got {err:?}"
+            );
+        }
+
+        #[test]
+        fn issue_2039_blob_lookup_never_truncates_u64_index() {
+            let mut changes = canvas_only();
+            let mut vector = base_change("VECTOR", 1, 2);
+            vector["size"] = json!({"x": 40.0, "y": 40.0});
+            vector["vectorData"] = json!({
+                "vectorNetworkBlob": u64::from(u32::MAX) + 1
+            });
+            changes.push(vector);
+            // Supply blob 0 (valid vector network header: 0 vertices, 0 segments, 0 regions) so
+            // a buggy `as usize` truncation on 32-bit/wasm32 would silently resolve blob 0.
+            let valid_blob0 = vec![0u8; 12];
+            let err = document_from_canvas(
+                &json!({"nodeChanges": changes}),
+                BTreeMap::new(),
+                vec![valid_blob0],
+            )
+            .expect_err("out-of-range blob index must fail closed");
+            assert!(
+                matches!(err, Error::Malformed(_)),
+                "expected Malformed for out-of-range blob, got {err:?}"
+            );
+
+            let imp = FigImporter {
+                display_p3: false,
+                images: BTreeMap::new(),
+                kiwi_blobs: vec![vec![1, 2, 3]],
+            };
+            assert_eq!(imp.kiwi_blob(0), Some(&[1u8, 2, 3][..]));
+            assert_eq!(imp.kiwi_blob(u64::from(u32::MAX) + 1), None);
+            assert_eq!(imp.kiwi_blob(u64::MAX), None);
         }
     }
 }

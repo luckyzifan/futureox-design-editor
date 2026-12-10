@@ -1,4 +1,5 @@
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
+import { compiledKernelModule } from './kernel/module'
 import type { CanvasSceneBorrow } from './canvas-scene-snapshots'
 import { PreviewLayout } from './kernel/preview-layout'
 import { PoseTopology, TranslationPreviewPlan, translationOnlyChanges } from './kernel/translation-preview'
@@ -187,6 +188,14 @@ function collectHierarchyLeaves(h: InferredHierarchyNode, into: Set<string>) {
   else for (const child of h.children) collectHierarchyLeaves(child, into)
 }
 
+const GENERIC_DEFAULT_SHAPE_NAME = /^(切片|画板|画框|分区|编组|矩形|椭圆|多边形|星形|直线|矢量|文字|自动布局|层叠|Slice|Frame|Artboard|Section|Group|Rectangle|Ellipse|Oval|Polygon|Star|Line|Vector|Text|Auto layout|Stack)(\s+\d+)?$/i
+
+function autoLayoutWrapperName(singleTarget: DesignNode | undefined, fallback: string): string {
+  const trimmed = singleTarget?.name?.trim() ?? ''
+  if (trimmed.length > 0 && trimmed.length <= 200 && !GENERIC_DEFAULT_SHAPE_NAME.test(trimmed)) return trimmed
+  return fallback
+}
+
 function applyInferredHierarchyToFrame(doc: DesignDocument, frameId: string, rootTree: InferredHierarchyNode | null) {
   if (!rootTree || rootTree.kind !== 'stack') return false
   const rootFrame = doc.nodes[frameId]
@@ -212,7 +221,8 @@ function applyInferredHierarchyToFrame(doc: DesignDocument, frameId: string, roo
     }
     const [bx, by, bw, bh] = item.bounds
     const sub = node('frame', bx - originX, by - originY, Math.max(1, bw), Math.max(1, bh))
-    sub.name = item.direction === 'horizontal' ? '自动布局行' : '自动布局列'
+    const en = interfacePreference.getSnapshot().locale === 'en'
+    sub.name = item.direction === 'horizontal' ? (en ? 'Auto layout row' : '自动布局行') : (en ? 'Auto layout column' : '自动布局列')
     sub.fills = []
     sub.strokes = []
     sub.effects = []
@@ -2266,10 +2276,11 @@ export class Editor {
     const assertOwner = (doc: DesignDocument) => {
       if (doc.id !== documentId || this.sessionGeneration !== session || this.state.version !== revision) throw new Error('Layout command owner was superseded')
     }
-    const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+    const pref = interfacePreference.getSnapshot()
+    const sketch = pref.uiMode === 'sketch'
     const createdName = sketch
-      ? (interfacePreference.getSnapshot().locale === 'en' ? 'Stack' : '层叠')
-      : '自动布局'
+      ? (pref.locale === 'en' ? 'Stack' : '层叠')
+      : (pref.locale === 'en' ? 'Auto layout' : '自动布局')
     if (sketch && requestedMode !== 'none' && ids.length > 1 && ids.some(id => this.state.doc.nodes[id]?.kind === 'section'))
       throw new SelectionCommandError('invalid_parent', 'Sections cannot be nested in a frame')
     if (requestedMode === undefined) {
@@ -2315,7 +2326,9 @@ export class Editor {
             return bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(wm, point)))
           }))
       const pm = worldMatrix(this.state.doc, parent, admitted.parents), frame = node('frame', 0, 0, Math.max(1, box.width + 2 * outset), Math.max(1, box.height + 2 * outset))
-      frame.name = createdName; frame.fills = []; frame.clip = false
+      frame.name = roots.length === 1 ? autoLayoutWrapperName(this.state.doc.nodes[roots[0]], createdName) : createdName
+      frame.fills = []
+      frame.clip = false
       frame.layout = defaultLayout(); frame.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
       frame.transform = multiply(inverse(pm), translate(box.x - outset, box.y - outset))
       const result = this.change('创建自动布局', doc => {
@@ -2361,7 +2374,8 @@ export class Editor {
     }
     const options = { mode: requestedMode === 'vertical' ? 'vertical' as const : 'horizontal' as const }
     const singleContainer = ids.length === 1 && !!this.state.doc.nodes[ids[0]] && container(this.state.doc.nodes[ids[0]])
-    const named = singleContainer ? options : { ...options, name: createdName }
+    const wrapperName = ids.length === 1 ? autoLayoutWrapperName(this.state.doc.nodes[ids[0]], createdName) : createdName
+    const named = singleContainer ? options : { ...options, name: wrapperName }
     const initial = prepareLayoutAdd(this.state.doc, ids, named, state, sketch)
     const wrapperId = initial.wrapper?.id
     const result = this.change('设置自动布局', doc => {
@@ -2806,6 +2820,14 @@ export class Editor {
     while (ancestor) {
       if (roots.includes(ancestor)) { this.notify('不能将图层放入自身的后代'); return }
       ancestor = parents.get(ancestor)
+    }
+    if (roots.every(id => parents.get(id) === parent)) {
+      const current = d.nodes[parent]?.children || d.pages.find(p => p.id === parent)!.children
+      const moved = new Set(roots)
+      const after = current.filter(id => !moved.has(id))
+      const insertAt = before ? after.indexOf(before) : -1
+      after.splice(insertAt < 0 ? after.length : insertAt, 0, ...roots)
+      if (after.length === current.length && after.every((id, index) => id === current[index])) return
     }
     const transforms = new Map(roots.map(id => [id, worldMatrix(d, id)])), pm = inverse(worldMatrix(d, parent))
     return this.change('移动图层层级', next => {
@@ -4179,7 +4201,8 @@ export class Editor {
         finish(() => reject(new Error(e.message)))
       }
       try {
-        worker.postMessage(payload)
+        const wasmModule = compiledKernelModule()
+        worker.postMessage(wasmModule ? { payload, wasmModule } : payload)
       } catch (error) {
         finish(() => reject(error))
       }

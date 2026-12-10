@@ -163,7 +163,6 @@ fn prepare_database_file(path: &Path) -> Result<()> {
         Ok(file) => {
             file.sync_all()
                 .map_err(|e| BackendError::io("Cannot sync private catalog", e))?;
-            #[cfg(unix)]
             crate::storage::sync_directory(parent)
                 .map_err(|e| BackendError::io("Cannot sync private catalog directory", e))?;
         }

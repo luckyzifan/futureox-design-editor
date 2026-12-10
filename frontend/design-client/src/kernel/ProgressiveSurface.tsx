@@ -11,14 +11,16 @@ import { isRecoverablePreviewBudget } from './preview-budget-recovery'
 import { allowsResidentSdr, usesDesktopDisplay, usesProgressiveNativeRepair } from './render-policy'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { SurfaceProps, PresentedFrame } from './Surface'
-import { KernelClient, renderExecutionPolicy, type TileDamage, type TileResult } from './client'
-import { takeWarmFigCanvas } from './fig-canvas-warmup'
+import { KernelClient, RETAINED_DOCUMENT_RELEASE_MS, renderExecutionPolicy, type TileDamage, type TileResult } from './client'
+import { takeWarmImportCanvas } from './import-canvas-warmup'
 import { paintDamageIntersects } from './paint-damage'
 import { computeLocalizedDocumentDamage, tileOutsideDamage } from './tile-damage-reuse'
 import { recordRenderDiagnostic, renderDiagnosticError, renderDiagnostics } from './render-diagnostics'
 import type { BackendPreference } from './gpu/types'
 import type { ColorPresenter } from './color-presenter'
 import { FloatDisplayError, floatDisplayFailureReason } from './float-canvas-configuration'
+import { bridgeDisplayCapability } from './host-display-policy'
+import { displayPresentationPlan } from './display-presentation-plan'
 import { TILE_SIDE, budgetTileLimit, displayTileBudget, lodBucketScale, tilesCoverBounds, type RasterTile } from './tile-cache'
 import { clipAlignedTile, planTilesAligned, planTilesWithPrefetchRim, tilePrefetchRingsFromHost } from './tile-plan-aligned'
 import { preservesNativePanPhase, canvasLodScale, canvasRasterPlan, canvasRasterPhaseMatches, canvasSamplingScale, motionRasterScale, nativeTileMotionScale, gestureRasterScale, gestureViewportCapture } from './canvas-raster-plan'
@@ -247,6 +249,9 @@ const Tile = memo(function Tile({
     if (!canvas) return
     if (canvas.width !== tile.width) canvas.width = tile.width
     if (canvas.height !== tile.height) canvas.height = tile.height
+    // The underlay only ever carries SDR byte frames (encoded sRGB primaries),
+    // so it stays tagged `srgb`. The float presentation surface is the only one
+    // that encodes into the host's wide-gamut space.
     const context = canvas.getContext('2d', { alpha: true, colorSpace: 'srgb' })
     if (!context) return
     context.imageSmoothingEnabled = false
@@ -278,6 +283,9 @@ const Tile = memo(function Tile({
           const canvas = sdr.current!
           if (canvas.width !== tile.width) canvas.width = tile.width
           if (canvas.height !== tile.height) canvas.height = tile.height
+          // SDR byte frame only: the worker emits sRGB-encoded bytes unless the
+          // float/HDR presentation path produced this tile, in which case the
+          // ColorPresenter (above) owns the presentation-space canvas instead.
           const context = canvas.getContext('2d', { alpha: true, colorSpace: 'srgb' })
           if (!context) throw new Error('无法创建瓦片表面')
           // Worker-decoded bitmaps keep the main thread to a GPU blit; the
@@ -416,6 +424,7 @@ export function ProgressiveSurfaceImpl(
     onFallback: (message: string) => void
     paused?: boolean
     visible?: boolean
+    releaseRetainedSource?: boolean
   },
 ) {
   const { document: doc, pageId, view, width, height, backend } = props
@@ -435,6 +444,10 @@ export function ProgressiveSurfaceImpl(
   // computation stays linear. A display rejection restarts the viewport with
   // encoded SDR output so tiles from the two display modes never mix.
   const hdrCompositing = renderExecutionPolicy.hdrCompositing && !displayFallback
+  // Content-free display transport for this surface. A 10-bit host panel stays
+  // `sdr8` unless the HDR launch bit selected the float transport: the WebGPU
+  // canvas exposes no 10-bit format, so depth is reported, never claimed.
+  const presentationPlan = displayPresentationPlan(bridgeDisplayCapability(), hdrCompositing)
   const previewPrecision = JSON.stringify([renderExecutionPolicy.desktopFullMath, renderExecutionPolicy.desktopDisplay,
     hdrCompositing, renderExecutionPolicy.imageMips, renderExecutionPolicy.imageAtlas])
   // Keep the mounted presentation surface during the format transition so
@@ -1171,7 +1184,7 @@ export function ProgressiveSurfaceImpl(
     }
   }).current
   useEffect(() => {
-    client.current = takeWarmFigCanvas(props.navigationInputOwner, doc.id) ?? new KernelClient()
+    client.current = takeWarmImportCanvas(props.navigationInputOwner, doc.id) ?? new KernelClient()
     previewDevice.current = { client: client.current }
     navigationIntentOwner.reset(client.current)
     setRasterClient(client.current)
@@ -1196,6 +1209,11 @@ export function ProgressiveSurfaceImpl(
       pageResidency.clear()
     }
   }, [owner, lodSnapshots, damageHandler, navigationIntentOwner, nativeNavigationHandoff])
+  useEffect(() => {
+    if (!props.releaseRetainedSource) return
+    const timer = window.setTimeout(() => client.current?.releaseRetainedDocument(), RETAINED_DOCUMENT_RELEASE_MS)
+    return () => window.clearTimeout(timer)
+  }, [props.releaseRetainedSource])
   useEffect(() => {
     if (rasterClient && props.navigationInputOwner && !props.paused && props.visible !== false)
       return rasterClient.bindNavigationInput(props.navigationInputOwner)
@@ -3638,7 +3656,10 @@ export function ProgressiveSurfaceImpl(
         // Do not rasterize another coarse frame before starting missing detail.
         const retainedCoverage = reusableFrame && displayed &&
           tilesCoverBounds([...displayed.residents.values()], viewport, displayed.rasterScale)
-        if (!directDesktopExactStartup && displayed && allowsReducedSampling(view.zoom) && lodActive && !retainedCoverage && !hasCoverage && !currentCoverage()) {
+        // A previous document's retained image cannot start coarse work ahead
+        // of the new document's first native-density frame.
+        const canFillCoarse = !directDesktopExactStartup || (reusableFrame && displayed && !displayed.preview)
+        if (canFillCoarse && displayed && allowsReducedSampling(view.zoom) && lodActive && !retainedCoverage && !hasCoverage && !currentCoverage()) {
           try {
             // Coarse bucket layer first: a world-aligned grid (phase 0) whose
             // camera view is rescaled into the bucket's pixel space, so the
@@ -4288,6 +4309,8 @@ export function ProgressiveSurfaceImpl(
         data-viewport-preview-tiles={visible.filter(tile=>tile.viewportPreview&&cachedPreviewTile(tile)).length}
         data-native-capture-tiles={visible.filter(tile=>tile.nativeCapture&&ready.current.has(tile.key)).length}
         data-display-mode={singleCanvas ? 'single-gpu-canvas' : 'managed-tiles'}
+        data-display-depth={presentationPlan.mode}
+        data-display-bits={presentationPlan.bits}
         data-display-fallback={doc.colorManagement ? displayFallback : undefined}
         data-revision={displayed?.revision || 0}
         data-camera-x={displayed?.view.x ?? view.x}

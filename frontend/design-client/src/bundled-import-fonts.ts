@@ -6,6 +6,7 @@ import { readKernelAsset } from './kernel/initialization'
 import { initializeKernelModule } from './kernel/module'
 import { emptySystem } from './design-system'
 import type { FigInstanceTextLayout } from './import-fig-text'
+import { bytesToBase64 as encodeBase64, digestToHex as sha256Hex } from './shared/encoding'
 
 type ImportFace = {
   family: string
@@ -329,29 +330,18 @@ async function readBundledFont(face:Face):Promise<Uint8Array>{
   return new Uint8Array(readFileSync(fileURLToPath(new URL(`../public/fonts/${fontRelative(face)}`, import.meta.url))))
 }
 
-const HEX_BYTES = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, '0'))
 const verifiedBundledFontCache = new Map<string, Readonly<FontResource>>()
+const inFlightBundledFontLoads = new Map<string, Promise<Readonly<FontResource>>>()
 
-function sha256Hex(digest: ArrayBuffer): string {
-  const view = new Uint8Array(digest)
-  let hex = ''
-  for (let i = 0; i < view.length; i++) hex += HEX_BYTES[view[i]]
-  return hex
-}
-
-function encodeBase64(bytes: Uint8Array): string {
-  const native = (bytes as Uint8Array & { toBase64?: () => string }).toBase64
-  if (typeof native === 'function') return native.call(bytes)
-  let binary = ''
-  for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768))
-  return btoa(binary)
+function bundledFontCacheKey(face: Face, hash = face.sha): string {
+  return `${hash}\0${face.family}\0${face.style}\0${face.postscript}\0${face.file ?? ''}`
 }
 
 async function verifyBundledFont(face: Face, bytes: Uint8Array): Promise<FontResource> {
   if (bytes.byteLength > MAX_ASSET_BYTES) throw new Error('内置字体资源超过大小限制')
   const hash = sha256Hex(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>))
   if (hash !== face.sha) throw new Error(`内置字体 ${face.family} ${face.style} 的文件校验不匹配`)
-  const cacheKey = `${hash}\0${face.family}\0${face.style}\0${face.postscript}\0${face.file ?? ''}`
+  const cacheKey = bundledFontCacheKey(face, hash)
   const cached = verifiedBundledFontCache.get(cacheKey)
   if (cached) return { ...cached }
   const faces = JSON.parse(font_faces_json(bytes)) as {
@@ -367,16 +357,39 @@ async function verifyBundledFont(face: Face, bytes: Uint8Array): Promise<FontRes
   return { ...verified }
 }
 
+async function loadBundledFaceBytes(face: Face): Promise<Readonly<FontResource>> {
+  await initializeKernelModule()
+  const bytes = typeof document === 'undefined'
+    ? await readBundledFont(face)
+    : await readKernelAsset(`/fonts/${fontRelative(face)}`, MAX_ASSET_BYTES, AbortSignal.timeout(30_000))
+  return verifyBundledFont(face, bytes)
+}
+
 /** UI selection and imported font digests use the same verified file bytes. */
 export async function loadBundledTypeface(id: string, signal: AbortSignal): Promise<FontResource> {
   const face = selectableFaces.get(id)
   if (!face) throw new Error('内置字体不存在，请重新选择')
-  await initializeKernelModule()
   signal.throwIfAborted()
-  const bytes = typeof document === 'undefined'
-    ? await readBundledFont(face)
-    : await readKernelAsset(`/fonts/${fontRelative(face)}`, MAX_ASSET_BYTES, signal)
-  return verifyBundledFont(face, bytes)
+  const cacheKey = bundledFontCacheKey(face)
+  const cached = verifiedBundledFontCache.get(cacheKey)
+  if (cached) return { ...cached }
+  let pending = inFlightBundledFontLoads.get(cacheKey)
+  if (!pending) {
+    pending = loadBundledFaceBytes(face).finally(() => {
+      inFlightBundledFontLoads.delete(cacheKey)
+    })
+    inFlightBundledFontLoads.set(cacheKey, pending)
+  }
+  const resolved = await new Promise<Readonly<FontResource>>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+    if (signal.aborted) { onAbort(); return }
+    signal.addEventListener('abort', onAbort, { once: true })
+    pending!.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value) },
+      error => { signal.removeEventListener('abort', onAbort); reject(error) },
+    )
+  })
+  return { ...resolved }
 }
 
 /** Only a fresh imported document is mutated. The import worker owns this

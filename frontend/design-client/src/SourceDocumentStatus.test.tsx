@@ -32,7 +32,7 @@ test('a Sketch library admission failure stays an error with the repair, not a r
 })
 
 test('native rendering progress is not labelled as a ready file',()=>{
- const source={error:'',notice:'正在绘制完整画板 1 / 20…',busy:false,warnings:[],nativeCanvas:{status:{phase:'refining',done:1,total:20}}} as unknown as SourceWorkspace
+ const source={error:'',notice:'正在绘制画布 1 / 20…',busy:false,warnings:[],nativeCanvas:{status:{phase:'refining',done:1,total:20}}} as unknown as SourceWorkspace
  const html=renderToStaticMarkup(<SourceDocumentStatus source={source}/>)
  expect(html).toContain('正在绘制');expect(html).not.toContain('文件已就绪')
 })
@@ -42,10 +42,10 @@ test('a conversion-window reject names the fixed limit, keeps the original text,
  const html=renderToStaticMarkup(<SourceDocumentStatus source={{error,notice:'',busy:false,warnings:[],failureStage:'refine',stageReport:{
   directory:{status:'ready',detail:'目录：2 页 / 3 个素材'},
   preview:{status:'ready',detail:'预览：3/3 张缩略图'},
-  refine:{status:'rejected',detail:'完整精修：超过固定转换窗口，尚未完成'},
+  refine:{status:'rejected',detail:'画布精修：超过固定转换窗口，尚未完成'},
   edit:{status:'idle',detail:'编辑尚未开始'},
  }} as unknown as SourceWorkspace}/>)
- expect(html).toContain('完整精修未完成')
+ expect(html).toContain('画布精修未完成')
  expect(html).toContain('固定转换窗口')
  expect(html).toContain('选择较小页面、素材或子树')
  expect(html).toContain('无需退出其他应用')

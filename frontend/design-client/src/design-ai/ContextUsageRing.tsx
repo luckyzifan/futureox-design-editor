@@ -9,9 +9,11 @@
  *   auto-compaction threshold, per-role token breakdown (system/user/assistant/
  *   tools/thinking), prompt cache hits, and a one-click "立即压缩上下文" button.
  */
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Minimize2 } from 'lucide-react'
 import type { LlmMessage, StreamUsage } from './agent-loop'
+import { placeFixedPopoverAboveAnchor } from './ModelPickerPopover'
 import { findModelMeta, formatTokenCount } from './provider-presets'
 
 const R = 9
@@ -39,6 +41,82 @@ export function ContextUsageRing({
   onCompact: () => void
 }) {
   const [open, setOpen] = useState(false)
+  const [pos, setPos] = useState<{ left: number; top: number }>({ left: 8, top: 8 })
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const btnRef = useRef<HTMLButtonElement>(null)
+  const tipRef = useRef<HTMLDivElement>(null)
+  const closeTimerRef = useRef<number | null>(null)
+
+  const cancelScheduledClose = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleClose = useCallback(() => {
+    cancelScheduledClose()
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null
+      setOpen(false)
+    }, 120)
+  }, [cancelScheduledClose])
+
+  useEffect(() => () => cancelScheduledClose(), [cancelScheduledClose])
+
+  const updatePosition = useCallback(() => {
+    const trigger = btnRef.current
+    if (!trigger) return
+    const rect = trigger.getBoundingClientRect()
+    const tipRect = tipRef.current?.getBoundingClientRect()
+    const width = tipRect && tipRect.width > 0 ? tipRect.width : 248
+    const height = tipRect && tipRect.height > 0 ? tipRect.height : 196
+    setPos(placeFixedPopoverAboveAnchor(
+      rect,
+      { width, height },
+      { width: window.innerWidth, height: window.innerHeight },
+      'right',
+      8,
+      8,
+    ))
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!open) return
+    updatePosition()
+  }, [open, messages.length, canCompact, updatePosition])
+
+  useEffect(() => {
+    if (!open) return
+    const onResize = () => updatePosition()
+    const onScroll = (e: Event) => {
+      const target = e.target as Node | null
+      if (target && tipRef.current?.contains(target)) return
+      updatePosition()
+    }
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node | null
+      if (!target) return
+      if (wrapRef.current?.contains(target) || tipRef.current?.contains(target)) return
+      setOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        setOpen(false)
+      }
+    }
+    window.addEventListener('resize', onResize)
+    document.addEventListener('scroll', onScroll, true)
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      document.removeEventListener('scroll', onScroll, true)
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open, updatePosition])
 
   const breakdown = useMemo(() => {
     let user = 0
@@ -75,17 +153,26 @@ export function ContextUsageRing({
 
   return (
     <div
+      ref={wrapRef}
       className="nomi-ctx-ring-wrap"
       data-testid="context-usage-ring"
       data-level={level}
-      onMouseEnter={() => setOpen(true)}
-      onMouseLeave={() => setOpen(false)}
+      onMouseEnter={() => {
+        cancelScheduledClose()
+        setOpen(true)
+      }}
+      onMouseLeave={scheduleClose}
     >
       <button
+        ref={btnRef}
         type="button"
         className="nomi-ctx-ring-btn"
         aria-label={`上下文占用 ${pct}% · ${formatTokenCount(breakdown.used)} / ${formatTokenCount(windowSize)}`}
-        onClick={() => setOpen(v => !v)}
+        aria-expanded={open}
+        onClick={() => {
+          cancelScheduledClose()
+          setOpen(v => !v)
+        }}
       >
         <svg className="nomi-ctx-ring-svg" width={22} height={22} viewBox="0 0 22 22" aria-hidden="true">
           <circle
@@ -113,8 +200,16 @@ export function ContextUsageRing({
         <span className="nomi-sr-only">{pct}%</span>
       </button>
 
-      {open && (
-        <div className="nomi-ctx-ring-tip" role="dialog" aria-label="上下文 Token 占用明细">
+      {open && createPortal(
+        <div
+          ref={tipRef}
+          className="nomi-ctx-ring-tip"
+          role="dialog"
+          aria-label="上下文 Token 占用明细"
+          style={{ left: `${pos.left}px`, top: `${pos.top}px` }}
+          onMouseEnter={cancelScheduledClose}
+          onMouseLeave={scheduleClose}
+        >
           <div className="nomi-ctx-ring-tip-main">
             当前上下文 {formatTokenCount(breakdown.used)} / {formatTokenCount(windowSize)}（{pct}%）
           </div>
@@ -168,7 +263,8 @@ export function ContextUsageRing({
               <span>立即压缩上下文</span>
             </button>
           )}
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   )
