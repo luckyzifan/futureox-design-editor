@@ -60,6 +60,8 @@ const FIG_STATIC_EN: Readonly<Record<string, string>> = {
   'FIG 实例覆盖约束字段暂不能执行，其余覆盖已保留': 'FIG instance constraint overrides cannot be applied yet; other overrides were preserved.',
   'FIG 实例覆盖 variableModeBySetMap 暂不能完全执行，模式表已保留': 'FIG instance override variableModeBySetMap could not be fully applied; the mode map was preserved.',
   'SVG 文本锚点需要检查': 'SVG text anchors need review.',
+  '已跳过不支持的 SVG foreignObject 内容': 'Skipped unsupported SVG foreignObject content.',
+  'SVG 外链图片已替换为占位图层（未加载外部链接）': 'External SVG image reference was replaced with a placeholder layer (external URLs are never fetched).',
 }
 
 const FIG_PATTERNS_EN: ReadonlyArray<{ pattern: RegExp; format: (match: RegExpExecArray) => string }> = [

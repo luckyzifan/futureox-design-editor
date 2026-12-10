@@ -240,10 +240,11 @@ export class CameraReprojection {
     if (style.transformOrigin !== '0px 0px') style.transformOrigin = '0px 0px'
     const chromeZoom = Number(style.getPropertyValue('--canvas-chrome-zoom'))
     const scale = shown && chromeZoom > 0 ? shown.zoom / chromeZoom : 0
-    const safeFallback = !shown || !this.displayedBacking || shown.zoom <= this.displayedBacking.view.zoom * 16
+    const maxScale = this.displayedBacking?.gpuOverlay ? 2 : 16
+    const safeFallback = !shown || !this.displayedBacking || shown.zoom <= this.displayedBacking.view.zoom * maxScale
       ? this.canvas.style.transform : ''
     const delta = shown && chromeZoom > 0
-      ? (scale > 0 && Number.isFinite(scale) && scale <= 16
+      ? (scale > 0 && Number.isFinite(scale) && scale <= maxScale
           ? `translate(calc(${shown.x}px - var(--canvas-chrome-x) * ${scale}), calc(${shown.y}px - var(--canvas-chrome-y) * ${scale})) scale(${scale})`
           : '')
       : safeFallback

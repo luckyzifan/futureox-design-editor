@@ -293,18 +293,21 @@ test('selection outline, resize handles, inner handle square, and W×H pill neve
   expect(Math.round(outlineMaxX())).toBe(460)
 })
 
-test('multi-selection member outlines respect gpuOverlay concealment and stay locked to presented document', async () => {
+test('multi-selection member outlines stay visible under GPU outer-box ownership and locked to presented document', async () => {
   const a = node('rectangle', 50, 60, 100, 80)
   const b = node('rectangle', 220, 60, 100, 80)
   await mountScene([a, b])
   await act(async () => editor.select([a.id, b.id]))
   const docS = editor.state.doc
 
-  // When GPU owns selection overlay, member outlines have opacity 0 so they never double-draw or jump ahead
+  // WebGPU CanvasOverlayRenderer draws only the outer union box and handles,
+  // never per-member child boxes. Keep DOM outer outline concealed (opacity 0)
+  // while keeping per-member child outlines visible (opacity 1, #2318).
   await presentFrame({ document: docS, gpuOverlay: true, gpuSelection: true })
-  const membersHidden = [...mount.querySelectorAll('[data-testid="canvas-selection-member"]')]
-  expect(membersHidden).toHaveLength(2)
-  expect(membersHidden.every(el => el.getAttribute('opacity') === '0')).toBe(true)
+  expect(mount.querySelector('[data-testid="canvas-selection-outline"]')?.getAttribute('opacity')).toBe('0')
+  const membersVisible = [...mount.querySelectorAll('[data-testid="canvas-selection-member"]')]
+  expect(membersVisible).toHaveLength(2)
+  expect(membersVisible.every(el => el.getAttribute('opacity') === '1')).toBe(true)
 
   // When DOM owns selection overlay, member outlines have opacity 1 and lock to presented document during resize
   await presentFrame({ document: docS, gpuOverlay: false })

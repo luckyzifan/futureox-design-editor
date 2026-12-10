@@ -1,23 +1,39 @@
 import { hasSketchSmartLayout } from './page-edit-scope'
 import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
-import { apply, around, inverse, multiply, rotate, boxPoints, bounds } from './geometry'
+import { apply, around, inverse, multiply, rotate, boxPoints, bounds, unionBounds } from './geometry'
 import { kernelSnapPoint, kernelBounds } from './kernel/picking'
 import { pixelGridVisible } from './pixel-grid'
 export { zoomAt } from './canvas-camera'
 
+const hasKernelGeometry = (n: DesignNode) =>
+  Boolean(n.network || n.vectorGeometry || n.textPath || n.pathOffset || n.dynamicStroke || n.vectorBrush)
+
 export function localBounds(n: DesignNode): Bounds {
-  return ((n.network || n.vectorGeometry || n.textPath || n.pathOffset) ? kernelBounds(n) : null) || { x: 0, y: 0, width: n.width, height: n.height }
+  return (hasKernelGeometry(n) ? kernelBounds(n) : null) || { x: 0, y: 0, width: n.width, height: n.height }
 }
+
+function groupChildBounds(doc: DesignDocument, id: string, matrix: Matrix): Bounds {
+  const n = doc.nodes[id]
+  if (n.kind === 'group' && !hasSketchSmartLayout(doc, n) && !n.booleanOperation) {
+    const childBounds = n.children
+      .filter(cid => doc.nodes[cid]?.visible)
+      .map(cid => groupChildBounds(doc, cid, multiply(matrix, doc.nodes[cid].transform)))
+    if (childBounds.length) return unionBounds(childBounds)
+  }
+  const kernel = hasKernelGeometry(n) ? kernelBounds(n, matrix) : null
+  if (kernel) return kernel
+  return bounds(boxPoints(localBounds(n)).map(p => apply(matrix, p)))
+}
+
 /** A group's authored width can be stale after editing its descendants. Measure
  * children in the group's own axes instead of rotating a world AABB twice. */
 export function selectionLocalBounds(doc: DesignDocument, id: string): Bounds {
-  const n=doc.nodes[id]
-  if(n.kind!=='group' || hasSketchSmartLayout(doc, n))return localBounds(n)
-  const points=n.children.filter(id=>doc.nodes[id]?.visible).flatMap(id=>{
-    const child=doc.nodes[id]
-    return boxPoints(selectionLocalBounds(doc,id)).map(p=>apply(child.transform,p))
-  })
-  return points.length?bounds(points):localBounds(n)
+  const n = doc.nodes[id]
+  if (n.kind !== 'group' || hasSketchSmartLayout(doc, n) || n.booleanOperation) return localBounds(n)
+  const childBounds = n.children
+    .filter(cid => doc.nodes[cid]?.visible)
+    .map(cid => groupChildBounds(doc, cid, doc.nodes[cid].transform))
+  return childBounds.length ? unionBounds(childBounds) : localBounds(n)
 }
 /** Inspector/scale bounds only. An empty group falls back to its authored box.
  * Optional transform lets an edit use its draft transform with snapshot children. */

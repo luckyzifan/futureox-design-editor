@@ -350,8 +350,9 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       activeCompositeItems.every(item => item.tile.gpuTile !== undefined && !item.placement && !item.clip && !item.blend)
     const hasOutwardHistory = !!camera && !!p.overview &&
       !!cameraProjection.current?.history.canProject(camera.actual, { view: p.view, width: p.width, height: p.height }, p.overview)
+    const safeCssScaleLimit = camera?.source.gpuSelectionIdentity ? 2 : 16
     const exceedsSafeCssScale = !moved && !!camera && !camera.actual.interaction &&
-      p.view.zoom > camera.actual.view.zoom * 16
+      p.view.zoom > camera.actual.view.zoom * safeCssScaleLimit
     const deferZoomComposite = !moved && !exceedsSafeCssScale && p.zoomInputActive && projected?.active && projected.allowed &&
       !overlay?.measurements?.length &&
       camera && camera.client === p.client &&
@@ -373,7 +374,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     const narrowCandidate: ResidentAcknowledgement = {
       view: p.view, width: p.width, height: p.height, dpr: p.dpr, interaction: false, ids: [],
     }
-    const deferNarrowFrame = !moved && p.preserveZoomBasis && p.zoomInputActive && projected?.active && projected.allowed &&
+    const deferNarrowFrame = !moved && !exceedsSafeCssScale && p.preserveZoomBasis && p.zoomInputActive && projected?.active && projected.allowed &&
       !overlay?.measurements?.length &&
       camera && camera.source.gpuSelectionIdentity === (overlay?.selection ? scopedOverlay?.selectionIdentity : undefined) &&
       keepReversibleZoomBasis(camera.actual, narrowCandidate, p,

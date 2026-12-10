@@ -1431,6 +1431,8 @@ export function kernelBounds(n: DesignNode, matrix: Matrix = [1, 0, 0, 1, 0, 0])
       network: n.network,
       vectorGeometry: n.vectorGeometry,
       vectorBrush: n.vectorBrush,
+      dynamicStroke: n.dynamicStroke,
+      ...(n.dynamicStroke || n.vectorBrush ? { strokes: n.strokes } : {}),
       radii: n.radii,
       cornerStyle: n.cornerStyle,
       cornerStyles: n.cornerStyles,
