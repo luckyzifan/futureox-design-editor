@@ -109,6 +109,38 @@ class BuildWebTests(unittest.TestCase):
             self.assertEqual((output / 'design_kernel_bg.wasm').read_bytes(), build_web.strip_names(wasm))
             self.assertLess(result['bytes'], result['originalBytes'])
 
+    def test_if_stale_reuses_unchanged_outputs_and_rebuilds_on_drift(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            wasm = b'\0asm\1\0\0\0' + custom(b'target_features', b'+simd128') + custom(b'name', b'labels')
+            calls = []
+            def run(command, **_):
+                calls.append(command[0])
+                if command[0] == 'cargo':
+                    self.assertIn('profile.desktop-dev.strip="none"', command)
+                if command[0] == 'binder':
+                    staged = Path(command[command.index('--out-dir') + 1])
+                    for name in ['design_kernel.js', 'design_kernel.d.ts', 'design_kernel_bg.wasm.d.ts']:
+                        (staged / name).write_text('binding')
+                    (staged / 'design_kernel_bg.wasm').write_bytes(wasm)
+            args = SimpleNamespace(simd=True, wasm_opt=False, output_dir=output, profile='desktop-dev', keep_names=False, if_stale=True)
+            with patch.object(build_web, '_tool', return_value='binder'), \
+                 patch.object(build_web, 'kernel_input_fingerprint', return_value='fp-1'), \
+                 patch.object(build_web.subprocess, 'run', side_effect=run):
+                first = build_web.build(args)
+                second = build_web.build(args)
+            self.assertFalse(first['reused'])
+            self.assertTrue(second['reused'])
+            self.assertEqual(calls, ['cargo', 'binder'])
+            # Tampering with an output invalidates reuse.
+            (output / 'design_kernel.js').write_text('tampered')
+            with patch.object(build_web, '_tool', return_value='binder'), \
+                 patch.object(build_web, 'kernel_input_fingerprint', return_value='fp-1'), \
+                 patch.object(build_web.subprocess, 'run', side_effect=run):
+                third = build_web.build(args)
+            self.assertFalse(third['reused'])
+            self.assertEqual(calls, ['cargo', 'binder', 'cargo', 'binder'])
+
 
 if __name__ == '__main__':
     unittest.main()

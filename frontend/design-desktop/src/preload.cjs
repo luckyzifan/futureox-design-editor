@@ -184,6 +184,19 @@ contextBridge.exposeInMainWorld(
       search: value => invoke('design-knowledge-search', value),
     }),
     ...(documentMemoryBytes === undefined ? {} : { documentCapacity: Object.freeze({ memoryBytes: documentMemoryBytes }) }),
+    // Aggregate process-memory pressure from the trusted host governor. The
+    // payload carries a level only; no process identifiers or byte detail.
+    memory: Object.freeze({
+      onPressure: callback => {
+        if (typeof callback !== 'function') throw new TypeError('Expected a callback')
+        const listener = (_event, value) => {
+          if (value && typeof value === 'object' && (value.level === 'elevated' || value.level === 'over'))
+            callback(Object.freeze({ level: value.level }))
+        }
+        ipcRenderer.on('design-desktop:memory-pressure', listener)
+        return () => ipcRenderer.removeListener('design-desktop:memory-pressure', listener)
+      },
+    }),
     renderDiagnostics: process.argv.includes('--core-render-diagnostics'),
     renderDiagnosticsDetail: process.argv.includes('--core-render-diagnostics-detail'),
     plugins: Object.freeze({

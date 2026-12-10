@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { buildInputs, buildOutput, buildProfile, buildTarget, cargoArtifactDirectory, targetDetails } from './build-inputs.mjs'
+import { buildInputs, buildOutput, buildProfile, buildTarget, cargoArtifactDirectory, isCurrentDesktopBuild, targetDetails } from './build-inputs.mjs'
 import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar } from './install-sidecar.mjs'
 import { stageRendererBuild } from './renderer-staging.mjs'
@@ -25,8 +25,24 @@ const profile = buildProfile(process.argv.slice(2))
 // build; the source wire format remains behind its runtime publication switch.
 const nativeFeatures = process.argv.includes('--mapped-source-snapshot')
   ? ['futureox-design-kernel/mapped-source-snapshot', 'futureox-design-desktop-backend/mapped-source-snapshot'] : []
+const ifStale = process.argv.includes('--if-stale')
+const hasExplicitOutDir = process.argv.some(arg => arg.startsWith('--out-dir='))
 const bun = process.env.BUN_EXECUTABLE || 'bun'
 const inputs = await buildInputs(core)
+if (ifStale && !triple && !hasExplicitOutDir) {
+  const reusable = await isCurrentDesktopBuild(desktop, {
+    core,
+    output,
+    expectedProfile: profile,
+    expectedTarget: null,
+    expectedNativeFeatures: nativeFeatures,
+    expectedInputs: inputs,
+  })
+  if (reusable.current) {
+    console.log(`Desktop build in ${output} is already current (${profile}); skipping rebuild (--if-stale)`)
+    process.exit(0)
+  }
+}
 // Arguments are passed as an argv array. On Windows the runner resolves the
 // real executable (bun.exe beside bun.cmd) so paths containing spaces, &, ^, or
 // % never depend on shell quoting; a .cmd shim is only used through cmd.exe when
@@ -38,9 +54,13 @@ function run(command, args, cwd) {
 // Forward `--fast` (`desktop-dev`) and `--debug` (`dev`) to build-web.py so dev
 // iterations avoid full Thin LTO / single-CGU release WASM compilation.
 const wasmProfile = profile === 'debug' ? 'dev' : profile
-const kernelBuildArgs = wasmProfile === 'release'
-  ? ['run', 'build:kernel']
-  : ['run', 'build:kernel', '--', '--profile', wasmProfile]
+const kernelBuildFlags = [
+  ...(wasmProfile === 'release' ? [] : ['--profile', wasmProfile]),
+  ...(ifStale ? ['--if-stale'] : []),
+]
+const kernelBuildArgs = kernelBuildFlags.length
+  ? ['run', 'build:kernel', '--', ...kernelBuildFlags]
+  : ['run', 'build:kernel']
 run(bun, kernelBuildArgs, path.join(core, 'frontend/design-client'))
 // 'debug' needs no flag (cargo dev profile); 'desktop-dev' and 'release' are
 // selected explicitly. Artifacts land in target/<profile>/ for all three, or

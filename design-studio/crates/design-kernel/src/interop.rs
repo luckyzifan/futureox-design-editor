@@ -14134,7 +14134,7 @@ mod tests {
     fn sketch_style_font_descriptor_remains_separate_from_the_first_run() {
         use base64::Engine as _;
         let bytes = export_sketch(&sample_document()).unwrap();
-        let mut files = read_zip(&bytes).unwrap();
+        let files = read_zip(&bytes).unwrap();
         let page_name = files.keys().find(|name| name.starts_with("pages/")).unwrap().clone();
         let mut page: Value = serde_json::from_slice(&files[&page_name]).unwrap();
         let layer = &mut page["layers"][1];

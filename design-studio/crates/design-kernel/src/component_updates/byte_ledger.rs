@@ -48,9 +48,9 @@ impl Ledger {
             if let Some(next)=next {bytes=bytes.checked_add(next.key).and_then(|n|n.checked_add(next.value)).ok_or_else(overflow)?;count=count.checked_add(1).ok_or_else(overflow)?;storage=storage.checked_add(id.len()).and_then(|n|n.checked_add(256)).ok_or_else(overflow)?;}
             entries.push((id.clone(),next));
         }
-        if count!=doc.nodes.len() {return Err("DERIVED_STATE_STALE".into());}
+        if count!=doc.nodes.len() {return Err(crate::error_codes::DERIVED_STATE_STALE.into());}
         bytes=bytes.checked_add(commas(count)).ok_or_else(overflow)?;
-        if bytes>limit{return Err("DOCUMENT_RESOURCE_LIMIT: serialized document exceeds its exact byte allowance".into());}
+        if bytes>limit{return Err(format!("{}: serialized document exceeds its exact byte allowance", crate::error_codes::DOCUMENT_RESOURCE_LIMIT));}
         crate::capacity::check_document_bytes(bytes)?;
         Ok(Update { entries,bytes,storage })
     }

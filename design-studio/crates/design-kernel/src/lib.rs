@@ -5,6 +5,7 @@
 #[cfg(all(windows, target_pointer_width = "32"))]
 compile_error!("Futureox Design supports 64-bit Windows only; build x86_64-pc-windows-msvc or aarch64-pc-windows-msvc");
 pub mod repeat;
+pub mod error_codes;
 pub mod individual_stroke;
 pub mod analytic;
 pub mod animation;

@@ -127,7 +127,7 @@ fn transform_attr(t: &Transform) -> Option<String> {
 fn path_data(path: &Path) -> String {
     use crate::path::Command;
     let mut out = String::new();
-    let mut coord = |out: &mut String, v: f64| {
+    let coord = |out: &mut String, v: f64| {
         let _ = write!(out, "{} ", g6(v));
     };
     for command in &path.commands {
