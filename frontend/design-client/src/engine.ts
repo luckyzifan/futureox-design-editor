@@ -1642,15 +1642,7 @@ export class Editor {
         if(candidate.schemaVersion < 10 && hasLocalTools(featureDocOf()))candidate.schemaVersion=Math.max(10,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 11 && hasRulerGuides(featureDocOf()))candidate.schemaVersion=Math.max(11,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 12 && hasSchema12FrameProperties(featureDocOf()))candidate.schemaVersion=Math.max(12,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 13 && hasImageAdjusts(featureDocOf()))candidate.schemaVersion=Math.max(13,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 14 && hasPatternTiles(featureDocOf()))candidate.schemaVersion=Math.max(14,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 15 && hasSchema15Features(featureDocOf()))candidate.schemaVersion=15;if(candidate.schemaVersion < 16 && featureNodesOf().some(n=>n.vectorGeometry))candidate.schemaVersion=16;if(candidate.schemaVersion < 17 && hasSchema17Features(featureDocOf()))candidate.schemaVersion=17;if(candidate.schemaVersion < 18 && hasSchema18Features(featureDocOf()))candidate.schemaVersion=18;if(candidate.schemaVersion < 20 && hasSchema20Features(featureDocOf()))candidate.schemaVersion=20;if(candidate.schemaVersion < 21 && hasSchema21Features(featureDocOf()))candidate.schemaVersion=21;if(candidate.schemaVersion < 19 && hasSchema19Features(featureDocOf()))candidate.schemaVersion=19
         if (candidate.schemaVersion < 22 && hasSchema22Features(featureDocOf())) candidate.schemaVersion = 22
         if (candidate.schemaVersion < 8 && (hasStrokeMarkers(featureDocOf()) || hasLayerExports(featureDocOf()))) candidate.schemaVersion = Math.max(8,candidate.schemaVersion) as 8 | 9 | 10
-        const visible=move?this.movePreviewDocument(candidate, move):candidate
-        if (visible !== candidate) {
-          // A draft this sample relocated is checked through the lists it changed.
-          // Anything else, such as a retained placement, keeps the whole-document check.
-          const fresh=this.freshMovePreview
-          if(fresh?.document===visible&&fresh.base===candidate)validateMovedStructure(candidate,visible,fresh.moving,fresh.target,fresh.parents)
-          else validateStructure(visible)
-        }
-        return visible
+        return move ? this.movePreviewDocument(candidate, move, true) : candidate
       })
       const layoutStarted = performance.now()
       const resolvedLayout = measureCpuStage(CpuStage.previewLayout, () => kernelLayout(visible, this.state.doc, true, paused))
@@ -3549,16 +3541,15 @@ export class Editor {
       }
     })
   }
-  /** The draft the last movePreviewDocument relocated from `base`, with the
-   *   ids it moved and between which lists. Cleared unless it produced one. */
-  private freshMovePreview: { base: DesignDocument; document: DesignDocument; moving: string[]; target: string; parents: ReadonlyMap<string, string> } | undefined
-  private movePreviewDocument(source: DesignDocument, move: CanvasMoveIntent): DesignDocument {
-    this.freshMovePreview = undefined
+  private movePreviewDocument(source: DesignDocument, move: CanvasMoveIntent, validate = false): DesignDocument {
     const tx=this.transaction
     if(!tx || move.preserveParent)return source
     const plan=this.movePlacement(source, move)
     const retained = plan.retained
-    if (retained) return retained
+    if (retained) {
+      if (validate && retained !== source) validateStructure(retained)
+      return retained
+    }
     const {parents,target,moving}=plan
     if(!moving.length)return source
     const worlds=new Map(moving.map(id=>[id,worldMatrix(source,id,parents)])),basis=inverse(worldMatrix(source,target,parents))
@@ -3576,9 +3567,9 @@ export class Editor {
         }
       }
     })
-    // The next pointer sample starts again from previewBase. Only this visible
-    // draft is reparented, keeping matrices independent of pointer event count.
-    this.freshMovePreview = { base: source, document: next, moving, target, parents }
+    // Validate the relocation while this sample owns the source and parent map.
+    // The next pointer sample starts from previewBase.
+    if (validate) validateMovedStructure(source, next, moving, target, parents)
     return next
   }
   finishCanvasMove(point: Point, force = false, absolute = false, preserveParent = false, allowOversize = false) {
