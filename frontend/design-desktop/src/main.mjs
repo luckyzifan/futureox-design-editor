@@ -18,7 +18,8 @@ import { crossPlatformAccelerator, forwardNativeEditorShortcut, nativeSettingsAc
 import { registerAutomationBridge } from './automation-bridge.mjs'
 import { desktopMcpClientConfig, startDesktopFigmaMcp } from './figma-mcp-host.mjs'
 import { SketchSessionHost } from './sketch-session.mjs'
-import { serveSourceBitmap } from './source-bitmap.mjs'
+import { closeSourceBitmapSampler, serveSourceBitmap } from './source-bitmap.mjs'
+import { createElectronMemoryCleaner } from './memory-cleanup.mjs'
 import { LargeDocumentHost } from './large-document.mjs'
 import { publishedDocumentJson } from './document-json.mjs'
 import { assertIndependentExport } from './independent-export.mjs'
@@ -321,6 +322,17 @@ const automationBridge = registerAutomationBridge({
 })
 const sketchSessions = new SketchSessionHost((method, params) => backend.request(method, params), dialog, () => window)
 const largeDocuments = new LargeDocumentHost((method, params) => backend.request(method, params), dialog, () => window, () => backend.cancelLargeDocument())
+let detachMemoryWindow = () => {}
+const memoryCleaner = createElectronMemoryCleaner({
+  getWindow: () => window,
+  getSession: () => { try { return session?.fromPartition?.('persist:forma-desktop') } catch { return undefined } },
+  closeSourceBitmapSampler,
+  trimLargeDocuments: () => largeDocuments.clearRememberedScenes(),
+  disposeLargeDocuments: () => largeDocuments.dispose(),
+  disposeSketchSessions: () => sketchSessions.dispose(),
+  notifyRenderer: () => sendCommand('reclaim-memory'),
+  powerMonitor,
+})
 let dirty = true
 let permitClose = false
 let closePending = false
@@ -1453,6 +1465,11 @@ register('recovery-accept', async (value) => {
   return { status: 'ok' }
 })
 register(
+  'reclaim-memory',
+  async () => memoryCleaner.reclaim('manual'),
+  false,
+)
+register(
   'dirty',
   (value) => {
     if (typeof value !== 'boolean') throw new Error('Invalid dirty state')
@@ -1655,6 +1672,8 @@ async function buildWindow() {
   for (const event of ['unmaximize', 'leave-full-screen'])
     ownedWindow.on(event, () => constrainEditorWindow(ownedWindow))
   petHost?.attachEditor(ownedWindow)
+  detachMemoryWindow()
+  detachMemoryWindow = memoryCleaner.attachWindow(ownedWindow)
   for (const event of ['resize', 'move', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen'])
     window.on(event, () => { clearTimeout(windowStateTimer); windowStateTimer = setTimeout(() => void saveWindowState(ownedWindow), 200) })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -1781,7 +1800,15 @@ async function buildWindow() {
     activeHandle = undefined
     grants.clear(); recoveryGrants.clear(); recoveredSources.clear()
     recoveryId = randomUUID()
-    windowCleanup = Promise.all([directoryGrants.clear(), closeNativeRender(), closeNativePreparation(), automationBridge.close()])
+    detachMemoryWindow()
+    detachMemoryWindow = () => {}
+    windowCleanup = Promise.all([
+      directoryGrants.clear(),
+      closeNativeRender(),
+      closeNativePreparation(),
+      automationBridge.close(),
+      memoryCleaner.onWindowClosed(),
+    ])
     if (process.platform !== 'darwin' || quitRequested) void shutdown()
   })
   rebuildApplicationMenu = () => {
@@ -2062,6 +2089,7 @@ async function shutdown() {
       await windowCleanup
       await closeNativeRender()
       await closeNativePreparation()
+      await memoryCleaner.dispose()
       let leaseTimer
       if(backend)try{await Promise.race([backend.request('workspace.leave',{id:localSessionId}),new Promise((_,reject)=>{leaseTimer=setTimeout(()=>reject(new Error('Local lease cleanup timed out')),3000)})])}catch(error){console.warn('Local presence lease will expire:',error.message)}finally{clearTimeout(leaseTimer)}
       if (backend && !(await backend.stop()))

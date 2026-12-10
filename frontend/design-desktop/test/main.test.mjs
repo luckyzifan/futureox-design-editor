@@ -391,12 +391,12 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   return state
 }
 
-test('host forwards a validated GPU working budget and leaves the lower-memory default implicit', async () => {
-  for (const value of [undefined, 'auto', '256', '4096']) {
+test('host forwards a validated GPU working budget and leaves auto uncapped without clamping', async () => {
+  for (const [value, expected] of [[undefined, []], ['auto', []], ['unlimited', ['--core-gpu-working-budget-mib=0']], ['0', ['--core-gpu-working-budget-mib=0']], ['256', ['--core-gpu-working-budget-mib=256']], ['16384', ['--core-gpu-working-budget-mib=16384']]]) {
     const state = await host({ gpuWorkingBudget: value })
     try {
       const arguments_ = state.window.options.webPreferences.additionalArguments
-      assert.deepEqual(arguments_.filter(value => value.startsWith('--core-gpu-working-budget-mib')), value === undefined || value === 'auto' ? [] : [`--core-gpu-working-budget-mib=${value}`])
+      assert.deepEqual(arguments_.filter(v => v.startsWith('--core-gpu-working-budget-mib')), expected)
       assert.equal(arguments_.includes('--core-cpu-only'), false)
     } finally { await state.dispose() }
   }
@@ -438,16 +438,16 @@ test('host forwards only the primary display capability Electron actually report
   } finally { await unreported.dispose() }
 })
 
-test('host forwards the automatic ceiling for a Mac with sufficient unified memory', async () => {
+test('host leaves auto GPU budget uncapped on Mac without a static 2048 MiB clamp', async () => {
   const state = await host({ gpuWorkingBudget: 'auto', gpuStartupMemory: { total: 16 * 1024 ** 3, available: 4 * 1024 ** 3 } })
   try {
-    assert.ok(state.window.options.webPreferences.additionalArguments.includes('--core-gpu-working-budget-mib=2048'))
+    assert.deepEqual(state.window.options.webPreferences.additionalArguments.filter(v => v.startsWith('--core-gpu-working-budget-mib')), [])
   } finally { await state.dispose() }
 })
 
 test('invalid explicit GPU launch configuration rejects instead of creating a silently clamped window', async () => {
-  for (const value of ['', '255', '4097', '4096.0', ' auto'])
-    await assert.rejects(host({ gpuWorkingBudget: value }), /CORE_GPU_WORKING_BUDGET_MIB.*256.*4096/)
+  for (const value of ['', '255', '9007199254740992', '4096.0', ' auto'])
+    await assert.rejects(host({ gpuWorkingBudget: value }), /CORE_GPU_WORKING_BUDGET_MIB.*256/)
 })
 
 test('desktop zoom shortcuts dispatch canvas commands and keep page zoom at one', async () => {

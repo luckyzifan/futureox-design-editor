@@ -2,7 +2,8 @@
 // Passing sampled captures never proves every intermediate frame.
 (function (scope) {
   const requiredVisualLabels = Object.freeze(['up-near-700', 'up-above-700', 'down-below-700', 'settled'])
-  const validBudget = value => Number.isInteger(value) && value >= 256 && value <= 4096
+  const MAX_GPU_BUDGET_MIB = Math.floor(Number.MAX_SAFE_INTEGER / (1024 * 1024))
+  const validBudget = value => Number.isSafeInteger(value) && (value === 0 || (value >= 256 && value <= MAX_GPU_BUDGET_MIB))
   function referenceExecutionPolicy(observed, budget) {
     const keys = ['cpuOnly', 'hdrCompositing', 'imageMips', 'imageAtlas', 'desktopFullMath', 'desktopDisplay']
     if (!observed || typeof observed !== 'object' || keys.some(key => typeof observed[key] !== 'boolean'))

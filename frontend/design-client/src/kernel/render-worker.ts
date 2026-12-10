@@ -2148,11 +2148,26 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
     void queue.run(async () => {
       const kernels = lanes.releaseRetainedSources()
       synchronizedAuthored.clear()
+      tileCaches.clear()
+      regionAdmissions.clear()
+      discardUnusedCanvasPacket()
+      gpu?.driver.reclaimIdle?.()
+      displayAttachment?.driver.reclaimIdle?.()
       for (const pending of kernels) {
         const kernel = await pending
         if (!kernel) continue
         try { await kernel.load_document(stub) } catch { /* The next admitted document replaces this lane. */ }
       }
+    }, 0)
+    return
+  }
+  if (request.command === 'reclaim-memory') {
+    void queue.run(async () => {
+      tileCaches.clear()
+      regionAdmissions.clear()
+      discardUnusedCanvasPacket()
+      gpu?.driver.reclaimIdle?.()
+      displayAttachment?.driver.reclaimIdle?.()
     }, 0)
     return
   }

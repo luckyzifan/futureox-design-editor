@@ -182,7 +182,7 @@ import {
   type LocalRecord,
   type LocalEntry,
 } from './local-store'
-import { RETAINED_DOCUMENT_RELEASE_MS } from './kernel/client'
+import { reclaimAllKernelMemory, RETAINED_DOCUMENT_RELEASE_MS } from './kernel/client'
 import { initializePicking, releaseResidentComponentBase } from './kernel/picking'
 import { warmImportCanvas } from './kernel/import-canvas-warmup'
 import { importPreparationRuntime, isPreparedDocument, prepareDesignInWorker, prepareDocument, type PreparedDocument } from './prepared-document'
@@ -1812,6 +1812,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [source, desktopSession, editor])
   useEffect(() => {
     const command = (name: DesktopCommand) => {
+      if (name === 'reclaim-memory') {
+        desktopSession?.releaseRetainedDocumentMemory()
+        reclaimAllKernelMemory()
+        releaseResidentComponentBase()
+        return
+      }
       if (largeDocument || source) return
       if (name === 'settings') { openSettings(); return }
       if (name === 'sketch-find-color') {

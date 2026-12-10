@@ -11,10 +11,11 @@ export const DEFAULT_RENDER_MEMORY_TIER: RenderMemoryTier = 'balanced'
 export function validRenderMemoryTier(value: unknown): value is RenderMemoryTier {
   return value === 'conservative' || value === 'balanced' || value === 'expanded'
 }
+export const MAX_ACTIVE_SURFACE_BUDGET_BYTES = 4096 * MiB
 export function pageResidencyBudget(activeBudget: number, tier: RenderMemoryTier) {
-  if (!Number.isSafeInteger(activeBudget) || activeBudget < 0 || activeBudget > 512 * MiB)
+  if (!Number.isSafeInteger(activeBudget) || activeBudget < 0 || activeBudget > MAX_ACTIVE_SURFACE_BUDGET_BYTES)
     throw new Error('Invalid active surface budget')
-  return Math.min(512 * MiB, activeBudget + PAGE_MEMORY_POLICIES[tier].inactiveBytes)
+  return activeBudget + PAGE_MEMORY_POLICIES[tier].inactiveBytes
 }
 /** Shared typed-array buffers and bitmap/GPU handles are counted once. GPU
  * captures are non-HDR RGBA/BGRA8; managed canvas estimates use RGBA16F. Browser

@@ -193,6 +193,9 @@ const activeClients = new Set<KernelClient>()
 export function activeKernelClients(): readonly KernelClient[] {
   return [...activeClients]
 }
+export function reclaimAllKernelMemory(): void {
+  for (const client of activeClients) client.reclaimMemory()
+}
 
 /** Byte-level renderer memory fields observed on the most recent successful
  * render result. GPU frame fields are max-aggregates over the request's tiles
@@ -620,10 +623,22 @@ export class KernelClient {
   settleResidentInteraction(slot:number,sequence:number){this.worker?.postMessage({command:'interaction-settle',slot,sequence,owner:this.presentationInputOwner})}
   stopResidentInteraction(slot:number) {this.worker?.postMessage({command:'interaction-pose-stop',slot})}
   async importPresentation(tile: {bitmap?:ImageBitmap;bytes:Uint8Array;width:number;height:number}):Promise<number> {
-    const bitmap=tile.bitmap || await createImageBitmap(new ImageData(new Uint8ClampedArray(tile.bytes),tile.width,tile.height))
-    const result=await this.request({command:'display-import',bitmap},undefined,[bitmap])
-    if(!result.gpuTile)throw Error('Missing imported display texture')
-    tile.bitmap=undefined;return result.gpuTile
+    const ownedBitmap = !tile.bitmap
+    const bitmap = tile.bitmap || await createImageBitmap(new ImageData(new Uint8ClampedArray(tile.bytes), tile.width, tile.height))
+    let transferred = false
+    try {
+      const request = this.request({ command: 'display-import', bitmap }, undefined, [bitmap])
+      transferred = true
+      const result = await request
+      if (!result.gpuTile) throw Error('Missing imported display texture')
+      tile.bitmap = undefined
+      return result.gpuTile
+    } catch (error) {
+      if (ownedBitmap && !transferred) {
+        try { bitmap.close() } catch { /* ignore */ }
+      }
+      throw error
+    }
   }
   private worker?: Worker
   private retiredWorkers = new RetiredWorkerQuiesce()
@@ -1411,6 +1426,12 @@ export class KernelClient {
     this.interactionSnapshot = undefined
     this.authoredPreparation.invalidate()
     this.worker?.postMessage({ command: 'release-retained-document' })
+  }
+  /** Actively trim idle tile caches and transient GPU surfaces (e.g. on
+   * Electron window minimize/hide/suspend or explicit memory cleanup). */
+  reclaimMemory() {
+    if (this.disposed) return
+    this.worker?.postMessage({ command: 'reclaim-memory' })
   }
   dispose() {
     if (this.disposed) return

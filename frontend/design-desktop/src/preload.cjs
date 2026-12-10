@@ -3,15 +3,21 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron')
 // Sandboxed preload cannot import local host modules. Accept only the host's
 // canonical numeric argument, with the same launch bounds as the pure parser.
+const MAX_GPU_WORKING_BUDGET_MIB = Math.floor(Number.MAX_SAFE_INTEGER / (1024 * 1024))
 const gpuBudgetPrefix = '--core-gpu-working-budget-mib='
 const gpuBudgetArguments = process.argv.filter(value => value === '--core-gpu-working-budget-mib' || value.startsWith(gpuBudgetPrefix))
 let gpuWorkingBudgetMiB
 if (gpuBudgetArguments.length) {
   const raw = gpuBudgetArguments[0].slice(gpuBudgetPrefix.length)
-  const invalid = () => new TypeError('--core-gpu-working-budget-mib must occur once with a decimal integer from 256 to 4096 MiB')
-  if (gpuBudgetArguments.length !== 1 || !/^[1-9][0-9]*$/.test(raw)) throw invalid()
-  gpuWorkingBudgetMiB = Number(raw)
-  if (!Number.isSafeInteger(gpuWorkingBudgetMiB) || String(gpuWorkingBudgetMiB) !== raw || gpuWorkingBudgetMiB < 256 || gpuWorkingBudgetMiB > 4096) throw invalid()
+  const invalid = () => new TypeError('--core-gpu-working-budget-mib must occur once with unlimited, 0, or a decimal integer >= 256 MiB')
+  if (gpuBudgetArguments.length !== 1) throw invalid()
+  if (raw === 'unlimited' || raw === '0') {
+    gpuWorkingBudgetMiB = 0
+  } else {
+    if (!/^[1-9][0-9]*$/.test(raw)) throw invalid()
+    gpuWorkingBudgetMiB = Number(raw)
+    if (!Number.isSafeInteger(gpuWorkingBudgetMiB) || String(gpuWorkingBudgetMiB) !== raw || gpuWorkingBudgetMiB < 256 || gpuWorkingBudgetMiB > MAX_GPU_WORKING_BUDGET_MIB) throw invalid()
+  }
 }
 // Same canonical numeric argument and launch bounds as the host's pure parser.
 const gpuColdStartPrefix = '--core-gpu-cold-start-fallback-ms='
@@ -422,6 +428,7 @@ contextBridge.exposeInMainWorld(
     writeRecovery: (value) => invoke('recovery-write', value),
     writeRecoveryDeflate: (value) => invoke('recovery-write', value),
     clearRecovery: (value) => invoke('recovery-clear', value),
+    reclaimMemory: () => invoke('reclaim-memory'),
     setDirty: (value) => invoke('dirty', value),
     respondToClose: (value) => invoke('close-response', value),
     onCloseRequested: (callback) =>
@@ -472,7 +479,7 @@ contextBridge.exposeInMainWorld(
           'sketch-viewport-frame', 'sketch-viewport-custom', 'sketch-scroll-fixed', 'sketch-visibility-show',
           'sketch-visibility-hide', 'sketch-visibility-toggle', 'sketch-visibility-hover', 'sketch-visibility-press',
           'sketch-visibility-both', 'sketch-remove-interaction',
-          'sketch-create-interaction', 'sketch-link-back', 'sketch-auto-link-right', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', 'preview-prototype'].includes(value),
+          'sketch-create-interaction', 'sketch-link-back', 'sketch-auto-link-right', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', 'preview-prototype', 'reclaim-memory'].includes(value),
       ),
   }),
 )

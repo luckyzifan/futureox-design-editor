@@ -8,8 +8,8 @@ export const RUNTIME_CONFIGURATION_LIMITS = Object.freeze({
   runtimeFloatCompositing: 1, runtimeColorManaged: 1, runtimeCoherentSamples: 1,
   runtimeReadback: 1, runtimePresent: 1, runtimeSoftwareRaster: 1,
   runtimeCompactImageFields: 1, runtimeImageAxesEnabled: 1, runtimeImageAxesEligible: 1, runtimeStreamImageFields: 1,
-  runtimeWorkingBudgetBytes: 4294967296, runtimeBudgetSource: 2,
-  runtimeConfiguredBudgetMiB: 4096,
+  runtimeWorkingBudgetBytes: 1099511627776, runtimeBudgetSource: 2,
+  runtimeConfiguredBudgetMiB: 8589934591,
 })
 const limits = Object.entries(RUNTIME_CONFIGURATION_LIMITS)
 export function sanitizeRuntimeConfiguration(value) {

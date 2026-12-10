@@ -856,14 +856,15 @@ private queuedNativeInteractionPresentation = false
     const al = adapter.limits
     const requiredLimits: Record<string, number> = {}
     if (al) {
+      // Request full hardware adapter limits without artificial static caps.
       if (typeof al.maxTextureDimension2D === 'number' && al.maxTextureDimension2D > 8192)
-        requiredLimits.maxTextureDimension2D = Math.min(al.maxTextureDimension2D, 16384)
+        requiredLimits.maxTextureDimension2D = al.maxTextureDimension2D
       if (typeof al.maxBufferSize === 'number' && al.maxBufferSize > 256 * 1024 * 1024)
-        requiredLimits.maxBufferSize = Math.min(al.maxBufferSize, 512 * 1024 * 1024)
+        requiredLimits.maxBufferSize = al.maxBufferSize
       if (typeof al.maxStorageBufferBindingSize === 'number' && al.maxStorageBufferBindingSize > 128 * 1024 * 1024)
-        requiredLimits.maxStorageBufferBindingSize = Math.min(al.maxStorageBufferBindingSize, 256 * 1024 * 1024)
+        requiredLimits.maxStorageBufferBindingSize = al.maxStorageBufferBindingSize
       if (typeof al.maxColorAttachmentBytesPerSample === 'number' && al.maxColorAttachmentBytesPerSample > 32)
-        requiredLimits.maxColorAttachmentBytesPerSample = Math.min(al.maxColorAttachmentBytesPerSample, 64)
+        requiredLimits.maxColorAttachmentBytesPerSample = al.maxColorAttachmentBytesPerSample
     }
     const deviceDescriptor: GPUDeviceDescriptor = Object.keys(requiredLimits).length
       ? { requiredFeatures, requiredLimits }
@@ -4538,6 +4539,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       await coveredCompletion
       if (!this.parkedForReuse || this.lost) return
       await this.retireByteTentSnapshot(byteTentSnapshot, coveredCompletion)
+      this.boxPrefix?.release(); this.boxPrefix = undefined
+      this.presenter?.reclaimIdle()
       this.releaseFrameResources()
       // A failed frame can leave its validation scope open. Its error was
       // already thrown to the caller; pop the scope so a revived driver's
@@ -4554,6 +4557,13 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       }
       this.errors = []
     })()
+  }
+  /** Actively release idle GPU scratch and transient presentation surfaces when
+   * the host window is minimized/hidden or explicit memory cleanup is requested. */
+  reclaimIdle() {
+    if (this.disposed || this.lost) return
+    this.boxPrefix?.release(); this.boxPrefix = undefined
+    this.presenter?.reclaimIdle()
   }
   /** Restore a parked driver to its post-initialize state; only valid after
    * the park cleanup settled. */
