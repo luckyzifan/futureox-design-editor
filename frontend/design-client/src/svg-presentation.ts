@@ -6,7 +6,8 @@ export type SvgStyle = Record<string, string>
 const inheritedProperties = [
   'fill', 'fill-opacity', 'fill-rule', 'stroke', 'stroke-width', 'stroke-opacity',
   'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit', 'stroke-dasharray', 'stroke-dashoffset',
-  'font-size', 'font-family', 'font-weight', 'text-anchor', 'visibility', 'color',
+  'font-size', 'font-family', 'font-weight', 'font-style', 'letter-spacing', 'text-anchor', 'text-decoration',
+  'visibility', 'color',
 ]
 const allowedClassProperties = new Set([...inheritedProperties, 'opacity', 'display'])
 const MAX_SVG_STYLE_BYTES = 256 * 1024
