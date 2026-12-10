@@ -677,10 +677,16 @@ export class Editor {
   }
   private panelState: Omit<EditorState, 'view'> | undefined
   private clearDeferredPanelCommit() {}
+  /** The panel snapshot a canvas gesture release published, for panels that
+   * adopt it one transition late (see usePanelSnapshot). Nothing else reads it. */
+  private panelRelease: Omit<EditorState, 'view'> | undefined
+  private panelReleaseState: EditorState | undefined
+  isPanelRelease = (snapshot: Omit<EditorState, 'view'>) => this.panelRelease === snapshot
   /** Panels do not consume the camera. Preserve their immutable snapshot during
    * navigation so a pointer sample does not rebuild the layer tree/inspector. */
   panelSnapshot = () => {
-    const { view: _view, ...next } = this.state
+    const state = this.state
+    const { view: _view, ...next } = state
     // A canvas preview transaction keeps the last authored Layers/Inspector
     // tree until release, undo, or a selection/page/tool change. Property
     // preview still publishes because the inspector owns that draft.
@@ -691,6 +697,12 @@ export class Editor {
       next.doc.id === this.panelState.doc.id) return this.panelState
     if (!this.panelState || (Object.keys(next) as (keyof typeof next)[])
       .some(key => next[key] !== this.panelState![key])) this.panelState = next
+    // The first snapshot read after a gesture release is the released one
+    // unless a newer change got there first; either way it is consumed.
+    if (this.panelReleaseState !== undefined) {
+      this.panelRelease = this.panelReleaseState === state ? this.panelState : undefined
+      this.panelReleaseState = undefined
+    }
     return this.panelState
   }
   private pencilColorTuned = false
@@ -857,6 +869,15 @@ export class Editor {
   private publishCommittedState(patch: Partial<EditorState>) {
     let failure: { error: unknown } | undefined
     this.setState(patch, error => { failure = { error } })
+    return failure
+  }
+  /** A canvas gesture release. The state it publishes is the one the next
+   * panel snapshot is tagged with, so panels that adopt a release late know
+   * which snapshot that is without depending on when they read. */
+  private publishCommittedRelease(patch: Partial<EditorState>) {
+    const before = this.state
+    const failure = this.publishCommittedState(patch)
+    this.panelReleaseState = this.state !== before ? this.state : undefined
     return failure
   }
   notify(message: string, status?: OperationStatus) {
@@ -1693,7 +1714,7 @@ export class Editor {
         const result = { status: 'committed' as const, revision: editIdentity.revision }
         this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: committed.document, pageId: committedPage,
           selection: Object.freeze([...this.state.selection]), canUndo: this.canUndo, canRedo: this.canRedo }))
-        const notificationFailure = measureCpuStage(CpuStage.commitPublish, () => this.publishCommittedState({ doc: committed.document, version: editIdentity.revision, message: before.label }))
+        const notificationFailure = measureCpuStage(CpuStage.commitPublish, () => this.publishCommittedRelease({ doc: committed.document, version: editIdentity.revision, message: before.label }))
         if (operation !== null) this.operationDiagnostics.finish(operation, 'committed', editIdentity.session, editIdentity.revision, committed.document, committedPage)
         this.publishEdit('edit', before.label, 'user', editIdentity)
         if (notificationFailure) reportPostcommitSubscriberError(notificationFailure.error)
