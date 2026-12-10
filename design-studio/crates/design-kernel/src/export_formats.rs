@@ -14,7 +14,7 @@ const COLOR_TAG_ERROR: &str =
     "JPEG/WebP/PDF/TIFF/HEIC can tag sRGB or Display P3. Export PNG for other color spaces.";
 
 pub fn transcode(png: &[u8], format: &str, scale: f64) -> Result<Vec<u8>, String> {
-    transcode_with_quality(png, format, scale, None)
+    transcode_with_options(png, format, scale, None, None)
 }
 
 pub fn transcode_with_quality(
@@ -22,6 +22,16 @@ pub fn transcode_with_quality(
     format: &str,
     scale: f64,
     quality: Option<u8>,
+) -> Result<Vec<u8>, String> {
+    transcode_with_options(png, format, scale, quality, None)
+}
+
+pub fn transcode_with_options(
+    png: &[u8],
+    format: &str,
+    scale: f64,
+    quality: Option<u8>,
+    matte: Option<[u8; 3]>,
 ) -> Result<Vec<u8>, String> {
     if let Some(q) = quality
         && !(1..=100).contains(&q)
@@ -82,12 +92,17 @@ pub fn transcode_with_quality(
             )?;
         }
         "jpeg" => {
+            let [mr, mg, mb] = matte.unwrap_or([255, 255, 255]);
             let rgb: Vec<u8> = rgba
                 .chunks_exact(4)
                 .flat_map(|p| {
                     let a = u32::from(p[3]);
-                    [p[0], p[1], p[2]]
-                        .map(|c| ((u32::from(c) * a + 255 * (255 - a) + 127) / 255) as u8)
+                    let inv = 255 - a;
+                    [
+                        ((u32::from(p[0]) * a + u32::from(mr) * inv + 127) / 255) as u8,
+                        ((u32::from(p[1]) * a + u32::from(mg) * inv + 127) / 255) as u8,
+                        ((u32::from(p[2]) * a + u32::from(mb) * inv + 127) / 255) as u8,
+                    ]
                 })
                 .collect();
             image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality.unwrap_or(100))
@@ -745,5 +760,37 @@ mod tests {
         assert!(q55.windows(11).any(|w| w == b"ICC_PROFILE"));
         assert!(transcode_with_quality(&png, "jpeg", 1.0, Some(0)).is_err());
         assert!(transcode_with_quality(&png, "jpeg", 1.0, Some(101)).is_err());
+    }
+
+    #[test]
+    fn jpeg_matte_color_defaults_to_white_and_composites_custom_matte_over_alpha() {
+        let pixels = vec![
+            255, 0, 0, 255, // opaque red
+            0, 0, 0, 0,     // fully transparent -> matte
+            0, 255, 0, 128, // 50% green over matte
+            10, 20, 30, 255,
+        ];
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&pixels, 2, 2, image::ExtendedColorType::Rgba8)
+            .unwrap();
+
+        let default_jpeg = transcode(&png, "jpeg", 1.0).unwrap();
+        let white_matte = transcode_with_options(&png, "jpeg", 1.0, Some(100), Some([255, 255, 255])).unwrap();
+        assert_eq!(default_jpeg, white_matte, "default matte must remain byte-identical white");
+
+        let dark_matte = transcode_with_options(&png, "jpeg", 1.0, Some(100), Some([16, 24, 180])).unwrap();
+        assert!(dark_matte.windows(12).any(|w| w == b"ICC_PROFILE\0"));
+        let decoded = image::load_from_memory(&dark_matte).unwrap().to_rgb8();
+        let transparent_pixel = decoded.get_pixel(1, 0).0;
+        assert!(
+            transparent_pixel[0] < 40 && transparent_pixel[1] < 50 && transparent_pixel[2] > 150,
+            "transparent pixel should match dark blue matte, got {transparent_pixel:?}"
+        );
+        let opaque_red = decoded.get_pixel(0, 0).0;
+        assert!(
+            opaque_red[0] > 230 && opaque_red[1] < 30 && opaque_red[2] < 30,
+            "opaque pixel should remain unaffected by matte, got {opaque_red:?}"
+        );
     }
 }

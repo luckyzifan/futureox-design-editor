@@ -145,6 +145,12 @@ const en = {
   reload: 'Reload',
   closeWindow: 'Close Window',
   openPlugin: 'Open a Figma plugin folder',
+  exportFolderTitle: 'Choose Export Folder',
+  exportSaveRejected: 'The export failed desktop safety validation and was not written.',
+  exportFolderReplaceTitle: 'Replace existing files?',
+  exportFolderReplaceMessage: count => `${count} file${count === 1 ? '' : 's'} already exist in the selected folder.`,
+  exportFolderReplaceDetail: names => `Existing files will be overwritten: ${names}`,
+  unknownExportToken: 'This exported file can no longer be revealed from this session.',
 }
 const zhCN = {
   designFileFilter: 'Futureox Design 设计文件', allDesignFilesFilter: '设计文件', importFilesFilter: 'Sketch / Figma / SVG / PDF', imageFilesFilter: '图片文件', allFilesFilter: '全部文件', sketchFileFilter: 'Sketch 原生文档', exportFileFilter: '设计导出文件',
@@ -191,5 +197,11 @@ const zhCN = {
   reload: '重新载入',
   closeWindow: '关闭窗口',
   openPlugin: '打开 Figma 插件文件夹',
+  exportFolderTitle: '选择导出目标文件夹',
+  exportSaveRejected: '导出文件未通过桌面安全校验，未写入磁盘。',
+  exportFolderReplaceTitle: '替换已有文件？',
+  exportFolderReplaceMessage: count => `所选文件夹中已有 ${count} 个同名文件。`,
+  exportFolderReplaceDetail: names => `继续导出将覆盖以下文件：${names}`,
+  unknownExportToken: '当前会话中无法定位该导出文件。',
 }
 export const desktopText = Object.freeze({ en: Object.freeze(en), 'zh-CN': Object.freeze(zhCN) })

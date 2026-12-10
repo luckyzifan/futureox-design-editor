@@ -12,7 +12,7 @@ import { boundedVectorColors, hasExtendedSketchPreview } from './export-metadata
 import { sketchMaskScene } from './render-outline-mask'
 import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, multiply, translate, type SceneEntry } from './geometry'
 import { individualStrokeWeights } from './stroke-profile'
-import { maskChild, container, type DesignDocument, type Bounds, type Paint } from './model'
+import { maskChild, container, node as createDesignNode, paint as createPaint, type DesignDocument, type Bounds, type Paint } from './model'
 import { KernelClient } from './kernel/client'
 import { clippedSiblingBounds, isSketchFrameFillIncludedInExport, orderedSketchMask, outwardDocumentEdge, pdfVectorIssues, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
@@ -183,6 +183,50 @@ function projectSlice(doc: DesignDocument, pageId: string, target: ExportTarget)
   const nodes={...doc.nodes}
   for(const id of page.children)nodes[id]={...nodes[id],transform:multiply(matrix,nodes[id].transform)}
   return {...doc,nodes}
+}
+
+/** Prepend a disposable opaque backdrop rectangle behind exported page roots
+ * when an explicit background color is requested (e.g. slice background color
+ * or non-transparent page export). Never mutates the authored document. */
+export function withExportBackdrop(
+  doc: DesignDocument,
+  pageId: string,
+  box: Bounds,
+  color: string,
+): { doc: DesignDocument; backdropId: string } {
+  const page = doc.pages.find(p => p.id === pageId)
+  if (!page) return { doc, backdropId: '' }
+  const backdrop = createDesignNode('rectangle', box.x, box.y, Math.max(1, box.width), Math.max(1, box.height))
+  backdrop.name = '__export_backdrop__'
+  backdrop.fills = [createPaint(color)]
+  backdrop.strokes = []
+  backdrop.effects = []
+  return {
+    backdropId: backdrop.id,
+    doc: {
+      ...doc,
+      nodes: { ...doc.nodes, [backdrop.id]: backdrop },
+      pages: doc.pages.map(p => p.id === pageId ? { ...p, children: [backdrop.id, ...p.children] } : p),
+    },
+  }
+}
+
+/** Return a disposable copy of the document with selected root frame fills
+ * stripped so a filled frame can be exported with a transparent background. */
+export function withTransparentSelectedFrames(
+  doc: DesignDocument,
+  nodeIds: readonly string[],
+): DesignDocument {
+  let changed = false
+  const nodes = { ...doc.nodes }
+  for (const id of nodeIds) {
+    const current = nodes[id]
+    if (current && current.kind === 'frame' && current.fills.some(fill => fill.visible)) {
+      nodes[id] = { ...current, fills: [] }
+      changed = true
+    }
+  }
+  return changed ? { ...doc, nodes } : doc
 }
 
 /** Page presentation retains its explicit historical 40-unit margin. */
@@ -580,6 +624,19 @@ function svgSourceFromAuthored(
       if (n.kind === 'frame' && !isSketchFrameFillIncludedInExport(doc, n))
         doc.nodes[id] = { ...n, fills: [] }
     }
+  } else if (target.kind === 'slice') {
+    if (target.exportGroupContentsOnly && target.groupNodeId) {
+      const groupEntry = scene(doc, pageId).find(entry => entry.id === target.groupNodeId)
+      const page = doc.pages.find(p => p.id === pageId)!
+      if (groupEntry) {
+        doc = { ...doc, pages: [{ ...page, children: [groupEntry.id] }], nodes: { ...doc.nodes } }
+        doc.nodes[groupEntry.id] = { ...doc.nodes[groupEntry.id], transform: [...groupEntry.matrix] }
+        closeVectorExportSnapshot(doc, hasRepeats(authored))
+      }
+    }
+    if (target.backgroundColor) {
+      doc = withExportBackdrop(doc, pageId, b, target.backgroundColor).doc
+    }
   }
   if (scene(doc, pageId).some((entry) => doc.nodes[entry.id].effects.some((e) => e.visible && ['motion-blur', 'zoom-blur'].includes(e.kind)))) throw new Error('运动模糊或缩放模糊需要保留视觉效果的 SVG 或位图导出')
   if (scene(doc, pageId).some((entry) => doc.nodes[entry.id].effects.some((e) => e.visible && e.colorControls?.space === 'display-p3'))) throw new Error('Display-P3 编码域颜色调整需要保留视觉效果的 SVG 或位图导出')
@@ -681,7 +738,9 @@ function targetCacheKey(pageId: string, target: ExportTarget): string {
   if (target.kind === 'slice') {
     const b = target.bounds
     const t = target.transform ? target.transform.join(',') : ''
-    return `slice:${pageId}:${b.x},${b.y},${b.width},${b.height}:${t}`
+    const g = target.exportGroupContentsOnly && target.groupNodeId ? `:grp=${target.groupNodeId}` : ''
+    const bg = target.backgroundColor ? `:bg=${target.backgroundColor}` : ''
+    return `slice:${pageId}:${b.x},${b.y},${b.width},${b.height}:${t}${g}${bg}`
   }
   return `sel:${pageId}:${target.nodeIds.join('\0')}`
 }
@@ -801,10 +860,25 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
         : exportDoc
       const rawBounds = pageRegion ?? targetBoundsWithCache(exportDoc, pageId, resolvedTarget, sessionScenes)
       const box = pageRegion ? rawBounds : (isPng ? sketchGroupPngBounds(exportDoc, resolvedTarget, rawBounds) : rawBounds)
-      resolved = { exportDoc, renderInput, resolvedTarget, materialView, spatialProfile, box }
+      const sliceBackdrop = resolvedTarget.kind === 'slice' && resolvedTarget.backgroundColor
+        ? withExportBackdrop(renderInput, pageId, box, resolvedTarget.backgroundColor)
+        : undefined
+      resolved = {
+        exportDoc,
+        renderInput: sliceBackdrop ? sliceBackdrop.doc : renderInput,
+        resolvedTarget: sliceBackdrop && resolvedTarget.kind === 'slice' && resolvedTarget.exportGroupContentsOnly && resolvedTarget.groupNodeId
+          ? { ...resolvedTarget, groupNodeId: `${sliceBackdrop.backdropId}\0${resolvedTarget.groupNodeId}` }
+          : resolvedTarget,
+        materialView,
+        spatialProfile,
+        box,
+      }
       if (cacheKey) rasterTargetCache.set(cacheKey, resolved)
     }
     const { exportDoc, renderInput, resolvedTarget, materialView, spatialProfile, box } = resolved
+    const sliceNodeIds = !materialView && resolvedTarget.kind === 'slice' && resolvedTarget.exportGroupContentsOnly && resolvedTarget.groupNodeId
+      ? resolvedTarget.groupNodeId.split('\0').filter(Boolean)
+      : undefined
     const plans = scales.map((scale) => {
       if (!Number.isFinite(scale) || scale < 0.001 || scale > 128)
         throw new Error('导出倍率必须在 0.001–128 之间')
@@ -835,7 +909,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
             bounds: box,
             scale,
             ...(trim ? { trimTransparentPixels: true, fitTrimmed } : {}),
-            nodeIds: !materialView && resolvedTarget.kind === 'selection' ? resolvedTarget.nodeIds : undefined,
+            nodeIds: !materialView && resolvedTarget.kind === 'selection' ? resolvedTarget.nodeIds : sliceNodeIds,
           },
           transparent: true,
           grid: false,
@@ -896,7 +970,11 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     // exported roots are re-rooted at the target bounds' origin. Selections
     // are isolated from unselected siblings and ancestor effects exactly like
     // the native selection PNG/SVG export.
-    const selected = target.kind === 'selection' ? new Set(target.nodeIds) : undefined
+    const selected = target.kind === 'selection'
+      ? new Set(target.nodeIds)
+      : target.kind === 'slice' && target.exportGroupContentsOnly && target.groupNodeId
+        ? new Set([target.groupNodeId])
+        : undefined
     const page = doc.pages.find((p) => p.id === pageId)!
     const roots = selected
       ? scene(doc, pageId).filter(e => selected.has(e.id) && !e.ancestors.some(id => selected.has(id)))
@@ -905,7 +983,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       : page.children.filter(id => doc.nodes[id].visible || orderedSketchMask(doc.nodes[id]))
         .map(id => ({id, matrix:doc.nodes[id].transform}))
     if (selected && !roots.length) throw new Error('请选择当前页面的可见图层')
-    const shifted: DesignDocument = {
+    let shifted: DesignDocument = {
       ...doc,
       pages: [{ ...page, children: roots.map((entry) => entry.id) }],
       nodes: { ...doc.nodes },
@@ -915,6 +993,9 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
         ...shifted.nodes[entry.id],
         transform: multiply(translate(-box.x, -box.y), entry.matrix),
       }
+    if (target.kind === 'slice' && target.backgroundColor) {
+      shifted = withExportBackdrop(shifted, pageId, { x: 0, y: 0, width: box.width, height: box.height }, target.backgroundColor).doc
+    }
     closeVectorExportSnapshot(shifted, repeatedVisual)
     const bytes = kernelPdfVector(shifted, pageId, width, height, true)
     return {

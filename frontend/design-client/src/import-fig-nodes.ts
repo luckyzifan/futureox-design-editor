@@ -41,6 +41,8 @@ const FIG_KINDS: Record<string, Kind> = {
   STAMP: 'group',
   SHAPE_WITH_NODES: 'group',
   CODE_SANDBOX: 'frame',
+  CODE_LAYER: 'frame',
+  INTERACTIVE_CODE_LAYER: 'frame',
   COMPONENT_SET: 'frame',
   MINI_MAP: 'frame',
   TRANSFORM: 'group',
@@ -118,6 +120,26 @@ export function figPreserveRaw(receipts: FigReceipts, id: string, key: string, v
 }
 
 /** Append one rust-compatible receipt. These move to inert node metadata, not variable bindings. */
+export function isFigCodeLayerRecord(record: any): boolean {
+  if (!record || typeof record !== 'object') return false
+  return record.type === 'CODE_LAYER'
+    || record.type === 'INTERACTIVE_CODE_LAYER'
+    || record.codeLayer != null
+    || record.codeLayerData != null
+    || record.codeComponentData != null
+    || record.codeFileId != null
+}
+
+export function isFigShaderPaint(paint: any): boolean {
+  if (!paint || typeof paint !== 'object') return false
+  return paint.type === 'SHADER'
+    || paint.type === 'SHADER_FILL'
+    || paint.shader != null
+    || paint.shaderFill != null
+    || paint.shaderCode != null
+    || paint.shaderProgram != null
+}
+
 export function figNote(receipts: FigReceipts, id: string, message: string) {
   const bindings = receipts.get(id) ?? {}
   const notes: string[] = bindings.figUntranslated ? JSON.parse(bindings.figUntranslated) : []
@@ -183,6 +205,9 @@ export function applyFigFacet(
   receipts: FigReceipts,
   warnings: ImportWarningSink,
 ) {
+  if (isFigCodeLayerRecord(record)) {
+    figNote(receipts, node.id, 'unsupported_feature:figma_code_layer')
+  }
   if (record.type === 'STICKY') node.board = { kind: 'sticky' }
   if (LOSSY_STAND_IN.has(record.type)) {
     figPreserveRaw(receipts, node.id, 'figSourceType', String(record.type))

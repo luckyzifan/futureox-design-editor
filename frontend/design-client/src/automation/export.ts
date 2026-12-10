@@ -10,7 +10,7 @@ import { appendDocument } from '../append-document'
 import { validateDocument } from '../model'
 import { kernelLayout, kernelExportPlan, prepareDocumentForEditing } from '../kernel/picking'
 import { stackOrder } from '../layer-order'
-import { defaultTextStyle, type DesignDocument, type DesignNode, type Effect, type Paint, type TextCase, type TextRun, type TextStyle } from '../model'
+import { defaultTextStyle, type DesignDocument, type DesignNode, type Effect, type GridTrack, type Paint, type TextCase, type TextRun, type TextStyle } from '../model'
 import { AutomationError, type AutomationExtension, type AutomationContext } from './types'
 import {
   assetReference, boundedInteger, collectAssetReferences, contextEntries, contextOptions,
@@ -178,7 +178,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   entries.forEach(({ node }, index) => { nodeIdMap[node.id] = { elementId: `design-node-${index + 1}`, selector: `#design-node-${index + 1}` } })
   const rules: { css: string; scss: string; nodeId?: string }[] = []
   const pushRule = (css: string, scss = css, nodeId?: string) => rules.push({ css, scss, nodeId })
-  for (const rule of ['*{box-sizing:border-box}', 'html,body{margin:0;padding:0}', '.design-scene{position:relative;isolation:isolate}', '.design-node{position:absolute;left:0;top:0;transform-origin:0 0}', '.design-text{margin:0;white-space:pre-wrap;overflow-wrap:normal}']) pushRule(rule)
+  for (const rule of ['*{box-sizing:border-box}', 'html,body{margin:0;padding:0}', '.design-scene{position:relative;isolation:isolate}', '.design-node{position:absolute;left:0;top:0;transform-origin:0 0}', '.design-flow-item{position:relative;flex-shrink:0}', '.design-text{margin:0;white-space:pre-wrap;overflow-wrap:normal}']) pushRule(rule)
   const included = new Set(entries.map(e => e.node.id))
   const safeColor = (value: string, nodeId: string) => {
     const safe = cssColor(value)
@@ -335,23 +335,41 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     }
     return parts
   }
+  const cssGridTrack = (track: GridTrack) =>
+    track.mode === 'fixed' ? px(track.value) : track.mode === 'flex' ? `minmax(0,${number(track.value)}fr)` : 'max-content'
+  const isIdentityMatrix = (m: readonly number[]) =>
+    m[0] === 1 && m[1] === 0 && m[2] === 0 && m[3] === 1 && m[4] === 0 && m[5] === 0
   let right = 1, bottom = 1
   const strokeRules: { css: string; scss: string }[] = []
   const supportRules: { css: string; scss: string }[] = []
   const fallbackFillMarkup = new Map<string, string>()
+  const flowIds = new Set<string>()
   for (const [index, { node, parentId }] of entries.entries()) {
     const n = node, selector = nodeIdMap[n.id].selector, declarations: string[] = [], scssDeclarations: string[] = []
     const decl = (...css: string[]) => { declarations.push(...css); if (scssSession) scssDeclarations.push(...css) }
     const declPair = (css: string, scss: string) => { declarations.push(css); if (scssSession) scssDeclarations.push(scss) }
     const parent = parentId && !rootSet.has(n.id) ? resolved.nodes[parentId] : undefined
     const flow = !!parent?.layout && parent.layout.mode !== 'none' && !n.sizing?.absolute
+    if (flow) flowIds.add(n.id)
     const parentWrapsInReverse = parent?.layout?.wrap && reversesFlex(parent.layout)
     const lengthToken = (path: string, value: number, unit: 'px' | 'none') => {
       const cssValue = unit === 'px' ? px(value) : number(value)
       return scssSession ? scssSession.number(n, path, value, unit, cssValue) : cssValue
     }
-    declPair(`width:${px(n.width)}`, `width:${lengthToken('width', n.width, 'px')}`)
-    declPair(`height:${px(n.height)}`, `height:${lengthToken('height', n.height, 'px')}`)
+    const semanticWidthHug = !n.bindings?.width && n.sizing?.width === 'hug' && (flow || (!!n.layout && n.layout.mode !== 'none'))
+    const semanticHeightHug = !n.bindings?.height && n.sizing?.height === 'hug' && (flow || (!!n.layout && n.layout.mode !== 'none'))
+    const semanticWidthFillCross = !n.bindings?.width && flow && n.sizing?.width === 'fill' && parent!.layout!.mode === 'vertical'
+    const semanticHeightFillCross = !n.bindings?.height && flow && n.sizing?.height === 'fill' && parent!.layout!.mode === 'horizontal'
+    if (semanticWidthHug) decl('width:fit-content')
+    else if (semanticWidthFillCross) decl('width:100%')
+    else declPair(`width:${px(n.width)}`, `width:${lengthToken('width', n.width, 'px')}`)
+    if (semanticHeightHug) decl('height:fit-content')
+    else if (semanticHeightFillCross) decl('height:100%')
+    else declPair(`height:${px(n.height)}`, `height:${lengthToken('height', n.height, 'px')}`)
+    if (n.sizing && n.sizing.minWidth > 0.01) decl(`min-width:${px(n.sizing.minWidth)}`)
+    if (n.sizing && n.sizing.minHeight > 0.01) decl(`min-height:${px(n.sizing.minHeight)}`)
+    if (n.sizing && n.sizing.maxWidth < 1e7) decl(`max-width:${px(n.sizing.maxWidth)}`)
+    if (n.sizing && n.sizing.maxHeight < 1e7) decl(`max-height:${px(n.sizing.maxHeight)}`)
     declPair(`opacity:${number(n.opacity)}`, `opacity:${lengthToken('opacity', n.opacity, 'none')}`)
     if (!n.visible || n.kind === 'slice') decl('display:none')
     if (scssSession && n.bindings?.visible) scssSession.boolean(n, 'visible')
@@ -362,8 +380,16 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       matrix[4] = 0; matrix[5] = 0
       if (n.sizing?.width === 'fill' && parent!.layout!.mode === 'horizontal') decl('flex:1 1 0', 'min-width:0')
       if (n.sizing?.height === 'fill' && parent!.layout!.mode === 'vertical') decl('flex:1 1 0', 'min-height:0')
+      if (n.sizing?.width === 'fill' && parent!.layout!.mode === 'vertical' && !n.sizing?.alignSelf) decl('align-self:stretch')
+      if (n.sizing?.height === 'fill' && parent!.layout!.mode === 'horizontal' && !n.sizing?.alignSelf) decl('align-self:stretch')
       if (n.sizing?.alignSelf) decl(`align-self:${align[n.sizing.alignSelf]}`)
-      if (parent!.layout!.mode === 'grid') decl(`grid-column:span ${number(n.sizing?.columnSpan ?? 1)}`, `grid-row:span ${number(n.sizing?.rowSpan ?? 1)}`)
+      if (parent!.layout!.mode === 'grid') {
+        const colPrefix = n.sizing?.columnStart !== undefined ? `${number(n.sizing.columnStart)} / ` : ''
+        const rowPrefix = n.sizing?.rowStart !== undefined ? `${number(n.sizing.rowStart)} / ` : ''
+        decl(`grid-column:${colPrefix}span ${number(n.sizing?.columnSpan ?? 1)}`, `grid-row:${rowPrefix}span ${number(n.sizing?.rowSpan ?? 1)}`)
+        if (n.sizing?.width === 'fill') decl('justify-self:stretch')
+        if (n.sizing?.height === 'fill' && !n.sizing?.alignSelf) decl('align-self:stretch')
+      }
     }
     // Flex order changes paint order too. Keep the authored order across all
     // direct children, including the absolute children that skip flex layout.
@@ -371,6 +397,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     if (n.spatial?.perspective?.visible) decl(`perspective:${px(n.spatial.perspective.distance)}`)
     if (n.spatial?.preserve3d) decl('transform-style:preserve-3d')
     const spatialPose = n.spatial?.pose?.visible ? n.spatial.pose : undefined
+    let emittedTransform = false
     if (spatialPose) {
       const parts = [`matrix(${matrix.map(number).join(',')})`]
       if (spatialPose.depth) parts.push(`translateZ(${px(spatialPose.depth)})`)
@@ -380,8 +407,10 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       decl(`transform:${parts.join(' ')}`)
       decl(`transform-origin:${number(spatialPose.origin[0] * 100)}% ${number(spatialPose.origin[1] * 100)}%`)
       if (!spatialPose.backfaceVisible) decl('backface-visibility:hidden')
-    } else {
+      emittedTransform = true
+    } else if (!flow || !isIdentityMatrix(matrix)) {
       decl(`transform:matrix(${matrix.map(number).join(',')})`)
+      emittedTransform = true
     }
     if (rootSet.has(n.id)) { right = Math.max(right, n.transform[4] + n.width); bottom = Math.max(bottom, n.transform[5] + n.height) }
     if (n.clip) decl('overflow:hidden')
@@ -447,6 +476,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
             }
           })
           fallbackFillMarkup.set(n.id, fallback.map(item => item.markup).join(''))
+          if (!emittedTransform) decl('isolation:isolate')
           supportRules.push(
             { css: `@supports (${CROSS_FADE}){${selector}{${exactCss}}}`, scss: `@supports (${CROSS_FADE}){${selector}{${exactScss}}}` },
             { css: `@supports not (${CROSS_FADE}){${fallback.map(item => item.css).join('')}}`,
@@ -494,6 +524,8 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       const l = n.layout
       const reverse = reversesFlex(l)
       if (l.wrap && (l.align === 'unsafe-center' || l.align === 'unsafe-end')) decl('align-content:' + align[l.align])
+      else if (l.wrap && l.sketchWrapAlignment) decl('align-content:' + align[l.sketchWrapAlignment])
+      else if (l.alignContent) decl('align-content:' + align[l.alignContent])
       else if (l.wrap && reverse) decl('align-content:start')
       const mainValue = l.mode === 'vertical' ? l.gap : l.lineGap
       const crossValue = l.mode === 'vertical' ? l.lineGap : l.gap
@@ -516,8 +548,10 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
         }).length <= 1) justify = 'start'
       }
       decl(`justify-content:${justify}`, `align-items:${align[l.align]}`)
-      if (l.mode === 'grid') decl(`grid-template-columns:repeat(${number(l.columns)},minmax(0,1fr))`)
-      else {
+      if (l.mode === 'grid') {
+        decl(`grid-template-columns:${l.gridColumns?.length ? l.gridColumns.map(cssGridTrack).join(' ') : `repeat(${number(l.columns)},minmax(0,1fr))`}`)
+        if (l.gridRows?.length) decl(`grid-template-rows:${l.gridRows.map(cssGridTrack).join(' ')}`)
+      } else {
         const axis = l.mode === 'horizontal' ? 'row' : 'column'
         // Wrapped stacks sort the items before CSS chooses which line they fit.
         decl(`flex-direction:${reverse && !l.wrap ? `${axis}-reverse` : axis}`, `flex-wrap:${l.wrap ? 'wrap' : 'nowrap'}`)
@@ -580,9 +614,14 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   const markup = new Map<string, string>()
   for (const { node: n } of [...entries].reverse()) {
     const content = (fallbackFillMarkup.get(n.id) ?? '') + (n.kind === 'text' ? renderText(n) : '') + n.children.filter(id => included.has(id)).map(id => markup.get(id) ?? '').join('')
-    markup.set(n.id, `<div id="${nodeIdMap[n.id].elementId}" class="design-node${n.kind === 'text' ? ' design-text' : ''}" data-node-id="${htmlEscape(n.id)}" data-node-kind="${htmlEscape(n.kind)}" aria-label="${htmlEscape(n.name)}">${content}</div>`)
+    const classes = `design-node${flowIds.has(n.id) ? ' design-flow-item' : ''}${n.kind === 'text' ? ' design-text' : ''}`
+    const layoutAttr = n.layout && n.layout.mode !== 'none' ? ` data-layout="${htmlEscape(n.layout.mode)}"` : ''
+    const componentAttr = n.component || n.componentSet || n.instance
+      ? ` data-component="${htmlEscape(n.name)}"`
+      : ''
+    markup.set(n.id, `<div id="${nodeIdMap[n.id].elementId}" class="${classes}" data-node-id="${htmlEscape(n.id)}" data-node-kind="${htmlEscape(n.kind)}"${layoutAttr}${componentAttr} aria-label="${htmlEscape(n.name)}">${content}</div>`)
   }
-  const html = `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self' data: https: http:; script-src 'none'; object-src 'none'; base-uri 'none'"><title>${htmlEscape(document.name)}</title><link rel="stylesheet" href="styles.css"></head><body><main class="design-scene">${roots.map(id => markup.get(id) ?? '').join('')}</main></body></html>`
+  const html = `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self' data: https: http:; script-src 'none'; object-src 'none'; base-uri 'none'"><title>${htmlEscape(document.name)}</title><link rel="stylesheet" href="styles.css"></head><body><main class="design-scene"><!-- Futureox Design approximate handoff HTML/CSS: editable semantic layout approximation, not pixel-exact raster export. -->${roots.map(id => markup.get(id) ?? '').join('')}</main></body></html>`
   const css = `${rules.map(rule => rule.css).join('\n')}\n`
   const scssResult = scssSession?.render(rules.map(rule => ({ scss: rule.scss, nodeId: rule.nodeId })), entries)
   if (scssResult) for (const warning of scssResult.warnings) warn(warning.code, warning.message, warning.nodeId)

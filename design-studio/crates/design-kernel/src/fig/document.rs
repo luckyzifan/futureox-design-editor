@@ -1489,7 +1489,9 @@ fn bind_paint_variables(
             let mut index = 0usize;
             for paint in paints {
                 let kind = str_of(paint, "type").unwrap_or("SOLID");
-                if matches!(kind, "PATTERN" | "VIDEO" | "EMOJI") {
+                if matches!(kind, "PATTERN" | "VIDEO" | "EMOJI" | "SHADER" | "SHADER_FILL")
+                    || has_shader_paint_metadata(paint)
+                {
                     continue;
                 }
                 if index >= 16 {
@@ -1648,6 +1650,72 @@ fn color_value(color: &Value) -> Option<Value> {
     Some(Value::String(text))
 }
 
+/// Bounded, content-free structured diagnostic for unsupported Figma 2026 features
+/// (Code Layers / Shader Fills). Never embeds node IDs, raw code/shader payloads, or paths.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct UnsupportedFeatureDiagnostic {
+    pub code: &'static str,
+    pub feature: &'static str,
+    pub count: usize,
+}
+
+pub(super) fn is_code_layer_record(record: &Value) -> bool {
+    matches!(
+        str_of(record, "type"),
+        Some("CODE_LAYER" | "INTERACTIVE_CODE_LAYER")
+    ) || ["codeLayer", "codeLayerData", "codeLayerSource"]
+        .iter()
+        .any(|key| record.get(*key).is_some_and(|v| !v.is_null()))
+}
+
+pub(super) fn has_shader_paint_metadata(paint: &Value) -> bool {
+    matches!(str_of(paint, "type"), Some("SHADER" | "SHADER_FILL"))
+        || ["shader", "shaderFill", "shaderCode"]
+            .iter()
+            .any(|key| paint.get(*key).is_some_and(|v| !v.is_null()))
+}
+
+pub(super) fn detect_unsupported_features(
+    records: &BTreeMap<String, Value>,
+) -> Vec<UnsupportedFeatureDiagnostic> {
+    let mut code_layers = 0usize;
+    let mut shader_fills = 0usize;
+    for record in records.values() {
+        if bool_of(record, "internalOnly").unwrap_or(false) && !is_shared_style(record) {
+            continue;
+        }
+        if is_code_layer_record(record) {
+            code_layers = code_layers.saturating_add(1);
+        }
+        for key in ["fillPaints", "strokePaints"] {
+            if let Some(paints) = record.get(key).and_then(Value::as_array) {
+                for paint in paints {
+                    if has_shader_paint_metadata(paint) {
+                        shader_fills = shader_fills.saturating_add(1);
+                    }
+                }
+            }
+        }
+    }
+    let mut diagnostics = Vec::with_capacity(2);
+    if code_layers > 0 {
+        diagnostics.push(UnsupportedFeatureDiagnostic {
+            code: "unsupported_feature",
+            feature: "figma_code_layer",
+            count: code_layers,
+        });
+    }
+    if shader_fills > 0 {
+        diagnostics.push(UnsupportedFeatureDiagnostic {
+            code: "unsupported_feature",
+            feature: "figma_shader_fill",
+            count: shader_fills,
+        });
+    }
+    diagnostics
+}
+
 pub(super) fn write_receipt(
     doc: &mut Document,
     records: &BTreeMap<String, Value>,
@@ -1694,6 +1762,18 @@ pub(super) fn write_receipt(
         .take(32)
         .cloned()
         .collect();
+    let diagnostics = detect_unsupported_features(records);
+    if !diagnostics.is_empty() {
+        for diag in &diagnostics {
+            stored_notes.push(format!(
+                "{}: {} (count={})",
+                diag.code, diag.feature, diag.count
+            ));
+        }
+        if let Ok(encoded) = serde_json::to_value(&diagnostics) {
+            receipt.insert("diagnostics".into(), encoded);
+        }
+    }
     if let Some(variables) = bounded_variables(tree) {
         if variables.get("omitted").and_then(Value::as_bool) == Some(true) {
             stored_notes.push(
