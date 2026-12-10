@@ -5,7 +5,7 @@ import { ColorEditSession, type ColorDraft } from './color-edit-session'
 import { PendingEditContext } from './pending-edit-context'
 import { hasCanvasColorPicker, requestCanvasColor } from './canvas-color-picker'
 import type { PaintColorTarget } from './property-preview'
-import { MAX_GRADIENT_STOPS, paint, type Paint } from './model'
+import { MAX_GRADIENT_STOPS, paint, type Blend, type Paint } from './model'
 import { validColor } from './color'
 import {
   aaBoundary, collectFileColors, colorWithNotation, colorWithRgbChannel, contrastAgainst, documentPickerColor, formatCssColor, formatPickerColor,
@@ -49,13 +49,15 @@ export function placeColorPopover(input: {
   viewportWidth: number
   viewportHeight: number
   inspectorLeft?: number
+  bottomClearance?: number
 }) {
   const gap = 8
   const width = Math.min(252, Math.max(0, input.viewportWidth - 16))
   const docked = input.inspectorLeft === undefined ? input.triggerLeft - width - gap : input.inspectorLeft - gap - width
+  const bottomLimit = Math.max(gap, input.viewportHeight - input.panelHeight - Math.max(gap, input.bottomClearance ?? gap))
   return {
     left: Math.max(gap, Math.min(docked, input.viewportWidth - width - gap)),
-    top: Math.max(gap, Math.min(input.triggerTop, input.viewportHeight - input.panelHeight - gap)),
+    top: Math.max(gap, Math.min(input.triggerTop, bottomLimit)),
   }
 }
 
@@ -70,13 +72,23 @@ export function inspectorDockLeft(triggerLeft: number, viewportWidth: number) {
   return box.left
 }
 
+const popoverBlends: readonly Blend[] = [
+  'normal', 'darken', 'multiply', 'linear-burn', 'color-burn',
+  'lighten', 'screen', 'linear-dodge', 'color-dodge',
+  'overlay', 'soft-light', 'hard-light',
+  'difference', 'exclusion',
+  'hue', 'saturation', 'color', 'luminosity',
+]
+
 /** Transactional solid-paint entry point; ordinary controls must opt in with a
  * semantic target. A callback alone is never enough to claim document ownership. */
-export function SolidFillColorInput({ target, value, label, opacity = false, kind, onKind, onVideo, channel = 'fill', buttonText }: {
+export function SolidFillColorInput({ target, value, label, opacity = false, kind, onKind, onVideo, channel = 'fill', buttonText, blend, onBlend }: {
   target: PaintColorTarget; value: string; label: string; opacity?: boolean
   kind?: Paint['kind']; onKind?: (kind: KindChoice, patch?: KindPatch) => void; channel?: PaintChannel
   buttonText?: string
   onVideo?: () => void
+  blend?: Blend
+  onBlend?: (blend: Blend) => void
 }) {
   const { tr } = usePropertyText()
   const editor = useContext(PendingEditContext), trigger = useRef<HTMLButtonElement>(null)
@@ -99,18 +111,20 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
     {!opacity && <GamutBadge color={value} />}
     {error && <span role="alert">{tr(error)}</span>}
     {session && <ColorPickerPopover session={session} trigger={trigger} focusOpacity={opacity} kind={kind} onKind={onKind}
-      onVideo={onVideo} fillTarget={target} onClose={() => setSession(null)} />}
+      onVideo={onVideo} fillTarget={target} blend={blend} onBlend={onBlend} onClose={() => setSession(null)} />}
   </span>
 }
 
 /** Stroke and other paints have no preview lease. The same popover commits once. */
-export function LoosePaintColor({ label, color, opacity, hex, kind, onChange, onKind, onVideo, isVideo, image, imageControls, channel = 'stroke' }: {
+export function LoosePaintColor({ label, color, opacity, hex, kind, onChange, onKind, onVideo, isVideo, image, imageControls, channel = 'stroke', blend, onBlend }: {
   label: string; color: string; opacity: number; hex: string; kind?: Paint['kind']
   onChange: (patch: { color: string; opacity: number }) => void
   onKind?: (kind: KindChoice, patch?: KindPatch) => void; channel?: PaintChannel
   onVideo?: () => void; isVideo?: boolean
   image?: string
   imageControls?: ReactNode
+  blend?: Blend
+  onBlend?: (blend: Blend) => void
 }) {
   const { tr } = usePropertyText()
   const editor = useContext(PendingEditContext)
@@ -144,6 +158,7 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, onChange, on
       onClick={() => show(true)}>{Math.round(opacity * 100)}%</button>
     {open && <MacColorDialog trigger={open.focusOpacity ? alpha : swatch} focusOpacity={open.focusOpacity} preview={false}
       color={draft.color} opacity={draft.opacity} valid={valid} error={error} kind={kind} isVideo={isVideo} imageControls={imageControls}
+      blend={blend} onBlend={onBlend}
       onUpdate={patch => { setError(''); setDraft(value => ({ ...value, ...patch })) }}
       onComposition={() => {}}
       onCommit={() => {
@@ -168,11 +183,13 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, onChange, on
   </>
 }
 
-export function ColorPickerPopover({ session, trigger, focusOpacity = false, onClose, kind, onKind, onVideo, fillTarget }: {
+export function ColorPickerPopover({ session, trigger, focusOpacity = false, onClose, kind, onKind, onVideo, fillTarget, blend, onBlend }: {
   session: ColorEditSession; trigger: RefObject<HTMLButtonElement | null>; focusOpacity?: boolean; onClose: () => void
   kind?: Paint['kind']; onKind?: (kind: KindChoice, patch?: KindPatch) => void
   fillTarget?: PaintColorTarget
   onVideo?: () => void
+  blend?: Blend
+  onBlend?: (blend: Blend) => void
 }) {
   const [, render] = useState(0)
   const closed = useRef(false), close = useRef(onClose)
@@ -237,6 +254,8 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
   return <MacColorDialog trigger={trigger} focusOpacity={focusOpacity} preview
     color={draft.color} opacity={draft.opacity} valid={session.canCommit} error={session.error} kind={kind}
     bindingPath={bindingPath}
+    blend={blend}
+    onBlend={onBlend}
     onUpdate={patch => { session.update(patch); render(value => value + 1) }}
     onComposition={composing => session.setComposing(composing)}
     onCommit={() => session.commit()}
@@ -281,10 +300,12 @@ export function InlineColorDialog({ trigger, color, onCommit, onCancel, onSample
   />
 }
 
-function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opacity: opacityValue, valid, error, kind, bindingPath, onUpdate, onComposition, onCommit, onCancel, onUndo, onSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
+function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opacity: opacityValue, valid, error, kind, bindingPath, blend, onBlend, onUpdate, onComposition, onCommit, onCancel, onUndo, onSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
   trigger: RefObject<HTMLElement | null>; focusOpacity: boolean; preview: boolean
   color: string; opacity: string; valid: boolean; error: string; kind?: Paint['kind']
   bindingPath?: string
+  blend?: Blend
+  onBlend?: (blend: Blend) => void
   onUpdate: (patch: Partial<ColorDraft>) => void
   onComposition: (composing: boolean) => void
   onCommit: () => boolean
@@ -335,18 +356,34 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   useLayoutEffect(() => {
     const place = () => {
       const rect = trigger.current?.getBoundingClientRect(), box = panel.current?.getBoundingClientRect()
+      const toolbar = document.querySelector<HTMLElement>('.canvas-workspace > .floating-toolbar')
+      const toolbarBox = toolbar?.getBoundingClientRect()
+      const dockLeft = inspectorDockLeft(rect?.left ?? 8, window.innerWidth)
+      const width = Math.min(252, Math.max(0, window.innerWidth - 16))
+      const predictedLeft = Math.max(8, Math.min((dockLeft === undefined ? (rect?.left ?? 8) - width - 8 : dockLeft - 8 - width), window.innerWidth - width - 8))
+      const overlapsToolbarHoriz = !!toolbarBox && toolbarBox.width > 0 && predictedLeft < toolbarBox.right + 8 && predictedLeft + width > toolbarBox.left - 8
+      const bottomClearance = overlapsToolbarHoriz ? Math.ceil(window.innerHeight - toolbarBox.top + 8) : 8
       setPosition(placeColorPopover({
         triggerLeft: rect?.left ?? 8,
         triggerTop: rect?.top ?? 8,
         panelHeight: box?.height || 520,
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
-        inspectorLeft: inspectorDockLeft(rect?.left ?? 8, window.innerWidth),
+        inspectorLeft: dockLeft,
+        bottomClearance,
       }))
+    }
+    const onScroll = (event: Event) => {
+      if (panel.current && event.target instanceof Node && panel.current.contains(event.target)) return
+      place()
     }
     place()
     window.addEventListener('resize', place)
-    return () => window.removeEventListener('resize', place)
+    document.addEventListener('scroll', onScroll, true)
+    return () => {
+      window.removeEventListener('resize', place)
+      document.removeEventListener('scroll', onScroll, true)
+    }
   }, [trigger, tab, notation, variablesOpen, namingStyle])
   useLayoutEffect(() => {
     (focusOpacity ? opacity : color).current?.focus({ preventScroll: true })
@@ -495,6 +532,12 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
           onClick={() => setVariablesOpen(value => !value)}>{typeIcon('variables')}</button>
         <button type="button" aria-label={tr('去掉填充')} aria-pressed={false} onClick={() => onKind?.('none')}>{typeIcon('none')}</button>
       </div>
+      {uiMode === 'figma' && onBlend && <label className="property-color-blend" data-color-popover-blend="">
+        <span>{tr('混合模式')}</span>
+        <select aria-label={tr('填充混合模式')} value={blend ?? 'normal'} onChange={event => onBlend(event.target.value as Blend)}>
+          {popoverBlends.map(item => <option key={item} value={item}>{tr(item)}</option>)}
+        </select>
+      </label>}
       {kind === 'image' && imageControls}
       {leading}
       {!isMedia && canBindVariable && variablesOpen && (colorVariables.length ?

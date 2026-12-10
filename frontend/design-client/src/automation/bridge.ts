@@ -1,4 +1,3 @@
-import { importSvgArtifact } from '../import-svg-artifact'
 import { SVG_ARTIFACT_LIMITS } from '../svg-artifact'
 import { captureSvgArtifact, vectorArtifactMethods, vectorArtifactParams } from './vector-artifact'
 import type { Editor, EditorEditEvent } from '../engine'
@@ -222,6 +221,7 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
         const bytes=await runAsync(async()=>new Uint8Array(await artifact.blob.arrayBuffer()))
         check()
         if(artifact.expires<=Date.now()||artifacts.get(params.artifactId)!==artifact)throw bridgeError('ARTIFACT_NOT_FOUND','SVG artifact expired during import')
+        const { importSvgArtifact } = await import('../import-svg-artifact')
         const imported=importSvgArtifact(bytes,artifact.format,controller.signal,typeof params.name==='string'?params.name:undefined)
         // Let queued cancellation/session events run before the atomic commit.
         await runAsync(()=>new Promise<void>(resolve=>setTimeout(resolve,0)))

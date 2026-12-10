@@ -76,6 +76,30 @@ export function removePrototypeFlow(doc: DesignDocument, pageId: string, id: str
   }
 }
 
+function firstPresentationFrame(doc: DesignDocument, id: string, depth = 0): string | undefined {
+  const node = doc.nodes[id]
+  if (!node || !node.visible || depth > 8) return
+  if (node.kind === 'frame' && !node.componentSet && !node.instanceOrigin) return id
+  for (const child of node.children) {
+    const found = firstPresentationFrame(doc, child, depth + 1)
+    if (found) return found
+  }
+}
+
+/** Play starts on a paintable frame. A component set is the container, not the screen. */
+export function presentationFrame(doc: DesignDocument, pageId?: string, preferred?: string): string | undefined {
+  const start = defaultPrototypeStart(doc, preferred, pageId)
+  if (!start || !doc.nodes[start]) return start
+  const painted = firstPresentationFrame(doc, start)
+  if (painted) return painted
+  const page = (pageId && doc.pages.find(item => item.id === pageId)) || doc.pages[0]
+  for (const id of page?.children ?? []) {
+    const found = firstPresentationFrame(doc, id)
+    if (found) return found
+  }
+  return start
+}
+
 export function defaultPrototypeStart(doc: DesignDocument, preferred?: string, pageId?: string) {
   if (preferred !== undefined) return preferred
   const legacy = doc.prototype?.startNode

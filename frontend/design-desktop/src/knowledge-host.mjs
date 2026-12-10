@@ -3,8 +3,9 @@
 // Adapted from Cookieboty/nomi-ai KnowledgePanel & KnowledgeService (MIT License,
 // Copyright (c) 2026 Cookieboty and contributors).
 import { randomUUID } from 'node:crypto'
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import path from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { writeFileAtomic } from './atomic-replace.mjs'
+import { tokenizeTextTerms } from './text-tokenize.mjs'
 
 const MAX_DOCS = 80
 const MAX_DOC_CHARS = 200_000
@@ -54,15 +55,7 @@ export function chunkMarkdown(title, content) {
   return chunks
 }
 
-function termsOf(text) {
-  const lower = String(text || '').toLowerCase()
-  const latin = lower.match(/[a-z0-9_#.-]{2,}/g) || []
-  const cjk = lower.match(/[\u4e00-\u9fff]/g) || []
-  const out = [...latin]
-  for (let i = 0; i + 1 < cjk.length; i += 1) out.push(cjk[i] + cjk[i + 1])
-  if (cjk.length === 1) out.push(cjk[0])
-  return out
-}
+const termsOf = text => tokenizeTextTerms(text)
 
 export function createDesignKnowledgeHost({ storePath } = {}) {
   const filePath = () => (typeof storePath === 'function' ? storePath() : storePath)
@@ -92,16 +85,7 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
   async function persist(state) {
     const file = filePath()
     if (!file) return
-    await mkdir(path.dirname(file), { recursive: true })
-    const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`)
-    await writeFile(tmp, JSON.stringify(state, null, 2), { mode: 0o600 })
-    try {
-      await rename(tmp, file)
-      await chmod(file, 0o600).catch(() => {})
-    } catch (err) {
-      await rm(tmp, { force: true }).catch(() => {})
-      throw err
-    }
+    await writeFileAtomic(file, JSON.stringify(state, null, 2), { mode: 0o600 })
   }
 
   function statsOf(state) {

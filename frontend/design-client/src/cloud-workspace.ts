@@ -278,8 +278,10 @@ export class CloudWorkspace {
       link.incoming = undefined
       link.pendingRef = undefined
       if (link.durable === local) link.durable = undefined
-      link.base = journal ? document :
-        !hasWorkspaceChanges(later) || !hasWorkspaceChanges(workspacePatch(document, installed)) ? installed : document
+      // installed carries the merged server content; when it is content-equal
+      // to `document`, sharing identity with it keeps the next tick a
+      // short-circuit instead of a full deep comparison.
+      link.base = !hasWorkspaceChanges(later) || !hasWorkspaceChanges(workspacePatch(document, installed)) ? installed : document
       this.report(link, 'saved')
       return true
     }
@@ -296,7 +298,7 @@ export class CloudWorkspace {
         if (journal) await this.recordRequest(journal, link, local, requestId)
         if (!current()) return false
         link.pending = { document: local, patch, requestId }
-      }
+      } else if (patch) link.base = local // an empty patch proves content equality
       if (link.durable === local) link.durable = undefined
     }
     if (link.pending) {
@@ -311,7 +313,11 @@ export class CloudWorkspace {
         link.incoming = { expected: pending.document, document: receipt.merged.document, revision: receipt.revision }
       } else {
         link.revision = receipt.revision
-        link.base = journal ? applyWorkspacePatch(base, pending.patch) : pending.document
+        // The receipt confirms the server applied workspacePatch(base,
+        // pending.document), so pending.document witnesses the new revision's
+        // content; identity sharing lets the next idle tick skip the diff the
+        // applyWorkspacePatch reconstruction always paid.
+        link.base = pending.document
         link.pendingRef = undefined
         this.report(link, 'saved')
       }

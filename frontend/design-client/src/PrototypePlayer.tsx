@@ -32,7 +32,8 @@ import { TransparentOverlay } from './TransparentOverlay'
 import { sketchViewport } from './sketch-prototype-viewport'
 import { sketchPreviewFrames } from './sketch-prototype-actions'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes, type PointerEvent } from 'react'
+import { createPortal } from 'react-dom'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { uid, type Bounds, type DesignDocument, type DesignNode } from './model'
 import { KernelSurface } from './kernel/Surface'
 import { KernelClient } from './kernel/client'
@@ -48,7 +49,6 @@ import { allParents, scene } from './geometry'
 import { createAnimationBakeSession, kernelBakeRevision, type KernelAnimationBakeSession } from './kernel/bake-session'
 import { applyPrototypePointer, normalizePrototypeKey, type PrototypeGesture, type PrototypePointerEvent } from './prototype-triggers'
 import { animatePrototypeScroll } from './prototype-scroll'
-import { prototypeFlowsOnPage } from './prototype-flows'
 import { computeStickyScreenTop, offsetStickyDocument, prototypeStickySplit } from './prototype-sticky'
 import { DEVICE_FRAME_PRESETS, PRESENTATION_BACKDROPS, resolveDeviceFrame, type DeviceFramePresetId, type PresentationBackdropId } from './prototype-device'
 import {
@@ -62,6 +62,7 @@ import {
 } from './prototype-preview-layout'
 import { framesNeedLightweightMotion, lightenPrototypeMotion, reducedMotionRequested, startTransitionClock } from './prototype-motion'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { presentationFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { downloadAsset, prototypeTitle, useProfessionalDialogText } from './professional-dialog-messages'
 
 function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: DesignDocument, rootId: string): { document: DesignDocument; fromRootId: string } | undefined {
@@ -99,6 +100,7 @@ function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: DesignDoc
 export function PrototypePlayer({
   document: liveDocument,
   inline = false,
+  presentation = false,
   sketch = false,
   nativePreview,
   previewNotice,
@@ -110,6 +112,7 @@ export function PrototypePlayer({
 }: {
   document: DesignDocument
   inline?: boolean
+  presentation?: boolean
   sketch?: boolean
   previewNotice?: string
   nativePreview?: {
@@ -126,6 +129,7 @@ export function PrototypePlayer({
 }) {
   const { locale, tr } = useProfessionalDialogText()
   const [openingDocument] = useState(liveDocument)
+  const openingStart = presentation ? presentationFrame(openingDocument, startPage, startNode) ?? startNode : startNode
   const [displayMode, setDisplayMode] = useState(() =>
     nativePreview ? sessionStorage.getItem('preview-size') || 'fit' : 'fit')
   const [figmaScaleMode, setFigmaScaleMode] = useState<FigmaScaleMode>('fit')
@@ -228,7 +232,7 @@ export function PrototypePlayer({
       observer?.disconnect()
     }
   }, [sketch, native, inline, hideToolbar, showSidebar, inlineSize.width, inlineSize.height])
-  const [state, setState] = useState(() => initialPrototype(liveDocument, startNode, startPage, sketch)),
+  const [state, setState] = useState(() => initialPrototype(liveDocument, openingStart, startPage, sketch)),
     [error, setError] = useState(''),
     [exporting, setExporting] = useState(false),
     [videoAsset, setVideoAsset] = useState<{ url: string; name: string } | null>(null)
@@ -736,9 +740,10 @@ export function PrototypePlayer({
     }
   }
   const restartFrom = (id = startNode) => {
+    const next = presentation ? presentationFrame(snapshot.current, startPage, id) ?? id : id
     setNestedOffsets({})
     setVideoAsset(null)
-    setState(initialPrototype(snapshot.current, id, startPage, sketch))
+    setState(initialPrototype(snapshot.current, next, startPage, sketch))
     setError('')
     scroll.current?.scrollTo(0, 0)
     setScrollPosition({ left: 0, top: 0 })
@@ -1336,6 +1341,9 @@ export function PrototypePlayer({
         style={inline ? { width: inlineSize.width, height: inlineSize.height } : undefined}
         data-sketch-preview={sketch || undefined}
         data-present-mode={presentMode ? 'true' : undefined}
+        data-presentation={presentMode ? 'true' : undefined}
+        data-presented-frame={presentMode ? current : undefined}
+        data-hotspot-hints={presentMode ? 'true' : undefined}
         data-inline-preview={inline ? 'true' : undefined}
         data-scale-mode={sketch ? displayMode : figmaScaleMode}
         data-stage-tone={presentMode ? stageTone : undefined}
@@ -1457,6 +1465,8 @@ export function PrototypePlayer({
               )}
             </div>
             <div className="prototype-header-group prototype-header-right">
+              <button type="button" className="prototype-icon-btn" data-testid="prototype-zoom-fit" aria-pressed={figmaScaleMode === 'fit'} onClick={() => setFigmaScaleMode('fit')}>{locale === 'en' ? 'Fit' : '适应'}</button>
+              <button type="button" className="prototype-icon-btn" data-testid="prototype-zoom-actual" aria-pressed={figmaScaleMode === 'actual'} onClick={() => setFigmaScaleMode('actual')}>100%</button>
               {figmaOptionsPopover}
               <button
                 type="button"
