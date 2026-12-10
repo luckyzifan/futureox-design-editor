@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { usePanelSnapshot } from './deferred-panel-release'
 import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, CirclePlus, MoreHorizontal, Plus, Search } from 'lucide-react'
 import type { Editor } from './engine'
@@ -18,7 +19,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
   const text = useInterfaceText()
   const { locale, uiMode } = useInterfacePreferences()
   const listId = useId()
-  const state = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  const state = usePanelSnapshot(editor)
   const [collapsed, setCollapsed] = useState<Record<UiMode, boolean>>(() => ({ figma: !defaultExpanded, sketch: false }))
   const [paneHeight, setPaneHeight] = useState<Record<UiMode, number>>(() => ({ figma: defaultExpanded ? 104 : 209, sketch: 42 }))
   const [parentHeight, setParentHeight] = useState(600)
