@@ -3,13 +3,13 @@ import { Canvas } from './Canvas'
 import { Editor } from './engine'
 import { node, type DesignDocument } from './model'
 import { scene, apply, inverse, multiply } from './geometry'
-import { initializePicking } from './kernel/picking'
+import { ensureKernelLayoutEngine } from './kernel/picking'
 import './styles.css'
 const output=document.querySelector('#results')!, report:{status:string;stages:unknown[];error?:string}={status:'running',stages:[]}
 const publish=async()=>{output.textContent=JSON.stringify(report,null,2);await fetch('/__render_report',{method:'POST',body:JSON.stringify(report)})}
 const frame=()=>new Promise(requestAnimationFrame)
 try {
- await initializePicking()
+ await ensureKernelLayoutEngine()
  const params=new URLSearchParams(location.search), uiKit=params.has('ui-kit')
  const input=await(await fetch(uiKit?'/__render_fixture':'/__render_fixture_117')).json(),doc:DesignDocument=input.document||input
  const page=doc.pages[0],wrap=node('group',0,0,30000,10000)

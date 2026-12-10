@@ -2,7 +2,7 @@ import type { DesignDocument } from '../model'
 import type { ExportTarget } from '../export-metadata'
 import { sliceExportTarget } from '../export-metadata'
 import { scene } from '../geometry'
-import { kernelLayout, initializePicking, kernelExportPlan } from '../kernel/picking'
+import { kernelLayout, ensureKernelLayoutEngine, kernelExportPlan } from '../kernel/picking'
 import { AutomationError, type AutomationMethod } from './types'
 
 export const RASTER_LIMITS = Object.freeze({ pixels: 64_000_000, maxSide: 16384, scales: 16, nodeIds: 256, bytes: 64 * 1024 * 1024, artifacts: 32, chunkBytes: 64 * 1024, lifetimeMs: 5 * 60_000 })
@@ -31,7 +31,7 @@ export function rasterParams(input: Record<string, unknown>) {
 export async function captureRaster(document: DesignDocument, input: Record<string, unknown>, signal: AbortSignal) {
   const options = rasterParams(input)
   signal.throwIfAborted()
-  await initializePicking()
+  await ensureKernelLayoutEngine()
   signal.throwIfAborted()
   const doc = kernelLayout(document), pageId = options.pageId ?? doc.pages[0]?.id
   if (!doc.pages.some(p => p.id === pageId)) throw new AutomationError('invalid_params', 'Raster page does not exist')

@@ -1,7 +1,7 @@
 import { authoringFixture } from './authoring-fixture'
 import { createRoot } from 'react-dom/client'
 import { useState } from 'react'
-import { initializePicking, kernelLayout } from './kernel/picking'
+import { ensureKernelLayoutEngine, kernelLayout } from './kernel/picking'
 import { KernelClient } from './kernel/client'
 import { blank, node, paint, uid } from './model'
 import { Editor } from './engine'
@@ -12,7 +12,7 @@ import { DesignTools } from './DesignTools'
 import { importSvg } from './import-svg'
 import { exportImage, exportVisualSvg } from './export'
 import './styles.css'
-await initializePicking()
+await ensureKernelLayoutEngine()
 const { doc, textId } = authoringFixture()
 const editor = new Editor(doc)
 editor.set({ grid: false, view: { x: 20, y: 20, zoom: 1 } })

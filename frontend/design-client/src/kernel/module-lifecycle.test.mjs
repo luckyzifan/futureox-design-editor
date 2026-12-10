@@ -127,10 +127,11 @@ test('font initialization timeout and late completion cannot replace a newer ini
   assert.equal(source.split(header).length, 2)
   const end = '\n/** All file-opening paths share'
   assert.equal(source.split(end).length, 2)
-  const callback = stripTypeScriptTypes(source.slice(source.indexOf(header), source.indexOf(end))).replace('export function', 'function')
+  const callback = stripTypeScriptTypes(source.slice(source.indexOf(header), source.indexOf(end))).replaceAll('export function', 'function')
   const clock = fakeClock(), a = deferred(), b = deferred(), enteredA = deferred(), enteredB = deferred(), engines = []
   let requests = 0
   const context = vm.createContext({
+    InitializationGate: class extends InitializationGate { constructor() { super(30, clock) } },
     initialization: new InitializationGate(30, clock), ready: false, layoutEngine: undefined,
     initializeKernelModule: async () => {}, loadKernelResourcePair,
     kernelResourceSha256: async () => 'c'.repeat(64),
@@ -139,7 +140,7 @@ test('font initialization timeout and late completion cannot replace a newer ini
     readKernelAsset: () => { if (++requests === 1) { enteredA.resolve(); return a.promise }; enteredB.resolve(); return b.promise },
     VectorEngine: class { constructor() { engines.push(this) }; load_font(bytes) { this.bytes = bytes }; free() { this.freed = true } },
   })
-  const initialize = vm.runInContext(`${callback}\ninitializePicking`, context)
+  const initialize = vm.runInContext(`${callback}\nensureKernelLayoutEngine`, context)
   const first = initialize(); await Promise.race([enteredA.promise, first.then(() => { throw new Error('initialization returned before font request') })])
   clock.advance(31); await assert.rejects(first, /初始化超时/)
   const next = initialize(); await Promise.race([enteredB.promise, next.then(() => { throw new Error('retry returned before font request') })])
@@ -223,9 +224,10 @@ function pickingHashBoundary(hash) {
   const source = readFileSync(new URL('./picking.ts', import.meta.url), 'utf8')
   const start = source.indexOf('export function initializePicking(')
   const end = source.indexOf('\n/** All file-opening paths share', start)
-  const callback = stripTypeScriptTypes(source.slice(start, end)).replace('export function', 'function')
+  const callback = stripTypeScriptTypes(source.slice(start, end)).replaceAll('export function', 'function')
   const clock = fakeClock(), engines = []
   const context = vm.createContext({
+    InitializationGate: class extends InitializationGate { constructor() { super(30, clock) } },
     initialization: new InitializationGate(30, clock), ready: false, layoutEngine: undefined,
     preparationResources: undefined, geometryEpoch: {},
     initializeKernelModule: async () => {}, loadKernelResourcePair,
@@ -233,7 +235,7 @@ function pickingHashBoundary(hash) {
     readKernelAsset: async () => new Uint8Array([1]),
     VectorEngine: class { constructor() { engines.push(this) }; load_font(bytes) { this.bytes = bytes }; free() { this.freed = true } },
   })
-  const initialize = vm.runInContext(`${callback}\ninitializePicking`, context)
+  const initialize = vm.runInContext(`${callback}\nensureKernelLayoutEngine`, context)
   return { initialize, context, engines, clock }
 }
 
@@ -263,4 +265,41 @@ test('custom font resources never claim the bundled preparation environment', as
   assert.equal(api.context.preparationResources, resources)
   assert.equal(api.engines.length, 1)
   assert.equal(api.context.layoutEngine.bytes[0], 3)
+})
+
+test('default readiness commits on the module alone; the font and engine arrive on first ensure', async () => {
+  let fontRequests = 0
+  const source = readFileSync(new URL('./picking.ts', import.meta.url), 'utf8')
+  const start = source.indexOf('export function initializePicking(')
+  const end = source.indexOf('\n/** All file-opening paths share', start)
+  const callback = stripTypeScriptTypes(source.slice(start, end)).replaceAll('export function', 'function')
+  const clock = fakeClock(), engines = []
+  const context = vm.createContext({
+    InitializationGate: class extends InitializationGate { constructor() { super(30, clock) } },
+    initialization: new InitializationGate(30, clock), ready: false, layoutEngine: undefined,
+    initializeKernelModule: async () => {}, loadKernelResourcePair,
+    kernelResourceSha256: async () => 'c'.repeat(64),
+    kernelModuleResourceIdentity: () => ({ wasmSha256: 'b'.repeat(64), bundled: true }),
+    preparationResources: undefined, geometryEpoch: {},
+    readKernelAsset: () => { fontRequests++; return Promise.resolve(new Uint8Array([1])) },
+    VectorEngine: class { constructor() { engines.push(this) }; load_font(bytes) { this.bytes = bytes }; free() { this.freed = true } },
+  })
+  const api = vm.runInContext(`${callback}\n({ initializePicking, ensureKernelLayoutEngine })`, context)
+  // Startup readiness no longer downloads the 17.7MB font nor builds an engine.
+  await api.initializePicking()
+  assert.equal(context.ready, true)
+  assert.equal(fontRequests, 0)
+  assert.equal(context.layoutEngine, undefined)
+  assert.equal(context.preparationResources, undefined)
+  // First engine need fetches the font once and publishes the proven resources.
+  await api.ensureKernelLayoutEngine()
+  assert.equal(fontRequests, 1)
+  assert.equal(engines.length, 1)
+  assert.equal(context.layoutEngine, engines[0])
+  assert.equal(context.layoutEngine.bytes[0], 1)
+  assert.equal(context.preparationResources.fontSha256, 'c'.repeat(64))
+  // Repeated ensure reuses the committed gate without a second font read.
+  await api.ensureKernelLayoutEngine()
+  assert.equal(fontRequests, 1)
+  assert.equal(engines.length, 1)
 })

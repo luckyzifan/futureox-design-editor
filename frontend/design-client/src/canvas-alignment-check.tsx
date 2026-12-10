@@ -1,7 +1,7 @@
 import { createRoot } from 'react-dom/client'
 import { Canvas } from './Canvas'
 import { Editor } from './engine'
-import { initializePicking } from './kernel/picking'
+import { ensureKernelLayoutEngine } from './kernel/picking'
 import { apply, scene } from './geometry'
 import { node, paint, type DesignDocument } from './model'
 import { canvasContentPixelAt } from './canvas-color-picker'
@@ -14,7 +14,7 @@ const publish = async () => { output.textContent = JSON.stringify(report, null, 
 const frame = () => new Promise<number>(requestAnimationFrame)
 const percentile = (values: number[], p: number) => [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * p))] || 0
 try {
-  await initializePicking()
+  await ensureKernelLayoutEngine()
   const input = await (await fetch('/__render_fixture')).json(), doc: DesignDocument = input.document || input
   const pixels = new URLSearchParams(location.search).has('pixels')
   const sourceBoard = Object.values(doc.nodes).find(n => n.name === '08_E-Mail_Inbox')!

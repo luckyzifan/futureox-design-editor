@@ -1,7 +1,7 @@
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { KernelSurface } from './Surface'
-import { initializePicking } from './picking'
+import { ensureKernelLayoutEngine } from './picking'
 import { scene, unionBounds } from '../geometry'
 import type { DesignDocument } from '../model'
 
@@ -14,7 +14,7 @@ const publish = async () => {
 }
 const frame = () => new Promise(requestAnimationFrame)
 try {
-  await initializePicking()
+  await ensureKernelLayoutEngine()
   const input = await (await fetch('/__render_fixture')).json(), doc: DesignDocument = input.document || input
   const page = doc.pages[0], node = doc.nodes[page.children[0]], width = 1000, height = 640
   const entries = scene(doc, page.id), overview = unionBounds(entries.filter(e => e.depth === 0).map(e => e.bounds))

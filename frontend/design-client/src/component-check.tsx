@@ -4,13 +4,13 @@ import { Editor } from './engine'
 import { Canvas } from './Canvas'
 import { Inspector } from './Inspector'
 import { Layers } from './Layers'
-import { initializePicking, kernelLayout } from './kernel/picking'
+import { ensureKernelLayoutEngine, kernelLayout } from './kernel/picking'
 import { KernelClient } from './kernel/client'
 import { componentFixture, originNode } from './component-fixtures'
 import { paint, blank, validateDocument } from './model'
 import { family } from './components'
 import './styles.css'
-await initializePicking()
+await ensureKernelLayoutEngine()
 let fixture = componentFixture()
 const editor = new Editor(fixture.doc)
 editor.select([fixture.ids.a])

@@ -21,7 +21,7 @@ export { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-
 import {
   kernelBounds,
   kernelLayout,
-  initializePicking,
+  ensureKernelLayoutEngine,
   pickingGeometryEpoch,
   kernelTextLayout,
   kernelExportPlan,
@@ -687,7 +687,7 @@ function targetCacheKey(pageId: string, target: ExportTarget): string {
 }
 
 /** Shared export session for multi-task batches (such as All Assets).
- * Runs `initializePicking()` + `kernelLayout()` at most once for the immutable
+ * Runs `ensureKernelLayoutEngine()` + `kernelLayout()` at most once for the immutable
  * document snapshot, lazily allocates a single `KernelClient` only if raster
  * rendering is needed, reuses the worker's resident `load_document` snapshot
  * across presets/layers, and deterministically disposes the worker on abort or exit. */
@@ -728,7 +728,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
   const ensurePrepared = async () => {
     assertActive()
     if (prepared) return prepared
-    await initializePicking()
+    await ensureKernelLayoutEngine()
     assertActive()
     const source = unwrapExportSource(inputDoc)
     const authored = resolveExportLayout(source)

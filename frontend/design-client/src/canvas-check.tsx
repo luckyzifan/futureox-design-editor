@@ -1,6 +1,6 @@
 import { createRoot } from 'react-dom/client'
 import { useSyncExternalStore } from 'react'
-import { initializePicking } from './kernel/picking'
+import { ensureKernelLayoutEngine } from './kernel/picking'
 import { figmaFixture } from './figma-fixtures'
 import { Editor } from './engine'
 import { Canvas } from './Canvas'
@@ -8,7 +8,7 @@ import { Layers } from './Layers'
 import { Inspector } from './Inspector'
 import { node, paint } from './model'
 import './styles.css'
-await initializePicking()
+await ensureKernelLayoutEngine()
 const doc = figmaFixture('curve'),
   rect = node('rectangle', 8.125, 8.125, 20.4, 12.6)
 rect.name = '小数精度样本'

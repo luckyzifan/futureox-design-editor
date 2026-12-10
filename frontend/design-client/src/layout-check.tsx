@@ -3,12 +3,12 @@ import { createRoot } from 'react-dom/client'
 import { Editor } from './engine'
 import { Canvas } from './Canvas'
 import { Inspector } from './Inspector'
-import { initializePicking, kernelLayout } from './kernel/picking'
+import { ensureKernelLayoutEngine, kernelLayout } from './kernel/picking'
 import { KernelClient } from './kernel/client'
 import { layoutFixture, named, type LayoutExample } from './layout-fixtures'
 import { defaultSizing, validateDocument, blank, node } from './model'
 import './styles.css'
-await initializePicking()
+await ensureKernelLayoutEngine()
 const editor = new Editor()
 editor.load(layoutFixture('horizontal'))
 editor.select([named(editor.state.doc, '容器').id])

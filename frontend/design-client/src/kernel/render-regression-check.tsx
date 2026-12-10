@@ -2,7 +2,7 @@ import { createRoot } from 'react-dom/client'
 import { blank, node, paint, effect, type DesignDocument } from '../model'
 import { KernelClient, type TileResult } from './client'
 import { KernelSurface, type PresentedFrame } from './Surface'
-import { initializePicking } from './picking'
+import { ensureKernelLayoutEngine } from './picking'
 import { apply, multiply } from '../geometry'
 import '../styles.css'
 
@@ -24,7 +24,7 @@ const pixels = (tile: TileResult) => {
 }
 
 try {
-  await initializePicking()
+  await ensureKernelLayoutEngine()
   const sample = blank('managed GPU presentation')
   sample.schemaVersion = 3
   sample.rasterProfile = 'figma'

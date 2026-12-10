@@ -182,7 +182,7 @@ import {
   type LocalEntry,
 } from './local-store'
 import { RETAINED_DOCUMENT_RELEASE_MS } from './kernel/client'
-import { initializePicking, releaseResidentComponentBase } from './kernel/picking'
+import { ensureKernelLayoutEngine, initializePicking, releaseResidentComponentBase } from './kernel/picking'
 import { warmImportCanvas } from './kernel/import-canvas-warmup'
 import { importPreparationRuntime, isPreparedDocument, prepareDesignInWorker, prepareDocument, type PreparedDocument } from './prepared-document'
 import { Canvas } from './Canvas'
@@ -1211,9 +1211,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }), [editor])
   useEffect(() => {
     let active = true
-    if(source){void initializePicking().then(()=>{if(active)setReady(true)}).catch(error=>{if(active)setStartupError(String(error))});return()=>{active=false}}
+    if(source){void ensureKernelLayoutEngine().then(()=>{if(active)setReady(true)}).catch(error=>{if(active)setStartupError(String(error))});return()=>{active=false}}
     if (desktopSession) {
-      void initializePicking().then(async () => {
+      void ensureKernelLayoutEngine().then(async () => {
         if (!active) return
         await desktopSession.start(() => {
           if (active) setShowHome(false)
@@ -1231,9 +1231,15 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       return value
     }).catch(error => { recordLocalError('storage', error, 'STORAGE_ERROR'); console.warn('[startup-preview] 读取预览失败', error); return undefined })
     Promise.all([initializePicking(), localOpen(), preview])
-      .then(([, record, preview]) => {
+      .then(async ([, record, preview]) => {
         if (!active) return
         if (record && editor.state.doc === startup && editor.sessionGeneration === startupSession && !hasPendingEdits(editor)) {
+          // Restoring a saved document lays it out synchronously, which needs
+          // the layout engine; waiting here matches the previous eager startup
+          // that kept the font on the ready path. A boot without a record no
+          // longer waits for the font at all.
+          await ensureKernelLayoutEngine()
+          if (!active) return
           const restoreView = interfacePreference.getSnapshot().rememberViewport && preview?.documentId === record.document.id && preview.revision === record.revision && record.document.pages.some(p => p.id === preview.pageId)
           if (editor.load(record.document)) {
             if (restoreView && !editor.restoredCamera) {
@@ -1341,7 +1347,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     switchGate.current = operation
     setSwitching(true)
     try {
-      await initializePicking()
+      await ensureKernelLayoutEngine()
       if (!adoption.isCurrent()) return false
       const current = editor.state
       const generation = editor.sessionGeneration

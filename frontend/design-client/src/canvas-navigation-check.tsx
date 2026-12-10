@@ -4,7 +4,7 @@ import { Canvas } from './Canvas'
 import { Layers } from './Layers'
 import { Editor } from './engine'
 import { scene, apply } from './geometry'
-import { initializePicking } from './kernel/picking'
+import { ensureKernelLayoutEngine } from './kernel/picking'
 import type { DesignDocument } from './model'
 import './styles.css'
 
@@ -14,7 +14,7 @@ const publish = async () => { output.textContent = JSON.stringify(report, null, 
 const frame = () => new Promise<number>(requestAnimationFrame)
 const percentile = (values: number[], p: number) => [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * p))] || 0
 try {
-  await initializePicking()
+  await ensureKernelLayoutEngine()
   const input = await (await fetch(new URLSearchParams(location.search).has('117') ? '/__render_fixture_117' : '/__render_fixture')).json()
   const doc: DesignDocument = input.document || input, page = doc.pages[0]
   const target = scene(doc, page.id).filter(e => doc.nodes[e.id].kind === 'text')

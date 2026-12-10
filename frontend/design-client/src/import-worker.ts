@@ -198,8 +198,8 @@ async function prepareResult(result: ImportedDesign, requested: DocumentPreparat
   const { documentPreparationBuild, documentPreparationRuntime, sameDocumentPreparationBuild,
     sameDocumentPreparationRuntime } = await import('./document-preparation-identity')
   if (!sameDocumentPreparationBuild(documentPreparationBuild(), requested.build)) throw new Error('文档准备构建身份不匹配')
-  const { initializePicking, prepareDocumentForEditing } = await import('./kernel/picking')
-  await initializePicking()
+  const { ensureKernelLayoutEngine, prepareDocumentForEditing } = await import('./kernel/picking')
+  await ensureKernelLayoutEngine()
   const runtime = documentPreparationRuntime()
   if (!runtime || !sameDocumentPreparationRuntime(runtime, requested)) throw new Error('文档准备内核资源身份不匹配')
   const { createImportedCopy } = await import('./import-identity')

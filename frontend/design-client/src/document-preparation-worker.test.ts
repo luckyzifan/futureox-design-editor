@@ -9,7 +9,7 @@ import * as picking from './kernel/picking'
 import { documentPreparationBuild, documentPreparationRuntime, sameDocumentPreparationBuild, sameDocumentPreparationRuntime } from './document-preparation-identity'
 
 vi.mock('../../design-desktop/src/render-diagnostic-identity.mjs', () => ({ producerIdentityFields: vi.fn(() => ({ producerIdentityStatus: 2, producerBuildMode: 1, producerSourceSha256: 'a'.repeat(64), producerWasmInputSha256: 'b'.repeat(64) })) }))
-vi.mock('./kernel/picking', () => ({ warmPreparedComponents: vi.fn(), activateDocumentFonts: vi.fn(), pickingPreparationResources: vi.fn(() => ({ wasmSha256: 'b'.repeat(64), fontSha256: 'c'.repeat(64), bundled: true })), prepareDocumentForEditing: vi.fn(), prepareDocumentJsonForEditing: vi.fn() }))
+vi.mock('./kernel/picking', () => ({ ensureKernelLayoutEngine: vi.fn(async () => {}), warmPreparedComponents: vi.fn(), activateDocumentFonts: vi.fn(), pickingPreparationResources: vi.fn(() => ({ wasmSha256: 'b'.repeat(64), fontSha256: 'c'.repeat(64), bundled: true })), prepareDocumentForEditing: vi.fn(), prepareDocumentJsonForEditing: vi.fn() }))
 pinDocumentCapacity(1024 * 1024)
 const identity = { documentId: 'current', version: 4, generation: 7, session: 2 }
 class ControlledWorker {
@@ -141,7 +141,7 @@ test('actual worker entry pins capacity before initialization and invokes the fu
   const pin = (bytes: number) => { expect(bytes).toBe(1024 * 1024); calls.push('pin') }
   const initialize = async () => { calls.push('initialize') }
   self.postMessage = (reply: unknown) => replies.push(reply)
-  new Function('assertDocumentJson', 'pinDocumentCapacity', 'consumeDocumentJsonSyntaxFailure', 'initializePicking', 'prepareDocumentJsonForEditing', 'documentPreparationBuild', 'documentPreparationRuntime', 'sameDocumentPreparationBuild', 'sameDocumentPreparationRuntime', 'self', js)(
+  new Function('assertDocumentJson', 'pinDocumentCapacity', 'consumeDocumentJsonSyntaxFailure', 'ensureKernelLayoutEngine', 'prepareDocumentJsonForEditing', 'documentPreparationBuild', 'documentPreparationRuntime', 'sameDocumentPreparationBuild', 'sameDocumentPreparationRuntime', 'self', js)(
     () => calls.push('size'), pin, () => false, initialize, prepare, documentPreparationBuild, documentPreparationRuntime, sameDocumentPreparationBuild, sameDocumentPreparationRuntime, self)
   // Canonicalization edge cases are delegated to the existing entry, not
   // reimplemented in the protocol. This mock proves the exact source survives.
@@ -163,7 +163,7 @@ test.each(['build', 'font', 'hash-unavailable', 'initialization'])('actual worke
   const prepare = vi.fn(), expected = documentPreparationRuntime()!
   const build = mode === 'build' ? () => ({ ...expected.build, sourceSha256: 'd'.repeat(64) }) : documentPreparationBuild
   const runtime = mode === 'hash-unavailable' ? () => undefined : mode === 'font' ? () => ({ ...expected, fontSha256: 'd'.repeat(64) }) : documentPreparationRuntime
-  new Function('assertDocumentJson', 'pinDocumentCapacity', 'consumeDocumentJsonSyntaxFailure', 'initializePicking', 'prepareDocumentJsonForEditing', 'documentPreparationBuild', 'documentPreparationRuntime', 'sameDocumentPreparationBuild', 'sameDocumentPreparationRuntime', 'self', js)(
+  new Function('assertDocumentJson', 'pinDocumentCapacity', 'consumeDocumentJsonSyntaxFailure', 'ensureKernelLayoutEngine', 'prepareDocumentJsonForEditing', 'documentPreparationBuild', 'documentPreparationRuntime', 'sameDocumentPreparationBuild', 'sameDocumentPreparationRuntime', 'self', js)(
     () => {}, () => {}, () => false, async () => { if (mode === 'initialization') throw new Error('initialization failed') },
     prepare, build, runtime, sameDocumentPreparationBuild, sameDocumentPreparationRuntime, self)
   await self.onmessage({ data: { protocol: 1, id: 'request', identity, source: JSON.stringify(blank()), memoryBytes: 1024 * 1024, runtime: expected } })

@@ -1,6 +1,6 @@
 import { assertDocumentJson, pinDocumentCapacity } from './document-capacity'
 import { consumeDocumentJsonSyntaxFailure } from './document-admission'
-import { initializePicking, prepareDocumentJsonForEditing } from './kernel/picking'
+import { ensureKernelLayoutEngine, prepareDocumentJsonForEditing } from './kernel/picking'
 import { documentPreparationBuild, documentPreparationRuntime, sameDocumentPreparationBuild, sameDocumentPreparationRuntime, type DocumentPreparationRuntime } from './document-preparation-identity'
 import type { DocumentPreparationRequest, DocumentPreparationReply } from './document-preparation-worker-client'
 
@@ -28,7 +28,7 @@ self.onmessage = async event => {
     // document field, custom codec or render request can choose this capacity.
     pinDocumentCapacity(request.memoryBytes, 'trusted-document-preparation-bootstrap')
     try { assertDocumentJson(request.source) } catch (error) { rawSizeFailure = true; throw error }
-    await initializePicking()
+    await ensureKernelLayoutEngine()
     runtime = documentPreparationRuntime()
     if (!sameDocumentPreparationRuntime(runtime, request.runtime))
       throw new Error('文档准备内核资源身份不匹配')
