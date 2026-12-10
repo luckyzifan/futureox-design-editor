@@ -2017,7 +2017,7 @@ else {
     event.preventDefault()
     quitRequested = true
     if (window && !window.isDestroyed()) window.close()
-    else if (windowOpening) void windowOpening.then(() => window ? window.close() : shutdown())
+    else if (windowOpening) void windowOpening.then(() => (window && !window.isDestroyed() ? window.close() : shutdown()), () => shutdown())
     else void shutdown()
   })
   app

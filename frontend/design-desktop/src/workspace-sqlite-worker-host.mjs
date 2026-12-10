@@ -27,6 +27,7 @@ class WorkspaceSqliteWorker {
       } else pending.resolve(message)
     })
     this.worker.on('error', (error) => this.fail(error))
+    this.worker.on('exit', (code) => this.fail(new Error(`SQLite worker exited (${code})`)))
   }
 
   fail(error) {
@@ -87,11 +88,23 @@ class WorkspaceSqliteWorker {
 // The thread starts on the first large SQLite payload, not at process import.
 export function createWorkspaceSqliteCodec() {
   let worker
-  const current = () => (worker ??= new WorkspaceSqliteWorker())
+  let explicitlyClosed = false
+  const current = () => {
+    if (explicitlyClosed) throw new Error('SQLite worker closed')
+    if (!worker || worker.closed) worker = new WorkspaceSqliteWorker()
+    return worker
+  }
   return {
-    encodeRequest: (requestId, method, params) => current().encodeRequest(requestId, method, params),
-    decodeResponse: (frame) => current().decodeResponse(frame),
+    encodeRequest: (requestId, method, params) => {
+      try { return current().encodeRequest(requestId, method, params) }
+      catch (error) { return Promise.reject(error) }
+    },
+    decodeResponse: (frame) => {
+      try { return current().decodeResponse(frame) }
+      catch (error) { return Promise.reject(error) }
+    },
     close: () => {
+      explicitlyClosed = true
       const running = worker
       worker = undefined
       return running ? running.close() : Promise.resolve()

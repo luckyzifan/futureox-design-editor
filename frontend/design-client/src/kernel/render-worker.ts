@@ -7,7 +7,7 @@ import {MATERIAL_BAND,sourceBandDefersWholePresent} from './source-display-band'
 import { ResidentPoseReuse, samePoseTransforms, newerPoseDisposition, terminalPoseDisposition } from './resident-pose-reuse'
 import { MAX_CANVAS_RASTER_SCALE } from '../canvas-camera'
 import { documentCapacity, pinDocumentCapacity } from '../document-capacity'
-import { initializeKernelModule, isCompiledWasmModule } from './module'
+import { initializeKernelModule } from './module'
 import { createTileCostDiagnostics } from './tile-cost-diagnostics'
 import { setDeviceDiagnosticRequestContext, beginDeviceRecovery, deviceDiagnosticFields, deviceLifecyclePhase, type DeviceDiagnosticFields } from './gpu/device-lifecycle-diagnostics'
 import { GridMeasurements } from './grid-measurements'
@@ -1894,7 +1894,7 @@ self.onmessage = (e) => {
     return
   }
   if (request.command === 'wasm-module') {
-    if (!sharedWasmModule && isCompiledWasmModule(request.wasmModule)) {
+    if (!sharedWasmModule && typeof WebAssembly !== 'undefined' && request.wasmModule instanceof WebAssembly.Module) {
       sharedWasmModule = request.wasmModule as WebAssembly.Module
     }
     return

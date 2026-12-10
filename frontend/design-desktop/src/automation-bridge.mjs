@@ -162,9 +162,9 @@ export class LocalAutomationBridge {
       this.audit(state, { method: 'bridge.disable', status: 'ok' })
       for (const pending of state.pending) pending.abort(fail('SESSION_CLOSED', 'Local automation was disabled'))
       for (const socket of state.sockets) socket.destroy()
-      this.closing = this.closing.then(async () => {
+      this.closing = this.closing.catch(() => {}).then(async () => {
         await new Promise(resolve => state.server.close(resolve))
-        if (state.directory) await rm(state.directory, { recursive: true, force: true })
+        if (state.directory) await rm(state.directory, { recursive: true, force: true }).catch(() => {})
       })
     }
     return this.closing

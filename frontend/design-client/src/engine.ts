@@ -3134,10 +3134,23 @@ export class Editor {
   private pasteUnderSourceParents(content: { roots: string[]; placements?: Record<string, { transform: Matrix }> }, before: DesignDocument, step = this.duplicateOffset, advanceStep = true): boolean {
     if (content.roots.length < 2) return false
     const parents = allParents(before)
+    const owningPage = (parentId: string): string | undefined => {
+      let current: string | undefined = parentId
+      const seen = new Set<string>()
+      while (current && !seen.has(current)) {
+        seen.add(current)
+        if (before.pages.some(page => page.id === current)) return current
+        current = parents.get(current)
+      }
+      return undefined
+    }
     const located = content.roots.map(id => {
       if (!before.nodes[id]) return null
       const parent = parents.get(id)
-      return parent ? { id, parent } : null
+      // Cross-page paste must land on the active destination page rather than
+      // silently teleporting copies back onto the source page.
+      if (!parent || owningPage(parent) !== this.state.page) return null
+      return { id, parent }
     })
     if (located.some(item => !item)) return false
     const plan = located as { id: string; parent: string }[]

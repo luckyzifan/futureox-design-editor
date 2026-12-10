@@ -240,6 +240,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const bridgeRef = useRef<DesignMcpBridge | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const permResolverRef = useRef<((d: 'allow' | 'allow-session' | 'deny') => void) | null>(null)
+  useEffect(() => () => {
+    abortRef.current?.abort()
+    abortRef.current = null
+    permResolverRef.current?.('deny')
+    permResolverRef.current = null
+  }, [])
   const history = useRef<string[]>([])
   const generation = useRef(0)
   const file = useRef<HTMLInputElement>(null)

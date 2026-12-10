@@ -429,13 +429,19 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
     const raw = await readFile(file, 'utf8').catch(err => (err?.code === 'ENOENT' ? '' : Promise.reject(err)))
     const map = new Map()
     if (raw.trim()) {
+      let parsed
       try {
-        const parsed = JSON.parse(raw)
-        const bag = parsed?.mcpServers && typeof parsed.mcpServers === 'object' ? parsed.mcpServers : {}
-        for (const [name, cfg] of Object.entries(bag)) {
-          try { map.set(name, normalizeServerEntry(name, cfg)) } catch {}
-        }
-      } catch {}
+        parsed = JSON.parse(raw)
+      } catch {
+        throw Object.assign(new Error('本机外部 MCP 配置文件已损坏，未覆盖或清空现有配置。'), { code: 'MCP_CONFIG_CORRUPT' })
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw Object.assign(new Error('本机外部 MCP 配置文件格式无效，未覆盖现有配置。'), { code: 'MCP_CONFIG_CORRUPT' })
+      }
+      const bag = parsed.mcpServers && typeof parsed.mcpServers === 'object' && !Array.isArray(parsed.mcpServers) ? parsed.mcpServers : {}
+      for (const [name, cfg] of Object.entries(bag)) {
+        try { map.set(name, normalizeServerEntry(name, cfg)) } catch {}
+      }
     }
     serversCache = map
     return serversCache
@@ -558,14 +564,20 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
         runtimes.set(name, rt)
         try {
           const tools = await client.connect()
+          if (runtimes.get(name) !== rt) {
+            try { client.dispose() } catch {}
+            return fail(new Error(`MCP 服务器 ${name} 连接已被更新操作替代`), 'MCP_SUPERSEDED')
+          }
           rt.connected = true
           rt.status = 'connected'
           rt.tools = tools
           return { status: 'ok', server: redactServer(entry, rt) }
         } catch (err) {
-          rt.connected = false
-          rt.status = 'error'
-          rt.error = String(err?.message || '连接失败')
+          if (runtimes.get(name) === rt) {
+            rt.connected = false
+            rt.status = 'error'
+            rt.error = String(err?.message || '连接失败')
+          }
           try { client.dispose() } catch {}
           return fail(err, 'MCP_CONNECT')
         }

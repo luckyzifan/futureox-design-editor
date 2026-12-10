@@ -720,6 +720,7 @@ export class KernelClient {
       preparation.postMessage({ port: channel.port1, memoryBytes: documentCapacity().memoryBytes, ...(wasmModule ? { wasmModule } : {}) }, [channel.port1])
       worker.postMessage({ command: 'prepare-port', port: channel.port2, documentMemoryBytes: documentCapacity().memoryBytes }, [channel.port2])
       preparation.onerror = event => { if (this.preparationWorker === preparation) this.reset(new Error(event.message || 'CPU 准备线程失败'), 3) }
+      preparation.onmessageerror = () => { if (this.preparationWorker === preparation) this.reset(new Error('CPU 准备线程消息解码失败'), 3) }
     }
     worker.onmessage = (e) => {
       if(e.data.renderDiagnostics) {
@@ -903,6 +904,9 @@ export class KernelClient {
     }
     worker.onerror = (e) => {
       if (this.worker === worker) this.reset(new Error(e.message || '渲染线程失败'), 2)
+    }
+    worker.onmessageerror = () => {
+      if (this.worker === worker) this.reset(new Error('渲染线程消息解码失败'), 2)
     }
   }
   private reset(error: Error, resetCode = 0) {

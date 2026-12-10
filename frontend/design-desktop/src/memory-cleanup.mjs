@@ -70,7 +70,8 @@ export function createElectronMemoryCleaner({
       return { status: 'ok', reason, clearedAt: lastReclaimAt }
     })()
     inFlight = task
-    task.finally(() => { if (inFlight === task) inFlight = null })
+    const clear = () => { if (inFlight === task) inFlight = null }
+    task.then(clear, clear)
     return task
   }
 
