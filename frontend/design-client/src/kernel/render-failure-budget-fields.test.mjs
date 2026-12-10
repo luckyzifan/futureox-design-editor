@@ -34,7 +34,7 @@ test('budget getters, invalid values, inherited or over-limit data never reach t
   assert.equal(renderFailureFields(getter).failureBudgetAvailable, 0); assert.equal(reads, 0)
   const inherited = new Error('GPU 表面内存预算超限'); Object.setPrototypeOf(inherited, Object.assign(Object.create(Error.prototype), { budgetDiagnostic: budget }))
   assert.equal(renderFailureFields(inherited).failureBudgetAvailable, 0)
-  for (const bad of [-1, .5, Infinity, NaN, '1', true, {}, 17179869185]) {
+  for (const bad of [-1, .5, Infinity, NaN, '1', true, {}, 1099511627777]) {
     const error = new Error('GPU 表面内存预算超限'); Object.defineProperty(error, 'budgetDiagnostic', { value: { ...budget, requestedBytes: bad } })
     assert.equal(renderFailureFields(error).failureBudgetAvailable, 0)
     assert.deepEqual(sanitizeFields({ failureRequestedBytes: bad }), {})

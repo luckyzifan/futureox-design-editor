@@ -1,10 +1,10 @@
 import { sanitizeSurfaceLedger } from './render-surface-ledger.mjs'
 const limits = Object.entries({ failureMaterialFieldBuilds:1e9,failureMaterialFieldUploadBytes:1e12,
   failureImageAxisFields:1e9,failureImageFieldBytes:1e12, failureAllocationSnapshotVersion: 1, failureAllocationKind: 12,
-  failureBuildKind: 9, failureLedgerTotalBytes: 17179869184,
-  failureLedgerInteractionBytes: 17179869184, failureLedgerNestedPrefixBytes: 17179869184,
-  failureLedgerDriverScratchBytes: 17179869184, failureLedgerMaterialFieldBytes: 17179869184,
-  failureLedgerCoverageBytes: 17179869184, failureLedgerKernelBytes: 17179869184,
+  failureBuildKind: 9, failureLedgerTotalBytes: 1099511627776,
+  failureLedgerInteractionBytes: 1099511627776, failureLedgerNestedPrefixBytes: 1099511627776,
+  failureLedgerDriverScratchBytes: 1099511627776, failureLedgerMaterialFieldBytes: 1099511627776,
+  failureLedgerCoverageBytes: 1099511627776, failureLedgerKernelBytes: 1099511627776,
   failureLedgerBusyCount: 1000000, failureLedgerImageCount: 1000000,
   failureLedgerAtlasPageCount: 1000000, failureLedgerRetiredUploadCount: 1000000,
   failureLedgerCoordinateCount: 1000000 })

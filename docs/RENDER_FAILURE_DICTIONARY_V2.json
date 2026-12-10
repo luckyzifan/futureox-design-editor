@@ -1,7 +1,7 @@
 {
   "version": 2,
   "source": "frontend/design-client/src/kernel/render-failure-telemetry.ts",
-  "sourceSha256": "acdd8411c3b215f7acd2b4f6dfa2cd0f1e2f259427f5202b2600a95321ba0a27",
+  "sourceSha256": "70b5531d4283e134124bf95ce07e169888b87a6f92a2c2ced3ac1d19fb52f825",
   "categories": {
     "0": "unknown",
     "1": "cancellation",
