@@ -5,14 +5,19 @@ import { interfacePreference, useInterfacePreferences } from '../interface-prefe
 import { figmaDevMode, useFigmaDevMode } from '../figma-dev-mode'
 import { modalKeyDown, useModalOwnership } from '../modal-keyboard'
 import { acceptedDeclaredPlugins, PLUGIN_HOST_EDITOR_TYPES, type DeclaredPlugin } from './catalog'
-import { openPlugin, parsePluginManifest as parseRichManifest, pluginBundleFromZip, pluginEditorEvents, PluginApiError, PLUGIN_API_COVERAGE, type PluginBundle, type PluginCodegenOutput, type PluginController } from './rich-host'
+import { PLUGIN_API_COVERAGE } from './rich-host/coverage'
+import { PluginApiError } from './rich-host/errors'
+import { pluginBundleFromZip } from './rich-host/load-zip'
 import type { PluginStorageRequest } from './rich-host/client-storage'
 import { pluginDocumentChanges } from './rich-host/document-changes'
 import { PLUGIN_LIMITS } from './rich-host/limits'
 import {
-  assertPluginSource, missingPluginSource, pluginBundleFromSources, pluginEditorType, pluginLaunchContext, pluginUiPaths,
-  type PluginEditorType, type PluginLaunchMode,
+  assertPluginSource, missingPluginSource, parsePluginManifest as parseRichManifest, pluginBundleFromSources, pluginEditorType, pluginLaunchContext, pluginUiPaths,
+  type PluginBundle, type PluginEditorType, type PluginLaunchMode,
 } from './rich-host/manifest'
+import { openPlugin, type PluginController } from './rich-host/runtime'
+import type { PluginCodegenOutput } from './rich-host/session'
+import { pluginEditorEvents } from './rich-host/ui-document'
 import { samplePlugin } from './sample-plugin'
 import './plugin-panel.css'
 
