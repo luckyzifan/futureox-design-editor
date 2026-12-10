@@ -38,6 +38,7 @@ import { isEffectivelyLocked } from './layer-lock'
 import { dispatchEditorCommand } from './editor-commands'
 import { LayoutTemplate } from 'lucide-react'
 import { LayerVariableModes } from './LayerVariableModes'
+import { selectionFillRuleState, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
 
 export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nodes: DesignNode[] }) {
   const { locale, tr } = usePropertyText()
@@ -146,6 +147,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   const textSizing = textNodes.length === nodes.length && <TextSizingControls editor={editor} nodes={textNodes} sketch={sketch} />
   const roundedLayers = !sketch && nodes.every(node => ['rectangle', 'frame', 'section'].includes(node.kind))
   const cornerRadius = roundedLayers ? commonValue(nodes.map(node => commonValue(node.radii.map(radius => radius * readUnits(node.id).style)))) : undefined
+  const fillRuleState = selectionFillRuleState(editor.state.doc, ids, parents)
   return <aside className="inspector" aria-label={tr("多选属性")} data-geometry-mode={uiMode} data-sketch-locked={sketch && anyLocked || undefined}>
     <fieldset className="inspector-edit-scope" disabled={sketch && anyLocked} data-testid="inspector-edit-scope">
     {sketch && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact />
@@ -274,6 +276,24 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         <label className="labeled-select">{tr("混合模式")}<select aria-label={tr("混合模式")} value={blend ?? 'mixed'} onChange={(event) => update('批量修改混合模式', (node) => { node.blend = event.target.value as NodeBlend })}>
           {blend === undefined && <option value="mixed" disabled>{tr("混合")}</option>}<option value="pass-through">{blendModeLabel('pass-through', locale)}</option>{blendModes.map((value) => <option key={value} value={value}>{blendModeLabel(value, locale)}</option>)}
         </select></label>
+        {fillRuleState.eligibleIds.length > 0 && (
+          <label className="labeled-select" data-testid="vector-fill-rule">
+            {en ? 'Fill Rule' : '填充规则'}
+            <select
+              aria-label={en ? 'Fill Rule' : '填充规则'}
+              value={fillRuleState.value ?? 'mixed'}
+              disabled={!fillRuleState.unlockedIds.length || editor.state.busy || editor.interactionActive}
+              onChange={event => {
+                const rule = event.currentTarget.value as VectorFillRule
+                if (rule === 'evenodd' || rule === 'nonzero') setSelectionFillRule(editor, rule)
+              }}
+            >
+              {fillRuleState.value === 'mixed' && <option value="mixed" disabled>{tr('混合')}</option>}
+              <option value="nonzero">{en ? 'Non-Zero' : '非零'}</option>
+              <option value="evenodd">{en ? 'Even-Odd' : '奇偶'}</option>
+            </select>
+          </label>
+        )}
         <div className="selection-actions">
           <button type="button" onClick={() => update('切换可见性', (node) => { node.visible = visible !== true })}>{tr(visible === true ? '隐藏所选图层' : '显示所选图层')}</button>
           <button type="button" onClick={() => update('切换锁定', (node) => { node.locked = locked !== true })}>{tr(locked === true ? '解锁所选图层' : '锁定所选图层')}</button>

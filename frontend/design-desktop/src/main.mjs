@@ -87,7 +87,7 @@ let interfaceMode = 'figma'
 let sketchSmartLayoutPause = null
 let sketchLibrarySwap = 'none'
 let sketchLibraryEdit = 'none'
-let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true, comments:true, resolved:false }
+let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true, comments:true, resolved:false, prototyping:false }
 let sketchFrameOrder='ltr'
 let figmaKeyboardLayout = 'us-qwerty'
 let rebuildApplicationMenu = () => {}
@@ -579,9 +579,11 @@ register('set-interface-mode', value => {
   return { status: 'ok' }
 }, false)
 register('set-sketch-view-options', value => {
+  const requiredBooleans = ['selection', 'highlight', 'guides', 'comments', 'resolved']
   if (!value || typeof value.commandBar !== 'string' ||
       !/^Mod[+](?:Ctrl[+])?(?:Alt[+])?(?:Shift[+])?[A-Z]$/.test(value.commandBar) ||
-      !Object.keys(sketchView).every(key => key === 'commandBar' || typeof value[key] === 'boolean'))
+      !requiredBooleans.every(key => typeof value[key] === 'boolean') ||
+      (value.prototyping !== undefined && typeof value.prototyping !== 'boolean'))
     throw new TypeError('Unsupported Sketch view options')
   const librarySwap = value.librarySwap ?? 'none'
   if (!['none','all','selection'].includes(librarySwap)) throw new TypeError('Unsupported library scope')
@@ -589,12 +591,21 @@ register('set-sketch-view-options', value => {
   if (!['none','available','unavailable'].includes(libraryEdit)) throw new TypeError('Unsupported library state')
   const frameOrder = value.frameOrder === undefined ? 'ltr' : value.frameOrder
   if (!['ltr','rtl'].includes(frameOrder)) throw new TypeError('Unsupported Sketch frame order')
-  if (sketchFrameOrder !== frameOrder || sketchLibraryEdit !== libraryEdit || sketchLibrarySwap !== librarySwap || Object.keys(sketchView).some(key => value[key] !== sketchView[key])) {
+  const prototyping = value.prototyping ?? sketchView.prototyping
+  const nextView = {
+    commandBar: value.commandBar,
+    selection: value.selection,
+    highlight: value.highlight,
+    guides: value.guides,
+    comments: value.comments,
+    resolved: value.resolved,
+    prototyping,
+  }
+  if (sketchFrameOrder !== frameOrder || sketchLibraryEdit !== libraryEdit || sketchLibrarySwap !== librarySwap || Object.keys(sketchView).some(key => nextView[key] !== sketchView[key])) {
     sketchFrameOrder = frameOrder
     sketchLibrarySwap = librarySwap
     sketchLibraryEdit = libraryEdit
-    const { commandBar, selection, highlight, guides, comments, resolved } = value
-    sketchView = { commandBar, selection, highlight, guides, comments, resolved }
+    sketchView = nextView
     if (interfaceMode === 'sketch') rebuildApplicationMenu()
   }
   return { status:'ok' }
@@ -1899,6 +1910,16 @@ async function buildWindow() {
       ...(sketchMenu ? [
         { label: 'Canvas', accelerator: 'Control+1', registerAccelerator: false, click: () => sendCommand('sketch-show-canvas') },
         { label: 'Assets', accelerator: 'Control+2', registerAccelerator: false, click: () => sendCommand('sketch-show-assets') },
+        { label: 'Components', accelerator: 'Command+1', registerAccelerator: false, click: () => sendCommand('sketch-assets-symbols') },
+        { label: 'Text Styles', accelerator: 'Command+2', registerAccelerator: false, click: () => sendCommand('sketch-assets-text') },
+        { label: 'Layer Styles', accelerator: 'Command+3', registerAccelerator: false, click: () => sendCommand('sketch-assets-layer') },
+        { label: 'Colors', accelerator: 'Command+4', registerAccelerator: false, click: () => sendCommand('sketch-assets-color') },
+        { label: 'Frame Templates', accelerator: 'Command+5', registerAccelerator: false, click: () => sendCommand('sketch-assets-frames') },
+        { label: 'Graphic Templates', accelerator: 'Command+6', registerAccelerator: false, click: () => sendCommand('sketch-assets-graphics') },
+        { label: 'Show as Grid', click: () => sendCommand('sketch-assets-view-grid') },
+        { label: 'Show as List', click: () => sendCommand('sketch-assets-view-list') },
+        { label: 'Show Prototyping', type: 'checkbox', checked: sketchView.prototyping, accelerator: 'Alt+Command+P', registerAccelerator: false,
+          click: item => { if (item) item.checked = sketchView.prototyping; sendCommand('sketch-show-prototyping') } },
         { label: 'Sidebar', submenu: [
           { label: 'Show/Hide Sidebar', accelerator: 'Alt+Command+1', registerAccelerator: false, click: () => sendCommand('toggle-left-sidebar') },
           { label: 'Focus Layer List', accelerator: 'Control+F', registerAccelerator: false, click: () => sendCommand('sketch-focus-layers') },
@@ -1925,8 +1946,8 @@ async function buildWindow() {
         { label: 'Previous Page', click: () => sendCommand('previous-page') },
         { label: 'Next Page', click: () => sendCommand('next-page') },
         { type: 'separator' },
-        { label: 'Fit Canvas', accelerator: 'CmdOrCtrl+1', click: () => sendCommand('zoom-fit') },
-        { label: 'Zoom to Selection', accelerator: 'CmdOrCtrl+2', click: () => sendCommand('zoom-selection') },
+        { label: 'Fit Canvas', accelerator: 'CmdOrCtrl+1', registerAccelerator: false, click: () => sendCommand('zoom-fit') },
+        { label: 'Zoom to Selection', accelerator: 'CmdOrCtrl+2', registerAccelerator: false, click: () => sendCommand('zoom-selection') },
         { label: 'Show Pixels on Zoom', accelerator: 'Control+P', registerAccelerator: false, click: () => sendCommand('toggle-pixel-preview') },
         { label: 'Toggle Pixel Grid', accelerator: 'Control+X', registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
         { type: 'separator' },
@@ -2010,6 +2031,10 @@ async function buildWindow() {
           ...(interfaceMode === 'sketch' ? [
             { label: 'Command Bar', registerAccelerator:false,
               accelerator: sketchView.commandBar.replace('Mod+', 'CmdOrCtrl+'), click: () => sendCommand('command-search') },
+            ...(sketchMenu ? [
+              { label: 'Show or Hide Agents', accelerator: 'Control+J', registerAccelerator: false, click: () => sendCommand('sketch-toggle-agents') },
+              { label: 'Start or Resume Session', accelerator: 'Command+J', registerAccelerator: false, click: () => sendCommand('sketch-start-agent-session') },
+            ] : []),
           ] : []),
           { label: 'Recover unsaved design…', click: () => sendCommand('recover') },
           { type: 'separator' },
@@ -2106,6 +2131,9 @@ async function buildWindow() {
           { type: 'separator' },
           { label: 'Hotspot', click: () => sendCommand('set-tool-hotspot') },
           { label: 'Slice', click: () => sendCommand('set-tool-slice') },
+          { type: 'separator' },
+          { label: 'Frame Template…', click: () => sendCommand('sketch-insert-frame-template') },
+          { label: 'Graphic Template…', click: () => sendCommand('sketch-insert-graphic-template') },
         ],
       }, {
         // Native Sketch order: Edit, Create Symbol, Transform/Path/Combine,
@@ -2118,8 +2146,25 @@ async function buildWindow() {
           { label: 'Create Component', accelerator: 'CmdOrCtrl+Y', registerAccelerator: false, click: () => sendCommand('create-component') },
           { label: 'Component', submenu: [
             { id: 'sketch-send-components', label: 'Send to “Components” Page', click: () => sendCommand('sketch-send-components') },
+            { id: 'sketch-show-in-assets', label: 'Show in Assets View', click: () => sendCommand('sketch-show-in-assets') },
+            { id: 'sketch-reset-overrides', label: 'Reset Overrides', click: () => sendCommand('reset-instance') },
             { label: 'Detach', accelerator: 'CmdOrCtrl+Shift+Y', registerAccelerator: false, click: () => sendCommand('detach-instance') },
             { label: 'Detach All Contents', accelerator: 'CmdOrCtrl+Alt+Shift+Y', registerAccelerator: false, click: () => sendCommand('sketch-detach-all-contents') },
+            { type: 'separator' },
+            { id: 'sketch-unlink-from-library', label: 'Unlink from Library', click: () => sendCommand('sketch-unlink-from-library') },
+            { id: 'sketch-view-external-components', label: 'View External Components…', click: () => sendCommand('sketch-view-external-components') },
+          ] },
+          { label: 'Style', submenu: [
+            { label: 'Add Glass', click: () => sendCommand('sketch-add-glass') },
+            { label: 'Add Fade', click: () => sendCommand('sketch-add-fade') },
+            { label: 'Add Layer Blur', click: () => sendCommand('sketch-add-layer-blur') },
+            { label: 'Add Background Blur', click: () => sendCommand('sketch-add-background-blur') },
+            { label: 'Add Motion & Zoom Blur', click: () => sendCommand('sketch-add-motion-zoom-blur') },
+            { type: 'separator' },
+            { label: 'Fill Rule', submenu: [
+              { label: 'Even-Odd', click: () => sendCommand('fill-rule-evenodd') },
+              { label: 'Non-Zero', click: () => sendCommand('fill-rule-nonzero') },
+            ] },
           ] },
           { type: 'separator' },
           { label: 'Transform', submenu: [

@@ -4,7 +4,8 @@ import type { Editor } from './engine'
 import { blank, defaultTextStyle, node, paint, type DesignDocument, type DesignNode, type Effect, type Paint, type TextStyle } from './model'
 import { editableAsset } from './sketch-assets'
 import { applySharedCorners } from './sketch-shared-corners'
-import { type LayerStyle } from './sketch-layer-style'
+import { applySharedFade, readSharedStyleFade } from './sketch-shared-fade'
+import { bumpStyleEffectsSchema, type LayerStyle } from './sketch-layer-style'
 import { inheritSketchTypography } from './sketch-library-resources'
 import { setSketchNodeBinding } from './sketch-node-bindings'
 
@@ -35,7 +36,12 @@ export function applyAssetTextStyle(doc: DesignDocument, n: DesignNode, id: stri
 
 /** Only local definitions are writable. Reject stale fields and a mixed
  * selection containing a foreign or incompatible style as a unit. */
-export function editAssetStyles(editor: Editor, snapshot: DesignDocument, ids: string[], change: (style: LayerStyle) => void) {
+export function editAssetStyles(
+  editor: Editor,
+  snapshot: DesignDocument,
+  ids: string[],
+  change: (style: LayerStyle, draft: DesignDocument, styleId: string) => void,
+) {
   const selected = new Set(ids), system = snapshot.designSystem, kind = system?.styles[ids[0]]?.kind
   if (!system || !kind || editor.authoredDocument !== snapshot || editor.interactionActive ||
       editor.propertyPreviewActive || editor.state.busy || !ids.length ||
@@ -43,7 +49,12 @@ export function editAssetStyles(editor: Editor, snapshot: DesignDocument, ids: s
     return false
   return editor.change('编辑共享样式', draft => {
     const styles = draft.designSystem!.styles
-    for (const id of selected) change(styles[id])
+    for (const id of selected) {
+      change(styles[id], draft, id)
+      const effects = kind === 'effect' ? styles[id].value as Effect[] : styles[id].effects
+      const fade = kind === 'paint' ? readSharedStyleFade(draft, id) : undefined
+      bumpStyleEffectsSchema(draft, effects, fade)
+    }
     if (draft.schemaVersion < 12 && kind === 'paint') draft.schemaVersion = 12
     for (const n of Object.values(draft.nodes)) {
       if (!n.styleRefs || n.instanceOrigin) continue
@@ -58,6 +69,12 @@ export function editAssetStyles(editor: Editor, snapshot: DesignDocument, ids: s
           n.strokes = cloneValue(style.strokes ?? [])
         if (!ref.effects && (style.effects?.length || system.styles[ref.fills].effects?.length))
           n.effects = cloneValue(style.effects ?? [])
+        const nextFade = readSharedStyleFade(draft, ref.fills)
+        const prevFade = readSharedStyleFade(snapshot, ref.fills)
+        if (nextFade || prevFade) applySharedFade(n, nextFade, draft)
+      }
+      if (kind === 'effect' && selected.has(ref.effects)) {
+        n.effects = cloneValue(styles[ref.effects].value as Effect[])
       }
     }
   }).status === 'committed'
@@ -91,6 +108,8 @@ export function styleSpecimen(doc: DesignDocument, id: string) {
     shape.fills = style.value as Paint[]
     shape.strokes = style.strokes ?? []
     shape.effects = style.effects ?? []
+    const fade = readSharedStyleFade(doc, id)
+    if (fade) shape.sketchFade = cloneValue(fade)
   } else {
     shape.fills = [paint('#ffffff')]
     shape.effects = style.value as Effect[]

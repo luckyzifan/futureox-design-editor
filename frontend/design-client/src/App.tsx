@@ -17,10 +17,10 @@ import { closeShortcutReference, requestShortcutReference, shortcutReferenceOpen
 import { bindSketchSymbolDialog, sketchSymbolSelection } from './sketch-symbol'
 import { keyboardPlacementPoint } from './keyboard-placement'
 import { defaultLayerExportSetting } from './export-metadata'
-import { assetLink, librarySource } from './sketch-library-links'
+import { assetLink, librarySource, unlinkAsset } from './sketch-library-links'
 import { componentSourceId } from './component-navigation'
 import { useSketchLibraryWorkspace } from './SketchLibraryWorkspace'
-import { SketchComponentsView, sketchComponentCategories, type SketchComponentCategory } from './SketchComponentsView'
+import { SketchComponentsView, sketchComponentCategories, type SketchComponentCategory, type SketchComponentsViewMode } from './SketchComponentsView'
 import { DrawPencilToolbar, FigmaDevModeToggle, FigmaToolbeltMode } from './FigmaDrawTools'
 import { FigmaVectorEditToolbar } from './FigmaVectorEditToolbar'
 import { vectorEditChrome } from './figma-vector-edit'
@@ -77,7 +77,8 @@ import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { NativeAutomationDialog } from './AutomationPanelLauncher'
 import { DesignAgentLauncher } from './design-ai/DesignAgentLauncher'
 import { DesignAgentDock } from './design-ai/DesignAgentDock'
-import { getAgentDock, subscribeAgentDock } from './design-ai/design-agent-dock'
+import { getAgentDock, startOrResumeAgentSession, subscribeAgentDock, toggleAgentDock } from './design-ai/design-agent-dock'
+import { bindSketchWorkspaceActions } from './sketch-workspace-actions'
 import { FigmaPropertiesWorkspace, SketchPropertiesWorkspace, workspaceLayoutHosts } from './WorkspaceLayoutHosts'
 import { editorBottomChrome } from './figma-toolbar-layout'
 import { UiModeSwitch } from './UiModeSwitch'
@@ -296,6 +297,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [workspaceSection, setWorkspaceSection] = useState<WorkspaceSection>('layers')
   const [sketchComponents, setSketchComponents] = useState(false)
   const [sketchCategory, setSketchCategory] = useState<SketchComponentCategory>('symbols')
+  const [sketchAssetsViewMode, setSketchAssetsViewMode] = useState<SketchComponentsViewMode>('grid')
   const assetCommand = useRef<((action:string)=>boolean) | null>(null)
   const sketchComponentSearch = useRef<HTMLInputElement>(null)
   const sketchComponentsVisible = uiMode === 'sketch' && sketchComponents && !showHome
@@ -916,17 +918,17 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if(!ready || showHome || source || uiMode!=='sketch') return
     return bindFindColor(editor,()=>setFindColor(editor.state.doc))
   },[ready,showHome,source,uiMode,editor])
-  const { sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchCommandBar, sketchFrameOrder } = adaptivePanels.preferences
+  const { sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping, sketchCommandBar, sketchFrameOrder } = adaptivePanels.preferences
   useEffect(() => {
     if (uiMode !== 'sketch' || !desktop?.setSketchViewOptions) return
     let current = true
     void desktop.setSketchViewOptions({ librarySwap, libraryEdit, selection: sketchOutlines, highlight: sketchHighlights,
-      guides: sketchGuides, comments: sketchComments, resolved: sketchResolved, commandBar: sketchCommandBar,
+      guides: sketchGuides, comments: sketchComments, resolved: sketchResolved, prototyping: sketchPrototyping, commandBar: sketchCommandBar,
       frameOrder: sketchFrameOrder }).then(result => {
       if (current && result.status === 'error') editor.notify(result.message)
     }).catch(error => { if (current) editor.notify(String(error)) })
     return () => { current = false }
-  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchCommandBar, sketchFrameOrder, librarySwap, libraryEdit])
+  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping, sketchCommandBar, sketchFrameOrder, librarySwap, libraryEdit])
   const sketchPause = uiMode === 'sketch' && ready && !showHome && !source ? !!s.sketchSmartLayoutPaused : null
   useEffect(() => {
     if (!desktop?.setSketchSmartLayoutPause) return
@@ -1511,6 +1513,103 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     else document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
     return true
   }, [canUseSketchSelectionCommand, editor])
+  const openSketchAssetCategory = useCallback((category: SketchComponentCategory) => {
+    if (!canUseSketchSelectionCommand() || !commitPendingEdits(editor)) return false
+    editor.flushPendingView()
+    flushSync(() => {
+      setSketchCategory(category)
+      setSketchComponents(true)
+      setUiMinimized(false)
+    })
+    sketchComponentSearch.current?.focus({ preventScroll: true })
+    return true
+  }, [canUseSketchSelectionCommand, editor])
+  const showSelectedInAssetsView = useCallback(() => {
+    if (!canUseSketchSelectionCommand() || !commitPendingEdits(editor)) return false
+    const sel = editor.topSelection()
+    const single = sel.length === 1 ? editor.state.doc.nodes[sel[0]] : undefined
+    const sourceId = single?.component ? single.id : single?.instance?.componentId
+    if (!sourceId || !editor.state.doc.nodes[sourceId]?.component) {
+      editor.notify(locale === 'en' ? 'Select a component source or instance.' : '请选择组件源或组件实例。')
+      return false
+    }
+    flushSync(() => {
+      setSketchCategory('symbols')
+      setSketchComponents(true)
+      setUiMinimized(false)
+    })
+    assetCommand.current?.('reveal:' + sourceId)
+    return true
+  }, [canUseSketchSelectionCommand, editor, locale])
+  const unlinkSelectedFromLibrary = useCallback(() => {
+    if (!canUseSketchSelectionCommand() || !commitPendingEdits(editor)) return false
+    const sel = editor.topSelection()
+    const single = sel.length === 1 ? editor.state.doc.nodes[sel[0]] : undefined
+    const sourceId = single?.component ? single.id : single?.instance?.componentId
+    const link = sourceId ? assetLink(editor.authoredDocument, 'symbols', sourceId) : undefined
+    if (!link) {
+      editor.notify(locale === 'en' ? 'Selected component is not linked to a library.' : '所选组件未关联外部组件库。')
+      return false
+    }
+    unlinkAsset(editor, editor.authoredDocument, link)
+    return true
+  }, [canUseSketchSelectionCommand, editor, locale])
+  const openSketchAgentsToggle = useCallback(() => {
+    if (!ready || switching || showHome || s.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
+    const nextOpen = toggleAgentDock()
+    if (nextOpen) {
+      setSketchComponents(false)
+      setShowInspector(true)
+      setUiMinimized(false)
+    }
+    return true
+  }, [editor, ready, s.busy, setShowInspector, showHome, switching])
+  const openSketchAgentsSession = useCallback(() => {
+    if (!ready || switching || showHome || s.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
+    setSketchComponents(false)
+    setShowInspector(true)
+    setUiMinimized(false)
+    startOrResumeAgentSession()
+    return true
+  }, [editor, ready, s.busy, setShowInspector, showHome, switching])
+  const handleSketchMcpServer = useCallback((op: 'start' | 'stop') => {
+    const en = locale === 'en'
+    if (!desktop?.automation) {
+      editor.notify(en ? 'Local MCP Server is available in the desktop app.' : '本机 MCP 服务器仅在桌面端可用。')
+      return
+    }
+    if (op === 'stop') {
+      void desktop.automation.disable().then(res => {
+        editor.notify(!res.enabled
+          ? (en ? 'Local MCP Server stopped.' : '已停止本机 MCP 服务器。')
+          : (en ? 'Could not stop MCP Server.' : '未能停止 MCP 服务器。'))
+      }).catch(err => editor.notify(String(err)))
+      return
+    }
+    void desktop.automation.status().then(status => {
+      if (status.enabled) {
+        editor.notify(en ? 'Local MCP Server is already running.' : '本机 MCP 服务器已在运行。')
+        return
+      }
+      return desktop.automation!.enable({ scope: 'read' }).then(res => {
+        editor.notify(res.enabled
+          ? (en ? 'Local MCP Server started (read-only).' : '已启动本机 MCP 服务器（只读）。')
+          : (en ? 'Could not start MCP Server.' : '未能启动本机 MCP 服务器。'))
+      })
+    }).catch(err => editor.notify(String(err)))
+  }, [desktop, editor, locale])
+  useEffect(() => {
+    if (uiMode !== 'sketch') return
+    return bindSketchWorkspaceActions(editor, action => {
+      if (action === 'toggle-agents') openSketchAgentsToggle()
+      else if (action === 'start-agent-session') openSketchAgentsSession()
+      else if (action === 'insert-frame-template') openSketchInsertion('frame-template')
+      else if (action === 'insert-graphic-template') openSketchInsertion('graphic-template')
+      else if (action === 'show-in-assets') showSelectedInAssetsView()
+      else if (action === 'start-mcp-server') handleSketchMcpServer('start')
+      else if (action === 'stop-mcp-server') handleSketchMcpServer('stop')
+    })
+  }, [editor, handleSketchMcpServer, openSketchAgentsSession, openSketchAgentsToggle, openSketchInsertion, showSelectedInAssetsView, uiMode])
   useEffect(() => {
     if (uiMode !== 'sketch') return
     const shortcut = (event: KeyboardEvent) => {
@@ -1527,6 +1626,33 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const componentSearchFocused = sketchComponentsVisible && event.target === sketchComponentSearch.current
       const onMac = shortcutPlatform() === 'mac'
       const primary = onMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+      if (!editable && !event.shiftKey && event.code === 'KeyJ') {
+        const toggleChord = onMac
+          ? event.ctrlKey && !event.metaKey && !event.altKey
+          : event.ctrlKey && event.altKey && !event.metaKey
+        if (toggleChord && canUseSketchSelectionCommand()) {
+          if (openSketchAgentsToggle()) {
+            event.preventDefault()
+            event.stopPropagation()
+          }
+          return
+        }
+        if (primary && !event.altKey && canUseSketchSelectionCommand()) {
+          if (openSketchAgentsSession()) {
+            event.preventDefault()
+            event.stopPropagation()
+          }
+          return
+        }
+      }
+      if (!editable && primary && event.altKey && !event.shiftKey && event.code === 'KeyP') {
+        if (canUseSketchSelectionCommand() && !hasPendingEdits(editor)) {
+          interfacePreference.set({ sketchPrototyping: !interfacePreference.getSnapshot().sketchPrototyping })
+          event.preventDefault()
+          event.stopPropagation()
+        }
+        return
+      }
       if (!editable && primary && event.shiftKey && !event.altKey && (event.code === 'Digit1' || event.code === 'Digit2')) {
         if (!canUseSketchSelectionCommand()) return
         if (switchSketchProperties(event.code === 'Digit2' ? 'prototype' : 'design') !== false) {
@@ -1648,7 +1774,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
     window.addEventListener('keydown', shortcut, true)
     return () => window.removeEventListener('keydown', shortcut, true)
-  }, [uiMode, canUseSketchSelectionCommand, replaceSketchTemplate, openSketchInsertion, switchSketchWorkspace, sketchComponentsVisible, editor, setShowInspector, setShowLayers, showLayers, showInspector, uiMinimized, workspaceSection, activeProperties, sketchHotspotArmed])
+  }, [uiMode, canUseSketchSelectionCommand, replaceSketchTemplate, openSketchInsertion, switchSketchWorkspace, openSketchAgentsToggle, openSketchAgentsSession, sketchComponentsVisible, editor, setShowInspector, setShowLayers, showLayers, showInspector, uiMinimized, workspaceSection, activeProperties, sketchHotspotArmed])
   const libraryWorkspace = useSketchLibraryWorkspace({
     editor, session:desktopSession, imports:fileImports, ready:canUseSketchSelectionCommand,
     category:sketchComponentsVisible ? sketchCategory : undefined,
@@ -1754,6 +1880,33 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         return
       }
       if (!ready || !desktopSession) return
+      if (uiMode === 'sketch') {
+        const assetCategoryByCommand: Partial<Record<DesktopCommand, SketchComponentCategory>> = {
+          'sketch-assets-symbols': 'symbols',
+          'sketch-assets-text': 'text',
+          'sketch-assets-layer': 'layer',
+          'sketch-assets-color': 'color',
+          'sketch-assets-frames': 'frames',
+          'sketch-assets-graphics': 'graphics',
+        }
+        const targetCategory = assetCategoryByCommand[name]
+        if (targetCategory) {
+          if (!modalOwnsKeyboard(document.activeElement)) openSketchAssetCategory(targetCategory)
+          return
+        }
+        if (name === 'sketch-assets-view-grid' || name === 'sketch-assets-view-list') {
+          setSketchAssetsViewMode(name === 'sketch-assets-view-grid' ? 'grid' : 'list')
+          return
+        }
+        if (name === 'sketch-toggle-agents') { openSketchAgentsToggle(); return }
+        if (name === 'sketch-start-agent-session') { openSketchAgentsSession(); return }
+        if (name === 'sketch-show-prototyping') {
+          if (canUseSketchSelectionCommand() && !hasPendingEdits(editor)) {
+            interfacePreference.set({ sketchPrototyping: !interfacePreference.getSnapshot().sketchPrototyping })
+          }
+          return
+        }
+      }
       if (uiMode === 'sketch' && assetCommand.current && !shortcutTargetOwnsKeyboard(document.activeElement)) {
         if (assetCommand.current(name)) return
         // The canvas stays mounted and hidden. Never edit its retained selection from the asset browser.
@@ -1780,6 +1933,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }
       else if (name === 'sketch-show-canvas' || name === 'sketch-show-assets') {
         if (uiMode === 'sketch' && !modalOwnsKeyboard(document.activeElement)) switchSketchWorkspace(name === 'sketch-show-assets')
+      }
+      else if (name === 'sketch-insert-frame-template' || name === 'sketch-insert-graphic-template') {
+        if (uiMode === 'sketch') openSketchInsertion(name === 'sketch-insert-frame-template' ? 'frame-template' : 'graphic-template')
+      }
+      else if (name === 'sketch-show-in-assets') {
+        if (uiMode === 'sketch') showSelectedInAssetsView()
+      }
+      else if (name === 'sketch-unlink-from-library') {
+        if (uiMode === 'sketch') unlinkSelectedFromLibrary()
+      }
+      else if (name === 'sketch-view-external-components') {
+        if (uiMode === 'sketch') openLibraries()
       }
       else if (name === 'sketch-show-selection' || name === 'sketch-show-highlight' || name === 'sketch-show-guides') {
         if (uiMode !== 'sketch' || !canUseSketchSelectionCommand()) return
@@ -1901,7 +2066,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         })
     })
     return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.() }
-  }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, saveCurrentDesign, germanFigmaKeyboard])
+  }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace])
   function resumeEditor() {
     if (!ready) return
     setShowHome(false)
@@ -2179,7 +2344,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const propertyHost = {
     panelRef: rightPanel, label: menuText.propertiesWorkspace,
     resize: <PanelResizeHandle side="right" blocked={editor.interactionActive || hasPendingEdits(editor)} canResize={() => !editor.interactionActive && !hasPendingEdits(editor)} />,
-    agent: <DesignAgentDock editor={editor} desktop={desktop} onImport={(file, mode) => void importDesignFile(file, mode)} />,
+    agent: <DesignAgentDock editor={editor} desktop={desktop} disabled={!ready || switching || s.busy} onImport={(file, mode) => void importDesignFile(file, mode)} />,
   }
   const inspectorContent = source && !source.showLayers ? <SourcePageInspector source={source} editor={editor} />
     : figmaDev ? <DevInspector key={`${s.version}:${s.selection.join(',')}`} editor={editor} document={s.doc} page={s.page} selection={s.selection} locale={locale} />
@@ -2544,6 +2709,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           onPresets={() => { if (commitPendingEdits(editor)) setShowFramePresets('create') }}
           onInsertTextStyle={() => openSketchInsertion('text')}
           onInsertSymbol={() => openSketchInsertion('symbol')}
+          onInsertFrameTemplate={() => openSketchInsertion('frame-template')}
+          onInsertGraphicTemplate={() => openSketchInsertion('graphic-template')}
+          onToggleAgents={openSketchAgentsToggle}
+          onStartAgentSession={openSketchAgentsSession}
           onReplaceTemplate={replaceSketchTemplate}
           onDataPopulate={() => { if (commitPendingEdits(editor)) setShowSketchData(true) }}
           onDataRefresh={handleRefreshSketchData}
@@ -2638,6 +2807,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               <Search size={15} />{commandSearchLabels.title}
               <kbd>{shortcutLabels('open-command-search', shortcutContext)}</kbd>
             </button>
+            {uiMode === 'sketch' && <>
+              <button type="button" onClick={() => { setMenu(false); openSketchAgentsToggle() }}>
+                {locale === 'en' ? 'Show or Hide Agents' : '显示或隐藏代理'}
+                <kbd>{shortcutLabels('sketch-toggle-agents', shortcutContext)}</kbd>
+              </button>
+              <button type="button" onClick={() => { setMenu(false); openSketchAgentsSession() }}>
+                {locale === 'en' ? 'Start or Resume Session' : '开始或恢复会话'}
+                <kbd>{shortcutLabels('sketch-start-agent-session', shortcutContext)}</kbd>
+              </button>
+            </>}
             <button
               onClick={() => {
                 void switchDocument(blankForLocale(interfacePreference.getSnapshot().locale))
@@ -2888,9 +3067,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         />
       )}
       {!showHome && libraryWorkspace.bar}
-      <main className={`editor-workspace ${hideLeftChrome ? 'hide-layers' : ''} ${figmaChromeHidden || !selectionShowsInspector ? 'hide-inspector' : ''} ${uiMinimized ? 'ui-minimized' : ''}`}
+      <main className={`editor-workspace ${hideLeftChrome ? 'hide-layers' : ''} ${hideRightChrome ? 'hide-inspector' : ''} ${uiMinimized ? 'ui-minimized' : ''}`}
         data-variables-active={variablesExpanded ? '' : undefined}>
         {sketchComponentsVisible && <SketchComponentsView commandRef={assetCommand} editor={editor} document={editor.authoredDocument} category={sketchCategory} onCategory={setSketchCategory}
+          viewMode={sketchAssetsViewMode} onViewMode={setSketchAssetsViewMode}
           searchField={sketchComponentSearch} onInsert={id => {
             if (switchSketchWorkspace(false)) editor.insertComponent(id)
           }} />}
@@ -2942,7 +3122,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </div>}
           {source&&<SourceDocumentStatus source={source}/>}
           {importReport?.documentId === s.doc.id && <ImportNotice warnings={importReport.warnings} onClose={() => setImportReport(null)} />}
-          <HomeCanvasGate home={showHome}><Canvas sketchPrototype={uiMode === 'sketch' && activeProperties === 'prototype'} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
+          <HomeCanvasGate home={showHome}><Canvas sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
             suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
             editTextRef={editText} onToggleUi={uiMode === 'figma' ? toggleFigmaChrome : toggleUi} onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
