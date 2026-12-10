@@ -368,6 +368,40 @@ test('malformed or duplicate GPU cold-start arguments reject before exposing a b
   ]) assert.throws(() => load(argv), /--core-gpu-cold-start-fallback-ms/, argv.join(' '))
 })
 
+test('the CPU-picture-first flag is a bare launch argument, outside the execution policy', () => {
+  assert.equal(Object.hasOwn(load().api, 'gpuColdStartReference'), false)
+  assert.equal(Object.hasOwn(load(['--core-cpu-only']).api, 'gpuColdStartReference'), false)
+  const argv = ['--core-gpu-cold-start-reference']
+  const { api } = load(argv)
+  assert.equal(api.gpuColdStartReference, true)
+  argv.length = 0
+  assert.equal(api.gpuColdStartReference, true)
+  assert.deepEqual(Object.keys(api).filter(key => key === 'gpuColdStartReference'), ['gpuColdStartReference'])
+  assert.equal(Object.hasOwn(api.renderPolicy, 'gpuColdStartReference'), false)
+})
+
+test('a valued or duplicate CPU-picture-first argument rejects before exposing a bridge', () => {
+  for (const argv of [
+    ['--core-gpu-cold-start-reference='], ['--core-gpu-cold-start-reference=on'], ['--core-gpu-cold-start-reference=off'],
+    ['--core-gpu-cold-start-reference=1'], ['--core-gpu-cold-start-reference', '--core-gpu-cold-start-reference'],
+  ]) assert.throws(() => load(argv), /--core-gpu-cold-start-reference/, argv.join(' '))
+})
+
+test('the Windows cold-start program flag is a bare launch argument outside renderPolicy', () => {
+  assert.equal(Object.hasOwn(load().api, 'gpuColdStartPrograms'), false)
+  assert.equal(Object.hasOwn(load(['--core-cpu-only']).api, 'gpuColdStartPrograms'), false)
+  const argv = ['--core-gpu-cold-start-programs']
+  const { api } = load(argv)
+  assert.equal(api.gpuColdStartPrograms, true)
+  argv.length = 0
+  assert.equal(api.gpuColdStartPrograms, true)
+  assert.equal(Object.hasOwn(api.renderPolicy, 'gpuColdStartPrograms'), false)
+  for (const bad of [
+    ['--core-gpu-cold-start-programs='], ['--core-gpu-cold-start-programs=on'], ['--core-gpu-cold-start-programs=1'],
+    ['--core-gpu-cold-start-programs', '--core-gpu-cold-start-programs'],
+  ]) assert.throws(() => load(bad), /--core-gpu-cold-start-programs/, bad.join(' '))
+})
+
 test('GPU working budget is an optional immutable launch argument, separate from CPU policy', () => {
   assert.deepEqual(Object.keys(load().api.renderPolicy), ['cpuOnly', 'hdrDisplay'])
   assert.equal(Object.hasOwn(load().api.renderPolicy, 'gpuWorkingBudgetMiB'), false)

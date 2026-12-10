@@ -10,6 +10,7 @@ import { documentCapacity, pinDocumentCapacity } from '../document-capacity'
 import { initializeKernelModule } from './module'
 import { createTileCostDiagnostics } from './tile-cost-diagnostics'
 import { setDeviceDiagnosticRequestContext, beginDeviceRecovery, deviceDiagnosticFields, deviceLifecyclePhase, type DeviceDiagnosticFields } from './gpu/device-lifecycle-diagnostics'
+import { enableColdStartPrograms, programBuildsSettled } from './gpu/program-builds'
 import { GridMeasurements } from './grid-measurements'
 import { RenderFailureAttempts, renderFailureFields, withRenderFailureStage } from './render-failure-telemetry'
 import { boundedPatchWire, supportsAcknowledgedPropertyPatch } from './authored-patch-transition'
@@ -1851,12 +1852,18 @@ self.onmessage = (e) => {
       poseSession.controller.abort()
     }
     pendingPose = undefined
-    // This barrier runs after the current encoder owner and its queued work
-    // have drained, including an outstanding asynchronous GPU program build.
-    void queue.run(async () => self.postMessage({ quiesced: true }), -1).catch(() => {})
+    // Last in the serialized queue: wait until every asynchronous GPU pipeline
+    // build has settled before closing the worker, so dropping the GPUDevice
+    // never blocks Chromium's GPU compositor thread.
+    void queue.run(async () => {
+      await programBuildsSettled()
+      try { self.postMessage({ quiesced: true }) } catch {}
+      self.close()
+    }, -1).catch(() => {})
     return
   }
   if (workerQuiesced) return
+  if (request.coldStartPrograms === true) enableColdStartPrograms()
   if (request.documentMemoryBytes !== undefined) {
     try { pinDocumentCapacity(request.documentMemoryBytes, 'trusted-worker-bootstrap') }
     catch (error) { self.postMessage({ id: request.id, error: String(error) }); return }

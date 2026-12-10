@@ -19,7 +19,7 @@ import type { BackendPreference } from './gpu/types'
 import type { TextureAttribution } from './gpu/resource-ledger'
 import { hostRenderPolicy, effectiveBackend, allowsResidentSdr } from './render-policy'
 import { hdrCompositingSetting as hostHdrCompositingSetting } from './host-display-policy'
-import { PREVIEW_SILENCE_MS, RetiredWorkerQuiesce, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, gpuColdStartReferenceEnabled as launchGpuColdStartReferenceEnabled, previewSilenceMs } from './gpu-cold-start'
+import { PREVIEW_SILENCE_MS, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, gpuColdStartPrograms as launchGpuColdStartPrograms, gpuColdStartReference as launchGpuColdStartReference, previewSilenceMs } from './gpu-cold-start'
 import {residentFrameMessage} from './gpu/resident-frame'
 import { recordRenderProfile } from './render-profile'
 import { connectNativePreparation } from './native-preparation'
@@ -29,6 +29,7 @@ import { interactionDocumentSource, poseOrigin } from './interaction-document-so
 import { isZoomSourceHaloAdmission } from './zoom-source-preview'
 import { sourceRenderSnapshot, type SourceRenderSnapshot } from './source-render-snapshot'
 import { createDesktopHostFontSource, resolveHostFontPayload } from './host-font-resolver'
+import { retireWorker } from './retired-worker'
 import { compiledKernelModule } from './module'
 
 function figmaExportPngProfile(
@@ -171,7 +172,12 @@ export function canWarmDesktopCanvas(): boolean {
 // Pinned once per page load from the immutable bridge. It only bounds how long
 // a preview waits for its first GPU programs; it never selects a renderer.
 const gpuColdStartFallbackMs = launchGpuColdStartFallbackMs(desktopHost)
-const gpuColdStartReference = launchGpuColdStartReferenceEnabled(desktopHost)
+// Pinned once per page load from the immutable bridge. It only lets an
+// application surface show its exact CPU picture while its first GPU programs
+// compile; the GPU takes over when its first frame is ready. It never selects
+// the renderer of a request.
+export const gpuColdStartReference = launchGpuColdStartReference(desktopHost)
+export const gpuColdStartPrograms = launchGpuColdStartPrograms(desktopHost)
 
 /** Page-wide GPU holder limit. Every KernelClient owns one render worker, and
  * that worker holds at most one GPU device (plus its pool budget) for its
@@ -579,7 +585,7 @@ export class KernelClient {
   private presentationAttached = false
   attachPresentation(canvas: OffscreenCanvas, atomic=false) {
     this.presentationAttached = true
-    this.worker!.postMessage({ command: 'display-attach', canvas, atomic, executionPolicy: renderExecutionPolicy, documentMemoryBytes: documentCapacity().memoryBytes }, [canvas])
+    this.worker!.postMessage({ command: 'display-attach', canvas, atomic, executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), documentMemoryBytes: documentCapacity().memoryBytes }, [canvas])
   }
   acceptPresentation(token:number|undefined,accepted=true){if(Number.isSafeInteger(token)&&token!>0)this.worker?.postMessage({command:'display-accept',token,accepted})}
   presentationDiagnosticsEnabled() { return this.terminalDiagnostics.detail }
@@ -624,7 +630,10 @@ export class KernelClient {
     tile.bitmap=undefined;return result.gpuTile
   }
   private worker?: Worker
-  private retiredWorkers = new RetiredWorkerQuiesce()
+  /** Set once this worker announced GPU program construction. From then on the
+   * client never ends it abruptly on a cold-start host, only asks it to quiesce
+   * and end itself once its builds settle (see reset). */
+  private workerBuildsPrograms = false
   private preparationWorker?: Worker
   private closeNativePreparation?: () => void
   private serializeNative?: (value: unknown) => Promise<string>
@@ -679,6 +688,7 @@ export class KernelClient {
     if (this.worker || this.disposed) return
     const worker = new Worker(new URL('./render-worker.ts', import.meta.url), { type: 'module' })
     this.worker = worker
+    this.workerBuildsPrograms = false
     const precompiledWasm = compiledKernelModule()
     if (precompiledWasm) worker.postMessage({ command: 'wasm-module', wasmModule: precompiledWasm })
     if (this.terminalDiagnostics.enabled) worker.postMessage({command:'terminal-diagnostics',session:this.diagnosticSession,detail:this.terminalDiagnostics.detail})
@@ -781,6 +791,9 @@ export class KernelClient {
         }
         return
       }
+      // Announced before every device creation, for any request: the worker may
+      // hold GPU programs from here on, whatever becomes of that request.
+      if (e.data.gpuBuild !== undefined) this.workerBuildsPrograms = true
       const p = this.pending.get(e.data.id)
       if (!p) {
         this.terminalDiagnostics.record('stale-drop',{requestId:e.data.id,reasonCode:1})
@@ -894,14 +907,18 @@ export class KernelClient {
     }
     const retiringWorker = this.worker
     this.worker = undefined
-    const quiesceColdBuild = gpuColdStartReference && !this.disposed && resetCode === 1 &&
-      [...this.pending.values()].some(pending => pending.gpuBuild !== undefined)
-    if (retiringWorker && quiesceColdBuild) {
-      // The retired worker can still hold its device until its deadline.
+    const shouldQuiesce = this.workerBuildsPrograms &&
+      (gpuColdStartFallbackMs !== undefined || gpuColdStartPrograms || gpuColdStartReference)
+    // A worker that started constructing GPU programs may still be doing so,
+    // and a device dropped with builds in flight stalls every later frame on
+    // Windows: ask it to finish and end itself, this client closing or not,
+    // while retaining its GPU permit until it settles. Any other worker is
+    // terminated immediately.
+    if (retiringWorker && shouldQuiesce) {
       const release = this.detachGpuPermit(error)
-      void this.retiredWorkers.retire(retiringWorker).then(release)
+      void retireWorker(retiringWorker, release)
     } else {
-      if (retiringWorker) void this.retiredWorkers.retire(retiringWorker, true)
+      retiringWorker?.terminate()
       this.releaseGpuPermit(error)
     }
     this.preparationWorker?.terminate()
@@ -1386,7 +1403,7 @@ export class KernelClient {
         if (this.navigationJournal.recording && options?.view) this.navigationJournal.record(1, {
           requestId: id, channel: (payload as {channel?:string}).channel === 'interaction' ? 1 : 0,
           x: options.view?.x, y: options.view?.y, zoom: options.view?.zoom, width: options.width, height: options.height })
-        this.worker!.postMessage({ id, ...payload, executionPolicy: renderExecutionPolicy, documentMemoryBytes: documentCapacity().memoryBytes },transfer)
+        this.worker!.postMessage({ id, ...payload, executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), documentMemoryBytes: documentCapacity().memoryBytes },transfer)
       } catch (error) {
         rejectSubmission?.()
         this.reset(error instanceof Error ? error : new Error(String(error)))
@@ -1413,7 +1430,6 @@ export class KernelClient {
     this.gridMeasurements.flush();this.gridMeasurements.close()
     activeClients.delete(this)
     this.reset(new Error('渲染器已关闭'))
-    this.retiredWorkers.disposeAll()
     this.terminalDiagnostics.flush(); this.terminalDiagnostics.close()
   }
 }

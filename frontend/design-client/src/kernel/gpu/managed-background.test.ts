@@ -88,8 +88,12 @@ test('original image/scalar transforms retain the candidate sourceA sample and i
 test('driver appends only under the same entry gate and changes only paint registry entry selection', () => {
   expect(driverSource).toContain("const paintEntryPoint = managedBackgroundEntryPoint(this.managed, this.displayMath, import.meta.env.VITE_DESIGN_MANAGED_MODE12_ENTRY)")
   expect(driverSource).toContain("vectorShader + (paintEntryPoint === 'managedBackgroundFragment' ? managedBackgroundWgsl : '')")
-  expect(driverSource.match(/entryPoint: paintEntryPoint/g)).toHaveLength(1)
-  expect(driverSource).toContain("fragment: { module, entryPoint: paintEntryPoint, ...(this.managed ? { constants: { COMPOSITOR_MODE: 12 } } : {}), targets: [{ format: this.layerFormat }] }")
+  expect(driverSource.match(/compositorStage\(module, paintEntryPoint/g)).toHaveLength(1)
+  // The specialized clones stay scoped to coldStartPrograms and opt-out via flag.
+  expect(driverSource).toContain('if (!this.coldStartPrograms) return undefined')
+  expect(driverSource).toContain("if (import.meta.env.VITE_DESIGN_SHADER_SPECIALIZATION === '0') return undefined")
+  expect(driverSource).toContain("this.compositorEntries?.entry(entryPoint, constants)")
+  expect(driverSource).toContain("fragment: { ...this.compositorStage(module, paintEntryPoint, this.managed ? { COMPOSITOR_MODE: 12 } : undefined), targets: [{ format: this.layerFormat }] }")
   expect(driverSource).toContain('if (this.managed) this.modePipelines.set(12, this.paintPipeline)')
-  expect(driverSource).toContain("fragment:{module,entryPoint:'fragment',constants:{COMPOSITOR_MODE:mode},targets:[{format:'r32float'}]}")
+  expect(driverSource).toContain("fragment:{...this.compositorStage(module, mode===5?'maskExtrema':'fragment', mode===5?(this.compositorEntries?undefined:{}):{COMPOSITOR_MODE:mode}),targets:[{format:'r32float'}]}")
 })

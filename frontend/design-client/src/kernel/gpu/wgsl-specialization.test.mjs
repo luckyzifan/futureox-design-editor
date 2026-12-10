@@ -1,0 +1,253 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { readFileSync } from 'node:fs'
+import { compositorSpecialization, specializeWgslEntry, translatorSamplingSource } from './wgsl-specialization.ts'
+import { baseCompositorModes, constantCompositorModes, SKETCH_LAYER_GAUSSIAN_MODE } from './compositor-modes.ts'
+
+const shaderRoot = new URL('../../../../../design-studio/crates/design-kernel/shaders/', import.meta.url)
+const read = name => readFileSync(new URL(name, shaderRoot), 'utf8')
+const normal = { kind: 'argument', fn: 'over', variable: 'mode', value: 0 }
+const mode = value => ({ kind: 'override', name: 'MODE', value })
+// Body of one function of the module, by brace matching.
+const body = (code, name) => {
+  const at = code.indexOf(`fn ${name}(`)
+  assert.ok(at >= 0, `missing function ${name}`)
+  let depth = 0
+  for (let i = code.indexOf('{', at); i < code.length; i++) {
+    if (code[i] === '{') depth++
+    else if (code[i] === '}' && --depth === 0) return code.slice(code.indexOf('{', at) + 1, i)
+  }
+  assert.fail(`unterminated function ${name}`)
+}
+const names = code => [...code.matchAll(/(?:^|\n)(?:@[\w()=, \t]+\s*)*fn\s+(\w+)/g)].map(match => match[1])
+const compact = text => text.replace(/\s+/g, '')
+
+// `u` only returns a read, `effect` does not. `MODE` reaches `shade` through
+// its first local only.
+const module = `
+override MODE:i32=-1;
+fn u(i:u32)->vec4<f32>{return params.values[i];}
+fn effect(p:vec2<f32>)->f32{count=count+1.;return p.x;}
+var<private> count:f32;
+fn smp(p:vec2<f32>)->vec4<f32>{return u(1);}
+fn over(b:vec4<f32>,s:vec4<f32>,mode:i32)->vec4<f32>{if(mode==19){return min(b,s);}if(s.a<=0.){return b;}return s+b;}
+fn blend(a:vec4<f32>,b:vec4<f32>,mode:i32)->vec4<f32>{return over(a,b,0);}
+fn shade(p:vec2<f32>)->vec4<f32>{
+ let mode=select(i32(u(4).x),MODE,MODE>=0);let a=smp(p);
+ if(mode==3){return over(a,a,19);}
+ if(mode==12&&u(10).x>0.5){return over(a,vec4<f32>(1.),0);}
+ if(u(12).x>0.5&&mode==7){return vec4<f32>(5.);}
+ if(effect(p)>0.5&&mode==12){return vec4<f32>(6.);}
+ if(mode!=12){return vec4<f32>(7.);}
+ if(mode==12||u(11).x>0.5){return blend(a,vec4<f32>(2.));}
+ return a;}
+fn composed(point:vec2<f32>)->vec4<f32>{return shade(point+u(0).xy);}
+@fragment fn fragment(@builtin(position) p:vec4<f32>)->@location(0) vec4<f32>{return composed(p.xy);}
+@fragment fn plain()->@location(0) vec4<f32>{return u(0);}
+`
+
+test('an override binding prunes the guards it decides and keeps everything else verbatim', () => {
+  const result = specializeWgslEntry(module, 'fragment', [mode(12), normal])
+  assert.equal(result.entryPoint, 'fragment_MODE12_mode0')
+  // The module itself is untouched; the clones follow it.
+  assert.ok(result.code.startsWith(module))
+  const shade = body(result.code, 'shade_MODE12_mode0')
+  assert.match(shade, /^\s*let mode=12;let a=smp\(p\);/)
+  // Other modes are unreachable, with or without other pure terms.
+  assert.doesNotMatch(shade, /mode==3\b|mode==7|return vec4<f32>\(5\.\)/)
+  // The bound mode leaves a conjunction that still tests something else.
+  assert.match(shade, /if\(mode==12&&u\(10\)\.x>0\.5\)\{return over_MODE12_mode0\(a,vec4<f32>\(1\.\)\);\}/)
+  // A disjunction is certain when one disjunct is only the bound comparison.
+  assert.match(shade, /\{return blend_MODE12_mode0\(a,vec4<f32>\(2\.\)\);\}/)
+  // Calls that are not mere reads are never decided, nor a comparison the
+  // rules do not know; both still precede the branch that always returns.
+  assert.match(shade, /if\(effect\(p\)>0\.5&&mode==12\)\{return vec4<f32>\(6\.\);\}\n if\(mode!=12\)\{return vec4<f32>\(7\.\);\}\n \{return blend_MODE12_mode0/)
+  assert.doesNotMatch(shade, /return a;/)
+  // The argument binding applies to the literal normal calls of the path.
+  assert.equal(compact(body(result.code, 'over_MODE12_mode0')), 'letmode=0;if(s.a<=0.){returnb;}returns+b;')
+  assert.equal(compact(body(result.code, 'blend_MODE12_mode0')), 'returnover_MODE12_mode0(a,b);')
+  assert.equal(compact(body(result.code, 'composed_MODE12_mode0')), 'returnshade_MODE12_mode0(point+u(0).xy);')
+  assert.deepEqual(names(result.code).slice(-5), ['over_MODE12_mode0', 'blend_MODE12_mode0', 'shade_MODE12_mode0', 'composed_MODE12_mode0', 'fragment_MODE12_mode0'])
+  assert.doesNotMatch(result.code.slice(module.length), /\bMODE\b/)
+})
+
+test('an impossible guard keeps its else branch and an else chain is followed', () => {
+  const source = `
+override MODE:i32=-1;
+fn u(i:u32)->vec4<f32>{return params.values[i];}
+fn pick()->vec4<f32>{
+ if(u(1).x>0.5){return vec4<f32>(1.);}
+ return vec4<f32>(0.);}
+fn shade()->vec4<f32>{let mode=select(i32(u(4).x),MODE,MODE>=0);
+ if(mode==5){return vec4<f32>(5.);}else if(mode==6){return vec4<f32>(6.);}else{return pick();}
+ return vec4<f32>(9.);}
+@fragment fn fragment()->@location(0) vec4<f32>{return shade();}
+`
+  const shade = (value) => compact(body(specializeWgslEntry(source, 'fragment', [mode(value)]).code, `shade_MODE${value}`))
+  assert.equal(shade(6), 'letmode=6;{returnvec4<f32>(6.);}')
+  assert.equal(shade(5), 'letmode=5;{returnvec4<f32>(5.);}')
+  assert.equal(shade(7), 'letmode=7;{returnpick();}')
+})
+
+test('loops and switches are kept whole and a bound guard inside one is left alone', () => {
+  const source = `
+override MODE:i32=-1;
+fn u(i:u32)->vec4<f32>{return params.values[i];}
+fn shade(p:vec2<f32>)->vec4<f32>{let mode=select(i32(u(4).x),MODE,MODE>=0);var out=vec4<f32>(0.);
+ for(var i:u32=0u;i<4u;i=i+1u){if(mode==12){out=out+u(i);}}
+ switch mode{case 12:{out=out*2.;}default:{out=vec4<f32>(0.);}}
+ while(u(2).x>0.5){out=out+vec4<f32>(1.);}
+ return out;}
+@fragment fn fragment()->@location(0) vec4<f32>{return shade(u(0).xy);}
+`
+  const shade = body(specializeWgslEntry(source, 'fragment', [mode(12)]).code, 'shade_MODE12')
+  assert.match(shade, /for\(var i:u32=0u;i<4u;i=i\+1u\)\{if\(mode==12\)\{out=out\+u\(i\);\}\}/)
+  assert.match(shade, /switch mode\{case 12:\{out=out\*2.;\}default:\{out=vec4<f32>\(0\.\);\}\}/)
+  assert.match(shade, /while\(u\(2\)\.x>0\.5\)\{out=out\+vec4<f32>\(1\.\);\}/)
+})
+
+test('an argument binding drops only the literal it names, wherever it sits', () => {
+  const source = `
+fn first(a:i32,b:i32,c:i32)->i32{return a+b+c;}
+fn second(a:i32,b:i32)->i32{return a*b;}
+fn calls()->i32{var out=first(1,0,2)+first(1,0,first(1,0,2))+first(1,2,0)+first(0,2,3)+first(1,2,3)+second(0,5);return out;}
+@fragment fn fragment()->@location(0) vec4<f32>{return vec4<f32>(f32(calls()));}
+`
+  // Parameter `b` is the literal 0 only in the first and the nested call.
+  const middle = specializeWgslEntry(source, 'fragment', [{ kind: 'argument', fn: 'first', variable: 'b', value: 0 }])
+  assert.match(body(middle.code, 'calls_b0'), /first_b0\(1,2\)\+first_b0\(1,first_b0\(1,2\)\)\+first\(1,2,0\)\+first\(0,2,3\)\+first\(1,2,3\)\+second\(0,5\)/)
+  assert.equal(compact(body(middle.code, 'first_b0')), 'letb=0;returna+b+c;')
+  assert.match(middle.code, /\nfn first_b0\(a:i32,c:i32\)->i32\{/)
+  // A leading or trailing literal takes its neighbouring comma with it.
+  const trailing = specializeWgslEntry(source, 'fragment', [{ kind: 'argument', fn: 'first', variable: 'c', value: 0 }])
+  assert.match(body(trailing.code, 'calls_c0'), /first\(1,0,2\)\+first\(1,0,first\(1,0,2\)\)\+first_c0\(1,2\)\+first\(0,2,3\)\+first\(1,2,3\)\+second\(0,5\)/)
+  assert.equal(compact(body(trailing.code, 'first_c0')), 'letc=0;returna+b+c;')
+  const leading = specializeWgslEntry(source, 'fragment', [{ kind: 'argument', fn: 'first', variable: 'a', value: 0 }])
+  assert.match(body(leading.code, 'calls_a0'), /first\(1,0,2\)\+first\(1,0,first\(1,0,2\)\)\+first\(1,2,0\)\+first_a0\(2,3\)\+first\(1,2,3\)\+second\(0,5\)/)
+})
+
+test('a function that nothing binds keeps the generic entry', () => {
+  const source = `
+fn over(b:vec4<f32>,s:vec4<f32>,mode:i32)->vec4<f32>{return b+s;}
+fn shade(mode:i32)->vec4<f32>{return over(vec4<f32>(1.),vec4<f32>(2.),mode);}
+@fragment fn fragment()->@location(0) vec4<f32>{return shade(0);}
+`
+  assert.equal(specializeWgslEntry(source, 'fragment', [{ kind: 'argument', fn: 'over', variable: 'mode', value: 3 }]), undefined)
+  assert.equal(specializeWgslEntry(source, 'fragment', [{ kind: 'argument', fn: 'shade', variable: 'mode', value: 5 }]), undefined)
+  // A call inside the bound function itself would recurse; it stays generic.
+  const recursion = `
+fn walk(n:i32,mode:i32)->i32{if(n<1){return 0;}return walk(n-1,0)+mode;}
+@fragment fn fragment()->@location(0) vec4<f32>{return vec4<f32>(f32(walk(3,0)));}
+`
+  const result = specializeWgslEntry(recursion, 'fragment', [{ kind: 'argument', fn: 'walk', variable: 'mode', value: 0 }])
+  assert.equal(compact(body(result.code, 'walk_mode0')), 'letmode=0;if(n<1){return0;}returnwalk(n-1,0)+mode;')
+})
+
+test('the compositor driver resolves each request and keeps shared clones once', () => {
+  const source = module.replace('override MODE:i32=-1;', 'override MODE:i32=-1;\noverride COMPOSITOR_MODE:i32=-1;').replace('MODE,MODE>=0', 'COMPOSITOR_MODE,COMPOSITOR_MODE>=0')
+  const specialization = compositorSpecialization(source, [
+    { entryPoint: 'fragment', constants: { COMPOSITOR_MODE: 12 } },
+    { entryPoint: 'fragment', constants: { COMPOSITOR_MODE: 17 } },
+    { entryPoint: 'plain' },
+    { entryPoint: 'fragment', constants: { COMPOSITOR_MODE: 3 } },
+  ])
+  assert.equal(specialization.entries, 3)
+  assert.deepEqual(specialization.entry('fragment', { COMPOSITOR_MODE: 12 }), { entryPoint: 'fragment_COMPOSITOR_MODE12_mode0' })
+  assert.deepEqual(specialization.entry('fragment', { COMPOSITOR_MODE: 17 }), { entryPoint: 'fragment_COMPOSITOR_MODE17_mode0' })
+  assert.deepEqual(specialization.entry('fragment', { COMPOSITOR_MODE: 3 }), { entryPoint: 'fragment_COMPOSITOR_MODE3_mode0' })
+  assert.deepEqual(specialization.entry('plain'), { entryPoint: 'plain' })
+  // A request that was never made keeps the generic entry and its constants.
+  assert.deepEqual(specialization.entry('fragment', { COMPOSITOR_MODE: 5 }), { entryPoint: 'fragment', constants: { COMPOSITOR_MODE: 5 } })
+  assert.deepEqual(specialization.entry('other'), { entryPoint: 'other' })
+  const added = names(specialization.code).slice(names(source).length)
+  assert.equal(new Set(added).size, added.length)
+  // `over` is bound the same way for every mode, so each mode has its own copy.
+  assert.equal(added.filter(name => name.startsWith('over_')).length, 3)
+  assert.equal(compositorSpecialization(source, [{ entryPoint: 'plain' }]).code, source)
+})
+
+test('a shape the rules do not recognise fails closed', () => {
+  const source = body => `
+override MODE:i32=-1;
+fn u(i:u32)->vec4<f32>{return params.values[i];}
+fn shade(p:vec2<f32>)->vec4<f32>${body}
+@fragment fn fragment(@builtin(position) p:vec4<f32>)->@location(0) vec4<f32>{return shade(p.xy);}
+`
+  const cases = [
+    // The override reaches the function outside its one declaration.
+    source('{let mode=select(i32(u(4).x),MODE,MODE>=0);if(u(1).x>0.5&&MODE>=0){return vec4<f32>(1.);}return vec4<f32>(0.);}'),
+    // A mutable local could change after the binding.
+    source('{var mode=select(i32(u(4).x),MODE,MODE>=0);return vec4<f32>(f32(mode));}'),
+    // Two locals from one override.
+    source('{let mode=select(i32(u(4).x),MODE,MODE>=0);let other=MODE;return vec4<f32>(f32(mode+other));}'),
+    // The bound local is declared twice.
+    source('{let mode=select(i32(u(4).x),MODE,MODE>=0);let mode=1;return vec4<f32>(f32(mode));}'),
+  ]
+  for (const text of cases) assert.throws(() => specializeWgslEntry(text, 'fragment', [mode(12)]), /WGSL specialization/)
+  assert.throws(() => specializeWgslEntry(module, 'shade', [mode(12)]), /is not a stage function/)
+  assert.throws(() => specializeWgslEntry(module, 'fragment', []), /WGSL specialization/)
+  assert.throws(() => specializeWgslEntry(module, 'fragment', [{ kind: 'argument', fn: 'over', variable: 'blend', value: 0 }]), /is missing/)
+  assert.throws(() => specializeWgslEntry(module, 'fragment', [{ kind: 'argument', fn: 'absent', variable: 'mode', value: 0 }]), /is missing/)
+  assert.throws(() => specializeWgslEntry(module, 'fragment', [mode(12), mode(13)]), /accepts one override/)
+  assert.throws(() => specializeWgslEntry(module, 'fragment', [mode(1.5)]), /accepts one override/)
+  // A clone name that is already taken would shadow a function.
+  const taken = module.replace('fn smp(', 'fn over_mode0(p:vec2<f32>)->vec4<f32>{return vec4<f32>(0.);}\nfn smp(')
+  assert.throws(() => specializeWgslEntry(taken, 'fragment', [normal]), /is taken/)
+  // Block comments and a function that does not start a line would break the index.
+  assert.throws(() => specializeWgslEntry(module.replace('override MODE', '/* note */ override MODE'), 'fragment', [mode(12)]), /line comments only/)
+  assert.throws(() => specializeWgslEntry(module.replace('fn smp(p:vec2<f32>)->vec4<f32>{return u(1);}', 'fn smp(p:vec2<f32>)->vec4<f32>{return u(1);} fn later()->vec4<f32>{return u(2);}'), 'fragment', [mode(12)]), /one top-level function per line/)
+})
+
+test('the real vector module specializes every constant compositor mode and exact entry', () => {
+  // Non-managed assembly of the kernel shaders, as the driver builds it.
+  const code = 'const BYTE_SURFACE:bool=true;\n' + read('byte-sampling.wgsl') +
+    '\nfn rationalBlur(point:vec2<f32>,axis:vec2<f32>)->vec4<f32>{return vec4<f32>(0);}' +
+    '\nfn bsCorner4(a:vec4<f32>,b:vec4<f32>,c:vec4<f32>,d:vec4<f32>)->vec4<f32>{return a;}\n' + read('vector.wgsl') + `
+@fragment fn exactNormal()->@location(0) vec4<f32>{let a=smp(sourceA,u(0).xy,u(1));let dst=smp(sourceB,u(0).xy,u(2));return over(dst,a,0);}
+@fragment fn exactResolveStep()->@location(0) vec4<f32>{return at(sourceA,u(0).xy,u(1));}
+`
+  const requests = [
+    ...constantCompositorModes.map(mode => ({ entryPoint: 'fragment', constants: { COMPOSITOR_MODE: mode } })),
+    { entryPoint: 'exactNormal' }, { entryPoint: 'exactResolveStep' },
+  ]
+  const specialization = compositorSpecialization(code, requests)
+  assert.equal(specialization.entries, requests.length - 1)
+  for (const request of requests.slice(0, -1)) {
+    const entry = specialization.entry(request.entryPoint, request.constants)
+    assert.equal(entry.constants, undefined)
+    assert.match(entry.entryPoint, /^(fragment_COMPOSITOR_MODE\d+|exactNormal)_mode0$/)
+  }
+  // An entry that never binds the argument keeps its generic program.
+  assert.deepEqual(specialization.entry('exactResolveStep'), { entryPoint: 'exactResolveStep' })
+  const shade = body(specialization.code, 'shade_COMPOSITOR_MODE12_mode0')
+  assert.match(shade, /^let mode=12;/)
+  assert.match(shade, /u\(12\)\.rgb\*u\(12\)\.a/)
+  assert.doesNotMatch(shade, /sketchLayerGaussian\(|curveMask\(|proceduralNoise\(/)
+  assert.equal(body(specialization.code, 'over_mode0').includes('sketchGradientOver'), false)
+  const added = specialization.code.slice(code.length)
+  assert.equal(new Set(names(added)).size, names(added).length)
+  assert.doesNotMatch(added, /\bCOMPOSITOR_MODE\b/)
+})
+
+test('constantCompositorModes lists every mode the scene can bind to the compositor entry', () => {
+  const source = readFileSync(new URL('./compositor-modes.ts', import.meta.url), 'utf8')
+  const literal = new Set([...source.matchAll(/modes\.add\((\d+)\)/g)].map(match => Number(match[1])))
+  for (const mode of [...baseCompositorModes, SKETCH_LAYER_GAUSSIAN_MODE, 17, 20]) literal.add(mode)
+  assert.deepEqual([...constantCompositorModes], [...literal].sort((a, b) => a - b))
+  // Resampling (74, 75) has its own entry and is never a compositor constant.
+  assert.equal(constantCompositorModes.includes(74), false)
+  assert.equal(constantCompositorModes.includes(75), false)
+})
+
+test('shared sampling.wgsl stays unrolled for Metal/Vulkan while translatorSamplingSource compacts loops for Windows DXC', () => {
+  const sampling = read('sampling.wgsl')
+  assert.match(body(sampling, 'bsBilinear4'), /bsBilinearWithWeights\(vec4<f32>\(a\.x,b\.x,c\.x,d\.x\)/)
+  assert.doesNotMatch(body(sampling, 'bsBilinear4'), /for\(var channel:u32=0u/)
+
+  const driver = readFileSync(new URL('./webgpu.ts', import.meta.url), 'utf8')
+  assert.match(driver, /let shadow=bsCorner4\(exactShadowValue\(p\),exactShadowValue\(p\+vec2<f32>\(1,0\)\)/)
+
+  const compacted = translatorSamplingSource(sampling + '\n' + driver)
+  assert.match(body(compacted, 'bsBilinear4'), /for\(var channel:u32=0u;channel<4u;channel=channel\+1u\)\{result\[channel\]=bsBilinearWithWeights\(vec4<f32>\(a\[channel\],b\[channel\],c\[channel\],d\[channel\]\),k\.x,k\.y,x,y,w0,w1,w2,w3,hasWeights,wordLimit,termCount\);\}/)
+  assert.match(compacted, /for\(var corner:u32=0u;corner<4u;corner=corner\+1u\)\{corners\[corner\]=exactShadowValue/)
+})

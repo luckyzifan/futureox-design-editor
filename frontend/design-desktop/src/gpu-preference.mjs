@@ -22,9 +22,15 @@ export function gpuPreferenceSwitches(preference) {
   return [SWITCHES[preference]]
 }
 
-const WINDOWS_SHADER_CACHE_FEATURE = 'AggressiveShaderCacheLimits'
+export const GPU_SHADER_CACHE_FEATURES = Object.freeze(['AggressiveShaderCacheLimits'])
+export const GPU_SHADER_CACHE_LIMITS = Object.freeze(['auto', 'on', 'off'])
+const WINDOWS_SHADER_CACHE_FEATURE = GPU_SHADER_CACHE_FEATURES[0]
 
-/** Apply the opt-in Chromium program cache setting only to a Windows GPU launch. */
+/** Apply the opt-in Chromium program cache setting only to a Windows GPU launch.
+ * Default (`auto` / unset / `off`) leaves Chromium's default shader cache limits
+ * untouched on every platform; explicit `CORE_GPU_SHADER_CACHE_LIMITS=on` on a
+ * Windows GPU launch enables `AggressiveShaderCacheLimits` while preserving
+ * existing `enable-features` entries and respecting `disable-features`. */
 export function applyWindowsShaderCacheFeatures(commandLine, value, { platform, cpuOnly }) {
   if (platform !== 'win32' || cpuOnly || value === undefined || value === 'auto' || value === 'off') return
   if (value !== 'on') throw new TypeError('CORE_GPU_SHADER_CACHE_LIMITS must be auto, on or off')
@@ -59,27 +65,54 @@ export function selectGpuColdStartFallbackMs(value, { platform } = {}) {
   return platform === 'win32' ? WINDOWS_GPU_COLD_START_FALLBACK_MS : undefined
 }
 
-function parseWindowsOptInSwitch(name, value, { platform = process.platform, cpuOnly = false } = {}) {
-  if (platform !== 'win32' || cpuOnly) return false
-  if (value === undefined || value === 'auto' || value === 'off') return false
-  if (value !== 'on') throw new TypeError(`${name} must be auto, on or off`)
-  return true
+// While the first GPU programs compile on Windows, an application canvas can
+// show its exact CPU picture at once and let the GPU take over when its first
+// frame is ready. The launch budget then only decides how long the GPU keeps
+// trying; it changes when a picture appears, never which renderer draws a request.
+export const GPU_COLD_START_REFERENCE = Object.freeze(['auto', 'on', 'off'])
+
+export function parseGpuColdStartReference(value) {
+  if (value === undefined || value === 'auto') return 'auto'
+  if (typeof value !== 'string' || !GPU_COLD_START_REFERENCE.includes(value))
+    throw new TypeError('CORE_GPU_COLD_START_REFERENCE must be auto, on or off')
+  return value
 }
 
-/** Host-owned opt-in switch (`CORE_GPU_COLD_START_REFERENCE=on`) allowing
+/** Host-owned Windows launch policy (`CORE_GPU_COLD_START_REFERENCE`) allowing
  * Windows GPU launches to present an exact CPU reference first frame while
- * cold Dawn/DX12 pipelines finish compiling in the background. Strictly
- * disabled on non-win32 platforms and cpuOnly launches. */
-export function selectGpuColdStartReference(value, options = {}) {
-  return parseWindowsOptInSwitch('CORE_GPU_COLD_START_REFERENCE', value, options)
+ * cold Dawn/DX12 pipelines finish compiling in the background, then hand over
+ * seamlessly to GPU. Enabled by default (`auto`) on Windows GPU launches;
+ * strictly disabled on non-win32 platforms and cpuOnly launches, and disabled
+ * on Windows with `off`. */
+export function selectGpuColdStartReference(value, { platform = process.platform, cpuOnly = false } = {}) {
+  if (platform !== 'win32' || cpuOnly) return false
+  const setting = parseGpuColdStartReference(value)
+  return setting === 'on' || setting === 'auto'
 }
 
-/** Host-owned opt-in switch (`CORE_GPU_COLD_START_PROGRAMS=on`) allowing
- * Windows GPU launches to defer optional secondary pipelines (`shadow-over`,
- * `analytic-solid`) until after the first presented frame. Strictly disabled
- * on non-win32 platforms and cpuOnly launches. */
-export function selectGpuColdStartPrograms(value, options = {}) {
-  return parseWindowsOptInSwitch('CORE_GPU_COLD_START_PROGRAMS', value, options)
+// Windows translates WGSL through HLSL/DXC, which inlines every callee before
+// folding pipeline constants and takes 6-154 s per cold compositor/shadow/solid
+// program. Keep entry-point cloning, loop-compacted sampling, and post-first-frame
+// shadow/analytic-solid deferral scoped strictly to Windows GPU launches so
+// Metal/Vulkan hosts keep their unrolled shaders and eager first-frame batching.
+export const GPU_COLD_START_PROGRAMS = Object.freeze(['auto', 'on', 'off'])
+
+export function parseGpuColdStartPrograms(value) {
+  if (value === undefined || value === 'auto') return 'auto'
+  if (typeof value !== 'string' || !GPU_COLD_START_PROGRAMS.includes(value))
+    throw new TypeError('CORE_GPU_COLD_START_PROGRAMS must be auto, on or off')
+  return value
+}
+
+/** Host-owned Windows launch policy (`CORE_GPU_COLD_START_PROGRAMS`) enabling
+ * WGSL compositor entry specialization, loop-compacted sampling, and
+ * post-first-frame `shadow-over` / `analytic-solid` upgrades. Enabled by default
+ * (`auto`) on Windows GPU launches; strictly disabled on non-win32 platforms and
+ * cpuOnly launches, and disabled on Windows with `off`. */
+export function selectGpuColdStartPrograms(value, { platform = process.platform, cpuOnly = false } = {}) {
+  if (platform !== 'win32' || cpuOnly) return false
+  const setting = parseGpuColdStartPrograms(value)
+  return setting === 'on' || setting === 'auto'
 }
 
 // The native design-render bridge owns no CPU handoff while it waits, so its
