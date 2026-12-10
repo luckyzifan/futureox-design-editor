@@ -28,6 +28,8 @@ export function DesignChangesPanel({
   changes,
   onSelectNode,
   onRevertItem,
+  onRevertTurn,
+  turnCount = 0,
   onUndo,
   onClear,
   onClose,
@@ -35,6 +37,8 @@ export function DesignChangesPanel({
   changes: DesignChangeItem[]
   onSelectNode: (nodeId: string) => void
   onRevertItem?: (item: DesignChangeItem) => void
+  onRevertTurn?: () => void
+  turnCount?: number
   onUndo: () => void
   onClear: () => void
   onClose: () => void
@@ -61,6 +65,12 @@ export function DesignChangesPanel({
           <button type="button" className="nomi-mini-btn" onClick={onUndo} title="撤销上一步画布修改">
             <RotateCcw size={11} /> 撤销上步
           </button>
+          {onRevertTurn && turnCount > 0 && (
+            <button type="button" className="nomi-mini-btn" data-revert-turn onClick={onRevertTurn}
+              title="用一个原子事务还原本轮 AI 对话触碰的全部图层">
+              <RotateCcw size={11} /> 撤销本轮 ({turnCount})
+            </button>
+          )}
           {changes.length > 0 && (
             <button type="button" className="nomi-mini-btn" onClick={onClear} title="清空变更列表">
               <Trash2 size={11} />

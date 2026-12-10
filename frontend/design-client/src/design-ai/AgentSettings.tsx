@@ -13,6 +13,7 @@ import {
   BookOpen,
   Brain,
   Cpu,
+  Image as ImageIcon,
   Plug,
   Shield,
   Sparkles,
@@ -40,6 +41,7 @@ import {
   type ExternalMcpServerView,
   type SkillView,
 } from './SettingsSections'
+import { DesignImageAssistant } from './DesignImageAssistant'
 import './design-agent.css'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
 
@@ -49,6 +51,7 @@ export type AgentSettingsSectionId =
   | 'usage'
   | 'mcp'
   | 'skills'
+  | 'image'
   | 'memory'
   | 'knowledge'
 
@@ -341,6 +344,7 @@ export function AgentSettings({
       items: [
         { id: 'mcp', label: 'MCP 服务器', icon: Plug, badge: mcpServers.length ? `${mcpServers.filter(s => s.connected).length}/${mcpServers.length}` : undefined },
         { id: 'skills', label: '设计技能', icon: Sparkles, badge: skills.length ? String(skills.filter(s => s.enabled).length) : undefined },
+        { id: 'image', label: '图像生成', icon: ImageIcon },
       ],
     },
     {
@@ -602,6 +606,16 @@ export function AgentSettings({
 
         {section === 'skills' && (
           <SkillsSection skills={skills} onRefresh={() => refresh(false)} onNotify={notify} />
+        )}
+
+        {section === 'image' && (
+          <div className="settings-card">
+            <h3>{tr('图像生成（火山方舟 Seedream）')}</h3>
+            {editor
+              ? <DesignImageAssistant editor={editor} bridge={desktop?.designAi} />
+              : <p className="settings-help">{tr('请在桌面版设计中打开此设置，以便把图像服务连接到当前画布。')}</p>}
+            <p className="settings-help">{tr('密钥只保存在桌面宿主设置中，不写入文档；生成结果以可编辑图层写入画布，可用 ⌘Z 撤销。')}</p>
+          </div>
         )}
 
         {section === 'memory' && (

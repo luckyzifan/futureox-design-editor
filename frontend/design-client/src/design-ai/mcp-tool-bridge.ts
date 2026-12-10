@@ -31,6 +31,14 @@ import {
   type DesignChangeItem,
   type LayerSnapshot,
 } from './design-changes'
+import {
+  captureDesignAiOwner,
+  designAiAnchor,
+  importDesignAiLayers,
+  pngImageDimensions,
+  selectedDesignAiImage,
+} from './import-layers'
+import type { DesignAiModel } from './types'
 
 export interface TaskPlanStep {
   id: string
@@ -271,6 +279,45 @@ export class DesignMcpBridge {
 
   diffSnapshot(before: Map<string, LayerSnapshot>, toolName?: string): DesignChangeItem[] {
     return diffCanvasSnapshots(before, captureCanvasSnapshot(this.editor), toolName)
+  }
+
+  /** Contract-aligned Seedream calls: fills every host-required field, normalises
+   * the size enum, reads the selected source image for decomposition, and imports
+   * the reply atomically. The model sees a layer summary plus frameId, never Base64. */
+  private async runImageAiTool(mode: 'generate' | 'decompose', args: Record<string, unknown>): Promise<ToolExecutionResult> {
+    const channel = this.desktop?.designAi
+    const imageError = (code: string, message: string): ToolExecutionResult => ({
+      ok: false,
+      output: JSON.stringify({ ok: false, code, error: message }),
+      error: message,
+    })
+    if (!channel) return imageError('DESIGN_AI_UNAVAILABLE', '请使用桌面版连接图片服务。')
+    const prompt = typeof args.prompt === 'string' ? args.prompt : ''
+    const rawModel = args.model ?? 'pro'
+    if (rawModel !== 'pro' && rawModel !== 'flash') return imageError('DESIGN_AI_INVALID', 'model 必须是 pro 或 flash。')
+    if (mode === 'generate' && !prompt.trim()) return imageError('DESIGN_AI_INVALID', '请填写设计描述。')
+    if (prompt.length > 6000) return imageError('DESIGN_AI_INVALID', '设计描述最多 6000 字符。')
+    const size = args.size ?? '2K'
+    if (size !== '1K' && size !== '1.5K' && size !== '2K') return imageError('DESIGN_AI_INVALID', 'size 必须是 1K、1.5K 或 2K。')
+    const image = mode === 'decompose' ? selectedDesignAiImage(this.editor) : undefined
+    if (mode === 'decompose' && !image)
+      return imageError('DESIGN_AI_INVALID', '请先选中一个只含单张嵌入式 PNG / JPEG 图片填充的图层。')
+    try {
+      const owner = captureDesignAiOwner(this.editor)
+      const anchor = designAiAnchor(this.editor)
+      const reply = await channel.run({
+        requestId: crypto.randomUUID(), mode, prompt, model: rawModel as DesignAiModel,
+        size: size as '1K' | '1.5K' | '2K', ...(image ? { image } : {}),
+      })
+      if (reply.status === 'cancelled') return imageError('DESIGN_AI_CANCELLED', '图片任务已取消。')
+      if (reply.status !== 'ok') return imageError(reply.code, reply.message)
+      const imported = await importDesignAiLayers(this.editor, reply.result, anchor, owner, pngImageDimensions)
+      const layers = reply.result.layers.map(layer => ({ name: layer.name, zIndex: layer.zIndex, width: layer.width, height: layer.height }))
+      const data = { frameId: imported.frameId, count: imported.count, width: reply.result.width, height: reply.result.height, layers }
+      return { ok: true, data, mutated: true, affectedNodeIds: [imported.frameId], output: JSON.stringify({ ok: true, ...data }) }
+    } catch (error) {
+      return imageError('DESIGN_AI_IMPORT', error instanceof Error ? error.message : '图片结果未能写入画布。')
+    }
   }
 
   async refreshExternalAndSkills(): Promise<{ externalServers: ExternalMcpSnapshot[]; skills: SkillSummary[] }> {
@@ -553,12 +600,13 @@ export class DesignMcpBridge {
       tools.push(
         {
           name: 'design_image_generate',
-          description: 'Generate an AI visual asset using the configured Seedream image generator and place it on the canvas.',
+          description: 'Generate an AI visual asset using the configured Seedream image generator and place it on the canvas as editable image layers inside a new frame. Returns the created frameId and layer summary.',
           inputSchema: {
             type: 'object',
             properties: {
               prompt: { type: 'string', description: 'Detailed visual prompt describing the image to generate.' },
-              size: { type: 'string', description: 'Optional size e.g. 2K or 1024x1024.' },
+              size: { type: 'string', enum: ['1K', '1.5K', '2K'], description: 'Output resolution preset. Must be exactly 1K, 1.5K or 2K (default 2K). Never pass pixel dimensions like 1024x1024.' },
+              model: { type: 'string', enum: ['pro', 'flash'], description: 'Seedream model tier. Defaults to pro.' },
             },
             required: ['prompt'],
             additionalProperties: false,
@@ -571,11 +619,12 @@ export class DesignMcpBridge {
         },
         {
           name: 'design_image_decompose',
-          description: 'Decompose a raster image or current selection into editable foreground/background layers using AI.',
+          description: 'Decompose the selected raster image layer (single embedded PNG/JPEG fill) into editable foreground/background layers using AI, placing the result on the canvas as a new frame. Select one image layer first.',
           inputSchema: {
             type: 'object',
             properties: {
               prompt: { type: 'string', description: 'Optional layer separation guidance.' },
+              model: { type: 'string', enum: ['pro', 'flash'], description: 'Seedream model tier. Defaults to pro.' },
             },
             additionalProperties: false,
           },
@@ -950,17 +999,7 @@ export class DesignMcpBridge {
 
       // 2. Seedream AI Image Tools
       if (spec.source === 'image-ai' && this.desktop?.designAi) {
-        const mode = name === 'design_image_decompose' ? 'decompose' : 'generate'
-        const res = await this.desktop.designAi.run({
-          mode,
-          prompt: String(args.prompt || ''),
-          ...(typeof args.size === 'string' ? { size: args.size } : {}),
-        } as Parameters<NonNullable<DesktopBridge['designAi']>['run']>[0])
-        if (res.status !== 'ok') {
-          const msg = res.status === 'error' ? res.message : '生图取消'
-          return { ok: false, output: JSON.stringify({ ok: false, error: msg }), error: msg }
-        }
-        return { ok: true, data: res, mutated: true, output: JSON.stringify(res).slice(0, 8000) }
+        return this.runImageAiTool(name === 'design_image_decompose' ? 'decompose' : 'generate', args)
       }
 
       // 3. External MCP Server Tool Call (tainted!)

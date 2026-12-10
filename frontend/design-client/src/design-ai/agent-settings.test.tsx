@@ -5,6 +5,8 @@ import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { AgentSettings } from './AgentSettings'
+import { Editor } from '../engine'
+import { blank } from '../model'
 
 const secret = 'synthetic-ui-secret'
 const ccSecret = 'synthetic-cc-secret'
@@ -170,4 +172,45 @@ test('saved connection controls use the hover, disabled, and danger button rules
   expect(css).toContain('.agent-connection-action:disabled')
   expect(css).toContain('.agent-connection-action.danger:not(:disabled):hover')
   expect(css).toContain('cursor: not-allowed')
+})
+
+test('the image settings section mounts the image AI assistant and keeps the key in the host only', async () => {
+  const editor = new Editor(blank('qa-image'))
+  const before = JSON.stringify(editor.state.doc)
+  const configureCalls: unknown[] = []
+  let configured = false
+  ;(window as unknown as { coreDesktop: Record<string, unknown> }).coreDesktop = {
+    version: 1,
+    renderPolicy: { cpuOnly: true },
+    designAgent: (window as unknown as { coreDesktop: { designAgent: unknown } }).coreDesktop.designAgent,
+    designAi: {
+      async status() { return { status: 'ok' as const, configured, busy: false } },
+      async configure(body: unknown) {
+        configureCalls.push(body)
+        configured = true
+        return { status: 'ok' as const, configured: true, busy: false }
+      },
+      async run() { return { status: 'cancelled' as const } },
+      async cancel() { return { status: 'ok' as const } },
+    },
+  }
+  try {
+    await act(async () => root.render(<AgentSettings editor={editor} initialSection="image" />))
+    expect(document.querySelector('.design-ai-image-panel')).toBeTruthy()
+    const input = document.querySelector<HTMLInputElement>('.design-ai-key-row input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'synthetic-image-key')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    const connect = [...document.querySelectorAll('button')].find(button => button.textContent === '连接')!
+    await act(async () => { connect.click() })
+    expect(configureCalls).toEqual([{ apiKey: 'synthetic-image-key' }])
+    expect(document.body.textContent).toContain('图片服务已连接')
+    expect(input.value).toBe('')
+    expect(document.body.textContent).not.toContain('synthetic-image-key')
+    expect(JSON.stringify(editor.state.doc)).toBe(before)
+  } finally {
+    editor.dispose()
+  }
 })

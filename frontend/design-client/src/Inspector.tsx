@@ -38,6 +38,7 @@ import { rememberPaintChannel } from './eyedropper-target'
 import type { PaintColorTarget } from './property-preview'
 import { FigmaLinkedStyleBadge, FigmaSharedStylePicker } from './FigmaSharedStylePicker'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
+import { ImageAiQuickActions } from './design-ai/image-ai-actions'
 import { StrokeProfilePanel, syncSingleSideStrokeWeight } from './StrokeProfilePanel'
 import { TextInput } from './TextEditor'
 import { TextStylePanel } from './TextStylePanel'
@@ -527,6 +528,7 @@ function PaintEditor({
           <button className="wide-button" title={GIF_FIRST_FRAME_RULE} onClick={() => file.current?.click()}>
             <ImagePlus size={14} />{tr("选择图片")}</button>
           <ImageModeControls p={p} onChange={onChange} editor={editor} />
+          {editor && <ImageAiQuickActions editor={editor} />}
           <select
             aria-label={tr("图片适应方式")}
             value={p.fit === 'contain' || p.fit === 'stretch' ? p.fit : 'cover'}

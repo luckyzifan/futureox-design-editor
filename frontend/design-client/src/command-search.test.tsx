@@ -11,6 +11,7 @@ import { closeCommandSearch, commandSearchSnapshot, requestCommandSearch } from 
 import { canvasMenuItems, sketchCommandLabel } from './canvas-menu-model'
 import { dispatchEditorShortcut } from './editor-shortcuts'
 import { Editor } from './engine'
+import { AGENT_TARGET_EVENT } from './design-ai/target-event'
 import { interfacePreference } from './interface-preference'
 import { blank, node } from './model'
 import { registerPendingEdit } from './pending-edits'
@@ -425,4 +426,59 @@ test('native Prototype menu commands use their Sketch labels and admission reaso
   expect(row('set-prototype-start', 'en').label).toBe('Use Frame as Start Point')
   expect(row('convert-to-hotspot', 'en').label).toBe('Convert to Hotspot Layer')
   expect(row('remove-prototype-links', 'en').label).toBe('Remove Links')
+})
+
+test('AI selection actions are discoverable from ⌘K and image actions stay fail-closed', async () => {
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  const frame = node('frame', 0, 0, 320, 200)
+  const title = node('text', 12, 12, 160, 24)
+  title.name = '标题'
+  title.text = 'Hello'
+  frame.children = [title.id]
+  const editor = editorWith([frame, title])
+  editor.select([frame.id, title.id])
+
+  const entries = commandSearchEntries(editor, figma, 'zh-CN')
+  const ids = entries.map(entry => entry.id)
+  for (const id of ['ai-open-assistant', 'ai-rename-layers', 'ai-rewrite-text', 'ai-shorten-text',
+    'ai-translate-text', 'ai-make-prototype', 'ai-image-make-image', 'ai-image-remove-background', 'ai-image-boost-resolution'])
+    expect(ids).toContain(id)
+
+  // Figma 126 Actions parity: 'AI', 'rewrite this' and 'remove background' all hit rows.
+  expect(filterCommandSearch(entries, 'AI').map(entry => entry.id)).toContain('ai-rename-layers')
+  expect(filterCommandSearch(entries, 'rewrite this').map(entry => entry.id)).toContain('ai-rewrite-text')
+  expect(filterCommandSearch(entries, 'remove background').map(entry => entry.id)).toContain('ai-image-remove-background')
+  expect(filterCommandSearch(entries, 'make image').map(entry => entry.id)).toContain('ai-image-make-image')
+
+  // Make/Edit image only needs the desktop bridge; it opens the generator panel.
+  const makeImageEntry = entries.find(entry => entry.id === 'ai-image-make-image')!
+  expect(makeImageEntry.reason || '').toContain('桌面版')
+
+  // Image actions fail closed until a single embedded image fill is selected.
+  const imageEntry = entries.find(entry => entry.id === 'ai-image-remove-background')!
+  expect(imageEntry.disabled).toBe(true)
+  expect(imageEntry.reason).toContain('图片填充')
+
+  editor.select([frame.id])
+  const frameEntries = commandSearchEntries(editor, figma, 'zh-CN')
+  expect(frameEntries.find(entry => entry.id === 'ai-rewrite-text')?.disabled).toBe(true)
+  expect(frameEntries.find(entry => entry.id === 'ai-rename-layers')?.disabled).toBe(false)
+  expect(frameEntries.find(entry => entry.id === 'ai-make-prototype')?.disabled).toBe(false)
+
+  // Dispatching a selection action hands a scoped prompt to the assistant gateway.
+  editor.select([frame.id, title.id])
+  vi.stubGlobal('CustomEvent', dom.window.CustomEvent)
+  const received: Array<Record<string, unknown>> = []
+  const listener = (event: Event) => received.push((event as CustomEvent).detail)
+  window.addEventListener(AGENT_TARGET_EVENT, listener)
+  try {
+    await runCommandSearch(editor, commandSearchEntries(editor, figma, 'zh-CN').find(entry => entry.id === 'ai-rename-layers')!, figma)
+  } finally {
+    window.removeEventListener(AGENT_TARGET_EVENT, listener)
+  }
+  expect(received).toHaveLength(1)
+  expect(received[0].pageId).toBe(editor.state.page)
+  expect(received[0].send).toBe(true)
+  expect(String(received[0].prompt)).toContain('重命名')
+  expect(String(received[0].prompt)).toContain('标题')
 })
