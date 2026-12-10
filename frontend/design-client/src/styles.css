@@ -2866,6 +2866,7 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .creation-tool-hint { border-radius: 999px; box-shadow: 0 8px 20px #1c191710; }
 .selection-chrome-frame { fill: #fffcf9; stroke: #e4ddd3; stroke-width: 1px; }
 .selection-size-pill { fill: #4597f7; stroke: none; }
+.selection-size-pill-component { fill: #9747ff; stroke: none; }
 .measurement-distance-pill { fill: #e05634; stroke: none; }
 .selection-rotate-glyph { opacity: 0; }
 .selection-rotate:hover .selection-rotate-glyph { opacity: 1; }

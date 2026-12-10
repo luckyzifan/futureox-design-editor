@@ -1,14 +1,14 @@
 import type { CanvasCamera } from '../../canvas-camera'
 import type { Point } from '../../model'
-import { SELECTION_BLUE } from '../../selection-blue'
+import { COMPONENT_PURPLE, SELECTION_BLUE } from '../../selection-blue'
 import { DISTANCE_PILL_BASELINE_LEAD, DISTANCE_PILL_EXTRA_HEIGHT, DISTANCE_PILL_PAD_X, DISTANCE_PILL_RADIUS, SPACING_RED } from '../../canvas-measurements'
 import { CANVAS_CHROME_FONT } from '../../page-frame-chrome'
 
 export type CanvasLabel = {
   anchor: Point; offset: Point; text: string; size: number; color: string
   basis?: [number, number, number, number]; centered?: boolean; halo?: boolean; owners?: string[]
-  /** Paper chip behind a selection name. The size chip is the mode accent. Distance chips are the spacing red. */
-  frame?: 'pill' | 'accent' | 'measure'
+  /** Size chips use the layout accent or component purple. Distance chips use spacing red. */
+  frame?: 'pill' | 'accent' | 'component' | 'measure'
   /** Accent chip fill. Sketch uses its selection color; Figma stays selection blue. */
   accent?: string
   /** DOM/GPU identity only. The resident wire copy does not require this field. */
@@ -25,7 +25,7 @@ function measureLabel(label:CanvasLabel,density:number,measure:OffscreenCanvasRe
   measure.font=font
   const metrics=measure.measureText(label.text)
   const measureFrame=label.frame==='measure'
-  const framed=label.frame==='pill'||label.frame==='accent'||measureFrame
+  const framed=label.frame==='pill'||label.frame==='accent'||label.frame==='component'||measureFrame
   const padX=label.chip?6:measureFrame?DISTANCE_PILL_PAD_X:framed?8:label.halo?3:2
   const padY=label.chip?3:padX
   const left=padX+metrics.actualBoundingBoxLeft
@@ -53,7 +53,7 @@ function rasterLabel(label:CanvasLabel,density:number,metrics:ReturnType<typeof 
   const canvas=new OffscreenCanvas(width,height),context=canvas.getContext('2d')!
   context.setTransform(density,0,0,density,0,0);context.font=font
   if(label.chip)fillChip(context,width/density,height/density,label.chip)
-  else if(label.frame==='pill'||label.frame==='accent'||label.frame==='measure'){
+  else if(label.frame==='pill'||label.frame==='accent'||label.frame==='component'||label.frame==='measure'){
     const cssW=width/density,cssH=height/density,radius=Math.min(label.frame==='measure'?DISTANCE_PILL_RADIUS:7,cssW/2,cssH/2),inset=.5
     context.beginPath()
     context.moveTo(inset+radius,inset)
@@ -62,7 +62,7 @@ function rasterLabel(label:CanvasLabel,density:number,metrics:ReturnType<typeof 
     context.arcTo(inset,cssH-inset,inset,inset,radius)
     context.arcTo(inset,inset,cssW-inset,inset,radius)
     context.closePath()
-    context.fillStyle=label.frame==='accent'?(label.accent||SELECTION_BLUE):label.frame==='measure'?SPACING_RED:'#fffcf9';context.fill()
+    context.fillStyle=label.frame==='component'?COMPONENT_PURPLE:label.frame==='accent'?(label.accent||SELECTION_BLUE):label.frame==='measure'?SPACING_RED:'#fffcf9';context.fill()
     if(label.frame==='pill'){context.strokeStyle='#e4ddd3';context.lineWidth=1;context.stroke()}
   }
   context.fillStyle=label.color
