@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, open, rename, unlink } from 'node:fs/promises'
+import { mkdir, open, unlink } from 'node:fs/promises'
 import path from 'node:path'
+import { renameWithRetry } from './atomic-replace.mjs'
 import { record } from './security.mjs'
 
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i
@@ -82,7 +83,7 @@ async function writeJson(filename, value) {
   try {
     try { await handle.writeFile(JSON.stringify(value)); await handle.sync() }
     finally { await handle.close() }
-    await rename(temporary, filename)
+    await renameWithRetry(temporary, filename)
   } finally { await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error }) }
 }
 

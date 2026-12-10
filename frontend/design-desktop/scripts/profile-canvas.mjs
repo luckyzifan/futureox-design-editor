@@ -92,7 +92,7 @@ try{
  phase='import';const importStart=performance.now();await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixture)
  await expect(page.getByLabel('文档名称',{exact:true})).toHaveValue(document.name,{timeout:120000})
  await expect(page.locator('.document-transition')).toHaveCount(0,{timeout:120000})
- await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:120000})
+ await expect(page.locator('.save-status')).toHaveText(/已保存到本机|已自动保存到工作副本/,{timeout:120000})
  await page.waitForFunction(()=>{
   const s=document.querySelector('.kernel-presentation')
   return s?.getAttribute('data-displayed-document')===s?.getAttribute('data-requested-document')
