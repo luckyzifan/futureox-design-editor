@@ -26,6 +26,17 @@ import { sketchComponentAction, sketchComponentActionLabel } from './sketch-vari
 import { canChangeSketchContainer } from './sketch-sections'
 import { isVectorEditableNode } from './vector-editing-depth'
 import { sketchActionCommandLabel } from './tool-registry'
+import { sketchSelectivePasteCommandIds, sketchSelectivePasteSpecs } from './sketch-selective-paste'
+import { canSizeToFill } from './sketch-sizing-commands'
+import { canSetSketchThumbnail, isSelectionSketchThumbnail } from './sketch-thumbnail'
+import {
+  canReduceImageSize,
+  canRemoveImageBackground,
+  canReplaceImageLayer,
+  canReplaceImageWithFill,
+  canTrimImageTransparency,
+  isImageLayer,
+} from './sketch-image-commands'
 
 export type CanvasMenuItem = { command: EditorCommand; label: string; group: string; disabled?: boolean; shortcut?: string; danger?: boolean; checked?: boolean }
 export type ContextMenuOrigin = 'canvas' | 'empty-canvas' | 'layers' | 'inspector'
@@ -228,21 +239,23 @@ const contextOrder: EditorCommand[] = [
 ]
 const sketchContextOrder: EditorCommand[] = [
   'cut', 'copy', 'paste', 'paste-in-place', 'duplicate', 'delete',
-  'copy-as-svg', 'copy-as-png', 'paste-over-selection', 'duplicate-behind', 'graphic-selection',
+  'copy-as-svg', 'copy-as-png', 'paste-over-selection', 'paste-to-replace', 'paste-as-rich-text', 'duplicate-behind', 'duplicate-without-interactions', 'graphic-selection',
   'bring-to-front', 'send-to-back', 'sketch-move-up', 'sketch-move-to-top', 'sketch-ignore-stack',
   'sketch-replace-layer-style','sketch-replace-with-component','sketch-copy-css',
   'select-all', 'select-children', 'select-parent', 'select-matching',
   'move-to-page', 'sketch-move-to-frame', 'bring-forward', 'send-backward', 'copy-properties', 'paste-properties',
-  'paste-properties-no-corners',
+  'paste-properties-with-corners',
+  ...sketchSelectivePasteCommandIds,
   'swap-fills-and-strokes',
   'select-all-force', 'select-all-top-level', 'select-inverse',
-  'group', 'frame-selection', 'section-selection', 'sketch-container-section', 'ungroup', 'rename', 'create-component', 'detach-instance', 'sketch-detach-all-contents', 'auto-layout', 'remove-auto-layout',
+  'group', 'frame-selection', 'section-selection', 'sketch-container-section', 'sketch-set-thumbnail', 'ungroup', 'rename', 'create-component', 'detach-instance', 'sketch-detach-all-contents', 'auto-layout', 'remove-auto-layout',
   'edit-selection', 'set-tool-cut', 'select-containing-symbol',
   'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection',
   ...alignmentCommandIds,
   'make-grid', 'close-path', 'join-paths', 'reverse-order', 'rotate-copies',
   'flip-horizontal', 'flip-vertical', 'rotate-180', 'rotate-90-left', 'rotate-90-right',
-  'fit-frame-content', 'fit-pixel-bounds', 'round-to-pixel', 'mask-selection', 'ignore-underlying-mask', 'flatten', 'flatten-to-bitmap', 'convert-vector', 'outline-stroke',
+  'fit-frame-content', 'size-to-fill', 'fit-pixel-bounds', 'round-to-pixel', 'mask-selection', 'ignore-underlying-mask', 'flatten', 'flatten-to-bitmap', 'convert-vector', 'outline-stroke',
+  'sketch-image-replace', 'sketch-image-remove-bg-people', 'sketch-image-remove-bg-object', 'sketch-image-trim-transparency', 'sketch-image-reduce-size', 'sketch-image-replace-with-fill',
   'export-selected',
 ]
 const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = {
@@ -252,12 +265,21 @@ const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = 
   'send-to-back': ['移到最后', 'Move to Back'],
   'bring-forward': ['向前移动', 'Move Forward'],
   'send-backward': ['向后移动', 'Move Backward'],
-  'copy-properties': ['拷贝样式', 'Copy Style'],
+  'copy-properties': ['拷贝属性', 'Copy Properties'],
+  'copy-as-svg': ['拷贝 SVG 代码', 'Copy SVG Code'],
+  'sketch-copy-css': ['拷贝 CSS 代码', 'Copy CSS Code'],
   'paste-properties': ['粘贴样式', 'Paste Style'],
+  'paste-properties-with-corners': ['粘贴样式及圆角', 'Paste Style with Corners'],
+  'paste-to-replace': ['粘贴并替换', 'Paste and Replace'],
+  'paste-as-rich-text': ['粘贴为富文本', 'Paste as Rich Text'],
   'group': ['编组', 'Group'],
   'frame-selection': ['编组画框', 'Group as Frame'],
   'fit-frame-content': ['调整尺寸以适应内容', 'Size to Fit'],
+  'size-to-fill': ['调整为填充', 'Size to Fill'],
+  'sketch-set-thumbnail': ['设为文档缩略图', 'Set as Thumbnail'],
   'sketch-move-to-frame': ['移到画框', 'Move to Frame'],
+  'sketch-move-up': ['移至父级', 'Move to Parent'],
+  'sketch-move-to-top': ['移至画布', 'Move to Canvas'],
   'section-selection': ['编组为分区', 'Group as Section'],
   'sketch-container-section': ['转换为分区', 'Change to Section'],
   'ungroup': ['取消编组', 'Ungroup'],
@@ -266,6 +288,8 @@ const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = 
   'create-component': ['创建组件', 'Create Component'],
   'flatten': ['合并', 'Flatten'],
   'duplicate-behind': ['在后面复制', 'Duplicate Behind'],
+  'duplicate-without-interactions': ['复制但不含交互', 'Duplicate Without Interactions'],
+  'toggle-pixel-snapping': ['将图层对齐到像素边缘', 'Fit Layers to Pixel Bounds'],
   'set-prototype-start': ['将画框设为起点', 'Use Frame as Start Point'],
   'convert-to-hotspot': ['转换为热区', 'Convert to Hotspot Layer'],
   'remove-prototype-links': ['移除链接', 'Remove Links'],
@@ -372,23 +396,46 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     } else available.delete('detach-instance')
     add('sketch-replace-layer-style', '替换图层样式…', 'Replace Layer Style…', canReplaceSketchSelection(editor, 'paint'), 'style')
     add('sketch-replace-with-component', '替换为组件…', 'Replace with Component…', canReplaceSketchSelection(editor, 'component'), 'component')
-    add('sketch-copy-css', '拷贝 CSS 代码', 'Copy CSS Attributes', !!selection.length, 'copy-as')
+    add('sketch-copy-css', '拷贝 CSS 代码', 'Copy CSS Code', !!selection.length, 'copy-as')
     add('select-all', '选择全部', 'Select All', !!node, 'selection')
     add('select-children', '选择子级', 'Select Children', selection.some(id => !!editor.state.doc.nodes[id]?.children.length), 'selection')
     add('select-parent', '选择父级', 'Select Parent', nested, 'selection')
     add('graphic-selection', '图形', 'Graphic', commands.canGroup, 'structure')
     add('duplicate-behind', '在后面复制', 'Duplicate Behind', mutable, 'clipboard')
-    add('sketch-move-up', '到父级', 'To Parent', mutable && nested, 'order')
-    add('sketch-move-to-top', '到画布', 'To Canvas', mutable && nested, 'order')
+    add('duplicate-without-interactions', '复制但不含交互', 'Duplicate Without Interactions', mutable, 'clipboard')
+    add('paste-as-rich-text', '粘贴为富文本', 'Paste as Rich Text', !disabled, 'clipboard')
+    add('sketch-move-up', '移至父级', 'Move to Parent', mutable && nested, 'order')
+    add('sketch-move-to-top', '移至画布', 'Move to Canvas', mutable && nested, 'order')
     const isStackItem = selection.every(id =>
       ['horizontal','vertical'].includes(editor.state.doc.nodes[parents.get(id)!]?.layout?.mode ?? ''))
     if (isStackItem) add('sketch-ignore-stack', '忽略层叠', 'Ignore Stack', mutable, 'layout')
     const pasteStyle = available.get('paste-properties')
-    if (pasteStyle) available.set('paste-properties-no-corners', {
-      ...pasteStyle, command: 'paste-properties-no-corners',
-      label: locale === 'en' ? 'Paste Style Without Corners' : '粘贴样式（保留圆角）',
-      shortcut: shortcutLabel('paste-properties-no-corners', { ...context, uiMode }),
+    if (pasteStyle) available.set('paste-properties-with-corners', {
+      ...pasteStyle, command: 'paste-properties-with-corners',
+      label: locale === 'en' ? 'Paste Style with Corners' : '粘贴样式及圆角',
+      shortcut: shortcutLabel('paste-properties-with-corners', { ...context, uiMode }),
     })
+    for (const cmd of sketchSelectivePasteCommandIds) {
+      const spec = sketchSelectivePasteSpecs[cmd]
+      add(cmd, spec.zh, spec.en, mutable, 'copy-as')
+    }
+    add('size-to-fill', '调整为填充', 'Size to Fill', mutable && canSizeToFill(editor.state.doc, editor.topSelection(), parents), 'geometry')
+    if (canSetSketchThumbnail(editor)) {
+      available.set('sketch-set-thumbnail', {
+        command: 'sketch-set-thumbnail', group: 'structure',
+        label: locale === 'en' ? 'Set as Thumbnail' : '设为文档缩略图',
+        checked: isSelectionSketchThumbnail(editor),
+        disabled: !mutable,
+      })
+    }
+    if (selection.length && selection.every(id => isImageLayer(editor.state.doc.nodes[id]))) {
+      add('sketch-image-replace', '替换…', 'Replace…', canReplaceImageLayer(editor), 'image')
+      add('sketch-image-remove-bg-people', '从人物移除背景', 'Remove Background from People', canRemoveImageBackground(editor), 'image')
+      add('sketch-image-remove-bg-object', '从对象移除背景', 'Remove Background from Object', canRemoveImageBackground(editor), 'image')
+      add('sketch-image-trim-transparency', '裁剪透明区域', 'Trim Transparency', canTrimImageTransparency(editor), 'image')
+      add('sketch-image-reduce-size', '减小图像大小…', 'Reduce Image Size…', canReduceImageSize(editor), 'image')
+      add('sketch-image-replace-with-fill', '将图像替换为填充', 'Replace Image with Fill', canReplaceImageWithFill(editor), 'image')
+    }
     available.set('swap-fills-and-strokes', {
       command: 'swap-fills-and-strokes', group: 'style',
       label: locale === 'en' ? 'Swap Fills and Borders' : '交换填充和描边',

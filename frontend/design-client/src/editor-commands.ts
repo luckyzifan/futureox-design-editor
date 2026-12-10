@@ -3,7 +3,52 @@ import { autoLinkLabel } from './sketch-auto-link'
 import { ownedPropertyPreviewTarget } from './property-preview'
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason, type ActionSourceCode } from './canvas-action-diagnostics'
-import {PROPERTY_PREFIX,copyProperties,readProperties,pasteProperties,type PropertyKind} from './property-clipboard'
+import {
+  PROPERTY_PREFIX,
+  copyProperties,
+  readProperties,
+  readSelectiveSourceFromGraph,
+  pasteProperties,
+  pasteSelectiveProperties,
+  pasteImageAsFill,
+  type PropertyClipboardPacket,
+  type PropertyKind,
+} from './property-clipboard'
+import {
+  isSketchSelectivePasteCommand,
+  sketchSelectivePasteCommandIds,
+  sketchSelectivePasteSpecs,
+  type SketchSelectivePasteCommand,
+} from './sketch-selective-paste'
+import {
+  isSketchImageCommand,
+  replaceImageWithFill,
+  requestReduceSizeDialog,
+  requestRemoveBackgroundSheet,
+  requestReplaceImagePicker,
+  sketchImageCommandIds,
+  trimImageTransparency,
+  type SketchImageCommand,
+} from './sketch-image-commands'
+import {
+  editSketchSharedStyle,
+  isSketchSharedStyleCommand,
+  sketchSharedStyleCommandIds,
+  type SketchSharedStyleCommand,
+} from './sketch-text-style'
+import {
+  editSketchCorners,
+  isSketchCornerCommand,
+  sketchCornerCommandIds,
+  type SketchCornerCommand,
+} from './sketch-corner-commands'
+import {
+  isSketchSizingCommand,
+  sizeSelectionToFill,
+  sketchSizingCommandIds,
+  type SketchSizingCommand,
+} from './sketch-sizing-commands'
+import { toggleSketchThumbnail } from './sketch-thumbnail'
 import { requestBatchRename } from './batch-rename-session'
 import {activateTool} from './tool-activation'
 import { copySelectionAsset } from './clipboard-export'
@@ -162,8 +207,19 @@ async function outlineFigmaStrokedContainers(editor: Editor, containerIds: reado
 export type SetToolCommand = `set-tool-${string}`
 type SketchPixelCommand = 'fit-pixel-bounds' | 'round-to-pixel'
 type FigmaDesktopMenuCommand = 'go-to-main-component' | 'suggest-auto-layout' | 'copy-link' | 'reset-instance' | 'push-instance-changes' | 'combine-variants' | 'export-selected' | 'toggle-layout-grids' | 'toggle-rulers' | 'toggle-visibility' | 'toggle-lock' | 'tidy-up' | 'text-bold' | 'text-italic' | 'text-underline' | 'text-strikethrough' | 'text-align-left' | 'text-align-center' | 'text-align-right' | 'text-align-justify'
-export type EditorCommand = SendCommand | 'sketch-detach-all-contents' | SketchPrototypeEdit | 'sketch-copy-css' | typeof sketchReplaceCommands[number] | FigmaDesktopMenuCommand | SketchPixelCommand | SketchBooleanCommand | AlignmentCommand | SketchFrameAlignmentCommand | SketchStackCommand | SmartLayoutCommand | 'sketch-toggle-smart-layout-pause' | 'sketch-choose-smart-layout' | 'sketch-toggle-template' | 'sketch-container-frame' | 'sketch-container-graphic' | 'sketch-container-group' | 'sketch-container-section' | 'section-selection' | 'sketch-move-to-frame' | 'sketch-move-up' | 'sketch-move-to-top' | 'select-children' | 'select-parent' | 'sketch-mask-outline' | 'sketch-mask-alpha' | 'bake-repeat' | 'tidy-selection' | 'rotate-180' | 'rotate-90-left' | 'rotate-90-right' | 'toggle-grid' | 'ignore-underlying-mask' | 'open-path' | 'toggle-text-bold' | 'toggle-text-italic' | 'toggle-text-strikethrough' | 'toggle-left-sidebar' | 'toggle-right-inspector' | 'sketch-design-tab' | 'sketch-prototype-tab' | 'graphic-selection' | 'edit-frame-bounds' | 'edit-selection' | 'close-path' | 'join-paths' | 'reverse-order' | 'select-containing-symbol' | 'toggle-outlines' | 'toggle-pixel-grid' | 'toggle-pixel-preview' | 'toggle-pixel-snapping' | DimensionNudgeCommand | 'copy-properties'|'paste-properties'|'paste-properties-no-corners'|'copy-fills'|'copy-strokes'|'copy-effects' | SetToolCommand | `select-${SelectionQuery}` | 'rename' | 'new-page' | 'make-grid' | 'rotate-copies' | 'place-image' | 'sketch-create-interaction' | 'sketch-link-back' | 'sketch-auto-link-right' | 'set-prototype-start' | 'convert-to-hotspot' | 'remove-prototype-links' | 'frame-selection' | 'auto-layout' | 'remove-auto-layout' | 'auto-pin-contents' | 'auto-pin-selection' | 'create-component' | 'detach-instance' | 'mask-selection' | 'convert-section' | 'move-to-page' | 'copy-as-png' | 'copy-as-svg' | 'undo' | 'redo' | 'copy' | 'cut' | 'paste' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'paste-here' | 'delete' | 'duplicate' | 'duplicate-behind' | 'group' | 'ungroup' | 'select-all' | 'select-all-force' | 'select-all-top-level' | 'zoom-in' | 'zoom-out' | 'zoom-100' | 'zoom-fit' | 'zoom-selection' | 'zoom-top-level-frame' | 'zoom-next-frame' | 'zoom-previous-frame' | 'next-page' | 'previous-page' | 'eraser-or-prototype' | 'jump-to-node' | 'center-selection' | 'fit-frame-content' | 'flip-horizontal' | 'flip-vertical' | 'bring-to-front' | 'send-to-back' | 'bring-forward' | 'send-backward' | 'lock-selection' | 'unlock-selection' | 'hide-selection' | 'show-selection' | 'outline-stroke' | 'flatten' | 'flatten-to-bitmap' | 'convert-vector' | 'remove-stroke' | 'remove-fill' | 'swap-fills-and-strokes' | 'toggle-sketch-borders' | 'toggle-sketch-fills'
-export const editorCommands: readonly EditorCommand[] = ['sketch-detach-all-contents',...dimensionNudgeCommands,'bake-repeat','fit-pixel-bounds','round-to-pixel','copy-properties','paste-properties','copy-fills','copy-strokes','copy-effects',...(['fill','stroke','effect','text','font','instance','properties','matching','inverse'] as const).map(q=>`select-${q}` as const), ...TOOL_COMMANDS.map((c) => `set-tool-${c.id.slice(9)}` as const).filter((v, i, a) => a.indexOf(v) === i), 'rename','frame-selection','auto-layout','remove-auto-layout','create-component','go-to-main-component','suggest-auto-layout','copy-link','reset-instance','push-instance-changes','combine-variants','export-selected','detach-instance','mask-selection','convert-section','move-to-page','copy-as-png','copy-as-svg','undo','redo','copy','cut','paste','paste-to-replace','paste-in-place','paste-over-selection','paste-here','delete','duplicate','group','ungroup','select-all','zoom-in','zoom-out','zoom-100','zoom-fit','zoom-selection','center-selection','flip-horizontal','flip-vertical','rotate-180','rotate-90-left','rotate-90-right','bring-to-front','send-to-back','bring-forward','send-backward','lock-selection','unlock-selection','hide-selection','show-selection','outline-stroke','flatten','flatten-to-bitmap','convert-vector','new-page','zoom-next-frame','zoom-previous-frame','next-page','previous-page','eraser-or-prototype','jump-to-node','fit-frame-content','graphic-selection','edit-frame-bounds','edit-selection','close-path','open-path','join-paths','reverse-order','select-containing-symbol','toggle-outlines','toggle-pixel-grid','toggle-pixel-preview','toggle-pixel-snapping','toggle-grid','toggle-layout-grids','toggle-rulers','toggle-visibility','toggle-lock','tidy-up','text-bold','text-italic','text-underline','text-strikethrough','text-align-left','text-align-center','text-align-right','text-align-justify','ignore-underlying-mask','tidy-selection','toggle-text-bold','toggle-text-italic','toggle-text-strikethrough','toggle-left-sidebar','toggle-right-inspector','sketch-design-tab','sketch-prototype-tab','remove-stroke','remove-fill', ...alignmentCommandIds, ...sketchBooleanCommandIds, 'zoom-top-level-frame', 'auto-pin-contents', 'auto-pin-selection', 'swap-fills-and-strokes', 'toggle-sketch-borders', 'toggle-sketch-fills', 'paste-properties-no-corners', 'duplicate-behind', 'select-all-force', 'select-all-top-level', 'make-grid', 'rotate-copies', 'place-image', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', ...sketchFrameAlignmentIds, 'sketch-mask-outline', 'sketch-mask-alpha', ...sketchStackCommandIds, 'sketch-move-up', 'sketch-move-to-top', 'select-children', 'select-parent', ...smartLayoutCommandIds, 'sketch-choose-smart-layout', 'sketch-toggle-template', 'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group', 'sketch-toggle-smart-layout-pause', 'sketch-container-section', 'section-selection', 'sketch-create-interaction', 'sketch-link-back', 'sketch-auto-link-right', 'sketch-move-to-frame', ...sketchReplaceCommands, 'sketch-copy-css', ...sketchPrototypeEditIds, ...sendCommands]
+export type EditorCommand =
+  | SendCommand
+  | SketchSelectivePasteCommand
+  | SketchImageCommand
+  | SketchSharedStyleCommand
+  | SketchCornerCommand
+  | SketchSizingCommand
+  | 'paste-properties-with-corners'
+  | 'paste-as-rich-text'
+  | 'duplicate-without-interactions'
+  | 'sketch-set-thumbnail'
+  | 'sketch-detach-all-contents' | SketchPrototypeEdit | 'sketch-copy-css' | typeof sketchReplaceCommands[number] | FigmaDesktopMenuCommand | SketchPixelCommand | SketchBooleanCommand | AlignmentCommand | SketchFrameAlignmentCommand | SketchStackCommand | SmartLayoutCommand | 'sketch-toggle-smart-layout-pause' | 'sketch-choose-smart-layout' | 'sketch-toggle-template' | 'sketch-container-frame' | 'sketch-container-graphic' | 'sketch-container-group' | 'sketch-container-section' | 'section-selection' | 'sketch-move-to-frame' | 'sketch-move-up' | 'sketch-move-to-top' | 'select-children' | 'select-parent' | 'sketch-mask-outline' | 'sketch-mask-alpha' | 'bake-repeat' | 'tidy-selection' | 'rotate-180' | 'rotate-90-left' | 'rotate-90-right' | 'toggle-grid' | 'ignore-underlying-mask' | 'open-path' | 'toggle-text-bold' | 'toggle-text-italic' | 'toggle-text-strikethrough' | 'toggle-left-sidebar' | 'toggle-right-inspector' | 'sketch-design-tab' | 'sketch-prototype-tab' | 'graphic-selection' | 'edit-frame-bounds' | 'edit-selection' | 'close-path' | 'join-paths' | 'reverse-order' | 'select-containing-symbol' | 'toggle-outlines' | 'toggle-pixel-grid' | 'toggle-pixel-preview' | 'toggle-pixel-snapping' | DimensionNudgeCommand | 'copy-properties'|'paste-properties'|'copy-fills'|'copy-strokes'|'copy-effects' | SetToolCommand | `select-${SelectionQuery}` | 'rename' | 'new-page' | 'make-grid' | 'rotate-copies' | 'place-image' | 'sketch-create-interaction' | 'sketch-link-back' | 'sketch-auto-link-right' | 'set-prototype-start' | 'convert-to-hotspot' | 'remove-prototype-links' | 'frame-selection' | 'auto-layout' | 'remove-auto-layout' | 'auto-pin-contents' | 'auto-pin-selection' | 'create-component' | 'detach-instance' | 'mask-selection' | 'convert-section' | 'move-to-page' | 'copy-as-png' | 'copy-as-svg' | 'undo' | 'redo' | 'copy' | 'cut' | 'paste' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'paste-here' | 'delete' | 'duplicate' | 'duplicate-behind' | 'group' | 'ungroup' | 'select-all' | 'select-all-force' | 'select-all-top-level' | 'zoom-in' | 'zoom-out' | 'zoom-100' | 'zoom-fit' | 'zoom-selection' | 'zoom-top-level-frame' | 'zoom-next-frame' | 'zoom-previous-frame' | 'next-page' | 'previous-page' | 'eraser-or-prototype' | 'jump-to-node' | 'center-selection' | 'fit-frame-content' | 'flip-horizontal' | 'flip-vertical' | 'bring-to-front' | 'send-to-back' | 'bring-forward' | 'send-backward' | 'lock-selection' | 'unlock-selection' | 'hide-selection' | 'show-selection' | 'outline-stroke' | 'flatten' | 'flatten-to-bitmap' | 'convert-vector' | 'remove-stroke' | 'remove-fill' | 'swap-fills-and-strokes' | 'toggle-sketch-borders' | 'toggle-sketch-fills'
+export const editorCommands: readonly EditorCommand[] = ['sketch-detach-all-contents',...dimensionNudgeCommands,'bake-repeat','fit-pixel-bounds','round-to-pixel','copy-properties','paste-properties','paste-properties-with-corners','paste-as-rich-text',...sketchSelectivePasteCommandIds,'duplicate-without-interactions',...sketchImageCommandIds,...sketchSharedStyleCommandIds,...sketchCornerCommandIds,...sketchSizingCommandIds,'sketch-set-thumbnail','copy-fills','copy-strokes','copy-effects',...(['fill','stroke','effect','text','font','instance','properties','matching','inverse'] as const).map(q=>`select-${q}` as const), ...TOOL_COMMANDS.map((c) => `set-tool-${c.id.slice(9)}` as const).filter((v, i, a) => a.indexOf(v) === i), 'rename','frame-selection','auto-layout','remove-auto-layout','create-component','go-to-main-component','suggest-auto-layout','copy-link','reset-instance','push-instance-changes','combine-variants','export-selected','detach-instance','mask-selection','convert-section','move-to-page','copy-as-png','copy-as-svg','undo','redo','copy','cut','paste','paste-to-replace','paste-in-place','paste-over-selection','paste-here','delete','duplicate','group','ungroup','select-all','zoom-in','zoom-out','zoom-100','zoom-fit','zoom-selection','center-selection','flip-horizontal','flip-vertical','rotate-180','rotate-90-left','rotate-90-right','bring-to-front','send-to-back','bring-forward','send-backward','lock-selection','unlock-selection','hide-selection','show-selection','outline-stroke','flatten','flatten-to-bitmap','convert-vector','new-page','zoom-next-frame','zoom-previous-frame','next-page','previous-page','eraser-or-prototype','jump-to-node','fit-frame-content','graphic-selection','edit-frame-bounds','edit-selection','close-path','open-path','join-paths','reverse-order','select-containing-symbol','toggle-outlines','toggle-pixel-grid','toggle-pixel-preview','toggle-pixel-snapping','toggle-grid','toggle-layout-grids','toggle-rulers','toggle-visibility','toggle-lock','tidy-up','text-bold','text-italic','text-underline','text-strikethrough','text-align-left','text-align-center','text-align-right','text-align-justify','ignore-underlying-mask','tidy-selection','toggle-text-bold','toggle-text-italic','toggle-text-strikethrough','toggle-left-sidebar','toggle-right-inspector','sketch-design-tab','sketch-prototype-tab','remove-stroke','remove-fill', ...alignmentCommandIds, ...sketchBooleanCommandIds, 'zoom-top-level-frame', 'auto-pin-contents', 'auto-pin-selection', 'swap-fills-and-strokes', 'toggle-sketch-borders', 'toggle-sketch-fills', 'duplicate-behind', 'select-all-force', 'select-all-top-level', 'make-grid', 'rotate-copies', 'place-image', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', ...sketchFrameAlignmentIds, 'sketch-mask-outline', 'sketch-mask-alpha', ...sketchStackCommandIds, 'sketch-move-up', 'sketch-move-to-top', 'select-children', 'select-parent', ...smartLayoutCommandIds, 'sketch-choose-smart-layout', 'sketch-toggle-template', 'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group', 'sketch-toggle-smart-layout-pause', 'sketch-container-section', 'section-selection', 'sketch-create-interaction', 'sketch-link-back', 'sketch-auto-link-right', 'sketch-move-to-frame', ...sketchReplaceCommands, 'sketch-copy-css', ...sketchPrototypeEditIds, ...sendCommands]
 /** Normalize the native menu/accelerator bridge at one renderer boundary.
  * Focus ownership remains in dispatchEditorCommand, not in the native host. */
 export function resolveDesktopEditorCommand(name: string): EditorCommand | undefined {
@@ -263,7 +319,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   preserveFrameContents?: boolean
   fitAxes?: readonly ('width' | 'height')[]
 } = {}): Promise<void> {
-  const category = command === 'copy' ? CanvasAction.copy : command === 'cut' ? CanvasAction.cut : command.startsWith('paste') ? CanvasAction.paste : command === 'undo' ? CanvasAction.undo : command === 'redo' ? CanvasAction.redo : command === 'delete' ? CanvasAction.delete : (command === 'duplicate' || command === 'duplicate-behind') ? CanvasAction.duplicate : command === 'group' || command === 'frame-selection' || command === 'graphic-selection' ? CanvasAction.group : command === 'ungroup' ? CanvasAction.ungroup : (command === 'select-all' || command === 'select-all-force' || command === 'select-all-top-level') ? CanvasAction.selectAll : CanvasAction.command
+  const category = command === 'copy' ? CanvasAction.copy : command === 'cut' ? CanvasAction.cut : command.startsWith('paste') ? CanvasAction.paste : command === 'undo' ? CanvasAction.undo : command === 'redo' ? CanvasAction.redo : command === 'delete' ? CanvasAction.delete : (command === 'duplicate' || command === 'duplicate-behind' || command === 'duplicate-without-interactions') ? CanvasAction.duplicate : command === 'group' || command === 'frame-selection' || command === 'graphic-selection' ? CanvasAction.group : command === 'ungroup' ? CanvasAction.ungroup : (command === 'select-all' || command === 'select-all-force' || command === 'select-all-top-level') ? CanvasAction.selectAll : CanvasAction.command
   const action = beginEditorAction(editor, category, options.actionSource ?? ActionSource.unknown, editorCommands.indexOf(command) + 1)
   try {
   const active = typeof document === 'undefined' ? null : document.activeElement
@@ -305,7 +361,18 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     return
   }
   if (command === 'toggle-pixel-snapping') {
-    if (!editor.interactionActive) editor.set({ snapPixels: !editor.state.snapPixels })
+    if (!editor.interactionActive) {
+      const next = !editor.state.snapPixels
+      editor.set({ snapPixels: next })
+      if (interfacePreference.getSnapshot().uiMode === 'sketch') {
+        const en = interfacePreference.getSnapshot().locale === 'en'
+        editor.notify(
+          next
+            ? (en ? 'Enabled “Fit layers to pixel bounds”' : '已启用“将图层对齐到像素边缘”')
+            : (en ? 'Disabled “Fit layers to pixel bounds”' : '已禁用“将图层对齐到像素边缘”'),
+        )
+      }
+    }
     return
   }
   if (command === 'toggle-grid') {
@@ -372,6 +439,36 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       if (interfacePreference.getSnapshot().uiMode === 'sketch') editSketchStack(editor, command)
       return
     }
+    if (isSketchSharedStyleCommand(command)) {
+      if (interfacePreference.getSnapshot().uiMode === 'sketch') editSketchSharedStyle(editor, command)
+      return
+    }
+    if (isSketchCornerCommand(command)) {
+      if (interfacePreference.getSnapshot().uiMode === 'sketch') editSketchCorners(editor, command)
+      return
+    }
+    if (isSketchImageCommand(command)) {
+      if (command === 'sketch-image-replace') requestReplaceImagePicker(editor)
+      else if (command === 'sketch-image-trim-transparency') await trimImageTransparency(editor)
+      else if (command === 'sketch-image-replace-with-fill') replaceImageWithFill(editor)
+      else if (command === 'sketch-image-reduce-size') requestReduceSizeDialog(editor, 'selection')
+      else if (command === 'sketch-reduce-file-size') requestReduceSizeDialog(editor, 'document')
+      else if (command === 'sketch-image-remove-bg-people') requestRemoveBackgroundSheet(editor, 'people')
+      else if (command === 'sketch-image-remove-bg-object') requestRemoveBackgroundSheet(editor, 'object')
+      return
+    }
+    if (isSketchSizingCommand(command)) {
+      if (command === 'size-to-fill') sizeSelectionToFill(editor, ['width', 'height'])
+      else if (command === 'size-to-fill-width') sizeSelectionToFill(editor, ['width'])
+      else if (command === 'size-to-fill-height') sizeSelectionToFill(editor, ['height'])
+      else if (command === 'fit-frame-width') await dispatchEditorCommand(editor, 'fit-frame-content', { ...options, fitAxes: ['width'] })
+      else if (command === 'fit-frame-height') await dispatchEditorCommand(editor, 'fit-frame-content', { ...options, fitAxes: ['height'] })
+      return
+    }
+    if (command === 'sketch-set-thumbnail') {
+      if (interfacePreference.getSnapshot().uiMode === 'sketch') toggleSketchThumbnail(editor)
+      return
+    }
     if (isAlignmentCommand(command) || isSketchFrameAlignment(command)) {
       const inFrame = isSketchFrameAlignment(command)
       if (inFrame && interfacePreference.getSnapshot().uiMode !== 'sketch') return
@@ -394,12 +491,36 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     if(['fill','stroke','effect','text','font','instance','properties','matching','inverse'].some(q=>command===`select-${q}`)){
       editor.select(querySelection(editor.state.doc,editor.state.page,editor.state.selection,command.slice(7) as SelectionQuery,interfacePreference.getSnapshot().uiMode));return
     }
-    const applyProperties=(text:string, includeCorners = true)=>{
+    const resolveIncludeCorners = (packet: PropertyClipboardPacket, forceWithCorners: boolean): boolean => {
+      if (forceWithCorners) return true
+      if (interfacePreference.getSnapshot().uiMode === 'sketch') {
+        return packet.styleIncludesCorners === true
+      }
+      return true
+    }
+    const applyProperties = (text: string, forceWithCorners = false) => {
       assertSize(text)
-      const ids=editor.topSelection()
-      if(!ids.length||lockedSelectionIds(editor).length)throw Error('请选择未锁定的粘贴目标')
-      const value=readProperties(text)
-      editor.change(includeCorners ? '粘贴属性' : '粘贴样式（保留圆角）', d => pasteProperties(d, ids, value, { includeCorners }))
+      const ids = editor.topSelection()
+      if (!ids.length || lockedSelectionIds(editor).length) throw Error('请选择未锁定的粘贴目标')
+      const value = readProperties(text)
+      const includeCorners = resolveIncludeCorners(value, forceWithCorners)
+      const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+      const undoLabel = sketch ? (includeCorners ? '粘贴样式及圆角' : '粘贴样式') : '粘贴属性'
+      editor.change(undoLabel, d => pasteProperties(d, ids, value, { includeCorners }))
+    }
+    const readClipboardPropertyPacket = (content: Awaited<ReturnType<typeof readClipboard>>): PropertyClipboardPacket | null => {
+      if (content?.text?.startsWith(PROPERTY_PREFIX)) {
+        assertSize(content.text)
+        return readProperties(content.text)
+      }
+      const encoded = content?.forma !== undefined
+        ? content.forma
+        : (content?.text?.startsWith(TEXT_PREFIX) ? content.text.slice(TEXT_PREFIX.length) : copiedPackets.get(editor))
+      if (encoded) {
+        assertSize(encoded)
+        return readSelectiveSourceFromGraph(encoded)
+      }
+      return null
     }
     if (command === 'copy-link') {
       const ids = editor.topSelection().slice(0, 32)
@@ -426,9 +547,64 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       else throw Error('系统剪贴板不可用')
       action.result(ActionOutcome.observed);editor.notify('已复制属性', { key: 'propertiesCopied' });return
     }
-    if(command==='paste-properties' || command==='paste-properties-no-corners'){
-      const content=await readClipboard();if(!current())throw Error('读取剪贴板期间设计已变化，请重新粘贴')
-      if(!content?.text)throw Error('剪贴板中没有属性');applyProperties(content.text, command === 'paste-properties');return
+    if (command === 'paste-properties' || command === 'paste-properties-with-corners') {
+      const content = await readClipboard()
+      if (!current()) throw Error('读取剪贴板期间设计已变化，请重新粘贴')
+      const forceWithCorners = command === 'paste-properties-with-corners'
+      if (content?.text?.startsWith(PROPERTY_PREFIX)) {
+        applyProperties(content.text, forceWithCorners)
+        return
+      }
+      const fallbackPacket = readClipboardPropertyPacket(content)
+      if (!fallbackPacket) throw Error('剪贴板中没有属性')
+      const ids = editor.topSelection()
+      if (!ids.length || lockedSelectionIds(editor).length) throw Error('请选择未锁定的粘贴目标')
+      const includeCorners = resolveIncludeCorners(fallbackPacket, forceWithCorners)
+      const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+      editor.change(sketch ? (includeCorners ? '粘贴样式及圆角' : '粘贴样式') : '粘贴属性', d =>
+        pasteProperties(d, ids, fallbackPacket, { includeCorners }),
+      )
+      return
+    }
+    if (isSketchSelectivePasteCommand(command)) {
+      const content = await readClipboard()
+      if (!current()) throw Error('读取剪贴板期间设计已变化，请重新粘贴')
+      const ids = editor.topSelection()
+      if (!ids.length || lockedSelectionIds(editor).length) throw Error('请选择未锁定的粘贴目标')
+      const spec = sketchSelectivePasteSpecs[command]
+      if (spec.mode === 'image-as-fill' && content?.image) {
+        assertSize(content.image)
+        if (!/^data:image\/(png|jpeg|webp|gif|tiff);base64,/.test(content.image)) throw Error('剪贴板图片格式不支持')
+        editor.change(spec.undo, d => pasteImageAsFill(d, ids, content.image!))
+        return
+      }
+      const sourcePacket = readClipboardPropertyPacket(content)
+      if (!sourcePacket) throw Error(spec.mode === 'image-as-fill' ? '剪贴板中没有可用的图像' : '剪贴板中没有属性；请先复制图层或拷贝属性')
+      editor.change(spec.undo, d => pasteSelectiveProperties(d, ids, sourcePacket, spec.mode))
+      return
+    }
+    if (command === 'paste-as-rich-text') {
+      const content = await readClipboard()
+      if (!current()) throw Error('读取剪贴板期间设计已变化，请重新粘贴')
+      if (!content) throw Error('剪贴板为空')
+      const encoded = content.forma !== undefined ? content.forma : (content.text?.startsWith(TEXT_PREFIX) ? content.text.slice(TEXT_PREFIX.length) : undefined)
+      if (encoded) {
+        assertSize(encoded)
+        editor.importClipboard(encoded)
+        editor.pasteToSelection(false)
+        return
+      }
+      if (!content.text) throw Error('剪贴板中没有可粘贴的文本')
+      assertSize(content.text)
+      const doc = blank('粘贴的富文本')
+      const n = node('text', 0, 0, 240, 32)
+      n.text = content.text
+      n.textStyle = { ...defaultTextStyle(), wrap: true }
+      doc.nodes[n.id] = n
+      doc.pages[0].children.push(n.id)
+      editor.importClipboard(packet(doc))
+      editor.pasteToSelection(false)
+      return
     }
     if (command === 'sketch-copy-css') {
       if (interfacePreference.getSnapshot().uiMode === 'sketch' && editor.state.selection.length) {
@@ -663,6 +839,9 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         break
       case 'duplicate-behind':
         if (interfacePreference.getSnapshot().uiMode === 'sketch') editor.duplicate(true)
+        break
+      case 'duplicate-without-interactions':
+        editor.duplicate(false, true)
         break
       case 'rename':
         if (!allowSketchLayerRename(editor,editor.state.selection)) break

@@ -89,9 +89,11 @@ export function inheritLibraryTextSize(node: DesignNode, from: unknown, to: unkn
 export function inheritSketchTypography(n: DesignNode, from:unknown, to:unknown) {
   if(n.kind!=='text' || !from || !to) return
   const before=from as Typography, after=to as Typography
+  const includeColor = after.includeColor !== false
+  const includeAlignment = after.includeAlignment !== false
   if (before.fontSize !== after.fontSize)
     inheritLibraryTextSize(n, { fontSize: before.fontSize ?? 16 }, after)
-  if (before.color !== after.color && after.color && !n.styleRefs?.fills && !n.bindings?.['fills.0.color']) {
+  if (includeColor && before.color !== after.color && after.color && !n.styleRefs?.fills && !n.bindings?.['fills.0.color']) {
     const base = n.fills[0], previous = before.color ?? base?.color
     if (base?.kind === 'solid' && base.color === previous) base.color = after.color
     if (!base) n.fills.push(paint(after.color))
@@ -100,14 +102,41 @@ export function inheritSketchTypography(n: DesignNode, from:unknown, to:unknown)
   const previousHeight = before.lineHeightAuto ? 0 :
     before.lineHeightPixels ?? (before.lineHeight ?? 1.35) * (before.fontSize ?? 16)
   const lineHeightChanged = before.lineHeightPixels !== after.lineHeightPixels || before.lineHeightAuto !== after.lineHeightAuto
-  if (n.textStyle && lineHeightChanged) n.textStyle.lineHeightAuto = after.lineHeightAuto
+  if (n.textStyle) {
+    if (lineHeightChanged) n.textStyle.lineHeightAuto = after.lineHeightAuto
+    if (before.fontId !== after.fontId && after.fontId && n.textStyle.fontId === (before.fontId ?? 'default')) {
+      n.textStyle.fontId = after.fontId
+    }
+    if (before.weight !== after.weight && after.weight !== undefined && n.textStyle.weight === (before.weight ?? 400)) {
+      n.textStyle.weight = after.weight
+    }
+    if (before.letterSpacing !== after.letterSpacing && after.letterSpacing !== undefined && n.textStyle.letterSpacing === (before.letterSpacing ?? 0)) {
+      n.textStyle.letterSpacing = after.letterSpacing
+    }
+    if (before.lineHeight !== after.lineHeight && after.lineHeight !== undefined && n.textStyle.lineHeight === (before.lineHeight ?? 1.35)) {
+      n.textStyle.lineHeight = after.lineHeight
+    }
+    if (before.lineHeightPixels !== after.lineHeightPixels) {
+      if (after.lineHeightPixels !== undefined) n.textStyle.lineHeightPixels = after.lineHeightPixels
+      else delete n.textStyle.lineHeightPixels
+    }
+    if (before.paragraphSpacing !== after.paragraphSpacing && after.paragraphSpacing !== undefined) {
+      n.textStyle.paragraphSpacing = after.paragraphSpacing
+    }
+    if (before.paragraphIndent !== after.paragraphIndent && after.paragraphIndent !== undefined) {
+      n.textStyle.paragraphIndent = after.paragraphIndent
+    }
+    if (includeAlignment && before.align !== after.align && after.align && n.textStyle.align === (before.align ?? 'start')) {
+      n.textStyle.align = after.align
+    }
+  }
   for (const run of n.textRuns ?? []) {
     if (before.weight !== after.weight && run.weight === before.weight) run.weight = after.weight
     if (before.letterSpacing !== after.letterSpacing && run.letterSpacing === before.letterSpacing)
       run.letterSpacing = after.letterSpacing
     const p = run.paragraph
     if (!p) continue
-    if (p.align === before.align && after.align) p.align = after.align
+    if (includeAlignment && p.align === before.align && after.align) p.align = after.align
     if (p.indent === before.paragraphIndent && after.paragraphIndent !== undefined) p.indent = after.paragraphIndent
     if (p.spacing === before.paragraphSpacing && after.paragraphSpacing !== undefined) p.spacing = after.paragraphSpacing
     if (lineHeightChanged && p.minimumLineHeight === p.maximumLineHeight && Math.abs(p.minimumLineHeight - previousHeight) < 1e-8)

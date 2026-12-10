@@ -607,8 +607,8 @@ try {
   const beforeMovePixel = await sampleWorldPixelRgba(145, 117)
   assert.ok(beforeMovePixel.r > 200 && beforeMovePixel.g < 80, `Expected red Target pixel before Move Up, got ${JSON.stringify(beforeMovePixel)}`)
 
-  // Trigger Arrange > Move Up via real Electron menu bar
-  await clickNativeMenu(['Arrange', 'Move Up'])
+  // Trigger Arrange > Move to Parent (formerly Move Up) via real Electron menu bar
+  await clickNativeMenu(['Arrange', 'Move to Parent'])
   await waitForCanvasSharp(20_000)
 
   // Page MUST NOT be empty; Target stays selected at local (85, 62) inside Group A (45, 40) => world (130, 102)

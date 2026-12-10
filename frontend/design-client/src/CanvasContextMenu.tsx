@@ -16,6 +16,7 @@ import { userPages } from './fig-document'
 import { pluginLaunchGrant, requestOpenPlugins } from './plugins/open-plugins'
 import { commandSearchCopy } from './command-search'
 import { requestCommandSearch } from './command-search-session'
+import { sketchSelectivePasteCommandIds } from './sketch-selective-paste'
 
 export type CanvasLayerCandidate = { id: string; name: string; locked: boolean; hidden?: boolean }
 export type CanvasContextMenuProps = {
@@ -38,23 +39,31 @@ export type CanvasContextMenuProps = {
 const sketchBranches = {
   layers: ['select-all', 'select-matching', 'select-children', 'select-parent', 'select-containing-symbol'],
   copy: ['copy-properties', 'sketch-copy-css', 'copy-as-svg', 'copy-as-png'],
-  paste: ['paste-over-selection', 'paste-in-place', 'paste-properties', 'paste-properties-no-corners'],
+  paste: [
+    'paste-over-selection', 'paste-to-replace', 'paste-as-rich-text', 'paste-in-place',
+    'paste-properties', 'paste-properties-with-corners',
+    ...sketchSelectivePasteCommandIds,
+  ],
   group: ['group', 'frame-selection', 'graphic-selection', 'section-selection', 'ungroup'],
   move: ['bring-forward', 'send-backward', 'bring-to-front', 'send-to-back', 'sketch-move-up', 'sketch-move-to-frame', 'sketch-move-to-top'],
   align: ['align-left', 'align-horizontal-center', 'align-right', 'align-top', 'align-vertical-center', 'align-bottom',
     'distribute-horizontal','distribute-vertical'],
   transform: ['rotate-90-left', 'rotate-90-right', 'rotate-180', 'flip-horizontal', 'flip-vertical', 'rotate-copies'],
   path: ['close-path', 'join-paths', 'reverse-order', 'outline-stroke', 'flatten', 'rotate-copies'],
+  image: [
+    'sketch-image-replace', 'sketch-image-remove-bg-people', 'sketch-image-remove-bg-object',
+    'sketch-image-trim-transparency', 'sketch-image-reduce-size', 'sketch-image-replace-with-fill',
+  ],
 } satisfies Record<string, EditorCommand[]>
 type SketchBranch = keyof typeof sketchBranches
 type MenuBranch = SketchBranch | 'more' | 'pages' | 'plugins' | 'copy-as' | 'selection' | 'order' | 'transform' | 'geometry'
 const sketchDirect: EditorCommand[] = [
-  'cut', 'copy', 'paste', 'duplicate', 'duplicate-behind', 'delete',
+  'cut', 'copy', 'paste', 'duplicate', 'duplicate-behind', 'duplicate-without-interactions', 'delete',
   'auto-layout', 'remove-auto-layout',
-  'rename', 'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection', 'sketch-ignore-stack',
+  'rename', 'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection', 'sketch-ignore-stack', 'sketch-set-thumbnail',
   'sketch-replace-layer-style', 'create-component', 'sketch-replace-with-component', 'detach-instance', 'sketch-detach-all-contents',
   'mask-selection', 'ignore-underlying-mask',
-  'edit-selection', 'flatten-to-bitmap', 'fit-frame-content', 'fit-pixel-bounds', 'round-to-pixel', 'make-grid',
+  'edit-selection', 'flatten-to-bitmap', 'fit-frame-content', 'size-to-fill', 'fit-pixel-bounds', 'round-to-pixel', 'make-grid',
   'export-selected',
 ]
 const grouped = new Set<string>(['move-to-page', ...Object.values(sketchBranches).flat(), ...sketchDirect])
@@ -111,6 +120,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     group: locale === 'en' ? 'Group' : '编组', move: locale === 'en' ? 'Move' : '移动',
     align: locale === 'en' ? 'Align' : '对齐', transform: locale === 'en' ? 'Transform' : '变换',
     path: locale === 'en' ? 'Path' : '路径',
+    image: locale === 'en' ? 'Image' : '图像',
     more: locale === 'en' ? 'More' : '更多',
     order: locale === 'en' ? 'Arrange' : '排列',
     geometry: locale === 'en' ? 'Geometry' : '几何',
@@ -346,18 +356,19 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
         </>}
         {!figma && !empty && state.selection.length > 0 ? <>
           {origin === 'canvas' && <>{branchButton('layers')}<div role="separator" /></>}
-          {commandRows(['cut', 'copy', 'paste', 'duplicate', 'duplicate-behind', 'delete'])}
+          {commandRows(['cut', 'copy', 'paste', 'duplicate', 'duplicate-behind', 'duplicate-without-interactions', 'delete'])}
           {branchButton('copy')}{branchButton('paste')}
           <div role="separator"/>
           {branchButton('group')}{branchButton('move')}{branchButton('align')}{branchButton('transform')}{branchButton('path')}
+          {byCommand.has('sketch-image-replace') && branchButton('image')}
           {commandRows(['auto-layout', 'remove-auto-layout'])}
           <div role="separator"/>
-          {commandRows(['rename', 'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection', 'sketch-ignore-stack'])}
+          {commandRows(['rename', 'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection', 'sketch-ignore-stack', 'sketch-set-thumbnail'])}
           <div role="separator"/>
           {commandRows(['sketch-replace-layer-style', 'create-component', 'sketch-replace-with-component', 'detach-instance', 'sketch-detach-all-contents'])}
           {commandRows(['mask-selection', 'ignore-underlying-mask'])}
           <div role="separator"/>
-          {commandRows(['edit-selection', 'flatten-to-bitmap', 'fit-frame-content', 'fit-pixel-bounds', 'round-to-pixel', 'make-grid'])}
+          {commandRows(['edit-selection', 'flatten-to-bitmap', 'fit-frame-content', 'size-to-fill', 'fit-pixel-bounds', 'round-to-pixel', 'make-grid'])}
           {origin !== 'canvas' && branchButton('layers')}
           {pagePicker(!byCommand.get('move-to-page') || !!byCommand.get('move-to-page')?.disabled)}
           {commandRows(['export-selected'])}

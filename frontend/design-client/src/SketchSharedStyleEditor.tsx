@@ -65,6 +65,28 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
         {field(t('段距', 'Paragraph spacing'), attr.paragraphSpacing ?? 0, 0, 10000, paragraphSpacing => patch({ paragraphSpacing }))}
         {field(t('缩进', 'Indent'), attr.paragraphIndent ?? 0, -10000, 10000, paragraphIndent => patch({ paragraphIndent }))}
       </div>
+      <label className="shared-corner-switch">
+        <input type="checkbox" checked={attr.includeColor !== false} onChange={e => {
+          const include = e.currentTarget.checked
+          update(s => {
+            const val = s.value as Typography
+            if (include) delete val.includeColor
+            else val.includeColor = false
+          })
+        }} />
+        {t('在样式中包含颜色', 'Include Color in Style')}
+      </label>
+      <label className="shared-corner-switch">
+        <input type="checkbox" checked={attr.includeAlignment !== false} onChange={e => {
+          const include = e.currentTarget.checked
+          update(s => {
+            const val = s.value as Typography
+            if (include) delete val.includeAlignment
+            else val.includeAlignment = false
+          })
+        }} />
+        {t('在样式中包含对齐', 'Include Alignment in Style')}
+      </label>
       <div className="asset-style-align" role="radiogroup" aria-label={t('对齐', 'Alignment')}>
         {([['start', AlignLeft, '左对齐', 'Left'], ['center', AlignCenter, '居中', 'Center'],
           ['end', AlignRight, '右对齐', 'Right'], ['justify', AlignJustify, '两端对齐', 'Justify']] as const)

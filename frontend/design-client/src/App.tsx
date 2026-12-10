@@ -89,6 +89,10 @@ import { LibraryPreview, type LibrarySession } from './SketchLibraryReplacement'
 import { bindSketchSelectionReplacement, replacementSelection, type ReplaceSelection } from './sketch-replace-selection'
 import { SketchReplacementDialog, SketchSelectionReplacementDialog, sketchReplacementTarget, type SketchReplacementTarget } from './SketchReplacementDialog'
 import { resetSketchLayerStyle } from './sketch-layer-style'
+import { SketchImageDialogs } from './SketchImageDialogs'
+import { resetSketchTextStyle, sketchSharedStyleMenuState, subscribeOpenAssetInView } from './sketch-text-style'
+import { sketchStackMenuState } from './sketch-stack-commands'
+import { isSelectionSketchThumbnail } from './sketch-thumbnail'
 import { matchesTypefaceShortcut, openTypefaceSelect } from './typeface-shortcut'
 import { canvasStatusLabel } from './canvas-status-label'
 import { attachDesktopAutomation } from './automation/bridge'
@@ -918,16 +922,39 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return bindFindColor(editor,()=>setFindColor(editor.state.doc))
   },[ready,showHome,source,uiMode,editor])
   const { sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchCommandBar, sketchFrameOrder } = adaptivePanels.preferences
+  const sketchDynamicOptions = useMemo(() => {
+    if (uiMode !== 'sketch') return ''
+    return JSON.stringify({
+      pixelFitting: !!s.snapPixels,
+      thumbnail: isSelectionSketchThumbnail(editor),
+      stack: sketchStackMenuState(editor),
+      sharedStyle: sketchSharedStyleMenuState(editor),
+    })
+  }, [uiMode, editor, s.snapPixels, s.doc, s.selection])
   useEffect(() => {
     if (uiMode !== 'sketch' || !desktop?.setSketchViewOptions) return
     let current = true
+    const extra = sketchDynamicOptions ? JSON.parse(sketchDynamicOptions) : {}
     void desktop.setSketchViewOptions({ librarySwap, libraryEdit, selection: sketchOutlines, highlight: sketchHighlights,
       guides: sketchGuides, comments: sketchComments, resolved: sketchResolved, commandBar: sketchCommandBar,
-      frameOrder: sketchFrameOrder }).then(result => {
+      frameOrder: sketchFrameOrder, ...extra }).then(result => {
       if (current && result.status === 'error') editor.notify(result.message)
     }).catch(error => { if (current) editor.notify(String(error)) })
     return () => { current = false }
-  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchCommandBar, sketchFrameOrder, librarySwap, libraryEdit])
+  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchCommandBar, sketchFrameOrder, librarySwap, libraryEdit, sketchDynamicOptions])
+  const [sketchInitialAssetId, setSketchInitialAssetId] = useState<string | undefined>(undefined)
+  useEffect(() => {
+    if (uiMode !== 'sketch') return
+    return subscribeOpenAssetInView(request => {
+      flushSync(() => {
+        setSketchComponents(true)
+        setSketchCategory(request.category)
+        setSketchInitialAssetId(request.assetId)
+        setUiMinimized(false)
+      })
+      assetCommand.current?.('reveal:' + request.assetId)
+    })
+  }, [uiMode])
   const sketchPause = uiMode === 'sketch' && ready && !showHome && !source ? !!s.sketchSmartLayoutPaused : null
   useEffect(() => {
     if (!desktop?.setSketchSmartLayoutPause) return
@@ -1630,7 +1657,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         return
       }
       if (onMac && event.code === 'KeyS' && event.ctrlKey && event.altKey && !event.metaKey) {
-        if (canUseSketchSelectionCommand() && resetSketchLayerStyle(editor)) {
+        if (canUseSketchSelectionCommand() && (resetSketchTextStyle(editor) || resetSketchLayerStyle(editor))) {
           event.preventDefault()
           event.stopPropagation()
         }
@@ -2894,6 +2921,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       <main className={`editor-workspace ${hideLeftChrome ? 'hide-layers' : ''} ${figmaChromeHidden || !selectionShowsInspector ? 'hide-inspector' : ''} ${uiMinimized ? 'ui-minimized' : ''}`}
         data-variables-active={variablesExpanded ? '' : undefined}>
         {sketchComponentsVisible && <SketchComponentsView commandRef={assetCommand} editor={editor} document={editor.authoredDocument} category={sketchCategory} onCategory={setSketchCategory}
+          initialAssetId={sketchInitialAssetId}
           searchField={sketchComponentSearch} onInsert={id => {
             if (switchSketchWorkspace(false)) editor.insertComponent(id)
           }} />}
@@ -3006,6 +3034,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {uiMode === 'sketch' && !showHome && !source && !sketchComponentsVisible &&
         <SketchSendControls editor={editor} canOpen={canUseSketchSelectionCommand} />}
       {uiMode === 'sketch' && <SketchDistributionDialog editor={editor} />}
+      {uiMode === 'sketch' && <SketchImageDialogs editor={editor} />}
       <CommandSearch editor={editor} />
       {uiMode === 'figma' && !showHome && <ShortcutReference />}
       {showShapeBuilder && <Suspense fallback={null}><ShapeBuilderDialog editor={editor} onClose={() => setShowShapeBuilder(false)} /></Suspense>}

@@ -488,7 +488,7 @@ test('context origin and layout choose the menu while the shortcut preference su
   editor.select([a.id])
   const sketch = canvasContextItems(editor, keys, 'sketch', 'layers')
   expect(sketch.slice(0, 6).map(item => item.command)).toEqual(['cut', 'copy', 'paste', 'paste-in-place', 'duplicate', 'delete'])
-  expect(sketch.map(item => item.command)).not.toContain('paste-to-replace')
+  expect(sketch.map(item => item.command)).toContain('paste-to-replace')
   expect(sketch.find(item => item.command === 'bring-forward')?.label).toBe('向前移动')
   expect(sketch.find(item => item.command === 'bring-forward')?.shortcut).toBe('⌥⌘↑')
   expect(sketch.find(item => item.command === 'bring-to-front')?.shortcut).toBe('⌃⌥⌘↑')

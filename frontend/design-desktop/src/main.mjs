@@ -87,7 +87,10 @@ let interfaceMode = 'figma'
 let sketchSmartLayoutPause = null
 let sketchLibrarySwap = 'none'
 let sketchLibraryEdit = 'none'
-let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true, comments:true, resolved:false }
+let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true, comments:true, resolved:false, pixelFitting:false }
+let sketchThumbnailChecked = false
+let sketchStackState = null
+let sketchSharedStyleState = null
 let sketchFrameOrder='ltr'
 let figmaKeyboardLayout = 'us-qwerty'
 let rebuildApplicationMenu = () => {}
@@ -579,22 +582,54 @@ register('set-interface-mode', value => {
   return { status: 'ok' }
 }, false)
 register('set-sketch-view-options', value => {
+  const requiredBoolKeys = ['selection', 'highlight', 'guides', 'comments', 'resolved']
   if (!value || typeof value.commandBar !== 'string' ||
       !/^Mod[+](?:Ctrl[+])?(?:Alt[+])?(?:Shift[+])?[A-Z]$/.test(value.commandBar) ||
-      !Object.keys(sketchView).every(key => key === 'commandBar' || typeof value[key] === 'boolean'))
+      !requiredBoolKeys.every(key => typeof value[key] === 'boolean'))
     throw new TypeError('Unsupported Sketch view options')
+  if (value.pixelFitting !== undefined && typeof value.pixelFitting !== 'boolean')
+    throw new TypeError('Unsupported Sketch pixel fitting state')
+  if (value.thumbnail !== undefined && typeof value.thumbnail !== 'boolean')
+    throw new TypeError('Unsupported Sketch thumbnail state')
+  if (value.stack !== undefined && value.stack !== null && (typeof value.stack !== 'object' || typeof value.stack.active !== 'boolean'))
+    throw new TypeError('Unsupported Sketch stack state')
+  if (value.sharedStyle !== undefined && value.sharedStyle !== null && (typeof value.sharedStyle !== 'object' || !['none', 'layer', 'text'].includes(value.sharedStyle.kind)))
+    throw new TypeError('Unsupported Sketch shared style state')
   const librarySwap = value.librarySwap ?? 'none'
   if (!['none','all','selection'].includes(librarySwap)) throw new TypeError('Unsupported library scope')
   const libraryEdit = value.libraryEdit ?? 'none'
   if (!['none','available','unavailable'].includes(libraryEdit)) throw new TypeError('Unsupported library state')
   const frameOrder = value.frameOrder === undefined ? 'ltr' : value.frameOrder
   if (!['ltr','rtl'].includes(frameOrder)) throw new TypeError('Unsupported Sketch frame order')
-  if (sketchFrameOrder !== frameOrder || sketchLibraryEdit !== libraryEdit || sketchLibrarySwap !== librarySwap || Object.keys(sketchView).some(key => value[key] !== sketchView[key])) {
+  const nextPixelFitting = value.pixelFitting === undefined ? sketchView.pixelFitting : value.pixelFitting
+  const nextThumbnail = value.thumbnail === undefined ? sketchThumbnailChecked : value.thumbnail
+  const nextStack = value.stack === undefined ? sketchStackState : value.stack
+  const nextSharedStyle = value.sharedStyle === undefined ? sketchSharedStyleState : value.sharedStyle
+  const nextView = {
+    commandBar: value.commandBar,
+    selection: value.selection,
+    highlight: value.highlight,
+    guides: value.guides,
+    comments: value.comments,
+    resolved: value.resolved,
+    pixelFitting: nextPixelFitting,
+  }
+  const changed =
+    sketchFrameOrder !== frameOrder ||
+    sketchLibraryEdit !== libraryEdit ||
+    sketchLibrarySwap !== librarySwap ||
+    sketchThumbnailChecked !== nextThumbnail ||
+    Object.keys(nextView).some(key => nextView[key] !== sketchView[key]) ||
+    JSON.stringify(sketchStackState) !== JSON.stringify(nextStack) ||
+    JSON.stringify(sketchSharedStyleState) !== JSON.stringify(nextSharedStyle)
+  if (changed) {
     sketchFrameOrder = frameOrder
     sketchLibrarySwap = librarySwap
     sketchLibraryEdit = libraryEdit
-    const { commandBar, selection, highlight, guides, comments, resolved } = value
-    sketchView = { commandBar, selection, highlight, guides, comments, resolved }
+    sketchThumbnailChecked = nextThumbnail
+    sketchStackState = nextStack
+    sketchSharedStyleState = nextSharedStyle
+    sketchView = nextView
     if (interfaceMode === 'sketch') rebuildApplicationMenu()
   }
   return { status:'ok' }
@@ -2013,6 +2048,7 @@ async function buildWindow() {
             click: () => sendCommand('export-png'),
           },
           ...(interfaceMode === 'sketch' ? [
+            { label: 'Reduce File Size…', click: () => sendCommand('sketch-reduce-file-size') },
             { label: 'Command Bar', registerAccelerator:false,
               accelerator: sketchView.commandBar.replace('Mod+', 'CmdOrCtrl+'), click: () => sendCommand('command-search') },
           ] : []),
@@ -2033,35 +2069,68 @@ async function buildWindow() {
         { label: 'Redo', accelerator: 'CmdOrCtrl+Shift+Z', click: () => sendCommand('redo') },
         { type: 'separator' },
         { label: 'Cut', accelerator: 'CmdOrCtrl+X', click: () => sendCommand('cut') },
-        { label: 'Copy', accelerator: 'CmdOrCtrl+C', click: () => sendCommand('copy') },
-        { label: 'Copy as PNG', accelerator: interfaceMode === 'figma' ? 'CmdOrCtrl+Shift+C' : undefined,
-          registerAccelerator: false, click: () => sendCommand('copy-as-png') },
-        { label: sketchMenu ? 'Copy Style' : 'Copy Properties', accelerator:'CmdOrCtrl+Alt+C',click:()=>sendCommand('copy-properties') },
-        { label: sketchMenu ? 'Paste Style' : 'Paste Properties', accelerator:'CmdOrCtrl+Alt+V',click:()=>sendCommand('paste-properties') },
         ...(sketchMenu ? [
-          { id:'sketch-copy-css', label:'Copy CSS Attributes', click: () => sendCommand('sketch-copy-css') },
-        ] : []),
-        { label: 'Copy as SVG', click: () => sendCommand('copy-as-svg') },
-        { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: () => sendCommand('paste') },
-        ...(!sketchMenu ? [
-          { label: 'Paste to Replace', accelerator: figmaMenu ? 'CmdOrCtrl+Shift+Alt+V' : 'CmdOrCtrl+Shift+R', click: () => sendCommand('paste-to-replace') },
-        ] : []),
-        { label: 'Paste Over Selection', accelerator: 'CmdOrCtrl+Shift+V', click: () => sendCommand('paste-over-selection') },
-        { label: 'Paste in Place', click: () => sendCommand('paste-in-place') },
-        { label: 'Duplicate', accelerator: 'CmdOrCtrl+D', click: () => sendCommand('duplicate') },
-        ...(!sketchMenu ? [
-          { label: 'Delete', accelerator: 'Backspace', registerAccelerator: false, click: () => sendCommand('delete') },
-        ] : []),
-        ...(sketchMenu ? [
-          { id:'sketch-find-color', label:'Find and Replace Color…', click:()=>sendCommand('sketch-find-color') },
-          { id:'sketch-replace-selected-library', label:'Replace Library for Selected Items…',
-            enabled:sketchLibrarySwap==='selection', click:()=>sendCommand('sketch-replace-selected-library') },
-          { id:'sketch-replace-library', label:'Replace Library…',
-            enabled:sketchLibrarySwap!=='none', click:()=>sendCommand('sketch-replace-library') },
-          { label: 'Duplicate Behind', accelerator: 'CmdOrCtrl+Shift+D', click: () => sendCommand('duplicate-behind') },
+          { label: 'Copy', submenu: [
+            { label: 'Copy', accelerator: 'CmdOrCtrl+C', click: () => sendCommand('copy') },
+            { label: 'Copy Properties', accelerator: 'CmdOrCtrl+Alt+C', click: () => sendCommand('copy-properties') },
+            { type: 'separator' },
+            { id: 'sketch-copy-css', label: 'Copy CSS Code', click: () => sendCommand('sketch-copy-css') },
+            { label: 'Copy SVG Code', click: () => sendCommand('copy-as-svg') },
+            { label: 'Copy as PNG', registerAccelerator: false, click: () => sendCommand('copy-as-png') },
+          ] },
+          { label: 'Paste', submenu: [
+            { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: () => sendCommand('paste') },
+            { label: 'Paste Over Selection', accelerator: 'CmdOrCtrl+Shift+V', click: () => sendCommand('paste-over-selection') },
+            { label: 'Paste and Replace', accelerator: 'CmdOrCtrl+Shift+R', registerAccelerator: false, click: () => sendCommand('paste-to-replace') },
+            { label: 'Paste as Rich Text', accelerator: 'Alt+Shift+Command+V', registerAccelerator: false, click: () => sendCommand('paste-as-rich-text') },
+            { label: 'Paste in Place', click: () => sendCommand('paste-in-place') },
+            { type: 'separator' },
+            { label: 'Paste Style', accelerator: 'CmdOrCtrl+Alt+V', click: () => sendCommand('paste-properties') },
+            { label: 'Paste Style with Corners', accelerator: 'Control+Alt+Command+V', registerAccelerator: false, click: () => sendCommand('paste-properties-with-corners') },
+            { type: 'separator' },
+            { label: 'Paste Fills', click: () => sendCommand('paste-fills') },
+            { label: 'Paste and Replace Fills', click: () => sendCommand('paste-replace-fills') },
+            { label: 'Paste Image as Fill', click: () => sendCommand('paste-image-as-fill') },
+            { label: 'Paste Borders', click: () => sendCommand('paste-borders') },
+            { label: 'Paste and Replace Borders', click: () => sendCommand('paste-replace-borders') },
+            { label: 'Paste Shadows', click: () => sendCommand('paste-shadows') },
+            { label: 'Paste and Replace Shadows', click: () => sendCommand('paste-replace-shadows') },
+            { label: 'Paste Inner Shadows', click: () => sendCommand('paste-inner-shadows') },
+            { label: 'Paste and Replace Inner Shadows', click: () => sendCommand('paste-replace-inner-shadows') },
+            { label: 'Paste Effects', click: () => sendCommand('paste-effects') },
+            { type: 'separator' },
+            { label: 'Paste Position', click: () => sendCommand('paste-position') },
+            { label: 'Paste Size', click: () => sendCommand('paste-size') },
+            { label: 'Paste Layout', click: () => sendCommand('paste-layout') },
+            { label: 'Paste Interactions', click: () => sendCommand('paste-interactions') },
+          ] },
+          { label: 'Duplicate', submenu: [
+            { label: 'Duplicate', accelerator: 'CmdOrCtrl+D', click: () => sendCommand('duplicate') },
+            { label: 'Duplicate Behind', accelerator: 'CmdOrCtrl+Shift+D', click: () => sendCommand('duplicate-behind') },
+            { label: 'Duplicate Without Interactions', click: () => sendCommand('duplicate-without-interactions') },
+          ] },
           // Display ⌫ in the macOS Edit menu without hijacking Backspace from focused inputs or canvas handlers.
           { label: 'Delete', accelerator: 'Backspace', registerAccelerator: false, click: () => sendCommand('delete') },
-        ] : []),
+          { type: 'separator' },
+          { id: 'sketch-find-color', label: 'Find and Replace Color…', click: () => sendCommand('sketch-find-color') },
+          { id: 'sketch-replace-selected-library', label: 'Replace Library for Selected Items…',
+            enabled: sketchLibrarySwap === 'selection', click: () => sendCommand('sketch-replace-selected-library') },
+          { id: 'sketch-replace-library', label: 'Replace Library…',
+            enabled: sketchLibrarySwap !== 'none', click: () => sendCommand('sketch-replace-library') },
+        ] : [
+          { label: 'Copy', accelerator: 'CmdOrCtrl+C', click: () => sendCommand('copy') },
+          { label: 'Copy as PNG', accelerator: interfaceMode === 'figma' ? 'CmdOrCtrl+Shift+C' : undefined,
+            registerAccelerator: false, click: () => sendCommand('copy-as-png') },
+          { label: 'Copy Properties', accelerator: 'CmdOrCtrl+Alt+C', click: () => sendCommand('copy-properties') },
+          { label: 'Paste Properties', accelerator: 'CmdOrCtrl+Alt+V', click: () => sendCommand('paste-properties') },
+          { label: 'Copy as SVG', click: () => sendCommand('copy-as-svg') },
+          { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: () => sendCommand('paste') },
+          { label: 'Paste to Replace', accelerator: figmaMenu ? 'CmdOrCtrl+Shift+Alt+V' : 'CmdOrCtrl+Shift+R', click: () => sendCommand('paste-to-replace') },
+          { label: 'Paste Over Selection', accelerator: 'CmdOrCtrl+Shift+V', click: () => sendCommand('paste-over-selection') },
+          { label: 'Paste in Place', click: () => sendCommand('paste-in-place') },
+          { label: 'Duplicate', accelerator: 'CmdOrCtrl+D', click: () => sendCommand('duplicate') },
+          { label: 'Delete', accelerator: 'Backspace', registerAccelerator: false, click: () => sendCommand('delete') },
+        ]),
         { type: 'separator' },
         ...(!sketchMenu ? [
           { label: 'Select Matching', accelerator: figmaMenu ? 'CmdOrCtrl+Alt+A' : undefined,
@@ -2120,11 +2189,60 @@ async function buildWindow() {
           { id: 'sketch-edit-source', label: sketchLibraryEdit==='none'?'Edit':'Edit in Library',
             enabled: sketchLibraryEdit!=='unavailable', accelerator: 'CmdOrCtrl+Enter', click: () => sendCommand('edit-selection') },
           { label: 'Size to Fit', accelerator: 'CmdOrCtrl+Shift+F', registerAccelerator: false, click: () => sendCommand('fit-frame-content') },
+          { label: 'Size to Fill', click: () => sendCommand('size-to-fill') },
+          { label: 'Width', submenu: [
+            { label: 'Size to Fit', click: () => sendCommand('fit-frame-width') },
+            { label: 'Size to Fill', click: () => sendCommand('size-to-fill-width') },
+          ] },
+          { label: 'Height', submenu: [
+            { label: 'Size to Fit', click: () => sendCommand('fit-frame-height') },
+            { label: 'Size to Fill', click: () => sendCommand('size-to-fill-height') },
+          ] },
           { label: 'Create Component', accelerator: 'CmdOrCtrl+Y', registerAccelerator: false, click: () => sendCommand('create-component') },
           { label: 'Component', submenu: [
             { id: 'sketch-send-components', label: 'Send to “Components” Page', click: () => sendCommand('sketch-send-components') },
             { label: 'Detach', accelerator: 'CmdOrCtrl+Shift+Y', registerAccelerator: false, click: () => sendCommand('detach-instance') },
             { label: 'Detach All Contents', accelerator: 'CmdOrCtrl+Alt+Shift+Y', registerAccelerator: false, click: () => sendCommand('sketch-detach-all-contents') },
+          ] },
+          { type: 'separator' },
+          { label: 'Shared Style', submenu: [
+            { label: 'Create Style', click: () => sendCommand('sketch-style-create') },
+            { label: 'Detach from Style', click: () => sendCommand('sketch-style-detach') },
+            { label: 'Update Style', click: () => sendCommand('sketch-style-update') },
+            { label: 'Reset Overrides', accelerator: 'Control+Alt+S', registerAccelerator: false, click: () => sendCommand('sketch-style-reset') },
+            { label: 'Unlink from Library', click: () => sendCommand('sketch-style-unlink') },
+            { label: 'Unlink and Update Style', click: () => sendCommand('sketch-style-unlink-update') },
+            { type: 'separator' },
+            { label: 'Include Corners', type: 'checkbox', checked: !!sketchSharedStyleState?.includeCorners,
+              click: item => { if (item) item.checked = !!sketchSharedStyleState?.includeCorners; sendCommand('sketch-style-include-corners') } },
+            { label: 'Include Color', type: 'checkbox', checked: sketchSharedStyleState?.includeColor !== false,
+              click: item => { if (item) item.checked = sketchSharedStyleState?.includeColor !== false; sendCommand('sketch-style-include-color') } },
+            { label: 'Include Alignment', type: 'checkbox', checked: sketchSharedStyleState?.includeAlignment !== false,
+              click: item => { if (item) item.checked = sketchSharedStyleState?.includeAlignment !== false; sendCommand('sketch-style-include-alignment') } },
+            { type: 'separator' },
+            { label: 'Select Layers Using Style', click: () => sendCommand('sketch-style-select-layers') },
+            { label: 'Open in Assets View', click: () => sendCommand('sketch-style-open-assets') },
+          ] },
+          { label: 'Corners', submenu: [
+            { label: 'Auto', click: () => sendCommand('sketch-corners-auto') },
+            { label: 'Max', click: () => sendCommand('sketch-corners-max') },
+            { label: 'Rounded', click: () => sendCommand('sketch-corners-rounded') },
+            { label: 'Smooth', click: () => sendCommand('sketch-corners-smooth') },
+            { label: 'Angled', click: () => sendCommand('sketch-corners-angled') },
+            { label: 'Inside Square', click: () => sendCommand('sketch-corners-inside-square') },
+            { label: 'Inside Arc', click: () => sendCommand('sketch-corners-inside-arc') },
+            { type: 'separator' },
+            { label: 'Reset to Default', click: () => sendCommand('sketch-corners-reset') },
+          ] },
+          { label: 'Image', submenu: [
+            { label: 'Replace…', click: () => sendCommand('sketch-image-replace') },
+            { type: 'separator' },
+            { label: 'Remove Background from People', click: () => sendCommand('sketch-image-remove-bg-people') },
+            { label: 'Remove Background from Object', click: () => sendCommand('sketch-image-remove-bg-object') },
+            { type: 'separator' },
+            { label: 'Trim Transparency', click: () => sendCommand('sketch-image-trim-transparency') },
+            { label: 'Reduce Image Size…', click: () => sendCommand('sketch-image-reduce-size') },
+            { label: 'Replace Image with Fill', click: () => sendCommand('sketch-image-replace-with-fill') },
           ] },
           { type: 'separator' },
           { label: 'Transform', submenu: [
@@ -2161,6 +2279,7 @@ async function buildWindow() {
           { label: 'Flatten Selection to Bitmap', click: () => sendCommand('flatten-to-bitmap') },
           { label: 'Convert to Outlines', accelerator: 'CmdOrCtrl+Alt+O', click: () => sendCommand('outline-stroke') },
           { label: 'Convert to Vector', click: () => sendCommand('convert-vector') },
+          { label: 'Round to Pixel', accelerator: 'CmdOrCtrl+Shift+P', registerAccelerator: false, click: () => sendCommand('round-to-pixel') },
           { type: 'separator' },
           { label: 'Select Containing Component', click: () => sendCommand('select-containing-symbol') },
         ],
@@ -2209,32 +2328,47 @@ async function buildWindow() {
           { label: 'Move to Front', accelerator: 'Control+Alt+Command+Up', registerAccelerator: false, click: () => sendCommand('bring-to-front') },
           { label: 'Move Backward', accelerator: 'Alt+Command+Down', registerAccelerator: false, click: () => sendCommand('send-backward') },
           { label: 'Move to Back', accelerator: 'Control+Alt+Command+Down', registerAccelerator: false, click: () => sendCommand('send-to-back') },
-          { label: 'Move Up', accelerator: 'CmdOrCtrl+Alt+Shift+Up', registerAccelerator: false, click: () => sendCommand('sketch-move-up') },
+          { label: 'Move to Parent', accelerator: 'CmdOrCtrl+Alt+Shift+Up', registerAccelerator: false, click: () => sendCommand('sketch-move-up') },
           { label: 'Send To', submenu: [
             { id: 'sketch-send-to', label: 'Page or Section…', click: () => sendCommand('sketch-send-to') },
             { id: 'sketch-send-new-page', label: 'New Page…', click: () => sendCommand('sketch-send-new-page') },
           ] },
           { id: 'sketch-move-to-frame', label: 'Move to Frame', click: () => sendCommand('sketch-move-to-frame') },
-          { label: 'Move to Top', click: () => sendCommand('sketch-move-to-top') },
+          { label: 'Move to Canvas', click: () => sendCommand('sketch-move-to-top') },
           { type: 'separator' },
           { label: 'Stack', submenu: [
             { label: 'Add Stack Layout', accelerator: 'CmdOrCtrl+L', registerAccelerator: false, click: () => sendCommand('auto-layout') },
             { label: 'Direction', submenu: [
-              { label: 'Horizontal', click: () => sendCommand('sketch-stack-horizontal') },
-              { label: 'Vertical', click: () => sendCommand('sketch-stack-vertical') },
+              { label: 'Horizontal', type: 'checkbox', checked: sketchStackState?.direction === 'horizontal', click: item => { if (item) item.checked = sketchStackState?.direction === 'horizontal'; sendCommand('sketch-stack-horizontal') } },
+              { label: 'Vertical', type: 'checkbox', checked: sketchStackState?.direction === 'vertical', click: item => { if (item) item.checked = sketchStackState?.direction === 'vertical'; sendCommand('sketch-stack-vertical') } },
             ] },
             { label: 'Align Main-Axis', submenu: [
-              { label: 'Start', click: () => sendCommand('sketch-stack-main-start') },
-              { label: 'Center', click: () => sendCommand('sketch-stack-main-center') },
-              { label: 'End', click: () => sendCommand('sketch-stack-main-end') },
-              { label: 'Space Between', click: () => sendCommand('sketch-stack-main-between') },
-              { label: 'Space Evenly', click: () => sendCommand('sketch-stack-main-evenly') },
-              { label: 'Space Around', click: () => sendCommand('sketch-stack-main-around') },
+              { label: 'Start', type: 'checkbox', checked: sketchStackState?.justify === 'start', click: item => { if (item) item.checked = sketchStackState?.justify === 'start'; sendCommand('sketch-stack-main-start') } },
+              { label: 'Center', type: 'checkbox', checked: sketchStackState?.justify === 'center', click: item => { if (item) item.checked = sketchStackState?.justify === 'center'; sendCommand('sketch-stack-main-center') } },
+              { label: 'End', type: 'checkbox', checked: sketchStackState?.justify === 'end', click: item => { if (item) item.checked = sketchStackState?.justify === 'end'; sendCommand('sketch-stack-main-end') } },
+              { label: 'Space Between', type: 'checkbox', checked: sketchStackState?.justify === 'space-between', click: item => { if (item) item.checked = sketchStackState?.justify === 'space-between'; sendCommand('sketch-stack-main-between') } },
+              { label: 'Space Evenly', type: 'checkbox', checked: sketchStackState?.justify === 'space-evenly', click: item => { if (item) item.checked = sketchStackState?.justify === 'space-evenly'; sendCommand('sketch-stack-main-evenly') } },
+              { label: 'Space Around', type: 'checkbox', checked: sketchStackState?.justify === 'space-around', click: item => { if (item) item.checked = sketchStackState?.justify === 'space-around'; sendCommand('sketch-stack-main-around') } },
             ] },
             { label: 'Align Cross-Axis', submenu: [
-              { label: 'Start', click: () => sendCommand('sketch-stack-cross-start') },
-              { label: 'Center', click: () => sendCommand('sketch-stack-cross-center') },
-              { label: 'End', click: () => sendCommand('sketch-stack-cross-end') },
+              { label: 'Start', type: 'checkbox', checked: sketchStackState?.align === 'start', click: item => { if (item) item.checked = sketchStackState?.align === 'start'; sendCommand('sketch-stack-cross-start') } },
+              { label: 'Center', type: 'checkbox', checked: sketchStackState?.align === 'center', click: item => { if (item) item.checked = sketchStackState?.align === 'center'; sendCommand('sketch-stack-cross-center') } },
+              { label: 'End', type: 'checkbox', checked: sketchStackState?.align === 'end', click: item => { if (item) item.checked = sketchStackState?.align === 'end'; sendCommand('sketch-stack-cross-end') } },
+              { label: 'Stretch', type: 'checkbox', checked: sketchStackState?.align === 'stretch', click: item => { if (item) item.checked = sketchStackState?.align === 'stretch'; sendCommand('sketch-stack-cross-stretch') } },
+            ] },
+            { label: 'Wrap', type: 'checkbox', checked: !!sketchStackState?.wrap, click: item => { if (item) item.checked = !!sketchStackState?.wrap; sendCommand('sketch-stack-wrap') } },
+            { label: 'Wrap Alignment', submenu: [
+              { label: 'Start', type: 'checkbox', checked: sketchStackState?.wrapAlignment === 'start', click: item => { if (item) item.checked = sketchStackState?.wrapAlignment === 'start'; sendCommand('sketch-stack-wrap-start') } },
+              { label: 'Center', type: 'checkbox', checked: sketchStackState?.wrapAlignment === 'center', click: item => { if (item) item.checked = sketchStackState?.wrapAlignment === 'center'; sendCommand('sketch-stack-wrap-center') } },
+              { label: 'End', type: 'checkbox', checked: sketchStackState?.wrapAlignment === 'end', click: item => { if (item) item.checked = sketchStackState?.wrapAlignment === 'end'; sendCommand('sketch-stack-wrap-end') } },
+              { label: 'Space Between', type: 'checkbox', checked: sketchStackState?.wrapAlignment === 'space-between', click: item => { if (item) item.checked = sketchStackState?.wrapAlignment === 'space-between'; sendCommand('sketch-stack-wrap-between') } },
+              { label: 'Space Evenly', type: 'checkbox', checked: sketchStackState?.wrapAlignment === 'space-evenly', click: item => { if (item) item.checked = sketchStackState?.wrapAlignment === 'space-evenly'; sendCommand('sketch-stack-wrap-evenly') } },
+              { label: 'Space Around', type: 'checkbox', checked: sketchStackState?.wrapAlignment === 'space-around', click: item => { if (item) item.checked = sketchStackState?.wrapAlignment === 'space-around'; sendCommand('sketch-stack-wrap-around') } },
+            ] },
+            { label: 'Include Borders', type: 'checkbox', checked: !!sketchStackState?.includeBorders, click: item => { if (item) item.checked = !!sketchStackState?.includeBorders; sendCommand('sketch-stack-include-borders') } },
+            { label: 'Layering', submenu: [
+              { label: 'First on top', type: 'checkbox', checked: sketchStackState?.layering === 'first-on-top', click: item => { if (item) item.checked = sketchStackState?.layering === 'first-on-top'; sendCommand('sketch-stack-layering-first') } },
+              { label: 'Last on top', type: 'checkbox', checked: sketchStackState?.layering === 'last-on-top', click: item => { if (item) item.checked = sketchStackState?.layering === 'last-on-top'; sendCommand('sketch-stack-layering-last') } },
             ] },
             { label: 'Remove Stack Layout', accelerator: 'CmdOrCtrl+Alt+L', registerAccelerator: false, click: () => sendCommand('remove-auto-layout') },
           ] },
@@ -2283,7 +2417,12 @@ async function buildWindow() {
             { label: 'Section', click: () => sendCommand('sketch-container-section') },
             { type: 'separator' },
             { label: 'Set as Template', click: () => sendCommand('sketch-toggle-template') },
+            { label: 'Set as Thumbnail', type: 'checkbox', checked: sketchThumbnailChecked,
+              click: item => { if (item) item.checked = sketchThumbnailChecked; sendCommand('sketch-set-thumbnail') } },
           ] },
+          { label: 'Fit Layers to Pixel Bounds', type: 'checkbox', checked: sketchView.pixelFitting,
+            accelerator: 'Control+Command+X', registerAccelerator: false,
+            click: item => { if (item) item.checked = sketchView.pixelFitting; sendCommand('toggle-pixel-snapping') } },
           { type: 'separator' },
           { label: 'Group', accelerator: 'CmdOrCtrl+G', click: () => sendCommand('group') },
           { label: 'Group as Frame', accelerator: 'CmdOrCtrl+F', click: () => sendCommand('frame-selection') },

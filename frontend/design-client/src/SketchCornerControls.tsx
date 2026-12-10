@@ -18,14 +18,20 @@ const styles = [
 type Style = (typeof styles)[number][0]
 const labels = ['左上', '右上', '右下', '左下'] as const
 
-function changeCornerStyle(node: DesignNode, corner: number, next: CornerStyle | null) {
+function changeCornerStyle(node: DesignNode, corner: number, next: CornerStyle | 'rounded' | 'smooth') {
   const base = node.cornerStyle ?? null
   const styles: NonNullable<DesignNode['cornerStyles']> = node.cornerStyles
     ? [...node.cornerStyles] : [base, base, base, base]
-  styles[corner] = next
-  if (styles.every(s => s === next)) {
+  const shape: CornerStyle | null = next === 'rounded' || next === 'smooth' ? null : next
+  styles[corner] = shape
+  if (next === 'smooth') {
+    node.smoothing = node.smoothing > 0 ? node.smoothing : 0.6
+  } else if (next === 'rounded') {
+    node.smoothing = 0
+  }
+  if (styles.every(s => s === shape)) {
     delete node.cornerStyles
-    if (next) { node.cornerStyle = next; node.smoothing = 0 }
+    if (shape) { node.cornerStyle = shape; node.smoothing = 0 }
     else delete node.cornerStyle
   } else {
     node.cornerStyles = styles
@@ -55,7 +61,7 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
   const uniform = radiiAreUniform(node.radii)
   const separate = !node.autoCorners && (showCorners ?? !uniform)
   const style = node.autoCorners ? 'auto' : node.cornerStyles ? 'mixed' : node.cornerStyle ?? (node.smoothing > 0 || settings ? 'smooth' : 'rounded')
-  const canChangePoint = separate && node.kind === 'rectangle' && !node.network && !node.vectorGeometry
+  const canChangePoint = separate && (node.kind === 'rectangle' || node.kind === 'frame') && !node.network && !node.vectorGeometry
   const activeMenu = canChangePoint && menu?.source === node ? menu : undefined
   const cornerMenuHint = en ? 'Right-click to change this corner style' : '右键更改此角的样式'
   const maxLabel = en ? 'Toggle maximum corner radius' : '切换最大圆角'
@@ -147,17 +153,17 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
         label={en ? 'Style of this corner' : '此角的样式'}
         returnFocus={activeMenu.trigger} onClose={() => setMenu(undefined)}>
         {styles.map(([key, english, chinese]) => {
-          if (key === 'auto' || key === 'smooth') return null
-          const shape = key === 'rounded' ? null : key
-          const current = node.cornerStyles ? node.cornerStyles[activeMenu.index] : node.cornerStyle ?? null
-          const name = key === 'rounded' && node.smoothing > 0 ? (en ? 'Smooth' : '平滑') : en ? english : chinese
+          if (key === 'auto') return null
+          const currentRaw = node.cornerStyles ? node.cornerStyles[activeMenu.index] : node.cornerStyle ?? null
+          const currentKey = currentRaw ?? (node.smoothing > 0 ? 'smooth' : 'rounded')
+          const name = en ? english : chinese
           return <button key={key} role="menuitem" aria-label={name} type="button"
             onClick={() => {
               setMenu(undefined)
               activeMenu.trigger.focus({ preventScroll: true })
-              update(target => changeCornerStyle(target, activeMenu.index, shape), '更改此角的样式')
+              update(target => changeCornerStyle(target, activeMenu.index, key), '更改此角的样式')
             }}>
-            {name}{current === shape && <span aria-hidden="true"> ✓</span>}
+            {name}{currentKey === key && <span aria-hidden="true"> ✓</span>}
           </button>
         })}
       </ActionContextMenu>}
