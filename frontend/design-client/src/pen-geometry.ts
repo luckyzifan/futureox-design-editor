@@ -255,7 +255,8 @@ export function deleteAndHealVertex(network: Network, vertexId: string): Network
 }
 
 function connect(draft: PenDraft, network: Network, vertexId: string) {
-  let closed = !!draft.closed
+  if (draft.closed) return true
+  let closed = false
   if (draft.last && draft.last !== vertexId && !network.edges.some(edge => edge.from === draft.last && edge.to === vertexId)) {
     network.edges.push({
       id: uid(), from: draft.last, to: vertexId,
@@ -268,6 +269,7 @@ function connect(draft: PenDraft, network: Network, vertexId: string) {
 
 /** Place, continue, insert, or Option-delete. Shift is already applied to `point`. */
 export function penPointerDown(draft: PenDraft, point: Point, alt: boolean, hit: number): { draft: PenDraft; dragVertex: string | null; healed: boolean } {
+  if (draft.closed && !alt) return { healed: false, dragVertex: null, draft }
   const network = structuredClone(draft.network)
   const near = nearestVertex(network, point, hit)
   if (alt && near) {
