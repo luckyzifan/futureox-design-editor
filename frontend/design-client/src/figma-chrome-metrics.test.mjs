@@ -214,8 +214,7 @@ function probeHtml() {
       <button type="button" class="app-settings-button"><span>设置</span></button>
     </div>
   </header>
-  <nav class="workspace-rail" id="rail"><button type="button">图层</button></nav>
-  <div class="adaptive-layers-shell" id="layers"><div class="layers-panel">页面</div></div>
+  <div class="adaptive-layers-shell" id="layers" data-workspace-host="figma-layers"><div class="layers-panel">页面</div></div>
   <div class="canvas-workspace" id="canvas">
     <div class="toolbar floating-toolbar">
       <div class="tool-group">
@@ -248,7 +247,7 @@ function probeHtml() {
 <section class="design-tools export-panel" id="export-dialog"></section>
 <section class="settings-dialog" id="settings-dialog"></section>
 <script>
-const ids = ${JSON.stringify(['collapse','title-input','windows','window-count','mode-figma','mode-sketch','locale','header-right','header','layers','canvas','inspector','rail','title','tool-select','tool-frame','tool-rect','tool-pen','tool-eraser','tool-arrow','prop-label','empty-copy','num-label','num','h4','badge','sketch-mode','sketch-tool','export-dialog','settings-dialog'])};
+const ids = ${JSON.stringify(['collapse','title-input','windows','window-count','mode-figma','mode-sketch','locale','header-right','header','layers','canvas','inspector','title','tool-select','tool-frame','tool-rect','tool-pen','tool-eraser','tool-arrow','prop-label','empty-copy','num-label','num','h4','badge','sketch-mode','sketch-tool','export-dialog','settings-dialog'])};
 const box = (el) => { const r = el.getBoundingClientRect(), s = getComputedStyle(el); return { w: +r.width.toFixed(2), h: +r.height.toFixed(2), x: +r.x.toFixed(2), y: +r.y.toFixed(2), font: s.fontSize, color: s.color, bg: s.backgroundColor, shadow: s.boxShadow, gap: s.gap, borderBottom: s.borderBottomWidth } };
 const relative = (el, shell) => { const value = box(el), origin = shell.getBoundingClientRect(); return { ...value, y: +(value.y - origin.y).toFixed(2), x: +(value.x - origin.x).toFixed(2) } };
 const hit = {};
@@ -298,8 +297,7 @@ function issueHtml() {
   </header>`
   const shell = (mode, prefix, status) => `<div class="app-shell editor-shell" data-ui-mode="${mode}" id="${prefix}-shell" style="width:1440px;height:960px;--workspace-layers-width:248px;--workspace-inspector-width:280px">
     ${header(prefix, status)}
-    <div class="workspace-rail"></div>
-    <div class="adaptive-layers-shell"><div class="layers-panel"></div></div>
+    <div class="adaptive-layers-shell" data-workspace-host="${mode}-layers"><div class="layers-panel"></div></div>
     <div class="canvas-workspace" id="${prefix}-canvas"><div class="toolbar floating-toolbar"><div class="tool-group"><button type="button" id="${prefix}-tool">选</button></div></div></div>
     <div class="properties-workspace"></div>
   </div>`

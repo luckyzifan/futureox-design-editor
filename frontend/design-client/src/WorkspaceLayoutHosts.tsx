@@ -1,14 +1,19 @@
-import type { ReactNode, Ref } from 'react'
+import { useEffect, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { AnchoredMenu } from './anchored-menu'
 import type { PropertiesTab } from './prototype-chrome'
 
-type LeftPanel = { panelRef: Ref<HTMLDivElement>; rail: ReactNode; navigation: ReactNode; resize: ReactNode; children: ReactNode; inactive?: boolean }
+type LeftPanel = { panelRef: Ref<HTMLDivElement>; title?: ReactNode; actions: ReactNode; navigation: ReactNode; resize: ReactNode; children: ReactNode; inactive?: boolean }
 
-function FigmaLayersWorkspace({ panelRef, rail, navigation, resize, children, inactive }: LeftPanel) {
-  return <>{rail}<div ref={panelRef} className="adaptive-layers-shell" data-workspace-host="figma-layers" inert={inactive}>
-    {navigation}{children}{resize}
-  </div></>
+function FigmaLayersWorkspace({ panelRef, title, actions, navigation, resize, children, inactive }: LeftPanel) {
+  return <div ref={panelRef} className="adaptive-layers-shell" data-workspace-host="figma-layers">
+    {title && <div className="layers-document-title">
+      <div className="workspace-sidebar-document" inert={inactive}>{title}</div>
+      {actions}
+    </div>}
+    <div className="workspace-sidebar-content" inert={inactive}>{navigation}{children}</div>
+    {!title && actions}{resize}
+  </div>
 }
 
 function SketchLayersWorkspace({ panelRef, navigation, resize, children }: LeftPanel) {
@@ -77,14 +82,26 @@ export function SketchPropertiesWorkspace({ panelRef, label, resize, children, a
     {layered && onTab && <div className="properties-tabs">
       <PropertyTabs label={label} tab={tab} onTab={onTab} titles={titles} />
     </div>}
-    {layered && tab === 'prototype' ? prototype : <div className="properties-content" role="region" id={documentView ? undefined : 'design-properties'}
-      aria-label={documentView ? label : titles.design}>{children}</div>}
+    {layered
+      ? <PropertyTabContent tab={tab}>{tab === 'prototype' ? prototype : children}</PropertyTabContent>
+      : <div className="properties-content" role="region" aria-label={documentView ? label : titles.design}>{children}</div>}
     {agent}
   </div>
 }
 
 type FileMenuProps = { anchor: HTMLElement | null; close: () => void; children: ReactNode }
 function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & { className: string }) {
+  useEffect(() => {
+    function dismissOnEscape(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return
+      event.preventDefault()
+      event.stopPropagation()
+      close()
+      if (anchor?.isConnected) anchor.focus({ preventScroll: true })
+    }
+    window.addEventListener('keydown', dismissOnEscape, true)
+    return () => window.removeEventListener('keydown', dismissOnEscape, true)
+  }, [anchor, close])
   return createPortal(<>
     <div className="menu-scrim" onClick={close} />
     <AnchoredMenu anchor={anchor} className={`file-menu ${className}`} prefer="below">{children}</AnchoredMenu>

@@ -54,7 +54,7 @@ afterEach(async () => {
 
 const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(value => value.textContent?.includes(text))!
 const location = () => document.querySelector<HTMLButtonElement>('.document-location')!
-const railFiles = () => document.querySelector<HTMLButtonElement>('.workspace-rail button[title="本机设计文件"]')
+const railFiles = () => document.querySelector<HTMLButtonElement>('.workspace-sidebar-actions button[title="本机设计文件"]')
 const shell = () => document.querySelector<HTMLElement>('.app-shell')!
 
 async function render(bridge?: DesktopBridge) {
@@ -96,9 +96,8 @@ test('Figma workspace keeps one persistent library entry and Sketch, the file sh
   expect(location().textContent).toBe('本机设计')
   expect(location().title).toBe('打开本机文档库')
   expect(railFiles()).toBeNull()
-  expect(document.querySelector('.workspace-rail-divider')).toBeNull()
-  expect(document.querySelector('.workspace-rail [title="页面与图层"]')).not.toBeNull()
-  const assets = document.querySelector<HTMLButtonElement>('.workspace-rail [title="组件与资源"]')!
+  expect(document.querySelector('.layer-tabs [role="tab"][aria-controls$="-layers-panel"]')).not.toBeNull()
+  const assets = document.querySelector<HTMLButtonElement>('.layer-tabs [role="tab"][aria-controls$="-assets-panel"]')!
   await act(async () => assets.click())
   expect(assets.getAttribute('aria-pressed')).toBe('true')
   await act(async () => { location().focus(); location().click() })
@@ -122,9 +121,11 @@ test('Figma workspace keeps one persistent library entry and Sketch, the file sh
   expect(editor!.state.doc).toBe(before)
   await act(async () => button('Sketch').click())
   expect(shell().getAttribute('data-ui-mode')).toBe('sketch')
-  expect(location().textContent).toBe('本机设计')
   expect(railFiles()).toBeNull()
-  await act(async () => location().click())
+  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="文件菜单"]')!.click())
+  const sketchLibrary = [...document.querySelectorAll<HTMLButtonElement>('.sketch-file-menu button')]
+    .find(item => item.textContent?.trim() === '本机设计')!
+  await act(async () => sketchLibrary.click())
   expect(document.querySelector('.workspace-library')).not.toBeNull()
   await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="关闭本机文档库"]')!.click())
   await act(async () => button('Figma').click())

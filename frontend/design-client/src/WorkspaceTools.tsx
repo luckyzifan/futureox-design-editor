@@ -1,15 +1,14 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowUpRight, Search } from 'lucide-react'
 import type { GlyphIcon } from './chrome-icons'
 import { useInterfacePreferences } from './interface-preference'
 
 export type WorkspaceToolGroup = {
   label: string
-  items: { label: string; icon: GlyphIcon; shortcut?: string; disabled?: boolean; activate: () => void }[]
+  items: { label: string; icon: GlyphIcon; shortcut?: string; active?: boolean; disabled?: boolean; activate: () => void }[]
 }
 
-export function WorkspaceTools({ title, groups, onClose }: {
-  title: ReactNode
+export function WorkspaceTools({ groups, onClose }: {
   groups: WorkspaceToolGroup[]
   onClose: () => void
 }) {
@@ -32,7 +31,6 @@ export function WorkspaceTools({ title, groups, onClose }: {
       else onClose()
     }
   }}>
-    {title}
     <div className="workspace-tool-search">
       <h2>{label}</h2>
       <label>
@@ -44,8 +42,8 @@ export function WorkspaceTools({ title, groups, onClose }: {
     <div className="workspace-tool-list">
       {filtered.map(group => <section key={group.label} aria-label={group.label}>
         <h3>{group.label}</h3>
-        {group.items.map(({ label, icon: Icon, shortcut, disabled, activate }) =>
-          <button key={label} type="button" aria-label={label} disabled={disabled} onClick={activate}>
+        {group.items.map(({ label, icon: Icon, shortcut, active, disabled, activate }) =>
+          <button key={label} type="button" aria-label={label} aria-pressed={active} disabled={disabled} onClick={activate}>
             <Icon size={16} aria-hidden="true" />
             <span>{label}</span>
             {shortcut ? <kbd>{shortcut}</kbd> : <ArrowUpRight size={13} aria-hidden="true" />}

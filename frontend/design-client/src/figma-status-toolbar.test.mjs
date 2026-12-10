@@ -111,8 +111,7 @@ function probeHtml() {
 <div class="app-shell editor-shell" data-ui-mode="figma" data-density="wide" id="shell" style="--workspace-layers-width:min(248px, var(--workspace-panel-cap, max(260px, 26vw)));--workspace-inspector-width:min(280px, var(--workspace-panel-cap, max(260px, 26vw)))">
   <header class="editor-header"><div class="brand"></div><div class="document-title"><input aria-label="文档名称" value="未命名"><button type="button" aria-label="收起界面">▣</button></div><div class="header-right"><button type="button">Figma</button></div></header>
   <main class="editor-workspace">
-    <nav class="workspace-rail"></nav>
-    <div class="adaptive-layers-shell"><div class="layers-panel"></div></div>
+    <div class="adaptive-layers-shell" data-workspace-host="figma-layers"><div class="layers-panel"></div></div>
     <div class="canvas-workspace" id="canvas"><div class="toolbar floating-toolbar" id="toolbar">${toolbarMarkup()}</div></div>
     <div class="properties-workspace"></div>
   </main>
