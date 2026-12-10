@@ -3,11 +3,18 @@ import { sameSketchOwner as equalOwner, admitSketchSession as admit, admitSketch
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { formatForNativePath } from './kernel-admission.mjs'
+import { desktopText } from './native-locale.mjs'
 const fields = (v, keys) => { if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).some(k => !keys.includes(k))) throw new Error('Invalid Sketch session arguments'); return v }
 /** One process/window-scoped native session. No futureox-desgin handle or write API. */
 export class SketchSessionHost {
   #active; #epoch = 0; #busy = false
-  constructor(request, dialog, currentWindow) { this.request = request; this.dialog = dialog; this.currentWindow = currentWindow }
+  constructor(request, dialog, currentWindow, getLocale = () => 'zh-CN') {
+    this.request = request
+    this.dialog = dialog
+    this.currentWindow = currentWindow
+    this.getLocale = getLocale
+  }
+  #text() { return desktopText[this.getLocale()] ?? desktopText['zh-CN'] }
   async #exclusive(action) {
     if (this.#busy) throw new Error('Sketch session operation is busy')
     this.#busy = true
@@ -34,7 +41,8 @@ export class SketchSessionHost {
     }
     if (this.#epoch >= Number.MAX_SAFE_INTEGER) throw new Error('Sketch session epoch exhausted')
     const window = this.currentWindow(), epoch = ++this.#epoch
-    const selected = await this.dialog.showOpenDialog(window, { title: 'Open native Sketch session (save as a new file only)', properties: ['openFile'], filters: [{ name: 'Sketch', extensions: ['sketch'] }] })
+    const text = this.#text()
+    const selected = await this.dialog.showOpenDialog(window, { title: text.sketchSessionOpenTitle, properties: ['openFile'], filters: [{ name: 'Sketch', extensions: ['sketch'] }] })
     if (selected.canceled || selected.filePaths.length !== 1 || window !== this.currentWindow() || window.isDestroyed()) return { status: 'cancelled' }
     const file = selected.filePaths[0]
     if (formatForNativePath(file) !== 'sketch') throw new Error('Choose a .sketch file')
@@ -133,7 +141,8 @@ export class SketchSessionHost {
   }) }
   async saveAs(value) { return this.#exclusive(async () => {
     const active = this.#check(value, ['owner', 'expectedRevision'])
-    const selected = await this.dialog.showSaveDialog(active.window, { title: 'Save Sketch as a new file (existing files are never overwritten)', defaultPath: active.displayName, filters: [{ name: 'Sketch', extensions: ['sketch'] }] })
+    const text = this.#text()
+    const selected = await this.dialog.showSaveDialog(active.window, { title: text.sketchSessionSaveAsTitle, defaultPath: active.displayName, filters: [{ name: 'Sketch', extensions: ['sketch'] }] })
     if (selected.canceled || !selected.filePath) return { status: 'cancelled' }
     if (active.window !== this.currentWindow() || active.window.isDestroyed()) return { status: 'cancelled' }
     if (formatForNativePath(selected.filePath) !== 'sketch') throw new Error('Choose a new .sketch filename')
@@ -151,7 +160,8 @@ export class SketchSessionHost {
     if (!latest.active) { this.#active = undefined; return { status: 'ok' } }
     if (latest.dirty) {
       if (!value.discard) throw new Error('Unconfirmed Sketch changes retained; save or verify a new copy before closing')
-      const answer = await this.dialog.showMessageBox(active.window, { type: 'warning', title: 'Discard native Sketch changes?', message: 'This session has unsaved changes or a save result whose durability is unconfirmed.', detail: 'Keep open to save or verify a copy. Discarding closes this independent session; it does not write a file or change the futureox-desgin canvas.', buttons: ['Keep open', 'Discard Sketch changes'], defaultId: 0, cancelId: 0, noLink: true })
+      const text = this.#text()
+      const answer = await this.dialog.showMessageBox(active.window, { type: 'warning', title: text.sketchDiscardTitle, message: text.sketchDiscardMessage, detail: text.sketchDiscardDetail, buttons: [text.keepOpen, text.sketchDiscardButton], defaultId: 0, cancelId: 0, noLink: true })
       if (answer.response !== 1) return { status: 'cancelled' }
     }
     if (active.window !== this.currentWindow() || active.window.isDestroyed()) throw new Error('Sketch window changed before close')

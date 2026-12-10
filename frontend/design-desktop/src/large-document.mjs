@@ -2,6 +2,7 @@ import { randomUUID, createHash } from 'node:crypto'
 import path from 'node:path'
 import { assertIndependentExport } from './independent-export.mjs'
 import { DOCUMENT_BYTE_LIMIT } from './document-capacity.mjs'
+import { desktopText } from './native-locale.mjs'
 
 const object = value => value && typeof value === 'object' && !Array.isArray(value)
 const integer = value => Number.isSafeInteger(value) && value >= 0
@@ -30,7 +31,14 @@ export class LargeDocumentHost {
   // another scene. A new revision or document drops the map. Only the active
   // snapshot remains resolvable; remembered entries are not extra capabilities.
   #rememberedScenes = new Map()
-  constructor(request, dialog, window, cancel) { this.request = request; this.dialog = dialog; this.window = window; this.cancelWork=cancel }
+  constructor(request, dialog, window, cancel, getLocale = () => 'zh-CN') {
+    this.request = request
+    this.dialog = dialog
+    this.window = window
+    this.cancelWork = cancel
+    this.getLocale = getLocale
+  }
+  #text() { return desktopText[this.getLocale()] ?? desktopText['zh-CN'] }
   #rememberScene(snapshot) {
     if(!snapshot || snapshot.openingMaterial!==undefined)return
     const key=`${snapshot.revision}\n${snapshot.scope??''}`
@@ -82,8 +90,9 @@ export class LargeDocumentHost {
       active.status = admitLargeStatus(await this.request('large.status', { owner: active.status.owner, expectedRevision: active.status.revision }), active.status.owner)
       return { status:'ok', ...active.status }
     }
+    const text = this.#text()
     const window = this.window(), selected = selectedPath ? {canceled:false,filePaths:[selectedPath]} : await this.dialog.showOpenDialog(window, {
-      title:'打开大型 JSON / Sketch（按需编辑）', properties:['openFile'], filters:[{name:'JSON / Sketch',extensions:['json','sketch']}],
+      title: text.largeDocOpenTitle, properties:['openFile'], filters:[{name:'JSON / Sketch',extensions:['json','sketch']}],
     })
     if (selected.canceled || selected.filePaths.length !== 1 || window !== this.window() || window.isDestroyed()) return {status:'cancelled'}
     const format=path.extname(selected.filePaths[0]).slice(1).toLowerCase()
@@ -360,7 +369,8 @@ export class LargeDocumentHost {
       const name=/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(rawName)?rawName.replace(/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?=\.|$)/i,'$1_'):rawName
       defaultPath=(name||'Selection')+'.sketch'
     }
-    const selected=await this.dialog.showSaveDialog(window,{title:target?'导出选区为 Sketch':'导出完整文件',defaultPath,filters:[{name:active.status.format,extensions:[active.status.format]}]})
+    const text = this.#text()
+    const selected=await this.dialog.showSaveDialog(window,{title:target?text.largeDocExportSelectionTitle:text.largeDocExportFullTitle,defaultPath,filters:[{name:active.status.format,extensions:[active.status.format]}]})
     if(selected.canceled||!selected.filePath||window!==this.window()||window.isDestroyed())return {status:'cancelled'}
     this.#check(value,fieldsAllowed)
     await assertIndependentExport(selected.filePath,active.sourcePath)

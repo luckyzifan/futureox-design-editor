@@ -1,7 +1,75 @@
 /** Presentation only. Never translate authored names, paths, command IDs or diagnostic codes. */
+import { randomUUID } from 'node:crypto'
+import { open, unlink } from 'node:fs/promises'
+import { renameWithRetry } from './atomic-replace.mjs'
+
+export function resolveSystemLocale(rawLocale, fallback = 'zh-CN') {
+  if (typeof rawLocale !== 'string') return fallback
+  const trimmed = rawLocale.trim()
+  if (!trimmed) return fallback
+  return /^zh(?:$|[-_])/i.test(trimmed) ? 'zh-CN' : 'en'
+}
+
+export function detectSystemLocale(electronApp, fallback = 'zh-CN') {
+  const candidates = []
+  try {
+    const primary = electronApp?.getLocale?.()
+    if (typeof primary === 'string' && primary.trim()) candidates.push(primary)
+  } catch {}
+  try {
+    const preferred = electronApp?.getPreferredSystemLanguages?.()
+    if (Array.isArray(preferred) && typeof preferred[0] === 'string' && preferred[0].trim()) {
+      candidates.push(preferred[0])
+    }
+  } catch {}
+  return candidates.length ? resolveSystemLocale(candidates[0], fallback) : fallback
+}
+
+export async function readInterfaceLocale(filename) {
+  let file
+  try {
+    file = await open(filename, 'r')
+    const stat = await file.stat()
+    if (!stat.isFile() || stat.size > 256) return null
+    const buffer = Buffer.alloc(257)
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
+    if (bytesRead > 256) return null
+    const value = JSON.parse(buffer.subarray(0, bytesRead).toString('utf8'))
+    if (value?.version !== 1 || (value.locale !== 'en' && value.locale !== 'zh-CN')) return null
+    return value.locale
+  } catch {
+    return null
+  } finally {
+    await file?.close()
+  }
+}
+
+export async function writeInterfaceLocale(filename, locale) {
+  if (locale !== 'en' && locale !== 'zh-CN') throw new TypeError('Unsupported interface locale')
+  const temporary = `${filename}.${randomUUID()}.tmp`
+  let file, created = false
+  try {
+    file = await open(temporary, 'wx', 0o600)
+    created = true
+    await file.writeFile(JSON.stringify({ version: 1, locale }))
+    await file.sync()
+    await file.close()
+    file = undefined
+    await renameWithRetry(temporary, filename)
+  } finally {
+    await file?.close()
+    if (created) await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error })
+  }
+}
+
 const menuLabels = {
   'Edits are saved automatically': '编辑会自动保存', 'Export design copy (.fd)…': '导出设计副本 (.fd)…', 'Export…': '导出图像 / 资产…', 'Export Frames to PDF…': '将画框导出为 PDF…', 'Export PNG @2x': '导出 PNG @2x', 'Save': '保存', 'Duplicate document': '复制文档',
-  'File': '文件', 'New': '新建', 'New Page': '新建页面', 'Open…': '打开…', 'Open Pending Finder File': '打开等待中的 Finder 文件', 'Open Pending External File': '打开等待中的外部文件',
+  'File': '文件', 'New': '新建', 'New Page': '新建页面', 'Open…': '打开…',
+  'Open Pending Finder File': '打开等待中的访达文件',
+  'Open Pending Explorer File': '打开等待中的文件资源管理器文件',
+  'Open Pending File Manager File': '打开等待中的文件管理器文件',
+  'Open Pending External File': '打开等待中的外部文件',
+  'Open Recent': '最近打开', 'No Recent Documents': '无最近打开的文档', 'Clear Recent Documents': '清除最近记录',
   'Select All Including Locked and Hidden': '选择包括锁定和隐藏的全部项目',
   'Select All Frames and Graphics': '选择所有画框和图形', 'Select Next': '选择下一项', 'Select Previous': '选择上一项',
   'Select Matching Layers': '选择匹配的图层', 'Select Containing Component': '选择包含的组件', 'Deselect': '取消选择',
@@ -140,6 +208,47 @@ const en = {
   exportTooLarge: 'The export exceeds the 64 MiB desktop limit.',
   tooManyPendingFiles: 'At most 16 design files can wait to open. Process the current files before opening more.',
   openPlugin: 'Open a Figma plugin folder',
+  done: 'Done', quit: 'Quit',
+  sketchSessionOpenTitle: 'Open native Sketch session (save as a new file only)',
+  sketchSessionSaveAsTitle: 'Save Sketch as a new file (existing files are never overwritten)',
+  sketchDiscardTitle: 'Discard native Sketch changes?',
+  sketchDiscardMessage: 'This session has unsaved changes or a save result whose durability is unconfirmed.',
+  sketchDiscardDetail: 'Keep open to save or verify a copy. Discarding closes this independent session; it does not write a file or change the futureox-desgin canvas.',
+  sketchDiscardButton: 'Discard Sketch changes',
+  automationWorkspaceTitle: 'Local workspace automation',
+  automationAllowAction: 'Allow this action',
+  automationDesignTitle: 'Local design automation',
+  automationAllowAccess: (scope, name) => `Allow ${scope === 'write' ? 'read and edit' : 'read-only'} access to “${name}”?`,
+  automationAllowDetail: (workspaceSummary) => `${workspaceSummary}Only local clients with the temporary connection details can connect. Access ends when disabled, the design changes, or this window closes. Edit access can change the open document through undoable design commands. No arbitrary file-system, shell, or network commands are exposed.`,
+  automationWorkspaceGrantsDetail: (displayName, grantSummary) => `Additional explicitly selected access for workspace “${displayName}”: ${grantSummary}. Workspace access is bound to the current root; workspace changes and history restoration require separate confirmations. `,
+  automationCurrentWorkspace: 'current workspace',
+  automationEnableButton: 'Enable for this design',
+  automationEnabledTitle: 'Local automation enabled',
+  automationEnabledMessage: scope => `${scope === 'write' ? 'Read and edit' : 'Read-only'} access is enabled for this design.`,
+  automationEnabledDetail: json => `Keep these temporary connection details private. The stdio adapter uses endpoint, sessionId and token. figmaMcp.url is the loopback Figma-shaped HTTP server; send the same token as Authorization: Bearer. Configure either client with this JSON:\n\n${json}`,
+  automationCopyDetails: 'Copy connection details',
+  automationCopyStdioConfig: 'Copy stdio MCP client config',
+  automationEnableFailed: 'Could not enable local automation',
+  workspaceDefaultName: 'Original default workspace',
+  workspaceErrorPeers: 'Close other local windows before switching the workspace.',
+  workspaceErrorStale: 'The selected folder changed. Please choose it again. The current workspace was not changed.',
+  workspaceErrorRestart: 'Could not restart the app. The current workspace is preserved; please try again later.',
+  workspaceErrorInvalid: 'Could not open the selected local workspace. Check folder permissions and databases; the original workspace and designs are preserved.',
+  workspaceChooseDirTitle: 'Choose local workspace folder (no Git repository required)',
+  workspaceUseThis: 'Use this workspace',
+  workspaceUnreadableWarning: 'The previous workspace record could not be read. Please choose again. Original files will not be moved or deleted.',
+  workspaceResumePrevious: 'Continue previous workspace',
+  workspaceChooseLocalDir: 'Choose local folder…',
+  workspaceOpenDefault: 'Open original default workspace',
+  workspaceStartupTitle: 'Choose local workspace',
+  workspaceStartupMessage: 'Which local folder would you like to start from?',
+  workspaceStartupPreviousDetail: (rootPath, dir) => `Previous folder: ${rootPath}\nCanvas files, versions, and the local index are stored in ${dir} inside the chosen folder.`,
+  workspaceStartupFreshDetail: dir => `A workspace is a local folder and does not require Git. Canvas files, versions, and the local index are stored in ${dir} inside the folder. Existing designs can be opened from the original default workspace.`,
+  workspaceNotOpenedTitle: 'Workspace not opened',
+  workspaceChooseAgain: 'Choose again',
+  largeDocOpenTitle: 'Open large JSON / Sketch (on-demand editing)',
+  largeDocExportSelectionTitle: 'Export selection as Sketch',
+  largeDocExportFullTitle: 'Export full file',
 }
 const zhCN = {
   designFileFilter: 'Futureox Design 设计文件', allDesignFilesFilter: '设计文件', importFilesFilter: 'Sketch / Figma / SVG / PDF', imageFilesFilter: '图片文件', allFilesFilter: '全部文件', sketchFileFilter: 'Sketch 原生文档', exportFileFilter: '设计导出文件',
@@ -181,5 +290,46 @@ const zhCN = {
   exportTooLarge: '导出超过桌面端 64 MiB 的限制。',
   tooManyPendingFiles: '最多同时等待打开 16 个设计文件，请先处理当前文件后再打开。',
   openPlugin: '打开 Figma 插件文件夹',
+  done: '完成', quit: '退出',
+  sketchSessionOpenTitle: '打开原生 Sketch 会话（仅支持另存为新文件）',
+  sketchSessionSaveAsTitle: '另存 Sketch 为新文件（不会覆盖已有文件）',
+  sketchDiscardTitle: '放弃原生 Sketch 修改？',
+  sketchDiscardMessage: '此会话包含未保存的修改，或保存结果的持久化尚未确认。',
+  sketchDiscardDetail: '保持打开以保存或确认新副本。放弃修改将关闭此独立会话，不会写入文件，也不会改变 futureox-desgin 画布。',
+  sketchDiscardButton: '放弃 Sketch 修改',
+  automationWorkspaceTitle: '本机工作区自动化',
+  automationAllowAction: '允许此操作',
+  automationDesignTitle: '本机设计自动化',
+  automationAllowAccess: (scope, name) => `允许对“${name}”进行${scope === 'write' ? '读写' : '只读'}访问？`,
+  automationAllowDetail: (workspaceSummary) => `${workspaceSummary}仅持有临时连接信息的本机客户端可连接。停用、切换设计或关闭此窗口后访问将立即终止。编辑权限仅通过可撤销的设计命令修改当前文档，不开放任意文件系统、Shell 或网络命令。`,
+  automationWorkspaceGrantsDetail: (displayName, grantSummary) => `已额外授权工作区“${displayName}”访问权限：${grantSummary}。工作区权限绑定于当前根目录；切换工作区与恢复历史版本均需单独确认。`,
+  automationCurrentWorkspace: '当前工作区',
+  automationEnableButton: '为此设计启用',
+  automationEnabledTitle: '已启用本机自动化',
+  automationEnabledMessage: scope => `已为此设计启用${scope === 'write' ? '读写' : '只读'}访问。`,
+  automationEnabledDetail: json => `请妥善保管以下临时连接信息。stdio 适配器使用 endpoint、sessionId 和 token；figmaMcp.url 为本机回环 Figma 兼容 HTTP 服务，请使用相同的 token 作为 Authorization: Bearer。可使用以下 JSON 配置客户端：\n\n${json}`,
+  automationCopyDetails: '复制连接详情',
+  automationCopyStdioConfig: '复制 stdio MCP 客户端配置',
+  automationEnableFailed: '无法启用本机自动化',
+  workspaceDefaultName: '原默认工作区',
+  workspaceErrorPeers: '请先关闭其他本机窗口，再切换工作区。',
+  workspaceErrorStale: '所选目录已变化，请重新选择。当前工作区未切换。',
+  workspaceErrorRestart: '无法重新启动。当前工作区已保留，请稍后重试。',
+  workspaceErrorInvalid: '无法打开所选本地工作区。请检查目录权限和数据库，原工作区与设计已保留。',
+  workspaceChooseDirTitle: '选择本地工作区目录（无需 Git 仓库）',
+  workspaceUseThis: '使用此工作区',
+  workspaceUnreadableWarning: '上次工作区记录无法读取，请重新选择。原文件不会移动或删除。',
+  workspaceResumePrevious: '继续上次工作区',
+  workspaceChooseLocalDir: '选择本地目录…',
+  workspaceOpenDefault: '打开原默认工作区',
+  workspaceStartupTitle: '选择本地工作区',
+  workspaceStartupMessage: '从哪个本地目录开始？',
+  workspaceStartupPreviousDetail: (rootPath, dir) => `上次目录：${rootPath}\n画布文件、版本和本地索引存储在所选目录的 ${dir} 中。`,
+  workspaceStartupFreshDetail: dir => `工作区是本地目录，无需 Git。画布文件、版本和本地索引存储在目录的 ${dir} 中。已有设计可从原默认工作区打开。`,
+  workspaceNotOpenedTitle: '工作区未打开',
+  workspaceChooseAgain: '重新选择',
+  largeDocOpenTitle: '打开大型 JSON / Sketch（按需编辑）',
+  largeDocExportSelectionTitle: '导出选区为 Sketch',
+  largeDocExportFullTitle: '导出完整文件',
 }
 export const desktopText = Object.freeze({ en: Object.freeze(en), 'zh-CN': Object.freeze(zhCN) })

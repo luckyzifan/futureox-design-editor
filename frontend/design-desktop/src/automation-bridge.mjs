@@ -5,6 +5,7 @@ import { chmod, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { WorkspaceAutomationHost, isWorkspaceAutomationMethod, permitsAutomationMethod, validAutomationGrants } from './workspace-automation.mjs'
 import { attachFigmaMcp, codexMcpToml } from './figma-mcp-host.mjs'
+import { desktopText } from './native-locale.mjs'
 
 export const AUTOMATION_PROTOCOL_VERSION = 1
 export const MAX_AUTOMATION_FRAME_BYTES = 32 * 1024 * 1024
@@ -303,7 +304,8 @@ export class LocalAutomationBridge {
 }
 
 /** Only trusted main-frame IPC can bind the live editor or answer a host request. */
-export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dialog, clipboard, audit, storage, workspace, figmaMcp, openPermissions, clientConfig }) {
+export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dialog, clipboard, audit, storage, workspace, figmaMcp, openPermissions, clientConfig, getLocale = () => 'zh-CN' }) {
+  const text = () => desktopText[getLocale?.()] ?? desktopText['zh-CN']
   const requests = new Map()
   let dialogOpen = false
   let auditError, statusTimer
@@ -353,8 +355,9 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
     confirm: async (_action, detail) => {
       const window = getWindow()
       if (!window || window.isDestroyed()) return false
-      const answer = await dialog.showMessageBox(window, { type: 'question', title: 'Local workspace automation', message: detail.message,
-        buttons: ['Cancel', 'Allow this action'], defaultId: 0, cancelId: 0, noLink: true })
+      const t = text()
+      const answer = await dialog.showMessageBox(window, { type: 'question', title: t.automationWorkspaceTitle, message: detail.message,
+        buttons: [t.cancel, t.automationAllowAction], defaultId: 0, cancelId: 0, noLink: true })
       return answer.response === 1
     },
   }) : undefined
@@ -397,21 +400,28 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
     try {
       const editor = bridge.editor, window = getWindow()
       if (!editor || !window || window.isDestroyed()) throw fail('NO_EDITOR', 'Open a design before enabling local automation.')
+      const t = text()
       const rootAtPrompt = Object.keys(grants).length ? workspace?.getRoot() : undefined
       const rootInfo = rootAtPrompt ? await workspace.status() : undefined
+      const workspaceSummary = Object.keys(grants).length
+        ? t.automationWorkspaceGrantsDetail(
+          String(rootInfo?.displayName ?? t.automationCurrentWorkspace).slice(0, 256),
+          Object.entries(grants).map(([area, level]) => `${area}: ${level}`).join(', '),
+        )
+        : ''
       const confirmation = await dialog.showMessageBox(window, {
-        type: 'question', title: 'Local design automation', message: `Allow ${scope === 'write' ? 'read and edit' : 'read-only'} access to “${editor.name || editor.documentId}”?`,
-        detail: `${Object.keys(grants).length ? `Additional explicitly selected access for workspace “${String(rootInfo?.displayName ?? 'current workspace').slice(0, 256)}”: ${Object.entries(grants).map(([area, level]) => `${area}: ${level}`).join(', ')}. Workspace access is bound to the current root; workspace changes and history restoration require separate confirmations. ` : ''}Only local clients with the temporary connection details can connect. Access ends when disabled, the design changes, or this window closes. Edit access can change the open document through undoable design commands. No arbitrary file-system, shell, or network commands are exposed.`,
-        buttons: ['Cancel', 'Enable for this design'], defaultId: 0, cancelId: 0,
+        type: 'question', title: t.automationDesignTitle, message: t.automationAllowAccess(scope, editor.name || editor.documentId),
+        detail: t.automationAllowDetail(workspaceSummary),
+        buttons: [t.cancel, t.automationEnableButton], defaultId: 0, cancelId: 0,
       })
       if (confirmation.response !== 1) return
       if (rootAtPrompt && workspace.getRoot() !== rootAtPrompt) throw fail('WRONG_ROOT', 'The workspace changed during confirmation; review and enable again')
       const config = await bridge.enable(scope, editor, grants)
       const shown = figma ? await figma.afterEnable(config) : config
       const copy = await dialog.showMessageBox(window, {
-        type: 'info', title: 'Local automation enabled', message: `${scope === 'write' ? 'Read and edit' : 'Read-only'} access is enabled for this design.`,
-        detail: `Keep these temporary connection details private. The stdio adapter uses endpoint, sessionId and token. figmaMcp.url is the loopback Figma-shaped HTTP server; send the same token as Authorization: Bearer. Configure either client with this JSON:\n\n${JSON.stringify(shown, null, 2)}`,
-        buttons: ['Done', 'Copy connection details', ...(clientConfig ? ['Copy stdio MCP client config'] : [])], defaultId: 0, cancelId: 0,
+        type: 'info', title: t.automationEnabledTitle, message: t.automationEnabledMessage(scope),
+        detail: t.automationEnabledDetail(JSON.stringify(shown, null, 2)),
+        buttons: [t.done, t.automationCopyDetails, ...(clientConfig ? [t.automationCopyStdioConfig] : [])], defaultId: 0, cancelId: 0,
       })
       if (bridge.active?.sessionId === config.sessionId && [1, 2].includes(copy.response)) {
         const connection = bridge.connection()
@@ -419,7 +429,7 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
       }
     } catch (error) {
       const window = getWindow()
-      if (window && !window.isDestroyed()) await dialog.showMessageBox(window, { type: 'error', message: 'Could not enable local automation', detail: error.message })
+      if (window && !window.isDestroyed()) await dialog.showMessageBox(window, { type: 'error', message: text().automationEnableFailed, detail: error.message })
     } finally { dialogOpen = false }
   }
   const persisted = async (method, value) => {

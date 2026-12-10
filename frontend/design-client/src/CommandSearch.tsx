@@ -7,7 +7,7 @@ import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { useModalOwnership } from './modal-keyboard'
 import { hasPendingEdits } from './pending-edits'
-import { shortcutPlatform } from './shortcut-profiles'
+import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { useFigmaDrawMode } from './figma-toolbelt'
 import { useShortcutProfile } from './shortcut-preference'
 import './command-search.css'
@@ -155,7 +155,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
       <header>
         <h2 id={`${listId}-title`}>{text.title}</h2>
         {!inserting && group && <button type="button" className="command-search-parent"
-          aria-label={text.allCommands} title={`${text.allCommands} (⌘↑)`}
+          aria-label={text.allCommands} title={`${text.allCommands} (${formatShortcutCombo('Mod+ArrowUp', shortcutPlatform())})`}
           onClick={() => { setGroup(null); setActive(0); closeFilter() }}>
           ← {text.allCommands}
         </button>}

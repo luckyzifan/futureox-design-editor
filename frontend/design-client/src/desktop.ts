@@ -11,6 +11,9 @@ export type DesktopOpenDialogResult =
   | ({ kind: 'fd' } & DesktopFile)
   | { kind: 'import' | 'image'; displayName: string; bytes: Uint8Array }
   | { kind: 'large'; displayName: string; large: DesktopResult<LargeDocumentStatus> }
+export type DesktopPendingResult =
+  | (DesktopFile & { kind?: 'fd' })
+  | (Exclude<DesktopOpenDialogResult, { kind: 'fd' }> & { pendingCount?: number })
 export type DesktopFont = { id: string; family: string; style: string; postscript: string; index: number; sourceIndex?: number; weight?: number; italic?: boolean; variable?: boolean; axes?: ReadonlyArray<{ tag: string; min: number; max: number; default: number }> }
 export type DesktopFontData = { font: DesktopFont; data: string; index: number; sourceIndex: number; extracted: boolean }
 export type SketchLayerAction = 'sketch-collapse-layers' | 'sketch-focus-layers' | 'sketch-find-layer' | 'sketch-reveal-layer'
@@ -490,7 +493,7 @@ export interface DesktopBridge {
   selectCatalogDirectory(): Promise<DesktopResult<{ project: CatalogProject; directory: CatalogDirectory }>>
   scanCatalogDirectory(request: { directoryHandle: string }): Promise<DesktopResult<{ directoryId: string; files: CatalogFile[]; truncated: boolean }>>
   openCatalogFile(request: { directoryHandle: string; fileId: string }): Promise<DesktopResult<DesktopFile>>
-  openPendingDocument?(): Promise<DesktopResult<DesktopFile>>
+  openPendingDocument?(): Promise<DesktopResult<DesktopPendingResult>>
   openDocument(): Promise<DesktopResult<DesktopFile>>
   openFileDialog?(): Promise<DesktopResult<DesktopOpenDialogResult>>
   onSketchDownload?(callback: (receipt: {url:string; completed:boolean})=>void): () => void

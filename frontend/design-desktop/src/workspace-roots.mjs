@@ -3,6 +3,7 @@ import { constants } from 'node:fs'
 import { lstat, mkdir, open, realpath, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { renameWithRetry } from './atomic-replace.mjs'
+import { desktopText } from './native-locale.mjs'
 
 export const WORKSPACE_DIRECTORY = '.futureox-workspace'
 export const WORKSPACE_SELECTION = 'workspace-selection-v1.json'
@@ -11,7 +12,8 @@ const MAX_SELECTION_BYTES = 16 * 1024
 const failure = (code = 'WORKSPACE_ROOT_INVALID') => Object.assign(new Error(code), { code })
 const identity = stat => ({ dev: String(stat.dev), ino: String(stat.ino), birth: String(stat.birthtimeNs) })
 const sameIdentity = (left, right) => ['dev', 'ino', 'birth'].every(key => left?.[key] === right?.[key])
-const publicRoot = root => ({ displayName: root.kind === 'default' ? '原默认工作区' : path.basename(root.rootPath), isDefault: root.kind === 'default' })
+const textFor = locale => desktopText[locale] ?? desktopText['zh-CN']
+const publicRoot = (root, locale = 'zh-CN') => ({ displayName: root.kind === 'default' ? textFor(locale).workspaceDefaultName : path.basename(root.rootPath), isDefault: root.kind === 'default' })
 
 async function directory(filename) {
   const stat = await lstat(filename, { bigint: true })
@@ -51,26 +53,30 @@ async function atomicJson(filename, value) {
   } finally { await fd?.close(); await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error }) }
 }
 
-export function workspaceRootError(error) {
+export function workspaceRootError(error, locale = 'zh-CN') {
   const code = typeof error?.code === 'string' ? error.code : 'WORKSPACE_ROOT_INVALID'
+  const t = textFor(locale)
   return { status: 'error', code, message: code === 'WORKSPACE_ROOT_PEERS'
-    ? '请先关闭其他本机窗口，再切换工作区。'
-    : code === 'WORKSPACE_ROOT_STALE' ? '所选目录已变化，请重新选择。当前工作区未切换。'
-      : code === 'WORKSPACE_ROOT_RESTART' ? '无法重新启动。当前工作区已保留，请稍后重试。'
-        : '无法打开所选本地工作区。请检查目录权限和数据库，原工作区与设计已保留。' }
+    ? t.workspaceErrorPeers
+    : code === 'WORKSPACE_ROOT_STALE' ? t.workspaceErrorStale
+      : code === 'WORKSPACE_ROOT_RESTART' ? t.workspaceErrorRestart
+        : t.workspaceErrorInvalid }
 }
 
 /** Only the main process constructs roots. Renderer input is an opaque, expiring selection ID. */
 export class WorkspaceRoots {
-  constructor({ profileRoot, dialog, getWindow = () => undefined, probe = async () => {}, canSwitch = () => true }) {
+  constructor({ profileRoot, dialog, getWindow = () => undefined, probe = async () => {}, canSwitch = () => true, getLocale = () => 'zh-CN' }) {
     this.profileRoot = profileRoot
     this.dialog = dialog
     this.getWindow = getWindow
     this.probe = probe
     this.canSwitch = canSwitch
+    this.getLocale = getLocale
     this.pending = undefined
     this.current = undefined
   }
+  #locale() { return this.getLocale?.() ?? 'zh-CN' }
+  #text() { return textFor(this.#locale()) }
   async initialize() {
     await mkdir(this.profileRoot, { recursive: true, mode: 0o700 })
     this.profileRoot = await realpath(this.profileRoot)
@@ -157,7 +163,8 @@ export class WorkspaceRoots {
     await atomicJson(this.selectionFile, { version: 1, kind: root.kind, ...(root.kind === 'directory' ? { rootPath: root.rootPath, rootIdentity: root.rootIdentity, storageIdentity: root.storageIdentity } : {}) })
   }
   async chooseDirectory() {
-    const options = { title: '选择本地工作区目录（无需 Git 仓库）', properties: ['openDirectory', 'createDirectory'], buttonLabel: '使用此工作区' }
+    const t = this.#text()
+    const options = { title: t.workspaceChooseDirTitle, properties: ['openDirectory', 'createDirectory'], buttonLabel: t.workspaceUseThis }
     const window = this.getWindow()
     const selection = await (window ? this.dialog.showOpenDialog(window, options) : this.dialog.showOpenDialog(options))
     return selection.canceled || selection.filePaths.length !== 1 ? undefined : selection.filePaths[0]
@@ -166,7 +173,7 @@ export class WorkspaceRoots {
     await this.initialize()
     if (isolated) { this.current = await this.prepare(); return this.current }
     let previous, warning = ''
-    try { previous = await this.saved() } catch { warning = '上次工作区记录无法读取，请重新选择。原文件不会移动或删除。' }
+    try { previous = await this.saved() } catch { warning = this.#text().workspaceUnreadableWarning }
     // A readable saved selection resumes directly instead of asking on every
     // launch. The picker still covers first run, unreadable records and failed
     // resumes (missing directory, probe failure); switching later keeps the
@@ -178,22 +185,23 @@ export class WorkspaceRoots {
         await this.probe(this.config(resumed)); await this.verify(resumed)
         this.current = resumed
         return resumed
-      } catch (error) { warning = workspaceRootError(error).message }
+      } catch (error) { warning = workspaceRootError(error, this.#locale()).message }
     }
     while (true) {
+      const t = this.#text()
       const hasPrevious = previous?.kind === 'directory'
-      const buttons = [...(hasPrevious ? ['继续上次工作区'] : []), '选择本地目录…', '打开原默认工作区', '退出']
+      const buttons = [...(hasPrevious ? [t.workspaceResumePrevious] : []), t.workspaceChooseLocalDir, t.workspaceOpenDefault, t.quit]
       const answer = await this.dialog.showMessageBox({
-        type: 'question', title: '选择本地工作区', message: '从哪个本地目录开始？',
-        detail: warning || (hasPrevious ? `上次目录：${previous.rootPath}\n画布文件、版本和本地索引存储在所选目录的 ${WORKSPACE_DIRECTORY} 中。` : `工作区是本地目录，无需 Git。画布文件、版本和本地索引存储在目录的 ${WORKSPACE_DIRECTORY} 中。已有设计可从原默认工作区打开。`),
+        type: 'question', title: t.workspaceStartupTitle, message: t.workspaceStartupMessage,
+        detail: warning || (hasPrevious ? t.workspaceStartupPreviousDetail(previous.rootPath, WORKSPACE_DIRECTORY) : t.workspaceStartupFreshDetail(WORKSPACE_DIRECTORY)),
         buttons, defaultId: 0, cancelId: buttons.length - 1, noLink: true,
       })
       const choice = buttons[answer.response]
-      if (!choice || choice === '退出') return undefined
+      if (!choice || choice === t.quit) return undefined
       try {
         let root
-        if (choice === '继续上次工作区') root = await this.prepare(previous.rootPath, previous, { resumeExisting: true })
-        else if (choice === '打开原默认工作区') root = await this.prepare()
+        if (choice === t.workspaceResumePrevious) root = await this.prepare(previous.rootPath, previous, { resumeExisting: true })
+        else if (choice === t.workspaceOpenDefault) root = await this.prepare()
         else {
           const selected = await this.chooseDirectory()
           if (selected === undefined) continue
@@ -203,12 +211,12 @@ export class WorkspaceRoots {
         this.current = root
         return root
       } catch (error) {
-        warning = workspaceRootError(error).message
-        await this.dialog.showMessageBox({ type: 'error', title: '工作区未打开', message: warning, buttons: ['重新选择'], noLink: true })
+        warning = workspaceRootError(error, this.#locale()).message
+        await this.dialog.showMessageBox({ type: 'error', title: t.workspaceNotOpenedTitle, message: warning, buttons: [t.workspaceChooseAgain], noLink: true })
       }
     }
   }
-  status() { return { status: 'ok', ...publicRoot(this.current), canSwitch: this.canSwitch() } }
+  status() { return { status: 'ok', ...publicRoot(this.current, this.#locale()), canSwitch: this.canSwitch() } }
   async stage(useDefault = false) {
     this.pending = undefined
     if (!this.canSwitch()) throw failure('WORKSPACE_ROOT_PEERS')
@@ -219,7 +227,7 @@ export class WorkspaceRoots {
     await this.verify(root)
     const selectionId = randomUUID()
     this.pending = { selectionId, root, expires: Date.now() + 10 * 60_000 }
-    return { status: 'ok', selectionId, ...publicRoot(root) }
+    return { status: 'ok', selectionId, ...publicRoot(root, this.#locale()) }
   }
   async take(selectionId) {
     if (!this.canSwitch()) throw failure('WORKSPACE_ROOT_PEERS')

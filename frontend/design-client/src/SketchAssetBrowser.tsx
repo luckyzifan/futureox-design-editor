@@ -4,7 +4,7 @@ import { ActionContextMenu } from './ActionContextMenu'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
-import { shortcutPlatform } from './shortcut-profiles'
+import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { SketchLibraryActions } from './SketchLibraryActions'
 import { assetLink, editLibrary } from './sketch-library-links'
 import { ConfirmAssetRemoval } from './ConfirmAssetRemoval'
@@ -526,9 +526,9 @@ export function SketchAssetBrowser({
             </button>
           )}
           {[
-            ['rename', t('重命名', 'Rename'), '⌘R'],
-            ['group', t('编组', 'Group'), '⌘G'],
-            ['ungroup', t('取消编组', 'Ungroup'), '⇧⌘G'],
+            ['rename', t('重命名', 'Rename'), formatShortcutCombo('Mod+R', shortcutPlatform())],
+            ['group', t('编组', 'Group'), formatShortcutCombo('Mod+G', shortcutPlatform())],
+            ['ungroup', t('取消编组', 'Ungroup'), formatShortcutCombo('Mod+Shift+G', shortcutPlatform())],
           ].map(([action, label, key]) => (
             <button
               key={action}
@@ -543,11 +543,11 @@ export function SketchAssetBrowser({
           ))}
           <button type="button" role="menuitem" disabled={!local} onClick={() => command('duplicate')}>
             {t('创建副本', 'Duplicate')}
-            <kbd>⌘D</kbd>
+            <kbd>{formatShortcutCombo('Mod+D', shortcutPlatform())}</kbd>
           </button>
           <button type="button" role="menuitem" disabled={!local} onClick={() => command('delete')}>
             {t('删除', 'Delete')}
-            <kbd>⌫</kbd>
+            <kbd>{formatShortcutCombo('Backspace', shortcutPlatform())}</kbd>
           </button>
         </ActionContextMenu>
       )}

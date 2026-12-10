@@ -10,6 +10,7 @@ import { gzipSync } from 'node:zlib'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 import { assertNativeZoomFrame } from './lib/high-zoom-contract.mjs'
+import { readPageDocumentIdentity } from './lib/document-identity.mjs'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const desktop = electronAppDirectory(import.meta.url)
@@ -69,18 +70,7 @@ async function close() {
   await closeTestElectron({ remove: async () => {} }, owned, child)
 }
 
-const authored = (fingerprint = false) => page.evaluate(async fingerprint => {
-  const canvas = document.querySelector('[data-testid=canvas]')
-  if (!canvas) return null
-  let fiber = canvas[Object.keys(canvas).find(key => key.startsWith('__reactFiber$'))]
-  while (fiber && !fiber.memoizedProps?.editor) fiber = fiber.return
-  const doc = fiber?.memoizedProps.editor.state.doc
-  if (!doc) return null
-  const info = { id: doc.id, name: doc.name, nodes: Object.keys(doc.nodes).length, pages: doc.pages.length }
-  if (!fingerprint) return info
-  const bytes = new TextEncoder().encode(JSON.stringify({ ...doc, id: '' }))
-  return { ...info, digest: Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), value => value.toString(16).padStart(2, '0')).join('') }
-}, fingerprint)
+const authored = (fingerprint = false) => readPageDocumentIdentity(page, { fingerprint })
 
 async function exactFrame() {
   const at = performance.now()
@@ -107,7 +97,7 @@ async function openFile(filename, before) {
   const doc = await authored()
   const identityMs = Math.round(performance.now() - at)
   const detailMs = await exactFrame()
-  const notice = page.getByRole('button', { name: '关闭导入提示', exact: true })
+  const notice = page.getByRole('button', { name: /^(关闭导入提示|Close import notes)$/ })
   if (await notice.isVisible()) await notice.click()
   await expect.poll(() => page.evaluate(async id => (await window.coreDesktop.workspace.head({ id })).status, doc.id), { timeout: 60000 }).toBe('ok')
   report({ stage, fixture: path.basename(filename), nodes: doc.nodes, pages: doc.pages, identityMs, detailMs })

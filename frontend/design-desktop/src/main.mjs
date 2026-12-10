@@ -1,4 +1,5 @@
-import { desktopText, localizeNativeMenu } from './native-locale.mjs'
+import { desktopText, detectSystemLocale, localizeNativeMenu, readInterfaceLocale, writeInterfaceLocale } from './native-locale.mjs'
+import { RecentDocumentsStore, recentMenuItemLabel } from './recent-documents.mjs'
 import { appUserModelId, desktopProductName } from './app-identity.mjs'
 import { ensureLinuxFdMimeRegistered, pendingNativeFileMenuLabel } from './linux-mime.mjs'
 import { jumpListCommandFromArgv, windowBackgroundColor, windowsJumpListTasks } from './windows-shell.mjs'
@@ -20,7 +21,7 @@ import { serveSourceBitmap } from './source-bitmap.mjs'
 import { LargeDocumentHost } from './large-document.mjs'
 import { publishedDocumentJson } from './document-json.mjs'
 import { assertIndependentExport } from './independent-export.mjs'
-import { launchFilesFromArgv, resolveAcceptanceProfile, selectDesktopProfile } from './release-launch.mjs'
+import { isSupportedLaunchFilePath, launchFilesFromArgv, resolveAcceptanceProfile, selectDesktopProfile } from './release-launch.mjs'
 import { cleanupLocalWindowProfile, createLocalWindowProfile, sweepOrphanedLocalWindowProfiles } from './local-window-profile.mjs'
 import { killProcessTree } from './process-tree.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
@@ -83,7 +84,9 @@ import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'jso
 import { createPrototypeWindow } from './prototype-window.mjs'
 import { createPluginUiHost } from './plugin-ui.mjs'
 
-let interfaceLocale = 'zh-CN'
+let interfaceLocale = detectSystemLocale(app)
+let explicitInterfaceLocale = false
+let localeStateWrites = Promise.resolve()
 let interfaceMode = 'figma'
 let sketchSmartLayoutPause = null
 let sketchLibrarySwap = 'none'
@@ -219,6 +222,12 @@ if (!desktopProfile && peerWindowId === undefined && typeof app.setPath === 'fun
   app.setPath('userData', app.getPath('userData'))
 }
 if (process.platform === 'darwin') app.setName('Futureox Design')
+const localePreferencePath = () => path.join(app.getPath('userData'), 'interface-locale-v1.json')
+const recentDocuments = new RecentDocumentsStore({
+  filePath: path.join(app.getPath('userData'), 'recent-documents-v1.json'),
+  platform: process.platform,
+  getSystemRecent: () => app.getRecentDocuments?.(),
+})
 const here = path.dirname(fileURLToPath(import.meta.url))
 const assets = app.isPackaged ? app.getAppPath() : path.resolve(here, '../dist')
 const rendererRoot = renderCheck?.rendererRoot || path.join(assets, 'renderer')
@@ -264,6 +273,7 @@ const sqliteCodec = createWorkspaceSqliteCodec()
 let pendingWorkspaceRoot
 const workspaceRoots = new WorkspaceRoots({
   profileRoot: app.getPath('userData'), dialog, getWindow: () => window,
+  getLocale: () => interfaceLocale,
   canSwitch: () => peerWindowId === undefined && localChildren.size === 0 && pendingPeerLaunches === 0,
   probe: async ({ recoveryDir, catalogDb, workspaceDb }) => {
     const candidate = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, sqliteCodec })
@@ -287,6 +297,7 @@ const automationBridge = registerAutomationBridge({
     activate: selectionId => activateWorkspaceRoot(selectionId),
   },
   ipcMain, getWindow: () => window, assertSender, dialog, clipboard,
+  getLocale: () => interfaceLocale,
   openPermissions: () => sendCommand('automation-settings'),
   figmaMcp: config => startDesktopFigmaMcp(config, app.isPackaged ? process.resourcesPath : undefined),
   clientConfig: (config, format) => desktopMcpClientConfig(config, { format, resourcesPath: app.isPackaged ? process.resourcesPath : undefined }),
@@ -302,8 +313,8 @@ const automationBridge = registerAutomationBridge({
     ...(entry.durationMs !== undefined ? { durationMs: entry.durationMs } : {}),
   }),
 })
-const sketchSessions = new SketchSessionHost((method, params) => backend.request(method, params), dialog, () => window)
-const largeDocuments = new LargeDocumentHost((method, params) => backend.request(method, params), dialog, () => window, () => backend.cancelLargeDocument())
+const sketchSessions = new SketchSessionHost((method, params) => backend.request(method, params), dialog, () => window, () => interfaceLocale)
+const largeDocuments = new LargeDocumentHost((method, params) => backend.request(method, params), dialog, () => window, () => backend.cancelLargeDocument(), () => interfaceLocale)
 let dirty = true
 let permitClose = false
 let closePending = false
@@ -381,12 +392,20 @@ function requireFd(filePath) {
   return filePath
 }
 function noteRecent(filePath) {
+  if (!isSupportedLaunchFilePath(filePath, process.platform)) return
   if (process.platform === 'darwin' || process.platform === 'win32') {
     try { app.addRecentDocument(filePath) } catch (error) { console.warn('Could not update recent documents:', error.message) }
   }
+  recentDocuments.add(filePath)
+  if (hostReady && process.platform !== 'darwin') rebuildApplicationMenu()
+}
+function clearRecentDocuments() {
+  try { app.clearRecentDocuments?.() } catch (error) { console.warn('Could not clear recent documents:', error.message) }
+  recentDocuments.clear()
+  if (hostReady) rebuildApplicationMenu()
 }
 function enqueueNativeFile(filePath) {
-  try { requireFd(filePath) } catch { return false }
+  if (!isSupportedLaunchFilePath(filePath, process.platform)) return false
   if (pendingFiles.includes(filePath)) return true
   if (pendingFiles.length >= 16) {
     pendingOverflow = true
@@ -419,7 +438,7 @@ function reportPendingOverflow() {
 // this queue; the renderer cannot submit paths or consume one before accepting it.
 app.on('open-file', (event, filePath) => { event.preventDefault(); enqueueNativeFile(filePath) })
 function reportWindowError(error) { console.error('Could not open desktop window:', error.message) }
-const desktopWindowLayout = () => process.platform === 'darwin' ? interfaceMode : undefined
+const desktopWindowLayout = () => interfaceMode
 
 function constrainEditorWindow(target, { fitBounds = true } = {}) {
   const layout = desktopWindowLayout()
@@ -550,13 +569,20 @@ register('design-knowledge-add', value => designKnowledge.add(value), false)
 register('design-knowledge-update', value => designKnowledge.update(value), false)
 register('design-knowledge-remove', value => designKnowledge.remove(value), false)
 register('design-knowledge-search', value => designKnowledge.search(value), false)
-register('set-interface-locale', value => {
+register('set-interface-locale', async value => {
   if (value !== 'en' && value !== 'zh-CN') throw new TypeError('Unsupported interface locale')
+  explicitInterfaceLocale = true
   interfaceLocale = value
   if (window && !window.isDestroyed?.()) {
     window.setTitle?.(interfaceLocale === 'en' ? 'Futureox Design · Design Studio' : 'Futureox Design · 设计工作室')
   }
+  refreshWindowsJumpList()
   rebuildApplicationMenu()
+  const persist = localeStateWrites
+    .then(() => writeInterfaceLocale(localePreferencePath(), value))
+    .catch(() => {})
+  localeStateWrites = persist
+  await persist
   return { status: 'ok' }
 }, false)
 const prototypeWindow = createPrototypeWindow({
@@ -855,7 +881,7 @@ let workspaceCacheScope
 // Selection is an opaque native capability. A complete process restart is the
 // storage boundary; no live renderer or callback ever sees a swapped backend.
 const rootAction = action => async value => {
-  try { return await action(value) } catch (error) { return workspaceRootError(error) }
+  try { return await action(value) } catch (error) { return workspaceRootError(error, interfaceLocale) }
 }
 register('workspace-root-status', rootAction(value => {
   if (value !== undefined) throw new Error('Unexpected arguments')
@@ -1159,15 +1185,7 @@ register('open', async (value) => {
   if (selection.canceled || selection.filePaths.length !== 1) return cancelled()
   return readPortableDesign(selection.filePaths[0])
 })
-register('open-file-dialog', async (value) => {
-  if (value !== undefined) throw new Error('Unexpected arguments')
-  const selection = await dialog.showOpenDialog(window, {
-    title: desktopText[interfaceLocale].openDesign,
-    properties: ['openFile'],
-    filters: openFileFilters(),
-  })
-  if (selection.canceled || selection.filePaths.length !== 1) return cancelled()
-  const selected = selection.filePaths[0]
+async function readNativeSelectedFile(selected, { allowImages = false } = {}) {
   if (typeof selected !== 'string' || selected.length > 32 * 1024 || selected.includes('\0') || !path.isAbsolute(selected)) {
     throw Object.assign(new Error('Invalid native document path'), { code: 'INVALID_PATH' })
   }
@@ -1176,11 +1194,17 @@ register('open-file-dialog', async (value) => {
     const opened = await readPortableDesign(selected)
     return { ...opened, kind: 'fd' }
   }
-  const isImage = IMPORT_IMAGE_EXTENSIONS.has(extension)
+  const isImage = allowImages && IMPORT_IMAGE_EXTENSIONS.has(extension)
   if (!isImage && !IMPORT_DESIGN_EXTENSIONS.has(extension)) {
     throw Object.assign(new Error('Unsupported native file format'), { code: 'UNSUPPORTED_FORMAT' })
   }
-  const info = await stat(selected)
+  let info
+  try {
+    info = await stat(selected)
+  } catch (error) {
+    if (error?.code === 'ENOENT') throw Object.assign(new Error('Selected file was not found'), { code: 'NOT_FOUND' })
+    throw error
+  }
   if (!info.isFile()) {
     throw Object.assign(new Error('Selected path is not a regular file'), { code: 'INVALID_PATH' })
   }
@@ -1216,12 +1240,47 @@ register('open-file-dialog', async (value) => {
   } finally {
     await file.close()
   }
+}
+
+register('open-file-dialog', async (value) => {
+  if (value !== undefined) throw new Error('Unexpected arguments')
+  const selection = await dialog.showOpenDialog(window, {
+    title: desktopText[interfaceLocale].openDesign,
+    properties: ['openFile'],
+    filters: openFileFilters(),
+  })
+  if (selection.canceled || selection.filePaths.length !== 1) return cancelled()
+  const selected = selection.filePaths[0]
+  const opened = await readNativeSelectedFile(selected, { allowImages: true })
+  if (opened?.status === 'ok' && (opened.kind === 'import' || opened.kind === 'large')) {
+    noteRecent(selected)
+  }
+  return opened
 })
 register('open-picked-fd', (value) => readPortableDesign(record(value, ['path']).path))
 register('open-pending', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   const selected = pendingFiles[0]
   if (!selected) return cancelled()
+  const extension = path.extname(selected).toLowerCase()
+  if (extension !== '.fd') {
+    let opened
+    try {
+      opened = await readNativeSelectedFile(selected, { allowImages: false })
+    } catch (error) {
+      if (['ENOENT', 'NOT_FOUND', 'INVALID_PATH', 'UNSUPPORTED_FORMAT', 'INVALID_DOCUMENT', 'DOCUMENT_TOO_LARGE'].includes(error.code) && pendingFiles[0] === selected) {
+        pendingFiles.shift()
+        if (hostReady && pendingFiles.length === 0) rebuildApplicationMenu()
+      }
+      throw error
+    }
+    if (pendingFiles[0] === selected) {
+      pendingFiles.shift()
+      if (hostReady && pendingFiles.length === 0) rebuildApplicationMenu()
+    }
+    if (opened?.status === 'ok') noteRecent(selected)
+    return { ...opened, pendingCount: pendingFiles.length }
+  }
   let opened
   try { opened = await backend.request('open', { path: selected }) }
   catch (error) {
@@ -1513,7 +1572,7 @@ async function commitWorkspaceSwitch() {
     return true
   } catch (error) {
     quitRequested = false
-    await dialog.showMessageBox(window, { type: 'error', title: desktopText[interfaceLocale].workspaceNotChanged, message: workspaceRootError(error).message, buttons: [desktopText[interfaceLocale].keepWorkspace], noLink: true })
+    await dialog.showMessageBox(window, { type: 'error', title: desktopText[interfaceLocale].workspaceNotChanged, message: workspaceRootError(error, interfaceLocale).message, buttons: [desktopText[interfaceLocale].keepWorkspace], noLink: true })
     return false
   }
 }
@@ -1881,18 +1940,20 @@ async function buildWindow() {
     if (process.platform !== 'darwin' || quitRequested) void shutdown()
   })
   rebuildApplicationMenu = () => {
-  const sketchMenu = interfaceMode === 'sketch' && process.platform === 'darwin'
+  const isMac = process.platform === 'darwin'
+  const sketchUi = interfaceMode === 'sketch'
   const figmaMenu = interfaceMode === 'figma'
+  const recentItems = isMac ? [] : recentDocuments.list()
   const prototypeItems = family => Object.entries(sketchPrototypeMenu)
     .filter(([, [group]]) => group === family)
     .map(([id, [, zh, en]]) => ({ id, label: interfaceLocale === 'en' ? en : zh, click: () => sendCommand(id) }))
   const sketchAlignments = [
-    ['Left', 'align-left', 'Control+Command+Left'],
-    ['Horizontally', 'align-horizontal-center', 'Control+Command+H'],
-    ['Right', 'align-right', 'Control+Command+Right'],
-    ['Top', 'align-top', 'Control+Command+Up'],
-    ['Vertically', 'align-vertical-center', 'Control+Command+V'],
-    ['Bottom', 'align-bottom', 'Control+Command+Down'],
+    ['Left', 'align-left', crossPlatformAccelerator('Control+Command+Left', 'Alt+A', process.platform)],
+    ['Horizontally', 'align-horizontal-center', crossPlatformAccelerator('Control+Command+H', 'Alt+H', process.platform)],
+    ['Right', 'align-right', crossPlatformAccelerator('Control+Command+Right', 'Alt+D', process.platform)],
+    ['Top', 'align-top', crossPlatformAccelerator('Control+Command+Up', 'Alt+W', process.platform)],
+    ['Vertically', 'align-vertical-center', crossPlatformAccelerator('Control+Command+V', 'Alt+V', process.platform)],
+    ['Bottom', 'align-bottom', crossPlatformAccelerator('Control+Command+Down', 'Alt+S', process.platform)],
   ]
   const viewMenu = {
     label: 'View',
@@ -1919,14 +1980,14 @@ async function buildWindow() {
         { type: 'separator' },
       ] : []),
       { label: 'Center Selection', click: () => sendCommand('center-selection') },
-      ...(sketchMenu ? [
+      ...(sketchUi ? [
         { label: 'Canvas', accelerator: 'Control+1', registerAccelerator: false, click: () => sendCommand('sketch-show-canvas') },
         { label: 'Assets', accelerator: 'Control+2', registerAccelerator: false, click: () => sendCommand('sketch-show-assets') },
         { label: 'Sidebar', submenu: [
-          { label: 'Show/Hide Sidebar', accelerator: 'Alt+Command+1', registerAccelerator: false, click: () => sendCommand('toggle-left-sidebar') },
+          { label: 'Show/Hide Sidebar', accelerator: crossPlatformAccelerator('Alt+Command+1', 'CmdOrCtrl+Alt+1', process.platform), registerAccelerator: false, click: () => sendCommand('toggle-left-sidebar') },
           { label: 'Focus Layer List', accelerator: 'Control+F', registerAccelerator: false, click: () => sendCommand('sketch-focus-layers') },
-          { label: 'Collapse All Groups', accelerator: 'Control+Command+C', registerAccelerator: false, click: () => sendCommand('sketch-collapse-layers') },
-          { label: 'Reveal Selection in Layer List', accelerator: 'Shift+Command+J', registerAccelerator: false, click: () => sendCommand('sketch-reveal-layer') },
+          { label: 'Collapse All Groups', ...(isMac ? { accelerator: 'Control+Command+C' } : {}), registerAccelerator: false, click: () => sendCommand('sketch-collapse-layers') },
+          { label: 'Reveal Selection in Layer List', accelerator: crossPlatformAccelerator('Shift+Command+J', 'CmdOrCtrl+Shift+J', process.platform), registerAccelerator: false, click: () => sendCommand('sketch-reveal-layer') },
         ] },
         { label: 'Canvas Display', submenu: [
           { label: 'Layer Selection', type:'checkbox', checked: sketchView.selection, click: item => { if (item) item.checked = sketchView.selection; sendCommand('sketch-show-selection') } },
@@ -1939,8 +2000,8 @@ async function buildWindow() {
           { label:'Include Resolved', type:'checkbox', checked:sketchView.resolved, accelerator:'Control+Shift+N', registerAccelerator:false,
             click: item => { if (item) item.checked = sketchView.resolved; sendCommand('sketch-include-resolved') } },
         ] },
-        { label: 'Show/Hide Inspector', accelerator: 'Alt+Command+2', registerAccelerator: false, click: () => sendCommand('toggle-right-inspector') },
-        { label: 'Show/Hide UI', accelerator: 'Command+.', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
+        { label: 'Show/Hide Inspector', accelerator: crossPlatformAccelerator('Alt+Command+2', 'CmdOrCtrl+Alt+2', process.platform), registerAccelerator: false, click: () => sendCommand('toggle-right-inspector') },
+        { label: 'Show/Hide UI', accelerator: crossPlatformAccelerator('Command+.', 'CmdOrCtrl+.', process.platform), registerAccelerator: false, click: () => sendCommand('toggle-ui') },
         { label: 'Previous Frame', click: () => sendCommand('zoom-previous-frame') },
         { label: 'Next Frame', click: () => sendCommand('zoom-next-frame') },
         // Native Sketch switches pages with Fn↑/Fn↓; the renderer owns that
@@ -1970,7 +2031,7 @@ async function buildWindow() {
   }
   return Menu.setApplicationMenu(
     Menu.buildFromTemplate(localizeNativeMenu([
-      ...(process.platform === 'darwin' ? [{
+      ...(isMac ? [{
         role: 'appMenu',
         submenu: [
           { label: 'About Futureox Design', role: 'about' },
@@ -1992,15 +2053,28 @@ async function buildWindow() {
           { label: 'New', accelerator: 'CmdOrCtrl+N', click: () => sendCommand('new') },
           // Profile-specific page chords belong to the renderer, not a global accelerator.
           { label: 'New Page', click: () => sendCommand('new-page') },
-          ...(sketchMenu ? [
-            { label: 'Open Workspace Document…', accelerator: 'Command+O', click: () => sendCommand('sketch-open-workspace') },
-            { label: 'Document Settings…', accelerator: 'Shift+Command+,', click: () => sendCommand('sketch-document-settings') },
+          ...(sketchUi ? [
+            { label: 'Open Workspace Document…', accelerator: crossPlatformAccelerator('Command+O', 'CmdOrCtrl+O', process.platform), click: () => sendCommand('sketch-open-workspace') },
+            { label: 'Document Settings…', accelerator: crossPlatformAccelerator('Shift+Command+,', 'CmdOrCtrl+Shift+,', process.platform), click: () => sendCommand('sketch-document-settings') },
           ] : []),
-          { label: 'Open…', accelerator: sketchMenu ? 'Shift+Command+O' : 'CmdOrCtrl+O', click: () => { void openFromFileMenu().catch(reportWindowError) } },
+          { label: 'Open…', accelerator: sketchUi ? crossPlatformAccelerator('Shift+Command+O', 'CmdOrCtrl+Shift+O', process.platform) : 'CmdOrCtrl+O', click: () => { void openFromFileMenu().catch(reportWindowError) } },
           ...(pendingFiles.length > 0 ? [{ label: pendingNativeFileMenuLabel(process.platform), click: () => sendCommand('openPending') }] : []),
-          ...(process.platform === 'darwin' ? [{ role: 'recentDocuments', submenu: [
+          ...(isMac ? [{ role: 'recentDocuments', submenu: [
             { label: 'Clear Recent', role: 'clearRecentDocuments' },
-          ] }] : []),
+          ] }] : [{
+            label: 'Open Recent',
+            submenu: [
+              ...(recentItems.length > 0
+                ? recentItems.map(filePath => ({
+                    label: recentMenuItemLabel(filePath, recentItems, process.platform),
+                    preserveLabel: true,
+                    click: () => { enqueueNativeFile(filePath) },
+                  }))
+                : [{ label: 'No Recent Documents', enabled: false }]),
+              { type: 'separator' },
+              { label: 'Clear Recent Documents', enabled: recentItems.length > 0, click: () => { clearRecentDocuments() } },
+            ],
+          }]),
           { type: 'separator' },
           { label: 'Edits are saved automatically', enabled: false },
           ...(interfaceMode === 'sketch' ? [
@@ -2036,14 +2110,14 @@ async function buildWindow() {
           ] : []),
           { label: 'Recover unsaved design…', click: () => sendCommand('recover') },
           { type: 'separator' },
-          (figmaMenu || sketchMenu) ? { label: sketchMenu ? 'Close Document' : 'Close Window', accelerator: 'CmdOrCtrl+W', click: (_item, focusedWindow) => {
+          (figmaMenu || sketchUi) ? { label: sketchUi ? 'Close Document' : 'Close Window', accelerator: 'CmdOrCtrl+W', click: (_item, focusedWindow) => {
             if (focusedWindow === ownedWindow && rendererReady && !permitClose) requestRendererClose('tab')
             else focusedWindow?.close()
           } } : { role: 'close' },
         ],
       },
       { label: 'Edit', submenu: [
-        ...(process.platform !== 'darwin' ? [
+        ...(!isMac ? [
           { label: 'Settings… / 设置', accelerator: nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout), click: () => sendCommand('settings') },
           { type: 'separator' },
         ] : []),
@@ -2054,45 +2128,45 @@ async function buildWindow() {
         { label: 'Copy', accelerator: 'CmdOrCtrl+C', click: () => sendCommand('copy') },
         { label: 'Copy as PNG', accelerator: interfaceMode === 'figma' ? 'CmdOrCtrl+Shift+C' : undefined,
           registerAccelerator: false, click: () => sendCommand('copy-as-png') },
-        { label: sketchMenu ? 'Copy Style' : 'Copy Properties', accelerator:'CmdOrCtrl+Alt+C',click:()=>sendCommand('copy-properties') },
-        { label: sketchMenu ? 'Paste Style' : 'Paste Properties', accelerator:'CmdOrCtrl+Alt+V',click:()=>sendCommand('paste-properties') },
-        ...(sketchMenu ? [
+        { label: sketchUi ? 'Copy Style' : 'Copy Properties', accelerator:'CmdOrCtrl+Alt+C',click:()=>sendCommand('copy-properties') },
+        { label: sketchUi ? 'Paste Style' : 'Paste Properties', accelerator:'CmdOrCtrl+Alt+V',click:()=>sendCommand('paste-properties') },
+        ...(sketchUi ? [
           { id:'sketch-copy-css', label:'Copy CSS Attributes', click: () => sendCommand('sketch-copy-css') },
         ] : []),
         { label: 'Copy as SVG', click: () => sendCommand('copy-as-svg') },
         { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: () => sendCommand('paste') },
-        ...(!sketchMenu ? [
+        ...(!sketchUi ? [
           { label: 'Paste to Replace', accelerator: figmaMenu ? 'CmdOrCtrl+Shift+Alt+V' : 'CmdOrCtrl+Shift+R', click: () => sendCommand('paste-to-replace') },
         ] : []),
         { label: 'Paste Over Selection', accelerator: 'CmdOrCtrl+Shift+V', click: () => sendCommand('paste-over-selection') },
         { label: 'Paste in Place', click: () => sendCommand('paste-in-place') },
         { label: 'Duplicate', accelerator: 'CmdOrCtrl+D', click: () => sendCommand('duplicate') },
-        ...(!sketchMenu ? [
+        ...(!sketchUi ? [
           { label: 'Delete', accelerator: 'Backspace', registerAccelerator: false, click: () => sendCommand('delete') },
         ] : []),
-        ...(sketchMenu ? [
+        ...(sketchUi ? [
           { id:'sketch-find-color', label:'Find and Replace Color…', click:()=>sendCommand('sketch-find-color') },
           { id:'sketch-replace-selected-library', label:'Replace Library for Selected Items…',
             enabled:sketchLibrarySwap==='selection', click:()=>sendCommand('sketch-replace-selected-library') },
           { id:'sketch-replace-library', label:'Replace Library…',
             enabled:sketchLibrarySwap!=='none', click:()=>sendCommand('sketch-replace-library') },
           { label: 'Duplicate Behind', accelerator: 'CmdOrCtrl+Shift+D', click: () => sendCommand('duplicate-behind') },
-          // Display ⌫ in the macOS Edit menu without hijacking Backspace from focused inputs or canvas handlers.
+          // Display Backspace / ⌫ in the Edit menu without hijacking Backspace from focused inputs or canvas handlers.
           { label: 'Delete', accelerator: 'Backspace', registerAccelerator: false, click: () => sendCommand('delete') },
         ] : []),
         { type: 'separator' },
-        ...(!sketchMenu ? [
+        ...(!sketchUi ? [
           { label: 'Select Matching', accelerator: figmaMenu ? 'CmdOrCtrl+Alt+A' : undefined,
-            registerAccelerator: process.platform !== 'darwin', click: () => sendCommand('select-matching') },
+            registerAccelerator: !isMac, click: () => sendCommand('select-matching') },
           { label: 'Select Inverse', accelerator: 'CmdOrCtrl+Shift+A',
-            registerAccelerator: process.platform !== 'darwin', click: () => sendCommand('select-inverse') },
+            registerAccelerator: !isMac, click: () => sendCommand('select-inverse') },
           { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: () => sendCommand('select-all') },
         ] : []),
-        ...(sketchMenu ? [
+        ...(sketchUi ? [
           { label: 'Select', submenu: [
             { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: () => sendCommand('select-all') },
-            { label: 'Select All Including Locked and Hidden', accelerator: 'Control+Command+A', registerAccelerator: false, click: () => sendCommand('select-all-force') },
-            { label: 'Select All Frames and Graphics', accelerator: 'Shift+Command+A', registerAccelerator: false, click: () => sendCommand('select-all-top-level') },
+            { label: 'Select All Including Locked and Hidden', ...(isMac ? { accelerator: 'Control+Command+A' } : {}), registerAccelerator: false, click: () => sendCommand('select-all-force') },
+            { label: 'Select All Frames and Graphics', accelerator: crossPlatformAccelerator('Shift+Command+A', 'CmdOrCtrl+Shift+A', process.platform), registerAccelerator: false, click: () => sendCommand('select-all-top-level') },
             { label: 'Select Matching Layers', accelerator: 'CmdOrCtrl+Shift+M', registerAccelerator: false, click: () => sendCommand('select-matching') },
             { label: 'Select Next', accelerator: 'Tab', registerAccelerator: false, click: () => sendCommand('sketch-select-next') },
             { label: 'Select Previous', accelerator: 'Shift+Tab', registerAccelerator: false, click: () => sendCommand('sketch-select-previous') },
@@ -2100,14 +2174,14 @@ async function buildWindow() {
             { label: 'Select Parent', accelerator: 'Escape', registerAccelerator: false, click: () => sendCommand('select-parent') },
             { label: 'Select Containing Component', accelerator: 'Shift+Escape', registerAccelerator: false, click: () => sendCommand('select-containing-symbol') },
             { label: 'Deselect', accelerator: 'Control+Escape', registerAccelerator: false, click: () => sendCommand('sketch-deselect') },
-            { label: 'Find Layer', accelerator: 'Alt+Command+F', registerAccelerator: false, click: () => sendCommand('sketch-find-layer') },
+            { label: 'Find Layer', accelerator: crossPlatformAccelerator('Alt+Command+F', 'CmdOrCtrl+Alt+F', process.platform), registerAccelerator: false, click: () => sendCommand('sketch-find-layer') },
           ] },
           { type: 'separator' },
           { label: 'Rename', accelerator: 'CmdOrCtrl+R', click: () => sendCommand('rename') },
         ] : []),
       ] },
       ...(figmaMenu ? [viewMenu] : []),
-      ...(sketchMenu ? [{
+      ...(sketchUi ? [{
         label: 'Insert',
         submenu: [
           { label: 'Frame', accelerator: 'F', registerAccelerator: false, click: () => sendCommand('set-tool-frame') },
@@ -2138,7 +2212,7 @@ async function buildWindow() {
           { id: 'sketch-edit-source', label: sketchLibraryEdit==='none'?'Edit':'Edit in Library',
             enabled: sketchLibraryEdit!=='unavailable', accelerator: 'CmdOrCtrl+Enter', click: () => sendCommand('edit-selection') },
           { label: 'Size to Fit', accelerator: 'CmdOrCtrl+Shift+F', registerAccelerator: false, click: () => sendCommand('fit-frame-content') },
-          { label: 'Create Component', accelerator: 'CmdOrCtrl+Y', registerAccelerator: false, click: () => sendCommand('create-component') },
+          { label: 'Create Component', accelerator: crossPlatformAccelerator('CmdOrCtrl+Y', 'CmdOrCtrl+Alt+K', process.platform), registerAccelerator: false, click: () => sendCommand('create-component') },
           { label: 'Component', submenu: [
             { id: 'sketch-send-components', label: 'Send to “Components” Page', click: () => sendCommand('sketch-send-components') },
             { label: 'Detach', accelerator: 'CmdOrCtrl+Shift+Y', registerAccelerator: false, click: () => sendCommand('detach-instance') },
@@ -2169,7 +2243,7 @@ async function buildWindow() {
           ] },
           { type: 'separator' },
           { label: 'Mask', submenu: [
-            { label: 'Use as Mask', accelerator: 'Control+Command+M', registerAccelerator: false, click: () => sendCommand('mask-selection') },
+            { label: 'Use as Mask', accelerator: crossPlatformAccelerator('Control+Command+M', 'CmdOrCtrl+Alt+M', process.platform), registerAccelerator: false, click: () => sendCommand('mask-selection') },
             { label: 'Ignore Underlying Mask', click: () => sendCommand('ignore-underlying-mask') },
             { label: 'Mask Mode', submenu: [
               { label: 'Outline Mask', click: () => sendCommand('sketch-mask-outline') },
@@ -2223,10 +2297,10 @@ async function buildWindow() {
       }, {
         label: 'Arrange',
         submenu: [
-          { label: 'Move Forward', accelerator: 'Alt+Command+Up', registerAccelerator: false, click: () => sendCommand('bring-forward') },
-          { label: 'Move to Front', accelerator: 'Control+Alt+Command+Up', registerAccelerator: false, click: () => sendCommand('bring-to-front') },
-          { label: 'Move Backward', accelerator: 'Alt+Command+Down', registerAccelerator: false, click: () => sendCommand('send-backward') },
-          { label: 'Move to Back', accelerator: 'Control+Alt+Command+Down', registerAccelerator: false, click: () => sendCommand('send-to-back') },
+          { label: 'Move Forward', accelerator: crossPlatformAccelerator('Alt+Command+Up', 'CmdOrCtrl+Alt+Up', process.platform), registerAccelerator: false, click: () => sendCommand('bring-forward') },
+          { label: 'Move to Front', accelerator: crossPlatformAccelerator('Control+Alt+Command+Up', 'CmdOrCtrl+Alt+Shift+Up', process.platform), registerAccelerator: false, click: () => sendCommand('bring-to-front') },
+          { label: 'Move Backward', accelerator: crossPlatformAccelerator('Alt+Command+Down', 'CmdOrCtrl+Alt+Down', process.platform), registerAccelerator: false, click: () => sendCommand('send-backward') },
+          { label: 'Move to Back', accelerator: crossPlatformAccelerator('Control+Alt+Command+Down', 'CmdOrCtrl+Alt+Shift+Down', process.platform), registerAccelerator: false, click: () => sendCommand('send-to-back') },
           { label: 'Move Up', accelerator: 'CmdOrCtrl+Alt+Shift+Up', registerAccelerator: false, click: () => sendCommand('sketch-move-up') },
           { label: 'Send To', submenu: [
             { id: 'sketch-send-to', label: 'Page or Section…', click: () => sendCommand('sketch-send-to') },
@@ -2277,7 +2351,7 @@ async function buildWindow() {
           ] },
           { label: 'Align', submenu: [
             ...sketchAlignments.map(([label, command, accelerator]) => ({
-              label, accelerator, click: () => sendCommand(command),
+              label, accelerator, ...(isMac ? {} : { registerAccelerator: false }), click: () => sendCommand(command),
             })),
             { type: 'separator' },
             { label: 'Align in Frame', submenu: sketchAlignments.map(([label, command]) => ({
@@ -2396,7 +2470,7 @@ async function buildWindow() {
       ] },
       ...(!figmaMenu ? [viewMenu] : []),
       automationBridge.menu,
-      ...(process.platform === 'darwin' ? [{
+      ...(isMac ? [{
         role: 'windowMenu',
         submenu: [
           { label: 'Minimize', role: 'minimize' },
@@ -2405,7 +2479,7 @@ async function buildWindow() {
           { label: 'Bring All to Front', role: 'front' },
         ],
       }] : []),
-      ...(sketchMenu ? [{
+      ...(sketchUi ? [{
         label: 'Help',
         submenu: [
           { label: 'Run Command…', accelerator: 'CmdOrCtrl+K', click: () => sendCommand('command-search') },
@@ -2429,7 +2503,7 @@ async function buildWindow() {
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
   app.on('second-instance', (_event, argv = []) => {
-    if (process.platform !== 'darwin') for (const value of argv) enqueueNativeFile(value)
+    for (const value of launchFilesFromArgv(argv, process.platform)) enqueueNativeFile(value)
     const jumpCommand = process.platform === 'win32' ? jumpListCommandFromArgv(argv) : undefined
     if (hostReady) {
       void createWindow().then(() => {
@@ -2452,6 +2526,14 @@ else {
   app
     .whenReady()
     .then(async () => {
+      const savedLocale = await readInterfaceLocale(localePreferencePath())
+      if (savedLocale) {
+        interfaceLocale = savedLocale
+        explicitInterfaceLocale = true
+      } else if (!explicitInterfaceLocale) {
+        interfaceLocale = detectSystemLocale(app, interfaceLocale)
+      }
+      await recentDocuments.load()
       if (peerWindowId === undefined) {
         const selected = await workspaceRoots.startup({ isolated: !!desktopProfile || !!renderCheck })
         if (!selected) { shutdownComplete = true; app.quit(); return }
@@ -2515,6 +2597,8 @@ async function shutdown() {
       petHost?.dispose()
       await automationBridge.close()
       await windowStateWrites
+      await localeStateWrites
+      await recentDocuments.flush()
       await windowCleanup
       await closeNativeRender()
       await closeNativePreparation()

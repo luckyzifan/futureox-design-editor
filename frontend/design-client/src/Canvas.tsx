@@ -70,7 +70,7 @@ import {useCanvasColorPicker} from './canvas-color-picker'
 import { captureContentPlane } from './kernel/content-plane'
 import { useUtilityTools, translateVertices } from './utility-tools'
 import { CommentDraftComposer } from './ReviewsPanel'
-import { shortcutProfileForUiMode, shortcutPlatform } from './shortcut-profiles'
+import { formatShortcutCombo, shortcutLabel, shortcutProfileForUiMode, shortcutPlatform } from './shortcut-profiles'
 import { closeShortcutReference, recordShortcutUse, shortcutReferenceOpen } from './shortcut-reference-session'
 import { isSketchBooleanCommand } from './sketch-boolean-commands'
 import { requestCommandSearch } from './command-search-session'
@@ -584,6 +584,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   }, [editor, uiMode])
   const outlineAvailable = !nativeSource && !openingSource
   const outlines = uiMode === 'figma' && outlineAvailable && !!state.outlines
+  const documentNodeCount = useMemo(() => Object.keys(state.doc.nodes).length, [state.doc.nodes])
   const outlineScene = useMemo(() => outlines ? createOutlineScene(state.doc, state.page,
     state.outlineHiddenLayers !== false, !!state.outlineObjectBounds) : null,
   [outlines, state.doc, state.page, state.outlineHiddenLayers, state.outlineObjectBounds])
@@ -5090,6 +5091,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         (measureKeys.alt && state.tool === 'select' && !spaceHeld && !ownedDrag?.moveFromAnywhere &&
           !(uiMode === 'sketch' && shortcutPlatform() === 'mac' && measureKeys.deep && selected.length))) ? ' canvas-alt-duplicate' : ''}${spaceHeld ? ' canvas-space-held' : ''}${panning ? ' canvas-panning' : ''}${activeObjectDragging || holdObjectDragging ? ' canvas-object-dragging' : ''}`}
       data-testid="canvas" data-pen-affordance={affordance || undefined} aria-busy={state.busy}
+      data-document-id={state.doc.id}
+      data-document-name={state.doc.name}
+      data-document-nodes={documentNodeCount}
+      data-document-pages={state.doc.pages.length}
       data-dev-mode={devInspect ? 'on' : 'off'}
       data-creation-kind={shapePreview?.kind}
       data-frame-crop={cropFrame || undefined}
@@ -5326,7 +5331,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           if (!action.enabled || action.kind !== 'add') return null
           const corner = worldToScreen(displayView, apply(selected[0].matrix, { x: node.width, y: 0 }))
           const label = locale === 'en' ? 'Add Variant' : '添加变体'
-          return <button type="button" aria-label={label} title={label + ' (⌘Y)'} className="sketch-add-variant"
+          const platform = shortcutPlatform()
+          const addVariantShortcut = shortcutLabel('create-component', {
+            profile: 'sketch-like',
+            platform,
+            uiMode: 'sketch',
+            desktop: !!desktopBridge(),
+          }) ?? formatShortcutCombo(platform === 'mac' ? 'Mod+Y' : 'Mod+Alt+K', platform)
+          return <button type="button" aria-label={label} title={`${label} (${addVariantShortcut})`} className="sketch-add-variant"
             data-sketch-add-variant={node.id} style={{ left: corner.x + 10, top: corner.y }}
             onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
             onClick={() => {

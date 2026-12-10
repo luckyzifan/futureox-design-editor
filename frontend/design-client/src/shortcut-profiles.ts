@@ -451,7 +451,7 @@ export function shortcutLabels(command: ShortcutAction, context: ShortcutContext
 }
 /** File/host commands share the same modifier presentation as editor commands. */
 const macModifierOrder = ['Ctrl', 'Alt', 'Shift', 'Mod']
-const macArrows: Record<string, string> = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→' }
+const macArrows: Record<string, string> = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Enter: '⏎' }
 export function formatShortcutCombo(combo: string, platform: ShortcutPlatform): string {
   const names: Record<string, string> = platform === 'mac' ? { Mod: '⌘', Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Backspace: '⌫' } : { Mod: 'Ctrl', Backspace: 'Backspace' }
   const { modifiers, key } = splitShortcutCombo(combo)
@@ -464,6 +464,11 @@ export function formatShortcutCombo(combo: string, platform: ShortcutPlatform): 
     return prefix ? (platform === 'mac' ? `${prefix}++` : `${prefix}++`) : '+'
   }
   return [...ordered, shown].map(part => names[part] || part).join(platform === 'mac' ? '' : '+')
+}
+export function formatAriaKeyShortcuts(combo: string, platform: ShortcutPlatform): string {
+  const { modifiers, key } = splitShortcutCombo(combo)
+  const mapped = modifiers.map(part => part === 'Mod' ? (platform === 'mac' ? 'Meta' : 'Control') : part === 'Ctrl' ? 'Control' : part)
+  return [...mapped, key].join('+')
 }
 export function toolShortcutLabel(tool: string, context: ShortcutContext): string {
   const command = TOOL_COMMANDS.find(entry => entry.tool === tool)?.id

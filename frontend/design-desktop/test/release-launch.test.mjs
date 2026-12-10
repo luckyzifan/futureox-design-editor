@@ -4,21 +4,59 @@ import assert from 'node:assert/strict'
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { acceptanceProfileArgument, launchFilesFromArgv, resolveAcceptanceProfile, selectDesktopProfile } from '../src/release-launch.mjs'
+import { acceptanceProfileArgument, isSupportedLaunchFilePath, launchFilesFromArgv, resolveAcceptanceProfile, selectDesktopProfile } from '../src/release-launch.mjs'
 
-test('linux launch argv keeps absolute fd files and drops flags and relative paths', () => {
+test('linux and windows launch argv keep absolute .fd/.fig/.sketch files and reject invalid inputs (#2247)', () => {
   const files = launchFilesFromArgv([
     '/usr/bin/futureox-desgin',
     '--core-cpu-only',
     '--desktop-acceptance-profile=/tmp/profile',
     'relative.fd',
+    'relative.fig',
+    'relative.sketch',
     '/tmp/original.fd',
     '/tmp/notes.txt',
+    '/tmp/vector.svg',
+    '/tmp/mock.fig',
+    '/tmp/system.SKETCH',
+    '/tmp/UPPER.FIG',
+    '/tmp/PORTABLE.FD',
+    '/tmp/bad\0name.fig',
+    `/${'a'.repeat(33 * 1024)}.fig`,
     '/tmp/second.fd',
   ], 'linux')
-  assert.deepEqual(files, ['/tmp/original.fd', '/tmp/second.fd'])
-  assert.deepEqual(launchFilesFromArgv(['/tmp/original.fd'], 'darwin'), [])
-  assert.deepEqual(launchFilesFromArgv(['/tmp/original.fd'], 'win32'), ['/tmp/original.fd'])
+  assert.deepEqual(files, [
+    '/tmp/original.fd',
+    '/tmp/mock.fig',
+    '/tmp/system.SKETCH',
+    '/tmp/UPPER.FIG',
+    '/tmp/PORTABLE.FD',
+    '/tmp/second.fd',
+  ])
+  assert.deepEqual(launchFilesFromArgv(['/tmp/original.fd', '/tmp/mock.fig', '/tmp/system.sketch'], 'darwin'), [])
+  assert.deepEqual(launchFilesFromArgv([
+    'C:\\Program Files\\Futureox Design\\futureox-design.exe',
+    '--jump-open',
+    'relative.fig',
+    'D:drive-relative.sketch',
+    'D:\\samples\\OpenFigs.fig',
+    'D:\\samples\\Design.SKETCH',
+    'C:\\work\\portable.fd',
+    '\\\\fileserver\\design\\shared.FIG',
+    'D:\\samples\\readme.txt',
+    'D:\\samples\\bad\0.fd',
+    '/tmp/original.fd',
+  ], 'win32'), [
+    'D:\\samples\\OpenFigs.fig',
+    'D:\\samples\\Design.SKETCH',
+    'C:\\work\\portable.fd',
+    '\\\\fileserver\\design\\shared.FIG',
+    '/tmp/original.fd',
+  ])
+  assert.equal(isSupportedLaunchFilePath('/tmp/design.fig', 'darwin'), true)
+  assert.equal(isSupportedLaunchFilePath('/tmp/design.sketch', 'darwin'), true)
+  assert.equal(isSupportedLaunchFilePath('https://evil.example/design.fig', 'win32'), false)
+  assert.equal(isSupportedLaunchFilePath('-flag.fig', 'linux'), false)
 })
 
 test('acceptance profile must be one real private directory', async () => {

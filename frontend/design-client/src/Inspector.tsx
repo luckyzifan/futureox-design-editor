@@ -75,7 +75,7 @@ import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { dispatchEditorCommand } from './editor-commands'
 import { desktopBridge } from './desktop'
-import { shortcutLabel, shortcutPlatform } from './shortcut-profiles'
+import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { useShortcutProfile } from './shortcut-preference'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { sketchGradientStopOffset } from './canvas-material-handles'
@@ -760,7 +760,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         <div className={uiMode === 'figma' ? 'inspector-scroll' : 'sketch-page-properties'}>
         {onOpenDocumentColors && <section data-property-section="document">
           <h3>{tr('文档')}
-            <button type="button" title={locale === 'en' ? 'Document Settings · ⇧⌘,' : '文档设置 · ⇧⌘,'}
+            <button type="button" title={`${locale === 'en' ? 'Document Settings' : '文档设置'} · ${formatShortcutCombo('Mod+Shift+,', shortcutPlatform())}`}
               aria-label={locale === 'en' ? 'Document settings' : '文档设置'} onClick={onOpenDocumentColors}><DocumentSettings size={15}/></button>
           </h3>
           <div className="sketch-document-field">

@@ -1,6 +1,6 @@
 import { dispatchEditorCommand } from './editor-commands'
 import { desktopBridge } from './desktop'
-import { shortcutLabel, shortcutPlatform } from './shortcut-profiles'
+import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { useShortcutProfile } from './shortcut-preference'
 import { requestShortcutReference } from './shortcut-reference-session'
 import { interfacePreference, useInterfacePreferences, useInterfaceText } from './interface-preference'
@@ -288,7 +288,7 @@ export function ViewControls({
             />
             {text.snap}
           </label>
-          <label><input type="checkbox" checked={!!s.rulers} onChange={e=>editor.set({rulers:e.target.checked})}/>{text.rulers}<kbd>⇧R</kbd></label>
+          <label><input type="checkbox" checked={!!s.rulers} onChange={e=>editor.set({rulers:e.target.checked})}/>{text.rulers}<kbd>{formatShortcutCombo('Shift+R', shortcut.platform)}</kbd></label>
           {!sketch && outlineAvailable && <details className="view-outline-options">
             <summary>{label('轮廓', 'Outlines')}</summary>
             <label><input type="checkbox" checked={!!s.outlines} disabled={editor.interactionActive}

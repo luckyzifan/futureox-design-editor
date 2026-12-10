@@ -1,5 +1,6 @@
 import { BookOpen, FolderOpen, Ellipsis, CircleArrowOutUpRight, Scaling, Unlink } from 'lucide-react'
 import { useLayoutEffect, useRef, useState } from 'react'
+import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { canDetachSketchSymbols, detachSketchSymbols } from './sketch-detach'
 import { ActionContextMenu } from './ActionContextMenu'
 import { desktopBridge } from './desktop'
@@ -113,7 +114,7 @@ export function SketchLibraryActions({
         type="button"
         aria-label={title}
         disabled={unavailable}
-        title={unavailable ? (en ? 'The source library cannot be edited' : '无法编辑来源组件库') : title + ' · ⌘⏎'}
+        title={unavailable ? (en ? 'The source library cannot be edited' : '无法编辑来源组件库') : `${title} · ${formatShortcutCombo('Mod+Enter', shortcutPlatform())}`}
         onClick={() => (link ? editLibrary(editor, link) : visitSketchSource(editor, id, instance!))}
       >
         {link ? <BookOpen size={16} /> : <CircleArrowOutUpRight size={16} />}
@@ -188,7 +189,7 @@ export function SketchLibraryActions({
                 : en
                   ? 'Detach All Contents'
                   : '分离全部内容'}
-              <kbd>{mode === 'instance' ? '⇧⌘Y' : '⌥⇧⌘Y'}</kbd>
+              <kbd>{formatShortcutCombo(mode === 'instance' ? 'Mod+Shift+Y' : 'Mod+Alt+Shift+Y', shortcutPlatform())}</kbd>
             </button>
           ))}
           <button

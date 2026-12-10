@@ -163,7 +163,7 @@ import {
   PanelRightOpen,
 } from 'lucide-react'
 import { Editor, type Tool } from './engine'
-import { desktopBridge, type DesktopCloudStatus, type DesktopResult, type LargeDocumentStatus, type SketchLayerAction, type DesktopCommand } from './desktop'
+import { desktopBridge, type DesktopCloudStatus, type DesktopOpenDialogResult, type DesktopResult, type LargeDocumentStatus, type SketchLayerAction, type DesktopCommand } from './desktop'
 import { renderExecutionPolicy } from './kernel/client'
 const PluginPanel = lazy(() => import('./plugins/PluginPanel').then(m => ({ default: m.PluginPanel })))
 import { OPEN_PLUGINS_EVENT, pluginLaunchGrant } from './plugins/open-plugins'
@@ -464,6 +464,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (!desktop?.setInterfaceLocale) return
     let disposed = false, previous: string | undefined
     const synchronize = () => {
+      if (!interfacePreference.hasSavedLocale()) return
       const locale = interfacePreference.getSnapshot().locale
       if (locale === previous) return
       previous = locale
@@ -1228,7 +1229,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (!active) return
         await desktopSession.start(() => {
           if (active) setShowHome(false)
-        }, { deferLatest: true })
+        }, {
+          deferLatest: true,
+          onPendingDelegated: payload => handleDelegatedNativeOpen(payload),
+        })
         if (active) setReady(true)
       }).catch((e) => {
         if (active) { setStartupError(`设计内核载入失败：${String(e)}`); const detail = String(e); editor.notify(`设计内核载入失败：${detail}`, { key: 'kernelStartupFailed', error: detail }) }
@@ -1761,7 +1765,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (!commitPendingEdits(editor)) return
         if (name === 'new') void switchDocument(blankForLocale(interfacePreference.getSnapshot().locale))
         else if (name === 'open') void openLocalDesign().then(result => { if (result === true) resumeEditor() }).catch(error => editor.notify(String(error)))
-        else if (name === 'openPending' && desktopSession) void desktopSession.openPending().then(opened => { if (opened) resumeEditor() }).catch(error => editor.notify(String(error)))
+        else if (name === 'openPending' && desktopSession) void desktopSession.openPending(payload => handleDelegatedNativeOpen(payload)).then(opened => { if (opened) resumeEditor() }).catch(error => editor.notify(String(error)))
         return
       }
       if (!ready || !desktopSession) return
@@ -1780,7 +1784,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (name === 'open' || name === 'openPending' || name === 'new' || name === 'recover') fileImports.invalidate()
       setMenu(false)
       if (name === 'open') void openLocalDesign().catch(error => editor.notify(String(error)))
-      else if (name === 'openPending') void desktopSession.openPending()
+      else if (name === 'openPending') void desktopSession.openPending(payload => handleDelegatedNativeOpen(payload)).catch(error => editor.notify(String(error)))
       else if (name === 'save') saveCurrentDesign()
       else if (name === 'saveAs') void desktopSession.save(true)
       else if (name === 'duplicate-document' && uiMode === 'sketch') void desktopSession.duplicateDocument()
@@ -1953,6 +1957,28 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         modalOwnsKeyboard(document.activeElement)) return
     if (enterHome()) setNewDocumentTab('selected')
   }
+  async function handleDelegatedNativeOpen(payload: Exclude<DesktopOpenDialogResult, { kind: 'fd' }>): Promise<boolean> {
+    if (payload.kind === 'large') {
+      setLargeDocument({ initialResult: payload.large, openingToken: beginOpening('import') })
+      return true
+    }
+    const bytes = new Uint8Array(payload.bytes.byteLength)
+    bytes.set(payload.bytes)
+    const mime = payload.kind === 'image' ? rasterMimeFromName(payload.displayName) : null
+    const picked = new File([bytes], payload.displayName, mime ? { type: mime } : undefined)
+    if (payload.kind === 'image') {
+      if (showHome) {
+        const message = '请先打开画布，再导入图片'
+        setHomeImportError(message)
+        editor.notify(message, { key: 'openCanvasBeforeImageImport' })
+        return false
+      }
+      await importImageFiles([picked])
+      return true
+    }
+    await importDesignFile(picked, 'open')
+    return true
+  }
   async function openLocalDesign(): Promise<boolean | 'pending'> {
     if (!ready || switching || desktopStatus.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
     fileImports.invalidate()
@@ -1968,27 +1994,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         throw new Error(outcome.message)
       }
       if (outcome.status === 'delegated') {
-        const { payload } = outcome
-        if (payload.kind === 'large') {
-          setLargeDocument({ initialResult: payload.large, openingToken: beginOpening('import') })
-          return true
-        }
-        const bytes = new Uint8Array(payload.bytes.byteLength)
-        bytes.set(payload.bytes)
-        const mime = payload.kind === 'image' ? rasterMimeFromName(payload.displayName) : null
-        const picked = new File([bytes], payload.displayName, mime ? { type: mime } : undefined)
-        if (payload.kind === 'image') {
-          if (showHome) {
-            const message = '请先打开画布，再导入图片'
-            setHomeImportError(message)
-            editor.notify(message, { key: 'openCanvasBeforeImageImport' })
-            return false
-          }
-          await importImageFiles([picked])
-          return true
-        }
-        await importDesignFile(picked, 'open')
-        return true
+        return handleDelegatedNativeOpen(outcome.payload)
       }
       return false
     }
@@ -2541,8 +2547,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           <button className="sketch-asset-switch" type="button"
             aria-label={sketchComponentsVisible ? (locale === 'en' ? 'Show canvas' : '显示画布') : (locale === 'en' ? 'Show assets' : '显示资源')}
             title={sketchComponentsVisible
-              ? (locale === 'en' ? `Show canvas · ${shortcutContext.platform === 'mac' ? '⌃1' : 'Ctrl+1'}` : `显示画布 · ${shortcutContext.platform === 'mac' ? '⌃1' : 'Ctrl+1'}`)
-              : (locale === 'en' ? `Show assets · ${shortcutContext.platform === 'mac' ? '⌃2' : 'Ctrl+2'}` : `显示资源 · ${shortcutContext.platform === 'mac' ? '⌃2' : 'Ctrl+2'}`)}
+              ? `${locale === 'en' ? 'Show canvas' : '显示画布'} · ${formatShortcutCombo('Ctrl+1', shortcutContext.platform)}`
+              : `${locale === 'en' ? 'Show assets' : '显示资源'} · ${formatShortcutCombo('Ctrl+2', shortcutContext.platform)}`}
             aria-pressed={sketchComponentsVisible} onClick={() => switchSketchWorkspace(!sketchComponentsVisible)}>
             <Box size={20} />
           </button>
@@ -2581,7 +2587,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               onClick={() => requestSketchPreview()}><Play size={18} /></button>
             <button type="button" id="sketch-show-prototype" aria-label={panelText.prototype}
               aria-pressed={activeProperties === 'prototype'} disabled={toolbarDisabled}
-              title={activeProperties === 'prototype' ? panelText.design + ' · ⇧⌘1' : panelText.prototype + ' · ⇧⌘2'}
+              title={activeProperties === 'prototype'
+                ? `${panelText.design} · ${formatShortcutCombo('Mod+Shift+1', shortcutContext.platform)}`
+                : `${panelText.prototype} · ${formatShortcutCombo('Mod+Shift+2', shortcutContext.platform)}`}
               onClick={() => {
                 if (switchSketchProperties(activeProperties === 'prototype' ? 'design' : 'prototype')) {
                   setShowInspector(true); setUiMinimized(false)
