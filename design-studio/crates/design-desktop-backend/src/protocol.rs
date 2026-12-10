@@ -361,6 +361,72 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: Value) -> Resu
                     .await?,
             )
         }
+        "workspace.labelRevision" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct LabelRevision {
+                id: String,
+                revision: i64,
+                title: String,
+                note: Option<String>,
+            }
+            let request = parse_params::<LabelRevision>(params)?;
+            backend
+                .workspace()?
+                .label_revision(&request.id, request.revision, &request.title, request.note.as_deref())
+                .await
+        }
+        "workspace.createMilestone" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct CreateMilestone {
+                document_json: String,
+                expected_revision: Option<i64>,
+                mutation_id: String,
+                title: String,
+                note: Option<String>,
+            }
+            let request = parse_params::<CreateMilestone>(params)?;
+            let document: Value = serde_json::from_str(&request.document_json).map_err(|_| {
+                BackendError::new("INVALID_REQUEST", "documentJson must be valid JSON")
+            })?;
+            output(
+                backend
+                    .workspace()?
+                    .create_milestone(
+                        &document,
+                        request.expected_revision,
+                        &request.mutation_id,
+                        &request.title,
+                        request.note.as_deref(),
+                    )
+                    .await?,
+            )
+        }
+        "workspace.duplicateRevision" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct DuplicateRevision {
+                source_id: String,
+                revision: i64,
+                new_id: String,
+                new_name: String,
+                mutation_id: String,
+            }
+            let request = parse_params::<DuplicateRevision>(params)?;
+            output(
+                backend
+                    .workspace()?
+                    .duplicate_revision(
+                        &request.source_id,
+                        request.revision,
+                        &request.new_id,
+                        &request.new_name,
+                        &request.mutation_id,
+                    )
+                    .await?,
+            )
+        }
         "catalog.list" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]

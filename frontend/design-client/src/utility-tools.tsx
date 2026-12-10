@@ -486,14 +486,16 @@ export function useUtilityTools(
           })()}
       </g>
     ) : null
+  const [pinDrag, setPinDrag] = useState<{ id: string; dx: number; dy: number } | null>(null)
   const pins = (
     <g data-testid="review-pins">
       {(editor.state.doc.reviews || [])
         .filter(r => r.pageId === editor.state.page && (uiMode === 'sketch' && r.kind === 'comment'
           ? sketchComments && (!r.resolved || sketchResolved) : !r.resolved))
         .map((r, i) => {
-          const p = reviewPoint(editor, r),
-            zoom = displayZoom
+          const base = reviewPoint(editor, r),
+            zoom = displayZoom,
+            p = pinDrag?.id === r.id ? { x: base.x + pinDrag.dx, y: base.y + pinDrag.dy } : base
           return (
             <g
               key={r.id}
@@ -502,9 +504,46 @@ export function useUtilityTools(
               role="button"
               aria-label={`${tr(r.kind === 'annotation' ? '标注' : '评论')} ${i + 1}`}
               tabIndex={0}
+              style={{ cursor: pinDrag?.id === r.id ? 'grabbing' : 'grab' }}
               onPointerDown={(e) => {
                 e.stopPropagation()
-                runUtilityAction(editor, CanvasAction.review, ActionSource.pointer, () => editor.set({ tool: 'comments', commentSelection: r.id, commentDraft: undefined }), true)
+                const startX = e.clientX
+                const startY = e.clientY
+                const startWorld = reviewPoint(editor, r)
+                let moved = false
+                const onMove = (ev: PointerEvent) => {
+                  const sdx = ev.clientX - startX
+                  const sdy = ev.clientY - startY
+                  if (!moved && Math.hypot(sdx, sdy) < 4) return
+                  moved = true
+                  setPinDrag({ id: r.id, dx: sdx / zoom, dy: sdy / zoom })
+                }
+                const finish = (ev: PointerEvent, commit: boolean) => {
+                  window.removeEventListener('pointermove', onMove)
+                  window.removeEventListener('pointerup', onUp)
+                  window.removeEventListener('pointercancel', onCancel)
+                  setPinDrag(null)
+                  if (moved && commit) {
+                    const nextWorld = {
+                      x: startWorld.x + (ev.clientX - startX) / zoom,
+                      y: startWorld.y + (ev.clientY - startY) / zoom,
+                    }
+                    editor.change('移动评论图钉', (doc) => {
+                      const target = doc.reviews?.find(item => item.id === r.id)
+                      if (!target) return
+                      target.position =
+                        target.nodeId && doc.nodes[target.nodeId]
+                          ? apply(inverse(worldMatrix(doc, target.nodeId)), nextWorld)
+                          : nextWorld
+                    })
+                  }
+                  runUtilityAction(editor, CanvasAction.review, ActionSource.pointer, () => editor.set({ tool: 'comments', commentSelection: r.id, commentDraft: undefined }), true)
+                }
+                const onUp = (ev: PointerEvent) => finish(ev, true)
+                const onCancel = (ev: PointerEvent) => finish(ev, false)
+                window.addEventListener('pointermove', onMove)
+                window.addEventListener('pointerup', onUp)
+                window.addEventListener('pointercancel', onCancel)
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {

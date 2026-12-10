@@ -7,6 +7,32 @@ import type { DesktopSession } from './desktop-session'
 import { desktopBridge, type LocalPeer, type WorkspaceDocument } from './desktop'
 import { followLabel, localLinkStatus, localWindowTitle, stripInternalErrorPrefix, useProfessionalDialogText } from './professional-dialog-messages'
 
+/** Structural equality for peer lists so idle observe polls keep the same array
+ * reference and never trigger unnecessary App/Canvas re-renders. */
+export function sameLocalPeers(a: readonly LocalPeer[], b: readonly LocalPeer[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i], y = b[i]
+    if (
+      x.id !== y.id ||
+      x.name !== y.name ||
+      x.documentId !== y.documentId ||
+      x.pageId !== y.pageId ||
+      x.view[0] !== y.view[0] ||
+      x.view[1] !== y.view[1] ||
+      x.view[2] !== y.view[2]
+    ) return false
+    if ((x.cursor === null) !== (y.cursor === null)) return false
+    if (x.cursor && y.cursor && (x.cursor[0] !== y.cursor[0] || x.cursor[1] !== y.cursor[1])) return false
+    if (x.selection.length !== y.selection.length) return false
+    for (let j = 0; j < x.selection.length; j++) {
+      if (x.selection[j] !== y.selection[j]) return false
+    }
+  }
+  return true
+}
+
 function cleanCaughtError(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error)
   return stripInternalErrorPrefix(raw)
@@ -82,9 +108,9 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
         viewHash = result.viewHash
         if (result.documents) heads = result.documents
         if (editor.state.doc.id !== s.doc.id) return
-        setPeers(result.peers)
+        setPeers(prev => (sameLocalPeers(prev, result.peers) ? prev : result.peers))
         setMultiWindowActive(result.peers.length > 0)
-        setError('')
+        setError(prev => (prev === '' ? prev : ''))
         const head = heads.find((d) => d.id === editor.state.doc.id)
         if (head) await session.refreshLocalHead(head.id, head.revision)
         if (stopped) return

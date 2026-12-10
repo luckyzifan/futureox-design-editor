@@ -274,6 +274,9 @@ contextBridge.exposeInMainWorld(
       trash: (value) => invoke('workspace-trash', value),
       revisions: (value) => invoke('workspace-revisions', value),
       restore: (value) => invoke('workspace-restore', value),
+      labelRevision: (value) => invoke('workspace-label-revision', value),
+      createMilestone: (value) => invoke('workspace-create-milestone', value),
+      duplicateRevision: (value) => invoke('workspace-duplicate-revision', value),
       reveal: () => invoke('workspace-reveal'),
     }),
     cloud: Object.freeze({

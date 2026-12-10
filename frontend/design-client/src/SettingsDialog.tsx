@@ -16,11 +16,12 @@ import { settingsPreference, useSettingsPersistence, type CanvasSetting } from '
 import { pageMemoryPreference, useRenderMemoryTier } from './page-memory-preference'
 import { validRenderMemoryTier } from './kernel/page-memory-policy'
 import { AgentSettings } from './design-ai/AgentSettings'
+import { modalKeyDown } from './modal-keyboard'
 import './settings-dialog.css'
 
-type SettingsSection = 'input' | 'canvas' | 'layers' | 'saving' | 'companion' | 'agent' | 'diagnostics'
+type SettingsSection = 'input' | 'canvas' | 'layers' | 'saving' | 'agent' | 'diagnostics'
 const commonSections: { id: SettingsSection; label: InterfaceMessageKey }[] = [
-  { id: 'input', label: 'inputTab' }, { id: 'canvas', label: 'canvasTab' }, { id: 'saving', label: 'savingTab' }, { id: 'companion', label: 'companionTab' }, { id: 'agent', label: 'agentTab' }, { id: 'diagnostics', label: 'diagnosticsTab' },
+  { id: 'input', label: 'inputTab' }, { id: 'canvas', label: 'canvasTab' }, { id: 'saving', label: 'savingTab' }, { id: 'agent', label: 'agentTab' }, { id: 'diagnostics', label: 'diagnosticsTab' },
 ]
 const canvasControls: { key: CanvasSetting; label: InterfaceMessageKey; detail: InterfaceMessageKey }[] = [
   { key: 'snap', label: 'snap', detail: 'snapHelp' },
@@ -49,7 +50,6 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const persistence = useSettingsPersistence()
   const memoryTier = useRenderMemoryTier()
   const memoryPersistence = useSyncExternalStore(pageMemoryPreference.subscribe, pageMemoryPreference.getPersistenceSnapshot)
-  const petMode = useSyncExternalStore(desktopPet.subscribe, desktopPet.snapshot)
   const nudgePersistence = useSyncExternalStore(nudgePreference.subscribe, nudgePreference.getPersistenceSnapshot)
   const id = useId(), dialog = useRef<HTMLElement>(null), backdrop = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null), close = useRef(onClose), closing = useRef(false)
@@ -59,9 +59,6 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const [keyboardReset, setKeyboardReset] = useState(0)
   close.current = onClose
   const dismiss = () => { if (!busy && !closing.current) { closing.current = true; close.current() } }
-  const controls = () => [...(dialog.current?.querySelectorAll<HTMLElement>(
-    'button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],[tabindex="0"]',
-  ) || [])].filter(element => element.tabIndex >= 0 && !element.closest('[hidden],[inert]') && element.getAttribute('aria-hidden') !== 'true')
 
   useLayoutEffect(() => {
     const previous = restoreTarget.current || (document.activeElement instanceof HTMLElement ? document.activeElement : null)
@@ -134,19 +131,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
     onPointerDown={event => { event.stopPropagation(); if (event.target === event.currentTarget) dismiss() }}
     onPointerUp={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}>
     <section ref={dialog} className="settings-dialog" role="dialog" aria-modal="true" aria-busy={busy || undefined} aria-labelledby={`${id}-title`} aria-describedby={`${id}-scope`} tabIndex={-1}
-      onKeyDown={event => {
-        event.stopPropagation()
-        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-        if (event.key === 'Escape') { event.preventDefault(); if (!event.repeat) dismiss(); return }
-        if (event.key !== 'Tab') return
-        const enabled = controls(), first = enabled[0], last = enabled.at(-1)
-        if (!first) { event.preventDefault(); dialog.current?.focus(); return }
-        if (event.shiftKey && (document.activeElement === first || !enabled.includes(document.activeElement as HTMLElement))) {
-          event.preventDefault(); last?.focus()
-        } else if (!event.shiftKey && (document.activeElement === last || !enabled.includes(document.activeElement as HTMLElement))) {
-          event.preventDefault(); first.focus()
-        }
-      }}>
+      onKeyDown={event => modalKeyDown(event, dismiss)}>
       <header className="settings-header">
         <div><h2 id={`${id}-title`}>{text.settingsTitle}</h2><p id={`${id}-scope`}>{text.settingsScope}</p></div>
         <button ref={closeButton} type="button" aria-label={text.closeSettings} disabled={busy} onClick={dismiss}>×</button>
@@ -240,18 +225,6 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   <p className="settings-help">{text.resetScope}</p>
                 </div>
               </details>
-            </div>
-          </section>
-          <section role="tabpanel" id={`${id}-panel-companion`} aria-labelledby={`${id}-tab-companion`} hidden={section !== 'companion'}>
-            <div className="settings-card">
-              <h3>{text.companionTitle}</h3>
-              {desktop ? <>
-                <p role="status">{text.companionUnavailable}</p>
-                <p className="settings-help">{text.companionHelp}</p>
-                {petMode !== 'off' && <div className="settings-btn-row"><button type="button" onClick={() => {
-                  const saved = desktopPet.configure('off'); setMessage(saved ? 'companionDisabled' : 'companionTemporary')
-                }}>{text.disableCompanion}</button></div>}
-              </> : <p>{text.companionDesktopOnly}</p>}
             </div>
           </section>
           <section role="tabpanel" id={`${id}-panel-agent`} aria-labelledby={`${id}-tab-agent`} hidden={section !== 'agent'}>

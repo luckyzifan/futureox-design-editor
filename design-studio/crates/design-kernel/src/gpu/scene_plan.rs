@@ -3,8 +3,9 @@
 use super::GpuScene;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScenePlan {
     pub version: u32,
@@ -183,7 +184,7 @@ fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
         sample_independent_nodes:independent.into_iter().collect(),source_order}
 }
 impl GpuScene {
-    pub fn scene_plan(&self) -> ScenePlan {
+    fn build_scene_plan(&self) -> ScenePlan {
         build(&self.roots,self.nodes.iter().map(|(id,n)| (id.as_str(),NodePlan {children:&n.children,matrix:n.matrix.0,effects:n.effects.iter().map(|e|EffectPlan {kind:&e.kind,visible:e.visible,radius:e.radius,glass:e.glass.is_some()}).collect(),
             bounded_paint:n.children.is_empty()&&!n.clip&&!n.mask&&n.mask_id.as_ref().is_none_or(String::is_empty)&&!n.passthrough&&n.strokes.is_empty()&&
                 n.effects.iter().all(|e|!e.visible)&&n.texture_replay.is_none()&&(0.0..=1.0).contains(&n.opacity)&&n.blend=="normal"&&
@@ -196,6 +197,15 @@ impl GpuScene {
                 {Some(n.fills[0].color.as_str())}else{None},
             replay:n.texture_replay.is_some(),images:images(n.fills.iter().map(|p|(p.kind.as_str(),p.image.as_deref())),
                 n.strokes.iter().map(|s|(s.paint.kind.as_str(),s.paint.image.as_deref())))})).collect())
+    }
+
+    /// Return a cached immutable `ScenePlan` built once per compiled `GpuScene`.
+    pub fn cached_scene_plan(&self) -> Arc<ScenePlan> {
+        Arc::clone(self.cached_plan.get_or_init(|| Arc::new(self.build_scene_plan())))
+    }
+
+    pub fn scene_plan(&self) -> ScenePlan {
+        (*self.cached_scene_plan()).clone()
     }
 }
 /// Uncompiled synthetic/adapter scenes use the same core planner. Production
@@ -312,5 +322,49 @@ mod sample_plan_tests {
         let order=plan.source_order.unwrap();assert_eq!(order.first(),Some(&ids[9999]));assert_eq!(order.last(),Some(&ids[0]));
         let mut cyclic=children;cyclic[9999].push(ids[0].clone());let plan=make(&cyclic);
         assert_eq!(plan.source_order.unwrap_err(),"Cyclic compiled scene");assert!(plan.sample_independent_nodes.is_empty());
+    }
+
+    #[test]
+    fn cached_scene_plan_reuses_exact_allocation_and_matches_fresh_build() {
+        let mut engine = crate::Engine::new();
+        engine
+            .load_document(
+                &json!({
+                    "schemaVersion": 38,
+                    "id": "00000000-0000-4000-8000-000000000001",
+                    "name": "plan-cache-test",
+                    "pages": [{ "id": "p1", "name": "Page 1", "children": ["r1"], "background": "#ffffff" }],
+                    "nodes": {
+                        "r1": {
+                            "id": "r1",
+                            "kind": "rectangle",
+                            "name": "Rect",
+                            "width": 120,
+                            "height": 80,
+                            "transform": [1, 0, 0, 1, 10, 10],
+                            "fills": [{ "kind": "solid", "color": "#2b74ff" }]
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+        let scene = engine
+            .compile_gpu_request(
+                &serde_json::json!({
+                    "pageId": "p1",
+                    "width": 200,
+                    "height": 200,
+                    "view": { "x": 0.0, "y": 0.0, "zoom": 1.0 },
+                    "rasterProfile": "analytic"
+                })
+                .to_string(),
+            )
+            .unwrap();
+        let first = scene.cached_scene_plan();
+        let second = scene.cached_scene_plan();
+        assert!(Arc::ptr_eq(&first, &second), "second cached_scene_plan must reuse the OnceLock Arc");
+        assert_eq!(*first, scene.build_scene_plan(), "cached ScenePlan must match uncached build bit-for-bit");
+        assert_eq!(scene.scene_plan(), *first);
     }
 }

@@ -893,7 +893,7 @@ impl FrameSceneContext {
         self.semantics.retain(|name,entry|{
             if scene.nodes.contains_key(name){true}else{self.semantic_bytes-=entry.charge;false}
         });
-        let plan=scene.scene_plan();
+        let plan = scene.cached_scene_plan();
 let curve_spans = if !self.scope.is_empty() && curve_resources_requested(request) { curve_partition(&scene) } else { None };
         // Scene drop would see empty buffers after these takes. Recycle the
         // allocations the encoder still owns, including when encoding fails.
@@ -1062,7 +1062,7 @@ let curve_spans = if !self.scope.is_empty() && curve_resources_requested(request
         }});
         node_resources.sort_by(|a,b|a.0.cmp(&b.0));
         let compiled_nodes=node_resources.len();
-        let (plan_id,data)=self.intern_slice(3,wire.encode_slice(&plan)?)?;record(plan_id,3,&data)?;
+        let (plan_id,data)=self.intern_slice(3,wire.encode_slice(&*plan)?)?;record(plan_id,3,&data)?;
         #[derive(Serialize)]#[serde(rename_all="camelCase")]
 struct Metadata<'a>{#[serde(flatten)]scene:&'a GpuScene,resource_scope:&'a str,frame_sequence:frame_wire::FrameSequence,node_resources:Vec<(String,u32)>,scene_plan:u32,
             #[serde(skip_serializing_if="Option::is_none")] curve_resources:Option<&'a CurveResources>}
@@ -2251,7 +2251,7 @@ mod single_pass_packet_tests {
         warm_ms.sort_by(|a, b| a.total_cmp(b));
         // Paired A/B: legacy two-pass per-node encode + Arc<u8> intern vs optimized single-pass FrameSceneContext::encode
         let legacy_encode_scene = |mut scene: GpuScene, ctx: &mut FrameSceneContext| -> usize {
-            let plan = scene.scene_plan();
+            let plan = scene.cached_scene_plan();
             let vertices = std::mem::take(&mut scene.vertices);
             let curves = std::mem::take(&mut scene.curves);
             let mut nodes = std::mem::take(&mut scene.nodes);

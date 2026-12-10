@@ -12,6 +12,20 @@ import { webPath } from '../web-path'
 import type { DesignMcpBridge, DesignToolGate, TaskPlanState, ToolExecutionImage } from './mcp-tool-bridge'
 import type { DesignChangeItem } from './design-changes'
 import type { PermissionMode } from './slash-commands'
+import type { DesignDocument } from '../model'
+import {
+  DEFAULT_CRITIQUE_THRESHOLD,
+  DEFAULT_MAX_CRITIQUE_ROUNDS,
+  SCORING_ROLES,
+  computeWeightedComposite,
+  createCritiqueRatchet,
+  parsePanelistTags,
+  seedCritiqueFromLinter,
+  type CritiqueDecision,
+  type ParsedPanelistOutput,
+  type ScoringPanelistRole,
+} from './critique-ratchet'
+import { lintDesignDocument, type DesignLintReport, type LintDesignOptions } from './design-linter'
 
 export const MAX_AGENT_STEPS = 16
 
@@ -155,6 +169,7 @@ export interface AgentLoopResult {
   fallbackFrom?: string
   redactedCount?: number
   changes: DesignChangeItem[]
+  critique?: ParsedPanelistOutput
   cancelled?: boolean
   error?: { code: string; status?: number; message: string }
 }
@@ -477,6 +492,7 @@ export async function runStreamingAgentTurn(opts: {
     })
 
     if (!stepResult.toolCalls.length) {
+      const parsedCritique = combinedText.includes('<PANELIST') ? parsePanelistTags(combinedText) : undefined
       return {
         ok: true,
         text: combinedText,
@@ -489,6 +505,7 @@ export async function runStreamingAgentTurn(opts: {
         fallbackFrom,
         redactedCount,
         changes: allChanges,
+        ...(parsedCritique && parsedCritique.entries.length > 0 ? { critique: parsedCritique } : {}),
       }
     }
 
@@ -638,6 +655,7 @@ export async function runStreamingAgentTurn(opts: {
     }
   }
 
+  const parsedCritique = combinedText.includes('<PANELIST') ? parsePanelistTags(combinedText) : undefined
   return {
     ok: true,
     text: combinedText || `已完成 ${MAX_AGENT_STEPS} 步工具调用。`,
@@ -649,6 +667,286 @@ export async function runStreamingAgentTurn(opts: {
     model: modelName,
     fallbackFrom,
     redactedCount,
+    changes: allChanges,
+    ...(parsedCritique && parsedCritique.entries.length > 0 ? { critique: parsedCritique } : {}),
+  }
+}
+
+export interface JuryRoundUpdate {
+  readonly round: number
+  readonly maxRounds: number
+  readonly parsed: ParsedPanelistOutput
+  readonly decision: CritiqueDecision<DesignJurySnapshot>
+  readonly lintReport: DesignLintReport
+  readonly turnResult: AgentLoopResult
+}
+
+export interface DesignJurySnapshot {
+  readonly round: number
+  readonly text: string
+  readonly lintScore: number
+}
+
+export interface DesignJuryResult {
+  readonly ok: boolean
+  readonly lintBaseline: DesignLintReport
+  readonly baselineComposite: number
+  readonly seeded: ParsedPanelistOutput
+  readonly decision: CritiqueDecision<DesignJurySnapshot>
+  readonly rounds: readonly JuryRoundUpdate[]
+  readonly messages: LlmMessage[]
+  readonly usage: StreamUsage
+  readonly changes: DesignChangeItem[]
+  readonly cancelled?: boolean
+  readonly error?: { code: string; status?: number; message: string }
+}
+
+/** Build a same-session multi-persona Design Jury prompt anchored in deterministic lint facts. */
+export function buildDesignJuryPrompt(params: {
+  round: number
+  maxRounds: number
+  threshold: number
+  lintReport: DesignLintReport
+  baselineComposite: number
+  focusInstruction?: string
+  previousDecision?: CritiqueDecision<DesignJurySnapshot>
+  previousParsed?: ParsedPanelistOutput
+}): string {
+  const { round, maxRounds, threshold, lintReport, baselineComposite, focusInstruction, previousDecision, previousParsed } = params
+  const topFindings = lintReport.findings
+    .slice(0, 8)
+    .map(f => `- [${f.severity}] ${f.nodeName} (${f.rule}): ${f.message}`)
+    .join('\n')
+  const truncationNote = lintReport.truncated
+    ? `\n注意：静态扫描触及预算上限（已扫描 ${lintReport.scannedNodes}/${lintReport.maxScannedNodes} 个节点，原因：${lintReport.truncatedReason ?? 'budget'}），请结合工具读取关键区域。`
+    : ''
+
+  const priorSection =
+    round > 1 && previousDecision && previousParsed
+      ? [
+          `\n[第 ${round}/${maxRounds} 轮迭代评审] 上一轮综合分 ${previousDecision.composite?.toFixed(2) ?? 'N/A'}（达标线 ${threshold.toFixed(1)}）。`,
+          ...SCORING_ROLES.map(role => {
+            const entry = previousParsed.entries.find(e => e.role === role)
+            const scoreText = entry?.score !== null && entry?.score !== undefined ? entry.score.toFixed(1) : '缺失'
+            const issues = entry?.issues.length ? ` 失分项：${entry.issues.slice(0, 2).join('；')}` : ''
+            return `- ${role}: ${scoreText}/10.${issues}`
+          }),
+          '请先针对上述低分项在当前画布上实施改进（或核验最新画布状态），然后重新给出 4 位评审官的客观打分。',
+        ].join('\n')
+      : ''
+
+  return [
+    `[Design Jury 同会话多角色设计评审 · 第 ${round}/${maxRounds} 轮]`,
+    focusInstruction ? `重点关注：${focusInstruction}` : '',
+    `客观静态基线（零 Token 扫描 ${lintReport.scannedNodes} 层）：加权综合 ${baselineComposite.toFixed(2)}/10（视觉 ${lintReport.byAxis.critic.toFixed(1)} · 品牌 ${lintReport.byAxis.brand.toFixed(1)} · 无障碍 ${lintReport.byAxis.accessibility.toFixed(1)} · 文案 ${lintReport.byAxis.copy.toFixed(1)}；P0=${lintReport.counts.p0} P1=${lintReport.counts.p1} P2=${lintReport.counts.p2}）。${truncationNote}`,
+    topFindings ? `静态问题摘要：\n${topFindings}` : '静态检查未发现 P0/P1/P2 问题。',
+    priorSection,
+    `请分别扮演 4 位评审官（权重：critic 40%、brand 20%、accessibility 20%、copy 20%，达标线 ${threshold.toFixed(1)}/10），并在回复末尾严格输出以下 4 个 XML 标签（JSON 内含 score: 0-10、summary、issues 数组）：`,
+    '<PANELIST role="critic">{"score": 8.0, "summary": "...", "issues": ["..."]}</PANELIST>',
+    '<PANELIST role="brand">{"score": 8.0, "summary": "...", "issues": ["..."]}</PANELIST>',
+    '<PANELIST role="accessibility">{"score": 8.0, "summary": "...", "issues": ["..."]}</PANELIST>',
+    '<PANELIST role="copy">{"score": 8.0, "summary": "...", "issues": ["..."]}</PANELIST>',
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+/**
+ * Execute the full same-session Design Jury critique ratchet wired to `critique-ratchet.ts`:
+ * 1. Anchors in bounded deterministic `lintDesignDocument` + `seedCritiqueFromLinter` + `computeWeightedComposite`.
+ * 2. Runs up to `maxRounds` LLM turns via `runStreamingAgentTurn`, parsing `<PANELIST>` blocks with
+ *    `parsePanelistTags` and advancing the `createCritiqueRatchet` quality ratchet until `ship`,
+ *    `ship_best`, `degraded` (fail-closed on missing/malformed scores), or user cancellation.
+ */
+export async function runDesignJuryCritique(opts: {
+  getDocument: () => DesignDocument
+  lintOptions?: LintDesignOptions
+  focusInstruction?: string
+  threshold?: number
+  maxRounds?: number
+  desktop?: DesktopBridge | null
+  endpoint?: string
+  sessionId: string
+  providerId?: string
+  model?: string
+  targetPageId: string
+  priorMessages: LlmMessage[]
+  images?: ToolExecutionImage[]
+  bridge: DesignMcpBridge
+  gate: DesignToolGate
+  permissionMode: PermissionMode
+  sessionAutoApproved?: boolean
+  useKnowledgeBase?: boolean
+  autoCompactTokens?: number
+  signal: AbortSignal
+  callbacks: AgentLoopCallbacks & {
+    onJuryRound?(update: JuryRoundUpdate): void
+  }
+  /** Injectable turn runner for deterministic unit testing. */
+  runTurn?: typeof runStreamingAgentTurn
+}): Promise<DesignJuryResult> {
+  const threshold = opts.threshold ?? DEFAULT_CRITIQUE_THRESHOLD
+  const maxRounds = opts.maxRounds ?? DEFAULT_MAX_CRITIQUE_ROUNDS
+  const runTurn = opts.runTurn ?? runStreamingAgentTurn
+
+  const lintBaseline = lintDesignDocument(opts.getDocument(), {
+    pageId: opts.targetPageId,
+    ...opts.lintOptions,
+  })
+  const seeded = seedCritiqueFromLinter(lintBaseline)
+  const baselineComposite = computeWeightedComposite(
+    seeded.scores as Record<ScoringPanelistRole, number>,
+  )
+  const ratchet = createCritiqueRatchet<DesignJurySnapshot>({ threshold, maxRounds })
+
+  let messages = [...opts.priorMessages]
+  const totalUsage: StreamUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+  const allChanges: DesignChangeItem[] = []
+  const rounds: JuryRoundUpdate[] = []
+  let previousDecision: CritiqueDecision<DesignJurySnapshot> | undefined
+  let previousParsed: ParsedPanelistOutput | undefined
+
+  for (let round = 1; round <= maxRounds; round += 1) {
+    if (opts.signal.aborted) {
+      return {
+        ok: false,
+        lintBaseline,
+        baselineComposite,
+        seeded,
+        decision: ratchet.abort('interrupted'),
+        rounds,
+        messages,
+        usage: totalUsage,
+        changes: allChanges,
+        cancelled: true,
+      }
+    }
+
+    const roundLint =
+      round === 1
+        ? lintBaseline
+        : lintDesignDocument(opts.getDocument(), {
+            pageId: opts.targetPageId,
+            ...opts.lintOptions,
+          })
+    const roundSeeded = round === 1 ? seeded : seedCritiqueFromLinter(roundLint)
+    const roundBaselineComposite = computeWeightedComposite(
+      roundSeeded.scores as Record<ScoringPanelistRole, number>,
+    )
+
+    const prompt = buildDesignJuryPrompt({
+      round,
+      maxRounds,
+      threshold,
+      lintReport: roundLint,
+      baselineComposite: roundBaselineComposite,
+      focusInstruction: opts.focusInstruction,
+      previousDecision,
+      previousParsed,
+    })
+
+    const turnResult = await runTurn({
+      desktop: opts.desktop,
+      endpoint: opts.endpoint,
+      sessionId: opts.sessionId,
+      providerId: opts.providerId,
+      model: opts.model,
+      targetPageId: opts.targetPageId,
+      priorMessages: messages,
+      userMessage: prompt,
+      images: round === 1 ? opts.images : undefined,
+      bridge: opts.bridge,
+      gate: opts.gate,
+      permissionMode: opts.permissionMode,
+      sessionAutoApproved: opts.sessionAutoApproved,
+      useKnowledgeBase: opts.useKnowledgeBase,
+      autoCompactTokens: opts.autoCompactTokens,
+      signal: opts.signal,
+      callbacks: opts.callbacks,
+    })
+
+    messages = turnResult.messages
+    totalUsage.inputTokens += turnResult.usage.inputTokens
+    totalUsage.outputTokens += turnResult.usage.outputTokens
+    totalUsage.totalTokens += turnResult.usage.totalTokens
+    if (turnResult.changes.length > 0) allChanges.push(...turnResult.changes)
+
+    if (turnResult.cancelled || opts.signal.aborted) {
+      return {
+        ok: false,
+        lintBaseline,
+        baselineComposite,
+        seeded,
+        decision: ratchet.abort('interrupted'),
+        rounds,
+        messages,
+        usage: totalUsage,
+        changes: allChanges,
+        cancelled: true,
+      }
+    }
+    if (!turnResult.ok) {
+      return {
+        ok: false,
+        lintBaseline,
+        baselineComposite,
+        seeded,
+        decision: ratchet.abort('interrupted'),
+        rounds,
+        messages,
+        usage: totalUsage,
+        changes: allChanges,
+        error: turnResult.error,
+      }
+    }
+
+    const parsed = parsePanelistTags(turnResult.text)
+    const decision = ratchet.recordRound(parsed, {
+      round,
+      text: turnResult.text,
+      lintScore: roundBaselineComposite,
+    })
+    const update: JuryRoundUpdate = {
+      round,
+      maxRounds,
+      parsed,
+      decision,
+      lintReport: roundLint,
+      turnResult,
+    }
+    rounds.push(update)
+    opts.callbacks.onJuryRound?.(update)
+
+    previousDecision = decision
+    previousParsed = parsed
+
+    if (decision.status !== 'iterate') {
+      return {
+        ok: decision.status === 'ship' || decision.status === 'ship_best',
+        lintBaseline,
+        baselineComposite,
+        seeded,
+        decision,
+        rounds,
+        messages,
+        usage: totalUsage,
+        changes: allChanges,
+      }
+    }
+  }
+
+  const finalDecision =
+    previousDecision ??
+    ratchet.abort('timed_out')
+  return {
+    ok: finalDecision.status === 'ship' || finalDecision.status === 'ship_best',
+    lintBaseline,
+    baselineComposite,
+    seeded,
+    decision: finalDecision,
+    rounds,
+    messages,
+    usage: totalUsage,
     changes: allChanges,
   }
 }

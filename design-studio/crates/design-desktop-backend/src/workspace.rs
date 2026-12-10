@@ -20,12 +20,44 @@ use tokio::sync::Mutex as AsyncMutex;
 #[path = "workspace_reserve.rs"]
 mod reserve;
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 pub const MAX_DOCUMENTS: i64 = 10_000;
+/// Host-owned default retention cap for automatic (non-milestone) revisions per document.
+pub const MAX_AUTO_REVISIONS: i64 = 50;
+/// Host-owned upper bound for named milestone revisions preserved per document.
+pub const MAX_MILESTONE_REVISIONS: i64 = 100;
+const MAX_AUTO_REVISIONS_CEILING: i64 = 1_000;
+const MAX_MILESTONE_REVISIONS_CEILING: i64 = 500;
 const MAX_REVISION: i64 = 9_007_199_254_740_991;
 const HISTORY_PAGE: i64 = 1000;
-const FIRST_REVISIONS: &str = "SELECT document_id,revision,name,hash,updated_at,deleted FROM revisions WHERE document_id=? ORDER BY revision DESC LIMIT ?";
-const EARLIER_REVISIONS: &str = "SELECT document_id,revision,name,hash,updated_at,deleted FROM revisions WHERE document_id=? AND revision<? ORDER BY revision DESC LIMIT ?";
+const FIRST_REVISIONS: &str = "SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted,m.title AS milestone_title,m.note AS milestone_note FROM revisions r LEFT JOIN revision_milestones m ON m.document_id=r.document_id AND m.revision=r.revision WHERE r.document_id=? ORDER BY r.revision DESC LIMIT ?";
+const EARLIER_REVISIONS: &str = "SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted,m.title AS milestone_title,m.note AS milestone_note FROM revisions r LEFT JOIN revision_milestones m ON m.document_id=r.document_id AND m.revision=r.revision WHERE r.document_id=? AND r.revision<? ORDER BY r.revision DESC LIMIT ?";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetentionPolicy {
+    pub max_auto_revisions: i64,
+    pub max_milestone_revisions: i64,
+}
+
+impl Default for RetentionPolicy {
+    fn default() -> Self {
+        Self {
+            max_auto_revisions: MAX_AUTO_REVISIONS,
+            max_milestone_revisions: MAX_MILESTONE_REVISIONS,
+        }
+    }
+}
+
+impl RetentionPolicy {
+    pub fn validate(self) -> Result<Self> {
+        if !(1..=MAX_AUTO_REVISIONS_CEILING).contains(&self.max_auto_revisions)
+            || !(1..=MAX_MILESTONE_REVISIONS_CEILING).contains(&self.max_milestone_revisions)
+        {
+            return Err(invalid("Invalid workspace revision retention policy"));
+        }
+        Ok(self)
+    }
+}
 // Optional, store-local metadata only. Never retain document snapshot BLOBs.
 const MAX_HEADS_CACHE_BYTES: usize = 4 * 1024 * 1024;
 // Single-slot active delta base cache; validated against live SQLite head metadata
@@ -341,6 +373,18 @@ pub struct Entry {
     pub updated_at: i64,
     pub deleted: bool,
 }
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionEntry {
+    #[serde(flatten)]
+    pub entry: Entry,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub milestone_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub milestone_note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_milestone: Option<bool>,
+}
 #[derive(Debug, Serialize)]
 pub struct Opened {
     #[serde(flatten)]
@@ -356,6 +400,30 @@ fn entry(row: &sqlx::sqlite::SqliteRow) -> Result<Entry> {
         updated_at: row.try_get("updated_at").map_err(db)?,
         deleted: row.try_get("deleted").map_err(db)?,
     })
+}
+fn revision_entry(row: &sqlx::sqlite::SqliteRow) -> Result<RevisionEntry> {
+    let base = entry(row)?;
+    let milestone_title: Option<String> = row.try_get("milestone_title").map_err(db)?;
+    let milestone_note: Option<String> = row.try_get("milestone_note").map_err(db)?;
+    let is_milestone = milestone_title.is_some().then_some(true);
+    let milestone_note = milestone_note.filter(|note| !note.is_empty());
+    Ok(RevisionEntry {
+        entry: base,
+        milestone_title,
+        milestone_note,
+        is_milestone,
+    })
+}
+fn validate_milestone_fields(title: &str, note: Option<&str>) -> Result<(String, String)> {
+    let trimmed_title = title.trim();
+    if trimmed_title.chars().count() > 200 {
+        return Err(invalid("Milestone title must be at most 200 characters"));
+    }
+    let trimmed_note = note.unwrap_or("").trim();
+    if trimmed_note.chars().count() > 2000 {
+        return Err(invalid("Milestone note must be at most 2000 characters"));
+    }
+    Ok((trimmed_title.to_owned(), trimmed_note.to_owned()))
 }
 async fn opened(
     connection: &mut sqlx::SqliteConnection,
@@ -601,6 +669,7 @@ pub struct WorkspaceStore {
     /// that the next crash could not replay.
     read_only: bool,
     reserve: Mutex<Option<fs::File>>,
+    retention: Mutex<RetentionPolicy>,
 }
 
 #[derive(Default)]
@@ -853,6 +922,7 @@ impl WorkspaceStore {
             delta_head: AsyncMutex::new(None),
             read_only: false,
             reserve: Mutex::new(None),
+            retention: Mutex::new(RetentionPolicy::default()),
         })
     }
     async fn open_immutable(path: &Path, options: SqliteConnectOptions) -> Result<Self> {
@@ -904,6 +974,7 @@ impl WorkspaceStore {
             delta_head: AsyncMutex::new(None),
             read_only: true,
             reserve: Mutex::new(None),
+            retention: Mutex::new(RetentionPolicy::default()),
         })
     }
     async fn inspect(pool: &SqlitePool) -> Result<i64> {
@@ -951,6 +1022,12 @@ impl WorkspaceStore {
             }
             if version >= 5 {
                 crate::automation::inspect_edits(pool).await?;
+            }
+            if version >= 7 {
+                sqlx::query("SELECT document_id,revision,title,note,created_at FROM revision_milestones LIMIT 1")
+                    .fetch_optional(pool)
+                    .await
+                    .map_err(|_| corrupt("Required revision milestone schema is missing"))?;
             }
             let broken: i64 = sqlx::query_scalar("SELECT count(*) FROM documents d LEFT JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE r.revision IS NULL").fetch_one(pool).await.map_err(db)?;
             if broken != 0 {
@@ -1040,6 +1117,14 @@ impl WorkspaceStore {
                 "ALTER TABLE assets_v6 RENAME TO assets",
                 "ALTER TABLE revision_assets_v6 RENAME TO revision_assets",
                 "PRAGMA user_version=6",
+            ] {
+                sqlx::query(sql).execute(&mut *tx).await.map_err(migration_step)?;
+            }
+        }
+        if version < 7 {
+            for sql in [
+                "CREATE TABLE revision_milestones(document_id TEXT NOT NULL,revision INTEGER NOT NULL,title TEXT NOT NULL CHECK(length(title)>0 AND length(title)<=200),note TEXT NOT NULL DEFAULT '' CHECK(length(note)<=2000),created_at INTEGER NOT NULL,PRIMARY KEY(document_id,revision),FOREIGN KEY(document_id,revision) REFERENCES revisions(document_id,revision))",
+                "PRAGMA user_version=7",
             ] {
                 sqlx::query(sql).execute(&mut *tx).await.map_err(migration_step)?;
             }
@@ -1329,11 +1414,99 @@ impl WorkspaceStore {
         let entries = rows
             .iter()
             .take(HISTORY_PAGE as usize)
-            .map(entry)
+            .map(revision_entry)
             .collect::<Result<Vec<_>>>()?;
         Ok(
-            json!({"revisions":entries,"hasMore":has_more,"nextBeforeRevision":if has_more {entries.last().map(|e|e.revision)} else {None}}),
+            json!({"revisions":entries,"hasMore":has_more,"nextBeforeRevision":if has_more {entries.last().map(|e|e.entry.revision)} else {None}}),
         )
+    }
+    /// Configure host-owned revision retention bounds for this workspace store.
+    pub fn set_retention_policy(&self, policy: RetentionPolicy) -> Result<()> {
+        let validated = policy.validate()?;
+        let mut slot = self
+            .retention
+            .lock()
+            .map_err(|_| BackendError::new("WORKSPACE_ERROR", "Retention policy lock failed"))?;
+        *slot = validated;
+        Ok(())
+    }
+    pub fn retention_policy(&self) -> RetentionPolicy {
+        self.retention
+            .lock()
+            .map(|guard| *guard)
+            .unwrap_or_default()
+    }
+    /// Atomically prune oldest non-milestone revisions beyond `policy.max_auto_revisions`,
+    /// preserving `head_revision` and all named milestones while maintaining FK & asset integrity.
+    async fn prune_excess_revisions(
+        tx: &mut Transaction<'_, Sqlite>,
+        id: &str,
+        head_revision: i64,
+        policy: RetentionPolicy,
+    ) -> Result<()> {
+        let keep_auto = policy.max_auto_revisions.max(1);
+        let stale: Vec<i64> = sqlx::query_scalar(
+            "SELECT r.revision \
+             FROM revisions r \
+             LEFT JOIN revision_milestones m \
+               ON m.document_id = r.document_id AND m.revision = r.revision \
+             WHERE r.document_id = ? AND m.revision IS NULL \
+             ORDER BY r.revision DESC \
+             LIMIT -1 OFFSET ?",
+        )
+        .bind(id)
+        .bind(keep_auto)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?;
+        let to_prune: Vec<i64> = stale
+            .into_iter()
+            .filter(|&rev| rev != head_revision)
+            .collect();
+        if to_prune.is_empty() {
+            return Ok(());
+        }
+        let mut candidate_assets = BTreeSet::<String>::new();
+        for rev in &to_prune {
+            let hashes: Vec<String> = sqlx::query_scalar(
+                "SELECT asset_hash FROM revision_assets WHERE document_id=? AND revision=?",
+            )
+            .bind(id)
+            .bind(rev)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(db)?;
+            candidate_assets.extend(hashes);
+            sqlx::query("DELETE FROM mutations WHERE document_id=? AND revision=?")
+                .bind(id)
+                .bind(rev)
+                .execute(&mut **tx)
+                .await
+                .map_err(db)?;
+            sqlx::query("DELETE FROM revision_assets WHERE document_id=? AND revision=?")
+                .bind(id)
+                .bind(rev)
+                .execute(&mut **tx)
+                .await
+                .map_err(db)?;
+            sqlx::query("DELETE FROM revisions WHERE document_id=? AND revision=?")
+                .bind(id)
+                .bind(rev)
+                .execute(&mut **tx)
+                .await
+                .map_err(db)?;
+        }
+        for asset_hash in candidate_assets {
+            sqlx::query(
+                "DELETE FROM assets WHERE hash=? AND NOT EXISTS (SELECT 1 FROM revision_assets WHERE asset_hash=?)",
+            )
+            .bind(&asset_hash)
+            .bind(&asset_hash)
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+        }
+        Ok(())
     }
     async fn replay(
         tx: &mut Transaction<'_, Sqlite>,
@@ -1634,9 +1807,241 @@ impl WorkspaceStore {
             .bind(&staged.id).fetch_optional(&mut *tx).await.map_err(db)?;
         if current.as_ref().map(entry).transpose()? != admitted { return Err(conflict()); }
         let entry = Self::write_revision(&mut tx, staged, expected, false, mutation, request_hash, verified_assets).await?;
+        Self::prune_excess_revisions(&mut tx, &entry.id, entry.revision, self.retention_policy()).await?;
         tx.commit().await.map_err(db)?;
         let _ = self.fold_wal_commit().await;
         Ok(entry)
+    }
+    /// Attach, update, or clear (when title is blank) a named milestone label on an existing revision.
+    pub async fn label_revision(
+        &self,
+        id: &str,
+        revision: i64,
+        title: &str,
+        note: Option<&str>,
+    ) -> Result<Value> {
+        validate_id(id)?;
+        validate_revision(revision)?;
+        let (clean_title, clean_note) = validate_milestone_fields(title, note)?;
+        self.require_reopen_reserve().await?;
+        let policy = self.retention_policy();
+        let mut tx = self.begin_immediate().await?;
+        let exists: Option<i64> = sqlx::query_scalar(
+            "SELECT revision FROM revisions WHERE document_id=? AND revision=?",
+        )
+        .bind(id)
+        .bind(revision)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        if exists.is_none() {
+            return Err(not_found());
+        }
+        if clean_title.is_empty() {
+            sqlx::query("DELETE FROM revision_milestones WHERE document_id=? AND revision=?")
+                .bind(id)
+                .bind(revision)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            tx.commit().await.map_err(db)?;
+            let _ = self.fold_wal_commit().await;
+            return Ok(json!({
+                "id": id,
+                "revision": revision,
+                "isMilestone": false,
+            }));
+        }
+        let already_labeled: Option<i64> = sqlx::query_scalar(
+            "SELECT revision FROM revision_milestones WHERE document_id=? AND revision=?",
+        )
+        .bind(id)
+        .bind(revision)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        if already_labeled.is_none() {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM revision_milestones WHERE document_id=?",
+            )
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+            if count >= policy.max_milestone_revisions {
+                return Err(BackendError::new(
+                    "WORKSPACE_MILESTONE_LIMIT",
+                    format!(
+                        "Document reached the limit of {} named milestones; remove or edit an older milestone first",
+                        policy.max_milestone_revisions
+                    ),
+                ));
+            }
+        }
+        let created_at = now()?;
+        sqlx::query(
+            "INSERT INTO revision_milestones(document_id,revision,title,note,created_at) VALUES(?,?,?,?,?) \
+             ON CONFLICT(document_id,revision) DO UPDATE SET title=excluded.title,note=excluded.note",
+        )
+        .bind(id)
+        .bind(revision)
+        .bind(&clean_title)
+        .bind(&clean_note)
+        .bind(created_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        let _ = self.fold_wal_commit().await;
+        Ok(json!({
+            "id": id,
+            "revision": revision,
+            "milestoneTitle": clean_title,
+            "milestoneNote": if clean_note.is_empty() { Value::Null } else { json!(clean_note) },
+            "isMilestone": true,
+            "createdAt": created_at,
+        }))
+    }
+    /// Commit a new revision and atomically mark it as a named milestone in one transaction.
+    pub async fn create_milestone(
+        &self,
+        document: &Value,
+        expected: Option<i64>,
+        mutation: &str,
+        title: &str,
+        note: Option<&str>,
+    ) -> Result<Entry> {
+        validate_mutation(mutation)?;
+        if let Some(revision) = expected {
+            validate_revision(revision)?;
+        }
+        let (clean_title, clean_note) = validate_milestone_fields(title, note)?;
+        if clean_title.is_empty() {
+            return Err(invalid("Milestone title cannot be empty"));
+        }
+        let digest = document_digest(document)?;
+        let id = document["id"]
+            .as_str()
+            .ok_or_else(|| invalid("Missing document ID"))?;
+        let request_hash = hash(
+            serde_json::to_string(&json!(["milestone", expected, &digest, &clean_title, &clean_note]))
+                .unwrap()
+                .as_bytes(),
+        );
+        self.require_reopen_reserve().await?;
+        *self.delta_head.lock().await = None;
+        let mut tx = self.sqlite().await.begin().await.map_err(db)?;
+        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash).await? {
+            tx.commit().await.map_err(db)?;
+            return Ok(replayed.entry);
+        }
+        let (old, verified_assets) = Self::head_with_assets(&mut tx, id, expected).await?;
+        if old.as_ref().is_some_and(|r| r.entry.deleted) {
+            return Err(BackendError::new(
+                "WORKSPACE_DELETED",
+                "Restore this deleted document before editing it",
+            ));
+        }
+        let head = old.as_ref().map(|opened| opened.entry.clone());
+        drop(old);
+        tx.commit().await.map_err(db)?;
+        let staged = StagedRevision::new(document, digest)?;
+        let policy = self.retention_policy();
+        let mut tx = self.begin_immediate().await?;
+        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash).await? {
+            tx.commit().await.map_err(db)?;
+            return Ok(replayed.entry);
+        }
+        let current = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted
+            FROM documents d JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE d.id=?")
+            .bind(&staged.id).fetch_optional(&mut *tx).await.map_err(db)?;
+        if current.as_ref().map(entry).transpose()? != head {
+            return Err(conflict());
+        }
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM revision_milestones WHERE document_id=?",
+        )
+        .bind(&staged.id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        if count >= policy.max_milestone_revisions {
+            return Err(BackendError::new(
+                "WORKSPACE_MILESTONE_LIMIT",
+                format!(
+                    "Document reached the limit of {} named milestones; remove or edit an older milestone first",
+                    policy.max_milestone_revisions
+                ),
+            ));
+        }
+        let committed = Self::write_revision(&mut tx, staged, expected, false, mutation, &request_hash, &verified_assets).await?;
+        sqlx::query(
+            "INSERT INTO revision_milestones(document_id,revision,title,note,created_at) VALUES(?,?,?,?,?)",
+        )
+        .bind(&committed.id)
+        .bind(committed.revision)
+        .bind(&clean_title)
+        .bind(&clean_note)
+        .bind(committed.updated_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        Self::prune_excess_revisions(&mut tx, &committed.id, committed.revision, policy).await?;
+        tx.commit().await.map_err(db)?;
+        let _ = self.fold_wal_commit().await;
+        Ok(committed)
+    }
+    /// Branch any historical revision into a brand-new independent document without modifying the source.
+    pub async fn duplicate_revision(
+        &self,
+        source_id: &str,
+        revision: i64,
+        new_id: &str,
+        new_name: &str,
+        mutation: &str,
+    ) -> Result<Opened> {
+        validate_id(source_id)?;
+        validate_revision(revision)?;
+        validate_id(new_id)?;
+        validate_mutation(mutation)?;
+        if source_id == new_id {
+            return Err(invalid("Duplicate target ID must differ from source document ID"));
+        }
+        let trimmed_name = new_name.trim();
+        if trimmed_name.is_empty() || trimmed_name.chars().count() > 200 {
+            return Err(invalid("Duplicate document name must be 1–200 characters"));
+        }
+        self.require_reopen_reserve().await?;
+        let request_hash = hash(
+            serde_json::to_string(&json!(["duplicate-revision", source_id, revision, new_id, trimmed_name]))
+                .unwrap()
+                .as_bytes(),
+        );
+        let mut tx = self.begin_immediate().await?;
+        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash).await? {
+            tx.commit().await.map_err(db)?;
+            return Ok(replayed);
+        }
+        let row = sqlx::query("SELECT document_id,revision,name,hash,updated_at,deleted,encoding,CASE WHEN length(snapshot)<=? THEN snapshot ELSE NULL END AS snapshot FROM revisions WHERE document_id=? AND revision=?")
+            .bind(crate::workspace_snapshot::snapshot_byte_limit() as i64)
+            .bind(source_id)
+            .bind(revision)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?
+            .ok_or_else(not_found)?;
+        let (mut source, verified_assets) = opened_with_assets(&mut tx, &row).await?;
+        source.document["id"] = json!(new_id);
+        source.document["name"] = json!(trimmed_name);
+        let digest = document_digest(&source.document)?;
+        let staged = StagedRevision::new(&source.document, digest)?;
+        let committed = Self::write_revision(&mut tx, staged, None, false, mutation, &request_hash, &verified_assets).await?;
+        tx.commit().await.map_err(db)?;
+        let _ = self.fold_wal().await;
+        Ok(Opened {
+            entry: committed,
+            document: source.document,
+        })
     }
     pub async fn trash(
         &self,
@@ -1673,6 +2078,7 @@ impl WorkspaceStore {
             &verified_assets,
         )
         .await?;
+        Self::prune_excess_revisions(&mut tx, &entry.id, entry.revision, self.retention_policy()).await?;
         tx.commit().await.map_err(db)?;
         let _ = self.fold_wal_commit().await;
         Ok(entry)
@@ -1723,6 +2129,7 @@ impl WorkspaceStore {
             &verified_assets,
         )
         .await?;
+        Self::prune_excess_revisions(&mut tx, &entry.id, entry.revision, self.retention_policy()).await?;
         tx.commit().await.map_err(db)?;
         let _ = self.fold_wal().await;
         Ok(Opened {
@@ -2268,6 +2675,117 @@ mod autosave_recovery_tests {
             permissions.set_readonly(readonly);
             fs::set_permissions(&path, permissions).unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn issue_2165_bounded_revision_pruning_preserves_milestones_and_asset_integrity() {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "futureox-ws-prune-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let db = root.join("workspace.sqlite3");
+        let store = WorkspaceStore::open(&db).await.unwrap();
+        store
+            .set_retention_policy(RetentionPolicy {
+                max_auto_revisions: 3,
+                max_milestone_revisions: 2,
+            })
+            .unwrap();
+
+        let doc_with_image = |name: &str, payload: &str| {
+            let page_id = "10000000-0000-4000-8000-000000000011";
+            let node_id = "10000000-0000-4000-8000-000000000022";
+            let uri = format!("data:image/png;base64,{}", payload.repeat(64));
+            json!({
+                "schemaVersion": 10,
+                "id": ID,
+                "name": name,
+                "pages": [{ "id": page_id, "name": "Page 1", "children": [node_id], "background": "#ffffff" }],
+                "nodes": {
+                    node_id: {
+                        "id": node_id,
+                        "kind": "rectangle",
+                        "name": name,
+                        "width": 100,
+                        "height": 100,
+                        "transform": [1, 0, 0, 1, 0, 0],
+                        "fills": [{ "id": "f1", "kind": "image", "color": "#000000", "image": uri, "visible": true, "opacity": 1, "blend": "normal", "stops": [], "angle": 0, "fit": "cover" }]
+                    }
+                }
+            })
+        };
+
+        // r1: auto revision with unique asset A1 (will be pruned once >3 auto revisions exist).
+        let r1 = store.commit(&doc_with_image("Auto 1", "QUFBQUFBQUFBQUFB"), None, "m1").await.unwrap();
+        assert_eq!(r1.revision, 1);
+
+        // r2: named milestone with asset M2 (MUST survive auto pruning!).
+        let r2 = store
+            .create_milestone(&doc_with_image("Milestone 2", "TU1NTU1NTU1NTU1N"), Some(1), "m2", "Design v1.0", Some("Initial baseline"))
+            .await
+            .unwrap();
+        assert_eq!(r2.revision, 2);
+
+        // r3, r4, r5: three newer auto revisions -> r1 must be pruned, r2 milestone retained, r3/r4/r5 retained!
+        let r3 = store.commit(&doc_with_image("Auto 3", "QTMzMzMzMzMzMzMz"), Some(2), "m3").await.unwrap();
+        let r4 = store.commit(&doc_with_image("Auto 4", "QTQ0NDQ0NDQ0NDQ0"), Some(3), "m4").await.unwrap();
+        let r5 = store.commit(&doc_with_image("Auto 5", "QTU1NTU1NTU1NTU1"), Some(4), "m5").await.unwrap();
+        assert_eq!((r3.revision, r4.revision, r5.revision), (3, 4, 5));
+
+        let listed = store.revisions(ID, None).await.unwrap();
+        let rev_nums: Vec<i64> = listed["revisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["revision"].as_i64().unwrap())
+            .collect();
+        assert_eq!(rev_nums, vec![5, 4, 3, 2], "r1 auto must be pruned while milestone r2 and newest 3 auto revisions remain");
+        let milestone_row = listed["revisions"].as_array().unwrap().iter().find(|r| r["revision"] == 2).unwrap();
+        assert_eq!(milestone_row["milestoneTitle"], "Design v1.0");
+        assert_eq!(milestone_row["milestoneNote"], "Initial baseline");
+        assert_eq!(milestone_row["isMilestone"], true);
+
+        // r1 must no longer exist and its unreferenced asset must be garbage collected.
+        assert!(store.read(ID, Some(1)).await.is_err());
+        let milestone_loaded = store.read(ID, Some(2)).await.unwrap();
+        assert_eq!(milestone_loaded.entry.name, "Milestone 2");
+
+        // Orphan asset from r1 must be deleted; 4 live assets (r2..r5) remain intact.
+        let asset_count: i64 = sqlx::query_scalar("SELECT count(*) FROM assets")
+            .fetch_one(&store.sqlite().await)
+            .await
+            .unwrap();
+        assert_eq!(asset_count, 4, "pruned r1's unreferenced asset should be reclaimed atomically");
+        let fk_check = sqlx::query("PRAGMA foreign_key_check")
+            .fetch_optional(&store.sqlite().await)
+            .await
+            .unwrap();
+        assert!(fk_check.is_none(), "foreign_key_check must stay clean after pruning");
+
+        // Editing an existing revision's milestone label and enforcing milestone cap.
+        let labeled = store.label_revision(ID, 4, "Review Copy", Some("QA checked")).await.unwrap();
+        assert_eq!(labeled["milestoneTitle"], "Review Copy");
+        let cap_err = store.label_revision(ID, 5, "Third Milestone", None).await.unwrap_err();
+        assert_eq!(cap_err.code, "WORKSPACE_MILESTONE_LIMIT");
+
+        // Branching historical milestone r2 into a brand-new independent document.
+        let copy_id = "20000000-0000-4000-8000-000000000002";
+        let branched = store
+            .duplicate_revision(ID, 2, copy_id, "Milestone 2 (Copy)", "dup-r2")
+            .await
+            .unwrap();
+        assert_eq!(branched.entry.id, copy_id);
+        assert_eq!(branched.entry.revision, 1);
+        assert_eq!(branched.entry.name, "Milestone 2 (Copy)");
+        // Original document head remains untouched at r5.
+        assert_eq!(store.read(ID, None).await.unwrap().entry.revision, 5);
+
+        store.close().await;
+        let _ = fs::remove_dir_all(&root);
     }
 
 }

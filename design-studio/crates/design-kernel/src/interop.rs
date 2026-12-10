@@ -3361,10 +3361,17 @@ impl<'a> Importer<'a> {
                 }
                 // Sketch weight coordinates are explicit; a fixed face
                 // name never marks the range as a variable font.
+                // When attributedString runs are present, `style.weight` comes
+                // from the first run while `style.textStyle` is preserved
+                // separately via SKETCH_STYLE_FONT_RECEIPT; only empty-run
+                // layers inherit style.textStyle's weight variation onto the
+                // layer default slot.
                 let mut weight_slots = crate::fig::weight::WeightSlots::default();
-                let base = layer.pointer("/style/textStyle/encodedAttributes/MSAttributedStringFontAttribute/attributes/variation/2003265652");
-                if base.and_then(Value::as_f64).is_some_and(|w| w as f32 == style.weight) {
-                    weight_slots.layer = Some(0);
+                if node.text_runs.is_empty() {
+                    let base = layer.pointer("/style/textStyle/encodedAttributes/MSAttributedStringFontAttribute/attributes/variation/2003265652");
+                    if base.and_then(Value::as_f64).is_some_and(|w| w as f32 == style.weight) {
+                        weight_slots.layer = Some(0);
+                    }
                 }
                 for run in node.text_runs.iter().filter(|r| r.weight.is_some()) {
                     weight_slots.ranges.push([run.start, run.end, 0]);

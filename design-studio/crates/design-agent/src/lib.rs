@@ -18,8 +18,8 @@ mod turn;
 pub mod usage;
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use axum::{
@@ -52,6 +52,112 @@ pub use usage::{UsageBucket, UsageCallRecord, UsageLedger, UsageSummary};
 use providers::ProviderSet;
 use turn::run_turn;
 
+/// Host-owned hard upper bound on retained in-memory agent sessions.
+/// Oldest least-recently-used sessions are evicted when inserting past this cap.
+pub const MAX_SESSIONS: usize = 64;
+
+#[derive(Debug)]
+struct SessionEntry {
+    items: Vec<TurnItem>,
+    last_used: u64,
+}
+
+#[derive(Debug)]
+struct SessionStore {
+    max_sessions: usize,
+    tick: u64,
+    entries: HashMap<String, SessionEntry>,
+}
+
+impl SessionStore {
+    fn new(max_sessions: usize) -> Self {
+        Self {
+            max_sessions: max_sessions.max(1),
+            tick: 0,
+            entries: HashMap::new(),
+        }
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.saturating_add(1);
+        self.tick
+    }
+
+    fn get_and_touch(&mut self, session_id: &str) -> Option<Vec<TurnItem>> {
+        let tick = self.next_tick();
+        let entry = self.entries.get_mut(session_id)?;
+        entry.last_used = tick;
+        Some(entry.items.clone())
+    }
+
+    fn insert(&mut self, session_id: String, items: Vec<TurnItem>) {
+        let tick = self.next_tick();
+        if let Some(entry) = self.entries.get_mut(&session_id) {
+            entry.items = items;
+            entry.last_used = tick;
+            return;
+        }
+        while self.entries.len() >= self.max_sessions {
+            let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.entries.remove(&oldest_key);
+        }
+        self.entries.insert(session_id, SessionEntry { items, last_used: tick });
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    fn contains(&self, session_id: &str) -> bool {
+        self.entries.contains_key(session_id)
+    }
+}
+
+type CancelMap = Arc<StdMutex<HashMap<String, Arc<AtomicBool>>>>;
+
+/// RAII guard that deterministically removes a session's cancel flag when the
+/// request completes, is cancelled/dropped on client disconnect, or unwinds.
+/// Identity checks (`Arc::ptr_eq`) ensure a late drop never removes a newer
+/// concurrent request's token for the same `session_id`.
+struct CancelGuard {
+    cancels: CancelMap,
+    session_id: String,
+    token: Arc<AtomicBool>,
+}
+
+impl CancelGuard {
+    fn register(cancels: &CancelMap, session_id: String, token: Arc<AtomicBool>) -> Self {
+        let mut map = cancels.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.insert(session_id.clone(), Arc::clone(&token));
+        Self {
+            cancels: Arc::clone(cancels),
+            session_id,
+            token,
+        }
+    }
+}
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        let mut map = self.cancels.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if map
+            .get(&self.session_id)
+            .is_some_and(|existing| Arc::ptr_eq(existing, &self.token))
+        {
+            map.remove(&self.session_id);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct AgentCore {
     inner: Arc<Inner>,
@@ -59,8 +165,8 @@ pub struct AgentCore {
 
 struct Inner {
     providers: RwLock<ProviderSet>,
-    sessions: RwLock<HashMap<String, Vec<TurnItem>>>,
-    cancels: RwLock<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
+    sessions: RwLock<SessionStore>,
+    cancels: CancelMap,
     config: RwLock<GatewayConfig>,
     cooldowns: Arc<RwLock<CooldownTracker>>,
     usage: Arc<RwLock<UsageLedger>>,
@@ -150,12 +256,16 @@ fn fresh_salt() -> u64 {
 
 impl AgentCore {
     pub fn from_providers(set: ProviderSet) -> Self {
+        Self::from_providers_with_max_sessions(set, MAX_SESSIONS)
+    }
+
+    pub fn from_providers_with_max_sessions(set: ProviderSet, max_sessions: usize) -> Self {
         let (http, stream_http) = build_clients();
         Self {
             inner: Arc::new(Inner {
                 providers: RwLock::new(set),
-                sessions: RwLock::new(HashMap::new()),
-                cancels: RwLock::new(HashMap::new()),
+                sessions: RwLock::new(SessionStore::new(max_sessions)),
+                cancels: Arc::new(StdMutex::new(HashMap::new())),
                 config: RwLock::new(GatewayConfig::default()),
                 cooldowns: Arc::new(RwLock::new(CooldownTracker::default())),
                 usage: Arc::new(RwLock::new(UsageLedger::default())),
@@ -201,7 +311,13 @@ impl AgentCore {
             return Err("session id must be 1–64 letters, numbers, - or _".into());
         }
         let provider = self.inner.providers.read().await.active().cloned().ok_or("no active provider")?;
-        let prior = self.inner.sessions.read().await.get(&request.session_id).cloned().unwrap_or_default();
+        let prior = self
+            .inner
+            .sessions
+            .write()
+            .await
+            .get_and_touch(&request.session_id)
+            .unwrap_or_default();
         let earlier = if prior.is_empty() {
             request.history.join("\n")
         } else {
@@ -215,9 +331,9 @@ impl AgentCore {
                 .join("\n")
         };
         let cancel = turn::new_cancel();
-        self.inner.cancels.write().await.insert(request.session_id.clone(), Arc::clone(&cancel));
+        let _cancel_guard = CancelGuard::register(&self.inner.cancels, request.session_id.clone(), Arc::clone(&cancel));
         let outcome = run_turn(&self.inner.http, &provider, &request.message, &earlier, &request.context, &prior, &cancel, request.use_local_rules).await;
-        self.inner.cancels.write().await.remove(&request.session_id);
+        drop(_cancel_guard);
         let outcome = outcome?;
         let new_items = outcome.items[prior.len()..].to_vec();
         let stored = compact::compact_session(outcome.items);
@@ -239,7 +355,12 @@ impl AgentCore {
     }
 
     pub async fn cancel(&self, session_id: &str) {
-        if let Some(flag) = self.inner.cancels.read().await.get(session_id) {
+        let map = self
+            .inner
+            .cancels
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(flag) = map.get(session_id) {
             flag.store(true, Ordering::Relaxed);
         }
     }
@@ -304,14 +425,14 @@ async fn chat_stream_handler(
     }
     let cancel = turn::new_cancel();
     let session_id = request.session_id.clone();
-    core.inner.cancels.write().await.insert(session_id.clone(), Arc::clone(&cancel));
+    let cancel_guard = CancelGuard::register(&core.inner.cancels, session_id, Arc::clone(&cancel));
     let (tx, rx) = mpsc::channel(64);
     let http = core.inner.stream_http.clone();
     let cooldowns = Arc::clone(&core.inner.cooldowns);
     let usage = Arc::clone(&core.inner.usage);
     let salt = core.inner.privacy_salt;
-    let core_cleanup = core.clone();
     tokio::spawn(async move {
+        let _guard = cancel_guard;
         stream::run_routed_stream_step(
             http,
             candidates,
@@ -326,7 +447,6 @@ async fn chat_stream_handler(
             tx,
         )
         .await;
-        core_cleanup.inner.cancels.write().await.remove(&session_id);
     });
     Ok(Sse::new(SseChannelStream::new(rx))
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
@@ -827,5 +947,84 @@ mod session_tests {
         // Port must be immediately bindable again once shutdown finishes.
         let rebound = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await;
         assert!(rebound.is_ok(), "port remained occupied after graceful shutdown");
+    }
+
+    #[tokio::test]
+    async fn issue_2169_sessions_enforce_bounded_lru_eviction() {
+        let set = providers::ProviderSet { items: vec![providers::local_provider()], active: "local".into() };
+        let core = AgentCore::from_providers_with_max_sessions(set, 2);
+
+        let run_local = |session_id: &str, msg: &str| TurnRequest {
+            session_id: session_id.into(),
+            message: msg.into(),
+            history: vec![],
+            context: DesignContext::default(),
+            use_local_rules: true,
+        };
+
+        core.turn(run_local("s1", "hello 1")).await.expect("s1");
+        core.turn(run_local("s2", "hello 2")).await.expect("s2");
+        // Touch s1 so s2 becomes the least-recently-used session.
+        core.turn(run_local("s1", "hello 1 again")).await.expect("s1 touch");
+        core.turn(run_local("s3", "hello 3")).await.expect("s3");
+
+        let sessions = core.inner.sessions.read().await;
+        assert_eq!(sessions.len(), 2, "sessions must stay bounded by max_sessions");
+        assert!(sessions.contains("s1"), "recently accessed s1 should be retained");
+        assert!(sessions.contains("s3"), "newest s3 should be retained");
+        assert!(!sessions.contains("s2"), "least-recently-used s2 should be evicted");
+    }
+
+    #[tokio::test]
+    async fn issue_2169_cancel_guard_cleans_up_on_disconnect_drop_panic_and_concurrent_reuse() {
+        let cancels: CancelMap = Arc::new(StdMutex::new(HashMap::new()));
+
+        // 1. Simulated client disconnect / aborted future drops CancelGuard deterministically.
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let c1 = Arc::clone(&cancels);
+        let handle = tokio::spawn(async move {
+            let token = turn::new_cancel();
+            let _guard = CancelGuard::register(&c1, "sess-abort".into(), token);
+            let _ = started_tx.send(());
+            std::future::pending::<()>().await;
+        });
+        started_rx.await.unwrap();
+        assert!(cancels.lock().unwrap().contains_key("sess-abort"));
+        handle.abort();
+        let _ = handle.await;
+        assert!(
+            !cancels.lock().unwrap().contains_key("sess-abort"),
+            "aborted request must clean up its cancel token via Drop"
+        );
+
+        // 2. Panic inside task also triggers Drop cleanup.
+        let c2 = Arc::clone(&cancels);
+        let panic_handle = tokio::spawn(async move {
+            let token = turn::new_cancel();
+            let _guard = CancelGuard::register(&c2, "sess-panic".into(), token);
+            panic!("simulated handler panic");
+        });
+        assert!(panic_handle.await.is_err());
+        assert!(
+            !cancels.lock().unwrap().contains_key("sess-panic"),
+            "panicking task must clean up its cancel token via Drop"
+        );
+
+        // 3. Concurrent overlapping session_id: dropping an older guard must NOT erase a newer token.
+        let old_token = turn::new_cancel();
+        let new_token = turn::new_cancel();
+        let old_guard = CancelGuard::register(&cancels, "sess-shared".into(), Arc::clone(&old_token));
+        let new_guard = CancelGuard::register(&cancels, "sess-shared".into(), Arc::clone(&new_token));
+        drop(old_guard);
+        assert!(
+            cancels
+                .lock()
+                .unwrap()
+                .get("sess-shared")
+                .is_some_and(|active| Arc::ptr_eq(active, &new_token)),
+            "stale guard drop must preserve newer token for same session_id"
+        );
+        drop(new_guard);
+        assert!(!cancels.lock().unwrap().contains_key("sess-shared"));
     }
 }

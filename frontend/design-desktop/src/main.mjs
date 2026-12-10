@@ -993,6 +993,27 @@ register('workspace-restore', async (value) => {
   workspaceIdentity(r.id); workspaceIdentity(r.mutationId); workspaceRevision(r.revision); workspaceRevision(r.expectedRevision)
   return workspacePublic(await backend.request('workspace.restore', r))
 })
+register('workspace-label-revision', async (value) => {
+  const r = record(value, ['id', 'revision', 'title', 'note'])
+  workspaceIdentity(r.id); workspaceRevision(r.revision)
+  if (typeof r.title !== 'string' || r.title.length > 200) throw new Error('Invalid milestone title')
+  if (r.note !== undefined && (typeof r.note !== 'string' || r.note.length > 2000)) throw new Error('Invalid milestone note')
+  return { status: 'ok', ...await backend.request('workspace.labelRevision', r) }
+})
+register('workspace-create-milestone', async (value) => {
+  const r = record(value, ['documentJson', 'expectedRevision', 'mutationId', 'title', 'note'])
+  if (typeof r.documentJson !== 'string') throw new Error('Invalid milestone document')
+  workspaceRevision(r.expectedRevision, true); workspaceIdentity(r.mutationId)
+  if (typeof r.title !== 'string' || !r.title.trim() || r.title.length > 200) throw new Error('Invalid milestone title')
+  if (r.note !== undefined && (typeof r.note !== 'string' || r.note.length > 2000)) throw new Error('Invalid milestone note')
+  return workspacePublic(await backend.request('workspace.createMilestone', r))
+})
+register('workspace-duplicate-revision', async (value) => {
+  const r = record(value, ['sourceId', 'revision', 'newId', 'newName', 'mutationId'])
+  workspaceIdentity(r.sourceId); workspaceRevision(r.revision); workspaceIdentity(r.newId); workspaceIdentity(r.mutationId)
+  if (typeof r.newName !== 'string' || !r.newName.trim() || r.newName.length > 200) throw new Error('Invalid duplicate name')
+  return workspacePublic(await backend.request('workspace.duplicateRevision', r))
+})
 register('workspace-reveal', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   const root = workspaceRoots.current
