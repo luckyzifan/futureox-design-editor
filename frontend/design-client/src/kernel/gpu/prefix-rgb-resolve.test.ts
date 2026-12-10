@@ -179,16 +179,16 @@ test('alpha-only prefix resolve uses compute storage write when STORAGE_BINDING 
   }
 })
 
-test('TexturePrefix.create compiles a single shader module when compute alpha is enabled and falls back cleanly on storage rejection', async () => {
+test('TexturePrefix.create stays default-off for compute alpha, compiles a single shader module when opted in, and falls back cleanly on storage rejection', async () => {
   vi.stubGlobal('GPUTextureUsage', { STORAGE_BINDING: 8 })
   vi.stubGlobal('GPUShaderStage', { COMPUTE: 1, FRAGMENT: 2, VERTEX: 4 })
   try {
-    let modules = 0
+    let defaultModules = 0
     const mockDevice = {
       createBindGroupLayout: () => ({}),
       createPipelineLayout: () => ({}),
       createShaderModule: ({ code }: { code: string }) => {
-        modules++
+        defaultModules++
         return {
           code,
           getCompilationInfo: async () => ({ messages: [] }),
@@ -197,7 +197,24 @@ test('TexturePrefix.create compiles a single shader module when compute alpha is
       createComputePipelineAsync: async () => ({}),
       createRenderPipelineAsync: async () => ({}),
     } as unknown as GPUDevice
-    const prefix = await TexturePrefix.create(mockDevice, () => ({ buffer: {} as GPUBuffer, offset: 0, size: 1024 }), shader, false)
+    const defaultPrefix = await TexturePrefix.create(mockDevice, () => ({ buffer: {} as GPUBuffer, offset: 0, size: 1024 }), shader, false)
+    expect(defaultModules).toBe(1)
+    expect((defaultPrefix as any).resolveAlpha).toBeUndefined()
+    defaultPrefix.destroy()
+
+    vi.stubEnv('VITE_DESIGN_PREFIX_COMPUTE_ALPHA', '1')
+    let modules = 0
+    const optInDevice = {
+      ...mockDevice,
+      createShaderModule: ({ code }: { code: string }) => {
+        modules++
+        return {
+          code,
+          getCompilationInfo: async () => ({ messages: [] }),
+        }
+      },
+    } as unknown as GPUDevice
+    const prefix = await TexturePrefix.create(optInDevice, () => ({ buffer: {} as GPUBuffer, offset: 0, size: 1024 }), shader, false)
     expect(modules).toBe(1)
     expect((prefix as any).resolveAlpha).toBeDefined()
     prefix.destroy()
@@ -218,6 +235,7 @@ test('TexturePrefix.create compiles a single shader module when compute alpha is
     expect((fallback as any).resolveAlpha).toBeUndefined()
     fallback.destroy()
   } finally {
+    vi.unstubAllEnvs()
     vi.unstubAllGlobals()
   }
 })
