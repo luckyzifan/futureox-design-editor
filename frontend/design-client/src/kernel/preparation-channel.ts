@@ -197,7 +197,9 @@ export class PreparationChannel {
       if (signal) {
         const cancel = () => {
           job.cancelled = true
-          if (job.cancellation) Atomics.store(job.cancellation, 0, 1)
+          // The store is the cancel for every flag reader; the notify wakes the
+          // host's Atomics.waitAsync waiter, which resolves on notify only.
+          if (job.cancellation) { Atomics.store(job.cancellation, 0, 1); Atomics.notify(job.cancellation, 0) }
           else if (this.inFlight.get(job.id) === job) (job.terminal??this.port).postMessage({ cancel: job.id })
           this.trace(job, 3)
           const index = this.queued.indexOf(job)
