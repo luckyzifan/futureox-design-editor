@@ -141,6 +141,22 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
         { command: 'sketch-prototype-tab', combo: 'Mod+Shift+2', physicalCode: 'Digit2' },
       )
     }
+    // Native Sketch is macOS-only. Windows and Linux keep the Sketch layout
+    // but need the platform forms of the chords that are otherwise Mac-only,
+    // so these commands are not unreachable without a menu.
+    if (platform !== 'mac') bindings.push(
+      { command: 'duplicate-behind', combo: 'Mod+Shift+D' },
+      { command: 'round-to-pixel', combo: 'Mod+Shift+P' },
+      { command: 'zoom-top-level-frame', combo: 'Mod+4' },
+      { command: 'zoom-previous-frame', combo: 'Home' },
+      { command: 'zoom-next-frame', combo: 'End' },
+      { command: 'align-left', combo: 'Alt+A' },
+      { command: 'align-right', combo: 'Alt+D' },
+      { command: 'align-top', combo: 'Alt+W' },
+      { command: 'align-bottom', combo: 'Alt+S' },
+      { command: 'align-horizontal-center', combo: 'Alt+H' },
+      { command: 'align-vertical-center', combo: 'Alt+V' },
+    )
     if (platform === 'mac' || desktop) {
       bindings.push(
         { command: 'auto-layout', combo: 'Mod+L' },

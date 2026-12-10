@@ -1,5 +1,5 @@
 import { pinDocumentCapacity } from '../document-capacity'
-import { initializeKernelModule } from './module'
+import { initializeKernelModule, isCompiledWasmModule } from './module'
 import { VectorEngine } from '../generated/design-kernel/design_kernel'
 import { renderCpuFrame } from './cpu-frame'
 import type { PreparationMethod } from './preparation-channel'
@@ -10,9 +10,10 @@ import { PreparationStates } from './preparation-state'
 
 const allowed = new Set<PreparationMethod>(preparationProtocol.methods.flatMap(method => method.browser ? [method.name] : []))
 let initialized: Promise<Uint8Array> | undefined
+let sharedWasmModule: WebAssembly.Module | undefined
 const engines = new Map<string, VectorEngine>()
 function resources() {
-  initialized ??= loadKernelResources(() => initializeKernelModule())
+  initialized ??= loadKernelResources(() => initializeKernelModule(sharedWasmModule))
   return initialized
 }
 async function engine(lane: string) {
@@ -30,6 +31,7 @@ let attached = false
 self.onmessage = event => {
   if (attached || !(event.data.port instanceof MessagePort)) return
   if (event.data.memoryBytes !== undefined) pinDocumentCapacity(event.data.memoryBytes, 'trusted-worker-bootstrap')
+  if (isCompiledWasmModule(event.data.wasmModule)) sharedWasmModule = event.data.wasmModule as WebAssembly.Module
   attached = true
   const port = event.data.port as MessagePort
   let queue = Promise.resolve()

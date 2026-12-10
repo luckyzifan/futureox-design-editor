@@ -1,6 +1,7 @@
 import { desktopText, localizeNativeMenu } from './native-locale.mjs'
 import { appUserModelId, desktopProductName } from './app-identity.mjs'
 import { ensureLinuxFdMimeRegistered, pendingNativeFileMenuLabel } from './linux-mime.mjs'
+import { jumpListCommandFromArgv, windowBackgroundColor, windowsJumpListTasks } from './windows-shell.mjs'
 import { createDesignAiHost } from './design-ai.mjs'
 import { createDesignAgentHost, resolveDesignAgentBinary } from './design-agent-host.mjs'
 import { createExternalMcpHost } from './external-mcp-host.mjs'
@@ -22,7 +23,7 @@ import { assertIndependentExport } from './independent-export.mjs'
 import { launchFilesFromArgv, resolveAcceptanceProfile, selectDesktopProfile } from './release-launch.mjs'
 import { killProcessTree } from './process-tree.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
-import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } from 'electron'
 import path from 'node:path'
 import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -389,6 +390,16 @@ function enqueueNativeFile(filePath) {
   return true
 }
 for (const filePath of launchFilesFromArgv(process.argv, process.platform)) enqueueNativeFile(filePath)
+const initialJumpCommand = process.platform === 'win32' ? jumpListCommandFromArgv(process.argv) : undefined
+if (initialJumpCommand) pendingCommands.push(initialJumpCommand)
+function refreshWindowsJumpList() {
+  if (process.platform !== 'win32' || smoke || renderCheck || guiTest) return
+  try {
+    app.setUserTasks?.(windowsJumpListTasks({ execPath: process.execPath, locale: interfaceLocale }))
+  } catch (error) {
+    console.warn('Could not register Windows Jump List tasks:', error.message)
+  }
+}
 function reportPendingOverflow() {
   if (!pendingOverflow) return
   pendingOverflow = false
@@ -791,6 +802,9 @@ const closeNativeRender = registerNativeRender(ipcMain, {
   resourcesRoot: app.isPackaged ? process.resourcesPath : assets,
   cpuOnly,
   timeoutMs: nativeRenderTimeoutMs,
+  gpuPreference,
+  gpuWorkingBudgetMiB,
+  pipelineCacheDir: path.join(app.getPath('userData'), 'gpu-pipeline-cache'),
   assertSender: (event) => assertSender(event, window),
 })
 const closeNativePreparation = registerNativePreparation(ipcMain, {
@@ -1648,14 +1662,19 @@ async function buildWindow() {
         if (smoke) smokeProtocolFailures++
         return new Response('Forbidden', { status: 403 })
       }
-      const resource = await resourcePath(rendererRoot, request.url)
+      const asset = new URL(request.url)
+      // Packaged Electron apps ship NotoSansSC.ttf once in Resources/fonts/ rather than
+      // duplicating the 17.77 MiB font inside app.asar/renderer/fonts/.
+      const sharedFontsRoot = app.isPackaged ? process.resourcesPath : assets
+      const resource = asset.pathname === '/fonts/NotoSansSC.ttf'
+        ? await resourcePath(sharedFontsRoot, request.url).catch(() => resourcePath(rendererRoot, request.url))
+        : await resourcePath(rendererRoot, request.url)
       const mime = MIME[path.extname(resource)]
       if (!mime) {
         if (smoke) smokeProtocolFailures++
         return new Response('Not found', { status: 404 })
       }
       const bytes = await readFile(resource)
-      const asset = new URL(request.url)
       const immutable = /^\/assets\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|woff2?|ttf)$/.test(asset.pathname) ||
         (asset.pathname === '/kernel/design_kernel_bg.wasm' || /^\/fonts\/[A-Za-z0-9_./-]+\.ttf$/.test(asset.pathname)) && /^[0-9a-f]{64}$/.test(asset.searchParams.get('v') ?? '')
       return new Response(bytes, {
@@ -1683,7 +1702,7 @@ async function buildWindow() {
     minHeight: placement.minHeight,
     title: applicationName,
     show: false,
-    backgroundColor: '#e8eaee',
+    backgroundColor: windowBackgroundColor(nativeTheme),
     // The editor draws its own top bar; keep the native menu reachable with Alt
     // on Windows instead of a permanent second menu row.
     autoHideMenuBar: process.platform === 'win32',
@@ -2393,7 +2412,14 @@ if (!app.requestSingleInstanceLock()) app.quit()
 else {
   app.on('second-instance', (_event, argv = []) => {
     if (process.platform !== 'darwin') for (const value of argv) enqueueNativeFile(value)
-    if (hostReady) void createWindow().catch(reportWindowError)
+    const jumpCommand = process.platform === 'win32' ? jumpListCommandFromArgv(argv) : undefined
+    if (hostReady) {
+      void createWindow().then(() => {
+        if (jumpCommand) sendCommand(jumpCommand)
+      }).catch(reportWindowError)
+    } else if (jumpCommand) {
+      pendingCommands.push(jumpCommand)
+    }
   })
   app.on('activate', () => { if (hostReady && !quitRequested) void createWindow().catch(reportWindowError) })
   app.on('window-all-closed', () => { if (process.platform !== 'darwin' || quitRequested) void shutdown() })
@@ -2432,6 +2458,10 @@ else {
       const constrainWindow = () => constrainEditorWindow(window)
       screen.on('display-removed', constrainWindow)
       screen.on('display-metrics-changed', constrainWindow)
+      nativeTheme?.on?.('updated', () => {
+        if (window && !window.isDestroyed()) window.setBackgroundColor?.(windowBackgroundColor(nativeTheme))
+      })
+      refreshWindowsJumpList()
       await createWindow()
       if (!quitRequested) void loadDeclaredPlugins().catch(() => console.warn('Local plugin scan skipped'))
       if (process.platform === 'linux' && !quitRequested && !smoke && !renderCheck) {
