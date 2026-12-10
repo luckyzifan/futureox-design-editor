@@ -349,6 +349,40 @@ test('host display capability is forwarded as an advisory immutable snapshot', (
   assert.equal(Object.hasOwn(load(['--desktop-display-color-depth=65']).api.renderPolicy, 'display'), false)
 })
 
+test('trusted display probe capability is forwarded only in its canonical form', () => {
+  const digest = '0123456789abcdef'.repeat(4)
+  const { api } = load([
+    '--desktop-display-hdr-supported=1',
+    '--desktop-display-hdr-enabled=0',
+    '--desktop-display-bits-per-channel=10',
+    '--desktop-display-sdr-white-nits=203',
+    `--desktop-display-icc-sha256=${digest}`,
+  ])
+  assert.deepEqual({ ...api.renderPolicy.display }, {
+    hdrSupported: true,
+    hdrEnabled: false,
+    bitsPerChannel: 10,
+    sdrWhiteNits: 203,
+    iccSha256: digest,
+  })
+  assert.equal(Object.isFrozen(api.renderPolicy.display), true)
+  assert.throws(() => { api.renderPolicy.display.hdrEnabled = true }, TypeError)
+  // Every non-canonical spelling is dropped, never coerced.
+  for (const argv of [
+    ['--desktop-display-hdr-supported=2'],
+    ['--desktop-display-hdr-supported'],
+    ['--desktop-display-hdr-enabled=true'],
+    ['--desktop-display-bits-per-channel=0'],
+    ['--desktop-display-bits-per-channel=65'],
+    ['--desktop-display-sdr-white-nits=0'],
+    ['--desktop-display-sdr-white-nits=100001'],
+    ['--desktop-display-icc-sha256=' + 'A'.repeat(64)],
+    ['--desktop-display-icc-sha256=' + 'a'.repeat(63)],
+    ['--desktop-display-icc-sha256=' + 'a'.repeat(64), '--desktop-display-icc-sha256=' + 'b'.repeat(64)],
+  ])
+    assert.equal(Object.hasOwn(load(argv).api.renderPolicy, 'display'), false, argv.join(' '))
+})
+
 test('GPU cold-start budget is an optional immutable launch argument, outside the execution policy', () => {
   assert.equal(Object.hasOwn(load().api, 'gpuColdStartFallbackMs'), false)
   assert.equal(Object.hasOwn(load(['--core-cpu-only']).api, 'gpuColdStartFallbackMs'), false)

@@ -1,0 +1,28 @@
+[package]
+name = "design-display-probe"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Trusted host display capability probe: Windows advanced color, SDR white level, and ICC digest."
+
+[lib]
+name = "design_display_probe"
+path = "src/lib.rs"
+
+[[bin]]
+name = "design-display-probe"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+  "Win32_Devices_Display",
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_UI_ColorSystem",
+] }

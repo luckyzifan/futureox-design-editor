@@ -128,6 +128,7 @@ export function expectedNativeInstallPaths(platform) {
     `bin/design-prepare${suffix}`,
     ...(platform === 'darwin' ? ['bin/futureox-sketch-font-outlines'] : []),
     `bin/futureox-design-agent${suffix}`,
+    `bin/design-display-probe${suffix}`,
     `bin/ffmpeg${suffix}`,
   ]
 }

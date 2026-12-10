@@ -1,9 +1,9 @@
 /** Host-owned display presentation plan. The desktop host reports a zero-content
- * capability snapshot (color space and advisory bit depths); this module turns
- * that snapshot plus the pinned HDR launch bit into the transport the display
- * surfaces may use. Nothing here is derived from a document or a render
- * request, and everything is pure so the decisions can be unit tested without a
- * GPU.
+ * capability snapshot (color space, advisory bit depths, and the Windows
+ * probe's HDR/SDR-white/ICC observations); this module turns that snapshot plus
+ * the pinned HDR launch bit into the transport the display surfaces may use.
+ * Nothing here is derived from a document or a render request, and everything
+ * is pure so the decisions can be unit tested without a GPU.
  *
  * Two facts bound what a plan may claim:
  *   1. Chromium's WebGPU canvas storage is `bgra8unorm`/`rgba8unorm` or
@@ -31,6 +31,14 @@ export type DisplayPresentationPlan = Readonly<{
   bits: DisplayPresentationBits
   /** Advisory host depth. Recorded for diagnostics; never selects `mode`. */
   reportedDepthPerComponent?: number
+  /** Windows display-probe observations (issue #2237). Recorded so downstream
+   * diagnostics can state what the host actually reported; none of them
+   * selects `mode` or `bits`, which stay pinned by the HDR launch bit. */
+  reportedHdrSupported?: boolean
+  reportedHdrEnabled?: boolean
+  reportedBitsPerChannel?: number
+  reportedSdrWhiteNits?: number
+  reportedIccSha256?: string
 }>
 
 /** Numeric modes for the content-free diagnostic records, which admit bounded
@@ -57,6 +65,11 @@ export function displayPresentationPlan(
     ...(capability?.depthPerComponent === undefined
       ? {}
       : { reportedDepthPerComponent: capability.depthPerComponent }),
+    ...(capability?.hdrSupported === undefined ? {} : { reportedHdrSupported: capability.hdrSupported }),
+    ...(capability?.hdrEnabled === undefined ? {} : { reportedHdrEnabled: capability.hdrEnabled }),
+    ...(capability?.bitsPerChannel === undefined ? {} : { reportedBitsPerChannel: capability.bitsPerChannel }),
+    ...(capability?.sdrWhiteNits === undefined ? {} : { reportedSdrWhiteNits: capability.sdrWhiteNits }),
+    ...(capability?.iccSha256 === undefined ? {} : { reportedIccSha256: capability.iccSha256 }),
   })
 }
 

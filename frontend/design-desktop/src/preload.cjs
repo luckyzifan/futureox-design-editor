@@ -83,10 +83,45 @@ const displayBitDepth = prefix => {
 }
 const displayDepthPerComponent = displayBitDepth('--desktop-display-depth-per-component=')
 const displayColorDepth = displayBitDepth('--desktop-display-color-depth=')
+// Trusted Windows probe capability (issue #2237). Same fail-closed posture as
+// the Electron-reported fields: a duplicate, value form, out-of-range number, or
+// malformed digest is dropped instead of being forwarded. The probe reports
+// HDR state and the SDR white point; neither selects the float/HDR transport,
+// which stays the explicit launch bit.
+const displayBoolean = prefix => {
+  const values = displayArguments(prefix)
+  if (values.length !== 1) return undefined
+  const raw = values[0].slice(prefix.length)
+  if (raw === '1') return true
+  if (raw === '0') return false
+  return undefined
+}
+const displayHdrSupported = displayBoolean('--desktop-display-hdr-supported=')
+const displayHdrEnabled = displayBoolean('--desktop-display-hdr-enabled=')
+const displayBitsPerChannel = displayBitDepth('--desktop-display-bits-per-channel=')
+const displaySdrWhiteNits = (() => {
+  const values = displayArguments('--desktop-display-sdr-white-nits=')
+  if (values.length !== 1) return undefined
+  const raw = values[0].slice('--desktop-display-sdr-white-nits='.length)
+  if (!/^[1-9][0-9]*$/.test(raw)) return undefined
+  const value = Number(raw)
+  return Number.isSafeInteger(value) && value <= 100000 ? value : undefined
+})()
+const displayIccSha256 = (() => {
+  const values = displayArguments('--desktop-display-icc-sha256=')
+  if (values.length !== 1) return undefined
+  const raw = values[0].slice('--desktop-display-icc-sha256='.length)
+  return /^[0-9a-f]{64}$/.test(raw) ? raw : undefined
+})()
 const displayCapability = Object.freeze({
   ...(displayColorSpace === undefined ? {} : { colorSpace: displayColorSpace }),
   ...(displayDepthPerComponent === undefined ? {} : { depthPerComponent: displayDepthPerComponent }),
   ...(displayColorDepth === undefined ? {} : { colorDepth: displayColorDepth }),
+  ...(displayHdrSupported === undefined ? {} : { hdrSupported: displayHdrSupported }),
+  ...(displayHdrEnabled === undefined ? {} : { hdrEnabled: displayHdrEnabled }),
+  ...(displayBitsPerChannel === undefined ? {} : { bitsPerChannel: displayBitsPerChannel }),
+  ...(displaySdrWhiteNits === undefined ? {} : { sdrWhiteNits: displaySdrWhiteNits }),
+  ...(displayIccSha256 === undefined ? {} : { iccSha256: displayIccSha256 }),
 })
 // An issued session may bind at most one pose port, one canvas-patch port, and one canvas-compile port from this top-level document.
 const terminalSessions = new Set()

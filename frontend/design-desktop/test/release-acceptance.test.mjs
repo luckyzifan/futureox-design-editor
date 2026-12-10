@@ -857,7 +857,7 @@ test('a release package inventory is read from package bytes, not from the lockf
     await writeFile(path.join(packageDir, 'LICENSES.chromium.html'), chromiumLicense)
     await writeFile(path.join(packageDir, 'libffmpeg.so'), chromiumFfmpeg)
     await writeFile(path.join(resources, 'sidecar/futureox-design-desktop-backend'), nativeBinary)
-    for (const name of ['design-render', 'design-prepare', 'futureox-design-agent']) {
+    for (const name of ['design-render', 'design-prepare', 'futureox-design-agent', 'design-display-probe']) {
       await writeFile(path.join(resources, 'bin', name), nativeBinary)
     }
     await writeFile(path.join(resources, 'bin/ffmpeg'), ffmpegBinary)

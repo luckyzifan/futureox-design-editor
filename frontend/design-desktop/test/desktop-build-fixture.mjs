@@ -22,6 +22,7 @@ export async function writeDesktopFixture(core) {
     'renderer/fonts/NotoSansSC.ttf', 'fonts/NotoSansSC.ttf', 'fonts/OFL.txt', 'fonts/source.json',
     'sidecar/futureox-design-desktop-backend' + suffix, 'bin/design-prepare' + suffix,
     'bin/design-render' + suffix, 'bin/futureox-design-agent' + suffix,
+    'bin/design-display-probe' + suffix,
     ...(process.platform === 'darwin' ? ['bin/futureox-sketch-font-outlines'] : []),
   ]
   const output = path.join(desktop, 'dist')

@@ -47,6 +47,26 @@ test('host display capability keeps only recognized, bounded fields', () => {
   expect(Object.isFrozen(hostDisplayCapability({ colorSpace: 'display-p3' }))).toBe(true)
 })
 
+test('probe-only capability fields are whitelisted and bounded', () => {
+  const digest = 'c'.repeat(64)
+  expect(hostDisplayCapability({
+    hdrSupported: true,
+    hdrEnabled: false,
+    bitsPerChannel: 10,
+    sdrWhiteNits: 203,
+    iccSha256: digest,
+  })).toEqual({ hdrSupported: true, hdrEnabled: false, bitsPerChannel: 10, sdrWhiteNits: 203, iccSha256: digest })
+  // Booleans must be real booleans; the bridge never coerces truthy strings.
+  expect(hostDisplayCapability({ hdrSupported: '1', hdrEnabled: 0 })).toBeUndefined()
+  // Numbers stay inside the host probe bounds.
+  for (const bits of [0, 65, 1.5, '10', Number.NaN]) expect(hostDisplayCapability({ bitsPerChannel: bits })).toBeUndefined()
+  for (const nits of [0, 100001, 203.5, '203']) expect(hostDisplayCapability({ sdrWhiteNits: nits })).toBeUndefined()
+  for (const digestValue of ['C'.repeat(64), 'c'.repeat(63), '', 7])
+    expect(hostDisplayCapability({ iccSha256: digestValue })).toBeUndefined()
+  // Unknown fields never survive normalization.
+  expect(hostDisplayCapability({ hdrEnabled: true, monitorPath: '\\\\?\\DISPLAY1' })).toEqual({ hdrEnabled: true })
+})
+
 test('wide gamut prefers the host color space and falls back to the CSS query', () => {
   expect(displayPresentation({ colorSpace: 'display-p3' }, { p3: false, high: false }))
     .toEqual({ space: 'display-p3', extendedRange: false })
