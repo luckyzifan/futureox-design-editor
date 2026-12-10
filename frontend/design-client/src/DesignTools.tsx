@@ -5,6 +5,7 @@ import { normalizePrototypeKey, type PrototypeTrigger } from './prototype-trigge
 import { validatePrototype } from './automation/interactions'
 import { modalKeyDown } from './modal-keyboard'
 import { DeferredPanel } from './deferred-panel'
+import { loadPrototypePlayer, loadVariablesPanel } from './design-tools-loaders'
 import { commitPendingEdits } from './pending-edits'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
@@ -30,11 +31,6 @@ import { SketchLibraryReplacement } from './SketchLibraryReplacement'
 export type DesignToolsTab = 'variables' | 'styles' | 'libraries' | 'prototype'
 import { registerLibrarySource, librarySource, editLibrary } from './sketch-library-links'
 
-/** Opened on first use, like the other secondary panels. A static import
- * here kept both modules in the startup chunk, although App already loads
- * its own PrototypePlayer on demand. */
-const loadVariablesPanel = () => import('./VariablesPanel').then(module => ({ default: module.VariablesPanel }))
-const loadPrototypePlayer = () => import('./PrototypePlayer').then(module => ({ default: module.PrototypePlayer }))
 import { interfacePreference as sketchPreferences } from './interface-preference'
 
 export function DesignTools({ editor, onClose, initialTab = 'variables', embedded = false, allowPrototype = true, onPresent }: { editor: Editor; onClose: () => void; initialTab?: DesignToolsTab; embedded?: boolean; allowPrototype?: boolean; onPresent?: (startNode?: string) => void }) {

@@ -7,9 +7,9 @@ const loadText = {
   en: { loading: 'Loading panel…', failed: 'Failed to load the panel: ', retry: 'Retry' },
 } as const
 
-export type DeferredPanelLoader<P> = () => Promise<{ default: ComponentType<P> }>
+export type DeferredPanelLoader<P> = (attempt?: number) => Promise<{ default: ComponentType<P> }>
 
-function PanelLoader<P extends object>({ load, panelProps, locale, component, fallback, renderFailure, onRetry }: {
+function PanelLoader<P extends object>({ load, panelProps, locale, component, fallback, renderFailure, attempt, onRetry }: {
   load: DeferredPanelLoader<P>
   panelProps: P
   locale: InterfaceLocale
@@ -17,6 +17,7 @@ function PanelLoader<P extends object>({ load, panelProps, locale, component, fa
   component: string
   fallback: ReactNode
   renderFailure?: (failure: ReactNode) => ReactNode
+  attempt: number
   onRetry: () => void
 }) {
   const [Panel, setPanel] = useState<ComponentType<P> | null>(null)
@@ -25,13 +26,13 @@ function PanelLoader<P extends object>({ load, panelProps, locale, component, fa
     let current = true
     setPanel(null)
     setMessage('')
-    load().then(module => { if (current) setPanel(() => module.default) }).catch(error => {
+    load(attempt).then(module => { if (current) setPanel(() => module.default) }).catch(error => {
       if (!current) return
       setMessage(error instanceof Error ? error.message : String(error))
       recordLocalError(component, error, 'PANEL_MODULE_LOAD_FAILED')
     })
     return () => { current = false }
-  }, [load, component])
+  }, [load, component, attempt])
   if (Panel) return <Panel {...panelProps} />
   const text = loadText[locale]
   const failure = <div className="deferred-panel-failure" role="alert">
@@ -64,5 +65,5 @@ export function DeferredPanel<P extends object>({ load, panelProps, locale, comp
 }) {
   const [attempt, setAttempt] = useState(0)
   return <PanelLoader key={attempt} load={load} panelProps={panelProps} locale={locale} component={component}
-    fallback={fallback} renderFailure={renderFailure} onRetry={() => setAttempt(value => value + 1)} />
+    fallback={fallback} renderFailure={renderFailure} attempt={attempt} onRetry={() => setAttempt(value => value + 1)} />
 }

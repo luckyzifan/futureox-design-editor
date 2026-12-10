@@ -1,6 +1,7 @@
 import { fitsPreviewWindow, sketchPreviewSnapshot } from './prototype-snapshot'
 import { useEffect, useRef, useState } from 'react'
 import { DeferredPanel } from './deferred-panel'
+import { loadPrototypePlayer } from './design-tools-loaders'
 import type { Editor } from './engine'
 import { useInterfacePreferences, type InterfaceLocale } from './interface-preference'
 import { jumpToNode } from './canvas-navigation'
@@ -10,8 +11,6 @@ import { commitPendingEdits } from './pending-edits'
 import { interactivePath } from './selection-hierarchy'
 import { setSketchStart, sketchFrameTargets, sketchPreviewStart } from './sketch-prototype-actions'
 
-/** Inline fallback of the separate prototype window; opened only on demand. */
-const loadPrototypePlayer = () => import('./PrototypePlayer').then(module => ({ default: module.PrototypePlayer }))
 const preferencesKey = 'futureox.sketch.preview'
 function preferences(): PrototypePreferences {
   try {
