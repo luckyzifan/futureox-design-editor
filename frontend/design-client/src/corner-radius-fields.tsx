@@ -1,4 +1,6 @@
 import { useState, type ReactNode } from 'react'
+import type { Editor } from './engine'
+import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { UnitNumberField } from './UnitNumberField'
 import type { DesignNode } from './model'
 
@@ -13,7 +15,8 @@ export function uniformRadii(value: number): [number, number, number, number] {
 
 /** Figma Mac shows one corner-radius field until corners differ or the
  * independent-corners control is on. Smoothing stays with the rectangle. */
-export function CornerRadiusFields({ nodeId, radii, tr, update, unitDescription, unitScale, leadingField }: {
+export function CornerRadiusFields({ editor, nodeId, radii, tr, update, unitDescription, unitScale, leadingField }: {
+  editor?: Editor
   nodeId: string
   radii: [number, number, number, number]
   tr: (text: string) => string
@@ -31,11 +34,33 @@ export function CornerRadiusFields({ nodeId, radii, tr, update, unitDescription,
       <span /><span /><span /><span />
     </button>
   )
-  const uniformInput = (
+  const rawUniformInput = (
     <UnitNumberField unitDescription={unitDescription} historyLabel="圆角" unit="length" diagnosticFamily={2} unitScale={unitScale}
       label={tr('圆角')} caption={leadingField ? '⌜' : undefined} value={radii[0]} min={0}
       onChange={value => update(node => { node.radii = uniformRadii(value) }, '圆角')} />
   )
+  const uniformInput = editor ? (
+    <PropertyVariableSlot editor={editor} nodeId={nodeId} path="cornerRadius" kinds={['number']}
+      applyLabel="应用圆角变量" boundPrefix={{ zh: '圆角变量', en: 'Corner radius variable' }} unbindLabel="解除圆角变量"
+      searchLabel="搜索圆角变量" filterLabel="圆角变量集合" listLabel="圆角变量" emptyLabel="没有匹配的数值变量">
+      {rawUniformInput}
+    </PropertyVariableSlot>
+  ) : rawUniformInput
+  const renderCorner = (radius: number, index: number) => {
+    const field = (
+      <UnitNumberField unitDescription={unitDescription} historyLabel={cornerLabels[index]} unit="length" diagnosticFamily={2} unitScale={unitScale}
+        key={cornerLabels[index]} label={tr(cornerLabels[index])} caption={leadingField ? cornerShortCaptions[index] : undefined} value={radius} min={0}
+        onChange={value => update(node => { node.radii[index] = value }, cornerLabels[index])} />
+    )
+    return editor ? (
+      <PropertyVariableSlot key={cornerLabels[index]} editor={editor} nodeId={nodeId} path={`radii.${index}`} kinds={['number']}
+        applyLabel={`应用${cornerLabels[index]}圆角变量`} boundPrefix={{ zh: `${cornerLabels[index]}圆角变量`, en: `Corner ${index + 1} variable` }}
+        unbindLabel={`解除${cornerLabels[index]}圆角变量`} searchLabel="搜索圆角变量" filterLabel="圆角变量集合"
+        listLabel="圆角变量" emptyLabel="没有匹配的数值变量">
+        {field}
+      </PropertyVariableSlot>
+    ) : field
+  }
   if (leadingField) {
     return <>
       <div className="figma-appearance-row">
@@ -44,9 +69,7 @@ export function CornerRadiusFields({ nodeId, radii, tr, update, unitDescription,
         {toggleBtn}
       </div>
       {independent && <div className="field-grid figma-independent-corners">
-        {radii.map((radius, index) => <UnitNumberField unitDescription={unitDescription} historyLabel={cornerLabels[index]} unit="length" diagnosticFamily={2} unitScale={unitScale}
-          key={cornerLabels[index]} label={tr(cornerLabels[index])} caption={cornerShortCaptions[index]} value={radius} min={0}
-          onChange={value => update(node => { node.radii[index] = value }, cornerLabels[index])} />)}
+        {radii.map((radius, index) => renderCorner(radius, index))}
       </div>}
     </>
   }
@@ -56,9 +79,7 @@ export function CornerRadiusFields({ nodeId, radii, tr, update, unitDescription,
       {toggleBtn}
     </div>
     {independent ? <div className="field-grid">
-      {radii.map((radius, index) => <UnitNumberField unitDescription={unitDescription} historyLabel={cornerLabels[index]} unit="length" diagnosticFamily={2} unitScale={unitScale}
-        key={cornerLabels[index]} label={tr(cornerLabels[index])} value={radius} min={0}
-        onChange={value => update(node => { node.radii[index] = value }, cornerLabels[index])} />)}
+      {radii.map((radius, index) => renderCorner(radius, index))}
     </div> : uniformInput}
   </>
 }

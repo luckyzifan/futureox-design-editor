@@ -15,6 +15,8 @@ fn glass() -> GlassParameters {
         dispersion: 0.5,
         light_angle: 30.,
         light_intensity: 0.75,
+        material: None,
+        tint_color: None,
     }
 }
 fn shape() -> GlassShape {

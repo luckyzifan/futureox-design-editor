@@ -619,6 +619,7 @@ pub(crate) fn capture_rotated_local_scene(
         name: doc.name.clone(),
         pages: vec![crate::scene::Page {
             guides: Vec::new(),
+            variable_modes: Default::default(),
             id: page.id.clone(),
             name: page.name.clone(),
             children: vec![wrapper_id],

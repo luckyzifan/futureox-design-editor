@@ -930,11 +930,17 @@
   max-height: 168px;
   overflow-y: auto;
 }
+.figma-shared-style-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
 .figma-shared-style-option {
   display: flex;
   align-items: center;
   gap: 7px;
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   min-height: 26px;
   padding: 2px 6px;
   border: 0;
@@ -943,6 +949,78 @@
   color: var(--workspace-text);
   text-align: left;
   cursor: pointer;
+}
+.figma-shared-style-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.figma-shared-style-row-actions button,
+.figma-shared-style-rename button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--workspace-muted, inherit);
+  cursor: pointer;
+}
+.figma-shared-style-row-actions button:hover:not(:disabled),
+.figma-shared-style-rename button:hover:not(:disabled) {
+  background: var(--workspace-selected);
+  color: var(--workspace-text);
+}
+.figma-shared-style-rename {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+}
+.figma-shared-style-rename input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.gradient-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+}
+.sketch-symbol-overrides,
+.exposed-nested-instances {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--workspace-border, rgba(0, 0, 0, 0.08));
+}
+.sketch-symbol-overrides-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.sketch-override-item,
+.exposed-nested-instance-group,
+.noise-effect-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.component-doc-link-row,
+.component-doc-link-add {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.component-doc-link-add input {
+  flex: 1 1 0;
+  min-width: 0;
 }
 .figma-shared-style-option:hover,
 .figma-shared-style-option[aria-selected="true"] {

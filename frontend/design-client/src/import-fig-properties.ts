@@ -4,7 +4,7 @@ import type { PrototypeOverflow } from './prototype'
 export function figBlendMode(raw: unknown): Blend | 'pass-through' | undefined {
   if (raw === undefined || raw === 'NORMAL') return 'normal'
   if (raw === 'PASS_THROUGH') return 'pass-through'
-  if (raw === 'PLUS_DARKER') return 'linear-burn'
+  if (raw === 'PLUS_DARKER') return 'plus-darker'
   if (raw === 'PLUS_LIGHTER') return 'plus-lighter'
   if (typeof raw !== 'string') return undefined
   const mapped = raw.toLowerCase().replaceAll('_', '-') as Blend

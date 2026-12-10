@@ -1546,7 +1546,7 @@ mod tests {
             name: "Dependencies".into(),
             children: vec![id.clone()],
             background: "#ffffff".into(),
-        });
+         variable_modes: Default::default() });
         before.validate().unwrap();
         let mut after = before.clone();
         assert!(preserve_dependency_scope(&before, &after).is_ok());

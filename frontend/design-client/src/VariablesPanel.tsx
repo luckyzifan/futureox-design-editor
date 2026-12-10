@@ -6,7 +6,7 @@ import { DraftInput } from './DraftInput'
 import type { InterfaceLocale } from './interface-preference'
 import { bindingHeading, collectionModeLabel, copyModeOption, deleteModeLabel, deleteVariableLabel, exportModeLabel, layerModeLabel, modeCapacity, modePageStatus, removalMore, removalReferences, removalTitle, renameModeLabel, translateProfessional, useProfessionalDialogText, variableCountStatus, variableDetailsLabel, variablePageStatus, variableQualifiedLabel } from './professional-dialog-messages'
 import { commitPendingEdits, registerPendingEdit } from './pending-edits'
-import { emptySystem, effectiveNodeVariableModes, setEffectiveNodeVariableMode, setVariableMode } from './design-system'
+import { emptySystem, effectiveNodeVariableModes, setEffectiveNodeVariableMode, setPageVariableMode, setVariableMode } from './design-system'
 import {
   MODE_PAGE_SIZE, VARIABLE_PAGE_SIZE, addVariableMode, collectionReferences, createVariable,
   createVariableCollection, deleteVariable, deleteVariableCollection, deleteVariableMode, duplicateVariables,
@@ -243,9 +243,9 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
     let kinds: VariableKind[]
     try { kinds = bindingKindsForProperty(property) } catch { kinds = [] }
     return kinds.flatMap(kind => index.byKind.get(kind) || [])
-      .filter(([, variable]) => variableVisibleForBinding(variable, property) && variable.name.toLocaleLowerCase().includes(bindingQuery.toLocaleLowerCase()))
+      .filter(([, variable]) => variableVisibleForBinding(variable, property, n?.kind) && variable.name.toLocaleLowerCase().includes(bindingQuery.toLocaleLowerCase()))
       .sort((a, b) => a[1].name.localeCompare(b[1].name) || a[0].localeCompare(b[0]))
-  }, [index, property, bindingQuery])
+  }, [index, property, bindingQuery, n?.kind])
   const bindingOptions = bindingMatches.slice(0, 100)
   if (binding && binding !== '__mixed__' && !bindingOptions.some(([id]) => id === binding)) {
     const selected = system.variables[binding]
@@ -314,8 +314,18 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
             <button type="button" onClick={() => requestRemoval({ kind: 'collection', id: collectionId })}>{tr('删除集合')}</button></div>
           <div className="variables-mode-settings">
             <label>{tr('当前模式')}<select aria-label={collectionModeLabel(collection.name, '当前模式', locale)} value={system.activeModes[collectionId] ?? collection.defaultMode} onChange={e => run('切换主题', d => setVariableMode(d, collectionId, e.target.value))}>{collection.modes.map(mode => <option key={mode}>{mode}</option>)}</select></label>
+            <label>{locale === 'en' ? 'Page mode' : '当前页模式'}<select
+              aria-label={locale === 'en' ? `${collection.name} page mode` : `${collection.name} 当前页模式`}
+              value={doc.pages.find(p => p.id === editor.state.page)?.variableModes?.[collectionId] ?? '__inherit__'}
+              onChange={e => {
+                const mode = e.target.value === '__inherit__' ? undefined : e.target.value
+                run('设置页面变量模式', d => setPageVariableMode(d, editor.state.page, collectionId, mode))
+              }}>
+              <option value="__inherit__">{locale === 'en' ? 'Auto (Document)' : '跟随文档'}</option>
+              {collection.modes.map(mode => <option key={mode} value={mode}>{mode}</option>)}
+            </select></label>
             <label>{tr('默认模式')}<select aria-label={collectionModeLabel(collection.name, '默认模式', locale)} value={collection.defaultMode} onChange={e => run('设置默认变量模式', d => setVariableDefaultMode(d, collectionId, e.target.value))}>{collection.modes.map(mode => <option key={mode}>{mode}</option>)}</select></label>
-            <small>{tr('未指定当前模式时使用默认模式；图层局部模式优先。')}</small>
+            <small>{tr('未指定当前模式时使用默认模式；页面与图层局部模式优先。')}</small>
           </div>
           <div className="variables-add-mode"><input aria-label={tr('新增模式名称')} placeholder={tr('新增模式')} value={newMode} onChange={e => setNewMode(e.target.value)} />
             <select aria-label={tr('复制模式值来源')} value={copyFrom !== null && collection.modes.includes(copyFrom) ? copyFrom : collection.defaultMode} onChange={e => setCopyFrom(e.target.value)}>{collection.modes.map(mode => <option key={mode} value={mode}>{copyModeOption(mode, locale)}</option>)}</select>

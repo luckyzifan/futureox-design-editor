@@ -2221,7 +2221,7 @@ mod tests {
             })).unwrap());
         }
         before.pages.push(crate::scene::Page { guides: Vec::new(), id: "assets".into(), name: "assets".into(),
-            children: cold, background: "#ffffff".into() });
+            children: cold, background: "#ffffff".into() , variable_modes: Default::default() });
         let mut after = before.clone();
         after.nodes.get_mut("a").unwrap().fills[0].color = "#112233".into();
         INDEXED_NODES.with(|count| count.set(0));

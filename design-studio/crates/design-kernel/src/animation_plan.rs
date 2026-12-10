@@ -526,7 +526,7 @@ mod tests {
             name: "P".into(),
             children: vec!["old".into(), "new".into()],
             background: "#ffffff".into(),
-        });
+         variable_modes: Default::default() });
         // new snapshot: shared jumps+2x (magic move), incoming present
         let mut new_doc = doc.clone();
         if let Some(n) = new_doc.nodes.get_mut("shared") {
@@ -664,7 +664,7 @@ mod tests {
             name: "P".into(),
             children: vec!["old".into(), "new".into()],
             background: "#ffffff".into(),
-        });
+         variable_modes: Default::default() });
         let mid = PlanTree::sample_document(&doc, "old", "new", 0.5).unwrap();
         assert!((mid.nodes["c"].transform.0[5] - 40.).abs() < 1e-9, "first Card");
         assert!((mid.nodes["d"].transform.0[5] - 60.).abs() < 1e-9, "second Card");

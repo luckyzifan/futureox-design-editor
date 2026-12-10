@@ -42,7 +42,7 @@ export type DesignSystem = {
    * style; they resolve together with the fills (schema 12). */
   styles: Record<string, {
     name: string
-    kind: 'paint' | 'text' | 'effect'
+    kind: 'paint' | 'text' | 'effect' | 'grid'
     value: unknown
     strokes?: import('./model').Stroke[]
     effects?: import('./model').Effect[]
@@ -226,6 +226,25 @@ export function setVariableMode(doc: DesignDocument, collection: string, mode: s
   const s = doc.designSystem
   if (!s?.collections[collection]?.modes.includes(mode)) throw new Error('变量模式不存在')
   s.activeModes[collection] = mode
+}
+/** Set or clear a per-page variable mode override (Figma page-level modes). Undefined inherits document mode. */
+export function setPageVariableMode(
+  doc: DesignDocument,
+  pageId: string,
+  collection: string,
+  mode?: string,
+) {
+  const page = doc.pages.find((p) => p.id === pageId)
+  if (!page) throw new Error('页面不存在')
+  if (mode !== undefined && !doc.designSystem?.collections[collection]?.modes.includes(mode))
+    throw new Error('变量模式不存在')
+  const modes = { ...page.variableModes }
+  if (mode === undefined) delete modes[collection]
+  else modes[collection] = mode
+  if (Object.keys(modes).length) {
+    page.variableModes = modes
+    doc.schemaVersion = Math.max(doc.schemaVersion, 6) as DesignDocument['schemaVersion']
+  } else delete page.variableModes
 }
 /** Use inside an Editor change to retain atomic validation and undo. Undefined inherits. */
 export function setNodeVariableMode(

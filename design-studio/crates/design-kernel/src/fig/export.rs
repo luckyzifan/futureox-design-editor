@@ -266,6 +266,7 @@ fn blend_enum(mode: &str) -> &'static str {
         "multiply" => "MULTIPLY",
         "color-burn" => "COLOR_BURN",
         "linear-burn" => "LINEAR_BURN",
+        "plus-darker" => "PLUS_DARKER",
         "lighten" => "LIGHTEN",
         "screen" => "SCREEN",
         "color-dodge" => "COLOR_DODGE",

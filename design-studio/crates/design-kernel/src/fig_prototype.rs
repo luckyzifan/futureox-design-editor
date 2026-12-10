@@ -1894,6 +1894,7 @@ mod tests {
                 slots: Default::default(),
                 variants: BTreeMap::from([("State".into(), state_val.into())]),
                 properties: Default::default(),
+                ..Default::default()
             }));
         }
         doc.design_system = Some(serde_json::from_value(json!({

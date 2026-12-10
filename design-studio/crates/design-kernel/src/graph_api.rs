@@ -713,7 +713,7 @@ mod tests {
                 name: "Page 1".into(),
                 children: vec!["f1".into()],
                 background: "#ffffff".into(),
-            }],
+             variable_modes: Default::default() }],
             nodes: Default::default(),
             fonts: Default::default(),
             animations: Vec::new(),

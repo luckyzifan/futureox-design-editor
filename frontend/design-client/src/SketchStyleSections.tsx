@@ -32,7 +32,7 @@ const SKETCH_BLUR_ADD_KINDS = ['gaussian-blur', 'motion-blur', 'background-blur'
 const SKETCH_BLUR_FAMILY = new Set<Effect['kind']>([
   'blur', 'gaussian-blur', 'motion-blur', 'zoom-blur', 'background-blur', 'glass',
 ])
-const TINT_BLENDS: readonly Blend[] = blendModes.filter(mode => mode !== 'plus-lighter')
+const TINT_BLENDS: readonly Blend[] = blendModes.filter(mode => mode !== 'plus-lighter' && mode !== 'plus-darker')
 
 function radToDeg(radians: number): number {
   const degrees = (radians * 180) / Math.PI
@@ -301,6 +301,41 @@ export function SketchStyleSections({
             if (current) current.color = color
           })}
         />
+        {fx.kind === 'shadow' && (
+          <label className="check-row" data-testid="sketch-shadow-behind-node-toggle">
+            <input
+              type="checkbox"
+              aria-label={locale === 'en' ? 'Show behind transparent areas' : '在透明区域后显示阴影'}
+              checked={fx.showShadowBehindNode !== false}
+              onChange={event => {
+                const checked = event.currentTarget.checked
+                update(target => {
+                  const current = target.effects.find(item => item.id === fx.id)
+                  if (current) current.showShadowBehindNode = checked
+                })
+              }}
+            />
+            {locale === 'en' ? 'Show behind transparent areas' : '在透明区域后显示阴影'}
+          </label>
+        )}
+        <label className="labeled-select">
+          <span>{locale === 'en' ? 'Blend' : '混合模式'}</span>
+          <select
+            aria-label={locale === 'en' ? 'Shadow blend mode' : '阴影混合模式'}
+            value={fx.blend ?? 'normal'}
+            onChange={event => {
+              const blend = event.currentTarget.value as Blend
+              update(target => {
+                const current = target.effects.find(item => item.id === fx.id)
+                if (current) current.blend = blend
+              })
+            }}
+          >
+            {blendModes.map(mode => (
+              <option key={mode} value={mode}>{blendModeLabel(mode, locale)}</option>
+            ))}
+          </select>
+        </label>
       </StylePropertyRow>
     ))
 

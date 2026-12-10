@@ -29,7 +29,7 @@ fn base_doc() -> Document {
             name: "Main Page".into(),
             children: Vec::new(),
             background: "#f8fafc".into(),
-        }],
+         variable_modes: Default::default() }],
         nodes: Default::default(),
         fonts: BTreeMap::<String, FontResource>::new(),
         animations: Vec::new(),
@@ -41,7 +41,7 @@ fn native_fig_ids_survive_mixed_imported_and_new_layers_pages_and_variables() {
     let mut doc = base_doc();
     doc.pages[0].id = "fig-0-7".into();
     doc.pages.push(Page { id: "new-page".into(), name: "New page".into(), children: vec![],
-        guides: vec![], background: "#ffffff".into() });
+        guides: vec![], background: "#ffffff".into() , variable_modes: Default::default() });
     for id in ["a-new-layer", "fig-0-2", "fig-1-1", "fig-9-1"] {
         let mut n = sample_node(id, "frame");
         n.name = id.into();
@@ -335,9 +335,11 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
                 target_key: "btn-label".into(),
                 also_targets: Vec::new(),
                 unbound: false,
+                preferred_values: Vec::new(),
                 default_value: json!("Submit"),
             },
         )]),
+        ..Default::default()
     }));
     let mut comp_label = sample_node("comp-label-node", "text");
     comp_label.name = "Label".into();
@@ -712,7 +714,7 @@ fn fig_page_export_limits_canvas_scope_and_rejects_missing_dependencies() {
         let mut node = sample_node(id, "frame");
         node.name = name.into();
         if page == "page-2" {
-            doc.pages.push(Page { id: page.into(), name: "Other".into(), children: vec![], background: "#ffffff".into(), guides: vec![] });
+            doc.pages.push(Page { id: page.into(), name: "Other".into(), children: vec![], background: "#ffffff".into(), guides: vec![] , variable_modes: Default::default() });
         }
         doc.pages.last_mut().unwrap().children.push(id.into());
         doc.nodes.insert(id.into(), node);

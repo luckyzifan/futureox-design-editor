@@ -992,6 +992,7 @@ pub fn display_snapshot(session: &Session, page_id: &str) -> Result<DisplaySnaps
                 .map_or_else(|| "#f5f5f5".to_owned(), |(_, color)| color),
             children: roots,
             guides: vec![],
+            variable_modes: Default::default(),
         }],
         nodes: p.nodes.into(),
         fonts: BTreeMap::new(),

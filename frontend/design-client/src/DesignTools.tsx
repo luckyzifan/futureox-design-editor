@@ -134,12 +134,12 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                   onChange={(e) => setName(e.target.value)}
                   placeholder={tr('样式名称')}
                 />
-                {(['paint', 'text', 'effect'] as const).map((kind) => (
+                {(['paint', 'text', 'effect', 'grid'] as const).map((kind) => (
                   <button
                     type="button"
                     className="dialog-btn"
                     key={kind}
-                    disabled={!n}
+                    disabled={!n || (kind === 'grid' && !(n.layoutGrids?.length || n.layoutGrid))}
                     onClick={() =>
                       change('保存共享样式', (s) => {
                         s.styles[uid()] = {
@@ -158,7 +158,9 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               ? n.fills
                               : kind === 'effect'
                                 ? n.effects
-                                : { ...(n.textStyle || defaultTextStyle()), fontSize: n.fontSize },
+                                : kind === 'grid'
+                                  ? (n.layoutGrids ?? (n.layoutGrid ? [n.layoutGrid] : []))
+                                  : { ...(n.textStyle || defaultTextStyle()), fontSize: n.fontSize },
                           ),
                         }
                       })
@@ -188,9 +190,12 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   ? 'fills'
                                   : s.kind === 'effect'
                                     ? 'effects'
-                                    : 'textStyle']: id,
+                                    : s.kind === 'grid'
+                                      ? 'layoutGrids'
+                                      : 'textStyle']: id,
                               }
                               if (s.kind === 'paint') delete n.sketchLayerStyleOverridden
+                              if (s.kind === 'grid') delete n.layoutGrid
                             },
                             '应用共享样式',
                           )
@@ -209,7 +214,9 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                 ? n.fills
                                 : s.kind === 'effect'
                                   ? n.effects
-                                  : n.textStyle || defaultTextStyle(),
+                                  : s.kind === 'grid'
+                                    ? (n.layoutGrids ?? (n.layoutGrid ? [n.layoutGrid] : []))
+                                    : { ...(n.textStyle || defaultTextStyle()), fontSize: n.fontSize },
                             )
                             if (s.kind === 'paint') {
                               sys.styles[id].strokes = structuredClone(n.strokes)

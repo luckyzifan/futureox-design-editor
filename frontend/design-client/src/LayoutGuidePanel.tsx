@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { Columns3, Eye, EyeOff, Grid3X3, Minus, Plus, Rows3, X } from 'lucide-react'
 import { ColorInput } from './ColorInput'
 import { hasCanvasColorPicker } from './canvas-color-picker'
+import { FigmaLinkedStyleBadge, FigmaSharedStylePicker } from './FigmaSharedStylePicker'
 import type { Editor } from './engine'
 import { NumberField } from './fields'
 import { defaultLayoutGrid, MAX_LAYOUT_GRIDS, type DesignNode, type LayoutGrid } from './model'
@@ -148,7 +149,8 @@ export function LayoutGuidePanel({ editor, frame, ids, compact = false }: {
   const settings = tr('布局辅助线设置')
   const formatter = new Intl.NumberFormat(locale === 'en' ? 'en' : 'zh-CN', { maximumFractionDigits: 2 })
   return <section className="layout-guide-section">
-    <h3 id="layout-grid-settings" tabIndex={-1}>{tr('布局辅助线')} {add}</h3>
+    <h3 id="layout-grid-settings" tabIndex={-1}>{tr('布局辅助线')}<span className="inspector-heading-actions"><FigmaSharedStylePicker editor={editor} node={frame} field="layoutGrids" />{add}</span></h3>
+    <FigmaLinkedStyleBadge editor={editor} node={frame} field="layoutGrids" />
     {grids.map((value, index) => {
       const Icon = value.axis === 'column' ? Columns3 : value.axis === 'row' ? Rows3 : Grid3X3
       const type = tr(value.axis === 'column' ? '列' : value.axis === 'row' ? '行' : '网格')

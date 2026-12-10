@@ -68,6 +68,7 @@ import { VectorCornerFields } from './VectorCornerFields'
 import { CalculatedDimension, NumberField } from './fields'
 import { LayerVariableModes } from './LayerVariableModes'
 import { PropertyVariableSlot } from './PropertyVariableSlot'
+import { setPageVariableMode } from './design-system'
 import { formatPercent, propertyExpression } from './numeric-expression'
 import { sketchNumericAnchor } from './sketch-numeric-anchor'
 import { LayoutPanel } from './LayoutPanel'
@@ -404,11 +405,35 @@ function PaintEditor({
               <option value="oklch">{locale === 'en' ? 'Vibrant' : '鲜艳'}</option>
             </select>
           </label>}
-          <NumberField historyLabel="渐变角度" diagnosticFamily={2} unit="angle"
-            label={tr("渐变角度")}
-            value={p.angle}
-            onChange={(v) => onChange({ ...p, angle: v })}
-          />
+          <div className="gradient-angle-actions" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <NumberField historyLabel="渐变角度" diagnosticFamily={2} unit="angle"
+              label={tr("渐变角度")}
+              value={p.angle}
+              onChange={(v) => onChange({ ...p, angle: v })}
+            />
+            <button
+              type="button"
+              data-testid="gradient-flip"
+              title={locale === 'en' ? 'Flip gradient' : '翻转渐变色标'}
+              aria-label={locale === 'en' ? 'Flip gradient' : '翻转渐变色标'}
+              onClick={() => {
+                const stops = p.stops
+                  .map(s => ({ ...s, offset: Number((1 - s.offset).toFixed(4)) }))
+                  .sort((a, b) => a.offset - b.offset)
+                onChange({ ...p, stops })
+              }}
+            >⇄</button>
+            <button
+              type="button"
+              data-testid="gradient-rotate-90"
+              title={locale === 'en' ? 'Rotate gradient 90°' : '顺时针旋转 90°'}
+              aria-label={locale === 'en' ? 'Rotate gradient 90°' : '顺时针旋转 90°'}
+              onClick={() => {
+                const nextAngle = (((p.angle ?? 0) + 90) % 360 + 360) % 360
+                onChange({ ...p, angle: nextAngle })
+              }}
+            >↻90°</button>
+          </div>
           <div
             className="gradient-preview gradient-stop-bar"
             role="listbox"
@@ -798,6 +823,32 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             <summary>{tr('视图选项')}</summary>{viewOptions}
           </details> : viewOptions}
         </section>
+        {Object.keys(s.doc.designSystem?.collections || {}).length > 0 && (
+          <section data-property-section="page-variable-modes" className="page-variable-modes">
+            <h3>{locale === 'en' ? 'Variable modes' : '页面变量模式'}</h3>
+            {Object.entries(s.doc.designSystem!.collections).map(([collectionId, collection]) => {
+              const currentMode = page.variableModes?.[collectionId]
+              return (
+                <label key={collectionId} className="labeled-select">
+                  <span>{collection.name}</span>
+                  <select
+                    aria-label={locale === 'en' ? `Page variable mode ${collection.name}` : `页面变量模式 ${collection.name}`}
+                    value={currentMode ? `mode:${currentMode}` : 'inherit'}
+                    onChange={event => {
+                      const mode = event.currentTarget.value === 'inherit' ? undefined : event.currentTarget.value.slice(5)
+                      editor.change('设置页面变量模式', draft => setPageVariableMode(draft, s.page, collectionId, mode))
+                    }}
+                  >
+                    <option value="inherit">{locale === 'en' ? 'Auto' : '自动（跟随文档）'}</option>
+                    {collection.modes.map(mode => (
+                      <option key={mode} value={`mode:${mode}`}>{mode}</option>
+                    ))}
+                  </select>
+                </label>
+              )
+            })}
+          </section>
+        )}
         {sketchStyles && onPreviewSketchStart && <SketchStartPoints editor={editor} english={locale === 'en'} play={onPreviewSketchStart} />}
         {uiMode === 'figma' && s.tool === 'pencil' && <PencilCapSection editor={editor} cap={s.pencil.cap ?? 'round'} />}
         {onOpenPageStyles && <section data-property-section="styles" className="page-inspector-action">
@@ -969,7 +1020,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         searchLabel="搜索宽度变量" filterLabel="宽度变量集合" listLabel="宽度变量" emptyLabel="没有匹配的数值变量">
         {dimensionField('width')}
       </PropertyVariableSlot> : dimensionField('width')}
-      {dimensionField('height')}
+      {uiMode === 'figma' ? <PropertyVariableSlot editor={editor} nodeId={n.id} path="height" kinds={['number']}
+        applyLabel="应用高度变量" boundPrefix={{ zh: '高度变量', en: 'Height variable' }} unbindLabel="解除高度变量"
+        searchLabel="搜索高度变量" filterLabel="高度变量集合" listLabel="高度变量" emptyLabel="没有匹配的数值变量">
+        {dimensionField('height')}
+      </PropertyVariableSlot> : dimensionField('height')}
       {proportion}
       {sketchStyles && <button type="button" title={locale === 'en' ? 'Scale · K' : '缩放 · K'}
         aria-label={locale === 'en' ? 'Scale' : '缩放'}
@@ -1148,11 +1203,15 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             >
               <span aria-hidden="true">◐</span>
             </button>
-            <button type="button" disabled={s.busy || editor.interactionActive}
-              aria-label={tr(n.visible ? '隐藏所选图层' : '显示所选图层')} title={tr(n.visible ? '隐藏所选图层' : '显示所选图层')}
-              onClick={() => void dispatchEditorCommand(editor, n.visible ? 'hide-selection' : 'show-selection')}>
-              {n.visible ? <Eye size={15} /> : <EyeOff size={15} />}
-            </button>
+            <PropertyVariableSlot editor={editor} nodeId={n.id} path="visible" kinds={['boolean']} preserveField
+              applyLabel="应用可见性变量" boundPrefix={{ zh: '可见性变量', en: 'Visibility variable' }} unbindLabel="解除可见性变量"
+              searchLabel="搜索布尔变量" filterLabel="布尔变量集合" listLabel="布尔变量" emptyLabel="没有匹配的布尔变量">
+              <button type="button" disabled={s.busy || editor.interactionActive}
+                aria-label={tr(n.visible ? '隐藏所选图层' : '显示所选图层')} title={tr(n.visible ? '隐藏所选图层' : '显示所选图层')}
+                onClick={() => void dispatchEditorCommand(editor, n.visible ? 'hide-selection' : 'show-selection')}>
+                {n.visible ? <Eye size={15} /> : <EyeOff size={15} />}
+              </button>
+            </PropertyVariableSlot>
           </>}
           <button type="button" aria-label={tr("更多图层操作")} onClick={event => {
             const box = event.currentTarget.getBoundingClientRect()
@@ -1308,7 +1367,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           {uiMode === 'figma' && <LayerVariableModes editor={editor} ids={ids} />}
           {uiMode === 'sketch' && ids.length === 1 && <SketchLayerStyle key={n.id} editor={editor} node={n} />}
           {(() => {
-            const opacityControl = (
+            const rawOpacityControl = (
               <NumberField historyLabel="透明度 %" diagnosticFamily={10} unit="percent"
                 label={tr("透明度 %")}
                 caption={uiMode === 'figma' ? '◐' : undefined}
@@ -1323,6 +1382,13 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 }
               />
             )
+            const opacityControl = uiMode === 'figma' ? (
+              <PropertyVariableSlot editor={editor} nodeId={n.id} path="opacity" kinds={['number']}
+                applyLabel="应用不透明度变量" boundPrefix={{ zh: '不透明度变量', en: 'Opacity variable' }} unbindLabel="解除不透明度变量"
+                searchLabel="搜索不透明度变量" filterLabel="不透明度变量集合" listLabel="不透明度变量" emptyLabel="没有匹配的数值变量">
+                {rawOpacityControl}
+              </PropertyVariableSlot>
+            ) : rawOpacityControl
             const blendControl = (
               <label className="labeled-select">{tr("混合模式")}<select
                   aria-label={tr("混合模式")}
@@ -1344,7 +1410,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             if (uiMode === 'figma' && hasCorners) {
               const showMore = (n.blend !== 'pass-through' && n.blend !== 'normal') || n.smoothing > 0
               return <>
-                <CornerRadiusFields nodeId={n.id} radii={n.radii} tr={tr} update={update} unitDescription={styleDescription} unitScale={units.style} leadingField={opacityControl} />
+                <CornerRadiusFields editor={editor} nodeId={n.id} radii={n.radii} tr={tr} update={update} unitDescription={styleDescription} unitScale={units.style} leadingField={opacityControl} />
                 <details className="layout-options figma-appearance-more" open={showMore || undefined}>
                   <summary>{locale === 'en' ? 'Blend & corner smoothing' : '混合模式与圆角平滑'}</summary>
                   {blendControl}
@@ -1411,7 +1477,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               </> : <TextInput key={`${editor.sessionGeneration}:${n.id}`} node={n} editor={editor} />}
               {n.textPath&&<><NumberField historyLabel="沿路径偏移" diagnosticFamily={2} unit="number" label={tr("沿路径偏移")} value={n.textPath.offset} onChange={v=>update(n=>{n.textPath!.offset=v})}/><NumberField historyLabel="路径基线偏移" diagnosticFamily={2} unit="number" label={tr("路径基线偏移")} value={n.textPath.normal} onChange={v=>update(n=>{n.textPath!.normal=v})}/><label><input type="checkbox" checked={n.textPath.reverse} onChange={e=>update(n=>{n.textPath!.reverse=e.target.checked})}/>{tr("反向路径")}</label></>}
               {(() => {
-                const fontSizeControl = (
+                const rawFontSizeControl = (
                   <UnitNumberField unitDescription={styleDescription} historyLabel="字号" diagnosticFamily={2} unit="length" unitScale={units.style}
                     label={tr("字号")}
                     caption={uiMode === 'figma' ? (locale === 'en' ? 'Sz' : '字号') : undefined}
@@ -1425,6 +1491,13 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     }
                   />
                 )
+                const fontSizeControl = uiMode === 'figma' ? (
+                  <PropertyVariableSlot editor={editor} nodeId={n.id} path="fontSize" kinds={['number']}
+                    applyLabel="应用字号变量" boundPrefix={{ zh: '字号变量', en: 'Font size variable' }} unbindLabel="解除字号变量"
+                    searchLabel="搜索字号变量" filterLabel="字号变量集合" listLabel="字号变量" emptyLabel="没有匹配的数值变量">
+                    {rawFontSizeControl}
+                  </PropertyVariableSlot>
+                ) : rawFontSizeControl
                 return uiMode === 'figma' ? (
                   <TextStylePanel editor={editor} node={n} ids={ids} fontSizeField={fontSizeControl} />
                 ) : (
@@ -1553,7 +1626,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           }, '添加描边'))}</span></h3>
           {uiMode === 'figma' && <FigmaLinkedStyleBadge editor={editor} node={n} field="strokes" />}
           {n.strokes.map((st, i) => {
-            const weightField = (
+            const rawWeightField = (
               <UnitNumberField unitDescription={styleDescription} historyLabel="粗细" diagnosticFamily={2} unit="number" unitScale={units.style}
                 label={tr("粗细")}
                 caption={uiMode === 'figma' ? '≡' : undefined}
@@ -1571,6 +1644,13 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 }
               />
             )
+            const weightField = uiMode === 'figma' ? (
+              <PropertyVariableSlot editor={editor} nodeId={n.id} path={`strokes.${i}.width`} kinds={['number']}
+                applyLabel="应用描边粗细变量" boundPrefix={{ zh: '描边粗细变量', en: 'Stroke width variable' }} unbindLabel="解除描边粗细变量"
+                searchLabel="搜索描边变量" filterLabel="描边变量集合" listLabel="描边变量" emptyLabel="没有匹配的数值变量">
+                {rawWeightField}
+              </PropertyVariableSlot>
+            ) : rawWeightField
             const alignSelect = (
               <select
                 aria-label={tr("描边位置")}
@@ -1863,6 +1943,133 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     />
                   ))}
               </div>}
+              {fx.kind === 'noise' && (() => {
+                const noise = fx.noise ?? { mode: 'monotone' as const, density: fx.amount || 0.5, noiseSize: [4, 4] as [number, number], seed: 1 }
+                const patchNoise = (mutate: (target: NonNullable<Effect['noise']>) => void, label: string) =>
+                  update(node => {
+                    const current = node.effects[i]
+                    if (!current) return
+                    current.noise = { ...noise, ...(current.noise ?? {}), noiseSize: [...(current.noise?.noiseSize ?? noise.noiseSize)] as [number, number] }
+                    mutate(current.noise)
+                  }, label)
+                return (
+                  <div className="noise-effect-controls" data-testid="noise-effect-controls">
+                    <label className="labeled-select">
+                      <span>{locale === 'en' ? 'Noise type' : '噪点模式'}</span>
+                      <select
+                        aria-label={locale === 'en' ? 'Noise type' : '噪点模式'}
+                        value={noise.mode}
+                        onChange={event => {
+                          const mode = event.currentTarget.value as 'monotone' | 'duotone' | 'multitone'
+                          patchNoise(t => {
+                            t.mode = mode
+                            if (mode === 'duotone' && !t.secondaryColor) t.secondaryColor = '#ffffff'
+                          }, '修改噪点模式')
+                        }}
+                      >
+                        <option value="monotone">{locale === 'en' ? 'Mono' : '单色 (Mono)'}</option>
+                        <option value="duotone">{locale === 'en' ? 'Duo' : '双色 (Duo)'}</option>
+                        <option value="multitone">{locale === 'en' ? 'Multi' : '多色 (Multi)'}</option>
+                      </select>
+                    </label>
+                    <div className="field-grid effect-fields">
+                      <NumberField
+                        historyLabel="噪点密度"
+                        unit="percent"
+                        diagnosticFamily={2}
+                        label={locale === 'en' ? 'Density %' : '密度 %'}
+                        value={noise.density * 100}
+                        min={0}
+                        max={100}
+                        step={1}
+                        onChange={value => patchNoise(t => { t.density = Math.max(0, Math.min(1, value / 100)) }, '修改噪点密度')}
+                      />
+                      <NumberField
+                        historyLabel="噪点种子"
+                        unit="number"
+                        diagnosticFamily={2}
+                        label={locale === 'en' ? 'Seed' : '随机种子'}
+                        value={noise.seed ?? 1}
+                        min={0}
+                        max={1_000_000}
+                        step={1}
+                        onChange={value => patchNoise(t => { t.seed = Math.max(0, Math.round(value)) }, '修改噪点种子')}
+                      />
+                      <UnitNumberField
+                        historyLabel="噪点尺寸 X"
+                        unit="length"
+                        diagnosticFamily={2}
+                        unitScale={units.x}
+                        label={locale === 'en' ? 'Noise size X' : '噪点尺寸 X'}
+                        value={noise.noiseSize[0]}
+                        min={0.1}
+                        max={1000}
+                        step={0.5}
+                        onChange={value => patchNoise(t => { t.noiseSize[0] = value }, '修改噪点尺寸 X')}
+                      />
+                      <UnitNumberField
+                        historyLabel="噪点尺寸 Y"
+                        unit="length"
+                        diagnosticFamily={2}
+                        unitScale={units.y}
+                        label={locale === 'en' ? 'Noise size Y' : '噪点尺寸 Y'}
+                        value={noise.noiseSize[1]}
+                        min={0.1}
+                        max={1000}
+                        step={0.5}
+                        onChange={value => patchNoise(t => { t.noiseSize[1] = value }, '修改噪点尺寸 Y')}
+                      />
+                    </div>
+                    <ColorInput
+                      label={locale === 'en' ? 'Noise color' : '噪点主色'}
+                      value={fx.color}
+                      onChange={color => update(node => { if (node.effects[i]) node.effects[i].color = color }, '修改噪点颜色')}
+                    />
+                    {noise.mode === 'duotone' && (
+                      <ColorInput
+                        label={locale === 'en' ? 'Secondary noise color' : '噪点辅色'}
+                        value={noise.secondaryColor ?? '#ffffff'}
+                        onChange={color => patchNoise(t => { t.secondaryColor = color }, '修改噪点辅色')}
+                      />
+                    )}
+                  </div>
+                )
+              })()}
+              {fx.kind === 'shadow' && (
+                <label className="check-row" data-testid="shadow-behind-node-toggle">
+                  <input
+                    type="checkbox"
+                    aria-label={locale === 'en' ? 'Show behind transparent areas' : '在透明区域后显示阴影'}
+                    checked={fx.showShadowBehindNode !== false}
+                    onChange={event => {
+                      const checked = event.currentTarget.checked
+                      update(node => {
+                        if (node.effects[i]) node.effects[i].showShadowBehindNode = checked
+                      }, '修改阴影透背显示')
+                    }}
+                  />
+                  {locale === 'en' ? 'Show behind transparent areas' : '在透明区域后显示阴影'}
+                </label>
+              )}
+              {['shadow', 'inner-shadow', 'noise', 'texture'].includes(fx.kind) && (
+                <label className="labeled-select" data-testid="effect-blend-select">
+                  <span>{locale === 'en' ? 'Blend' : '效果混合模式'}</span>
+                  <select
+                    aria-label={locale === 'en' ? 'Effect blend mode' : '效果混合模式'}
+                    value={fx.blend ?? 'normal'}
+                    onChange={event => {
+                      const blend = event.currentTarget.value as import('./model').Blend
+                      update(node => {
+                        if (node.effects[i]) node.effects[i].blend = blend
+                      }, '修改效果混合模式')
+                    }}
+                  >
+                    {blends.map(mode => (
+                      <option key={mode} value={mode}>{blendModeLabel(mode, locale)}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
               {backdropFillNotice(fx)}
               {(fx.kind === 'background-blur' || (fx.colorControls && !(fx.glass && uiMode === 'sketch'))) && <div className="field-grid effect-fields">
                 {(['brightness','contrast','saturation','hue'] as const).filter(key => fx.kind !== 'background-blur' || key === 'saturation').map(key => {

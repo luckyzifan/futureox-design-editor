@@ -18,7 +18,7 @@ fn page(id: &str, name: &str, background: &str) -> Page {
         name: name.into(),
         children: Vec::new(),
         background: background.into(),
-    }
+     variable_modes: Default::default() }
 }
 
 fn document(name: &str, pages: Vec<Page>) -> Document {

@@ -1,8 +1,36 @@
 import { useRef, useState, type ReactNode } from 'react'
 import type { Editor } from './engine'
 import type { VariableKind } from './design-system'
+import type { DesignNode } from './model'
 import { usePropertyText } from './property-interface-messages'
+import { variableVisibleForBinding } from './variable-editing'
 import { VariablePicker } from './VariablePicker'
+
+/** Read the node's resolved display value for any bindable property path. */
+export function formatBoundPropertyValue(node: DesignNode, path: string): string {
+  const parts = path.split('.')
+  let current: unknown = node
+  for (const part of parts) {
+    if (current == null || typeof current !== 'object') {
+      current = undefined
+      break
+    }
+    const idx = /^\d+$/.test(part) ? Number(part) : part
+    current = (current as Record<string | number, unknown>)[idx]
+  }
+  if (path === 'opacity' && typeof current === 'number' && Number.isFinite(current)) {
+    return `${Number((current * 100).toFixed(2))}%`
+  }
+  if (path === 'cornerRadius' && current === undefined) {
+    return String(Number((node.radii?.[0] ?? 0).toFixed(2)))
+  }
+  if (typeof current === 'number' && Number.isFinite(current)) {
+    return String(Number(current.toFixed(2)))
+  }
+  if (typeof current === 'boolean') return current ? 'true' : 'false'
+  if (typeof current === 'string') return current
+  return ''
+}
 
 /** Apply, switch, or clear one property binding from the inspector. */
 export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveField, applyLabel, boundPrefix, unbindLabel, searchLabel, filterLabel, listLabel, emptyLabel, children }: {
@@ -28,13 +56,13 @@ export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveFiel
   const system = doc.designSystem
   const boundId = node?.bindings?.[path] || ''
   const bound = boundId ? system?.variables[boundId] : undefined
-  const variables = Object.entries(system?.variables || {})
-    .filter(([, variable]) => kinds.includes(variable.kind))
+  const variables = node ? Object.entries(system?.variables || {})
+    .filter(([, variable]) => kinds.includes(variable.kind) && variableVisibleForBinding(variable, path, node.kind))
     .map(([id, variable]) => ({
       id, name: variable.name, collectionId: variable.collection,
       collectionName: system?.collections[variable.collection]?.name || variable.collection,
     }))
-    .sort((a, b) => a.collectionName.localeCompare(b.collectionName) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+    .sort((a, b) => a.collectionName.localeCompare(b.collectionName) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id)) : []
   if (!node || (!variables.length && !bound)) return <>{children}</>
   const close = () => { setOpen(false); opener.current?.focus() }
   const bind = (id: string) => {
@@ -60,13 +88,14 @@ export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveFiel
   const picker = open && <VariablePicker variables={variables} selectedId={boundId || undefined}
     searchLabel={tr(searchLabel)} filterLabel={tr(filterLabel)} allLabel={tr('全部集合')}
     listLabel={tr(listLabel)} emptyLabel={tr(emptyLabel)} onSelect={bind} onCancel={close} />
+  const displayValue = formatBoundPropertyValue(node, path)
   return <div className="property-variable-slot" data-variable-path={path}>
     {(!bound || (preserveField && children != null)) && <div className="property-variable-field">{children}
       {!bound && <button ref={opener} type="button" aria-label={tr(applyLabel)} aria-expanded={open} onClick={() => setOpen(value => !value)}>{tr('应用变量')}</button>}
     </div>}
     {bound && <button ref={opener} type="button" className="variable-capsule" aria-pressed="true" aria-expanded={open}
       aria-label={boundLabel} onClick={() => setOpen(value => !value)}>
-      <b>{bound.name}</b>{!preserveField && <span>{String(Number(node.width.toFixed(2)))}</span>}
+      <b>{bound.name}</b>{!preserveField && displayValue && <span>{displayValue}</span>}
     </button>}
     {bound && <button type="button" aria-label={tr(unbindLabel)} onClick={unbind}>×</button>}
     {picker}

@@ -28,7 +28,7 @@ fn base_doc() -> Document {
             name: "Page 1".into(),
             children: Vec::new(),
             background: "#ffffff".into(),
-        }],
+         variable_modes: Default::default() }],
         nodes: Default::default(),
         fonts: BTreeMap::<String, FontResource>::new(),
         animations: Vec::new(),
@@ -69,6 +69,7 @@ fn orbit_doc() -> Document {
         slots: BTreeMap::new(),
         variants: BTreeMap::new(),
         properties: BTreeMap::new(),
+        ..Default::default()
     }));
     master.style_refs.insert("fills".into(), "violet".into());
     master

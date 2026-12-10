@@ -28,6 +28,7 @@ import {
   container,
 } from './model'
 import { NumberField } from './fields'
+import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { SketchSmartLayoutEditor } from './SketchSmartLayoutEditor'
 import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
@@ -260,32 +261,57 @@ export function LayoutPanel({
           <span>{tr("最小 / 最大尺寸")}</span>
         </summary> : <summary>{tr("最小 / 最大尺寸")}</summary>}
         <div className="field-grid">
-          <UnitNumberField historyLabel="最小宽度" diagnosticFamily={2} unit="length" unitScale={units.x}
-            label={tr("最小宽度")}
-            caption={uiMode === 'figma' ? (locale === 'en' ? 'Min W' : '最小宽') : undefined}
-            value={sizing.minWidth}
-            min={0.01}
-            max={sizing.maxWidth}
-            onChange={(minWidth) => updateSize({ minWidth })}
-          />
-          <UnitNumberField historyLabel="最小高度" diagnosticFamily={2} unit="length" unitScale={units.y}
-            label={tr("最小高度")}
-            caption={uiMode === 'figma' ? (locale === 'en' ? 'Min H' : '最小高') : undefined}
-            value={sizing.minHeight}
-            min={0.01}
-            max={sizing.maxHeight}
-            onChange={(minHeight) => updateSize({ minHeight })}
-          />
-          {(['maxWidth', 'maxHeight'] as const).map((key, i) => (
-            <label className="number-field" key={key}>
-              <span title={tr(i ? '最大高度' : '最大宽度')}>{uiMode === 'figma' ? (locale === 'en' ? (i ? 'Max H' : 'Max W') : (i ? '最大高' : '最大宽')) : tr(i ? '最大高度' : '最大宽度')}</span>
-              <DraftInput aria-label={tr(i ? '最大高度' : '最大宽度')} type="number"
-                value={sizing[key] >= 1e7 ? '' : String(sizing[key] * (i ? units.y : units.x))} placeholder={tr("不限")}
-                min={(i ? sizing.minHeight : sizing.minWidth) * (i ? units.y : units.x)} max={1e7 * (i ? units.y : units.x)}
-                validate={(text) => text === '' || (Number.isFinite(Number(text)) && Number(text) / (i ? units.y : units.x) >= (i ? sizing.minHeight : sizing.minWidth) && Number(text) / (i ? units.y : units.x) <= 1e7)}
-                onCommit={(text) => updateSize({ [key]: text === '' ? 1e7 : Number(text) / (i ? units.y : units.x) })} />
-            </label>
-          ))}
+          {(() => {
+            const minW = (
+              <UnitNumberField historyLabel="最小宽度" diagnosticFamily={2} unit="length" unitScale={units.x}
+                label={tr("最小宽度")}
+                caption={uiMode === 'figma' ? (locale === 'en' ? 'Min W' : '最小宽') : undefined}
+                value={sizing.minWidth}
+                min={0.01}
+                max={sizing.maxWidth}
+                onChange={(minWidth) => updateSize({ minWidth })}
+              />
+            )
+            const minH = (
+              <UnitNumberField historyLabel="最小高度" diagnosticFamily={2} unit="length" unitScale={units.y}
+                label={tr("最小高度")}
+                caption={uiMode === 'figma' ? (locale === 'en' ? 'Min H' : '最小高') : undefined}
+                value={sizing.minHeight}
+                min={0.01}
+                max={sizing.maxHeight}
+                onChange={(minHeight) => updateSize({ minHeight })}
+              />
+            )
+            return <>
+              {uiMode === 'figma' ? <PropertyVariableSlot editor={editor} nodeId={n.id} path="sizing.minWidth" kinds={['number']}
+                applyLabel="应用最小宽度变量" boundPrefix={{ zh: '最小宽度变量', en: 'Min width variable' }} unbindLabel="解除最小宽度变量"
+                searchLabel="搜索尺寸变量" filterLabel="尺寸变量集合" listLabel="尺寸变量" emptyLabel="没有匹配的数值变量">{minW}</PropertyVariableSlot> : minW}
+              {uiMode === 'figma' ? <PropertyVariableSlot editor={editor} nodeId={n.id} path="sizing.minHeight" kinds={['number']}
+                applyLabel="应用最小高度变量" boundPrefix={{ zh: '最小高度变量', en: 'Min height variable' }} unbindLabel="解除最小高度变量"
+                searchLabel="搜索尺寸变量" filterLabel="尺寸变量集合" listLabel="尺寸变量" emptyLabel="没有匹配的数值变量">{minH}</PropertyVariableSlot> : minH}
+            </>
+          })()}
+          {(['maxWidth', 'maxHeight'] as const).map((key, i) => {
+            const field = (
+              <label className="number-field" key={key}>
+                <span title={tr(i ? '最大高度' : '最大宽度')}>{uiMode === 'figma' ? (locale === 'en' ? (i ? 'Max H' : 'Max W') : (i ? '最大高' : '最大宽')) : tr(i ? '最大高度' : '最大宽度')}</span>
+                <DraftInput aria-label={tr(i ? '最大高度' : '最大宽度')} type="number"
+                  value={sizing[key] >= 1e7 ? '' : String(sizing[key] * (i ? units.y : units.x))} placeholder={tr("不限")}
+                  min={(i ? sizing.minHeight : sizing.minWidth) * (i ? units.y : units.x)} max={1e7 * (i ? units.y : units.x)}
+                  validate={(text) => text === '' || (Number.isFinite(Number(text)) && Number(text) / (i ? units.y : units.x) >= (i ? sizing.minHeight : sizing.minWidth) && Number(text) / (i ? units.y : units.x) <= 1e7)}
+                  onCommit={(text) => updateSize({ [key]: text === '' ? 1e7 : Number(text) / (i ? units.y : units.x) })} />
+              </label>
+            )
+            return uiMode === 'figma' ? (
+              <PropertyVariableSlot key={key} editor={editor} nodeId={n.id} path={`sizing.${key}`} kinds={['number']}
+                applyLabel={i ? '应用最大高度变量' : '应用最大宽度变量'}
+                boundPrefix={i ? { zh: '最大高度变量', en: 'Max height variable' } : { zh: '最大宽度变量', en: 'Max width variable' }}
+                unbindLabel={i ? '解除最大高度变量' : '解除最大宽度变量'}
+                searchLabel="搜索尺寸变量" filterLabel="尺寸变量集合" listLabel="尺寸变量" emptyLabel="没有匹配的数值变量">
+                {field}
+              </PropertyVariableSlot>
+            ) : field
+          })}
         </div>
       </details>
       </>
@@ -346,15 +372,26 @@ export function LayoutPanel({
               }))}
             </div>}
             <div className={uiMode === 'figma' && (layout.mode === 'horizontal' || layout.mode === 'vertical') ? 'figma-autolayout-gaps' : 'field-grid'}>
-              <UnitNumberField historyLabel={layout.mode === 'grid' ? '列间距' : '项目间距'} unit="length" diagnosticFamily={2} unitScale={layout.mode === 'vertical' ? units.y : units.x}
-                label={tr(layout.mode === 'grid' ? '列间距' : '项目间距')}
-                caption={uiMode === 'figma' ? (layout.mode === 'grid' ? (locale === 'en' ? 'Col' : '列距') : '⇳') : undefined}
-                value={layout.gap}
-                min={gapMin}
-                max={LAYOUT_GAP_LIMIT}
-                clampMinimum={gapMin === 0}
-                onChange={(gap) => updateLayout({ gap })}
-              />
+              {(() => {
+                const gapInput = (
+                  <UnitNumberField historyLabel={layout.mode === 'grid' ? '列间距' : '项目间距'} unit="length" diagnosticFamily={2} unitScale={layout.mode === 'vertical' ? units.y : units.x}
+                    label={tr(layout.mode === 'grid' ? '列间距' : '项目间距')}
+                    caption={uiMode === 'figma' ? (layout.mode === 'grid' ? (locale === 'en' ? 'Col' : '列距') : '⇳') : undefined}
+                    value={layout.gap}
+                    min={gapMin}
+                    max={LAYOUT_GAP_LIMIT}
+                    clampMinimum={gapMin === 0}
+                    onChange={(gap) => updateLayout({ gap })}
+                  />
+                )
+                return uiMode === 'figma' ? (
+                  <PropertyVariableSlot editor={editor} nodeId={n.id} path="layout.gap" kinds={['number']}
+                    applyLabel="应用间距变量" boundPrefix={{ zh: '间距变量', en: 'Gap variable' }} unbindLabel="解除间距变量"
+                    searchLabel="搜索间距变量" filterLabel="间距变量集合" listLabel="间距变量" emptyLabel="没有匹配的数值变量">
+                    {gapInput}
+                  </PropertyVariableSlot>
+                ) : gapInput
+              })()}
               {uiMode === 'figma' && layout.mode !== 'grid' && layout.wrap && (
                 <label className="labeled-select">{tr('换行间距模式')}
                   <select aria-label={tr('换行间距模式')} value={layout.alignContent ?? 'fixed'}
@@ -364,17 +401,26 @@ export function LayoutPanel({
                   </select>
                 </label>
               )}
-              {(uiMode !== 'figma' || layout.mode === 'grid' || (layout.wrap && !layout.alignContent)) && (
-                <UnitNumberField historyLabel={layout.mode === 'grid' ? '行间距' : '换行间距'} unit="length" diagnosticFamily={2} unitScale={layout.mode === 'vertical' ? units.x : units.y}
-                  label={tr(layout.mode === 'grid' ? '行间距' : '换行间距')}
-                  caption={uiMode === 'figma' ? (layout.mode === 'grid' ? (locale === 'en' ? 'Row' : '行距') : '↵') : undefined}
-                  value={layout.lineGap}
-                  min={lineGapMin}
-                  max={LAYOUT_GAP_LIMIT}
-                  clampMinimum={lineGapMin === 0}
-                  onChange={(lineGap) => updateLayout({ lineGap })}
-                />
-              )}
+              {(uiMode !== 'figma' || layout.mode === 'grid' || (layout.wrap && !layout.alignContent)) && (() => {
+                const lineGapInput = (
+                  <UnitNumberField historyLabel={layout.mode === 'grid' ? '行间距' : '换行间距'} unit="length" diagnosticFamily={2} unitScale={layout.mode === 'vertical' ? units.x : units.y}
+                    label={tr(layout.mode === 'grid' ? '行间距' : '换行间距')}
+                    caption={uiMode === 'figma' ? (layout.mode === 'grid' ? (locale === 'en' ? 'Row' : '行距') : '↵') : undefined}
+                    value={layout.lineGap}
+                    min={lineGapMin}
+                    max={LAYOUT_GAP_LIMIT}
+                    clampMinimum={lineGapMin === 0}
+                    onChange={(lineGap) => updateLayout({ lineGap })}
+                  />
+                )
+                return uiMode === 'figma' ? (
+                  <PropertyVariableSlot editor={editor} nodeId={n.id} path="layout.lineGap" kinds={['number']}
+                    applyLabel="应用换行间距变量" boundPrefix={{ zh: '换行间距变量', en: 'Line gap variable' }} unbindLabel="解除换行间距变量"
+                    searchLabel="搜索间距变量" filterLabel="间距变量集合" listLabel="间距变量" emptyLabel="没有匹配的数值变量">
+                    {lineGapInput}
+                  </PropertyVariableSlot>
+                ) : lineGapInput
+              })()}
             </div>
           </div>
           {layout.mode === 'grid' ? (
@@ -453,6 +499,8 @@ export function LayoutPanel({
           )}
           <AutoLayoutPaddingFields
             key={n.id}
+            editor={editor}
+            nodeId={n.id}
             layout={layout}
             units={units}
             uiMode={uiMode}
@@ -695,7 +743,9 @@ export function LayoutPanel({
   )
 }
 
-function AutoLayoutPaddingFields({ layout, units, uiMode, locale, tr, updateLayout }: {
+function AutoLayoutPaddingFields({ editor, nodeId, layout, units, uiMode, locale, tr, updateLayout }: {
+  editor: Editor
+  nodeId: string
   layout: AutoLayout
   units: ReturnType<typeof propertyUnits>
   uiMode: UiMode
@@ -711,6 +761,8 @@ function AutoLayoutPaddingFields({ layout, units, uiMode, locale, tr, updateLayo
   const horizLabel = locale === 'en' ? 'Horizontal padding' : '水平内边距'
   const vertLabel = locale === 'en' ? 'Vertical padding' : '垂直内边距'
   const sideShort = locale === 'en' ? ['T', 'R', 'B', 'L'] : ['上', '右', '下', '左']
+  const sideNames = ['上内边距', '右内边距', '下内边距', '左内边距'] as const
+  const sideNamesEn = ['Top padding', 'Right padding', 'Bottom padding', 'Left padding'] as const
   return (
     <>
       <div className="layout-padding-heading">
@@ -740,56 +792,76 @@ function AutoLayoutPaddingFields({ layout, units, uiMode, locale, tr, updateLayo
       </div>
       {showIndividual ? (
         <div className="field-grid">
-          {layout.padding.map((v, i) => (
-            <UnitNumberField
-              historyLabel={['上内边距', '右内边距', '下内边距', '左内边距'][i]}
-              unit="length"
-              diagnosticFamily={2}
-              unitScale={i % 2 ? units.x : units.y}
-              key={i}
-              label={tr(['上内边距', '右内边距', '下内边距', '左内边距'][i])}
-              caption={uiMode === 'figma' ? sideShort[i] : undefined}
-              value={v}
-              min={0}
-              max={1e5}
-              onChange={(value) => {
-                const padding = [...layout.padding] as AutoLayout['padding']
-                padding[i] = value
-                updateLayout({ padding })
-              }}
-            />
-          ))}
+          {layout.padding.map((v, i) => {
+            const field = (
+              <UnitNumberField
+                historyLabel={sideNames[i]}
+                unit="length"
+                diagnosticFamily={2}
+                unitScale={i % 2 ? units.x : units.y}
+                key={i}
+                label={tr(sideNames[i])}
+                caption={uiMode === 'figma' ? sideShort[i] : undefined}
+                value={v}
+                min={0}
+                max={1e5}
+                onChange={(value) => {
+                  const padding = [...layout.padding] as AutoLayout['padding']
+                  padding[i] = value
+                  updateLayout({ padding })
+                }}
+              />
+            )
+            return uiMode === 'figma' ? (
+              <PropertyVariableSlot key={i} editor={editor} nodeId={nodeId} path={`layout.padding.${i}`} kinds={['number']}
+                applyLabel={`应用${sideNames[i]}变量`} boundPrefix={{ zh: `${sideNames[i]}变量`, en: `${sideNamesEn[i]} variable` }}
+                unbindLabel={`解除${sideNames[i]}变量`} searchLabel="搜索内边距变量" filterLabel="内边距变量集合"
+                listLabel="内边距变量" emptyLabel="没有匹配的数值变量">
+                {field}
+              </PropertyVariableSlot>
+            ) : field
+          })}
         </div>
       ) : (
         <div className="field-grid">
-          <UnitNumberField
-            historyLabel="水平内边距"
-            unit="length"
-            diagnosticFamily={2}
-            unitScale={units.x}
-            label={horizLabel}
-            caption="⇄"
-            value={layout.padding[1]}
-            min={0}
-            max={1e5}
-            onChange={(value) => {
-              updateLayout({ padding: [layout.padding[0], value, layout.padding[2], value] })
-            }}
-          />
-          <UnitNumberField
-            historyLabel="垂直内边距"
-            unit="length"
-            diagnosticFamily={2}
-            unitScale={units.y}
-            label={vertLabel}
-            caption="⇅"
-            value={layout.padding[0]}
-            min={0}
-            max={1e5}
-            onChange={(value) => {
-              updateLayout({ padding: [value, layout.padding[1], value, layout.padding[3]] })
-            }}
-          />
+          <PropertyVariableSlot editor={editor} nodeId={nodeId} path="layout.padding.1" kinds={['number']}
+            applyLabel="应用水平内边距变量" boundPrefix={{ zh: '水平内边距变量', en: 'Horizontal padding variable' }}
+            unbindLabel="解除水平内边距变量" searchLabel="搜索内边距变量" filterLabel="内边距变量集合"
+            listLabel="内边距变量" emptyLabel="没有匹配的数值变量">
+            <UnitNumberField
+              historyLabel="水平内边距"
+              unit="length"
+              diagnosticFamily={2}
+              unitScale={units.x}
+              label={horizLabel}
+              caption="⇄"
+              value={layout.padding[1]}
+              min={0}
+              max={1e5}
+              onChange={(value) => {
+                updateLayout({ padding: [layout.padding[0], value, layout.padding[2], value] })
+              }}
+            />
+          </PropertyVariableSlot>
+          <PropertyVariableSlot editor={editor} nodeId={nodeId} path="layout.padding.0" kinds={['number']}
+            applyLabel="应用垂直内边距变量" boundPrefix={{ zh: '垂直内边距变量', en: 'Vertical padding variable' }}
+            unbindLabel="解除垂直内边距变量" searchLabel="搜索内边距变量" filterLabel="内边距变量集合"
+            listLabel="内边距变量" emptyLabel="没有匹配的数值变量">
+            <UnitNumberField
+              historyLabel="垂直内边距"
+              unit="length"
+              diagnosticFamily={2}
+              unitScale={units.y}
+              label={vertLabel}
+              caption="⇅"
+              value={layout.padding[0]}
+              min={0}
+              max={1e5}
+              onChange={(value) => {
+                updateLayout({ padding: [value, layout.padding[1], value, layout.padding[3]] })
+              }}
+            />
+          </PropertyVariableSlot>
         </div>
       )}
     </>
