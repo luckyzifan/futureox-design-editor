@@ -138,7 +138,7 @@ const OFF_GRID_VECTORS: [(u32, u32); 64] = [
 
 #[test]
 fn mathematical_assets_are_sha_bound() {
-    let bytes = include_bytes!("../src/texture_noise/sine-q19.bin");
+    let bytes = include_bytes!("../../design-noise/src/sine-q19.bin");
     assert_eq!(bytes.len(), texture_noise::LUT_BYTES);
     assert_eq!(
         (Sha256::digest(bytes)).iter().map(|b| format!("{b:02x}")).collect::<String>(),

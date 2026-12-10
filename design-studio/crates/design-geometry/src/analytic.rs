@@ -31,7 +31,7 @@ fn cubic(a: Point, b: Point, c: Point, d: Point, t: f64) -> Point {
 pub fn segments(path: &Path, m: Transform, r: Rect) -> Result<Vec<f32>, String> {
     segments_with_tolerance(path, m, r, 1. / 8192.)
 }
-pub(crate) fn segments_with_tolerance(
+pub fn segments_with_tolerance(
     path: &Path,
     m: Transform,
     r: Rect,

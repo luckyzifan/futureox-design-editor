@@ -56,7 +56,7 @@ pub(crate) fn parse_frame(frame: &[u8]) -> std::result::Result<Request, Response
     if frame.len() > MAX_FRAME_BYTES {
         return Err(failed(
             Value::Null,
-            BackendError::new("FRAME_TOO_LARGE", "IPC frame exceeds 64 MiB"),
+            BackendError::new(futureox_design_foundation::error_codes::FRAME_TOO_LARGE, "IPC frame exceeds 64 MiB"),
         ));
     }
     parse_admitted_frame(frame)
@@ -67,7 +67,7 @@ pub(crate) fn parse_admitted_frame(frame: &[u8]) -> std::result::Result<Request,
         return Err(failed(
             Value::Null,
             BackendError::new(
-                "DOCUMENT_TOO_LARGE",
+                futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
                 "Document transfer exceeds available working memory",
             ),
         ));
@@ -751,7 +751,7 @@ pub fn serve(
             }
             failed(
                 Value::Null,
-                BackendError::new("FRAME_TOO_LARGE", "IPC frame exceeds 64 MiB"),
+                BackendError::new(futureox_design_foundation::error_codes::FRAME_TOO_LARGE, "IPC frame exceeds 64 MiB"),
             )
         } else {
             let Some(frame) =
@@ -769,7 +769,7 @@ pub fn serve(
         let bytes = crate::bounded_json(
             &response,
             crate::document_transport::transfer_byte_limit(),
-            "FRAME_TOO_LARGE",
+            futureox_design_foundation::error_codes::FRAME_TOO_LARGE,
         )
         .map_err(io::Error::other)?;
         if bytes.len() <= MAX_FRAME_BYTES {

@@ -73,9 +73,9 @@ pub(super) fn set_catalog(
             {
                 return Err(invalid());
             }
-            choices.insert(option["do_objectID"].as_str().unwrap());
+            choices.insert(option["do_objectID"].as_str().ok_or_else(invalid)?);
         }
-        axes.insert(axis["do_objectID"].as_str().unwrap(), choices);
+        axes.insert(axis["do_objectID"].as_str().ok_or_else(invalid)?, choices);
     }
     if let Some(raw) = &change.inactive {
         let specs: BTreeMap<String, Option<BTreeMap<String, String>>> =

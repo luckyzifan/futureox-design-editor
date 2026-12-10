@@ -129,7 +129,9 @@ impl BackendError {
             | "PLUGIN_STORAGE_FAILED" => "io_error",
             "WORKSPACE_NOT_FOUND" | "NOT_FOUND" | "FONT_NOT_FOUND" => "not_found",
             "WORKSPACE_DELETED" => "deleted",
-            "DOCUMENT_TOO_LARGE" | "FRAME_TOO_LARGE" | "DOCUMENT_RESOURCE_LIMIT" => {
+            futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE
+            | futureox_design_foundation::error_codes::FRAME_TOO_LARGE
+            | futureox_design_foundation::error_codes::DOCUMENT_RESOURCE_LIMIT => {
                 "payload_too_large"
             }
             "INVALID_REQUEST"
@@ -372,7 +374,7 @@ impl Backend {
 }
 
 pub(crate) fn hash(bytes: &[u8]) -> String {
-    digest_hex((Sha256::digest(bytes)).as_slice())
+    digest_hex(&Sha256::digest(bytes)[..])
 }
 
 pub(crate) fn unique_id() -> String {
@@ -442,7 +444,11 @@ pub(crate) fn validate_document(value: &Value) -> Result<()> {
 /// Check the serialized byte budget while writing, rather than after allocating
 /// an unbounded output. Preserve authored JSON fields that the kernel ignores.
 pub(crate) fn document_bytes(value: &Value) -> Result<Vec<u8>> {
-    let bytes = bounded_json(value, document_byte_limit(), "DOCUMENT_TOO_LARGE")?;
+    let bytes = bounded_json(
+        value,
+        document_byte_limit(),
+        futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
+    )?;
     validate_document(value)?;
     Ok(bytes)
 }
@@ -450,11 +456,18 @@ pub(crate) fn document_bytes(value: &Value) -> Result<Vec<u8>> {
 /// Same canonical JSON digest as document_bytes without retaining a second
 /// copy of the serialized author snapshot.
 pub(crate) fn document_digest(value: &Value) -> Result<String> {
-    document_hash(value, "DOCUMENT_TOO_LARGE")
+    document_hash(
+        value,
+        futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
+    )
 }
 
 pub(crate) fn document_digest_and_bytes(value: &Value) -> Result<(usize, String)> {
-    let (bytes, digest) = bounded_json_hash(value, document_byte_limit(), "DOCUMENT_TOO_LARGE")?;
+    let (bytes, digest) = bounded_json_hash(
+        value,
+        document_byte_limit(),
+        futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
+    )?;
     validate_document(value)?;
     Ok((bytes, digest))
 }
@@ -561,7 +574,7 @@ pub(crate) fn bounded_json_hash(
             error.to_string(),
         ));
     }
-    Ok((writer.len, digest_hex(writer.hasher.finalize().as_slice())))
+    Ok((writer.len, digest_hex(&writer.hasher.finalize()[..])))
 }
 
 pub(crate) fn bounded_json(

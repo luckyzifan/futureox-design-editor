@@ -7,7 +7,7 @@
 //! matching these primitives is not a full-image Figma fidelity pass.
 
 /// Snap an already-projected device coordinate to the Q8 coverage grid.
-pub(crate) fn snap_device_coordinate(value: f64) -> f64 {
+pub fn snap_device_coordinate(value: f64) -> f64 {
     (value * 256. + 0.5).floor() / 256.
 }
 

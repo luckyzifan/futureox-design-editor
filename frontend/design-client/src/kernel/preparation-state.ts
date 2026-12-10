@@ -1,3 +1,5 @@
+import { KERNEL_ERROR_CODES } from './error-codes'
+
 /** Transport-only proof of an acknowledged preparation state, not authored equality. */
 export type PreparationStateReceiptV1 = {
   protocol: 1; sessionGeneration: string; canvasOwner: string; documentIncarnation: string
@@ -22,7 +24,7 @@ export class PreparationStates {
   current(lane: string) { return this.receipts.get(lane) ?? null }
   revoke(lane: string) { const old = this.current(lane); this.receipts.delete(lane); return old }
   mint(lane: 'canvas' | 'interaction', previous: PreparationStateReceiptV1 | null, newDocument = false) {
-    if (!Number.isSafeInteger(++this.sequence)) throw Error('PREPARATION_SESSION_EXHAUSTED')
+    if (!Number.isSafeInteger(++this.sequence)) throw Error(KERNEL_ERROR_CODES.PREPARATION_SESSION_EXHAUSTED)
     const serial = String(this.sequence)
     const receipt: PreparationStateReceiptV1 = { protocol: 1, sessionGeneration: this.owner, canvasOwner: this.owner,
       documentIncarnation: newDocument ? serial : previous?.documentIncarnation ?? serial,
@@ -40,10 +42,10 @@ export class PreparationStates {
       !fields.every(key => Object.hasOwn(expected, key)) || (expected as Record<string, unknown>).protocol !== 1 ||
       !fields.filter(key => key !== 'protocol').every(key => typeof (expected as Record<string, unknown>)[key] === 'string')) throw Error('PATCH_GUARD_SCHEMA')
     if (!this.current(lane) || !same(expected, this.current(lane))) throw Error('STALE_BASE')
-    if (!Number.isSafeInteger(this.sequence + 1)) throw Error('PREPARATION_SESSION_EXHAUSTED')
+    if (!Number.isSafeInteger(this.sequence + 1)) throw Error(KERNEL_ERROR_CODES.PREPARATION_SESSION_EXHAUSTED)
   }
   validateDerive(lane: string, args: unknown[]): DeriveDocumentRequestV1 {
-    if (!Number.isSafeInteger(this.sequence + 1)) throw Error('PREPARATION_SESSION_EXHAUSTED')
+    if (!Number.isSafeInteger(this.sequence + 1)) throw Error(KERNEL_ERROR_CODES.PREPARATION_SESSION_EXHAUSTED)
     const request = args[0] as DeriveDocumentRequestV1
     if (lane !== 'interaction' || args.length !== 1 || !request || typeof request !== 'object' ||
       Object.keys(request).sort().join(',') !== 'baseReceipt,delta,expectedTarget,operationId,target' ||

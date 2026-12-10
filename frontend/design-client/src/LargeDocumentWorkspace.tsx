@@ -1,4 +1,5 @@
 import {SOURCE_DETAIL_SAMPLE_MS,useSourceOpening,visibleMaterialDetail,type OpeningView} from './source-opening-preview'
+import {isDocumentCapacityError} from './kernel/error-codes'
 import {renderExecutionPolicy} from './kernel/client'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
@@ -346,7 +347,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       // roots at the same offset. Every retry goes through the original native
       // and WASM gates; cancellation/stale ownership never permits a retry.
       if (row.kind!=='page'||!range||count<=1||controller.signal.aborted||!current()||
-          !/DOCUMENT_RESOURCE_LIMIT:|DOCUMENT_TOO_LARGE/.test(error instanceof Error?error.message:String(error))) throw error
+          !isDocumentCapacityError(error)) throw error
       row={...row,sceneLimit:Math.floor(count/2)}
       setNotice(`${row.name}：正在按当前内存分段准备页面…`)
       continue

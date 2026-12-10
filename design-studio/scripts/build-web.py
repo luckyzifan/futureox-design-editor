@@ -29,6 +29,11 @@ STAMP_NAME = '.build-stamp.json'
 KERNEL_INPUT_FILES = (
     'design-studio/Cargo.toml',
     'design-studio/Cargo.lock',
+    'design-studio/crates/design-foundation/Cargo.toml',
+    'design-studio/crates/design-noise/Cargo.toml',
+    'design-studio/crates/design-noise/build.rs',
+    'design-studio/crates/design-geometry/Cargo.toml',
+    'design-studio/crates/design-runtime/Cargo.toml',
     'design-studio/crates/design-kernel/Cargo.toml',
     'design-studio/crates/design-kernel/build.rs',
     'design-studio/scripts/build-web.py',
@@ -39,6 +44,10 @@ KERNEL_INPUT_FILES = (
     'vendor/ttf-parser/Cargo.toml',
 )
 KERNEL_INPUT_DIRS = (
+    'design-studio/crates/design-foundation/src',
+    'design-studio/crates/design-noise/src',
+    'design-studio/crates/design-geometry/src',
+    'design-studio/crates/design-runtime/src',
     'design-studio/crates/design-kernel/src',
     'design-studio/crates/design-kernel/shaders',
     'vendor/moxcms/src',
@@ -191,11 +200,57 @@ def _can_reuse_existing(output, public, expected_fingerprint):
     return stamp
 
 
+def _shared_cache_slot(fingerprint, isolated_output):
+    raw = os.environ.get('FUTUREOX_BUILD_CACHE_DIR')
+    if raw == '0':
+        return None
+    if raw:
+        return Path(raw).expanduser().resolve() / 'wasm' / fingerprint
+    if isolated_output:
+        return None
+    return Path.home() / '.cache' / 'futureox-build' / 'wasm' / fingerprint
+
+
+def _hydrate_from_shared_cache(slot, output, public, expected_fingerprint):
+    if slot is None or not slot.is_dir():
+        return None
+    stamp = _can_reuse_existing(slot, None, expected_fingerprint)
+    if stamp is None:
+        return None
+    contents = {}
+    for name in GENERATED_ARTIFACTS:
+        data = (slot / name).read_bytes()
+        if _sha256_bytes(data) != stamp['outputs'].get(name):
+            return None
+        contents[name] = data
+    for name, data in contents.items():
+        _atomic_write(output / name, data)
+    if public is not None:
+        _atomic_write(public / 'design_kernel_bg.wasm', contents['design_kernel_bg.wasm'])
+        for name in ['design_kernel.js', 'design_kernel.d.ts', 'design_kernel_bg.wasm.d.ts']:
+            (public / name).unlink(missing_ok=True)
+    _atomic_write(output / STAMP_NAME, (json.dumps(stamp, indent=2) + '\n').encode('utf-8'))
+    return stamp
+
+
+def _populate_shared_cache(slot, contents, stamp_bytes):
+    if slot is None:
+        return
+    try:
+        for name, data in contents.items():
+            _atomic_write(slot / name, data)
+        _atomic_write(slot / STAMP_NAME, stamp_bytes)
+    except OSError:
+        pass
+
+
 def build(args):
     reject_unisolated_experiment(args)
+    isolated = args.output_dir is not None
     output = args.output_dir or ROOT / 'frontend/design-client/src/generated/design-kernel'
-    public = None if args.output_dir is not None else ROOT / 'frontend/design-client/public/kernel'
-    fingerprint = kernel_input_fingerprint(args) if getattr(args, 'if_stale', False) or args.output_dir is None else None
+    public = None if isolated else ROOT / 'frontend/design-client/public/kernel'
+    fingerprint = kernel_input_fingerprint(args) if getattr(args, 'if_stale', False) or not isolated else None
+    cache_slot = _shared_cache_slot(fingerprint, isolated) if fingerprint else None
     if getattr(args, 'if_stale', False):
         reused = _can_reuse_existing(output, public, fingerprint)
         if reused is not None:
@@ -204,6 +259,17 @@ def build(args):
                 'simd': args.simd,
                 'wasmOpt': bool(args.wasm_opt),
                 'reused': True,
+                'bytes': (output / 'design_kernel_bg.wasm').stat().st_size,
+                'output': str(output),
+            }
+        hydrated = _hydrate_from_shared_cache(cache_slot, output, public, fingerprint)
+        if hydrated is not None:
+            return {
+                'profile': args.profile,
+                'simd': args.simd,
+                'wasmOpt': bool(args.wasm_opt),
+                'reused': True,
+                'cacheHit': True,
                 'bytes': (output / 'design_kernel_bg.wasm').stat().st_size,
                 'output': str(output),
             }
@@ -216,8 +282,10 @@ def build(args):
     profile_dir = 'debug' if args.profile == 'dev' else args.profile
     # Preserve the WASM `target_features` custom section so wasm-bindgen keeps
     # `+simd128` metadata; strip_names() below removes only the optional `name` section.
-    subprocess.run(['cargo', 'build', '--locked', '--profile', args.profile,
+    # Emit `cdylib` only for wasm32 so native builds never link an unused ~45 MiB dylib/dll.
+    subprocess.run(['cargo', 'rustc', '--locked', '--profile', args.profile,
                     '--config', f'profile.{args.profile}.strip="none"',
+                    '--crate-type=cdylib',
                     '--manifest-path', str(ROOT / 'design-studio/Cargo.toml'),
                     '-p', 'futureox-design-kernel', '--lib', '--target', 'wasm32-unknown-unknown'], check=True, env=env)
     with tempfile.TemporaryDirectory(prefix='design-kernel-bindings-') as directory:
@@ -251,7 +319,9 @@ def build(args):
             'inputSha256': fingerprint,
             'outputs': {name: _sha256_bytes(data) for name, data in contents.items()},
         }
-        _atomic_write(output / STAMP_NAME, (json.dumps(stamp, indent=2) + '\n').encode('utf-8'))
+        stamp_bytes = (json.dumps(stamp, indent=2) + '\n').encode('utf-8')
+        _atomic_write(output / STAMP_NAME, stamp_bytes)
+        _populate_shared_cache(_shared_cache_slot(fingerprint, isolated), contents, stamp_bytes)
         return {'profile': args.profile, 'simd': args.simd, 'wasmOpt': bool(optimizer),
                 'reused': False, 'originalBytes': original_bytes, 'bytes': wasm.stat().st_size, 'output': str(output)}
 

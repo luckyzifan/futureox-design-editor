@@ -100,7 +100,7 @@ pub fn bilinear(p: [f32; 4], u: f32, v: f32) -> f32 {
 
 /// [`bilinear`] after the caller has proved finite colors and fractions in [0, 1].
 #[inline(always)]
-pub(crate) fn bilinear_finite(p: [f32; 4], u: f32, v: f32) -> f32 {
+pub fn bilinear_finite(p: [f32; 4], u: f32, v: f32) -> f32 {
     let p = p.map(|x| if x == 0. { 0. } else { x });
     if p.iter().all(|x| x.to_bits() == p[0].to_bits()) {
         return p[0];
@@ -151,7 +151,7 @@ pub(crate) fn bilinear_finite(p: [f32; 4], u: f32, v: f32) -> f32 {
 /// Color-independent sampling addresses. Integer texel cells and separately
 /// rounded fractions avoid losing a low fraction when added to a large f32
 /// coordinate. Callers charge the uploaded field to their GPU frame budget.
-pub(crate) fn coordinate_grid(
+pub fn coordinate_grid(
     output: crate::math::Rect,
     source: crate::math::Rect,
     mut point: impl FnMut(i32, i32) -> Option<crate::math::Point>,
@@ -203,7 +203,7 @@ pub(crate) fn coordinate_grid(
 
 /// Bounded geometry/material parameter field; callers provide coordinates or
 /// interpolation parameters, never pre-rendered colors.
-pub(crate) fn parameter_grid(
+pub fn parameter_grid(
     output: crate::math::Rect,
     mut parameter: impl FnMut(i32, i32) -> Result<[f32; 4], String>,
 ) -> Result<Vec<f32>, String> {

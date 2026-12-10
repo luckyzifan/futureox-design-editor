@@ -3164,7 +3164,7 @@ impl Engine {
             painter_support || gaussian_regions || source_filter_fields ||
             tile_demand.is_some() || self.source_compile_context.is_some())
         {
-            return Err("POSE_LEAF_UNAVAILABLE".into());
+            return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
         }
         if let Some(demand) = tile_demand {
             let bounds = demand.bounds;
@@ -3747,30 +3747,30 @@ impl Engine {
             if doc.color_management.is_some() || properties.has_zoom || metadata.noise_guard.is_some()
                 || unmanaged_tile || !wide_image_gaussians.is_empty()
             {
-                return Err("POSE_LEAF_UNAVAILABLE".into());
+                return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
             }
             let Some(leaf_node) = doc.nodes.get(leaf_id) else {
-                return Err("POSE_LEAF_UNAVAILABLE".into());
+                return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
             };
             if !leaf_node.visible || leaf_node.mask
                 || leaf_node.outline_mask_node(false).is_some()
                 || crate::scene::selected_backdrop(&leaf_node.effects).is_some()
             {
-                return Err("POSE_LEAF_UNAVAILABLE".into());
+                return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
             }
             let mut sub_stack: Vec<&str> = leaf_node.render_children().iter().map(String::as_str).collect();
             let mut sub_seen = std::collections::HashSet::from([leaf_id]);
             while let Some(sub_id) = sub_stack.pop() {
                 if sub_seen.len() >= 512 || !sub_seen.insert(sub_id) {
-                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                    return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
                 }
                 let Some(sub) = doc.nodes.get(sub_id) else {
-                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                    return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
                 };
                 if sub.outline_mask_node(false).is_some()
                     || crate::scene::selected_backdrop(&sub.effects).is_some()
                 {
-                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                    return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
                 }
                 sub_stack.extend(sub.render_children().iter().map(String::as_str));
             }
@@ -3779,13 +3779,13 @@ impl Engine {
                 rev.reverse();
                 let root_id = rev.first().map(String::as_str).unwrap_or(leaf_id);
                 if index.page_of_root.get(root_id).map(String::as_str) != Some(options.page_id.as_str()) {
-                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                    return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
                 }
                 let mut child = leaf_id;
                 for anc_id in rev.iter().rev() {
-                    let Some(anc) = doc.nodes.get(anc_id) else { return Err("POSE_LEAF_UNAVAILABLE".into()); };
+                    let Some(anc) = doc.nodes.get(anc_id) else { return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into()); };
                     if !anc.render_children().iter().any(|c| c == child) {
-                        return Err("POSE_LEAF_UNAVAILABLE".into());
+                        return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
                     }
                     child = anc_id;
                 }
@@ -3804,18 +3804,18 @@ impl Engine {
                 }
                 let mut raw = Vec::new();
                 if !find_ancestors(doc, &page.children, leaf_id, &mut raw) {
-                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                    return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
                 }
                 raw.into_iter().map(str::to_owned).collect()
             };
             for anc_id in &chain {
-                let Some(anc) = doc.nodes.get(anc_id) else { return Err("POSE_LEAF_UNAVAILABLE".into()); };
+                let Some(anc) = doc.nodes.get(anc_id) else { return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into()); };
                 if !anc.visible || anc.mask || doc.mask_child(anc).is_some()
                     || anc.outline_mask_node(false).is_some()
                     || anc.effects.iter().any(|e| e.visible)
                     || !prepared.contains_key(anc_id)
                 {
-                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                    return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
                 }
             }
             Some((leaf_id.to_owned(), chain))
@@ -4124,14 +4124,14 @@ impl Engine {
             if analytic.is_some() || stages.is_some()
                 || !backdrop_outputs.is_empty() || !shadow_outputs.is_empty()
             {
-                return Err("POSE_LEAF_UNAVAILABLE".into());
+                return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
             }
             let mut parent_matrix = camera;
             let mut ancestor_rects = Vec::with_capacity(chain.len());
             for anc_id in chain {
-                let Some(p) = prepared.get(&anc_id) else { return Err("POSE_LEAF_UNAVAILABLE".into()); };
+                let Some(p) = prepared.get(&anc_id) else { return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into()); };
                 let rect = p.bounds.intersect(extent);
-                if rect.empty() { return Err("POSE_LEAF_UNAVAILABLE".into()); }
+                if rect.empty() { return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into()); }
                 parent_matrix = p.matrix;
                 ancestor_rects.push((anc_id, rect));
             }
@@ -4235,7 +4235,7 @@ impl Engine {
                     cache.programs = compiler.programs;
                     cache.program_guard = Some(emission_guard);
                 }
-                return Err("POSE_LEAF_UNAVAILABLE".into());
+                return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
             }
         } else {
             match &survivors {

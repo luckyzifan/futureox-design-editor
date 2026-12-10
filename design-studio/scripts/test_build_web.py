@@ -117,7 +117,10 @@ class BuildWebTests(unittest.TestCase):
             def run(command, **_):
                 calls.append(command[0])
                 if command[0] == 'cargo':
+                    self.assertEqual(command[1], 'rustc')
                     self.assertIn('profile.desktop-dev.strip="none"', command)
+                    self.assertIn('--crate-type=cdylib', command)
+                    self.assertNotIn('--', command)
                 if command[0] == 'binder':
                     staged = Path(command[command.index('--out-dir') + 1])
                     for name in ['design_kernel.js', 'design_kernel.d.ts', 'design_kernel_bg.wasm.d.ts']:
@@ -140,6 +143,39 @@ class BuildWebTests(unittest.TestCase):
                 third = build_web.build(args)
             self.assertFalse(third['reused'])
             self.assertEqual(calls, ['cargo', 'binder', 'cargo', 'binder'])
+
+    def test_shared_cache_hydrates_second_worktree_without_cargo_and_rejects_tamper(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache_dir = root / 'cache'
+            worktree_a = root / 'wt-a'
+            worktree_b = root / 'wt-b'
+            worktree_c = root / 'wt-c'
+            wasm = b'\0asm\1\0\0\0' + custom(b'target_features', b'+simd128')
+            calls = []
+            def run(command, **_):
+                calls.append(command[0])
+                if command[0] == 'binder':
+                    staged = Path(command[command.index('--out-dir') + 1])
+                    for name in ['design_kernel.js', 'design_kernel.d.ts', 'design_kernel_bg.wasm.d.ts']:
+                        (staged / name).write_text('binding-v1')
+                    (staged / 'design_kernel_bg.wasm').write_bytes(wasm)
+            with patch.dict(build_web.os.environ, {'FUTUREOX_BUILD_CACHE_DIR': str(cache_dir)}), \
+                 patch.object(build_web, '_tool', return_value='binder'), \
+                 patch.object(build_web, 'kernel_input_fingerprint', return_value='fp-shared'), \
+                 patch.object(build_web.subprocess, 'run', side_effect=run):
+                built = build_web.build(SimpleNamespace(simd=True, wasm_opt=False, output_dir=worktree_a, profile='desktop-dev', keep_names=False, if_stale=True))
+                hydrated = build_web.build(SimpleNamespace(simd=True, wasm_opt=False, output_dir=worktree_b, profile='desktop-dev', keep_names=False, if_stale=True))
+                self.assertFalse(built['reused'])
+                self.assertTrue(hydrated['reused'])
+                self.assertTrue(hydrated.get('cacheHit'))
+                self.assertEqual(calls, ['cargo', 'binder'])
+                self.assertEqual((worktree_b / 'design_kernel.js').read_text(), 'binding-v1')
+                # Tamper with cached file -> must reject cache and re-invoke cargo
+                (cache_dir / 'wasm' / 'fp-shared' / 'design_kernel.js').write_text('corrupted')
+                rebuilt = build_web.build(SimpleNamespace(simd=True, wasm_opt=False, output_dir=worktree_c, profile='desktop-dev', keep_names=False, if_stale=True))
+                self.assertFalse(rebuilt['reused'])
+                self.assertEqual(calls, ['cargo', 'binder', 'cargo', 'binder'])
 
 
 if __name__ == '__main__':

@@ -63,7 +63,11 @@ impl Decoder {
         // Identity is the complete decoded content: a recorded entry exists only
         // because an earlier complete read of these exact bytes validated the
         // whole stream, and its color space is a pure function of those bytes.
-        let memo = validated_source().lock().unwrap().clone().filter(|memo| memo.bytes.as_slice() == decoded.as_slice());
+        let memo = validated_source()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .filter(|memo| memo.bytes.as_slice() == decoded.as_slice());
         let (bytes, memo) = match memo {
             Some(memo) => (SharedBytes(Arc::clone(&memo.bytes)), Some(memo)),
             None => (SharedBytes(Arc::new(decoded)), None),
@@ -235,7 +239,7 @@ impl Decoder {
                 bytes: Arc::clone(&self.bytes.0),
                 space: self.space,
             });
-            *validated_source().lock().unwrap() = Some(memo);
+            *validated_source().lock().unwrap_or_else(|e| e.into_inner()) = Some(memo);
         }
         Ok(())
     }
@@ -294,20 +298,24 @@ impl Decoder {
             // DynamicImage performs exactly the full decoder's float conversion.
             let mut words = Vec::new(); words.try_reserve_exact(bytes.len()/2).map_err(|e| e.to_string())?;
             words.extend(bytes.chunks_exact(2).map(|b|u16::from_be_bytes([b[0],b[1]])));
+            let bad_buf = || "Decoded PNG row buffer length mismatch".to_string();
             match self.color {
-                png::ColorType::Grayscale => image::DynamicImage::ImageLuma16(image::ImageBuffer::from_raw(width, height, words).unwrap()),
-                png::ColorType::GrayscaleAlpha => image::DynamicImage::ImageLumaA16(image::ImageBuffer::from_raw(width, height, words).unwrap()),
-                png::ColorType::Rgb => image::DynamicImage::ImageRgb16(image::ImageBuffer::from_raw(width, height, words).unwrap()),
-                png::ColorType::Rgba => image::DynamicImage::ImageRgba16(image::ImageBuffer::from_raw(width, height, words).unwrap()),
+                png::ColorType::Grayscale => image::DynamicImage::ImageLuma16(image::ImageBuffer::from_raw(width, height, words).ok_or_else(bad_buf)?),
+                png::ColorType::GrayscaleAlpha => image::DynamicImage::ImageLumaA16(image::ImageBuffer::from_raw(width, height, words).ok_or_else(bad_buf)?),
+                png::ColorType::Rgb => image::DynamicImage::ImageRgb16(image::ImageBuffer::from_raw(width, height, words).ok_or_else(bad_buf)?),
+                png::ColorType::Rgba => image::DynamicImage::ImageRgba16(image::ImageBuffer::from_raw(width, height, words).ok_or_else(bad_buf)?),
                 _ => return Err("Unsupported PNG row channels".into()),
             }
-        } else { match self.color {
-            png::ColorType::Grayscale => image::DynamicImage::ImageLuma8(image::ImageBuffer::from_raw(width, height, bytes).unwrap()),
-            png::ColorType::GrayscaleAlpha => image::DynamicImage::ImageLumaA8(image::ImageBuffer::from_raw(width, height, bytes).unwrap()),
-            png::ColorType::Rgb => image::DynamicImage::ImageRgb8(image::ImageBuffer::from_raw(width, height, bytes).unwrap()),
-            png::ColorType::Rgba => image::DynamicImage::ImageRgba8(image::ImageBuffer::from_raw(width, height, bytes).unwrap()),
-            _ => return Err("Unsupported PNG row channels".into()),
-        }};
+        } else {
+            let bad_buf = || "Decoded PNG row buffer length mismatch".to_string();
+            match self.color {
+                png::ColorType::Grayscale => image::DynamicImage::ImageLuma8(image::ImageBuffer::from_raw(width, height, bytes).ok_or_else(bad_buf)?),
+                png::ColorType::GrayscaleAlpha => image::DynamicImage::ImageLumaA8(image::ImageBuffer::from_raw(width, height, bytes).ok_or_else(bad_buf)?),
+                png::ColorType::Rgb => image::DynamicImage::ImageRgb8(image::ImageBuffer::from_raw(width, height, bytes).ok_or_else(bad_buf)?),
+                png::ColorType::Rgba => image::DynamicImage::ImageRgba8(image::ImageBuffer::from_raw(width, height, bytes).ok_or_else(bad_buf)?),
+                _ => return Err("Unsupported PNG row channels".into()),
+            }
+        };
         if self.settings.is_none() && self.depth == png::BitDepth::Eight
             && self.profile.is_none() && self.transform.is_none()
             && matches!(self.space, None | Some(ColorSpace::Srgb))

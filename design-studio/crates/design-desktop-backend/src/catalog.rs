@@ -429,8 +429,9 @@ impl Catalog {
                 .collect::<HashMap<_, _>>();
         for f in &mut files {
             f["lastOpenedAt"] = json!(
-                recent
-                    .get(f["relativePath"].as_str().unwrap())
+                f["relativePath"]
+                    .as_str()
+                    .and_then(|key| recent.get(key))
                     .copied()
                     .unwrap_or(0)
             );

@@ -274,7 +274,7 @@ fn path_text(path: &Path) -> Result<String, String> {
 /// Strip Windows extended-length verbatim prefixes (`\\?\C:\...`, `\\?\UNC\...`)
 /// produced by `fs::canonicalize` so FFmpeg receives standard Win32 paths when
 /// joining `%06d` image sequence patterns.
-pub(crate) fn strip_windows_verbatim_str(text: &str) -> String {
+pub fn strip_windows_verbatim_str(text: &str) -> String {
     if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{unc}")
     } else if let Some(rest) = text.strip_prefix(r"\\?\") {

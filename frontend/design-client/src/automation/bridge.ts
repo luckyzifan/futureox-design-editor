@@ -1,4 +1,5 @@
 import { SVG_ARTIFACT_LIMITS } from '../svg-artifact'
+import { KERNEL_ERROR_CODES } from '../kernel/error-codes'
 import { captureSvgArtifact, vectorArtifactMethods, vectorArtifactParams } from './vector-artifact'
 import type { Editor, EditorEditEvent } from '../engine'
 import type { AutomationCapabilities, AutomationMethod, AutomationRequest, AutomationResponse } from './types'
@@ -116,7 +117,7 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
   const respond = async (requestId: string, result: unknown, allowLarge = false) => {
     if (disposed) return
     try {
-      if (new TextEncoder().encode(JSON.stringify({ requestId, result })).byteLength > (allowLarge ? MAX_MESSAGE_BYTES : STANDARD_MESSAGE_BYTES)) throw bridgeError('FRAME_TOO_LARGE', 'Automation result exceeds the transport limit; request a smaller selection')
+      if (new TextEncoder().encode(JSON.stringify({ requestId, result })).byteLength > (allowLarge ? MAX_MESSAGE_BYTES : STANDARD_MESSAGE_BYTES)) throw bridgeError(KERNEL_ERROR_CODES.FRAME_TOO_LARGE, 'Automation result exceeds the transport limit; request a smaller selection')
       await transport.respond({ requestId, result })
     } catch (error) {
       if (disposed) return

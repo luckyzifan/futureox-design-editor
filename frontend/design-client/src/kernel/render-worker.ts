@@ -1,4 +1,5 @@
 import { desktopClippedViewportReuse, sameBoardViewport } from './clipped-board-drag'
+import { includesKernelErrorCode, isKernelErrorCode, isPreviewCancelledError, KERNEL_ERROR_CODES } from './error-codes'
 import { settledPoseDamage, type PoseDamage } from './interaction-pose-damage'
 import { admitAction, admitPreparedTile } from './zoom-refine-schedule'
 import { equalValue } from '../document-patch'
@@ -1504,7 +1505,7 @@ const terminal = pose.terminal && terminalOptions
                 try {
                   return await compilePacket(kernel, withPoseLeafOption(poseOptions, poseLeafId!), signal, false)
                 } catch (err) {
-                  if (!String(err).includes('POSE_LEAF_UNAVAILABLE')) throw err
+                  if (!includesKernelErrorCode(err, KERNEL_ERROR_CODES.POSE_LEAF_UNAVAILABLE)) throw err
                 }
               }
               return await compilePacket(kernel, poseOptions, signal,
@@ -1516,7 +1517,7 @@ const terminal = pose.terminal && terminalOptions
               // The native channel still fences the cancelled call before the
               // terminal mutation. No authored or interaction mutation is cancelled.
               if(superseded?.signal.aborted && !session.controller.signal.aborted &&
-                  String(error).includes('PREVIEW_CANCELLED'))continue
+                  isPreviewCancelledError(error))continue
               throw error
             } finally { prioritizeTerminalPose=undefined }
             if(!current())continue
@@ -1657,7 +1658,7 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
                       try {
                         return await kernel.prepare_gpu_scene(withPoseLeafOption(aheadOptions, poseLeafId), signal, false)
                       } catch (err) {
-                        if (!String(err).includes('POSE_LEAF_UNAVAILABLE')) throw err
+                        if (!includesKernelErrorCode(err, KERNEL_ERROR_CODES.POSE_LEAF_UNAVAILABLE)) throw err
                       }
                     }
                     return await kernel.prepare_gpu_scene(aheadOptions,
@@ -2597,7 +2598,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
       // compiling captures which the narrower sequential graph cannot render.
       const canvasSequentialDisplay = canvasViewportCapture && import.meta.env.VITE_DESIGN_ORIGINAL_VIEWPORT_CAPTURE !== '1'
       if (sequentialViewport) {
-        if (!canvasViewportCapture) throw Error('SEQUENTIAL_DISPLAY_UNSUPPORTED')
+        if (!canvasViewportCapture) throw Error(KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED)
         // Reuse the existing bounded capture compiler. A whole nonregional
         // compile admits irrelevant offscreen effect halos at high zoom.
         renderOptions.captureViewport = { x: 0, y: 0, w: renderOptions.width, h: renderOptions.height }
@@ -4578,14 +4579,14 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
           )
           return
         } catch (error) {
-          if (String(error).includes('PREVIEW_CANCELLED')) throw error
+          if (isPreviewCancelledError(error)) throw error
           if (clippedCommitDisplay && backend === 'webgpu' && tileViewport?.length &&
               await recoverPreviewBudget(error, gpu, invalidateTileCache)) throw error
           if (canvasSequentialDisplay) {
-            if (error instanceof Error && error.message === 'SEQUENTIAL_DISPLAY_UNSUPPORTED') throw error
+            if (isKernelErrorCode(error, KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED)) throw error
             if (isRecoverablePreviewBudget(error, gpu?.driver.lost)) {
               if (gpu) await recoverPreviewBudget(error, gpu, invalidateTileCache)
-              throw Error('SEQUENTIAL_DISPLAY_UNSUPPORTED', { cause: error })
+              throw Error(KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED, { cause: error })
             }
             throw error
           }

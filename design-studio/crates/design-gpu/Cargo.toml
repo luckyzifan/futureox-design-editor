@@ -33,6 +33,7 @@ wgpu = { workspace = true, features = ["vulkan"] }
 
 [dev-dependencies]
 naga = { version = "=30.0.1", features = ["wgsl-in", "hlsl-out"] }
+tokio.workspace = true
 
 [[bench]]
 name = "tile_cache"

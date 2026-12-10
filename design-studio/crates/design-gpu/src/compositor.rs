@@ -2217,7 +2217,9 @@ impl Compositor<'_, '_, '_> {
         let mut paint_before: Option<&String>=None;
         while at < ids.len() {
             if optical_prefix.as_ref().is_some_and(|(next,_)| *next!=ids[at]) {
-                self.frame.release(&optical_prefix.take().unwrap().1);
+                if let Some((_, surfaces)) = optical_prefix.take() {
+                    self.frame.release(&surfaces);
+                }
                 paint_before=None;
             }
             if let Some(prev)=paint_before.take() && let Some((_,base))=&mut optical_prefix {
@@ -2432,14 +2434,13 @@ impl Compositor<'_, '_, '_> {
                 && n.strokes.is_empty()
                 && n.effects.is_empty()
             {
-                let combined = if n.clip && clip.is_some() {
-                    Some(
+                let combined = match (n.clip, clip) {
+                    (true, Some(clip_surfaces)) => Some(
                         (0..4)
-                            .map(|i| self.combine(masks[i], clip.unwrap()[i], n.rect, false))
+                            .map(|i| self.combine(masks[i], clip_surfaces[i], n.rect, false))
                             .collect::<Result<Vec<_>, _>>()?,
-                    )
-                } else {
-                    None
+                    ),
+                    _ => None,
                 };
                 targets = self.draw_list(
                     &n.children,
@@ -2503,7 +2504,10 @@ impl Compositor<'_, '_, '_> {
                 // Fractional capture origins are shader coordinates, not texture
                 // dimensions. Preserve their phase exactly, as the browser does.
                 let mut background = self.frame.acquire(capture)?;
-                let inputs = if has_prior { &optical_prefix.as_ref().unwrap().1 } else { &targets };
+                let inputs = match (has_prior, optical_prefix.as_ref()) {
+                    (true, Some((_, surfaces))) => surfaces,
+                    _ => &targets,
+                };
                 let mut u = parameters(capture, inputs);
                 u[16] = 26.;
                 if cropped {

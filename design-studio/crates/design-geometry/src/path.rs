@@ -44,19 +44,19 @@ pub struct Path {
 }
 /// Immutable local fill/stroke paths. Text may use one shared outline for
 /// both; device preparation never mutates these owners.
-pub(crate) enum LocalPaths {
+pub enum LocalPaths {
     Owned((Path, Path)),
     Text(std::sync::Arc<Path>),
 }
 impl LocalPaths {
-    pub(crate) fn pair(&self) -> (&Path, &Path) {
+    pub fn pair(&self) -> (&Path, &Path) {
         match self {
             Self::Owned((fill, stroke)) => (fill, stroke),
             Self::Text(path) => (path, path),
         }
     }
 }
-pub(crate) type SharedPaths = std::sync::Arc<LocalPaths>;
+pub type SharedPaths = std::sync::Arc<LocalPaths>;
 #[derive(Clone, Copy)]
 struct FillGuard {
     min: Point,
@@ -66,13 +66,13 @@ struct FillGuard {
 /// SVG command, and is not the Figma corner-smoothing algorithm.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SmoothCorner {
-    pub(crate) center: Point,
-    pub(crate) radius: f64,
-    pub(crate) power: f64,
-    pub(crate) quadrant: usize,
+    pub center: Point,
+    pub radius: f64,
+    pub power: f64,
+    pub quadrant: usize,
 }
 impl SmoothCorner {
-    pub(crate) fn orient(self, p: Point) -> Point {
+    pub fn orient(self, p: Point) -> Point {
         match self.quadrant {
             0 => Point::new(p.y, -p.x),
             1 => p,
@@ -94,10 +94,10 @@ impl SmoothCorner {
         // y^(n-1)) needs no additional pow calls. Subdivision reuses endpoints.
         (p, Point::new(c * c / p.x, s * s / p.y))
     }
-    pub(crate) fn point(self, t: f64) -> Point {
+    pub fn point(self, t: f64) -> Point {
         self.center + self.orient(self.sample(t).0) * self.radius
     }
-    pub(crate) fn legacy_points(self) -> impl Iterator<Item = Point> {
+    pub fn legacy_points(self) -> impl Iterator<Item = Point> {
         (1..=64).map(move |j| {
             let a = (-0.5 + self.quadrant as f64 * 0.5 + j as f64 / 128.) * std::f64::consts::PI;
             let (s, c) = a.sin_cos();
@@ -651,7 +651,7 @@ impl Path {
     /// Smooth-arc chord replacements outside `guard` preserve fill winding in
     /// the guard. Callers must include every effect's sampling halo. Only the
     /// Figma raster profiles use the fitted silhouette coverage residual.
-    pub(crate) fn flatten_for_fill(
+    pub fn flatten_for_fill(
         &self,
         m: Transform,
         tolerance: f64,
@@ -672,7 +672,7 @@ impl Path {
     /// `tolerance`. A floating guard avoids clamping large device coordinates to
     /// the render viewport's integer range. Never use this for stroke expansion:
     /// replacing distant arcs changes lengths, dash phase and join geometry.
-    pub(crate) fn flatten_for_point(
+    pub fn flatten_for_point(
         &self,
         m: Transform,
         tolerance: f64,
@@ -990,7 +990,7 @@ pub fn winding(p: Point, cs: &[Contour]) -> i32 {
 #[cfg(test)]
 mod smooth_fill_tests {
     use super::*;
-    use crate::{math::Rect, raster::rasterize};
+    use crate::math::Rect;
 
     #[test]
     fn smooth_corner_cubics_recover_the_coverage_residual_and_circular_cubics_do_not() {
@@ -1126,35 +1126,6 @@ mod smooth_fill_tests {
     }
 
     #[test]
-    fn clipped_smooth_fill_preserves_full_polygon_winding_and_coverage() {
-        let path = Path::superellipse_rectangle(4000., 4000., [2000.; 4], 1.);
-        for m in [
-            Transform([32., 0., 0., 32., -119400.25, -7900.375]),
-            Transform([-32., 8., 15., 4., 115500.25, -34300.375]),
-            Transform([1., 0., 0., 1., -1970.125, -1970.375]),
-        ] {
-            let full = path.flatten(m, 1. / 64.).unwrap();
-            for guard in [
-                Rect::new(0, 0, 64, 64),
-                Rect::new(-64, -64, 128, 128),
-                Rect::new(47, -21, 64, 64),
-            ] {
-                let clipped = path.flatten_for_fill(m, 1. / 64., guard, false).unwrap();
-                for evenodd in [true, false] {
-                    let expected = rasterize(&full, guard, evenodd);
-                    let actual = rasterize(&clipped, guard, evenodd);
-                    assert_eq!(
-                        actual.data, expected.data,
-                        "{m:?}, {guard:?}, evenodd={evenodd}"
-                    );
-                }
-                assert!(clipped[0].points.len() < 100);
-                assert!(full[0].points.len() > 100);
-            }
-        }
-    }
-
-    #[test]
     fn fill_clipping_never_changes_the_full_geometry_api() {
         let path = Path::superellipse_rectangle(4000., 4000., [2000.; 4], 1.);
         let m = Transform([32., 0., 0., 32., -119400.25, -7900.375]);
@@ -1195,47 +1166,6 @@ mod smooth_fill_tests {
                 .contains("budget")
         );
     }
-    #[test]
-    fn clipped_compound_smooth_contours_preserve_holes_in_all_quadrants() {
-        let mut path = Path::superellipse_rectangle(4000., 4000., [2000.; 4], 1.);
-        let mut inner = Path::superellipse_rectangle(3000., 3000., [1500.; 4], 1.);
-        for command in &mut inner.commands {
-            match command {
-                Command::Move(p) | Command::Line(p) => *p = *p + Point::new(500., 500.),
-                Command::SmoothCorner(corner) => {
-                    corner.center = corner.center + Point::new(500., 500.)
-                }
-                _ => {}
-            }
-        }
-        path.commands.extend(inner.commands);
-        let diagonal = 1500. * 2_f64.powf(-0.2);
-        for offset in [
-            Point::new(diagonal, diagonal),
-            Point::new(-diagonal, diagonal),
-            Point::new(-diagonal, -diagonal),
-            Point::new(diagonal, -diagonal),
-        ] {
-            let center = Point::new(2000., 2000.) + offset;
-            let m = Transform([
-                32.,
-                0.,
-                0.,
-                32.,
-                31.5 - center.x * 32.,
-                31.5 - center.y * 32.,
-            ]);
-            let guard = Rect::new(0, 0, 64, 64);
-            let full = path.flatten(m, 1. / 64.).unwrap();
-            let clipped = path.flatten_for_fill(m, 1. / 64., guard, false).unwrap();
-            for evenodd in [true, false] {
-                assert_eq!(
-                    rasterize(&full, guard, evenodd).data,
-                    rasterize(&clipped, guard, evenodd).data
-                );
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1244,14 +1174,8 @@ mod rational_tests {
     use crate::bounds::path_bounds;
 
     fn residual(center: Point, radius: Point, p: Point) -> f64 {
-        let q = (p - center) / radius;
+        let q = Point::new((p.x - center.x) / radius.x, (p.y - center.y) / radius.y);
         q.length() - 1.
-    }
-    impl std::ops::Div<Point> for Point {
-        type Output = Point;
-        fn div(self, b: Point) -> Point {
-            Point::new(self.x / b.x, self.y / b.y)
-        }
     }
 
     #[test]

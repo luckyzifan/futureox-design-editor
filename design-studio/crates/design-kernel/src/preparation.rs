@@ -140,7 +140,7 @@ impl Preparation {
         if !args[0].as_object().is_some_and(|o| o.len() == 5 && o.contains_key("expectedTarget")) {
             return Err("DERIVE_SCHEMA".into());
         }
-        if self.sequence == u64::MAX { return Err("PREPARATION_SESSION_EXHAUSTED".into()); }
+        if self.sequence == u64::MAX { return Err(crate::error_codes::PREPARATION_SESSION_EXHAUSTED.into()); }
         let request: DeriveRequest = serde_json::from_value(args[0].clone()).map_err(|_|"DERIVE_SCHEMA")?;
         if request.operation_id == 0 || request.operation_id > 9_007_199_254_740_991 || request.target != "interaction" || !request.delta.is_empty() {
             return Err("DERIVE_SCHEMA".into());
@@ -229,7 +229,7 @@ impl Preparation {
                 let expected: StateReceipt = serde_json::from_value(receipt.clone()).map_err(|_| "PATCH_GUARD_SCHEMA")?;
                 if expected.protocol != 1 { return Err("PATCH_GUARD_SCHEMA".into()); }
                 if self.lanes[index].receipt.as_ref() != Some(&expected) { return Err("STALE_BASE".into()); }
-                if self.sequence == u64::MAX { return Err("PREPARATION_SESSION_EXHAUSTED".into()); }
+                if self.sequence == u64::MAX { return Err(crate::error_codes::PREPARATION_SESSION_EXHAUSTED.into()); }
             }
         }
         let source_load = method == "load_source_snapshot";

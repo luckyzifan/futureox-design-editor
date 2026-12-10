@@ -81,7 +81,7 @@ pub fn alpha_index(alpha: f32) -> Result<u32, Error> {
         return Err(Error::InvalidAlpha);
     }
     let q = (f64::from(alpha) * 4080.).round() as u32;
-    if crate::figma_sampling::normalize_q4(q).to_bits() != alpha.to_bits() {
+    if futureox_design_foundation::figma_sampling::normalize_q4(q).to_bits() != alpha.to_bits() {
         return Err(Error::InvalidAlpha);
     }
     Ok(q)

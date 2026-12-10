@@ -5,9 +5,9 @@
 #[cfg(all(windows, target_pointer_width = "32"))]
 compile_error!("Futureox Design supports 64-bit Windows only; build x86_64-pc-windows-msvc or aarch64-pc-windows-msvc");
 pub mod repeat;
-pub mod error_codes;
+pub use futureox_design_foundation::error_codes;
 pub mod individual_stroke;
-pub mod analytic;
+pub use futureox_design_geometry::analytic;
 pub mod animation;
 pub mod animation_bake;
 pub mod animation_plan;
@@ -16,11 +16,7 @@ pub mod authoring_shapes;
 pub mod vector_brush;
 pub mod binfmt;
 pub mod blend;
-pub mod boolean;
-#[cfg(test)]
-mod boolean_properties;
-pub mod bounds;
-pub mod capture_plan;
+pub use futureox_design_geometry::{boolean, bounds, capture_plan};
 mod certified_filter;
 pub mod code_blocks;
 pub mod color;
@@ -41,7 +37,7 @@ pub mod effects;
 pub mod spatial_blur;
 pub mod zoom_blur;
 mod wide_image_gaussian;
-pub mod zoom_refine_schedule;
+pub use futureox_design_geometry::zoom_refine_schedule;
 mod zoom_support;
 pub mod noise_fill;
 pub mod export;
@@ -49,11 +45,12 @@ pub mod export_formats;
 mod gradient_color;
 pub mod svg_gradient;
 pub mod sketch_fade;
+#[cfg(feature = "heic-export")]
 pub mod heic_export;
+#[cfg(all(not(target_arch = "wasm32"), feature = "video-export"))]
+pub use futureox_design_runtime::ffmpeg_encode;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod ffmpeg_encode;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod worker_pool;
+pub use futureox_design_runtime::worker_pool;
 pub mod facet;
 pub mod fidelity;
 #[cfg(any(test, feature = "frame-split-profile"))]
@@ -63,11 +60,9 @@ pub mod fig;
 mod fig_open_capacity;
 pub mod fig_prototype;
 pub mod figma_gradient;
-pub mod figma_sampling;
-pub mod figma_rotation;
-pub mod rotation_preview;
-pub mod figma_snap;
-pub mod ruler_units;
+pub use futureox_design_foundation::figma_sampling;
+pub use futureox_design_geometry::{figma_rotation, figma_snap, rotation_preview, ruler_units};
+#[cfg(feature = "svg-export")]
 pub mod svg_export;
 pub mod fixed_gradient;
 pub mod font;
@@ -112,32 +107,31 @@ pub mod sketch_layer_gaussian;
 pub mod sketch_shadow_optics;
 pub mod sketch_gradient;
 pub mod graph_api;
-pub mod handles;
+pub use futureox_design_geometry::handles;
 mod image_color;
 pub mod raster_import;
 pub mod image_rows;
 #[cfg(not(target_arch="wasm32"))]
 pub mod source_bitmap_pixels;
-pub mod image_adjust;
+pub use futureox_design_geometry::image_adjust;
 pub mod image_mipmap;
 pub mod inferred_layout;
 pub mod interop;
 mod interop_resources;
 pub mod sketch;
-pub mod sketch_data;
+pub use futureox_design_geometry::sketch_data;
 mod sketch_smart_layout;
 pub mod layout;
-pub mod layout_grid;
+pub use futureox_design_geometry::layout_grid;
 pub mod measurement;
 pub mod material;
 pub mod mesh_gradient;
-pub mod math;
+pub use futureox_design_foundation::math;
 /// CPU/GPU memory accounting. Public for the native wgpu compositor
 /// (`futureox-design-gpu`), which feeds the four-bucket GPU memory ledger at
 /// its resource construction/destruction points.
-pub mod memory;
-pub mod capacity;
-pub mod large_json;
+pub use futureox_design_foundation::memory;
+pub use futureox_design_runtime::{capacity, large_json};
 pub mod vector_geometry;
 pub mod fig_geometry;
 mod mutation;
@@ -145,9 +139,10 @@ pub mod ops;
 pub mod optics;
 pub mod paint;
 mod image_plane;
-pub mod path;
-pub mod pattern_fill;
+pub use futureox_design_geometry::{path, pattern_fill};
+#[cfg(feature = "pdf-interop")]
 pub mod pdf_export;
+#[cfg(feature = "pdf-interop")]
 pub mod pdf_import;
 pub mod preview;
 pub mod preparation;
@@ -155,19 +150,19 @@ pub mod preparation;
 pub mod navigation_image;
 #[cfg(target_arch="wasm32")]
 mod navigation_image;
-pub mod render_cancellation;
+pub use futureox_design_foundation::render_cancellation;
 pub mod prototype;
 pub mod prototype_logic;
 pub mod protocol;
 pub mod raster;
-pub mod raster_surface;
+pub use futureox_design_geometry::raster_surface;
 pub mod rational_filter;
 pub mod render_instruction;
-pub mod render_telemetry;
+pub use futureox_design_runtime::render_telemetry;
 pub mod renderer;
 pub mod reviews;
-mod rounded;
-pub mod sampling;
+pub(crate) use futureox_design_geometry::rounded;
+pub use futureox_design_geometry::sampling;
 pub mod scene;
 pub mod spatial;
 mod spatial_curve;
@@ -180,21 +175,20 @@ pub mod scene_demand;
 #[cfg(not(target_arch = "wasm32"))]
 mod source_compile;
 pub mod fd_extensions;
-pub mod shortcuts;
-pub mod smart_guides;
+pub use futureox_design_geometry::{shortcuts, smart_guides};
 pub mod snapshot;
-pub mod software_raster;
+pub use futureox_design_geometry::software_raster;
 pub mod stroke;
 pub mod text_path;
 pub mod texture_capture;
-pub mod texture_capture_plan;
-pub mod texture_noise;
+pub use futureox_design_geometry::texture_capture_plan;
+pub use futureox_design_noise as texture_noise;
 pub mod texture_replay;
 pub mod tile_level;
-pub mod tile_stack;
+pub use futureox_design_geometry::tile_stack;
 pub mod tiled_renderer;
 pub mod vector_tools;
-pub mod zoom_in_preview;
+pub use futureox_design_geometry::zoom_in_preview;
 pub use renderer::{Engine, RenderOptions, View};
 
 /// Stateless authored-document admission. No renderer, font or history state is created.
@@ -2409,22 +2403,38 @@ mod wasm {
                 .map_err(|e| JsValue::from_str(&e))
         }
         pub fn export_pdf_vector(&mut self, options: &str) -> Result<Vec<u8>, JsValue> {
-            let value =
-                serde_json::from_str(options).map_err(|e| JsValue::from_str(&format!("{e}")))?;
-            let options = self
-                .inner
-                .parse_options(value)
-                .map_err(|e| JsValue::from_str(&e))?;
-            self.inner
-                .export_pdf_vector(&options)
-                .map_err(|e| JsValue::from_str(&e))
+            #[cfg(feature = "pdf-interop")]
+            {
+                let value =
+                    serde_json::from_str(options).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+                let options = self
+                    .inner
+                    .parse_options(value)
+                    .map_err(|e| JsValue::from_str(&e))?;
+                self.inner
+                    .export_pdf_vector(&options)
+                    .map_err(|e| JsValue::from_str(&e))
+            }
+            #[cfg(not(feature = "pdf-interop"))]
+            {
+                let _ = options;
+                Err(JsValue::from_str("PDF export is disabled in this kernel build"))
+            }
         }
         pub fn export_pdf_vector_pages(&mut self, pages_json: &str) -> Result<Vec<u8>, JsValue> {
-            let pages: Vec<pdf_export::PdfBookPageSpec> = serde_json::from_str(pages_json)
-                .map_err(|e| JsValue::from_str(&format!("{e}")))?;
-            self.inner
-                .export_pdf_vector_pages(&pages)
-                .map_err(|e| JsValue::from_str(&e))
+            #[cfg(feature = "pdf-interop")]
+            {
+                let pages: Vec<pdf_export::PdfBookPageSpec> = serde_json::from_str(pages_json)
+                    .map_err(|e| JsValue::from_str(&format!("{e}")))?;
+                self.inner
+                    .export_pdf_vector_pages(&pages)
+                    .map_err(|e| JsValue::from_str(&e))
+            }
+            #[cfg(not(feature = "pdf-interop"))]
+            {
+                let _ = pages_json;
+                Err(JsValue::from_str("PDF export is disabled in this kernel build"))
+            }
         }
         pub fn stats(&self) -> String {
             serde_json::to_string(self.inner.stats()).expect("finite stats")
@@ -2946,15 +2956,31 @@ mod wasm {
 
     #[wasm_bindgen]
     pub fn import_pdf_json(bytes: &[u8]) -> Result<String, JsValue> {
-        crate::pdf_import::import_pdf(bytes)
-            .map(|doc| serde_json::to_string(&doc).expect("validated document"))
-            .map_err(|e| JsValue::from_str(&e))
+        #[cfg(feature = "pdf-interop")]
+        {
+            crate::pdf_import::import_pdf(bytes)
+                .map(|doc| serde_json::to_string(&doc).expect("validated document"))
+                .map_err(|e| JsValue::from_str(&e))
+        }
+        #[cfg(not(feature = "pdf-interop"))]
+        {
+            let _ = bytes;
+            Err(JsValue::from_str("PDF import is disabled in this kernel build"))
+        }
     }
 
     #[wasm_bindgen]
     pub fn import_pdf_report_json(bytes: &[u8]) -> Result<String, JsValue> {
-        let report = crate::pdf_import::import_pdf_report(bytes).map_err(|e| JsValue::from_str(&e))?;
-        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+        #[cfg(feature = "pdf-interop")]
+        {
+            let report = crate::pdf_import::import_pdf_report(bytes).map_err(|e| JsValue::from_str(&e))?;
+            serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+        }
+        #[cfg(not(feature = "pdf-interop"))]
+        {
+            let _ = bytes;
+            Err(JsValue::from_str("PDF import is disabled in this kernel build"))
+        }
     }
 
     #[wasm_bindgen]

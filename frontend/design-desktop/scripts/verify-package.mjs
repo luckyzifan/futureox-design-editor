@@ -238,6 +238,10 @@ try {
     'frontend/design-desktop/scripts',
     'frontend/design-desktop/test',
     'frontend/design-client/src',
+    'design-studio/crates/design-foundation/src',
+    'design-studio/crates/design-noise/src',
+    'design-studio/crates/design-geometry/src',
+    'design-studio/crates/design-runtime/src',
     'design-studio/crates/design-kernel/src',
     'design-studio/crates/design-desktop-backend/src',
   ]) {

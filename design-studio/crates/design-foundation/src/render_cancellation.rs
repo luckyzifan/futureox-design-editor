@@ -12,11 +12,11 @@ thread_local! {
 pub fn checkpoint() -> Result<(), String> {
     let shared = SHARED.with(|slot| slot.borrow().as_ref().is_some_and(|flag| flag.load(Ordering::Acquire)));
     if shared || PROBE.with(|probe| probe.borrow().as_ref().is_some_and(|probe| probe())) {
-        Err("PREVIEW_CANCELLED".into())
+        Err(crate::error_codes::PREVIEW_CANCELLED.into())
     } else { Ok(()) }
 }
 
-pub(crate) fn is_cancellable() -> bool {
+pub fn is_cancellable() -> bool {
     PROBE.with(|slot| slot.borrow().is_some()) || SHARED.with(|slot| slot.borrow().is_some())
 }
 

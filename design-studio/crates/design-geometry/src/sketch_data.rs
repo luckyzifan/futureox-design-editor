@@ -66,7 +66,7 @@ fn valid_key(s: &str) -> bool {
 }
 
 impl Binding {
-    pub(crate) fn validate(&self, schema: u32, catalog: Option<&Catalog>) -> Result<(), String> {
+    pub fn validate(&self, schema: u32, catalog: Option<&Catalog>) -> Result<(), String> {
         let builtin = matches!(
             self.dataset_id.as_str(),
             "builtin-names"
@@ -148,7 +148,7 @@ fn resource_bytes(ds: &Payload) -> Result<usize, String> {
     Ok(bytes)
 }
 
-pub(crate) fn validate_catalog(schema: u32, catalog: &Catalog) -> Result<(), String> {
+pub fn validate_catalog(schema: u32, catalog: &Catalog) -> Result<(), String> {
     if catalog.is_empty() {
         return Ok(());
     }

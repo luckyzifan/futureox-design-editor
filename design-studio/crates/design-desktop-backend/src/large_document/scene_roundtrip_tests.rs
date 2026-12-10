@@ -23,7 +23,7 @@ fn indexed_spool_preserves_exact_bytes_and_hash_across_short_reads() {
     let mut tee=IndexedSpool{inner:Short(std::io::Cursor::new(bytes.to_vec())),output:&mut output,hash:&mut hash,bytes:&mut count};
     let index=large_json::scan(&mut tee,1024*1024,|_,_|Ok(())).unwrap();
     assert_eq!(count,bytes.len() as u64);assert_eq!(index.bytes,count);assert_eq!(output,bytes);
-    assert_eq!(digest_hex((hash.finalize()).as_slice()),digest(bytes));
+    assert_eq!(digest_hex(&hash.finalize()[..]),digest(bytes));
 }
 
 struct Fixture {
@@ -396,7 +396,7 @@ fn complete_topology_batched_canvas_matches_individual_conversion() {
         fn write(&mut self,b:&[u8])->io::Result<usize>{self.0.update(b);Ok(b.len())}
         fn flush(&mut self)->io::Result<()>{Ok(())}
     }
-    let hash=|doc:&Document|{let mut h=JsonHash(Sha256::new());serde_json::to_writer(&mut h,doc).unwrap();digest_hex((h.0.finalize()).as_slice())};
+    let hash=|doc:&Document|{let mut h=JsonHash(Sha256::new());serde_json::to_writer(&mut h,doc).unwrap();digest_hex(&h.0.finalize()[..])};
     let before=hash(&old.0);let after=hash(&new.0);
     eprintln!("full authored model sha256 before={before} after={after}");
     if before!=after {
@@ -1289,7 +1289,7 @@ fn sha256_file(path: &Path) -> String {
         if n == 0 { break; }
         hasher.update(&buffer[..n]);
     }
-    digest_hex(hasher.finalize().as_slice())
+    digest_hex(&hasher.finalize()[..])
 }
 
 /// Cold production entries for issue #70: `large.canvasSnapshot` then

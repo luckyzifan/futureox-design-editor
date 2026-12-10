@@ -6,8 +6,36 @@
 //! a second application engine.
 #![forbid(unsafe_code)]
 pub(crate) mod archive;
+#[cfg(feature = "sketch-legacy-plist")]
 pub(crate) mod archived_text;
+#[cfg(not(feature = "sketch-legacy-plist"))]
+pub(crate) mod archived_text {
+    use serde_json::Value;
+    pub(crate) fn legacy_archive(v: &Value) -> Option<Result<Vec<u8>, &'static str>> {
+        v.get("_archive")
+            .map(|_| Err("legacy Sketch binary plist support is disabled in this kernel build"))
+    }
+    pub(crate) fn decode(_: Vec<u8>) -> Result<Value, &'static str> {
+        Err("legacy Sketch binary plist support is disabled in this kernel build")
+    }
+}
+#[cfg(feature = "sketch-legacy-plist")]
 pub(crate) mod legacy_sqlite;
+#[cfg(not(feature = "sketch-legacy-plist"))]
+pub(crate) mod legacy_sqlite {
+    use std::collections::BTreeMap;
+    pub(crate) fn is_sqlite_header(bytes: &[u8]) -> bool {
+        bytes.starts_with(b"SQLite format 3\0")
+    }
+    pub(crate) fn has_sketch_payload(_: &[u8]) -> bool {
+        false
+    }
+    pub(crate) fn read_sqlite_sketch(_: &[u8]) -> crate::sketch::Result<BTreeMap<String, Vec<u8>>> {
+        Err(crate::sketch::Error::Unsupported(
+            "legacy SQLite Sketch archives are disabled in this kernel build".into(),
+        ))
+    }
+}
 mod curve;
 pub mod geometry;
 mod model;

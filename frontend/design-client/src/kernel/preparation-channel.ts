@@ -1,4 +1,5 @@
 import type { PreparationStateReceiptV1 } from './preparation-state'
+import { KERNEL_ERROR_CODES } from './error-codes'
 import { preparationProtocol, type PreparationMethod } from '../../../design-desktop/src/preparation-methods-v1'
 export type { PreparationMethod }
 export type PreparationProgress = { backendCode: 1 | 2; boundaryCode: number; boundaryDurationMs?: number; bridgeBoundaryAt?: number }
@@ -179,7 +180,7 @@ export class PreparationChannel {
   request(lane: string, method: PreparationMethod, args: unknown[] = [], signal?: AbortSignal): Promise<PreparationReply> {
     if (this.closed) return Promise.reject(this.closed)
     if (signal && method !== 'compile_gpu_packet' && method !== 'render_cpu_frame') return Promise.reject(new Error('Only stateless packet preparation and CPU frame rendering can be cancelled'))
-    if (signal?.aborted) return Promise.reject(new Error('PREVIEW_CANCELLED'))
+    if (signal?.aborted) return Promise.reject(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
     if (this.queued.length + this.inFlight.size >= 128) return Promise.reject(new Error('CPU preparation request budget exceeded'))
     return new Promise((resolve, reject) => {
       const job: Job = { id: ++this.sequence, lane, method, args, resolve, reject, cancellable: !!signal }
@@ -203,7 +204,7 @@ export class PreparationChannel {
           const index = this.queued.indexOf(job)
           if (index >= 0) this.queued.splice(index, 1)
           job.cleanup?.()
-          reject(new Error('PREVIEW_CANCELLED'))
+          reject(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
           // Keep an active job as the transport fence until its actual reply.
         }
         signal.addEventListener('abort', cancel, { once: true })

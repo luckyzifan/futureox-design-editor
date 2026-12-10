@@ -23,7 +23,7 @@ thread_local! { static SOURCE_STORAGE: std::cell::Cell<bool> = const { std::cell
 /// JS/WASM serialized-carrier heuristics do not limit that logical source.
 /// Processing buffers, device limits, geometry validity and allocation failure
 /// remain separate. Each request restores its predecessor even during unwind.
-pub(crate) fn with_source_storage_scope<T>(enabled:bool,work:impl FnOnce()->T)->T {
+pub fn with_source_storage_scope<T>(enabled:bool,work:impl FnOnce()->T)->T {
     #[cfg(not(target_arch="wasm32"))] {
         struct Restore(bool);
         impl Drop for Restore { fn drop(&mut self){SOURCE_STORAGE.with(|scope|scope.set(self.0));} }
@@ -135,17 +135,17 @@ pub fn expanded_value_limit() -> usize { (memory_budget_bytes() / 4) as usize }
 /// resource admission, not a product node quota; exact serialized bytes are also checked.
 pub fn node_limit() -> usize { if source_storage_scope(){usize::MAX}else{(memory_budget_bytes() / 4096) as usize} }
 pub fn page_limit() -> usize { if source_storage_scope(){usize::MAX}else{(memory_budget_bytes() / 1024) as usize} }
-pub(crate) fn scene_path_limit()->usize {if source_storage_scope(){usize::MAX}else{2_000_000}}
-pub(crate) fn native_source_storage()->bool {source_storage_scope()}
+pub fn scene_path_limit()->usize {if source_storage_scope(){usize::MAX}else{2_000_000}}
+pub fn native_source_storage()->bool {source_storage_scope()}
 pub fn check_document_counts(nodes: usize, pages: usize) -> Result<(), String> {
     if pages == 0 || pages > page_limit() || nodes > node_limit() {
-        Err(format!("DOCUMENT_RESOURCE_LIMIT: document structure exceeds this session's allowance ({} nodes, {} pages; {}-byte working-memory budget)", node_limit(), page_limit(), memory_budget_bytes()))
+        Err(format!("{}: document structure exceeds this session's allowance ({} nodes, {} pages; {}-byte working-memory budget)", crate::error_codes::DOCUMENT_RESOURCE_LIMIT, node_limit(), page_limit(), memory_budget_bytes()))
     } else { Ok(()) }
 }
 pub fn check_document_bytes(bytes: usize) -> Result<(), String> {
     let limit = document_byte_limit();
     if bytes > limit {
-        Err(format!("DOCUMENT_RESOURCE_LIMIT: {bytes} serialized bytes exceed this session's {limit}-byte document allowance ({}-byte working-memory budget; {REPRESENTATION_RESERVE}x heuristic reserve)", memory_budget_bytes()))
+        Err(format!("{}: {bytes} serialized bytes exceed this session's {limit}-byte document allowance ({}-byte working-memory budget; {REPRESENTATION_RESERVE}x heuristic reserve)", crate::error_codes::DOCUMENT_RESOURCE_LIMIT, memory_budget_bytes()))
     } else { Ok(()) }
 }
 

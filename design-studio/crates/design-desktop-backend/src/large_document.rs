@@ -119,7 +119,7 @@ impl<R:Read,W:Write> Read for IndexedSpool<'_,R,W>{
     }
 }
 fn digest(bytes: &[u8]) -> String {
-    digest_hex((Sha256::digest(bytes)).as_slice())
+    digest_hex(&Sha256::digest(bytes)[..])
 }
 #[cfg(test)]
 fn hash_file(path: &Path, cancel: &AtomicBool) -> io::Result<String> {
@@ -146,7 +146,7 @@ fn hash_range(path: &Path, span: Span, cancel: &AtomicBool) -> io::Result<String
         }
         hash.update(&bytes[..n]);
     }
-    Ok(digest_hex((hash.finalize()).as_slice()))
+    Ok(digest_hex(&hash.finalize()[..]))
 }
 fn identity(value: &str) -> bool {
     !value.is_empty()
@@ -239,13 +239,13 @@ impl Drop for ProgressGuard<'_> {
 }
 impl Progress {
     fn begin(&self, owner: Owner, phase: &'static str) -> ProgressGuard<'_> {
-        *self.meta.lock().unwrap() = Some((owner, phase));
+        *self.meta.lock().unwrap_or_else(|e| e.into_inner()) = Some((owner, phase));
         self.bytes.store(0, Ordering::Relaxed);
         self.total.store(0, Ordering::Relaxed);
         ProgressGuard(self)
     }
     fn phase(&self, phase: &'static str, total: u64) {
-        let mut meta = self.meta.lock().unwrap();
+        let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
         self.bytes.store(0, Ordering::Relaxed);
         self.total.store(total, Ordering::Relaxed);
         if let Some(meta) = meta.as_mut() {
@@ -472,7 +472,7 @@ impl Sessions {
             }
             self.progress.phase("validate", 0);
             check_cancel(cancel).map_err(issue)?;
-            let source_hash = digest_hex((source_digest.finalize()).as_slice());
+            let source_hash = digest_hex(&source_digest.finalize()[..]);
             let owner=Owner{document_id:request.document_id.clone(),session_epoch:request.session_epoch};
             let previews=request.opening_preview && extension=="sketch";
             let mut checked_cache=false;
@@ -587,7 +587,7 @@ impl Sessions {
                         if copied!=declared||index.as_ref().is_some_and(|i|i.bytes!=declared){return Err(issue("Sketch member length changed"));}
                         target.flush().map_err(issue)?;
                         target.get_ref().sync_all().map_err(issue)?;
-                        let hash=digest_hex((hash.finalize()).as_slice());
+                        let hash=digest_hex(&hash.finalize()[..]);
                         if let Some(index)=index {parts.push(Part{name,file,hash,base_bytes:declared,index,additions:Vec::new()})}
                         else {staged.push((opening::Part{name,file,bytes:declared},hash));}
                     } else {
@@ -2842,7 +2842,7 @@ mod tests {
         fn content_hash(mut source: impl Read) -> String {
             let mut digest = Sha256::new(); let mut bytes = [0u8; 64 * 1024];
             loop { let count = source.read(&mut bytes).unwrap(); if count == 0 { break; } digest.update(&bytes[..count]); }
-            digest_hex((digest.finalize()).as_slice())
+            digest_hex(&digest.finalize()[..])
         }
         for i in 0..original.len() {
             let member = original.by_index(i).unwrap(); let name = String::from_utf8_lossy(member.name_raw()).into_owned();
@@ -3047,7 +3047,7 @@ mod tests {
                 }
                 hash.update(&bytes[..n]);
             }
-            digest_hex((hash.finalize()).as_slice())
+            digest_hex(&hash.finalize()[..])
         }
         for i in 0..before.len() {
             let entry = before.by_index(i).unwrap();

@@ -489,22 +489,32 @@ fn zlib_inflate(raw: &[u8]) -> Result<Vec<u8>, Error> {
 /// RUSTSEC-2026-0344 decompression-bomb window). The decoder writes into a
 /// caller-sized buffer, so a tiny input can never allocate past the cap.
 fn zstd_decompress(raw: &[u8]) -> Result<Vec<u8>, Error> {
-    use ruzstd::decoding::FrameDecoder;
-    const LIMIT: usize = 256 << 20;
-    let mut decoder = FrameDecoder::new();
-    let mut capacity = 1usize << 20;
-    loop {
-        let mut out = vec![0u8; capacity];
-        match decoder.decode_all(raw, &mut out) {
-            Ok(written) => {
-                out.truncate(written);
-                return Ok(out);
+    #[cfg(feature = "fig-zstd")]
+    {
+        use ruzstd::decoding::FrameDecoder;
+        const LIMIT: usize = 256 << 20;
+        let mut decoder = FrameDecoder::new();
+        let mut capacity = 1usize << 20;
+        loop {
+            let mut out = vec![0u8; capacity];
+            match decoder.decode_all(raw, &mut out) {
+                Ok(written) => {
+                    out.truncate(written);
+                    return Ok(out);
+                }
+                Err(ruzstd::decoding::errors::FrameDecoderError::TargetTooSmall)
+                    if capacity < LIMIT =>
+                {
+                    capacity = (capacity * 2).min(LIMIT);
+                }
+                Err(e) => return Err(Error::Io(format!("zstd: {e}"))),
             }
-            Err(ruzstd::decoding::errors::FrameDecoderError::TargetTooSmall) if capacity < LIMIT => {
-                capacity = (capacity * 2).min(LIMIT);
-            }
-            Err(e) => return Err(Error::Io(format!("zstd: {e}"))),
         }
+    }
+    #[cfg(not(feature = "fig-zstd"))]
+    {
+        let _ = raw;
+        Err(Error::Io("FIG Zstandard decompression is disabled in this kernel build".into()))
     }
 }
 

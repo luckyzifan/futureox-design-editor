@@ -170,7 +170,7 @@ pub fn rectangle(width: f64, height: f64, radii: [f64; 4], smoothing: f64) -> Pa
 /// same controls as [`rectangle`] but not the residual itself. A pure circular
 /// corner (`smoothing == 0`) stays unmatched: its frozen flatten is a different
 /// cubic and already matches without this residual.
-pub(crate) fn infer_smooth_coverage_bias(
+pub fn infer_smooth_coverage_bias(
     a: Point,
     b: Point,
     c: Point,
@@ -192,7 +192,7 @@ pub(crate) fn infer_smooth_coverage_bias(
 /// with coordinates rounded to a few ulps. Rebuilding that rectangle in f64 puts
 /// the fill on the contour the live rounded rectangle already matches. Anything
 /// that is not that construction, including a pure circular flatten, stays put.
-pub(crate) fn dequantized_smooth_rectangle(path: &Path) -> Option<Path> {
+pub fn dequantized_smooth_rectangle(path: &Path) -> Option<Path> {
     if !path.coverage_bias.is_empty() || path.commands.len() > 48 {
         return None;
     }
@@ -258,10 +258,7 @@ fn quantize_f32(value: f64) -> f64 {
 }
 
 enum Seg {
-    Line {
-        a: Point,
-        b: Point,
-    },
+    Line,
     Cubic {
         a: Point,
         b: Point,
@@ -286,7 +283,7 @@ fn contour_segments(path: &Path) -> Option<Vec<Seg>> {
             }
             Command::Line(p) => {
                 if (p - pen).length() > 1e-8 {
-                    segs.push(Seg::Line { a: pen, b: p });
+                    segs.push(Seg::Line);
                 }
                 pen = p;
             }
@@ -296,7 +293,7 @@ fn contour_segments(path: &Path) -> Option<Vec<Seg>> {
             }
             Command::Close => {
                 if (pen - start).length() > 1e-8 {
-                    segs.push(Seg::Line { a: pen, b: start });
+                    segs.push(Seg::Line);
                 }
                 closed = true;
             }
@@ -315,7 +312,7 @@ fn smooth_rectangle_cubics(path: &Path) -> Option<Vec<Vec<Cubic>>> {
     for seg in segs {
         match seg {
             Seg::Cubic { a, b, c, d } => run.push((a, b, c, d)),
-            Seg::Line { .. } => {
+            Seg::Line => {
                 if !run.is_empty() {
                     runs.push(std::mem::take(&mut run));
                 }

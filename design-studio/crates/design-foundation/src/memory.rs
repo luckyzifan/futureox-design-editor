@@ -2,11 +2,11 @@
 //! have separate admission limits; this is not a process RSS limit.
 use std::sync::{Arc, Mutex};
 
-pub(crate) const COMPOSITING_BYTES: usize = 256 * 1024 * 1024;
+pub const COMPOSITING_BYTES: usize = 256 * 1024 * 1024;
 const SURFACE_WORK_PIXELS: usize = 200_000_000;
 
 #[derive(Default, Clone, Copy)]
-pub(crate) struct Usage {
+pub struct Usage {
     pub live_bytes: usize,
     pub peak_bytes: usize,
     pub live_surface_pixels: usize,
@@ -18,7 +18,7 @@ pub(crate) struct Usage {
 }
 
 #[derive(Clone)]
-pub(crate) struct Budget {
+pub struct Budget {
     state: Arc<Mutex<Usage>>,
     limit: usize,
 }
@@ -75,7 +75,7 @@ impl Budget {
     /// True when `extra_bytes` and `extra_pixels` can be reserved without
     /// touching the rejection counter. Callers that can fall back must use
     /// this instead of a failed `reserve`, which records a rejection.
-    pub(crate) fn admits(&self, extra_bytes: usize, extra_pixels: usize) -> bool {
+    pub fn admits(&self, extra_bytes: usize, extra_pixels: usize) -> bool {
         let Ok(state) = self.state.lock() else {
             return false;
         };
@@ -86,7 +86,7 @@ impl Budget {
 
 /// One reservation per owned buffer. Arc<Surface> clones share its reservation;
 /// copying pixel storage requires a separate fallible reservation.
-pub(crate) struct Allocation {
+pub struct Allocation {
     pub budget: Budget,
     bytes: usize,
     pixels: usize,

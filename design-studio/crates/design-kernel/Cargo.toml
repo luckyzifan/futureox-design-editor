@@ -6,10 +6,25 @@ publish.workspace = true
 license.workspace = true
 
 [lib]
-crate-type = ["rlib", "cdylib"]
+crate-type = ["rlib"]
 
 [features]
-default = []
+default = [
+    "pdf-interop",
+    "heic-export",
+    "video-export",
+    "svg-export",
+    "sketch-legacy-plist",
+    "fig-zstd",
+    "extra-raster-formats",
+]
+pdf-interop = []
+heic-export = []
+video-export = ["futureox-design-runtime/video-export"]
+svg-export = []
+sketch-legacy-plist = ["dep:plist"]
+fig-zstd = ["dep:ruzstd"]
+extra-raster-formats = ["image/webp", "image/gif", "image/tiff"]
 native-sonic-json = ["dep:sonic-rs"]
 compact-node-vectors = ["dep:thin-vec"]
 mapped-source-snapshot = ["dep:rkyv", "dep:memmap2"]
@@ -17,6 +32,10 @@ mapped-source-snapshot = ["dep:rkyv", "dep:memmap2"]
 frame-split-profile = []
 
 [dependencies]
+futureox-design-foundation = { path = "../design-foundation" }
+futureox-design-noise = { path = "../design-noise" }
+futureox-design-geometry = { path = "../design-geometry" }
+futureox-design-runtime = { path = "../design-runtime", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 zmij = "1.0.23"
@@ -39,9 +58,9 @@ sha1 = "0.10"
 im.workspace = true
 lz4_flex.workspace = true
 zip.workspace = true
-ruzstd.workspace = true
+ruzstd = { workspace = true, optional = true }
 miniz_oxide.workspace = true
-plist = { version = "=1.10.1", default-features = false, features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
+plist = { version = "=1.10.1", optional = true, default-features = false, features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Splash text masks. System FreeType is Poppler's text rasterizer. WASM keeps
@@ -50,13 +69,6 @@ splash-glyph = { path = "../splash-glyph" }
 sonic-rs = { version = "=0.5.10", optional = true, default-features = false }
 rkyv = { version = "=0.8.18", optional = true, default-features = false, features = ["std", "bytecheck", "little_endian", "unaligned", "pointer_width_64"] }
 memmap2 = { version = "=0.9.11", optional = true }
-
-[target.'cfg(target_os = "windows")'.dependencies]
-# Windows has no safe in-process memory-status query in `std`; this crate is the
-# safe wrapper over GlobalMemoryStatusEx and keeps the kernel's
-# `#![forbid(unsafe_code)]`. Only the `system` feature is enabled (no disk,
-# network, component or user tables).
-sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen.workspace = true
@@ -112,11 +124,10 @@ harness = false
 
 [build-dependencies]
 serde_json.workspace = true
-miniz_oxide.workspace = true
 
 [dev-dependencies]
-image.workspace = true
+image = { workspace = true, features = ["webp", "gif", "tiff"] }
 base64.workspace = true
 tiny-skia = { version = "=0.12.0", default-features = false, features = ["std"] }
 # Independent TIFF decoder for export tests. The encoder does not use this crate.
-tiff = "=0.9.1"
+tiff = "0.11.3"

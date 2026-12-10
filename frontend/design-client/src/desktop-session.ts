@@ -1,4 +1,5 @@
 import { assertDocumentJson, utf8Bytes } from './document-capacity'
+import { KERNEL_ERROR_CODES } from './kernel/error-codes'
 import {
   ResidentDocumentEncoder,
   documentEncodedByteHint,
@@ -1533,7 +1534,7 @@ export class DesktopSession {
       const result = await documentStageAsync(DocumentStage.save, () => store.commitDelta!(request))
       if (result.status !== 'ok') {
         if (rejectedWorkspaceWrite(result) || result.status !== 'cancelled' &&
-            (result.code === 'INVALID_DOCUMENT' || result.code === 'DOCUMENT_TOO_LARGE')) this.workspaceDeltaPending = undefined
+            (result.code === 'INVALID_DOCUMENT' || result.code === KERNEL_ERROR_CODES.DOCUMENT_TOO_LARGE)) this.workspaceDeltaPending = undefined
         this.retryWorkspaceBusy(result)
         return result.status === 'cancelled' ? false : this.failed(result)
       }

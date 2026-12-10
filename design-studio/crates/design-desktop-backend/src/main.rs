@@ -89,12 +89,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 fn main() {
     // Two bounded business lanes plus stdio/parser progress; an OS stdin read
     // must not consume the final slot needed to publish a completed save.
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(4)
         .enable_all()
         .build()
-        .expect("Tokio runtime");
+    {
+        Ok(rt) => rt,
+        Err(error) => {
+            eprintln!("Desktop backend runtime init failed: {error}");
+            std::process::exit(1);
+        }
+    };
     let result = runtime.block_on(run());
     // Tokio's stdin helper cannot cancel an OS read. All mutation workers have
     // already joined in serve; don't hang shutdown on that read after pipe loss.

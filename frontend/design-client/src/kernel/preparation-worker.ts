@@ -5,6 +5,7 @@ import { renderCpuFrame } from './cpu-frame'
 import type { PreparationMethod } from './preparation-channel'
 import { preparationProtocol } from '../../../design-desktop/src/preparation-methods-v1'
 import { loadKernelResources } from './kernel-resources'
+import { KERNEL_ERROR_CODES } from './error-codes'
 import { PreparationSnapshots } from './preparation-snapshot'
 import { PreparationStates } from './preparation-state'
 
@@ -67,7 +68,7 @@ self.onmessage = event => {
           const request = states.validateDerive(lane, args)
           if (snapshots.imageMips('canvas') !== snapshots.imageMips('interaction')) throw Error('RESOURCE_POLICY_MISMATCH')
           const candidate = engines.get('canvas')?.fork_static_render_engine()
-          if (!candidate) throw Error('DERIVE_UNSUPPORTED_STATE')
+          if (!candidate) throw Error(KERNEL_ERROR_CODES.DERIVE_UNSUPPORTED_STATE)
           let settings: string
           try { settings = candidate.color_settings() } catch (error) { candidate.free(); throw error }
           // No await between validation, fork and atomic publication.

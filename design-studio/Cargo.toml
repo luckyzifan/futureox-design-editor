@@ -1,6 +1,16 @@
 [workspace]
 resolver = "2"
-members = ["crates/design-kernel", "crates/design-gpu", "crates/design-desktop-backend", "crates/design-agent", "crates/splash-glyph"]
+members = [
+    "crates/design-foundation",
+    "crates/design-noise",
+    "crates/design-geometry",
+    "crates/design-runtime",
+    "crates/design-kernel",
+    "crates/design-gpu",
+    "crates/design-desktop-backend",
+    "crates/design-agent",
+    "crates/splash-glyph",
+]
 
 [workspace.package]
 edition = "2024"
@@ -10,11 +20,11 @@ license = "MIT"
 
 [workspace.dependencies]
 axum = "0.8.9"
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "fs", "io-util", "io-std", "time"] }
+tokio = { version = "1.54.1", default-features = false, features = ["macros", "rt", "rt-multi-thread", "net", "signal", "sync", "fs", "io-util", "io-std", "time"] }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "1.0.154", features = ["float_roundtrip", "raw_value"] }
 uuid = { version = "1.29.0", features = ["v4", "serde"] }
-sha2 = "0.11"
+sha2 = "0.10.9"
 wasm-bindgen = "=0.2.130"
 js-sys = "=0.3.107"
 im = "15.1"
@@ -22,12 +32,12 @@ lz4_flex = "0.14"
 zip = { version = "9.4", default-features = false, features = ["deflate"] }
 ruzstd = "0.9"
 miniz_oxide = "0.9"
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "tiff"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 png = "0.18.1"
 half = "2.7.1"
 flo_curves = "0.8.1"
 moxcms = { version = "0.8.1", features = ["extended_range"] }
-base64 = "0.23"
+base64 = "0.22.1"
 ttf-parser = { version = "0.25.1", features = ["gvar-alloc"] }
 rustybuzz = "0.20.1"
 unicode-bidi = "0.3.18"

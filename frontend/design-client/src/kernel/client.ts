@@ -1,4 +1,5 @@
 import { documentCapacity } from '../document-capacity'
+import { isKernelErrorCode, isPreviewCancelledError, KERNEL_ERROR_CODES } from './error-codes'
 import { markRenderFailure, renderFailureFields } from './render-failure-telemetry'
 import { HandledTileDeliveryError } from './tile-admission'
 import { FrameMeasurements } from './frame-measurements'
@@ -1255,7 +1256,7 @@ export class KernelClient {
             // exact authored object on the same worker; an unacknowledged
             // mutation must still force full synchronization on retry.
             const optionalDisplayDeclined = options.sequentialViewport === true && !interaction &&
-              error instanceof Error && error.message === 'SEQUENTIAL_DISPLAY_UNSUPPORTED' &&
+              error instanceof Error && isKernelErrorCode(error, KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED) &&
               this.worker === worker && !!this.authoredPreparation.receiptFor(document)
             // The worker already loaded this interaction document before the
             // zoom-source halo rejection. Dropping the snapshot makes the next
@@ -1264,7 +1265,8 @@ export class KernelClient {
             if (
               !optionalDisplayDeclined &&
               !admittedZoomHalo &&
-              !/PREVIEW_CANCELLED|PREVIEW_BUDGET|GPU.*(?:budget|预算)/i.test(String(error)) &&
+              !isPreviewCancelledError(error) &&
+              !/PREVIEW_BUDGET|GPU.*(?:budget|预算)/i.test(String(error)) &&
               (interaction ? this.interactionSnapshot : this.documentSnapshot) === document &&
               (interaction ? this.interactionRevision : this.documentRevision) === revision
             )

@@ -1,4 +1,5 @@
 import sketchGradientRanks from '../../../../../design-studio/crates/design-kernel/shaders/sketch-gradient-noise.json'
+import { isKernelErrorCode, KERNEL_ERROR_CODES } from '../error-codes'
 import { wide_image_gaussian_pixels, wide_image_gaussian_source_window } from '../../generated/design-kernel/design_kernel'
 import {compactSourceAxes,hostedDenseByteFrame,readSourceGrid,readSourceWindow,readDenseSourceGrid,readDenseSourceGridBytes} from './source-bitmap-grid'
 import {sourceBitmap} from '../../source-bitmap'
@@ -7065,7 +7066,7 @@ export class GpuRenderer {
     }
   }
   private sequentialMask(path: PathMesh, region: Rect) {
-    if (this.sampleIndex === undefined) { this.sequentialRejected(608, region); throw Error('SEQUENTIAL_DISPLAY_UNSUPPORTED') }
+    if (this.sampleIndex === undefined) { this.sequentialRejected(608, region); throw Error(KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED) }
     const mask = this.acquire(region, true, false, SurfaceAllocationSite.displayImageMask)
     if (path.count) this.driver.maskRegion!(path, mask.texture, this.sampleIndex, region)
     else this.driver.clear(mask.texture)
@@ -7112,7 +7113,7 @@ export class GpuRenderer {
   private async sequentialViewport(scene: GpuScene, output: Rect, readback: boolean, present: boolean): Promise<Surface> {
     if (!this.driver.maskRegion || !this.driver.copyRegion || !this.driver.createBinaryCoverage ||
         !this.driver.abortFrameAndReleaseFilterScratch) {
-      this.sequentialRejected(601, output); throw Error('SEQUENTIAL_DISPLAY_UNSUPPORTED')
+      this.sequentialRejected(601, output); throw Error(KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED)
     }
     let frame: Surface | undefined
     try {
@@ -7156,7 +7157,7 @@ export class GpuRenderer {
     const plan = planSequentialDisplay(scene, output, { managed: !!this.driver.managed, hdr: !!this.driver.hdr,
       present, readback, preparedMaterialIds: candidates, preparedImageIds: preparedImages, allowCulledNodes: true,
       onReject: code => { planRejection = code } })
-    if (!plan) { this.sequentialRejected(602, output, { count: candidates.size, state: planRejection }); throw Error('SEQUENTIAL_DISPLAY_UNSUPPORTED') }
+    if (!plan) { this.sequentialRejected(602, output, { count: candidates.size, state: planRejection }); throw Error(KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED) }
       for (const id of candidates)
         for (const paint of scene.nodes[id].fills) if (paint.visible && paint.kind === 'image' && paint.image)
           this.sequentialImagePins.add(this.imageFor(paint.image, 0, false, paint.adjust).texture)
@@ -7181,7 +7182,7 @@ export class GpuRenderer {
             const input = intersect(node.rect, { x: region.x - reach, y: region.y - reach,
               w: region.w + reach * 2, h: region.h + reach * 2 })
             const resolved = await this.resolveDisplayMaterial(node, input, region)
-            if (!resolved) { this.sequentialRejected(609, input); throw Error('SEQUENTIAL_DISPLAY_UNSUPPORTED') }
+            if (!resolved) { this.sequentialRejected(609, input); throw Error(KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED) }
             materials.set(id, resolved)
           }
           for (let sample = 0; sample < 4; sample++) {
@@ -7211,7 +7212,7 @@ export class GpuRenderer {
       }
       return frame
     } catch (error) {
-      if (!(error instanceof Error && error.message === 'SEQUENTIAL_DISPLAY_UNSUPPORTED'))
+      if (!(error instanceof Error && isKernelErrorCode(error, KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED)))
         this.sequentialRejected(610, output, { state: Number(isRecoverablePreviewBudget(error, this.driver.lost)),
           admissionWorkingBytes: this.workingBytes, admissionBudgetBytes: this.frameBudget })
       this.release(frame); throw error
@@ -10868,10 +10869,10 @@ export class GpuRenderer {
         // These fields were uploaded directly by the queue, not rasterized by
         // the abandoned encoder. Successful WebGPU completion covers those
         // immutable uploads; complete source keys still decide every reuse.
-        cancelledUploadsComplete=this.driver.name==='webgpu'&&error instanceof Error&&error.message==='PREVIEW_CANCELLED'
+        cancelledUploadsComplete=this.driver.name==='webgpu'&&error instanceof Error&&error.message===KERNEL_ERROR_CODES.PREVIEW_CANCELLED
       }
       if (scene.sequentialDisplay && isRecoverablePreviewBudget(error, this.driver.lost))
-        throw Error('SEQUENTIAL_DISPLAY_UNSUPPORTED', { cause: error })
+        throw Error(KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED, { cause: error })
       throw error
     } finally {
       this.curveBits = new Uint32Array(0)

@@ -529,4 +529,79 @@ mod mask_bar_tests {
         assert_eq!(stamped.data[0].to_bits(), scanned[0].to_bits());
         assert_eq!(stamped.data[1].to_bits(), scanned[1].to_bits());
     }
+
+    #[test]
+    fn clipped_smooth_fill_preserves_full_polygon_winding_and_coverage() {
+        use crate::math::{Rect, Transform};
+        use crate::path::Path;
+        let path = Path::superellipse_rectangle(4000., 4000., [2000.; 4], 1.);
+        for m in [
+            Transform([32., 0., 0., 32., -119400.25, -7900.375]),
+            Transform([-32., 8., 15., 4., 115500.25, -34300.375]),
+            Transform([1., 0., 0., 1., -1970.125, -1970.375]),
+        ] {
+            let full = path.flatten(m, 1. / 64.).unwrap();
+            for guard in [
+                Rect::new(0, 0, 64, 64),
+                Rect::new(-64, -64, 128, 128),
+                Rect::new(47, -21, 64, 64),
+            ] {
+                let clipped = path.flatten_for_fill(m, 1. / 64., guard, false).unwrap();
+                for evenodd in [true, false] {
+                    let expected = rasterize(&full, guard, evenodd);
+                    let actual = rasterize(&clipped, guard, evenodd);
+                    assert_eq!(
+                        actual.data, expected.data,
+                        "{m:?}, {guard:?}, evenodd={evenodd}"
+                    );
+                }
+                assert!(clipped[0].points.len() < 100);
+                assert!(full[0].points.len() > 100);
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_compound_smooth_contours_preserve_holes_in_all_quadrants() {
+        use crate::math::{Point, Rect, Transform};
+        use crate::path::{Command, Path};
+        let mut path = Path::superellipse_rectangle(4000., 4000., [2000.; 4], 1.);
+        let mut inner = Path::superellipse_rectangle(3000., 3000., [1500.; 4], 1.);
+        for command in &mut inner.commands {
+            match command {
+                Command::Move(p) | Command::Line(p) => *p = *p + Point::new(500., 500.),
+                Command::SmoothCorner(corner) => {
+                    corner.center = corner.center + Point::new(500., 500.)
+                }
+                _ => {}
+            }
+        }
+        path.commands.extend(inner.commands);
+        let diagonal = 1500. * 2_f64.powf(-0.2);
+        for offset in [
+            Point::new(diagonal, diagonal),
+            Point::new(-diagonal, diagonal),
+            Point::new(-diagonal, -diagonal),
+            Point::new(diagonal, -diagonal),
+        ] {
+            let center = Point::new(2000., 2000.) + offset;
+            let m = Transform([
+                32.,
+                0.,
+                0.,
+                32.,
+                31.5 - center.x * 32.,
+                31.5 - center.y * 32.,
+            ]);
+            let guard = Rect::new(0, 0, 64, 64);
+            let full = path.flatten(m, 1. / 64.).unwrap();
+            let clipped = path.flatten_for_fill(m, 1. / 64., guard, false).unwrap();
+            for evenodd in [true, false] {
+                assert_eq!(
+                    rasterize(&full, guard, evenodd).data,
+                    rasterize(&clipped, guard, evenodd).data
+                );
+            }
+        }
+    }
 }

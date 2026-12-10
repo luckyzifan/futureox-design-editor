@@ -1,4 +1,5 @@
 import { navigationOverview, overviewWarmBatch } from './navigation-overview'
+import { isKernelErrorCode, KERNEL_ERROR_CODES } from './error-codes'
 import { NavigationIntentOwner } from './navigation-intent-owner'
 import { NativeNavigationHandoff, reusableNativeNavigationPreview, type NativeNavigationCapture } from './native-navigation-handoff'
 import { NavigationBudgetLatch } from './navigation-budget-latch'
@@ -3182,7 +3183,7 @@ export function ProgressiveSurfaceImpl(
               milliseconds: result.milliseconds, cached: false })
             return
           } catch (error) {
-            if ((error instanceof Error ? error.message : error) !== 'SEQUENTIAL_DISPLAY_UNSUPPORTED') throw error
+            if (!isKernelErrorCode(error, KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED)) throw error
             if (!sameContent()) return
             if (!repairCurrent()) sequentialRepair.current = { contract, width, height, dpr }
             if (sequentialUnsupported.current?.contract !== contract)

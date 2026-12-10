@@ -436,13 +436,17 @@ pub fn import_any(bytes: &[u8]) -> Result<Document> {
     if let Err(Error::Unsupported(limit)) = &sniffed {
         return Err(Error::Unsupported(limit.clone()));
     }
+    #[cfg(feature = "pdf-interop")]
     if crate::pdf_import::is_pdf_file(bytes) {
-        crate::pdf_import::import_pdf(bytes).map_err(Error::Pdf)
-    } else {
-        Err(Error::NotAZip(
-            "neither .sketch nor .fig markers found".into(),
-        ))
+        return crate::pdf_import::import_pdf(bytes).map_err(Error::Pdf);
     }
+    #[cfg(not(feature = "pdf-interop"))]
+    if bytes.starts_with(b"%PDF-") {
+        return Err(Error::Pdf("PDF import is disabled in this kernel build".into()));
+    }
+    Err(Error::NotAZip(
+        "neither .sketch nor .fig markers found".into(),
+    ))
 }
 
 // ---------------------------------------------------------------------------
