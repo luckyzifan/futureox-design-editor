@@ -641,6 +641,7 @@ export function AnimationPreview({
               {...size}
               view={view}
               grid={false}
+              suppressLoadingPlaceholder
               rasterProfile={document.rasterProfile || 'analytic'}
               maxPixelRatio={1}
               presentationEpoch={epoch}

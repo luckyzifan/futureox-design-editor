@@ -4,8 +4,8 @@ import { rotationChromeHeldToTexture, rotationDocumentChromeSuppressed, rotation
 const live = { id: 'live' }
 const shown = { id: 'shown' }
 
-test('rotation chrome stays on the presented texture until that texture is the live document', () => {
-  expect(rotationChromeHeldToTexture({ kind: 'rotate', liveDocument: live, presentedDocument: shown, gestureFollow: false })).toBe(true)
+test('live rotation chrome tracks the pointer immediately instead of freezing on a stale presented texture', () => {
+  expect(rotationChromeHeldToTexture({ kind: 'rotate', liveDocument: live, presentedDocument: shown, gestureFollow: false })).toBe(false)
   expect(rotationChromeHeldToTexture({ kind: 'rotate', liveDocument: live, presentedDocument: live, gestureFollow: false })).toBe(false)
   expect(rotationChromeHeldToTexture({ kind: 'rotate', liveDocument: live, presentedDocument: shown, gestureFollow: true })).toBe(false)
   expect(rotationChromeHeldToTexture({ kind: 'move', liveDocument: live, presentedDocument: shown, gestureFollow: false })).toBe(false)

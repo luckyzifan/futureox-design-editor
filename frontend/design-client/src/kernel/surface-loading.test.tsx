@@ -46,7 +46,7 @@ function exact(props: SurfaceProps): PresentedFrame {
 }
 afterEach(() => vi.unstubAllGlobals())
 
-test.each([0, 1] as const)('cold surface has noninteractive opaque UI and honest loading state in pixel mode %s', pixelPreview => {
+test.each([0, 1] as const)('cold surface has noninteractive opaque UI, honest loading state, and zero drawing-placeholder flash in pixel mode %s', pixelPreview => {
   vi.stubGlobal('window', { devicePixelRatio: 2 })
   const props = fixture({ pixelPreview }), tree = harness()(props)
   expect(tree.props['data-presentation-ready']).toBe('false')
@@ -56,11 +56,7 @@ test.each([0, 1] as const)('cold surface has noninteractive opaque UI and honest
   const backdrop = byClass(tree, 'kernel-workspace-backdrop')
   expect(backdrop.props['aria-hidden']).toBe('true')
   expect(backdrop.props.style).toMatchObject({ inset: 0, backgroundColor: '#f5f5f5', pointerEvents: 'none' })
-  const status = byClass(tree, 'kernel-first-frame')
-  expect(status.props.role).toBe('status')
-  expect(status.props['aria-live']).toBe('polite')
-  expect(status.props.style.pointerEvents).toBe('none')
-  expect(status.props.children).toBe('正在绘制画布…')
+  expect(byClass(tree, 'kernel-first-frame')).toBeUndefined()
   expect(child(tree, pixelPreview ? ReferenceSurface : ProgressiveSurface)).toBeDefined()
 })
 
@@ -133,7 +129,7 @@ test('cold failure is reported without promising ongoing progress and successful
   expect(byClass(tree, 'kernel-first-frame')).toBeUndefined()
 })
 
-test.each(['document', 'page', 'epoch'] as const)('replacement %s cannot reuse another presentation or its ready metadata', kind => {
+test.each(['document', 'page', 'epoch'] as const)('replacement %s cannot reuse another presentation or its ready metadata and never flashes loading text', kind => {
   vi.stubGlobal('window', { devicePixelRatio: 2 })
   const props = fixture(), render = harness()
   let tree = render(props)
@@ -147,14 +143,16 @@ test.each(['document', 'page', 'epoch'] as const)('replacement %s cannot reuse a
   expect(tree.props['data-presentation-state']).toBe('loading')
   expect(tree.props['data-displayed-document']).toBeUndefined()
   expect(tree.props['data-camera-zoom']).toBeUndefined()
-  expect(byClass(tree, 'kernel-first-frame')).toBeDefined()
+  expect(byClass(tree, 'kernel-first-frame')).toBeUndefined()
+  expect(byClass(tree, 'kernel-workspace-backdrop')).toBeDefined()
   child(tree, ProgressiveSurface).props.onPresentation({ ...exact(props), preview: true })
   tree = render(next)
   expect(tree.props['data-presentation-state']).toBe('loading')
   expect(tree.props['data-preview-active']).toBe('false')
+  expect(byClass(tree, 'kernel-first-frame')).toBeUndefined()
 })
 
-test('cold GPU fallback retains the backdrop while CPU recovery is pending', () => {
+test('cold GPU fallback retains the opaque backdrop without flashing loading text while CPU recovery is pending, and reports CPU failure', () => {
   vi.stubGlobal('window', { devicePixelRatio: 2 })
   const props = fixture(), render = harness()
   let tree = render(props)
@@ -163,12 +161,29 @@ test('cold GPU fallback retains the backdrop while CPU recovery is pending', () 
   tree = render(props)
   expect(tree.props['data-presentation-state']).toBe('loading')
   expect(tree.props['aria-busy']).toBe(true)
-  expect(byClass(tree, 'kernel-first-frame')).toBeDefined()
+  expect(byClass(tree, 'kernel-first-frame')).toBeUndefined()
   expect(byClass(tree, 'kernel-workspace-backdrop')).toBeDefined()
+  child(tree, ReferenceSurface).props.onRenderFailure()
+  tree = render(props)
+  expect(tree.props['data-presentation-state']).toBe('error')
+  expect(byClass(tree, 'kernel-first-frame')?.props.children).toBe('画布暂未绘制完成')
   child(tree, ReferenceSurface).props.onPresentation({ ...exact(props), computeBackend: 'cpu' })
   tree = render(props)
   expect(tree.props['data-presentation-state']).toBe('ready')
   expect(byClass(tree, 'kernel-first-frame')).toBeUndefined()
+})
+
+test('pausing and resuming (returning from Home or Sketch Assets View) never flashes loading text', () => {
+  vi.stubGlobal('window', { devicePixelRatio: 2 })
+  const props = fixture(), render = harness()
+  let tree = render(props)
+  child(tree, ProgressiveSurface).props.onPresentation(exact(props))
+  tree = render({ ...props, paused: true, releaseRetainedSource: true })
+  expect(byClass(tree, 'kernel-first-frame')).toBeUndefined()
+  tree = render({ ...props, paused: false, releaseRetainedSource: false, presentationEpoch: 1 })
+  expect(tree.props['data-presentation-state']).toBe('loading')
+  expect(byClass(tree, 'kernel-first-frame')).toBeUndefined()
+  expect(byClass(tree, 'kernel-workspace-backdrop')).toBeDefined()
 })
 
 test('camera refinement keeps its visible frame and does not flash the cold-start label', () => {
@@ -184,7 +199,7 @@ test('camera refinement keeps its visible frame and does not flash the cold-star
   expect(byClass(tree, 'kernel-workspace-backdrop')).toBeDefined()
 })
 
-test('suppressLoadingPlaceholder hides the canvas loading label while an outer overlay owns progress, while preserving error alerts', () => {
+test('suppressLoadingPlaceholder forwards to ProgressiveSurface and ReferenceSurface while preserving genuine renderFailed error alerts', () => {
   vi.stubGlobal('window', { devicePixelRatio: 2 })
   const props = fixture({ suppressLoadingPlaceholder: true }), render = harness()
   let tree = render(props)
@@ -196,4 +211,30 @@ test('suppressLoadingPlaceholder hides the canvas loading label while an outer o
   tree = render(props)
   expect(tree.props['data-presentation-state']).toBe('error')
   expect(byClass(tree, 'kernel-first-frame')?.props.children).toBe('画布暂未绘制完成')
+
+  const cpuProps = fixture({ suppressLoadingPlaceholder: true, pixelPreview: 1 }), cpuRender = harness()
+  let cpuTree = cpuRender(cpuProps)
+  expect(byClass(cpuTree, 'kernel-first-frame')).toBeUndefined()
+  expect(child(cpuTree, ReferenceSurface).props.suppressLoadingPlaceholder).toBe(true)
+  child(cpuTree, ReferenceSurface).props.onRenderFailure()
+  cpuTree = cpuRender(cpuProps)
+  expect(cpuTree.props['data-presentation-state']).toBe('error')
+  expect(byClass(cpuTree, 'kernel-first-frame')?.props.children).toBe('画布暂未绘制完成')
+})
+
+test('all 4 secondary KernelSurface mounts pass suppressLoadingPlaceholder cleanly', async () => {
+  const { readFileSync } = await import('node:fs')
+  for (const rel of [
+    '../PrototypePlayer.tsx',
+    '../AnimationPanel.tsx',
+    '../DocumentHistoryDialog.tsx',
+    '../SketchDisplayPreview.tsx',
+  ]) {
+    const source = readFileSync(new URL(rel, import.meta.url), 'utf8')
+    const mounts = [...source.matchAll(/<KernelSurface\b[\s\S]*?\/>/g)]
+    expect(mounts.length, `${rel} should mount KernelSurface`).toBeGreaterThan(0)
+    for (const match of mounts) {
+      expect(match[0], `${rel} KernelSurface mount must pass suppressLoadingPlaceholder`).toContain('suppressLoadingPlaceholder')
+    }
+  }
 })

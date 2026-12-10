@@ -30,7 +30,7 @@ export type InteractionLayer = {
   interval?: SiblingInterval
 }
 export type InteractionPlan = { document: DesignDocument; pageId: string; ids: string[]; layers: InteractionLayer[]; viewport?: Bounds; parentLinear?: Map<string, number[]> }
-export type InteractionPoseFeedback = { x: number; y: number; matrix?: Matrix; rotationFromStart?: Matrix }
+export type InteractionPoseFeedback = { x: number; y: number; matrix?: Matrix; rotationFromStart?: Matrix; screenMatrix?: Matrix }
 export type InteractionInput = { sequence:number; at:number; guides?:readonly import('./gpu/canvas-overlay').CanvasGuide[] }
 export type GpuMoveControl = {
   /** Release coordinates are flushed; this is only a preview priority hint. */

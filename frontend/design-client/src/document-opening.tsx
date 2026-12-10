@@ -49,6 +49,12 @@ export function openingMatches(target: OpeningCanvasTarget, current: OpeningCanv
   return target.document === current.document && target.pageId === current.pageId && target.epoch === current.epoch
 }
 
+/** Keep inner canvas loading placeholders suppressed through the entire mounted
+ * lifetime of the global overlay, including its ready-phase exit fade. */
+export function documentOpeningSuppressesCanvasLoading(activity: Opening | null): boolean {
+  return activity !== null
+}
+
 export function DocumentOpening({ activity, english }: { activity: Opening | null; english: boolean }) {
   if (!activity) return null
   const label = activity.phase === 'reading'
