@@ -1,16 +1,10 @@
 import http from 'node:http'
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
+import { bearerAuthorized as authorized } from './figma-shared.mjs'
 
 const TOKEN_BYTES = 32
 const ID_PATTERN = /^[A-Za-z0-9_-]{43}$/
 export const ASSET_TTL_MS = 60 * 60 * 1000
-
-function authorized(header, token) {
-  if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false
-  const presented = Buffer.from(header.slice('Bearer '.length))
-  const expected = Buffer.from(token)
-  return presented.length === expected.length && timingSafeEqual(presented, expected)
-}
 
 /** Loopback export bytes behind an unguessable id. Fetching still requires the desktop bearer. */
 export class TemporaryAssetStore {

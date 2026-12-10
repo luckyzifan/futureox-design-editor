@@ -412,16 +412,6 @@ export function validateFigmaOperation(operation) {
   return 'operation.op must be create, update, delete, select, or move'
 }
 
-function patchFrom(operation) {
-  const patch = {}
-  for (const key of ['name', 'text', 'fontSize', 'opacity', 'visible', 'locked', 'width', 'height', 'fills']) {
-    if (operation[key] !== undefined) patch[key] = operation[key]
-  }
-  if (operation.fill !== undefined) patch.fills = [solidFill(operation.fill).paint]
-  if (operation.transform !== undefined) patch.transform = operation.transform
-  return patch
-}
-
 export class FigmaFacade {
   constructor({
     execute, methods, scope = 'write', pluginBridge = undefined, target, terminalSignal,
@@ -1399,29 +1389,6 @@ export class FigmaFacade {
       return failure('use_figma', unavailable ? 'plugin_host_unavailable' : (typeof error?.code === 'string' ? error.code : 'plugin_failed'),
         unavailable ? 'No plugin host is registered. use_figma did not evaluate code.' : (error?.message || 'Plugin code failed'), bound.identity)
     }
-  }
-
-  compile(operation) {
-    if (operation.op === 'create') {
-      const params = { kind: operation.kind }
-      for (const key of ['parentId', 'id', 'index', 'x', 'y', 'width', 'height']) if (operation[key] !== undefined) params[key] = operation[key]
-      const patch = patchFrom(operation)
-      if (Object.keys(patch).length) params.patch = patch
-      return { method: 'node.create', params }
-    }
-    if (operation.op === 'update') {
-      const ids = [operation.nodeId], patch = patchFrom(operation)
-      const xy = {}
-      if (operation.x !== undefined) xy.x = operation.x
-      if (operation.y !== undefined) xy.y = operation.y
-      return [
-        ...(Object.keys(xy).length ? [{ method: 'node.patch', params: { ids, patch: { transform: xy } } }] : []),
-        ...(Object.keys(patch).length ? [{ method: 'node.update', params: { ids, patch } }] : []),
-      ]
-    }
-    if (operation.op === 'delete') return { method: 'node.delete', params: { ids: operation.nodeIds ?? [operation.nodeId] } }
-    if (operation.op === 'select') return { method: 'selection.set', params: { ids: operation.nodeIds, ...(operation.pageId === undefined ? {} : { pageId: operation.pageId }) } }
-    return { method: 'node.move', params: { ids: operation.nodeIds ?? [operation.nodeId], parentId: operation.parentId, ...(operation.index === undefined ? {} : { index: operation.index }) } }
   }
 
   pluginHost() {
