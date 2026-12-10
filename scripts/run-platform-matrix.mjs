@@ -364,16 +364,29 @@ async function main() {
   process.once('SIGINT', onSignal)
   process.once('SIGTERM', onSignal)
 
+  let vitestTail = Promise.resolve()
+  const runSerializedVitest = (fn) => {
+    const next = vitestTail.then(fn, fn)
+    vitestTail = next.then(() => undefined, () => undefined)
+    return next
+  }
+
   const startedAt = performance.now()
   let rawResults
   try {
     rawResults = await runWithConcurrency(plan.suites, concurrency, async (suite) => {
-      console.log(`\n[matrix:${plan.platform}/${suite.backend}] Running ${suite.id}...`)
-      const res = await runSuiteIsolated(suite, activeChildren, activeScratches)
-      if (!res.ok) {
-        console.error(`[matrix:${plan.platform}] FAILED ${suite.id} (exit=${res.exitCode}, timedOut=${res.timedOut})`)
+      const exec = async () => {
+        console.log(`\n[matrix:${plan.platform}/${suite.backend}] Running ${suite.id}...`)
+        const res = await runSuiteIsolated(suite, activeChildren, activeScratches)
+        if (!res.ok) {
+          console.error(`[matrix:${plan.platform}] FAILED ${suite.id} (exit=${res.exitCode}, timedOut=${res.timedOut})`)
+        }
+        return res
       }
-      return res
+      // Vitest processes in the same package share node_modules/.vite/vitest (fsModuleCache)
+      // and already parallelize files internally; serialize sibling Vitest launches while keeping
+      // Node/MCP/Desktop/Cargo suites fully concurrent.
+      return suite.args.includes('vitest') ? runSerializedVitest(exec) : exec()
     })
   } finally {
     process.removeListener('SIGINT', onSignal)

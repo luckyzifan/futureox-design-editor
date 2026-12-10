@@ -6,9 +6,10 @@ const windowsMaxWorkers = process.platform === 'win32' ? Math.max(1, Math.min(4,
 // Node test suites (*.test.mjs and render-policy.test.ts) use node --test.
 export default defineConfig({
   test: {
-    // Persist Vitest module transforms across runs so repeated test invocations
-    // avoid re-transforming hundreds of unchanged TypeScript modules.
-    fsModuleCache: true,
+    // Opt-in persistent transform cache (VITEST_FS_CACHE=1). Kept opt-in because
+    // Vitest 5.0.1's fsModuleCache can retain stale /@fs/ entries across edits to
+    // sibling packages (../../design-desktop/src/*.mjs) under jsdom environments.
+    fsModuleCache: process.env.VITEST_FS_CACHE === '1',
     ...(windowsMaxWorkers === undefined ? {} : { maxWorkers: windowsMaxWorkers }),
     // Functional suites decode and reshape real fonts with the portable scalar
     // dev WASM. Keep a finite bound without mistaking a >5s font fixture for a
