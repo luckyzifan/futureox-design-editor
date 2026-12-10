@@ -29,6 +29,7 @@ import {
   setSketchExportSize,
   type SketchExportPresetId,
 } from './export-metadata'
+import { applyExportPresetToNode, useExportPresets } from './export-presets'
 import {
   FIGMA_EXPORT_SCALE_PRESETS,
   exportScalePresetId,
@@ -44,6 +45,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   const { uiMode } = useInterfacePreferences()
   const sketch = uiMode === 'sketch'
   const en = locale === 'en'
+  const exportPresets = useExportPresets()
   const [booleanMenu, setBooleanMenu] = useState<{ left: number; top: number } | null>(null)
   const booleanOpen = !!booleanMenu
   const booleanTriggerRef = useRef<HTMLButtonElement>(null)
@@ -309,15 +311,20 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
             aria-label={en ? 'Export presets for selection' : '所选图层导出预设'}
             value=""
             onChange={event => {
-              const preset = event.currentTarget.value as SketchExportPresetId | ''
-              if (!preset || !commitPendingEdits(editor)) return
-              editor.updateProperties(ids, (node, doc) => applySketchExportPreset(doc, node, preset), '应用导出预设')
+              const presetId = event.currentTarget.value
+              if (!presetId || !commitPendingEdits(editor)) return
+              const chosen = exportPresets.find(item => item.id === presetId)
+              if (chosen) {
+                editor.updateProperties(ids, (node, doc) => applyExportPresetToNode(doc, node, chosen), '应用导出预设')
+              } else {
+                editor.updateProperties(ids, (node, doc) => applySketchExportPreset(doc, node, presetId as SketchExportPresetId), '应用导出预设')
+              }
             }}
           >
             <option value="">{en ? 'Presets…' : '预设…'}</option>
-            <option value="ios">iOS (@1x/@2x/@3x)</option>
-            <option value="android">Android (mdpi–xxxhdpi)</option>
-            <option value="web">Web (1x/2x)</option>
+            {exportPresets.map(preset => (
+              <option key={preset.id} value={preset.id}>{preset.name}</option>
+            ))}
           </select>}
           <select
             aria-label={en ? 'Export scale for selection' : '所选图层导出倍率'}

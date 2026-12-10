@@ -1,0 +1,446 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+import {
+  MAC_TABBING_IDENTIFIER,
+  applyWindowProgress,
+  macWindowOptions,
+  normalizeWindowProgress,
+  runHostPrint,
+  sanitizePrintPdfName,
+  syncRepresentedFilename,
+  validatePrintRequest,
+} from '../src/window-integration.mjs'
+import { desktopText } from '../src/native-locale.mjs'
+import { DOCUMENT_BYTE_LIMIT, DOCUMENT_MEMORY_BYTES } from '../src/document-capacity.mjs'
+
+test('macWindowOptions sets tabbingIdentifier and hiddenInset only on macOS', () => {
+  const mac = macWindowOptions('darwin')
+  assert.equal(mac.tabbingIdentifier, MAC_TABBING_IDENTIFIER)
+  assert.equal(mac.titleBarStyle, 'hiddenInset')
+  assert.deepEqual(mac.trafficLightPosition, { x: 12, y: 12 })
+  assert.deepEqual(macWindowOptions('win32'), {})
+  assert.deepEqual(macWindowOptions('linux'), {})
+})
+
+test('syncRepresentedFilename sets absolute paths on macOS and clears unsaved or invalid inputs', () => {
+  const calls = []
+  const win = {
+    isDestroyed: () => false,
+    setRepresentedFilename: value => calls.push(value),
+  }
+  assert.equal(syncRepresentedFilename(win, '/tmp/example.fd', 'darwin'), '/tmp/example.fd')
+  assert.equal(syncRepresentedFilename(win, '', 'darwin'), '')
+  assert.equal(syncRepresentedFilename(win, 'relative.fd', 'darwin'), '')
+  assert.equal(syncRepresentedFilename(win, '/tmp/bad\0.fd', 'darwin'), '')
+  assert.equal(syncRepresentedFilename(win, null, 'darwin'), '')
+  assert.deepEqual(calls, ['/tmp/example.fd', '', '', '', ''])
+
+  // Non-macOS platforms never call setRepresentedFilename.
+  assert.equal(syncRepresentedFilename(win, '/tmp/example.fd', 'linux'), null)
+  assert.equal(calls.length, 5)
+})
+
+test('normalizeWindowProgress and applyWindowProgress enforce strict host bounds', () => {
+  assert.equal(normalizeWindowProgress(-1), -1)
+  assert.equal(normalizeWindowProgress(0), 0)
+  assert.equal(normalizeWindowProgress(0.5), 0.5)
+  assert.equal(normalizeWindowProgress(1), 1)
+  for (const invalid of [-2, -0.01, 1.01, NaN, Infinity, -Infinity, '0.5', null, undefined, {}]) {
+    assert.throws(() => normalizeWindowProgress(invalid), TypeError)
+  }
+  const seen = []
+  const win = { isDestroyed: () => false, setProgressBar: v => seen.push(v) }
+  applyWindowProgress(win, 0.42)
+  applyWindowProgress(win, -1)
+  assert.deepEqual(seen, [0.42, -1])
+})
+
+test('validatePrintRequest enforces schema allowlist, bounds, and rejects script/external HTML', () => {
+  const clean = validatePrintRequest({
+    mode: 'pdf',
+    landscape: true,
+    pageSize: { width: 210_000, height: 297_000 },
+    margins: { top: 0.5, right: 0.5, bottom: 0.5, left: 0.5 },
+    scaleFactor: 125,
+    printBackground: true,
+    html: '<!doctype html><html><body><img src="data:image/png;base64,AA==" /></body></html>',
+    filename: 'design/board?.pdf',
+  })
+  assert.equal(clean.mode, 'pdf')
+  assert.equal(clean.landscape, true)
+  assert.deepEqual(clean.pageSize, { width: 210_000, height: 297_000 })
+  assert.equal(clean.scaleFactor, 125)
+  assert.equal(clean.filename, 'board_.pdf')
+  assert.equal(sanitizePrintPdfName(''), 'Untitled.pdf')
+
+  // Reject unknown keys, invalid modes, out-of-range scales/sizes, and forbidden active HTML.
+  assert.throws(() => validatePrintRequest({ unknownKey: true }), TypeError)
+  assert.throws(() => validatePrintRequest({ mode: 'shell' }), TypeError)
+  assert.throws(() => validatePrintRequest({ scaleFactor: 500 }), TypeError)
+  assert.throws(() => validatePrintRequest({ pageSize: 'Poster' }), TypeError)
+  assert.throws(() => validatePrintRequest({ pageSize: { width: 100, height: 200 } }), TypeError)
+  assert.throws(() => validatePrintRequest({ margins: { top: 10 } }), TypeError)
+  assert.throws(() => validatePrintRequest({ html: '<script>alert(1)</script>' }), TypeError)
+  assert.throws(() => validatePrintRequest({ html: '<img src="https://evil.example/x.png" />' }), TypeError)
+  assert.throws(() => validatePrintRequest({ html: '<iframe src="data:text/html,hi"></iframe>' }), TypeError)
+})
+
+test('runHostPrint prints via isolated sandboxed window and always cleans up window and progress bar', async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-print-')))
+  try {
+    const progress = []
+    const created = []
+    let printBehavior = (_opts, cb) => cb(true, '')
+    class StubWindow extends EventEmitter {
+      constructor(options) {
+        super()
+        this.options = options
+        this.destroyed = false
+        this.webContents = Object.assign(new EventEmitter(), {
+          setWindowOpenHandler: fn => { this.windowOpen = fn },
+          print: (opts, cb) => {
+            this.lastPrintOpts = opts
+            printBehavior(opts, cb)
+          },
+          printToPDF: async opts => {
+            this.lastPdfOpts = opts
+            return Buffer.from('%PDF-1.4\n%test\n%%EOF\n')
+          },
+        })
+        created.push(this)
+      }
+      isDestroyed() { return this.destroyed }
+      async loadURL(url) { this.loadedUrl = url }
+      destroy() { this.destroyed = true }
+    }
+    const parentWindow = {
+      isDestroyed: () => false,
+      setProgressBar: value => progress.push(value),
+      webContents: new StubWindow({}).webContents,
+    }
+    created.length = 0
+
+    // 1. Successful native print
+    const printed = await runHostPrint({
+      BrowserWindow: StubWindow,
+      dialog: { showSaveDialog: async () => ({ canceled: true }) },
+      parentWindow,
+      session: { partition: 'isolated' },
+      text: desktopText.en,
+      value: {
+        mode: 'print',
+        landscape: true,
+        pageSize: 'Letter',
+        scaleFactor: 90,
+        html: '<!doctype html><html><body><p>Sheet</p></body></html>',
+      },
+      writeFile,
+    })
+    assert.deepEqual(printed, { status: 'ok' })
+    assert.equal(created.length, 1)
+    assert.equal(created[0].destroyed, true)
+    assert.equal(created[0].options.webPreferences.sandbox, true)
+    assert.equal(created[0].options.webPreferences.nodeIntegration, false)
+    assert.equal(created[0].options.webPreferences.javascript, false)
+    assert.equal(created[0].lastPrintOpts.landscape, true)
+    assert.equal(created[0].lastPrintOpts.pageSize, 'Letter')
+    assert.equal(created[0].lastPrintOpts.scaleFactor, 90)
+    assert.equal(progress.at(-1), -1)
+
+    // 2. Cancelled print still cleans up window and resets progress bar
+    progress.length = 0
+    printBehavior = (_opts, cb) => cb(false, 'cancelled')
+    const cancelledRes = await runHostPrint({
+      BrowserWindow: StubWindow,
+      dialog: { showSaveDialog: async () => ({ canceled: true }) },
+      parentWindow,
+      session: { partition: 'isolated' },
+      text: desktopText.en,
+      value: { mode: 'print', html: '<!doctype html><html><body></body></html>' },
+      writeFile,
+    })
+    assert.deepEqual(cancelledRes, { status: 'cancelled' })
+    assert.equal(created.at(-1).destroyed, true)
+    assert.equal(progress.at(-1), -1)
+
+    // 3. PDF printToPDF writes validated file and resets progress bar
+    progress.length = 0
+    const outPdf = path.join(root, 'sheet-output.pdf')
+    const pdfRes = await runHostPrint({
+      BrowserWindow: StubWindow,
+      dialog: { showSaveDialog: async () => ({ canceled: false, filePath: outPdf }) },
+      parentWindow,
+      session: { partition: 'isolated' },
+      text: desktopText.en,
+      value: {
+        mode: 'pdf',
+        pageSize: 'A4',
+        filename: 'Artboards',
+        html: '<!doctype html><html><body><p>PDF Sheet</p></body></html>',
+      },
+      writeFile,
+    })
+    assert.deepEqual(pdfRes, { status: 'ok', displayName: 'sheet-output.pdf' })
+    assert.equal((await readFile(outPdf, 'utf8')).startsWith('%PDF-1.4'), true)
+    assert.equal(created.at(-1).destroyed, true)
+    assert.equal(progress.at(-1), -1)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+// Boot the real main.mjs module with OS/Electron boundaries stubbed (matching main.test.mjs)
+async function bootMainHost({ platform = 'darwin' } = {}) {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-main-2164-')))
+  const key = `__formaHost2164_${randomUUID()}`
+  const state = {
+    root,
+    platform,
+    handlers: new Map(),
+    listeners: new Map(),
+    open: [],
+    save: [],
+    messages: [{ response: 1 }],
+    sent: [],
+    windows: [],
+    represented: [],
+    progressBars: [],
+    printCalls: [],
+    printPdfCalls: [],
+    menu: [],
+  }
+  let ready
+  const loaded = new Promise(resolve => { ready = resolve })
+  const app = Object.assign(new EventEmitter(), {
+    setName() {},
+    setAppUserModelId() {},
+    setUserTasks() {},
+    enableSandbox() {},
+    isPackaged: false,
+    requestSingleInstanceLock: () => true,
+    whenReady: () => Promise.resolve(),
+    getPath: () => root,
+    getAppPath: () => root,
+    addRecentDocument() {},
+    quit() {},
+    exit() {},
+  })
+  class Window extends EventEmitter {
+    constructor(options) {
+      super()
+      this.options = options
+      this.bounds = { x: options.x ?? 0, y: options.y ?? 0, width: options.width ?? 1200, height: options.height ?? 800 }
+      this.destroyed = false
+      this.webContents = Object.assign(new EventEmitter(), {
+        mainFrame: { url: '' },
+        setWindowOpenHandler() {},
+        setZoomFactor() {},
+        setIgnoreMenuShortcuts() {},
+        send: (...args) => state.sent.push(args),
+        print: (opts, cb) => {
+          state.printCalls.push(opts)
+          if (typeof cb === 'function') cb(true, '')
+        },
+        printToPDF: async opts => {
+          state.printPdfCalls.push(opts)
+          return Buffer.from('%PDF-1.4\n%%EOF\n')
+        },
+      })
+      if (!state.primaryWindow) state.primaryWindow = this
+      state.windows.push(this)
+    }
+    isDestroyed() { return this.destroyed }
+    destroy() { this.destroyed = true }
+    setDocumentEdited() {}
+    setRepresentedFilename(filePath) { state.represented.push(filePath) }
+    setProgressBar(value) { state.progressBars.push(value) }
+    setBackgroundColor() {}
+    getNormalBounds() { return this.bounds }
+    getMinimumSize() { return [this.options.minWidth ?? 800, this.options.minHeight ?? 600] }
+    setMinimumSize() {}
+    setBounds(value) { this.bounds = value }
+    isMaximized() { return false }
+    maximize() {}
+    isFullScreen() { return false }
+    setFullScreen() {}
+    isMinimized() { return false }
+    restore() {}
+    focus() {}
+    async loadURL(url) {
+      this.webContents.mainFrame.url = url
+      if (this === state.primaryWindow) {
+        this.emit('ready-to-show')
+        ready()
+      }
+    }
+    show() {}
+    close() { this.destroyed = true; this.emit('closed') }
+  }
+  const isolated = Object.assign(new EventEmitter(), {
+    setPermissionRequestHandler() {},
+    setPermissionCheckHandler() {},
+    setDevicePermissionHandler() {},
+    webRequest: { onBeforeRequest() {} },
+    protocol: { handle() {} },
+  })
+  const dialog = {
+    showOpenDialog: async () => state.open.shift() || { canceled: true, filePaths: [] },
+    showSaveDialog: async () => state.save.shift() || { canceled: true },
+    showMessageBox: async (_w, prompt = _w) => state.messages.shift() || { response: prompt?.cancelId ?? 0 },
+  }
+  const screen = Object.assign(new EventEmitter(), {
+    getAllDisplays: () => [{ id: 1, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }],
+    getPrimaryDisplay: () => ({ id: 1, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }),
+  })
+  const nativeTheme = Object.assign(new EventEmitter(), {
+    shouldUseDarkColors: false,
+    shouldUseHighContrastColors: false,
+  })
+  state.electron = {
+    app, screen, nativeTheme, BrowserWindow: Window, dialog,
+    ipcMain: { handle: (name, fn) => state.handlers.set(name, fn), on: (name, fn) => state.listeners.set(name, fn) },
+    Menu: { buildFromTemplate: v => v, setApplicationMenu: v => { state.menu = v } },
+    protocol: { registerSchemesAsPrivileged() {} },
+    session: { fromPartition: () => isolated },
+    nativeImage: { createFromBuffer: () => ({ isEmpty: () => false, getSize: () => ({ width: 1, height: 1 }) }) },
+    ClipboardItem: class {},
+    powerMonitor: new EventEmitter(),
+    safeStorage: { isEncryptionAvailable: () => false, getSelectedStorageBackend: () => 'unknown', encryptString() { throw new Error('na') }, decryptString() { throw new Error('na') } },
+    shell: { showItemInFolder() {} },
+    clipboard: { read: async () => [], write: async () => {} },
+  }
+  state.Sidecar = class {
+    async stop() { return true }
+    async request(method, params = {}) {
+      if (method === 'health') return { protocolVersion: 1, maxDocumentBytes: DOCUMENT_BYTE_LIMIT, documentTransferVersion: 1, documentCapacity: { memoryBytes: DOCUMENT_MEMORY_BYTES } }
+      if (method === 'workspace.list') return { documents: [] }
+      if (method === 'catalog.list') return { projects: [], directories: [], files: [] }
+      if (method === 'open') return { path: params.path, hash: 'h1', document: { id: 'd1', name: 'Opened', schemaVersion: 2, pages: [{ id: 'p1', name: 'P1', children: [], background: '#fff' }], nodes: {} } }
+      if (method === 'stat') return { path: params.path, hash: null }
+      if (method === 'save') return { path: params.path, hash: 'h2' }
+      return {}
+    }
+  }
+  state.spawn = () => {
+    const child = Object.assign(new EventEmitter(), { unref() {} })
+    setImmediate(() => child.emit('spawn'))
+    return child
+  }
+  globalThis[key] = state
+  const src = new URL('../src/main.mjs', import.meta.url)
+  let source = await readFile(src, 'utf8')
+  source = source.replace(
+    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell \} from 'electron'/,
+    `const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } = globalThis[${JSON.stringify(key)}].electron`,
+  )
+  source = source.replace("import { spawn } from 'node:child_process'", `const { spawn } = globalThis[${JSON.stringify(key)}]`)
+  source = source.replace("import { Sidecar } from './sidecar.mjs'", `const { Sidecar } = globalThis[${JSON.stringify(key)}]`)
+  source = source.replaceAll('process.platform', `globalThis[${JSON.stringify(key)}].platform`)
+  source = source.replace('const here = path.dirname(fileURLToPath(import.meta.url))', `const here = ${JSON.stringify(path.dirname(fileURLToPath(src)))}`)
+  source = source.replace(/from (['"])(\.\/[^'"]+)\1/g, (_m, _q, rel) => `from ${JSON.stringify(new URL(`../src/${rel.slice(2)}`, import.meta.url).href)}`)
+  source = source.replaceAll('fileURLToPath(import.meta.url)', JSON.stringify(fileURLToPath(src)))
+  source = 'const setTimeout = () => 0; const clearTimeout = () => {};\n' + source
+  await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+  await loaded
+  const senderEvent = () => ({ sender: state.primaryWindow.webContents, senderFrame: state.primaryWindow.webContents.mainFrame })
+  state.invoke = (name, value) => state.handlers.get(`design-desktop:${name}`)(senderEvent(), value)
+  await state.invoke('renderer-ready')
+  state.dispose = async () => {
+    delete globalThis[key]
+    await rm(root, { recursive: true, force: true })
+  }
+  return state
+}
+
+test('main.mjs integrates macOS tabbingIdentifier, setRepresentedFilename, setProgressBar, print IPC, and File/View/Layer menus', async () => {
+  const state = await bootMainHost({ platform: 'darwin' })
+  try {
+    // 1. BrowserWindow configured with macOS native tabbingIdentifier
+    assert.equal(state.primaryWindow.options.tabbingIdentifier, MAC_TABBING_IDENTIFIER)
+
+    // 2. Open + accept sets representedFilename; save updates it; clear-represented-file resets to ''
+    const fileA = path.join(state.root, 'project-a.fd')
+    const fileB = path.join(state.root, 'project-b.fd')
+    state.open.push({ canceled: false, filePaths: [fileA] })
+    const opened = await state.invoke('open')
+    assert.equal(opened.status, 'ok')
+    assert.equal((await state.invoke('document-accept', { handle: opened.handle })).status, 'ok')
+    assert.equal(state.represented.at(-1), fileA)
+
+    state.save.push({ canceled: false, filePath: fileB })
+    const saved = await state.invoke('save', { handle: opened.handle, documentJson: '{"id":"d1"}', saveAs: true })
+    assert.equal(saved.status, 'ok')
+    assert.equal(state.represented.at(-1), fileB)
+
+    assert.deepEqual(await state.invoke('clear-represented-file'), { status: 'ok' })
+    assert.equal(state.represented.at(-1), '')
+
+    // 3. set-progress-bar enforces host bounds and fails closed
+    assert.deepEqual(await state.invoke('set-progress-bar', 0.6), { status: 'ok', progress: 0.6 })
+    assert.deepEqual(await state.invoke('set-progress-bar', -1), { status: 'ok', progress: -1 })
+    assert.deepEqual(state.progressBars.slice(-2), [0.6, -1])
+    assert.equal((await state.invoke('set-progress-bar', 2.5)).status, 'error')
+    assert.equal((await state.invoke('set-progress-bar', 'bad')).status, 'error')
+
+    // 4. print-document IPC invokes print & resets progress bar
+    state.progressBars.length = 0
+    const printReply = await state.invoke('print-document', {
+      mode: 'print',
+      pageSize: 'A4',
+      landscape: false,
+      html: '<!doctype html><html><body><p>Hello print</p></body></html>',
+    })
+    assert.deepEqual(printReply, { status: 'ok' })
+    assert.equal(state.printCalls.length, 1)
+    assert.equal(state.progressBars.at(-1), -1)
+
+    // 5. Menus in both zh-CN and en, and both Figma and Sketch modes
+    for (const locale of ['zh-CN', 'en']) {
+      await state.invoke('set-interface-locale', locale)
+      const zh = locale === 'zh-CN'
+      for (const mode of ['figma', 'sketch']) {
+        await state.invoke('set-interface-mode', mode)
+        const fileMenu = state.menu.find(m => m.label === (zh ? '文件' : 'File')).submenu
+        const pageSetup = fileMenu.find(m => m.label === (zh ? '打印设置…' : 'Page Setup…'))
+        const printItem = fileMenu.find(m => m.label === (zh ? '打印…' : 'Print…'))
+        assert.ok(pageSetup, `${locale}/${mode} missing Page Setup`)
+        assert.ok(printItem, `${locale}/${mode} missing Print`)
+        state.sent.length = 0
+        pageSetup.click()
+        printItem.click()
+        assert.deepEqual(state.sent, [['design-desktop:command', 'page-setup'], ['design-desktop:command', 'print-document']])
+
+        // Lock Guides checkbox & Reset Ruler Origin in View menu
+        const viewMenu = state.menu.find(m => m.label === (zh ? '视图' : 'View')).submenu
+        const container = mode === 'sketch'
+          ? viewMenu.find(m => m.label === (zh ? '画布显示' : 'Canvas Display')).submenu
+          : viewMenu
+        const lockGuides = container.find(m => m.label === (zh ? '锁定参考线' : 'Lock Guides'))
+        const resetOrigin = container.find(m => m.label === (zh ? '重设标尺原点' : 'Reset Ruler Origin'))
+        assert.ok(lockGuides && resetOrigin, `${locale}/${mode} missing Lock Guides or Reset Ruler Origin`)
+        assert.equal(lockGuides.checked, false)
+        await state.invoke('set-guides-locked', true)
+        const updatedView = state.menu.find(m => m.label === (zh ? '视图' : 'View')).submenu
+        const updatedContainer = mode === 'sketch'
+          ? updatedView.find(m => m.label === (zh ? '画布显示' : 'Canvas Display')).submenu
+          : updatedView
+        assert.equal(updatedContainer.find(m => m.label === (zh ? '锁定参考线' : 'Lock Guides')).checked, true)
+        await state.invoke('set-guides-locked', false)
+
+        // Resize to Original Size & Edit Bitmap in Object (Figma) / Layer (Sketch) menu
+        const targetTop = state.menu.find(m => m.label === (mode === 'sketch' ? (zh ? '图层' : 'Layer') : (zh ? '对象' : 'Object'))).submenu
+        const resizeOrig = targetTop.find(m => m.label === (zh ? '原始尺寸' : 'Resize to Original Size'))
+        const editBitmap = targetTop.find(m => m.label === (zh ? '编辑位图' : 'Edit Bitmap'))
+        assert.ok(resizeOrig && editBitmap, `${locale}/${mode} missing bitmap menu items`)
+      }
+    }
+  } finally {
+    await state.dispose()
+  }
+})

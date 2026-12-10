@@ -60,6 +60,7 @@ import {
   subscribeImageCrop,
   updateImageAdjustField,
 } from './image-editing'
+import { requestBitmapEdit, resizeSelectionToOriginalSize } from './bitmap-pixel-edit'
 import { ComponentPanel } from './ComponentPanel'
 import { dormantVariantSet } from './sketch-variants'
 import { CornerRadiusFields } from './corner-radius-fields'
@@ -183,6 +184,7 @@ function PaintEditor({
   target,
   channel = 'fill',
   nodeId,
+  editor: editorProp,
 }: {
   target?: PaintColorTarget
   value: Paint
@@ -190,11 +192,12 @@ function PaintEditor({
   maxImagePixels: number
   channel?: 'fill' | 'stroke'
   nodeId?: string
+  editor?: Editor
 }) {
   const { locale, tr } = usePropertyText()
   const file = useRef<HTMLInputElement>(null), videoFile = useRef<HTMLInputElement>(null)
   const videoRead = useRef<AbortController | null>(null)
-  const editor = useContext(PendingEditContext), mounted = useRef(true), latestPaint = useRef(p), imageRequest = useRef(0)
+  const pendingEditor = useContext(PendingEditContext), editor = editorProp ?? pendingEditor, mounted = useRef(true), latestPaint = useRef(p), imageRequest = useRef(0)
   const [stopAt, setStopAt] = useState(0)
   const [videoError, setVideoError] = useState('')
   const [videoLoading, setVideoLoading] = useState(false)
@@ -526,6 +529,36 @@ function PaintEditor({
           />
           <button className="wide-button" title={GIF_FIRST_FRAME_RULE} onClick={() => file.current?.click()}>
             <ImagePlus size={14} />{tr("选择图片")}</button>
+          {p.image && editor && (
+            <div className="image-bitmap-actions" data-testid="bitmap-inspector-actions" style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+              <button
+                type="button"
+                className="wide-button"
+                data-testid="resize-to-original-size"
+                onClick={() => {
+                  const id = editor.state.selection.length === 1 ? editor.state.selection[0] : undefined
+                  void resizeSelectionToOriginalSize(editor, id ? { ids: [id] } : {}).catch(error =>
+                    editor.notify(error instanceof Error ? error.message : String(error)),
+                  )
+                }}
+              >
+                {tr('原始尺寸')}
+              </button>
+              <button
+                type="button"
+                className="wide-button"
+                data-testid="edit-bitmap-button"
+                onClick={() => {
+                  const id = editor.state.selection.length === 1 ? editor.state.selection[0] : undefined
+                  if (id && !requestBitmapEdit(editor, id, p.id)) {
+                    editor.notify(tr('请选择可编辑的位图图层'))
+                  }
+                }}
+              >
+                {tr('编辑位图')}
+              </button>
+            </div>
+          )}
           <ImageModeControls p={p} onChange={onChange} editor={editor} />
           <select
             aria-label={tr("图片适应方式")}
@@ -1523,6 +1556,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             <StylePropertyRow key={p.id} sketch={sketchStyles} figmaFlat={uiMode === 'figma'} label={`${tr('填充')}${i + 1}`}
               check={sketchStyles && visibilityCheckbox('fills', i)} actions={listControls('fills', i, true)}>
               <PaintEditor
+                editor={editor}
                 nodeId={n.id}
                 maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
                 value={p}
@@ -1670,6 +1704,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 <div key={st.id} className="property-card figma-stroke-block">
                   <div className="figma-paint-item">
                     <PaintEditor
+                      editor={editor}
                       channel="stroke"
                       maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
                       value={st.paint}
@@ -1697,6 +1732,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               <StylePropertyRow key={st.id} sketch={sketchStyles} label={`${tr('描边')}${i + 1}`}
                 check={sketchStyles && visibilityCheckbox('strokes', i)} actions={listControls('strokes', i, true)}>
                 <PaintEditor
+                  editor={editor}
                   channel="stroke"
                   maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
                   value={st.paint}

@@ -1442,6 +1442,9 @@ export class DesktopSession {
     this.warning = undefined
     this.error = undefined
     this.conflict = false
+    if (!handle) {
+      void this.bridge.clearRepresentedFile?.().catch(() => {})
+    }
     this.publish()
     return true
   }

@@ -26,6 +26,7 @@ import { navigateSelection } from './selection-hierarchy'
 import { commandRecentRank, recordCommandSearchUse } from './command-recent'
 import { canCloseSelectionPath, canJoinSelectionPaths, canReverseSelectionOrder } from './sketch-path-commands'
 import { canFlattenSelectionToBitmap, canSketchConvertToOutlines } from './sketch-flatten-bitmap'
+import { canEditBitmapSelection, canResizeBitmapToOriginalSize } from './bitmap-pixel-edit'
 import { canRotateCopies } from './sketch-rotate-copies'
 import { canConvertToHotspot, canRemovePrototypeLinks, canSetPrototypeStart } from './sketch-prototype-actions'
 import { editableFrameCrop } from './selection-properties'
@@ -152,6 +153,8 @@ const catalog: readonly Spec[] = [
   { command: 'ungroup', zh: '解除编组', en: 'Ungroup', group: 'structure' },
   { command: 'flatten', zh: '展平', en: 'Flatten', group: 'structure' },
   { command: 'flatten-to-bitmap', layout: 'sketch', zh: '拼合选中图像', en: 'Flatten Selection to Bitmap', group: 'geometry', aliases: ['rasterize', 'bitmap', '栅格化', '位图'] },
+  { command: 'resize-to-original-size', zh: '原始尺寸', en: 'Resize to Original Size', group: 'transform', aliases: ['original size', 'bitmap size', '恢复原始尺寸', '还原原始尺寸'] },
+  { command: 'edit-bitmap', zh: '编辑位图', en: 'Edit Bitmap', group: 'geometry', aliases: ['pixel edit', 'magic wand', 'marquee', '魔棒', '像素选区', '编辑图像'] },
   { command: 'auto-layout', zh: '添加自动布局', en: 'Add auto layout', group: 'layout' },
   { command: 'remove-auto-layout', zh: '移除自动布局', en: 'Remove auto layout', group: 'layout' },
   { command: 'create-component', zh: '创建组件', en: 'Create component', group: 'component' },
@@ -199,6 +202,10 @@ const catalog: readonly Spec[] = [
   { command: 'new-page', zh: '新建页面', en: 'New page', group: 'view' },
   { command: 'place-image', zh: '置入图片', en: 'Place image', group: 'edit', aliases: ['image', 'place image', '置入图片', '批量置入图片'] },
   { command: 'toggle-rulers', zh: '显示/隐藏标尺', en: 'Toggle Rulers', group: 'view', aliases: ['rulers', '标尺', '参考线'] },
+  { command: 'toggle-lock-guides', zh: '锁定/解锁参考线', en: 'Lock / Unlock Guides', group: 'view', aliases: ['lock guides', 'unlock guides', '锁定参考线', '参考线锁定'] },
+  { command: 'reset-ruler-origin', zh: '重设标尺原点', en: 'Reset Ruler Origin', group: 'view', aliases: ['reset ruler origins', '重置标尺原点', '标尺原点'] },
+  { command: 'page-setup', zh: '打印设置…', en: 'Page Setup…', group: 'view', aliases: ['page setup', 'paper size', '页面设置', '打印设置'] },
+  { command: 'print-document', zh: '打印…', en: 'Print…', group: 'view', aliases: ['print', 'print to pdf', '打印', '打印文档'] },
   { command: 'toggle-layout-grids', zh: '显示/隐藏布局网格', en: 'Toggle Layout Grids', group: 'view', aliases: ['layout grid', '布局网格', '布局辅助线', '网格'] },
   { command: 'toggle-outlines', zh: '显示轮廓', en: 'Show Outlines', group: 'view', aliases: ['outlines', 'wireframe', '轮廓', '线框'] },
   { command: 'toggle-pixel-grid', zh: '切换像素网格', en: 'Toggle Pixel Grid', group: 'view', aliases: ['pixel grid', '像素网格'] },
@@ -341,6 +348,10 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     phrase(locale, '请选择可旋转的未锁定图层', 'Select mutable layers to rotate')
   if (command === 'flatten-to-bitmap') return canFlattenSelectionToBitmap(editor) ? undefined :
     phrase(locale, '请选择当前页面同一容器内的可见未锁定图层', 'Select unlocked visible layers in the same container')
+  if (command === 'resize-to-original-size') return canResizeBitmapToOriginalSize(editor) ? undefined :
+    phrase(locale, '请选择包含图片的未锁定图层', 'Select an unlocked layer with an image fill')
+  if (command === 'edit-bitmap') return canEditBitmapSelection(editor) ? undefined :
+    phrase(locale, '请选择单个可编辑的位图图层', 'Select one editable bitmap layer')
   if (command === 'set-prototype-start') return canSetPrototypeStart(editor) ? undefined :
     phrase(locale, '请选择一个未锁定的画框', 'Select one unlocked frame')
   if (command === 'convert-to-hotspot') return canConvertToHotspot(editor) ? undefined :
@@ -361,7 +372,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (command.startsWith('set-tool-')) return unavailableReason(command, locale) ?? undefined
   if (command === 'undo') return editor.canUndo ? undefined : phrase(locale, '没有可撤销的操作', 'Nothing to undo')
   if (command === 'redo') return editor.canRedo ? undefined : phrase(locale, '没有可重做的操作', 'Nothing to redo')
-  if (command === 'zoom-in' || command === 'zoom-out' || command === 'zoom-100' || command === 'paste' || command === 'paste-in-place' || command === 'new-page' || command === 'eraser-or-prototype' || command === 'toggle-pixel-grid' || command === 'toggle-pixel-preview' || command === 'toggle-rulers' || command === 'toggle-layout-grids' || command === 'toggle-outlines' || command === 'toggle-pixel-snapping' || command === 'toggle-left-sidebar' || command === 'toggle-right-inspector') return undefined
+  if (command === 'zoom-in' || command === 'zoom-out' || command === 'zoom-100' || command === 'paste' || command === 'paste-in-place' || command === 'new-page' || command === 'eraser-or-prototype' || command === 'toggle-pixel-grid' || command === 'toggle-pixel-preview' || command === 'toggle-rulers' || command === 'toggle-lock-guides' || command === 'reset-ruler-origin' || command === 'page-setup' || command === 'print-document' || command === 'toggle-layout-grids' || command === 'toggle-outlines' || command === 'toggle-pixel-snapping' || command === 'toggle-left-sidebar' || command === 'toggle-right-inspector') return undefined
   if (command === 'select-all' || command === 'zoom-fit') return page?.children.length ? undefined : phrase(locale, '当前页面没有图层', 'This page has no layers')
   if (command === 'select-all-force') return page?.children.length ? undefined : phrase(locale, '当前页面没有图层', 'This page has no layers')
   if (command === 'select-all-top-level') return selectTopLevelCanvasIds(doc, editor.state.page).length ? undefined

@@ -20,6 +20,7 @@ import { pageMoveRoots } from './layer-drop'
 import { componentSourceId, containingSymbolId } from './component-navigation'
 import { canCloseSelectionPath, canJoinSelectionPaths, canOpenSelectionPath, canReverseSelectionOrder } from './sketch-path-commands'
 import { canFlattenSelectionToBitmap, canSketchConvertToOutlines } from './sketch-flatten-bitmap'
+import { canEditBitmapSelection, canResizeBitmapToOriginalSize } from './bitmap-pixel-edit'
 import { canRotateCopies } from './sketch-rotate-copies'
 import { canFitFrameContents, editableFrameCrop } from './selection-properties'
 import { sketchComponentAction, sketchComponentActionLabel } from './sketch-variants'
@@ -86,6 +87,12 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     { command: 'rotate-90-right', label: '向右旋转 90°', group: 'transform', disabled: !mutable },
   )
   if (nodes.length && nodes.every((n) => !container(n) && n.kind !== 'text' && n.kind !== 'vector')) items.push({ command: 'convert-vector', label: '转换为矢量', group: 'geometry', disabled: !mutable })
+  if (canResizeBitmapToOriginalSize(editor)) {
+    items.push({ command: 'resize-to-original-size', label: '原始尺寸', group: 'transform', disabled: !mutable })
+  }
+  if (canEditBitmapSelection(editor)) {
+    items.push({ command: 'edit-bitmap', label: '编辑位图', group: 'geometry', disabled: !mutable })
+  }
   if (context.uiMode === 'sketch') {
     if (nodes.length) items.push({ command: 'outline-stroke', label: '轮廓化', group: 'geometry', disabled: !canSketchConvertToOutlines(editor) })
   } else if (nodes.length &&
@@ -170,6 +177,8 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     'ignore-underlying-mask': 'Ignore Underlying Mask',
     'open-path': 'Open Path',
     'tidy-selection': 'Tidy up',
+    'resize-to-original-size': 'Resize to Original Size',
+    'edit-bitmap': 'Edit Bitmap',
   }
   return items.map(item => {
     if (context.uiMode === 'sketch' && item.command === 'create-component') {
@@ -223,6 +232,7 @@ const contextOrder: EditorCommand[] = [
   'auto-layout', 'remove-auto-layout', 'suggest-auto-layout',
   'create-component', 'detach-instance', 'go-to-main-component', 'reset-instance', 'push-instance-changes', 'combine-variants',
   'flatten', 'outline-stroke', 'mask-selection',
+  'resize-to-original-size', 'edit-bitmap',
   'hide-selection', 'show-selection', 'lock-selection', 'unlock-selection',
   'flip-horizontal', 'flip-vertical',
 ]
@@ -242,7 +252,7 @@ const sketchContextOrder: EditorCommand[] = [
   ...alignmentCommandIds,
   'make-grid', 'close-path', 'join-paths', 'reverse-order', 'rotate-copies',
   'flip-horizontal', 'flip-vertical', 'rotate-180', 'rotate-90-left', 'rotate-90-right',
-  'fit-frame-content', 'fit-pixel-bounds', 'round-to-pixel', 'mask-selection', 'ignore-underlying-mask', 'flatten', 'flatten-to-bitmap', 'convert-vector', 'outline-stroke',
+  'fit-frame-content', 'fit-pixel-bounds', 'round-to-pixel', 'resize-to-original-size', 'edit-bitmap', 'mask-selection', 'ignore-underlying-mask', 'flatten', 'flatten-to-bitmap', 'convert-vector', 'outline-stroke',
   'export-selected',
 ]
 const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = {

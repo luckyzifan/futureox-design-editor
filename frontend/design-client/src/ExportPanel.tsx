@@ -14,6 +14,10 @@ import { fitBounds } from './canvas-camera'
 import { commitExportEdits } from './export-ownership'
 import { figPresetOmissionMessage } from './file-menu-messages'
 import { desktopBridge } from './desktop'
+import { reportDesktopProgress } from './desktop-progress'
+import { ExportPresetsManager } from './ExportPresetsManager'
+import { applyExportPresetToNode, useExportPresets, type ExportPreset } from './export-presets'
+import { commitPendingEdits } from './pending-edits'
 import { KernelClient } from './kernel/client'
 import {
   encodeDesktopFrames,
@@ -73,6 +77,22 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const [assets, setAssets] = useState<Asset[]>([])
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState('')
+  const [showPresetManager, setShowPresetManager] = useState(false)
+  const exportPresets = useExportPresets()
+  const applyPresetInDialog = (preset: ExportPreset) => {
+    if (s.selection.length && commitPendingEdits(editor)) {
+      editor.updateProperties(s.selection, (target, doc) => {
+        applyExportPresetToNode(doc, target, preset)
+      }, '应用导出预设')
+    }
+    const nextScales = [...new Set(preset.items.map(item => item.scale).filter(v => Number.isFinite(v) && v >= 0.001 && v <= 128))]
+    if (nextScales.length) setScales(nextScales)
+    const firstFmt = preset.items[0]?.format
+    if (firstFmt && ['png', 'jpeg', 'webp', 'tiff', 'heic', 'pdf', 'pdf-vector', 'svg'].includes(firstFmt)) {
+      setFormat(firstFmt)
+    }
+    setStatus(tx(`已应用导出预设「${preset.name}」`, `Applied export preset "${preset.name}".`))
+  }
   const request = useRef<AbortController | null>(null)
   const urls = useRef<string[]>([])
   const dialog = useRef<HTMLElement>(null)
@@ -157,6 +177,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     const controller = new AbortController()
     request.current = controller
     setBusy(true)
+    reportDesktopProgress(0.15)
     setStatus(tx(`正在生成 ${format.toUpperCase()}…`, `Generating ${format.toUpperCase()}…`))
     release()
     setAssets([])
@@ -337,6 +358,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         setStatus(error instanceof Error ? error.message : String(error))
       }
     } finally {
+      reportDesktopProgress(-1)
       if (request.current === controller) {
         request.current = null
         setBusy(false)
@@ -528,6 +550,43 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           </fieldset>
 
           {kind === 'assets' && <Suspense fallback={<p role="status">{tx('正在读取导出预设…', 'Loading export presets…')}</p>}><AllAssetsExport editor={editor} selectionOnly={selectionPresets} /></Suspense>}
+
+          <div className="dialog-card" data-testid="export-panel-presets-card">
+            <div className="dialog-row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <label className="dialog-field" style={{ flex: 1 }}>
+                <span>{tx('快速应用导出预设', 'Apply export preset')}</span>
+                <select
+                  aria-label={tx('快速应用导出预设', 'Apply export preset')}
+                  value=""
+                  disabled={busy}
+                  onChange={event => {
+                    const chosen = exportPresets.find(item => item.id === event.currentTarget.value)
+                    if (chosen) applyPresetInDialog(chosen)
+                  }}
+                >
+                  <option value="">{tx('选择预设…', 'Choose preset…')}</option>
+                  {exportPresets.map(preset => (
+                    <option key={preset.id} value={preset.id}>{preset.name}</option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                className="dialog-btn"
+                data-testid="export-panel-manage-presets"
+                aria-expanded={showPresetManager}
+                disabled={busy}
+                onClick={() => setShowPresetManager(value => !value)}
+              >
+                {showPresetManager ? tx('收起预设管理', 'Hide presets') : tx('管理预设…', 'Manage presets…')}
+              </button>
+            </div>
+            {showPresetManager && (
+              <div style={{ marginTop: 10 }}>
+                <ExportPresetsManager compact onApply={applyPresetInDialog} />
+              </div>
+            )}
+          </div>
 
           {kind !== 'assets' && (
             <div className="dialog-card">

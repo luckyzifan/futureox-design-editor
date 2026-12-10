@@ -128,7 +128,7 @@ function resolveWholeLayerSourceFonts(doc: DesignDocument, node: DesignNode) {
 export type FontEditResult = { status: 'committed' | 'unchanged' | 'blocked' | 'rejected'; changedNodes: number; changedReferences: number; visitedNodes: number; visitedRuns: number; skippedLocked: number; skippedLinked: number; inherited: number; message: string }
 const emptyResult = (message: string): FontEditResult => ({ status: 'blocked', changedNodes: 0, changedReferences: 0, visitedNodes: 0, visitedRuns: 0, skippedLocked: 0, skippedLinked: 0, inherited: 0, message })
 
-function isFontReferencedInDocument(doc: DesignDocument, fontId: string): boolean {
+export function isFontReferencedInDocument(doc: DesignDocument, fontId: string): boolean {
   for (const node of Object.values(doc.nodes)) {
     if (node.textStyle?.fontId === fontId) return true
     if (node.textStyle?.fallbacks?.includes(fontId)) return true
@@ -289,4 +289,349 @@ export function matchSourceFontsInDocument(doc: DesignDocument, matches: Map<str
     }
   }
   return { ...targets, changed, deferredInherited }
+}
+
+export type DocumentFontAuditEntry = {
+  key: string
+  fontId: string | null
+  family: string
+  postscript?: string
+  status: 'embedded' | 'builtin' | 'missing'
+  embedded: boolean
+  unused: boolean
+  layerCount: number
+  styleCount: number
+  weights: number[]
+  byteSize: number
+}
+
+export type DocumentFontAudit = {
+  entries: DocumentFontAuditEntry[]
+  totalEmbeddedCount: number
+  totalEmbeddedBytes: number
+  unusedEmbeddedIds: string[]
+  unusedEmbeddedBytes: number
+  missingCount: number
+}
+
+export function base64DecodedByteLength(base64: string): number {
+  if (!base64) return 0
+  const len = base64.length
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0
+  return Math.max(0, Math.floor((len * 3) / 4) - padding)
+}
+
+export function formatFontByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${Math.round(bytes)} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+/** Complete read-only audit of all fonts used or embedded in a document:
+ * embedded binaries (with decoded byte size & reference count), built-in font usage,
+ * and missing/unmatched source fonts. */
+export function auditDocumentFonts(doc: DesignDocument): DocumentFontAudit {
+  const layerUsage = new Map<string, Set<string>>()
+  const weightUsage = new Map<string, Set<number>>()
+  const styleUsage = new Map<string, number>()
+
+  const noteLayer = (fontId: string, nodeId: string, weight?: number) => {
+    let nodes = layerUsage.get(fontId)
+    if (!nodes) {
+      nodes = new Set()
+      layerUsage.set(fontId, nodes)
+    }
+    nodes.add(nodeId)
+    if (typeof weight === 'number' && Number.isFinite(weight)) {
+      let weights = weightUsage.get(fontId)
+      if (!weights) {
+        weights = new Set()
+        weightUsage.set(fontId, weights)
+      }
+      weights.add(Math.round(weight))
+    }
+  }
+
+  for (const layer of Object.values(doc.nodes)) {
+    if (layer.kind === 'text') {
+      const baseId = layer.textStyle?.fontId ?? 'default'
+      const baseWeight = layer.textStyle?.weight ?? 400
+      noteLayer(baseId, layer.id, baseWeight)
+      for (const fb of layer.textStyle?.fallbacks ?? []) noteLayer(fb, layer.id, baseWeight)
+      for (const run of layer.textRuns ?? []) {
+        const runFont = run.fontId ?? baseId
+        noteLayer(runFont, layer.id, run.weight ?? baseWeight)
+      }
+    }
+    if (layer.instance?.overrides) {
+      for (const override of Object.values(layer.instance.overrides)) {
+        const ts = override.textStyle as { fontId?: string; fallbacks?: string[]; weight?: number } | undefined
+        if (ts?.fontId) noteLayer(ts.fontId, layer.id, ts.weight)
+        if (Array.isArray(ts?.fallbacks)) {
+          for (const fb of ts.fallbacks) noteLayer(fb, layer.id, ts.weight)
+        }
+        const runs = Array.isArray(override.textRuns)
+          ? (override.textRuns as Array<{ fontId?: string; weight?: number }>)
+          : undefined
+        if (runs) {
+          for (const run of runs) {
+            if (run?.fontId) noteLayer(run.fontId, layer.id, run.weight)
+          }
+        }
+      }
+    }
+  }
+
+  for (const style of Object.values(doc.designSystem?.styles ?? {})) {
+    if (style.kind !== 'text' || !style.value || typeof style.value !== 'object') continue
+    const ts = style.value as { fontId?: string; fallbacks?: string[]; weight?: number }
+    if (ts.fontId) {
+      styleUsage.set(ts.fontId, (styleUsage.get(ts.fontId) ?? 0) + 1)
+      if (typeof ts.weight === 'number') {
+        const set = weightUsage.get(ts.fontId) ?? new Set<number>()
+        set.add(Math.round(ts.weight))
+        weightUsage.set(ts.fontId, set)
+      }
+    }
+    if (Array.isArray(ts.fallbacks)) {
+      for (const fb of ts.fallbacks) styleUsage.set(fb, (styleUsage.get(fb) ?? 0) + 1)
+    }
+  }
+
+  const entries: DocumentFontAuditEntry[] = []
+  let totalEmbeddedCount = 0
+  let totalEmbeddedBytes = 0
+  const unusedEmbeddedIds: string[] = []
+  let unusedEmbeddedBytes = 0
+
+  for (const [id, font] of Object.entries(doc.fonts ?? {})) {
+    const byteSize = base64DecodedByteLength(font.data)
+    const layerCount = layerUsage.get(id)?.size ?? 0
+    const styleCount = styleUsage.get(id) ?? 0
+    const referenced = layerCount > 0 || styleCount > 0 || isFontReferencedInDocument(doc, id)
+    totalEmbeddedCount += 1
+    totalEmbeddedBytes += byteSize
+    if (!referenced) {
+      unusedEmbeddedIds.push(id)
+      unusedEmbeddedBytes += byteSize
+    }
+    entries.push({
+      key: `embedded:${id}`,
+      fontId: id,
+      family: font.family,
+      postscript: font.postscript,
+      status: 'embedded',
+      embedded: true,
+      unused: !referenced,
+      layerCount,
+      styleCount,
+      weights: [...(weightUsage.get(id) ?? [])].sort((a, b) => a - b),
+      byteSize,
+    })
+  }
+
+  const defaultLayers = layerUsage.get('default')?.size ?? 0
+  const defaultStyles = styleUsage.get('default') ?? 0
+  if (defaultLayers > 0 || defaultStyles > 0) {
+    entries.push({
+      key: 'builtin:default',
+      fontId: 'default',
+      family: 'Noto Sans SC',
+      status: 'builtin',
+      embedded: false,
+      unused: false,
+      layerCount: defaultLayers,
+      styleCount: defaultStyles,
+      weights: [...(weightUsage.get('default') ?? [])].sort((a, b) => a - b),
+      byteSize: 0,
+    })
+  }
+
+  const missingNames = unmatchedEditableSourceFonts(doc)
+  const missingLayerCounts = new Map<string, Set<string>>()
+  const missingWeights = new Map<string, Set<number>>()
+  for (const layer of Object.values(doc.nodes)) {
+    if (layer.kind !== 'text') continue
+    const src = sourceFonts(doc, layer)
+    const baseId = layer.textStyle?.fontId ?? 'default'
+    const baseWeight = layer.textStyle?.weight ?? 400
+    if (typeof src.style === 'string' && baseId === 'default' && !sourceNameResolved(src, src.style)) {
+      const set = missingLayerCounts.get(src.style) ?? new Set<string>()
+      set.add(layer.id)
+      missingLayerCounts.set(src.style, set)
+      const wSet = missingWeights.get(src.style) ?? new Set<number>()
+      wSet.add(Math.round(baseWeight))
+      missingWeights.set(src.style, wSet)
+    }
+    for (const [index, name] of Object.entries(src.runs ?? {})) {
+      const run = layer.textRuns?.[Number(index)]
+      if (run && typeof name === 'string' && (run.fontId ?? baseId) === 'default' && !sourceNameResolved(src, name)) {
+        const set = missingLayerCounts.get(name) ?? new Set<string>()
+        set.add(layer.id)
+        missingLayerCounts.set(name, set)
+        const wSet = missingWeights.get(name) ?? new Set<number>()
+        wSet.add(Math.round(run.weight ?? baseWeight))
+        missingWeights.set(name, wSet)
+      }
+    }
+  }
+  for (const name of missingNames) {
+    entries.push({
+      key: `missing:${name}`,
+      fontId: null,
+      family: name,
+      status: 'missing',
+      embedded: false,
+      unused: false,
+      layerCount: missingLayerCounts.get(name)?.size ?? 0,
+      styleCount: 0,
+      weights: [...(missingWeights.get(name) ?? [])].sort((a, b) => a - b),
+      byteSize: 0,
+    })
+  }
+
+  return {
+    entries,
+    totalEmbeddedCount,
+    totalEmbeddedBytes,
+    unusedEmbeddedIds,
+    unusedEmbeddedBytes,
+    missingCount: missingNames.length,
+  }
+}
+
+export type EmbeddedFontPruneResult = {
+  status: 'committed' | 'unchanged' | 'blocked' | 'rejected'
+  removedCount: number
+  freedBytes: number
+  reassignedLayers: number
+  message: string
+}
+
+/** Atomically prune all unreferenced embedded font binaries from doc.fonts in one undo step. */
+export function pruneUnusedEmbeddedFonts(editor: Editor): EmbeddedFontPruneResult {
+  if (!commitPendingEdits(editor)) {
+    return { status: 'blocked', removedCount: 0, freedBytes: 0, reassignedLayers: 0, message: editor.state.message }
+  }
+  const audit = auditDocumentFonts(editor.state.doc)
+  if (!audit.unusedEmbeddedIds.length) {
+    return { status: 'unchanged', removedCount: 0, freedBytes: 0, reassignedLayers: 0, message: '没有未使用的嵌入字体' }
+  }
+  const targets = new Set(audit.unusedEmbeddedIds)
+  const freedBytes = audit.unusedEmbeddedBytes
+  const result = editor.change('清理未使用的嵌入字体', doc => {
+    if (!doc.fonts) return
+    const next = { ...doc.fonts }
+    for (const id of targets) delete next[id]
+    doc.fonts = Object.keys(next).length ? next : undefined
+  })
+  return {
+    status: result.status === 'committed' ? 'committed' : result.status === 'rejected' ? 'rejected' : 'unchanged',
+    removedCount: result.status === 'committed' ? targets.size : 0,
+    freedBytes: result.status === 'committed' ? freedBytes : 0,
+    reassignedLayers: 0,
+    message:
+      result.status === 'rejected'
+        ? result.message
+        : `已清理 ${targets.size} 个未使用的嵌入字体（释放 ${formatFontByteSize(freedBytes)}）`,
+  }
+}
+
+/** Atomically remove one embedded font binary from doc.fonts (unembed), reassigning any
+ * active document references to replacementFontId (default 'default') so document validation stays exact. */
+export function removeEmbeddedFont(
+  editor: Editor,
+  fontId: string,
+  replacementFontId = 'default',
+): EmbeddedFontPruneResult {
+  if (!commitPendingEdits(editor)) {
+    return { status: 'blocked', removedCount: 0, freedBytes: 0, reassignedLayers: 0, message: editor.state.message }
+  }
+  const existing = editor.state.doc.fonts?.[fontId]
+  if (!existing) {
+    return { status: 'unchanged', removedCount: 0, freedBytes: 0, reassignedLayers: 0, message: '嵌入字体不存在' }
+  }
+  if (replacementFontId === fontId) {
+    return { status: 'blocked', removedCount: 0, freedBytes: 0, reassignedLayers: 0, message: '替换字体不能与移除的字体相同' }
+  }
+  const freedBytes = base64DecodedByteLength(existing.data)
+  let reassignedLayers = 0
+  const result = editor.change('移除嵌入字体', doc => {
+    assertFont(doc, replacementFontId)
+    for (const layer of Object.values(doc.nodes)) {
+      let touched = false
+      if (layer.textStyle?.fontId === fontId) {
+        layer.textStyle.fontId = replacementFontId
+        touched = true
+      }
+      if (layer.textStyle?.fallbacks?.includes(fontId)) {
+        layer.textStyle.fallbacks = [...new Set(layer.textStyle.fallbacks.map(id => (id === fontId ? replacementFontId : id)))]
+        touched = true
+      }
+      for (const run of layer.textRuns ?? []) {
+        if (run.fontId === fontId) {
+          run.fontId = replacementFontId
+          touched = true
+        }
+      }
+      if (layer.instance?.overrides) {
+        for (const override of Object.values(layer.instance.overrides)) {
+          const ts = override.textStyle as { fontId?: string; fallbacks?: string[] } | undefined
+          if (ts?.fontId === fontId) {
+            ts.fontId = replacementFontId
+            touched = true
+          }
+          if (Array.isArray(ts?.fallbacks) && ts.fallbacks.includes(fontId)) {
+            ts.fallbacks = [...new Set(ts.fallbacks.map(id => (id === fontId ? replacementFontId : id)))]
+            touched = true
+          }
+          const runs = Array.isArray(override.textRuns) ? (override.textRuns as Array<{ fontId?: string }>) : undefined
+          if (runs) {
+            for (const run of runs) {
+              if (run?.fontId === fontId) {
+                run.fontId = replacementFontId
+                touched = true
+              }
+            }
+          }
+        }
+      }
+      if (touched) reassignedLayers += 1
+    }
+    for (const style of Object.values(doc.designSystem?.styles ?? {})) {
+      if (style.kind !== 'text' || !style.value || typeof style.value !== 'object') continue
+      const ts = style.value as { fontId?: string; fallbacks?: string[] }
+      if (ts.fontId === fontId) ts.fontId = replacementFontId
+      if (Array.isArray(ts.fallbacks) && ts.fallbacks.includes(fontId)) {
+        ts.fallbacks = [...new Set(ts.fallbacks.map(id => (id === fontId ? replacementFontId : id)))]
+      }
+    }
+    const sourceLayouts = doc.designSystem?.sketchContainers?.textSourceLayouts as
+      | Record<string, { instances?: Record<string, { fontId?: string }> }>
+      | undefined
+    if (sourceLayouts) {
+      for (const entry of Object.values(sourceLayouts)) {
+        if (!entry?.instances) continue
+        for (const inst of Object.values(entry.instances)) {
+          if (inst?.fontId === fontId) inst.fontId = replacementFontId
+        }
+      }
+    }
+    if (doc.fonts) {
+      const next = { ...doc.fonts }
+      delete next[fontId]
+      doc.fonts = Object.keys(next).length ? next : undefined
+    }
+  })
+  return {
+    status: result.status === 'committed' ? 'committed' : result.status === 'rejected' ? 'rejected' : 'unchanged',
+    removedCount: result.status === 'committed' ? 1 : 0,
+    freedBytes: result.status === 'committed' ? freedBytes : 0,
+    reassignedLayers: result.status === 'committed' ? reassignedLayers : 0,
+    message:
+      result.status === 'rejected'
+        ? result.message
+        : `已移除嵌入字体「${existing.family}」（释放 ${formatFontByteSize(freedBytes)}${reassignedLayers ? `，${reassignedLayers} 个图层改用替换字体` : ''}）`,
+  }
 }

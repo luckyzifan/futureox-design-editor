@@ -1,0 +1,405 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  clearSelectionRgba,
+  closeBitmapEdit,
+  commitEditedBitmapToLayer,
+  createRectSelectionMask,
+  cropRgbaToSelection,
+  decodeImageToRgba,
+  encodeRgbaToPngDataUrl,
+  fillSelectionRgba,
+  invertSelectionMask,
+  magicWandSelect,
+  parseHexRgba,
+  selectionMaskBounds,
+  type PixelBuffer,
+  type PixelRect,
+} from './bitmap-pixel-edit'
+import type { Editor } from './engine'
+import { useInterfacePreferences } from './interface-preference'
+import type { DesignNode } from './model'
+
+export type BitmapEditTool = 'marquee' | 'magic-wand'
+
+export function BitmapEditOverlay({
+  editor,
+  node,
+  paintId,
+  imageUri,
+  initialBuffer,
+  onClose,
+}: {
+  editor: Editor
+  node: DesignNode
+  paintId: string
+  imageUri: string
+  initialBuffer?: PixelBuffer
+  onClose?: () => void
+}) {
+  const { locale } = useInterfacePreferences()
+  const tx = (zh: string, en: string) => (locale === 'en' ? en : zh)
+
+  const [buffer, setBuffer] = useState<PixelBuffer | null>(initialBuffer ?? null)
+  const [originalSize, setOriginalSize] = useState<{ width: number; height: number } | null>(
+    initialBuffer ? { width: initialBuffer.width, height: initialBuffer.height } : null,
+  )
+  const [cropAccum, setCropAccum] = useState<PixelRect | null>(null)
+  const [dirty, setDirty] = useState(false)
+  const [error, setError] = useState('')
+  const [tool, setTool] = useState<BitmapEditTool>('marquee')
+  const [tolerance, setTolerance] = useState(32)
+  const [contiguous, setContiguous] = useState(true)
+  const [fillColor, setFillColor] = useState('#3b82f6')
+  const [mask, setMask] = useState<Uint8Array | null>(null)
+  const [dragRect, setDragRect] = useState<PixelRect | null>(null)
+  const dragRectRef = useRef<PixelRect | null>(null)
+  const dragStart = useRef<{ x: number; y: number } | null>(null)
+  const stageCanvas = useRef<HTMLCanvasElement>(null)
+  const overlayCanvas = useRef<HTMLCanvasElement>(null)
+
+  const dismiss = () => {
+    closeBitmapEdit()
+    onClose?.()
+  }
+
+  useEffect(() => {
+    if (initialBuffer) {
+      setBuffer({ width: initialBuffer.width, height: initialBuffer.height, data: new Uint8ClampedArray(initialBuffer.data) })
+      setOriginalSize({ width: initialBuffer.width, height: initialBuffer.height })
+      setCropAccum(null)
+      setMask(null)
+      setDirty(false)
+      setError('')
+      return
+    }
+    let cancelled = false
+    setError('')
+    decodeImageToRgba(imageUri).then(
+      decoded => {
+        if (cancelled) return
+        setBuffer(decoded)
+        setOriginalSize({ width: decoded.width, height: decoded.height })
+        setCropAccum(null)
+        setMask(null)
+        setDirty(false)
+      },
+      err => {
+        if (!cancelled) setError(err instanceof Error ? err.message : String(err))
+      },
+    )
+    return () => { cancelled = true }
+  }, [imageUri, initialBuffer])
+
+  const selectionBox = useMemo(
+    () => (buffer && mask ? selectionMaskBounds(mask, buffer.width, buffer.height) : null),
+    [buffer, mask],
+  )
+
+  // Paint working pixel buffer to stage canvas
+  useEffect(() => {
+    const canvas = stageCanvas.current
+    if (!canvas || !buffer) return
+    canvas.width = buffer.width
+    canvas.height = buffer.height
+    const ctx = canvas.getContext('2d')
+    if (!ctx || typeof ImageData === 'undefined') return
+    const img = ctx.createImageData(buffer.width, buffer.height)
+    img.data.set(buffer.data)
+    ctx.putImageData(img, 0, 0)
+  }, [buffer])
+
+  // Paint translucent selection overlay on top of stage canvas
+  useEffect(() => {
+    const canvas = overlayCanvas.current
+    if (!canvas || !buffer) return
+    canvas.width = buffer.width
+    canvas.height = buffer.height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    ctx.clearRect(0, 0, buffer.width, buffer.height)
+    if (mask && typeof ImageData !== 'undefined') {
+      const overlay = ctx.createImageData(buffer.width, buffer.height)
+      const out = overlay.data
+      for (let i = 0; i < mask.length; i++) {
+        if (!mask[i]) continue
+        const o = i * 4
+        out[o] = 13
+        out[o + 1] = 153
+        out[o + 2] = 255
+        out[o + 3] = 88
+      }
+      ctx.putImageData(overlay, 0, 0)
+    }
+    if (dragRect) {
+      ctx.strokeStyle = '#0d99ff'
+      ctx.lineWidth = Math.max(1, Math.min(buffer.width, buffer.height) / 160)
+      ctx.setLineDash([4, 3])
+      ctx.strokeRect(dragRect.x, dragRect.y, dragRect.width, dragRect.height)
+    }
+  }, [buffer, mask, dragRect])
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const field = (event.target as Element | null)?.closest?.('input,select,textarea')
+      if (event.key === 'Escape') {
+        if (field) return
+        event.preventDefault()
+        event.stopPropagation()
+        dismiss()
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [])
+
+  const canvasPixelPoint = (event: React.PointerEvent<HTMLCanvasElement>): { x: number; y: number } | null => {
+    if (!buffer) return null
+    const rect = event.currentTarget.getBoundingClientRect()
+    if (!rect.width || !rect.height) return null
+    const x = Math.max(0, Math.min(buffer.width - 1, Math.floor(((event.clientX - rect.left) / rect.width) * buffer.width)))
+    const y = Math.max(0, Math.min(buffer.height - 1, Math.floor(((event.clientY - rect.top) / rect.height) * buffer.height)))
+    return { x, y }
+  }
+
+  const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (event.button !== 0 || !buffer) return
+    event.preventDefault()
+    event.stopPropagation()
+    const pt = canvasPixelPoint(event)
+    if (!pt) return
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    dragStart.current = pt
+    if (tool === 'magic-wand') {
+      setMask(magicWandSelect(buffer.data, buffer.width, buffer.height, pt.x, pt.y, tolerance, contiguous))
+      dragRectRef.current = null
+      setDragRect(null)
+    } else {
+      const nextRect = { x: pt.x, y: pt.y, width: 1, height: 1 }
+      dragRectRef.current = nextRect
+      setDragRect(nextRect)
+    }
+  }
+
+  const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!dragStart.current || !buffer) return
+    event.stopPropagation()
+    const pt = canvasPixelPoint(event)
+    if (!pt) return
+    if (tool === 'marquee') {
+      const x = Math.min(dragStart.current.x, pt.x)
+      const y = Math.min(dragStart.current.y, pt.y)
+      const width = Math.max(1, Math.abs(pt.x - dragStart.current.x) + 1)
+      const height = Math.max(1, Math.abs(pt.y - dragStart.current.y) + 1)
+      const nextRect = { x, y, width, height }
+      dragRectRef.current = nextRect
+      setDragRect(nextRect)
+    } else {
+      const dist = Math.hypot(pt.x - dragStart.current.x, pt.y - dragStart.current.y)
+      const dynamicTolerance = Math.max(0, Math.min(255, Math.round(dist * 2)))
+      setTolerance(dynamicTolerance)
+      setMask(magicWandSelect(buffer.data, buffer.width, buffer.height, dragStart.current.x, dragStart.current.y, dynamicTolerance, contiguous))
+    }
+  }
+
+  const handlePointerUp = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!dragStart.current || !buffer) return
+    event.stopPropagation()
+    if (tool === 'marquee') {
+      const pt = canvasPixelPoint(event)
+      const finalRect = pt
+        ? {
+            x: Math.min(dragStart.current.x, pt.x),
+            y: Math.min(dragStart.current.y, pt.y),
+            width: Math.max(1, Math.abs(pt.x - dragStart.current.x) + 1),
+            height: Math.max(1, Math.abs(pt.y - dragStart.current.y) + 1),
+          }
+        : dragRectRef.current
+      if (finalRect) {
+        setMask(createRectSelectionMask(buffer.width, buffer.height, finalRect))
+      }
+      dragRectRef.current = null
+      setDragRect(null)
+    }
+    dragStart.current = null
+  }
+
+  const handleInvert = () => {
+    if (!buffer) return
+    const base = mask ?? new Uint8Array(buffer.width * buffer.height)
+    setMask(invertSelectionMask(base))
+  }
+
+  const handleFill = () => {
+    if (!buffer || !mask || !selectionBox) return
+    const nextData = fillSelectionRgba(buffer.data, mask, parseHexRgba(fillColor))
+    setBuffer({ ...buffer, data: nextData })
+    setDirty(true)
+  }
+
+  const handleClear = () => {
+    if (!buffer || !mask || !selectionBox) return
+    const nextData = clearSelectionRgba(buffer.data, mask)
+    setBuffer({ ...buffer, data: nextData })
+    setDirty(true)
+  }
+
+  const handleCrop = () => {
+    if (!buffer || !mask) return
+    const cropped = cropRgbaToSelection(buffer.data, buffer.width, buffer.height, mask)
+    if (!cropped) return
+    const prevOffsetX = cropAccum?.x ?? 0
+    const prevOffsetY = cropAccum?.y ?? 0
+    setCropAccum({
+      x: prevOffsetX + cropped.bounds.x,
+      y: prevOffsetY + cropped.bounds.y,
+      width: cropped.bounds.width,
+      height: cropped.bounds.height,
+    })
+    setBuffer({ width: cropped.width, height: cropped.height, data: cropped.data })
+    setMask(null)
+    setDirty(true)
+  }
+
+  const handleDone = () => {
+    if (buffer && dirty) {
+      const pngUrl = encodeRgbaToPngDataUrl(buffer.data, buffer.width, buffer.height)
+      const cropPayload =
+        cropAccum && originalSize
+          ? { sourceWidth: originalSize.width, sourceHeight: originalSize.height, rect: cropAccum }
+          : undefined
+      commitEditedBitmapToLayer(editor, { nodeId: node.id, paintId }, pngUrl, cropPayload)
+    }
+    dismiss()
+  }
+
+  return (
+    <div
+      className="bitmap-edit-overlay"
+      data-testid="bitmap-edit-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label={tx('位图编辑模式', 'Bitmap Edit Mode')}
+      onPointerDown={e => e.stopPropagation()}
+      onDoubleClick={e => e.stopPropagation()}
+    >
+      <div className="bitmap-edit-toolbar">
+        <strong className="bitmap-edit-title">{tx('编辑位图', 'Edit Bitmap')} · {node.name}</strong>
+        <div role="group" aria-label={tx('像素选区工具', 'Pixel selection tools')} className="bitmap-edit-group">
+          <button
+            type="button"
+            aria-pressed={tool === 'marquee'}
+            onClick={() => setTool('marquee')}
+          >
+            {tx('矩形选框', 'Marquee')}
+          </button>
+          <button
+            type="button"
+            aria-pressed={tool === 'magic-wand'}
+            onClick={() => setTool('magic-wand')}
+          >
+            {tx('魔棒', 'Magic Wand')}
+          </button>
+        </div>
+
+        {tool === 'magic-wand' && (
+          <div className="bitmap-edit-group">
+            <label className="bitmap-edit-tolerance">
+              <span>{tx('容差', 'Tolerance')}: {tolerance}</span>
+              <input
+                aria-label={tx('魔棒容差', 'Magic wand tolerance')}
+                type="range"
+                min={0}
+                max={255}
+                value={tolerance}
+                onChange={e => setTolerance(Number(e.target.value))}
+              />
+            </label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11 }}>
+              <input
+                type="checkbox"
+                checked={contiguous}
+                onChange={e => setContiguous(e.target.checked)}
+              />
+              {tx('连续', 'Contiguous')}
+            </label>
+          </div>
+        )}
+
+        <div className="bitmap-edit-group">
+          <button type="button" disabled={!buffer} onClick={handleInvert}>
+            {tx('反向选区', 'Invert Selection')}
+          </button>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11 }}>
+            <input
+              aria-label={tx('填充选区颜色', 'Fill selection color')}
+              type="color"
+              value={fillColor}
+              onChange={e => setFillColor(e.target.value)}
+            />
+          </label>
+          <button type="button" disabled={!selectionBox} onClick={handleFill}>
+            {tx('填充选区', 'Fill Selection')}
+          </button>
+          <button type="button" disabled={!selectionBox} onClick={handleClear}>
+            {tx('清除选区', 'Clear Selection')}
+          </button>
+          <button type="button" disabled={!selectionBox} onClick={handleCrop}>
+            {tx('裁剪到选区', 'Crop to Selection')}
+          </button>
+        </div>
+
+        <div className="bitmap-edit-group bitmap-edit-actions">
+          <button type="button" onClick={dismiss}>
+            {tx('取消', 'Cancel')}
+          </button>
+          <button type="button" className="primary" onClick={handleDone}>
+            {tx('完成', 'Done')}
+          </button>
+        </div>
+      </div>
+
+      <div className="bitmap-edit-stage">
+        {error ? (
+          <p role="alert" className="bitmap-edit-error">{error}</p>
+        ) : !buffer ? (
+          <p role="status">{tx('正在加载位图像素…', 'Loading bitmap pixels…')}</p>
+        ) : (
+          <div className="bitmap-edit-canvas-wrap">
+            <canvas ref={stageCanvas} className="bitmap-edit-pixels" />
+            <canvas
+              ref={overlayCanvas}
+              data-testid="bitmap-edit-interaction"
+              className="bitmap-edit-selection"
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+            />
+          </div>
+        )}
+      </div>
+
+      <div className="bitmap-edit-statusbar" role="status">
+        {buffer && (
+          <span>
+            {tx(`图像: ${buffer.width} × ${buffer.height} px`, `Image: ${buffer.width} × ${buffer.height} px`)}
+          </span>
+        )}
+        <span>
+          {selectionBox
+            ? tx(
+                `选区: ${selectionBox.width} × ${selectionBox.height} px（${selectionBox.count} 像素）`,
+                `Selection: ${selectionBox.width} × ${selectionBox.height} px (${selectionBox.count} px)`,
+              )
+            : tx(
+                tool === 'marquee'
+                  ? '在图像上点击并拖动以绘制矩形选框'
+                  : '在图像上点击或拖动以选择相似颜色',
+                tool === 'marquee'
+                  ? 'Click and drag on the image to draw a rectangular selection.'
+                  : 'Click or drag on the image to select similar colors.',
+              )}
+        </span>
+      </div>
+    </div>
+  )
+}
