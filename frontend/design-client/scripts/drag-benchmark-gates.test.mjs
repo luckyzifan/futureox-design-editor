@@ -166,8 +166,10 @@ test('strict exits with a distinct code when nothing was asserted; report and of
   const releaseOnly = gates('multi-500', 3000, 60)
   assert.equal(releaseOnly.asserted, 1)
   assert.equal(thresholdsExitCode('strict', releaseOnly), 0)
-  assert.equal(thresholdsExitCode('strict', { verdict: 'UNKNOWN' }), 1)
-  assert.equal(thresholdsExitCode('strict', null), 0)
+  for (const verdict of ['UNKNOWN', 'constructor', 'toString', '__proto__', ['PASS']]) {
+    assert.equal(thresholdsExitCode('strict', { verdict }), STRICT_EXIT.FAIL)
+  }
+  assert.equal(thresholdsExitCode('strict', null), STRICT_EXIT.NOT_ASSERTED)
 })
 
 test('the benchmark driver takes its gate exit status from thresholdsExitCode only', () => {

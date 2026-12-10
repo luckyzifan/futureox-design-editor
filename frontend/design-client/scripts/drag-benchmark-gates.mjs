@@ -49,9 +49,11 @@ const THRESHOLD_MODES = Object.freeze(['off', 'report', 'strict'])
  * can tell an exceeded target from a run without any published target. */
 export const STRICT_EXIT = Object.freeze({ PASS: 0, FAIL: 1, NOT_ASSERTED: 3 })
 export function thresholdsExitCode(mode, gates) {
-  if (mode !== 'strict' || !gates) return 0
-  const code = STRICT_EXIT[gates.verdict]
-  return code === undefined ? STRICT_EXIT.FAIL : code
+  if (mode !== 'strict') return 0
+  if (!gates) return STRICT_EXIT.NOT_ASSERTED
+  const verdict = gates.verdict
+  return typeof verdict === 'string' && Object.hasOwn(STRICT_EXIT, verdict)
+    ? STRICT_EXIT[verdict] : STRICT_EXIT.FAIL
 }
 
 export function parseBenchmarkArgs(argv) {
