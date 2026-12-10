@@ -14,7 +14,7 @@ export {
 }
 
 const STILL_MIME = new Set(['image/png', 'image/jpeg', 'image/webp'])
-const TRUSTED_MIME = new Set(['image/gif', 'image/tiff'])
+const TRUSTED_MIME = new Set(['image/gif', 'image/tiff', 'image/heic'])
 const EXTENSION_MIME: Readonly<Record<string, string>> = {
   png: 'image/png',
   jpg: 'image/jpeg',
@@ -23,6 +23,8 @@ const EXTENSION_MIME: Readonly<Record<string, string>> = {
   gif: 'image/gif',
   tif: 'image/tiff',
   tiff: 'image/tiff',
+  heic: 'image/heic',
+  heif: 'image/heic',
 }
 
 export function rasterMimeFromName(name: string): string | null {
@@ -45,9 +47,9 @@ export async function imageData(
     throw new Error('无效的图片像素预算')
   const mime = declaredMime(file)
   if (!mime)
-    throw new Error('仅支持 PNG、JPEG、WebP、GIF 或 TIFF 图片格式')
+    throw new Error('仅支持 PNG、JPEG、WebP、GIF、TIFF 或 HEIC 图片格式')
   if (file.size > 8 * 1024 * 1024)
-    throw new Error('请使用不超过 8 MB 的 PNG、JPEG、WebP、GIF 或 TIFF 图片')
+    throw new Error('请使用不超过 8 MB 的 PNG、JPEG、WebP、GIF、TIFF 或 HEIC 图片')
   const raw = await readDataUrl(file)
   if (raw.length > 12 * 1024 * 1024) throw new Error('图片数据超过 12 MB 上限；未修改原图')
   const data = canonicalDataUrl(raw, mime)
@@ -65,6 +67,7 @@ export async function imageData(
 
 function declaredMime(file: File): string | null {
   if (file.type === 'image/x-tiff') return 'image/tiff'
+  if (file.type === 'image/heif') return 'image/heic'
   if (STILL_MIME.has(file.type) || TRUSTED_MIME.has(file.type)) return file.type
   if (file.type && file.type !== 'application/octet-stream') return null
   return rasterMimeFromName(file.name)
@@ -87,7 +90,7 @@ function canonicalDataUrl(data: string, mime: string): string {
   if (comma < 0 || !header.includes('base64')) throw new Error('图片读取结果无效')
   const prefix = `data:${mime};base64,`
   if (data.startsWith(prefix)) return data
-  if (mime === 'image/gif' || mime === 'image/tiff') return prefix + data.slice(comma + 1)
+  if (mime === 'image/gif' || mime === 'image/tiff' || mime === 'image/heic') return prefix + data.slice(comma + 1)
   if (!EMBEDDED_RASTER_PREFIXES.some(known => data.startsWith(known))) return prefix + data.slice(comma + 1)
   return data
 }
@@ -99,7 +102,7 @@ async function browserSize(data: string): Promise<{ width: number; height: numbe
   return { width: image.naturalWidth, height: image.naturalHeight }
 }
 
-async function trustedRasterSize(data: string): Promise<{ width: number; height: number }> {
+export async function trustedRasterSize(data: string): Promise<{ width: number; height: number }> {
   const { VectorEngine } = await import('./generated/design-kernel/design_kernel.js')
   const engine = new VectorEngine()
   try {

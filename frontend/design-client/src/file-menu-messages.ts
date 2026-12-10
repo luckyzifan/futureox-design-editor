@@ -35,6 +35,7 @@ const phrases = {
   saveAs: ['另存为设计文件…', 'Save design as…'],
   exportFull: ['导出完整文件…', 'Export full file…'],
   importFormats: ['导入 Sketch / FIG / SVG / PDF', 'Import Sketch / FIG / SVG / PDF'],
+  placeImage: ['置入图片…', 'Place Image…'],
   openLarge: ['打开大型 JSON / Sketch…', 'Open large JSON / Sketch…'],
   inspectSketch: ['预览原生 Sketch（只读）…', 'Preview native Sketch (read-only)…'],
   editSketch: ['编辑原生 Sketch（有限支持）…', 'Edit native Sketch (limited)…'],

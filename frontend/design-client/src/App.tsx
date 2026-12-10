@@ -163,7 +163,7 @@ import {
   PanelRightOpen,
 } from 'lucide-react'
 import { Editor, type Tool } from './engine'
-import { desktopBridge, type DesktopCloudStatus, type DesktopResult, type LargeDocumentStatus, type SketchLayerAction, type DesktopCommand } from './desktop'
+import { desktopBridge, type DesktopCloudStatus, type DesktopPendingFile, type DesktopResult, type LargeDocumentStatus, type SketchLayerAction, type DesktopCommand } from './desktop'
 import { renderExecutionPolicy } from './kernel/client'
 const PluginPanel = lazy(() => import('./plugins/PluginPanel').then(m => ({ default: m.PluginPanel })))
 import { OPEN_PLUGINS_EVENT, pluginLaunchGrant } from './plugins/open-plugins'
@@ -610,8 +610,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const importMode = useRef<'open' | 'append'>('open')
   async function importDesignFile(f: File, mode: 'open' | 'append' = 'open') {
     if(source){if(mode==='open')await source.openFile(f);else editor.notify('当前源画板尚不支持追加保存；已有内容已保留。');return}
+    const fileSessionBusy = desktopSession?.status.busy ?? desktopStatus.busy
     if(mode==='open'&&desktopBridge()?.largeDocument&&/\.(json|sketch)$/i.test(f.name)&&f.size>64*1024**2){
-      if(!ready||switching||desktopStatus.busy||!commitPendingEdits(editor)||editor.interactionActive){editor.notify('请结束当前操作后打开文件');return}
+      if(!ready||switching||fileSessionBusy||!commitPendingEdits(editor)||editor.interactionActive){editor.notify('请结束当前操作后打开文件');return}
       setLargeDocument({ file: f, openingToken: beginOpening('import') });return
     }
     const trace = beginEditorAction(editor, CanvasAction.import, ActionSource.menu, 312)
@@ -619,7 +620,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     trace.result(ActionOutcome.cancelled, ActionReason.unobserved)
     let trackImport = false
     try {
-    if(!ready || switching || desktopStatus.busy || editor.interactionActive){trace.result(ActionOutcome.blocked, ActionReason.busy);editor.notify('请结束当前操作后打开文件', { key: 'openBlockedActiveOperation' });return}
+    if(!ready || switching || fileSessionBusy || editor.interactionActive){trace.result(ActionOutcome.blocked, ActionReason.busy);editor.notify('请结束当前操作后打开文件', { key: 'openBlockedActiveOperation' });return}
     trackImport = true
     setImporting(true)
     const request = fileImports.begin(editor)
@@ -1228,7 +1229,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (!active) return
         await desktopSession.start(() => {
           if (active) setShowHome(false)
-        }, { deferLatest: true })
+        }, { deferLatest: true, deferPending: true })
         if (active) setReady(true)
       }).catch((e) => {
         if (active) { setStartupError(`设计内核载入失败：${String(e)}`); const detail = String(e); editor.notify(`设计内核载入失败：${detail}`, { key: 'kernelStartupFailed', error: detail }) }
@@ -1462,10 +1463,23 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return () => { detach(); preferences.dispose() }
   }, [ready, desktop, editor, desktopSession, largeDocument])
   useEffect(() => {
-    if (ready && desktop?.rendererReady) void desktop.rendererReady().then(result => {
-      if (result.status === 'error' || result.status === 'conflict') editor.notify(result.message)
-    }).catch(error => editor.notify(String(error)))
-  }, [ready, desktop, editor])
+    if (!ready || !desktop?.rendererReady) return
+    let active = true
+    void desktop.rendererReady().then(async result => {
+      if (!active) return
+      if (result.status === 'error' || result.status === 'conflict') {
+        editor.notify(result.message)
+        return
+      }
+      if (result.status === 'ok' && result.hasPendingOpen && desktopSession) {
+        const opened = await desktopSession.openPending(async payload => {
+          if (active) await handlePendingImport(payload)
+        })
+        if (active && opened) resumeEditor()
+      }
+    }).catch(error => { if (active) editor.notify(String(error)) })
+    return () => { active = false }
+  }, [ready, desktop, editor, desktopSession])
   const openSettings = useCallback(() => {
     if ((!ready && !showHome) || switching || (desktopStatus.transitioning && ready) || editor.interactionActive || modalOwnsKeyboard(document.activeElement)) return
     if (!commitPendingEdits(editor)) return
@@ -1746,11 +1760,21 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
         return
       }
-      if (name === 'export-png') {
+            if (name === 'export-png' || name === 'export-fig' || name === 'export-sketch') {
         if (ready && !showHome && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
             !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) {
           setMenu(false)
-          void generateExport('png')
+          if (name === 'export-png') void generateExport('png')
+          else if (name === 'export-fig') void generateFigExport()
+          else void generateSketchExport()
+        }
+        return
+      }
+      if (name === 'place-image') {
+        if (ready && !showHome && !switching && !desktopStatus.busy && !editor.interactionActive &&
+            !modalOwnsKeyboard(document.activeElement)) {
+          setMenu(false)
+          void dispatchEditorCommand(editor, 'place-image')
         }
         return
       }
@@ -1761,7 +1785,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (!commitPendingEdits(editor)) return
         if (name === 'new') void switchDocument(blankForLocale(interfacePreference.getSnapshot().locale))
         else if (name === 'open') void openLocalDesign().then(result => { if (result === true) resumeEditor() }).catch(error => editor.notify(String(error)))
-        else if (name === 'openPending' && desktopSession) void desktopSession.openPending().then(opened => { if (opened) resumeEditor() }).catch(error => editor.notify(String(error)))
+        else if (name === 'openPending' && desktopSession) void desktopSession.openPending(handlePendingImport).then(opened => { if (opened) resumeEditor() }).catch(error => editor.notify(String(error)))
         return
       }
       if (!ready || !desktopSession) return
@@ -1780,7 +1804,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (name === 'open' || name === 'openPending' || name === 'new' || name === 'recover') fileImports.invalidate()
       setMenu(false)
       if (name === 'open') void openLocalDesign().catch(error => editor.notify(String(error)))
-      else if (name === 'openPending') void desktopSession.openPending()
+      else if (name === 'openPending') void desktopSession.openPending(handlePendingImport)
       else if (name === 'save') saveCurrentDesign()
       else if (name === 'saveAs') void desktopSession.save(true)
       else if (name === 'duplicate-document' && uiMode === 'sketch') void desktopSession.duplicateDocument()
@@ -1913,6 +1937,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     })
     return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.() }
   }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, saveCurrentDesign, germanFigmaKeyboard])
+  async function handlePendingImport(payload: Exclude<DesktopPendingFile, import('./desktop').DesktopFile>) {
+    if (payload.kind === 'large') {
+      setLargeDocument({ initialResult: payload.large, openingToken: beginOpening('import') })
+      return
+    }
+    const bytes = new Uint8Array(payload.bytes.byteLength)
+    bytes.set(payload.bytes)
+    await importDesignFile(new File([bytes], payload.displayName), 'open')
+  }
+
   function resumeEditor() {
     if (!ready) return
     setShowHome(false)
@@ -2755,6 +2789,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             >
               <FolderOpen size={15} />
               {menuText.importFormats}
+            </button>
+            <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => {
+              setMenu(false)
+              void dispatchEditorCommand(editor, 'place-image')
+            }}>
+              <ImagePlus size={15} />
+              {menuText.placeImage}
+              <kbd>{formatShortcutCombo('Mod+Shift+K', shortcutContext.platform)}</kbd>
             </button>
             {!source&&desktop?.largeDocument&&<button type="button" disabled={!ready||switching||desktopStatus.busy||editor.interactionActive} onClick={()=>{if(!commitPendingEdits(editor))return;setMenu(false);setLargeDocument({ openingToken: beginOpening('open') })}}>{menuText.openLarge}</button>}
             {uiMode === 'sketch' && (['inspect', 'edit'] as const).map(mode => <button type="button" key={mode}

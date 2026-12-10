@@ -19,6 +19,7 @@ import { immutableDocument } from './immutable-document'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { desktopBridge } from './desktop'
+import { dispatchEditorCommand } from './editor-commands'
 
 const messageEnglish: Record<string, string> = {
   'Sketch 2026 无法生成 EPS。预设已保留，请选择 SVG 或 PDF。': 'Sketch 2026 cannot export EPS. Your preset is preserved. Choose SVG or PDF.',
@@ -96,11 +97,11 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     if (!needle) return true
     return `${task.nodeName}\n${task.pageName}\n${task.path}\n${task.suffix}\n${task.format}`.toLocaleLowerCase('en-US').includes(needle)
   })
-  const groups: { nodeId: string; nodeName: string; pageName: string; hidden: boolean; tasks: AllAssetTask[] }[] = []
+  const groups: { nodeId: string; nodeName: string; pageId: string; pageName: string; hidden: boolean; tasks: AllAssetTask[] }[] = []
   for (const task of visible) {
     const last = groups.at(-1)
-    if (last && last.nodeId === task.nodeId && last.pageName === task.pageName) last.tasks.push(task)
-    else groups.push({ nodeId: task.nodeId, nodeName: task.nodeName, pageName: task.pageName, hidden: task.hidden, tasks: [task] })
+    if (last && last.nodeId === task.nodeId && last.pageId === task.pageId) last.tasks.push(task)
+    else groups.push({ nodeId: task.nodeId, nodeName: task.nodeName, pageId: task.pageId, pageName: task.pageName, hidden: task.hidden, tasks: [task] })
   }
   const formats = [...new Set(plan.tasks.map(task => task.format))]
   const scales = [...new Set(plan.tasks.map(task => task.scale))].sort((a, b) => a - b)
@@ -108,6 +109,12 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
   const request = useRef<AbortController | null>(null)
   const [links, setLinks] = useState<{ zip: string; files: ReadonlyMap<string, string> }>({ zip: '', files: new Map() })
   const [savingZip, setSavingZip] = useState(false)
+  const [savingDir, setSavingDir] = useState(false)
+  function focusLayer(pageId: string, nodeId: string) {
+    if (editor.state.page !== pageId) editor.set({ page: pageId })
+    editor.select([nodeId])
+    void dispatchEditorCommand(editor, 'center-selection')
+  }
   useEffect(() => {
     for (const group of groups) {
       const input = layerInputs.current.get(`${group.pageName}:${group.nodeId}`)
@@ -164,11 +171,33 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     if (!english) return message
     return messageEnglish[message] ?? message
   }
-  async function execute(ids: ReadonlySet<string>, previous: AllAssetRun | null) {
-    if (busy || !ids.size || !commitExportEdits(editor)) return
+  async function exportToFolder() {
+    if (busy || savingDir || !checked.size || !desktop?.exportAssetsDirectory) return
+    setSavingDir(true)
+    try {
+      const completed = await execute(checked, null)
+      if (!completed?.complete) return
+      const entries = completed.items
+        .filter(item => item.status === 'delivered' && item.bytes)
+        .map(item => ({ path: item.task.path, bytes: item.bytes! }))
+      if (!entries.length) return
+      const written = await desktop.exportAssetsDirectory({ entries })
+      if (written.status === 'ok') {
+        setProgress(text(`已导出 ${written.count} 个文件到「${written.displayName}」`, `Exported ${written.count} file(s) to “${written.displayName}”`))
+      } else if (written.status !== 'cancelled') {
+        setProgress(written.message)
+      }
+    } catch (error) {
+      setProgress(String(error instanceof Error ? error.message : error))
+    } finally {
+      setSavingDir(false)
+    }
+  }
+  async function execute(ids: ReadonlySet<string>, previous: AllAssetRun | null): Promise<AllAssetRun | null> {
+    if (busy || !ids.size || !commitExportEdits(editor)) return null
     const current = editor.snapshot()
     if (selection && (current.doc.id !== selection.documentId || current.page !== selection.pageId ||
-        editor.sessionGeneration !== selection.session)) return
+        editor.sessionGeneration !== selection.session)) return null
     const document = immutableDocument(current.doc) ? current.doc : structuredClone(current.doc)
     const fresh = planAllAssets(document, { scope, pageId: current.page, revision: current.version,
       nodeIds: selection?.ids })
@@ -196,9 +225,11 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
           setProgress(text(`正在导出 ${seen}/${total}…`, `Exporting ${seen}/${total}…`))
         },
       })
-      if (request.current !== controller) return
-      setRun(previous ? mergeAllAssetRuns(previous, next) : next)
+      if (request.current !== controller) return null
+      const merged = previous ? mergeAllAssetRuns(previous, next) : next
+      setRun(merged)
       setProgress('')
+      return merged
     } finally {
       stop()
       if (request.current === controller) {
@@ -252,20 +283,35 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
               disabled={busy}
               onChange={event => toggleIds(group.tasks, event.target.checked)}
             />
-            <strong>{group.nodeName}</strong>
+            <button
+              type="button"
+              className="all-assets-layer-focus"
+              title={text('定位画布图层', 'Locate layer on canvas')}
+              onClick={event => { event.preventDefault(); focusLayer(group.pageId, group.nodeId) }}
+            >
+              <strong>{group.nodeName}</strong>
+            </button>
             {scope === 'document' && <span className="dialog-badge">{group.pageName}</span>}
             {group.hidden && <span className="dialog-badge">{text('隐藏', 'Hidden')}</span>}
           </label>
-          {group.tasks.map(task => <label className="all-assets-task" key={task.id} style={{ paddingLeft: 20 }}>
-            <input
-              type="checkbox"
-              aria-label={text(`${task.nodeName} ${formatLabel(task.format, false)} ${task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'} ${task.suffix || '无后缀'}`, `${task.nodeName} ${formatLabel(task.format, true)} ${task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'} ${task.suffix || 'no suffix'}`)}
-              checked={checked.has(task.id)}
-              disabled={busy}
-              onChange={event => toggleIds([task], event.target.checked)}
-            />
-            <span>{formatLabel(task.format, english)} · {task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'} · {task.suffix || text('无后缀', 'no suffix')} · {task.path}{task.blockReason ? ` · ${present(task.blockReason)}` : ''}</span>
-          </label>)}
+          {group.tasks.map(task => {
+            const thumbUrl = links.files.get(task.id)
+            const imageThumb = thumbUrl && ['png', 'jpeg', 'jpg', 'webp', 'svg'].includes(task.format)
+            const dims = task.width && task.height ? `${task.width} × ${task.height}` : ''
+            return <label className="all-assets-task" key={task.id} style={{ paddingLeft: 20, display: 'flex', alignItems: 'center', gap: 8 }}>
+              <input
+                type="checkbox"
+                aria-label={text(`${task.nodeName} ${formatLabel(task.format, false)} ${task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'} ${task.suffix || '无后缀'}`, `${task.nodeName} ${formatLabel(task.format, true)} ${task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'} ${task.suffix || 'no suffix'}`)}
+                checked={checked.has(task.id)}
+                disabled={busy}
+                onChange={event => toggleIds([task], event.target.checked)}
+              />
+              <span className="all-assets-thumb export-checkerboard-thumb" aria-hidden="true">
+                {imageThumb ? <img src={thumbUrl} alt="" /> : <span className="all-assets-thumb-tag">{formatLabel(task.format, english)}</span>}
+              </span>
+              <span>{formatLabel(task.format, english)} · {task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'}{dims ? ` · ${dims}` : ''} · {task.suffix || text('无后缀', 'no suffix')} · {task.path}{task.blockReason ? ` · ${present(task.blockReason)}` : ''}</span>
+            </label>
+          })}
         </section>
       })}
     </div>}
@@ -289,7 +335,8 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
           : links.zip && <a className="dialog-btn" style={{ textDecoration: 'none' }} href={links.zip} download={`${filenameBase(snap.doc.name)}-assets.zip`}>{text(`下载 ZIP（${run.counts.delivered} 个文件和清单）`, `Download ZIP (${run.counts.delivered} files and manifest)`)}</a>)}
         {!!retryIds.size && !busy && <button type="button" className="dialog-btn" onClick={() => void execute(retryIds, currentRun)}>{text('重试失败和已取消项', 'Retry failed and cancelled')}</button>}
         {busy && <button type="button" className="dialog-btn" onClick={() => { request.current?.abort(); setProgress(text('已取消导出', 'Export cancelled')) }}>{text('取消导出', 'Cancel export')}</button>}
-        <button type="button" className="dialog-btn primary" disabled={busy || !checked.size || waitingForEncoding} onClick={() => void execute(checked, null)}>{busy ? text('导出中…', 'Exporting…') : text('导出所选预设', 'Export selected presets')}</button>
+        {desktop?.exportAssetsDirectory && <button type="button" className="dialog-btn primary" disabled={busy || savingDir || !checked.size || waitingForEncoding} onClick={() => void exportToFolder()}>{savingDir ? text('正在导出到文件夹…', 'Exporting to folder…') : text('导出到文件夹…', 'Export to folder…')}</button>}
+        <button type="button" className={desktop?.exportAssetsDirectory ? 'dialog-btn' : 'dialog-btn primary'} disabled={busy || savingDir || !checked.size || waitingForEncoding} onClick={() => void execute(checked, null)}>{busy ? text('导出中…', 'Exporting…') : text('导出所选预设', 'Export selected presets')}</button>
       </div>
     </div>
   </div>

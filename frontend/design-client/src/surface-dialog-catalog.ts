@@ -561,6 +561,8 @@ export const surfaceEnglish: Readonly<Record<string, string>> = Object.freeze({
   "解除编组": "Ungroup",
   "仅支持 PNG、JPEG、WebP、GIF 或 TIFF 图片格式": "Only PNG, JPEG, WebP, GIF, or TIFF images are supported.",
   "请使用不超过 8 MB 的 PNG、JPEG、WebP、GIF 或 TIFF 图片": "Use a PNG, JPEG, WebP, GIF, or TIFF image up to 8 MB.",
+  "仅支持 PNG、JPEG、WebP、GIF、TIFF 或 HEIC 图片格式": "Only PNG, JPEG, WebP, GIF, TIFF, or HEIC images are supported.",
+  "请使用不超过 8 MB 的 PNG、JPEG、WebP、GIF、TIFF 或 HEIC 图片": "Use a PNG, JPEG, WebP, GIF, TIFF, or HEIC image up to 8 MB.",
   "本机文档库空间不足，这次没有写入。当前画布已保留。请清理空间后重试，必要时重开文档库以恢复上一份已提交版本。": "Local design library storage is full; nothing was written. Your current canvas was kept. Free up disk space and try again, or reopen the library to restore the last saved version.",
   "本机文档库已达到容量限制，请备份并整理文档。": "The local design library reached its capacity limit. Back up and clean up older designs.",
   "本机文档库这次没有写入。上一份已提交版本仍可打开，当前画布已保留。": "The local design library could not write this change. The previous saved version is still available, and your current canvas was kept.",

@@ -263,6 +263,55 @@ fn decode(
 }
 fn decode_bytes(bytes:Vec<u8>,settings:Option<crate::color::ColorSettings>,resident:usize)->Result<(Surface,usize),String>{
     let container = crate::raster_import::inspect_container(&bytes)?;
+    if container.heic {
+        let heic = crate::heic_export::decode_ipcm(&bytes)?;
+        admit_image_pixels(heic.width, heic.height, settings, resident)?;
+        let rgba_img = image::RgbaImage::from_raw(heic.width, heic.height, heic.rgba)
+            .ok_or("HEIC decoded dimensions mismatch")?;
+        let decoded = image::DynamicImage::ImageRgba8(rgba_img);
+        let profile = heic.icc;
+        let space = None;
+        if profile.is_none() && !settings.is_some_and(|s| s.uses_encoded_p3()) {
+            let bytes = decoded.into_rgba8();
+            let size = bytes.width() as usize * bytes.height() as usize;
+            let mut surface = Surface::new(Rect::new(0, 0, bytes.width(), bytes.height()))?;
+            if settings.is_some() {
+                let [rgb, alpha] = crate::image_rows::srgb8_channels();
+                for (out, p) in surface.pixels.iter_mut().zip(bytes.pixels()) {
+                    *out = Pixel::rgba(rgb[p[0] as usize], rgb[p[1] as usize], rgb[p[2] as usize], alpha[p[3] as usize]);
+                }
+            } else {
+                for (out, p) in surface.pixels.iter_mut().zip(bytes.pixels()) {
+                    *out = crate::image_color::premultiplied_srgb8(p.0);
+                }
+            }
+            return Ok((surface, size));
+        }
+        let mut image = decoded.into_rgba32f();
+        let sdr_storage = if let Some(settings) = settings {
+            crate::image_color::to_working(&mut image, settings, space, profile.as_deref())?;
+            None
+        } else if profile.is_some() {
+            crate::image_color::to_sdr_working(&mut image, space, profile.as_deref())?;
+            Some(crate::image_color::SdrStorage::shared())
+        } else {
+            None
+        };
+        let size = image.width() as usize * image.height() as usize;
+        if resident + size > UNMANAGED_IMAGE_PIXEL_LIMIT as usize {
+            return Err("Decoded image budget exceeded".into());
+        }
+        let mut surface = Surface::new(Rect::new(0, 0, image.width(), image.height()))?;
+        for (out, p) in surface.pixels.iter_mut().zip(image.pixels()) {
+            *out = if let Some(storage) = sdr_storage {
+                storage.pixel(p.0)
+            } else {
+                let pixel = Pixel::rgba(p[0], p[1], p[2], p[3]);
+                if settings.is_none() { pixel.rgba8_quantized() } else { pixel }
+            };
+        }
+        return Ok((surface, size));
+    }
     let space = crate::image_color::png_space(&bytes)?;
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()

@@ -1785,6 +1785,24 @@ fn jpeg_icc(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
 /// other than sRGB, or an ICC profile, is converted before that declaration.
 fn decode_image_srgb(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     let container = crate::raster_import::inspect_container(bytes)?;
+    if container.heic {
+        let heic = crate::heic_export::decode_ipcm(bytes)?;
+        let rgba_img = image::RgbaImage::from_raw(heic.width, heic.height, heic.rgba)
+            .ok_or("HEIC decoded dimensions mismatch")?;
+        if heic.icc.is_none() {
+            return Ok(rgba_img);
+        }
+        let mut image = image::DynamicImage::ImageRgba8(rgba_img).into_rgba32f();
+        crate::image_color::to_sdr(&mut image, None, heic.icc.as_deref())?;
+        let mut out = image::RgbaImage::new(image.width(), image.height());
+        for (dst, src) in out.pixels_mut().zip(image.pixels()) {
+            for channel in 0..4 {
+                let value = f64::from(if channel == 3 { src[channel] } else { src[channel].clamp(0., 1.) });
+                dst[channel] = (value * 255. + 0.5).clamp(0., 255.) as u8;
+            }
+        }
+        return Ok(out);
+    }
     let space = crate::image_color::png_space(bytes)?;
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()

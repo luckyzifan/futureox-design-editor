@@ -134,6 +134,7 @@ export function buildSketchMenus({
       { type: 'separator' },
       { label: 'Hotspot', click: () => sendCommand('set-tool-hotspot') },
       { label: 'Slice', click: () => sendCommand('set-tool-slice') },
+      { label: 'Image…', click: () => sendCommand('place-image') },
     ],
   }, {
     // Native Sketch order: Edit, Create Symbol, Transform/Path/Combine,

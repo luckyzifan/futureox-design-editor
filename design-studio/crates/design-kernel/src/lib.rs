@@ -3526,8 +3526,13 @@ mod portable_wasm {
     use super::*;
     use wasm_bindgen::prelude::*;
     #[wasm_bindgen]
-    pub fn transcode_export_png(png: &[u8], format: &str, scale: f64) -> Result<Vec<u8>, JsValue> {
-        export_formats::transcode(png, format, scale).map_err(|e| JsValue::from_str(&e))
+    pub fn transcode_export_png(
+        png: &[u8],
+        format: &str,
+        scale: f64,
+    ) -> Result<Vec<u8>, JsValue> {
+        export_formats::transcode(png, format, scale)
+            .map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
     pub fn transcode_export_png_with_quality(

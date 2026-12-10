@@ -4,7 +4,7 @@
 // carry a validated HTML/CSS manifest or a verified preset asset manifest.
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, open, readFile, realpath, rename, rm } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, open, readFile, realpath, rename, rm, rmdir } from 'node:fs/promises'
 import path from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 
@@ -116,6 +116,15 @@ function assertBundle(files) {
 }
 
 const ASSET_EXPORT_EXTENSIONS = { png: 'png', jpeg: 'jpg', jpg: 'jpg', webp: 'webp', svg: 'svg', pdf: 'pdf', 'pdf-vector': 'pdf', tiff: 'tiff', heic: 'heic' }
+const ALLOWED_DIRECTORY_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg', '.pdf', '.tiff', '.heic'])
+
+export function isSafeRelativeAssetPath(value) {
+  if (typeof value !== 'string' || !value || value.length > 200) return false
+  if (/[\u0000-\u001f\u007f\\:*?"<>|]/.test(value) || value.startsWith('/') || value.endsWith('/')) return false
+  const parts = value.split('/')
+  if (parts.some(part => !part || /[. ]$/.test(part))) return false
+  return ALLOWED_DIRECTORY_EXTENSIONS.has(path.extname(parts.at(-1)).toLowerCase())
+}
 
 function assertAssetBundle(files) {
   const manifestBytes = files.get('manifest.json')
@@ -130,7 +139,7 @@ function assertAssetBundle(files) {
     if (!item || typeof item.path !== 'string') reject('bundle')
     if (item.status !== 'delivered') continue
     const name = item.path.normalize('NFC').toLowerCase()
-    if (name === 'manifest.json' || item.path.includes('/') || names.has(name)) reject('entries')
+    if (name === 'manifest.json' || !isSafeRelativeAssetPath(item.path) || names.has(name)) reject('entries')
     const extension = Object.hasOwn(ASSET_EXPORT_EXTENSIONS, item.format) ? ASSET_EXPORT_EXTENSIONS[item.format] : null
     const data = files.get(item.path)
     if (!extension || !item.path.endsWith('.' + extension) || !data?.length || data.length !== item.bytes ||
@@ -279,11 +288,11 @@ export async function syncExportDirectory(directory, openDirectory = open) {
   } catch { /* Best-effort after the rename. */ }
 }
 
-async function writeProductExportFile(target, bytes) {
+async function stageProductExportFile(target, bytes) {
   const payload = Buffer.from(bytes)
   const temporary = path.join(path.dirname(target), `.futureox-export-${randomUUID()}.tmp`)
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW || 0)
-  const handle = await open(temporary, flags, 0o644)
+  const handle = await open(temporary, flags, 0o600)
   try {
     await handle.writeFile(payload)
     await handle.sync()
@@ -292,9 +301,18 @@ async function writeProductExportFile(target, bytes) {
     // replace the destination once this rename has completed.
     const staged = await readFile(temporary)
     if (!staged.equals(payload)) reject('write')
-    await rename(temporary, target)
   } catch (error) {
     await handle.close().catch(() => {})
+    await rm(temporary, { force: true }).catch(() => {})
+    throw error
+  }
+  return { temporary, payload }
+}
+
+async function writeProductExportFile(target, bytes) {
+  const { temporary } = await stageProductExportFile(target, bytes)
+  try { await rename(temporary, target) }
+  catch (error) {
     await rm(temporary, { force: true }).catch(() => {})
     throw error
   }
@@ -314,4 +332,124 @@ export async function publishProductExport(choice, bytes) {
   if (existing && choice.appended) reject('exists')
   await writeProductExportFile(target, bytes)
   return target
+}
+
+export function validateAssetDirectoryEntries(entries, limit = ASSET_ZIP_BYTE_LIMIT) {
+  if (!Array.isArray(entries) || entries.length < 1 || entries.length > MAX_ZIP_ENTRIES - 1) reject('entries')
+  const seen = new Set()
+  let totalBytes = 0
+  const validated = []
+  for (const item of entries) {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).some(key => key !== 'path' && key !== 'bytes')) reject('entries')
+    if (!isSafeRelativeAssetPath(item.path)) reject('name')
+    const key = item.path.normalize('NFC').toLowerCase()
+    if (seen.has(key)) reject('entries')
+    seen.add(key)
+    const buffer = coerceExportBytes(item.bytes, limit)
+    totalBytes += buffer.byteLength
+    if (totalBytes > limit) reject('size')
+    validated.push({ path: item.path, bytes: buffer })
+  }
+  for (const name of seen) {
+    for (let slash = name.indexOf('/'); slash !== -1; slash = name.indexOf('/', slash + 1)) {
+      if (seen.has(name.slice(0, slash))) reject('entries')
+    }
+  }
+  return validated
+}
+
+async function optionalFileInfo(filename) {
+  try { return await lstat(filename) }
+  catch (error) { if (error?.code !== 'ENOENT') throw error }
+}
+
+function sameExportFile(actual, expected) {
+  if (!actual || !expected) return actual === expected
+  return actual.isFile() && actual.dev === expected.dev && actual.ino === expected.ino &&
+    actual.size === expected.size && actual.mtimeMs === expected.mtimeMs
+}
+
+export async function publishAssetsDirectory(rootDirectory, entries) {
+  const root = await realpath(rootDirectory)
+  const rootInfo = await lstat(root)
+  if (!rootInfo.isDirectory()) reject('path')
+  const validated = validateAssetDirectoryEntries(entries)
+  const directories = new Map([[root, true]])
+  const assets = []
+  for (const entry of validated) {
+    const parts = entry.path.split('/')
+    const basename = parts.pop()
+    let directory = root
+    for (const part of parts) {
+      const parent = directory
+      directory = path.join(directory, part)
+      if (directories.has(directory)) continue
+      const info = directories.get(parent) ? await optionalFileInfo(directory) : undefined
+      if (info && !info.isDirectory()) reject('path')
+      directories.set(directory, !!info)
+    }
+    const target = path.join(directory, basename)
+    const existing = directories.get(directory) ? await optionalFileInfo(target) : undefined
+    if (existing && !existing.isFile()) reject('path')
+    assets.push({ ...entry, target, directory, existing, published: false })
+  }
+
+  const createdDirectories = []
+  let completed = false
+  try {
+    for (const [directory, existing] of directories) {
+      if (existing) continue
+      if (await realpath(path.dirname(directory)) !== path.dirname(directory)) reject('path')
+      await mkdir(directory)
+      createdDirectories.push(directory)
+    }
+    for (const asset of assets) {
+      if (await realpath(asset.directory) !== asset.directory) reject('path')
+      if (!sameExportFile(await optionalFileInfo(asset.target), asset.existing)) reject('path')
+      asset.temporary = (await stageProductExportFile(asset.target, asset.bytes)).temporary
+      asset.stagedInfo = await lstat(asset.temporary)
+      if (asset.existing) {
+        const backup = path.join(asset.directory, `.futureox-export-${randomUUID()}.bak`)
+        await copyFile(asset.target, backup, constants.COPYFILE_EXCL)
+        asset.backup = backup
+      }
+    }
+    for (const asset of assets) {
+      if (await realpath(asset.directory) !== asset.directory ||
+          !sameExportFile(await optionalFileInfo(asset.target), asset.existing)) reject('path')
+      await rename(asset.temporary, asset.target)
+      asset.published = true
+    }
+    completed = true
+    return { count: assets.length, displayName: path.basename(root) }
+  } catch (error) {
+    let rollbackFailed = false
+    for (const asset of [...assets].reverse()) {
+      if (!asset.published) continue
+      try {
+        if (await realpath(asset.directory) !== asset.directory ||
+            !sameExportFile(await optionalFileInfo(asset.target), asset.stagedInfo)) {
+          throw new Error('Export target changed before rollback')
+        }
+        if (asset.backup) await rename(asset.backup, asset.target)
+        else await rm(asset.target)
+        asset.published = false
+      } catch {
+        rollbackFailed = true
+      }
+    }
+    if (rollbackFailed) {
+      throw Object.assign(new Error('Export rollback was incomplete. Existing copies are retained.'), { code: 'PRODUCT_EXPORT_ROLLBACK_INCOMPLETE' })
+    }
+    throw error
+  } finally {
+    for (const asset of assets) {
+      if (await realpath(asset.directory).catch(() => '') !== asset.directory) continue
+      if (asset.temporary) await rm(asset.temporary, { force: true }).catch(() => {})
+      if (asset.backup && (completed || !asset.published)) await rm(asset.backup, { force: true }).catch(() => {})
+    }
+    if (!completed) {
+      for (const directory of createdDirectories.reverse()) await rmdir(directory).catch(() => {})
+    }
+  }
 }

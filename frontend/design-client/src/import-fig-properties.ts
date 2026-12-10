@@ -1,5 +1,6 @@
 import { blendModes, exportSuffixHasForbiddenCharacters, MAX_LAYOUT_GRIDS, type Blend, type DesignNode, type ExportSetting, type LayoutGrid } from './model'
 import type { PrototypeOverflow } from './prototype'
+import { supportsLayerRasterRegion } from './export-metadata'
 
 export function figBlendMode(raw: unknown): Blend | 'pass-through' | undefined {
   if (raw === undefined || raw === 'NORMAL') return 'normal'
@@ -30,7 +31,16 @@ const exportFormats = new Map<string, ExportSetting['format']>([
 
 export type FigRetainedExportField = {
   index: number
-  fields: { absoluteSize: number; visibleScaleType: 1 | 2 }
+  fields: {
+    absoluteSize?: number
+    visibleScaleType?: 1 | 2
+    useAbsoluteBounds?: boolean
+    contentsOnly?: boolean
+    colorProfile?: 'SRGB' | 'DISPLAY_P3'
+    svgIncludeId?: boolean
+    svgOutlineText?: boolean
+    svgSimplifyStroke?: boolean
+  }
 }
 
 export function figExportSettings(value: unknown, allowAbsolute = false): {
@@ -71,14 +81,22 @@ export function figExportSettings(value: unknown, allowAbsolute = false): {
     }
     const outIndex = settings.length
     settings.push({ id: `fig-export-${rawIndex}`, format, scale, suffix })
-    if (absEntry) retainedFields.push({ index: outIndex, fields: absEntry })
-    // Format, scale and suffix are the executable preset. Options that change
-    // the exported file must stay incomplete instead of looking done.
-    incomplete ||= item.useAbsoluteBounds === true || item.contentsOnly === false ||
-      (item.colorProfile !== undefined && item.colorProfile !== 'DOCUMENT') ||
-      item.svgOutlineText === true || item.svgAnimated === true ||
+    const rowFields: FigRetainedExportField['fields'] = { ...(absEntry ?? {}) }
+    if (item.useAbsoluteBounds === true) rowFields.useAbsoluteBounds = true
+    if (item.contentsOnly === false) rowFields.contentsOnly = false
+    if (item.colorProfile === 'SRGB') rowFields.colorProfile = 'SRGB'
+    if (item.colorProfile === 'DISPLAY_P3' || item.colorProfile === 'DISPLAY_P3_V4') rowFields.colorProfile = 'DISPLAY_P3'
+    if (item.svgIdAttribute === true || item.svgIncludeId === true) rowFields.svgIncludeId = true
+    if (item.svgOutlineText === false) rowFields.svgOutlineText = false
+    if (item.svgSimplifyStroke === false) rowFields.svgSimplifyStroke = false
+    if (Object.keys(rowFields).length) retainedFields.push({ index: outIndex, fields: rowFields })
+    // Retain executable options above; keep incomplete honest for Figma options
+    // that still alter output outside our supported export controls.
+    incomplete ||= (!supportsLayerRasterRegion(format) && (item.useAbsoluteBounds === true || item.contentsOnly === false)) ||
+      item.svgSimplifyStroke === false || item.svgAnimated === true ||
       item.svgForceStrokeMasks === true || item.svgDataName === true ||
-      item.useBicubicSampler === true
+      item.useBicubicSampler === true ||
+      (item.colorProfile !== undefined && !['DOCUMENT', 'SRGB', 'DISPLAY_P3', 'DISPLAY_P3_V4'].includes(item.colorProfile))
   })
   return {
     settings,

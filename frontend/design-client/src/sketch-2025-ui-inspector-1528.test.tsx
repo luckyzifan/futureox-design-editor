@@ -531,11 +531,11 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     expect(editor.state.doc.nodes[artboard.id].exportSettings).toHaveLength(5)
     const plan = planAllAssets(editor.state.doc, { scope: 'page', pageId: doc.pages[0].id, revision: 1 })
     expect(plan.tasks.map(t => t.path)).toEqual([
-      'mdpi_Screen.png',
-      'hdpi_Screen.png',
-      'xhdpi_Screen.png',
-      'xxhdpi_Screen.png',
-      'xxxhdpi_Screen.png',
+      'mdpi/Screen.png',
+      'hdpi/Screen.png',
+      'xhdpi/Screen.png',
+      'xxhdpi/Screen.png',
+      'xxxhdpi/Screen.png',
     ])
 
     // Switch to iOS preset and toggle row 2 affix mode to Prefix.

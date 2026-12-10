@@ -1,13 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { desktopText } from '../src/native-locale.mjs'
 import {
   exportDialogName,
   normalizeExportChoice,
+  publishAssetsDirectory,
   publishProductExport,
   syncExportDirectory,
   validateProductExport,
@@ -19,6 +20,46 @@ const reason = (fn) => {
   catch (error) { return error.reason }
   assert.fail('expected rejection')
 }
+
+test('folder export keeps previous files when another chosen destination is unavailable', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-asset-collision-'))
+  try {
+    const existing = path.join(root, 'Existing.png')
+    await writeFile(existing, 'previous export')
+    await mkdir(path.join(root, 'Occupied.png'))
+    await assert.rejects(
+      publishAssetsDirectory(root, [
+        { path: 'Existing.png', bytes: PNG },
+        { path: 'hdpi/New.png', bytes: PNG },
+        { path: 'Occupied.png', bytes: PNG },
+      ]),
+      { code: 'PRODUCT_EXPORT_REJECTED' },
+    )
+    assert.equal(await readFile(existing, 'utf8'), 'previous export')
+    assert.deepEqual((await readdir(root)).sort(), ['Existing.png', 'Occupied.png'])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('folder export publishes all requested files and cleans up its temporary copies', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-asset-folder-'))
+  try {
+    await mkdir(path.join(root, 'mdpi'))
+    await writeFile(path.join(root, 'mdpi/Icon.png'), 'previous export')
+    const result = await publishAssetsDirectory(root, [
+      { path: 'mdpi/Icon.png', bytes: PNG },
+      { path: 'xhdpi/Icon.png', bytes: PNG },
+    ])
+    assert.equal(result.count, 2)
+    for (const folder of ['mdpi', 'xhdpi']) {
+      assert.deepEqual(await readdir(path.join(root, folder)), ['Icon.png'])
+      assert.deepEqual(await readFile(path.join(root, folder, 'Icon.png')), Buffer.from(PNG))
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 test('FD admission accepts a version-2 checksum and rejects every other container', () => {
   const bytes = makeFd('panel')

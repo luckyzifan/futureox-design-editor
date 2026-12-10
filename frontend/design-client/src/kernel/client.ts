@@ -294,6 +294,7 @@ export type KernelOptions = {
   interactiveEffects?: boolean
   checkerboard?: boolean
   exportFormat?: 'jpeg' | 'webp' | 'pdf' | 'tiff' | 'heic'
+  exportQuality?: number
   /** Exact interactive presentation may tile an oversized target without reducing density. */
   livePreview?: boolean
   /** Optional bounded four-sample viewport; unsupported scenes retain tiles. */
