@@ -29,11 +29,11 @@ Push-Location frontend/design-desktop; bun install --frozen-lockfile; Pop-Locati
 
 ```powershell
 powershell -NoProfile -File test-high-zoom.ps1 --list
-powershell -NoProfile -File test-new-features.ps1 --log-dir .	est-results
+powershell -NoProfile -File test-new-features.ps1 --log-dir .\test-results
 ```
 
 没有 `bash.exe` 时包装脚本以退出码 2 失败并说明原因，不会伪装成已运行。MCP
-的 `test:integration` 在 Windows 使用命名管道（`\.\pipeutureox-design-*`），
+的 `test:integration` 在 Windows 使用命名管道（`\.\pipe\futureox-design-*`），
 Unix 套接字的权限与符号链接用例在 Windows 显式跳过并给出理由。桌面宿主全套
 单测在 Windows 使用 `npm run test:windows-ci`：它运行能通过的套件，并逐条打印
 被排除套件或单个用例的原因（见 `frontend/design-desktop/test/windows-ci-exclusions.mjs`）。
@@ -55,7 +55,7 @@ Rust 变更后，从当前源码重建用于前端测试的 WASM 和受影响的
 | 统一分层端到端回归流水线 | 先构建 `node frontend/design-desktop/scripts/build.mjs --release`，再运行 `node scripts/run-test.mjs -- node scripts/run-regression-suite.mjs`（支持 `--list`、`--tier=fast\|standard\|full`、`--stage=<id>`、`--json-out=/abs/report.json`） |
 | 运行器与夹具策略 | `node --test scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs testing/fixture-policy.test.mjs frontend/design-desktop/test/test-runner.test.mjs` |
 
-包脚本的确切选择见 [客户端](../frontend/design-client/package.json)、[Electron](../frontend/design-desktop/package.json)和 [MCP](../frontend/design-mcp/package.json)的清单。`*.test.mjs` 通常由 Node 测试运行器收集，`*.test.ts(x)` 通常由 Vitest 收集，以包脚本和专用配置为准。本工作树按包提供执行入口，`.github/` 的 Issue 与 PR 模板不运行测试。
+包脚本的确切选择见 [客户端](../frontend/design-client/package.json)、[Electron](../frontend/design-desktop/package.json)和 [MCP](../frontend/design-mcp/package.json)的清单。`*.test.mjs` 通常由 Node 测试运行器收集，`*.test.ts(x)` 通常由 Vitest 收集，以包脚本和专用配置为准。本工作树按包提供执行入口；`.github/workflows/` 的运行范围见各工作流定义，Issue/PR 模板本身不运行测试。
 
 `test:preparation` 对照当前源码构建的原生 `design-prepare` 与 WASM。二进制使用非默认位置时通过 `DESIGN_PREPARE_BINARY` 指定。
 

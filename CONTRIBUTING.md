@@ -25,10 +25,10 @@
 
 | 改动范围 | 先读 |
 | --- | --- |
-| 界面、文档、项目结构 | 架构分层 |
-| 内核、文件、存储与跨平台边界 | 开发契约 |
-| 画布、渲染、交互或性能 | 渲染优先规范 |
-| 自动化与 MCP | MCP 操作指南 |
+| 界面、文档、项目结构 | [文档索引](docs/README.md) |
+| 内核、文件、存储与跨平台边界 | [仓库合约（可执行检查）](scripts/check-repo-contracts.mjs) |
+| 画布、渲染、交互或性能 | [渲染开关与精度不变量](frontend/design-client/src/kernel/render-flag-policy.ts) |
+| 自动化与 MCP | [MCP 说明](frontend/design-mcp/README.md) |
 
 ## 提交一个范围清晰的 PR
 
@@ -52,7 +52,7 @@ cd frontend/design-client
 bun run test --config camera-handoff.vitest.config.ts
 ```
 
-Rust 修改后，重建本次源码的 WASM／受影响原生程序再引用前端结果。需要长期引用的结果写成 Markdown，复核后清理原始日志、截图和临时副本。测试规范 · [本地执行命令](testing/README.md) · 验证结论
+Rust 修改后，重建本次源码的 WASM／受影响原生程序再引用前端结果。需要长期引用的结果写成 Markdown，复核后清理原始日志、截图和临时副本。[测试规范与本地执行命令](testing/README.md) · [验证结论](docs/verification/README.md)
 
 在 PR 中分别列出通过、失败、跳过和未运行的检查及原因。CPU／jsdom 的结果只证明对应路径；GPU、真实桌面窗口、文件保存重开与性能结论需要各自的证据。
 
