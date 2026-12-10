@@ -6,7 +6,7 @@
 //!
 //!   CPU_PRESENT_117=1 cargo run --release -p futureox-design-kernel --example cpu_present_117
 use futureox_design_kernel::scene::Document;
-use futureox_design_kernel::tiled_renderer::{TileRasterSource, TileRasterizer, TileRequest};
+use futureox_design_kernel::tiled_renderer::{TileRasterSource, TileRequest};
 use futureox_design_kernel::{Engine, RenderOptions};
 use serde_json::json;
 use sha2::{Digest, Sha256};

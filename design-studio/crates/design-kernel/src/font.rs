@@ -7722,7 +7722,7 @@ mod figma_typography_fidelity {
     fn youliao_underline_matches_fig_decoration_rect() {
         let fonts_for_perf = noto();
         let text = "Handgloves ".repeat(16);
-        let mut plain: Node = serde_json::from_value(serde_json::json!({
+        let plain: Node = serde_json::from_value(serde_json::json!({
             "id":"t","kind":"text","text":text,"fontSize":28,"width":4000,"height":80,
             "textStyle":{"lineHeight":1.4,"lineBoxBaseline":"figma-pixel-leading"},
             "fills":[{"kind":"solid","color":"#112233"}]

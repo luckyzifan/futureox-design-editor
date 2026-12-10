@@ -1,4 +1,5 @@
 import { CpuStage, measureCpuStage } from '../cpu-stage-diagnostics'
+import { isKernelErrorCode, KERNEL_ERROR_CODES } from './error-codes'
 import { documentPatch, documentTransition, documentTransitionNodeIds, equalValue, peekChangedNodes, rememberDocumentTransition } from '../document-patch'
 import {
   noise_fill_preset_json,
@@ -1011,7 +1012,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
             componentBase={document:input,head:input,engine:layoutEngine,receipt:result.receipt}
             return input
           }
-        }catch(error){if(String(error)!=='DERIVED_STATE_STALE')throw error;componentBase=undefined}
+        }catch(error){if(!isKernelErrorCode(error, KERNEL_ERROR_CODES.DERIVED_STATE_STALE))throw error;componentBase=undefined}
       }
     }
   }
@@ -1265,7 +1266,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
       // No document ID or caller node list is accepted as an equality proof.
       const patch=measureCpuStage(CpuStage.serialize,()=>JSON.stringify(documentPatch(base.document,document)))
       try{encoded=measureCpuStage(CpuStage.resolveComponents,()=>layoutEngine!.resolve_components_patch(patch,base.receipt))}
-      catch(error){if(String(error)!=='DERIVED_STATE_STALE')throw error;componentBase=undefined;encoded=full()}
+      catch(error){if(!isKernelErrorCode(error, KERNEL_ERROR_CODES.DERIVED_STATE_STALE))throw error;componentBase=undefined;encoded=full()}
     }else encoded=full()
     const changes = measureCpuStage(CpuStage.parse, () => JSON.parse(encoded)) as {
       nodes: Record<string, DesignNode>;removed:string[];receipt:number
