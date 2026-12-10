@@ -529,9 +529,10 @@ test('component inventory maps packaged inputs and keeps the lockfile out of the
   for (const absent of ['utoipa@6.0.0', 'sqlx-postgres@0.9.0', 'sqlx-mysql@0.9.0', 'tiny-skia@0.12.0', 'futureox-design-server@0.1.0']) {
     assert.equal(shipped.has(absent), false, absent)
   }
-  for (const present of ['moxcms@0.8.1', 'moxcms@0.9.1', 'flo_curves@0.8.1', 'wasm-bindgen@0.2.130', 'im@15.1.0']) {
+  for (const present of ['moxcms@0.8.1', 'flo_curves@0.8.1', 'wasm-bindgen@0.2.130', 'im@15.1.0']) {
     assert.equal(report.rust.crates.find(crate => crate.id === present)?.traceable, true, present)
   }
+  assert.equal(shipped.has('moxcms@0.9.1'), false, 'unpatched moxcms@0.9.1 must not ship alongside vendored moxcms@0.8.1')
   assert.deepEqual(report.rust.crates.find(crate => crate.id === 'same-file@1.0.6').platforms, ['x86_64-pc-windows-msvc'])
   const spirv = report.rust.crates.find(crate => crate.id === 'spirv@0.4.0+sdk-1.4.341.0')
   assert.equal(spirv.traceable, true)

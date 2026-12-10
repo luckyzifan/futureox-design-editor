@@ -117,26 +117,80 @@ pub fn boolean_with_rules(
             }
         }
     }
-    let filled = |p: Point| {
-        let bs = inputs
-            .iter()
-            .enumerate()
-            .map(|(i, cs)| {
-                let w = winding(p, cs);
-                if even_odd.get(i).copied().unwrap_or(true) {
-                    w.abs() % 2 != 0
-                } else {
-                    w != 0
+    // Precompute per-input bounding boxes so winding probes skip disjoint shapes
+    // without allocating a Vec<bool> per split segment.
+    let input_bounds: Vec<Option<(f64, f64, f64, f64)>> = inputs
+        .iter()
+        .map(|cs| {
+            let mut min_x = f64::INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            let mut any = false;
+            for c in cs {
+                if !c.closed {
+                    continue;
                 }
-            })
-            .collect::<Vec<_>>();
+                for p in &c.points {
+                    min_x = min_x.min(p.x);
+                    min_y = min_y.min(p.y);
+                    max_x = max_x.max(p.x);
+                    max_y = max_y.max(p.y);
+                    any = true;
+                }
+            }
+            any.then_some((min_x, min_y, max_x, max_y))
+        })
+        .collect();
+    let input_winding = |i: usize, p: Point| -> i32 {
+        let Some((min_x, min_y, max_x, max_y)) = input_bounds[i] else {
+            return 0;
+        };
+        if p.x < min_x || p.x > max_x || p.y < min_y || p.y > max_y {
+            return 0;
+        }
+        winding(p, &inputs[i])
+    };
+    let input_filled = |i: usize, p: Point| -> bool {
+        let w = input_winding(i, p);
+        if even_odd.get(i).copied().unwrap_or(true) {
+            w.abs() % 2 != 0
+        } else {
+            w != 0
+        }
+    };
+    let filled = |p: Point| -> bool {
         match op {
-            Operation::Union => bs.iter().any(|b| *b),
-            Operation::Intersect => bs.iter().all(|b| *b),
-            Operation::Subtract => bs[0] && !bs[1..].iter().any(|b| *b),
-            Operation::Exclude => bs.iter().filter(|b| **b).count() % 2 != 0,
-            Operation::CompoundNonzero => inputs.iter().map(|cs|i64::from(winding(p,cs))).sum::<i64>()!=0,
-            Operation::CompoundEvenodd => inputs.iter().map(|cs|i64::from(winding(p,cs))).sum::<i64>().abs()%2!=0,
+            Operation::Union => (0..inputs.len()).any(|i| input_filled(i, p)),
+            Operation::Intersect => (0..inputs.len()).all(|i| input_filled(i, p)),
+            Operation::Subtract => {
+                !inputs.is_empty()
+                    && input_filled(0, p)
+                    && !(1..inputs.len()).any(|i| input_filled(i, p))
+            }
+            Operation::Exclude => {
+                let mut odd = false;
+                for i in 0..inputs.len() {
+                    if input_filled(i, p) {
+                        odd = !odd;
+                    }
+                }
+                odd
+            }
+            Operation::CompoundNonzero => {
+                (0..inputs.len())
+                    .map(|i| i64::from(input_winding(i, p)))
+                    .sum::<i64>()
+                    != 0
+            }
+            Operation::CompoundEvenodd => {
+                (0..inputs.len())
+                    .map(|i| i64::from(input_winding(i, p)))
+                    .sum::<i64>()
+                    .abs()
+                    % 2
+                    != 0
+            }
         }
     };
     type Key = (i64, i64);

@@ -345,7 +345,7 @@ test('search_design_system answers component, variable, and style queries in ord
   assert.deepEqual(response.result.results[1].matches.map(match => match.id), ['brand'])
   assert.deepEqual(response.result.results[2].matches.map(match => match.id), ['body'])
   assert.deepEqual(response.result.results[3].matches, [])
-  assert.match(response.result.note, /Code Connect mapping store/)
+  assert.match(response.result.note, /get_code_connect_map/)
   const noIndex = facade({ 'document.get': () => ({}) }, { methods: METHODS.filter(name => name !== 'component.list') }).api
   const unsupported = ok(await noIndex.callTool('search_design_system', { fileKey: 'f', queries: [{ entity: 'component', query: 'button' }] }))
   assert.equal(unsupported.result.results[0].status, 'unsupported')
@@ -380,6 +380,7 @@ test('get_context_for_code_connect returns local component metadata without Code
   assert.deepEqual(response.result.descendants.map(entry => entry.id), ['text-1'])
   assert.equal(response.result.codeConnect.available, false)
   assert.deepEqual(response.result.codeConnect.mappings, [])
+  assert.match(response.result.codeConnect.note, /get_code_connect_map/)
   assert.deepEqual(calls.map(call => call.method), ['node.get', 'component.get', 'node.find'])
   const plain = facade({ 'node.get': () => ({ node: { id: 'rect', name: 'Rect', kind: 'rectangle' }, id: 'rect', name: 'Rect', kind: 'rectangle' }), 'node.find': () => ({ nodes: [], nextCursor: null }) }).api
   const plainResponse = ok(await plain.callTool('get_context_for_code_connect', { fileKey: 'f', nodeId: 'rect' }))
