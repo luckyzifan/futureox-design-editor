@@ -165,6 +165,13 @@ function VideoFillPreview({ video, image }: { video: string; image: string | und
   </details>
 }
 
+/** Arc sweep of a full ellipse is 360°, not the wrapped rotation angle 0°. */
+function formatArcDegrees(degrees: number) {
+  if (!Number.isFinite(degrees)) return '0.00'
+  const rounded = Math.round(degrees * 100) / 100
+  return (Object.is(rounded, -0) ? 0 : rounded).toFixed(2)
+}
+
 function stillPaint(paint: Paint): Paint {
   if (!paint.video) return paint
   const { video: _video, ...rest } = paint
@@ -1287,12 +1294,15 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           {uiMode === 'figma' && framePresetButton}
           {n.kind==='slice' && uiMode === 'figma' && dimensions}
           {n.kind === 'ellipse' && !n.network && (
-            <div className="field-grid">
-              <NumberField historyLabel="圆弧起始 °" diagnosticFamily={2} unit="angle" label={tr("圆弧起始 °")} value={(n.arc?.startAngle ?? 0) * 180 / Math.PI}
+            <div className="ellipse-arc-fields">
+              <NumberField historyLabel="圆弧起始 °" diagnosticFamily={2} unit="angle" label={tr("圆弧起始 °")} caption="⌒" formatValue={formatArcDegrees}
+                value={(n.arc?.startAngle ?? 0) * 180 / Math.PI}
                 onChange={v => update(n => { n.arc = { sweepAngle: Math.PI * 2, innerRadius: 0, ...n.arc, startAngle: v * Math.PI / 180 } })} />
-              <NumberField historyLabel="圆弧扫过 °" diagnosticFamily={2} unit="angle" label={tr("圆弧扫过 °")} value={(n.arc?.sweepAngle ?? Math.PI * 2) * 180 / Math.PI} min={-360} max={360}
+              <NumberField historyLabel="圆弧扫过 °" diagnosticFamily={2} unit="angle" label={tr("圆弧扫过 °")} caption="◡" formatValue={formatArcDegrees}
+                value={(n.arc?.sweepAngle ?? Math.PI * 2) * 180 / Math.PI} min={-360} max={360}
                 onChange={v => update(n => { n.arc = { startAngle: 0, innerRadius: 0, ...n.arc, sweepAngle: v * Math.PI / 180 } })} />
-              <NumberField historyLabel="圆环内径 %" diagnosticFamily={2} unit="percent" label={tr("圆环内径 %")} value={(n.arc?.innerRadius ?? 0) * 100} min={0} max={100}
+              <NumberField historyLabel="圆环内径 %" diagnosticFamily={2} unit="percent" label={tr("圆环内径 %")} caption="◎"
+                value={(n.arc?.innerRadius ?? 0) * 100} min={0} max={100}
                 onChange={v => update(n => { n.arc = { startAngle: 0, sweepAngle: Math.PI * 2, ...n.arc, innerRadius: v / 100 } })} />
             </div>
           )}

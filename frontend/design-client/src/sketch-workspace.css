@@ -721,6 +721,10 @@
   }
 }
 
+.editor-shell[data-ui-mode=sketch] .properties-workspace .inspector .selection-spacing-fields.field-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 /* Shadow numbers stay inside the 25px capsule. The shared effect grid stacks
    the label above the input, and the Sketch row height clips that second row.
    One row per field keeps the full label beside the value in a 240px inspector. */
