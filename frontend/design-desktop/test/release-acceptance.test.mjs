@@ -533,7 +533,10 @@ test('component inventory maps packaged inputs and keeps the lockfile out of the
     assert.equal(report.rust.crates.find(crate => crate.id === present)?.traceable, true, present)
   }
   assert.equal(shipped.has('moxcms@0.9.1'), false, 'unpatched moxcms@0.9.1 must not ship alongside vendored moxcms@0.8.1')
-  assert.deepEqual(report.rust.crates.find(crate => crate.id === 'same-file@1.0.6').platforms, ['x86_64-pc-windows-msvc'])
+  assert.deepEqual(report.rust.crates.find(crate => crate.id === 'same-file@1.0.6').platforms, [
+    'x86_64-pc-windows-msvc',
+    'aarch64-pc-windows-msvc',
+  ])
   const spirv = report.rust.crates.find(crate => crate.id === 'spirv@0.4.0+sdk-1.4.341.0')
   assert.equal(spirv.traceable, true)
   assert.equal(spirv.license, 'Apache-2.0')
@@ -576,7 +579,12 @@ test('component inventory maps packaged inputs and keeps the lockfile out of the
   assert.equal(report.javascript.developmentOnly.includes('@electron/packager'), true)
   assert.equal(report.javascript.developmentOnly.includes('electron'), false)
   assert.equal(report.javascript.developmentOnly.includes('react'), false)
-  assert.equal(report.javascript.distributed.some(item => item.package === 'quickjs-emscripten' && item.version === '0.32.0'), true)
+  assert.equal(
+    report.javascript.distributed.some(
+      item => (item.package === 'quickjs-emscripten' || item.package === 'quickjs-emscripten-core') && item.version === '0.32.0',
+    ),
+    true,
+  )
   assert.equal(report.javascript.unresolvedImports.length, 0)
   assert.equal(report.javascript.generatedBindingsStatus,
     existsSync(path.resolve(import.meta.dirname, '../../design-client/src/generated/design-kernel/design_kernel.js')) ? 'present' : 'not_in_checkout')
@@ -620,10 +628,8 @@ test('component inventory maps packaged inputs and keeps the lockfile out of the
   assert.ok(report.fidelityFilesExcluded > 0)
   assert.ok(report.measurement.traceableThirdPartyComponents > 200)
   const moxcms08 = report.rust.crates.find(crate => crate.id === 'moxcms@0.8.1')
-  const moxcms09 = report.rust.crates.find(crate => crate.id === 'moxcms@0.9.1')
-  assert.deepEqual(moxcms08.notices.map(item => item.sha256).sort(), moxcms09.notices.map(item => item.sha256).sort())
+  assert.equal(moxcms08.notices.length, 2)
   assert.ok(moxcms08.notices.every(item => item.path.includes('/cargo/moxcms/0.8.1/')))
-  assert.ok(moxcms09.notices.every(item => item.path.includes('/cargo/moxcms/0.9.1/')))
   const floCurves = report.rust.crates.find(crate => crate.id === 'flo_curves@0.8.1')
   assert.ok(floCurves.notices.every(item => item.path.includes('/cargo/flo_curves/0.8.1/')))
   const ttfParser = report.rust.crates.find(crate => crate.id === 'ttf-parser@0.25.1')

@@ -3,7 +3,7 @@
   "packages": [
     {
       "package": "fflate",
-      "version": "0.8.3",
+      "version": "0.8.4",
       "license": "MIT",
       "file": "fflate-LICENSE.txt",
       "sha256": "0a1df3a083d0c010560aa342e87959c8c1070e6fd54545741f083f22d0c8b551",
@@ -19,7 +19,7 @@
     },
     {
       "package": "immer",
-      "version": "11.1.21",
+      "version": "11.2.14",
       "license": "MIT",
       "file": "immer-LICENSE.txt",
       "sha256": "99cf22f6960a6fe228ec84ea9aefb0d75b27999ece83a3a9801e1c2081fa270b",
@@ -35,7 +35,7 @@
     },
     {
       "package": "lucide-react",
-      "version": "1.47.0",
+      "version": "1.89.0",
       "license": "ISC",
       "file": "lucide-react-LICENSE.txt",
       "sha256": "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",

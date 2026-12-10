@@ -17,11 +17,11 @@ versions and notice hashes. Keep these texts with distributed copies.
 - DejaVu Sans 2.37 and DejaVu Serif 2.37 (`DejaVuSans.ttf`, `DejaVuSerif.ttf`): Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved (Bitstream Vera license; DejaVu changes in public domain). Unmodified upstream fonts, `COPYRIGHT.txt`, and SHA-256 hashes ship in `fonts/dejavu/` (`fonts/dejavu/sources.json`).
 - Additional Google Fonts Variable Families (SIL Open Font License 1.1; unmodified upstream files from Google Fonts commit `4662aa00aa3cbe69de11428b65ead922c2ab9683`, each paired with its own `OFL.txt` and `sources.json` containing SHA-1/SHA-256 digests): Roboto (`fonts/roboto/`), Open Sans (`fonts/opensans/`), Montserrat (`fonts/montserrat/`), Source Sans 3 (`fonts/sourcesans3/`), DM Sans (`fonts/dmsans/`), Plus Jakarta Sans (`fonts/plusjakartasans/`), Nunito (`fonts/nunito/`), Playfair Display (`fonts/playfairdisplay/`), Lora (`fonts/lora/`), JetBrains Mono (`fonts/jetbrainsmono/`), Roboto Mono (`fonts/robotomono/`), Oswald (`fonts/oswald/`), Work Sans (`fonts/worksans/`), Manrope (`fonts/manrope/`), and Raleway (`fonts/raleway/`).
 
-- fflate 0.8.3: MIT; `licenses/fflate-LICENSE.txt`.
+- fflate 0.8.4: MIT; `licenses/fflate-LICENSE.txt`.
 - fzstd 0.1.1: MIT; `licenses/fzstd-LICENSE.txt`.
-- immer 11.1.21: MIT; `licenses/immer-LICENSE.txt`.
+- immer 11.2.14: MIT; `licenses/immer-LICENSE.txt`.
 - kiwi-schema 0.5.0: MIT; `licenses/kiwi-schema-LICENSE.txt`.
-- lucide-react 1.47.0: ISC; `licenses/lucide-react-LICENSE.txt`.
+- lucide-react 1.89.0: ISC; `licenses/lucide-react-LICENSE.txt`.
 - react 19.3.1: MIT; `licenses/react-LICENSE.txt`.
 - react-dom 19.3.1: MIT; `licenses/react-dom-LICENSE.txt`.
 - scheduler 0.28.0: MIT; `licenses/scheduler-LICENSE.txt`.
