@@ -29,6 +29,7 @@ import { interactionDocumentSource, poseOrigin } from './interaction-document-so
 import { isZoomSourceHaloAdmission } from './zoom-source-preview'
 import { sourceRenderSnapshot, type SourceRenderSnapshot } from './source-render-snapshot'
 import { createDesktopHostFontSource, resolveHostFontPayload } from './host-font-resolver'
+import { compiledKernelModule } from './module'
 
 function figmaExportPngProfile(
   document: DesignDocument,
@@ -152,6 +153,9 @@ export const renderExecutionPolicy = hostRenderPolicy(
   // desktop effect/coverage contract or enable native display arithmetic.
   import.meta.env.VITE_DESIGN_DESKTOP_DISPLAY !== '0',
   desktopHost?.renderPolicy?.gpuWorkingBudgetMiB,
+  // Presentation-only 8-bit dither, pinned from the immutable host bridge. Any
+  // value other than `true` (absent on web/older bridges) stays off.
+  desktopHost?.renderPolicy?.displayDither === true,
 )
 export function backendPreference(): BackendPreference {
   // One product renderer. Legacy per-browser choices must not silently put a
@@ -510,6 +514,9 @@ async function serializePatchForWorker(
   return JSON.stringify(patch)
 }
 
+/** Home may keep the canvas mounted. After this idle, drop retained source copies. */
+export const RETAINED_DOCUMENT_RELEASE_MS = 1500
+
 export class KernelClient {
   private sourceCanvas = false
   private sourceSnapshotToken?: string
@@ -673,6 +680,8 @@ export class KernelClient {
     if (this.worker || this.disposed) return
     const worker = new Worker(new URL('./render-worker.ts', import.meta.url), { type: 'module' })
     this.worker = worker
+    const precompiledWasm = compiledKernelModule()
+    if (precompiledWasm) worker.postMessage({ command: 'wasm-module', wasmModule: precompiledWasm })
     if (this.terminalDiagnostics.enabled) worker.postMessage({command:'terminal-diagnostics',session:this.diagnosticSession,detail:this.terminalDiagnostics.detail})
     if (desktopHost?.preparation) {
       const channel = new MessageChannel()
@@ -687,7 +696,8 @@ export class KernelClient {
       const preparation = new Worker(new URL('./preparation-worker.ts', import.meta.url), { type: 'module' })
       this.preparationWorker = preparation
       const channel = new MessageChannel()
-      preparation.postMessage({ port: channel.port1, memoryBytes: documentCapacity().memoryBytes }, [channel.port1])
+      const wasmModule = compiledKernelModule()
+      preparation.postMessage({ port: channel.port1, memoryBytes: documentCapacity().memoryBytes, ...(wasmModule ? { wasmModule } : {}) }, [channel.port1])
       worker.postMessage({ command: 'prepare-port', port: channel.port2, documentMemoryBytes: documentCapacity().memoryBytes }, [channel.port2])
       preparation.onerror = event => { if (this.preparationWorker === preparation) this.reset(new Error(event.message || 'CPU 准备线程失败'), 3) }
     }
@@ -1384,6 +1394,18 @@ export class KernelClient {
       }
     })
     return result.finally(() => cleanup?.())
+  }
+  /** Drop retained document strings and the native source mirror. The worker and
+   * its display stay mounted so the next frame can reload the open document. */
+  releaseRetainedDocument() {
+    if (this.disposed) return
+    this.cancelPreview('canvas')
+    this.cancelPreview('interaction')
+    this.cancelTileFill()
+    this.documentSnapshot = undefined
+    this.interactionSnapshot = undefined
+    this.authoredPreparation.invalidate()
+    this.worker?.postMessage({ command: 'release-retained-document' })
   }
   dispose() {
     if (this.disposed) return

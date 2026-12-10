@@ -1,7 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { blank, node, type DesignDocument } from './model'
 import { Backend, BackendError, type RemoteEditReceipt } from './persistence'
-import { CloudWorkspace } from './cloud-workspace'
+import { CloudWorkspace, type WorkspaceJournal } from './cloud-workspace'
 import { applyWorkspacePatch, workspacePatch } from './workspace-patch'
 
 const api = vi.hoisted(() => ({
@@ -23,14 +23,32 @@ vi.mock('./persistence', () => ({
   },
 }))
 
+/** Content-free deterministic counters for the tick work: workspacePatch
+ * invocations and the node/root key width each invocation scanned.
+ * Baseline `4f9caaff5`: a confirmed journal edit paid 2 comparisons, a
+ * journal link 1, and idle polls kept a fixed 750ms cadence (13 polls/10s). */
+const probes = vi.hoisted(() => ({ patchCalls: 0, comparedKeys: 0 }))
+vi.mock('./workspace-patch', async importOriginal => {
+  const actual = await importOriginal<typeof import('./workspace-patch')>()
+  return {
+    ...actual,
+    workspacePatch: (before: DesignDocument, after: DesignDocument) => {
+      probes.patchCalls++
+      probes.comparedKeys += Object.keys(before.nodes).length + Object.keys(after.nodes).length +
+        Object.keys(before).length + Object.keys(after).length
+      return actual.workspacePatch(before, after)
+    },
+  }
+})
+
 const close: (() => void)[] = []
 afterEach(() => {
-  close.splice(0).forEach(dispose => dispose())
+  for (const dispose of close.splice(0)) dispose()
   vi.resetAllMocks()
   vi.useRealTimers()
 })
 
-async function fixture() {
+async function fixture(journal?: WorkspaceJournal) {
   vi.useFakeTimers()
   api.changes.mockImplementation(async (_id, revision) => ({ revision, patch: null }))
   api.edit.mockImplementation(async (_id, revision) => ({ revision: revision + 1 }))
@@ -45,19 +63,32 @@ async function fixture() {
     workspace.localSaved(next)
     return next
   })
-  workspace.attach(new Backend())
+  workspace.attach(new Backend(), journal)
   const stop = workspace.watch(base.id, { read: () => busy ? undefined : document, install })
   close.push(stop, () => workspace.disconnect())
-  workspace.link({ id: base.id, name: base.name, revision: 1, document: base, updatedAt: '' }, base)
+  const serverDocument = JSON.parse(JSON.stringify(base)) as DesignDocument
+  workspace.link({ id: base.id, name: base.name, revision: 1, document: serverDocument, updatedAt: '' }, base)
   const name = (doc: DesignDocument, index: number, value: string) => {
     const id = layers[index].id
     return { ...doc, nodes: { ...doc.nodes, [id]: { ...doc.nodes[id], name: value } } }
   }
+  // Probes accumulate module-wide, so every fixture starts from a clean count.
+  probes.patchCalls = 0
+  probes.comparedKeys = 0
   return { base, layers, workspace, publish, install, name,
     current: () => document,
     write(next: DesignDocument) { document = next; workspace.localSaved(next) },
     busy(value: boolean) { busy = value },
+    resetProbes() { probes.patchCalls = 0; probes.comparedKeys = 0 },
   }
+
+}
+
+const journal: WorkspaceJournal = {
+  read: async () => null,
+  write: async () => {},
+  localRevision: () => 7,
+  localVersion: async () => { throw Error('unexpected localVersion read') },
 }
 
 test('a peer update waits for the editor to be available and its local save does not echo', async () => {
@@ -135,4 +166,130 @@ test('an interrupted desktop request resumes from the exact server and SQLite re
   expect(api.edit.mock.calls[1][1]).toBe(2)
   expect(api.edit.mock.calls[1][3]).toEqual(workspacePatch(submitted, later))
   expect(write).toHaveBeenLastCalledWith(f.base.id, { revision: 3 })
+})
+
+test('idle ticks keep the 750ms peer polling interval without deep comparisons', async () => {
+  const f = await fixture()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(probes.patchCalls).toBe(0)
+  f.resetProbes()
+  api.changes.mockClear()
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(probes.patchCalls).toBe(0)
+  expect(api.changes).toHaveBeenCalledTimes(13)
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(api.changes).toHaveBeenCalledTimes(53)
+})
+
+test('a journal link pays one comparison, then stays identity-short-circuited while idle', async () => {
+  const f = await fixture(journal)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(probes.patchCalls).toBe(1)
+  f.resetProbes()
+  api.changes.mockClear()
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(probes.patchCalls).toBe(0)
+  expect(api.changes).toHaveBeenCalledTimes(13)
+})
+
+test('a confirmed journal edit skips the post-receipt deep comparison and stays identity-shared', async () => {
+  const f = await fixture(journal)
+  await vi.advanceTimersByTimeAsync(1)
+  f.resetProbes()
+  api.changes.mockClear()
+  f.write(f.name(f.base, 0, 'local'))
+  await vi.advanceTimersByTimeAsync(1)
+  expect(api.edit).toHaveBeenCalledTimes(1)
+  expect(probes.patchCalls).toBe(1)
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(api.edit).toHaveBeenCalledTimes(1)
+  expect(probes.patchCalls).toBe(1)
+  expect(api.changes).toHaveBeenCalledTimes(14)
+  const second = f.name(f.current(), 1, 'peer')
+  const expected = workspacePatch(f.current(), second)
+  f.write(second)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(api.edit.mock.calls[1][3]).toEqual(expected)
+})
+
+test('a journal merged receipt still merges disjoint later edits into the peer document', async () => {
+  const f = await fixture(journal)
+  await vi.advanceTimersByTimeAsync(1)
+  f.resetProbes()
+  const first = f.name(f.base, 0, 'mine'), peerAndFirst = f.name(first, 1, 'peer')
+  let ack!: (receipt: RemoteEditReceipt) => void
+  api.edit.mockImplementationOnce(() => new Promise(resolve => { ack = resolve }))
+  f.write(first)
+  await vi.advanceTimersByTimeAsync(1)
+  f.write(f.name(first, 2, 'later'))
+  ack({ revision: 3, merged: { id: f.base.id, name: f.base.name, revision: 3, document: peerAndFirst, updatedAt: '' } })
+  await vi.advanceTimersByTimeAsync(100)
+  expect(f.current()).toEqual(f.name(peerAndFirst, 2, 'later'))
+  expect(api.edit).toHaveBeenCalledTimes(2)
+  expect(api.edit.mock.calls[1][1]).toBe(3)
+  expect(Object.keys(api.edit.mock.calls[1][3].nodes)).toEqual([f.layers[2].id])
+  f.resetProbes()
+  api.changes.mockClear()
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(probes.patchCalls).toBe(0)
+  expect(api.changes).toHaveBeenCalledTimes(13)
+})
+
+test('a journal merged receipt with no later edits settles to zero deep comparisons', async () => {
+  const f = await fixture(journal)
+  await vi.advanceTimersByTimeAsync(1)
+  f.resetProbes()
+  const first = f.name(f.base, 0, 'mine'), peerAndFirst = f.name(first, 1, 'peer')
+  let ack!: (receipt: RemoteEditReceipt) => void
+  api.edit.mockImplementationOnce(() => new Promise(resolve => { ack = resolve }))
+  f.write(first)
+  await vi.advanceTimersByTimeAsync(1)
+  ack({ revision: 3, merged: { id: f.base.id, name: f.base.name, revision: 3, document: peerAndFirst, updatedAt: '' } })
+  await vi.advanceTimersByTimeAsync(100)
+  expect(f.current()).toEqual(peerAndFirst)
+  expect(api.edit).toHaveBeenCalledTimes(1)
+  f.resetProbes()
+  api.changes.mockClear()
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(probes.patchCalls).toBe(0)
+  expect(api.changes).toHaveBeenCalledTimes(13)
+})
+
+test('a journal conflicting merged receipt still stops the lane with 409', async () => {
+  const f = await fixture(journal)
+  await vi.advanceTimersByTimeAsync(1)
+  const first = f.name(f.base, 0, 'mine'), mine2 = f.name(first, 0, 'mine2'), peerOnly = f.name(first, 0, 'peer')
+  let ack!: (receipt: RemoteEditReceipt) => void
+  api.edit.mockImplementationOnce(() => new Promise(resolve => { ack = resolve }))
+  f.write(first)
+  await vi.advanceTimersByTimeAsync(1)
+  f.write(mine2)
+  ack({ revision: 3, merged: { id: f.base.id, name: f.base.name, revision: 3, document: peerOnly, updatedAt: '' } })
+  await vi.advanceTimersByTimeAsync(100)
+  expect(f.publish).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'error' }))
+  await expect(f.workspace.sync(f.current())).rejects.toMatchObject({ status: 409 })
+})
+
+test('a local edit syncs immediately between peer polls', async () => {
+  const f = await fixture()
+  await vi.advanceTimersByTimeAsync(16_000)
+  f.write(f.name(f.base, 0, 'local'))
+  await vi.advanceTimersByTimeAsync(1)
+  expect(api.edit).toHaveBeenCalledTimes(1)
+  api.changes.mockClear()
+  await vi.advanceTimersByTimeAsync(800)
+  expect(api.changes).toHaveBeenCalledTimes(1)
+})
+
+test('sync and re-watch request an immediate peer poll', async () => {
+  const f = await fixture()
+  await vi.advanceTimersByTimeAsync(16_000)
+  api.changes.mockClear()
+  await f.workspace.sync(f.current())
+  await vi.advanceTimersByTimeAsync(1)
+  expect(api.changes).toHaveBeenCalledTimes(1)
+  api.changes.mockClear()
+  close.push(f.workspace.watch(f.base.id, { read: () => f.current(), install: f.install }))
+  await vi.advanceTimersByTimeAsync(1)
+  expect(api.changes).toHaveBeenCalledTimes(1)
 })

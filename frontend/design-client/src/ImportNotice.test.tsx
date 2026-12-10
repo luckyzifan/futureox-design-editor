@@ -101,3 +101,63 @@ test('routine internal format diagnostics stay quiet while actionable warnings r
   ]
   expect(actionableImportWarnings([...routine, ...actionable])).toEqual(actionable)
 })
+
+test('importWarningText localizes all raw Sketch kernel diagnostic slugs in zh-CN and en (#2310)', async () => {
+  const rawKernelNotices = [
+    'Sketch: layout-grid-color-not-in-sketch-document',
+    'Sketch: legacy-mixed-flex-constraints-require-native-resize',
+    'Sketch: simple-grid-alignment-centered',
+    'Sketch: simple-grid-thickGridTimes-omitted',
+    'Sketch: unresolved shared style reference retained as source metadata.',
+    'Sketch: native-blur-portable-kernel;native-pixels-not-identical',
+    'Sketch: text-wrap-in-userInfo-native-sketch-may-wrap-differently',
+    'Sketch: modern-layout-untranslated-fields-retained',
+    'Sketch: shapepath-point-corner-radius-not-modeled',
+    'Sketch: glass-portable-optics-projection;native-parameters-retained',
+    'Sketch: sketch-unknown-layer-class:customPluginLayer',
+    'Sketch: override-hero-image-ref-unresolved',
+    'Sketch: flow-actionType=9',
+    'Sketch: future-unseen-kernel-flag;extra-meta',
+  ]
+  for (const notice of rawKernelNotices) {
+    const zh = importWarningText(notice, 'zh-CN')
+    const en = importWarningText(notice, 'en')
+    expect(zh).not.toBe(notice)
+    expect(en).not.toBe(notice)
+    expect(zh).toMatch(/[\u4e00-\u9fff]/)
+    expect(zh).not.toMatch(/^Sketch:\s*[a-z]+-[a-z-]+/)
+    expect(en).not.toMatch(/[\u4e00-\u9fff]/)
+    expect(en).not.toMatch(/^Sketch:\s*[a-z]+-[a-z-]+/)
+  }
+
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  const sample = rawKernelNotices.slice(0, 7)
+
+  await act(async () => {
+    interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+    root!.render(<ImportNotice warnings={sample} onClose={() => {}} />)
+  })
+  const zhItems = [...host.querySelectorAll('li')].map(el => el.textContent ?? '')
+  expect(zhItems).toHaveLength(sample.length)
+  for (const text of zhItems) {
+    expect(text).not.toContain('legacy-mixed-flex-constraints')
+    expect(text).not.toContain('simple-grid-thickGridTimes')
+    expect(text).not.toContain('native-blur-portable-kernel')
+    expect(text).toMatch(/[\u4e00-\u9fff]/)
+  }
+
+  await act(async () => {
+    interfacePreference.set({ locale: 'en', uiMode: 'figma' })
+    root!.render(<ImportNotice warnings={sample} onClose={() => {}} />)
+  })
+  const enItems = [...host.querySelectorAll('li')].map(el => el.textContent ?? '')
+  expect(enItems).toHaveLength(sample.length)
+  for (const text of enItems) {
+    expect(text).not.toContain('legacy-mixed-flex-constraints')
+    expect(text).not.toContain('simple-grid-thickGridTimes')
+    expect(text).not.toContain('native-blur-portable-kernel')
+    expect(text).not.toMatch(/[\u4e00-\u9fff]/)
+  }
+})

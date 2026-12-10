@@ -2,7 +2,7 @@
 
 Electron hosts the shared React editor and Rust/WASM kernel. The native backend owns local file authorization boundaries, validation, atomic writes, recovery, SQLite workspace revisions and the project directory catalog. The desktop starts in local mode and can connect to the separately maintained collaboration service from Settings.
 
-Open `.fd` for the native editable document. The file menu imports Sketch, FIG, SVG and PDF with format-specific reporting. The original remains available while edits persist to an independent working copy. For product steps and platform responsibilities, see the [desktop guide](../../docs/USAGE.zh-CN.md) and architecture.
+Open `.fd` for the native editable document. The file menu opens native `.fd` and JSON documents. Its import entry accepts Sketch, FIG, SVG, SVGZ, and PDF files and reports format-specific results. The original remains available while edits persist to an independent working copy. For product steps and platform responsibilities, see the [desktop guide](../../docs/USAGE.zh-CN.md) and architecture.
 
 ## Develop and test
 
@@ -157,6 +157,14 @@ compiler:
 - The **browser canvas** (WebGPU in Chromium) never uses this switch: Chromium's
   Dawn stack translates WGSL through Tint to HLSL and compiles it with its own
   DX compiler and the display driver.
+
+Two further Rust-side switches are diagnostics/throughput opt-ins and stay off by
+default. `FUTUREOX_GPU_TIMESTAMPS=1` requests timestamp queries when the adapter
+supports them and prints one bounded `gpu_timings encode_us=… copy_us=… readback_us=…`
+line; without support it logs `gpu_timings unavailable=adapter` once.
+`FUTUREOX_PIPELINED_READBACK=1` overlaps the next band's GPU copy with the current
+band's CPU mapping when a frame needs multiple readback bands. Neither switch
+changes returned pixels, and an unset value keeps the previous code path exactly.
 
 The budget below is measured on the browser canvas path. On a cold program cache
 the first program took 74–155 s in the measured runs, and four programs of the

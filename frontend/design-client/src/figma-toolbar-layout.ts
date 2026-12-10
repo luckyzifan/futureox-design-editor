@@ -25,18 +25,20 @@ export function figmaViewCapsuleOffset(
   capsule: { width: number; height: number },
   margin = 16,
   gap = 16,
+  rightReserve = 0,
 ): { right: number; bottom: number } | null {
   const values = [canvas.left, canvas.top, canvas.right, canvas.bottom, canvas.width, canvas.height,
     toolbar.left, toolbar.top, toolbar.right, toolbar.bottom, toolbar.width, toolbar.height,
-    capsule.width, capsule.height, margin, gap]
+    capsule.width, capsule.height, margin, gap, rightReserve]
   if (values.some(value => !Number.isFinite(value)) || canvas.width < 64 || canvas.height < 64
     || toolbar.width <= 0 || toolbar.height <= 0 || capsule.width <= 0 || capsule.height <= 0
-    || margin < 0 || gap < 0) return null
+    || margin < 0 || gap < 0 || rightReserve < 0) return null
   const toolLeft = toolbar.left - canvas.left
   const toolRight = toolbar.right - canvas.left
   const toolTop = toolbar.top - canvas.top
   const toolBottom = toolbar.bottom - canvas.top
-  let capsuleRight = canvas.width - margin
+  const rightEdge = canvas.width - Math.max(margin, rightReserve)
+  let capsuleRight = rightEdge
   let capsuleBottom = canvas.height - margin
   const overlaps = (right: number, bottom: number) => {
     const left = right - capsule.width
@@ -48,7 +50,7 @@ export function figmaViewCapsuleOffset(
     if (lifted >= capsule.height + margin) capsuleBottom = lifted
     else {
       const beside = toolRight + gap + capsule.width
-      if (beside <= canvas.width - margin) capsuleRight = beside
+      if (beside <= rightEdge) capsuleRight = beside
       else {
         const leftPark = toolLeft - gap
         if (leftPark >= capsule.width + margin) capsuleRight = leftPark
