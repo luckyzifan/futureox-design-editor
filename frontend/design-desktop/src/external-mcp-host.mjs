@@ -4,8 +4,9 @@
 // and contributors).
 import { spawn } from 'node:child_process'
 import { statSync } from 'node:fs'
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { writeFileAtomic } from './atomic-replace.mjs'
 import { killProcessTree } from './process-tree.mjs'
 
 const fail = (error, code = error?.code || 'EXTERNAL_MCP') => ({
@@ -443,22 +444,13 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
   async function persistConfig(map) {
     const file = filePath()
     if (!file) return
-    await mkdir(path.dirname(file), { recursive: true })
     const mcpServers = {}
     for (const [name, entry] of map.entries()) {
       const copy = { ...entry }
       delete copy.name
       mcpServers[name] = copy
     }
-    const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`)
-    await writeFile(tmp, JSON.stringify({ mcpServers }, null, 2), { mode: 0o600 })
-    try {
-      await rename(tmp, file)
-      await chmod(file, 0o600).catch(() => {})
-    } catch (err) {
-      await rm(tmp, { force: true }).catch(() => {})
-      throw err
-    }
+    await writeFileAtomic(file, JSON.stringify({ mcpServers }, null, 2), { mode: 0o600 })
   }
 
   function disconnectOne(name) {

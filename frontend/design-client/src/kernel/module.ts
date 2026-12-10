@@ -3,6 +3,7 @@ import initKernel, { validate_document_json, configure_document_capacity } from 
 import { InitializationGate, readKernelAsset } from './initialization'
 
 let ready = false
+let compiledModule: WebAssembly.Module | undefined
 let resourceIdentity: Readonly<{ wasmSha256: string; bundled: boolean }> | undefined
 // The generated initializer owns an irreversible singleton. A timed-out or
 // failed installation may still publish it later, so a retry's input bytes
@@ -11,6 +12,9 @@ let resourceIdentity: Readonly<{ wasmSha256: string; bundled: boolean }> | undef
 let installationIdentityUncertain = false
 /** Identity of the successfully committed runtime bytes, not a build label. */
 export function kernelModuleResourceIdentity() { return ready && !installationIdentityUncertain ? resourceIdentity : undefined }
+/** Compiled WebAssembly.Module cached after initialization so sibling Workers can
+ * instantiate the kernel via structured clone without re-fetching or re-compiling. */
+export function compiledKernelModule(): WebAssembly.Module | undefined { return ready ? compiledModule : undefined }
 /** Initialization-only fingerprint. Hash the already-owned bytes, without a
  * second explicit asset copy. Unavailable WebCrypto leaves identity unknown;
  * ordinary initialization remains usable, but off-thread adoption is disabled. */
@@ -24,19 +28,30 @@ export function kernelModuleReady() { return ready }
 const initialization = new InitializationGate()
 const MAX_WASM_BYTES = 64 * 1024 * 1024
 
+export const isCompiledWasmModule = (value: unknown): boolean =>
+  typeof WebAssembly !== 'undefined' && typeof WebAssembly.Module === 'function' && value instanceof WebAssembly.Module
+
 /** Module readiness is independent of fonts, VectorEngine and rendering. */
-export function initializeKernelModule(wasm?: Uint8Array, memoryBytes?: number): Promise<void> {
+export function initializeKernelModule(wasm?: Uint8Array | WebAssembly.Module, memoryBytes?: number): Promise<void> {
   if (memoryBytes !== undefined) pinDocumentCapacity(memoryBytes)
   const capacity = documentCapacity()
   return initialization.run(async (lease) => {
-    if (wasm && wasm.byteLength > MAX_WASM_BYTES) throw new Error('内核资源超过大小限制')
-    const bytes = wasm ? new Uint8Array(wasm) : await readKernelAsset('/kernel/design_kernel_bg.wasm', MAX_WASM_BYTES, lease.signal)
-    lease.assertCurrent()
-    // A fresh typed array owns an ArrayBuffer even when the caller supplied a
-    // SharedArrayBuffer-backed view; compilation never reads caller-owned bytes.
-    const [module, wasmSha256] = await Promise.all([
-      WebAssembly.compile(bytes.buffer as ArrayBuffer), kernelResourceSha256(bytes),
-    ])
+    let module: WebAssembly.Module
+    let wasmSha256: string | undefined
+    const bundled = wasm === undefined
+    if (isCompiledWasmModule(wasm)) {
+      module = wasm as WebAssembly.Module
+    } else {
+      const raw = wasm as Uint8Array | undefined
+      if (raw && raw.byteLength > MAX_WASM_BYTES) throw new Error('内核资源超过大小限制')
+      const bytes = raw ? new Uint8Array(raw) : await readKernelAsset('/kernel/design_kernel_bg.wasm', MAX_WASM_BYTES, lease.signal)
+      lease.assertCurrent()
+      // A fresh typed array owns an ArrayBuffer even when the caller supplied a
+      // SharedArrayBuffer-backed view; compilation never reads caller-owned bytes.
+      ;[module, wasmSha256] = await Promise.all([
+        WebAssembly.compile(bytes.buffer as ArrayBuffer), kernelResourceSha256(bytes),
+      ])
+    }
     lease.assertCurrent()
     // Chromium disallows synchronous WebAssembly.Instance on the main thread
     // for modules above 8 MiB, so instantiation must stay asynchronous; the
@@ -50,8 +65,9 @@ export function initializeKernelModule(wasm?: Uint8Array, memoryBytes?: number):
       lease.assertCurrent()
       configure_document_capacity(capacity.memoryBytes)
       lease.commit(() => {
+        compiledModule = module
         resourceIdentity = !installationIdentityUncertain && wasmSha256
-          ? Object.freeze({ wasmSha256, bundled: wasm === undefined }) : undefined
+          ? Object.freeze({ wasmSha256, bundled }) : undefined
         ready = true
       })
       committed = true
