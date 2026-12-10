@@ -35,12 +35,24 @@ export const DRAG_BENCHMARK_USAGE = [
   '',
   'Real Electron + WebGPU drag benchmark against a prebuilt desktop dist. Defaults:',
   'variant=single, thresholds=report (thresholds never fail the run; strict exits non-zero',
-  'when a published §8 target is exceeded). Unknown display refresh rates assert the 60 Hz',
+  'when a published §8 target is exceeded, and with code 3 when nothing was asserted). Unknown',
+  'display refresh rates assert the 60 Hz',
   'tier only. NEVER fabricates targets: metrics without a §8 target print NOT_ASSERTED.',
   'Requires frontend/design-desktop/dist/build-manifest.json matching the source fingerprint.',
 ].join('\n')
 
 const THRESHOLD_MODES = Object.freeze(['off', 'report', 'strict'])
+
+/** Exit status of a thresholds run. `report` never fails. `strict` fails an exceeded
+ * target and also a run that asserted nothing: a gate that checked no threshold has
+ * not passed, so it must not exit 0. The two outcomes use distinct codes so a caller
+ * can tell an exceeded target from a run without any published target. */
+export const STRICT_EXIT = Object.freeze({ PASS: 0, FAIL: 1, NOT_ASSERTED: 3 })
+export function thresholdsExitCode(mode, gates) {
+  if (mode !== 'strict' || !gates) return 0
+  const code = STRICT_EXIT[gates.verdict]
+  return code === undefined ? STRICT_EXIT.FAIL : code
+}
 
 export function parseBenchmarkArgs(argv) {
   let checkout, countArg
