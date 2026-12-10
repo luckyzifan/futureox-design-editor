@@ -37,8 +37,8 @@ export function createElectronMemoryCleaner({
     try { await fn() } catch { /* Best-effort cleanup must never crash host lifecycle */ }
   }
 
-  async function runReclaim(reason, { destructive = false } = {}) {
-    if (disposed && !destructive) return { status: 'skipped', reason }
+  function runReclaim(reason, { destructive = false } = {}) {
+    if (disposed && !destructive) return Promise.resolve({ status: 'skipped', reason })
     if (inFlight && !destructive) return inFlight
     const task = (async () => {
       const targetSession = getSession()
