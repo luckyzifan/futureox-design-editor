@@ -10,6 +10,7 @@ import { layoutGapMinimum } from './interface-layout'
 import { sketchReservesSpace, setSketchReservesSpace } from './sketch-container-sizing'
 import { stackOrder } from './layer-order'
 import type { UiMode } from './interface-preference'
+import { useInterfacePreferences } from './interface-preference'
 import { DraftInput } from './DraftInput'
 import type { Editor } from './engine'
 import {
@@ -89,6 +90,8 @@ export function LayoutPanel({
   geometry?: ReactNode
 }) {
   const { tr, locale } = usePropertyText()
+  const figmaPropertyLabels = useInterfacePreferences().figmaPropertyLabels
+  const showPropertyLabels = uiMode === 'figma' && figmaPropertyLabels
   const [suggestion, setSuggestion] = useState<LayoutSuggestionPreview | null>(null)
   const [suggestionError, setSuggestionError] = useState('')
   useEffect(() => bindLayoutSuggestionRequest((requestEditor, frameId) => {
@@ -318,7 +321,9 @@ export function LayoutPanel({
           .filter(([mode]) => (allowsGrid || mode !== 'grid') && (!legacySmartLayout || mode !== 'none')).map(([mode,label,Icon]) => {
           const flowMode = active ? layout.mode : legacySmartLayout?.axis ?? 'none'
           return <button key={mode} type="button" role="radio" aria-label={tr(label)} title={tr(label)} aria-checked={flowMode === mode}
-            onClick={() => { if (flowMode !== mode) setLayoutMode(mode) }}><Icon size={16} /></button>
+            onClick={() => { if (flowMode !== mode) setLayoutMode(mode) }}><Icon size={16} />
+            {showPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr(label)}</span>}
+          </button>
         })}
       </div>}
       {compact && <div className="layout-field-label">{tr('尺寸')}</div>}

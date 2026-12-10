@@ -120,7 +120,9 @@ describe('layer selection follows displayed tree order', () => {
     expect(layerSelection(rows, ['top'], 'bottom', 'removed', { range: true })).toEqual(['bottom'])
   })
   test('actual layer rows use Shift ranges, Command toggles and inline rename', () => {
-    const focusCanvas=vi.fn();vi.stubGlobal('document',{querySelector:vi.fn(()=>({focus:focusCanvas}))})
+    const focusCanvas=vi.fn();vi.stubGlobal('document',{querySelector:vi.fn(()=>({focus:focusCanvas})),hasFocus:()=>false})
+    // Layers restores keyboard focus on the next frame after inline rename.
+    vi.stubGlobal('requestAnimationFrame',(frame:FrameRequestCallback)=>{frame(0);return 1});vi.stubGlobal('cancelAnimationFrame',()=>{})
     try {
     const { editor, ids } = fixture(), third = editor.add('rectangle', { x: 400, y: 20, width: 80, height: 80 })
     const harness = componentHarness(), render = () => harness.render(() => Layers({ editor }))
@@ -138,7 +140,8 @@ describe('layer selection follows displayed tree order', () => {
     expect(editor.state.doc.nodes[ids[0]].name).not.toBe('已命名图层')
     expect(find(render(), (value) => value.props?.['aria-label'] === '重命名图层')).toBeUndefined()
     editor.undo(); expect(editor.state.doc.nodes[ids[1]].name).not.toBe('已命名图层')
-    expect(focusCanvas).toHaveBeenCalledTimes(3)
+    // Three selection clicks plus the rename focus restore on the next frame.
+    expect(focusCanvas).toHaveBeenCalledTimes(4)
     editor.dispose()
     } finally {vi.unstubAllGlobals()}
   })

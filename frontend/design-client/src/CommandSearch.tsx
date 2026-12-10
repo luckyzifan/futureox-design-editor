@@ -50,7 +50,13 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
     [editor, context, locale, revision, inserting])
   const groups = useMemo(() => [...new Set(entries.map(entry => entry.group))], [entries])
   const scoped = useMemo(() => group ? entries.filter(entry => entry.group === group) : entries, [entries, group])
-  const filtered = useMemo(() => filterCommandSearch(scoped, query), [scoped, query])
+  const filtered = useMemo(() => {
+    const list = filterCommandSearch(scoped, query)
+    // Figma Actions prioritize runnable rows: an empty query never pours out
+    // the catalog's disabled noise (Paste here, Ungroup, …).
+    if (uiMode === 'figma' && !inserting && !query.trim()) return list.filter(entry => !entry.disabled)
+    return list
+  }, [scoped, query, uiMode, inserting])
   const index = filtered.length ? Math.min(active, filtered.length - 1) : 0
   const selected = filtered[index]
   useModalOwnership(dialog, input, commandSearchReturnTarget())
@@ -66,7 +72,8 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
     input.current?.focus()
   }
   const chooseGroup = (next: string | null) => {
-    setGroup(next); setActive(0); setQuery(''); closeFilter()
+    // Switching a group narrows the same query; it never discards typed words.
+    setGroup(next); setActive(0); closeFilter()
   }
   const activate = async (entry: CommandSearchEntry | undefined, swap = false) => {
     if (!entry || entry.disabled || running.current) return

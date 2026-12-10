@@ -78,12 +78,14 @@ test('right-clicking a page row opens the page actions at the pointer', async ()
   expect(editor.state.doc).toEqual(before)
 })
 
-test('Figma layout leaves page keys to its own bindings', async () => {
+test('Figma layout also switches pages with Fn↑/Fn↓ in the page list', async () => {
   interfacePreference.set({ uiMode: 'figma' })
   const pages = userPages(editor.state.doc)
   const rows = await renderPages()
-  const event = pageKey(rows[0], 'PageDown')
-  await act(async () => {})
-  expect(event.defaultPrevented).toBe(false)
+  let event: Event
+  await act(async () => { event = pageKey(rows[0], 'PageDown') })
+  expect(event!.defaultPrevented).toBe(true)
+  expect(editor.state.page).toBe(pages[1].id)
+  await act(async () => { pageKey(rows[1], 'PageUp') })
   expect(editor.state.page).toBe(pages[0].id)
 })

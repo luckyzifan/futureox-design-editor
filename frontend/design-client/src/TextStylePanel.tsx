@@ -74,7 +74,8 @@ export function TextStylePanel({
   ids: string[]
   fontSizeField?: ReactNode
 }) {
-  const { uiMode } = useInterfacePreferences()
+  const { uiMode, figmaPropertyLabels } = useInterfacePreferences()
+  const showPropertyLabels = uiMode === 'figma' && figmaPropertyLabels
   const [paragraphIndex, setParagraphIndex] = useState(0)
   const paragraphs = Array.from(node.text.matchAll(/[^\r\n\u2028\u2029]*(?:\r\n|[\r\n\u2028\u2029]|$)/g))
     .filter(m=>m[0].length).map(m=>({start:m.index!,end:m.index!+m[0].length,text:m[0]}))
@@ -386,7 +387,9 @@ export function TextStylePanel({
               ['end', '末尾', AlignRight], ['justify', '两端对齐', AlignJustify],
             ] as const).map(([align, label, Icon]) => <button type="button" key={align}
               aria-label={tr(label)} title={tr(label)} aria-pressed={style.align === align}
-              onClick={() => update({ align })}><Icon size={14} /></button>)}
+              onClick={() => update({ align })}><Icon size={14} />
+              {showPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr(label)}</span>}
+            </button>)}
           </div>
           <select
             aria-label={tr('文本垂直对齐')} value={style.verticalAlign ?? 'top'}

@@ -39,6 +39,7 @@ export function ViewControls({
   const pixelPreviewKey = shortcutLabel('toggle-pixel-preview', shortcut)
   const pixelSnapKey = shortcutLabel('toggle-pixel-snapping', shortcut)
   const shortcutReferenceKey = shortcutLabel('open-shortcut-reference', shortcut)
+  const zoom100Key = shortcutLabel('zoom-100', shortcut)
   const liveZoom = useSyncExternalStore(editor.subscribeCamera, () => editor.effectiveView().zoom, () => editor.state.view.zoom)
   const zoomPercentage = sketch ? Math.floor(liveZoom * 100 + 1e-9) : Number((liveZoom * 100).toFixed(1))
   const menu = useRef<HTMLDetailsElement>(null)
@@ -108,9 +109,10 @@ export function ViewControls({
   const zoomSteps = compact && <div className="zoom-steps">
     {(sketch ? [-1, 1] : [1, -1]).map(direction => {
       const title = direction === 1 ? text.zoomIn : text.zoomOut
+      const key = shortcutLabel(direction === 1 ? 'zoom-in' : 'zoom-out', shortcut)
       return <button type="button" key={direction} title={title}
         onClick={() => zoom(zoomStep(editor.effectiveView().zoom, direction === 1 ? 1 : -1))}>
-        {sketch ? direction === 1 ? '＋' : '−' : title}
+        {sketch ? direction === 1 ? '＋' : '−' : title}{!sketch && key && <kbd>{key}</kbd>}
       </button>
     })}
   </div>
@@ -156,6 +158,12 @@ export function ViewControls({
             min={MIN_CANVAS_ZOOM * 100}
             max={MAX_CANVAS_ZOOM * 100}
             onChange={(v) => zoom(v / 100)}
+            onSubmit={() => {
+              // Enter applies the zoom, dismisses the dropdown and hands the
+              // keyboard back to the canvas (single-key tools keep working).
+              closeMenu()
+              requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true }))
+            }}
           /></PendingEditContext.Provider>
           {!sketch && zoomSteps}
           {!sketch && fitButtons}
@@ -164,6 +172,7 @@ export function ViewControls({
               <button type="button" key={p} aria-pressed={Math.abs(liveZoom * 100 - p) < .05}
                 onClick={() => { zoom(p / 100); closeMenu() }}>
                 {sketch ? `${p}%` : label(`缩放到 ${p}%`, `Zoom to ${p}%`)}
+                {!sketch && p === 100 && zoom100Key && <kbd>{zoom100Key}</kbd>}
               </button>
             ))}
           </div>

@@ -57,6 +57,10 @@ const figmaBindings: ShortcutBinding[] = [
   { command: 'toggle-pixel-grid', combo: "Shift+'", physicalCode: 'Quote' },
   { command: 'toggle-pixel-snapping', combo: "Mod+Shift+'", physicalCode: 'Quote' },
   { command: 'open-shortcut-reference', combo: 'Ctrl+Shift+/', physicalCode: 'Slash' },
+  // Figma UI3 hides chrome with ⌘\ and minimizes it with ⇧\ (one-handed) or ⇧⌘\.
+  { command: 'toggle-ui', combo: 'Mod+\\', physicalCode: 'Backslash' },
+  { command: 'minimize-ui', combo: 'Shift+\\', physicalCode: 'Backslash' },
+  { command: 'minimize-ui', combo: 'Mod+Shift+\\', physicalCode: 'Backslash' },
   { command: 'select-parent', combo: '\\' },
 ]
 

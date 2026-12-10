@@ -69,8 +69,7 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
     if (!editor) return
     const switchDocument = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
-          shortcutTargetOwnsKeyboard(event.target) || busy || editor.state.busy || editor.interactionActive ||
-          document.querySelector('.home-route-active')) return
+          shortcutTargetOwnsKeyboard(event.target) || busy || editor.state.busy || editor.interactionActive) return
       const available = shown.filter(tab => tab.id === activeId || tab.persisted)
       if (event.key === 'Tab' && event.ctrlKey && !event.altKey && !event.metaKey) {
         const index = available.findIndex(tab => tab.id === activeId)
@@ -133,6 +132,23 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
       }
     } finally { setBusy(false) }
   }
+  async function closeAllTabs(id: string) {
+    setMenu(null)
+    if (busy) return
+    if (session.tabsSnapshot().length < 2) return
+    if (id !== activeId) {
+      const switched = await activateDocument(id)
+      if (!switched) return
+    }
+    const all = session.tabsSnapshot()
+    setBusy(true)
+    try {
+      for (const tab of all) {
+        if (session.tabsSnapshot().length < 2) break
+        await session.closeWorkspaceTab(tab.id)
+      }
+    } finally { setBusy(false) }
+  }
   async function duplicateTab(id: string) {
     setMenu(null)
     if (!editor || busy || editor.state.busy || editor.interactionActive) return
@@ -181,6 +197,12 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
             event.preventDefault()
             event.stopPropagation()
             setMenu({ id: tab.id, x: event.clientX, y: event.clientY })
+          }}
+          onAuxClick={event => {
+            if (event.button !== 1 || busy) return
+            event.preventDefault()
+            event.stopPropagation()
+            void open(() => session.closeWorkspaceTab(tab.id))
           }}
           onDragStart={event => {
             drag.current = tab.id
@@ -238,6 +260,8 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
         onClick={() => { setMenu(null); void open(() => session.closeWorkspaceTab(menuTab.id)) }}>{en ? 'Close' : '关闭'}</button>
       <button type="button" role="menuitem" data-menu-command="close-other-tabs" disabled={busy || shown.length < 2}
         onClick={() => void closeOtherTabs(menuTab.id)}>{en ? 'Close other tabs' : '关闭其他标签'}</button>
+      <button type="button" role="menuitem" data-menu-command="close-all-tabs" disabled={busy || shown.length < 2}
+        onClick={() => void closeAllTabs(menuTab.id)}>{en ? 'Close all tabs' : '关闭全部标签'}</button>
       <button type="button" role="menuitem" data-menu-command="rename-tab"
         disabled={!editor || busy || editor.state.busy || editor.interactionActive}
         onClick={() => beginRename(menuTab.id)}>{en ? 'Rename' : '重命名'}</button>

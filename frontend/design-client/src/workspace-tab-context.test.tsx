@@ -81,7 +81,7 @@ test('Figma document tabs rename, reorder by drag, switch with Ctrl+Tab and ⌘1
   await act(async () => { rows()[1].dispatchEvent(menuEvent) })
   expect(menuEvent.defaultPrevented).toBe(true)
   const menu = document.querySelector<HTMLElement>('.document-tab-menu')!
-  expect([...menu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['关闭', '关闭其他标签', '重命名', '复制文档', '在访达中显示工作区目录'])
+  expect([...menu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['关闭', '关闭其他标签', '关闭全部标签', '重命名', '复制文档', '在访达中显示工作区目录'])
   expect(menu.querySelector<HTMLButtonElement>('[data-menu-command="reveal-workspace"]')!.disabled).toBe(true)
   await act(async () => { menu.querySelector<HTMLButtonElement>('[data-menu-command="close-other-tabs"]')!.click() })
   expect(calls).toContain(`close:${editor.state.doc.id}`)
@@ -99,6 +99,32 @@ test('Figma document tabs rename, reorder by drag, switch with Ctrl+Tab and ⌘1
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', code: 'Digit1', metaKey: true, bubbles: true, cancelable: true }))
   })
   expect(calls).toEqual([`switch:beta-document`, 'switch:beta-document', `switch:${editor.state.doc.id}`])
+
+  // Mouse middle-click closes the pressed tab without switching to it first.
+  tabs = [
+    { id: editor.state.doc.id, name: 'Alpha', persisted: true },
+    { id: 'beta-document', name: 'Beta', persisted: true },
+  ]
+  calls = []
+  await act(async () => { root.render(<WorkspaceTabs session={session()} activeId={editor.state.doc.id} editor={editor} />) })
+  const middle = new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 })
+  await act(async () => { rows()[1].dispatchEvent(middle) })
+  expect(middle.defaultPrevented).toBe(true)
+  expect(calls).toEqual(['close:beta-document'])
+  expect(tabs.map(tab => tab.id)).toEqual([editor.state.doc.id])
+
+  // New-design chooser routes still switch tabs with keyboard chords.
+  document.body.insertAdjacentHTML('beforeend', '<div class="home-route-active"></div>')
+  tabs = [
+    { id: editor.state.doc.id, name: 'Alpha', persisted: true },
+    { id: 'beta-document', name: 'Beta', persisted: true },
+  ]
+  calls = []
+  await act(async () => { root.render(<WorkspaceTabs session={session()} activeId={editor.state.doc.id} editor={editor} />) })
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', code: 'Digit2', metaKey: true, bubbles: true, cancelable: true }))
+  })
+  expect(calls).toEqual(['switch:beta-document'])
 })
 
 test('Sketch document rows use the same tab menu and keep Ctrl+Tab', async () => {

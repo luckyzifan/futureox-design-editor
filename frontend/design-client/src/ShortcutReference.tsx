@@ -23,6 +23,8 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'toggle-pixel-grid': ['像素网格', 'Pixel grid'],
   'toggle-pixel-snapping': ['吸附到像素网格', 'Snap to pixel grid'],
   'toggle-outlines': ['显示轮廓', 'Show outlines'],
+  'minimize-ui': ['最小化界面', 'Minimize UI'],
+  'toggle-ui': ['显示/隐藏界面', 'Show/Hide UI'],
   'toggle-lock': ['锁定或解锁选区', 'Lock or unlock selection'],
   'toggle-visibility': ['显示或隐藏选区', 'Show or hide selection'],
   'opacity-digit': ['用数字键设置不透明度', 'Set opacity with number keys'],
@@ -34,7 +36,7 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
 function group(command: string): Exclude<Tab, 'layout'> {
   if (command.startsWith('set-tool-')) return 'tools'
   if (command.startsWith('zoom-') || command.startsWith('open-') || command.startsWith('toggle-pixel-') ||
-      ['toggle-layout-guides', 'toggle-outlines', 'next-page', 'previous-page', 'eraser-or-prototype'].includes(command)) return 'view'
+      ['toggle-layout-guides', 'toggle-outlines', 'next-page', 'previous-page', 'eraser-or-prototype', 'minimize-ui', 'toggle-ui'].includes(command)) return 'view'
   return 'edit'
 }
 function title(command: ShortcutAction, locale: InterfaceLocale, tools: ReadonlyMap<string, string>) {

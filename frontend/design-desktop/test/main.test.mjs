@@ -1671,7 +1671,8 @@ for (const platform of ['darwin', 'win32', 'linux']) {
         assert.equal(save.accelerator, 'CmdOrCtrl+Shift+S')
         assert.equal(paste.accelerator, 'CmdOrCtrl+Shift+V')
         assert.equal(settings.accelerator, 'CmdOrCtrl+,')
-        assert.equal(file.submenu.find(item => item.accelerator === 'CmdOrCtrl+W').label, chinese ? '关闭窗口' : 'Close Window')
+        assert.equal(file.submenu.find(item => item.accelerator === 'CmdOrCtrl+W').label, chinese ? '关闭标签页' : 'Close Tab')
+        assert.equal(file.submenu.find(item => item.accelerator === 'CmdOrCtrl+Shift+W').label, chinese ? '关闭窗口' : 'Close Window')
         state.sent = []; save.click(); exportAll.click(); exportPng.click(); paste.click(); settings.click()
         assert.deepEqual(state.sent, ['saveAs', 'export-all-assets', 'export-png', 'paste-over-selection', 'settings'].map(command => ['design-desktop:command', command]))
         assert.equal(state.pageZoom, 1)
@@ -1679,7 +1680,9 @@ for (const platform of ['darwin', 'win32', 'linux']) {
       assert.deepEqual(await state.invoke('set-interface-mode', 'sketch'), { status: 'ok' })
       const sketchFile = state.menu.find(item => item.label === 'File').submenu
       if (platform === 'darwin') {
+        // Both layouts route ⌘W to the tab strip and ⇧⌘W to the window close handshake.
         assert.equal(sketchFile.find(item => item.label === 'Close Document').accelerator, 'CmdOrCtrl+W')
+        assert.equal(sketchFile.find(item => item.label === 'Close Window').accelerator, 'CmdOrCtrl+Shift+W')
         assert.equal(sketchFile.find(item => item.label === 'Open Workspace Document…').accelerator, 'Command+O')
         assert.equal(sketchFile.find(item => item.label === 'Open…').accelerator, 'Shift+Command+O')
       } else assert.equal(sketchFile.find(item => item.role === 'close').role, 'close')
