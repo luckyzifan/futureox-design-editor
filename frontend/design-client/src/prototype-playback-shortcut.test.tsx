@@ -14,6 +14,10 @@ import * as localStore from './local-store'
 import { shortcutPreference } from './shortcut-preference'
 import * as startupPreview from './startup-preview'
 
+// The inline player loads on first use; have the module ready so a flow can
+// be read right after it opens the player.
+await import('./PrototypePlayer')
+
 vi.mock('./kernel/Surface', async () => {
   const { useLayoutEffect } = await import('react')
   return { KernelSurface(props: import('./kernel/Surface').SurfaceProps) {
