@@ -45,14 +45,21 @@ test('install copies a vendored binary and linux x64 is required', async () => {
       installBundledFfmpeg({ desktop: missing, output: path.join(root, 'empty-out'), platform: 'linux', arch: 'x64' }),
       /required/,
     )
+    const macOut = path.join(root, 'mac-out')
+    await mkdir(path.join(macOut, 'bin'), { recursive: true })
+    await writeFile(path.join(macOut, 'bin', ffmpegExecutableName('darwin')), 'stale-binary')
+    await writeFile(path.join(macOut, 'bin', 'ffmpeg-LICENSE.txt'), 'stale-notice')
     const skipped = await installBundledFfmpeg({
       desktop: missing,
-      output: path.join(root, 'mac-out'),
+      output: macOut,
       platform: 'darwin',
       arch: 'arm64',
     })
     assert.equal(skipped.installed, false)
     assert.equal(skipped.triple, 'darwin-arm64')
+    // A skipped target must not inherit the previous build's binary or notices.
+    await assert.rejects(readFile(path.join(macOut, 'bin', 'ffmpeg')), /ENOENT/)
+    await assert.rejects(readFile(path.join(macOut, 'bin', 'ffmpeg-LICENSE.txt')), /ENOENT/)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
