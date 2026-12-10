@@ -29,7 +29,9 @@ import { setFigmaDrawMode, useFigmaDrawMode } from './figma-toolbelt'
 import { DevInspector } from './DevInspector'
 import { frameSizePresetGate } from './frame-presets'
 import { LocalHome, HomeCanvasGate } from './LocalHome'
-import { localHomeSource, admitHomeDocumentCommand } from './local-home-source'
+import { localHomeSource, admitHomeDocumentCommand, type HomeEntry } from './local-home-source'
+import { documentFromHomeTemplate } from './home-templates'
+import { loadHomeArtboardPreview } from './home-artboard-preview'
 import { classifyEditorDrop } from './editor-drop'
 import { libraryHostKind, libraryRailVisible } from './library-chrome'
 import { ownedPropertyPreviewTarget } from './property-preview'
@@ -55,7 +57,7 @@ const LargeDocumentWorkspace = lazy(() => import('./LargeDocumentWorkspace').the
 import { SourceDocumentStatus } from './SourceDocumentStatus'
 import { SketchLibraryLocate } from './SketchLibraryLocate'
 import { sketchOpenBlock } from './sketch-library-locate'
-import { importSketchWithLibraries, preparedImportFormat } from './import-file-worker'
+import { exportFdInWorker, importSketchWithLibraries, preparedImportFormat } from './import-file-worker'
 import { SourcePageInspector } from './SourcePageInspector'
 import { nativeSketchCapabilities } from './native-sketch-capabilities'
 import { alignmentAvailability, alignSelection } from './alignment-availability'
@@ -195,7 +197,7 @@ import { matchesAllAssetsShortcut } from './all-assets-shortcut'
 const ExportFramesPdfDialog = lazy(() => import('./ExportFramesPdfDialog').then(m => ({ default: m.ExportFramesPdfDialog })))
 const SketchDataDialog = lazy(() => import('./SketchDataDialog').then(m => ({ default: m.SketchDataDialog })))
 import { refreshSketchData } from './sketch-data'
-import { download, exportDocument, readDesignFile } from './persistence'
+import { download, exportDocument, exportDocumentAsync, readDesignFile } from './persistence'
 import { createImportedCopy } from './import-identity'
 import { exportFigInWorker, exportSketchInWorker } from './import-file-worker'
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
@@ -2180,8 +2182,56 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       } finally { request.finish() }
     },
   })
-  const homeSource = desktopSession ? fileSource : {
-    ...fileSource, open: (id: string) => id === editor.state.doc.id ? fileSource.open(id) : openWebDesign(() => fileSource.open(id)),
+  async function readHomeDocument(entry: HomeEntry) {
+    const current = editor.authoredDocument
+    if (current.id === entry.id && (!desktopSession || !desktopSession.dirty && desktopSession.status.revision === entry.revision)) return current
+    if (desktopSession) {
+      const peeked = await desktopSession.peekWorkspaceDocument(entry.id)
+      return peeked?.revision === entry.revision ? peeked.document : undefined
+    }
+    const record = await localOpen(entry.id)
+    return record?.revision === entry.revision ? record.document : undefined
+  }
+  async function exportHomeEntry(id: string, revision: number) {
+    const document = await readHomeDocument({ id, name: '', revision, updatedAt: 0, deleted: false })
+    if (!document || document.id !== id) return false
+    const publish = desktop?.exportProductFile
+    if (publish) {
+      const bytes = await exportFdInWorker(document)
+      const safe = document.name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').trim().slice(0, 120) || 'design'
+      const filename = safe.toLowerCase().endsWith('.fd') ? safe : `${safe}.fd`
+      const result = await publish({ kind: 'fd', filename, bytes })
+      if (result.status === 'cancelled') return false
+      if (result.status !== 'ok') throw new Error(result.message)
+      return true
+    }
+    await exportDocumentAsync(document)
+    return true
+  }
+  async function revealHomeEntry(id: string) {
+    const reveal = desktop?.revealWorkspaceLibrary
+    if (!reveal) return false
+    const result = await reveal({ id })
+    if (result.status === 'cancelled') return false
+    if (result.status !== 'ok') throw new Error(result.message)
+    return true
+  }
+  const browserSource = desktopSession ? fileSource : {
+    ...fileSource,
+    open: (id: string) => id === editor.state.doc.id ? fileSource.open(id) : openWebDesign(() => fileSource.open(id)),
+    ops: {
+      trash: async (id: string) => { await localTrash(id, true); return true },
+      restore: async (id: string) => { await localTrash(id, false); return true },
+    },
+  }
+  const homeSource = {
+    ...browserSource,
+    preview: (entry: HomeEntry) => loadHomeArtboardPreview(entry, () => readHomeDocument(entry)),
+    ops: {
+      ...browserSource.ops,
+      exportFile: exportHomeEntry,
+      ...(desktop?.revealWorkspaceLibrary ? { reveal: revealHomeEntry } : {}),
+    },
   }
   const focusCanvas = () => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
   const chooseTool = (tool: Tool) => { void activateTool(editor,tool);focusCanvas() }
@@ -2689,6 +2739,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         currentName={s.doc.name} onResume={resumeEditor}
         onContinue={desktopSession?.canResumeLatestWorkspace ? id => desktopSession.resumeLatestWorkspace(id) : undefined}
         onNew={() => switchDocument(blankForLocale(interfacePreference.getSnapshot().locale))}
+        onCreateTemplate={async (id) => !!(await switchDocument(documentFromHomeTemplate(id)))}
+        libraries={Object.entries(s.doc.designSystem?.libraries ?? {}).flatMap(([id, library]) => typeof library?.name === 'string' ? [{ id, name: library.name }] : [])}
         chooseLayout={!!desktop && uiMode === 'figma'}
         onServerWorkspace={workspaceAvailable ? () => setShowCloudWorkspace(true) : undefined}
         onOpenFile={openLocalDesign} onSettings={() => {

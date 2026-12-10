@@ -263,6 +263,7 @@ contextBridge.exposeInMainWorld(
       useDefault: () => invoke('workspace-root-default'),
       activate: value => invoke('workspace-root-activate', value),
     }),
+    revealWorkspaceLibrary: value => invoke('workspace-reveal-library', value),
     workspace: Object.freeze({
       list: (value) => invoke('workspace-list', value),
       head: (value) => invoke('workspace-head', value),
