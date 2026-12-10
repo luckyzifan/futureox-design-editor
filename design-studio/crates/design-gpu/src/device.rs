@@ -561,26 +561,24 @@ fn best_adapter_for(
         .map(|(_, adapter)| adapter)
 }
 
-/// Match the renderer WebGPU device limit policy (`webgpu.ts`) so documents
-/// admitted by Chromium's WebGPU canvas are never rejected by lower default
-/// limits on the native sidecar, while never exceeding hardware capabilities.
+/// Request the same adapter capabilities as the WebGPU renderer. The native
+/// surface budget is a separate admission bound.
 fn native_required_limits(adapter_limits: &wgpu::Limits) -> wgpu::Limits {
     let mut required = wgpu::Limits::default();
     if adapter_limits.max_texture_dimension_2d > required.max_texture_dimension_2d {
-        required.max_texture_dimension_2d = adapter_limits.max_texture_dimension_2d.min(16_384);
+        required.max_texture_dimension_2d = adapter_limits.max_texture_dimension_2d;
     }
     if adapter_limits.max_buffer_size > required.max_buffer_size {
-        required.max_buffer_size = adapter_limits.max_buffer_size.min(512 * 1024 * 1024);
+        required.max_buffer_size = adapter_limits.max_buffer_size;
     }
     if adapter_limits.max_storage_buffer_binding_size > required.max_storage_buffer_binding_size {
-        required.max_storage_buffer_binding_size =
-            adapter_limits.max_storage_buffer_binding_size.min(256 * 1024 * 1024);
+        required.max_storage_buffer_binding_size = adapter_limits.max_storage_buffer_binding_size;
     }
     if adapter_limits.max_color_attachment_bytes_per_sample
         > required.max_color_attachment_bytes_per_sample
     {
         required.max_color_attachment_bytes_per_sample =
-            adapter_limits.max_color_attachment_bytes_per_sample.min(64);
+            adapter_limits.max_color_attachment_bytes_per_sample;
     }
     required
 }
@@ -3456,10 +3454,10 @@ mod tests {
         high.max_storage_buffer_binding_size = 1024 * 1024 * 1024;
         high.max_color_attachment_bytes_per_sample = 128;
         let requested = native_required_limits(&high);
-        assert_eq!(requested.max_texture_dimension_2d, 16_384);
-        assert_eq!(requested.max_buffer_size, 512 * 1024 * 1024);
-        assert_eq!(requested.max_storage_buffer_binding_size, 256 * 1024 * 1024);
-        assert_eq!(requested.max_color_attachment_bytes_per_sample, 64);
+        assert_eq!(requested.max_texture_dimension_2d, high.max_texture_dimension_2d);
+        assert_eq!(requested.max_buffer_size, high.max_buffer_size);
+        assert_eq!(requested.max_storage_buffer_binding_size, high.max_storage_buffer_binding_size);
+        assert_eq!(requested.max_color_attachment_bytes_per_sample, high.max_color_attachment_bytes_per_sample);
 
         let base = wgpu::Limits::default();
         assert_eq!(native_required_limits(&base).max_texture_dimension_2d, base.max_texture_dimension_2d);
