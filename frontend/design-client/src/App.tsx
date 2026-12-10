@@ -38,7 +38,7 @@ import { appendImageFiles, appendVideoFile, captureImageImportAnchor, StaleImage
 import { LOCAL_VIDEO_ACCEPT } from './local-video-fill'
 import { enqueuePlaceImages, finishImageCropEdit, placeImagePickerGeneration, requestPlaceImagePicker, subscribePlaceImage, type PlaceImageItem } from './image-editing'
 import { assertImportInputBytes } from './import-input-policy'
-import { imageData, RASTER_FILE_ACCEPT, RASTER_IMPORT_EXTENSION } from './image-import'
+import { imageData, RASTER_FILE_ACCEPT, RASTER_IMPORT_EXTENSION, rasterMimeFromName } from './image-import'
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
 import { desktopPet } from './desktop-pet'
@@ -770,7 +770,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
   }, [fileImports])
   const [desktopState, setDesktopStatus] = useState<DesktopStatus>({
-    dirty: true, busy: false, transitioning: false, operation: 'idle', conflict: false,
+    dirty: true, pristineBlank: false, busy: false, transitioning: false, operation: 'idle', conflict: false,
   })
   const desktopStatus=source?{...desktopState,busy:source.busy,transitioning:source.locked}:desktopState
   const transitionBlocksInput = desktopStatus.transitioning && (source !== undefined || !desktopStatus.persistingAdoptedDocument)
@@ -1965,7 +1965,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
         const bytes = new Uint8Array(payload.bytes.byteLength)
         bytes.set(payload.bytes)
-        const picked = new File([bytes], payload.displayName)
+        const mime = payload.kind === 'image' ? rasterMimeFromName(payload.displayName) : null
+        const picked = new File([bytes], payload.displayName, mime ? { type: mime } : undefined)
         if (payload.kind === 'image') {
           if (showHome) {
             const message = '请先打开画布，再导入图片'
@@ -2068,7 +2069,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         : desktopStatus.operation === 'save' ? '自动保存中…'
         : desktopStatus.conflict ? (desktopSession.supportsWorkspace ? '本机库存在新版本' : '文件已被外部修改')
         : desktopStatus.error ? '操作失败，修改已保留'
-        : desktopStatus.dirty ? (desktopStatus.recoveryWarning ? '自动保存有警告' : desktopSession.supportsWorkspace ? '自动保存中…' : '未保存到文件')
+        : desktopStatus.dirty
+          ? (desktopStatus.recoveryWarning ? '自动保存有警告'
+            : desktopStatus.pristineBlank ? (desktopSession.supportsWorkspace ? '编辑后自动保存' : '未保存到文件')
+            : desktopSession.supportsWorkspace ? '自动保存中…' : '未保存到文件')
         : desktopStatus.warning ? '已写入，有持久化警告'
         : desktopSession.supportsWorkspace ? '已自动保存到工作副本'
         : '已保存到文件')
@@ -2076,9 +2080,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const saveStatusText = translateProfessional(saveStatusSource, locale)
   const saveStatusError = source ? source.error : desktopSession ? desktopStatus.error : saved.includes('失败') ? saved : ''
   const saveStatusDetail = saveStatusError || (!source && desktopSession ? desktopStatus.warning || desktopStatus.recoveryWarning : '')
-  const saveStatusDirty = source ? source.dirty : !!desktopSession && desktopStatus.dirty
+  const saveStatusPristine = !source && !!desktopSession && ready && desktopStatus.operation === 'idle' &&
+    !desktopStatus.conflict && !desktopStatus.error && !desktopStatus.recoveryWarning && desktopStatus.dirty && desktopStatus.pristineBlank
+  const saveStatusDirty = source ? source.dirty : !!desktopSession && desktopStatus.dirty && !saveStatusPristine
   const saveStatusHelp = source || desktopSession
-    ? translateProfessional(saveStatusDetail || '编辑自动保存到独立工作副本，原文件保持不变', locale)
+    ? translateProfessional(
+        saveStatusDetail || (saveStatusPristine && desktopSession?.supportsWorkspace ? '编辑后将自动保存到本机文档库' : '编辑自动保存到独立工作副本，原文件保持不变'),
+        locale,
+      )
     : ''
   const saveStatusTitle = saveStatusHelp && saveStatusHelp !== saveStatusText ? `${saveStatusText} — ${saveStatusHelp}` : saveStatusText
   const toolbarDisabled = !ready || switching || desktopStatus.transitioning || !!source?.nativeCanvas ||
@@ -2368,7 +2377,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       title={saveStatusTitle}
       role="status"
     >
-      {saveStatusDirty || saveStatusError ? <span aria-hidden="true">●</span> : <Check size={13} />}
+      {saveStatusDirty || saveStatusError ? <span aria-hidden="true">●</span> : saveStatusPristine ? null : <Check size={13} />}
       <span className="save-status-label" title={saveStatusTitle}>{saveStatusText}</span>
     </span>
     {desktopSession&&ready&&<LocalWindowControl editor={editor} session={desktopSession} live={localWindows}/>}
