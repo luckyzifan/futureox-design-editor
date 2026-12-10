@@ -32,6 +32,7 @@ export interface DesignLintFinding {
 
 export interface DesignLintReport {
   readonly scannedNodes: number
+  readonly maxScannedNodes: number
   readonly score: number
   readonly counts: { readonly p0: number; readonly p1: number; readonly p2: number }
   readonly byAxis: {
@@ -42,15 +43,24 @@ export interface DesignLintReport {
   }
   readonly findings: readonly DesignLintFinding[]
   readonly truncated: boolean
+  readonly truncatedReason?: 'findings' | 'nodes' | 'time'
 }
 
 export interface LintDesignOptions {
   readonly pageId?: string
   readonly nodeIds?: readonly string[]
   readonly maxFindings?: number
+  /** Bounded node scan budget (caller may narrow downward only; clamped to host ceiling). */
+  readonly maxScannedNodes?: number
+  /** Optional wall-clock scan time budget in ms (clamped to host ceiling). */
+  readonly maxDurationMs?: number
 }
 
 export const MAX_LINT_FINDINGS = 200
+export const DEFAULT_MAX_SCANNED_NODES = 2_000
+export const MAX_SCANNED_NODES_CEILING = 5_000
+export const DEFAULT_MAX_LINT_DURATION_MS = 250
+export const MAX_LINT_DURATION_MS_CEILING = 1_000
 
 interface Rgba {
   readonly r: number
@@ -186,17 +196,36 @@ export function lintDesignDocument(
   options: LintDesignOptions = {},
 ): DesignLintReport {
   const cap = Math.max(1, Math.min(MAX_LINT_FINDINGS, options.maxFindings ?? MAX_LINT_FINDINGS))
+  const rawNodeBudget = options.maxScannedNodes ?? DEFAULT_MAX_SCANNED_NODES
+  const maxScannedNodes = Number.isFinite(rawNodeBudget)
+    ? Math.max(1, Math.min(MAX_SCANNED_NODES_CEILING, Math.floor(rawNodeBudget)))
+    : DEFAULT_MAX_SCANNED_NODES
+  const rawTimeBudget = options.maxDurationMs ?? DEFAULT_MAX_LINT_DURATION_MS
+  const maxDurationMs = Number.isFinite(rawTimeBudget)
+    ? Math.max(1, Math.min(MAX_LINT_DURATION_MS_CEILING, Math.floor(rawTimeBudget)))
+    : DEFAULT_MAX_LINT_DURATION_MS
+  const startedAt = Date.now()
+
   const findings: DesignLintFinding[] = []
   let truncated = false
+  let truncatedReason: DesignLintReport['truncatedReason']
+  let budgetExhausted = false
   let scannedNodes = 0
+  let visitedCount = 0
   let unboundColorReports = 0
   let emojiTextNodes = 0
   let firstEmojiNode: DesignNode | null = null
   const docHasColorTokens = hasColorTokens(doc)
 
+  const markTruncated = (reason: 'findings' | 'nodes' | 'time') => {
+    truncated = true
+    if (!truncatedReason || reason !== 'findings') truncatedReason = reason
+    if (reason === 'nodes' || reason === 'time') budgetExhausted = true
+  }
+
   const push = (finding: DesignLintFinding) => {
     if (findings.length >= cap) {
-      truncated = true
+      markTruncated('findings')
       return
     }
     findings.push(finding)
@@ -210,7 +239,12 @@ export function lintDesignDocument(
   const visited = new Set<string>()
 
   function inspectNode(node: DesignNode, inheritedBg: Rgba, inScope: boolean): void {
-    if (!node || !node.visible || visited.has(node.id)) return
+    if (budgetExhausted || !node || !node.visible || visited.has(node.id)) return
+    visitedCount += 1
+    if ((visitedCount & 63) === 0 && Date.now() - startedAt >= maxDurationMs) {
+      markTruncated('time')
+      return
+    }
     visited.add(node.id)
 
     const active = inScope || (filterSet ? filterSet.has(node.id) : true)
@@ -218,6 +252,10 @@ export function lintDesignDocument(
     const surfaceBg = ownSolid && node.kind !== 'text' ? compositeOver(ownSolid, inheritedBg) : inheritedBg
 
     if (active) {
+      if (scannedNodes >= maxScannedNodes) {
+        markTruncated('nodes')
+        return
+      }
       scannedNodes += 1
 
       // 1. Text typography, contrast, placeholder copy, and emoji overuse.
@@ -353,14 +391,17 @@ export function lintDesignDocument(
     }
 
     for (const childId of node.children || []) {
+      if (budgetExhausted) break
       const child = doc.nodes[childId]
       if (child) inspectNode(child, surfaceBg, active)
     }
   }
 
   for (const page of targetPages) {
+    if (budgetExhausted) break
     const pageBg = parseCssColor(page.background) ?? DEFAULT_CANVAS_BG
     for (const rootId of page.children || []) {
+      if (budgetExhausted) break
       const root = doc.nodes[rootId]
       if (root) inspectNode(root, pageBg, filterSet === null)
     }
@@ -422,10 +463,12 @@ export function lintDesignDocument(
 
   return {
     scannedNodes,
+    maxScannedNodes,
     score,
     counts: { p0, p1, p2 },
     byAxis,
     findings,
     truncated,
+    ...(truncatedReason ? { truncatedReason } : {}),
   }
 }

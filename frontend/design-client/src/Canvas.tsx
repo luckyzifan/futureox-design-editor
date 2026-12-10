@@ -105,7 +105,7 @@ import {
   type StrokeHandle,
 } from './kernel/picking'
 import { profileTopology } from './stroke-profile'
-import React, { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import React, { lazy, memo, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor, Tool } from './engine'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
 import { NativeSourceSurface, type NativeSourceStatus } from './kernel/NativeSourceSurface'
@@ -545,7 +545,7 @@ function MoveGapGuides({ gaps, zoom, crisp }: { gaps: NonNullable<SmartSnapResul
     testId="canvas-gap-snap" pillPrefix="canvas-gap-pill" />
 }
 
-export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onToggleUi, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false }: {
+export const Canvas = memo(function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onToggleUi, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false }: {
   sketchPrototype?: boolean
   renderPaused?: boolean
   releaseRetainedSource?: boolean
@@ -6735,4 +6735,4 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         <MemoizedViewControls editor={editor} size={size} fit={fitView} compact={compactChrome} outlineAvailable={outlineAvailable} />}
     </div>
   )
-}
+})

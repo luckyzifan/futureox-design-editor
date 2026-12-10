@@ -94,6 +94,27 @@ import { exactFilterPacketLayout, exactFilterPacketTexels } from './exact-filter
 import { CoefficientByteCache } from './coefficient-byte-cache'
 import { ReverseIndexMap, ReverseIndexSetMap } from './reverse-index-map'
 
+const suffixParentIndices = new WeakMap<
+  GpuScene['nodes'],
+  { roots: GpuScene['roots']; rootSet: Set<string>; parents: Map<string, { parent: GpuNode; index: number }> }
+>()
+
+function suffixParentIndex(scene: GpuScene) {
+  const cached = suffixParentIndices.get(scene.nodes)
+  if (cached && cached.roots === scene.roots) return cached
+  const parents = new Map<string, { parent: GpuNode; index: number }>()
+  for (const candidate of Object.values(scene.nodes)) {
+    const kids = candidate.children
+    for (let i = 0; i < kids.length; i++) {
+      const childId = kids[i]
+      if (!parents.has(childId)) parents.set(childId, { parent: candidate, index: i })
+    }
+  }
+  const built = { roots: scene.roots, rootSet: new Set(scene.roots), parents }
+  suffixParentIndices.set(scene.nodes, built)
+  return built
+}
+
 export function computeSuffixRequired(
   scene: GpuScene,
   scope: GpuNode,
@@ -103,20 +124,16 @@ export function computeSuffixRequired(
   const w = scene.interactionWindow
   if (!w || !Object.values(w).every(Number.isFinite) || w.w <= 0 || w.h <= 0) return undefined
   if (scope.passthrough || scope.mask || scope.maskId || scope.effects.some(e => e.visible)) return undefined
-  // Verify no ancestor of scope has effects, passthrough, masks, or following siblings.
+  // Verify no ancestor of scope has effects, passthrough, masks, or following siblings
+  // using an O(N)-built, per-scene cached parent index (O(depth) per call).
+  const { rootSet, parents } = suffixParentIndex(scene)
   let cur = scope.id, depth = 0
-  while (!scene.roots.includes(cur)) {
+  while (!rootSet.has(cur)) {
     if (++depth > 8) return undefined
-    let parent: GpuNode | undefined
-    for (const candidate of Object.values(scene.nodes)) {
-      const idx = candidate.children.indexOf(cur)
-      if (idx >= 0) {
-        if (idx !== candidate.children.length - 1) return undefined
-        parent = candidate
-        break
-      }
-    }
-    if (!parent || parent.passthrough || parent.mask || parent.maskId ||
+    const entry = parents.get(cur)
+    if (!entry || entry.index !== entry.parent.children.length - 1) return undefined
+    const parent = entry.parent
+    if (parent.passthrough || parent.mask || parent.maskId ||
         parent.effects.some(e => e.visible)) return undefined
     cur = parent.id
   }

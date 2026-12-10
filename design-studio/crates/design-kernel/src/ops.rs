@@ -94,9 +94,9 @@ impl EditSource {
 /// Transaction options one op batch carries through the edit-scope
 /// primitive. `ignore_undo_redo` mirrors `openIgnoreUndoRedoScope` (edits
 /// apply without entering the undo stack); `write_in_readonly` mirrors
-/// `openWriteInReadonlyScope` and is a reserved explicit-authorization
-/// channel — the kernel has no document-level readonly mode yet (TODO:
-/// enforced once such a mode exists; until then it is recorded, not checked).
+/// `openWriteInReadonlyScope` and is enforced by `GraphApi` when document-level
+/// read-only mode is active (failing closed with `Error::ReadOnly` unless
+/// explicitly authorized).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EditScope {

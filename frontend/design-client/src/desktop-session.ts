@@ -382,6 +382,47 @@ export class DesktopSession {
     this.failed(result)
     throw new Error(message)
   }
+  async labelWorkspaceRevision(id: string, revision: number, title: string, note?: string): Promise<{ revision: number; milestoneTitle?: string; milestoneNote?: string; isMilestone: boolean }> {
+    if (!this.bridge.workspace?.labelRevision) throw new Error('当前桌面版本暂不支持版本命名')
+    const result = await this.bridge.workspace.labelRevision({ id, revision, title, note })
+    if (result.status !== 'ok') throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
+    return {
+      revision: result.revision,
+      milestoneTitle: result.milestoneTitle,
+      milestoneNote: result.milestoneNote ?? undefined,
+      isMilestone: result.isMilestone,
+    }
+  }
+  async createWorkspaceMilestone(document: DesignDocument, expectedRevision: number | null, title: string, note?: string): Promise<WorkspaceDocument> {
+    if (!this.bridge.workspace?.createMilestone) throw new Error('当前桌面版本暂不支持创建命名版本')
+    const expected = expectedRevision !== null
+      ? Math.max(expectedRevision, this.workspaceHeads.get(document.id) || 0)
+      : (this.workspaceHeads.get(document.id) || null)
+    const result = await this.bridge.workspace.createMilestone({
+      documentJson: JSON.stringify(document),
+      expectedRevision: expected,
+      mutationId: crypto.randomUUID(),
+      title,
+      note,
+    })
+    if (result.status !== 'ok') throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
+    this.workspaceHeads.set(result.id, result.revision)
+    return result
+  }
+  async duplicateWorkspaceRevision(sourceId: string, revision: number, newName: string): Promise<{ document: DesignDocument; revision: number; updatedAt: number }> {
+    if (!this.bridge.workspace?.duplicateRevision) throw new Error('当前桌面版本暂不支持从此版本另存为新设计')
+    const result = await this.bridge.workspace.duplicateRevision({
+      sourceId,
+      revision,
+      newId: crypto.randomUUID(),
+      newName,
+      mutationId: crypto.randomUUID(),
+    })
+    if (result.status !== 'ok') throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
+    const document = takePreparedDocument(await this.parse(result.documentJson))!
+    this.workspaceHeads.set(result.id, result.revision)
+    return { document, revision: result.revision, updatedAt: result.updatedAt }
+  }
   async refreshLocalHead(id:string,revision:number){
     if(this.disposed||this.closeSnapshot!==undefined||!this.bridge.workspace||id!==this.currentDocument.id||revision<=(this.workspaceHeads.get(id)||0)||this.dirty||this.operation!=='idle'||(this.editor.interactionActive||this.editor.state.busy)||hasPendingEdits(this.editor))return false
     const generation=this.generation,version=this.editor.state.version

@@ -2,6 +2,7 @@ import { DraftInput } from './DraftInput'
 import { NumberField } from './fields'
 import { fillHeading, useProfessionalDialogText } from './professional-dialog-messages'
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { modalKeyDown } from './modal-keyboard'
 import type { Editor } from './engine'
 import { commitExportEdits, type ExportOwner, type ExportRequest } from './export-ownership'
 import {
@@ -149,29 +150,7 @@ export function ColorPanel({
         aria-label={tr('色彩与 HDR')}
         tabIndex={-1}
         className="remote-modal dialog-structured color-modal"
-        onKeyDown={(e) => {
-          e.stopPropagation()
-          if (e.key === 'Escape') closePanel()
-          if (e.key === 'Tab') {
-            const items = [
-              ...(dialog.current?.querySelectorAll<HTMLElement>(
-                'button:not(:disabled),input,select,a[href]',
-              ) || []),
-            ]
-            const first = items[0],
-              last = items.at(-1)
-            if (
-              e.shiftKey &&
-              (document.activeElement === first || document.activeElement === dialog.current)
-            ) {
-              e.preventDefault()
-              last?.focus()
-            } else if (!e.shiftKey && document.activeElement === last) {
-              e.preventDefault()
-              first?.focus()
-            }
-          }
-        }}
+        onKeyDown={(e) => modalKeyDown(e, closePanel)}
       >
         <div className="dialog-header">
           <div className="dialog-header-title">

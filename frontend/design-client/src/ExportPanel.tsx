@@ -9,6 +9,7 @@ import type { Editor } from './engine'
 import { immutableDocument } from './immutable-document'
 import type { DesignDocument } from './model'
 import { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
+import { modalTabStops } from './modal-keyboard'
 import { scene, unionBounds } from './geometry'
 import { fitBounds } from './canvas-camera'
 import { commitExportEdits } from './export-ownership'
@@ -85,10 +86,11 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     urls.current = []
   }, [])
   // The vector option is gated on what the true-vector writer can preserve
-  // for the currently chosen target; blocked targets fall back to bitmap PDF.
-  const vectorIssues = useMemo(() => {
+  // for the currently chosen target; preflight exceptions fail closed instead
+  // of silently unlocking vector PDF export.
+  const vectorCheck = useMemo<{ issues: string[]; error: string | null }>(() => {
     try {
-      if (kind === 'assets') return []
+      if (kind === 'assets') return { issues: [], error: null }
       const target: ExportTarget =
         kind === 'page'
           ? { kind }
@@ -103,38 +105,44 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                   height: Number(region.height),
                 },
               }
-      return pdfVectorIssues(s.doc, s.page, target)
-    } catch {
-      return []
+      return { issues: pdfVectorIssues(s.doc, s.page, target), error: null }
+    } catch (error) {
+      return {
+        issues: [],
+        error: error instanceof Error && error.message ? error.message : 'VECTOR_PREFLIGHT_FAILED',
+      }
     }
   }, [s.doc, s.page, kind, s.selection, region])
+  const vectorIssues = vectorCheck.issues
+  const vectorCheckError = vectorCheck.error
+  const vectorPdfBlocked = vectorIssues.length > 0 || vectorCheckError !== null
   useEffect(() => {
     const previous = document.activeElement
     dialog.current?.focus()
     const keydown = (event: KeyboardEvent) => {
       if(picking.current)return
+      if (event.isComposing || event.keyCode === 229) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
-        close.current()
+        if (!event.repeat) close.current()
       }
-      if (event.key === 'Tab') {
-        const controls = [
-          ...(dialog.current?.querySelectorAll<HTMLElement>(
-            'button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href]',
-          ) || []),
-        ]
+      if (event.key === 'Tab' && dialog.current) {
+        const controls = modalTabStops(dialog.current)
         const first = controls[0],
           last = controls.at(-1)
-        if (
-          event.shiftKey &&
-          (document.activeElement === first || document.activeElement === dialog.current)
-        ) {
+        const active = document.activeElement
+        if (!first) {
+          event.preventDefault()
+          dialog.current.focus()
+          return
+        }
+        if (event.shiftKey && (active === first || !controls.includes(active as HTMLElement))) {
           event.preventDefault()
           last?.focus()
-        } else if (!event.shiftKey && document.activeElement === last) {
+        } else if (!event.shiftKey && (active === last || !controls.includes(active as HTMLElement))) {
           event.preventDefault()
-          first?.focus()
+          first.focus()
         }
       }
     }
@@ -151,6 +159,13 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 350 + ['png','jpeg','webp','pdf','pdf-vector','svg','tiff','heic'].indexOf(format))
     try {
     if (kind === 'assets') { trace.result(ActionOutcome.blocked, ActionReason.validation); return }
+    if (format === 'pdf-vector' && vectorPdfBlocked) {
+      setStatus(vectorCheckError
+        ? tx(`矢量 PDF 预检失败（${vectorCheckError}），已阻止矢量 PDF 导出；可改用精确位图 PDF。`, `Vector PDF preflight failed (${vectorCheckError}); vector PDF is blocked. Exact bitmap PDF remains available.`)
+        : tx('当前导出内容不支持矢量 PDF，请改用精确位图 PDF。', 'Vector PDF is unavailable for this target; use exact bitmap PDF instead.'))
+      trace.result(ActionOutcome.blocked, ActionReason.validation)
+      return
+    }
     if (request.current) { trace.result(ActionOutcome.blocked, ActionReason.busy); return }
     if (!commitExportEdits(editor)) { trace.result(ActionOutcome.blocked, ActionReason.validation); return }
     const committed = editor.state
@@ -540,7 +555,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                       <option value="jpeg">JPEG</option>
                       <option value="webp">{tx('WebP（无损）', 'WebP (lossless)')}</option>
                       <option value="svg">{tx('SVG / SVGZ（矢量）', 'SVG / SVGZ (vector)')}</option>
-                      <option value="pdf-vector" disabled={vectorIssues.length>0}>{tx('PDF（矢量）', 'PDF (vector)')}</option>
+                      <option value="pdf-vector" disabled={vectorPdfBlocked}>{tx('PDF（矢量）', 'PDF (vector)')}</option>
                       <option value="pdf">{tx('PDF（精确位图）', 'PDF (exact bitmap)')}</option>
                       <option value="tiff">TIFF</option>
                       <option value="heic">HEIC</option>
@@ -608,7 +623,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                   <span style={{ fontSize: 11, color: 'var(--workspace-muted)' }}>%</span>
                 </div>
               )}
-              {vectorIssues.length>0 && <p className="dialog-status-note" role="note">{tx(`当前导出内容包含${vectorIssues.join('、')}，矢量 PDF 暂不支持，该项已禁用；可导出 PDF（精确位图）。`, `This export includes ${vectorIssues.join(', ')}. Vector PDF cannot keep that yet, so the option is disabled. Exact bitmap PDF is available.`)}</p>}
+              {vectorCheckError && <p className="dialog-status-note" role="alert">{tx(`矢量 PDF 预检异常（${vectorCheckError}），为确保输出安全已禁用矢量 PDF 选项；可导出 PDF（精确位图）。`, `Vector PDF preflight failed (${vectorCheckError}); vector PDF is disabled fail-closed. Exact bitmap PDF remains available.`)}</p>}
+              {!vectorCheckError && vectorIssues.length>0 && <p className="dialog-status-note" role="note">{tx(`当前导出内容包含${vectorIssues.join('、')}，矢量 PDF 暂不支持，该项已禁用；可导出 PDF（精确位图）。`, `This export includes ${vectorIssues.join(', ')}. Vector PDF cannot keep that yet, so the option is disabled. Exact bitmap PDF is available.`)}</p>}
             </div>
           )}
 
@@ -725,7 +741,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 {tx('取消导出', 'Cancel export')}
               </button>
             )}
-            <button type="button" className="dialog-btn primary" disabled={busy || (format==='sketch' ? !s.selection.length : format==='fig' ? kind==='selection' && !s.selection.length : format !== 'pdf-vector' && format !== 'svg' && !scales.length)} onClick={() => void generate()}>
+            <button type="button" className="dialog-btn primary" disabled={busy || (format === 'pdf-vector' && vectorPdfBlocked) || (format==='sketch' ? !s.selection.length : format==='fig' ? kind==='selection' && !s.selection.length : format !== 'pdf-vector' && format !== 'svg' && !scales.length)} onClick={() => void generate()}>
               {format==='sketch'?tx('导出选区为 Sketch…','Export selection as Sketch…'):format==='fig'?tx('导出为原生 .fig…','Export as native .fig…'):tx(`生成 ${format === 'pdf-vector' ? 'PDF（矢量）' : format.toUpperCase()}`, `Export ${format === 'pdf-vector' ? 'vector PDF' : format.toUpperCase()}`)}
             </button>
           </div>

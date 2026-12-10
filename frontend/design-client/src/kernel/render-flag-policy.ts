@@ -92,8 +92,23 @@ export const PROMOTED_DEFAULT_ON_FLAGS = [
   'VITE_DESIGN_WORKER_POSES',
 ] as const
 
+/** Promoted default-on Rust kernel environment flags cached once per process
+ * via `OnceLock` (`design-studio/crates/design-kernel/src/pose_geometry.rs`).
+ * Only the exact string `'0'` disables them for negative-control bisection. */
+export const RUST_KERNEL_DEFAULT_ON_FLAGS = [
+  'FUTUREOX_LINE_BASIS',
+  'FUTUREOX_POSE_GEOMETRY',
+] as const
+
+/** Strict opt-in Rust kernel diagnostic flags (`=== '1'`), cached once per process. */
+export const RUST_KERNEL_OPT_IN_FLAGS = [
+  'FUTUREOX_LINE_BASIS_STRICT',
+] as const
+
 export type ExperimentalOptInFlag = (typeof EXPERIMENTAL_OPT_IN_FLAGS)[number]
 export type PromotedDefaultOnFlag = (typeof PROMOTED_DEFAULT_ON_FLAGS)[number]
+export type RustKernelDefaultOnFlag = (typeof RUST_KERNEL_DEFAULT_ON_FLAGS)[number]
+export type RustKernelOptInFlag = (typeof RUST_KERNEL_OPT_IN_FLAGS)[number]
 export type RenderGenerationStatus = 'current' | 'stale' | 'invalid'
 
 export const RENDER_INVARIANT_BOUNDS = Object.freeze({

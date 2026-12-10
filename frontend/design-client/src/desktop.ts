@@ -43,6 +43,7 @@ export type CatalogFile = { id: string; directoryId: string; relativePath: strin
 export type WorkspaceDocument = {
   cacheScope?: string
   id: string; name: string; revision: number; hash: string; updatedAt: number; deleted: boolean
+  milestoneTitle?: string; milestoneNote?: string; isMilestone?: boolean
 }
 export type WorkspaceOpened = WorkspaceDocument & { documentJson: string }
 export type WorkspaceSaveDelta = {
@@ -95,6 +96,9 @@ export interface WorkspaceBridge {
   trash(request: { id: string; expectedRevision: number; mutationId: string; deleted?: boolean }): Promise<DesktopResult<WorkspaceDocument>>
   revisions(request: { id: string; beforeRevision?: number }): Promise<DesktopResult<{ revisions: WorkspaceDocument[]; hasMore?: boolean; nextBeforeRevision?: number }>>
   restore(request: { id: string; revision: number; expectedRevision: number; mutationId: string }): Promise<DesktopResult<WorkspaceOpened>>
+  labelRevision?(request: { id: string; revision: number; title: string; note?: string }): Promise<DesktopResult<{ id: string; revision: number; milestoneTitle?: string; milestoneNote?: string | null; isMilestone: boolean }>>
+  createMilestone?(request: { documentJson: string; expectedRevision: number | null; mutationId: string; title: string; note?: string }): Promise<DesktopResult<WorkspaceDocument>>
+  duplicateRevision?(request: { sourceId: string; revision: number; newId: string; newName: string; mutationId: string }): Promise<DesktopResult<WorkspaceOpened>>
   /** Shows the local workspace library in the system file manager. The host chooses the path; callers cannot supply one. */
   reveal?(): Promise<DesktopResult>
 }

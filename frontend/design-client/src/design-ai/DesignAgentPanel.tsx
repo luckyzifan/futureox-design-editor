@@ -36,6 +36,7 @@ import {
 import {
   compactLlmMessages,
   estimateMessageTokens,
+  runDesignJuryCritique,
   runStreamingAgentTurn,
   type AgentToolRecord,
   type ContextCompactionInfo,
@@ -51,7 +52,14 @@ import {
   type PermissionMode,
 } from './slash-commands'
 import { lintDesignDocument } from './design-linter'
-import { DEFAULT_CRITIQUE_THRESHOLD, seedCritiqueFromLinter } from './critique-ratchet'
+import {
+  DEFAULT_CRITIQUE_THRESHOLD,
+  DEFAULT_MAX_CRITIQUE_ROUNDS,
+  computeWeightedComposite,
+  createCritiqueRatchet,
+  seedCritiqueFromLinter,
+  type ScoringPanelistRole,
+} from './critique-ratchet'
 import { formatTokenCount } from './provider-presets'
 import { MarkdownView } from './MarkdownView'
 import { ReasoningBlock, ToolTimeline } from './ToolTimeline'
@@ -474,41 +482,172 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         pageId: page?.id,
         nodeIds: snapshot.selection.length > 0 ? snapshot.selection : undefined,
       })
+      const truncationText = report.truncated
+        ? ` · 已截断（上限 ${report.maxScannedNodes} 节点 / 原因：${report.truncatedReason ?? 'budget'}）`
+        : ''
       pushSystemCard({
         title: `静态设计质量审查：${report.score.toFixed(1)} / 10`,
-        subtitle: `离线扫描 ${report.scannedNodes} 个可见图层（零 Token） · P0: ${report.counts.p0} · P1: ${report.counts.p1} · P2: ${report.counts.p2}`,
+        subtitle: `离线扫描 ${report.scannedNodes} 个可见图层（零 Token） · P0: ${report.counts.p0} · P1: ${report.counts.p1} · P2: ${report.counts.p2}${truncationText}`,
         metrics: [
           { label: '综合评分', value: `${report.score.toFixed(1)} / 10` },
           { label: '无障碍', value: `${report.byAxis.accessibility.toFixed(1)}` },
           { label: '品牌一致性', value: `${report.byAxis.brand.toFixed(1)}` },
           { label: '视觉 / 文案', value: `${report.byAxis.critic.toFixed(1)} / ${report.byAxis.copy.toFixed(1)}` },
         ],
-        items: report.findings.length > 0
-          ? report.findings.slice(0, 12).map(f => ({
-              label: `${f.nodeName} · ${f.rule}`,
-              badge: f.severity,
-              detail: `${f.message} ${f.suggestion}`,
-            }))
-          : [{ label: '未发现静态规范问题', badge: 'PASS', detail: '对比度、最小字号、热区、4px 栅格与反模板检查全部通过。' }],
+        items: [
+          ...(report.truncated
+            ? [{
+                label: '扫描已安全截断（Fail-Closed）',
+                badge: 'TRUNCATED',
+                detail: `仅扫描前 ${report.scannedNodes} 个可见节点以避免阻塞主线程；请选中特定画板或子树后复检。`,
+              }]
+            : []),
+          ...(report.findings.length > 0
+            ? report.findings.slice(0, 12).map(f => ({
+                label: `${f.nodeName} · ${f.rule}`,
+                badge: f.severity,
+                detail: `${f.message} ${f.suggestion}`,
+              }))
+            : [{ label: '未发现静态规范问题', badge: 'PASS', detail: '对比度、最小字号、热区、4px 栅格与反模板检查全部通过。' }]),
+        ],
       })
       return true
     }
 
     if (cmd.name === 'jury') {
-      const report = lintDesignDocument(snapshot.doc, {
+      const lintOpts = {
         pageId: page?.id,
         nodeIds: snapshot.selection.length > 0 ? snapshot.selection : undefined,
-      })
+      }
+      const report = lintDesignDocument(snapshot.doc, lintOpts)
       const seeded = seedCritiqueFromLinter(report)
+      const baselineComposite = computeWeightedComposite(seeded.scores as Record<ScoringPanelistRole, number>)
+      const baselineRatchet = createCritiqueRatchet({
+        threshold: DEFAULT_CRITIQUE_THRESHOLD,
+        maxRounds: DEFAULT_MAX_CRITIQUE_ROUNDS,
+      })
+      const baselineDecision = baselineRatchet.recordRound(seeded)
+
+      const isLocalOnly =
+        availability?.tone === 'local' ||
+        activeProvider?.kind === 'local' ||
+        !(desktop?.designAgent
+          ? typeof desktop.designAgent.stream === 'function' &&
+            typeof desktop.designAgent.onStreamEvent === 'function' &&
+            Boolean(activeProvider && activeProvider.kind !== 'local')
+          : Boolean(endpoint))
+
       pushSystemCard({
-        title: `Design Jury 基线评分：${report.score.toFixed(1)} / 10（达标线 ${DEFAULT_CRITIQUE_THRESHOLD.toFixed(1)}）`,
-        subtitle: '已按 40% 视觉批判 / 20% 品牌 / 20% 无障碍 / 20% 文案 生成客观初审，后续对话可直接围绕失分项迭代。',
+        title: `Design Jury 基线评分：${baselineComposite.toFixed(2)} / 10（达标线 ${DEFAULT_CRITIQUE_THRESHOLD.toFixed(1)}）`,
+        subtitle: isLocalOnly
+          ? `离线确定性初审（40% 视觉 / 20% 品牌 / 20% 无障碍 / 20% 文案） · 状态：${baselineDecision.status}${report.truncated ? ` · 扫描已截断(${report.scannedNodes}/${report.maxScannedNodes})` : ''}；配置在线模型后将自动进入最多 ${DEFAULT_MAX_CRITIQUE_ROUNDS} 轮多角色迭代评审。`
+          : `静态初审完成（${report.scannedNodes} 层${report.truncated ? '·已截断' : ''}），正在启动最多 ${DEFAULT_MAX_CRITIQUE_ROUNDS} 轮多角色加权评审循环…`,
         items: seeded.entries.map(e => ({
           label: e.role,
           badge: e.score !== null ? `${e.score.toFixed(1)} / 10` : 'N/A',
           detail: e.issues.length > 0 ? e.issues.slice(0, 2).join('；') : e.summary,
         })),
       })
+
+      if (isLocalOnly || !page?.id) {
+        return true
+      }
+
+      const ticket = generation.current
+      const sessionId = session.current
+      const controller = new AbortController()
+      abortRef.current = controller
+      const bridge = getBridge()
+      setBusy(true)
+      setError('')
+      setFailurePrompt(null)
+
+      try {
+        const juryResult = await runDesignJuryCritique({
+          getDocument: () => editor.state.doc,
+          lintOptions: lintOpts,
+          focusInstruction: parsed.args || undefined,
+          threshold: DEFAULT_CRITIQUE_THRESHOLD,
+          maxRounds: DEFAULT_MAX_CRITIQUE_ROUNDS,
+          desktop,
+          endpoint,
+          sessionId,
+          providerId: activeProvider?.id,
+          model: selectedModel || activeProvider?.model || undefined,
+          targetPageId: page.id,
+          priorMessages: llmMessages.current,
+          bridge,
+          gate: gateRef.current,
+          permissionMode,
+          useKnowledgeBase,
+          autoCompactTokens,
+          signal: controller.signal,
+          callbacks: {
+            onMeta: meta => {
+              if (ticket !== generation.current) return
+              setActor(`评审执行者：${meta.provider} · ${meta.model}`)
+            },
+            onChanges: newChanges => {
+              if (ticket === generation.current && newChanges.length > 0) {
+                setDesignChanges(prev => [...newChanges, ...prev].slice(0, 120))
+              }
+            },
+            onJuryRound: update => {
+              if (ticket !== generation.current) return
+              const statusLabel: Record<string, string> = {
+                ship: '达标通过 (SHIP)',
+                iterate: '继续迭代 (ITERATE)',
+                ship_best: '保留最佳轮次 (SHIP_BEST)',
+                degraded: '评审降级 · 缺失必填评分 (DEGRADED)',
+                interrupted: '已中断',
+                timed_out: '已超时',
+              }
+              pushSystemCard({
+                title: `Design Jury 第 ${update.round}/${update.maxRounds} 轮：${update.decision.composite !== null ? `${update.decision.composite.toFixed(2)} / 10` : '评分不完整'}`,
+                subtitle: `${statusLabel[update.decision.status] || update.decision.status} · ${update.decision.reason}`,
+                metrics: [
+                  { label: '综合加权', value: update.decision.composite !== null ? `${update.decision.composite.toFixed(2)} / 10` : 'N/A' },
+                  { label: '历史最佳', value: update.decision.bestRound?.composite !== null && update.decision.bestRound?.composite !== undefined ? `R${update.decision.bestRound.round} · ${update.decision.bestRound.composite.toFixed(2)}` : '—' },
+                ],
+                items: update.parsed.entries.length > 0
+                  ? update.parsed.entries.map(e => ({
+                      label: e.role,
+                      badge: e.score !== null ? `${e.score.toFixed(1)} / 10` : 'MISSING',
+                      detail: e.issues.length > 0 ? e.issues.slice(0, 2).join('；') : e.summary || '无备注',
+                    }))
+                  : [{ label: '未解析到 <PANELIST> 标签', badge: 'DEGRADED', detail: update.decision.reason }],
+              })
+            },
+            requestPermission: prompt =>
+              new Promise(resolve => {
+                if (ticket !== generation.current) {
+                  resolve('deny')
+                  return
+                }
+                permResolverRef.current = resolve
+                setPendingPermission(prompt)
+              }),
+          },
+        })
+        if (ticket !== generation.current) return true
+        llmMessages.current = juryResult.messages
+        const nextUsage: StreamUsage = {
+          inputTokens: sessionUsage.inputTokens + juryResult.usage.inputTokens,
+          outputTokens: sessionUsage.outputTokens + juryResult.usage.outputTokens,
+          totalTokens: sessionUsage.totalTokens + juryResult.usage.totalTokens,
+        }
+        setSessionUsage(nextUsage)
+        if (!juryResult.ok && juryResult.error && !juryResult.cancelled) {
+          setError(juryResult.error.message)
+        }
+      } catch (failure) {
+        if (ticket === generation.current) {
+          setError(failure instanceof Error ? failure.message : 'Design Jury 评审失败')
+        }
+      } finally {
+        if (abortRef.current === controller) abortRef.current = null
+        if (ticket === generation.current) setBusy(false)
+      }
       return true
     }
 
@@ -702,7 +841,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     }
 
     return false
-  }, [activeProvider, autoCompactTokens, captureCanvasAttachment, desktop, freshConversation, getBridge, locale, page?.name, permissionMode, providers, pushSystemCard, selectedModel, sessionUsage.totalTokens, snapshot.doc.name, snapshot.selection.length])
+  }, [activeProvider, autoCompactTokens, availability?.tone, captureCanvasAttachment, desktop, editor, endpoint, freshConversation, getBridge, locale, page?.id, page?.name, permissionMode, providers, pushSystemCard, selectedModel, sessionUsage.inputTokens, sessionUsage.outputTokens, sessionUsage.totalTokens, snapshot.doc, snapshot.selection, useKnowledgeBase])
 
   const stopGeneration = useCallback(() => {
     abortRef.current?.abort()

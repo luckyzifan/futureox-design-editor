@@ -22,10 +22,14 @@ export type LocalEntry = {
 }
 /** Per-document revision snapshots, newest last. Saves append, restores mark "恢复自 rN". */
 export const LOCAL_REVISION_RETENTION = 50
+export const LOCAL_MILESTONE_RETENTION = 100
 export type LocalRevisionRecord = {
   documentId: string
   revision: number
   summary?: string
+  milestoneTitle?: string
+  milestoneNote?: string
+  isMilestone?: boolean
   format: typeof BINARY_DOCUMENT_FORMAT
   bytes: Uint8Array
   createdAt: number
@@ -34,6 +38,9 @@ export type LocalRevisionEntry = {
   documentId: string
   revision: number
   summary?: string
+  milestoneTitle?: string
+  milestoneNote?: string
+  isMilestone?: boolean
   createdAt: number
 }
 export class LocalConflictError extends Error {
@@ -154,23 +161,44 @@ export async function localOpen(id?: string): Promise<LocalRecord | null> {
 /** Revisions of one document, as an IndexedDB key range over compound keys. */
 const revisionRange = (documentId: string) =>
   IDBKeyRange.bound([documentId, -Infinity], [documentId, Infinity])
-/** Keeps only the newest LOCAL_REVISION_RETENTION snapshots, inside the caller's transaction. */
+/** Keeps only the newest LOCAL_REVISION_RETENTION automatic snapshots while preserving
+ * named milestones (up to LOCAL_MILESTONE_RETENTION), inside the caller's transaction. */
 async function pruneRevisions(
   store: IDBObjectStore,
   documentId: string,
   keep = LOCAL_REVISION_RETENTION,
 ) {
-  const keys = (await request(store.getAllKeys(revisionRange(documentId)))) as IDBValidKey[]
-  for (const stale of keys.slice(0, Math.max(0, keys.length - keep))) store.delete(stale)
+  const autoKeys: IDBValidKey[] = []
+  await new Promise<void>((resolve, reject) => {
+    const cursor = store.openCursor(revisionRange(documentId), 'next')
+    cursor.onerror = () => reject(cursor.error)
+    cursor.onsuccess = () => {
+      const row = cursor.result
+      if (!row) { resolve(); return }
+      const rec = row.value as LocalRevisionRecord
+      if (!rec.isMilestone && !rec.milestoneTitle) autoKeys.push(row.primaryKey)
+      row.continue()
+    }
+  })
+  for (const stale of autoKeys.slice(0, Math.max(0, autoKeys.length - keep))) store.delete(stale)
 }
 export async function localSave(
   document: DesignDocument,
   expectedRevision = 0,
   summary?: string,
+  milestone?: { title: string; note?: string },
 ): Promise<LocalRecord> {
   const admitted = await admitDocumentWithJson(document)
   document = admitted.document
   const bytes = encodeDocumentJsonBinary(admitted.json)
+  const cleanTitle = milestone?.title.trim()
+  const cleanNote = milestone?.note?.trim()
+  if (milestone && (!cleanTitle || cleanTitle.length > 200)) {
+    throw new Error('命名版本标题须为 1–200 个字符')
+  }
+  if (cleanNote && cleanNote.length > 2000) {
+    throw new Error('命名版本说明最多 2000 个字符')
+  }
   const db = await openLocalDatabase()
   try {
     const tx = db.transaction(['documents', 'catalog', 'revisions'], 'readwrite'),
@@ -182,6 +210,25 @@ export async function localSave(
       tx.abort()
       await done.catch(() => {})
       throw new LocalConflictError()
+    }
+    if (cleanTitle) {
+      let milestoneCount = 0
+      await new Promise<void>((resolve, reject) => {
+        const cursor = tx.objectStore('revisions').openCursor(revisionRange(document.id))
+        cursor.onerror = () => reject(cursor.error)
+        cursor.onsuccess = () => {
+          const row = cursor.result
+          if (!row) { resolve(); return }
+          const rec = row.value as LocalRevisionRecord
+          if (rec.isMilestone || rec.milestoneTitle) milestoneCount += 1
+          row.continue()
+        }
+      })
+      if (milestoneCount >= LOCAL_MILESTONE_RETENTION) {
+        tx.abort()
+        await done.catch(() => {})
+        throw new Error(`此设计已达到 ${LOCAL_MILESTONE_RETENTION} 个命名版本上限，请先编辑或清除较早的命名版本`)
+      }
     }
     const revision = expectedRevision + 1,
       updatedAt = Date.now()
@@ -202,7 +249,9 @@ export async function localSave(
     tx.objectStore('revisions').put({
       documentId: document.id,
       revision,
-      summary,
+      summary: summary ?? (cleanTitle ? cleanTitle : undefined),
+      ...(cleanTitle ? { milestoneTitle: cleanTitle, isMilestone: true } : {}),
+      ...(cleanNote ? { milestoneNote: cleanNote } : {}),
       format: BINARY_DOCUMENT_FORMAT,
       bytes,
       createdAt: updatedAt,
@@ -227,8 +276,16 @@ export async function listRevisions(documentId: string): Promise<LocalRevisionEn
       try {
         const row = cursor.result
         if (!row) { resolve(entries); return }
-        const { documentId: id, revision, summary, createdAt } = row.value as LocalRevisionRecord
-        entries.push({ documentId: id, revision, summary, createdAt })
+        const { documentId: id, revision, summary, milestoneTitle, milestoneNote, isMilestone, createdAt } = row.value as LocalRevisionRecord
+        entries.push({
+          documentId: id,
+          revision,
+          summary,
+          ...(milestoneTitle ? { milestoneTitle } : {}),
+          ...(milestoneNote ? { milestoneNote } : {}),
+          ...(isMilestone ? { isMilestone } : {}),
+          createdAt,
+        })
         row.continue()
       } catch (error) { reject(error) }
     }
@@ -267,6 +324,85 @@ export async function restoreRevision(
   if (!snapshot) throw new Error(`历史版本 r${revision} 不存在；请刷新列表后重试`)
   const headRevision = expectedRevision ?? (await localOpen(documentId))?.revision ?? 0
   return localSave(snapshot.document, headRevision, `恢复自 r${revision}`)
+}
+/** Creates a named milestone snapshot of the current document in IndexedDB. */
+export async function createMilestoneRevision(
+  document: DesignDocument,
+  expectedRevision: number | undefined,
+  title: string,
+  note?: string,
+): Promise<LocalRecord> {
+  const headRevision = expectedRevision ?? (await localOpen(document.id))?.revision ?? 0
+  return localSave(document, headRevision, title.trim(), { title, note })
+}
+/** Attaches, edits, or clears a milestone title/note on an existing IndexedDB revision. */
+export async function labelLocalRevision(
+  documentId: string,
+  revision: number,
+  title: string,
+  note?: string,
+): Promise<LocalRevisionEntry> {
+  if (!Number.isSafeInteger(revision) || revision < 1) throw new Error('历史版本号无效')
+  const cleanTitle = title.trim()
+  const cleanNote = (note ?? '').trim()
+  if (cleanTitle.length > 200) throw new Error('命名版本标题最多 200 个字符')
+  if (cleanNote.length > 2000) throw new Error('命名版本说明最多 2000 个字符')
+  return localTransaction(['revisions'], 'readwrite', async (tx) => {
+    const store = tx.objectStore('revisions')
+    const existing = (await request(store.get([documentId, revision]))) as LocalRevisionRecord | undefined
+    if (!existing) throw new Error(`历史版本 r${revision} 不存在；请刷新列表后重试`)
+    if (cleanTitle && !existing.isMilestone && !existing.milestoneTitle) {
+      let milestoneCount = 0
+      await new Promise<void>((resolve, reject) => {
+        const cursor = store.openCursor(revisionRange(documentId))
+        cursor.onerror = () => reject(cursor.error)
+        cursor.onsuccess = () => {
+          const row = cursor.result
+          if (!row) { resolve(); return }
+          const rec = row.value as LocalRevisionRecord
+          if (rec.isMilestone || rec.milestoneTitle) milestoneCount += 1
+          row.continue()
+        }
+      })
+      if (milestoneCount >= LOCAL_MILESTONE_RETENTION) {
+        throw new Error(`此设计已达到 ${LOCAL_MILESTONE_RETENTION} 个命名版本上限`)
+      }
+    }
+    const updated: LocalRevisionRecord = {
+      ...existing,
+      milestoneTitle: cleanTitle || undefined,
+      milestoneNote: cleanTitle && cleanNote ? cleanNote : undefined,
+      isMilestone: cleanTitle ? true : undefined,
+      summary: cleanTitle || existing.summary,
+    }
+    store.put(updated)
+    return {
+      documentId: updated.documentId,
+      revision: updated.revision,
+      summary: updated.summary,
+      ...(updated.milestoneTitle ? { milestoneTitle: updated.milestoneTitle } : {}),
+      ...(updated.milestoneNote ? { milestoneNote: updated.milestoneNote } : {}),
+      ...(updated.isMilestone ? { isMilestone: updated.isMilestone } : {}),
+      createdAt: updated.createdAt,
+    }
+  })
+}
+/** Branches a historical revision into an independent new document in IndexedDB. */
+export async function duplicateLocalRevision(
+  documentId: string,
+  revision: number,
+  newName?: string,
+): Promise<LocalRecord> {
+  const snapshot = await getRevision(documentId, revision)
+  if (!snapshot) throw new Error(`历史版本 r${revision} 不存在；请刷新列表后重试`)
+  const fallbackName = `${snapshot.document.name} (r${revision} 副本)`.slice(0, 200)
+  const copyName = (newName?.trim() || fallbackName).slice(0, 200)
+  const branched: DesignDocument = {
+    ...structuredClone(snapshot.document),
+    id: crypto.randomUUID(),
+    name: copyName,
+  }
+  return localSave(branched, 0, `分支自 r${revision}`)
 }
 export async function localSelect(id: string) {
   const db = await openLocalDatabase()
