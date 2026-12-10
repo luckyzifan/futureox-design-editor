@@ -98,6 +98,40 @@ export function parseSketchManifest(raw: unknown): {
 const SKETCH_RUNTIME_SHIM = String.raw`
 function __createSketchRuntime(figma) {
   const appSettings = Object.create(null)
+  const pendingSettingWrites = []
+  const SETTING_PREFIX = 'sketchSetting:'
+  let pendingPrompts = 0
+  let onDrain = null
+
+  function hasPendingWork() {
+    return keepAliveCount > 0 || pendingPrompts > 0
+  }
+
+  function flushAndMaybeClose() {
+    if (hasPendingWork()) return
+    const writes = pendingSettingWrites.splice(0)
+    if (!writes.length) {
+      if (onDrain) { const cb = onDrain; onDrain = null; cb() }
+      return
+    }
+    Promise.all(writes).then(function () {
+      if (!hasPendingWork() && onDrain) { const cb = onDrain; onDrain = null; cb() }
+    }, function () {
+      if (!hasPendingWork() && onDrain) { const cb = onDrain; onDrain = null; cb() }
+    })
+  }
+
+  async function hydrateSettings() {
+    if (!figma.clientStorage || typeof figma.clientStorage.keysAsync !== 'function') return
+    const keys = await figma.clientStorage.keysAsync()
+    for (let i = 0; i < keys.length; i++) {
+      const fullKey = keys[i]
+      if (typeof fullKey === 'string' && fullKey.indexOf(SETTING_PREFIX) === 0) {
+        const shortKey = fullKey.slice(SETTING_PREFIX.length)
+        appSettings[shortKey] = await figma.clientStorage.getAsync(fullKey)
+      }
+    }
+  }
 
   function parseSketchColor(input) {
     if (!input) return { r: 0, g: 0, b: 0, a: 1 }
@@ -155,6 +189,37 @@ function __createSketchRuntime(figma) {
     return '#' + hex2(c.r) + hex2(c.g) + hex2(c.b) + hex2(a)
   }
 
+  function resolveSketchImageHash(src) {
+    if (!src) return null
+    if (typeof src === 'string') {
+      const trimmed = src.trim()
+      if (/^[0-9a-f]{40}$/i.test(trimmed)) {
+        const existing = figma.getImageByHash(trimmed)
+        return existing ? existing.hash : trimmed
+      }
+      const dataMatch = /^data:image\/(?:png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/i.exec(trimmed)
+      if (dataMatch) {
+        return figma.createImage(figma.base64Decode(dataMatch[1])).hash
+      }
+      return null
+    }
+    if (typeof src === 'object') {
+      if (typeof src.hash === 'string' && src.hash) return src.hash
+      if (typeof src.imageHash === 'string' && src.imageHash) return src.imageHash
+      if (typeof src.dataUrl === 'string') return resolveSketchImageHash(src.dataUrl)
+      if (typeof src.base64 === 'string' && src.base64) {
+        return figma.createImage(figma.base64Decode(src.base64)).hash
+      }
+      if (src.bytes && typeof src.bytes.length === 'number') {
+        return figma.createImage(src.bytes).hash
+      }
+      if (typeof src.length === 'number') {
+        return figma.createImage(src).hash
+      }
+    }
+    return null
+  }
+
   function sketchFillToFigma(item) {
     if (typeof item === 'string') {
       const c = parseSketchColor(item)
@@ -164,6 +229,23 @@ function __createSketchRuntime(figma) {
       return { type: 'SOLID', visible: true, opacity: 1, color: { r: 0, g: 0, b: 0 } }
     }
     const enabled = item.enabled !== false
+    if (item.fillType === 'Pattern' || item.fill === 'Pattern' || item.pattern) {
+      const pat = item.pattern && typeof item.pattern === 'object' ? item.pattern : {}
+      const imageHash = resolveSketchImageHash(pat.image || item.image || pat.imageHash || item.imageHash)
+      if (!imageHash) {
+        throw new Error('unsupported_pattern_fill: Sketch Pattern fill requires image bytes, base64, dataUrl, or imageHash; silent fallback to solid black is disabled')
+      }
+      const rawType = String(pat.patternFillType || item.patternFillType || 'Fill').toLowerCase()
+      const scaleMode = rawType === 'fit' ? 'FIT' : rawType === 'stretch' ? 'STRETCH' : rawType === 'tile' ? 'TILE' : 'FILL'
+      const opacity = typeof item.opacity === 'number' ? Math.max(0, Math.min(1, item.opacity)) : 1
+      return {
+        type: 'IMAGE',
+        visible: enabled,
+        opacity: opacity,
+        scaleMode: scaleMode,
+        imageHash: imageHash,
+      }
+    }
     if (item.fillType === 'Gradient' || item.fill === 'Gradient' || item.gradient) {
       const g = item.gradient || {}
       const gType = g.gradientType === 'Radial' ? 'GRADIENT_RADIAL' : g.gradientType === 'Angular' ? 'GRADIENT_ANGULAR' : 'GRADIENT_LINEAR'
@@ -191,6 +273,18 @@ function __createSketchRuntime(figma) {
   function figmaFillsToSketch(fills) {
     if (!Array.isArray(fills)) return []
     return fills.map(function (f) {
+      if (f.type === 'IMAGE') {
+        const modeMap = { FILL: 'Fill', FIT: 'Fit', STRETCH: 'Stretch', TILE: 'Tile' }
+        return {
+          fillType: 'Pattern',
+          enabled: f.visible !== false,
+          opacity: typeof f.opacity === 'number' ? f.opacity : 1,
+          pattern: {
+            patternFillType: modeMap[f.scaleMode] || 'Fill',
+            image: f.imageHash ? { hash: f.imageHash } : null,
+          },
+        }
+      }
       return {
         fillType: f.type && f.type.indexOf('GRADIENT_') === 0 ? 'Gradient' : 'Color',
         enabled: f.visible !== false,
@@ -570,6 +664,23 @@ function __createSketchRuntime(figma) {
   }
   Text.Alignment = { left: 'left', center: 'center', right: 'right', justify: 'justify' }
 
+  function Slice(opts) {
+    const s = figma.createSlice()
+    s.name = opts && opts.name ? String(opts.name) : 'Slice'
+    return attachCommon(s, opts)
+  }
+
+  function Image(opts) {
+    const r = figma.createRectangle()
+    r.name = opts && opts.name ? String(opts.name) : 'Image'
+    const hash = resolveSketchImageHash(opts && opts.image)
+    if (!hash) {
+      throw new Error('unsupported_pattern_fill: Sketch Image layer requires image bytes, base64, dataUrl, or imageHash')
+    }
+    r.fills = [{ type: 'IMAGE', visible: true, opacity: 1, scaleMode: 'FILL', imageHash: hash }]
+    return attachCommon(r, opts)
+  }
+
   function SymbolMaster(opts) {
     const c = figma.createComponent()
     c.name = opts && opts.name ? String(opts.name) : 'Symbol'
@@ -589,20 +700,41 @@ function __createSketchRuntime(figma) {
   const Style = {
     FillType: { Color: 'Color', Gradient: 'Gradient', Pattern: 'Pattern' },
     GradientType: { Linear: 'Linear', Radial: 'Radial', Angular: 'Angular' },
+    PatternFillType: { Fill: 'Fill', Fit: 'Fit', Stretch: 'Stretch', Tile: 'Tile' },
   }
 
   const UI = {
+    INPUT_TYPE: { string: 'string', selection: 'selection' },
     message: function (msg) { figma.notify(String(msg ?? '')) },
     alert: function (title, msg) {
       const text = msg !== undefined ? String(title) + ': ' + String(msg) : String(title)
       console.log('[Sketch Alert] ' + text)
       figma.notify(text)
     },
-    getInputFromUser: function (_msg, opts, cb) {
+    getInputFromUser: function (msg, opts, cb) {
       const callback = typeof opts === 'function' ? opts : cb
-      const initial = opts && typeof opts === 'object' && 'initialValue' in opts ? opts.initialValue : ''
-      if (typeof callback === 'function') callback(null, initial)
-      return initial
+      const options = opts && typeof opts === 'object' ? opts : {}
+      if (typeof globalThis.__sketchPromptInput !== 'function') {
+        const err = new Error('ui_input_unavailable: Interactive UI.getInputFromUser prompt is not available in this host')
+        if (typeof callback === 'function') { callback(err, undefined); return undefined }
+        throw err
+      }
+      pendingPrompts += 1
+      return globalThis.__sketchPromptInput(String(msg ?? ''), options).then(function (value) {
+        pendingPrompts = Math.max(0, pendingPrompts - 1)
+        if (typeof callback === 'function') callback(null, value)
+        flushAndMaybeClose()
+        return value
+      }, function (err) {
+        pendingPrompts = Math.max(0, pendingPrompts - 1)
+        if (typeof callback === 'function') {
+          callback(err, undefined)
+          flushAndMaybeClose()
+          return undefined
+        }
+        flushAndMaybeClose()
+        throw err
+      })
     },
   }
 
@@ -629,7 +761,18 @@ function __createSketchRuntime(figma) {
       try { return JSON.parse(stored) } catch (_e) { return stored }
     },
     setSettingForKey: function (key, value) {
-      appSettings[String(key)] = value
+      const k = String(key)
+      if (value === undefined) {
+        delete appSettings[k]
+        if (figma.clientStorage && typeof figma.clientStorage.deleteAsync === 'function') {
+          pendingSettingWrites.push(figma.clientStorage.deleteAsync(SETTING_PREFIX + k))
+        }
+      } else {
+        appSettings[k] = value
+        if (figma.clientStorage && typeof figma.clientStorage.setAsync === 'function') {
+          pendingSettingWrites.push(figma.clientStorage.setAsync(SETTING_PREFIX + k, value))
+        }
+      }
     },
     settingForKey: function (key) {
       return appSettings[String(key)]
@@ -643,12 +786,45 @@ function __createSketchRuntime(figma) {
       return {
         cleanup: function () {
           keepAliveCount = Math.max(0, keepAliveCount - 1)
-          if (keepAliveCount === 0) figma.closePlugin()
+          flushAndMaybeClose()
         },
         onCleanup: function (_fn) {},
       }
     },
-    hasActiveFibers: function () { return keepAliveCount > 0 },
+    hasActiveFibers: function () { return hasPendingWork() },
+  }
+
+  function findLayers(query, container) {
+    const q = String(query || '').trim()
+    const root = container && container._figmaNode ? container._figmaNode : figma.currentPage
+    const pages = root.type === 'DOCUMENT' ? (figma.root.children || []) : [root]
+    const out = []
+    const nameMatch = /^\[name=["']?([^"'\]]+)["']?\]$/i.exec(q)
+    const idMatch = /^\[id=["']?([^"'\]]+)["']?\]$/i.exec(q)
+    for (let i = 0; i < pages.length; i++) {
+      const matches = pages[i].findAll(function (node) {
+        if (!q || q === '*') return true
+        if (nameMatch) return node.name === nameMatch[1]
+        if (idMatch) return node.id === idMatch[1]
+        return sketchTypeOf(node) === q
+      })
+      for (let j = 0; j < matches.length; j++) out.push(wrapLayer(matches[j]))
+    }
+    return out
+  }
+
+  function exportLayers(layers, opts) {
+    const list = Array.isArray(layers) ? layers : [layers]
+    const formats = String((opts && opts.formats) || 'png').toUpperCase()
+    const format = formats === 'SVG' ? 'SVG' : formats === 'JPG' || formats === 'JPEG' ? 'JPG' : formats === 'PDF' ? 'PDF' : 'PNG'
+    const scale = opts && typeof opts.scales === 'number' ? opts.scales : undefined
+    const settings = scale !== undefined ? { format: format, constraint: { type: 'SCALE', value: scale } } : { format: format }
+    const results = list.map(function (item) {
+      const raw = item && item._figmaNode ? item._figmaNode : item
+      if (!raw || typeof raw.exportAsync !== 'function') throw new Error('invalid_value: sketch.export requires layer objects')
+      return raw.exportAsync(settings)
+    })
+    return Array.isArray(layers) ? Promise.all(results) : results[0]
   }
 
   const Document = {
@@ -664,10 +840,14 @@ function __createSketchRuntime(figma) {
     Shape: Shape,
     ShapePath: ShapePath,
     Rectangle: Rectangle,
+    Slice: Slice,
+    Image: Image,
     Text: Text,
     SymbolMaster: SymbolMaster,
     SymbolInstance: SymbolInstance,
     Style: Style,
+    find: findLayers,
+    export: exportLayers,
     getSelectedDocument: makeDocument,
     fromNative: function (nativeObj) {
       if (!nativeObj) return makeDocument()
@@ -683,6 +863,8 @@ function __createSketchRuntime(figma) {
     UI: UI,
     Settings: Settings,
     async: Async,
+    find: findLayers,
+    export: exportLayers,
     version: { sketch: '101.0', api: '1.0.0' },
   })
 
@@ -692,6 +874,14 @@ function __createSketchRuntime(figma) {
     ui: UI,
     settings: Settings,
     async: Async,
+    hydrateSettings: hydrateSettings,
+    waitUntilDone: function () {
+      return new Promise(function (resolve) {
+        if (!hasPendingWork() && !pendingSettingWrites.length) { resolve(); return }
+        onDrain = resolve
+        flushAndMaybeClose()
+      })
+    },
   }
 }
 `
@@ -744,8 +934,9 @@ export function buildSketchPluginBundle(
 
   const commandsJson = JSON.stringify(parsed.commands)
   const main = `${SKETCH_RUNTIME_SHIM}
-(function() {
+(async function() {
   const __rt = __createSketchRuntime(figma)
+  await __rt.hydrateSettings()
   const __builtins = {
     'sketch': __rt.sketch,
     'sketch/dom': __rt.dom,
@@ -822,14 +1013,10 @@ export function buildSketchPluginBundle(
 
   const __ret = __fn(__context)
   if (__ret && typeof __ret.then === 'function') {
-    Promise.resolve(__ret).then(function() {
-      if (!__rt.async.hasActiveFibers()) figma.closePlugin()
-    }, function(err) {
-      throw err
-    })
-  } else if (!__rt.async.hasActiveFibers()) {
-    figma.closePlugin()
+    await __ret
   }
+  await __rt.waitUntilDone()
+  figma.closePlugin()
 })();
 `
 

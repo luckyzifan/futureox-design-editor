@@ -1,12 +1,56 @@
 import { cloneValue } from './draft'
 import { current, isDraft } from 'immer'
-import { hasAnimatedLayoutSpacing, LAYOUT_SPACING_SCHEMA, uid, type DesignDocument, type DesignNode } from './model'
+import {
+  hasAnimatedLayoutSpacing,
+  LAYOUT_SPACING_SCHEMA,
+  uid,
+  type DesignDocument,
+  type DesignNode,
+  type Matrix,
+} from './model'
 export type Easing =
   | { kind: 'linear' | 'hold' }
   | { kind: 'named'; name: NamedEasing }
   | { kind: 'cubic'; x1: number; y1: number; x2: number; y2: number }
   | { kind: 'spring'; mass: number; stiffness: number; damping: number; velocity: number }
 export type NamedEasing = `ease-${'in' | 'out' | 'in-out'}-${'sine' | 'quad' | 'cubic' | 'quart' | 'quint' | 'expo' | 'circ'}`
+export type AnimationPropertyChannel =
+  | 'position'
+  | 'size'
+  | 'rotation'
+  | 'opacity'
+  | 'radii'
+  | 'fills'
+  | 'strokes'
+  | 'effects'
+export const ANIMATION_PROPERTY_CHANNELS: readonly AnimationPropertyChannel[] = [
+  'position',
+  'size',
+  'rotation',
+  'opacity',
+  'radii',
+  'fills',
+  'strokes',
+  'effects',
+]
+export type PropertyChannelValueMap = {
+  position: { x: number; y: number }
+  size: { width: number; height: number }
+  rotation: number
+  opacity: number
+  radii: [number, number, number, number]
+  fills: DesignNode['fills']
+  strokes: DesignNode['strokes']
+  effects: DesignNode['effects']
+}
+export type PropertyKeyframe<C extends AnimationPropertyChannel = AnimationPropertyChannel> = {
+  timeMs: number
+  value: PropertyChannelValueMap[C]
+  easing: Easing
+}
+export type PropertyTrackMap = {
+  [C in AnimationPropertyChannel]?: PropertyKeyframe<C>[]
+}
 export type Pose = Pick<
   DesignNode,
   | 'kind'
@@ -24,8 +68,23 @@ export type Pose = Pick<
   | 'arc'
   | 'cornerRadius'
 > & { layoutGap?: number }
-export type Keyframe = { timeMs: number; value: Pose; easing: Easing }
-export type AnimationTrack = { nodeId: string; keyframes: Keyframe[]; rotationTurns: number }
+export type Keyframe = {
+  timeMs: number
+  value: Pose
+  easing: Easing
+  /** Optional single-property or channel subset tag when recorded for specific channels. */
+  property?: AnimationPropertyChannel
+  properties?: AnimationPropertyChannel[]
+  /** Internal marker for composite samples baked from overlapping per-property channels. */
+  baked?: boolean
+}
+export type AnimationTrack = {
+  nodeId: string
+  keyframes: Keyframe[]
+  rotationTurns: number
+  /** Optional independent per-property keyframe channels (staggered times & per-segment easings). */
+  properties?: PropertyTrackMap
+}
 export type AnimationClip = {
   id: string
   name: string
@@ -38,6 +97,585 @@ export type AnimationClip = {
 export type AnimationSample = { clipId: string; timeMs: number }
 export const easeInOut: Easing = { kind: 'cubic', x1: 0.42, y1: 0, x2: 0.58, y2: 1 }
 export const spring: Easing = { kind: 'spring', mass: 1, stiffness: 170, damping: 18, velocity: 0 }
+
+export type CubicPreset = { id: string; label: string; x1: number; y1: number; x2: number; y2: number }
+export const CUBIC_BEZIER_PRESETS: readonly CubicPreset[] = [
+  { id: 'ease-in-out', label: 'Ease In-Out', x1: 0.42, y1: 0, x2: 0.58, y2: 1 },
+  { id: 'ease-out', label: 'Ease Out', x1: 0, y1: 0, x2: 0.58, y2: 1 },
+  { id: 'ease-in', label: 'Ease In', x1: 0.42, y1: 0, x2: 1, y2: 1 },
+  { id: 'snappy', label: 'Snappy', x1: 0.2, y1: 0, x2: 0, y2: 1 },
+  { id: 'overshoot', label: 'Overshoot', x1: 0.34, y1: 1.56, x2: 0.64, y2: 1 },
+]
+
+export type SpringPreset = { id: string; label: string; mass: number; stiffness: number; damping: number; velocity: number }
+export const SPRING_PRESETS: readonly SpringPreset[] = [
+  { id: 'gentle', label: 'Gentle', mass: 1, stiffness: 120, damping: 18, velocity: 0 },
+  { id: 'bouncy', label: 'Bouncy', mass: 1, stiffness: 260, damping: 12, velocity: 0 },
+  { id: 'snappy', label: 'Snappy', mass: 1, stiffness: 400, damping: 32, velocity: 0 },
+]
+
+/** Penner easing equations mirroring design-kernel/src/animation.rs. */
+export function sampleNamedEasing(name: NamedEasing, t: number): number {
+  switch (name) {
+    case 'ease-in-sine': return 1 - Math.cos((t * Math.PI) / 2)
+    case 'ease-out-sine': return Math.sin((t * Math.PI) / 2)
+    case 'ease-in-out-sine': return -(Math.cos(t * Math.PI) - 1) / 2
+    case 'ease-in-quad': return t * t
+    case 'ease-out-quad': return 1 - (1 - t) * (1 - t)
+    case 'ease-in-out-quad': return t < 0.5 ? 2 * t * t : 1 - ((-2 * t + 2) ** 2) / 2
+    case 'ease-in-cubic': return t * t * t
+    case 'ease-out-cubic': return 1 - (1 - t) ** 3
+    case 'ease-in-out-cubic': return t < 0.5 ? 4 * t * t * t : 1 - ((-2 * t + 2) ** 3) / 2
+    case 'ease-in-quart': return t ** 4
+    case 'ease-out-quart': return 1 - (1 - t) ** 4
+    case 'ease-in-out-quart': return t < 0.5 ? 8 * t ** 4 : 1 - ((-2 * t + 2) ** 4) / 2
+    case 'ease-in-quint': return t ** 5
+    case 'ease-out-quint': return 1 - (1 - t) ** 5
+    case 'ease-in-out-quint': return t < 0.5 ? 16 * t ** 5 : 1 - ((-2 * t + 2) ** 5) / 2
+    case 'ease-in-expo': return t === 0 ? 0 : 2 ** (10 * t - 10)
+    case 'ease-out-expo': return t === 1 ? 1 : 1 - 2 ** (-10 * t)
+    case 'ease-in-out-expo':
+      if (t === 0) return 0
+      if (t === 1) return 1
+      return t < 0.5 ? (2 ** (20 * t - 10)) / 2 : (2 - 2 ** (-20 * t + 10)) / 2
+    case 'ease-in-circ': return 1 - Math.sqrt(Math.max(0, 1 - t * t))
+    case 'ease-out-circ': return Math.sqrt(Math.max(0, 1 - (t - 1) ** 2))
+    case 'ease-in-out-circ':
+      return t < 0.5
+        ? (1 - Math.sqrt(Math.max(0, 1 - 4 * t * t))) / 2
+        : (Math.sqrt(Math.max(0, 1 - (-2 * t + 2) ** 2)) + 1) / 2
+  }
+}
+
+/** Deterministic easing sampler matching design-kernel/src/animation.rs (exact analytical spring & 48-step cubic). */
+export function sampleEasing(easing: Easing, progress: number, durationMs = 1000): number {
+  if (!Number.isFinite(progress) || progress <= 0) return 0
+  if (progress >= 1) return 1
+  if (easing.kind === 'linear') return progress
+  if (easing.kind === 'hold') return 0
+  if (easing.kind === 'named') return sampleNamedEasing(easing.name, progress)
+  if (easing.kind === 'cubic') {
+    const curve = (a: number, b: number, t: number) => {
+      const q = 1 - t
+      return 3 * q * q * t * a + 3 * q * t * t * b + t * t * t
+    }
+    let lo = 0
+    let hi = 1
+    for (let i = 0; i < 48; i++) {
+      const mid = (lo + hi) * 0.5
+      if (curve(easing.x1, easing.x2, mid) < progress) lo = mid
+      else hi = mid
+    }
+    return curve(easing.y1, easing.y2, (lo + hi) * 0.5)
+  }
+  if (easing.kind !== 'spring') return progress
+  const mass = Math.max(0.0001, easing.mass)
+  const stiffness = Math.max(0.01, easing.stiffness)
+  const damping = Math.max(0, easing.damping)
+  const velocity = Number.isFinite(easing.velocity) ? easing.velocity : 0
+  const t = (progress * Math.max(1, durationMs)) / 1000
+  const omega = Math.sqrt(stiffness / mass)
+  const zeta = damping / (2 * Math.sqrt(stiffness * mass))
+  let displacement: number
+  if (Math.abs(zeta - 1) < 1e-7) {
+    displacement = (-1 + (velocity - omega) * t) * Math.exp(-omega * t)
+  } else if (zeta < 1) {
+    const wd = omega * Math.sqrt(1 - zeta * zeta)
+    displacement =
+      Math.exp(-omega * zeta * t) *
+      (-Math.cos(wd * t) + ((velocity - zeta * omega) / wd) * Math.sin(wd * t))
+  } else {
+    const q = Math.sqrt(zeta * zeta - 1)
+    const r1 = -omega / (zeta + q)
+    const r2 = -omega * (zeta + q)
+    const a = (velocity + r2) / (r1 - r2)
+    displacement = a * Math.exp(r1 * t) + (-1 - a) * Math.exp(r2 * t)
+  }
+  return 1 + displacement
+}
+
+/** Sample (t, y) curve points for SVG easing visualization and CSS linear() / Lottie baking. */
+export function sampleEasingCurvePoints(
+  easing: Easing,
+  steps = 48,
+  durationMs = 1000,
+): Array<{ t: number; y: number }> {
+  const count = Math.max(2, Math.min(256, Math.round(steps)))
+  const points: Array<{ t: number; y: number }> = []
+  for (let i = 0; i <= count; i++) {
+    const t = i / count
+    points.push({ t, y: sampleEasing(easing, t, durationMs) })
+  }
+  return points
+}
+
+export type DecomposedTransform2d = {
+  tx: number
+  ty: number
+  sx: number
+  sy: number
+  rotationDeg: number
+  skewX: number
+}
+
+export function decomposeTransform2d(m: Matrix): DecomposedTransform2d {
+  const [a, b, c, d, tx, ty] = m
+  const sx = Math.hypot(a, b) || 1
+  const r00 = a / sx
+  const r01 = b / sx
+  let skewX = r00 * c + r01 * d
+  const c1 = c - r00 * skewX
+  const d1 = d - r01 * skewX
+  let sy = Math.hypot(c1, d1) || 1
+  if (r00 * (d1 / sy) - r01 * (c1 / sy) < 0) {
+    sy = -sy
+  }
+  skewX /= sy
+  const rotationDeg = (Math.atan2(r01, r00) * 180) / Math.PI
+  return { tx, ty, sx, sy, rotationDeg, skewX }
+}
+
+export function composeTransform2d(parts: DecomposedTransform2d): Matrix {
+  const rad = (parts.rotationDeg * Math.PI) / 180
+  const cos = Math.cos(rad)
+  const sin = Math.sin(rad)
+  const a = cos * parts.sx
+  const b = sin * parts.sx
+  const c = (cos * parts.skewX - sin) * parts.sy
+  const d = (sin * parts.skewX + cos) * parts.sy
+  return [a, b, c, d, parts.tx, parts.ty]
+}
+
+export function extractPropertyValue<C extends AnimationPropertyChannel>(
+  source: DesignNode | Pose,
+  channel: C,
+): PropertyChannelValueMap[C] {
+  const raw = isDraft(source) ? (current(source) as DesignNode | Pose) : source
+  switch (channel) {
+    case 'position':
+      return { x: raw.transform[4], y: raw.transform[5] } as PropertyChannelValueMap[C]
+    case 'size':
+      return { width: raw.width, height: raw.height } as PropertyChannelValueMap[C]
+    case 'rotation':
+      return decomposeTransform2d(raw.transform).rotationDeg as PropertyChannelValueMap[C]
+    case 'opacity':
+      return raw.opacity as PropertyChannelValueMap[C]
+    case 'radii':
+      return [...raw.radii] as [number, number, number, number] as PropertyChannelValueMap[C]
+    case 'fills':
+      return cloneValue(raw.fills) as PropertyChannelValueMap[C]
+    case 'strokes':
+      return cloneValue(raw.strokes) as PropertyChannelValueMap[C]
+    case 'effects':
+      return cloneValue(raw.effects) as PropertyChannelValueMap[C]
+  }
+}
+
+export function applyPropertyValue<C extends AnimationPropertyChannel>(
+  target: Pose,
+  channel: C,
+  value: PropertyChannelValueMap[C],
+): Pose {
+  switch (channel) {
+    case 'position': {
+      const pos = value as PropertyChannelValueMap['position']
+      target.transform = [
+        target.transform[0],
+        target.transform[1],
+        target.transform[2],
+        target.transform[3],
+        pos.x,
+        pos.y,
+      ]
+      return target
+    }
+    case 'size': {
+      const size = value as PropertyChannelValueMap['size']
+      target.width = Math.max(0.01, size.width)
+      target.height = Math.max(0.01, size.height)
+      return target
+    }
+    case 'rotation': {
+      const parts = decomposeTransform2d(target.transform)
+      parts.rotationDeg = value as number
+      target.transform = composeTransform2d(parts)
+      return target
+    }
+    case 'opacity':
+      target.opacity = Math.min(1, Math.max(0, value as number))
+      return target
+    case 'radii': {
+      const radii = value as [number, number, number, number]
+      target.radii = [
+        Math.max(0, radii[0]),
+        Math.max(0, radii[1]),
+        Math.max(0, radii[2]),
+        Math.max(0, radii[3]),
+      ]
+      return target
+    }
+    case 'fills':
+      target.fills = cloneValue(value as DesignNode['fills'])
+      return target
+    case 'strokes':
+      target.strokes = cloneValue(value as DesignNode['strokes'])
+      return target
+    case 'effects':
+      target.effects = cloneValue(value as DesignNode['effects'])
+      return target
+  }
+}
+
+function lerpNumber(a: number, b: number, t: number): number {
+  return a + (b - a) * t
+}
+
+function parseHexRgba(color: string): [number, number, number, number] | null {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(color.trim())
+  if (!m) return null
+  const hex = m[1]
+  if (hex.length === 3 || hex.length === 4) {
+    const r = parseInt(hex[0] + hex[0], 16)
+    const g = parseInt(hex[1] + hex[1], 16)
+    const b = parseInt(hex[2] + hex[2], 16)
+    const a = hex.length === 4 ? parseInt(hex[3] + hex[3], 16) : 255
+    return [r, g, b, a]
+  }
+  const r = parseInt(hex.slice(0, 2), 16)
+  const g = parseInt(hex.slice(2, 4), 16)
+  const b = parseInt(hex.slice(4, 6), 16)
+  const a = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) : 255
+  return [r, g, b, a]
+}
+
+function lerpColor(a: string, b: string, t: number): string {
+  const ca = parseHexRgba(a)
+  const cb = parseHexRgba(b)
+  if (!ca || !cb) return t < 0.5 ? a : b
+  const ch = (i: number) =>
+    Math.round(Math.min(255, Math.max(0, lerpNumber(ca[i], cb[i], t))))
+      .toString(16)
+      .padStart(2, '0')
+  const alpha = Math.round(Math.min(255, Math.max(0, lerpNumber(ca[3], cb[3], t))))
+  return alpha === 255 ? `#${ch(0)}${ch(1)}${ch(2)}` : `#${ch(0)}${ch(1)}${ch(2)}${alpha.toString(16).padStart(2, '0')}`
+}
+
+function interpolatePaints(a: DesignNode['fills'], b: DesignNode['fills'], t: number): DesignNode['fills'] {
+  if (a.length !== b.length) return cloneValue(t < 0.5 ? a : b)
+  return a.map((pa, i) => {
+    const pb = b[i]
+    if (pa.kind !== pb.kind) return cloneValue(t < 0.5 ? pa : pb)
+    return {
+      ...cloneValue(pa),
+      color: lerpColor(pa.color, pb.color, t),
+      opacity: Math.min(1, Math.max(0, lerpNumber(pa.opacity, pb.opacity, t))),
+      angle: lerpNumber(pa.angle, pb.angle, t),
+      stops:
+        pa.stops.length === pb.stops.length
+          ? pa.stops.map((sa, si) => ({
+              offset: Math.min(1, Math.max(0, lerpNumber(sa.offset, pb.stops[si].offset, t))),
+              color: lerpColor(sa.color, pb.stops[si].color, t),
+            }))
+          : cloneValue(t < 0.5 ? pa.stops : pb.stops),
+    }
+  })
+}
+
+function interpolateStrokes(a: DesignNode['strokes'], b: DesignNode['strokes'], t: number): DesignNode['strokes'] {
+  if (a.length !== b.length) return cloneValue(t < 0.5 ? a : b)
+  return a.map((sa, i) => {
+    const sb = b[i]
+    return {
+      ...cloneValue(sa),
+      width: Math.max(0, lerpNumber(sa.width, sb.width, t)),
+      paint: interpolatePaints([sa.paint], [sb.paint], t)[0],
+    }
+  })
+}
+
+function interpolateEffects(a: DesignNode['effects'], b: DesignNode['effects'], t: number): DesignNode['effects'] {
+  if (a.length !== b.length) return cloneValue(t < 0.5 ? a : b)
+  return a.map((ea, i) => {
+    const eb = b[i]
+    if (ea.kind !== eb.kind) return cloneValue(t < 0.5 ? ea : eb)
+    return {
+      ...cloneValue(ea),
+      color: lerpColor(ea.color, eb.color, t),
+      x: lerpNumber(ea.x, eb.x, t),
+      y: lerpNumber(ea.y, eb.y, t),
+      radius: Math.min(1000, Math.max(0, lerpNumber(ea.radius, eb.radius, t))),
+      spread: lerpNumber(ea.spread, eb.spread, t),
+      opacity: Math.min(1, Math.max(0, lerpNumber(ea.opacity, eb.opacity, t))),
+      amount: lerpNumber(ea.amount, eb.amount, t),
+    }
+  })
+}
+
+function interpolatePropertyValue<C extends AnimationPropertyChannel>(
+  channel: C,
+  a: PropertyChannelValueMap[C],
+  b: PropertyChannelValueMap[C],
+  t: number,
+): PropertyChannelValueMap[C] {
+  switch (channel) {
+    case 'position': {
+      const pa = a as PropertyChannelValueMap['position']
+      const pb = b as PropertyChannelValueMap['position']
+      return { x: lerpNumber(pa.x, pb.x, t), y: lerpNumber(pa.y, pb.y, t) } as PropertyChannelValueMap[C]
+    }
+    case 'size': {
+      const sa = a as PropertyChannelValueMap['size']
+      const sb = b as PropertyChannelValueMap['size']
+      return {
+        width: Math.max(0.01, lerpNumber(sa.width, sb.width, t)),
+        height: Math.max(0.01, lerpNumber(sa.height, sb.height, t)),
+      } as PropertyChannelValueMap[C]
+    }
+    case 'rotation':
+      return lerpNumber(a as number, b as number, t) as PropertyChannelValueMap[C]
+    case 'opacity':
+      return Math.min(1, Math.max(0, lerpNumber(a as number, b as number, t))) as PropertyChannelValueMap[C]
+    case 'radii': {
+      const ra = a as [number, number, number, number]
+      const rb = b as [number, number, number, number]
+      return [0, 1, 2, 3].map((i) => Math.max(0, lerpNumber(ra[i], rb[i], t))) as [
+        number,
+        number,
+        number,
+        number,
+      ] as PropertyChannelValueMap[C]
+    }
+    case 'fills':
+      return interpolatePaints(
+        a as DesignNode['fills'],
+        b as DesignNode['fills'],
+        t,
+      ) as PropertyChannelValueMap[C]
+    case 'strokes':
+      return interpolateStrokes(
+        a as DesignNode['strokes'],
+        b as DesignNode['strokes'],
+        t,
+      ) as PropertyChannelValueMap[C]
+    case 'effects':
+      return interpolateEffects(
+        a as DesignNode['effects'],
+        b as DesignNode['effects'],
+        t,
+      ) as PropertyChannelValueMap[C]
+  }
+}
+
+export function samplePropertyChannel<C extends AnimationPropertyChannel>(
+  keyframes: readonly PropertyKeyframe<C>[],
+  channel: C,
+  timeMs: number,
+): PropertyChannelValueMap[C] | undefined {
+  if (!keyframes.length) return undefined
+  if (keyframes.length === 1 || timeMs <= keyframes[0].timeMs) return cloneValue(keyframes[0].value)
+  const last = keyframes[keyframes.length - 1]
+  if (timeMs >= last.timeMs) return cloneValue(last.value)
+  for (let i = 0; i < keyframes.length - 1; i++) {
+    const a = keyframes[i]
+    const b = keyframes[i + 1]
+    if (timeMs >= a.timeMs && timeMs <= b.timeMs) {
+      const span = b.timeMs - a.timeMs
+      if (span <= 0) return cloneValue(a.value)
+      const progress = (timeMs - a.timeMs) / span
+      const eased = sampleEasing(a.easing, progress, span)
+      return interpolatePropertyValue(channel, a.value, b.value, eased)
+    }
+  }
+  return cloneValue(last.value)
+}
+
+function interpolatePose(a: Pose, b: Pose, t: number, rotationTurns = 0): Pose {
+  const pa = decomposeTransform2d(a.transform)
+  const pb = decomposeTransform2d(b.transform)
+  let deltaRot = pb.rotationDeg - pa.rotationDeg
+  while (deltaRot > 180) deltaRot -= 360
+  while (deltaRot < -180) deltaRot += 360
+  deltaRot += rotationTurns * 360
+  const transform = composeTransform2d({
+    tx: lerpNumber(pa.tx, pb.tx, t),
+    ty: lerpNumber(pa.ty, pb.ty, t),
+    sx: lerpNumber(pa.sx, pb.sx, t),
+    sy: lerpNumber(pa.sy, pb.sy, t),
+    rotationDeg: pa.rotationDeg + deltaRot * t,
+    skewX: lerpNumber(pa.skewX, pb.skewX, t),
+  })
+  const base = cloneValue(t < 0.5 ? a : b)
+  base.transform = transform
+  base.width = Math.max(0.01, lerpNumber(a.width, b.width, t))
+  base.height = Math.max(0.01, lerpNumber(a.height, b.height, t))
+  base.opacity = Math.min(1, Math.max(0, lerpNumber(a.opacity, b.opacity, t)))
+  base.radii = [0, 1, 2, 3].map((i) => Math.max(0, lerpNumber(a.radii[i], b.radii[i], t))) as [
+    number,
+    number,
+    number,
+    number,
+  ]
+  base.smoothing = Math.min(1, Math.max(0, lerpNumber(a.smoothing, b.smoothing, t)))
+  base.fills = interpolatePaints(a.fills, b.fills, t)
+  base.strokes = interpolateStrokes(a.strokes, b.strokes, t)
+  base.effects = interpolateEffects(a.effects, b.effects, t)
+  if (a.layoutGap !== undefined && b.layoutGap !== undefined) {
+    base.layoutGap = lerpNumber(a.layoutGap, b.layoutGap, t)
+  }
+  return base
+}
+
+function sampleKeyframesPose(keyframes: readonly Keyframe[], timeMs: number, rotationTurns = 0): Pose {
+  if (!keyframes.length) throw new Error('动画轨道缺少关键帧')
+  if (keyframes.length === 1 || timeMs <= keyframes[0].timeMs) return cloneValue(keyframes[0].value)
+  const last = keyframes[keyframes.length - 1]
+  if (timeMs >= last.timeMs) return cloneValue(last.value)
+  for (let i = 0; i < keyframes.length - 1; i++) {
+    const a = keyframes[i]
+    const b = keyframes[i + 1]
+    if (timeMs >= a.timeMs && timeMs <= b.timeMs) {
+      const span = b.timeMs - a.timeMs
+      if (span <= 0) return cloneValue(a.value)
+      const progress = (timeMs - a.timeMs) / span
+      const eased = sampleEasing(a.easing, progress, span)
+      return interpolatePose(a.value, b.value, eased, rotationTurns)
+    }
+  }
+  return cloneValue(last.value)
+}
+
+/**
+ * Evaluates a track's effective Pose at `timeMs`, evaluating each independent
+ * property channel in `track.properties` using its own keyframe times and
+ * per-segment easings without clobbering unrelated properties.
+ */
+export function sampleTrackPose(track: AnimationTrack, timeMs: number): Pose {
+  const authored = track.keyframes.filter((k) => !k.baked)
+  const baseKeys = authored.length ? authored : track.keyframes
+  const result = sampleKeyframesPose(baseKeys, timeMs, track.rotationTurns)
+  if (!track.properties) return result
+  for (const channel of ANIMATION_PROPERTY_CHANNELS) {
+    const keys = track.properties[channel]
+    if (!keys?.length) continue
+    const sampled = samplePropertyChannel(keys, channel, timeMs)
+    if (sampled !== undefined) applyPropertyValue(result, channel, sampled as never)
+  }
+  return result
+}
+
+const MAX_COMPOSITE_KEYFRAMES = 240
+
+/**
+ * Rebuilds `track.keyframes` from authored whole-Pose keyframes + independent
+ * `track.properties` channels so the Rust kernel renderer reproduces staggered
+ * per-property channels and mixed easings (e.g. spring position + linear opacity)
+ * while respecting Rust's unique-increasing-time and <=256-keyframe invariants.
+ */
+export function syncTrackCompositeKeyframes(track: AnimationTrack, durationMs: number) {
+  if (!track.properties) return
+  const activeChannels = ANIMATION_PROPERTY_CHANNELS.filter(
+    (ch) => (track.properties?.[ch]?.length ?? 0) > 0,
+  )
+  if (!activeChannels.length) {
+    delete track.properties
+    return
+  }
+  const authored = track.keyframes.filter((k) => !k.baked)
+  const baseKeys = authored.length ? authored : track.keyframes.slice(0, 1)
+  if (!baseKeys.length) return
+  const authoredByTime = new Map<number, Keyframe>()
+  for (const k of baseKeys) authoredByTime.set(k.timeMs, k)
+
+  const anchorSet = new Set<number>()
+  for (const k of baseKeys) anchorSet.add(Math.min(Math.max(k.timeMs, 0), durationMs))
+  for (const ch of activeChannels) {
+    for (const pk of track.properties[ch]!) {
+      anchorSet.add(Math.min(Math.max(pk.timeMs, 0), durationMs))
+    }
+  }
+  const anchors = [...anchorSet].sort((a, b) => a - b)
+
+  // Determine which intervals require intermediate linear baking (overlapping
+  // staggered channels or a non-linear channel split by another channel's anchor).
+  const bakedTimes = new Set<number>(anchors)
+  const segmentEasings = new Map<number, Easing>()
+  for (let i = 0; i < anchors.length - 1; i++) {
+    const t0 = anchors[i]
+    const t1 = anchors[i + 1]
+    const span = t1 - t0
+    if (span <= 0) continue
+    const spanningChannels: Array<{ ch: AnimationPropertyChannel; easing: Easing; exact: boolean }> = []
+    for (const ch of activeChannels) {
+      const list = track.properties[ch]!
+      for (let j = 0; j < list.length - 1; j++) {
+        if (list[j].timeMs <= t0 && list[j + 1].timeMs >= t1) {
+          spanningChannels.push({
+            ch,
+            easing: list[j].easing,
+            exact: list[j].timeMs === t0 && list[j + 1].timeMs === t1,
+          })
+          break
+        }
+      }
+    }
+    const authoredSpan = baseKeys.find(
+      (k, idx) => idx < baseKeys.length - 1 && k.timeMs <= t0 && baseKeys[idx + 1].timeMs >= t1,
+    )
+    const exactSingle =
+      spanningChannels.length === 1 &&
+      spanningChannels[0].exact &&
+      (!authoredSpan || authoredSpan.timeMs === t0)
+    if (exactSingle) {
+      segmentEasings.set(t0, cloneValue(spanningChannels[0].easing))
+    } else if (spanningChannels.length === 0 && authoredSpan && authoredSpan.timeMs === t0) {
+      segmentEasings.set(t0, cloneValue(authoredSpan.easing))
+    } else {
+      // Multiple overlapping channels or split non-linear curve: bake smooth linear substeps.
+      const needsSubsteps =
+        spanningChannels.some((s) => s.easing.kind !== 'linear' && s.easing.kind !== 'hold') ||
+        (authoredSpan && authoredSpan.easing.kind !== 'linear' && authoredSpan.easing.kind !== 'hold')
+      const substeps = needsSubsteps ? Math.min(12, Math.max(2, Math.round(span / 25))) : 1
+      segmentEasings.set(t0, { kind: 'linear' })
+      if (substeps > 1) {
+        for (let s = 1; s < substeps; s++) {
+          const sampleT = Math.round(((t0 + (span * s) / substeps) * 1000)) / 1000
+          if (sampleT > t0 && sampleT < t1) bakedTimes.add(sampleT)
+        }
+      }
+    }
+  }
+
+  let times = [...bakedTimes].sort((a, b) => a - b)
+  if (times.length > MAX_COMPOSITE_KEYFRAMES) {
+    // Keep all anchors first, then thin baked intermediate samples to stay within Rust's 256 limit.
+    const anchorLookup = new Set(anchors)
+    const extra = times.filter((t) => !anchorLookup.has(t))
+    const budget = Math.max(0, MAX_COMPOSITE_KEYFRAMES - anchors.length)
+    const keptExtra: number[] = []
+    if (budget > 0 && extra.length > 0) {
+      const stride = extra.length / budget
+      for (let i = 0; i < budget; i++) keptExtra.push(extra[Math.floor(i * stride)])
+    }
+    times = [...new Set([...anchors, ...keptExtra])].sort((a, b) => a - b)
+  }
+
+  const next: Keyframe[] = times.map((t) => {
+    const poseAtT = sampleTrackPose(track, t)
+    const authoredMatch = authoredByTime.get(t)
+    const isAnchor = anchorSet.has(t)
+    const easing =
+      segmentEasings.get(t) ??
+      (isAnchor ? authoredMatch?.easing : undefined) ?? { kind: 'linear' as const }
+    const key: Keyframe = {
+      timeMs: t,
+      value: poseAtT,
+      easing: cloneValue(easing),
+      ...(authoredMatch ? {} : { baked: true }),
+    }
+    return key
+  })
+  track.keyframes = next
+}
 export function pose(n: DesignNode): Pose {
   // recordKeyframe runs inside editor.change and receives an immer draft;
   // unwrap it first because structuredClone cannot clone draft proxies.
@@ -136,17 +774,176 @@ export function recordKeyframe(
       }
       clip.tracks.push(track)
     }
-    const key = { timeMs, value: pose(doc.nodes[nodeId]), easing: cloneValue(easing) },
+    const key: Keyframe = { timeMs, value: pose(doc.nodes[nodeId]), easing: cloneValue(easing) },
       at = track.keyframes.findIndex((k) => k.timeMs === timeMs)
     if (at < 0) track.keyframes.push(key)
     else track.keyframes[at] = key
     track.keyframes.sort((a, b) => a.timeMs - b.timeMs)
+    if (track.properties) syncTrackCompositeKeyframes(track, clip.durationMs)
   }
   promoteLayoutSpacingSchema(doc)
 }
+
+/**
+ * Records a keyframe for one independent property channel without clobbering
+ * unrelated properties or other channels on the same node track.
+ */
+export function recordPropertyKeyframe<C extends AnimationPropertyChannel>(
+  doc: DesignDocument,
+  clip: AnimationClip,
+  selection: string[],
+  channel: C,
+  timeMs: number,
+  easing: Easing,
+  descendants = false,
+) {
+  if (!Number.isFinite(timeMs) || timeMs < 0 || timeMs > clip.durationMs)
+    throw new Error('关键帧时间超出动画长度')
+  for (const nodeId of subtree(doc, selection, descendants)) {
+    let track = clip.tracks.find((t) => t.nodeId === nodeId)
+    if (!track) {
+      track = {
+        nodeId,
+        rotationTurns: 0,
+        keyframes: [{ timeMs: 0, value: pose(doc.nodes[nodeId]), easing: cloneValue(easing) }],
+      }
+      clip.tracks.push(track)
+    }
+    const props = (track.properties ??= {})
+    const list = (props[channel] ??= []) as PropertyKeyframe<C>[]
+    const value = extractPropertyValue(doc.nodes[nodeId], channel)
+    const entry: PropertyKeyframe<C> = { timeMs, value, easing: cloneValue(easing) }
+    const at = list.findIndex((k) => k.timeMs === timeMs)
+    if (at < 0) list.push(entry)
+    else list[at] = entry
+    list.sort((a, b) => a.timeMs - b.timeMs)
+    syncTrackCompositeKeyframes(track, clip.durationMs)
+  }
+  promoteLayoutSpacingSchema(doc)
+}
+
+export function movePropertyKeyframeTime<C extends AnimationPropertyChannel>(
+  track: AnimationTrack,
+  channel: C,
+  index: number,
+  timeMs: number,
+  durationMs: number,
+): boolean {
+  const list = track.properties?.[channel] as PropertyKeyframe<C>[] | undefined
+  if (!list || index < 0 || index >= list.length) return false
+  if (list.some((k, i) => i !== index && k.timeMs === timeMs)) return false
+  const moved = list
+    .map((k, i) => (i === index ? { ...k, timeMs } : k))
+    .map((k, i) => ({ k, i }))
+    .sort((a, b) => a.k.timeMs - b.k.timeMs || a.i - b.i)
+    .map(({ k }) => k)
+  track.properties![channel] = moved as PropertyTrackMap[C]
+  syncTrackCompositeKeyframes(track, durationMs)
+  return true
+}
+
+export function removePropertyKeyframeAt<C extends AnimationPropertyChannel>(
+  track: AnimationTrack,
+  channel: C,
+  index: number,
+  durationMs: number,
+): boolean {
+  const list = track.properties?.[channel] as PropertyKeyframe<C>[] | undefined
+  if (!list || index < 0 || index >= list.length) return false
+  const remaining = list.filter((_, i) => i !== index)
+  if (remaining.length) track.properties![channel] = remaining as PropertyTrackMap[C]
+  else delete track.properties![channel]
+  syncTrackCompositeKeyframes(track, durationMs)
+  return true
+}
+
+/**
+ * Updates easing on ONLY the single selected keyframe segment (either a
+ * whole-Pose keyframe or a specific property-channel keyframe).
+ */
+export function setKeyframeEasing(
+  clip: AnimationClip,
+  nodeId: string,
+  timeMs: number,
+  easing: Easing,
+  channel?: AnimationPropertyChannel,
+): boolean {
+  const track = clip.tracks.find((t) => t.nodeId === nodeId)
+  if (!track) return false
+  if (channel) {
+    const list = track.properties?.[channel]
+    const target = list?.find((k) => k.timeMs === timeMs)
+    if (!target) return false
+    target.easing = cloneValue(easing)
+    syncTrackCompositeKeyframes(track, clip.durationMs)
+    return true
+  }
+  const target = track.keyframes.find((k) => k.timeMs === timeMs && !k.baked) ??
+    track.keyframes.find((k) => k.timeMs === timeMs)
+  if (!target) return false
+  target.easing = cloneValue(easing)
+  if (track.properties) syncTrackCompositeKeyframes(track, clip.durationMs)
+  return true
+}
+
+/** Explicitly applies an easing curve to ALL keyframes on the target track(s) or channel. */
+export function setTrackEasing(
+  clip: AnimationClip,
+  nodeIds: readonly string[],
+  easing: Easing,
+  channel?: AnimationPropertyChannel,
+): number {
+  let updated = 0
+  const ids = new Set(nodeIds)
+  for (const track of clip.tracks) {
+    if (!ids.has(track.nodeId)) continue
+    if (channel) {
+      const list = track.properties?.[channel]
+      if (!list?.length) continue
+      for (const k of list) {
+        k.easing = cloneValue(easing)
+        updated += 1
+      }
+      syncTrackCompositeKeyframes(track, clip.durationMs)
+      continue
+    }
+    for (const k of track.keyframes) {
+      if (k.baked) continue
+      k.easing = cloneValue(easing)
+      updated += 1
+    }
+    if (track.properties) syncTrackCompositeKeyframes(track, clip.durationMs)
+  }
+  return updated
+}
+
+/** Scales every keyframe (including per-property channels) proportionally to a new clip duration. */
+export function scaleClipDuration(clip: AnimationClip, nextDurationMs: number) {
+  if (!Number.isFinite(nextDurationMs) || nextDurationMs < 1 || nextDurationMs > 600000) return
+  const ratio = nextDurationMs / clip.durationMs
+  for (const track of clip.tracks) {
+    for (const k of track.keyframes) k.timeMs = k.timeMs * ratio
+    if (track.properties) {
+      for (const ch of ANIMATION_PROPERTY_CHANNELS) {
+        const list = track.properties[ch]
+        if (!list) continue
+        for (const pk of list) pk.timeMs = pk.timeMs * ratio
+      }
+      syncTrackCompositeKeyframes(track, nextDurationMs)
+    }
+  }
+  clip.durationMs = nextDurationMs
+}
+
 // --- Timeline helpers (pure; shared between the panel UI and tests) ---
 /** Snap granularity for keyframe drags and timeline clicks, in milliseconds. */
 export const TIMELINE_SNAP_MS = 10
+export const TIMELINE_MIN_ZOOM = 0.25
+export const TIMELINE_MAX_ZOOM = 4
+export function clampTimelineZoom(zoom: number): number {
+  if (!Number.isFinite(zoom)) return 1
+  return Math.round(Math.min(TIMELINE_MAX_ZOOM, Math.max(TIMELINE_MIN_ZOOM, zoom)) * 100) / 100
+}
 /** Maps a keyframe time to its 0–1 ratio on the timeline lane, clamped. */
 export function timelineRatio(timeMs: number, durationMs: number): number {
   if (!Number.isFinite(timeMs) || !(durationMs > 0)) return 0
@@ -170,11 +967,11 @@ export function timelineTimeAt(
  * therefore stay out of the document and any pre-existing equal times keep
  * their original order (stable sort with an index tie-break).
  */
-export function moveKeyframeTime(
-  keyframes: Keyframe[],
+export function moveKeyframeTime<K extends { timeMs: number }>(
+  keyframes: K[],
   index: number,
   timeMs: number,
-): Keyframe[] {
+): K[] {
   if (index < 0 || index >= keyframes.length) return keyframes
   if (keyframes.some((k, i) => i !== index && k.timeMs === timeMs)) return keyframes
   return keyframes
@@ -189,7 +986,7 @@ export function moveKeyframeTime(
  * of unique increasing times keeps passing.
  */
 export function clampKeyframeTime(
-  keyframes: Keyframe[],
+  keyframes: ReadonlyArray<{ timeMs: number }>,
   index: number,
   timeMs: number,
 ): number {
@@ -202,26 +999,27 @@ export function clampKeyframeTime(
   return time
 }
 /** Removes one keyframe by index, returning the remaining sorted array. */
-export function removeKeyframeAt(keyframes: Keyframe[], index: number): Keyframe[] {
+export function removeKeyframeAt<K>(keyframes: K[], index: number): K[] {
   if (index < 0 || index >= keyframes.length) return keyframes
   return keyframes.filter((_, i) => i !== index)
 }
 /**
  * Ruler step for the timeline: one mark per second whenever the clip is long
- * enough, subdivided for short clips and grown for long ones so the ruler
- * always shows between 3 and 12 labels.
+ * enough, subdivided for short clips (and higher zoom) and grown for long ones
+ * so the visible ruler always stays readable and precise.
  */
-export function timelineTickStepMs(durationMs: number): number {
+export function timelineTickStepMs(durationMs: number, zoom = 1): number {
   if (!(durationMs > 0)) return 1000
+  const effectiveDuration = durationMs / clampTimelineZoom(zoom)
   for (const s of [1000, 2000, 5000, 10000, 15000, 30000, 60000])
-    if (durationMs / s >= 3 && durationMs / s <= 12) return s
-  for (const s of [500, 250, 100]) if (durationMs / s >= 3) return s
-  return 100
+    if (effectiveDuration / s >= 3 && effectiveDuration / s <= 12) return s
+  for (const s of [500, 250, 100, 50]) if (effectiveDuration / s >= 3) return s
+  return 50
 }
 /** Formats a ruler tick label, in seconds with trailing zeros trimmed. */
 export function timelineTickLabel(ms: number, stepMs: number): string {
   if (stepMs >= 1000) return `${ms / 1000}s`
-  const digits = stepMs === 250 ? 2 : stepMs === 100 ? 1 : 1
+  const digits = stepMs === 250 || stepMs === 50 ? 2 : 1
   return `${(ms / 1000).toFixed(digits).replace(/\.?0+$/, '')}s`
 }
 export function pruneAnimations(doc: DesignDocument) {

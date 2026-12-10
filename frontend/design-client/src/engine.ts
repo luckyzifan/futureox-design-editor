@@ -656,6 +656,15 @@ export class Editor {
       try { fn() } catch { /* Blur readout must not reject the gesture. */ }
     }
   }
+  private viewport: { width: number; height: number } = { width: 1000, height: 800 }
+  setViewportSize(width: number, height: number) {
+    if (Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0) {
+      this.viewport = { width, height }
+    }
+  }
+  viewportSize(): { width: number; height: number } {
+    return { ...this.viewport }
+  }
   /** Panel-originated camera request: bring these ids into view. The canvas
    * owns the viewport size and applies the minimal pan; canvas clicks never
    * emit this, so selecting on-canvas keeps the camera perfectly still. */

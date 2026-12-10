@@ -15,8 +15,8 @@ import {
   assertPluginSource, missingPluginSource, parsePluginManifest as parseRichManifest, pluginBundleFromSources, pluginEditorType, pluginLaunchContext, pluginUiPaths,
   type PluginBundle, type PluginEditorType, type PluginLaunchMode,
 } from './rich-host/manifest'
-import { openPlugin, type PluginController } from './rich-host/runtime'
-import type { PluginCodegenOutput } from './rich-host/session'
+import type { PluginController } from './rich-host/runtime'
+import type { PluginCodegenOutput, PluginPromptRequest, PluginPromptResult } from './rich-host/session'
 import { pluginEditorEvents } from './rich-host/ui-document'
 import { samplePlugin } from './sample-plugin'
 import './plugin-panel.css'
@@ -40,6 +40,11 @@ const copy = {
     codegen: '生成的代码',
     codegenEmpty: '选中一个图层后生成代码。',
     commands: '选择要运行的命令',
+    parameters: '填写插件参数',
+    runWithParams: '使用参数运行',
+    inputPrompt: '插件输入',
+    confirm: '确定',
+    cancel: '取消',
     none: '未找到本机插件。放入插件文件夹后重新打开此面板。',
     missing: '当前编辑模式无法运行这个本机插件。',
   },
@@ -61,6 +66,11 @@ const copy = {
     codegen: 'Generated code',
     codegenEmpty: 'Select a layer to generate code.',
     commands: 'Choose a command',
+    parameters: 'Plugin parameters',
+    runWithParams: 'Run with parameters',
+    inputPrompt: 'Plugin input',
+    confirm: 'Confirm',
+    cancel: 'Cancel',
     none: 'No local plugins found. Add a plugin folder and reopen this panel.',
     missing: 'That local plugin is unavailable in this editor mode.',
   },
@@ -69,7 +79,7 @@ const copy = {
 export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, onClose, returnFocus = null }: {
   editor: Editor
   desktop?: DesktopBridge
-  launch?: { grant: string; token: number } | null
+  launch?: { grant?: string; pluginId?: string; command?: string; token: number } | null
   onClose: () => void
   returnFocus?: HTMLElement | null
 }) {
@@ -87,7 +97,20 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const [error, setError] = useState('')
   const [warnings, setWarnings] = useState<string[]>([])
   const [running, setRunning] = useState(false)
-  const [pending, setPending] = useState<{ bundle: PluginBundle; source?: PluginStorageOrigin; launch?: PluginLaunchMode } | null>(null)
+  const [pending, setPending] = useState<{
+    bundle: PluginBundle
+    source?: PluginStorageOrigin
+    launch?: PluginLaunchMode
+    command?: string
+    step: 'commands' | 'parameters'
+  } | null>(null)
+  const [paramValues, setParamValues] = useState<Record<string, string | boolean>>({})
+  const [promptState, setPromptState] = useState<{
+    request: PluginPromptRequest
+    value: string
+    resolve: (result: PluginPromptResult) => void
+  } | null>(null)
+  const promptResolveRef = useRef<((result: PluginPromptResult) => void) | null>(null)
   const [codegen, setCodegen] = useState<PluginCodegenOutput[]>([])
   const [enabled, setEnabled] = useState<DeclaredPlugin[] | null>(null)
   // The panel lists the plugins this editor context can launch. Every granted
@@ -102,7 +125,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   useModalOwnership(backdrop, closeButton, returnFocus)
   const archive = useRef<HTMLInputElement>(null)
   const launchSeen = useRef<number | null>(null)
-  const runListedRef = useRef<(plugin: DeclaredPlugin) => Promise<void>>(async () => {})
+  const runListedRef = useRef<(plugin: DeclaredPlugin, launch?: PluginLaunchMode, command?: string) => Promise<void>>(async () => {})
   const generation = useRef(0)
   const uiOpen = useRef(false)
   const unlisten = useRef<(() => void) | null>(null)
@@ -111,6 +134,12 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
 
   function stop() {
     generation.current += 1
+    if (promptResolveRef.current) {
+      const resolve = promptResolveRef.current
+      promptResolveRef.current = null
+      resolve({ cancelled: true })
+    }
+    setPromptState(null)
     runAbort.current?.abort()
     runAbort.current = null
     endStorage.current?.()
@@ -206,7 +235,14 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     }
   }
 
-  async function runBundle(bundle: PluginBundle, notes: string[], source?: PluginStorageOrigin, command?: string, launch: PluginLaunchMode = mode) {
+  async function runBundle(
+    bundle: PluginBundle,
+    notes: string[],
+    source?: PluginStorageOrigin,
+    command?: string,
+    launch: PluginLaunchMode = mode,
+    parameters?: Record<string, string | boolean>,
+  ) {
     stop()
     const token = generation.current
     setError('')
@@ -215,7 +251,19 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); return }
     // A manifest menu is a choice. Loading the file must not run commands[0].
     if (command === undefined && bundle.manifest.commands.length > 0) {
-      setPending({ bundle, source, launch })
+      setPending({ bundle, source, launch, step: 'commands' })
+      setStatus('')
+      setRunning(false)
+      return
+    }
+    // Collect manifest parameters in the panel before starting the plugin.
+    if (parameters === undefined && bundle.manifest.parameters.length > 0) {
+      const defaults: Record<string, string | boolean> = {}
+      for (const param of bundle.manifest.parameters) {
+        defaults[param.key] = param.type === 'boolean' ? false : ''
+      }
+      setParamValues(defaults)
+      setPending({ bundle, source, launch, command, step: 'parameters' })
       setStatus('')
       setRunning(false)
       return
@@ -249,9 +297,21 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           throw new PluginApiError(code, saved.message)
         }
       }
+      const { openPlugin } = await import('./rich-host/runtime')
       const next = await openPlugin(editor, bundle, {
         command,
+        parameters,
         mode: launch,
+        onPromptInput: request =>
+          new Promise<PluginPromptResult>(resolve => {
+            if (token !== generation.current) { resolve({ cancelled: true }); return }
+            promptResolveRef.current = resolve
+            const initial =
+              request.type === 'selection' && request.possibleValues?.length
+                ? request.initialValue ?? request.possibleValues[0]
+                : request.initialValue ?? ''
+            setPromptState({ request, value: initial, resolve })
+          }),
         isModeCurrent: () => mode === (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode() ? 'inspect' : 'default'),
         onCodegen: output => { if (token === generation.current) setCodegen([output]) },
         signal: abort.signal,
@@ -317,7 +377,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     await run(samplePlugin.manifestText, samplePlugin.mainSource, samplePlugin.uiHtml, [], 'run')
   }
 
-  async function runManifest(grant: string, manifestText: string, launch: PluginLaunchMode = mode) {
+  async function runManifest(grant: string, manifestText: string, launch: PluginLaunchMode = mode, command?: string) {
     const plugins = desktop?.plugins
     if (!plugins) return
     const manifest = parseRichManifest(JSON.parse(manifestText), { desktopFolder: true })
@@ -336,22 +396,34 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         files.set(path, content)
       }
     }
-    await runBundle(pluginBundleFromSources(manifest, files), [], { folderGrant: grant }, undefined, launch)
+    await runBundle(pluginBundleFromSources(manifest, files), [], { folderGrant: grant }, command, launch)
   }
 
-  async function runListed(plugin: DeclaredPlugin, launch: PluginLaunchMode = mode) {
-    try { await runManifest(plugin.grant, plugin.manifestText, launch) }
+  async function runListed(plugin: DeclaredPlugin, launch: PluginLaunchMode = mode, command?: string) {
+    try { await runManifest(plugin.grant, plugin.manifestText, launch, command) }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); stop() }
   }
   runListedRef.current = runListed
 
   useEffect(() => {
-    if (!launch || enabled === null || launchSeen.current === launch.token) return
+    if (!launch || launchSeen.current === launch.token) return
+    if (launch.grant && enabled === null) return
+    if (!launch.grant && launch.pluginId && enabled === null && desktop?.plugins?.list) return
     launchSeen.current = launch.token
-    const entry = enabled.find(plugin => plugin.grant === launch.grant)
-    if (!entry) { setError(text.missing); return }
-    void runListedRef.current(entry)
-  }, [launch, enabled, text.missing])
+    const entry = launch.grant
+      ? enabled?.find(plugin => plugin.grant === launch.grant)
+      : launch.pluginId
+        ? enabled?.find(plugin => {
+            try { return String((JSON.parse(plugin.manifestText) as { id?: unknown }).id ?? '') === launch.pluginId }
+            catch { return false }
+          })
+        : undefined
+    if (!entry) {
+      setError(launch.pluginId ? `${text.missing} (${launch.pluginId}${launch.command ? ` · ${launch.command}` : ''})` : text.missing)
+      return
+    }
+    void runListedRef.current(entry, mode, launch.command)
+  }, [launch, enabled, desktop, mode, text.missing])
 
   async function loadArchive(file: File) {
     try {
@@ -401,7 +473,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
               <p role="status">{status}</p>
             </div>
           ) : null}
-          {pending && <div className="dialog-card plugin-command-list">
+          {pending?.step === 'commands' && <div className="dialog-card plugin-command-list">
             <h3>{text.commands}</h3>
             <ul className="plugin-local-list" aria-label={text.commands}>
               {pending.bundle.manifest.commands.map((item, index) => <li key={`${index}:${item.command}`}>
@@ -409,6 +481,96 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
               </li>)}
             </ul>
           </div>}
+          {pending?.step === 'parameters' && <form
+            className="dialog-card plugin-parameters-form"
+            data-testid="plugin-parameters-form"
+            onSubmit={event => {
+              event.preventDefault()
+              void runBundle(pending.bundle, warnings, pending.source, pending.command, pending.launch, paramValues)
+            }}
+          >
+            <h3>{text.parameters}</h3>
+            {pending.bundle.manifest.parameters.map(param => (
+              <label key={param.key} style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 8 }}>
+                <span>{param.name}</span>
+                {param.description ? <small style={{ color: 'var(--workspace-muted)' }}>{param.description}</small> : null}
+                {param.type === 'boolean' ? (
+                  <input
+                    type="checkbox"
+                    data-testid={`plugin-param-${param.key}`}
+                    aria-label={param.name}
+                    checked={Boolean(paramValues[param.key])}
+                    onChange={event => {
+                      const checked = event.currentTarget.checked
+                      setParamValues(prev => ({ ...prev, [param.key]: checked }))
+                    }}
+                  />
+                ) : (
+                  <input
+                    type="text"
+                    data-testid={`plugin-param-${param.key}`}
+                    aria-label={param.name}
+                    value={String(paramValues[param.key] ?? '')}
+                    onChange={event => {
+                      const value = event.currentTarget.value
+                      setParamValues(prev => ({ ...prev, [param.key]: value }))
+                    }}
+                  />
+                )}
+              </label>
+            ))}
+            <button type="submit" className="plugin-panel-primary" data-testid="plugin-parameters-submit" disabled={running}>
+              {text.runWithParams}
+            </button>
+          </form>}
+          {promptState && <form
+            className="dialog-card plugin-input-prompt"
+            data-testid="plugin-input-prompt"
+            onSubmit={event => {
+              event.preventDefault()
+              const resolve = promptState.resolve
+              const value = promptState.value
+              promptResolveRef.current = null
+              setPromptState(null)
+              resolve({ cancelled: false, value })
+            }}
+          >
+            <h3>{text.inputPrompt}</h3>
+            <p>{promptState.request.message}</p>
+            {promptState.request.type === 'selection' && promptState.request.possibleValues?.length ? (
+              <select
+                data-testid="plugin-prompt-input"
+                aria-label={promptState.request.message}
+                value={promptState.value}
+                onChange={event => {
+                  const value = event.currentTarget.value
+                  setPromptState(prev => prev ? { ...prev, value } : null)
+                }}
+              >
+                {promptState.request.possibleValues.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+              </select>
+            ) : (
+              <input
+                type="text"
+                data-testid="plugin-prompt-input"
+                aria-label={promptState.request.message}
+                value={promptState.value}
+                onChange={event => {
+                  const value = event.currentTarget.value
+                  setPromptState(prev => prev ? { ...prev, value } : null)
+                }}
+              />
+            )}
+            <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+              <button type="submit" className="plugin-panel-primary" data-testid="plugin-prompt-confirm">{text.confirm}</button>
+              <button type="button" data-testid="plugin-prompt-cancel" onClick={() => {
+                const resolve = promptState.resolve
+                promptResolveRef.current = null
+                setPromptState(null)
+                resolve({ cancelled: true })
+              }}>{text.cancel}</button>
+            </div>
+          </form>}
           {visible && visible.length > 0 ? (
             <div>
               <h3>{text.enabled}</h3>
