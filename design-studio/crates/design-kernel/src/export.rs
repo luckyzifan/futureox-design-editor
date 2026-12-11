@@ -303,6 +303,10 @@ impl Engine {
                 })
                 .collect::<Vec<_>>()
         };
+        let projected = restore.is_some() || !omitted_fills.is_empty();
+        if projected {
+            self.invalidate_page_projection();
+        }
         let result = if managed {
             self.render_color_png(&options, request.color_output.unwrap_or_default())
         } else {
@@ -348,6 +352,10 @@ impl Engine {
                 Err(error) => Err(error),
             }
         };
+        // Restore the authored page and its cache boundary on errors too.
+        if projected {
+            self.invalidate_page_projection();
+        }
         if !omitted_fills.is_empty() {
             let doc = self.doc.as_mut().expect("render preserves document");
             for (id, fills) in omitted_fills {
