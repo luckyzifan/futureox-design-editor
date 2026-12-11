@@ -101,7 +101,12 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "色彩与格式说明": "Color and format details",
   "预设尺寸说明": "Preset sizing notes",
   "色彩与 HDR 说明": "Color and HDR notes",
-  "文档色彩空间": "Document color space"
+  "文档色彩空间": "Document color space",
+  "使用正则表达式": "Use regular expressions",
+  "替换所有完全匹配的文字，区分大小写，不使用正则表达式。": "Replace every exact match. Case-sensitive; regular expressions are off.",
+  "正则表达式区分大小写；替换文字支持 $1、$& 等捕获引用。": "Regular expressions are case-sensitive. The replacement supports capture references such as $1 and $&.",
+  "请填写要替换的正则表达式": "Enter a regular expression to find.",
+  "正则表达式无效，请检查语法": "The regular expression is invalid. Check its syntax."
 })
 function catalogValue(source: string): string | undefined {
   if (Object.prototype.hasOwnProperty.call(english, source)) return english[source]

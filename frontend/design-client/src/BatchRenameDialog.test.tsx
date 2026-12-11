@@ -28,6 +28,7 @@ afterEach(async () => {
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!
 const button = (value: string) => [...document.querySelectorAll<HTMLButtonElement>('.batch-rename-dialog button')].find(item => item.textContent === value)!
 const input = (value: string) => [...document.querySelectorAll<HTMLLabelElement>('.batch-rename-dialog label')].find(item => item.firstChild?.textContent === value)!.querySelector<HTMLInputElement>('input')!
+const toggle = (label: string) => [...document.querySelectorAll<HTMLLabelElement>('.batch-rename-dialog label.batch-rename-toggle')].find(item => item.textContent?.includes(label))!.querySelector<HTMLInputElement>('input')!
 async function open(strict = false) {
   await act(async () => root.render(strict ? <StrictMode><BatchRenameDialog editor={editor} /></StrictMode> : <BatchRenameDialog editor={editor} />))
   await act(async () => dispatchEditorCommand(editor, 'rename'))
@@ -47,7 +48,7 @@ function key(target: HTMLElement, value: string, options: KeyboardEventInit = {}
 test('real inputs preview every rule and apply exactly one undoable Editor transaction', async () => {
   const before = editor.state.doc, version = editor.state.version
   await open(); await fill('前缀', 'UI/'); await fill('后缀', '!'); await fill('查找文字', 'Item'); await fill('替换为', 'Card')
-  await act(async () => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click())
+  await act(async () => toggle('添加连续编号').click())
   await fill('起始编号', '3'); await fill('编号步长', '2'); await fill('最少位数', '3'); await fill('编号分隔符', '-')
   expect([...dialog().querySelectorAll('tbody tr')].map(row => row.textContent)).toEqual(['Item BUI/Card B!-003', 'Item AUI/Card A!-005'])
   expect(editor.state.doc).toBe(before); expect(editor.canUndo).toBe(false)
@@ -55,6 +56,18 @@ test('real inputs preview every rule and apply exactly one undoable Editor trans
   expect(dialog()).toBeNull(); expect(editor.state.doc.nodes[b].name).toBe('UI/Card B!-003'); expect(editor.state.doc.nodes[a].name).toBe('UI/Card A!-005')
   expect(editor.state.version).toBe(version + 1); expect(document.activeElement).toBe(canvas)
   editor.undo(); expect(editor.state.doc).toBe(before); expect(editor.canUndo).toBe(false)
+})
+test('regex mode previews capture groups, rejects invalid patterns, and applies one undoable transaction', async () => {
+  const before = editor.state.doc, version = editor.state.version
+  await open(); await act(async () => toggle('使用正则表达式').click())
+  expect(dialog().querySelector('[role="alert"]')?.textContent).toContain('请填写要替换的正则表达式')
+  await fill('查找文字', '(')
+  expect(dialog().querySelector('[role="alert"]')?.textContent).toContain('正则表达式无效'); expect(button('应用重命名').disabled).toBe(true)
+  await fill('查找文字', 'Item ([A-B])'); await fill('替换为', 'Card $1')
+  expect([...dialog().querySelectorAll('tbody tr')].map(row => row.textContent)).toEqual(['Item BCard B', 'Item ACard A'])
+  await act(async () => button('应用重命名').click())
+  expect(dialog()).toBeNull(); expect(editor.state.doc.nodes[b].name).toBe('Card B'); expect(editor.state.doc.nodes[a].name).toBe('Card A')
+  expect(editor.state.version).toBe(version + 1); editor.undo(); expect(editor.state.doc).toBe(before); expect(editor.canUndo).toBe(false)
 })
 test('cancel and reopen reset drafts, while Escape restores focus, inert and scroll ownership', async () => {
   const before = editor.state.doc; document.body.style.overflow = 'clip'; mount.setAttribute('inert', 'prior')
@@ -82,7 +95,7 @@ test('selection away and back permanently invalidates the current preview and bl
 test('invalid numbering and oversized results are shown and rejected before mutation', async () => {
   await open(); await fill('前缀', 'x'.repeat(200))
   expect(dialog().querySelector('[role="alert"]')?.textContent).toContain('200'); expect(button('应用重命名').disabled).toBe(true)
-  await fill('前缀', 'New '); await act(async () => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()); await fill('编号步长', '0')
+  await fill('前缀', 'New '); await act(async () => toggle('添加连续编号').click()); await fill('编号步长', '0')
   expect(dialog().querySelector('[role="alert"]')?.textContent).toContain('编号'); expect(button('应用重命名').disabled).toBe(true)
   await fill('编号步长', '1'); expect(button('应用重命名').disabled).toBe(false); expect(editor.canUndo).toBe(false)
 })

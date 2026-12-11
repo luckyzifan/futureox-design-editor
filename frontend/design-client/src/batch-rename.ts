@@ -7,6 +7,7 @@ export type BatchRenameOptions = {
   suffix?: string
   find?: string
   replace?: string
+  regex?: boolean
   numbering?: { start: number; step: number; padding: number; position: 'prefix' | 'suffix'; separator: string }
 }
 export type BatchRenameEntry = Readonly<{ id: string; from: string; to: string }>
@@ -43,13 +44,17 @@ export function planBatchRename(document: DesignDocument, pageId: string, select
   const ordered = targets(document, pageId, selected)
   const prefix = text(options.prefix ?? '', '前缀'), suffix = text(options.suffix ?? '', '后缀')
   const find = text(options.find ?? '', '查找文字'), replace = text(options.replace ?? '', '替换文字'), numbering = options.numbering
-  if (!find && replace) throw new Error('请填写要替换的查找文字')
+  let pattern: RegExp | null = null
+  if (options.regex) {
+    if (!find) throw new Error('请填写要替换的正则表达式')
+    try { pattern = new RegExp(find, 'gu') } catch { throw new Error('正则表达式无效，请检查语法') }
+  } else if (!find && replace) throw new Error('请填写要替换的查找文字')
   if (numbering && (!Number.isSafeInteger(numbering.start) || numbering.start < 0 || !Number.isSafeInteger(numbering.step) || !numbering.step ||
     !Number.isInteger(numbering.padding) || numbering.padding < 0 || numbering.padding > 12 || !['prefix', 'suffix'].includes(numbering.position))) throw new Error('编号参数无效')
   if (numbering) text(numbering.separator, '编号分隔符')
   const entries = ordered.map((id, index) => {
     const from = document.nodes[id].name
-    let to = prefix + (find ? from.split(find).join(replace) : from) + suffix
+    let to = prefix + (pattern ? from.replace(pattern, replace) : find ? from.split(find).join(replace) : from) + suffix
     if (numbering) {
       const value = numbering.start + index * numbering.step
       if (!Number.isSafeInteger(value) || value < 0) throw new Error('编号超出有效整数范围')

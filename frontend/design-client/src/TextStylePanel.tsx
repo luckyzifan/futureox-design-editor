@@ -428,6 +428,18 @@ export function TextStylePanel({
                 }, '修改文字排版')
               }}
             />{tr('末尾截断')}</label>}
+          {style.truncation === 'ending' && <>
+            <label className="check-row">
+              <input
+                type="checkbox"
+                aria-label={tr('限制行数')}
+                checked={style.maxLines !== undefined}
+                onChange={(event) => update({ maxLines: event.target.checked ? style.maxLines ?? 1 : undefined })}
+              />{tr('限制行数')}</label>
+            {style.maxLines !== undefined && <NumberField historyLabel="最大行数" diagnosticFamily={2} unit="number"
+              label={tr('最大行数')} value={style.maxLines} min={1} max={10000}
+              onChange={(value) => update({ maxLines: Math.max(1, Math.min(10000, Math.round(value))) })} />}
+          </>}
           {uiMode === 'sketch' ? <div className="sketch-text-alignment" role="group" aria-label={tr("文字对齐")}>
             {([
               ['start', '起始', AlignLeft], ['center', '居中', AlignCenter],

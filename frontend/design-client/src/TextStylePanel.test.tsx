@@ -173,6 +173,23 @@ test('variation rows add, validate wght as reserved, and commit valid axes only'
   expect(validateDocument(structuredClone(f.editor.state.doc))).toBeTruthy()
 })
 
+test('max-lines control appears with ending truncation and toggles a bounded value', async () => {
+  await loadFontFixture()
+  const f = fixture(), h = harness()
+  f.editor.updateProperties([f.text.id], (n) => {
+    n.textStyle = { ...defaultTextStyle(), ...n.textStyle, truncation: 'ending', wrap: true }
+    n.sizing = { ...n.sizing, width: 'fixed', height: 'fixed' }
+  }, '修改文字排版')
+  const limit = () => find(panel(f, h), byLabel('限制行数'))
+  const field = () => find(panel(f, h), (el: any) => el?.props?.label === '最大行数')
+  expect(limit()).toBeTruthy(); expect(limit().props.checked).toBe(false); expect(field()).toBeUndefined()
+  limit().props.onChange({ target: { checked: true } })
+  expect(f.editor.state.doc.nodes[f.text.id].textStyle?.maxLines).toBe(1)
+  expect(field()?.props?.value).toBe(1)
+  limit().props.onChange({ target: { checked: false } })
+  expect(JSON.stringify(f.editor.state.doc.nodes[f.text.id].textStyle ?? {})).not.toContain('maxLines')
+})
+
 test('writing mode toggles vertical and clearing returns to the unset default', async () => {
   await loadFontFixture()
   const f = fixture(), h = harness()
