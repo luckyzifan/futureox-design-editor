@@ -1018,6 +1018,9 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
       const ids=Object.keys(changed)
       const sameBody=(id:string)=>{
         const before=base.document.nodes[id],next=changed[id]
+        // JSON would canonicalize -0 to +0 before the native pose proof.
+        // Do not publish an unchanged-input receipt for a different matrix.
+        if (!next || !Array.isArray(next.transform) || next.transform.some(v => Object.is(v, -0))) return false
         return !!before&&!!next&&Object.keys(before).length===Object.keys(next).length&&
           Object.keys(next).every(key=>key==='transform'||Object.is(next[key as keyof DesignNode],before[key as keyof DesignNode]))
       }

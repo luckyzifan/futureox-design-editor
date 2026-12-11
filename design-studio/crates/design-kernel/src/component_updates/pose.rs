@@ -7,7 +7,7 @@ fn has_active_bindings(n: &Node) -> bool {
     n.bindings.keys().any(|k| crate::design_system::valid_property(k))
 }
 fn dependency_free(n:&Node)->bool {
-    n.component.is_none() && !n.component_set && n.instance.is_none() &&
+    n.component.is_none() && !n.component_set && n.component_key.is_none() && n.instance.is_none() &&
         n.instance_origin.is_none() && n.boolean_operation.is_none() && !has_active_bindings(n) &&
         n.style_refs.is_empty() && n.variable_modes.is_empty() && n.repeat.is_none() &&
         n.text_path.is_none() && n.connector.is_none() && n.board.is_none() &&
@@ -137,6 +137,14 @@ mod tests {
         assert!(state.patch_pose(&serde_json::to_string(&patch(n)).unwrap(),receipt,&fonts).is_err());
         assert_eq!(serde_json::to_vec(state.document.as_ref().unwrap()).unwrap(),before);assert_eq!(state.receipt,receipt);assert_eq!(state.ledger.as_ref().unwrap().bytes(),bytes);
         assert_eq!(state.patch_pose("{}",receipt-1,&fonts).unwrap_err(),"DERIVED_STATE_STALE");
+    }
+    #[test]
+    fn component_reference_owner_requires_normal_resolution() {
+        let mut doc = fixture();
+        doc.nodes.get_mut("board").unwrap().component_key = Some("owner".into());
+        let mut moved = doc.nodes["mask"].clone();
+        moved.transform.0[4] += 5.;
+        assert!(!eligible(&doc, &patch(moved)).unwrap());
     }
     #[test]
     fn topology_other_fields_signed_zero_constraints_and_global_edges_decline_the_proof() {
