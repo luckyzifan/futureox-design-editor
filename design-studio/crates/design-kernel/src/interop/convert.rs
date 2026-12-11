@@ -3644,7 +3644,6 @@ impl<'a> Importer<'a> {
                     && crate::sketch::implicit_white_artboard_background(
                         layer,
                         inside_artboard,
-                        self.legacy_transparent_artboards,
                     )
                 {
                     node.fills.insert(
