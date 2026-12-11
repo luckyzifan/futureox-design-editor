@@ -664,6 +664,43 @@ pub(crate) fn clipped_opaque_frame<'a>(doc: &'a Document, roots: &[String]) -> O
     })
 }
 
+/// The regional painter can trace one ordinary glass capture through its
+/// ancestors. Other neighbourhood effects, masks and chained readers keep
+/// their own admission rules. This proof never authorizes less support.
+fn regional_glass_page(doc: &Document, roots: &[String]) -> bool {
+    fn visit(doc: &Document, id: &str, found: &mut bool) -> bool {
+        let Some(n) = doc.nodes.get(id) else {
+            return false;
+        };
+        if !n.visible || n.opacity <= 0. {
+            return true;
+        }
+        if n.mask || doc.mask_child(n).is_some() {
+            return false;
+        }
+        for effect in n.effects.iter().filter(|e| e.visible) {
+            if *found
+                || effect.kind != "glass"
+                || effect.sketch_backdrop
+                || effect.glass.is_none()
+                || effect.gradient_blur.is_some()
+                || crate::optics::GlassShape::from_node(n).is_none()
+                || !n
+                    .backdrop_effect()
+                    .is_some_and(|fx| std::ptr::eq(fx, effect))
+            {
+                return false;
+            }
+            *found = true;
+        }
+        n.render_children()
+            .iter()
+            .all(|child| visit(doc, child, found))
+    }
+    let mut found = false;
+    roots.iter().all(|root| visit(doc, root, &mut found)) && found
+}
+
 fn fitted_display_halo(viewport: Rect, halo: i32) -> i32 {
     if halo <= 0 {
         return 0;
@@ -966,9 +1003,14 @@ enum TiledAssembly {
     Preview,
     BudgetFallback,
 }
+struct PanRepair {
+    pixels: u64,
+    rects: Vec<(u32, u32, u32, u32)>,
+}
 struct ExactViewport {
     key: ExactViewportKey,
     bytes: Vec<u8>,
+    shifted: bool,
 }
 struct PanTile {
     key: ExactViewportKey,
@@ -4292,11 +4334,14 @@ impl Engine {
         let pixels = u64::from(extent.w).saturating_mul(u64::from(extent.h));
         // Target, layer, and two filter buffers. This is a lower bound on a
         // single effect stack, not a sum across sibling layers.
-        pixels
+        let oversized = pixels
             .saturating_mul(4)
             .saturating_mul(std::mem::size_of::<Pixel>() as u64)
             > COMPOSITING_BYTES as u64
-            || pixels > 16_000_000
+            || pixels > 16_000_000;
+        // A single analytic lens reads a certified subset of this rectangle.
+        // Let the exact planner try those reads before choosing a preview.
+        oversized && (max_halo > 2048. || !regional_glass_page(doc, &page.children))
     }
     fn page_background_rgba8(&self, options: &RenderOptions) -> Result<[u8; 4], String> {
         if options.transparent {
@@ -4682,6 +4727,14 @@ impl Engine {
         options: &RenderOptions,
         bytes: &[u8],
     ) -> Result<(), String> {
+        self.store_exact_viewport(options, bytes, false)
+    }
+    fn store_exact_viewport(
+        &mut self,
+        options: &RenderOptions,
+        bytes: &[u8],
+        shifted: bool,
+    ) -> Result<(), String> {
         let Some(key) = ExactViewportKey::from_options(self.content_revision(), options) else {
             return Ok(());
         };
@@ -4709,6 +4762,7 @@ impl Engine {
             .iter_mut()
             .find(|frame| frame.key == key)
         {
+            slot.shifted = shifted;
             if let Some(staged) = staged {
                 slot.bytes = staged;
             } else {
@@ -4716,6 +4770,25 @@ impl Engine {
                 slot.bytes.extend_from_slice(bytes);
             }
             return Ok(());
+        }
+        // Consecutive backdrop pans need one stable origin and the latest
+        // shifted frame. A round trip can then copy the original exact pixels
+        // instead of rasterising its expensive trailing edge again. Change
+        // slots only after the cancellable copy has passed its last fence.
+        if shifted
+            && let [origin, recent] = self.exact_viewports.as_slice()
+            && !origin.shifted
+            && recent.shifted
+            && integer_pan_delta(
+                &origin.key,
+                origin.bytes.len(),
+                options,
+                key.revision,
+                expected,
+            )
+            .is_some()
+        {
+            self.exact_viewports.pop();
         }
         while !self.exact_viewports.is_empty()
             && (self.exact_viewports.len() >= EXACT_VIEWPORT_LIMIT
@@ -4725,6 +4798,7 @@ impl Engine {
         }
         self.exact_viewports.push(ExactViewport {
             key,
+            shifted,
             bytes: staged.unwrap_or_else(|| bytes.to_vec()),
         });
         Ok(())
@@ -4951,8 +5025,26 @@ impl Engine {
         }
         Ok((1..=256).contains(&halo).then_some(halo))
     }
-    /// Rebuild an analytic frame from the closest retained exact camera when
-    /// the move is an integer number of device pixels on both axes.
+    /// Bound each possible integer shift by the actual work of both edge strips.
+    fn pan_repair(
+        &mut self,
+        options: &RenderOptions,
+        dx: i32,
+        dy: i32,
+    ) -> Result<Option<PanRepair>, String> {
+        let Some(halo) = self.pan_translation_halo(options, dx, dy)? else {
+            return Ok(None);
+        };
+        let rects = pan_repaint_rects(options.width, options.height, dx, dy, halo);
+        let pixels = rects
+            .iter()
+            .map(|&(_, _, w, h)| u64::from(w) * u64::from(h))
+            .sum::<u64>();
+        let frame_pixels = u64::from(options.width) * u64::from(options.height);
+        Ok((pixels > 0 && pixels.saturating_mul(2) <= frame_pixels)
+            .then_some(PanRepair { pixels, rects }))
+    }
+
     fn shift_exact_pan(&mut self, options: &RenderOptions) -> Result<Option<Vec<u8>>, String> {
         if options.grid {
             return Ok(None);
@@ -4992,21 +5084,30 @@ impl Engine {
         let Some((kind, index, dx, dy, _)) = best else {
             return Ok(None);
         };
-        // Backdrop samples can see the viewport edge. Grow the repaint until
-        // every reader that touches the moved edge is inside it, and keep the
-        // full frame when that reach is not bounded.
-        let Some(halo) = self.pan_translation_halo(options, dx, dy)? else {
+        // A shorter translation can expose a much wider filter halo than
+        // the same destination reached from the other end of a pan. Price
+        // both certified sources by the actual device bands to repaint.
+        let mut chosen = self
+            .pan_repair(options, dx, dy)?
+            .map(|repair| (kind, index, dx, dy, repair));
+        if kind == 0 && self.exact_viewports.len() == 2 && self.exact_viewports[1].shifted {
+            let other = 1 - index;
+            let frame = &self.exact_viewports[other];
+            if let Some((ox, oy, _)) =
+                integer_pan_delta(&frame.key, frame.bytes.len(), options, revision, expected)
+                && (ox.signum() != dx.signum() || oy.signum() != dy.signum())
+                && let Some(repair) = self.pan_repair(options, ox, oy)?
+                && chosen
+                    .as_ref()
+                    .is_none_or(|(_, _, _, _, prior)| repair.pixels < prior.pixels)
+            {
+                chosen = Some((0, other, ox, oy, repair));
+            }
+        }
+        let Some((kind, index, dx, dy, repair)) = chosen else {
             return Ok(None);
         };
-        let rects = pan_repaint_rects(options.width, options.height, dx, dy, halo);
-        let mut repaint = 0u64;
-        for (_, _, w, h) in &rects {
-            repaint = repaint.saturating_add(u64::from(*w).saturating_mul(u64::from(*h)));
-        }
-        let frame_pixels = u64::from(options.width).saturating_mul(u64::from(options.height));
-        if rects.is_empty() || repaint == 0 || repaint.saturating_mul(2) > frame_pixels {
-            return Ok(None);
-        }
+        let rects = repair.rects;
         // Shift one working copy in place. Keep the source slot live until
         // the replacement commits, including when strip work is cancelled.
         let mut shifted = if kind == 0 {
@@ -5576,14 +5677,20 @@ impl Engine {
         } else {
             None
         };
-        if extended_target
+        let oversized = extended_target
             && zoom_guard.is_none()
             && clipped_export_target.is_none()
-            && pixels.saturating_mul(slot).saturating_mul(4) > COMPOSITING_BYTES as u64
-        {
-            if required.is_some() {
-                return Err("Compositing memory budget exceeded".into());
-            }
+            && pixels.saturating_mul(slot).saturating_mul(4) > COMPOSITING_BYTES as u64;
+        if oversized && required.is_some() {
+            return Err("Compositing memory budget exceeded".into());
+        }
+        let regional_glass = oversized
+            && !coverage_compatible
+            && !synchronized
+            && !self.display_degrade
+            && doc.color_management.is_none()
+            && regional_glass_page(doc, &page.children);
+        if oversized && !regional_glass {
             used_halo = fitted_display_halo(viewport, used_halo);
             extent = viewport.expand(used_halo);
         }
@@ -5619,77 +5726,6 @@ impl Engine {
         } else {
             None
         };
-        let target_rect = if let Some(root) = isolated_root {
-            prepared[&root.id].bounds.intersect(extent)
-        } else if let Some(clip) = clipped_export_target {
-            extent.intersect(clip)
-        } else if extended_target {
-            extent
-        } else {
-            viewport
-        };
-        let background = if options.transparent {
-            Pixel::default()
-        } else {
-            crate::color::pixel(doc.color_management, &page.background, 1.)?
-        };
-        let mut target = if isolated_root.is_none() {
-            Surface::new_in_filled(target_rect, background, &budget)?
-        } else {
-            Surface::new_in(target_rect, &budget)?
-        };
-        // Figma renders canvas chrome in the engine (its checkerboardStyle
-        // shader family); this is the kernel tier of that contract —
-        // screen-anchored 16px cells in the CSS tier's colors, painted under
-        // content and skipped for transparent exports.
-        if options.checkerboard && !options.transparent {
-            let alt = crate::color::pixel(doc.color_management, "#eeeeee", 1.)?;
-            let cell = if options.raster_profile.is_export() {
-                32
-            } else {
-                16
-            };
-            // Row-level optimization: precompute y.div_euclid(cell) once per row
-            for y in target.rect.y..target.rect.bottom() {
-                let y_cell = y.div_euclid(cell);
-                for x in target.rect.x..target.rect.right() {
-                    // Inner loop only needs x.div_euclid(cell), saves ~50% divisions
-                    if ((x.div_euclid(cell) ^ y_cell) & 1) == 0 {
-                        continue;
-                    }
-                    let i = target.rect.index(x, y).expect("checker");
-                    target.pixels[i] = alt;
-                }
-            }
-        }
-        if options.grid && !options.transparent && options.view.zoom > 0.13 {
-            let spacing = 32. * options.view.zoom;
-            // Row-level optimization: precompute dy and dy_sq once per row
-            for y in target.rect.y..target.rect.bottom() {
-                let dy = (y as f64 + 0.5 - options.view.y)
-                    .rem_euclid(spacing)
-                    .min((options.view.y - y as f64 - 0.5).rem_euclid(spacing));
-                if dy > 1. {
-                    continue;
-                }
-                let dy_sq = dy * dy; // Precompute for sqrt in inner loop
-                for x in target.rect.x..target.rect.right() {
-                    let dx = (x as f64 + 0.5 - options.view.x)
-                        .rem_euclid(spacing)
-                        .min((options.view.x - x as f64 - 0.5).rem_euclid(spacing));
-                    // Use sqrt(dx^2 + dy^2) instead of hypot for better performance
-                    let coverage = (1. - (dx * dx + dy_sq).sqrt()).clamp(0., 1.) as f32;
-                    if coverage > 0. {
-                        let i = target.rect.index(x, y).expect("grid");
-                        target.pixels[i] = over(
-                            background,
-                            Pixel::rgba(0.65, 0.67, 0.73, coverage * 0.4),
-                            "normal",
-                        );
-                    }
-                }
-            }
-        }
         let prefix_view = PrefixView {
             viewport,
             extent,
@@ -5769,6 +5805,104 @@ impl Engine {
             prefix_allocations: Vec::new(),
             false_half_fixes: Vec::new(),
         };
+        let mut needed = viewport;
+        let mut outputs = Vec::new();
+        if !synchronized {
+            outputs.reserve(page.children.len());
+            // Reverse paint order: earlier layers must retain every input read
+            // by later backdrop consumers, not merely their own visible output.
+            // Hidden plain leaves were not prepared; they add no backdrop input.
+            for (index, root) in page.children.iter().enumerate().rev() {
+                if !draw_root[index] {
+                    outputs.push(Rect::default());
+                    continue;
+                }
+                let output = if regional && painter.bounded_node(root) {
+                    needed
+                } else {
+                    extent
+                };
+                if regional {
+                    needed = needed.union(painter.leaf_backdrop_input(root, output)?);
+                }
+                outputs.push(output);
+            }
+        }
+        let target_rect = if let Some(root) = isolated_root {
+            prepared[&root.id].bounds.intersect(extent)
+        } else if let Some(clip) = clipped_export_target {
+            extent.intersect(clip)
+        } else if regional_glass && regional {
+            // Capture all rays, bilinear neighbours and Gaussian support.
+            // Only the physical target is cropped, never the geometry domain.
+            needed.intersect(extent)
+        } else if extended_target {
+            extent
+        } else {
+            viewport
+        };
+        let background = if options.transparent {
+            Pixel::default()
+        } else {
+            crate::color::pixel(doc.color_management, &page.background, 1.)?
+        };
+        let mut target = if isolated_root.is_none() {
+            Surface::new_in_filled(target_rect, background, &painter.budget)?
+        } else {
+            Surface::new_in(target_rect, &painter.budget)?
+        };
+        // Figma renders canvas chrome in the engine (its checkerboardStyle
+        // shader family); this is the kernel tier of that contract —
+        // screen-anchored 16px cells in the CSS tier's colors, painted under
+        // content and skipped for transparent exports.
+        if options.checkerboard && !options.transparent {
+            let alt = crate::color::pixel(doc.color_management, "#eeeeee", 1.)?;
+            let cell = if options.raster_profile.is_export() {
+                32
+            } else {
+                16
+            };
+            // Row-level optimization: precompute y.div_euclid(cell) once per row
+            for y in target.rect.y..target.rect.bottom() {
+                let y_cell = y.div_euclid(cell);
+                for x in target.rect.x..target.rect.right() {
+                    // Inner loop only needs x.div_euclid(cell), saves ~50% divisions
+                    if ((x.div_euclid(cell) ^ y_cell) & 1) == 0 {
+                        continue;
+                    }
+                    let i = target.rect.index(x, y).expect("checker");
+                    target.pixels[i] = alt;
+                }
+            }
+        }
+        if options.grid && !options.transparent && options.view.zoom > 0.13 {
+            let spacing = 32. * options.view.zoom;
+            // Row-level optimization: precompute dy and dy_sq once per row
+            for y in target.rect.y..target.rect.bottom() {
+                let dy = (y as f64 + 0.5 - options.view.y)
+                    .rem_euclid(spacing)
+                    .min((options.view.y - y as f64 - 0.5).rem_euclid(spacing));
+                if dy > 1. {
+                    continue;
+                }
+                let dy_sq = dy * dy; // Precompute for sqrt in inner loop
+                for x in target.rect.x..target.rect.right() {
+                    let dx = (x as f64 + 0.5 - options.view.x)
+                        .rem_euclid(spacing)
+                        .min((options.view.x - x as f64 - 0.5).rem_euclid(spacing));
+                    // Use sqrt(dx^2 + dy^2) instead of hypot for better performance
+                    let coverage = (1. - (dx * dx + dy_sq).sqrt()).clamp(0., 1.) as f32;
+                    if coverage > 0. {
+                        let i = target.rect.index(x, y).expect("grid");
+                        target.pixels[i] = over(
+                            background,
+                            Pixel::rgba(0.65, 0.67, 0.73, coverage * 0.4),
+                            "normal",
+                        );
+                    }
+                }
+            }
+        }
         let rendered = if synchronized {
             let mut targets = vec![target];
             for _ in 1..4 {
@@ -5828,26 +5962,6 @@ impl Engine {
             self.false_half_fixes = std::mem::take(&mut painter.false_half_fixes);
             Ok(targets.into_iter().collect())
         } else {
-            // Reverse paint order: earlier layers must retain every input read
-            // by later backdrop consumers, not merely their own visible output.
-            // Hidden plain leaves were not prepared; they add no backdrop input.
-            let mut needed = viewport;
-            let mut outputs = Vec::with_capacity(page.children.len());
-            for (index, root) in page.children.iter().enumerate().rev() {
-                if !draw_root[index] {
-                    outputs.push(Rect::default());
-                    continue;
-                }
-                let output = if regional && painter.bounded_node(root) {
-                    needed
-                } else {
-                    extent
-                };
-                if regional {
-                    needed = needed.union(painter.leaf_backdrop_input(root, output)?);
-                }
-                outputs.push(output);
-            }
             for (index, (root, output)) in page
                 .children
                 .iter()
@@ -6763,7 +6877,7 @@ impl Engine {
                     bytes
                 } else if let Ok(Some(bytes)) = self.shift_exact_pan(options) {
                     crate::render_cancellation::checkpoint()?;
-                    self.remember_exact_viewport(options, &bytes)?;
+                    self.store_exact_viewport(options, &bytes, backdrop_viewport)?;
                     bytes
                 } else {
                     let bytes = self.render_unretained(options)?;
