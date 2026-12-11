@@ -8,6 +8,7 @@ import { interfacePreference, interfaceText } from './interface-preference'
 import {
   fitBounds,
   fitSelectedBounds,
+  fitSketchTopLevelFrameBounds,
   revealInView,
   screenToWorld,
   wheelDeltaPixels,
@@ -228,6 +229,31 @@ test('Sketch fits tiny, rotated and artboard selections with the native document
     expect(Math.floor(view.zoom * 100)).toBe(percentage)
     closePoint(worldToScreen(view, { x: bounds.x + width / 2, y: bounds.y + height / 2 }), { x: 393, y: 304 })
     expect(fitSelectedBounds(bounds, viewport, 'figma')).toEqual(fitBounds(bounds, viewport))
+  }
+})
+
+test('Sketch ⌘4 reserves 75pt around top-level frames without changing the ⌘2 selection fit', () => {
+  const viewport = { width: 788, height: 608 }
+  for (const [width, height, framePercentage, selectionPercentage] of [
+    [280, 260, 148, 196], [315, 240, 155, 209],
+  ]) {
+    const bounds = { x: 120, y: -80, width, height }
+    const view = fitSketchTopLevelFrameBounds(bounds, viewport)
+    expect(Math.floor(view.zoom * 100)).toBe(framePercentage)
+    expect(Math.floor(fitSelectedBounds(bounds, viewport, 'sketch').zoom * 100)).toBe(selectionPercentage)
+    closePoint(worldToScreen(view, { x: bounds.x + width / 2, y: bounds.y + height / 2 }), { x: 394, y: 304 })
+    expect(worldToScreen(view, bounds).y).toBeCloseTo(75 * view.zoom, 8)
+  }
+
+  for (const size of [viewport, { width: 1000, height: 800 }, { width: 500, height: 400 }]) {
+    const bounds = { x: 40, y: 90, width: 340, height: 240 }
+    const view = fitSketchTopLevelFrameBounds(bounds, size)
+    const topLeft = worldToScreen(view, bounds)
+    const bottomRight = worldToScreen(view, { x: bounds.x + bounds.width, y: bounds.y + bounds.height })
+    expect(topLeft.x).toBeGreaterThanOrEqual(75 * view.zoom - 1e-7)
+    expect(topLeft.y).toBeGreaterThanOrEqual(75 * view.zoom - 1e-7)
+    expect(size.width - bottomRight.x).toBeGreaterThanOrEqual(75 * view.zoom - 1e-7)
+    expect(size.height - bottomRight.y).toBeGreaterThanOrEqual(75 * view.zoom - 1e-7)
   }
 })
 
