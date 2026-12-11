@@ -134,7 +134,7 @@ import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
 import { DocumentOpening, openingMatches, useDocumentOpening, type DocumentOpeningStage } from './document-opening'
 import { activityKind, activityLabel, activityText } from './activity-chrome'
 import { toolGlyph, type GlyphIcon } from './chrome-icons'
-import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import {
   Settings as SettingsIcon,
@@ -928,6 +928,15 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [ready, setReady] = useState(false),
     [saved, setSaved] = useState('载入中'),
     [menu, setMenu] = useState(false)
+  const toggleFileMenu = () => { if (commitPendingEdits(editor)) setMenu(value => !value) }
+  const fileMenuKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+    if (event.key === 'Escape' && menu) {
+      event.preventDefault(); event.stopPropagation(); setMenu(false); return
+    }
+    if (event.repeat || !['Enter', ' ', 'ArrowDown'].includes(event.key)) return
+    event.preventDefault(); event.stopPropagation(); toggleFileMenu()
+  }
   useEffect(() => {
     if (placePickerGeneration === lastPlacePickerGen.current) return
     lastPlacePickerGen.current = placePickerGeneration
@@ -1490,7 +1499,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }).catch(error => editor.notify(String(error)))
   }, [ready, desktop, editor])
   const openSettings = useCallback(() => {
-    if ((!ready && !showHome) || switching || (desktopStatus.transitioning && ready) || editor.interactionActive || modalOwnsKeyboard(document.activeElement)) return
+    if ((!ready && !showHome) || switching || (desktopStatus.transitioning && ready) || editor.interactionActive ||
+        (modalOwnsKeyboard(document.activeElement) && !document.activeElement?.closest?.('.file-menu'))) return
     if (!commitPendingEdits(editor)) return
     setMenu(false)
     setShowSettings(true)
@@ -1839,7 +1849,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         releaseResidentComponentBase()
         return
       }
-      if (largeDocument || source) return
+      if (largeDocument || source || menu) return
       if (name === 'settings') { openSettings(); return }
       if (name === 'sketch-find-color') {
         if (!switching && !desktopStatus.busy && !modalOwnsKeyboard(document.activeElement)) requestFindColor(editor)
@@ -2107,7 +2117,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         })
     })
     return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.() }
-  }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace])
+  }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, menu, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace])
   function resumeEditor() {
     if (!ready) return
     setShowHome(false)
@@ -2729,8 +2739,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       <header className={`editor-header${uiMode === 'sketch' ? ' sketch-window-toolbar' : ''}`} data-inline-tabs={inlineFigmaTabs || undefined}>
         <span className="header-divider" />
         {uiMode === 'sketch' && <div className="sketch-workspace-switch" role="group" aria-label={panelText.sidebarContent}>
-          <button ref={fileMenuTrigger} className="brand" aria-label={panelText.fileMenu} aria-expanded={menu}
-            onClick={() => setMenu(!menu)}>
+          <button ref={fileMenuTrigger} className="brand" aria-label={panelText.fileMenu} aria-haspopup="menu" aria-expanded={menu}
+            onKeyDown={fileMenuKeyDown} onClick={toggleFileMenu}>
             <img src={webPath('/branding/futureox-desgin.svg')} width="20" height="20" alt="" />
           </button>
           <UiModeSwitch disabled={editor.interactionActive || s.busy} />
@@ -2744,7 +2754,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </button>
         </div>}
         {uiMode === 'figma' && <div className="document-title">
-          <button ref={fileMenuTrigger} className="brand" aria-label={panelText.fileMenu} aria-expanded={menu} onClick={() => setMenu(!menu)}>
+          <button ref={fileMenuTrigger} className="brand" aria-label={panelText.fileMenu} aria-haspopup="menu" aria-expanded={menu} onKeyDown={fileMenuKeyDown} onClick={toggleFileMenu}>
             <img className="brand-mark" src={webPath('/branding/futureox-desgin.svg')} width="28" height="28" alt="" aria-hidden="true" />
             <strong>Futureox Design</strong>
             <ChevronDown size={13} />
