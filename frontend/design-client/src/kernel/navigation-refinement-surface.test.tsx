@@ -158,9 +158,9 @@ test('a long pan after the zoom sample yields the native tile that left the view
     await f.render({ view: { x: -12, y: 4, zoom: 4 } })
     expect(state.clients[0].cancelTileFill).toHaveBeenCalledTimes(cancels)
     await f.render({ view: { x: -4000, y: 80, zoom: 0.5 } })
-    expect(state.clients[0].cancelTileFill.mock.calls.slice(cancels)).toEqual([[8]])
+    expect(state.clients[0].cancelTileFill.mock.calls.slice(cancels)).toEqual([[undefined, 1, true], [8]])
     await f.render({ view: { x: -4020, y: 100, zoom: 0.5 } })
-    expect(state.clients[0].cancelTileFill.mock.calls.slice(cancels)).toEqual([[8]])
+    expect(state.clients[0].cancelTileFill.mock.calls.slice(cancels)).toEqual([[undefined, 1, true], [8]])
   } finally { await act(async () => f.root.unmount()) }
 })
 

@@ -648,8 +648,12 @@ export class DesktopSession {
   private codecReset: Promise<unknown> = Promise.resolve()
   private resetResidentCodec() {
     this.residentEncoder = undefined
-    const reset = this.bridge.documentCodec?.reset
-    this.codecReset = reset ? Promise.resolve(reset()).catch(() => undefined) : Promise.resolve()
+    // Cleanup must not invoke custom accessors a second time. Only an
+    // installed data-property codec can own a resident mirror.
+    const codec = Object.getOwnPropertyDescriptor(this.bridge, 'documentCodec')?.value
+    const reset = codec && Object.getOwnPropertyDescriptor(codec, 'reset')?.value
+    this.codecReset = typeof reset === 'function'
+      ? Promise.resolve(reset.call(codec)).catch(() => undefined) : Promise.resolve()
   }
   /** Drop the incremental codec mirror after leaving a large document. */
   releaseRetainedDocumentMemory() {

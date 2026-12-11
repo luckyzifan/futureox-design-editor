@@ -18,6 +18,10 @@ class WorkerStub {
     WorkerStub.instances.push(this)
   }
   postMessage(value: (typeof this.messages)[number]) {
+    if (value.command === 'wasm-module') {
+      expect((value as { wasmModule?: unknown }).wasmModule).toBeInstanceOf(WebAssembly.Module)
+      return
+    }
     this.messages.push(value)
   }
   terminate() {}
