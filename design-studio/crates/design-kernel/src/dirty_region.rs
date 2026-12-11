@@ -467,6 +467,10 @@ pub(crate) fn resolved_leaf_pose_damage(doc:&Document,parents:&crate::render_ind
         rects:Some(rects),translation_only:translation.then_some(true)})
 }
 
+// Each moved leaf contributes its old and new footprint to the 256-rect
+// certificate. Larger selections keep the full dependency walk.
+pub(crate) const MAX_INDEXED_POSE_NODES: usize = 128;
+
 /// Fast-path exact leaf-pose damage using the cached `RenderIndex`.
 /// Handles finite `background-blur` readers in O(edited + blurs) instead of
 /// rebuilding whole-document parent maps, while preserving exact equivalence
@@ -478,9 +482,16 @@ pub(crate) fn resolved_leaf_pose_damage_indexed(
     transforms: &BTreeMap<String, Transform>,
     fonts: &Fonts,
 ) -> Option<PatchDamage> {
-    if transforms.is_empty() || transforms.len() > 16 { return None; }
+    if transforms.is_empty() || transforms.len() > MAX_INDEXED_POSE_NODES { return None; }
     if index.has_noise || index.has_glass_backdrop { return None; }
     let has_blurs = !index.background_blurs.is_empty();
+    // For a large selection, never walk a reader chain per moved node or
+    // derive bounds under a parent that might itself move in this patch.
+    let batch = transforms.len() > 16;
+    if batch && (has_blurs || !index.simple_page_tree || index.has_repeats ||
+        index.has_connectors || !index.sketch_mask_owners.is_empty()) {
+        return None;
+    }
     if has_blurs && (!index.simple_page_tree || index.has_connectors || index.has_repeats) {
         return None;
     }
@@ -519,6 +530,11 @@ pub(crate) fn resolved_leaf_pose_damage_indexed(
     for (id, transform) in transforms {
         let node = doc.nodes.get(id)?;
         if node.mask { return None; }
+        if batch && (!matches!(node.kind.as_str(), "rectangle" | "ellipse") ||
+            !node.children.is_empty() || node.effects.iter().any(|effect| effect.visible) ||
+            node.transform.0[..4].iter().zip(transform.0).any(|(a, b)| a.to_bits() != b.to_bits())) {
+            return None;
+        }
         if has_blurs && (node.component.is_some() || node.component_set || index.in_sketch_mask_chain(id)) {
             return None;
         }
@@ -543,7 +559,7 @@ pub(crate) fn resolved_leaf_pose_damage_indexed(
             if n.mask || n.effects.iter().any(|e| e.visible) || n.boolean_operation.is_some() {
                 return None;
             }
-            if has_blurs && (n.layout.is_some()
+            if (has_blurs || batch) && (n.layout.is_some()
                 || n.sizing.as_ref().is_some_and(|s| matches!(s.width, crate::layout::SizeMode::Hug)
                     || matches!(s.height, crate::layout::SizeMode::Hug))
                 || doc.mask_child(n).is_some())

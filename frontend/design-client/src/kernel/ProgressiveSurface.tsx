@@ -1956,7 +1956,13 @@ export function ProgressiveSurfaceImpl(
       Number.isSafeInteger(Math.round(wholeViewportCropY)) &&
       Math.abs(Math.round(wholeViewportCropX) - wholeViewportCropX) <= 1e-7 &&
       Math.abs(Math.round(wholeViewportCropY) - wholeViewportCropY) <= 1e-7
+    // A deeply minified overview packs many world cells into one screen.
+    // Start with reusable world tiles so the first pan only fills exposed
+    // cells. Filtered and color-managed pages keep their shared effect halo.
+    const reuseOverviewTiles = renderExecutionPolicy.desktopDisplay && rasterProfile === 'analytic' &&
+      !doc.colorManagement && !filteredContent && detailLevel <= 1 / 8
     const canWholeViewportRefineBase = import.meta.env.VITE_DESIGN_WHOLE_VIEWPORT_REFINE !== '0' &&
+      !reuseOverviewTiles &&
       wholeViewportExactEffects && wholeViewportCropAligned &&
       residentDisplay && backend === 'webgpu' && !hdrCompositing &&
       !navigationZoom.active && !cameraMoving && !zooming &&

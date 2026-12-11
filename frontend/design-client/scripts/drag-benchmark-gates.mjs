@@ -4,8 +4,8 @@ import { isAbsolute } from 'node:path'
 // warmup handling, display-tier selection, gate verdicts, variant scenario
 // plans and the per-variant playbook text. No Electron, no document model, no
 // kernel imports, so `node --test` can verify every decision without a desktop
-// build. Targets come from the performance report §8; a target with no
-// published basis stays `null` and is reported NOT_ASSERTED, never guessed.
+// build. The first large pan also has its own release budget in
+// docs/verification/DRAG_FRAME_BUDGET_GATES.zh-CN.md.
 
 export class UsageError extends Error {}
 
@@ -25,8 +25,8 @@ export const DRAG_RELEASE_MS = Object.freeze({ 3000: 150, 20000: 400 })
 export const RAF_ASSERTED_COUNTS = Object.freeze([3000])
 export const RAF_ASSERTED_VARIANTS = Object.freeze(['single'])
 export const SPIKE_ASSERTED_TIER_HZ = Object.freeze([60])
-export const THRESHOLD_SOURCE = 'report §8 drag frame budget (proposed targets)'
-export const SAMPLING_METHOD = 'Each of the 3 gesture rounds records requestAnimationFrame timestamps around 24 real pointer steps; round 1 is warmup and dropped, rounds 2-3 are merged. P50/P95 are linearly interpolated order statistics over the merged intervals, over25ms counts intervals strictly greater than the spike threshold. releaseMs is measured per round from pointer-up to the awaited native precise frame; the gate uses the worst non-warmup round.'
+export const THRESHOLD_SOURCE = 'docs/verification/DRAG_FRAME_BUDGET_GATES.zh-CN.md'
+export const SAMPLING_METHOD = 'Each of 3 rounds records requestAnimationFrame timestamps around 24 pointer steps. Rounds 2–3 supply interpolated P50/P95, strict spike counts and worst warm releaseMs. Each release runs from pointer-up to the native precise frame. firstReleaseMs reports round 1 separately and is gated for the 20000-leaf hand pan.'
 
 export const DRAG_BENCHMARK_USAGE = [
   'Usage: bun frontend/design-client/scripts/benchmark-nested-drag.mjs <checkout> {300|3000|20000}',
@@ -35,9 +35,10 @@ export const DRAG_BENCHMARK_USAGE = [
   '',
   'Real Electron + WebGPU drag benchmark against a prebuilt desktop dist. Defaults:',
   'variant=single, thresholds=report (thresholds never fail the run; strict exits non-zero',
-  'when a published §8 target is exceeded, and with code 3 when nothing was asserted). Unknown',
+  'when a published target is exceeded, and with code 3 when nothing was asserted). Unknown',
   'display refresh rates assert the 60 Hz',
-  'tier only. NEVER fabricates targets: metrics without a §8 target print NOT_ASSERTED.',
+  'tier only. Metrics without targets print NOT_ASSERTED. The 20000-leaf hand-pan',
+  'checks the first and warm releases separately.',
   'Requires frontend/design-desktop/dist/build-manifest.json matching the source fingerprint.',
 ].join('\n')
 
@@ -153,7 +154,7 @@ function gateCheck(metric, scope, target, comparator, actual) {
 
 /** Per-variant gate verdict. FAIL dominates; otherwise PASS needs at least one
  * asserted check; runs with zero asserted checks report NOT_ASSERTED. */
-export function evaluateDragGates({ variant, count, tierHz, raf, releases }) {
+export function evaluateDragGates({ variant, count, tierHz, raf, releases, firstReleaseMs }) {
   const worstRelease = releases.length ? Math.max(...releases) : null
   const rafInScope = RAF_ASSERTED_VARIANTS.includes(variant) && RAF_ASSERTED_COUNTS.includes(count)
   const checks = [
@@ -162,6 +163,10 @@ export function evaluateDragGates({ variant, count, tierHz, raf, releases }) {
       rafInScope && SPIKE_ASSERTED_TIER_HZ.includes(tierHz) ? 0 : null, '=', raf.over25ms),
     gateCheck('releaseMs', `${variant} @ ${count} nodes, worst non-warmup round`, DRAG_RELEASE_MS[count] ?? null, '<=', worstRelease),
   ]
+  if (variant === 'hand-pan' && count === 20000) {
+    checks.push(gateCheck('firstReleaseMs', 'hand-pan @ 20000 nodes, first pan after fit',
+      DRAG_RELEASE_MS[count], '<=', firstReleaseMs ?? null))
+  }
   return {
     tierHz,
     source: THRESHOLD_SOURCE,
@@ -328,6 +333,7 @@ export function summarizeDragRun({ variant, count, nodesTotal, displayHz, tierHz
       method: SAMPLING_METHOD,
     },
     raf: { ...raf },
+    firstReleaseMs: rows[0]?.releaseMs ?? null,
     releaseMs: { samples: releases, maxMs: releases.length ? Math.max(...releases) : null },
     pixels: rows.at(-1)?.pixels ?? null,
     gates,

@@ -73,7 +73,18 @@ export function canvasMoveKeepsContainer(doc:DesignDocument,id:string,force:bool
   const parent=doc.nodes[parents.get(id)!]
   return !force && !!parent && parent.kind!=='frame' && parent.kind!=='section'
 }
-export function insideParentFrame(doc: DesignDocument,id:string,point:Point,parents:ParentMap=allParents(doc)):boolean {
-  const frame=containingFrame(doc,id,parents)
-  return !!frame&&kernelFillWorld(doc.nodes[frame],point,worldMatrix(doc,frame,parents),1)
+/** The pointer and source geometry are fixed for one sample. Siblings share
+ * the same frame fill test, even when nested in different groups. */
+export function insideParentFrame(doc: DesignDocument, selection: string | readonly string[], point: Point,
+  parents: ParentMap = allParents(doc)): boolean {
+  const ids = typeof selection === 'string' ? [selection] : selection
+  const tested = ids.length > 1 ? new Set<string>() : undefined
+  for (const id of ids) {
+    const frame = containingFrame(doc, id, parents)
+    if (!frame) return false
+    if (tested?.has(frame)) continue
+    if (!kernelFillWorld(doc.nodes[frame], point, worldMatrix(doc, frame, parents), 1)) return false
+    tested?.add(frame)
+  }
+  return true
 }

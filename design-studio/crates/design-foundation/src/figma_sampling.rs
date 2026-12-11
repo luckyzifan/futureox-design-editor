@@ -101,6 +101,35 @@ pub fn unpremultiply_rgba8(value: [u8; 4]) -> [u8; 4] {
     result
 }
 
+/// Apply the byte-surface conversion to a complete readback. Each output
+/// channel depends only on its input byte and alpha, including the measured
+/// reciprocal corrections above. Keep the scalar path cheap for small probes.
+pub fn unpremultiply_rgba8_in_place(bytes: &mut [u8]) -> Result<(), &'static str> {
+    static TABLE: std::sync::OnceLock<Box<[[u8; 256]]>> = std::sync::OnceLock::new();
+    let (pixels, tail) = bytes.as_chunks_mut::<4>();
+    if !tail.is_empty() {
+        return Err("Invalid RGBA8 buffer");
+    }
+    if pixels.len() < 256 * 256 && TABLE.get().is_none() {
+        for pixel in pixels {
+            *pixel = unpremultiply_rgba8(*pixel);
+        }
+        return Ok(());
+    }
+    let table = TABLE.get_or_init(|| {
+        (0..=u8::MAX)
+            .map(|alpha| std::array::from_fn(|c| unpremultiply_rgba8([c as u8, 0, 0, alpha])[0]))
+            .collect()
+    });
+    for [r, g, b, a] in pixels {
+        let row = &table[usize::from(*a)];
+        *r = row[usize::from(*r)];
+        *g = row[usize::from(*g)];
+        *b = row[usize::from(*b)];
+    }
+    Ok(())
+}
+
 /// Bilinear RGBA8 sample. Pixels are [top-left, top-right, bottom-left,
 /// bottom-right], already in the texture's premultiplied-byte representation.
 /// Coordinate transforms/addressing are a separate contract. Both weights

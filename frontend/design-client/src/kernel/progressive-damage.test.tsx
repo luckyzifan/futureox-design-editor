@@ -3117,6 +3117,33 @@ test('default-on wholeViewportCommit commits atomically with physical camera, ac
   expect(worker.calls).toHaveLength(2)
 })
 
+test.each([
+  { zoom: 1 / 16, profile: 'analytic', whole: false },
+  { zoom: 1 / 8, profile: 'analytic', whole: true },
+  { zoom: 1 / 16, profile: 'figmaSubpixel', whole: true },
+])('initial overview at $zoom with $profile chooses the exact native-density plan', async ({ zoom, profile, whole }) => {
+  vi.stubGlobal('WebGL2RenderingContext', class {})
+  vi.stubGlobal('navigator', { gpu: {} })
+  Object.assign(worker.policy, { desktopFullMath: true, desktopDisplay: true })
+  worker.cameraMoving = false
+  worker.dpr = 2
+  worker.dynamicPlan = true
+  const h = harness(false)
+  h.render({ backend: 'webgpu', width: 905, height: 922, view: { x: 0, y: 0, zoom }, rasterProfile: profile })
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
+  const first = worker.calls[0].options
+  expect(!!first.wholeViewportCommit).toBe(whole)
+  expect(first.view.zoom).toBe(zoom * worker.dpr)
+  if (!whole) {
+    worker.calls[0].resolve()
+    await vi.waitFor(() => expect(worker.calls.length).toBeGreaterThan(1))
+    const fill = worker.calls[1].options
+    expect(fill.wholeViewportCommit).toBeUndefined()
+    expect(fill.tileViewport.length).toBeGreaterThan(0)
+    expect(fill.tileViewport.every((tile: RasterTile) => tile.zoom === zoom * worker.dpr)).toBe(true)
+  }
+})
+
 test('wholeViewportCommit budget fallback delivers replacement tiles atomically without piecemeal partial exposure', async () => {
   vi.stubGlobal('WebGL2RenderingContext', class {})
   vi.stubGlobal('navigator', { gpu: {} })

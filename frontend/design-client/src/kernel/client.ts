@@ -6,7 +6,7 @@ import { FrameMeasurements } from './frame-measurements'
 import { bindCanvasGrid, GridMeasurements } from './grid-measurements'
 import { documentPatch } from '../document-patch'
 import { boundedPatchWire, prepareAuthoredPatchTransition, supportsExactTransformPatch } from './authored-patch-transition'
-import { bitmapRotationPatch, transformOnlyPatch } from './interaction-patch-transforms'
+import { bitmapRotationPatch, compactTransformWire } from './interaction-patch-transforms'
 import { operationCorrelation } from '../canvas-operation-terminal'
 import { AuthoredPreparationBinding } from './authored-preparation-binding'
 import type { PreparationStateReceiptV1 } from './preparation-state'
@@ -1151,9 +1151,7 @@ export class KernelClient {
               const compact = !bitmap && !!beforeReceipt && transition.canAcknowledge &&
                 !png && !readback && !options.exportFormat && !options.exportRegion && !options.pixelPreview &&
                 (options.renderIntent === 'canvas' || options.synchronizeCanvasOnly === true) &&
-                Object.values(transition.patch.nodes).some(node => node?.fills.some(fill =>
-                  fill.kind === 'image' && typeof fill.image === 'string' && fill.image.length > 4096)) &&
-                transformOnlyPatch(snapshot, transition.patch)
+                compactTransformWire(snapshot, transition.patch)
               transformOnly = !!compact
               // Small certified leaf writes use the same JSON codec without
               // waiting for the native serializer's separate IPC turn.
@@ -1174,9 +1172,8 @@ export class KernelClient {
               const inline = !compact && !interaction && !!nativeSerializer && smallInlineNodes &&
                 (inlineHistory || inlineRelease) ? JSON.stringify(transition.patch) : undefined
               const encodedPatch = bitmap ? JSON.stringify(bitmap)
-                : compact ? JSON.stringify(compact)
-                : inline && boundedPatchWire(inline) ? inline
-                : serializePatchForWorker(transition.patch, nativeSerializer)
+                : compact || (inline && boundedPatchWire(inline) ? inline
+                  : serializePatchForWorker(transition.patch, nativeSerializer))
               patch = typeof encodedPatch === 'string' ? encodedPatch : await encodedPatch
               if (beforeReceipt && transition.canAcknowledge && boundedPatchWire(patch)) patchBaseReceipt = beforeReceipt
             }

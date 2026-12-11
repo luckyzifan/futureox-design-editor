@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { blank, effect, node, paint, stroke, type Matrix } from '../model'
 import { applyDocumentPatch, type DocumentPatch } from '../document-patch'
-import { bitmapRotationPatch, expandBitmapRotationPatch, expandTransformOnlyPatch, interactionPatchTransforms, isBitmapTranslationPatch, isInnerShadowPosePatch, isProgressiveBlurEditPatch, transformOnlyPatch } from './interaction-patch-transforms'
+import { bitmapRotationPatch, compactTransformWire, expandBitmapRotationPatch, expandTransformOnlyPatch, interactionPatchTransforms, isBitmapTranslationPatch, isInnerShadowPosePatch, isProgressiveBlurEditPatch, transformOnlyPatch } from './interaction-patch-transforms'
 
 test('pose admission compares normalized authored paints and still rejects actual edits', () => {
   const before=blank(), path=node('vector',0,0,32,32), id=path.id
@@ -75,7 +75,7 @@ test('transformOnlyPatch handles large-bitmap translations, rotations, scales, a
   expect(JSON.stringify(compactTx).length).toBeLessThan(200)
   expect(expandTransformOnlyPatch(before, compactTx!)).toEqual(txPatch)
 
-  // Combined translation + rotation across multiple nodes (1..=16)
+  // Combined translation + rotation across multiple nodes
   const rotated: Matrix = [0, 1, -1, 0, 10, 20]
   const multiPatch: DocumentPatch = {
     nodes: { [image.id]: { ...image, transform: translated }, [label.id]: { ...label, transform: rotated } },
@@ -92,6 +92,30 @@ test('transformOnlyPatch handles large-bitmap translations, rotations, scales, a
   expect(transformOnlyPatch(before, { nodes: { [image.id]: null }, fields: {} })).toBeUndefined()
   expect(() => expandTransformOnlyPatch(before, { unknown: translated })).toThrow('Invalid transform-only patch')
   expect(() => expandTransformOnlyPatch(before, { [image.id]: [1, 0, 0, 1, 0, 0] })).toThrow('Invalid transform-only patch')
+})
+
+test('compact commits respect the wire and selection bounds independently of live poses', () => {
+  const before = blank(), patch: DocumentPatch = { fields: {}, nodes: {} }
+  for (let i = 0; i < 129; i++) {
+    const leaf = node('rectangle', 0, 0, 10, 10)
+    before.nodes[leaf.id] = leaf
+    patch.nodes[leaf.id] = { ...leaf, transform: [1, 0, 0, 1, 4, 0] }
+    if (i === 127) {
+      const wire = compactTransformWire(before, patch)!
+      expect(expandTransformOnlyPatch(before, JSON.parse(wire))).toEqual(patch)
+      expect(interactionPatchTransforms(before, patch, Object.keys(patch.nodes))).toBeNull()
+    }
+  }
+  expect(compactTransformWire(before, patch)).toBeUndefined()
+  const transforms = Object.fromEntries(Object.keys(patch.nodes).map(id => [id, patch.nodes[id]!.transform]))
+  expect(() => expandTransformOnlyPatch(before, transforms)).toThrow('Invalid transform-only patch')
+  const large = node('rectangle', 0, 0, 10, 10)
+  large.id = 'n'.repeat(22_000)
+  large.fills = [{ ...paint('#ffffff', 'image'), image: 'a'.repeat(5000) }]
+  before.nodes[large.id] = large
+  expect(compactTransformWire(before, { fields: {}, nodes: {
+    [large.id]: { ...large, transform: [1, 0, 0, 1, 4, 0] },
+  } })).toBeUndefined()
 })
 
 test('progressive blur repair admits a single changed radius field and excludes unrelated edits', () => {

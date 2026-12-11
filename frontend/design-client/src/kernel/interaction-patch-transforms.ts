@@ -1,6 +1,6 @@
 import type { DesignDocument, DesignNode, Matrix } from '../model'
 import { equalValue, type DocumentPatch } from '../document-patch'
-import { supportsExactTransformPatch } from './authored-patch-transition'
+import { boundedPatchWire, supportsExactTransformPatch } from './authored-patch-transition'
 
 /** Rendering-lane optimization only. Native validates semantic dependency and
  * transform admission; a miss takes the ordinary authoritative patch route. */
@@ -54,12 +54,26 @@ export function expandBitmapRotationPatch(before: DesignDocument | undefined, tr
   return { nodes: { [id]: { ...old, transform: transform as Matrix } }, fields: {} }
 }
 
-/** Generalized compact transform-only patch (translations, rotations, scales)
- * for 1..=16 nodes, avoiding multi-MB base64/geometry serialization on commit
- * so the wire stays bounded under MAX_PATCH_UTF8_BYTES and renews receipts. */
+// The compact commit is independent of the 16-item live preview protocol.
+const MAX_COMPACT_TRANSFORMS = 128
+
+/** Avoid serializing unchanged image payloads and large selections on the
+ * pointer-up path. The worker expands only against an acknowledged base. */
+export function compactTransformWire(before: DesignDocument, patch: DocumentPatch) {
+  const nodes = Object.values(patch.nodes)
+  if (nodes.length <= 16 && !nodes.some(node => node?.fills.some(fill =>
+    fill.kind === 'image' && typeof fill.image === 'string' && fill.image.length > 4096))) return
+  const transforms = transformOnlyPatch(before, patch)
+  if (!transforms) return
+  const wire = JSON.stringify(transforms)
+  // A compact commit without a base receipt would be rejected by the worker.
+  // Keep the ordinary patch transport when even the transforms exceed the cap.
+  return boundedPatchWire(wire) ? wire : undefined
+}
+
 export function transformOnlyPatch(before: DesignDocument, patch: DocumentPatch): Record<string, Matrix> | undefined {
   const ids = Object.keys(patch.nodes)
-  if (!ids.length || ids.length > 16 || !supportsExactTransformPatch(before, patch)) return
+  if (!ids.length || ids.length > MAX_COMPACT_TRANSFORMS || !supportsExactTransformPatch(before, patch)) return
   const transforms: Record<string, Matrix> = {}
   let changed = false
   for (const id of ids) {
@@ -74,7 +88,7 @@ export function transformOnlyPatch(before: DesignDocument, patch: DocumentPatch)
 export function expandTransformOnlyPatch(before: DesignDocument | undefined, transforms: unknown): DocumentPatch {
   if (!before || !transforms || typeof transforms !== 'object' || Array.isArray(transforms)) throw Error('Invalid transform-only patch')
   const entries = Object.entries(transforms)
-  if (!entries.length || entries.length > 16) throw Error('Invalid transform-only patch')
+  if (!entries.length || entries.length > MAX_COMPACT_TRANSFORMS) throw Error('Invalid transform-only patch')
   const nodes: Record<string, DesignNode> = {}
   let changed = false
   for (const [id, transform] of entries) {

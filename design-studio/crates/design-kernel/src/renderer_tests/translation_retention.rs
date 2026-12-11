@@ -10,6 +10,78 @@ fn source() -> Document {
             "transform":[1,0,0,1,10,10],"fills":[{"kind":"solid","color":"#cc3366"}]}}})).unwrap()
 }
 
+fn leaf_selection(count: usize) -> (Document, Vec<String>) {
+    let mut original = source();
+    let mut ids = vec!["child".to_owned()];
+    for i in 1..count {
+        let mut leaf = original.nodes["child"].clone();
+        leaf.id = format!("leaf-{i}");
+        if i % 2 == 0 {
+            leaf.kind = "ellipse".into();
+        }
+        leaf.width = 3.;
+        leaf.height = 2.;
+        leaf.transform.0[4] = (i % 16) as f64 * 5.;
+        leaf.transform.0[5] = (i / 16) as f64 * 6.;
+        ids.push(leaf.id.clone());
+        original.nodes.insert(leaf.id.clone(), leaf);
+    }
+    original.nodes.get_mut("frame").unwrap().children = ids.clone();
+    (original, ids)
+}
+
+#[test]
+fn batch_leaf_moves_match_full_damage_fresh_pixels_and_undo() {
+    let (original, ids) = leaf_selection(128);
+    let mut engine = Engine::new();
+    engine.install_document(original.clone()).unwrap();
+    engine.compile_gpu(&options()).unwrap();
+    for count in [17, 100, 128] {
+        let mut moved = original.clone();
+        for id in &ids[..count] {
+            moved.nodes.get_mut(id).unwrap().transform.0[4] += 2.125;
+        }
+        for (before, after) in [(&original, &moved), (&moved, &original)] {
+            let patch = crate::editing::DocumentPatch::between(before, after).unwrap();
+            let expected = crate::dirty_region::patch_damage_with_fonts(before, after, &patch, &engine.fonts);
+            let damage = engine.apply_document_patch_with_damage(&patch).unwrap();
+            assert_eq!(damage.translation_only, Some(true));
+            assert!(!damage.full);
+            assert_eq!(damage.bounds, expected.bounds);
+            assert_eq!(damage.rects, expected.rects);
+            assert_eq!(engine.source_doc.as_deref(), Some(after));
+            assert_retained_receipt_matches_fresh(&mut engine);
+        }
+    }
+}
+
+#[test]
+fn batch_damage_declines_oversized_mixed_and_dependent_poses() {
+    let (mut doc, ids) = leaf_selection(129);
+    let mut transforms = std::collections::BTreeMap::new();
+    for id in &ids {
+        let mut next = doc.nodes[id].transform;
+        next.0[4] += 1.;
+        transforms.insert(id.clone(), next);
+    }
+    let fonts = crate::font::Fonts::new();
+    let indexed = |doc: &Document, changes: &std::collections::BTreeMap<String, Transform>| {
+        let index = crate::render_index::RenderIndex::new(doc);
+        crate::dirty_region::resolved_leaf_pose_damage_indexed(doc, &index, changes, &fonts)
+    };
+    assert!(indexed(&doc, &transforms).is_none());
+    transforms.remove(&ids[128]);
+    assert!(indexed(&doc, &transforms).is_some());
+    transforms.get_mut(&ids[0]).unwrap().0[0] = 1.25;
+    assert!(indexed(&doc, &transforms).is_none());
+    transforms.remove(&ids[0]);
+    transforms.insert("frame".into(), Transform::default());
+    assert!(indexed(&doc, &transforms).is_none());
+    transforms.remove("frame");
+    doc.nodes.get_mut(&ids[0]).unwrap().mask = true;
+    assert!(indexed(&doc, &transforms).is_none());
+}
+
 #[test]
 fn glass_translations_keep_fast_updates_without_narrowing_unknown_paint_damage() {
     let mut original=source();original.schema_version=5;

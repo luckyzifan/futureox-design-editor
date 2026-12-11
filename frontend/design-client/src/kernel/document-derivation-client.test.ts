@@ -272,6 +272,35 @@ test('optional sequential display rejection keeps an acknowledged canvas but not
   } finally { f.client.dispose() }
 })
 
+test('a guarded 100-leaf move only sends matrices and a mixed edit keeps the full patch', async () => {
+  const f = await fixture()
+  const shapes = Array.from({ length: 100 }, (_, i) => node('rectangle', i, 0, 10, 10))
+  f.document.nodes = Object.fromEntries(shapes.map(shape => [shape.id, shape]))
+  f.document.pages[0].children = shapes.map(shape => shape.id)
+  try {
+    const load = f.render(), first = await f.next(1)
+    f.ack(first); f.finish(first); await load
+    const moved = { ...f.document, nodes: { ...f.document.nodes } }
+    for (const shape of shapes) {
+      moved.nodes[shape.id] = { ...shape, transform: [1, 0, 0, 1, shape.transform[4] + 8, 0] }
+    }
+    const options = { renderIntent: 'canvas' }
+    const commit = f.render(moved, options), second = await f.next(2)
+    expect(second.patchBaseReceipt).toEqual(receipt())
+    expect(second.transformOnly).toBe(true)
+    const { expandTransformOnlyPatch } = await import('./interaction-patch-transforms')
+    expect(expandTransformOnlyPatch(f.document, JSON.parse(second.documentPatch)).nodes).toEqual(moved.nodes)
+    f.ack(second, receipt('2')); f.finish(second); await commit
+
+    const id = shapes[0].id
+    const mixed = { ...f.document, nodes: { ...f.document.nodes, [id]: { ...shapes[0], opacity: .5 } } }
+    const edit = f.render(mixed, options), third = await f.next(3)
+    expect(third.transformOnly).toBeUndefined()
+    expect(JSON.parse(third.documentPatch).nodes[id].opacity).toBe(.5)
+    f.finish(third); await edit
+  } finally { f.client.dispose() }
+})
+
 test('translating a large inline-image background layer sends compact transformOnly wire and renews deriveFrom receipt', async () => {
   const f = await fixture()
   const bg = node('rectangle', 0, 0, 1920, 1080)
