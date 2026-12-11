@@ -85,7 +85,16 @@ pub(crate) fn implicit_white_artboard_background(
     inside_artboard: bool,
     legacy_transparent_artboards: bool,
 ) -> bool {
+    // Inside a parent, Sketch migrates the legacy default opaque white
+    // backdrop even when standalone export of that fill is disabled. Do not
+    // resurrect a disabled custom color or a translucent background.
+    let default_white = layer.get("backgroundColor").is_some_and(|color| {
+        ["red", "green", "blue", "alpha"].iter().all(|key| {
+            color.get(*key).and_then(Value::as_f64) == Some(1.)
+        })
+    });
     let legacy_background_disabled = legacy_transparent_artboards
+        && !default_white
         && layer.get("hasBackgroundColor").and_then(Value::as_bool) == Some(false)
         && layer.get("includeBackgroundColorInExport").and_then(Value::as_bool) == Some(false);
     inside_artboard
