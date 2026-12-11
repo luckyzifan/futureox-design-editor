@@ -63,15 +63,36 @@ export async function openAndNavigate(window, fixture, filename, navigate = fals
   return out
 }
 
+export async function enterImageBoard(page, name) {
+  const pages = page.locator('.source-page-item')
+  // The canvas can mount during file reading. An active page is published
+  // together with the full directory, independently of preview rendering.
+  const current = page.locator('.source-page-item[aria-current="page"]')
+  const wait = async (locator, reason) => {
+    try { await locator.waitFor({ state: 'visible', timeout: 35_000 }) }
+    catch (error) {
+      if (error?.name !== 'TimeoutError') throw error
+      throw new Error(reason, { cause: error })
+    }
+  }
+  await wait(current, 'SOURCE_DIRECTORY_NOT_READY')
+  const target = pages.filter({ has: page.getByText(name, { exact: true }) })
+  if (await target.count() !== 1) throw new Error('SOURCE_TARGET_PAGE_NOT_UNIQUE_OR_MISSING')
+  if (await target.getAttribute('aria-current') !== 'page') {
+    await target.click()
+    await wait(current.filter({ has: page.getByText(name, { exact: true }) }), 'SOURCE_PAGE_NOT_ACTIVE')
+  }
+  const materials = page.locator('.source-page-entry[data-source-material-id]')
+  const material = materials.filter({ has: page.getByText(name, { exact: true }).and(page.locator('.source-row-name')) })
+  await wait(material, 'SOURCE_TARGET_BOARD_NOT_FOUND')
+  await material.dblclick({ timeout: 35_000 })
+}
+
 export async function imagePressure(window, fixture, pressure) {
   const { page, expect } = window
   const { canvas } = await importLocal(window, fixture, 'test.sketch')
-  const pageButton = page.locator('.source-page-item')
-    .filter({ has: page.getByText('S7 Dual Plus', { exact: true }) }).first()
-  if (await pageButton.count()) await pageButton.click()
-  const material = page.locator('.source-page-entry')
-    .filter({ has: page.getByText('S7 Dual Plus', { exact: true }) }).first()
-  await material.dblclick({ timeout: 35_000 })
+  await enterImageBoard(page, 'S7 Dual Plus')
+  window.note?.('source-board-entered')
   await expect(layer(page, 'S7 Dual Plus')).toBeVisible({ timeout: 30_000 })
   await dismissImportNotice(page)
   await expand(page, 'S7 Dual Plus', '云存储-中文', '编组 24')
