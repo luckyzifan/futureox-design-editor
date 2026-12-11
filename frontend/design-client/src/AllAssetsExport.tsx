@@ -66,6 +66,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
   const [encoding, setEncoding] = useState<'srgb' | 'display-p3' | ''>('')
   const [busy, setBusy] = useState(false)
   const [run, setRun] = useState<AllAssetRun | null>(null)
+  const [runEncoding, setRunEncoding] = useState<'srgb' | 'display-p3' | ''>('')
   const [progress, setProgress] = useState('')
   const plan = useMemo(
     () => planAllAssets(snap.doc, { scope, pageId: snap.page, revision: snap.version,
@@ -108,6 +109,12 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
   const request = useRef<AbortController | null>(null)
   const [links, setLinks] = useState<{ zip: string; files: ReadonlyMap<string, string> }>({ zip: '', files: new Map() })
   const [savingZip, setSavingZip] = useState(false)
+  // A completed run belongs to the exact preset set and encoding it encoded.
+  // Showing its ZIP after the user changes the set would write files that are
+  // no longer selected, even when the new count happens to match.
+  const currentRun = run?.documentId === plan.documentId && run.revision === plan.revision &&
+    run.scope === plan.scope && run.pageId === plan.pageId && runEncoding === encodingForRun &&
+    run.items.length === checked.size && run.items.every(item => checked.has(item.task.id)) ? run : null
   useEffect(() => {
     for (const group of groups) {
       const input = layerInputs.current.get(`${group.pageName}:${group.nodeId}`)
@@ -118,31 +125,31 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
   })
   useEffect(() => () => { request.current?.abort() }, [])
   useLayoutEffect(() => {
-    if (!run?.counts.delivered) {
+    if (!currentRun?.counts.delivered) {
       setLinks({ zip: '', files: new Map() })
       return
     }
     const created: string[] = []
     const files = new Map<string, string>()
-    for (const item of run.items) {
+    for (const item of currentRun.items) {
       if (item.status !== 'delivered' || !item.bytes) continue
       const url = URL.createObjectURL(bytesBlob(item.bytes))
       created.push(url)
       files.set(item.task.id, url)
     }
-    const zip = desktop ? '' : URL.createObjectURL(bytesBlob(allAssetsZip(run), 'application/zip'))
+    const zip = desktop ? '' : URL.createObjectURL(bytesBlob(allAssetsZip(currentRun), 'application/zip'))
     if (zip) created.push(zip)
     setLinks({ zip, files })
     return () => { for (const url of created) URL.revokeObjectURL(url) }
-  }, [run, desktop])
+  }, [currentRun, desktop])
   async function saveZip() {
-    if (!run || savingZip) return
+    if (!currentRun || savingZip) return
     setSavingZip(true)
     try {
       const publish = desktop?.exportProductFile
       if (!publish) throw new Error(text('本机 ZIP 保存入口不可用', 'Local ZIP export is unavailable.'))
       const result = await publish({
-        kind: 'assets-zip', filename: `${filenameBase(snap.doc.name)}-assets.zip`, bytes: allAssetsZip(run),
+        kind: 'assets-zip', filename: `${filenameBase(snap.doc.name)}-assets.zip`, bytes: allAssetsZip(currentRun),
       })
       if (result.status !== 'ok' && result.status !== 'cancelled') throw new Error(result.message)
     } catch (error) {
@@ -198,6 +205,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
       })
       if (request.current !== controller) return
       setRun(previous ? mergeAllAssetRuns(previous, next) : next)
+      setRunEncoding(encodingForRun)
       setProgress('')
     } finally {
       stop()
@@ -207,8 +215,6 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
       }
     }
   }
-  const currentRun = run?.documentId === plan.documentId && run.revision === plan.revision &&
-    run.scope === plan.scope && run.pageId === plan.pageId ? run : null
   const retryIds = new Set((currentRun?.items ?? []).filter(item => item.status === 'failed' || item.status === 'cancelled').map(item => item.task.id))
   return <div className="all-assets-export" role="group" aria-label={selectionOnly ? text('选区导出预设', 'Selection export presets') : text('全部资产', 'All assets')}>
     {!selectionOnly && <fieldset className="dialog-card" style={{ padding: 6 }} disabled={busy}>
@@ -275,18 +281,18 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
       <option value="display-p3">Display P3</option>
     </select></label></div>}
     {waitingForEncoding && <p className="dialog-status-note">{text('有图层含广色域、HDR 或负值分量。请先选择与顶部导出相同的输出编码。', 'Some layers contain wide-gamut, HDR, or negative channels. Choose the same output encoding as the top export first.')}</p>}
-    {!!run?.items.length && <ul className="all-assets-results dialog-card" style={{ maxHeight: 160, overflow: 'auto' }}>
-      {run.items.map(item => <li key={item.task.id} data-status={item.status} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+    {!!currentRun?.items.length && <ul className="all-assets-results dialog-card" style={{ maxHeight: 160, overflow: 'auto' }}>
+      {currentRun.items.map(item => <li key={item.task.id} data-status={item.status} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
         <span>{item.task.path} · {item.status}{item.message ? ` · ${present(item.message)}` : ''}</span>
         {item.status === 'delivered' && links.files.get(item.task.id) && <a href={links.files.get(item.task.id)} download={item.task.path}>{text('下载', 'Download')} {item.task.path}</a>}
       </li>)}
     </ul>}
     <div className="dialog-row feature-row" style={{ margin: 0, paddingTop: 8, borderTop: '1px solid var(--workspace-border)' }}>
-      <p className="dialog-status-note" role="status" aria-live="polite" style={{ flex: 1 }}>{progress || (run ? allAssetsStatusText(run, english) : '')}</p>
+      <p className="dialog-status-note" role="status" aria-live="polite" style={{ flex: 1 }}>{progress || (currentRun ? allAssetsStatusText(currentRun, english) : '')}</p>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-        {!!run?.counts.delivered && (desktop
-          ? <button type="button" className="dialog-btn" disabled={savingZip} onClick={() => void saveZip()}>{text(`保存 ZIP（${run.counts.delivered} 个文件和清单）`, `Save ZIP (${run.counts.delivered} files and manifest)`)}</button>
-          : links.zip && <a className="dialog-btn" style={{ textDecoration: 'none' }} href={links.zip} download={`${filenameBase(snap.doc.name)}-assets.zip`}>{text(`下载 ZIP（${run.counts.delivered} 个文件和清单）`, `Download ZIP (${run.counts.delivered} files and manifest)`)}</a>)}
+        {!!currentRun?.counts.delivered && (desktop
+          ? <button type="button" className="dialog-btn" disabled={savingZip} onClick={() => void saveZip()}>{text(`保存 ZIP（${currentRun.counts.delivered} 个文件和清单）`, `Save ZIP (${currentRun.counts.delivered} files and manifest)`)}</button>
+          : links.zip && <a className="dialog-btn" style={{ textDecoration: 'none' }} href={links.zip} download={`${filenameBase(snap.doc.name)}-assets.zip`}>{text(`下载 ZIP（${currentRun.counts.delivered} 个文件和清单）`, `Download ZIP (${currentRun.counts.delivered} files and manifest)`)}</a>)}
         {!!retryIds.size && !busy && <button type="button" className="dialog-btn" onClick={() => void execute(retryIds, currentRun)}>{text('重试失败和已取消项', 'Retry failed and cancelled')}</button>}
         {busy && <button type="button" className="dialog-btn" onClick={() => { request.current?.abort(); setProgress(text('已取消导出', 'Export cancelled')) }}>{text('取消导出', 'Cancel export')}</button>}
         <button type="button" className="dialog-btn primary" disabled={busy || !checked.size || waitingForEncoding} onClick={() => void execute(checked, null)}>{busy ? text('导出中…', 'Exporting…') : text('导出所选预设', 'Export selected presets')}</button>

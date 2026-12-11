@@ -644,7 +644,7 @@ impl Projection<'_> {
                     );
                 }
             } else if crate::sketch::implicit_white_artboard_background(
-                &v, inside_artboard, self.source.uses_legacy_transparent_artboards(),
+                &v, inside_artboard,
             ) {
                 n.fills.insert(0, solid(format!("{id}:background"), "#ffffff".into()));
             }
