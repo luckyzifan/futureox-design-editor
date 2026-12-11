@@ -3150,13 +3150,33 @@ fn nested_sketch_artboards_keep_the_white_backdrop_whatever_saved_the_document()
                 "includeBackgroundColorInExport": false,
                 "backgroundColor": {"red": 0, "green": 1, "blue": 0, "alpha": 1},
                 "layers": []
+            }, {
+                "_class": "artboard", "do_objectID": "tinted", "name": "Disabled tinted background",
+                "frame": {"x": 60, "y": 0, "width": 20, "height": 20},
+                "hasBackgroundColor": false,
+                "includeBackgroundColorInExport": false,
+                "backgroundColor": {"red": 1, "green": 0, "blue": 0, "alpha": 1},
+                "layers": []
+            }, {
+                "_class": "artboard", "do_objectID": "uncoloured", "name": "No archived colour",
+                "frame": {"x": 0, "y": 30, "width": 20, "height": 20},
+                "hasBackgroundColor": false,
+                "includeBackgroundColorInExport": false,
+                "layers": []
+            }, {
+                "_class": "artboard", "do_objectID": "switched", "name": "Switch on without a colour",
+                "frame": {"x": 30, "y": 30, "width": 20, "height": 20},
+                "hasBackgroundColor": true,
+                "includeBackgroundColorInExport": false,
+                "layers": []
             }]
         }]
     }]);
     let base = gap_test_files(page, json!({"_class": "document"}));
     let base = crate::sketch::archive::read(&base).unwrap();
-    // Sketch 2025.1.3 exports the legacy 117 artboard with this backing
-    // although the nested artboard has both background switches off.
+    // Measured on Sketch 2025.1.3, which also exported the legacy 117
+    // artboard: the switch alone decides whether a nested artboard has a
+    // backing, and an off switch means white.
     for (version, format) in [
         (Some("93"), 144),
         (Some("101.9"), 160),
@@ -3180,11 +3200,21 @@ fn nested_sketch_artboards_keep_the_white_backdrop_whatever_saved_the_document()
         let check = |document: &Document| {
             let board = &document.nodes["inner"];
             assert!(board.clip && board.children == ["child"]);
-            assert_eq!(board.fills.len(), 1, "saved by {version:?}");
-            let color = &board.fills[0].color;
+            let on_white = |id: &str| {
+                let fills = &document.nodes[id].fills;
+                assert_eq!(fills.len(), 1, "{id} saved by {version:?}");
+                let color = &fills[0].color;
+                assert!(
+                    color.starts_with("#ffffff") || color.contains("1 1 1"),
+                    "{id}: {color}"
+                );
+            };
+            on_white("inner");
+            on_white("tinted");
+            on_white("uncoloured");
             assert!(
-                color.starts_with("#ffffff") || color.contains("1 1 1"),
-                "{color}"
+                document.nodes["switched"].fills.is_empty(),
+                "saved by {version:?}"
             );
             assert_eq!(document.nodes["explicit"].fills.len(), 1);
         };

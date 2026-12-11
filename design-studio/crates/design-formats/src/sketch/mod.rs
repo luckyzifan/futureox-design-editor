@@ -76,11 +76,12 @@ pub fn uses_legacy_transparent_artboards(meta: &Value) -> bool {
         && parts.all(is_number)
 }
 
-/// Sketch exports a nested artboard on its archived `backgroundColor`, even
-/// with both background switches off, in every document version.
+/// A nested artboard sits on default white while its background switch is
+/// off, whatever colour the archive carries and in every document version.
+/// The archived colour is used only with the switch on.
 pub fn implicit_white_artboard_background(layer: &Value, inside_artboard: bool) -> bool {
     inside_artboard
-        && layer.get("backgroundColor").is_some()
+        && layer.get("hasBackgroundColor").and_then(Value::as_bool) != Some(true)
         && !layer
             .pointer("/userInfo/com.futureox.design-kernel")
             .is_some_and(Value::is_object)

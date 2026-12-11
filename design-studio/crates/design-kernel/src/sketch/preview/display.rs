@@ -668,7 +668,11 @@ impl Projection<'_> {
             self.warnings.extend(notes);
         }
         if class == "artboard" {
-            if yes(&v, "hasBackgroundColor", false) {
+            // The switch alone paints nothing: Sketch leaves an artboard without an
+            // archived colour transparent rather than on the colour's defaults.
+            if yes(&v, "hasBackgroundColor", false)
+                && v.get("backgroundColor").is_some_and(Value::is_object)
+            {
                 let carried = !n.fills.is_empty()
                     && n.fills[0].visible
                     && n.fills[0].kind == "solid"
