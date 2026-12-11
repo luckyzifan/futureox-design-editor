@@ -45,7 +45,7 @@ function callbacks(source, names, result) {
 }
 const appScript = callbacks(app, ['generateExport'], 'generateExport')
 const colorScript = callbacks(color, ['closePanel', 'output'], '{ output, closePanel }')
-const batchScript = callbacks(batch, ['generate'], 'generate')
+const batchScript = callbacks(batch, ['exportRequestKey', 'generate'], 'generate')
 
 test('callback isolation preserves multiple lazy imports and excludes neighboring callbacks', () => {
   const script = callbacks(`async function generate() { if (true) await import('./export'); else await import('./export') }
@@ -76,6 +76,8 @@ function harness() {
   const context = vm.createContext({ exports: owner, editor, loadExportModule, commitExportEdits, sdrToneMap: 'clip',
     beginEditorAction, CanvasAction, ActionSource, ActionOutcome, ActionReason, desktopPet,
     request: { current: null }, kind: 'selection', format: 'png', gamut: 'srgb', figmaTarget: 'document',
+    producedKey: { current: '' }, jpegQuality: 100, svgScale: '1', precision: '',
+    compression: 'none', textMode: 'outlines', embedFonts: false,
     tx: zh => zh,
     padding: '40', region: { x: '0', y: '0', width: '10', height: '10' }, scales: [1],
     structuredClone, AbortController, URL: urlApi, urls: { current: [] }, setAssets() {}, setStatus() {}, release() {},
@@ -231,6 +233,10 @@ for (const origin of ['menu', 'color', 'batch']) {
     try {
       const pending = start(api); await api.importReady()
       assert.equal(api.calls[0].args[0].nodes.n.text, 'committed draft')
+      if (origin === 'batch') {
+        const produced = JSON.parse(api.context.producedKey.current)
+        assert.equal(produced.version, api.editor.state.version)
+      }
       assert.equal(hasPendingEdits(api.editor), false)
       api.editor.state.doc.nodes.n.text = 'later caller mutation'
       assert.equal(api.calls[0].args[0].nodes.n.text, 'committed draft')
