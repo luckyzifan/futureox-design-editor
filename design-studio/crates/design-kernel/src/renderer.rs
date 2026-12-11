@@ -5981,7 +5981,12 @@ fn shade_shared_row(
             let mut painted = if let Some(solid) = flags.solid {
                 solid
             } else {
-                shared.at(Point::new(x as f64 + sx, y as f64 + sy))
+                let point = Point::new(x as f64 + sx, y as f64 + sy);
+                if flags.compatible && flags.sample.is_some() && alpha == 1. {
+                    shared.at_rgba8(point)
+                } else {
+                    shared.at(point)
+                }
             }
             .opacity(alpha);
             if flags.compatible && flags.sample.is_some() {
