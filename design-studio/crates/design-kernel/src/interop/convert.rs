@@ -1,6 +1,6 @@
+use super::metadata::*;
 use crate::color::{ColorSettings, ColorSpace};
 use crate::math::Transform;
-use super::metadata::*;
 use crate::scene::{Document, Effect, ExportSetting, Node, Page, Paint, Stroke};
 use crate::sketch::geometry::{boolean_operation as boolean_from_code, layer_transform};
 use serde::Serialize;
@@ -18,23 +18,23 @@ use libraries::attach_sketch_libraries;
 use libraries::{attach_sketch_libraries_with, read_library_definitions_limited};
 #[path = "boolean_worksets.rs"]
 mod boolean_worksets;
-#[path = "shared_corners.rs"]
-mod shared_corners;
-#[path = "text_features.rs"]
-mod text_features;
 #[path = "extended_fills.rs"]
 mod extended_fills;
 #[path = "foreign_sets.rs"]
 mod foreign_sets;
-#[path = "swatches.rs"]
-mod swatches;
 #[path = "sections.rs"]
 mod sections;
+#[path = "shared_corners.rs"]
+mod shared_corners;
 #[path = "start_points.rs"]
 mod start_points;
-#[cfg(not(target_arch="wasm32"))]
+#[path = "swatches.rs"]
+mod swatches;
+#[path = "text_features.rs"]
+mod text_features;
+#[cfg(not(target_arch = "wasm32"))]
 pub use sections::sketch_variant_source_changes;
-#[cfg(not(target_arch="wasm32"))]
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "source_size.rs"]
 mod source_size;
 
@@ -135,7 +135,9 @@ pub fn import_any(bytes: &[u8]) -> Result<Document> {
     }
     #[cfg(not(feature = "pdf-interop"))]
     if bytes.starts_with(b"%PDF-") {
-        return Err(Error::Pdf("PDF import is disabled in this kernel build".into()));
+        return Err(Error::Pdf(
+            "PDF import is disabled in this kernel build".into(),
+        ));
     }
     Err(Error::NotAZip(
         "neither .sketch nor .fig markers found".into(),
@@ -172,13 +174,14 @@ fn sketch_pin_anchor(code: u64) -> Option<crate::layout::Anchor> {
 
 const SKETCH_TRIM_EXPORT: &str = "sketchTrimTransparentPixels";
 const SKETCH_FADE: &str = "sketchSourceFade";
-pub(crate) const FADE_WARNING: &str =
-    "Sketch Fade is preserved in .sketch files but unavailable in this canvas, inspector and image exports.";
+pub(crate) const FADE_WARNING: &str = "Sketch Fade is preserved in .sketch files but unavailable in this canvas, inspector and image exports.";
 
 fn sketch_fade(style: &Value) -> Option<Value> {
     let context = style.get("contextSettings")?;
     let gradient = context.get("gradient").filter(|v| v.is_object())?;
-    Some(json!({"isProgressive": context.get("isProgressive").is_some_and(sketch_flag), "gradient": gradient}))
+    Some(
+        json!({"isProgressive": context.get("isProgressive").is_some_and(sketch_flag), "gradient": gradient}),
+    )
 }
 
 fn restore_fade(context: &mut Value, fade: &Value) {
@@ -230,7 +233,10 @@ pub(crate) fn sketch_frame_background_already_in_style(layer: &Value) -> bool {
     if layer.pointer(&pointer).and_then(Value::as_bool) != Some(true) {
         return false;
     }
-    let Some(background) = layer.get("backgroundColor").filter(|color| color.is_object()) else {
+    let Some(background) = layer
+        .get("backgroundColor")
+        .filter(|color| color.is_object())
+    else {
         return false;
     };
     let Some(fill) = layer.pointer("/style/fills/0") else {
@@ -245,14 +251,25 @@ pub(crate) fn sketch_frame_background_already_in_style(layer: &Value) -> bool {
 /// belong to the border, unlike Figma's one set of weights for the layer.
 const SKETCH_SIDE_INSETS: [&str; 4] = ["topInset", "rightInset", "bottomInset", "leftInset"];
 
-pub(crate) fn sketch_border_weights(border: &Value) -> std::result::Result<Option<Box<[f64; 4]>>, &'static str> {
-    let Some(sides) = border.get("sides").filter(|v| !v.is_null()) else { return Ok(None); };
+pub(crate) fn sketch_border_weights(
+    border: &Value,
+) -> std::result::Result<Option<Box<[f64; 4]>>, &'static str> {
+    let Some(sides) = border.get("sides").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
     let error = "invalid-sketch-border-sides";
-    if !sides.is_object() || sides.get("_class").is_some_and(|v| v != "MSImmutableStyleBorderSides") {
+    if !sides.is_object()
+        || sides
+            .get("_class")
+            .is_some_and(|v| v != "MSImmutableStyleBorderSides")
+    {
         return Err(error);
     }
-    let width = border.get("thickness").and_then(Value::as_f64)
-        .filter(|w| (0. ..=10000.).contains(w)).ok_or(error)?;
+    let width = border
+        .get("thickness")
+        .and_then(Value::as_f64)
+        .filter(|w| (0. ..=10000.).contains(w))
+        .ok_or(error)?;
     let mut weights = [0.; 4];
     for (out, field) in weights.iter_mut().zip(SKETCH_SIDE_INSETS) {
         let inset = match sides.get(field) {
@@ -260,7 +277,9 @@ pub(crate) fn sketch_border_weights(border: &Value) -> std::result::Result<Optio
             None => 0.,
         };
         *out = (width - inset).max(0.);
-        if *out > 10000. { return Err(error); }
+        if *out > 10000. {
+            return Err(error);
+        }
     }
     Ok(Some(Box::new(weights)))
 }
@@ -311,27 +330,42 @@ fn sketch_corner_code(node: &Node, point: bool) -> u8 {
     }
 }
 
-pub(crate) fn sketch_rectangle_style(node: &mut Node, layer: &Value, style: &Value, notes: &mut Vec<String>) {
+pub(crate) fn sketch_rectangle_style(
+    node: &mut Node,
+    layer: &Value,
+    style: &Value,
+    notes: &mut Vec<String>,
+) {
     if style.pointer("/corners/style").and_then(Value::as_i64) == Some(0)
         && node.radii.iter().any(|r| *r > 0.)
     {
-        node.bindings.insert(crate::sketch_round::RECEIPT.into(), "true".into());
+        node.bindings
+            .insert(crate::sketch_round::RECEIPT.into(), "true".into());
     }
     node.smoothing = sketch_smooth_corner_value(layer, style);
     node.auto_corners = sketch_bool(style.pointer("/corners/prefersConcentric")) == Some(true);
     if let Some(points) = layer["points"].as_array().filter(|p| p.len() == 4) {
-        if points.iter().any(|p| p["cornerStyle"].as_i64().is_some_and(|v| !(0..=4).contains(&v))) {
+        if points.iter().any(|p| {
+            p["cornerStyle"]
+                .as_i64()
+                .is_some_and(|v| !(0..=4).contains(&v))
+        }) {
             notes.push("unknown-rectangle-point-corner-style".into());
         }
         // Native point styles address the corner reached by the outgoing
         // segment. Radii, in contrast, address the current point.
-        let styles = std::array::from_fn(|i| cut_corner_style(
-            points[(i + 3) % 4]["cornerStyle"].as_i64().unwrap_or(0), true));
+        let styles = std::array::from_fn(|i| {
+            cut_corner_style(
+                points[(i + 3) % 4]["cornerStyle"].as_i64().unwrap_or(0),
+                true,
+            )
+        });
         if styles != [styles[0]; 4] {
             node.corner_styles = Some(Box::new(styles));
             // Individual borders follow the common style (not the mixed
             // point silhouette) in a modern Sketch archive.
-            node.corner_style = cut_corner_style(style["corners"]["style"].as_i64().unwrap_or(0), false);
+            node.corner_style =
+                cut_corner_style(style["corners"]["style"].as_i64().unwrap_or(0), false);
         } else {
             node.corner_style = styles[0];
         }
@@ -350,12 +384,20 @@ pub(crate) fn sketch_radius(radius: f64) -> f64 {
 }
 
 fn export_sketch_radius(radius: f64) -> f64 {
-    if radius == MAX_SKETCH_RADIUS { f64::from(f32::MAX) } else { radius }
+    if radius == MAX_SKETCH_RADIUS {
+        f64::from(f32::MAX)
+    } else {
+        radius
+    }
 }
 
 fn sketch_corner_list(radii: [f64; 4]) -> Vec<f64> {
     let values = radii.map(export_sketch_radius);
-    if values == [values[0]; 4] { vec![values[0]] } else { values.to_vec() }
+    if values == [values[0]; 4] {
+        vec![values[0]]
+    } else {
+        values.to_vec()
+    }
 }
 
 /// Frame and Graphic have no curve points. Sketch repeats the compact radius
@@ -368,7 +410,10 @@ fn sketch_container_radii(corners: &Value) -> Option<[f64; 4]> {
     }
     let mut radii = [0.; 4];
     for (i, radius) in radii.iter_mut().enumerate() {
-        *radius = source[i % source.len()].as_f64().map(sketch_radius).filter(|r| (0. ..=MAX_SKETCH_RADIUS).contains(r))?;
+        *radius = source[i % source.len()]
+            .as_f64()
+            .map(sketch_radius)
+            .filter(|r| (0. ..=MAX_SKETCH_RADIUS).contains(r))?;
     }
     Some(radii)
 }
@@ -377,10 +422,18 @@ fn sketch_container_radii(corners: &Value) -> Option<[f64; 4]> {
 /// files are untrusted too, so export uses the same projection.
 fn sketch_corner_receipt(corners: &Value) -> Value {
     let mut receipt = json!({"_class":"MSImmutableStyleCorners", "radii":corners["radii"]});
-    if let Some(style) = corners.get("style").and_then(Value::as_u64).filter(|v| *v <= 4) {
+    if let Some(style) = corners
+        .get("style")
+        .and_then(Value::as_u64)
+        .filter(|v| *v <= 4)
+    {
         receipt["style"] = json!(style);
     }
-    if let Some(smooth) = corners.get("smoothing").and_then(Value::as_f64).filter(|v| (0. ..=1.).contains(v)) {
+    if let Some(smooth) = corners
+        .get("smoothing")
+        .and_then(Value::as_f64)
+        .filter(|v| (0. ..=1.).contains(v))
+    {
         receipt["smoothing"] = json!(smooth);
     }
     if let Some(auto) = sketch_bool(corners.get("prefersConcentric")) {
@@ -389,11 +442,18 @@ fn sketch_corner_receipt(corners: &Value) -> Value {
     receipt
 }
 
-pub(crate) fn sketch_container_corners(node: &mut Node, style: &Value, notes: &mut Vec<String>) -> Option<Value> {
+pub(crate) fn sketch_container_corners(
+    node: &mut Node,
+    style: &Value,
+    notes: &mut Vec<String>,
+) -> Option<Value> {
     let corners = style.get("corners")?;
     node.auto_corners = sketch_bool(corners.get("prefersConcentric")) == Some(true);
     let Some(radii) = sketch_container_radii(corners) else {
-        if corners.get("radii").is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty())) {
+        if corners
+            .get("radii")
+            .is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty()))
+        {
             notes.push("invalid-container-corner-radii".into());
         }
         return None;
@@ -401,7 +461,10 @@ pub(crate) fn sketch_container_corners(node: &mut Node, style: &Value, notes: &m
     node.radii = radii;
     node.corner_style = cut_corner_style(corners["style"].as_i64().unwrap_or(0), false);
     node.smoothing = sketch_smooth_corner_value(&Value::Null, style);
-    if corners.get("style").and_then(Value::as_i64).is_some_and(|v| !matches!(v, 0..=4))
+    if corners
+        .get("style")
+        .and_then(Value::as_i64)
+        .is_some_and(|v| !matches!(v, 0..=4))
     {
         notes.push("unknown-container-corner-shape".into());
     }
@@ -641,32 +704,56 @@ fn adaptable_slot_in_layer<'a>(
 fn adaptable_model(node: &Node, slot: &str) -> Option<Value> {
     let mut parts = slot.split('.');
     let kind = parts.next()?;
-    if kind == "background" { return Some(json!(node.fills.first()?)); }
+    if kind == "background" {
+        return Some(json!(node.fills.first()?));
+    }
     let i: usize = parts.next()?.parse().ok()?;
     Some(match kind {
         "fill" => json!(node.fills.get(i)?),
         "border" => json!(node.strokes.get(i)?),
-        "shadow" => json!(node.effects.iter().filter(|e| e.kind == "shadow").nth_back(i)?),
-        "innerShadow" => json!(node.effects.iter().filter(|e| e.kind == "inner-shadow").nth(i)?),
+        "shadow" => json!(
+            node.effects
+                .iter()
+                .filter(|e| e.kind == "shadow")
+                .nth_back(i)?
+        ),
+        "innerShadow" => json!(
+            node.effects
+                .iter()
+                .filter(|e| e.kind == "inner-shadow")
+                .nth(i)?
+        ),
         // Font resolution happens after initial import. Color restoration depends
         // on the authored range and color, not the resolved local font identity.
-        "run" => { let r = node.text_runs.get(i)?; json!([r.start,r.end,r.color]) },
+        "run" => {
+            let r = node.text_runs.get(i)?;
+            json!([r.start, r.end, r.color])
+        }
         _ => return None,
     })
 }
 
 fn adaptable_capture(node: &mut Node) {
-    let entries: Vec<_> = node.bindings.keys().filter_map(|key| {
-        let slot = key.strip_prefix("sketchAdaptableColor.")?;
-        Some((format!("sketchColorModel.{slot}"), adaptable_model(node, slot)?.to_string()))
-    }).collect();
+    let entries: Vec<_> = node
+        .bindings
+        .keys()
+        .filter_map(|key| {
+            let slot = key.strip_prefix("sketchAdaptableColor.")?;
+            Some((
+                format!("sketchColorModel.{slot}"),
+                adaptable_model(node, slot)?.to_string(),
+            ))
+        })
+        .collect();
     node.bindings.extend(entries);
 }
 
 fn adaptable_unchanged(node: &Node, slot: &str) -> bool {
-    node.bindings.get(&format!("sketchColorModel.{slot}"))
+    node.bindings
+        .get(&format!("sketchColorModel.{slot}"))
         .and_then(|v| serde_json::from_str::<Value>(v).ok())
-        .zip(adaptable_model(node, slot)).is_some_and(|(a,b)| a == b)
+        .zip(adaptable_model(node, slot))
+        .is_some_and(|(a, b)| a == b)
 }
 
 /// Export side of P0-4: splice preserved color payloads back into the layer
@@ -691,7 +778,8 @@ fn adaptable_apply_layer(layer: &mut Map<String, Value>, node: &Node) {
                     if adaptable_unchanged(node, slot)
                         && let Ok(value) = serde_json::from_str::<Value>(raw)
                     {
-                        let fill = slot.strip_prefix("fill.")
+                        let fill = slot
+                            .strip_prefix("fill.")
                             .and_then(|i| i.parse::<usize>().ok())
                             .and_then(|i| node.fills.get(i))
                             .filter(|paint| paint.kind == "solid");
@@ -701,7 +789,8 @@ fn adaptable_apply_layer(layer: &mut Map<String, Value>, node: &Node) {
                             // both appearances before restoring the payload.
                             let mut value = value;
                             if let Some(paint) = fill.filter(|p| p.opacity != 1.)
-                                && let Ok((_, _, intrinsic)) = crate::color::parse(&paint.color, ColorSpace::Srgb)
+                                && let Ok((_, _, intrinsic)) =
+                                    crate::color::parse(&paint.color, ColorSpace::Srgb)
                                 && (intrinsic - color_alpha(&value)).abs() <= 1e-7
                             {
                                 scale_adaptable_alpha(&mut value, paint.opacity);
@@ -805,9 +894,12 @@ fn sketch_bitmap_uses_full_image(layer: &Value) -> bool {
     match layer.get("clippingMask") {
         None | Some(Value::Null) => true,
         Some(Value::String(mask)) if mask.len() <= 80 => {
-            let values = mask.split(|c: char| c == '{' || c == '}' || c == ',')
-                .map(str::trim).filter(|v| !v.is_empty())
-                .map(str::parse::<f64>).collect::<std::result::Result<Vec<_>, _>>();
+            let values = mask
+                .split(|c: char| c == '{' || c == '}' || c == ',')
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::parse::<f64>)
+                .collect::<std::result::Result<Vec<_>, _>>();
             values.is_ok_and(|values| values == [0., 0., 1., 1.])
         }
         _ => false,
@@ -815,8 +907,11 @@ fn sketch_bitmap_uses_full_image(layer: &Value) -> bool {
 }
 
 pub(crate) fn sketch_blurs(style: &Value) -> Vec<&Value> {
-    if let Some(blurs) = style.get("blurs").and_then(Value::as_array) { blurs.iter().collect() }
-    else { style.get("blur").into_iter().collect() }
+    if let Some(blurs) = style.get("blurs").and_then(Value::as_array) {
+        blurs.iter().collect()
+    } else {
+        style.get("blur").into_iter().collect()
+    }
 }
 pub(crate) fn sketch_blur_enabled(blur: &Value) -> bool {
     // Real Sketch archives can encode this NSNumber flag as JSON 0/1.
@@ -850,7 +945,8 @@ pub(crate) fn sketch_fixed_line_baseline(spacing: Option<i64>) -> &'static str {
 }
 
 pub(crate) fn sketch_vertical_alignment(layer: &Value, attributes: &Value) -> Option<i64> {
-    layer.pointer("/style/textStyle/verticalAlignment")
+    layer
+        .pointer("/style/textStyle/verticalAlignment")
         .and_then(Value::as_i64)
         .or_else(|| attributes["textStyleVerticalAlignmentKey"].as_i64())
 }
@@ -859,11 +955,11 @@ fn sketch_overlay_placement(settings: &Value) -> bool {
     settings["_class"] == "MSImmutableFlowOverlaySettings"
         && matches!(settings["overlayType"].as_i64(), Some(0 | 1))
         && ["sourceAnchor", "overlayAnchor"].iter().all(|field| {
-            sketch_point(&settings[*field]).is_some_and(|point|
-                point.iter().all(|n| (0. ..=1.).contains(n)))
+            sketch_point(&settings[*field])
+                .is_some_and(|point| point.iter().all(|n| (0. ..=1.).contains(n)))
         })
-        && sketch_point(&settings["offset"]).is_some_and(|point|
-            point.iter().all(|n| n.abs() <= 1_000_000.))
+        && sketch_point(&settings["offset"])
+            .is_some_and(|point| point.iter().all(|n| n.abs() <= 1_000_000.))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -879,8 +975,13 @@ fn sketch_progressive_enabled(blur: &Value) -> bool {
             && matches!(blur.get("type").and_then(Value::as_i64), Some(0 | 3))
 }
 
-pub(crate) fn sketch_progressive_blur(blur: &Value, size: Option<[f64; 2]>) -> std::result::Result<SketchProgressiveBlur, &'static str> {
-    use crate::scene::{BlurRampShape, BlurStop, GradientBlurParameters, SketchBlurRamp, MAX_BLUR_STOPS};
+pub(crate) fn sketch_progressive_blur(
+    blur: &Value,
+    size: Option<[f64; 2]>,
+) -> std::result::Result<SketchProgressiveBlur, &'static str> {
+    use crate::scene::{
+        BlurRampShape, BlurStop, GradientBlurParameters, MAX_BLUR_STOPS, SketchBlurRamp,
+    };
     if !sketch_progressive_enabled(blur) {
         return Ok(SketchProgressiveBlur::NotProgressive);
     }
@@ -888,26 +989,42 @@ pub(crate) fn sketch_progressive_blur(blur: &Value, size: Option<[f64; 2]>) -> s
     if !matches!(kind, 0 | 3) {
         return Err("progressive-blur-unsupported-effect");
     }
-    let gradient = blur.get("gradient").ok_or("progressive-blur-gradient-missing")?;
+    let gradient = blur
+        .get("gradient")
+        .ok_or("progressive-blur-gradient-missing")?;
     let shape = match gradient.get("gradientType").and_then(Value::as_u64) {
         Some(0) => BlurRampShape::Linear,
         Some(1) => BlurRampShape::Radial,
         _ => return Err("progressive-blur-unsupported-gradient"),
     };
-    let from = gradient.get("from").and_then(sketch_point).ok_or("progressive-blur-endpoints-missing")?;
-    let to = gradient.get("to").and_then(sketch_point).ok_or("progressive-blur-endpoints-missing")?;
-    let stops = gradient.get("stops").and_then(Value::as_array).ok_or("progressive-blur-stops-missing")?;
+    let from = gradient
+        .get("from")
+        .and_then(sketch_point)
+        .ok_or("progressive-blur-endpoints-missing")?;
+    let to = gradient
+        .get("to")
+        .and_then(sketch_point)
+        .ok_or("progressive-blur-endpoints-missing")?;
+    let stops = gradient
+        .get("stops")
+        .and_then(Value::as_array)
+        .ok_or("progressive-blur-stops-missing")?;
     if !(2..=MAX_BLUR_STOPS).contains(&stops.len()) {
         return Err("progressive-blur-stop-count-outside-model");
     }
     let mut indexed = Vec::with_capacity(stops.len());
     for stop in stops {
-        let offset = stop.get("position").and_then(Value::as_f64)
-            .filter(|offset| (0. ..=1.).contains(offset)).ok_or("progressive-blur-stop-offset-outside-unit-interval")?;
+        let offset = stop
+            .get("position")
+            .and_then(Value::as_f64)
+            .filter(|offset| (0. ..=1.).contains(offset))
+            .ok_or("progressive-blur-stop-offset-outside-unit-interval")?;
         let direct = stop.get("alpha").and_then(Value::as_f64);
         let color = stop.pointer("/color/alpha").and_then(Value::as_f64);
         let strength = match (direct, color) {
-            (Some(left), Some(right)) if left != right => return Err("progressive-blur-stop-alpha-conflict"),
+            (Some(left), Some(right)) if left != right => {
+                return Err("progressive-blur-stop-alpha-conflict");
+            }
             (Some(alpha), _) | (_, Some(alpha)) if (0. ..=1.).contains(&alpha) => alpha,
             _ => return Err("progressive-blur-stop-alpha-outside-unit-interval"),
         };
@@ -916,7 +1033,9 @@ pub(crate) fn sketch_progressive_blur(blur: &Value, size: Option<[f64; 2]>) -> s
     indexed.sort_by(|left, right| left.offset.total_cmp(&right.offset));
     let radius = match blur.get("radius") {
         None => 0.,
-        Some(value) => value.as_f64().filter(|r| (0. ..=1000.).contains(r))
+        Some(value) => value
+            .as_f64()
+            .filter(|r| (0. ..=1000.).contains(r))
             .ok_or("progressive-blur-radius-outside-model")?,
     };
     let size = size.ok_or("progressive-blur-needs-layer-bounds")?;
@@ -925,34 +1044,57 @@ pub(crate) fn sketch_progressive_blur(blur: &Value, size: Option<[f64; 2]>) -> s
     if !start.iter().chain(&end).all(|value| value.abs() <= 1e7) {
         return Err("progressive-blur-endpoints-outside-model");
     }
-    let ellipse = gradient.get("elipseLength").and_then(Value::as_f64).unwrap_or(0.);
+    let ellipse = gradient
+        .get("elipseLength")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.);
     if !(0. ..=1e6).contains(&ellipse) {
         return Err("progressive-blur-ellipse-outside-model");
     }
     // Sketch evaluates the radius field even with only two stops. A constant
     // ramp still uses the progressive kernel's narrower support.
-    Ok(SketchProgressiveBlur::Ramp(radius, GradientBlurParameters {
-        start, end, start_count: 1., end_count: 1., smooth: true,
-        sketch: Some(SketchBlurRamp { shape, ellipse, stops: indexed }),
-    }))
+    Ok(SketchProgressiveBlur::Ramp(
+        radius,
+        GradientBlurParameters {
+            start,
+            end,
+            start_count: 1.,
+            end_count: 1.,
+            smooth: true,
+            sketch: Some(SketchBlurRamp {
+                shape,
+                ellipse,
+                stops: indexed,
+            }),
+        },
+    ))
 }
 
 fn sketch_progressive_note(blur: &Value, size: Option<[f64; 2]>) -> Option<&'static str> {
     sketch_progressive_blur(blur, size).err()
 }
 
-fn sketch_zoom_parameters(blur:&Value)->Option<crate::zoom_blur::ZoomBlur> {
-    let amount=match blur.get("radius") {None=>0.,Some(value)=>value.as_f64()?};
-    let center=match blur.get("center") {
-        None=>[0.5,0.5],
-        Some(Value::String(value))=>{let inside=value.trim().strip_prefix('{')?.strip_suffix('}')?;
-            let (x,y)=inside.split_once(',')?;[x.trim().parse().ok()?,y.trim().parse().ok()?]},
-        Some(value)=>[value.get("x")?.as_f64()?,value.get("y")?.as_f64()?],
+fn sketch_zoom_parameters(blur: &Value) -> Option<crate::zoom_blur::ZoomBlur> {
+    let amount = match blur.get("radius") {
+        None => 0.,
+        Some(value) => value.as_f64()?,
     };
-    let params=crate::zoom_blur::ZoomBlur{amount,center};params.validate().then_some(params)
+    let center = match blur.get("center") {
+        None => [0.5, 0.5],
+        Some(Value::String(value)) => {
+            let inside = value.trim().strip_prefix('{')?.strip_suffix('}')?;
+            let (x, y) = inside.split_once(',')?;
+            [x.trim().parse().ok()?, y.trim().parse().ok()?]
+        }
+        Some(value) => [value.get("x")?.as_f64()?, value.get("y")?.as_f64()?],
+    };
+    let params = crate::zoom_blur::ZoomBlur { amount, center };
+    params.validate().then_some(params)
 }
 fn modern_blur(mut blur: Value) -> Value {
-    if let Some(object) = blur.as_object_mut() { object.entry("layeringType").or_insert(json!(0)); }
+    if let Some(object) = blur.as_object_mut() {
+        object.entry("layeringType").or_insert(json!(0));
+    }
     blur
 }
 
@@ -964,15 +1106,28 @@ const SKETCH_GLASS_DEPTH_SCALE: f64 = 16.;
 pub(crate) fn sketch_glass(blur: &Value, space: ColorSpace) -> Option<Effect> {
     let custom = blur.get("isCustomGlass").and_then(Value::as_bool) != Some(false);
     let number = |key: &str, default: f64, max: f64| {
-        let v = match blur.get(key) { Some(v) => v.as_f64()?, None => default };
+        let v = match blur.get(key) {
+            Some(v) => v.as_f64()?,
+            None => default,
+        };
         (v.is_finite() && (0. ..=max).contains(&v)).then_some(v)
     };
-    let light = match blur.get("skipLightingEffects") { Some(v) => !v.as_bool()?, None => true };
+    let light = match blur.get("skipLightingEffects") {
+        Some(v) => !v.as_bool()?,
+        None => true,
+    };
     let controls = if custom {
-        crate::color_controls::ColorControls { space: Some(space),
-            brightness: number("brightness",1.,2.)?-1., saturation: number("saturation",1.,2.)?, ..Default::default() }
+        crate::color_controls::ColorControls {
+            space: Some(space),
+            brightness: number("brightness", 1., 2.)? - 1.,
+            saturation: number("saturation", 1., 2.)?,
+            ..Default::default()
+        }
     } else {
-        crate::color_controls::ColorControls { space: Some(space), ..Default::default() }
+        crate::color_controls::ColorControls {
+            space: Some(space),
+            ..Default::default()
+        }
     };
     let (depth, refraction, dispersion, light_intensity) = if custom {
         (
@@ -983,40 +1138,81 @@ pub(crate) fn sketch_glass(blur: &Value, space: ColorSpace) -> Option<Effect> {
         )
     } else {
         // Sketch 2025 default Liquid Glass (non-custom) uses balanced optical defaults.
-        (0.5 * SKETCH_GLASS_DEPTH_SCALE, 0.5, 0.0, if light { 0.5 } else { 0. })
+        (
+            0.5 * SKETCH_GLASS_DEPTH_SCALE,
+            0.5,
+            0.0,
+            if light { 0.5 } else { 0. },
+        )
     };
-    Some(Effect { id: String::new(), kind: "glass".into(), visible: sketch_blur_enabled(blur),
-        radius: number("radius",0.,1000.)?, x:0., y:0., spread:0., color:"#000000".into(), opacity:1., blend:"normal".into(), amount:0.,
-        glass: Some(crate::scene::GlassParameters { depth, refraction, dispersion,
-            bevel_size:None,splay:None,light_angle:45.,light_intensity }),
+    Some(Effect {
+        id: String::new(),
+        kind: "glass".into(),
+        visible: sketch_blur_enabled(blur),
+        radius: number("radius", 0., 1000.)?,
+        x: 0.,
+        y: 0.,
+        spread: 0.,
+        color: "#000000".into(),
+        opacity: 1.,
+        blend: "normal".into(),
+        amount: 0.,
+        glass: Some(crate::scene::GlassParameters {
+            depth,
+            refraction,
+            dispersion,
+            bevel_size: None,
+            splay: None,
+            light_angle: 45.,
+            light_intensity,
+        }),
         color_controls: (!controls.is_identity()).then_some(controls),
-        texture:None,noise:None,gradient_blur:None,inactive_gradient_blur:None,zoom_blur:None,motion_angle:0.,motion_zoom_origin:None,show_shadow_behind_node:None,shadow_knockout:false,sketch_backdrop:true })
+        texture: None,
+        noise: None,
+        gradient_blur: None,
+        inactive_gradient_blur: None,
+        zoom_blur: None,
+        motion_angle: 0.,
+        motion_zoom_origin: None,
+        show_shadow_behind_node: None,
+        shadow_knockout: false,
+        sketch_backdrop: true,
+    })
 }
 
 fn sketch_blur_value(e: &Effect) -> Value {
-    let [x, y] = e.zoom_blur.map(|zoom| zoom.center).or(e.motion_zoom_origin).unwrap_or([0.5, 0.5]);
-    let mut value=json!({"_class":"blur","isEnabled":e.visible,
+    let [x, y] = e
+        .zoom_blur
+        .map(|zoom| zoom.center)
+        .or(e.motion_zoom_origin)
+        .unwrap_or([0.5, 0.5]);
+    let mut value = json!({"_class":"blur","isEnabled":e.visible,
         "center": format!("{{{x}, {y}}}"),
         "motionAngle":if e.motion_angle == 0. { 0. } else { -e.motion_angle },
         "radius":e.zoom_blur.map_or(e.radius.max(0.),|z|z.amount),
         "saturation":e.color_controls.map_or(1.,|c|c.saturation),
         "type":match e.kind.as_str() {"background-blur"=>3,"motion-blur"=>1,"zoom-blur"=>2,_=>0}});
-    if let Some(g)=&e.glass {
-        value["type"]=json!(4);
-        value["isCustomGlass"]=json!(true);
-        value["brightness"]=json!((1.+e.color_controls.map_or(0.,|c|c.brightness)).clamp(0.,2.));
-        value["saturation"]=json!(e.color_controls.map_or(1.,|c|c.saturation).clamp(0.,2.));
-        value["depth"]=json!((g.depth/SKETCH_GLASS_DEPTH_SCALE).clamp(0.,1.));
-        value["distortion"]=json!(g.refraction.clamp(0.,1.));
-        value["chromaticAberrationMultiplier"]=json!(g.dispersion.clamp(0.,1.));
-        value["skipLightingEffects"]=json!(g.light_intensity==0.);
-        value["isProgressive"]=json!(false);
+    if let Some(g) = &e.glass {
+        value["type"] = json!(4);
+        value["isCustomGlass"] = json!(true);
+        value["brightness"] =
+            json!((1. + e.color_controls.map_or(0., |c| c.brightness)).clamp(0., 2.));
+        value["saturation"] = json!(e.color_controls.map_or(1., |c| c.saturation).clamp(0., 2.));
+        value["depth"] = json!((g.depth / SKETCH_GLASS_DEPTH_SCALE).clamp(0., 1.));
+        value["distortion"] = json!(g.refraction.clamp(0., 1.));
+        value["chromaticAberrationMultiplier"] = json!(g.dispersion.clamp(0., 1.));
+        value["skipLightingEffects"] = json!(g.light_intensity == 0.);
+        value["isProgressive"] = json!(false);
     }
     value
 }
 
 fn modern_blurs(first: &Value, additional: Vec<Value>) -> Value {
-    Value::Array(std::iter::once(modern_blur(first.clone())).chain(additional).collect())
+    Value::Array(
+        std::iter::once(modern_blur(first.clone()))
+            .chain(additional)
+            .collect(),
+    )
 }
 
 // Patch only the modeled native controls that actually changed. In
@@ -1025,52 +1221,86 @@ fn modern_blurs(first: &Value, additional: Vec<Value>) -> Value {
 fn edited_glass_blurs(source: &Value, current: &[Effect]) -> Option<Vec<Value>> {
     let old: Vec<Effect> = serde_json::from_value(source.get("effects")?.clone()).ok()?;
     let current = blur_projection(current);
-    if old.len()!=current.len() { return None; }
+    if old.len() != current.len() {
+        return None;
+    }
     let mut parts = source.get("blurs")?.as_array()?.clone();
-    let mut matched = parts.iter_mut().filter(|b| sketch_blur_enabled(b) || b.get("type").and_then(Value::as_i64) == Some(4));
-    for (before,after) in old.iter().zip(&current) {
+    let mut matched = parts
+        .iter_mut()
+        .filter(|b| sketch_blur_enabled(b) || b.get("type").and_then(Value::as_i64) == Some(4));
+    for (before, after) in old.iter().zip(&current) {
         let raw = matched.next()?;
-        if before==after { continue; }
-        if before.glass.is_none() || after.glass.is_none() || raw["type"]!=4 {return None;}
+        if before == after {
+            continue;
+        }
+        if before.glass.is_none() || after.glass.is_none() || raw["type"] != 4 {
+            return None;
+        }
         let baseline = sketch_blur_value(before);
         let update = sketch_blur_value(after);
-        for (key,value) in update.as_object()? {
-            if baseline.get(key)!=Some(value) { raw[key]=value.clone(); }
+        for (key, value) in update.as_object()? {
+            if baseline.get(key) != Some(value) {
+                raw[key] = value.clone();
+            }
         }
     }
-    if matched.next().is_some() { return None; }
+    if matched.next().is_some() {
+        return None;
+    }
     Some(parts)
 }
 // Old FD files may contain admitted paints in the former noise-retention
 // list. Do not resurrect or duplicate those paints on compatibility export.
-fn inactive_retained_noise(node:&Node,part:&Value,borders:bool)->bool {
-    if part.get("image").is_some(){return false}
+fn inactive_retained_noise(node: &Node, part: &Value, borders: bool) -> bool {
+    if part.get("image").is_some() {
+        return false;
+    }
     match part.get("fillType").and_then(Value::as_u64).unwrap_or(0) {
-        0=>part.get("color").is_some(),
-        1..=3=>node.bindings.get(if borders{"sketchSourceStrokeGradients"}else{"sketchSourceGradients"})
-            .and_then(|s|serde_json::from_str::<Value>(s).ok()).and_then(|v|v.as_object().cloned())
-            .is_some_and(|m|part.get("gradient").is_some_and(|g|m.values().any(|v|v.get("gradient")==Some(g)))),
-        _=>false,
+        0 => part.get("color").is_some(),
+        1..=3 => node
+            .bindings
+            .get(if borders {
+                "sketchSourceStrokeGradients"
+            } else {
+                "sketchSourceGradients"
+            })
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .and_then(|v| v.as_object().cloned())
+            .is_some_and(|m| {
+                part.get("gradient")
+                    .is_some_and(|g| m.values().any(|v| v.get("gradient") == Some(g)))
+            }),
+        _ => false,
     }
 }
-fn copy_inactive_noise(source:&Value,target:Option<&mut Value>){
-    if let Some(target)=target.and_then(Value::as_object_mut){
-        for key in ["noiseIndex","noiseIntensity","noiseFillType"]{if let Some(value)=source.get(key){target.insert(key.into(),value.clone());}}
+fn copy_inactive_noise(source: &Value, target: Option<&mut Value>) {
+    if let Some(target) = target.and_then(Value::as_object_mut) {
+        for key in ["noiseIndex", "noiseIntensity", "noiseFillType"] {
+            if let Some(value) = source.get(key) {
+                target.insert(key.into(), value.clone());
+            }
+        }
     }
 }
-fn native_effect_projection(style:&Value) -> Value {
+fn native_effect_projection(style: &Value) -> Value {
     json!({"blurs":sketch_blurs(style).into_iter().cloned().map(modern_blur).collect::<Vec<_>>(),"shadows":style.get("shadows"),"innerShadows":style.get("innerShadows"),"colorControls":style.get("colorControls")})
 }
 
 fn restored_effect_model(owner: &Value, style: &Value) -> Option<Vec<Effect>> {
     let receipt = owner.pointer("/userInfo/com.futureox.design-kernel/legacyEffectModel")?;
-    if receipt.get("native") != Some(&native_effect_projection(style)) { return None; }
+    if receipt.get("native") != Some(&native_effect_projection(style)) {
+        return None;
+    }
     let effects: Vec<Effect> = serde_json::from_value(receipt.get("effects")?.clone()).ok()?;
-    (effects.len() <= 16 && effects.iter().all(|e| e.validate_material().is_ok())).then_some(effects)
+    (effects.len() <= 16 && effects.iter().all(|e| e.validate_material().is_ok()))
+        .then_some(effects)
 }
 
 fn is_sketch_blur(effect: &Effect) -> bool {
-    matches!(effect.kind.as_str(), "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur" | "background-blur" | "glass")
+    matches!(
+        effect.kind.as_str(),
+        "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur" | "background-blur" | "glass"
+    )
 }
 
 fn blur_projection(effects: &[Effect]) -> Vec<Effect> {
@@ -1085,24 +1315,55 @@ fn blur_projection(effects: &[Effect]) -> Vec<Effect> {
         .collect()
 }
 
-#[cfg(all(test,not(target_arch="wasm32")))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
-fn repeated_archive_image_references_share_exact_encoded_bytes(){
-    let mut image=std::io::Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(2,2,image::Rgba([16,128,240,255])))
-        .write_to(&mut image,image::ImageFormat::Png).unwrap();
-    let bytes=image.into_inner();let files=BTreeMap::from([("images/asset".into(),bytes.clone())]);
-    let page=json!({"_class":"page","do_objectID":"p","name":"p","layers":[
+fn repeated_archive_image_references_share_exact_encoded_bytes() {
+    let mut image = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        2,
+        2,
+        image::Rgba([16, 128, 240, 255]),
+    ))
+    .write_to(&mut image, image::ImageFormat::Png)
+    .unwrap();
+    let bytes = image.into_inner();
+    let files = BTreeMap::from([("images/asset".into(), bytes.clone())]);
+    let page = json!({"_class":"page","do_objectID":"p","name":"p","layers":[
         {"_class":"bitmap","do_objectID":"a","name":"a","frame":{"x":0,"y":0,"width":2,"height":2},"image":{"_ref":"asset"}},
         {"_class":"bitmap","do_objectID":"b","name":"b","frame":{"x":4,"y":0,"width":2,"height":2},"image":{"_ref":"images/asset"}}
     ]});
-    let result=import_sketch_source_parts(&files,&json!({"version":136}),&json!({"pages":[{"_ref":"pages/p"}]}),&BTreeMap::from([("p".into(),page)])).unwrap();
-    let a=result.document.nodes.values().find(|n|n.name=="a").unwrap().fills[0].image.as_ref().unwrap();
-    let b=result.document.nodes.values().find(|n|n.name=="b").unwrap().fills[0].image.as_ref().unwrap();
-    assert!(std::sync::Arc::ptr_eq(a,b));assert_eq!(a.as_ref(),image_data_uri(&bytes));
+    let result = import_sketch_source_parts(
+        &files,
+        &json!({"version":136}),
+        &json!({"pages":[{"_ref":"pages/p"}]}),
+        &BTreeMap::from([("p".into(), page)]),
+    )
+    .unwrap();
+    let a = result
+        .document
+        .nodes
+        .values()
+        .find(|n| n.name == "a")
+        .unwrap()
+        .fills[0]
+        .image
+        .as_ref()
+        .unwrap();
+    let b = result
+        .document
+        .nodes
+        .values()
+        .find(|n| n.name == "b")
+        .unwrap()
+        .fills[0]
+        .image
+        .as_ref()
+        .unwrap();
+    assert!(std::sync::Arc::ptr_eq(a, b));
+    assert_eq!(a.as_ref(), image_data_uri(&bytes));
 }
 
-#[cfg(all(test,not(target_arch="wasm32")))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
 fn classic_tiff_bitmap_bytes_keep_a_tiff_data_uri() {
     let bytes = b"II*\x00\x08\x00\x00\x00".to_vec();
@@ -1111,30 +1372,47 @@ fn classic_tiff_bitmap_bytes_keep_a_tiff_data_uri() {
     assert_eq!(sniff_image_mime(b"GIF89a"), "image/gif");
 }
 
-#[cfg(all(test,not(target_arch="wasm32")))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
-fn parsed_source_size_bound_falls_back_without_changing_escaped_entry_limit(){
-    let pages=BTreeMap::from([("p".into(),json!({"_class":"page","do_objectID":"p","name":"p","layers":[]}))]);
-    let mut document=json!({"pages":[{"_ref":"pages/p"}],"unknownSourceSizeProbe":"x".repeat(12*1024*1024)});
-    assert!(source_size::upper_bound(&document,64*1024*1024).is_some());
-    assert!(import_sketch_source_parts(&BTreeMap::new(),&json!({"version":136}),&document,&pages).is_ok());
+fn parsed_source_size_bound_falls_back_without_changing_escaped_entry_limit() {
+    let pages = BTreeMap::from([(
+        "p".into(),
+        json!({"_class":"page","do_objectID":"p","name":"p","layers":[]}),
+    )]);
+    let mut document =
+        json!({"pages":[{"_ref":"pages/p"}],"unknownSourceSizeProbe":"x".repeat(12*1024*1024)});
+    assert!(source_size::upper_bound(&document, 64 * 1024 * 1024).is_some());
+    assert!(
+        import_sketch_source_parts(&BTreeMap::new(), &json!({"version":136}), &document, &pages)
+            .is_ok()
+    );
     // Eleven MiB of controls serialize beyond the unchanged64MiBentry cap.
-    document["unknownSourceSizeProbe"]=json!("\0".repeat(11*1024*1024));
-    assert!(import_sketch_source_parts(&BTreeMap::new(),&json!({"version":136}),&document,&pages).is_err());
+    document["unknownSourceSizeProbe"] = json!("\0".repeat(11 * 1024 * 1024));
+    assert!(
+        import_sketch_source_parts(&BTreeMap::new(), &json!({"version":136}), &document, &pages)
+            .is_err()
+    );
     // The numeric bound can still overestimate an otherwise valid entry.
     // Keep the original exact-count fallback at the real admission boundary.
-    document["unknownSourceSizeProbe"]=json!("");document["numberProbe"]=json!(0.5);
-    let overhead=serde_json::to_vec(&document).unwrap().len();
-    document["unknownSourceSizeProbe"]=json!("x".repeat(64*1024*1024-overhead-1));
-    assert!(source_size::upper_bound(&document,64*1024*1024).is_none());
-    assert!(import_sketch_source_parts(&BTreeMap::new(),&json!({"version":136}),&document,&pages).is_ok());
+    document["unknownSourceSizeProbe"] = json!("");
+    document["numberProbe"] = json!(0.5);
+    let overhead = serde_json::to_vec(&document).unwrap().len();
+    document["unknownSourceSizeProbe"] = json!("x".repeat(64 * 1024 * 1024 - overhead - 1));
+    assert!(source_size::upper_bound(&document, 64 * 1024 * 1024).is_none());
+    assert!(
+        import_sketch_source_parts(&BTreeMap::new(), &json!({"version":136}), &document, &pages)
+            .is_ok()
+    );
 }
 
 /// Read the encoded extent without decoding/allocating the bitmap. Sampling
 /// still uses the ordinary image admission and decoder in the renderer.
 fn bitmap_extent(bytes: &[u8]) -> Option<[f64; 2]> {
     let (w, h) = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format().ok()?.into_dimensions().ok()?;
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
     (w > 0 && h > 0).then_some([f64::from(w), f64::from(h)])
 }
 
@@ -1142,17 +1420,24 @@ fn bitmap_extent(bytes: &[u8]) -> Option<[f64; 2]> {
 /// remain separate kernel features and cannot be silently flattened into it.
 fn sketch_pattern_scale(paint: &Paint, extent: Option<[f64; 2]>) -> Option<f64> {
     let tile = paint.tile.as_ref().filter(|tile| tile.is_active())?;
-    if tile.mode != crate::pattern_fill::GRID || tile.offset != [0., 0.]
-        || tile.alignment.iter().any(|a| a != crate::pattern_fill::ALIGN_START)
-        || paint.transform.is_some_and(|t| t != Transform::default()) {
+    if tile.mode != crate::pattern_fill::GRID
+        || tile.offset != [0., 0.]
+        || tile
+            .alignment
+            .iter()
+            .any(|a| a != crate::pattern_fill::ALIGN_START)
+        || paint.transform.is_some_and(|t| t != Transform::default())
+    {
         return None;
     }
-    if tile.size == [0., 0.] { return Some(1.); }
+    if tile.size == [0., 0.] {
+        return Some(1.);
+    }
     let extent = extent?;
     let size = tile.resolve(extent);
     let x = size[0] / extent[0];
     let y = size[1] / extent[1];
-    (x.is_finite() && x > 0. && (x-y).abs() <= x.abs().max(y.abs()) * 8. * f64::EPSILON)
+    (x.is_finite() && x > 0. && (x - y).abs() <= x.abs().max(y.abs()) * 8. * f64::EPSILON)
         .then_some(x)
 }
 
@@ -1176,10 +1461,10 @@ fn kind_for_class(class: &str) -> &'static str {
 
 /// Images already admitted and owned by the native Sketch source session.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn source_bitmap_upright(exif: &[u8]) -> std::result::Result<bool,String>{
+pub fn source_bitmap_upright(exif: &[u8]) -> std::result::Result<bool, String> {
     Ok(crate::image_color::exif_orientation(exif)? == image::metadata::Orientation::NoTransforms)
 }
-pub type SourceBitmapRefs = BTreeMap<String,(std::sync::Arc<str>,[u32;2])>;
+pub type SourceBitmapRefs = BTreeMap<String, (std::sync::Arc<str>, [u32; 2])>;
 
 #[derive(Clone, Copy)]
 struct SketchParentFrame {
@@ -1190,7 +1475,7 @@ struct SketchParentFrame {
 
 struct Importer<'a> {
     source_bitmaps: &'a SourceBitmapRefs,
-    image_sources: std::cell::RefCell<std::collections::HashMap<&'a str,std::sync::Arc<str>>>,
+    image_sources: std::cell::RefCell<std::collections::HashMap<&'a str, std::sync::Arc<str>>>,
     available_fonts: std::collections::BTreeSet<String>,
     font_postscripts: BTreeMap<String, String>,
     opentype_receipt_bytes: usize,
@@ -1218,20 +1503,36 @@ struct Importer<'a> {
 }
 
 impl<'a> Importer<'a> {
-    fn source_bitmap(&self, reference:&str)->Option<&(std::sync::Arc<str>,[u32;2])>{
-        self.source_bitmaps.get(reference).or_else(|| self.source_bitmaps.get(&format!("images/{reference}")))
+    fn source_bitmap(&self, reference: &str) -> Option<&(std::sync::Arc<str>, [u32; 2])> {
+        self.source_bitmaps
+            .get(reference)
+            .or_else(|| self.source_bitmaps.get(&format!("images/{reference}")))
     }
     fn pattern_size(&self, part: &Value) -> Option<[f64; 2]> {
-        let scale = part.get("patternTileScale").and_then(Value::as_f64).unwrap_or(1.);
-        if !scale.is_finite() || scale <= 0. { return None; }
-        if scale == 1. { return Some([0., 0.]); }
+        let scale = part
+            .get("patternTileScale")
+            .and_then(Value::as_f64)
+            .unwrap_or(1.);
+        if !scale.is_finite() || scale <= 0. {
+            return None;
+        }
+        if scale == 1. {
+            return Some([0., 0.]);
+        }
         let reference = part.pointer("/image/_ref")?.as_str()?;
-        let extent=if let Some((_,dims))=self.source_bitmap(reference){dims.map(f64::from)} else {
-            let bytes = self.files.get(&format!("images/{reference}")).or_else(|| self.files.get(reference))?;
+        let extent = if let Some((_, dims)) = self.source_bitmap(reference) {
+            dims.map(f64::from)
+        } else {
+            let bytes = self
+                .files
+                .get(&format!("images/{reference}"))
+                .or_else(|| self.files.get(reference))?;
             bitmap_extent(bytes)?
         };
         let size = extent.map(|value| value * scale);
-        size.iter().all(|v| v.is_finite() && *v > 0. && *v <= 1e7).then_some(size)
+        size.iter()
+            .all(|v| v.is_finite() && *v > 0. && *v <= 1e7)
+            .then_some(size)
     }
     fn rehydrate_userinfo_archive_images(&self, value: &mut Value) {
         match value {
@@ -1257,13 +1558,22 @@ impl<'a> Importer<'a> {
 
     fn image_ref(&self, layer: &Value) -> Option<std::sync::Arc<str>> {
         let reference = layer.get("image").and_then(|i| i.get("_ref"))?.as_str()?;
-        if let Some((uri,_))=self.source_bitmap(reference){return Some(uri.clone());}
-        let (key,bytes)=self.files.get_key_value(&format!("images/{reference}"))
-            .or_else(||self.files.get_key_value(reference))?;
+        if let Some((uri, _)) = self.source_bitmap(reference) {
+            return Some(uri.clone());
+        }
+        let (key, bytes) = self
+            .files
+            .get_key_value(&format!("images/{reference}"))
+            .or_else(|| self.files.get_key_value(reference))?;
         // The same immutable archive asset is often painted by many layers.
         // Encode it once; each node still owns the complete original data URI.
-        Some(self.image_sources.borrow_mut().entry(key.as_str())
-            .or_insert_with(||std::sync::Arc::from(image_data_uri(bytes))).clone())
+        Some(
+            self.image_sources
+                .borrow_mut()
+                .entry(key.as_str())
+                .or_insert_with(|| std::sync::Arc::from(image_data_uri(bytes)))
+                .clone(),
+        )
     }
 
     /// Whether `paint_part` would admit this part, checked without building
@@ -1296,7 +1606,9 @@ impl<'a> Importer<'a> {
             .and_then(|i| i.get("_ref"))
             .and_then(Value::as_str)
             .map(|r| {
-                self.source_bitmap(r).is_some() || self.files.contains_key(&format!("images/{r}")) || self.files.contains_key(r)
+                self.source_bitmap(r).is_some()
+                    || self.files.contains_key(&format!("images/{r}"))
+                    || self.files.contains_key(r)
             })
             .unwrap_or(false)
     }
@@ -1391,10 +1703,18 @@ impl<'a> Importer<'a> {
     }
 
     fn paints(&self, style: &Value, key: &str, size: [f64; 2]) -> Vec<Paint> {
-        self.paint_sources(style,key,size).into_iter().map(|(_,paint)|paint).collect()
+        self.paint_sources(style, key, size)
+            .into_iter()
+            .map(|(_, paint)| paint)
+            .collect()
     }
 
-    fn paint_sources<'b>(&self, style:&'b Value, key:&str, size:[f64;2])->Vec<(&'b Value,Paint)> {
+    fn paint_sources<'b>(
+        &self,
+        style: &'b Value,
+        key: &str,
+        size: [f64; 2],
+    ) -> Vec<(&'b Value, Paint)> {
         let mut out = Vec::new();
         let Some(parts) = style.get(key).and_then(Value::as_array) else {
             return out;
@@ -1402,17 +1722,25 @@ impl<'a> Importer<'a> {
         for part in parts {
             // The node owns the layer context; never multiply it in a paint.
             if let Some(paint) = self.paint_part(part, 1., "normal", size, false) {
-                out.push((part,paint));
+                out.push((part, paint));
             }
         }
         out
     }
 
     fn strokes(&self, style: &Value, size: [f64; 2], lossy: &mut Vec<String>) -> Vec<Stroke> {
-        self.stroke_sources(style,size,lossy).into_iter().map(|(_,stroke)|stroke).collect()
+        self.stroke_sources(style, size, lossy)
+            .into_iter()
+            .map(|(_, stroke)| stroke)
+            .collect()
     }
 
-    fn stroke_sources<'b>(&self, style:&'b Value, size:[f64;2], lossy:&mut Vec<String>)->Vec<(&'b Value,Stroke)> {
+    fn stroke_sources<'b>(
+        &self,
+        style: &'b Value,
+        size: [f64; 2],
+        lossy: &mut Vec<String>,
+    ) -> Vec<(&'b Value, Stroke)> {
         // Dash/cap/join live on the style's borderOptions (one set shared by
         // every border, per the archived schema); the endpoint markers ride
         // the same shared options, so every border inherits them.
@@ -1466,33 +1794,42 @@ impl<'a> Importer<'a> {
                 lossy.push(note.into());
                 None
             });
-            out.push((part,Stroke {
-                side_weights,
-                start_marker,
-                end_marker,
-                id: String::new(),
-                paint,
-                width: f64_at(part, "thickness").max(0.),
-                align: match part.get("position").and_then(Value::as_i64).unwrap_or(0) {
-                    1 => "inside",
-                    2 => "outside",
-                    _ => "center",
-                }
-                .into(),
-                cap: cap.into(),
-                join: join.into(),
-                miter_limit,
-                dash: dash.clone(),
-                dash_offset: 0.,
-                center_dashes: sketch_center_dashes(options),
-                visible: bool_at(part, "isEnabled"),
-                width_profile: Vec::new(),
-            }));
+            out.push((
+                part,
+                Stroke {
+                    side_weights,
+                    start_marker,
+                    end_marker,
+                    id: String::new(),
+                    paint,
+                    width: f64_at(part, "thickness").max(0.),
+                    align: match part.get("position").and_then(Value::as_i64).unwrap_or(0) {
+                        1 => "inside",
+                        2 => "outside",
+                        _ => "center",
+                    }
+                    .into(),
+                    cap: cap.into(),
+                    join: join.into(),
+                    miter_limit,
+                    dash: dash.clone(),
+                    dash_offset: 0.,
+                    center_dashes: sketch_center_dashes(options),
+                    visible: bool_at(part, "isEnabled"),
+                    width_profile: Vec::new(),
+                },
+            ));
         }
         out
     }
 
-    fn effects(&self, style: &Value, allow_color_controls: bool, size: Option<[f64; 2]>, skip_legacy_group_blur: bool) -> Vec<Effect> {
+    fn effects(
+        &self,
+        style: &Value,
+        allow_color_controls: bool,
+        size: Option<[f64; 2]>,
+        skip_legacy_group_blur: bool,
+    ) -> Vec<Effect> {
         let mut out = Vec::new();
         let mut push_shadow = |parts: Option<&Vec<Value>>, inner: bool| {
             if let Some(parts) = parts {
@@ -1527,97 +1864,168 @@ impl<'a> Importer<'a> {
                         shadow_knockout: !inner,
                         sketch_backdrop: false,
                         color_controls: None,
-                        zoom_blur: None, motion_angle: 0., motion_zoom_origin: None,
+                        zoom_blur: None,
+                        motion_angle: 0.,
+                        motion_zoom_origin: None,
                     });
                 }
             }
         };
         push_shadow(style.get("shadows").and_then(Value::as_array), false);
         push_shadow(style.get("innerShadows").and_then(Value::as_array), true);
-        for blur in sketch_blurs(style).into_iter().filter(|_| !skip_legacy_group_blur) {
+        for blur in sketch_blurs(style)
+            .into_iter()
+            .filter(|_| !skip_legacy_group_blur)
+        {
             let enabled = sketch_blur_enabled(blur);
             let blur_type = blur.get("type").and_then(Value::as_i64);
             let motion_or_zoom = matches!(blur_type, Some(1 | 2));
             let is_glass = blur_type == Some(4);
-            let retained = (motion_or_zoom || is_glass) && (blur.get("isEnabled").and_then(Value::as_bool) == Some(false)
-                || blur.get("isEnabled").and_then(Value::as_u64) == Some(0));
-            if !enabled && !retained { continue; }
-            if is_glass {
-                if let Some(effect)=sketch_glass(blur,self.color_space) { out.push(effect); }
+            let retained = (motion_or_zoom || is_glass)
+                && (blur.get("isEnabled").and_then(Value::as_bool) == Some(false)
+                    || blur.get("isEnabled").and_then(Value::as_u64) == Some(0));
+            if !enabled && !retained {
                 continue;
             }
-            if motion_or_zoom || sketch_progressive_enabled(blur) || f64_at(blur, "radius") > 0. || (blur.get("type").and_then(Value::as_i64) == Some(3)
-                && blur.get("saturation").and_then(Value::as_f64).unwrap_or(1.) != 1.)
-        {
-            let kind = match blur.get("type").and_then(Value::as_i64).unwrap_or(0) {
-                0 => Some("gaussian-blur"),
-                1 => Some("motion-blur"),
-                2 => Some("zoom-blur"),
-                3 => Some("background-blur"),
-                _ => None,
-            };
-            if let Some(kind) = kind {
-                let zoom_blur=if kind=="zoom-blur" {sketch_zoom_parameters(blur)} else {None};
-                if kind=="zoom-blur" && zoom_blur.is_none() {continue;}
-                let mut radius = if kind=="zoom-blur" {0.} else {f64_at(blur, "radius")};
-                let mut gradient_blur = None;
-                if matches!(kind, "background-blur" | "gaussian-blur") {
-                    match sketch_progressive_blur(blur, size) {
-                        Ok(SketchProgressiveBlur::Ramp(value, params)) => {
-                            radius = value;
-                            gradient_blur = Some(params);
-                        }
-                        Ok(SketchProgressiveBlur::NotProgressive) | Err(_) => {}
-                    }
+            if is_glass {
+                if let Some(effect) = sketch_glass(blur, self.color_space) {
+                    out.push(effect);
                 }
-                out.push(Effect {
-                id: String::new(),
-                kind: kind.into(),
-                visible: enabled,
-                radius,
-                x: 0.,
-                y: 0.,
-                spread: 0.,
-                color: "#000000".into(),
-                opacity: 1.,
-                blend: "normal".into(),
-                amount: 0.,
-                glass: None,
-                texture: None,
-                noise: None,
-                sketch_backdrop: kind == "background-blur" && (!sketch_progressive_enabled(blur)
-                    || gradient_blur.as_ref().is_some_and(|ramp| ramp.sketch.is_some())),
-                gradient_blur,
-                inactive_gradient_blur: None,
-                show_shadow_behind_node: None,
-                shadow_knockout: false,
-                color_controls: (kind == "background-blur").then(|| crate::color_controls::ColorControls {
-                    space:Some(self.color_space), saturation: blur.get("saturation").and_then(Value::as_f64).unwrap_or(1.), ..Default::default()
-                }).filter(|c| c.validate() && !c.is_identity()),
-                zoom_blur,
-                // Sketch stores this angle in a y-up coordinate system.
-                motion_angle: if matches!(kind, "motion-blur" | "zoom-blur") {
-                    let angle = -f64_at(blur, "motionAngle");
-                    if angle.abs() <= 1e7 { angle } else { 0. }
-                } else { 0. },
-                motion_zoom_origin: if kind == "motion-blur" {
-                    sketch_zoom_parameters(blur).map(|params| params.center).filter(|center| *center != [0.5, 0.5])
-                } else { None },
-            }); }
+                continue;
+            }
+            if motion_or_zoom
+                || sketch_progressive_enabled(blur)
+                || f64_at(blur, "radius") > 0.
+                || (blur.get("type").and_then(Value::as_i64) == Some(3)
+                    && blur.get("saturation").and_then(Value::as_f64).unwrap_or(1.) != 1.)
+            {
+                let kind = match blur.get("type").and_then(Value::as_i64).unwrap_or(0) {
+                    0 => Some("gaussian-blur"),
+                    1 => Some("motion-blur"),
+                    2 => Some("zoom-blur"),
+                    3 => Some("background-blur"),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    let zoom_blur = if kind == "zoom-blur" {
+                        sketch_zoom_parameters(blur)
+                    } else {
+                        None
+                    };
+                    if kind == "zoom-blur" && zoom_blur.is_none() {
+                        continue;
+                    }
+                    let mut radius = if kind == "zoom-blur" {
+                        0.
+                    } else {
+                        f64_at(blur, "radius")
+                    };
+                    let mut gradient_blur = None;
+                    if matches!(kind, "background-blur" | "gaussian-blur") {
+                        match sketch_progressive_blur(blur, size) {
+                            Ok(SketchProgressiveBlur::Ramp(value, params)) => {
+                                radius = value;
+                                gradient_blur = Some(params);
+                            }
+                            Ok(SketchProgressiveBlur::NotProgressive) | Err(_) => {}
+                        }
+                    }
+                    out.push(Effect {
+                        id: String::new(),
+                        kind: kind.into(),
+                        visible: enabled,
+                        radius,
+                        x: 0.,
+                        y: 0.,
+                        spread: 0.,
+                        color: "#000000".into(),
+                        opacity: 1.,
+                        blend: "normal".into(),
+                        amount: 0.,
+                        glass: None,
+                        texture: None,
+                        noise: None,
+                        sketch_backdrop: kind == "background-blur"
+                            && (!sketch_progressive_enabled(blur)
+                                || gradient_blur
+                                    .as_ref()
+                                    .is_some_and(|ramp| ramp.sketch.is_some())),
+                        gradient_blur,
+                        inactive_gradient_blur: None,
+                        show_shadow_behind_node: None,
+                        shadow_knockout: false,
+                        color_controls: (kind == "background-blur")
+                            .then(|| crate::color_controls::ColorControls {
+                                space: Some(self.color_space),
+                                saturation: blur
+                                    .get("saturation")
+                                    .and_then(Value::as_f64)
+                                    .unwrap_or(1.),
+                                ..Default::default()
+                            })
+                            .filter(|c| c.validate() && !c.is_identity()),
+                        zoom_blur,
+                        // Sketch stores this angle in a y-up coordinate system.
+                        motion_angle: if matches!(kind, "motion-blur" | "zoom-blur") {
+                            let angle = -f64_at(blur, "motionAngle");
+                            if angle.abs() <= 1e7 { angle } else { 0. }
+                        } else {
+                            0.
+                        },
+                        motion_zoom_origin: if kind == "motion-blur" {
+                            sketch_zoom_parameters(blur)
+                                .map(|params| params.center)
+                                .filter(|center| *center != [0.5, 0.5])
+                        } else {
+                            None
+                        },
+                    });
+                }
             }
         }
-        if let Some(controls) = style.get("colorControls").filter(|c|allow_color_controls && bool_at(c,"isEnabled")) {
+        if let Some(controls) = style
+            .get("colorControls")
+            .filter(|c| allow_color_controls && bool_at(c, "isEnabled"))
+        {
             let controls = crate::color_controls::ColorControls {
-                space:Some(self.color_space),
-                brightness:f64_at(controls,"brightness"),
-                contrast:controls.get("contrast").and_then(Value::as_f64).unwrap_or(1.),
-                saturation:controls.get("saturation").and_then(Value::as_f64).unwrap_or(1.),
-                hue:f64_at(controls,"hue"),
+                space: Some(self.color_space),
+                brightness: f64_at(controls, "brightness"),
+                contrast: controls
+                    .get("contrast")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.),
+                saturation: controls
+                    .get("saturation")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.),
+                hue: f64_at(controls, "hue"),
             };
             if controls.validate() {
-                out.push(Effect { id:String::new(),kind:"color-controls".into(),visible:true,
-                    radius:0.,x:0.,y:0.,spread:0.,color:"#000000".into(),opacity:1.,blend:"normal".into(),amount:0.,
-                    glass:None,texture:None,noise:None,gradient_blur:None,inactive_gradient_blur:None,show_shadow_behind_node:None,shadow_knockout:false,sketch_backdrop:false,color_controls:Some(controls),zoom_blur:None,motion_angle:0.,motion_zoom_origin:None });
+                out.push(Effect {
+                    id: String::new(),
+                    kind: "color-controls".into(),
+                    visible: true,
+                    radius: 0.,
+                    x: 0.,
+                    y: 0.,
+                    spread: 0.,
+                    color: "#000000".into(),
+                    opacity: 1.,
+                    blend: "normal".into(),
+                    amount: 0.,
+                    glass: None,
+                    texture: None,
+                    noise: None,
+                    gradient_blur: None,
+                    inactive_gradient_blur: None,
+                    show_shadow_behind_node: None,
+                    shadow_knockout: false,
+                    sketch_backdrop: false,
+                    color_controls: Some(controls),
+                    zoom_blur: None,
+                    motion_angle: 0.,
+                    motion_zoom_origin: None,
+                });
             }
         }
         out
@@ -1627,8 +2035,14 @@ impl<'a> Importer<'a> {
         self.layer_in_library(layer, inside_artboard, stack_item, None, None)
     }
 
-    fn layer_in_library(&mut self, layer: &Value, inside_artboard: bool, stack_item: bool,
-        library_copy: Option<&str>, parent_frame: Option<SketchParentFrame>) -> String {
+    fn layer_in_library(
+        &mut self,
+        layer: &Value,
+        inside_artboard: bool,
+        stack_item: bool,
+        library_copy: Option<&str>,
+        parent_frame: Option<SketchParentFrame>,
+    ) -> String {
         let class = match layer
             .get("_class")
             .and_then(Value::as_str)
@@ -1652,10 +2066,14 @@ impl<'a> Importer<'a> {
             .unwrap_or_else(|| format!("sketch-{}/{}", class, self.nodes.len()));
         // A library embed can reuse the page master's object IDs, including
         // descendants, while binding instances through a distinct symbol ID.
-        let renamed = library_copy.filter(|_| self.nodes.contains_key(&source_id)).map(|copy| {
-            (0..).map(|attempt| sketch_id(&format!("{copy}/{source_id}/{attempt}")))
-                .find(|candidate| !self.nodes.contains_key(candidate)).expect("unclaimed library layer ID")
-        });
+        let renamed = library_copy
+            .filter(|_| self.nodes.contains_key(&source_id))
+            .map(|copy| {
+                (0..)
+                    .map(|attempt| sketch_id(&format!("{copy}/{source_id}/{attempt}")))
+                    .find(|candidate| !self.nodes.contains_key(candidate))
+                    .expect("unclaimed library layer ID")
+            });
         let id = renamed.as_ref().unwrap_or(&source_id).clone();
         let clipping = layer.get("clippingBehavior").and_then(Value::as_i64);
         let behavior = layer.get("groupBehavior").and_then(Value::as_i64);
@@ -1663,18 +2081,32 @@ impl<'a> Importer<'a> {
         // A plain group can retain clippingBehavior=1 without clipping its children.
         let modern_frame = class == "group" && matches!(behavior, Some(1 | 2));
         let is_section = class == "group" && matches!(behavior, Some(3 | 4));
-        let kind = if is_section { "section" } else if modern_frame { "frame" } else { kind_for_class(class) };
+        let kind = if is_section {
+            "section"
+        } else if modern_frame {
+            "frame"
+        } else {
+            kind_for_class(class)
+        };
         let mut node = crate::facet::sample_node(&id, kind);
         if renamed.is_some() {
-            let wire = layer.get("do_objectID").and_then(Value::as_str).unwrap_or(&source_id);
-            node.bindings.insert("sketchLayerFromLibraryObjectID".into(), wire.into());
+            let wire = layer
+                .get("do_objectID")
+                .and_then(Value::as_str)
+                .unwrap_or(&source_id);
+            node.bindings
+                .insert("sketchLayerFromLibraryObjectID".into(), wire.into());
         }
-        node.graphic = kind == "frame" && layer.get("groupBehavior").and_then(Value::as_i64) == Some(2);
-        node.sketch_template = kind == "frame" && class != "symbolMaster" && bool_at(layer, "isTemplate");
+        node.graphic =
+            kind == "frame" && layer.get("groupBehavior").and_then(Value::as_i64) == Some(2);
+        node.sketch_template =
+            kind == "frame" && class != "symbolMaster" && bool_at(layer, "isTemplate");
         if kind == "frame" {
             let wire_id = sketch_id(&id);
-            node.guides = crate::sketch::rulers::import(&mut node, &wire_id, layer, &mut self.ruler_data)
-                .into_iter().collect();
+            node.guides =
+                crate::sketch::rulers::import(&mut node, &wire_id, layer, &mut self.ruler_data)
+                    .into_iter()
+                    .collect();
             // Artboards and Frames clip by default. Symbol masters only clip
             // when explicitly enabled. This is separate from sibling masks.
             node.clip = match clipping {
@@ -1687,8 +2119,13 @@ impl<'a> Importer<'a> {
             if matches!(
                 layer.get("includeBackgroundColorInExport"),
                 Some(Value::Bool(false))
-            ) || layer.get("includeBackgroundColorInExport").and_then(Value::as_u64) == Some(0) {
-                node.bindings.insert("sketchOmitFrameFillInExport".into(), "true".into());
+            ) || layer
+                .get("includeBackgroundColorInExport")
+                .and_then(Value::as_u64)
+                == Some(0)
+            {
+                node.bindings
+                    .insert("sketchOmitFrameFillInExport".into(), "true".into());
             }
         }
         // Import-side degradation ledger (mirror of the exporter's userInfo
@@ -1743,11 +2180,7 @@ impl<'a> Importer<'a> {
             bool_at(layer, "isFlippedVertical"),
         ];
         if rotation != 0. || flip.iter().any(|v| *v) {
-            node.transform = layer_transform(
-                [x, y, node.width, node.height],
-                rotation,
-                flip,
-            );
+            node.transform = layer_transform([x, y, node.width, node.height], rotation, flip);
             node.bindings.insert(
                 "sketchSourceTransform".into(),
                 json!({
@@ -1768,32 +2201,53 @@ impl<'a> Importer<'a> {
                 if let Some(items) = style[field].as_array()
                     && let Some(i) = items.iter().position(|item| item["layeringType"] == 2)
                 {
-                    let part = visual_style.to_mut()[field].as_array_mut().unwrap().remove(i);
+                    let part = visual_style.to_mut()[field]
+                        .as_array_mut()
+                        .unwrap()
+                        .remove(i);
                     backdrop.insert(name.into(), part);
                 }
             }
         }
         let style = visual_style.as_ref();
-        if (kind == "frame" || class == "symbolInstance" &&
-            sketch_bool(style.pointer("/corners/prefersConcentric")) == Some(true))
+        if (kind == "frame"
+            || class == "symbolInstance"
+                && sketch_bool(style.pointer("/corners/prefersConcentric")) == Some(true))
             && let Some(receipt) = sketch_container_corners(&mut node, style, &mut import_lossy)
         {
-            node.bindings.insert("sketchContainerCorners".into(), receipt.to_string());
+            node.bindings
+                .insert("sketchContainerCorners".into(), receipt.to_string());
         }
         if let Some(fade) = sketch_fade(style) {
             node.sketch_fade = crate::sketch_fade::Fade::read(&fade);
             node.bindings.insert(SKETCH_FADE.into(), fade.to_string());
         }
         if !style.is_null() {
-            if ["fills","borders"].iter().any(|key|style.get(key).and_then(Value::as_array).into_iter().flatten().any(|part|matches!(part.pointer("/contextSettings/blendMode").and_then(Value::as_u64),Some(16|17)))) {
-                import_lossy.push("plus-blend-native-roundtrip-preserved-portable-compositing-differs".into());
+            if ["fills", "borders"].iter().any(|key| {
+                style
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .any(|part| {
+                        matches!(
+                            part.pointer("/contextSettings/blendMode")
+                                .and_then(Value::as_u64),
+                            Some(16 | 17)
+                        )
+                    })
+            }) {
+                import_lossy.push(
+                    "plus-blend-native-roundtrip-preserved-portable-compositing-differs".into(),
+                );
             }
             let size = [node.width, node.height];
-            let mut fills=self.paint_sources(style,"fills",size);
-            if class!="symbolInstance" {
-                extended_fills::capture(&mut node,&mut fills,self.color_space);
+            let mut fills = self.paint_sources(style, "fills", size);
+            if class != "symbolInstance" {
+                extended_fills::capture(&mut node, &mut fills, self.color_space);
             }
-            let source_gradients: BTreeMap<String, Value> = fills.iter()
+            let source_gradients: BTreeMap<String, Value> = fills
+                .iter()
                 .enumerate()
                 .filter_map(|(index, (part, paint))| {
                     part.get("gradient")
@@ -1816,13 +2270,17 @@ impl<'a> Importer<'a> {
                 && let [(part, paint)] = fills.as_slice()
                 && part.get("fillType").and_then(Value::as_u64) == Some(4)
                 && part.get("patternFillType").and_then(Value::as_i64) == Some(1)
-                && paint.kind == "image" && paint.fit == "cover"
+                && paint.kind == "image"
+                && paint.fit == "cover"
             {
-                node.bindings.insert("sketchSourceCoverImageFill".into(), "true".into());
+                node.bindings
+                    .insert("sketchSourceCoverImageFill".into(), "true".into());
             }
-            node.fills=fills.into_iter().map(|(_,paint)|paint).collect();
-            let borders=self.stroke_sources(style,size,&mut import_lossy);
-            let border_gradients: BTreeMap<String, Value> = borders.iter().map(|(part,stroke)|(*part,&stroke.paint))
+            node.fills = fills.into_iter().map(|(_, paint)| paint).collect();
+            let borders = self.stroke_sources(style, size, &mut import_lossy);
+            let border_gradients: BTreeMap<String, Value> = borders
+                .iter()
+                .map(|(part, stroke)| (*part, &stroke.paint))
                 .enumerate()
                 .filter_map(|(index, (part, paint))| {
                     part.get("gradient")
@@ -1841,47 +2299,92 @@ impl<'a> Importer<'a> {
                     json!(border_gradients).to_string(),
                 );
             }
-            node.strokes=borders.into_iter().map(|(_,stroke)|stroke).collect();
+            node.strokes = borders.into_iter().map(|(_, stroke)| stroke).collect();
             let inactive_group_blur = legacy_sketch_group_blur(layer, style);
-            node.effects = self.effects(style, true, Some([node.width, node.height]), inactive_group_blur);
+            node.effects = self.effects(
+                style,
+                true,
+                Some([node.width, node.height]),
+                inactive_group_blur,
+            );
             // Our historical blur radius remains a different authored model.
             // Restore only while the native effect fields still match exactly;
             // a subsequent native Sketch edit must supersede this receipt.
             if let Some(effects) = restored_effect_model(layer, &style) {
-                if layer.pointer("/userInfo/com.futureox.design-kernel/legacyEffectModel/portableZoom")
-                    .and_then(Value::as_bool) == Some(true)
-                    && effects.iter().any(|effect| effect.zoom_blur.is_some()) {
-                    node.bindings.insert("sketchPortableZoomBlur".into(), "true".into());
+                if layer
+                    .pointer("/userInfo/com.futureox.design-kernel/legacyEffectModel/portableZoom")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                    && effects.iter().any(|effect| effect.zoom_blur.is_some())
+                {
+                    node.bindings
+                        .insert("sketchPortableZoomBlur".into(), "true".into());
                 }
                 node.effects = effects;
             }
 
             let source_blurs = sketch_blurs(&style);
-            if source_blurs.iter().any(|b| sketch_blur_enabled(b) || f64_at(b,"radius") > 0. || b["type"]==4) {
-                node.bindings.insert("sketchSourceBlur".into(), json!({
-                    "blur":source_blurs.first(), "blurs":style.get("blurs"),
-                    "effects":blur_projection(&node.effects),
-                }).to_string());
-                for blur in source_blurs.iter().filter(|b| !inactive_group_blur && sketch_blur_enabled(b)) {
-                    if let Some(note) = sketch_progressive_note(blur, Some([node.width, node.height])) {
+            if source_blurs
+                .iter()
+                .any(|b| sketch_blur_enabled(b) || f64_at(b, "radius") > 0. || b["type"] == 4)
+            {
+                node.bindings.insert(
+                    "sketchSourceBlur".into(),
+                    json!({
+                        "blur":source_blurs.first(), "blurs":style.get("blurs"),
+                        "effects":blur_projection(&node.effects),
+                    })
+                    .to_string(),
+                );
+                for blur in source_blurs
+                    .iter()
+                    .filter(|b| !inactive_group_blur && sketch_blur_enabled(b))
+                {
+                    if let Some(note) =
+                        sketch_progressive_note(blur, Some([node.width, node.height]))
+                    {
                         import_lossy.push(note.into());
                     }
                     match blur.get("type").and_then(Value::as_i64).unwrap_or(0) {
-                        2 if sketch_zoom_parameters(blur).is_none()=>import_lossy.push("zoom-blur-invalid-parameters;source-retained".into()),
-                        0 | 1 | 2 | 3 => {},
-                        4 if sketch_glass(blur,self.color_space).is_some()=>import_lossy.push("glass-portable-optics-projection;native-parameters-retained".into()),
-                        4=>import_lossy.push("glass-parameters-not-modeled;source-blur-retained".into()),
-                        _ => import_lossy.push("unknown-blur-type-not-modeled;source-blur-retained".into()),
+                        2 if sketch_zoom_parameters(blur).is_none() => {
+                            import_lossy.push("zoom-blur-invalid-parameters;source-retained".into())
+                        }
+                        0 | 1 | 2 | 3 => {}
+                        4 if sketch_glass(blur, self.color_space).is_some() => import_lossy.push(
+                            "glass-portable-optics-projection;native-parameters-retained".into(),
+                        ),
+                        4 => import_lossy
+                            .push("glass-parameters-not-modeled;source-blur-retained".into()),
+                        _ => import_lossy
+                            .push("unknown-blur-type-not-modeled;source-blur-retained".into()),
                     }
-                    if blur.get("layeringType").and_then(Value::as_i64).unwrap_or(0) != 0 {
-                        import_lossy.push("blur-layering-type-not-modeled;source-blur-retained".into());
+                    if blur
+                        .get("layeringType")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0)
+                        != 0
+                    {
+                        import_lossy
+                            .push("blur-layering-type-not-modeled;source-blur-retained".into());
                     }
                 }
-                if source_blurs.iter().filter(|b|bool_at(b,"isEnabled")).count()>1 {
-                    import_lossy.push("multiple-native-blurs-portable-order;source-blurs-retained".into());
+                if source_blurs
+                    .iter()
+                    .filter(|b| bool_at(b, "isEnabled"))
+                    .count()
+                    > 1
+                {
+                    import_lossy
+                        .push("multiple-native-blurs-portable-order;source-blurs-retained".into());
                 }
-                if node.effects.iter().any(|e|matches!(e.kind.as_str(),"gaussian-blur"|"motion-blur"|"zoom-blur")) {
-                    import_lossy.push("native-blur-portable-kernel;native-pixels-not-identical".into());
+                if node.effects.iter().any(|e| {
+                    matches!(
+                        e.kind.as_str(),
+                        "gaussian-blur" | "motion-blur" | "zoom-blur"
+                    )
+                }) {
+                    import_lossy
+                        .push("native-blur-portable-kernel;native-pixels-not-identical".into());
                 }
             }
             let (opacity, blend) = blend_of(&style);
@@ -1950,7 +2453,7 @@ impl<'a> Importer<'a> {
                     continue;
                 };
                 for part in parts {
-                    let admitted_part=self.part_admitted(part);
+                    let admitted_part = self.part_admitted(part);
                     let is_noise = bool_at(part, "isEnabled")
                         && !admitted_part
                         && part.get("image").is_none()
@@ -1967,10 +2470,21 @@ impl<'a> Importer<'a> {
                     if !admitted_part {
                         continue;
                     }
-                    if ["noiseIndex","noiseIntensity","noiseFillType"].iter().any(|key|f64_at(part,key)!=0.) {
-                        let fields:Map<String,Value>=["noiseIndex","noiseIntensity","noiseFillType"].into_iter()
-                            .filter_map(|key|part.get(key).map(|v|(key.to_owned(),v.clone()))).collect();
-                        inactive_noise.insert(format!("{parts_key}-{}",admitted+dropped),Value::Object(fields));
+                    if ["noiseIndex", "noiseIntensity", "noiseFillType"]
+                        .iter()
+                        .any(|key| f64_at(part, key) != 0.)
+                    {
+                        let fields: Map<String, Value> =
+                            ["noiseIndex", "noiseIntensity", "noiseFillType"]
+                                .into_iter()
+                                .filter_map(|key| {
+                                    part.get(key).map(|v| (key.to_owned(), v.clone()))
+                                })
+                                .collect();
+                        inactive_noise.insert(
+                            format!("{parts_key}-{}", admitted + dropped),
+                            Value::Object(fields),
+                        );
                     }
                     if part.get("patternFillType").and_then(Value::as_i64) == Some(0)
                         && self.pattern_size(part).is_none()
@@ -1985,13 +2499,14 @@ impl<'a> Importer<'a> {
                 }
             }
             if !inactive_noise.is_empty() {
-                node.bindings.insert("sketchInactiveNoiseMetadata".into(),Value::Object(inactive_noise).to_string());
+                node.bindings.insert(
+                    "sketchInactiveNoiseMetadata".into(),
+                    Value::Object(inactive_noise).to_string(),
+                );
             }
             if !noise.is_empty() {
-                node.bindings.insert(
-                    "sketchSourceNoiseFills".into(),
-                    json!(noise).to_string(),
-                );
+                node.bindings
+                    .insert("sketchSourceNoiseFills".into(), json!(noise).to_string());
                 import_lossy.push("noise-fill-not-modeled;source-retained".into());
             }
             if !pattern_scale.is_empty() {
@@ -2009,9 +2524,12 @@ impl<'a> Importer<'a> {
                     "sketchSourceColorControls".into(),
                     serde_json::to_string(controls).unwrap_or_default(),
                 );
-                if node.effects.iter().any(|e|e.kind == "color-controls") {
-                    node.bindings.insert("sketchColorControlsModeled".into(),"true".into());
-                } else { import_lossy.push("color-controls-not-modeled;source-retained".into()); }
+                if node.effects.iter().any(|e| e.kind == "color-controls") {
+                    node.bindings
+                        .insert("sketchColorControlsModeled".into(), "true".into());
+                } else {
+                    import_lossy.push("color-controls-not-modeled;source-retained".into());
+                }
             }
         }
         // P1-9: boolean groups (shapeGroup) carry the operation code;
@@ -2074,14 +2592,17 @@ impl<'a> Importer<'a> {
                 wrap,
                 // Sketch 2025 stores the modern Stack's first item last in
                 // its layer array. Keep that array for painting and masking.
-                reverse_flow: stacking_order.is_none() && layer.get("groupBehavior").and_then(Value::as_i64).is_some(),
+                reverse_flow: stacking_order.is_none()
+                    && layer.get("groupBehavior").and_then(Value::as_i64).is_some(),
                 borders_affect_layout: bool_at(group_layout, "bordersAffectLayout"),
                 stacking_order,
                 justify: justify(f64_at(group_layout, "justifyContent") as i64),
                 // Lines and items have separate cross-axis alignments. Older
                 // archives omit alignContent and retain their existing fallback.
-                sketch_wrap_alignment: group_layout["alignContent"].as_i64()
-                    .filter(|code| (wrap || *code != 0) && (0..=5).contains(code)).map(justify),
+                sketch_wrap_alignment: group_layout["alignContent"]
+                    .as_i64()
+                    .filter(|code| (wrap || *code != 0) && (0..=5).contains(code))
+                    .map(justify),
                 align,
                 ..crate::layout::Layout::default()
             }));
@@ -2115,12 +2636,11 @@ impl<'a> Importer<'a> {
             // changes. Record the static baseline and inferred main-axis
             // spacing so layout::resolve can reflow that bounded edit.
             if let Some(model) = crate::sketch_smart_layout::model_from_layer(layer) {
-                node.bindings.insert(
-                    crate::sketch_smart_layout::MODEL_BINDING.into(),
-                    model,
-                );
+                node.bindings
+                    .insert(crate::sketch_smart_layout::MODEL_BINDING.into(), model);
             } else {
-                import_lossy.push("inferred-group-layout-not-modeled;static-frames-preserved".into());
+                import_lossy
+                    .push("inferred-group-layout-not-modeled;static-frames-preserved".into());
             }
         }
 
@@ -2138,14 +2658,18 @@ impl<'a> Importer<'a> {
         {
             // Older exports logged these notes even when the native layout
             // carried the requested values. Retain warnings about absent fields.
-            let retained: Vec<_> = lossy.iter().filter(|note| match note.as_str() {
-                Some("stack-wrap-omitted") => !flex_group_layout
-                    .is_some_and(|layout| bool_at(layout, "wrappingEnabled")),
-                Some("stack-line-gap-omitted") => !flex_group_layout
-                    .and_then(|layout| layout.get("crossAxisGutterGap"))
-                    .is_some_and(Value::is_number),
-                _ => true,
-            }).collect();
+            let retained: Vec<_> = lossy
+                .iter()
+                .filter(|note| match note.as_str() {
+                    Some("stack-wrap-omitted") => {
+                        !flex_group_layout.is_some_and(|layout| bool_at(layout, "wrappingEnabled"))
+                    }
+                    Some("stack-line-gap-omitted") => !flex_group_layout
+                        .and_then(|layout| layout.get("crossAxisGutterGap"))
+                        .is_some_and(Value::is_number),
+                    _ => true,
+                })
+                .collect();
             if !retained.is_empty() {
                 node.bindings.insert(
                     "sketchExportLossy".into(),
@@ -2176,11 +2700,19 @@ impl<'a> Importer<'a> {
                     .get("numberOfPoints")
                     .and_then(Value::as_u64)
                     .unwrap_or(5) as usize;
-                node.inner_radius = layer.get("radius").or_else(||layer.get("innerRadius")).and_then(Value::as_f64).unwrap_or(0.5);
+                node.inner_radius = layer
+                    .get("radius")
+                    .or_else(|| layer.get("innerRadius"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.5);
             }
             "shapePath" | "shape" => {
                 node.smoothing = sketch_smooth_corner_value(layer, style);
-                let path_field = |key| layer.as_object().and_then(|fields| crate::sketch::path_field(fields, key));
+                let path_field = |key| {
+                    layer
+                        .as_object()
+                        .and_then(|fields| crate::sketch::path_field(fields, key))
+                };
                 if path_field("isClosed").and_then(Value::as_bool) == Some(false) {
                     node.bindings.insert("sketchOpenPath".into(), "true".into());
                     let mut source_alignments = Map::new();
@@ -2190,13 +2722,19 @@ impl<'a> Importer<'a> {
                             "outside" => 2,
                             _ => continue,
                         };
-                        source_alignments.insert(index.to_string(), json!({"position":position,"width":stroke.width}));
+                        source_alignments.insert(
+                            index.to_string(),
+                            json!({"position":position,"width":stroke.width}),
+                        );
                         // Sketch ignores the archived inside/outside switch on
                         // an open contour, which has no interior to clip to.
                         stroke.align = "center".into();
                     }
                     if !source_alignments.is_empty() {
-                        node.bindings.insert("sketchOpenBorderPositions".into(), json!(source_alignments).to_string());
+                        node.bindings.insert(
+                            "sketchOpenBorderPositions".into(),
+                            json!(source_alignments).to_string(),
+                        );
                     }
                 }
                 if layer
@@ -2309,7 +2847,9 @@ impl<'a> Importer<'a> {
                     match archive.and_then(crate::sketch::archived_text::decode) {
                         Ok(value) => {
                             if value["unsupportedArchiveAttributes"] == true {
-                                import_lossy.push("sketch-archived-text-attributes-partially-supported".into());
+                                import_lossy.push(
+                                    "sketch-archived-text-attributes-partially-supported".into(),
+                                );
                             }
                             decoded = value;
                             attr = &decoded;
@@ -2331,7 +2871,8 @@ impl<'a> Importer<'a> {
                 // zero on a modern sizing axis is Fixed, whereas a legacy
                 // layer without either key still defaults to Flexible.
                 let legacy = layer.get("textBehaviour").and_then(Value::as_i64);
-                let horizontal = sketch_layout_value(layer, "horizontalSizing").and_then(Value::as_u64);
+                let horizontal =
+                    sketch_layout_value(layer, "horizontalSizing").and_then(Value::as_u64);
                 let vertical = sketch_layout_value(layer, "verticalSizing").and_then(Value::as_u64);
                 let behaviour = legacy.unwrap_or_else(|| match (horizontal, vertical) {
                     (Some(0 | 2 | 3), Some(0)) => 2,
@@ -2384,8 +2925,14 @@ impl<'a> Importer<'a> {
                 let raw_spacing_behaviour =
                     layer.get("lineSpacingBehaviour").and_then(Value::as_i64);
                 if let Some(runs) = attr.get("attributes").and_then(Value::as_array) {
-                    text_features::import(layer, runs, &mut node, &mut style, &mut import_lossy,
-                        &mut self.opentype_receipt_bytes);
+                    text_features::import(
+                        layer,
+                        runs,
+                        &mut node,
+                        &mut style,
+                        &mut import_lossy,
+                        &mut self.opentype_receipt_bytes,
+                    );
                     for run in runs {
                         let a = run.get("attributes").unwrap_or(&Value::Null);
                         let start =
@@ -2400,20 +2947,25 @@ impl<'a> Importer<'a> {
                             if from_archive && let Some(value) = c["archiveSrgb"].as_str() {
                                 return value.to_owned();
                             }
-                            if self.color_space == ColorSpace::Srgb && color_alpha(c) == 1. &&
-                                ["red", "green", "blue"].iter().all(|channel| {
+                            if self.color_space == ColorSpace::Srgb
+                                && color_alpha(c) == 1.
+                                && ["red", "green", "blue"].iter().all(|channel| {
                                     let v = f64_at(adaptable_resolved(c), channel);
-                                    (0. ..=1.).contains(&v) && (v - (255. * v).round() / 255.).abs() < 1e-10
+                                    (0. ..=1.).contains(&v)
+                                        && (v - (255. * v).round() / 255.).abs() < 1e-10
                                 })
                             {
                                 return color_hex(c);
                             }
                             gradient_stop_color(c, self.color_space)
                         });
-                        let kerning = a.get("kerning").and_then(Value::as_f64)
+                        let kerning = a
+                            .get("kerning")
+                            .and_then(Value::as_f64)
                             .or(from_archive.then_some(0.));
-                        let run_spacing = kerning.filter(|value| !node.text_runs.is_empty()
-                            && *value != style.letter_spacing);
+                        let run_spacing = kerning.filter(|value| {
+                            !node.text_runs.is_empty() && *value != style.letter_spacing
+                        });
                         let font_name = a
                             .get("MSAttributedStringFontAttribute")
                             .and_then(|f| f.get("attributes"))
@@ -2438,20 +2990,42 @@ impl<'a> Importer<'a> {
                             Some(2) => Some(crate::font::TextCase::Lower),
                             _ => None,
                         };
-                        let paragraph = a.get("paragraphStyle").or_else(||a.get("textStyleBasicParagraphStyle")).and_then(|p| {
-                            let value = crate::font::TextParagraph {
-                                align: alignment_from_code(p.get("alignment").and_then(Value::as_i64).unwrap_or(0)).into(),
-                                minimum_line_height: p.get("minimumLineHeight").and_then(Value::as_f64).unwrap_or(0.),
-                                maximum_line_height: p.get("maximumLineHeight").and_then(Value::as_f64).unwrap_or(0.),
-                                spacing: p.get("paragraphSpacing").and_then(Value::as_f64).unwrap_or(0.),
-                                indent: p.get("firstLineHeadIndent").and_then(Value::as_f64).unwrap_or(0.),
-                                ..crate::font::TextParagraph::default()
-                            };
-                            if value.validate().is_ok() { Some(value) } else { import_lossy.push("paragraph-values-outside-supported-range".into()); None }
-                        });
-                        let run_italic = font_name
-                            .as_deref()
-                            .is_some_and(crate::fig::style_italic);
+                        let paragraph = a
+                            .get("paragraphStyle")
+                            .or_else(|| a.get("textStyleBasicParagraphStyle"))
+                            .and_then(|p| {
+                                let value = crate::font::TextParagraph {
+                                    align: alignment_from_code(
+                                        p.get("alignment").and_then(Value::as_i64).unwrap_or(0),
+                                    )
+                                    .into(),
+                                    minimum_line_height: p
+                                        .get("minimumLineHeight")
+                                        .and_then(Value::as_f64)
+                                        .unwrap_or(0.),
+                                    maximum_line_height: p
+                                        .get("maximumLineHeight")
+                                        .and_then(Value::as_f64)
+                                        .unwrap_or(0.),
+                                    spacing: p
+                                        .get("paragraphSpacing")
+                                        .and_then(Value::as_f64)
+                                        .unwrap_or(0.),
+                                    indent: p
+                                        .get("firstLineHeadIndent")
+                                        .and_then(Value::as_f64)
+                                        .unwrap_or(0.),
+                                    ..crate::font::TextParagraph::default()
+                                };
+                                if value.validate().is_ok() {
+                                    Some(value)
+                                } else {
+                                    import_lossy
+                                        .push("paragraph-values-outside-supported-range".into());
+                                    None
+                                }
+                            });
+                        let run_italic = font_name.as_deref().is_some_and(crate::fig::style_italic);
                         node.text_runs.push(crate::font::TextRun {
                             paragraph,
                             variations: sketch_font_axes(
@@ -2489,7 +3063,9 @@ impl<'a> Importer<'a> {
                             // native style fill exists. Appending it to an
                             // existing fill leaves a duplicate paint that becomes
                             // active after range colors are cleared by editing.
-                            if let Some(c) = &color && node.fills.is_empty() {
+                            if let Some(c) = &color
+                                && node.fills.is_empty()
+                            {
                                 node.fills.push({
                                     let mut p = blank_paint("solid");
                                     p.color = c.to_string();
@@ -2511,7 +3087,8 @@ impl<'a> Importer<'a> {
                                     .or_else(|| para.get("maximumLineHeight"))
                                     .and_then(Value::as_f64);
                                 if let Some(px) = line_px
-                                    && px > 0. && node.font_size >= 1.
+                                    && px > 0.
+                                    && node.font_size >= 1.
                                 {
                                     style.line_height = (px / node.font_size).clamp(0.1, 10.);
                                 }
@@ -2560,7 +3137,15 @@ impl<'a> Importer<'a> {
                                     0 => style.vertical_align = "top".into(),
                                     1 => style.vertical_align = "center".into(),
                                     2 => style.vertical_align = "bottom".into(),
-                                    _ => { node.bindings.insert("sketchTextVerticalAlignment".into(), vertical.to_string()); import_lossy.push("text-vertical-alignment-value-not-modeled".into()); }
+                                    _ => {
+                                        node.bindings.insert(
+                                            "sketchTextVerticalAlignment".into(),
+                                            vertical.to_string(),
+                                        );
+                                        import_lossy.push(
+                                            "text-vertical-alignment-value-not-modeled".into(),
+                                        );
+                                    }
                                 }
                             }
                             if let Some(transform) =
@@ -2573,7 +3158,8 @@ impl<'a> Importer<'a> {
                                 // 0/1/2 are mapped per run into TextRun.text_case;
                                 // other payload shapes (bools, future enums) can
                                 // only round-trip through the binding.
-                                if active && transform.as_i64().is_none_or(|t| !matches!(t, 0..=2)) {
+                                if active && transform.as_i64().is_none_or(|t| !matches!(t, 0..=2))
+                                {
                                     import_lossy.push("text-transform-value-not-modeled".into());
                                 }
                             }
@@ -2619,8 +3205,18 @@ impl<'a> Importer<'a> {
                     }
                 }
                 // Equivalent unconstrained paragraphs need no new schema facet.
-                if node.text_runs.iter().all(|r|r.paragraph.as_ref().is_none_or(|p|p.minimum_line_height==0. && p.maximum_line_height==0. && p.align==style.align && p.spacing==style.paragraph_spacing && p.indent==style.paragraph_indent)) {
-                    for run in &mut node.text_runs {run.paragraph=None;}
+                if node.text_runs.iter().all(|r| {
+                    r.paragraph.as_ref().is_none_or(|p| {
+                        p.minimum_line_height == 0.
+                            && p.maximum_line_height == 0.
+                            && p.align == style.align
+                            && p.spacing == style.paragraph_spacing
+                            && p.indent == style.paragraph_indent
+                    })
+                }) {
+                    for run in &mut node.text_runs {
+                        run.paragraph = None;
+                    }
                 }
                 // When attributedString.attributes is absent or empty (e.g. empty
                 // text layers or style-only Sketch files), fall back to
@@ -2663,15 +3259,22 @@ impl<'a> Importer<'a> {
                     }
                 }
                 if node.text_runs.iter().any(|run| {
-                    run.paragraph.as_ref().and_then(crate::font::TextParagraph::fixed_line_height).is_some()
+                    run.paragraph
+                        .as_ref()
+                        .and_then(crate::font::TextParagraph::fixed_line_height)
+                        .is_some()
                 }) {
-                    style.line_box_baseline = sketch_fixed_line_baseline(raw_spacing_behaviour).into();
+                    style.line_box_baseline =
+                        sketch_fixed_line_baseline(raw_spacing_behaviour).into();
                 }
                 // Sketch weight coordinates are explicit; a fixed face
                 // name never marks the range as a variable font.
                 let mut weight_slots = crate::fig::weight::WeightSlots::default();
                 let base = layer.pointer("/style/textStyle/encodedAttributes/MSAttributedStringFontAttribute/attributes/variation/2003265652");
-                if base.and_then(Value::as_f64).is_some_and(|w| w as f32 == style.weight) {
+                if base
+                    .and_then(Value::as_f64)
+                    .is_some_and(|w| w as f32 == style.weight)
+                {
                     weight_slots.layer = Some(0);
                 }
                 for run in node.text_runs.iter().filter(|r| r.weight.is_some()) {
@@ -2687,8 +3290,11 @@ impl<'a> Importer<'a> {
                     // Normalize only this equivalent representation. Faces,
                     // UTF-16 ranges, variation values and every other native
                     // projection field must still match the saved text model.
-                    if weights.is_some() && layer.get("textBehaviour").is_none()
-                        && matches!(horizontal, Some(0 | 1)) && matches!(vertical, Some(0 | 1)) {
+                    if weights.is_some()
+                        && layer.get("textBehaviour").is_none()
+                        && matches!(horizontal, Some(0 | 1))
+                        && matches!(vertical, Some(0 | 1))
+                    {
                         native["textBehaviour"] = json!(behaviour);
                     }
                     (receipt.get("native") == Some(&native)).then_some((receipt, weights))
@@ -2702,57 +3308,79 @@ impl<'a> Importer<'a> {
                         let booleans = |entry: &mut Value, keys: &[&str]| {
                             for key in keys {
                                 if let Some(v) = entry.get_mut(*key)
-                                    && let Some(n @ 0..=1) = v.as_u64() {
+                                    && let Some(n @ 0..=1) = v.as_u64()
+                                {
                                     *v = Value::Bool(n == 1);
                                 }
                             }
                         };
                         booleans(&mut saved_style, &["wrap", "lineHeightAuto"]);
                         if let Some(items) = saved_runs.as_array_mut() {
-                            for item in items { booleans(item, &["underline", "italic", "strikethrough"]); }
+                            for item in items {
+                                booleans(item, &["underline", "italic", "strikethrough"]);
+                            }
                         }
                     }
-                    if let (Ok(saved_style),Ok(saved_runs)) = (
+                    if let (Ok(saved_style), Ok(saved_runs)) = (
                         serde_json::from_value::<Option<crate::font::TextStyle>>(saved_style),
-                        serde_json::from_value::<Vec<crate::font::TextRun>>(saved_runs)) {
+                        serde_json::from_value::<Vec<crate::font::TextRun>>(saved_runs),
+                    ) {
                         // A native editor can remove document-level identity metadata
                         // while retaining per-layer receipts. In that case the native
                         // PostScript descriptors own the font mapping, not dangling IDs.
-                        let owned=|id:&str|id=="default"||self.available_fonts.contains(id)
-                            ||node.text_style.as_ref().is_some_and(|s|s.font_id==id)
-                            ||node.text_runs.iter().any(|r|r.font_id.as_deref()==Some(id));
-                        if saved_style.as_ref().is_none_or(|s|owned(&s.font_id))
-                            && saved_runs.iter().all(|r|r.font_id.as_deref().is_none_or(owned)) {
+                        let owned = |id: &str| {
+                            id == "default"
+                                || self.available_fonts.contains(id)
+                                || node.text_style.as_ref().is_some_and(|s| s.font_id == id)
+                                || node
+                                    .text_runs
+                                    .iter()
+                                    .any(|r| r.font_id.as_deref() == Some(id))
+                        };
+                        if saved_style.as_ref().is_none_or(|s| owned(&s.font_id))
+                            && saved_runs
+                                .iter()
+                                .all(|r| r.font_id.as_deref().is_none_or(owned))
+                        {
                             let mut restored_runs = saved_runs;
                             let faces = &user_ns["preservedSourceFaces"];
                             for (index, run) in restored_runs.iter_mut().enumerate() {
                                 if run.font_id.as_deref().unwrap_or("default") != "default" {
                                     continue;
                                 }
-                                let parsed = node.text_runs
-                                    .binary_search_by_key(&run.start, |parsed| parsed.start).ok()
+                                let parsed = node
+                                    .text_runs
+                                    .binary_search_by_key(&run.start, |parsed| parsed.start)
+                                    .ok()
                                     .and_then(|position| node.text_runs.get(position))
                                     .filter(|parsed| parsed.end == run.end)
                                     .and_then(|parsed| parsed.font_id.as_ref());
-                                if let Some(name) = parsed.filter(|name|
+                                if let Some(name) = parsed.filter(|name| {
                                     faces["runs"][index.to_string()] == name.as_str()
-                                        || crate::abeezee_font::absent_abeezee_diagnosis(name).is_some()) {
+                                        || crate::abeezee_font::absent_abeezee_diagnosis(name)
+                                            .is_some()
+                                }) {
                                     run.font_id = Some(name.clone());
                                 }
                             }
-                            node.text_style=saved_style.map(Box::new); node.text_runs=restored_runs.into();
+                            node.text_style = saved_style.map(Box::new);
+                            node.text_runs = restored_runs.into();
                             // The receipt can store the editable fallback while the
                             // native descriptor still names the original source face.
                             if let Some(style) = node.text_style.as_mut()
                                 && style.font_id == "default"
-                                && let Some(name) = parsed_style_font.filter(|name|
-                                    crate::abeezee_font::absent_abeezee_diagnosis(name).is_some()) {
+                                && let Some(name) = parsed_style_font.filter(|name| {
+                                    crate::abeezee_font::absent_abeezee_diagnosis(name).is_some()
+                                })
+                            {
                                 style.font_id = name;
                             }
                             if let Some(style) = node.text_style.as_mut()
                                 && style.font_id == "default"
-                                && let Some(name) = faces["style"].as_str().filter(|name|
-                                    !name.is_empty() && name.len() <= 128) {
+                                && let Some(name) = faces["style"]
+                                    .as_str()
+                                    .filter(|name| !name.is_empty() && name.len() <= 128)
+                            {
                                 style.font_id = name.to_owned();
                             }
                             // Native descriptors include gap and fixed Bold
@@ -2760,7 +3388,10 @@ impl<'a> Importer<'a> {
                             // positions to the restored editable ranges.
                             if let Some(weights) = weights {
                                 node.bindings.remove(crate::fig::weight::KEY);
-                                weights.store_with_postscripts(Some(&self.font_postscripts), &mut node);
+                                weights.store_with_postscripts(
+                                    Some(&self.font_postscripts),
+                                    &mut node,
+                                );
                             }
                         }
                     }
@@ -2790,20 +3421,26 @@ impl<'a> Importer<'a> {
                     }
                     let source = SketchStyleFontReceipt {
                         native,
-                        face: style.map_or("default", |style| style.font_id.as_str()).into(),
+                        face: style
+                            .map_or("default", |style| style.font_id.as_str())
+                            .into(),
                         size: node.font_size,
                         weight: style.map_or(400., |style| style.weight),
                     };
-                    node.bindings.insert(SKETCH_STYLE_FONT_RECEIPT.into(), json!(source).to_string());
+                    node.bindings
+                        .insert(SKETCH_STYLE_FONT_RECEIPT.into(), json!(source).to_string());
                 }
             }
             "bitmap" => {
-                node.bindings.insert("sketchSourceBitmap".into(), "true".into());
+                node.bindings
+                    .insert("sketchSourceBitmap".into(), "true".into());
                 if let Some(uri) = self.image_ref(layer) {
                     node.fills.push({
                         let mut p = blank_paint("image");
                         p.image = Some(uri.into());
-                        if sketch_bitmap_uses_full_image(layer) { p.fit = "stretch".into(); }
+                        if sketch_bitmap_uses_full_image(layer) {
+                            p.fit = "stretch".into();
+                        }
                         p
                     });
                 }
@@ -2811,10 +3448,12 @@ impl<'a> Importer<'a> {
             "symbolMaster" => {
                 if (self.native_archive || self.futureox_archive)
                     && layer.get("groupLayout").is_none_or(|layout| {
-                        layout.get("_class").and_then(Value::as_str) == Some("MSImmutableFreeformGroupLayout")
+                        layout.get("_class").and_then(Value::as_str)
+                            == Some("MSImmutableFreeformGroupLayout")
                     })
                 {
-                    node.bindings.insert(SKETCH_RESPONSIVE_MASTER.into(), "true".into());
+                    node.bindings
+                        .insert(SKETCH_RESPONSIVE_MASTER.into(), "true".into());
                 }
                 if let Some(symbol_id) = layer.get("symbolID").and_then(Value::as_str) {
                     node.bindings.insert("symbolID".into(), symbol_id.into());
@@ -2833,7 +3472,8 @@ impl<'a> Importer<'a> {
                     let mut paint = solid_paint(background, 1., "normal", self.color_space);
                     paint.id = SKETCH_SYMBOL_BACKGROUND.into();
                     node.fills.insert(0, paint);
-                    node.bindings.insert("sketchSymbolBackground".into(), "true".into());
+                    node.bindings
+                        .insert("sketchSymbolBackground".into(), "true".into());
                 }
                 if let Some(include) = layer.get("includeBackgroundColorInInstance") {
                     node.bindings.insert(
@@ -2861,15 +3501,19 @@ impl<'a> Importer<'a> {
                 }
                 if let Some(symbol_id) = layer.get("symbolID").and_then(Value::as_str) {
                     node.bindings.insert("instanceOf".into(), symbol_id.into());
-                    if layer.get("scale").is_none_or(|v| v.as_f64().is_some_and(|scale|
-                            scale == 1. || self.ghent_symbols && scale.is_finite() && scale > 0.))
-                        && (self.native_archive || self.futureox_archive && (
-                            user_ns.get("responsiveSymbolInstance").and_then(Value::as_bool) == Some(true)
+                    if layer.get("scale").is_none_or(|v| {
+                        v.as_f64().is_some_and(|scale| {
+                            scale == 1. || self.ghent_symbols && scale.is_finite() && scale > 0.
+                        })
+                    }) && (self.native_archive
+                        || self.futureox_archive
+                            && (user_ns.get("responsiveSymbolInstance").and_then(Value::as_bool) == Some(true)
                             // An added native placement may coexist with
                             // kernel-authored layers in a Ghent archive.
                             || self.ghent_symbols && user_ns.get("instance").is_none()))
                     {
-                        node.bindings.insert(SKETCH_RESPONSIVE_INSTANCE.into(), "true".into());
+                        node.bindings
+                            .insert(SKETCH_RESPONSIVE_INSTANCE.into(), "true".into());
                     }
                     // override values: "ancestorID/layerID_field" → Overrides BTreeMap
                     let mut overrides = crate::components::Overrides::new();
@@ -2902,14 +3546,18 @@ impl<'a> Importer<'a> {
                                 else {
                                     node.bindings.insert(
                                         "sketchMalformedOverrides".into(),
-                                        "overrideValue entry is missing a non-empty overrideName".into(),
+                                        "overrideValue entry is missing a non-empty overrideName"
+                                            .into(),
                                     );
                                     continue;
                                 };
                                 if !map.contains_key("value") {
                                     node.bindings.insert(
                                         "sketchMalformedOverrides".into(),
-                                        format!("overrideValue `{}` is missing value", clip_id(ov_name)),
+                                        format!(
+                                            "overrideValue `{}` is missing value",
+                                            clip_id(ov_name)
+                                        ),
                                     );
                                     continue;
                                 }
@@ -2960,12 +3608,15 @@ impl<'a> Importer<'a> {
                             );
                         }
                     }
-                    node.instance = Some((crate::components::Instance {
-                        slot_contents: Default::default(),
-                        component_id: symbol_id.into(),
-                        overrides,
-                        property_values: BTreeMap::new(),
-                    }).into());
+                    node.instance = Some(
+                        (crate::components::Instance {
+                            slot_contents: Default::default(),
+                            component_id: symbol_id.into(),
+                            overrides,
+                            property_values: BTreeMap::new(),
+                        })
+                        .into(),
+                    );
                 }
             }
             "artboard" | "frame" | "canvasFrame" => {
@@ -2986,11 +3637,14 @@ impl<'a> Importer<'a> {
                         && node.fills[0].kind == "solid"
                         && sketch_frame_background_already_in_style(layer);
                     if !carried {
-                        node.fills.insert(0, solid_paint(bg, 1., "normal", self.color_space));
+                        node.fills
+                            .insert(0, solid_paint(bg, 1., "normal", self.color_space));
                     }
                 } else if class == "artboard"
                     && crate::sketch::implicit_white_artboard_background(
-                        layer, inside_artboard, self.legacy_transparent_artboards,
+                        layer,
+                        inside_artboard,
+                        self.legacy_transparent_artboards,
                     )
                 {
                     node.fills.insert(
@@ -3006,8 +3660,11 @@ impl<'a> Importer<'a> {
                 import_layout_grid(&mut node, layer, &mut import_lossy);
             }
             "hotspot" => {
-                node.fills.clear(); node.strokes.clear(); node.effects.clear();
-                node.bindings.insert("sketchSourceHotspot".into(), "true".into());
+                node.fills.clear();
+                node.strokes.clear();
+                node.effects.clear();
+                node.bindings
+                    .insert("sketchSourceHotspot".into(), "true".into());
                 // Hotspots are bare MSLayers whose prototype semantics live in
                 // the flow payload (03-layer-tree.md: MSImmutableHotspotLayer,
                 // no style) and the kernel model has no hotspot entity. Keep
@@ -3017,7 +3674,6 @@ impl<'a> Importer<'a> {
                 if let Ok(raw) = serde_json::to_string(layer) {
                     node.bindings.insert("sketchRawLayer".into(), raw);
                 }
-
             }
             _ => {}
         }
@@ -3109,19 +3765,25 @@ impl<'a> Importer<'a> {
             node.layout_grid = Some((g).into());
         }
         if let Some(grids) = user_ns.get("layoutGrids")
-            && let Ok(grids) = serde_json::from_value::<Vec<crate::scene::LayoutGrid>>(grids.clone())
+            && let Ok(grids) =
+                serde_json::from_value::<Vec<crate::scene::LayoutGrid>>(grids.clone())
             && !grids.is_empty()
         {
             node.layout_grid = None;
             node.layout_grids = grids.into();
         }
         if let Some(flow) = layer.get("flow") {
-            let settings = flow.get("overlaySettings").filter(|v| sketch_overlay_placement(v));
+            let settings = flow
+                .get("overlaySettings")
+                .filter(|v| sketch_overlay_placement(v));
             let close = flow["shouldCloseExistingOverlays"] == true;
             let toggle = flow["interactionAction"] == 2 && flow["interactionTrigger"] == 1;
             if settings.is_some() || close || toggle {
-                node.bindings.insert("sketchFlowOverlay".into(),
-                    json!({"settings": settings, "closeExisting": close, "toggle": toggle}).to_string());
+                node.bindings.insert(
+                    "sketchFlowOverlay".into(),
+                    json!({"settings": settings, "closeExisting": close, "toggle": toggle})
+                        .to_string(),
+                );
             }
         }
         if node.kind == "frame" {
@@ -3137,12 +3799,14 @@ impl<'a> Importer<'a> {
                     "interaction":layer["overlayBackgroundInteraction"].as_u64().unwrap_or(0),
                     "settings":layer.get("overlaySettings"), "backdrop":backdrop
                 });
-                node.bindings.insert("sketchOverlay".into(), overlay.to_string());
+                node.bindings
+                    .insert("sketchOverlay".into(), overlay.to_string());
             }
             let viewport = &layer["prototypeViewport"];
             if layer["prototypeScrollingArea"].as_i64() == Some(1) {
                 if let Some([width, height]) = sketch_point(&viewport["size"])
-                    && (1. ..=100_000.).contains(&width) && (1. ..=100_000.).contains(&height)
+                    && (1. ..=100_000.).contains(&width)
+                    && (1. ..=100_000.).contains(&height)
                 {
                     node.bindings.insert("sketchPrototypeViewport".into(), json!({
                         "width":width,"height":height,"name":viewport["name"].as_str().unwrap_or("Custom")
@@ -3170,14 +3834,21 @@ impl<'a> Importer<'a> {
         // Prototype flow: any non-hotspot layer with a flow payload becomes
         // a click interaction (03-layer-tree.md: MSImmutableFlowConnection;
         // hotspots keep their raw-layer limited mapping).
-        if !self.has_user_prototype.contains(&id) && let Some(flow) = layer.get("flow").filter(|f| !f.is_null())
+        if !self.has_user_prototype.contains(&id)
+            && let Some(flow) = layer.get("flow").filter(|f| !f.is_null())
         {
             self.flows.push((id.clone(), flow.clone()));
         }
-        if !self.has_user_prototype.contains(&id) && bool_at(layer, "hasCustomPrototypeVisibility") {
-            match (layer["prototypeVisibility"].as_u64(), layer["prototypeVisibilityTrigger"].as_u64()) {
-                (Some(mode @ (1 | 2)), Some(trigger @ (2 | 4 | 6))) =>
-                    self.visibility.push((id.clone(), mode as u8, trigger as u8)),
+        if !self.has_user_prototype.contains(&id) && bool_at(layer, "hasCustomPrototypeVisibility")
+        {
+            match (
+                layer["prototypeVisibility"].as_u64(),
+                layer["prototypeVisibilityTrigger"].as_u64(),
+            ) {
+                (Some(mode @ (1 | 2)), Some(trigger @ (2 | 4 | 6))) => {
+                    self.visibility
+                        .push((id.clone(), mode as u8, trigger as u8))
+                }
                 (Some(4), Some(1)) => self.visibility.push((id.clone(), 4, 1)),
                 _ => import_lossy.push("unsupported-prototype-visibility".into()),
             }
@@ -3190,13 +3861,18 @@ impl<'a> Importer<'a> {
             node.mask_chain = Some(crate::scene::MaskChain::Break);
         }
         if let Some(description) = layer["userDescription"].as_str() {
-            node.bindings.insert("sketchUserDescription".into(), description.into());
+            node.bindings
+                .insert("sketchUserDescription".into(), description.into());
         }
         if bool_at(layer, "hasClippingMask") {
             node.mask = true;
             // Sketch's outline clips to the layer path even when it has no
             // fill. The alpha mode instead reads the rendered mask pixels.
-            let alpha = layer.get("clippingMaskMode").and_then(Value::as_f64).unwrap_or(0.) != 0.;
+            let alpha = layer
+                .get("clippingMaskMode")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.)
+                != 0.;
             if !alpha
                 && self.futureox_archive
                 && let Some(saved) = user_ns.get("outlineMask")
@@ -3232,7 +3908,7 @@ impl<'a> Importer<'a> {
         if let Some(rc) = layer
             .get("resizingConstraint")
             .and_then(Value::as_u64)
-            .filter(|rc| *rc != 63 || bool_at(layer,"hasExplicitConstraints"))
+            .filter(|rc| *rc != 63 || bool_at(layer, "hasExplicitConstraints"))
         {
             let x = rc & 0x7;
             let y = (rc >> 3) & 0x7;
@@ -3242,8 +3918,11 @@ impl<'a> Importer<'a> {
                 reference_width: None,
                 reference_height: None,
             });
-            node.bindings.insert("sketchLegacyConstraints".into(), json!({"mask":rc,"model":node.constraints}).to_string());
-            if [x,y].iter().any(|bits|matches!(bits,3|5|6)) {
+            node.bindings.insert(
+                "sketchLegacyConstraints".into(),
+                json!({"mask":rc,"model":node.constraints}).to_string(),
+            );
+            if [x, y].iter().any(|bits| matches!(bits, 3 | 5 | 6)) {
                 import_lossy.push("legacy-mixed-flex-constraints-require-native-resize".into());
             }
         }
@@ -3269,9 +3948,7 @@ impl<'a> Importer<'a> {
                     .find_map(|spelling| {
                         layer
                             .get(spelling)
-                            .filter(|v| {
-                                v.as_u64().is_none_or(|n| n != 0) && !v.is_null()
-                            })
+                            .filter(|v| v.as_u64().is_none_or(|n| n != 0) && !v.is_null())
                             .map(|v| (spelling.clone(), v.clone()))
                     });
                 if let Some((spelling, value)) = found {
@@ -3279,12 +3956,10 @@ impl<'a> Importer<'a> {
                 }
             }
             if !modern.is_empty() {
-                node.bindings.insert(
-                    "sketchModernLayout".into(),
-                    json!(&modern).to_string(),
-                );
+                node.bindings
+                    .insert("sketchModernLayout".into(), json!(&modern).to_string());
                 let mut modeled = Vec::<String>::new();
-                for (spelling,value) in &modern {
+                for (spelling, value) in &modern {
                     let key = spelling.trim_start_matches('_');
                     if key == "flexItem" && stack_item && value.is_object() {
                         let mut understood = false;
@@ -3304,18 +3979,27 @@ impl<'a> Importer<'a> {
                                 _ => None,
                             };
                             if let Some(align_self) = mapped {
-                                node.sizing.get_or_insert_with(Default::default).align_self = align_self;
+                                node.sizing.get_or_insert_with(Default::default).align_self =
+                                    align_self;
                                 understood = true;
                             } else {
-                                import_lossy.push("modern-layout-untranslated-fields-retained".into());
+                                import_lossy
+                                    .push("modern-layout-untranslated-fields-retained".into());
                             }
                         }
                         if understood {
                             modeled.push(spelling.clone());
-                            if value.as_object().unwrap().keys().any(|k| !matches!(k.as_str(),
-                                "_class" | "ignoreLayout" | "preserveSpaceWhenHidden" | "alignSelf"))
-                            {
-                                import_lossy.push("modern-layout-untranslated-fields-retained".into());
+                            if value.as_object().unwrap().keys().any(|k| {
+                                !matches!(
+                                    k.as_str(),
+                                    "_class"
+                                        | "ignoreLayout"
+                                        | "preserveSpaceWhenHidden"
+                                        | "alignSelf"
+                                )
+                            }) {
+                                import_lossy
+                                    .push("modern-layout-untranslated-fields-retained".into());
                             }
                         }
                         continue;
@@ -3326,21 +4010,26 @@ impl<'a> Importer<'a> {
                         use crate::layout::SizeMode;
                         let ratio = if code == 3 {
                             let percentage = layer.get("percentageSize");
-                            let saved_ratio = |value| sketch_point(value).map(|size| size[usize::from(axis)]);
+                            let saved_ratio =
+                                |value| sketch_point(value).map(|size| size[usize::from(axis)]);
                             // Florence archives NSSize as "{width, height}".
                             // In an ordinary native frame the saved bounds
                             // provide the ratio. Our own writes can also carry
                             // its explicitly authored value across a clamp.
                             match (stack_item, parent_frame) {
                                 (true, _) => percentage.map_or(Some(0.), saved_ratio),
-                                (false, Some(_)) if self.futureox_archive && percentage.is_some() =>
-                                    percentage.and_then(saved_ratio),
+                                (false, Some(_))
+                                    if self.futureox_archive && percentage.is_some() =>
+                                {
+                                    percentage.and_then(saved_ratio)
+                                }
                                 (false, Some(parent)) => {
                                     let size = if axis { node.height } else { node.width };
                                     Some(size / parent.size[usize::from(axis)])
                                 }
                                 _ => None,
-                            }.filter(|n| (0. ..=1.).contains(n))
+                            }
+                            .filter(|n| (0. ..=1.).contains(n))
                         } else {
                             None
                         };
@@ -3351,7 +4040,7 @@ impl<'a> Importer<'a> {
                             3 if ratio.is_some() => Some(SizeMode::Relative),
                             _ => None,
                         };
-                        if let Some(mode)=mode {
+                        if let Some(mode) = mode {
                             // Hug is meaningful only for text or auto-layout containers.
                             if mode == SizeMode::Hug
                                 && node.kind != "text"
@@ -3362,7 +4051,7 @@ impl<'a> Importer<'a> {
                             {
                                 continue;
                             }
-                            let sizing=node.sizing.get_or_insert_with(Default::default);
+                            let sizing = node.sizing.get_or_insert_with(Default::default);
                             if axis {
                                 sizing.height = mode;
                                 sizing.height_ratio = ratio;
@@ -3371,13 +4060,22 @@ impl<'a> Importer<'a> {
                                 sizing.width_ratio = ratio;
                             }
                             modeled.push(spelling.clone());
-                            if mode == SizeMode::Relative && parent_frame.is_some() && !self.futureox_archive {
-                                let pin = if axis { "verticalPins" } else { "horizontalPins" };
-                                if sketch_layout_value(layer, pin).and_then(Value::as_u64) == Some(0)
+                            if mode == SizeMode::Relative
+                                && parent_frame.is_some()
+                                && !self.futureox_archive
+                            {
+                                let pin = if axis {
+                                    "verticalPins"
+                                } else {
+                                    "horizontalPins"
+                                };
+                                if sketch_layout_value(layer, pin).and_then(Value::as_u64)
+                                    == Some(0)
                                     && !modern.keys().any(|key| key.trim_start_matches('_') == pin)
                                     && !node.bindings.contains_key("sketchLegacyConstraints")
                                 {
-                                    let constraints = node.constraints.get_or_insert_with(Default::default);
+                                    let constraints =
+                                        node.constraints.get_or_insert_with(Default::default);
                                     if axis {
                                         constraints.vertical = crate::layout::Anchor::Scale;
                                     } else {
@@ -3403,24 +4101,39 @@ impl<'a> Importer<'a> {
                                     ..Default::default()
                                 }
                             });
-                            if axis {c.vertical=anchor} else {c.horizontal=anchor}
+                            if axis {
+                                c.vertical = anchor
+                            } else {
+                                c.horizontal = anchor
+                            }
                             modeled.push(spelling.clone());
                         }
                     }
                 }
-                if modeled.len()!=modern.len() {import_lossy.push("modern-layout-untranslated-fields-retained".into());}
-                if !modeled.is_empty() {node.bindings.insert("sketchModernLayoutModeled".into(),json!(modeled).to_string());}
+                if modeled.len() != modern.len() {
+                    import_lossy.push("modern-layout-untranslated-fields-retained".into());
+                }
+                if !modeled.is_empty() {
+                    node.bindings.insert(
+                        "sketchModernLayoutModeled".into(),
+                        json!(modeled).to_string(),
+                    );
+                }
             }
             if parent_frame.is_some_and(|frame| frame.native || frame.symbol)
                 && has_standard_sketch_resize_geometry(&node)
-                && layer.get("resizingConstraint").is_none_or(|value| value.as_u64() == Some(63))
+                && layer
+                    .get("resizingConstraint")
+                    .is_none_or(|value| value.as_u64() == Some(63))
             {
                 // Native Frame children explicitly declare unpinned axes
                 // with zero-valued fields. Compatibility archives also write
                 // zeros on layers with no constraints.
                 let declares_zero = |field| {
                     sketch_layout_value(layer, field).and_then(Value::as_u64) == Some(0)
-                        && !modern.keys().any(|key| key.trim_start_matches('_') == field)
+                        && !modern
+                            .keys()
+                            .any(|key| key.trim_start_matches('_') == field)
                 };
                 let x = declares_zero("horizontalPins") && declares_zero("horizontalSizing");
                 let y = declares_zero("verticalPins") && declares_zero("verticalSizing");
@@ -3430,12 +4143,16 @@ impl<'a> Importer<'a> {
                     // adding the master reference dimensions. Absent modern
                     // axes and old RC=63 layers keep proportional sizing.
                     if (x || y) && node.constraints.is_none() {
-                        node.bindings.insert(SKETCH_FIXED_UNPINNED_AXES.into(), json!([x, y]).to_string());
+                        node.bindings
+                            .insert(SKETCH_FIXED_UNPINNED_AXES.into(), json!([x, y]).to_string());
                     }
                 } else if node.kind == "group" {
-                    if x && y && node.constraints.is_none() && class == "group"
+                    if x && y
+                        && node.constraints.is_none()
+                        && class == "group"
                         && layer.get("groupBehavior").and_then(Value::as_u64) == Some(0)
-                        && layer.pointer("/groupLayout/_class").and_then(Value::as_str) == Some("MSImmutableFreeformGroupLayout")
+                        && layer.pointer("/groupLayout/_class").and_then(Value::as_str)
+                            == Some("MSImmutableFreeformGroupLayout")
                     {
                         // A regular group follows the Frame proportionally.
                         // Its children then apply their own pins in that group.
@@ -3453,12 +4170,17 @@ impl<'a> Importer<'a> {
                     if y {
                         constraints.vertical = crate::layout::Anchor::Scale;
                     }
-                    node.bindings.insert(SKETCH_FIXED_UNPINNED_AXES.into(), json!([x, y]).to_string());
+                    node.bindings
+                        .insert(SKETCH_FIXED_UNPINNED_AXES.into(), json!([x, y]).to_string());
                 }
             }
         }
-        if layer.pointer("/exportOptions/shouldTrim").is_some_and(sketch_flag) {
-            node.bindings.insert(SKETCH_TRIM_EXPORT.into(), "true".into());
+        if layer
+            .pointer("/exportOptions/shouldTrim")
+            .is_some_and(sketch_flag)
+        {
+            node.bindings
+                .insert(SKETCH_TRIM_EXPORT.into(), "true".into());
         }
         if let Some(formats) = layer
             .get("exportOptions")
@@ -3475,10 +4197,12 @@ impl<'a> Importer<'a> {
                 // Native width and height presets use zero as a sentinel.
                 // Only valid absolute sizes are executable by the export planner.
                 let absolute = matches!(f["visibleScaleType"].as_u64(), Some(1 | 2))
-                    && f["absoluteSize"].as_f64().is_some_and(|v|
-                        (1. ..=f64::from(crate::export::MAX_SIDE)).contains(&v) && v.fract() == 0.);
+                    && f["absoluteSize"].as_f64().is_some_and(|v| {
+                        (1. ..=f64::from(crate::export::MAX_SIDE)).contains(&v) && v.fract() == 0.
+                    });
                 if format == "eps" || scale == 0. && !absolute {
-                    import_lossy.push("export-setting-preserved-without-local-render-support".into());
+                    import_lossy
+                        .push("export-setting-preserved-without-local-render-support".into());
                 }
                 node.export_settings.push(ExportSetting {
                     id: format!("sketch-export-{index}"),
@@ -3495,36 +4219,64 @@ impl<'a> Importer<'a> {
                     fields.remove(key);
                 }
                 if !fields.is_empty() {
-                    let mut retained = node.bindings.get("sketchExportFormatFields")
+                    let mut retained = node
+                        .bindings
+                        .get("sketchExportFormatFields")
                         .and_then(|raw| serde_json::from_str::<Vec<Value>>(raw).ok())
                         .unwrap_or_default();
                     retained.push(json!({"index":index,"fields":fields}));
-                    node.bindings.insert("sketchExportFormatFields".into(),serde_json::to_string(&retained).unwrap());
+                    node.bindings.insert(
+                        "sketchExportFormatFields".into(),
+                        serde_json::to_string(&retained).unwrap(),
+                    );
                 }
             }
         }
 
-        let child_stack = node.layout.as_ref().is_some_and(|layout| matches!(layout.mode,
-            crate::layout::Flow::Horizontal | crate::layout::Flow::Vertical));
-        let child_frame = (node.kind == "frame" && !node.graphic
-            && node.layout.as_ref().is_none_or(|layout| layout.mode == crate::layout::Flow::None))
-            .then_some(SketchParentFrame {
-                size: [node.width, node.height],
-                native: self.native_archive && class == "group"
-                    && layer.get("groupBehavior").and_then(Value::as_u64) == Some(1),
-                symbol: self.ghent_symbols && class == "symbolMaster",
-            });
+        let child_stack = node.layout.as_ref().is_some_and(|layout| {
+            matches!(
+                layout.mode,
+                crate::layout::Flow::Horizontal | crate::layout::Flow::Vertical
+            )
+        });
+        let child_frame = (node.kind == "frame"
+            && !node.graphic
+            && node
+                .layout
+                .as_ref()
+                .is_none_or(|layout| layout.mode == crate::layout::Flow::None))
+        .then_some(SketchParentFrame {
+            size: [node.width, node.height],
+            native: self.native_archive
+                && class == "group"
+                && layer.get("groupBehavior").and_then(Value::as_u64) == Some(1),
+            symbol: self.ghent_symbols && class == "symbolMaster",
+        });
         let mut children = Vec::new();
         if let Some(layers) = layer.get("layers").and_then(Value::as_array) {
             for child in layers {
-                let child_id = self.layer_in_library(child, inside_artboard || class == "artboard", child_stack, library_copy, child_frame);
-                if node.graphic && let Some(member) = self.nodes.get_mut(&child_id) && member.constraints.is_none() {
-                    member.bindings.insert("sketchGraphicReferenceOnly".into(), "true".into());
+                let child_id = self.layer_in_library(
+                    child,
+                    inside_artboard || class == "artboard",
+                    child_stack,
+                    library_copy,
+                    child_frame,
+                );
+                if node.graphic
+                    && let Some(member) = self.nodes.get_mut(&child_id)
+                    && member.constraints.is_none()
+                {
+                    member
+                        .bindings
+                        .insert("sketchGraphicReferenceOnly".into(), "true".into());
                 }
                 children.push(child_id);
             }
         }
-        let reverse_archive = node.layout.as_ref().and_then(|layout| layout.stacking_order)
+        let reverse_archive = node
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.stacking_order)
             == Some(crate::layout::StackingOrder::LastOnTop);
         if reverse_archive {
             // Sketch keeps its archived flow order even when the last item
@@ -3532,7 +4284,9 @@ impl<'a> Importer<'a> {
             children.reverse();
         }
         node.children = children;
-        if style.pointer("/contextSettings/isProgressive").is_some_and(sketch_flag)
+        if style
+            .pointer("/contextSettings/isProgressive")
+            .is_some_and(sketch_flag)
             && !crate::sketch_fade::active(&node)
         {
             import_lossy.push(FADE_WARNING.into());
@@ -3544,12 +4298,25 @@ impl<'a> Importer<'a> {
             }
         }
         if class == "group" && node.kind == "group" {
-            node.bindings.insert("sketchSourceGroup".into(), "true".into());
+            node.bindings
+                .insert("sketchSourceGroup".into(), "true".into());
         }
         if class == "shapeGroup" {
-            let mut operations = layer.get("layers").and_then(Value::as_array).map(|children|
-                children.iter().map(|child| child.get("booleanOperation").and_then(Value::as_i64).unwrap_or(-1))
-                    .collect::<Vec<_>>()).unwrap_or_default();
+            let mut operations = layer
+                .get("layers")
+                .and_then(Value::as_array)
+                .map(|children| {
+                    children
+                        .iter()
+                        .map(|child| {
+                            child
+                                .get("booleanOperation")
+                                .and_then(Value::as_i64)
+                                .unwrap_or(-1)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
             if reverse_archive {
                 operations.reverse();
             }
@@ -3575,9 +4342,16 @@ impl<'a> Importer<'a> {
                 self.uuids.insert(uuid, id.clone());
             }
         }
-        if let Some(info)=layer.get("userInfo").and_then(Value::as_object) {
-            let plugin:Map<String,Value>=info.iter().filter(|(key,_)|key.as_str()!="com.futureox.design-kernel").map(|(k,v)|(k.clone(),v.clone())).collect();
-            if !plugin.is_empty() {node.bindings.insert("sketchPluginUserInfo".into(),json!(plugin).to_string());}
+        if let Some(info) = layer.get("userInfo").and_then(Value::as_object) {
+            let plugin: Map<String, Value> = info
+                .iter()
+                .filter(|(key, _)| key.as_str() != "com.futureox.design-kernel")
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            if !plugin.is_empty() {
+                node.bindings
+                    .insert("sketchPluginUserInfo".into(), json!(plugin).to_string());
+            }
         }
         store_sketch_layer_flags(&mut node, layer);
         if node.kind == "slice" {
@@ -3623,13 +4397,17 @@ fn retain_sketch_asset_images(
     };
     let mut retained = Map::new();
     let mut remaining = crate::capacity::document_byte_limit();
-    for asset in assets.iter().filter(|entry| is_asset_image_file_reference(entry)) {
+    for asset in assets
+        .iter()
+        .filter(|entry| is_asset_image_file_reference(entry))
+    {
         if let Some(member) = sketch_asset_image_member(asset)
             && !retained.contains_key(member.as_ref())
             && let Some(bytes) = files.get(member.as_ref())
         {
             let encoded_bytes = bytes.len().div_ceil(3).saturating_mul(4);
-            remaining = remaining.checked_sub(encoded_bytes)
+            remaining = remaining
+                .checked_sub(encoded_bytes)
                 .ok_or_else(|| archive_limit("document asset representation bytes"))?;
             retained.insert(member.into_owned(), Value::String(STANDARD.encode(bytes)));
         }
@@ -3646,31 +4424,54 @@ fn export_sketch_asset_images(
     output: &mut ExportedImages,
 ) -> Result<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    let Some(assets) = document.pointer_mut("/assets/images").and_then(Value::as_array_mut) else {
+    let Some(assets) = document
+        .pointer_mut("/assets/images")
+        .and_then(Value::as_array_mut)
+    else {
         return Ok(());
     };
     if !assets.iter().any(is_asset_image_file_reference) {
         return Ok(());
     }
-    let retained = doc.design_system.as_ref()
+    let retained = doc
+        .design_system
+        .as_ref()
         .and_then(|system| system.sketch_containers.get(SKETCH_ASSET_IMAGE_BYTES));
-    let mut emitted: BTreeSet<_> = output.entries.iter().map(|(path, _)| path.clone()).collect();
+    let mut emitted: BTreeSet<_> = output
+        .entries
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
     let limits = archive_limits();
-    let modeled_bytes: u64 = output.entries.iter().map(|(_, bytes)| bytes.len() as u64).sum();
+    let modeled_bytes: u64 = output
+        .entries
+        .iter()
+        .map(|(_, bytes)| bytes.len() as u64)
+        .sum();
     let mut remaining = limits.total.saturating_sub(modeled_bytes);
     for asset in std::mem::take(assets) {
         if is_asset_image_file_reference(&asset) {
-            let Some(member) = sketch_asset_image_member(&asset) else { continue };
+            let Some(member) = sketch_asset_image_member(&asset) else {
+                continue;
+            };
             if !emitted.contains(member.as_ref()) {
-                if let Some(encoded) = retained.and_then(|files| files.get(member.as_ref())).and_then(Value::as_str) {
-                    if encoded.len() as u64 > limits.entry.min(remaining).div_ceil(3).saturating_mul(4) {
+                if let Some(encoded) = retained
+                    .and_then(|files| files.get(member.as_ref()))
+                    .and_then(Value::as_str)
+                {
+                    if encoded.len() as u64
+                        > limits.entry.min(remaining).div_ceil(3).saturating_mul(4)
+                    {
                         return Err(archive_limit("document asset expanded bytes"));
                     }
-                    let Ok(bytes) = STANDARD.decode(encoded) else { continue };
+                    let Ok(bytes) = STANDARD.decode(encoded) else {
+                        continue;
+                    };
                     if bytes.len() as u64 > limits.entry {
                         return Err(archive_limit("document asset entry expanded bytes"));
                     }
-                    remaining = remaining.checked_sub(bytes.len() as u64)
+                    remaining = remaining
+                        .checked_sub(bytes.len() as u64)
                         .ok_or_else(|| archive_limit("document asset total expanded bytes"))?;
                     emitted.insert(member.to_string());
                     output.entries.push((member.into_owned(), bytes));
@@ -3733,7 +4534,10 @@ fn sketch_layer_flags(layer: &Value) -> Map<String, Value> {
     if sketch_bool(layer.get("nameIsFixed")) == Some(true) {
         flags.insert("nameIsFixed".into(), json!(true));
     }
-    if let Some(value) = layer.get("layerListExpandedType").filter(|value| value.as_i64().is_some_and(|code| code != 0)) {
+    if let Some(value) = layer
+        .get("layerListExpandedType")
+        .filter(|value| value.as_i64().is_some_and(|code| code != 0))
+    {
         flags.insert("layerListExpandedType".into(), value.clone());
     }
     if sketch_bool(layer.get("isFixedToViewport")) == Some(true) {
@@ -3742,15 +4546,24 @@ fn sketch_layer_flags(layer: &Value) -> Map<String, Value> {
     if class == "symbolMaster" && sketch_bool(layer.get("allowsOverrides")) == Some(false) {
         flags.insert("allowsOverrides".into(), json!(false));
     }
-    if matches!(class, "artboard" | "symbolMaster") && sketch_bool(layer.get("resizesContent")) == Some(true) {
+    if matches!(class, "artboard" | "symbolMaster")
+        && sketch_bool(layer.get("resizesContent")) == Some(true)
+    {
         flags.insert("resizesContent".into(), json!(true));
     }
     if class == "symbolInstance" {
-        if let Some(scale) = layer.get("scale").filter(|value| value.as_f64().is_some_and(|scale| scale.is_finite() && scale != 1.)) {
+        if let Some(scale) = layer.get("scale").filter(|value| {
+            value
+                .as_f64()
+                .is_some_and(|scale| scale.is_finite() && scale != 1.)
+        }) {
             flags.insert("scale".into(), scale.clone());
         }
         for key in ["horizontalSpacing", "verticalSpacing"] {
-            if let Some(value) = layer.get(key).filter(|value| value.as_f64().is_some_and(|number| number.is_finite())) {
+            if let Some(value) = layer
+                .get(key)
+                .filter(|value| value.as_f64().is_some_and(|number| number.is_finite()))
+            {
                 flags.insert(key.into(), value.clone());
             }
         }
@@ -3758,10 +4571,13 @@ fn sketch_layer_flags(layer: &Value) -> Map<String, Value> {
     flags
 }
 
-const SKETCH_PADDING_SIDES: [&str; 4] = ["topPadding", "rightPadding", "bottomPadding", "leftPadding"];
+const SKETCH_PADDING_SIDES: [&str; 4] =
+    ["topPadding", "rightPadding", "bottomPadding", "leftPadding"];
 
 fn sketch_padding_value(value: &Value) -> bool {
-    value.as_f64().is_some_and(|n| (0.0..=100_000.0).contains(&n))
+    value
+        .as_f64()
+        .is_some_and(|n| (0.0..=100_000.0).contains(&n))
 }
 
 fn sketch_padding_selection(value: &Value) -> Option<u64> {
@@ -3769,10 +4585,15 @@ fn sketch_padding_selection(value: &Value) -> Option<u64> {
 }
 
 fn store_sketch_container_options(layer: &Value, node: &Node, flags: &mut Map<String, Value>) {
-    if !matches!(layer["_class"].as_str(), Some("group" | "artboard" | "canvasFrame" | "frame")) {
+    if !matches!(
+        layer["_class"].as_str(),
+        Some("group" | "artboard" | "canvasFrame" | "frame")
+    ) {
         return;
     }
-    if node.kind == "frame" && let Some(code @ 0..=2) = layer["clippingBehavior"].as_i64() {
+    if node.kind == "frame"
+        && let Some(code @ 0..=2) = layer["clippingBehavior"].as_i64()
+    {
         flags.insert("clippingBehavior".into(), json!(code));
     }
     if let Some(selection) = sketch_padding_selection(&layer["paddingSelection"]) {
@@ -3807,19 +4628,25 @@ fn store_sketch_layer_flags(node: &mut Node, layer: &Value) {
 /// value remains editable, independent of the current display background.
 pub fn sketch_page_color(style: &Value, space: ColorSpace) -> Option<(bool, String)> {
     let fill = style.get("fills")?.as_array()?.first()?;
-    if fill.get("fillType").and_then(Value::as_u64).unwrap_or(0) != 0 || fill.get("image").is_some() {
+    if fill.get("fillType").and_then(Value::as_u64).unwrap_or(0) != 0 || fill.get("image").is_some()
+    {
         return None;
     }
     let color = fill.get("color")?.as_object()?;
     let mut byte_aligned = true;
     for key in ["red", "green", "blue"] {
-        let channel = color.get(key)?.as_f64().filter(|v| (0. ..=1.).contains(v))?;
+        let channel = color
+            .get(key)?
+            .as_f64()
+            .filter(|v| (0. ..=1.).contains(v))?;
         // Sketch writes byte colors with about 15 significant digits. Do
         // not quantize genuinely fractional channels to the nearest byte.
         byte_aligned &= (channel - (255. * channel).round() / 255.).abs() <= 1e-15;
     }
     let alpha = color.get("alpha").and_then(Value::as_f64).unwrap_or(1.);
-    if !(0. ..=1.).contains(&alpha) { return None; }
+    if !(0. ..=1.).contains(&alpha) {
+        return None;
+    }
     let value = if byte_aligned && alpha == 1. {
         color_hex(&fill["color"])
     } else {
@@ -3828,14 +4655,21 @@ pub fn sketch_page_color(style: &Value, space: ColorSpace) -> Option<(bool, Stri
     Some((sketch_bool(fill.get("isEnabled")).unwrap_or(true), value))
 }
 
-fn export_sketch_page_color(doc: &Document, authored: &Page, map: &mut Map<String, Value>) -> Result<()> {
-    let stored = doc.design_system.as_ref()
+fn export_sketch_page_color(
+    doc: &Document,
+    authored: &Page,
+    map: &mut Map<String, Value>,
+) -> Result<()> {
+    let stored = doc
+        .design_system
+        .as_ref()
         .and_then(|system| system.sketch_containers.get("sketchPageMetadata"))
         .and_then(|pages| pages.get(&authored.id))
         .and_then(|page| page.get("canvasColor"));
     // Explicit colors from other layouts and earlier documents remain
     // authoritative. The editor's legacy unconfigured backdrops are neutral.
-    let neutral = ["#ffffff", "#f5f5f5", "#eeeff3"].iter()
+    let neutral = ["#ffffff", "#f5f5f5", "#eeeff3"]
+        .iter()
         .any(|s| authored.background.eq_ignore_ascii_case(s));
     let active = !neutral || stored.is_some_and(|color| color["enabled"].as_bool() == Some(true));
     let value = if active {
@@ -3846,18 +4680,21 @@ fn export_sketch_page_color(doc: &Document, authored: &Page, map: &mut Map<Strin
         return Ok(());
     };
     let color = hex_to_rgba(value, 1., doc.color_management.unwrap_or_default())?;
-    map.insert("style".into(), json!({"_class":"style","fills":[{
-        "_class":"fill", "fillType":0, "isEnabled":active, "color":color,
-    }]}));
+    map.insert(
+        "style".into(),
+        json!({"_class":"style","fills":[{
+            "_class":"fill", "fillType":0, "isEnabled":active, "color":color,
+        }]}),
+    );
     Ok(())
 }
 
 /// Narrow source-page adapter. Use the same color-space conversion and
 /// disabled-swatch rules as complete archive export.
-#[cfg(not(target_arch="wasm32"))]
-pub fn sketch_page_style(doc:&Document, page:&Page) -> Result<Option<Value>> {
-    let mut fields=Map::new();
-    export_sketch_page_color(doc,page,&mut fields)?;
+#[cfg(not(target_arch = "wasm32"))]
+pub fn sketch_page_style(doc: &Document, page: &Page) -> Result<Option<Value>> {
+    let mut fields = Map::new();
+    export_sketch_page_color(doc, page, &mut fields)?;
     Ok(fields.remove("style"))
 }
 
@@ -3905,7 +4742,10 @@ fn sketch_current_page_index(doc: &Document) -> usize {
         return 0;
     };
     let containers = &system.sketch_containers;
-    if let Some(id) = containers.get("sketchCurrentPageId").and_then(Value::as_str) {
+    if let Some(id) = containers
+        .get("sketchCurrentPageId")
+        .and_then(Value::as_str)
+    {
         return doc.pages.iter().position(|page| page.id == id).unwrap_or(0);
     }
     containers
@@ -3916,8 +4756,14 @@ fn sketch_current_page_index(doc: &Document) -> usize {
         .unwrap_or(0)
 }
 
-fn retain_sketch_user_json(files: &BTreeMap<String, Vec<u8>>, containers: &mut BTreeMap<String, Value>) {
-    let Some(bytes) = files.get("user.json").filter(|bytes| bytes.len() <= SKETCH_USER_JSON_BUDGET) else {
+fn retain_sketch_user_json(
+    files: &BTreeMap<String, Vec<u8>>,
+    containers: &mut BTreeMap<String, Value>,
+) {
+    let Some(bytes) = files
+        .get("user.json")
+        .filter(|bytes| bytes.len() <= SKETCH_USER_JSON_BUDGET)
+    else {
         return;
     };
     let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
@@ -3928,8 +4774,15 @@ fn retain_sketch_user_json(files: &BTreeMap<String, Vec<u8>>, containers: &mut B
     }
 }
 
-fn apply_sketch_container_options(layer: &mut Map<String, Value>, node: &Node, flags: &Map<String, Value>) {
-    if !matches!(layer.get("_class").and_then(Value::as_str), Some("group" | "artboard" | "canvasFrame" | "frame")) {
+fn apply_sketch_container_options(
+    layer: &mut Map<String, Value>,
+    node: &Node,
+    flags: &Map<String, Value>,
+) {
+    if !matches!(
+        layer.get("_class").and_then(Value::as_str),
+        Some("group" | "artboard" | "canvasFrame" | "frame")
+    ) {
         return;
     }
     if node.kind == "frame"
@@ -3940,20 +4793,30 @@ fn apply_sketch_container_options(layer: &mut Map<String, Value>, node: &Node, f
         // the distinction until an authored change makes the source code stale.
         layer.insert("clippingBehavior".into(), json!(code));
     }
-    let active = layer.get("groupLayout").and_then(|v| v.get("_class")).and_then(Value::as_str) == Some("MSImmutableFlexGroupLayout");
+    let active = layer
+        .get("groupLayout")
+        .and_then(|v| v.get("_class"))
+        .and_then(Value::as_str)
+        == Some("MSImmutableFlexGroupLayout");
     if !active {
         for key in SKETCH_PADDING_SIDES {
             if let Some(value) = flags.get(key).filter(|v| sketch_padding_value(v)) {
                 layer.insert(key.into(), value.clone());
-                layer.entry("groupLayout").or_insert_with(|| json!({"_class":"MSImmutableFreeformGroupLayout"}));
+                layer
+                    .entry("groupLayout")
+                    .or_insert_with(|| json!({"_class":"MSImmutableFreeformGroupLayout"}));
             }
         }
     }
-    if let Some(selection) = flags.get("paddingSelection").and_then(sketch_padding_selection) {
-        let compatible = !active || node.layout.as_ref().is_some_and(|layout| {
-            let [top, right, bottom, left] = layout.padding;
-            selection == 2 || top == bottom && left == right && (selection == 1 || top == left)
-        });
+    if let Some(selection) = flags
+        .get("paddingSelection")
+        .and_then(sketch_padding_selection)
+    {
+        let compatible = !active
+            || node.layout.as_ref().is_some_and(|layout| {
+                let [top, right, bottom, left] = layout.padding;
+                selection == 2 || top == bottom && left == right && (selection == 1 || top == left)
+            });
         if compatible {
             layer.insert("paddingSelection".into(), json!(selection));
         }
@@ -3961,10 +4824,18 @@ fn apply_sketch_container_options(layer: &mut Map<String, Value>, node: &Node, f
 }
 
 fn apply_sketch_layer_flags(layer: &mut Map<String, Value>, node: &Node) {
-    let Some(raw) = node.bindings.get("sketchLayerFlags") else { return };
-    let Ok(flags) = serde_json::from_str::<Map<String, Value>>(raw) else { return };
+    let Some(raw) = node.bindings.get("sketchLayerFlags") else {
+        return;
+    };
+    let Ok(flags) = serde_json::from_str::<Map<String, Value>>(raw) else {
+        return;
+    };
     apply_sketch_container_options(layer, node, &flags);
-    let class = layer.get("_class").and_then(Value::as_str).unwrap_or("").to_owned();
+    let class = layer
+        .get("_class")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
     if class == "group" && node.kind == "group" {
         if flags.get("groupBehavior").and_then(Value::as_i64) == Some(0) {
             layer.insert("groupBehavior".into(), json!(0));
@@ -3976,7 +4847,10 @@ fn apply_sketch_layer_flags(layer: &mut Map<String, Value>, node: &Node) {
     if flags.get("nameIsFixed").and_then(Value::as_bool) == Some(true) {
         layer.insert("nameIsFixed".into(), json!(true));
     }
-    if let Some(value) = flags.get("layerListExpandedType").filter(|value| value.as_i64().is_some_and(|code| code != 0)) {
+    if let Some(value) = flags
+        .get("layerListExpandedType")
+        .filter(|value| value.as_i64().is_some_and(|code| code != 0))
+    {
         layer.insert("layerListExpandedType".into(), value.clone());
     }
     // An authored schema-37 value wins. Older documents keep the flag that
@@ -3986,18 +4860,28 @@ fn apply_sketch_layer_flags(layer: &mut Map<String, Value>, node: &Node) {
     {
         layer.insert("isFixedToViewport".into(), json!(true));
     }
-    if class == "symbolMaster" && flags.get("allowsOverrides").and_then(Value::as_bool) == Some(false) {
+    if class == "symbolMaster"
+        && flags.get("allowsOverrides").and_then(Value::as_bool) == Some(false)
+    {
         layer.insert("allowsOverrides".into(), json!(false));
     }
-    if matches!(class.as_str(), "artboard" | "symbolMaster") && flags.get("resizesContent").and_then(Value::as_bool) == Some(true) {
+    if matches!(class.as_str(), "artboard" | "symbolMaster")
+        && flags.get("resizesContent").and_then(Value::as_bool) == Some(true)
+    {
         layer.insert("resizesContent".into(), json!(true));
     }
     if class == "symbolInstance" {
-        if let Some(scale) = flags.get("scale").filter(|value| value.as_f64().is_some_and(|scale| scale.is_finite())) {
+        if let Some(scale) = flags
+            .get("scale")
+            .filter(|value| value.as_f64().is_some_and(|scale| scale.is_finite()))
+        {
             layer.insert("scale".into(), scale.clone());
         }
         for key in ["horizontalSpacing", "verticalSpacing"] {
-            if let Some(value) = flags.get(key).filter(|value| value.as_f64().is_some_and(|number| number.is_finite())) {
+            if let Some(value) = flags
+                .get(key)
+                .filter(|value| value.as_f64().is_some_and(|number| number.is_finite()))
+            {
                 layer.insert(key.into(), value.clone());
             }
         }
@@ -4015,7 +4899,17 @@ fn overlay_sketch_page_metadata(doc: &Document, page_id: &str, page: &mut Map<St
         return;
     };
     for (key, value) in fields {
-        if matches!(key.as_str(), "_class" | "do_objectID" | "layers" | "name" | "frame" | "style" | "userInfo" | "canvasColor") {
+        if matches!(
+            key.as_str(),
+            "_class"
+                | "do_objectID"
+                | "layers"
+                | "name"
+                | "frame"
+                | "style"
+                | "userInfo"
+                | "canvasColor"
+        ) {
             continue;
         }
         page.insert(key.clone(), value.clone());
@@ -4129,17 +5023,20 @@ fn import_layout_grid(node: &mut Node, layer: &Value, lossy: &mut Vec<String>) {
             };
             node.layout_grids = vec![col_grid, row_grid].into();
         } else {
-            node.layout_grid = Some((crate::scene::LayoutGrid {
-                axis: if row { "row".into() } else { "column".into() },
-                count,
-                gutter,
-                margin,
-                color: "#ff0000".into(),
-                visible: true,
-                opacity: 0.1,
-                alignment: None,
-                section_size: None,
-            }).into());
+            node.layout_grid = Some(
+                (crate::scene::LayoutGrid {
+                    axis: if row { "row".into() } else { "column".into() },
+                    count,
+                    gutter,
+                    margin,
+                    color: "#ff0000".into(),
+                    visible: true,
+                    opacity: 0.1,
+                    alignment: None,
+                    section_size: None,
+                })
+                .into(),
+            );
         }
     } else if let Some(sg) = layer.get("grid").filter(|g| bool_at(g, "isEnabled")) {
         let cell = f64_at(sg, "gridSize").max(1.);
@@ -4150,17 +5047,20 @@ fn import_layout_grid(node: &mut Node, layer: &Value, lossy: &mut Vec<String>) {
         }
         notes(lossy, "simple-grid-thickGridTimes-omitted");
         notes(lossy, "layout-grid-color-not-in-sketch-document");
-        node.layout_grid = Some((crate::scene::LayoutGrid {
-            axis: "uniform".into(),
-            count,
-            gutter: 0.,
-            margin: (remainder / 2.).max(0.),
-            color: "#ff0000".into(),
-            visible: true,
-            opacity: 0.1,
-            alignment: None,
-            section_size: None,
-        }).into());
+        node.layout_grid = Some(
+            (crate::scene::LayoutGrid {
+                axis: "uniform".into(),
+                count,
+                gutter: 0.,
+                margin: (remainder / 2.).max(0.),
+                color: "#ff0000".into(),
+                visible: true,
+                opacity: 0.1,
+                alignment: None,
+                section_size: None,
+            })
+            .into(),
+        );
     }
 }
 
@@ -4176,18 +5076,29 @@ fn foreign_symbol_import(
     sketch_containers: &mut BTreeMap<String, Value>,
     sets: bool,
 ) {
-    let (container,embedded,binding,missing) = if sets {
-        ("foreignVariantSets","variantSet",foreign_sets::RAW,foreign_sets::UNRESOLVED)
+    let (container, embedded, binding, missing) = if sets {
+        (
+            "foreignVariantSets",
+            "variantSet",
+            foreign_sets::RAW,
+            foreign_sets::UNRESOLVED,
+        )
     } else {
-        ("foreignSymbols","symbolMaster","sketchForeignSymbolRaw","foreignSymbolsUnresolved")
+        (
+            "foreignSymbols",
+            "symbolMaster",
+            "sketchForeignSymbolRaw",
+            "foreignSymbolsUnresolved",
+        )
     };
     let Some(entries) = document.get(container).and_then(Value::as_array) else {
         return;
     };
     let mut unresolved = Vec::new();
     for entry in entries {
-        let Some(master) = entry.get(embedded).filter(|m|
-            m.is_object() && (!sets || m["_class"]=="group" && m["groupBehavior"]==3)) else {
+        let Some(master) = entry.get(embedded).filter(|m| {
+            m.is_object() && (!sets || m["_class"] == "group" && m["groupBehavior"] == 3)
+        }) else {
             unresolved.push(entry.clone());
             continue;
         };
@@ -4195,17 +5106,28 @@ fn foreign_symbol_import(
             .get("libraryID")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let entry_id = entry.get("do_objectID").and_then(Value::as_str).unwrap_or_default();
-        let symbol_id = master.get("symbolID").and_then(Value::as_str).unwrap_or_default();
+        let entry_id = entry
+            .get("do_objectID")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let symbol_id = master
+            .get("symbolID")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let copy = format!("sketch/foreign/{library_id}/{entry_id}/{symbol_id}");
         let id = importer.layer_in_library(master, false, false, Some(&copy), None);
-        let mut source=entry.clone();
-        if let Some(map) = source.get_mut("remoteToLocalIDMap").and_then(Value::as_object_mut) {
+        let mut source = entry.clone();
+        if let Some(map) = source
+            .get_mut("remoteToLocalIDMap")
+            .and_then(Value::as_object_mut)
+        {
             let mut scoped_ids = BTreeMap::new();
             let mut visited = std::collections::BTreeSet::new();
             let mut pending = vec![id.as_str()];
             while let Some(id) = pending.pop() {
-                let Some(node) = importer.nodes.get(id).filter(|_| visited.insert(id)) else { continue };
+                let Some(node) = importer.nodes.get(id).filter(|_| visited.insert(id)) else {
+                    continue;
+                };
                 if let Some(wire) = node.bindings.get("sketchLayerFromLibraryObjectID") {
                     scoped_ids.insert(wire.to_ascii_uppercase(), node.id.as_str());
                 }
@@ -4213,8 +5135,11 @@ fn foreign_symbol_import(
             }
             for local in map.values_mut() {
                 if let Some(wire) = local.as_str().map(str::to_ascii_uppercase)
-                    && let Some(mapped) = scoped_ids.get(&wire).copied()
-                        .or_else(|| importer.uuids.get(&wire).map(String::as_str)) {
+                    && let Some(mapped) = scoped_ids
+                        .get(&wire)
+                        .copied()
+                        .or_else(|| importer.uuids.get(&wire).map(String::as_str))
+                {
                     *local = json!(mapped);
                 }
             }
@@ -4291,10 +5216,10 @@ pub fn import_sketch(bytes: &[u8]) -> Result<Document> {
 }
 
 fn import_sketch_files(files: &BTreeMap<String, Vec<u8>>) -> Result<Document> {
-    import_sketch_file_roles(files,false)
+    import_sketch_file_roles(files, false)
 }
 
-fn import_sketch_file_roles(files: &BTreeMap<String, Vec<u8>>, library:bool) -> Result<Document> {
+fn import_sketch_file_roles(files: &BTreeMap<String, Vec<u8>>, library: bool) -> Result<Document> {
     let meta = json_part(files, "meta.json")?;
     let document = json_part(files, "document.json")?;
     let mut page_index: BTreeMap<String, Value> = BTreeMap::new();
@@ -4309,16 +5234,31 @@ fn import_sketch_file_roles(files: &BTreeMap<String, Vec<u8>>, library:bool) -> 
         }
     }
 
-    let mut doc=import_sketch_parts(files, &meta, &document, &page_index,None,&Default::default())?;
-    if library {foreign_sets::remember_library_sources(&mut doc,&page_index)?;}
+    let mut doc = import_sketch_parts(
+        files,
+        &meta,
+        &document,
+        &page_index,
+        None,
+        &Default::default(),
+    )?;
+    if library {
+        foreign_sets::remember_library_sources(&mut doc, &page_index)?;
+    }
     Ok(doc)
 }
 
 // Both archive and native-source imports execute the same semantic codec.
 // Parsed native windows borrow their values instead of serializing and then
 // parsing the complete layer tree again.
-fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
-    document: &Value, page_index: &BTreeMap<String, Value>,page_references:Option<&Value>,source_bitmaps:&SourceBitmapRefs) -> Result<Document> {
+fn import_sketch_parts(
+    files: &BTreeMap<String, Vec<u8>>,
+    meta: &Value,
+    document: &Value,
+    page_index: &BTreeMap<String, Value>,
+    page_references: Option<&Value>,
+    source_bitmaps: &SourceBitmapRefs,
+) -> Result<Document> {
     validate_sketch_shared_style_ids(&document)?;
 
     let mut doc = Document {
@@ -4329,7 +5269,12 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         schema_version: 1,
         color_management: None,
         raster_profile: None,
-        id: document.get("do_objectID").and_then(Value::as_str).filter(|v|!v.is_empty()).map(|v|sketch_id(v).to_lowercase()).unwrap_or_else(||"imported-sketch".into()),
+        id: document
+            .get("do_objectID")
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+            .map(|v| sketch_id(v).to_lowercase())
+            .unwrap_or_else(|| "imported-sketch".into()),
         name: meta
             .get("appVersion")
             .and_then(Value::as_str)
@@ -4342,7 +5287,7 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     };
 
     // Restore private text identities only when this archive still owns their resources.
-    let font_aliases=crate::interop_resources::import_fonts(document, files, &mut doc)?;
+    let font_aliases = crate::interop_resources::import_fonts(document, files, &mut doc)?;
     // Foreign library styles carry an embedded localSharedStyle. Admit that
     // definition so a layerStyle/textStyle override can resolve by either the
     // local id or the remote id. The raw foreign container stays untouched.
@@ -4358,10 +5303,15 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             }
         }
     }
-    for (container, kind) in [("foreignLayerStyles", "paint"), ("foreignTextStyles", "text")] {
+    for (container, kind) in [
+        ("foreignLayerStyles", "paint"),
+        ("foreignTextStyles", "text"),
+    ] {
         if let Some(entries) = document.get(container).and_then(Value::as_array) {
             for entry in entries {
-                if let Some(object) = entry.get("localSharedStyle").filter(|value| value.is_object())
+                if let Some(object) = entry
+                    .get("localSharedStyle")
+                    .filter(|value| value.is_object())
                 {
                     style_inputs.push((
                         kind,
@@ -4373,15 +5323,18 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             }
         }
     }
-    let shared_paint_sources = style_inputs.iter().filter_map(|&(kind, object, _, _)| {
-        if kind != "paint" {
-            return None;
-        }
-        let id = object.get("do_objectID")?.as_str()?;
-        let style = object.get("value").or_else(|| object.get("style"))?;
-        style.get("fills")?.as_array()?;
-        Some((id, style))
-    }).collect();
+    let shared_paint_sources = style_inputs
+        .iter()
+        .filter_map(|&(kind, object, _, _)| {
+            if kind != "paint" {
+                return None;
+            }
+            let id = object.get("do_objectID")?.as_str()?;
+            let style = object.get("value").or_else(|| object.get("style"))?;
+            style.get("fills")?.as_array()?;
+            Some((id, style))
+        })
+        .collect();
     let mut importer = Importer {
         source_bitmaps,
         image_sources: Default::default(),
@@ -4404,10 +5357,16 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         },
         files: &files,
         shared_paint_sources,
-        futureox_archive: meta.get("app").and_then(Value::as_str) == Some("com.futureox.design-kernel"),
-        native_archive: matches!(meta.get("app").and_then(Value::as_str),
-            Some("com.bohemiancoding.sketch3" | "com.bohemiancoding.sketchtool")),
-        ghent_symbols: meta.get("version").and_then(Value::as_u64).is_some_and(|version| version >= 197),
+        futureox_archive: meta.get("app").and_then(Value::as_str)
+            == Some("com.futureox.design-kernel"),
+        native_archive: matches!(
+            meta.get("app").and_then(Value::as_str),
+            Some("com.bohemiancoding.sketch3" | "com.bohemiancoding.sketchtool")
+        ),
+        ghent_symbols: meta
+            .get("version")
+            .and_then(Value::as_u64)
+            .is_some_and(|version| version >= 197),
         legacy_transparent_artboards: crate::sketch::uses_legacy_transparent_artboards(meta),
         nodes: BTreeMap::new(),
         ruler_data: Map::new(),
@@ -4420,7 +5379,10 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     // Native page order is authored data. Resolve archive identities directly;
     // originalId only renames the resulting kernel identity, never its file.
     let mut ordered = Vec::new();
-    if let Some(refs) = page_references.or_else(||document.get("pages")).and_then(Value::as_array) {
+    if let Some(refs) = page_references
+        .or_else(|| document.get("pages"))
+        .and_then(Value::as_array)
+    {
         for reference in refs {
             let reference = reference
                 .get("_ref")
@@ -4472,7 +5434,9 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             // archive's index before locating that page in the projection.
             let index = if page_references.is_some() {
                 let reference = document.get("pages")?.get(index)?.get("_ref")?.as_str()?;
-                let file = reference.trim_start_matches("pages/").trim_end_matches(".json");
+                let file = reference
+                    .trim_start_matches("pages/")
+                    .trim_end_matches(".json");
                 ordered.iter().position(|(file_id, _, _)| file_id == file)?
             } else {
                 index
@@ -4494,12 +5458,23 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             }
         }
         page_node.children = children.clone();
-        let guides = crate::sketch::rulers::import(&mut page_node, &file_id, page_json, &mut importer.ruler_data);
+        let guides = crate::sketch::rulers::import(
+            &mut page_node,
+            &file_id,
+            page_json,
+            &mut importer.ruler_data,
+        );
         let mut fields = sketch_page_metadata(page_json);
         let mut background = "#ffffff".to_owned();
-        if let Some((enabled, color)) = sketch_page_color(&page_json["style"], importer.color_space) {
-            if enabled { background.clone_from(&color); }
-            fields.insert("canvasColor".into(), json!({"enabled":enabled, "color":color}));
+        if let Some((enabled, color)) = sketch_page_color(&page_json["style"], importer.color_space)
+        {
+            if enabled {
+                background.clone_from(&color);
+            }
+            fields.insert(
+                "canvasColor".into(),
+                json!({"enabled":enabled, "color":color}),
+            );
         }
         if !fields.is_empty() {
             page_metadata.insert(kernel_id.clone(), Value::Object(fields));
@@ -4549,40 +5524,43 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     let mut style_fidelity: BTreeMap<String, Value> = BTreeMap::new();
     let mut style_aliases: Map<String, Value> = Map::new();
     for (kind, object, foreign, remote_id) in style_inputs {
-            let Some(style_id) = object.get("do_objectID").and_then(Value::as_str) else {
-                continue;
-            };
-            let name = object
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let style_id = document
-                .pointer("/userInfo/com.futureox.design-kernel/sharedStyleIds")
-                .and_then(|ids| ids.get(style_id))
-                .and_then(Value::as_str)
-                .unwrap_or(style_id);
-            let style_object = object
-                .get("value")
-                .or_else(|| object.get("style"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            // Full Sketch layer styles carry borders/shadows next to their
-            // fills (22 号字典 §6); they survive as paint-style parts.
-            let mut strokes = Vec::new();
-            let mut effects = Vec::new();
-            let mut style_lossy: Vec<String> = Vec::new();
-            if kind == "paint" && !style_object.is_null() {
-                strokes = importer.strokes(&style_object, [1., 1.], &mut style_lossy);
-                effects = restored_effect_model(object, &style_object)
-                    .unwrap_or_else(|| importer.effects(&style_object, true, None, false));
-                for blur in sketch_blurs(&style_object).into_iter().filter(|blur| sketch_blur_enabled(blur)) {
-                    if let Some(note) = sketch_progressive_note(blur, None) {
-                        style_lossy.push(note.into());
-                    }
+        let Some(style_id) = object.get("do_objectID").and_then(Value::as_str) else {
+            continue;
+        };
+        let name = object
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let style_id = document
+            .pointer("/userInfo/com.futureox.design-kernel/sharedStyleIds")
+            .and_then(|ids| ids.get(style_id))
+            .and_then(Value::as_str)
+            .unwrap_or(style_id);
+        let style_object = object
+            .get("value")
+            .or_else(|| object.get("style"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        // Full Sketch layer styles carry borders/shadows next to their
+        // fills (22 号字典 §6); they survive as paint-style parts.
+        let mut strokes = Vec::new();
+        let mut effects = Vec::new();
+        let mut style_lossy: Vec<String> = Vec::new();
+        if kind == "paint" && !style_object.is_null() {
+            strokes = importer.strokes(&style_object, [1., 1.], &mut style_lossy);
+            effects = restored_effect_model(object, &style_object)
+                .unwrap_or_else(|| importer.effects(&style_object, true, None, false));
+            for blur in sketch_blurs(&style_object)
+                .into_iter()
+                .filter(|blur| sketch_blur_enabled(blur))
+            {
+                if let Some(note) = sketch_progressive_note(blur, None) {
+                    style_lossy.push(note.into());
                 }
             }
-            let value = match kind {
+        }
+        let value = match kind {
                 // paint styles archive their fills; convert them to kernel paints
                 "paint" => style_object
                     .get("fills")
@@ -4654,85 +5632,97 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
                     })
                     .unwrap_or(Value::Null),
             };
-            if value.is_null() {
-                continue;
-            }
-            // P0-4 container side: adaptable color / swatchID slots inside
-            // the shared style definition, plus its updatableColors marker,
-            // keyed by style id so export can splice them back.
-            let mut fidelity: Vec<(String, String)> = Vec::new();
-            adaptable_collect_style(&style_object, &mut fidelity);
-            if let Some(updatable) = style_object.get("updatableColors") {
-                fidelity.push((
-                    "updatableColors".into(),
-                    serde_json::to_string(updatable).unwrap_or_default(),
-                ));
-            }
-            if !style_lossy.is_empty() {
-                // Shared styles have no node bindings; marker degradations
-                // ride the fidelity map so export round-trips stay honest.
-                fidelity.push(("importLossy".into(), serde_json::to_string(&style_lossy).unwrap_or_default()));
-            }
-            let mut colors = Map::new();
-            let mut swatches = Map::new();
-            let mut entry = Map::new();
-            if let Some(description) = object["userDescription"].as_str() {
-                entry.insert("userDescription".into(), json!(description));
-            }
-            if let Some(fade) = sketch_fade(&style_object) {
-                entry.insert(SKETCH_FADE.into(), fade);
-            }
-            for (key, raw) in fidelity {
-                if key == "updatableColors" || key == "importLossy" {
-                    entry.insert(key, serde_json::from_str(&raw).unwrap_or(Value::Null));
-                } else if let Some(slot) = key.strip_prefix("sketchAdaptableColor.") {
-                    colors.insert(
-                        slot.into(),
-                        serde_json::from_str(&raw).unwrap_or(Value::Null),
-                    );
-                } else if let Some(slot) = key.strip_prefix("sketchSwatchID.") {
-                    swatches.insert(slot.into(), Value::String(raw));
-                }
-            }
-            if !colors.is_empty() {
-                entry.insert("colors".into(), Value::Object(colors));
-            }
-            if !swatches.is_empty() {
-                entry.insert("swatchID".into(), Value::Object(swatches));
-            }
-            // Every shared style keeps the admitted paint/text model, including
-            // styles with no adaptable-color payload. Export uses it to notice
-            // an edit without rewriting an unchanged foreign definition.
-            let sketch_corners = if kind == "paint" {
-                shared_corners::read(&style_object, &mut entry)
-            } else { None };
-            entry.insert("model".into(), json!({"value":value,"strokes":strokes,"effects":effects}));
-            style_fidelity.insert(style_id.to_string(), Value::Object(entry));
-            let admitted = crate::design_system::SharedStyle {
-                sketch_corners,
-                name,
-                kind: kind.into(),
-                value,
-                strokes,
-                effects,
-            };
-            if let Some(existing) = styles.get(style_id) {
-                if existing != &admitted {
-                    return Err(Error::MalformedJson(format!(
-                        "duplicate shared style ID {style_id}"
-                    )));
-                }
-            } else {
-                styles.insert(style_id.to_string(), admitted);
-            }
-            if foreign && let Some(remote) = remote_id.filter(|id| !id.is_empty()) {
-                let alias = remote.to_ascii_uppercase();
-                if let Some(previous) = style_aliases.get(&alias) && previous != &json!(style_id) {
-                    return Err(Error::MalformedJson(format!("duplicate shared style alias {remote}")));
-                }
-                style_aliases.insert(alias, json!(style_id));
+        if value.is_null() {
+            continue;
+        }
+        // P0-4 container side: adaptable color / swatchID slots inside
+        // the shared style definition, plus its updatableColors marker,
+        // keyed by style id so export can splice them back.
+        let mut fidelity: Vec<(String, String)> = Vec::new();
+        adaptable_collect_style(&style_object, &mut fidelity);
+        if let Some(updatable) = style_object.get("updatableColors") {
+            fidelity.push((
+                "updatableColors".into(),
+                serde_json::to_string(updatable).unwrap_or_default(),
+            ));
+        }
+        if !style_lossy.is_empty() {
+            // Shared styles have no node bindings; marker degradations
+            // ride the fidelity map so export round-trips stay honest.
+            fidelity.push((
+                "importLossy".into(),
+                serde_json::to_string(&style_lossy).unwrap_or_default(),
+            ));
+        }
+        let mut colors = Map::new();
+        let mut swatches = Map::new();
+        let mut entry = Map::new();
+        if let Some(description) = object["userDescription"].as_str() {
+            entry.insert("userDescription".into(), json!(description));
+        }
+        if let Some(fade) = sketch_fade(&style_object) {
+            entry.insert(SKETCH_FADE.into(), fade);
+        }
+        for (key, raw) in fidelity {
+            if key == "updatableColors" || key == "importLossy" {
+                entry.insert(key, serde_json::from_str(&raw).unwrap_or(Value::Null));
+            } else if let Some(slot) = key.strip_prefix("sketchAdaptableColor.") {
+                colors.insert(
+                    slot.into(),
+                    serde_json::from_str(&raw).unwrap_or(Value::Null),
+                );
+            } else if let Some(slot) = key.strip_prefix("sketchSwatchID.") {
+                swatches.insert(slot.into(), Value::String(raw));
             }
         }
+        if !colors.is_empty() {
+            entry.insert("colors".into(), Value::Object(colors));
+        }
+        if !swatches.is_empty() {
+            entry.insert("swatchID".into(), Value::Object(swatches));
+        }
+        // Every shared style keeps the admitted paint/text model, including
+        // styles with no adaptable-color payload. Export uses it to notice
+        // an edit without rewriting an unchanged foreign definition.
+        let sketch_corners = if kind == "paint" {
+            shared_corners::read(&style_object, &mut entry)
+        } else {
+            None
+        };
+        entry.insert(
+            "model".into(),
+            json!({"value":value,"strokes":strokes,"effects":effects}),
+        );
+        style_fidelity.insert(style_id.to_string(), Value::Object(entry));
+        let admitted = crate::design_system::SharedStyle {
+            sketch_corners,
+            name,
+            kind: kind.into(),
+            value,
+            strokes,
+            effects,
+        };
+        if let Some(existing) = styles.get(style_id) {
+            if existing != &admitted {
+                return Err(Error::MalformedJson(format!(
+                    "duplicate shared style ID {style_id}"
+                )));
+            }
+        } else {
+            styles.insert(style_id.to_string(), admitted);
+        }
+        if foreign && let Some(remote) = remote_id.filter(|id| !id.is_empty()) {
+            let alias = remote.to_ascii_uppercase();
+            if let Some(previous) = style_aliases.get(&alias)
+                && previous != &json!(style_id)
+            {
+                return Err(Error::MalformedJson(format!(
+                    "duplicate shared style alias {remote}"
+                )));
+            }
+            style_aliases.insert(alias, json!(style_id));
+        }
+    }
     // P1-13: document-level containers without a kernel-native home
     // (design_system has no swatch concept) ride the raw container store;
     // the shared-style fidelity map joins them under a fixed key.
@@ -4762,14 +5752,12 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             // collection; keep it only when it actually holds content so
             // ordinary round-trips do not grow a redundant container.
             let meaningful = key != "assets"
-                || value
-                    .as_object()
-                    .is_some_and(|map| {
-                        map.values().any(|v| {
-                            v.as_array().is_some_and(|a| !a.is_empty())
-                                || v.as_object().is_some_and(|o| !o.is_empty())
-                        })
-                    });
+                || value.as_object().is_some_and(|map| {
+                    map.values().any(|v| {
+                        v.as_array().is_some_and(|a| !a.is_empty())
+                            || v.as_object().is_some_and(|o| !o.is_empty())
+                    })
+                });
             if meaningful {
                 sketch_containers.insert(key.to_string(), value.clone());
             }
@@ -4784,8 +5772,8 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     }
     // P1-13: foreign symbols — the embedded symbolMaster copy becomes a
     // local master node (instances reference its symbolID as usual).
-    foreign_symbol_import(&mut importer, &document, &mut sketch_containers,false);
-    foreign_symbol_import(&mut importer, &document, &mut sketch_containers,true);
+    foreign_symbol_import(&mut importer, &document, &mut sketch_containers, false);
+    foreign_symbol_import(&mut importer, &document, &mut sketch_containers, true);
     if !importer.ruler_data.is_empty() {
         sketch_containers.insert("rulerData".into(), Value::Object(importer.ruler_data));
     }
@@ -4796,21 +5784,48 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     retain_sketch_user_json(files, &mut sketch_containers);
     // Embedded library definitions need an owned graph root before editable
     // admission. They remain native foreign resources when exported.
-    let owned: std::collections::BTreeSet<&str> = doc.pages.iter().flat_map(|p|p.children.iter().map(String::as_str))
-        .chain(importer.nodes.values().flat_map(|n|n.children.iter().map(String::as_str))).collect();
-    let foreign_roots: Vec<String> = importer.nodes.values().filter(|n|n.bindings.contains_key("sketchForeignLibraryID") && !owned.contains(n.id.as_str())).map(|n|n.id.clone()).collect();
+    let owned: std::collections::BTreeSet<&str> = doc
+        .pages
+        .iter()
+        .flat_map(|p| p.children.iter().map(String::as_str))
+        .chain(
+            importer
+                .nodes
+                .values()
+                .flat_map(|n| n.children.iter().map(String::as_str)),
+        )
+        .collect();
+    let foreign_roots: Vec<String> = importer
+        .nodes
+        .values()
+        .filter(|n| {
+            n.bindings.contains_key("sketchForeignLibraryID") && !owned.contains(n.id.as_str())
+        })
+        .map(|n| n.id.clone())
+        .collect();
     if !foreign_roots.is_empty() {
-        let mut id=sketch_id(&format!("{}-foreign-symbols",doc.id));
-        let mut suffix=0usize;
-        while doc.pages.iter().any(|p|p.id.eq_ignore_ascii_case(&id)) || importer.nodes.contains_key(&id) {
-            suffix+=1;
-            id=sketch_id(&format!("{}-foreign-symbols-{suffix}",doc.id));
+        let mut id = sketch_id(&format!("{}-foreign-symbols", doc.id));
+        let mut suffix = 0usize;
+        while doc.pages.iter().any(|p| p.id.eq_ignore_ascii_case(&id))
+            || importer.nodes.contains_key(&id)
+        {
+            suffix += 1;
+            id = sketch_id(&format!("{}-foreign-symbols-{suffix}", doc.id));
         }
-        sketch_containers.insert(foreign_sets::AUXILIARY_PAGES.into(),json!({&id:"Library Symbols"}));
-        doc.pages.push(Page{id,name:"Library Symbols".into(),children:foreign_roots,background:"#ffffff".into(),guides:vec![]});
+        sketch_containers.insert(
+            foreign_sets::AUXILIARY_PAGES.into(),
+            json!({&id:"Library Symbols"}),
+        );
+        doc.pages.push(Page {
+            id,
+            name: "Library Symbols".into(),
+            children: foreign_roots,
+            background: "#ffffff".into(),
+            guides: vec![],
+        });
     }
 
-    if let Some(font_metadata)=doc.design_system.take() {
+    if let Some(font_metadata) = doc.design_system.take() {
         sketch_containers.extend(font_metadata.sketch_containers);
     }
     if !styles.is_empty() || !sketch_containers.is_empty() {
@@ -4842,9 +5857,12 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             .insert("textSourceLayouts".into(), Value::Object(text_layouts));
     }
     let mut interactions: BTreeMap<String, Vec<crate::prototype::Interaction>> = BTreeMap::new();
-    let overlay_frames: std::collections::BTreeSet<_> = doc.nodes.values()
+    let overlay_frames: std::collections::BTreeSet<_> = doc
+        .nodes
+        .values()
         .filter(|node| node.bindings.contains_key("sketchOverlay"))
-        .map(|node| node.id.clone()).collect();
+        .map(|node| node.id.clone())
+        .collect();
     for (node_id, payload) in &importer.flows {
         let Some(node) = doc.nodes.get_mut(node_id) else {
             continue;
@@ -4866,14 +5884,17 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             continue;
         }
         let mut notes: Vec<String> = Vec::new();
-        let back = payload.get("destinationArtboardID").and_then(Value::as_str)==Some("back");
-        let automatic = payload.get("destinationArtboardID").and_then(Value::as_str)==Some("automatic");
+        let back = payload.get("destinationArtboardID").and_then(Value::as_str) == Some("back");
+        let automatic =
+            payload.get("destinationArtboardID").and_then(Value::as_str) == Some("automatic");
         let destination = payload
             .get("destinationArtboardID")
             .and_then(Value::as_str)
             .map(str::to_ascii_uppercase)
             .and_then(|uuid| importer.uuids.get(&uuid).cloned());
-        if !back && !automatic && destination.is_none()
+        if !back
+            && !automatic
+            && destination.is_none()
             && payload
                 .get("destinationArtboardID")
                 .and_then(Value::as_str)
@@ -4886,21 +5907,32 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         {
             notes.push(format!("flow-actionType={action_type}"));
         }
-        if payload.get("overlayRelativePosition").is_some_and(|v| !v.is_null() && v != false) {
+        if payload
+            .get("overlayRelativePosition")
+            .is_some_and(|v| !v.is_null() && v != false)
+        {
             notes.push("flow-overlayRelativePosition-unmapped".into());
         }
         let settings = &payload["overlaySettings"];
         let has_placement = sketch_overlay_placement(settings);
         // In modern Sketch a flow overrides the destination's position.
         // Preserve the old explicit overlay action for legacy destinations.
-        let overlay = !settings.is_null() && !automatic
-            && !destination.as_ref().is_some_and(|id| overlay_frames.contains(id));
+        let overlay = !settings.is_null()
+            && !automatic
+            && !destination
+                .as_ref()
+                .is_some_and(|id| overlay_frames.contains(id));
         if !settings.is_null() && !has_placement {
             notes.push("flow-overlaySettings-position-unmapped".into());
         }
         let modern_duration = payload.get("duration").and_then(Value::as_f64);
-        let duration_ms = modern_duration.or_else(|| payload
-            .get("transition").and_then(|t| t.get("duration")).and_then(Value::as_f64))
+        let duration_ms = modern_duration
+            .or_else(|| {
+                payload
+                    .get("transition")
+                    .and_then(|t| t.get("duration"))
+                    .and_then(Value::as_f64)
+            })
             .map(|seconds| (seconds * 1000.).round().clamp(0., 10000.) as u32)
             .unwrap_or(0);
         // Older links store duration inside MSTransition. Their explicit
@@ -4910,19 +5942,46 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             None
         } else if !overlay {
             match animation.unwrap_or(-1) {
-                -1=>Some("none".into()), 0=>Some("slide-right".into()), 1=>Some("slide-left".into()),
-                2=>Some("slide-bottom".into()), 3=>Some("slide-top".into()),
-                4=>Some("dissolve".into()), 5=>None,
-                other=>{notes.push(format!("flow-animationType={other}")); None}
+                -1 => Some("none".into()),
+                0 => Some("slide-right".into()),
+                1 => Some("slide-left".into()),
+                2 => Some("slide-bottom".into()),
+                3 => Some("slide-top".into()),
+                4 => Some("dissolve".into()),
+                5 => None,
+                other => {
+                    notes.push(format!("flow-animationType={other}"));
+                    None
+                }
             }
-        } else { if payload.get("animationType").and_then(Value::as_i64).is_some_and(|v|v!=-1) {notes.push("flow-overlay-animation-unmapped".into());} None };
-        let duration_ms = if modern_duration.is_none() && duration_ms == 0 &&
-            transition_style.as_deref().is_some_and(|style| style != "none") { 300 } else { duration_ms };
+        } else {
+            if payload
+                .get("animationType")
+                .and_then(Value::as_i64)
+                .is_some_and(|v| v != -1)
+            {
+                notes.push("flow-overlay-animation-unmapped".into());
+            }
+            None
+        };
+        let duration_ms = if modern_duration.is_none()
+            && duration_ms == 0
+            && transition_style
+                .as_deref()
+                .is_some_and(|style| style != "none")
+        {
+            300
+        } else {
+            duration_ms
+        };
         let trigger = match payload.get("interactionTrigger").and_then(Value::as_i64) {
             None | Some(1) => "click",
             Some(2) => "hover",
             Some(4) => "mouse-down",
-            Some(code) => { notes.push(format!("flow-interactionTrigger={code}")); "click" }
+            Some(code) => {
+                notes.push(format!("flow-interactionTrigger={code}"));
+                "click"
+            }
         };
         let easing_curve = match payload.get("animationTiming").and_then(Value::as_i64) {
             None => None,
@@ -4933,20 +5992,37 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             Some(4) => Some("cubic-bezier(0.36, 0, 0.66, -0.56)".into()),
             Some(5) => Some("cubic-bezier(0.34, 1.56, 0.64, 1)".into()),
             Some(6) => Some("cubic-bezier(0.68, -0.6, 0.32, 1.6)".into()),
-            Some(code) => { notes.push(format!("flow-animationTiming={code}")); None }
+            Some(code) => {
+                notes.push(format!("flow-animationTiming={code}"));
+                None
+            }
         };
         if destination.is_some() || back || automatic {
-            node.bindings.insert("sketchFlowModeled".into(), "true".into());
+            node.bindings
+                .insert("sketchFlowModeled".into(), "true".into());
             interactions
                 .entry(node_id.clone())
                 .or_default()
                 .push(crate::prototype::Interaction {
                     trigger: trigger.into(),
                     actions: vec![crate::prototype::Action {
-                        kind: if back { "back" } else if overlay { "overlay" } else { "navigate" }.into(),
-                        target: if automatic { Some(node_id.clone()) } else { destination },
+                        kind: if back {
+                            "back"
+                        } else if overlay {
+                            "overlay"
+                        } else {
+                            "navigate"
+                        }
+                        .into(),
+                        target: if automatic {
+                            Some(node_id.clone())
+                        } else {
+                            destination
+                        },
                         transition_style,
-                        transition_preserve_scroll: payload.get("maintainScrollPosition").and_then(Value::as_bool),
+                        transition_preserve_scroll: payload
+                            .get("maintainScrollPosition")
+                            .and_then(Value::as_bool),
                         value: automatic.then(|| json!("sketch-auto-link-right")),
                         duration_ms,
                         easing_curve,
@@ -4969,18 +6045,34 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         }
     }
     for (id, mode, mask) in &importer.visibility {
-        if !doc.nodes.contains_key(id) { continue }
-        let value = match mode { 1 => "show", 2 => "hide", _ => "toggle" };
+        if !doc.nodes.contains_key(id) {
+            continue;
+        }
+        let value = match mode {
+            1 => "show",
+            2 => "hide",
+            _ => "toggle",
+        };
         for (bit, trigger) in [(1, "click"), (2, "while-hovering"), (4, "while-pressing")] {
-            if mask & bit == 0 { continue }
-            interactions.entry(id.clone()).or_default().push(crate::prototype::Interaction {
-                trigger: trigger.into(),
-                actions: vec![crate::prototype::Action {
-                    kind: "set-visibility".into(), target: Some(id.clone()), value: Some(json!(value)),
-                    ..Default::default()
-                }],
-                delay_ms: 0, condition: None, key: None, end_actions: None,
-            });
+            if mask & bit == 0 {
+                continue;
+            }
+            interactions
+                .entry(id.clone())
+                .or_default()
+                .push(crate::prototype::Interaction {
+                    trigger: trigger.into(),
+                    actions: vec![crate::prototype::Action {
+                        kind: "set-visibility".into(),
+                        target: Some(id.clone()),
+                        value: Some(json!(value)),
+                        ..Default::default()
+                    }],
+                    delay_ms: 0,
+                    condition: None,
+                    key: None,
+                    end_actions: None,
+                });
         }
     }
     let mut prototype = start_points::read(&doc, document, &importer.flow_homes);
@@ -4992,12 +6084,29 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     // newly imported constraints/layouts/components/text styles need 4+,
     // stroke markers 8, slices 10
     let mut version = doc.schema_version.max(1);
-    if doc.prototype.as_ref().is_some_and(|p| p.interactions.values().flatten()
-        .flat_map(|e| &e.actions).any(|a| a.easing_curve.is_some())) {
+    if doc.prototype.as_ref().is_some_and(|p| {
+        p.interactions
+            .values()
+            .flatten()
+            .flat_map(|e| &e.actions)
+            .any(|a| a.easing_curve.is_some())
+    }) {
         version = version.max(12);
     }
-    if doc.nodes.values().any(|n| n.effects.iter().any(|e| e.glass.is_some() || e.texture.is_some())) { version = version.max(5); }
-    if doc.nodes.values().any(|n| n.effects.iter().any(|e| e.noise.is_some())) { version = version.max(13); }
+    if doc.nodes.values().any(|n| {
+        n.effects
+            .iter()
+            .any(|e| e.glass.is_some() || e.texture.is_some())
+    }) {
+        version = version.max(5);
+    }
+    if doc
+        .nodes
+        .values()
+        .any(|n| n.effects.iter().any(|e| e.noise.is_some()))
+    {
+        version = version.max(13);
+    }
     if doc.color_management.is_some() {
         version = version.max(3);
     }
@@ -5038,34 +6147,41 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         version = version.max(10);
     }
     // layout grids and shared-style strokes/effects are schema-12 facets
-    if doc.nodes.values().any(|n| n.layout_grid.is_some() || !n.layout_grids.is_empty() || n.prototype_overflow.is_some())
-        || doc.design_system.as_ref().is_some_and(|s| {
-            s.styles
-                .values()
-                .any(|st| !st.strokes.is_empty() || !st.effects.is_empty())
-        })
-    {
+    if doc.nodes.values().any(|n| {
+        n.layout_grid.is_some() || !n.layout_grids.is_empty() || n.prototype_overflow.is_some()
+    }) || doc.design_system.as_ref().is_some_and(|s| {
+        s.styles
+            .values()
+            .any(|st| !st.strokes.is_empty() || !st.effects.is_empty())
+    }) {
         version = version.max(12);
     }
     // ruler guides (scene.rs validate_guides) and pattern tiling
     // (Paint.tile) gate on schema 11 / 14 respectively
-    if doc.pages.iter().any(|p| !p.guides.is_empty()) || doc.nodes.values().any(|n| !n.guides.is_empty()) {
+    if doc.pages.iter().any(|p| !p.guides.is_empty())
+        || doc.nodes.values().any(|n| !n.guides.is_empty())
+    {
         version = version.max(11);
     }
     if doc.nodes.values().any(|n| {
-        n.fills.iter().any(|p| p.tile.is_some())
-            || n.strokes.iter().any(|s| s.paint.tile.is_some())
+        n.fills.iter().any(|p| p.tile.is_some()) || n.strokes.iter().any(|s| s.paint.tile.is_some())
     }) {
         version = version.max(14);
     }
-    if doc.nodes.values().any(|node| node.effects.iter().any(|effect| effect.gradient_blur.is_some())) {
+    if doc.nodes.values().any(|node| {
+        node.effects
+            .iter()
+            .any(|effect| effect.gradient_blur.is_some())
+    }) {
         version = version.max(9);
     }
     if doc.nodes.values().any(|n| {
         n.vector_brush.is_some()
             || n.dynamic_stroke.is_some()
             || n.component.as_ref().is_some_and(|c| !c.slots.is_empty())
-            || n.instance.as_ref().is_some_and(|i| !i.slot_contents.is_empty())
+            || n.instance
+                .as_ref()
+                .is_some_and(|i| !i.slot_contents.is_empty())
             || n.text_style
                 .as_ref()
                 .is_some_and(|s| s.text_case != crate::font::TextCase::Original)
@@ -5081,19 +6197,41 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     }) {
         version = version.max(16);
     }
-    if doc.requires_schema17() { version=version.max(17); }
-    if doc.requires_schema18() { version=version.max(18); }
-    if doc.requires_schema20() { version=version.max(20); }
-    if doc.requires_schema19() { version=version.max(19); }
-    if doc.requires_schema21() { version=version.max(21); }
-    if doc.requires_schema22() { version=version.max(22); }
-    if doc.nodes.values().any(|n| n.graphic) { version=version.max(23); }
-    if doc.nodes.values().any(|n| n.sketch_layer_style_overridden) { version=version.max(26); }
-    if doc.nodes.values().any(|n| n.text_runs.iter().any(|run| run.italic)) {
+    if doc.requires_schema17() {
+        version = version.max(17);
+    }
+    if doc.requires_schema18() {
+        version = version.max(18);
+    }
+    if doc.requires_schema20() {
+        version = version.max(20);
+    }
+    if doc.requires_schema19() {
+        version = version.max(19);
+    }
+    if doc.requires_schema21() {
+        version = version.max(21);
+    }
+    if doc.requires_schema22() {
+        version = version.max(22);
+    }
+    if doc.nodes.values().any(|n| n.graphic) {
+        version = version.max(23);
+    }
+    if doc.nodes.values().any(|n| n.sketch_layer_style_overridden) {
+        version = version.max(26);
+    }
+    if doc
+        .nodes
+        .values()
+        .any(|n| n.text_runs.iter().any(|run| run.italic))
+    {
         version = version.max(27);
     }
     if doc.nodes.values().any(|n| {
-        n.network.as_ref().is_some_and(|net| net.curve_modes.is_some())
+        n.network
+            .as_ref()
+            .is_some_and(|net| net.curve_modes.is_some())
             || n.vector_geometry
                 .as_ref()
                 .and_then(|g| g.corner_source.as_ref())
@@ -5101,13 +6239,25 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     }) {
         version = version.max(28);
     }
-    if doc.nodes.values().any(|n| n.sizing.as_ref().is_some_and(crate::layout::Sizing::has_relative_sizing)) {
+    if doc.nodes.values().any(|n| {
+        n.sizing
+            .as_ref()
+            .is_some_and(crate::layout::Sizing::has_relative_sizing)
+    }) {
         version = version.max(29);
     }
-    if doc.nodes.values().any(|n| n.layout.as_ref().is_some_and(|layout| layout.borders_affect_layout)) {
+    if doc.nodes.values().any(|n| {
+        n.layout
+            .as_ref()
+            .is_some_and(|layout| layout.borders_affect_layout)
+    }) {
         version = version.max(30);
     }
-    if doc.nodes.values().any(|n| n.layout.as_ref().is_some_and(|layout| layout.stacking_order.is_some())) {
+    if doc.nodes.values().any(|n| {
+        n.layout
+            .as_ref()
+            .is_some_and(|layout| layout.stacking_order.is_some())
+    }) {
         version = version.max(31);
     }
     if doc.nodes.values().any(|n| n.sketch_template) {
@@ -5121,15 +6271,20 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     }
     if doc.requires_schema38()
         || doc.nodes.values().any(|n| {
-            n.layout.as_deref().is_some_and(|l| {
-                l.align_content.is_some() || l.has_grid_tracks()
-            }) || n
-                .sizing
-                .as_ref()
-                .is_some_and(crate::layout::Sizing::has_grid_placement)
+            n.layout
+                .as_deref()
+                .is_some_and(|l| l.align_content.is_some() || l.has_grid_tracks())
+                || n.sizing
+                    .as_ref()
+                    .is_some_and(crate::layout::Sizing::has_grid_placement)
         })
-        || doc.prototype.as_ref().is_some_and(|p| p.interactions.values().flatten()
-            .flat_map(|e| &e.actions).any(|a| a.kind == "set-visibility"))
+        || doc.prototype.as_ref().is_some_and(|p| {
+            p.interactions
+                .values()
+                .flatten()
+                .flat_map(|e| &e.actions)
+                .any(|a| a.kind == "set-visibility")
+        })
     {
         version = version.max(38);
     }
@@ -5167,7 +6322,10 @@ fn checked_library_note(document: &Document) -> String {
     let listed = entries
         .iter()
         .filter_map(|entry| {
-            let id = entry.get("documentId").and_then(Value::as_str).unwrap_or("unknown");
+            let id = entry
+                .get("documentId")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
             let name = entry.get("name").and_then(Value::as_str).unwrap_or(id);
             Some(format!("{name}（documentID {id}）"))
         })
@@ -5183,7 +6341,9 @@ fn checked_library_note(document: &Document) -> String {
     if unchecked.is_empty() {
         format!("已核对本地库 {listed}。")
     } else {
-        format!("已核对本地库 {listed}。以下库成员超过现有条目上限，未展开，不能据此判定定义缺失：{unchecked}。不会提高预算。")
+        format!(
+            "已核对本地库 {listed}。以下库成员超过现有条目上限，未展开，不能据此判定定义缺失：{unchecked}。不会提高预算。"
+        )
     }
 }
 
@@ -5200,8 +6360,15 @@ fn recorded_libraries(document: &Document) -> String {
         .iter()
         .filter_map(|entry| {
             let name = entry.get("name").and_then(Value::as_str)?;
-            let id = entry.get("documentID").and_then(Value::as_str).unwrap_or("");
-            Some(if id.is_empty() { name.to_owned() } else { format!("{name}（documentID {id}）") })
+            let id = entry
+                .get("documentID")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            Some(if id.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name}（documentID {id}）")
+            })
         })
         .collect::<Vec<_>>();
     if listed.is_empty() {
@@ -5211,12 +6378,19 @@ fn recorded_libraries(document: &Document) -> String {
     }
 }
 
-fn resolve_shared_style<'a>(document: &'a Document, id: &str) -> Option<(String, &'a crate::design_system::SharedStyle)> {
+fn resolve_shared_style<'a>(
+    document: &'a Document,
+    id: &str,
+) -> Option<(String, &'a crate::design_system::SharedStyle)> {
     let system = document.design_system.as_ref()?;
     if let Some((key, style)) = system.styles.get_key_value(id) {
         return Some((key.clone(), style));
     }
-    if let Some((key, style)) = system.styles.iter().find(|(key, _)| key.eq_ignore_ascii_case(id)) {
+    if let Some((key, style)) = system
+        .styles
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(id))
+    {
         return Some((key.clone(), style));
     }
     let alias = system
@@ -5224,7 +6398,10 @@ fn resolve_shared_style<'a>(document: &'a Document, id: &str) -> Option<(String,
         .get("sketchStyleAliases")
         .and_then(|aliases| aliases.get(&id.to_ascii_uppercase()))
         .and_then(Value::as_str)?;
-    system.styles.get(alias).map(|style| (alias.to_owned(), style))
+    system
+        .styles
+        .get(alias)
+        .map(|style| (alias.to_owned(), style))
 }
 
 fn shared_style_override(
@@ -5235,7 +6412,11 @@ fn shared_style_override(
     instance_id: &str,
     full_path: &str,
 ) -> Result<(String, Value)> {
-    let expected = if native_field == "textStyle" { "text" } else { "paint" };
+    let expected = if native_field == "textStyle" {
+        "text"
+    } else {
+        "paint"
+    };
     let Some((id, style)) = resolve_shared_style(document, style_id) else {
         let checked = checked_library_note(document);
         let place = node_location(document, instance_id);
@@ -5262,11 +6443,19 @@ fn shared_style_override(
         return Err(Error::Unsupported(format!(
             "Sketch shared {native_field} `{id}` 的种类是 {}，不能当作{}使用。这是样式种类不匹配的损坏引用，不会改挂到其他样式上。",
             style.kind,
-            if expected == "paint" { "图层样式" } else { "文本样式" },
+            if expected == "paint" {
+                "图层样式"
+            } else {
+                "文本样式"
+            },
             id = clip_id(style_id)
         )));
     }
-    let field = if expected == "text" { "textStyle" } else { "fills" };
+    let field = if expected == "text" {
+        "textStyle"
+    } else {
+        "fills"
+    };
     Ok(("styleRefs".into(), json!({ field: id })))
 }
 
@@ -5301,9 +6490,15 @@ fn layer_style_parts(document: &Document, style: &Value) -> Result<(Value, Value
     };
     let mut lossy = Vec::new();
     for key in ["fills", "borders"] {
-        let Some(parts) = style.get(key).and_then(Value::as_array) else { continue };
+        let Some(parts) = style.get(key).and_then(Value::as_array) else {
+            continue;
+        };
         for part in parts {
-            if bool_at(part, "isEnabled") && importer.paint_part(part, 1., "normal", [1., 1.], key == "borders").is_none() {
+            if bool_at(part, "isEnabled")
+                && importer
+                    .paint_part(part, 1., "normal", [1., 1.], key == "borders")
+                    .is_none()
+            {
                 return Err(Error::Unsupported(format!(
                     "Sketch override `layerStyle` 的启用{key}无法转换成可编辑绘制属性。不会跳过该部分，也不会关闭无损保护；请保留原始 .sketch 文件。"
                 )));
@@ -5325,21 +6520,32 @@ fn is_layer_style_dict(value: &Value) -> bool {
         || value.get("fills").and_then(Value::as_array).is_some()
         || value.get("borders").and_then(Value::as_array).is_some()
         || value.get("shadows").and_then(Value::as_array).is_some()
-        || value.get("colorControls").and_then(Value::as_object).is_some()
+        || value
+            .get("colorControls")
+            .and_then(Value::as_object)
+            .is_some()
 }
 
-fn push_override(overrides: &mut crate::components::Overrides, key: String, field: String, value: Value) -> Result<()> {
+fn push_override(
+    overrides: &mut crate::components::Overrides,
+    key: String,
+    field: String,
+    value: Value,
+) -> Result<()> {
     let slot = overrides.entry(key).or_default();
     if field == "styleRefs" {
-        let incoming = value.as_object().cloned().ok_or_else(|| {
-            Error::Unsupported("Sketch style override is not an object".into())
-        })?;
+        let incoming = value
+            .as_object()
+            .cloned()
+            .ok_or_else(|| Error::Unsupported("Sketch style override is not an object".into()))?;
         let existing = slot.entry("styleRefs".into()).or_insert_with(|| json!({}));
-        let object = existing.as_object_mut().ok_or_else(|| {
-            Error::Unsupported("Sketch style override is not an object".into())
-        })?;
+        let object = existing
+            .as_object_mut()
+            .ok_or_else(|| Error::Unsupported("Sketch style override is not an object".into()))?;
         for (name, next) in incoming {
-            if let Some(previous) = object.get(&name) && previous != &next {
+            if let Some(previous) = object.get(&name)
+                && previous != &next
+            {
                 return Err(Error::Unsupported(
                     "ambiguous Sketch overrides map to the same property".into(),
                 ));
@@ -5360,16 +6566,35 @@ type NativeSymbolSwaps<'a> = BTreeMap<String, BTreeMap<String, &'a str>>;
 
 /// Index native swaps before decoding their descendant overrides. Archive
 /// entry order does not give the evaluation order of nested Symbol choices.
-fn native_symbol_swaps<'a>(document: &Document, symbols: &'a BTreeMap<String, String>) -> NativeSymbolSwaps<'a> {
+fn native_symbol_swaps<'a>(
+    document: &Document,
+    symbols: &'a BTreeMap<String, String>,
+) -> NativeSymbolSwaps<'a> {
     let mut swaps = NativeSymbolSwaps::new();
     for node in document.nodes.values() {
-        let Some(instance) = &node.instance else { continue };
+        let Some(instance) = &node.instance else {
+            continue;
+        };
         for (parent, fields) in &instance.overrides {
             for (field, value) in fields {
-                let Some(layer) = field.strip_suffix("_symbolID") else { continue };
-                let Some(target) = value.as_str().and_then(|id| symbols.get(&id.to_ascii_uppercase())) else { continue };
-                let path = if parent == "self" { layer.to_owned() } else { format!("{parent}/{layer}") };
-                swaps.entry(node.id.clone()).or_default().insert(path.to_ascii_uppercase(), target);
+                let Some(layer) = field.strip_suffix("_symbolID") else {
+                    continue;
+                };
+                let Some(target) = value
+                    .as_str()
+                    .and_then(|id| symbols.get(&id.to_ascii_uppercase()))
+                else {
+                    continue;
+                };
+                let path = if parent == "self" {
+                    layer.to_owned()
+                } else {
+                    format!("{parent}/{layer}")
+                };
+                swaps
+                    .entry(node.id.clone())
+                    .or_default()
+                    .insert(path.to_ascii_uppercase(), target);
             }
         }
     }
@@ -5387,13 +6612,18 @@ fn effective_symbol_swap<'a>(
 ) -> Option<&'a str> {
     for &(placement, start) in placements {
         let path = parts[start..=index].join("/");
-        if let Some(target) = native.and_then(|owners| owners.get(&placement.id))
+        if let Some(target) = native
+            .and_then(|owners| owners.get(&placement.id))
             .and_then(|swaps| swaps.get(&path.to_ascii_uppercase()))
         {
             return Some(*target);
         }
-        if let Some(target) = placement.instance.as_ref().and_then(|instance| instance.overrides.get(&path))
-            .and_then(|fields| fields.get("swapComponent")).and_then(Value::as_str)
+        if let Some(target) = placement
+            .instance
+            .as_ref()
+            .and_then(|instance| instance.overrides.get(&path))
+            .and_then(|fields| fields.get("swapComponent"))
+            .and_then(Value::as_str)
         {
             return Some(target);
         }
@@ -5419,9 +6649,9 @@ fn valid_sketch_override_syntax(full_path: &str, native_field: &str) -> bool {
         && !native_field.is_empty()
         && !full_path.starts_with('/')
         && !full_path.ends_with('/')
-        && full_path.split('/').all(|seg| {
-            !seg.is_empty() && seg.trim() == seg && !seg.chars().any(char::is_control)
-        })
+        && full_path
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg.trim() == seg && !seg.chars().any(char::is_control))
         && !native_field.contains('/')
         && native_field.trim() == native_field
         && !native_field.chars().any(char::is_control)
@@ -5505,7 +6735,9 @@ fn validate_no_symbol_swap_cycles(document: &Document) -> Result<()> {
                 break;
             }
             enclosing_master.insert(id.clone(), master.id.clone());
-            if let Some(node) = document.nodes.get(&id) && node.instance.is_none() {
+            if let Some(node) = document.nodes.get(&id)
+                && node.instance.is_none()
+            {
                 stack.extend(node.children.iter().cloned());
             }
         }
@@ -5539,8 +6771,12 @@ fn validate_no_symbol_swap_cycles(document: &Document) -> Result<()> {
                     clip_id(&id),
                 )));
             }
-            let Some(node) = document.nodes.get(&id) else { continue };
-            if id != master_id && let Some(inst) = &node.instance {
+            let Some(node) = document.nodes.get(&id) else {
+                continue;
+            };
+            if id != master_id
+                && let Some(inst) = &node.instance
+            {
                 let key = node.component_key.as_deref().unwrap_or(&node.id);
                 let qual = if prefix.is_empty() {
                     key.to_owned()
@@ -5548,14 +6784,26 @@ fn validate_no_symbol_swap_cycles(document: &Document) -> Result<()> {
                     format!("{prefix}/{key}")
                 };
                 let fields = overrides.get(&qual);
-                if fields.and_then(|f| f.get("visible")).and_then(Value::as_bool) == Some(false) {
+                if fields
+                    .and_then(|f| f.get("visible"))
+                    .and_then(Value::as_bool)
+                    == Some(false)
+                {
                     continue;
                 }
                 let effective = fields
                     .and_then(|f| f.get("swapComponent"))
                     .and_then(Value::as_str)
                     .unwrap_or(&inst.component_id);
-                walk_master(document, owner, overrides, effective, &qual, active, depth + 1)?;
+                walk_master(
+                    document,
+                    owner,
+                    overrides,
+                    effective,
+                    &qual,
+                    active,
+                    depth + 1,
+                )?;
             } else {
                 pending.extend(node.children.iter().cloned());
             }
@@ -5569,7 +6817,15 @@ fn validate_no_symbol_swap_cycles(document: &Document) -> Result<()> {
         if let Some(enclosing) = enclosing_master.get(&node.id) {
             active.insert(enclosing.clone());
         }
-        walk_master(document, node, &inst.overrides, &inst.component_id, "", &mut active, 0)?;
+        walk_master(
+            document,
+            node,
+            &inst.overrides,
+            &inst.component_id,
+            "",
+            &mut active,
+            0,
+        )?;
     }
     Ok(())
 }
@@ -5600,9 +6856,14 @@ fn native_override_target<'a>(
             let Some(node) = document.nodes.get(&id) else {
                 return Err(OverrideTargetError::MissingLayer((*part).to_owned()));
             };
-            if id.eq_ignore_ascii_case(part) ||
-                sketch_binding(document, node, "sketchLayerFromLibraryObjectID")
-                    .is_some_and(|wire| wire.eq_ignore_ascii_case(part) || sketch_id(wire).eq_ignore_ascii_case(part)) {
+            if id.eq_ignore_ascii_case(part)
+                || sketch_binding(document, node, "sketchLayerFromLibraryObjectID").is_some_and(
+                    |wire| {
+                        wire.eq_ignore_ascii_case(part)
+                            || sketch_id(wire).eq_ignore_ascii_case(part)
+                    },
+                )
+            {
                 found = Some(node);
                 break;
             }
@@ -5623,7 +6884,8 @@ fn native_override_target<'a>(
         } else if let Some(instance) = &node.instance {
             keys.push(node.component_key.as_ref().unwrap_or(&node.id).clone());
             scope = effective_symbol_swap(&placements, &parts, index, swaps)
-                .unwrap_or(&instance.component_id).to_owned();
+                .unwrap_or(&instance.component_id)
+                .to_owned();
             placements.push((node, index + 1));
         } else {
             scope = node.id.clone();
@@ -5633,17 +6895,34 @@ fn native_override_target<'a>(
     Ok((keys.join("/"), target))
 }
 
-fn native_override_path(document: &Document, root: &str, path: &str) -> std::result::Result<String, String> {
+fn native_override_path(
+    document: &Document,
+    root: &str,
+    path: &str,
+) -> std::result::Result<String, String> {
     native_override_target(document, root, path, None, None)
         .map(|(key, _)| key)
         .map_err(OverrideTargetError::into_part)
 }
 
-fn unresolved_override_message(document: &Document, full_path: &str, missing: &str, instance_name: &str, instance_id: &str, master_id: &str) -> String {
+fn unresolved_override_message(
+    document: &Document,
+    full_path: &str,
+    missing: &str,
+    instance_name: &str,
+    instance_id: &str,
+    master_id: &str,
+) -> String {
     let master = document.nodes.get(master_id);
     let master_name = master.map(|node| node.name.as_str()).unwrap_or("");
-    let master_symbol = master.and_then(|node| node.bindings.get("symbolID")).map(String::as_str).unwrap_or("");
-    let elsewhere = document.nodes.keys().any(|id| id.eq_ignore_ascii_case(missing));
+    let master_symbol = master
+        .and_then(|node| node.bindings.get("symbolID"))
+        .map(String::as_str)
+        .unwrap_or("");
+    let elsewhere = document
+        .nodes
+        .keys()
+        .any(|id| id.eq_ignore_ascii_case(missing));
     let location = if elsewhere {
         "该 ID 存在于文档的其他图层，但不属于这个符号的可覆盖子树，因此不能改挂到别的组件上。"
     } else {
@@ -5700,7 +6979,9 @@ fn node_location_in(document: &Document, parent: &BTreeMap<String, String>, id: 
             names.push(format!("页面「{}」", clip_id(page_name)));
             break;
         }
-        if let Some(node) = document.nodes.get(&current) && !node.name.is_empty() {
+        if let Some(node) = document.nodes.get(&current)
+            && !node.name.is_empty()
+        {
             names.push(clip_id(&node.name));
         }
         cursor = parent.get(&current).cloned();
@@ -5718,31 +6999,55 @@ fn node_location_in(document: &Document, parent: &BTreeMap<String, String>, id: 
 /// fields still take the conservative non-responsive path.
 fn unpinned_relative_symbol_child(child: &Node, fields: &str) -> bool {
     use crate::layout::{Anchor, SizeMode};
-    let Ok(fields) = serde_json::from_str::<Map<String, Value>>(fields) else { return false };
+    let Ok(fields) = serde_json::from_str::<Map<String, Value>>(fields) else {
+        return false;
+    };
     let size = child.sizing_value();
     fields.len() == 2
-        && fields.iter().all(|(k,v)| matches!(k.trim_start_matches('_'),
-            "horizontalSizing" | "verticalSizing") && v.as_u64() == Some(3))
-        && size.width == SizeMode::Relative && size.height == SizeMode::Relative
-        && size.width_ratio.is_some() && size.height_ratio.is_some()
-        && child.constraints.as_ref().is_none_or(|c|
-            c.horizontal == Anchor::Scale && c.vertical == Anchor::Scale)
+        && fields.iter().all(|(k, v)| {
+            matches!(
+                k.trim_start_matches('_'),
+                "horizontalSizing" | "verticalSizing"
+            ) && v.as_u64() == Some(3)
+        })
+        && size.width == SizeMode::Relative
+        && size.height == SizeMode::Relative
+        && size.width_ratio.is_some()
+        && size.height_ratio.is_some()
+        && child
+            .constraints
+            .as_ref()
+            .is_none_or(|c| c.horizontal == Anchor::Scale && c.vertical == Anchor::Scale)
 }
 
 fn supports_scaled_corners(doc: &Document, master: &Node, scale: f64) -> bool {
     // Only the root's manual radius needs scaling when all children use
     // Auto corners and two Relative axes. Type, effects, borders, other
     // paints and unmodeled resize rules need their own scale semantics.
-    let plain = |n: &Node| n.strokes.is_empty() && n.effects.is_empty()
-        && n.fills.iter().all(|p| p.kind == "solid")
-        && !n.mask && n.corner_style.is_none() && n.corner_styles.is_none()
-        && n.smoothing == 0. && n.radii == [n.radii[0];4];
-    plain(master) && !master.auto_corners && master.radii[0] > 0.
-        && master.radii[0] < MAX_SKETCH_RADIUS && master.radii[0] * scale < MAX_SKETCH_RADIUS
-        && master.children.iter().all(|id| doc.nodes.get(id).is_some_and(|n|
-            matches!(n.kind.as_str(),"rect"|"rectangle") && n.auto_corners && plain(n)
-            && sketch_binding(doc, n, "sketchModernLayout")
-                .is_some_and(|fields| unpinned_relative_symbol_child(n, fields))))
+    let plain = |n: &Node| {
+        n.strokes.is_empty()
+            && n.effects.is_empty()
+            && n.fills.iter().all(|p| p.kind == "solid")
+            && !n.mask
+            && n.corner_style.is_none()
+            && n.corner_styles.is_none()
+            && n.smoothing == 0.
+            && n.radii == [n.radii[0]; 4]
+    };
+    plain(master)
+        && !master.auto_corners
+        && master.radii[0] > 0.
+        && master.radii[0] < MAX_SKETCH_RADIUS
+        && master.radii[0] * scale < MAX_SKETCH_RADIUS
+        && master.children.iter().all(|id| {
+            doc.nodes.get(id).is_some_and(|n| {
+                matches!(n.kind.as_str(), "rect" | "rectangle")
+                    && n.auto_corners
+                    && plain(n)
+                    && sketch_binding(doc, n, "sketchModernLayout")
+                        .is_some_and(|fields| unpinned_relative_symbol_child(n, fields))
+            })
+        })
 }
 
 /// Resolve the separate Sketch symbol identity before shared-model admission.
@@ -5772,36 +7077,62 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
         }
         symbols.insert(key, node.id.clone());
     }
-    let library_context = format!("{}{}", recorded_libraries(document), checked_library_note(document));
+    let library_context = format!(
+        "{}{}",
+        recorded_libraries(document),
+        checked_library_note(document)
+    );
     let parents = node_parents(document);
     let locations = document
         .nodes
         .values()
         .filter(|node| node.instance.is_some())
-        .map(|node| (node.id.clone(), node_location_in(document, &parents, &node.id)))
+        .map(|node| {
+            (
+                node.id.clone(),
+                node_location_in(document, &parents, &node.id),
+            )
+        })
         .collect::<BTreeMap<_, _>>();
     // A non-unit placement may use the responsive layout solver only
     // when all scaled style metrics are modeled. Prune before checking
     // nested masters so an unsupported child cannot qualify its parent.
-    let unmodeled: Vec<_> = document.nodes.values().filter(|n|
-        n.instance.is_some() && n.bindings.contains_key(SKETCH_RESPONSIVE_INSTANCE)
-    ).filter_map(|n| {
-        let scale = sketch_symbol_scale(document, n)?;
-        let spec = n.instance.as_ref()?;
-        let key = spec.component_id.to_ascii_uppercase();
-        let master = document.nodes.get(symbols.get(&key)?)?;
-        (!spec.overrides.is_empty() || !supports_scaled_corners(document, master, scale))
-            .then(|| n.id.clone())
-    }).collect();
+    let unmodeled: Vec<_> = document
+        .nodes
+        .values()
+        .filter(|n| n.instance.is_some() && n.bindings.contains_key(SKETCH_RESPONSIVE_INSTANCE))
+        .filter_map(|n| {
+            let scale = sketch_symbol_scale(document, n)?;
+            let spec = n.instance.as_ref()?;
+            let key = spec.component_id.to_ascii_uppercase();
+            let master = document.nodes.get(symbols.get(&key)?)?;
+            (!spec.overrides.is_empty() || !supports_scaled_corners(document, master, scale))
+                .then(|| n.id.clone())
+        })
+        .collect();
     for id in unmodeled {
-        document.nodes.get_mut(&id).unwrap().bindings.remove(SKETCH_RESPONSIVE_INSTANCE);
+        document
+            .nodes
+            .get_mut(&id)
+            .unwrap()
+            .bindings
+            .remove(SKETCH_RESPONSIVE_INSTANCE);
     }
-    let responsive_candidates: Vec<String> = document.nodes.values()
-        .filter(|master| sketch_binding(document, master, SKETCH_RESPONSIVE_MASTER) == Some("true")
-            && !master.graphic && has_standard_sketch_resize_geometry(master)
-            && master.layout.as_ref().is_none_or(|layout| layout.mode == crate::layout::Flow::None)
-            && !master.children.is_empty())
-        .map(|master| master.id.clone()).collect();
+    let responsive_candidates: Vec<String> = document
+        .nodes
+        .values()
+        .filter(|master| {
+            sketch_binding(document, master, SKETCH_RESPONSIVE_MASTER) == Some("true")
+                && !master.graphic
+                && has_standard_sketch_resize_geometry(master)
+                && master
+                    .layout
+                    .as_ref()
+                    .is_none_or(|layout| layout.mode == crate::layout::Flow::None)
+                && !master.children.is_empty()
+        })
+        .map(|master| master.id.clone())
+        .collect();
     let mut responsive_masters: BTreeSet<String> = BTreeSet::new();
     let mut changed = true;
     while changed {
@@ -5812,15 +7143,18 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
             }
             let master = &document.nodes[master_id];
             let eligible = master.children.iter().all(|id| {
-                let Some(child) = document.nodes.get(id) else { return false };
+                let Some(child) = document.nodes.get(id) else {
+                    return false;
+                };
                 let modern = sketch_binding(document, child, "sketchModernLayout");
-                if !child.children.is_empty() || !has_standard_sketch_resize_geometry(child)
+                if !child.children.is_empty()
+                    || !has_standard_sketch_resize_geometry(child)
                     || modern.is_some_and(|fields| !unpinned_relative_symbol_child(child, fields))
                 {
                     return false;
                 }
                 let (x, y) = if modern.is_some() {
-                    (7,7)
+                    (7, 7)
                 } else if let Some(receipt) = LegacyConstraintReceipt::from_node(document, child) {
                     ((receipt.mask & 7) as u8, ((receipt.mask >> 3) & 7) as u8)
                 } else if child.constraints.is_none() {
@@ -5829,8 +7163,22 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
                 } else {
                     return false;
                 };
-                if crate::sketch::resize_legacy_axis(child.transform.0[4], child.width, master.width, master.width, x).is_err()
-                    || crate::sketch::resize_legacy_axis(child.transform.0[5], child.height, master.height, master.height, y).is_err()
+                if crate::sketch::resize_legacy_axis(
+                    child.transform.0[4],
+                    child.width,
+                    master.width,
+                    master.width,
+                    x,
+                )
+                .is_err()
+                    || crate::sketch::resize_legacy_axis(
+                        child.transform.0[5],
+                        child.height,
+                        master.height,
+                        master.height,
+                        y,
+                    )
+                    .is_err()
                 {
                     return false;
                 }
@@ -5914,10 +7262,22 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
     // swap. Declared dependencies, partial library reads, and foreign masters
     // must still block.
     let no_declared_libraries = library_context.is_empty()
-        && document.design_system.as_ref().is_none_or(|system|
-            ["perDocumentLibraries", "libraries", "foreignSymbolsUnresolved", foreign_sets::UNRESOLVED, "sketchCheckedLibraries"]
-                .iter().all(|key| system.sketch_containers.get(*key)
-                    .is_none_or(|v|v.as_array().is_some_and(Vec::is_empty))));
+        && document.design_system.as_ref().is_none_or(|system| {
+            [
+                "perDocumentLibraries",
+                "libraries",
+                "foreignSymbolsUnresolved",
+                foreign_sets::UNRESOLVED,
+                "sketchCheckedLibraries",
+            ]
+            .iter()
+            .all(|key| {
+                system
+                    .sketch_containers
+                    .get(*key)
+                    .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+            })
+        });
     for node in document.nodes.values() {
         let Some(instance) = &node.instance else {
             continue;
@@ -5935,8 +7295,13 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
                     .map(|(p, _)| p.split('/').next().unwrap_or(p))
                     .unwrap_or(ov_name)
                     .to_owned();
-                stale_by_instance.entry(node.id.clone()).or_default().push(entry.clone());
-                if entry["missingLocalSwap"] == true && let Some(symbol) = entry["value"].as_str() {
+                stale_by_instance
+                    .entry(node.id.clone())
+                    .or_default()
+                    .push(entry.clone());
+                if entry["missingLocalSwap"] == true
+                    && let Some(symbol) = entry["value"].as_str()
+                {
                     stale_swaps.insert(clip_id(symbol));
                     continue;
                 }
@@ -5955,9 +7320,11 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
                 {
                     // Native Sketch may serialize booleans in overrideValue
                     // and plugin dictionaries as NSNumber 0 or 1.
-                    let canonical=if field=="visible" && matches!(value.as_u64(),Some(0|1)) {
+                    let canonical = if field == "visible" && matches!(value.as_u64(), Some(0 | 1)) {
                         json!(sketch_flag(value))
-                    } else { value.clone() };
+                    } else {
+                        value.clone()
+                    };
                     push_override(&mut overrides, path.clone(), field.clone(), canonical)?;
                     continue;
                 }
@@ -5971,7 +7338,11 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
                         "Sketch override `{field}` has no editable mapping。这是无法映射的字段名，不是缺失的外部库符号。"
                     ))
                 })?;
-                let full_path = if path == "self" { layer.to_owned() } else { format!("{path}/{layer}") };
+                let full_path = if path == "self" {
+                    layer.to_owned()
+                } else {
+                    format!("{path}/{layer}")
+                };
                 if !valid_sketch_override_syntax(&full_path, native_field) {
                     return Err(Error::Unsupported(format!(
                         "Sketch override target `{}` could not be resolved。这是损坏的覆盖引用，不是缺失的外部库符号，也不是无法映射的字段。实例「{}」（{}）的覆盖名称语法无效，不会跳过该覆盖，也不会发明图层。",
@@ -6046,13 +7417,15 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
                             push_override(&mut overrides, key, "visible".into(), json!(false))?;
                             continue;
                         }
-                        let local_master = document
-                            .nodes
-                            .get(&instance.component_id)
-                            .is_some_and(|n| n.component.is_some() && !n.bindings.contains_key("sketchForeignLibraryID"));
+                        let local_master =
+                            document.nodes.get(&instance.component_id).is_some_and(|n| {
+                                n.component.is_some()
+                                    && !n.bindings.contains_key("sketchForeignLibraryID")
+                            });
                         let local_target_master = target_node.instance.as_ref().is_some_and(|i| {
                             document.nodes.get(&i.component_id).is_some_and(|n| {
-                                n.component.is_some() && !n.bindings.contains_key("sketchForeignLibraryID")
+                                n.component.is_some()
+                                    && !n.bindings.contains_key("sketchForeignLibraryID")
                             })
                         });
                         if no_declared_libraries
@@ -6062,10 +7435,13 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
                             && sketch_id(symbol) == symbol
                             && !symbols.contains_key(&symbol.to_ascii_uppercase())
                         {
-                            stale_by_instance.entry(node.id.clone()).or_default().push(json!({
-                                "_class":"overrideValue","overrideName":raw_override_name,
-                                "value":symbol,"missingLocalSwap":true
-                            }));
+                            stale_by_instance
+                                .entry(node.id.clone())
+                                .or_default()
+                                .push(json!({
+                                    "_class":"overrideValue","overrideName":raw_override_name,
+                                    "value":symbol,"missingLocalSwap":true
+                                }));
                             stale_swaps.insert(clip_id(symbol));
                             continue;
                         }
@@ -6086,7 +7462,12 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
                         push_override(&mut overrides, key, "swapComponent".into(), json!(master))?;
                     }
                     "isVisible" if value.is_boolean() || matches!(value.as_u64(), Some(0 | 1)) => {
-                        push_override(&mut overrides, key, "visible".into(), json!(sketch_flag(value)))?;
+                        push_override(
+                            &mut overrides,
+                            key,
+                            "visible".into(),
+                            json!(sketch_flag(value)),
+                        )?;
                     }
                     "image" if value.as_str().is_some_and(|s| s.starts_with("data:image/")) => {
                         let uri = value.as_str().unwrap();
@@ -6101,7 +7482,11 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
                         if !replaced {
                             let mut p = blank_paint("image");
                             p.image = Some(uri.into());
-                            p.fit = if target_node.kind == "image" { "stretch".into() } else { "cover".into() };
+                            p.fit = if target_node.kind == "image" {
+                                "stretch".into()
+                            } else {
+                                "cover".into()
+                            };
                             fills.insert(0, p);
                         }
                         let fills_json = serde_json::to_value(fills)
@@ -6110,7 +7495,12 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
                     }
                     "layerStyle" | "textStyle" if value.is_string() => {
                         let (field, mapped) = shared_style_override(
-                            document, native_field, value.as_str().unwrap_or_default(), &node.name, &node.id, &full_path,
+                            document,
+                            native_field,
+                            value.as_str().unwrap_or_default(),
+                            &node.name,
+                            &node.id,
+                            &full_path,
                         )?;
                         push_override(&mut overrides, key, field, mapped)?;
                     }
@@ -6123,7 +7513,9 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
                     _ => {
                         return Err(Error::Unsupported(format!(
                             "Sketch override `{native_field}` has no supported editable mapping; keep the original .sketch file。这是无法映射的字段，不是缺失的外部库符号，也不是损坏的图层引用。实例「{}」（{}）的覆盖 `{}_{native_field}` 不能变成可编辑属性。不会跳过该覆盖，也不会关闭无损保护。",
-                            clip_id(&node.name), clip_id(&node.id), clip_id(&full_path)
+                            clip_id(&node.name),
+                            clip_id(&node.id),
+                            clip_id(&full_path)
                         )));
                     }
                 }
@@ -6132,12 +7524,19 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
         replacements.push((node.id.clone(), overrides));
     }
     for (id, overrides) in replacements {
-        document.nodes.get_mut(&id).unwrap().instance.as_mut().unwrap().overrides = overrides;
+        document
+            .nodes
+            .get_mut(&id)
+            .unwrap()
+            .instance
+            .as_mut()
+            .unwrap()
+            .overrides = overrides;
     }
     for (id, stale) in stale_by_instance {
         if let Some(node) = document.nodes.get_mut(&id) {
-            let encoded = serde_json::to_string(&stale)
-                .map_err(|e| Error::MalformedJson(e.to_string()))?;
+            let encoded =
+                serde_json::to_string(&stale).map_err(|e| Error::MalformedJson(e.to_string()))?;
             node.bindings.insert("sketchStaleOverrides".into(), encoded);
         }
     }
@@ -6146,7 +7545,10 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
         system.sketch_containers.remove("sketchCheckedLibraries");
     }
     let mut warnings = format_stale_override_warnings(&stale_notices);
-    for symbol in stale_swaps.iter().take(MAX_DETAILED_STALE_OVERRIDE_WARNINGS) {
+    for symbol in stale_swaps
+        .iter()
+        .take(MAX_DETAILED_STALE_OVERRIDE_WARNINGS)
+    {
         warnings.push(format!(
             "Sketch nested replacement {symbol} is missing. The original symbol is used and the override retained for export."
         ));
@@ -6159,8 +7561,9 @@ pub fn import_sketch_report(bytes: &[u8]) -> Result<SketchImportReport> {
 }
 
 pub fn import_sketch_library_report(bytes: &[u8]) -> Result<SketchImportReport> {
-    let files=crate::sketch::archive::read(bytes).map_err(|e|Error::Unsupported(e.to_string()))?;
-    finish_sketch_report(import_sketch_file_roles(&files,true)?)
+    let files =
+        crate::sketch::archive::read(bytes).map_err(|e| Error::Unsupported(e.to_string()))?;
+    finish_sketch_report(import_sketch_file_roles(&files, true)?)
 }
 
 /// Admit `bytes` together with local `.sketch` libraries. Symbols and shared
@@ -6168,7 +7571,10 @@ pub fn import_sketch_library_report(bytes: &[u8]) -> Result<SketchImportReport> 
 /// Libraries that still lack a referenced ID leave admission blocked.
 /// A page past the existing entry ceiling stays unread and is not treated as
 /// proof that the definition is absent.
-pub fn import_sketch_report_with_libraries(bytes: &[u8], libraries: &[&[u8]]) -> Result<SketchImportReport> {
+pub fn import_sketch_report_with_libraries(
+    bytes: &[u8],
+    libraries: &[&[u8]],
+) -> Result<SketchImportReport> {
     let mut files = read_zip(bytes)?;
     attach_sketch_libraries(&mut files, libraries)?;
     finish_sketch_report(import_sketch_files(&files)?)
@@ -6202,68 +7608,152 @@ pub fn import_sketch_source_window(
 /// allowance as import_sketch_source_window. Counting serialization checks the
 /// real wire size without allocating another copy of these trees.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn import_sketch_source_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
-    document: &Value, pages: &BTreeMap<String, Value>) -> Result<SketchImportReport> {
-    import_sketch_source_parts_inner(files,meta,document,pages,None,&Default::default())
+pub fn import_sketch_source_parts(
+    files: &BTreeMap<String, Vec<u8>>,
+    meta: &Value,
+    document: &Value,
+    pages: &BTreeMap<String, Value>,
+) -> Result<SketchImportReport> {
+    import_sketch_source_parts_inner(files, meta, document, pages, None, &Default::default())
 }
 /// Native windows share immutable document metadata and project their two
 /// page references without cloning the entire styles/fonts/foreign-symbol tree.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn import_sketch_source_parts_with_pages(files:&BTreeMap<String,Vec<u8>>,meta:&Value,
-    document:&Value,pages:&BTreeMap<String,Value>,page_references:&Value)->Result<SketchImportReport> {
-    if !document.is_object() || !page_references.is_array() {return Err(Error::MalformedJson("Invalid source page projection".into()));}
-    import_sketch_source_parts_inner(files,meta,document,pages,Some(page_references),&Default::default())
+pub fn import_sketch_source_parts_with_pages(
+    files: &BTreeMap<String, Vec<u8>>,
+    meta: &Value,
+    document: &Value,
+    pages: &BTreeMap<String, Value>,
+    page_references: &Value,
+) -> Result<SketchImportReport> {
+    if !document.is_object() || !page_references.is_array() {
+        return Err(Error::MalformedJson(
+            "Invalid source page projection".into(),
+        ));
+    }
+    import_sketch_source_parts_inner(
+        files,
+        meta,
+        document,
+        pages,
+        Some(page_references),
+        &Default::default(),
+    )
 }
 #[cfg(not(target_arch = "wasm32"))]
-pub fn import_sketch_source_bitmap_window(files:&BTreeMap<String,Vec<u8>>,meta:&Value,
-    document:&Value,pages:&BTreeMap<String,Value>,page_references:&Value,images:&SourceBitmapRefs)->Result<SketchImportReport>{
-    if !document.is_object() || !page_references.is_array() {return Err(Error::MalformedJson("Invalid source page projection".into()));}
-    import_sketch_source_parts_inner(files,meta,document,pages,Some(page_references),images)
+pub fn import_sketch_source_bitmap_window(
+    files: &BTreeMap<String, Vec<u8>>,
+    meta: &Value,
+    document: &Value,
+    pages: &BTreeMap<String, Value>,
+    page_references: &Value,
+    images: &SourceBitmapRefs,
+) -> Result<SketchImportReport> {
+    if !document.is_object() || !page_references.is_array() {
+        return Err(Error::MalformedJson(
+            "Invalid source page projection".into(),
+        ));
+    }
+    import_sketch_source_parts_inner(files, meta, document, pages, Some(page_references), images)
 }
 #[cfg(not(target_arch = "wasm32"))]
-fn import_sketch_source_parts_inner(files:&BTreeMap<String,Vec<u8>>,meta:&Value,
-    document:&Value,pages:&BTreeMap<String,Value>,page_references:Option<&Value>,images:&SourceBitmapRefs)->Result<SketchImportReport> {
+fn import_sketch_source_parts_inner(
+    files: &BTreeMap<String, Vec<u8>>,
+    meta: &Value,
+    document: &Value,
+    pages: &BTreeMap<String, Value>,
+    page_references: Option<&Value>,
+    images: &SourceBitmapRefs,
+) -> Result<SketchImportReport> {
     use std::io::Write;
     const ENTRY: usize = 64 * 1024 * 1024;
     const TOTAL: usize = 96 * 1024 * 1024;
     struct Count(usize);
     impl Write for Count {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 = self.0.checked_add(bytes.len()).filter(|n| *n <= ENTRY)
-                .ok_or_else(|| std::io::Error::other("Source conversion entry exceeds its memory allowance"))?;
+            self.0 = self
+                .0
+                .checked_add(bytes.len())
+                .filter(|n| *n <= ENTRY)
+                .ok_or_else(|| {
+                    std::io::Error::other("Source conversion entry exceeds its memory allowance")
+                })?;
             Ok(bytes.len())
         }
-        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
-    }
-    let failure = || Error::Unsupported("Source conversion window exceeds its memory allowance".into());
-    if files.len().saturating_add(images.len()).saturating_add(pages.len()).saturating_add(2) > 4096 || files.values().any(|v|v.len()>ENTRY) {
-        return Err(failure());
-    }
-    let base = files.values().try_fold(0usize, |n,v|n.checked_add(v.len())).ok_or_else(failure)?;
-    let projected=source_size::DocumentFields{source:document,pages:page_references};
-    let upper=projected.upper_bound(ENTRY).and_then(|bytes|base.checked_add(bytes)).filter(|n|*n<=TOTAL)
-        .and_then(|base|std::iter::once(meta).chain(pages.values()).try_fold(base,|total,value|
-        total.checked_add(source_size::upper_bound(value,ENTRY)?).filter(|n|*n<=TOTAL)));
-    if upper.is_none(){
-        // An upper bound may decline a perfectly valid near-limit document.
-        // Recount ALL entries exactly, retaining the original admission set.
-        let mut total=base;
-        let mut document_count=Count(0);
-        serde_json::to_writer(&mut document_count,&projected).map_err(|_|failure())?;
-        total=total.checked_add(document_count.0).filter(|n|*n<=TOTAL).ok_or_else(failure)?;
-        for value in std::iter::once(meta).chain(pages.values()) {
-            let mut count = Count(0);
-            serde_json::to_writer(&mut count,value).map_err(|_|failure())?;
-            total = total.checked_add(count.0).filter(|n|*n<=TOTAL).ok_or_else(failure)?;
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
         }
     }
-    finish_sketch_report(import_sketch_parts(files,meta,document,pages,page_references,images)?)
+    let failure =
+        || Error::Unsupported("Source conversion window exceeds its memory allowance".into());
+    if files
+        .len()
+        .saturating_add(images.len())
+        .saturating_add(pages.len())
+        .saturating_add(2)
+        > 4096
+        || files.values().any(|v| v.len() > ENTRY)
+    {
+        return Err(failure());
+    }
+    let base = files
+        .values()
+        .try_fold(0usize, |n, v| n.checked_add(v.len()))
+        .ok_or_else(failure)?;
+    let projected = source_size::DocumentFields {
+        source: document,
+        pages: page_references,
+    };
+    let upper = projected
+        .upper_bound(ENTRY)
+        .and_then(|bytes| base.checked_add(bytes))
+        .filter(|n| *n <= TOTAL)
+        .and_then(|base| {
+            std::iter::once(meta)
+                .chain(pages.values())
+                .try_fold(base, |total, value| {
+                    total
+                        .checked_add(source_size::upper_bound(value, ENTRY)?)
+                        .filter(|n| *n <= TOTAL)
+                })
+        });
+    if upper.is_none() {
+        // An upper bound may decline a perfectly valid near-limit document.
+        // Recount ALL entries exactly, retaining the original admission set.
+        let mut total = base;
+        let mut document_count = Count(0);
+        serde_json::to_writer(&mut document_count, &projected).map_err(|_| failure())?;
+        total = total
+            .checked_add(document_count.0)
+            .filter(|n| *n <= TOTAL)
+            .ok_or_else(failure)?;
+        for value in std::iter::once(meta).chain(pages.values()) {
+            let mut count = Count(0);
+            serde_json::to_writer(&mut count, value).map_err(|_| failure())?;
+            total = total
+                .checked_add(count.0)
+                .filter(|n| *n <= TOTAL)
+                .ok_or_else(failure)?;
+        }
+    }
+    finish_sketch_report(import_sketch_parts(
+        files,
+        meta,
+        document,
+        pages,
+        page_references,
+        images,
+    )?)
 }
 
 fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
     let stale_override_warnings = admit_sketch_symbols(&mut document)?;
     let mut warnings = std::collections::BTreeSet::new();
-    if document.nodes.values().any(|n|n.bindings.keys().any(|key|key.starts_with("sketchExtendedFill."))) {
+    if document.nodes.values().any(|n| {
+        n.bindings
+            .keys()
+            .any(|key| key.starts_with("sketchExtendedFill."))
+    }) {
         warnings.insert(extended_fills::NOTICE.to_owned());
     }
     let has_unmodeled = document.nodes.values().any(|n| {
@@ -6304,9 +7794,9 @@ fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
     let mut mixed_booleans = Vec::new();
     for node in document.nodes.values_mut() {
         if node
-                .bindings
-                .get("interopLimited")
-                .is_some_and(|value| value.starts_with("sketch-unknown-layer-class:"))
+            .bindings
+            .get("interopLimited")
+            .is_some_and(|value| value.starts_with("sketch-unknown-layer-class:"))
         {
             return Err(Error::Unsupported(format!(
                 "Sketch layer `{}` ({}) has no supported editable mapping; keep the original .sketch file",
@@ -6369,7 +7859,8 @@ fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
                     node.network.as_ref().unwrap(),
                     closed,
                 )
-                .map_err(Error::InvalidDocument)?.into(),
+                .map_err(Error::InvalidDocument)?
+                .into(),
             );
             node.network = None;
             document.schema_version = document.schema_version.max(16);
@@ -6422,10 +7913,12 @@ fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
                 };
                 let operation = if !compound && operations.iter().any(|other| *other != ordinary) {
                     let outer = *operations.last().unwrap();
-                    mixed_booleans.push((node.id.clone(),operations));
+                    mixed_booleans.push((node.id.clone(), operations));
                     outer
                 } else {
-                    if node.children.len() > 64 { large_booleans.push(node.id.clone()); }
+                    if node.children.len() > 64 {
+                        large_booleans.push(node.id.clone());
+                    }
                     operation
                 };
                 node.kind = "vector".into();
@@ -6492,20 +7985,34 @@ fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
             // Native custom line boxes can reflow fallback CJK across the
             // archived width, even when the source text resizes to fit.
             // Keep ordinary one-line labels and their font-driven sizing.
-            let custom_line_box = node.text_runs.iter().any(|run|
-                run.paragraph.as_ref().and_then(crate::font::TextParagraph::fixed_line_height).is_some())
-                && node.text_style.as_ref().is_some_and(|s| {
-                    s.font_id == "default"
-                        && matches!(s.line_box_baseline.as_str(), "nearest-point" | "sketch-fixed-advance")
-                });
+            let custom_line_box = node.text_runs.iter().any(|run| {
+                run.paragraph
+                    .as_ref()
+                    .and_then(crate::font::TextParagraph::fixed_line_height)
+                    .is_some()
+            }) && node.text_style.as_ref().is_some_and(|s| {
+                s.font_id == "default"
+                    && matches!(
+                        s.line_box_baseline.as_str(),
+                        "nearest-point" | "sketch-fixed-advance"
+                    )
+            });
             if custom_line_box
-                && node.sizing.as_ref().is_some_and(|s| s.width == crate::layout::SizeMode::Hug)
-                && node.width.is_finite() && (0.01..1e7).contains(&node.width)
-                && node.text.chars().any(|c| matches!(c as u32, 0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x323af))
+                && node
+                    .sizing
+                    .as_ref()
+                    .is_some_and(|s| s.width == crate::layout::SizeMode::Hug)
+                && node.width.is_finite()
+                && (0.01..1e7).contains(&node.width)
+                && node.text.chars().any(
+                    |c| matches!(c as u32, 0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x323af),
+                )
             {
                 let sizing = node.sizing.as_mut().expect("flexible Sketch text");
                 sizing.max_width = node.width;
-                if let Some(style) = node.text_style.as_mut() { style.wrap = true; }
+                if let Some(style) = node.text_style.as_mut() {
+                    style.wrap = true;
+                }
             }
             node.bindings.insert(
                 "sketchSourceFonts".into(),
@@ -6527,7 +8034,9 @@ fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
         }
     }
     boolean_worksets::bound(&mut document, &large_booleans)?;
-    for (id,operations) in mixed_booleans { boolean_worksets::mixed(&mut document,&id,&operations)?; }
+    for (id, operations) in mixed_booleans {
+        boolean_worksets::mixed(&mut document, &id, &operations)?;
+    }
     let mut omitted = false;
     for node in document.nodes.values() {
         for key in [
@@ -6562,7 +8071,10 @@ fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
     if document.design_system.as_ref().is_some_and(|system| {
         system
             .sketch_containers
-            .contains_key("foreignSymbolsUnresolved") || system.sketch_containers.contains_key(foreign_sets::UNRESOLVED)
+            .contains_key("foreignSymbolsUnresolved")
+            || system
+                .sketch_containers
+                .contains_key(foreign_sets::UNRESOLVED)
     }) {
         warnings.insert(
             "Sketch: external symbols without an embedded master remain source data.".into(),
@@ -6627,7 +8139,8 @@ fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
     for node in document.nodes.values_mut() {
         let mut bindings = BTreeMap::new();
         node.bindings.retain(|key, value| {
-            if key.starts_with("sketch") || key == crate::fig::weight::KEY
+            if key.starts_with("sketch")
+                || key == crate::fig::weight::KEY
                 || matches!(key.as_str(), "symbolID" | "instanceOf" | "interopLimited")
             {
                 bindings.insert(key.clone(), value.clone());
@@ -6820,9 +8333,17 @@ fn sketch_shared_style_id(id: &str) -> String {
 }
 
 fn sketch_id(id: &str) -> String {
-    if id.len() == 36 && id.bytes().enumerate().all(|(i,b)| {
-        if matches!(i,8|13|18|23) { b == b'-' } else { b.is_ascii_hexdigit() }
-    }) { return id.to_owned(); }
+    if id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+    {
+        return id.to_owned();
+    }
     use sha2::Digest;
     let d = sha2::Sha256::digest(id.as_bytes());
     let h = hex(&d[..16]);
@@ -6842,10 +8363,15 @@ fn export_paint(
     images: &mut ExportedImages,
     size: [f64; 2],
 ) -> Result<Option<Value>> {
-    export_source_paint(paint,images,size,None)
+    export_source_paint(paint, images, size, None)
 }
 
-fn export_source_paint(paint:&Paint,images:&mut ExportedImages,size:[f64;2],original:Option<Value>) -> Result<Option<Value>> {
+fn export_source_paint(
+    paint: &Paint,
+    images: &mut ExportedImages,
+    size: [f64; 2],
+    original: Option<Value>,
+) -> Result<Option<Value>> {
     Ok(match paint.kind.as_str() {
         "solid" if !paint.color.is_empty() => Some(json!({
             "_class": "fill", "isEnabled": paint.visible, "fillType": 0,
@@ -6943,8 +8469,17 @@ fn export_source_paint(paint:&Paint,images:&mut ExportedImages,size:[f64;2],orig
             }))
         }
         "mesh" => {
-            for point in &paint.mesh.as_deref().ok_or_else(|| Error::Unsupported("Missing mesh points".into()))?.points {
-                hex_to_rgba(&point.color, point.opacity, images.color_settings.unwrap_or_default())?;
+            for point in &paint
+                .mesh
+                .as_deref()
+                .ok_or_else(|| Error::Unsupported("Missing mesh points".into()))?
+                .points
+            {
+                hex_to_rgba(
+                    &point.color,
+                    point.opacity,
+                    images.color_settings.unwrap_or_default(),
+                )?;
             }
             let uri = crate::mesh_gradient::rasterize_mesh_png_data_uri(
                 paint,
@@ -6969,7 +8504,8 @@ fn export_source_paint(paint:&Paint,images:&mut ExportedImages,size:[f64;2],orig
             }))
         }
         "image" => {
-            if paint.transform.is_some_and(|t|t!=Transform::default()) || paint.adjust.is_some() {
+            if paint.transform.is_some_and(|t| t != Transform::default()) || paint.adjust.is_some()
+            {
                 return Err(Error::Unsupported("Sketch cannot preserve image transform/adjust; save FD or explicitly bake the image".into()));
             }
             let Some(uri) = paint.image.as_deref() else {
@@ -6978,9 +8514,15 @@ fn export_source_paint(paint:&Paint,images:&mut ExportedImages,size:[f64;2],orig
             let Some((mime, bytes)) = data_uri_bytes(uri) else {
                 return Ok(None);
             };
-            let pattern_scale = if paint.tile.as_ref().is_some_and(|t|t.is_active()) {
-                sketch_pattern_scale(paint, bitmap_extent(&bytes)).ok_or_else(||Error::Unsupported("Sketch cannot preserve pattern spacing/offset/stagger".into()))?
-            } else {1.};
+            let pattern_scale = if paint.tile.as_ref().is_some_and(|t| t.is_active()) {
+                sketch_pattern_scale(paint, bitmap_extent(&bytes)).ok_or_else(|| {
+                    Error::Unsupported(
+                        "Sketch cannot preserve pattern spacing/offset/stagger".into(),
+                    )
+                })?
+            } else {
+                1.
+            };
             let name = sha1_hex(&bytes);
             if images.seen.insert(name.clone()) {
                 images.entries.push((format!("images/{name}"), bytes));
@@ -7021,7 +8563,11 @@ fn export_source_paint(paint:&Paint,images:&mut ExportedImages,size:[f64;2],orig
 /// `Some(true)` preserves the native Sketch ramp. Other progressive
 /// effects use a portable projection and keep their authored model in the
 /// round-trip receipt.
-fn attach_sketch_progressive_background(blur: &mut Value, effect: &Effect, size: [f64; 2]) -> Option<bool> {
+fn attach_sketch_progressive_background(
+    blur: &mut Value,
+    effect: &Effect,
+    size: [f64; 2],
+) -> Option<bool> {
     let gradient = effect.gradient_blur.as_ref()?;
     if !(size[0] > 0. && size[1] > 0. && size.iter().all(|value| value.is_finite())) {
         return None;
@@ -7044,8 +8590,11 @@ fn attach_sketch_progressive_background(blur: &mut Value, effect: &Effect, size:
     }
     let max_count = gradient.start_count.max(gradient.end_count);
     let radius = effect.backdrop_radius();
-    if !(max_count.is_finite() && gradient.start_count >= 0. && gradient.end_count >= 0.
-        && radius.is_finite() && radius >= 0.)
+    if !(max_count.is_finite()
+        && gradient.start_count >= 0.
+        && gradient.end_count >= 0.
+        && radius.is_finite()
+        && radius >= 0.)
     {
         return None;
     }
@@ -7062,10 +8611,12 @@ fn attach_sketch_progressive_background(blur: &mut Value, effect: &Effect, size:
         return None;
     }
     let point = |value: [f64; 2]| format!("{{{}, {}}}", value[0], value[1]);
-    let stop = |position: f64, alpha: f64| json!({
-        "_class": "gradientStop", "position": position,
-        "color": {"_class": "color", "red": 0., "green": 0., "blue": 0., "alpha": alpha}
-    });
+    let stop = |position: f64, alpha: f64| {
+        json!({
+            "_class": "gradientStop", "position": position,
+            "color": {"_class": "color", "red": 0., "green": 0., "blue": 0., "alpha": alpha}
+        })
+    };
     blur["isProgressive"] = json!(true);
     blur["radius"] = json!(radius);
     blur["gradient"] = json!({
@@ -7079,7 +8630,10 @@ fn attach_sketch_progressive_background(blur: &mut Value, effect: &Effect, size:
 fn sketch_blur_with_progressive(effect: &Effect, size: [f64; 2]) -> (Value, Option<bool>) {
     let mut blur = sketch_blur_value(effect);
     let progressive = if effect.kind == "background-blur"
-        || effect.gradient_blur.as_ref().is_some_and(|gradient| gradient.sketch.is_some())
+        || effect
+            .gradient_blur
+            .as_ref()
+            .is_some_and(|gradient| gradient.sketch.is_some())
     {
         attach_sketch_progressive_background(&mut blur, effect, size)
     } else {
@@ -7181,15 +8735,19 @@ fn export_style_parts(
             {
                 note_lossy(lossy, "border-options-mixed-per-stroke");
             }
-            if strokes.iter().any(|s| {
-                s.start_marker != first.start_marker || s.end_marker != first.end_marker
-            }) {
+            if strokes
+                .iter()
+                .any(|s| s.start_marker != first.start_marker || s.end_marker != first.end_marker)
+            {
                 note_lossy(lossy, "border-markers-mixed-per-stroke");
             }
             if strokes.iter().any(|s| s.dash_offset != 0.) {
                 note_lossy(lossy, "border-dash-offset-omitted");
             }
-            if strokes.iter().any(|s| s.center_dashes != first.center_dashes) {
+            if strokes
+                .iter()
+                .any(|s| s.center_dashes != first.center_dashes)
+            {
                 note_lossy(lossy, "border-center-dashes-mixed-per-stroke");
             }
             if strokes
@@ -7217,7 +8775,11 @@ fn export_style_parts(
     let shadow_json = |e: &Effect| -> Result<Value> {
         // Native Sketch uses `_class: innerShadow` for inner shadows. `_class: shadow`
         // is an outer shadow, including when a fixture author meant the other kind.
-        let class = if e.kind == "inner-shadow" { "innerShadow" } else { "shadow" };
+        let class = if e.kind == "inner-shadow" {
+            "innerShadow"
+        } else {
+            "shadow"
+        };
         Ok(
             json!({"_class": class, "isEnabled": e.visible, "blurRadius": e.radius,
                 "offsetX": e.x, "offsetY": e.y, "spread": e.spread,
@@ -7246,7 +8808,10 @@ fn export_style_parts(
         if is_sketch_blur(e) {
             if blur.is_none() {
                 match e.kind.as_str() {
-                    "glass" if e.glass.is_some() => note_lossy(lossy, "glass-native-depth-and-lighting-projection;authored-optics-retained"),
+                    "glass" if e.glass.is_some() => note_lossy(
+                        lossy,
+                        "glass-native-depth-and-lighting-projection;authored-optics-retained",
+                    ),
                     "glass" => note_lossy(lossy, "effect-glass->gaussian(refraction-lost)"),
                     _ => {}
                 }
@@ -7262,20 +8827,34 @@ fn export_style_parts(
             }
         }
         match progressive {
-            Some(false) => note_lossy(lossy, "progressive-background-blur-portable-sketch-keeps-filter-support"),
+            Some(false) => note_lossy(
+                lossy,
+                "progressive-background-blur-portable-sketch-keeps-filter-support",
+            ),
             Some(true) => {}
             None if matches!(e.kind.as_str(), "texture" | "gradient-blur")
-                || e.texture.is_some() || e.gradient_blur.is_some() => {
+                || e.texture.is_some()
+                || e.gradient_blur.is_some() =>
+            {
                 note_lossy(lossy, &format!("effect-{}-omitted", e.kind));
             }
             None => {}
         }
     }
-    let blur = blur.unwrap_or_else(|| json!({
-        "_class": "blur", "isEnabled": false, "center": "{0.5, 0.5}",
-        "motionAngle": 0., "radius": 0., "saturation": 1., "type": 0
-    }));
-    Ok(SketchStyleParts { borders, shadows, inner_shadows, blur, additional_blurs, border_options })
+    let blur = blur.unwrap_or_else(|| {
+        json!({
+            "_class": "blur", "isEnabled": false, "center": "{0.5, 0.5}",
+            "motionAngle": 0., "radius": 0., "saturation": 1., "type": 0
+        })
+    });
+    Ok(SketchStyleParts {
+        borders,
+        shadows,
+        inner_shadows,
+        blur,
+        additional_blurs,
+        border_options,
+    })
 }
 
 /// Integer limits stay integers so a Sketch `10` does not become `10.0`.
@@ -7303,8 +8882,14 @@ fn note_lossy(lossy: &mut Vec<String>, note: &str) {
 fn constraint_axis_bits(anchor: crate::layout::Anchor, lossy: &mut Vec<String>) -> u64 {
     use crate::layout::Anchor;
     match anchor {
-        Anchor::Start => 1, Anchor::End => 4, Anchor::Stretch => 2, Anchor::Scale => 7,
-        Anchor::Center => { note_lossy(lossy, "constraint-center->scale"); 7 }
+        Anchor::Start => 1,
+        Anchor::End => 4,
+        Anchor::Stretch => 2,
+        Anchor::Scale => 7,
+        Anchor::Center => {
+            note_lossy(lossy, "constraint-center->scale");
+            7
+        }
     }
 }
 
@@ -7445,11 +9030,7 @@ fn expand_nonnegative_exponent(debug: &str) -> Option<String> {
     } else {
         body.to_string()
     };
-    Some(if negative {
-        format!("-{body}")
-    } else {
-        body
-    })
+    Some(if negative { format!("-{body}") } else { body })
 }
 
 fn sketch_unit(value: f64) -> Result<String> {
@@ -7535,7 +9116,11 @@ fn shape_path_curve_points(
             (None, None)
         };
         use crate::scene::CurveMode;
-        let mode = match net.curve_modes.as_ref().and_then(|modes| modes.get(&vertex.id)) {
+        let mode = match net
+            .curve_modes
+            .as_ref()
+            .and_then(|modes| modes.get(&vertex.id))
+        {
             Some(CurveMode::Straight) => 1,
             Some(CurveMode::Mirrored) => 2,
             Some(CurveMode::Asymmetric) => 3,
@@ -7614,7 +9199,8 @@ fn override_object_to_sketch(value: &Value, settings: ColorSettings) -> Result<O
 /// and layerStyle override dicts pass through untouched; the export side
 /// writes native `_class` payloads back verbatim.
 fn sketch_override_value_from_native(
-    files: &BTreeMap<String, Vec<u8>>, sources:&SourceBitmapRefs,
+    files: &BTreeMap<String, Vec<u8>>,
+    sources: &SourceBitmapRefs,
     field: &str,
     value: &Value,
 ) -> Option<Value> {
@@ -7625,7 +9211,12 @@ fn sketch_override_value_from_native(
         return Some(value.clone());
     }
     let reference = value.get("_ref").and_then(Value::as_str)?;
-    if let Some((uri,_))=sources.get(reference).or_else(||sources.get(&format!("images/{reference}"))){return Some(Value::String(uri.to_string()));}
+    if let Some((uri, _)) = sources
+        .get(reference)
+        .or_else(|| sources.get(&format!("images/{reference}")))
+    {
+        return Some(Value::String(uri.to_string()));
+    }
     files
         .get(&format!("images/{reference}"))
         .or_else(|| files.get(reference))
@@ -7645,7 +9236,9 @@ fn sketch_override_value_to_native(
     if value.get("_class").is_some() {
         return Ok(Some(value.clone()));
     }
-    if let converted @ Some(_) = override_object_to_sketch(value, images.color_settings.unwrap_or_default())? {
+    if let converted @ Some(_) =
+        override_object_to_sketch(value, images.color_settings.unwrap_or_default())?
+    {
         return Ok(converted);
     }
     if value.get("kind").and_then(Value::as_str) == Some("image")
@@ -7732,8 +9325,12 @@ struct SketchStyleFontReceipt {
 }
 
 fn is_plain_style_font_descriptor(value: &Value) -> bool {
-    let Some(descriptor) = value.as_object() else { return false };
-    let Some(attributes) = value.get("attributes").and_then(Value::as_object) else { return false };
+    let Some(descriptor) = value.as_object() else {
+        return false;
+    };
+    let Some(attributes) = value.get("attributes").and_then(Value::as_object) else {
+        return false;
+    };
     let feature_count = match attributes.get("featureSettings") {
         None => 0,
         Some(settings) if text_features::valid(settings) => 1,
@@ -7759,11 +9356,14 @@ fn is_plain_style_font_descriptor(value: &Value) -> bool {
         && value["attributes"]["name"].as_str().is_some_and(|name| {
             !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
         })
-        && value["attributes"]["size"].as_f64().is_some_and(|size| size.is_finite() && size > 0.)
+        && value["attributes"]["size"]
+            .as_f64()
+            .is_some_and(|size| size.is_finite() && size > 0.)
 }
 
 fn native_style_font_descriptor(layer: &Value) -> Option<&Value> {
-    layer.pointer("/style/textStyle/encodedAttributes/MSAttributedStringFontAttribute")
+    layer
+        .pointer("/style/textStyle/encodedAttributes/MSAttributedStringFontAttribute")
         .filter(|descriptor| is_plain_style_font_descriptor(descriptor))
 }
 
@@ -7781,7 +9381,9 @@ pub(crate) fn text_layout_signature(node: &Node) -> Value {
 
 fn restore_unedited_text_frame(node: &mut Node, source: Option<&Value>) -> bool {
     let Some(source) = source else { return false };
-    if !text_layout_signature_matches(node, source) { return false; }
+    if !text_layout_signature_matches(node, source) {
+        return false;
+    }
     let (Some(width), Some(height), Some(transform), Some(sizing)) = (
         source.get("width").and_then(Value::as_f64),
         source.get("height").and_then(Value::as_f64),
@@ -7816,7 +9418,10 @@ fn restore_unedited_text_frame(node: &mut Node, source: Option<&Value>) -> bool 
     true
 }
 
-fn exportable_sketch_source_face<'a>(source: &crate::design_system::FontSource, name: Option<&'a str>) -> Option<&'a str> {
+fn exportable_sketch_source_face<'a>(
+    source: &crate::design_system::FontSource,
+    name: Option<&'a str>,
+) -> Option<&'a str> {
     name.filter(|name| !name.is_empty() && name.len() <= 128 && !source.resolved.contains(*name))
 }
 
@@ -7860,18 +9465,28 @@ fn sketch_font_name(doc: &Document, font_id: &str, source_name: Option<&str>) ->
 }
 
 // Sketch serializes CoreText axis identifiers as decimal OpenType tags.
-fn sketch_font_axes(value: Option<&Value>, notes: &mut Vec<String>) -> Option<Vec<crate::font::TextVariation>> {
+fn sketch_font_axes(
+    value: Option<&Value>,
+    notes: &mut Vec<String>,
+) -> Option<Vec<crate::font::TextVariation>> {
     let native = value?.as_object()?;
     let mut axes = Vec::new();
     for (key, raw) in native {
-        if key == "2003265652" { continue; } // wght uses the existing weight field.
-        let tag = key.parse::<u32>().ok().filter(|v| v.to_string() == *key).map(u32::to_be_bytes);
+        if key == "2003265652" {
+            continue;
+        } // wght uses the existing weight field.
+        let tag = key
+            .parse::<u32>()
+            .ok()
+            .filter(|v| v.to_string() == *key)
+            .map(u32::to_be_bytes);
         if let Some(bytes) = tag.filter(|tag| tag.iter().all(u8::is_ascii_alphanumeric))
             && let Some(value) = raw.as_f64().filter(|n| n.abs() <= 10_000.)
             && axes.len() < 16
         {
             axes.push(crate::font::TextVariation {
-                tag: String::from_utf8(bytes.to_vec()).expect("ASCII axis"), value,
+                tag: String::from_utf8(bytes.to_vec()).expect("ASCII axis"),
+                value,
             });
         } else if !notes.iter().any(|n| n == "unsupported-font-variation") {
             notes.push("unsupported-font-variation".into());
@@ -7930,17 +9545,33 @@ fn exported_symbol_id(doc: &Document, id: &str) -> String {
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         })
-        .unwrap_or_else(|| if master.component.is_some() { sketch_id(id) } else { id.to_owned() })
+        .unwrap_or_else(|| {
+            if master.component.is_some() {
+                sketch_id(id)
+            } else {
+                id.to_owned()
+            }
+        })
 }
 
 /// Sketch rebuilds installed masters from the library's original snapshot
 /// on reopen. Use its real wire IDs for both the cached layers and override
 /// paths. Local editor IDs stay in originalId and in the FD library map.
-fn exported_layer_id(doc:&Document,id:&str)->String {
-    sketch_id(doc.nodes.get(id).and_then(|n|sketch_binding(doc,n,"sketchInstalledWireID")).unwrap_or(id))
+fn exported_layer_id(doc: &Document, id: &str) -> String {
+    sketch_id(
+        doc.nodes
+            .get(id)
+            .and_then(|n| sketch_binding(doc, n, "sketchInstalledWireID"))
+            .unwrap_or(id),
+    )
 }
 
-fn exported_override_path<'a>(doc: &'a Document, component: &str, path: &str, owner: Option<&'a Node>) -> Option<String> {
+fn exported_override_path<'a>(
+    doc: &'a Document,
+    component: &str,
+    path: &str,
+    owner: Option<&'a Node>,
+) -> Option<String> {
     let mut placements: Vec<_> = owner.into_iter().map(|node| (node, 0)).collect();
     let mut scope = component.to_owned();
     let mut native = Vec::new();
@@ -7965,11 +9596,12 @@ fn exported_override_path<'a>(doc: &'a Document, component: &str, path: &str, ow
             }
         }
         let node = found?;
-        native.push(exported_layer_id(doc,&node.id));
+        native.push(exported_layer_id(doc, &node.id));
         if index + 1 < parts.len() {
             let instance = node.instance.as_ref()?;
             scope = effective_symbol_swap(&placements, &parts, index, None)
-                .unwrap_or(&instance.component_id).to_owned();
+                .unwrap_or(&instance.component_id)
+                .to_owned();
             placements.push((node, index + 1));
         }
     }
@@ -8004,13 +9636,19 @@ fn export_layer_impl(
         && let Some(geometry) = n.vector_geometry.take()
     {
         let limit = crate::vector_geometry::MAX_COMMANDS;
-        let network = match geometry.shared_network(limit).map_err(Error::InvalidDocument)? {
+        let network = match geometry
+            .shared_network(limit)
+            .map_err(Error::InvalidDocument)?
+        {
             Some(network) => network,
             None => {
-                let fig_source = doc.design_system.as_ref()
+                let fig_source = doc
+                    .design_system
+                    .as_ref()
                     .and_then(|system| system.sketch_containers.get("figDocument"))
                     .and_then(|source| source.get("source"))
-                    .and_then(Value::as_str) == Some("figma");
+                    .and_then(Value::as_str)
+                    == Some("figma");
                 if !fig_source {
                     return Err(Error::Unsupported(format!(
                         "Sketch cannot preserve independent fill and stroke paths on layer `{}`; retain the FD document or explicitly bake the geometry",
@@ -8020,20 +9658,31 @@ fn export_layer_impl(
                 // Outline masks are defined by fill geometry. Sketch ignores
                 // their paint while using the layer as a clipping path.
                 let outline = n.mask && matches!(n.mask_type.as_deref(), Some("shape" | "outline"));
-                let painted_fill = n.fills.iter().any(|paint| paint.visible && paint.opacity > 0.);
-                let painted_stroke = n.strokes.iter().any(|stroke| stroke.visible && stroke.width > 0.
-                    && stroke.paint.visible && stroke.paint.opacity > 0.);
+                let painted_fill = n
+                    .fills
+                    .iter()
+                    .any(|paint| paint.visible && paint.opacity > 0.);
+                let painted_stroke = n.strokes.iter().any(|stroke| {
+                    stroke.visible
+                        && stroke.width > 0.
+                        && stroke.paint.visible
+                        && stroke.paint.opacity > 0.
+                });
                 // Non-centered strokes also depend on the fill silhouette
                 // when that silhouette has no visible paint.
                 let aligned_stroke = n.strokes.iter().any(|stroke| stroke.align != "center");
                 if !outline && painted_stroke && (painted_fill || aligned_stroke) {
                     if !descendants {
-                        return Err(Error::Unsupported("Independent FIG paths require a complete Sketch layer export".into()));
+                        return Err(Error::Unsupported(
+                            "Independent FIG paths require a complete Sketch layer export".into(),
+                        ));
                     }
                     return export_independent_fig_paths(doc, n, &geometry, images);
                 }
                 let stroke = !outline && (painted_stroke || geometry.fill.is_empty());
-                geometry.sketch_contour_network(stroke, limit).map_err(Error::InvalidDocument)?
+                geometry
+                    .sketch_contour_network(stroke, limit)
+                    .map_err(Error::InvalidDocument)?
             }
         };
         n.network = Some(network.into());
@@ -8045,12 +9694,20 @@ fn export_layer_impl(
 /// opacity, transforms and masks belong to the enclosing group so they are
 /// applied only once to the two independently editable paths.
 fn export_independent_fig_paths(
-    doc: &Document, source: &Node, geometry: &crate::vector_geometry::VectorGeometry,
+    doc: &Document,
+    source: &Node,
+    geometry: &crate::vector_geometry::VectorGeometry,
     images: &mut ExportedImages,
 ) -> Result<Value> {
-    if source.kind != "vector" || !source.children.is_empty() || source.boolean_operation.is_some()
-        || source.instance.is_some() || source.dynamic_stroke.is_some() || source.path_offset != 0.
-        || !source.style_refs.is_empty() || !source.effects.is_empty() || source.clip
+    if source.kind != "vector"
+        || !source.children.is_empty()
+        || source.boolean_operation.is_some()
+        || source.instance.is_some()
+        || source.dynamic_stroke.is_some()
+        || source.path_offset != 0.
+        || !source.style_refs.is_empty()
+        || !source.effects.is_empty()
+        || source.clip
     {
         return Err(Error::Unsupported(format!(
             "Sketch cannot preserve independent fill and stroke paths on layer `{}` with these layer properties; retain the FD document or explicitly bake the geometry",
@@ -8068,7 +9725,9 @@ fn export_independent_fig_paths(
     let new_part = |role: &str, kind: &str| -> Result<Node> {
         let id = sketch_id(&format!("{}/fig-independent-{role}", source.id));
         if doc.nodes.contains_key(&id) {
-            return Err(Error::Unsupported("Sketch contour layer identifier already exists".into()));
+            return Err(Error::Unsupported(
+                "Sketch contour layer identifier already exists".into(),
+            ));
         }
         let mut part = crate::facet::sample_node(&id, kind);
         part.name = format!("{} {role}", source.name);
@@ -8079,7 +9738,8 @@ fn export_independent_fig_paths(
     let contour = |stroke: bool| {
         let role = if stroke { "Stroke" } else { "Fill" };
         let mut part = new_part(role, "vector")?;
-        let network = geometry.sketch_contour_network(stroke, crate::vector_geometry::MAX_COMMANDS)
+        let network = geometry
+            .sketch_contour_network(stroke, crate::vector_geometry::MAX_COMMANDS)
             .map_err(Error::InvalidDocument)?;
         if !sequential_contour(&network, false) && !sequential_contour(&network, true) {
             return Err(Error::Unsupported(format!(
@@ -8095,10 +9755,12 @@ fn export_independent_fig_paths(
     let mut stroke = contour(true)?;
     stroke.strokes = source.strokes.clone();
     let inside = stroke.strokes.iter().all(|s| s.align == "inside");
-    let can_double_width = stroke.strokes.iter().all(|s| {
-        s.width_profile.is_empty() && s.start_marker.is_none() && s.end_marker.is_none()
-    });
-    if inside && !can_double_width || !inside && stroke.strokes.iter().any(|s| s.align != "center") {
+    let can_double_width = stroke
+        .strokes
+        .iter()
+        .all(|s| s.width_profile.is_empty() && s.start_marker.is_none() && s.end_marker.is_none());
+    if inside && !can_double_width || !inside && stroke.strokes.iter().any(|s| s.align != "center")
+    {
         return Err(Error::Unsupported(format!(
             "Sketch cannot preserve independently aligned strokes on layer `{}`; retain the FD document or explicitly bake the geometry",
             source.id
@@ -8132,7 +9794,11 @@ fn export_independent_fig_paths(
 }
 
 fn export_prepared_layer(
-    doc: &Document, id: &str, node: Option<Node>, images: &mut ExportedImages, descendants: bool,
+    doc: &Document,
+    id: &str,
+    node: Option<Node>,
+    images: &mut ExportedImages,
+    descendants: bool,
 ) -> Result<Value> {
     let mut source_text_frame_restored = false;
     let mut preserved_source_faces = Map::new();
@@ -8196,19 +9862,49 @@ fn export_prepared_layer(
     // must ride userInfo (written near the end of the node branch).
     let mut pending_user_prototype: Option<Value> = None;
     if let Some(n) = node {
-        if n.graphic || n.component_set { class = "group"; }
+        if n.graphic || n.component_set {
+            class = "group";
+        }
         // Admission represents native bitmaps as ordinary image-filled
         // rectangles. Restore that native class while the geometry/paint can
         // still express it, otherwise Sketch ignores bitmap color controls.
-        if n.bindings.contains_key("sketchSourceBitmap") && matches!(n.kind.as_str(), "rectangle" | "image")
-            && n.children.is_empty() && n.radii.iter().all(|r| *r==0.) && n.fills.len()==1 {
-            let p=&n.fills[0];
-            let extent=p.image.as_deref().and_then(data_uri_bytes).and_then(|(_,b)|bitmap_extent(&b));
-            let same_aspect=extent.is_some_and(|size|(n.width*size[1]-n.height*size[0]).abs()<=1e-10*n.width.max(n.height)*size[0].max(size[1]));
-            if p.kind=="image" && p.visible && p.opacity==1. && p.blend=="normal" && p.transform.is_none()
-                && p.tile.is_none() && p.adjust.is_none() && (p.fit=="stretch" || same_aspect) {class="bitmap";}
+        if n.bindings.contains_key("sketchSourceBitmap")
+            && matches!(n.kind.as_str(), "rectangle" | "image")
+            && n.children.is_empty()
+            && n.radii.iter().all(|r| *r == 0.)
+            && n.fills.len() == 1
+        {
+            let p = &n.fills[0];
+            let extent = p
+                .image
+                .as_deref()
+                .and_then(data_uri_bytes)
+                .and_then(|(_, b)| bitmap_extent(&b));
+            let same_aspect = extent.is_some_and(|size| {
+                (n.width * size[1] - n.height * size[0]).abs()
+                    <= 1e-10 * n.width.max(n.height) * size[0].max(size[1])
+            });
+            if p.kind == "image"
+                && p.visible
+                && p.opacity == 1.
+                && p.blend == "normal"
+                && p.transform.is_none()
+                && p.tile.is_none()
+                && p.adjust.is_none()
+                && (p.fit == "stretch" || same_aspect)
+            {
+                class = "bitmap";
+            }
         }
-        if n.bindings.contains_key("sketchSourceHotspot") && n.kind == "rectangle" && n.fills.is_empty() && n.strokes.is_empty() && n.effects.is_empty() && n.children.is_empty() { class = "hotspot"; }
+        if n.bindings.contains_key("sketchSourceHotspot")
+            && n.kind == "rectangle"
+            && n.fills.is_empty()
+            && n.strokes.is_empty()
+            && n.effects.is_empty()
+            && n.children.is_empty()
+        {
+            class = "hotspot";
+        }
         if n.instance.is_some() {
             class = "symbolInstance";
         } else if n.component.is_some() || n.kind == "frame" && n.bindings.contains_key("symbolID")
@@ -8225,8 +9921,15 @@ fn export_prepared_layer(
             class = "shapeGroup";
         }
     }
-    layer.insert("_class".into(), json!(if class == "hotspot" { "MSImmutableHotspotLayer" } else { class }));
-    layer.insert("do_objectID".into(), json!(exported_layer_id(doc,id)));
+    layer.insert(
+        "_class".into(),
+        json!(if class == "hotspot" {
+            "MSImmutableHotspotLayer"
+        } else {
+            class
+        }),
+    );
+    layer.insert("do_objectID".into(), json!(exported_layer_id(doc, id)));
     // Canonical base field set every real Sketch layer carries (the
     // unarchiver constructs these via initWithUnarchiver: even when default).
     if let Some(description) = node.and_then(|n| sketch_binding(doc, n, "sketchUserDescription")) {
@@ -8238,19 +9941,31 @@ fn export_prepared_layer(
     // layers without settings keep the canonical empty container.
     let export_formats: Vec<Value> = node
         .into_iter()
-        .flat_map(|n| n.export_settings.iter().enumerate().map(move |(index,setting)| (n,index,setting)))
-        .map(|(node,index,setting)| {
-            let mut value=json!({"_class":"exportFormat","absoluteSize":0,
+        .flat_map(|n| {
+            n.export_settings
+                .iter()
+                .enumerate()
+                .map(move |(index, setting)| (n, index, setting))
+        })
+        .map(|(node, index, setting)| {
+            let mut value = json!({"_class":"exportFormat","absoluteSize":0,
                 "relativeAvailabilityMethod":0,"visible":true});
-            if let Some(entries)=sketch_binding(doc,node,"sketchExportFormatFields")
-                .and_then(|raw|serde_json::from_str::<Vec<Value>>(raw).ok()) {
-                for fields in entries.iter().filter(|entry|entry["index"]==index).filter_map(|entry|entry["fields"].as_object()) {
-                    for (key,source) in fields { value[key]=source.clone(); }
+            if let Some(entries) = sketch_binding(doc, node, "sketchExportFormatFields")
+                .and_then(|raw| serde_json::from_str::<Vec<Value>>(raw).ok())
+            {
+                for fields in entries
+                    .iter()
+                    .filter(|entry| entry["index"] == index)
+                    .filter_map(|entry| entry["fields"].as_object())
+                {
+                    for (key, source) in fields {
+                        value[key] = source.clone();
+                    }
                 }
             }
-            value["fileFormat"]=json!(setting.format);
-            value["scale"]=json!(setting.scale);
-            value["name"]=json!(setting.suffix);
+            value["fileFormat"] = json!(setting.format);
+            value["scale"] = json!(setting.scale);
+            value["name"] = json!(setting.suffix);
             value
         })
         .collect();
@@ -8268,12 +9983,18 @@ fn export_prepared_layer(
     layer.insert("isFixedToViewport".into(), json!(false));
     layer.insert("isFlippedHorizontal".into(), json!(false));
     layer.insert("isFlippedVertical".into(), json!(false));
-    layer.insert("isTemplate".into(), json!(node.is_some_and(|n| n.sketch_template)));
+    layer.insert(
+        "isTemplate".into(),
+        json!(node.is_some_and(|n| n.sketch_template)),
+    );
     layer.insert("layerListExpandedType".into(), json!(0));
     layer.insert("nameIsFixed".into(), json!(false));
     layer.insert("resizingConstraint".into(), json!(63));
     layer.insert("resizingType".into(), json!(0));
-    layer.insert("shouldBreakMaskChain".into(), json!(node.is_some_and(|n| n.mask_chain == Some(crate::scene::MaskChain::Break))));
+    layer.insert(
+        "shouldBreakMaskChain".into(),
+        json!(node.is_some_and(|n| n.mask_chain == Some(crate::scene::MaskChain::Break))),
+    );
     layer.insert("prototypeScrolling".into(), json!(0));
     layer.insert("prototypeVisibility".into(), json!(0));
     layer.insert("prototypeVisibilityTrigger".into(), json!(0));
@@ -8361,13 +10082,22 @@ fn export_prepared_layer(
                 json!(n.constrain_proportions),
             );
         }
-        let modern_layout = n.bindings.get("sketchModernLayout")
+        let modern_layout = n
+            .bindings
+            .get("sketchModernLayout")
             .and_then(|raw| serde_json::from_str::<Map<String, Value>>(raw).ok());
-        let modeled: Vec<String> = n.bindings.get("sketchModernLayoutModeled")
-            .and_then(|raw| serde_json::from_str(raw).ok()).unwrap_or_default();
-        let has_modern_field = |field: &str| modern_layout.as_ref().is_some_and(|fields| {
-            fields.keys().any(|spelling| spelling.trim_start_matches('_') == field)
-        });
+        let modeled: Vec<String> = n
+            .bindings
+            .get("sketchModernLayoutModeled")
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or_default();
+        let has_modern_field = |field: &str| {
+            modern_layout.as_ref().is_some_and(|fields| {
+                fields
+                    .keys()
+                    .any(|spelling| spelling.trim_start_matches('_') == field)
+            })
+        };
         let pin_code = |anchor| match anchor {
             crate::layout::Anchor::Start => 1,
             crate::layout::Anchor::End => 4,
@@ -8377,8 +10107,12 @@ fn export_prepared_layer(
         // P1-7: constraints → resizingConstraint bits (63 = Sketch's
         // measured default "free" value and must not re-import as a rule).
         if let Some(c) = &n.constraints
-            && !(n.bindings.get("sketchGraphicReferenceOnly").is_some_and(|flag| flag == "true")
-                && c.horizontal == crate::layout::Anchor::Start && c.vertical == crate::layout::Anchor::Start)
+            && !(n
+                .bindings
+                .get("sketchGraphicReferenceOnly")
+                .is_some_and(|flag| flag == "true")
+                && c.horizontal == crate::layout::Anchor::Start
+                && c.vertical == crate::layout::Anchor::Start)
         {
             let [fixed_x, fixed_y] = sketch_fixed_unpinned_axes(doc, n, n);
             let receipt = LegacyConstraintReceipt::from_node(doc, n);
@@ -8396,9 +10130,19 @@ fn export_prepared_layer(
                 });
                 source.retained_axes(c, modern_pins)
             });
-            let x = if fixed_x { 5 } else { legacy_x.unwrap_or_else(|| constraint_axis_bits(c.horizontal, &mut lossy)) };
-            let y = if fixed_y { 5 } else { legacy_y.unwrap_or_else(|| constraint_axis_bits(c.vertical, &mut lossy)) };
-            let mask = receipt.as_ref().filter(|_| !fixed_x && !fixed_y && legacy_x.is_some() && legacy_y.is_some())
+            let x = if fixed_x {
+                5
+            } else {
+                legacy_x.unwrap_or_else(|| constraint_axis_bits(c.horizontal, &mut lossy))
+            };
+            let y = if fixed_y {
+                5
+            } else {
+                legacy_y.unwrap_or_else(|| constraint_axis_bits(c.vertical, &mut lossy))
+            };
+            let mask = receipt
+                .as_ref()
+                .filter(|_| !fixed_x && !fixed_y && legacy_x.is_some() && legacy_y.is_some())
                 .map_or(x | (y << 3), |source| source.mask);
             layer.insert("resizingConstraint".into(), json!(mask));
             layer.insert("hasExplicitConstraints".into(), json!(true));
@@ -8427,35 +10171,57 @@ fn export_prepared_layer(
                 layer.insert("verticalSizing".into(), json!(sizing_code(sizing.height)));
             }
             if sizing.has_relative_sizing() {
-                layer.insert("percentageSize".into(), json!(format!(
-                    "{{{}, {}}}", sizing.width_ratio.unwrap_or(0.), sizing.height_ratio.unwrap_or(0.)
-                )));
+                layer.insert(
+                    "percentageSize".into(),
+                    json!(format!(
+                        "{{{}, {}}}",
+                        sizing.width_ratio.unwrap_or(0.),
+                        sizing.height_ratio.unwrap_or(0.)
+                    )),
+                );
             }
         }
         if n.sizing_value().absolute && !has_modern_field("flexItem") {
-            layer.insert("flexItem".into(), json!({"_class":"MSImmutableFlexItem","alignSelf":5,
-                "ignoreLayout":true,"preserveSpaceWhenHidden":false}));
+            layer.insert(
+                "flexItem".into(),
+                json!({"_class":"MSImmutableFlexItem","alignSelf":5,
+                "ignoreLayout":true,"preserveSpaceWhenHidden":false}),
+            );
         }
         // Sketch 2025 modern layout fields return verbatim under their
         // original archived spelling (plain/`_`/`__`), overriding the
         // default zeros written above.
         if let Some(fields) = &modern_layout {
             for (spelling, value) in fields {
-                let mut value=value.clone();
+                let mut value = value.clone();
                 let key = spelling.trim_start_matches('_');
                 let vertical = key.starts_with("vertical");
                 let sizing = n.sizing_value();
-                let current = if vertical { sizing.height } else { sizing.width };
+                let current = if vertical {
+                    sizing.height
+                } else {
+                    sizing.width
+                };
                 // An unmodeled Fit on a freeform container is dormant. A subsequent
                 // explicit Relative/Fill edit still owns the axis when exporting.
-                let changed_dormant_fit = matches!(n.kind.as_str(), "frame" | "group") && key.ends_with("Sizing")
-                    && value.as_u64() == Some(1) && current != crate::layout::SizeMode::Fixed;
-                if key == "flexItem" && value.is_object() && (modeled.contains(spelling) || sizing.absolute || sizing.align_self.is_some()) {
+                let changed_dormant_fit = matches!(n.kind.as_str(), "frame" | "group")
+                    && key.ends_with("Sizing")
+                    && value.as_u64() == Some(1)
+                    && current != crate::layout::SizeMode::Fixed;
+                if key == "flexItem"
+                    && value.is_object()
+                    && (modeled.contains(spelling)
+                        || sizing.absolute
+                        || sizing.align_self.is_some())
+                {
                     value["ignoreLayout"] = json!(sizing.absolute);
                     let align_code = match sizing.align_self {
                         Some(crate::layout::Align::Start) => 0,
-                        Some(crate::layout::Align::Center) | Some(crate::layout::Align::UnsafeCenter) => 1,
-                        Some(crate::layout::Align::End) | Some(crate::layout::Align::UnsafeEnd) => 2,
+                        Some(crate::layout::Align::Center)
+                        | Some(crate::layout::Align::UnsafeCenter) => 1,
+                        Some(crate::layout::Align::End) | Some(crate::layout::Align::UnsafeEnd) => {
+                            2
+                        }
                         Some(crate::layout::Align::Stretch) => 3,
                         Some(crate::layout::Align::Baseline) => 4,
                         _ => 5,
@@ -8467,7 +10233,11 @@ fn export_prepared_layer(
                         value = json!(sizing_code(current));
                     } else if key.ends_with("Pins") {
                         value = json!(n.constraints.as_ref().map_or(0, |constraints| {
-                            pin_code(if vertical { constraints.vertical } else { constraints.horizontal })
+                            pin_code(if vertical {
+                                constraints.vertical
+                            } else {
+                                constraints.horizontal
+                            })
                         }));
                     }
                 }
@@ -8488,7 +10258,9 @@ fn export_prepared_layer(
             .bindings
             .get("sketchSourceGradients")
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
-        let bitmap_paint = (class == "bitmap").then(|| n.fills.iter().rposition(|p|p.kind=="image")).flatten();
+        let bitmap_paint = (class == "bitmap")
+            .then(|| n.fills.iter().rposition(|p| p.kind == "image"))
+            .flatten();
         let fills: Vec<Value> = n
             .fills
             .iter()
@@ -8496,7 +10268,10 @@ fn export_prepared_layer(
             .map(|(index, p)| -> Result<Option<Value>> {
                 if Some(index) == bitmap_paint
                     || (matches!(class, "symbolMaster" | "symbolInstance")
-                        && matches!(p.id.as_str(), SKETCH_SYMBOL_BACKGROUND | SKETCH_MASTER_STYLE_FILL))
+                        && matches!(
+                            p.id.as_str(),
+                            SKETCH_SYMBOL_BACKGROUND | SKETCH_MASTER_STYLE_FILL
+                        ))
                 {
                     return Ok(None);
                 }
@@ -8521,8 +10296,10 @@ fn export_prepared_layer(
                         note_lossy(&mut lossy, "fill-radial-skew-approximated");
                     }
                 }
-                let original=extended_fills::restore(n,p,images.color_settings.unwrap_or_default())?;
-                let Some(mut part) = export_source_paint(p, images, [n.width, n.height],original)? else {
+                let original =
+                    extended_fills::restore(n, p, images.color_settings.unwrap_or_default())?;
+                let Some(mut part) = export_source_paint(p, images, [n.width, n.height], original)?
+                else {
                     return Ok(None);
                 };
                 if let Some(source) = source_gradients
@@ -8561,10 +10338,7 @@ fn export_prepared_layer(
                 }
             }
         }
-        if let Some(noise) = noise_parts
-            .as_ref()
-            .and_then(|n| n.as_object())
-        {
+        if let Some(noise) = noise_parts.as_ref().and_then(|n| n.as_object()) {
             let mut inserts: Vec<(usize, &Value)> = noise
                 .iter()
                 .filter_map(|(key, part)| {
@@ -8576,7 +10350,10 @@ fn export_prepared_layer(
                 .collect();
             inserts.sort_by_key(|(position, _)| *position);
             for (position, part) in inserts {
-                if inactive_retained_noise(n,part,false){copy_inactive_noise(part,fills.get_mut(position));continue}
+                if inactive_retained_noise(n, part, false) {
+                    copy_inactive_noise(part, fills.get_mut(position));
+                    continue;
+                }
                 let at = position.min(fills.len());
                 fills.insert(at, part.clone());
             }
@@ -8584,8 +10361,15 @@ fn export_prepared_layer(
         for paint in &n.fills {
             if let Some(tile) = &paint.tile
                 && tile.is_active()
-                && sketch_pattern_scale(paint, paint.image.as_deref().and_then(data_uri_bytes)
-                    .and_then(|(_, bytes)| bitmap_extent(&bytes))).is_none()
+                && sketch_pattern_scale(
+                    paint,
+                    paint
+                        .image
+                        .as_deref()
+                        .and_then(data_uri_bytes)
+                        .and_then(|(_, bytes)| bitmap_extent(&bytes)),
+                )
+                .is_none()
             {
                 note_lossy(
                     &mut lossy,
@@ -8594,7 +10378,14 @@ fn export_prepared_layer(
                 break;
             }
         }
-        let SketchStyleParts { mut borders, shadows, inner_shadows, mut blur, additional_blurs, border_options } = export_style_parts(
+        let SketchStyleParts {
+            mut borders,
+            shadows,
+            inner_shadows,
+            mut blur,
+            additional_blurs,
+            border_options,
+        } = export_style_parts(
             &n.strokes,
             &n.effects,
             &mut lossy,
@@ -8609,13 +10400,16 @@ fn export_prepared_layer(
                 }
             }
         }
-        if let Some(positions) = n.bindings.get("sketchOpenBorderPositions")
+        if let Some(positions) = n
+            .bindings
+            .get("sketchOpenBorderPositions")
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         {
             for (index, (border, stroke)) in borders.iter_mut().zip(&n.strokes).enumerate() {
                 let index = index.to_string();
                 let source = &positions[&index];
-                if stroke.align == "center" && source["width"].as_f64() == Some(stroke.width)
+                if stroke.align == "center"
+                    && source["width"].as_f64() == Some(stroke.width)
                     && let Some(position @ (1 | 2)) = source["position"].as_u64()
                 {
                     border["position"] = json!(position);
@@ -8655,17 +10449,24 @@ fn export_prepared_layer(
                 .get("effects")
                 .and_then(|value| serde_json::from_value::<Vec<Effect>>(value.clone()).ok())
                 .as_ref()
-                == Some(&blur_projection(&n.effects)) {
+                == Some(&blur_projection(&n.effects))
+            {
                 blur = source["blur"].clone();
-                source_blurs = source.get("blurs").filter(|v|v.is_array()).cloned();
+                source_blurs = source.get("blurs").filter(|v| v.is_array()).cloned();
                 // Mirroring an inactive legacy field into the modern list
                 // makes Sketch render it. Keep the original storage form.
-                keep_legacy_group_blur = class == "group" && n.kind == "group"
-                    && source_blurs.is_none() && sketch_blur_enabled(&blur)
+                keep_legacy_group_blur = class == "group"
+                    && n.kind == "group"
+                    && source_blurs.is_none()
+                    && sketch_blur_enabled(&blur)
                     && blur_projection(&n.effects).is_empty();
-            } else if n.effects.iter().any(|e|e.glass.is_some()) && let Some(parts)=edited_glass_blurs(&source,&n.effects) {
-                if let Some(first)=parts.first() { blur=first.clone(); }
-                source_blurs=Some(Value::Array(parts));
+            } else if n.effects.iter().any(|e| e.glass.is_some())
+                && let Some(parts) = edited_glass_blurs(&source, &n.effects)
+            {
+                if let Some(first) = parts.first() {
+                    blur = first.clone();
+                }
+                source_blurs = Some(Value::Array(parts));
             }
         }
         // Border-side twin of the fill splice: pattern tile scales and noise
@@ -8689,7 +10490,10 @@ fn export_prepared_layer(
                 .collect();
             inserts.sort_by_key(|(position, _)| *position);
             for (position, part) in inserts {
-                if inactive_retained_noise(n,part,true){copy_inactive_noise(part,borders.get_mut(position));continue}
+                if inactive_retained_noise(n, part, true) {
+                    copy_inactive_noise(part, borders.get_mut(position));
+                    continue;
+                }
                 let at = position.min(borders.len());
                 borders.insert(at, part.clone());
             }
@@ -8708,7 +10512,9 @@ fn export_prepared_layer(
             );
         }
         style.insert("_class".into(), json!("style"));
-        let linked_corners = n.style_refs.get("fills")
+        let linked_corners = n
+            .style_refs
+            .get("fills")
             .and_then(|id| doc.design_system.as_ref()?.styles.get(id))
             .and_then(|s| s.sketch_corners.as_ref());
         if let Some(shared) = linked_corners {
@@ -8727,7 +10533,10 @@ fn export_prepared_layer(
         style.insert("shadows".into(), Value::Array(shadows));
         style.insert("innerShadows".into(), Value::Array(inner_shadows));
         if !keep_legacy_group_blur {
-            style.insert("blurs".into(), source_blurs.unwrap_or_else(|| modern_blurs(&blur, additional_blurs)));
+            style.insert(
+                "blurs".into(),
+                source_blurs.unwrap_or_else(|| modern_blurs(&blur, additional_blurs)),
+            );
         }
         // Keep the old dictionary for old readers; current Sketch reads blurs.
         style.insert("blur".into(), blur);
@@ -8748,24 +10557,48 @@ fn export_prepared_layer(
                 json!({"_class": "colorControls", "isEnabled": false, "brightness": 0.,
                                        "contrast": 1., "hue": 0., "saturation": 1.})
             });
-        if let Some(effect) = n.effects.iter().find(|e|e.kind=="color-controls") {
-            if n.effects.iter().filter(|e|e.kind=="color-controls").count()>1 { note_lossy(&mut lossy,"multiple-color-controls-collapsed"); }
-            if let Some(controls)=effect.color_controls {
-                color_controls["isEnabled"]=json!(effect.visible);
-                color_controls["brightness"]=json!(controls.brightness);
-                color_controls["contrast"]=json!(controls.contrast);
-                color_controls["saturation"]=json!(controls.saturation);
-                color_controls["hue"]=json!(controls.hue);
+        if let Some(effect) = n.effects.iter().find(|e| e.kind == "color-controls") {
+            if n.effects
+                .iter()
+                .filter(|e| e.kind == "color-controls")
+                .count()
+                > 1
+            {
+                note_lossy(&mut lossy, "multiple-color-controls-collapsed");
+            }
+            if let Some(controls) = effect.color_controls {
+                color_controls["isEnabled"] = json!(effect.visible);
+                color_controls["brightness"] = json!(controls.brightness);
+                color_controls["contrast"] = json!(controls.contrast);
+                color_controls["saturation"] = json!(controls.saturation);
+                color_controls["hue"] = json!(controls.hue);
             }
         } else if n.bindings.contains_key("sketchColorControlsModeled") {
-            color_controls["isEnabled"]=json!(false);
+            color_controls["isEnabled"] = json!(false);
         }
-        if let Some(fields)=n.bindings.get("sketchInactiveNoiseMetadata").and_then(|v|serde_json::from_str::<Value>(v).ok()).and_then(|v|v.as_object().cloned()) {
-            for (key,values) in fields {if let Some((parts,index))=key.split_once('-')
-                && matches!(parts,"fills"|"borders") && let Ok(index)=index.parse::<usize>()
-                && let Some(part)=style.get_mut(parts).and_then(Value::as_array_mut).and_then(|v|v.get_mut(index)).and_then(Value::as_object_mut) {
-                for field in ["noiseIndex","noiseIntensity","noiseFillType"] {if let Some(value)=values.get(field) {part.insert(field.into(),value.clone());}}
-            }}
+        if let Some(fields) = n
+            .bindings
+            .get("sketchInactiveNoiseMetadata")
+            .and_then(|v| serde_json::from_str::<Value>(v).ok())
+            .and_then(|v| v.as_object().cloned())
+        {
+            for (key, values) in fields {
+                if let Some((parts, index)) = key.split_once('-')
+                    && matches!(parts, "fills" | "borders")
+                    && let Ok(index) = index.parse::<usize>()
+                    && let Some(part) = style
+                        .get_mut(parts)
+                        .and_then(Value::as_array_mut)
+                        .and_then(|v| v.get_mut(index))
+                        .and_then(Value::as_object_mut)
+                {
+                    for field in ["noiseIndex", "noiseIntensity", "noiseFillType"] {
+                        if let Some(value) = values.get(field) {
+                            part.insert(field.into(), value.clone());
+                        }
+                    }
+                }
+            }
         }
         style.insert("colorControls".into(), color_controls);
         // Ghent renders the saved per-placement radius before its first
@@ -8775,31 +10608,51 @@ fn export_prepared_layer(
         {
             let original = sketch_binding(doc, n, "sketchContainerCorners")
                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-                .filter(|corners| sketch_container_radii(corners) == Some(n.radii)
-                    && (sketch_bool(corners.get("prefersConcentric")) == Some(true)) == n.auto_corners
-                    && cut_corner_style(corners["style"].as_i64().unwrap_or(0), false) == n.corner_style
-                    && sketch_smooth_corner_value(&Value::Null, &json!({"corners":corners})) == n.smoothing);
+                .filter(|corners| {
+                    sketch_container_radii(corners) == Some(n.radii)
+                        && (sketch_bool(corners.get("prefersConcentric")) == Some(true))
+                            == n.auto_corners
+                        && cut_corner_style(corners["style"].as_i64().unwrap_or(0), false)
+                            == n.corner_style
+                        && sketch_smooth_corner_value(&Value::Null, &json!({"corners":corners}))
+                            == n.smoothing
+                });
             if let Some(corners) = original {
                 style.insert("corners".into(), sketch_corner_receipt(&corners));
-            } else if n.auto_corners || n.radii != [0.; 4] || n.smoothing > 0. || n.corner_style.is_some() {
+            } else if n.auto_corners
+                || n.radii != [0.; 4]
+                || n.smoothing > 0.
+                || n.corner_style.is_some()
+            {
                 let radii = sketch_corner_list(n.radii);
-                style.insert("corners".into(), json!({
-                    "_class":"MSImmutableStyleCorners", "radii":radii,
-                    "style":sketch_corner_code(n, false), "smoothing":n.smoothing,
-                    "prefersConcentric":n.auto_corners
-                }));
+                style.insert(
+                    "corners".into(),
+                    json!({
+                        "_class":"MSImmutableStyleCorners", "radii":radii,
+                        "style":sketch_corner_code(n, false), "smoothing":n.smoothing,
+                        "prefersConcentric":n.auto_corners
+                    }),
+                );
             }
         }
         // In modern archives Sketch paints an individual border from the
         // style's radius list, even on a rectangle whose fill still uses
         // point radii. Older Sketch migrations supplied this missing carrier.
-        let rounded_border = class == "rectangle" && n.radii != [0.; 4]
-            && n.strokes.iter().any(|s| crate::individual_stroke::weights_for(n, s).is_some());
+        let rounded_border = class == "rectangle"
+            && n.radii != [0.; 4]
+            && n.strokes
+                .iter()
+                .any(|s| crate::individual_stroke::weights_for(n, s).is_some());
         if rounded_border
             || (class == "rectangle" && linked_corners.is_some_and(|s| s.enabled))
-            || (class == "rectangle" && sketch_binding(doc, n, crate::sketch_round::RECEIPT) == Some("true"))
+            || (class == "rectangle"
+                && sketch_binding(doc, n, crate::sketch_round::RECEIPT) == Some("true"))
             || (matches!(class, "rectangle" | "shapePath") && n.smoothing > 0.)
-            || (class == "rectangle" && (n.auto_corners || n.corner_style.is_some() || n.corner_styles.is_some() || n.radii.contains(&MAX_SKETCH_RADIUS)))
+            || (class == "rectangle"
+                && (n.auto_corners
+                    || n.corner_style.is_some()
+                    || n.corner_styles.is_some()
+                    || n.radii.contains(&MAX_SKETCH_RADIUS)))
         {
             if n.smoothing > 0. && (n.smoothing - 0.6).abs() >= 1e-6 {
                 note_lossy(&mut lossy, "corner-smoothing-quantized-to-sketch-smooth");
@@ -8830,7 +10683,9 @@ fn export_prepared_layer(
                                           "blendMode": blend_code(&n.blend), "opacity": n.opacity.clamp(0., 1.),
                                           "isProgressive": false}),
         );
-        if let Some(fade) = n.bindings.get(SKETCH_FADE)
+        if let Some(fade) = n
+            .bindings
+            .get(SKETCH_FADE)
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         {
             restore_fade(style.get_mut("contextSettings").unwrap(), &fade);
@@ -8888,13 +10743,20 @@ fn export_prepared_layer(
                 layer.insert("hasBackgroundColor".into(), json!(false));
                 layer.insert(
                     "includeBackgroundColorInExport".into(),
-                    json!(n.bindings.get("sketchOmitFrameFillInExport").is_none_or(|v| v != "true")),
+                    json!(
+                        n.bindings
+                            .get("sketchOmitFrameFillInExport")
+                            .is_none_or(|v| v != "true")
+                    ),
                 );
                 layer.insert(
                     "backgroundColor".into(),
                     hex_to_rgba("#ffffff", 0., images.color_settings.unwrap_or_default())?,
                 );
-                layer.insert("isFlowHome".into(), json!(images.flow_homes.contains(&n.id)));
+                layer.insert(
+                    "isFlowHome".into(),
+                    json!(images.flow_homes.contains(&n.id)),
+                );
                 layer.insert("includeInCloudUpload".into(), json!(true));
                 layer.insert("presetItemType".into(), json!(0));
                 layer.insert("resizesContent".into(), json!(false));
@@ -8946,17 +10808,26 @@ fn export_prepared_layer(
                         ),
                     );
                     layer.insert("allowsOverrides".into(), json!(true));
-                    let include_background = sketch_binding(doc, n, "sketchIncludeBackgroundInInstance")
-                        .is_none_or(|value| value == "true");
+                    let include_background =
+                        sketch_binding(doc, n, "sketchIncludeBackgroundInInstance")
+                            .is_none_or(|value| value == "true");
                     layer.insert(
                         "includeBackgroundColorInInstance".into(),
                         json!(include_background),
                     );
-                    if let Some(paint) = n.fills.iter().find(|paint| paint.id == SKETCH_SYMBOL_BACKGROUND) {
+                    if let Some(paint) = n
+                        .fills
+                        .iter()
+                        .find(|paint| paint.id == SKETCH_SYMBOL_BACKGROUND)
+                    {
                         layer.insert("hasBackgroundColor".into(), json!(paint.visible));
                         layer.insert(
                             "backgroundColor".into(),
-                            hex_to_rgba(&paint.color, paint.opacity, images.color_settings.unwrap_or_default())?,
+                            hex_to_rgba(
+                                &paint.color,
+                                paint.opacity,
+                                images.color_settings.unwrap_or_default(),
+                            )?,
                         );
                     }
                     // P1-12: restore the archived canOverride inventory
@@ -8969,17 +10840,25 @@ fn export_prepared_layer(
                         .filter(|v| v.is_array());
                     match stored_properties {
                         Some(mut properties) => {
-                            if n.bindings.get("sketchRemapOverrideProperties").is_some_and(|flag| flag == "true")
+                            if n.bindings
+                                .get("sketchRemapOverrideProperties")
+                                .is_some_and(|flag| flag == "true")
                                 && let Some(entries) = properties.as_array_mut()
                             {
                                 for property in entries {
-                                    let Some((path, field)) = property["overrideName"].as_str()
-                                        .and_then(|name| name.rsplit_once('_')) else { continue };
+                                    let Some((path, field)) = property["overrideName"]
+                                        .as_str()
+                                        .and_then(|name| name.rsplit_once('_'))
+                                    else {
+                                        continue;
+                                    };
                                     if let Ok(key) = native_override_path(doc, id, path)
-                                        && let Some(native) = exported_override_path(doc, id, &key, None)
+                                        && let Some(native) =
+                                            exported_override_path(doc, id, &key, None)
                                         && native != path
                                     {
-                                        property["overrideName"] = json!(format!("{native}_{field}"));
+                                        property["overrideName"] =
+                                            json!(format!("{native}_{field}"));
                                     }
                                 }
                             }
@@ -9011,11 +10890,14 @@ fn export_prepared_layer(
                     layer.insert("scale".into(), json!(1.));
                     layer.insert("preservesSpaceWhenHidden".into(), json!(false));
                     let mut values = Vec::new();
-                    let mut paint_overrides: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
+                    let mut paint_overrides: BTreeMap<String, BTreeMap<String, Value>> =
+                        BTreeMap::new();
                     for (path, fields) in &inst.overrides {
                         for (field, value) in fields {
                             if field == "styleRefs" {
-                                let Some(native_path) = exported_override_path(doc, &inst.component_id, path, Some(n)) else {
+                                let Some(native_path) =
+                                    exported_override_path(doc, &inst.component_id, path, Some(n))
+                                else {
                                     note_lossy(&mut lossy, "component-override-path-in-userInfo");
                                     continue;
                                 };
@@ -9029,13 +10911,18 @@ fn export_prepared_layer(
                                 if let Some(id) = map.get("textStyle").and_then(Value::as_str) {
                                     values.push(json!({"_class":"overrideValue","overrideName":format!("{native_path}_textStyle"),"value":id}));
                                 }
-                                if map.contains_key("strokes") && !map.contains_key("fills") || map.contains_key("effects") && !map.contains_key("fills") {
+                                if map.contains_key("strokes") && !map.contains_key("fills")
+                                    || map.contains_key("effects") && !map.contains_key("fills")
+                                {
                                     note_lossy(&mut lossy, "component-overrides-in-userInfo");
                                 }
                                 continue;
                             }
                             if matches!(field.as_str(), "fills" | "strokes" | "effects") {
-                                paint_overrides.entry(path.clone()).or_default().insert(field.clone(), value.clone());
+                                paint_overrides
+                                    .entry(path.clone())
+                                    .or_default()
+                                    .insert(field.clone(), value.clone());
                                 continue;
                             }
                             let canonical = crate::components::FIELDS.contains(&field.as_str())
@@ -9119,16 +11006,39 @@ fn export_prepared_layer(
                         }
                     }
                     for (path, parts) in paint_overrides {
-                        let Some(native_path) = exported_override_path(doc, &inst.component_id, &path, Some(n)) else {
+                        let Some(native_path) =
+                            exported_override_path(doc, &inst.component_id, &path, Some(n))
+                        else {
                             note_lossy(&mut lossy, "component-override-path-in-userInfo");
                             continue;
                         };
-                        let fills = parts.get("fills").cloned().and_then(|value| serde_json::from_value::<Vec<Paint>>(value).ok()).unwrap_or_default();
-                        let strokes = parts.get("strokes").cloned().and_then(|value| serde_json::from_value::<Vec<Stroke>>(value).ok()).unwrap_or_default();
-                        let effects = parts.get("effects").cloned().and_then(|value| serde_json::from_value::<Vec<Effect>>(value).ok()).unwrap_or_default();
-                        if parts.contains_key("fills") && parts.get("fills").is_some_and(|value| serde_json::from_value::<Vec<Paint>>(value.clone()).is_err())
-                            || parts.contains_key("strokes") && parts.get("strokes").is_some_and(|value| serde_json::from_value::<Vec<Stroke>>(value.clone()).is_err())
-                            || parts.contains_key("effects") && parts.get("effects").is_some_and(|value| serde_json::from_value::<Vec<Effect>>(value.clone()).is_err())
+                        let fills = parts
+                            .get("fills")
+                            .cloned()
+                            .and_then(|value| serde_json::from_value::<Vec<Paint>>(value).ok())
+                            .unwrap_or_default();
+                        let strokes = parts
+                            .get("strokes")
+                            .cloned()
+                            .and_then(|value| serde_json::from_value::<Vec<Stroke>>(value).ok())
+                            .unwrap_or_default();
+                        let effects = parts
+                            .get("effects")
+                            .cloned()
+                            .and_then(|value| serde_json::from_value::<Vec<Effect>>(value).ok())
+                            .unwrap_or_default();
+                        if parts.contains_key("fills")
+                            && parts.get("fills").is_some_and(|value| {
+                                serde_json::from_value::<Vec<Paint>>(value.clone()).is_err()
+                            })
+                            || parts.contains_key("strokes")
+                                && parts.get("strokes").is_some_and(|value| {
+                                    serde_json::from_value::<Vec<Stroke>>(value.clone()).is_err()
+                                })
+                            || parts.contains_key("effects")
+                                && parts.get("effects").is_some_and(|value| {
+                                    serde_json::from_value::<Vec<Effect>>(value.clone()).is_err()
+                                })
                         {
                             note_lossy(&mut lossy, "component-overrides-in-userInfo");
                             continue;
@@ -9164,14 +11074,33 @@ fn export_prepared_layer(
                             }));
                             continue;
                         }
-                        let SketchStyleParts { borders, shadows, inner_shadows, blur, border_options, .. } = export_style_parts(&strokes, &effects, &mut lossy, images, [1., 1.], false)?;
-                        let override_miter = border_options.get("miterLimit").cloned().unwrap_or(json!(10));
+                        let SketchStyleParts {
+                            borders,
+                            shadows,
+                            inner_shadows,
+                            blur,
+                            border_options,
+                            ..
+                        } = export_style_parts(
+                            &strokes,
+                            &effects,
+                            &mut lossy,
+                            images,
+                            [1., 1.],
+                            false,
+                        )?;
+                        let override_miter = border_options
+                            .get("miterLimit")
+                            .cloned()
+                            .unwrap_or(json!(10));
                         let override_controls = effects.iter().find(|e| e.kind == "color-controls").and_then(|e| e.color_controls.map(|c| {
                             json!({"_class":"colorControls","isEnabled":e.visible,"brightness":c.brightness,"contrast":c.contrast,"saturation":c.saturation,"hue":c.hue})
                         })).unwrap_or_else(|| json!({"_class":"colorControls","isEnabled":false,"brightness":0.,"contrast":1.,"saturation":1.,"hue":0.}));
                         let mut paints = Vec::new();
                         for paint in &fills {
-                            if let Some(part) = export_paint(paint, images, [1., 1.])? { paints.push(part); }
+                            if let Some(part) = export_paint(paint, images, [1., 1.])? {
+                                paints.push(part);
+                            }
                         }
                         values.push(json!({
                             "_class":"overrideValue",
@@ -9184,10 +11113,17 @@ fn export_prepared_layer(
                     // record, so the master string comes back. Explicit text
                     // overrides are already in `values` and are left alone.
                     for (path, fields) in crate::components::property_text_export_overrides(
-                        doc, &inst.component_id, &inst.property_values, &inst.overrides,
+                        doc,
+                        &inst.component_id,
+                        &inst.property_values,
+                        &inst.overrides,
                     ) {
-                        let Some(text) = fields.get("text").and_then(Value::as_str) else { continue };
-                        let Some(native_path) = exported_override_path(doc, &inst.component_id, &path, Some(n)) else {
+                        let Some(text) = fields.get("text").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let Some(native_path) =
+                            exported_override_path(doc, &inst.component_id, &path, Some(n))
+                        else {
                             note_lossy(&mut lossy, "component-override-path-in-userInfo");
                             continue;
                         };
@@ -9202,10 +11138,15 @@ fn export_prepared_layer(
                     {
                         let mut emitted_names: BTreeSet<String> = values
                             .iter()
-                            .filter_map(|v| v.get("overrideName").and_then(Value::as_str).map(str::to_owned))
+                            .filter_map(|v| {
+                                v.get("overrideName")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned)
+                            })
                             .collect();
                         for entry in stale_entries {
-                            let Some(ov_name) = entry.get("overrideName").and_then(Value::as_str) else {
+                            let Some(ov_name) = entry.get("overrideName").and_then(Value::as_str)
+                            else {
                                 continue;
                             };
                             if !emitted_names.insert(ov_name.to_owned()) {
@@ -9256,27 +11197,29 @@ fn export_prepared_layer(
             }
             "oval" | "star" | "polygon" => {
                 layer.insert("numberOfPoints".into(), json!(n.points));
-                if class == "star" { layer.insert("radius".into(),json!(n.inner_radius)); }
+                if class == "star" {
+                    layer.insert("radius".into(), json!(n.inner_radius));
+                }
                 if n.arc.is_some() || n.corner_radius != 0. {
                     return Err(Error::Unsupported("Sketch parametric arc/rounded polygon export requires an explicit vector conversion".into()));
                 }
-                let points:Vec<Value> = if class=="oval" {
-                    let k=0.5522847498307936/2.;
+                let points: Vec<Value> = if class == "oval" {
+                    let k = 0.5522847498307936 / 2.;
                     [([1.,0.5],[1.,0.5-k],[1.,0.5+k]),([0.5,1.],[0.5+k,1.],[0.5-k,1.]),
                         ([0.,0.5],[0.,0.5+k],[0.,0.5-k]),([0.5,0.],[0.5-k,0.],[0.5+k,0.])]
                         .into_iter().map(|(at,incoming,outgoing)|json!({"_class":"curvePoint","point":format!("{{{}, {}}}",at[0],at[1]),
                             "curveTo":format!("{{{}, {}}}",incoming[0],incoming[1]),"curveFrom":format!("{{{}, {}}}",outgoing[0],outgoing[1]),
                             "curveMode":2,"hasCurveFrom":true,"hasCurveTo":true,"cornerRadius":0.})).collect()
                 } else {
-                    let count=n.points.clamp(3,128)*if class=="star" {2} else {1};
+                    let count = n.points.clamp(3, 128) * if class == "star" { 2 } else { 1 };
                     (0..count).map(|i| {let angle=i as f64*std::f64::consts::TAU/count as f64-std::f64::consts::FRAC_PI_2;
                         let radius=if class=="star" && i%2!=0 {n.inner_radius} else {1.};
                         json!({"_class":"curvePoint","point":format!("{{{}, {}}}",0.5+0.5*radius*angle.cos(),0.5+0.5*radius*angle.sin()),
                             "curveMode":1,"hasCurveFrom":false,"hasCurveTo":false,"cornerRadius":0.})}).collect()
                 };
-                layer.insert("points".into(),json!(points));
-                layer.insert("isClosed".into(),json!(true));
-                layer.insert("edited".into(),json!(false));
+                layer.insert("points".into(), json!(points));
+                layer.insert("isClosed".into(), json!(true));
+                layer.insert("edited".into(), json!(false));
             }
             "shapePath" => {
                 // An authored open chain is a shapePath with isClosed false.
@@ -9329,12 +11272,17 @@ fn export_prepared_layer(
                 let absent_default = crate::abeezee_font::exported_absent_face(doc, n);
                 let default_font = style.map(|s| s.font_id.as_str()).unwrap_or("default");
                 let weight_slots = crate::fig::weight::WeightSlots::read(doc, n);
-                let fig_faces = (!weight_slots.names.empty()).then(|| weight_slots.names.source(&n.text_runs));
-                let retained_faces = n.bindings.get("sketchSourceFonts")
-                    .and_then(|raw| serde_json::from_str::<crate::design_system::FontSource>(raw).ok());
-                let source_faces = doc.design_system.as_ref()
+                let fig_faces =
+                    (!weight_slots.names.empty()).then(|| weight_slots.names.source(&n.text_runs));
+                let retained_faces = n.bindings.get("sketchSourceFonts").and_then(|raw| {
+                    serde_json::from_str::<crate::design_system::FontSource>(raw).ok()
+                });
+                let source_faces = doc
+                    .design_system
+                    .as_ref()
                     .and_then(|system| system.font_sources.get(&n.id))
-                    .or(retained_faces.as_ref()).or(fig_faces.as_ref());
+                    .or(retained_faces.as_ref())
+                    .or(fig_faces.as_ref());
                 let requested_default = if default_font == "default" {
                     if let Some(source) = source_faces {
                         exportable_sketch_source_face(source, source.style.as_deref())
@@ -9357,7 +11305,17 @@ fn export_prepared_layer(
                 let alignment = style.map(|s| s.align.as_str()).unwrap_or("start");
                 // 22 号字典 §4: run-level keys without a kernel slot ride
                 // bindings and are written back onto every segment.
-                let vertical_alignment = Some(match style.map(|s|s.vertical_align.as_str()).unwrap_or("top") { "center"=>1, "bottom"=>2, _=>n.bindings.get("sketchTextVerticalAlignment").and_then(|v|v.parse::<i64>().ok()).unwrap_or(0) });
+                let vertical_alignment = Some(
+                    match style.map(|s| s.vertical_align.as_str()).unwrap_or("top") {
+                        "center" => 1,
+                        "bottom" => 2,
+                        _ => n
+                            .bindings
+                            .get("sketchTextVerticalAlignment")
+                            .and_then(|v| v.parse::<i64>().ok())
+                            .unwrap_or(0),
+                    },
+                );
                 let text_transform = n
                     .bindings
                     .get("sketchTextTransform")
@@ -9382,7 +11340,13 @@ fn export_prepared_layer(
                  -> Result<Value> {
                     let mut attrs = Map::new();
                     let mut descriptor = sketch_font_descriptor(
-                        doc, &mut images.font_weight_axes, font, size, weight, requested_font);
+                        doc,
+                        &mut images.font_weight_axes,
+                        font,
+                        size,
+                        weight,
+                        requested_font,
+                    );
                     let attrs_font = &mut descriptor["attributes"];
                     // Installed, unembedded faces have no document fvar
                     // table. A named source with an authored weight still
@@ -9399,14 +11363,20 @@ fn export_prepared_layer(
                                 && (run.is_some_and(|r| r.weight.is_some())
                                     || default_weight != 400.))
                     {
-                        let number = weight.to_string().parse::<f64>().unwrap_or(f64::from(weight));
+                        let number = weight
+                            .to_string()
+                            .parse::<f64>()
+                            .unwrap_or(f64::from(weight));
                         attrs_font["variation"]["2003265652"] = json!(number);
                     }
-                    let axes = run.and_then(|r| r.variations.as_deref())
-                        .or_else(|| style.map(|s| s.variations.as_slice())).unwrap_or(&[]);
+                    let axes = run
+                        .and_then(|r| r.variations.as_deref())
+                        .or_else(|| style.map(|s| s.variations.as_slice()))
+                        .unwrap_or(&[]);
                     for axis in axes {
                         if let Ok(bytes) = axis.tag.as_bytes().try_into() {
-                            attrs_font["variation"][u32::from_be_bytes(bytes).to_string()] = json!(axis.value);
+                            attrs_font["variation"][u32::from_be_bytes(bytes).to_string()] =
+                                json!(axis.value);
                         }
                     }
                     attrs.insert("MSAttributedStringFontAttribute".into(), descriptor);
@@ -9436,12 +11406,18 @@ fn export_prepared_layer(
                     // A recognized transform belongs to this range. The
                     // imported first run's binding cannot supply a default
                     // for a later Original range or undo a case edit.
-                    let effective_case = case.copied().unwrap_or_else(||
-                        style.map(|s| s.text_case).unwrap_or_default());
+                    let effective_case = case
+                        .copied()
+                        .unwrap_or_else(|| style.map(|s| s.text_case).unwrap_or_default());
                     let case_code = match effective_case {
                         crate::font::TextCase::Upper => Some(1),
                         crate::font::TextCase::Lower => Some(2),
-                        _ if text_transform.as_ref().is_some_and(|t| matches!(t.as_i64(), Some(0..=2))) => Some(0),
+                        _ if text_transform
+                            .as_ref()
+                            .is_some_and(|t| matches!(t.as_i64(), Some(0..=2))) =>
+                        {
+                            Some(0)
+                        }
                         _ => None,
                     };
                     if let Some(code) = case_code {
@@ -9450,10 +11426,7 @@ fn export_prepared_layer(
                             json!(code),
                         );
                     } else if let Some(t) = &text_transform {
-                        attrs.insert(
-                            "MSAttributedStringTextTransformAttribute".into(),
-                            t.clone(),
-                        );
+                        attrs.insert("MSAttributedStringTextTransformAttribute".into(), t.clone());
                     }
                     let mut para = Map::new();
                     para.insert("_class".into(), json!("paragraphStyle"));
@@ -9547,7 +11520,10 @@ fn export_prepared_layer(
                     let requested_run = if run_font != "default" {
                         None
                     } else if let Some((source, name)) = source_faces.and_then(|source| {
-                        source.runs.get(&index.to_string()).map(|name| (source, name.as_str()))
+                        source
+                            .runs
+                            .get(&index.to_string())
+                            .map(|name| (source, name.as_str()))
                     }) {
                         exportable_sketch_source_face(source, Some(name))
                     } else if run.font_id.is_some() && source_faces.is_some() {
@@ -9599,21 +11575,31 @@ fn export_prepared_layer(
                     // A style-level descriptor is separate from the first
                     // run, which supplies the editable layer defaults.
                     // Older FD files have no receipt of this slot's presence.
-                    if let Some(source) = n.bindings.get(SKETCH_STYLE_FONT_RECEIPT)
+                    if let Some(source) = n
+                        .bindings
+                        .get(SKETCH_STYLE_FONT_RECEIPT)
                         .and_then(|raw| serde_json::from_str::<SketchStyleFontReceipt>(raw).ok())
                         .filter(|source| is_plain_style_font_descriptor(&source.native))
                     {
                         let current_face = requested_default.unwrap_or(default_font);
-                        let mut descriptor = if current_face == source.face && default_weight == source.weight {
-                            source.native
-                        } else {
-                            sketch_font_descriptor(doc, &mut images.font_weight_axes, default_font,
-                                n.font_size, default_weight, requested_default)
-                        };
+                        let mut descriptor =
+                            if current_face == source.face && default_weight == source.weight {
+                                source.native
+                            } else {
+                                sketch_font_descriptor(
+                                    doc,
+                                    &mut images.font_weight_axes,
+                                    default_font,
+                                    n.font_size,
+                                    default_weight,
+                                    requested_default,
+                                )
+                            };
                         if n.font_size != source.size {
                             descriptor["attributes"]["size"] = json!(n.font_size);
                         }
-                        text_style["encodedAttributes"] = json!({"MSAttributedStringFontAttribute":descriptor});
+                        text_style["encodedAttributes"] =
+                            json!({"MSAttributedStringFontAttribute":descriptor});
                     }
                     text_features::export(n, &mut attributes, &mut text_style, &mut lossy);
                     native_style.insert("textStyle".into(), text_style);
@@ -9664,7 +11650,8 @@ fn export_prepared_layer(
                         if style.is_some_and(|s| s.line_box_baseline == "sketch-font-leading") {
                             1
                         } else if style.is_some_and(|s| {
-                            s.line_box_baseline == "sketch-fixed-advance" || s.has_fixed_line_height()
+                            s.line_box_baseline == "sketch-fixed-advance"
+                                || s.has_fixed_line_height()
                         }) {
                             3
                         } else {
@@ -9678,7 +11665,7 @@ fn export_prepared_layer(
                 );
             }
             "bitmap" => {
-                if let Some(paint) = bitmap_paint.and_then(|index|n.fills.get(index))
+                if let Some(paint) = bitmap_paint.and_then(|index| n.fills.get(index))
                     && let Some(uri) = paint.image.as_deref()
                     && let Some((_, bytes)) = data_uri_bytes(uri)
                 {
@@ -9717,7 +11704,9 @@ fn export_prepared_layer(
                 "allGuttersGap": l.gap, "crossAxisGutterGap": l.line_gap, "wrappingEnabled": l.wrap
             });
             if l.wrap || l.sketch_wrap_alignment.is_some() {
-                let alignment = l.align_content.or(l.sketch_wrap_alignment)
+                let alignment = l
+                    .align_content
+                    .or(l.sketch_wrap_alignment)
                     .unwrap_or(crate::layout::Align::Start);
                 group["alignContent"] = json!(flex_justify(alignment, &mut lossy));
             }
@@ -9727,12 +11716,12 @@ fn export_prepared_layer(
             }
             // In a post-Athens archive every Frame needs groupBehavior=1.
             // A forward stack must then declare the order explicitly.
-            let order = l.stacking_order.or_else(|| {
-                (!l.reverse_flow)
-                    .then_some(crate::layout::StackingOrder::LastOnTop)
-            });
+            let order = l
+                .stacking_order
+                .or_else(|| (!l.reverse_flow).then_some(crate::layout::StackingOrder::LastOnTop));
             if let Some(order) = order {
-                group["stackingOrder"] = json!(u8::from(order == crate::layout::StackingOrder::LastOnTop));
+                group["stackingOrder"] =
+                    json!(u8::from(order == crate::layout::StackingOrder::LastOnTop));
                 group["version"] = json!(1);
             }
             layer.insert("groupLayout".into(), group);
@@ -9741,7 +11730,10 @@ fn export_prepared_layer(
             layer.insert("bottomPadding".into(), json!(l.padding[2]));
             layer.insert("leftPadding".into(), json!(l.padding[3]));
             if l.reverses_flow() || l.stacking_order.is_some() {
-                layer.insert("groupBehavior".into(), json!(u8::from(class == "artboard" || class == "canvasFrame")));
+                layer.insert(
+                    "groupBehavior".into(),
+                    json!(u8::from(class == "artboard" || class == "canvasFrame")),
+                );
             }
             // converter logic: asymmetric padding selects INDIVIDUAL (2),
             // anything else PAIRED (1)
@@ -9755,7 +11747,10 @@ fn export_prepared_layer(
                     1
                 }),
             );
-        } else if n.layout.as_ref().is_none_or(|l| l.mode == crate::layout::Flow::None)
+        } else if n
+            .layout
+            .as_ref()
+            .is_none_or(|l| l.mode == crate::layout::Flow::None)
             && let Some(mut payload) = sketch_binding(doc, n, "sketchInferredGroupLayout")
                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         {
@@ -9781,11 +11776,21 @@ fn export_prepared_layer(
             let mut triggers = 0;
             let mut modeled = 0;
             for event in events {
-                if event.condition.is_some() || event.delay_ms != 0 || event.end_actions.is_some() ||
-                    event.actions.len() != 1 { continue }
+                if event.condition.is_some()
+                    || event.delay_ms != 0
+                    || event.end_actions.is_some()
+                    || event.actions.len() != 1
+                {
+                    continue;
+                }
                 let action = &event.actions[0];
-                if action.kind != "set-visibility" || action.target.as_deref() != Some(id) { continue }
-                let (mode, bit) = match (action.value.as_ref().and_then(Value::as_str), event.trigger.as_str()) {
+                if action.kind != "set-visibility" || action.target.as_deref() != Some(id) {
+                    continue;
+                }
+                let (mode, bit) = match (
+                    action.value.as_ref().and_then(Value::as_str),
+                    event.trigger.as_str(),
+                ) {
                     (Some("show"), "while-hovering") => (1, 2),
                     (Some("show"), "while-pressing") => (1, 4),
                     (Some("hide"), "while-hovering") => (2, 2),
@@ -9800,10 +11805,14 @@ fn export_prepared_layer(
                 }
                 visibility = Some(mode);
                 let plain = crate::prototype::Action {
-                    kind: "set-visibility".into(), target: action.target.clone(),
-                    value: action.value.clone(), ..Default::default()
+                    kind: "set-visibility".into(),
+                    target: action.target.clone(),
+                    value: action.value.clone(),
+                    ..Default::default()
                 };
-                if triggers & bit == 0 && event.key.is_none() && action == &plain { modeled += 1; }
+                if triggers & bit == 0 && event.key.is_none() && action == &plain {
+                    modeled += 1;
+                }
                 triggers |= bit;
             }
             if let Some(mode) = visibility {
@@ -9811,23 +11820,36 @@ fn export_prepared_layer(
                 layer.insert("prototypeVisibility".into(), json!(mode));
                 layer.insert("prototypeVisibilityTrigger".into(), json!(triggers));
             }
-            let auto = |a: &crate::prototype::Action| a.kind == "navigate" &&
-                a.target.as_deref() == Some(id) && a.value.as_ref().and_then(Value::as_str) == Some("sketch-auto-link-right");
-            if let Some(first) = events.iter().find(|e| e.condition.is_none() &&
-                matches!(e.trigger.as_str(), "click" | "hover" | "mouse-down") &&
-                e.actions.iter().any(|a| matches!(a.kind.as_str(), "back" | "navigate" | "overlay")))
-                && let Some(action) = first.actions.iter().find(|a| {
-                    auto(a) || a.kind == "back" || (matches!(a.kind.as_str(), "navigate" | "overlay")
+            let auto = |a: &crate::prototype::Action| {
+                a.kind == "navigate"
+                    && a.target.as_deref() == Some(id)
+                    && a.value.as_ref().and_then(Value::as_str) == Some("sketch-auto-link-right")
+            };
+            if let Some(first) = events.iter().find(|e| {
+                e.condition.is_none()
+                    && matches!(e.trigger.as_str(), "click" | "hover" | "mouse-down")
+                    && e.actions
+                        .iter()
+                        .any(|a| matches!(a.kind.as_str(), "back" | "navigate" | "overlay"))
+            }) && let Some(action) = first.actions.iter().find(|a| {
+                auto(a)
+                    || a.kind == "back"
+                    || (matches!(a.kind.as_str(), "navigate" | "overlay")
                         && a.target
                             .as_ref()
                             .is_some_and(|t| doc.nodes.get(t).is_some_and(|n| n.kind == "frame")))
-                })
-            {
+            }) {
                 let mut flow = Map::new();
                 flow.insert("_class".into(), json!("MSImmutableFlowConnection"));
                 flow.insert(
                     "destinationArtboardID".into(),
-                    json!(if auto(action) {Some("automatic".into())} else if action.kind=="back" {Some("back".into())} else {action.target.as_deref().map(sketch_id)}),
+                    json!(if auto(action) {
+                        Some("automatic".into())
+                    } else if action.kind == "back" {
+                        Some("back".into())
+                    } else {
+                        action.target.as_deref().map(sketch_id)
+                    }),
                 );
                 flow.insert(
                     "transition".into(),
@@ -9835,24 +11857,42 @@ fn export_prepared_layer(
                            "duration": action.duration_ms as f64 / 1000.}),
                 );
                 flow.insert("interactionAction".into(), json!(1));
-                flow.insert("interactionTrigger".into(), json!(match first.trigger.as_str() {
-                    "hover" => 2, "mouse-down" => 4, _ => 1
-                }));
+                flow.insert(
+                    "interactionTrigger".into(),
+                    json!(match first.trigger.as_str() {
+                        "hover" => 2,
+                        "mouse-down" => 4,
+                        _ => 1,
+                    }),
+                );
                 flow.insert("duration".into(), json!(action.duration_ms as f64 / 1000.));
                 let timing = match action.easing_curve.as_deref() {
-                    Some("linear") => Some(0), Some("ease-in") => Some(1),
-                    Some("ease-out") => Some(2), Some("ease-in-out") => Some(3),
+                    Some("linear") => Some(0),
+                    Some("ease-in") => Some(1),
+                    Some("ease-out") => Some(2),
+                    Some("ease-in-out") => Some(3),
                     Some("cubic-bezier(0.36, 0, 0.66, -0.56)") => Some(4),
                     Some("cubic-bezier(0.34, 1.56, 0.64, 1)") => Some(5),
                     Some("cubic-bezier(0.68, -0.6, 0.32, 1.6)") => Some(6),
                     _ => None,
                 };
-                if let Some(code) = timing { flow.insert("animationTiming".into(), json!(code)); }
-                flow.insert("animationType".into(), json!(match action.transition_style.as_deref() {
-                    Some("slide-right")=>0,Some("slide-left")=>1,Some("slide-bottom")=>2,Some("slide-top")=>3,
-                    Some("dissolve")=>4,None if action.kind=="navigate" && action.transition_should_smart_animate!=Some(false)=>5,
-                    _=>-1,
-                }));
+                if let Some(code) = timing {
+                    flow.insert("animationTiming".into(), json!(code));
+                }
+                flow.insert(
+                    "animationType".into(),
+                    json!(match action.transition_style.as_deref() {
+                        Some("slide-right") => 0,
+                        Some("slide-left") => 1,
+                        Some("slide-bottom") => 2,
+                        Some("slide-top") => 3,
+                        Some("dissolve") => 4,
+                        None if action.kind == "navigate"
+                            && action.transition_should_smart_animate != Some(false) =>
+                            5,
+                        _ => -1,
+                    }),
+                );
                 if let Some(preserve) = action.transition_preserve_scroll {
                     flow.insert("maintainScrollPosition".into(), json!(preserve));
                 }
@@ -9870,24 +11910,37 @@ fn export_prepared_layer(
                     if sketch_overlay_placement(&options["settings"]) {
                         flow.insert("overlaySettings".into(), options["settings"].clone());
                     }
-                    flow.insert("shouldCloseExistingOverlays".into(), json!(options["closeExisting"] == true));
+                    flow.insert(
+                        "shouldCloseExistingOverlays".into(),
+                        json!(options["closeExisting"] == true),
+                    );
                     if first.trigger == "click" && options["toggle"] == true {
                         flow.insert("interactionAction".into(), json!(2));
                     }
                 }
                 layer.insert("flow".into(), Value::Object(flow));
                 let plain = crate::prototype::Action {
-                    kind: action.kind.clone(), target: action.target.clone(),
-                    value: if auto(action) { action.value.clone() } else { None },
+                    kind: action.kind.clone(),
+                    target: action.target.clone(),
+                    value: if auto(action) {
+                        action.value.clone()
+                    } else {
+                        None
+                    },
                     transition_style: action.transition_style.clone(),
                     transition_preserve_scroll: action.transition_preserve_scroll,
-                    duration_ms: action.duration_ms, easing_curve: action.easing_curve.clone(),
+                    duration_ms: action.duration_ms,
+                    easing_curve: action.easing_curve.clone(),
                     ..Default::default()
                 };
-                if first.actions.len() == 1 && first.delay_ms == 0 && first.key.is_none() &&
-                    first.end_actions.is_none() && action == &plain &&
-                    (action.easing_curve.is_none() || timing.is_some()) &&
-                    (action.kind != "back" || action.transition_style.is_some() && action.target.is_none())
+                if first.actions.len() == 1
+                    && first.delay_ms == 0
+                    && first.key.is_none()
+                    && first.end_actions.is_none()
+                    && action == &plain
+                    && (action.easing_curve.is_none() || timing.is_some())
+                    && (action.kind != "back"
+                        || action.transition_style.is_some() && action.target.is_none())
                 {
                     modeled += 1;
                 }
@@ -9906,7 +11959,11 @@ fn export_prepared_layer(
         // A native symbol record cannot recreate separately authored slot
         // content from its master and overrides. A userInfo ID alone is not
         // the slot subtree, even when every assigned layer has a rigid pose.
-        if descendants && n.instance.as_ref().is_some_and(|instance| !instance.slot_contents.is_empty()) {
+        if descendants
+            && n.instance
+                .as_ref()
+                .is_some_and(|instance| !instance.slot_contents.is_empty())
+        {
             return Err(Error::Unsupported(format!(
                 "Sketch export cannot preserve assigned component slots on instance `{}`; save the native FD document",
                 n.id
@@ -9914,13 +11971,23 @@ fn export_prepared_layer(
         }
         // Sketch reconstructs a symbol's generated layers from its master and
         // overrides, including the scale used to display a resized instance.
-        let references_native_master = n.instance.as_ref().is_some_and(|instance| instance.slot_contents.is_empty())
+        let references_native_master = n
+            .instance
+            .as_ref()
+            .is_some_and(|instance| instance.slot_contents.is_empty())
             && sketch_binding(doc, n, "instanceOf").is_some();
         let mut children: Vec<Value> = n
             .children
             .iter()
-            .filter(|id| descendants && !responsive_sketch_instance && !(references_native_master
-                && doc.nodes.get(id).is_some_and(|child| child.instance_origin.is_some())))
+            .filter(|id| {
+                descendants
+                    && !responsive_sketch_instance
+                    && !(references_native_master
+                        && doc
+                            .nodes
+                            .get(id)
+                            .is_some_and(|child| child.instance_origin.is_some()))
+            })
             .map(|c| export_layer(doc, c, images))
             .collect::<Result<Vec<_>>>()?;
         if class == "shapeGroup"
@@ -9957,7 +12024,10 @@ fn export_prepared_layer(
                     (false, Some(3)) => json!(2),
                     _ => value.clone(),
                 };
-                layer.insert("booleanOperation".into(), encode(&source["parentOperation"]));
+                layer.insert(
+                    "booleanOperation".into(),
+                    encode(&source["parentOperation"]),
+                );
                 for (index, child) in children.iter_mut().enumerate() {
                     child["booleanOperation"] = encode(&source["operations"][index]);
                 }
@@ -9967,7 +12037,12 @@ fn export_prepared_layer(
                 }
             }
         }
-        if layer.get("groupLayout").and_then(|layout| layout.get("stackingOrder")).and_then(Value::as_u64) == Some(1) {
+        if layer
+            .get("groupLayout")
+            .and_then(|layout| layout.get("stackingOrder"))
+            .and_then(Value::as_u64)
+            == Some(1)
+        {
             children.reverse();
         }
         if class == "group" && (n.kind == "section" || n.component_set) {
@@ -10002,8 +12077,12 @@ fn export_prepared_layer(
         if n.mask {
             layer.insert("hasClippingMask".into(), json!(true));
             match n.mask_type.as_deref() {
-                Some("shape" | "outline") => { layer.insert("clippingMaskMode".into(),json!(0)); }
-                Some("alpha") => { layer.insert("clippingMaskMode".into(),json!(1)); }
+                Some("shape" | "outline") => {
+                    layer.insert("clippingMaskMode".into(), json!(0));
+                }
+                Some("alpha") => {
+                    layer.insert("clippingMaskMode".into(), json!(1));
+                }
                 _ => {}
             }
         }
@@ -10029,14 +12108,27 @@ fn export_prepared_layer(
         }
         if let Some(l) = &n.layout {
             use crate::layout::Align::{UnsafeCenter, UnsafeEnd};
-            if l.wrap || matches!(l.justify, UnsafeCenter | UnsafeEnd) || matches!(l.align, UnsafeCenter | UnsafeEnd) {
-                user_info.insert("stackAlignment".into(), json!({"align":l.align,"justify":l.justify}));
+            if l.wrap
+                || matches!(l.justify, UnsafeCenter | UnsafeEnd)
+                || matches!(l.align, UnsafeCenter | UnsafeEnd)
+            {
+                user_info.insert(
+                    "stackAlignment".into(),
+                    json!({"align":l.align,"justify":l.justify}),
+                );
             }
         }
         let portable_zoom = n.effects.iter().any(|effect| effect.zoom_blur.is_some())
             && !crate::zoom_blur::sketch_sampling(doc, n);
-        if portable_zoom || n.effects.iter().any(|e|e.kind=="blur" || e.glass.is_some() || (e.kind=="background-blur" && e.gradient_blur.is_some())) {
-            let mut receipt = json!({"native":native_effect_projection(&layer["style"]),"effects":n.effects});
+        if portable_zoom
+            || n.effects.iter().any(|e| {
+                e.kind == "blur"
+                    || e.glass.is_some()
+                    || (e.kind == "background-blur" && e.gradient_blur.is_some())
+            })
+        {
+            let mut receipt =
+                json!({"native":native_effect_projection(&layer["style"]),"effects":n.effects});
             if portable_zoom {
                 receipt["portableZoom"] = json!(true);
             }
@@ -10045,13 +12137,16 @@ fn export_prepared_layer(
 
         if n.kind == "text" {
             if !preserved_source_faces.is_empty() {
-                user_info.insert("preservedSourceFaces".into(), Value::Object(preserved_source_faces));
+                user_info.insert(
+                    "preservedSourceFaces".into(),
+                    Value::Object(preserved_source_faces),
+                );
             }
             let mut model = json!({"native":native_text_projection(&Value::Object(layer.clone())),"style":n.text_style,"runs":n.text_runs});
-            if sketch_binding(doc,n,crate::fig::weight::KEY).is_some() {
-                model["weightSlots"] = json!(crate::fig::weight::WeightSlots::read(doc,n));
+            if sketch_binding(doc, n, crate::fig::weight::KEY).is_some() {
+                model["weightSlots"] = json!(crate::fig::weight::WeightSlots::read(doc, n));
             }
-            user_info.insert("textModel".into(),model);
+            user_info.insert("textModel".into(), model);
             let behaviour = sketch_text_behaviour(n);
             let wrap = n.text_style.as_ref().is_some_and(|s| s.wrap);
             if wrap != (behaviour != 0) {
@@ -10075,8 +12170,14 @@ fn export_prepared_layer(
         }
         if let Some(instance) = &n.instance {
             let mut instance_val = serde_json::to_value(instance).unwrap_or(Value::Null);
-            if doc.nodes.get(&instance.component_id).and_then(|master|sketch_binding(doc,master,"sketchInstalledWireID")).is_some() {
-                instance_val["componentId"]=json!(exported_symbol_id(doc,&instance.component_id));
+            if doc
+                .nodes
+                .get(&instance.component_id)
+                .and_then(|master| sketch_binding(doc, master, "sketchInstalledWireID"))
+                .is_some()
+            {
+                instance_val["componentId"] =
+                    json!(exported_symbol_id(doc, &instance.component_id));
             }
             externalize_userinfo_data_images(&mut instance_val, images);
             user_info.insert("instance".into(), instance_val);
@@ -10087,9 +12188,18 @@ fn export_prepared_layer(
                 // An explicit replacement wins over a dormant swap in both
                 // native and private payloads, including subsequent reopens.
                 if let Some(entries) = stale_val.as_array_mut() {
-                    entries.retain(|entry| entry["missingLocalSwap"] != true ||
-                        layer.get("overrideValues").and_then(Value::as_array).is_some_and(|values|
-                            values.iter().any(|v| v["overrideName"] == entry["overrideName"] && v["value"] == entry["value"])));
+                    entries.retain(|entry| {
+                        entry["missingLocalSwap"] != true
+                            || layer
+                                .get("overrideValues")
+                                .and_then(Value::as_array)
+                                .is_some_and(|values| {
+                                    values.iter().any(|v| {
+                                        v["overrideName"] == entry["overrideName"]
+                                            && v["value"] == entry["value"]
+                                    })
+                                })
+                    });
                 }
                 user_info.insert("staleOverrides".into(), stale_val);
             }
@@ -10105,7 +12215,9 @@ fn export_prepared_layer(
         // Sketch symbol instances get their grids from the master. The
         // editor's resolved frame also carries a grid, which the Sketch
         // instance cannot own. The master preserves the original appearance.
-        if let Some(grid) = &n.layout_grid && n.instance.is_none() {
+        if let Some(grid) = &n.layout_grid
+            && n.instance.is_none()
+        {
             user_info.insert(
                 "layoutGrid".into(),
                 serde_json::to_value(grid).unwrap_or(Value::Null),
@@ -10116,12 +12228,19 @@ fn export_prepared_layer(
         }
         if let Some(overflow) = n.prototype_overflow {
             use crate::prototype::Overflow;
-            layer.insert("prototypeScrolling".into(), json!(match overflow {
-                Overflow::None => 0, Overflow::Horizontal => 1, Overflow::Vertical => 2, Overflow::Both => 3
-            }));
+            layer.insert(
+                "prototypeScrolling".into(),
+                json!(match overflow {
+                    Overflow::None => 0,
+                    Overflow::Horizontal => 1,
+                    Overflow::Vertical => 2,
+                    Overflow::Both => 3,
+                }),
+            );
             user_info.insert("prototypeOverflow".into(), json!(overflow));
         }
-        if n.kind == "frame" && let Some(raw) = sketch_binding(doc, n, "sketchOverlay")
+        if n.kind == "frame"
+            && let Some(raw) = sketch_binding(doc, n, "sketchOverlay")
             && let Ok(overlay) = serde_json::from_str::<Value>(raw)
             && let Some(interaction @ 0..=2) = overlay["interaction"].as_i64()
         {
@@ -10138,17 +12257,23 @@ fn export_prepared_layer(
                 for (field, name) in [("fills", "fill"), ("blurs", "blur")] {
                     let part = &overlay["backdrop"][name];
                     if part["_class"] == name && part["layeringType"] == 2 {
-                        if let Some(items) = style.entry(field).or_insert_with(|| json!([])).as_array_mut() {
+                        if let Some(items) = style
+                            .entry(field)
+                            .or_insert_with(|| json!([]))
+                            .as_array_mut()
+                        {
                             items.push(part.clone());
                         }
                     }
                 }
             }
         }
-        if n.kind == "frame" && let Some(raw) = sketch_binding(doc, n, "sketchPrototypeViewport")
+        if n.kind == "frame"
+            && let Some(raw) = sketch_binding(doc, n, "sketchPrototypeViewport")
             && let Ok(viewport) = serde_json::from_str::<Value>(raw)
             && let (Some(w), Some(h)) = (viewport["width"].as_f64(), viewport["height"].as_f64())
-            && (1. ..=100_000.).contains(&w) && (1. ..=100_000.).contains(&h)
+            && (1. ..=100_000.).contains(&w)
+            && (1. ..=100_000.).contains(&h)
         {
             layer.insert("prototypeScrollingArea".into(), json!(1));
             layer.insert("prototypeViewport".into(), json!({
@@ -10162,9 +12287,16 @@ fn export_prepared_layer(
         if !lossy.is_empty() {
             user_info.insert("lossy".into(), json!(lossy));
         }
-        let mut all_user_info=n.bindings.get("sketchPluginUserInfo").and_then(|raw|serde_json::from_str::<Map<String,Value>>(raw).ok()).unwrap_or_default();
-        all_user_info.insert("com.futureox.design-kernel".into(),Value::Object(user_info));
-        layer.insert("userInfo".into(),Value::Object(all_user_info));
+        let mut all_user_info = n
+            .bindings
+            .get("sketchPluginUserInfo")
+            .and_then(|raw| serde_json::from_str::<Map<String, Value>>(raw).ok())
+            .unwrap_or_default();
+        all_user_info.insert(
+            "com.futureox.design-kernel".into(),
+            Value::Object(user_info),
+        );
+        layer.insert("userInfo".into(), Value::Object(all_user_info));
         if class == "hotspot" {
             // Additive restore of the stashed native layer (round 2 of the
             // limited hotspot mapping): only keys the generic exporter never
@@ -10177,7 +12309,10 @@ fn export_prepared_layer(
                 .and_then(|v| v.as_object().cloned())
             {
                 for (key, value) in raw {
-                    if key != "layers" && (key != "flow" || !n.bindings.contains_key("sketchFlowModeled")) && !layer.contains_key(&key) {
+                    if key != "layers"
+                        && (key != "flow" || !n.bindings.contains_key("sketchFlowModeled"))
+                        && !layer.contains_key(&key)
+                    {
                         layer.insert(key, value);
                     }
                 }
@@ -10247,18 +12382,24 @@ fn adaptable_apply_shared_style(object: &mut Value, fidelity: &Value) {
 /// re-exported from the live node (it may have been edited); everything
 /// else — originalMaster, remoteToLocalIDMap, library flags — comes from
 /// the raw entry kept at import.
-fn foreign_symbol_export(doc: &Document, images: &mut ExportedImages, covered:&BTreeSet<String>) -> Result<Vec<Value>> {
+fn foreign_symbol_export(
+    doc: &Document,
+    images: &mut ExportedImages,
+    covered: &BTreeSet<String>,
+) -> Result<Vec<Value>> {
     let mut out = Vec::new();
-    let roots:BTreeSet<_>=doc.pages.iter().flat_map(|p|&p.children).collect();
+    let roots: BTreeSet<_> = doc.pages.iter().flat_map(|p| &p.children).collect();
     for (id, node) in &doc.nodes {
-        if covered.contains(id){continue;}
-        let Some(library_id) = sketch_binding(doc,node,"sketchForeignLibraryID") else {
+        if covered.contains(id) {
+            continue;
+        }
+        let Some(library_id) = sketch_binding(doc, node, "sketchForeignLibraryID") else {
             continue;
         };
         if !roots.contains(id) {
             return Err(Error::Unsupported("Refresh the local Sketch library to restore the complete external variant set before export".into()));
         }
-        let mut entry = sketch_binding(doc,node,"sketchForeignSymbolRaw")
+        let mut entry = sketch_binding(doc, node, "sketchForeignSymbolRaw")
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
             .and_then(|v| v.as_object().cloned())
             .unwrap_or_default();
@@ -10273,19 +12414,23 @@ fn foreign_symbol_export(doc: &Document, images: &mut ExportedImages, covered:&B
         let mut master = export_layer(doc, id, images)?;
         if let Value::Object(map) = &mut master {
             map.insert("_class".into(), json!("symbolMaster"));
-            let symbol_id = exported_symbol_id(doc,id);
+            let symbol_id = exported_symbol_id(doc, id);
             map.insert("symbolID".into(), json!(symbol_id));
             map.entry("allowsOverrides").or_insert_with(|| json!(true));
             map.entry("overrideProperties").or_insert_with(|| json!([]));
             // An archived inventory uses native paths, whereas admitted
             // instance overrides have already been resolved to component keys.
-            if let Some(properties) = map.get_mut("overrideProperties").and_then(Value::as_array_mut) {
+            if let Some(properties) = map
+                .get_mut("overrideProperties")
+                .and_then(Value::as_array_mut)
+            {
                 for property in properties {
                     if let Some(name) = property.get("overrideName").and_then(Value::as_str)
                         && let Some((path, field)) = name.rsplit_once('_')
                         && let Ok(key) = native_override_path(doc, id, path)
                         && let Some(native) = exported_override_path(doc, id, &key, None)
-                        && native != path {
+                        && native != path
+                    {
                         property["overrideName"] = json!(format!("{native}_{field}"));
                     }
                 }
@@ -10298,9 +12443,14 @@ fn foreign_symbol_export(doc: &Document, images: &mut ExportedImages, covered:&B
         if !entry.contains_key("remoteToLocalIDMap") {
             entry.insert("remoteToLocalIDMap".into(), json!({}));
         }
-        if let Some(map)=entry.get_mut("remoteToLocalIDMap").and_then(Value::as_object_mut) {
+        if let Some(map) = entry
+            .get_mut("remoteToLocalIDMap")
+            .and_then(Value::as_object_mut)
+        {
             for local in map.values_mut() {
-                if let Some(n)=local.as_str().and_then(|id|doc.nodes.get(id)) { *local=json!(exported_layer_id(doc,&n.id)); }
+                if let Some(n) = local.as_str().and_then(|id| doc.nodes.get(id)) {
+                    *local = json!(exported_layer_id(doc, &n.id));
+                }
             }
         }
         if !entry.contains_key("symbolPrivate") {
@@ -10362,7 +12512,10 @@ pub fn export_sketch_layer_edit(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn sketch_layer_edit(
-    before: &Document, after: &Document, id: &str, whole_variant_set: bool,
+    before: &Document,
+    after: &Document,
+    id: &str,
+    whole_variant_set: bool,
 ) -> Result<(Value, Value)> {
     let old = before
         .nodes
@@ -10372,14 +12525,40 @@ fn sketch_layer_edit(
         .nodes
         .get(id)
         .ok_or_else(|| Error::MissingPart("Edited source node".into()))?;
-    let image_state = |node:&Node| node.fills.iter().chain(node.strokes.iter().map(|s|&s.paint)).filter(|p|p.kind=="image")
-        .map(|p|json!({"transform":p.transform,"adjust":p.adjust,"tile":p.tile})).collect::<Vec<_>>();
-    let unsupported_image= image_state(old)!=image_state(next) && next.fills.iter().chain(next.strokes.iter().map(|s|&s.paint)).any(|p|p.kind=="image" &&
-        (p.transform.is_some_and(|t|t!=Transform::default()) || p.adjust.is_some() || p.tile.as_ref().is_some_and(|t|t.is_active()) && sketch_pattern_scale(p,p.image.as_deref().and_then(data_uri_bytes).and_then(|(_,b)|bitmap_extent(&b))).is_none()));
-    let unsupported = if unsupported_image { Some("imagePaint") }
-    else if old.text_path != next.text_path { Some("textPath") }
-    else if old.path_offset != next.path_offset { Some("pathOffset") }
-    else if old.smoothing != next.smoothing
+    let image_state = |node: &Node| {
+        node.fills
+            .iter()
+            .chain(node.strokes.iter().map(|s| &s.paint))
+            .filter(|p| p.kind == "image")
+            .map(|p| json!({"transform":p.transform,"adjust":p.adjust,"tile":p.tile}))
+            .collect::<Vec<_>>()
+    };
+    let unsupported_image = image_state(old) != image_state(next)
+        && next
+            .fills
+            .iter()
+            .chain(next.strokes.iter().map(|s| &s.paint))
+            .any(|p| {
+                p.kind == "image"
+                    && (p.transform.is_some_and(|t| t != Transform::default())
+                        || p.adjust.is_some()
+                        || p.tile.as_ref().is_some_and(|t| t.is_active())
+                            && sketch_pattern_scale(
+                                p,
+                                p.image
+                                    .as_deref()
+                                    .and_then(data_uri_bytes)
+                                    .and_then(|(_, b)| bitmap_extent(&b)),
+                            )
+                            .is_none())
+            });
+    let unsupported = if unsupported_image {
+        Some("imagePaint")
+    } else if old.text_path != next.text_path {
+        Some("textPath")
+    } else if old.path_offset != next.path_offset {
+        Some("pathOffset")
+    } else if old.smoothing != next.smoothing
         && (sketch_smoothing_rejected(&next.kind, next.smoothing) || next.instance.is_some())
     {
         Some("smoothing")
@@ -10394,13 +12573,22 @@ fn sketch_layer_edit(
         // Rectangle cornerRadius point fields encode Node.radii, not the
         // polygon/star fillet property Node.corner_radius.
         Some("cornerRadius")
-    } else if old.radii != next.radii && (matches!(next.kind.as_str(), "section" | "slice") || next.instance.is_some())
+    } else if old.radii != next.radii
+        && (matches!(next.kind.as_str(), "section" | "slice") || next.instance.is_some())
     {
         // Sections, slices and instances have no supported corner carrier.
         Some("radii")
-    } else if !whole_variant_set && old.component.as_ref().map(|c| &c.variants) != next.component.as_ref().map(|c| &c.variants)
-        && (old.component.as_ref().is_some_and(|c| !c.variants.is_empty())
-            || next.component.as_ref().is_some_and(|c| !c.variants.is_empty()))
+    } else if !whole_variant_set
+        && old.component.as_ref().map(|c| &c.variants)
+            != next.component.as_ref().map(|c| &c.variants)
+        && (old
+            .component
+            .as_ref()
+            .is_some_and(|c| !c.variants.is_empty())
+            || next
+                .component
+                .as_ref()
+                .is_some_and(|c| !c.variants.is_empty()))
     {
         // A layer-only source patch cannot update the parent catalog and
         // the master's ID references atomically. Use full archive export.
@@ -10429,7 +12617,9 @@ fn sketch_layer_edit(
 /// unrelated dormant UI defaults remain on the existing compatibility path.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn validate_sketch_new_layer_for_source_save(node: &Node) -> Result<()> {
-    let unsupported = if sketch_smoothing_rejected(&node.kind, node.smoothing) || (node.instance.is_some() && node.smoothing != 0.) {
+    let unsupported = if sketch_smoothing_rejected(&node.kind, node.smoothing)
+        || (node.instance.is_some() && node.smoothing != 0.)
+    {
         // Preserve unrepresentable smoothing even with zero radii or no visible pixels.
         Some("smoothing")
     } else if node.clip {
@@ -10446,9 +12636,11 @@ pub fn validate_sketch_new_layer_for_source_save(node: &Node) -> Result<()> {
     {
         // Rectangles and Frames have native corner carriers.
         Some("radii")
-    } else if node.text_path.is_some() {Some("textPath")}
-    else if node.path_offset != 0. {Some("pathOffset")}
-    else if !node.export_settings.is_empty() {
+    } else if node.text_path.is_some() {
+        Some("textPath")
+    } else if node.path_offset != 0. {
+        Some("pathOffset")
+    } else if !node.export_settings.is_empty() {
         Some("exportSettings")
     } else {
         None
@@ -10476,13 +12668,28 @@ pub fn validate_sketch_new_layer_for_source_save(node: &Node) -> Result<()> {
 /// used only by the opt-in `export_sketch_baked` pre-pass so arc-authored
 /// leaves can become explicit vector geometry. The default exporter keeps
 /// refusing parametric arcs instead of approximating silently.
-fn baked_arc_commands(center: [f64; 2], radius: [f64; 2], start: f64, sweep: f64) -> Vec<crate::path::Command> {
+fn baked_arc_commands(
+    center: [f64; 2],
+    radius: [f64; 2],
+    start: f64,
+    sweep: f64,
+) -> Vec<crate::path::Command> {
     let segments = ((sweep.abs() / std::f64::consts::FRAC_PI_2).ceil() as usize).clamp(1, 32);
     let delta = sweep / segments as f64;
     let k = (4. / 3.) * (delta / 4.).tan();
     let direction = delta.signum();
-    let point = |angle: f64| crate::math::Point::new(center[0] + angle.cos() * radius[0], center[1] + angle.sin() * radius[1]);
-    let tangent = |angle: f64| crate::math::Point::new(-angle.sin() * radius[0] * direction, angle.cos() * radius[1] * direction);
+    let point = |angle: f64| {
+        crate::math::Point::new(
+            center[0] + angle.cos() * radius[0],
+            center[1] + angle.sin() * radius[1],
+        )
+    };
+    let tangent = |angle: f64| {
+        crate::math::Point::new(
+            -angle.sin() * radius[0] * direction,
+            angle.cos() * radius[1] * direction,
+        )
+    };
     let mut commands = Vec::with_capacity(segments);
     for index in 0..segments {
         let a0 = start + delta * index as f64;
@@ -10504,13 +12711,24 @@ fn baked_explicit_path(path: &crate::path::Path) -> crate::path::Path {
     let mut commands = Vec::with_capacity(path.commands.len() * 2);
     for command in &path.commands {
         match command {
-            crate::path::Command::Arc { center, radius, start, sweep } => {
-                commands.extend(baked_arc_commands([center.x, center.y], [radius.x, radius.y], *start, *sweep))
-            }
+            crate::path::Command::Arc {
+                center,
+                radius,
+                start,
+                sweep,
+            } => commands.extend(baked_arc_commands(
+                [center.x, center.y],
+                [radius.x, radius.y],
+                *start,
+                *sweep,
+            )),
             other => commands.push(other.clone()),
         }
     }
-    crate::path::Path { commands, ..Default::default() }
+    crate::path::Path {
+        commands,
+        ..Default::default()
+    }
 }
 
 pub fn export_sketch_baked(doc: &Document) -> Result<(Vec<u8>, usize)> {
@@ -10549,11 +12767,7 @@ pub fn export_sketch_baked(doc: &Document) -> Result<(Vec<u8>, usize)> {
     // The exporter's refusal walk covers every node, including ones detached
     // from the page tree; bake those forests as extra roots.
     loop {
-        let orphan = doc
-            .nodes
-            .keys()
-            .find(|id| !visited.contains(*id))
-            .cloned();
+        let orphan = doc.nodes.keys().find(|id| !visited.contains(*id)).cloned();
         let Some(orphan) = orphan else { break };
         baked += baked_subtree(&mut doc.nodes, orphan.as_str(), None, &mut visited);
     }
@@ -10571,11 +12785,18 @@ pub fn export_sketch_baked(doc: &Document) -> Result<(Vec<u8>, usize)> {
 /// - a sheared placement with visible fills/strokes keeps the default
 ///   refusal because Sketch cannot represent a sheared box losslessly;
 /// - leaves bake the linear part into curve points exactly as before.
-fn baked_subtree(doc: &mut crate::scene::DocumentNodes, id: &str, pending: Option<crate::math::Transform>, visited: &mut std::collections::BTreeSet<String>) -> usize {
+fn baked_subtree(
+    doc: &mut crate::scene::DocumentNodes,
+    id: &str,
+    pending: Option<crate::math::Transform>,
+    visited: &mut std::collections::BTreeSet<String>,
+) -> usize {
     if !visited.insert(id.to_owned()) {
         return 0;
     }
-    let Some(node) = doc.get_mut(id) else { return 0 };
+    let Some(node) = doc.get_mut(id) else {
+        return 0;
+    };
     if let Some(pending) = pending {
         node.transform = pending.concat(node.transform);
     }
@@ -10621,7 +12842,10 @@ fn baked_subtree(doc: &mut crate::scene::DocumentNodes, id: &str, pending: Optio
                 crate::math::Point::new(0., node.height),
             ];
             let path = match node.kind.as_str() {
-                "rect" | "rectangle" if node.radii.iter().all(|r| (r - node.radii[0]).abs() < 1e-9) && node.radii[0] > 0. => {
+                "rect" | "rectangle"
+                    if node.radii.iter().all(|r| (r - node.radii[0]).abs() < 1e-9)
+                        && node.radii[0] > 0. =>
+                {
                     crate::authoring_shapes::rounded_polygon(&corners, node.radii[0])
                 }
                 "rect" | "rectangle" => crate::path::Path {
@@ -10637,15 +12861,24 @@ fn baked_subtree(doc: &mut crate::scene::DocumentNodes, id: &str, pending: Optio
                 "ellipse" => crate::authoring_shapes::ellipse_arc(
                     node.width,
                     node.height,
-                    node.arc.unwrap_or(crate::scene::EllipseArc { start_angle: 0., sweep_angle: std::f64::consts::TAU, inner_radius: 0. }),
+                    node.arc.unwrap_or(crate::scene::EllipseArc {
+                        start_angle: 0.,
+                        sweep_angle: std::f64::consts::TAU,
+                        inner_radius: 0.,
+                    }),
                 ),
                 "star" | "polygon" => {
                     let count = node.points.clamp(3, 128) * if node.kind == "star" { 2 } else { 1 };
                     let star = node.kind == "star";
                     let ring: Vec<crate::math::Point> = (0..count)
                         .map(|i| {
-                            let angle = i as f64 * std::f64::consts::TAU / count as f64 - std::f64::consts::FRAC_PI_2;
-                            let radius = if star && i % 2 != 0 { node.inner_radius } else { 1. };
+                            let angle = i as f64 * std::f64::consts::TAU / count as f64
+                                - std::f64::consts::FRAC_PI_2;
+                            let radius = if star && i % 2 != 0 {
+                                node.inner_radius
+                            } else {
+                                1.
+                            };
                             crate::math::Point::new(
                                 node.width / 2. + node.width / 2. * radius * angle.cos(),
                                 node.height / 2. + node.height / 2. * radius * angle.sin(),
@@ -10668,12 +12901,14 @@ fn baked_subtree(doc: &mut crate::scene::DocumentNodes, id: &str, pending: Optio
             };
             if let Ok(fill) = crate::vector_geometry::encode(&baked_explicit_path(&path)) {
                 node.kind = "vector".into();
-                node.vector_geometry = Some(std::sync::Arc::new(crate::vector_geometry::VectorGeometry {
-                    fill_rule: "nonzero".into(),
-                    fill,
-                    stroke: None,
-                    corner_source: None,
-                }));
+                node.vector_geometry = Some(std::sync::Arc::new(
+                    crate::vector_geometry::VectorGeometry {
+                        fill_rule: "nonzero".into(),
+                        fill,
+                        stroke: None,
+                        corner_source: None,
+                    },
+                ));
             }
         }
     }
@@ -10689,7 +12924,9 @@ fn baked_subtree(doc: &mut crate::scene::DocumentNodes, id: &str, pending: Optio
     }
     let [a, b, c, d, x, y] = node.transform.0;
     let determinant = a * d - b * c;
-    let recurse_plain = |doc: &mut crate::scene::DocumentNodes, children: &[String], visited: &mut std::collections::BTreeSet<String>| {
+    let recurse_plain = |doc: &mut crate::scene::DocumentNodes,
+                         children: &[String],
+                         visited: &mut std::collections::BTreeSet<String>| {
         children
             .iter()
             .map(|child| baked_subtree(doc, child, None, visited))
@@ -10701,17 +12938,20 @@ fn baked_subtree(doc: &mut crate::scene::DocumentNodes, id: &str, pending: Optio
     let scale_x = (a * a + b * b).sqrt();
     let scale_y = (c * c + d * d).sqrt();
     let shear_free = (a * c + b * d).abs() < 1e-9 * (scale_x * scale_y).max(1.);
-    let paints_box = node
-        .fills
-        .iter()
-        .any(|paint| paint.visible)
+    let paints_box = node.fills.iter().any(|paint| paint.visible)
         || node.strokes.iter().any(|stroke| stroke.visible);
     if !children.is_empty() {
-        if shear_free && scale_x.is_finite() && scale_y.is_finite() && scale_x > 1e-12 && scale_y > 1e-12 {
+        if shear_free
+            && scale_x.is_finite()
+            && scale_y.is_finite()
+            && scale_x > 1e-12
+            && scale_y > 1e-12
+        {
             // Keep the rotation on the container, rescale the box, and hand
             // the pure scale to the children: R∘S∘K = R∘(S∘K).
             let scale = crate::math::Transform([scale_x, 0., 0., scale_y, 0., 0.]);
-            let rotation = crate::math::Transform([a / scale_x, b / scale_x, c / scale_y, d / scale_y, x, y]);
+            let rotation =
+                crate::math::Transform([a / scale_x, b / scale_x, c / scale_y, d / scale_y, x, y]);
             if let Some(geometry) = node.vector_geometry.as_mut() {
                 let shared = std::sync::Arc::make_mut(geometry);
                 let sx = scale_x;
@@ -10739,13 +12979,22 @@ fn baked_subtree(doc: &mut crate::scene::DocumentNodes, id: &str, pending: Optio
     let corners = [
         (c * node.height, d * node.height),
         (a * node.width, c * node.width),
-        (a * node.width + c * node.height, b * node.width + d * node.height),
+        (
+            a * node.width + c * node.height,
+            b * node.width + d * node.height,
+        ),
         (0., 0.),
     ];
     let min_x = corners.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
     let min_y = corners.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
-    let max_x = corners.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
-    let max_y = corners.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+    let max_x = corners
+        .iter()
+        .map(|p| p.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let max_y = corners
+        .iter()
+        .map(|p| p.1)
+        .fold(f64::NEG_INFINITY, f64::max);
     let mut baked = usize::from(pending.is_some());
     if let Some(geometry) = node.vector_geometry.take() {
         let mut geometry = (*geometry).clone();
@@ -10773,19 +13022,19 @@ fn baked_subtree(doc: &mut crate::scene::DocumentNodes, id: &str, pending: Optio
         return baked.max(1);
     }
     let child_pending = crate::math::Transform([a, b, c, d, -min_x, -min_y]);
-    baked + children
-        .into_iter()
-        .map(|child| baked_subtree(doc, child.as_str(), Some(child_pending), visited))
-        .sum::<usize>()
+    baked
+        + children
+            .into_iter()
+            .map(|child| baked_subtree(doc, child.as_str(), Some(child_pending), visited))
+            .sum::<usize>()
 }
 
-fn baked_curves(
-    curves: &mut [crate::vector_geometry::Curve],
-    bake: &impl Fn(&mut [f64], usize),
-) {
+fn baked_curves(curves: &mut [crate::vector_geometry::Curve], bake: &impl Fn(&mut [f64], usize)) {
     for curve in curves.iter_mut() {
         match curve {
-            crate::vector_geometry::Curve::Move(p) | crate::vector_geometry::Curve::Line(p) => bake(p, 0),
+            crate::vector_geometry::Curve::Move(p) | crate::vector_geometry::Curve::Line(p) => {
+                bake(p, 0)
+            }
             crate::vector_geometry::Curve::Quad(p) => {
                 bake(p, 0);
                 bake(p, 2);
@@ -10807,37 +13056,81 @@ fn shared_style_model(shared: &crate::design_system::SharedStyle) -> Value {
 /// Write an edited foreign layer style back into `foreignLayerStyles`.
 /// Unchanged styles keep the imported container bytes. The instance override
 /// remains a shared-style id, so the fill, stroke and effect stay one style.
-fn sync_foreign_paint_styles(document: &mut Value, doc: &Document, images: &mut ExportedImages) -> Result<()> {
-    let Some(system) = doc.design_system.as_ref() else { return Ok(()) };
-    let Some(entries) = document.get_mut("foreignLayerStyles").and_then(Value::as_array_mut) else { return Ok(()) };
+fn sync_foreign_paint_styles(
+    document: &mut Value,
+    doc: &Document,
+    images: &mut ExportedImages,
+) -> Result<()> {
+    let Some(system) = doc.design_system.as_ref() else {
+        return Ok(());
+    };
+    let Some(entries) = document
+        .get_mut("foreignLayerStyles")
+        .and_then(Value::as_array_mut)
+    else {
+        return Ok(());
+    };
     for entry in entries {
-        let Some(local_id) = entry.pointer("/localSharedStyle/do_objectID").and_then(Value::as_str).map(str::to_owned) else { continue };
-        let Some(shared) = system.styles.get(&local_id) else { continue };
-        if shared.kind != "paint" { continue };
-        let fidelity = system.sketch_containers.get("sharedStyleFidelity").and_then(|styles| styles.get(&local_id));
+        let Some(local_id) = entry
+            .pointer("/localSharedStyle/do_objectID")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let Some(shared) = system.styles.get(&local_id) else {
+            continue;
+        };
+        if shared.kind != "paint" {
+            continue;
+        };
+        let fidelity = system
+            .sketch_containers
+            .get("sharedStyleFidelity")
+            .and_then(|styles| styles.get(&local_id));
         if let Some(value) = entry.pointer_mut("/localSharedStyle/value") {
             shared_corners::write(value, shared.sketch_corners.as_ref(), fidelity);
         }
         let stored = fidelity.and_then(|style| style.get("model"));
-        if stored == Some(&shared_style_model(shared)) { continue };
+        if stored == Some(&shared_style_model(shared)) {
+            continue;
+        };
         let mut paints = Vec::new();
         if let Some(values) = shared.value.as_array() {
             for value in values {
-                let Ok(paint) = serde_json::from_value::<Paint>(value.clone()) else { continue };
+                let Ok(paint) = serde_json::from_value::<Paint>(value.clone()) else {
+                    continue;
+                };
                 if let Some(part) = export_paint(&paint, images, [1., 1.])? {
                     paints.push(part);
                 }
             }
         }
         let mut lossy = Vec::new();
-        let SketchStyleParts { borders, shadows, inner_shadows, blur, border_options, .. } = export_style_parts(&shared.strokes, &shared.effects, &mut lossy, images, [1., 1.], false)?;
+        let SketchStyleParts {
+            borders,
+            shadows,
+            inner_shadows,
+            blur,
+            border_options,
+            ..
+        } = export_style_parts(
+            &shared.strokes,
+            &shared.effects,
+            &mut lossy,
+            images,
+            [1., 1.],
+            false,
+        )?;
         if !lossy.is_empty() {
             return Err(Error::Unsupported(format!(
                 "Sketch foreign layer style `{local_id}` edit cannot preserve {}; keep the original .sketch file",
                 lossy.join(",")
             )));
         }
-        let Some(value) = entry.pointer_mut("/localSharedStyle/value") else { continue };
+        let Some(value) = entry.pointer_mut("/localSharedStyle/value") else {
+            continue;
+        };
         if !value.is_object() {
             *value = json!({"_class": "style"});
         }
@@ -10858,11 +13151,23 @@ fn sync_foreign_paint_styles(document: &mut Value, doc: &Document, images: &mut 
 fn foreign_shared_style_ids(system: &crate::design_system::DesignSystem) -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
     for key in ["foreignLayerStyles", "foreignTextStyles"] {
-        let Some(entries) = system.sketch_containers.get(key).and_then(Value::as_array) else { continue };
+        let Some(entries) = system.sketch_containers.get(key).and_then(Value::as_array) else {
+            continue;
+        };
         for entry in entries {
-            let Some(wire) = entry.pointer("/localSharedStyle/do_objectID").and_then(Value::as_str) else { continue };
+            let Some(wire) = entry
+                .pointer("/localSharedStyle/do_objectID")
+                .and_then(Value::as_str)
+            else {
+                continue;
+            };
             ids.insert(wire.to_owned());
-            if let Some(mapped) = system.sketch_containers.get("sharedStyleIds").and_then(|ids| ids.get(wire)).and_then(Value::as_str) {
+            if let Some(mapped) = system
+                .sketch_containers
+                .get("sharedStyleIds")
+                .and_then(|ids| ids.get(wire))
+                .and_then(Value::as_str)
+            {
                 ids.insert(mapped.to_owned());
             }
         }
@@ -10876,7 +13181,9 @@ pub fn export_fig(doc: &Document) -> Result<Vec<u8>> {
 
 pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
     if crate::spatial::has_spatial(doc) {
-        return Err(Error::Unsupported("Sketch export cannot preserve editable 3D effects".into()));
+        return Err(Error::Unsupported(
+            "Sketch export cannot preserve editable 3D effects".into(),
+        ));
     }
     let mut source = boolean_worksets::source_view(doc)?;
     if source.nodes.values().any(|n| n.auto_corners) {
@@ -10910,24 +13217,49 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
     settings.validate().map_err(Error::InvalidDocument)?;
     // A symbol can omit generated display children. Authored placements,
     // including content assigned to a slot inside a symbol, keep their guard.
-    for node in doc.nodes.values().filter(|node| node.instance_origin.is_none()) {
+    for node in doc
+        .nodes
+        .values()
+        .filter(|node| node.instance_origin.is_none())
+    {
         required_sketch_placement(node)?;
     }
     // Tag modern controls with a matching archive version. Older versions
     // cause Sketch to migrate modern pins and Section layouts as artboards.
-    let ghent = doc.requires_schema38() || doc.nodes.values().any(|n|
-        n.kind == "section" || n.component_set || n.graphic
-            || n.layout.as_ref().is_some_and(|l| matches!(l.mode,
-                crate::layout::Flow::Horizontal | crate::layout::Flow::Vertical))
-            || n.kind == "frame" && (n.smoothing > 0. || n.radii.iter().any(|v| *v > 0.))
-            || sketch_binding(doc, n, "sketchModernLayout").is_some()
-            || sketch_binding(doc, n, "sketchOverlay").is_some()
-            || sketch_binding(doc, n, SKETCH_FADE).is_some()
-            || sketch_binding(doc, n, crate::sketch_round::RECEIPT) == Some("true")
-            || sketch_binding(doc, n, SKETCH_FIXED_UNPINNED_AXES).is_some());
-    let has_glass = doc.nodes.values().any(|n| n.effects.iter().any(|e|e.glass.is_some())) ||
-        doc.design_system.as_ref().is_some_and(|s|s.styles.values().any(|style|style.effects.iter().any(|e|e.glass.is_some())));
-    let archive_version = if ghent { 197 } else if has_glass { 196 } else { 160 };
+    let ghent = doc.requires_schema38()
+        || doc.nodes.values().any(|n| {
+            n.kind == "section"
+                || n.component_set
+                || n.graphic
+                || n.layout.as_ref().is_some_and(|l| {
+                    matches!(
+                        l.mode,
+                        crate::layout::Flow::Horizontal | crate::layout::Flow::Vertical
+                    )
+                })
+                || n.kind == "frame" && (n.smoothing > 0. || n.radii.iter().any(|v| *v > 0.))
+                || sketch_binding(doc, n, "sketchModernLayout").is_some()
+                || sketch_binding(doc, n, "sketchOverlay").is_some()
+                || sketch_binding(doc, n, SKETCH_FADE).is_some()
+                || sketch_binding(doc, n, crate::sketch_round::RECEIPT) == Some("true")
+                || sketch_binding(doc, n, SKETCH_FIXED_UNPINNED_AXES).is_some()
+        });
+    let has_glass = doc
+        .nodes
+        .values()
+        .any(|n| n.effects.iter().any(|e| e.glass.is_some()))
+        || doc.design_system.as_ref().is_some_and(|s| {
+            s.styles
+                .values()
+                .any(|style| style.effects.iter().any(|e| e.glass.is_some()))
+        });
+    let archive_version = if ghent {
+        197
+    } else if has_glass {
+        196
+    } else {
+        160
+    };
     let mut images = ExportedImages {
         flow_homes: start_points::ids(doc),
         archive_version,
@@ -10940,7 +13272,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
     let mut pages_and_artboards = Map::new();
     let mut page_entries: Vec<(String, Vec<u8>)> = Vec::new();
 
-    let (native_pages,current_index)=foreign_sets::export_pages(doc);
+    let (native_pages, current_index) = foreign_sets::export_pages(doc);
     for page in native_pages {
         let page_json = {
             let mut page_layer = export_layer(doc, &page.id, &mut images)?;
@@ -10952,7 +13284,11 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                     Value::Array(
                         page.children
                             .iter()
-                            .filter(|id|doc.nodes.get(*id).is_none_or(|n|sketch_binding(doc,n,"sketchForeignLibraryID").is_none()))
+                            .filter(|id| {
+                                doc.nodes.get(*id).is_none_or(|n| {
+                                    sketch_binding(doc, n, "sketchForeignLibraryID").is_none()
+                                })
+                            })
                             .map(|id| export_layer(doc, id, &mut images))
                             .collect::<Result<Vec<_>>>()?,
                     ),
@@ -11033,15 +13369,21 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                     // their fills; the shared helper writes the same parts a
                     // layer with these strokes/effects would.
                     let mut style_lossy = Vec::new();
-                    let SketchStyleParts { borders, shadows, inner_shadows, blur, additional_blurs, border_options } =
-                        export_style_parts(
-                            &shared.strokes,
-                            &shared.effects,
-                            &mut style_lossy,
-                            &mut images,
-                            [1., 1.],
-                            true,
-                        )?;
+                    let SketchStyleParts {
+                        borders,
+                        shadows,
+                        inner_shadows,
+                        blur,
+                        additional_blurs,
+                        border_options,
+                    } = export_style_parts(
+                        &shared.strokes,
+                        &shared.effects,
+                        &mut style_lossy,
+                        &mut images,
+                        [1., 1.],
+                        true,
+                    )?;
                     let controls = shared.effects.iter().find(|e|e.kind=="color-controls").and_then(|e|e.color_controls.map(|c|
                         json!({"_class":"colorControls","isEnabled":e.visible,"brightness":c.brightness,
                             "contrast":c.contrast,"saturation":c.saturation,"hue":c.hue})));
@@ -11055,12 +13397,24 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                 "text" => {
                     let style: Option<crate::font::TextStyle> =
                         serde_json::from_value(shared.value.clone()).ok();
-                    let font_size = shared.value.get("fontSize").and_then(Value::as_f64)
-                        .filter(|size| (1. ..=4096.).contains(size)).unwrap_or(16.);
-                    let original_face = system.sketch_containers.get("sharedStyleFidelity")
+                    let font_size = shared
+                        .value
+                        .get("fontSize")
+                        .and_then(Value::as_f64)
+                        .filter(|size| (1. ..=4096.).contains(size))
+                        .unwrap_or(16.);
+                    let original_face = system
+                        .sketch_containers
+                        .get("sharedStyleFidelity")
                         .and_then(|styles| styles.get(style_id))
-                        .and_then(|f| f.pointer("/model/value/fontId")).and_then(Value::as_str)
-                        .filter(|name| *name != "default" && !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control));
+                        .and_then(|f| f.pointer("/model/value/fontId"))
+                        .and_then(Value::as_str)
+                        .filter(|name| {
+                            *name != "default"
+                                && !name.is_empty()
+                                && name.len() <= 128
+                                && !name.chars().any(char::is_control)
+                        });
                     let mut encoded = style.as_ref().map(|s| {
                         let mut descriptor = sketch_font_descriptor(doc, &mut images.font_weight_axes,
                             &s.font_id, font_size, s.weight, original_face);
@@ -11091,7 +13445,10 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                             }
                         })
                     });
-                    if let (Some(text), Some(color)) = (encoded.as_mut(), shared.value.get("color").and_then(Value::as_str)) {
+                    if let (Some(text), Some(color)) = (
+                        encoded.as_mut(),
+                        shared.value.get("color").and_then(Value::as_str),
+                    ) {
                         text["encodedAttributes"]["MSAttributedStringColorAttribute"] =
                             hex_to_rgba(color, 1., images.color_settings.unwrap_or_default())?;
                     }
@@ -11175,19 +13532,37 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                 if let Some(fade) = fidelity.get(SKETCH_FADE) {
                     let context = &mut object["value"]["contextSettings"];
                     if !context.is_object() {
-                        *context = json!({"_class":"graphicsContextSettings","blendMode":0,"opacity":1.});
+                        *context =
+                            json!({"_class":"graphicsContextSettings","blendMode":0,"opacity":1.});
                     }
                     restore_fade(context, fade);
                 }
-                if fidelity.get("model") == Some(&json!({"value":shared.value,"strokes":shared.strokes,"effects":shared.effects})) {
+                if fidelity.get("model")
+                    == Some(
+                        &json!({"value":shared.value,"strokes":shared.strokes,"effects":shared.effects}),
+                    )
+                {
                     adaptable_apply_shared_style(&mut object, fidelity);
                 }
             }
             if shared.kind == "paint" {
-                let fidelity = system.sketch_containers.get("sharedStyleFidelity").and_then(|styles| styles.get(style_id));
-                shared_corners::write(&mut object["value"], shared.sketch_corners.as_ref(), fidelity);
+                let fidelity = system
+                    .sketch_containers
+                    .get("sharedStyleFidelity")
+                    .and_then(|styles| styles.get(style_id));
+                shared_corners::write(
+                    &mut object["value"],
+                    shared.sketch_corners.as_ref(),
+                    fidelity,
+                );
             }
-            if shared.kind == "paint" && shared.effects.iter().any(|e| e.kind == "blur" || e.glass.is_some() || (e.kind=="background-blur" && e.gradient_blur.is_some())) {
+            if shared.kind == "paint"
+                && shared.effects.iter().any(|e| {
+                    e.kind == "blur"
+                        || e.glass.is_some()
+                        || (e.kind == "background-blur" && e.gradient_blur.is_some())
+                })
+            {
                 object["userInfo"] = json!({"com.futureox.design-kernel": {"legacyEffectModel": {
                     "native": native_effect_projection(&object["value"]), "effects": shared.effects
                 }}});
@@ -11219,13 +13594,15 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
         document["userInfo"] = json!({"com.futureox.design-kernel":{"sharedStyleIds":ids}});
     }
     start_points::write_names(doc, &mut document);
-    let linear_composite_marker = doc.color_management.and_then(|settings| {
-        match settings.document_space {
-            crate::color::ColorSpace::Srgb => Some("linearSrgbComposite"),
-            crate::color::ColorSpace::DisplayP3 if !settings.uses_encoded_p3() => Some("linearDisplayP3Composite"),
-            _ => None,
-        }
-    });
+    let linear_composite_marker =
+        doc.color_management
+            .and_then(|settings| match settings.document_space {
+                crate::color::ColorSpace::Srgb => Some("linearSrgbComposite"),
+                crate::color::ColorSpace::DisplayP3 if !settings.uses_encoded_p3() => {
+                    Some("linearDisplayP3Composite")
+                }
+                _ => None,
+            });
     if let Some(marker) = linear_composite_marker {
         let user = document
             .as_object_mut()
@@ -11286,9 +13663,11 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
     swatches::export_installed_styles(&mut document, doc)?;
     sync_foreign_paint_styles(&mut document, doc, &mut images)?;
     crate::interop_resources::export_fonts(doc, &mut document)?;
-    let (foreign_variants,covered)=foreign_sets::export(doc,&mut images)?;
-    if !foreign_variants.is_empty(){document["foreignVariantSets"]=Value::Array(foreign_variants);}
-    let mut foreign_symbols = foreign_symbol_export(doc, &mut images,&covered)?;
+    let (foreign_variants, covered) = foreign_sets::export(doc, &mut images)?;
+    if !foreign_variants.is_empty() {
+        document["foreignVariantSets"] = Value::Array(foreign_variants);
+    }
+    let mut foreign_symbols = foreign_symbol_export(doc, &mut images, &covered)?;
     if let Some(system) = &doc.design_system
         && let Some(unresolved) = system
             .sketch_containers
@@ -11312,10 +13691,10 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
         "coeditCompatibilityVersion": archive_version,
         "variant": "NONAPPSTORE",
     });
-    let mut meta=producer.clone();
-    meta["created"]=producer;
-    meta["pagesAndArtboards"]=json!(pages_and_artboards);
-    meta["saveHistory"]=json!(["interop"]);
+    let mut meta = producer.clone();
+    meta["created"] = producer;
+    meta["pagesAndArtboards"] = json!(pages_and_artboards);
+    meta["saveHistory"] = json!(["interop"]);
 
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
     // Compact JSON halves the archive weight versus pretty printing (native
@@ -11370,7 +13749,10 @@ pub fn import_fig(bytes: &[u8]) -> Result<Document> {
 
 pub fn import_fig_report(bytes: &[u8]) -> Result<FigImportReport> {
     #[cfg(target_arch = "wasm32")]
-    { let _=bytes; Err(Error::UnsupportedFigPlatform) }
+    {
+        let _ = bytes;
+        Err(Error::UnsupportedFigPlatform)
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         if !is_fig_file(bytes) && !bytes.starts_with(b"fig-kiwi") {
@@ -11378,10 +13760,18 @@ pub fn import_fig_report(bytes: &[u8]) -> Result<FigImportReport> {
         }
         match crate::fig::import_fig_native(bytes) {
             Ok(document) => {
-                let mut warnings=Vec::new();
-                if let Some(metadata)=document.design_system.as_ref().and_then(|s|s.sketch_containers.get("nodeMetadata")).and_then(Value::as_object) {
-                    for (id,source) in metadata {
-                        if let Some(notes)=source.pointer("/bindings/figUntranslated").and_then(Value::as_str) {
+                let mut warnings = Vec::new();
+                if let Some(metadata) = document
+                    .design_system
+                    .as_ref()
+                    .and_then(|s| s.sketch_containers.get("nodeMetadata"))
+                    .and_then(Value::as_object)
+                {
+                    for (id, source) in metadata {
+                        if let Some(notes) = source
+                            .pointer("/bindings/figUntranslated")
+                            .and_then(Value::as_str)
+                        {
                             warnings.push(format!("FIG {id}: {notes}"));
                         }
                         if source.pointer("/bindings/prototypeFlow").is_some() {
@@ -11389,18 +13779,34 @@ pub fn import_fig_report(bytes: &[u8]) -> Result<FigImportReport> {
                         }
                     }
                 }
-                if let Some(notes)=document.design_system.as_ref().and_then(|s|s.sketch_containers.get("figDocument")).and_then(|v|v.get("notes")).and_then(Value::as_array) {
+                if let Some(notes) = document
+                    .design_system
+                    .as_ref()
+                    .and_then(|s| s.sketch_containers.get("figDocument"))
+                    .and_then(|v| v.get("notes"))
+                    .and_then(Value::as_array)
+                {
                     for note in notes.iter().filter_map(Value::as_str) {
                         warnings.push(format!("FIG document: {note}"));
                     }
                 }
-                Ok(FigImportReport {document, backend:"rust-native-fig", warnings, native_error:None})
-            },
+                Ok(FigImportReport {
+                    document,
+                    backend: "rust-native-fig",
+                    warnings,
+                    native_error: None,
+                })
+            }
             Err(native) => {
                 let converted=import_fig_via_converter(bytes).map_err(|converter|Error::Unsupported(format!("FIG native import failed: {native}; fig2sketch fallback failed: {converter}")))?;
-                let mut warnings=converted.warnings;
+                let mut warnings = converted.warnings;
                 warnings.insert(0,format!("FIG used fig2sketch compatibility conversion; native import failed: {native}"));
-                Ok(FigImportReport {document:converted.document, backend:"fig2sketch", warnings, native_error:Some(native.to_string())})
+                Ok(FigImportReport {
+                    document: converted.document,
+                    backend: "fig2sketch",
+                    warnings,
+                    native_error: Some(native.to_string()),
+                })
             }
         }
     }
@@ -11503,31 +13909,54 @@ fn run_fig2sketch(
         return Err(Error::Fig2Sketch(format!(
             "exit {:?}: {}",
             status.code(),
-            String::from_utf8_lossy(&stderr).chars().take(400).collect::<String>()
+            String::from_utf8_lossy(&stderr)
+                .chars()
+                .take(400)
+                .collect::<String>()
         )));
     }
     Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn import_fig_via_converter_at(bytes: &[u8], helper: &std::path::Path) -> Result<SketchImportReport> {
+fn import_fig_via_converter_at(
+    bytes: &[u8],
+    helper: &std::path::Path,
+) -> Result<SketchImportReport> {
     if !helper.exists() {
-        return Err(Error::Fig2Sketch(format!("converter not found at {} (set FIG2SKETCH_BIN)",helper.display())));
+        return Err(Error::Fig2Sketch(format!(
+            "converter not found at {} (set FIG2SKETCH_BIN)",
+            helper.display()
+        )));
     }
-    static SEQUENCE: std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
-    let sequence=SEQUENCE.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
-    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|Error::Io(e.to_string()))?.as_nanos();
-    let dir=std::env::temp_dir().join(format!("fxdk-fig-{}-{now}-{sequence}",std::process::id()));
-    std::fs::create_dir(&dir).map_err(|e|Error::Io(e.to_string()))?;
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| Error::Io(e.to_string()))?
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("fxdk-fig-{}-{now}-{sequence}", std::process::id()));
+    std::fs::create_dir(&dir).map_err(|e| Error::Io(e.to_string()))?;
     struct OwnedDirectory(std::path::PathBuf);
-    impl Drop for OwnedDirectory {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
-    let _cleanup=OwnedDirectory(dir.clone());
-    let input=dir.join("input.fig");let output=dir.join("output.sketch");
-    std::fs::write(&input,bytes).map_err(|e|Error::Io(e.to_string()))?;
-    run_fig2sketch(helper,&input,&output)?;
-    let size=std::fs::metadata(&output).map_err(|e|Error::Fig2Sketch(format!("no output file: {e}")))?.len();
-    if size>archive_limits().input as u64 {return Err(archive_limit("converted FIG input bytes"));}
-    let sketch_bytes=std::fs::read(&output).map_err(|e|Error::Fig2Sketch(format!("cannot read converter output: {e}")))?;
+    impl Drop for OwnedDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = OwnedDirectory(dir.clone());
+    let input = dir.join("input.fig");
+    let output = dir.join("output.sketch");
+    std::fs::write(&input, bytes).map_err(|e| Error::Io(e.to_string()))?;
+    run_fig2sketch(helper, &input, &output)?;
+    let size = std::fs::metadata(&output)
+        .map_err(|e| Error::Fig2Sketch(format!("no output file: {e}")))?
+        .len();
+    if size > archive_limits().input as u64 {
+        return Err(archive_limit("converted FIG input bytes"));
+    }
+    let sketch_bytes = std::fs::read(&output)
+        .map_err(|e| Error::Fig2Sketch(format!("cannot read converter output: {e}")))?;
     import_sketch_report(&sketch_bytes)
 }
 
@@ -11543,23 +13972,39 @@ mod source_edit_tests;
 #[path = "rectangle_closed_tests.rs"]
 mod rectangle_closed_tests;
 
-#[cfg(all(test,unix))]
+#[cfg(all(test, unix))]
 mod converter_isolation_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     struct Directory(std::path::PathBuf);
-    impl Drop for Directory {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
-    fn directory()->Directory {
-        let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let p=std::env::temp_dir().join(format!("fxdk-converter-test-{}-{nonce}",std::process::id()));std::fs::create_dir(&p).unwrap();Directory(p)
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
-    fn script(dir:&Directory,name:&str,source:&str)->std::path::PathBuf {
-        let p=dir.0.join(name);std::fs::write(&p,source).unwrap();std::fs::set_permissions(&p,std::fs::Permissions::from_mode(0o700)).unwrap();p
+    fn directory() -> Directory {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let p = std::env::temp_dir().join(format!(
+            "fxdk-converter-test-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&p).unwrap();
+        Directory(p)
+    }
+    fn script(dir: &Directory, name: &str, source: &str) -> std::path::PathBuf {
+        let p = dir.0.join(name);
+        std::fs::write(&p, source).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
+        p
     }
     #[test]
-    fn concurrent_conversions_have_private_files_and_publish_admitted_documents(){
-        let dir=directory();let helper=script(&dir,"copy-converter","#!/bin/sh\ncp \"$1\" \"$2\"\n");
-        std::thread::scope(|scope|{
+    fn concurrent_conversions_have_private_files_and_publish_admitted_documents() {
+        let dir = directory();
+        let helper = script(&dir, "copy-converter", "#!/bin/sh\ncp \"$1\" \"$2\"\n");
+        std::thread::scope(|scope| {
             let jobs=(0..8).map(|i|{
                 let helper=&helper;
                 scope.spawn(move||{
@@ -11569,13 +14014,26 @@ mod converter_isolation_tests {
                     report.document.validate().unwrap();assert_eq!(report.document.pages[0].name,name);assert_eq!(report.document.nodes["n"].name,name);
                 })
             }).collect::<Vec<_>>();
-            for job in jobs {job.join().unwrap();}
+            for job in jobs {
+                job.join().unwrap();
+            }
         });
     }
     #[test]
-    fn failed_converter_retains_exit_and_stderr_without_requiring_an_output_file(){
-        let dir=directory();let helper=script(&dir,"failed-converter","#!/bin/sh\nprintf 'intentional converter failure' >&2\nexit 7\n");
-        let error=import_fig_via_converter_at(b"fig-kiwi",&helper).err().unwrap().to_string();
-        assert!(error.contains("7")&&error.contains("intentional converter failure"),"{error}");
+    fn failed_converter_retains_exit_and_stderr_without_requiring_an_output_file() {
+        let dir = directory();
+        let helper = script(
+            &dir,
+            "failed-converter",
+            "#!/bin/sh\nprintf 'intentional converter failure' >&2\nexit 7\n",
+        );
+        let error = import_fig_via_converter_at(b"fig-kiwi", &helper)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("7") && error.contains("intentional converter failure"),
+            "{error}"
+        );
     }
 }

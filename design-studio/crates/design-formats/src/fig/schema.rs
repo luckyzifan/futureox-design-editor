@@ -8,29 +8,26 @@ const FIG_KIWI_VERSION: u32 = 106;
 // In Kiwi these are numeric enum values, not strings or OpenType tag bytes.
 // Array positions are the ordinals in figma-materials-native-2026-10-08.fig.
 pub const OPEN_TYPE_FEATURES: [&str; 229] = [
-    "PCAP", "C2PC", "CASE", "CPSP", "TITL", "UNIC", "ZERO", "SINF", "ORDN", "AFRC",
-    "DNOM", "NUMR", "LIGA", "CLIG", "DLIG", "HLIG", "RLIG", "AALT", "CALT", "RCLT",
-    "SALT", "RVRN", "VERT", "SWSH", "CSWH", "NALT", "CCMP", "STCH", "HIST", "SIZE",
-    "ORNM", "ITAL", "RAND", "DTLS", "FLAC", "MGRK", "SSTY", "KERN", "FWID", "HWID",
-    "HALT", "TWID", "QWID", "PWID", "JUST", "LFBD", "OPBD", "RTBD", "PALT", "PKNA",
-    "LTRA", "LTRM", "RTLA", "RTLM", "ABRV", "ABVM", "ABVS", "VALT", "VHAL", "BLWF",
-    "BLWM", "BLWS", "AKHN", "CJCT", "CFAR", "CPCT", "CURS", "DIST", "EXPT", "FALT",
-    "FINA", "FIN2", "FIN3", "HALF", "HALN", "HKNA", "HNGL", "HOJO", "INIT", "ISOL",
-    "JP78", "JP83", "JP90", "JP04", "LJMO", "LOCL", "MARK", "MEDI", "MED2", "MKMK",
-    "NLCK", "NUKT", "PREF", "PRES", "VPAL", "PSTF", "PSTS", "RKRF", "RPHF", "RUBY",
-    "SMPL", "TJMO", "TNAM", "TRAD", "VATU", "VJMO", "VKNA", "VKRN", "VRTR", "VRT2",
-    "SS01", "SS02", "SS03", "SS04", "SS05", "SS06", "SS07", "SS08", "SS09", "SS10",
-    "SS11", "SS12", "SS13", "SS14", "SS15", "SS16", "SS17", "SS18", "SS19", "SS20",
-    "CV01", "CV02", "CV03", "CV04", "CV05", "CV06", "CV07", "CV08", "CV09", "CV10",
-    "CV11", "CV12", "CV13", "CV14", "CV15", "CV16", "CV17", "CV18", "CV19", "CV20",
-    "CV21", "CV22", "CV23", "CV24", "CV25", "CV26", "CV27", "CV28", "CV29", "CV30",
-    "CV31", "CV32", "CV33", "CV34", "CV35", "CV36", "CV37", "CV38", "CV39", "CV40",
-    "CV41", "CV42", "CV43", "CV44", "CV45", "CV46", "CV47", "CV48", "CV49", "CV50",
-    "CV51", "CV52", "CV53", "CV54", "CV55", "CV56", "CV57", "CV58", "CV59", "CV60",
-    "CV61", "CV62", "CV63", "CV64", "CV65", "CV66", "CV67", "CV68", "CV69", "CV70",
-    "CV71", "CV72", "CV73", "CV74", "CV75", "CV76", "CV77", "CV78", "CV79", "CV80",
-    "CV81", "CV82", "CV83", "CV84", "CV85", "CV86", "CV87", "CV88", "CV89", "CV90",
-    "CV91", "CV92", "CV93", "CV94", "CV95", "CV96", "CV97", "CV98", "CV99",
+    "PCAP", "C2PC", "CASE", "CPSP", "TITL", "UNIC", "ZERO", "SINF", "ORDN", "AFRC", "DNOM", "NUMR",
+    "LIGA", "CLIG", "DLIG", "HLIG", "RLIG", "AALT", "CALT", "RCLT", "SALT", "RVRN", "VERT", "SWSH",
+    "CSWH", "NALT", "CCMP", "STCH", "HIST", "SIZE", "ORNM", "ITAL", "RAND", "DTLS", "FLAC", "MGRK",
+    "SSTY", "KERN", "FWID", "HWID", "HALT", "TWID", "QWID", "PWID", "JUST", "LFBD", "OPBD", "RTBD",
+    "PALT", "PKNA", "LTRA", "LTRM", "RTLA", "RTLM", "ABRV", "ABVM", "ABVS", "VALT", "VHAL", "BLWF",
+    "BLWM", "BLWS", "AKHN", "CJCT", "CFAR", "CPCT", "CURS", "DIST", "EXPT", "FALT", "FINA", "FIN2",
+    "FIN3", "HALF", "HALN", "HKNA", "HNGL", "HOJO", "INIT", "ISOL", "JP78", "JP83", "JP90", "JP04",
+    "LJMO", "LOCL", "MARK", "MEDI", "MED2", "MKMK", "NLCK", "NUKT", "PREF", "PRES", "VPAL", "PSTF",
+    "PSTS", "RKRF", "RPHF", "RUBY", "SMPL", "TJMO", "TNAM", "TRAD", "VATU", "VJMO", "VKNA", "VKRN",
+    "VRTR", "VRT2", "SS01", "SS02", "SS03", "SS04", "SS05", "SS06", "SS07", "SS08", "SS09", "SS10",
+    "SS11", "SS12", "SS13", "SS14", "SS15", "SS16", "SS17", "SS18", "SS19", "SS20", "CV01", "CV02",
+    "CV03", "CV04", "CV05", "CV06", "CV07", "CV08", "CV09", "CV10", "CV11", "CV12", "CV13", "CV14",
+    "CV15", "CV16", "CV17", "CV18", "CV19", "CV20", "CV21", "CV22", "CV23", "CV24", "CV25", "CV26",
+    "CV27", "CV28", "CV29", "CV30", "CV31", "CV32", "CV33", "CV34", "CV35", "CV36", "CV37", "CV38",
+    "CV39", "CV40", "CV41", "CV42", "CV43", "CV44", "CV45", "CV46", "CV47", "CV48", "CV49", "CV50",
+    "CV51", "CV52", "CV53", "CV54", "CV55", "CV56", "CV57", "CV58", "CV59", "CV60", "CV61", "CV62",
+    "CV63", "CV64", "CV65", "CV66", "CV67", "CV68", "CV69", "CV70", "CV71", "CV72", "CV73", "CV74",
+    "CV75", "CV76", "CV77", "CV78", "CV79", "CV80", "CV81", "CV82", "CV83", "CV84", "CV85", "CV86",
+    "CV87", "CV88", "CV89", "CV90", "CV91", "CV92", "CV93", "CV94", "CV95", "CV96", "CV97", "CV98",
+    "CV99",
 ];
 
 #[derive(Clone, Copy, Default)]
@@ -57,8 +54,16 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         slots,
     } = features;
     let mut raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
-        ("MessageType", 0, vec![("JOIN_START", "", false), ("NODE_CHANGES", "", false)]),
-        ("NodePhase", 0, vec![("CREATED", "", false), ("REMOVED", "", false)]),
+        (
+            "MessageType",
+            0,
+            vec![("JOIN_START", "", false), ("NODE_CHANGES", "", false)],
+        ),
+        (
+            "NodePhase",
+            0,
+            vec![("CREATED", "", false), ("REMOVED", "", false)],
+        ),
         (
             "NodeType",
             0,
@@ -138,10 +143,31 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         (
             "ImageScaleMode",
             0,
-            vec![("STRETCH", "", false), ("FIT", "", false), ("FILL", "", false), ("TILE", "", false)],
+            vec![
+                ("STRETCH", "", false),
+                ("FIT", "", false),
+                ("FILL", "", false),
+                ("TILE", "", false),
+            ],
         ),
-        ("PatternTileType", 0, vec![("RECTANGULAR", "", false), ("HORIZONTAL_HEXAGONAL", "", false), ("VERTICAL_HEXAGONAL", "", false)]),
-        ("PatternAlignment", 0, vec![("START", "", false), ("CENTER", "", false), ("END", "", false)]),
+        (
+            "PatternTileType",
+            0,
+            vec![
+                ("RECTANGULAR", "", false),
+                ("HORIZONTAL_HEXAGONAL", "", false),
+                ("VERTICAL_HEXAGONAL", "", false),
+            ],
+        ),
+        (
+            "PatternAlignment",
+            0,
+            vec![
+                ("START", "", false),
+                ("CENTER", "", false),
+                ("END", "", false),
+            ],
+        ),
         (
             "EffectType",
             0,
@@ -158,11 +184,35 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         (
             "NoiseType",
             0,
-            vec![("MULTITONE", "", false), ("MONOTONE", "", false), ("DUOTONE", "", false)],
+            vec![
+                ("MULTITONE", "", false),
+                ("MONOTONE", "", false),
+                ("DUOTONE", "", false),
+            ],
         ),
-        ("WindingRule", 0, vec![("NONZERO", "", false), ("ODD", "", false)]),
-        ("MaskType", 0, vec![("ALPHA", "", false), ("OUTLINE", "", false), ("LUMINANCE", "", false)]),
-        ("StrokeAlign", 0, vec![("CENTER", "", false), ("INSIDE", "", false), ("OUTSIDE", "", false)]),
+        (
+            "WindingRule",
+            0,
+            vec![("NONZERO", "", false), ("ODD", "", false)],
+        ),
+        (
+            "MaskType",
+            0,
+            vec![
+                ("ALPHA", "", false),
+                ("OUTLINE", "", false),
+                ("LUMINANCE", "", false),
+            ],
+        ),
+        (
+            "StrokeAlign",
+            0,
+            vec![
+                ("CENTER", "", false),
+                ("INSIDE", "", false),
+                ("OUTSIDE", "", false),
+            ],
+        ),
         (
             "StrokeCap",
             0,
@@ -177,19 +227,55 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("CIRCLE_FILLED", "", false),
             ],
         ),
-        ("StrokeJoin", 0, vec![("MITER", "", false), ("BEVEL", "", false), ("ROUND", "", false)]),
+        (
+            "StrokeJoin",
+            0,
+            vec![
+                ("MITER", "", false),
+                ("BEVEL", "", false),
+                ("ROUND", "", false),
+            ],
+        ),
         (
             "BooleanOperation",
             0,
-            vec![("UNION", "", false), ("INTERSECT", "", false), ("SUBTRACT", "", false), ("XOR", "", false)],
+            vec![
+                ("UNION", "", false),
+                ("INTERSECT", "", false),
+                ("SUBTRACT", "", false),
+                ("XOR", "", false),
+            ],
         ),
         (
             "ConstraintType",
             0,
-            vec![("MIN", "", false), ("CENTER", "", false), ("MAX", "", false), ("STRETCH", "", false), ("SCALE", "", false)],
+            vec![
+                ("MIN", "", false),
+                ("CENTER", "", false),
+                ("MAX", "", false),
+                ("STRETCH", "", false),
+                ("SCALE", "", false),
+            ],
         ),
-        ("StackMode", 0, vec![("NONE", "", false), ("HORIZONTAL", "", false), ("VERTICAL", "", false), ("GRID", "", false)]),
-        ("StackSize", 0, vec![("FIXED", "", false), ("RESIZE_TO_FIT", "", false), ("RESIZE_TO_FIT_WITH_IMPLICIT_SIZE", "", false)]),
+        (
+            "StackMode",
+            0,
+            vec![
+                ("NONE", "", false),
+                ("HORIZONTAL", "", false),
+                ("VERTICAL", "", false),
+                ("GRID", "", false),
+            ],
+        ),
+        (
+            "StackSize",
+            0,
+            vec![
+                ("FIXED", "", false),
+                ("RESIZE_TO_FIT", "", false),
+                ("RESIZE_TO_FIT_WITH_IMPLICIT_SIZE", "", false),
+            ],
+        ),
         (
             "StackJustify",
             0,
@@ -202,16 +288,90 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("SPACE_AROUND", "", false),
             ],
         ),
-        ("StackAlign", 0, vec![("MIN", "", false), ("CENTER", "", false), ("MAX", "", false), ("BASELINE", "", false)]),
-        ("StackCounterAlign", 0, vec![("MIN", "", false), ("CENTER", "", false), ("MAX", "", false), ("STRETCH", "", false), ("AUTO", "", false)]),
-        ("StackCounterAlignContent", 0, vec![("AUTO", "", false), ("SPACE_BETWEEN", "", false)]),
-        ("StackWrap", 0, vec![("NO_WRAP", "", false), ("WRAP", "", false)]),
-        ("StackPositioning", 0, vec![("AUTO", "", false), ("ABSOLUTE", "", false)]),
-        ("GridTrackSizingType", 0, vec![("FLEX", "", false), ("FIXED", "", false), ("HUG", "", false)]),
-        ("GridChildAlign", 0, vec![("AUTO", "", false), ("MIN", "", false), ("CENTER", "", false), ("MAX", "", false), ("STRETCH", "", false)]),
-        ("TextAlignHorizontal", 0, vec![("LEFT", "", false), ("CENTER", "", false), ("RIGHT", "", false), ("JUSTIFIED", "", false)]),
-        ("TextAlignVertical", 0, vec![("TOP", "", false), ("CENTER", "", false), ("BOTTOM", "", false)]),
-        ("TextAutoResize", 0, vec![("NONE", "", false), ("WIDTH_AND_HEIGHT", "", false), ("HEIGHT", "", false)]),
+        (
+            "StackAlign",
+            0,
+            vec![
+                ("MIN", "", false),
+                ("CENTER", "", false),
+                ("MAX", "", false),
+                ("BASELINE", "", false),
+            ],
+        ),
+        (
+            "StackCounterAlign",
+            0,
+            vec![
+                ("MIN", "", false),
+                ("CENTER", "", false),
+                ("MAX", "", false),
+                ("STRETCH", "", false),
+                ("AUTO", "", false),
+            ],
+        ),
+        (
+            "StackCounterAlignContent",
+            0,
+            vec![("AUTO", "", false), ("SPACE_BETWEEN", "", false)],
+        ),
+        (
+            "StackWrap",
+            0,
+            vec![("NO_WRAP", "", false), ("WRAP", "", false)],
+        ),
+        (
+            "StackPositioning",
+            0,
+            vec![("AUTO", "", false), ("ABSOLUTE", "", false)],
+        ),
+        (
+            "GridTrackSizingType",
+            0,
+            vec![
+                ("FLEX", "", false),
+                ("FIXED", "", false),
+                ("HUG", "", false),
+            ],
+        ),
+        (
+            "GridChildAlign",
+            0,
+            vec![
+                ("AUTO", "", false),
+                ("MIN", "", false),
+                ("CENTER", "", false),
+                ("MAX", "", false),
+                ("STRETCH", "", false),
+            ],
+        ),
+        (
+            "TextAlignHorizontal",
+            0,
+            vec![
+                ("LEFT", "", false),
+                ("CENTER", "", false),
+                ("RIGHT", "", false),
+                ("JUSTIFIED", "", false),
+            ],
+        ),
+        (
+            "TextAlignVertical",
+            0,
+            vec![
+                ("TOP", "", false),
+                ("CENTER", "", false),
+                ("BOTTOM", "", false),
+            ],
+        ),
+        (
+            "TextAutoResize",
+            0,
+            vec![
+                ("NONE", "", false),
+                ("WIDTH_AND_HEIGHT", "", false),
+                ("HEIGHT", "", false),
+            ],
+        ),
         (
             "TextCase",
             0,
@@ -224,21 +384,133 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("SMALL_CAPS_FORCED", "", false),
             ],
         ),
-        ("TextDecoration", 0, vec![("NONE", "", false), ("UNDERLINE", "", false), ("STRIKETHROUGH", "", false)]),
-        ("TextTruncation", 0, vec![("DISABLED", "", false), ("ENDING", "", false)]),
-        ("NumberUnits", 0, vec![("RAW", "", false), ("PIXELS", "", false), ("PERCENT", "", false)]),
-        ("LineType", 0, vec![("PLAIN", "", false), ("ORDERED_LIST", "", false), ("UNORDERED_LIST", "", false)]),
+        (
+            "TextDecoration",
+            0,
+            vec![
+                ("NONE", "", false),
+                ("UNDERLINE", "", false),
+                ("STRIKETHROUGH", "", false),
+            ],
+        ),
+        (
+            "TextTruncation",
+            0,
+            vec![("DISABLED", "", false), ("ENDING", "", false)],
+        ),
+        (
+            "NumberUnits",
+            0,
+            vec![
+                ("RAW", "", false),
+                ("PIXELS", "", false),
+                ("PERCENT", "", false),
+            ],
+        ),
+        (
+            "LineType",
+            0,
+            vec![
+                ("PLAIN", "", false),
+                ("ORDERED_LIST", "", false),
+                ("UNORDERED_LIST", "", false),
+            ],
+        ),
         ("Axis", 0, vec![("X", "", false), ("Y", "", false)]),
-        ("LayoutGridType", 0, vec![("MIN", "", false), ("CENTER", "", false), ("STRETCH", "", false), ("MAX", "", false)]),
-        ("LayoutGridPattern", 0, vec![("STRIPES", "", false), ("GRID", "", false)]),
-        ("ImageType", 0, vec![("PNG", "", false), ("JPG", "", false), ("SVG", "", false), ("PDF", "", false)]),
-        ("ExportConstraintType", 0, vec![("CONTENT_SCALE", "", false), ("CONTENT_WIDTH", "", false), ("CONTENT_HEIGHT", "", false)]),
-        ("ScrollDirection", 0, vec![("NONE", "", false), ("HORIZONTAL", "", false), ("VERTICAL", "", false), ("BOTH", "", false)]),
-        ("ScrollBehavior", 0, vec![("SCROLLS", "", false), ("FIXED_WHEN_CHILD_OF_SCROLLING_FRAME", "", false), ("STICKY_SCROLLS", "", false)]),
-        ("ComponentPropType", 0, vec![("BOOL", "", false), ("TEXT", "", false), ("INSTANCE_SWAP", "", false), ("VARIANT", "", false)]),
-        ("ComponentPropNodeField", 0, vec![("VISIBLE", "", false), ("TEXT_DATA", "", false), ("OVERRIDDEN_SYMBOL_ID", "", false)]),
-        ("VariableDataType", 0, vec![("BOOLEAN", "", false), ("FLOAT", "", false), ("STRING", "", false), ("ALIAS", "", false), ("COLOR", "", false), ("EXPRESSION", "", false)]),
-        ("VariableResolvedDataType", 0, vec![("BOOLEAN", "", false), ("FLOAT", "", false), ("STRING", "", false), ("COLOR", "", false)]),
+        (
+            "LayoutGridType",
+            0,
+            vec![
+                ("MIN", "", false),
+                ("CENTER", "", false),
+                ("STRETCH", "", false),
+                ("MAX", "", false),
+            ],
+        ),
+        (
+            "LayoutGridPattern",
+            0,
+            vec![("STRIPES", "", false), ("GRID", "", false)],
+        ),
+        (
+            "ImageType",
+            0,
+            vec![
+                ("PNG", "", false),
+                ("JPG", "", false),
+                ("SVG", "", false),
+                ("PDF", "", false),
+            ],
+        ),
+        (
+            "ExportConstraintType",
+            0,
+            vec![
+                ("CONTENT_SCALE", "", false),
+                ("CONTENT_WIDTH", "", false),
+                ("CONTENT_HEIGHT", "", false),
+            ],
+        ),
+        (
+            "ScrollDirection",
+            0,
+            vec![
+                ("NONE", "", false),
+                ("HORIZONTAL", "", false),
+                ("VERTICAL", "", false),
+                ("BOTH", "", false),
+            ],
+        ),
+        (
+            "ScrollBehavior",
+            0,
+            vec![
+                ("SCROLLS", "", false),
+                ("FIXED_WHEN_CHILD_OF_SCROLLING_FRAME", "", false),
+                ("STICKY_SCROLLS", "", false),
+            ],
+        ),
+        (
+            "ComponentPropType",
+            0,
+            vec![
+                ("BOOL", "", false),
+                ("TEXT", "", false),
+                ("INSTANCE_SWAP", "", false),
+                ("VARIANT", "", false),
+            ],
+        ),
+        (
+            "ComponentPropNodeField",
+            0,
+            vec![
+                ("VISIBLE", "", false),
+                ("TEXT_DATA", "", false),
+                ("OVERRIDDEN_SYMBOL_ID", "", false),
+            ],
+        ),
+        (
+            "VariableDataType",
+            0,
+            vec![
+                ("BOOLEAN", "", false),
+                ("FLOAT", "", false),
+                ("STRING", "", false),
+                ("ALIAS", "", false),
+                ("COLOR", "", false),
+                ("EXPRESSION", "", false),
+            ],
+        ),
+        (
+            "VariableResolvedDataType",
+            0,
+            vec![
+                ("BOOLEAN", "", false),
+                ("FLOAT", "", false),
+                ("STRING", "", false),
+                ("COLOR", "", false),
+            ],
+        ),
         (
             "VariableField",
             0,
@@ -311,7 +583,17 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("SET_VARIABLE_MODE", "", false),
             ],
         ),
-        ("NavigationType", 0, vec![("NAVIGATE", "", false), ("OVERLAY", "", false), ("SWAP", "", false), ("SWAP_STATE", "", false), ("SCROLL_TO", "", false)]),
+        (
+            "NavigationType",
+            0,
+            vec![
+                ("NAVIGATE", "", false),
+                ("OVERLAY", "", false),
+                ("SWAP", "", false),
+                ("SWAP_STATE", "", false),
+                ("SCROLL_TO", "", false),
+            ],
+        ),
         (
             "TransitionType",
             0,
@@ -325,7 +607,17 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("SMART_ANIMATE", "", false),
             ],
         ),
-        ("EasingType", 0, vec![("IN_CUBIC", "", false), ("OUT_CUBIC", "", false), ("INOUT_CUBIC", "", false), ("LINEAR", "", false), ("SPRING", "", false)]),
+        (
+            "EasingType",
+            0,
+            vec![
+                ("IN_CUBIC", "", false),
+                ("OUT_CUBIC", "", false),
+                ("INOUT_CUBIC", "", false),
+                ("LINEAR", "", false),
+                ("SPRING", "", false),
+            ],
+        ),
         (
             "MediaAction",
             0,
@@ -343,11 +635,36 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             ],
         ),
         // Structs (kind = 1)
-        ("GUID", 1, vec![("sessionID", "uint", false), ("localID", "uint", false)]),
-        ("ParentIndex", 1, vec![("guid", "GUID", false), ("position", "string", false)]),
-        ("Vector", 1, vec![("x", "float", false), ("y", "float", false)]),
-        ("Color", 1, vec![("r", "float", false), ("g", "float", false), ("b", "float", false), ("a", "float", false)]),
-        ("ColorStop", 1, vec![("color", "Color", false), ("position", "float", false)]),
+        (
+            "GUID",
+            1,
+            vec![("sessionID", "uint", false), ("localID", "uint", false)],
+        ),
+        (
+            "ParentIndex",
+            1,
+            vec![("guid", "GUID", false), ("position", "string", false)],
+        ),
+        (
+            "Vector",
+            1,
+            vec![("x", "float", false), ("y", "float", false)],
+        ),
+        (
+            "Color",
+            1,
+            vec![
+                ("r", "float", false),
+                ("g", "float", false),
+                ("b", "float", false),
+                ("a", "float", false),
+            ],
+        ),
+        (
+            "ColorStop",
+            1,
+            vec![("color", "Color", false), ("position", "float", false)],
+        ),
         (
             "Matrix",
             1,
@@ -360,13 +677,41 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("m12", "float", false),
             ],
         ),
-        ("Number", 1, vec![("value", "float", false), ("units", "NumberUnits", false)]),
-        ("FontName", 1, vec![("family", "string", false), ("style", "string", false), ("postscript", "string", false)]),
-        ("DocumentColorProfile", 0, vec![("LEGACY", "", false), ("SRGB", "", false), ("DISPLAY_P3", "", false)]),
+        (
+            "Number",
+            1,
+            vec![("value", "float", false), ("units", "NumberUnits", false)],
+        ),
+        (
+            "FontName",
+            1,
+            vec![
+                ("family", "string", false),
+                ("style", "string", false),
+                ("postscript", "string", false),
+            ],
+        ),
+        (
+            "DocumentColorProfile",
+            0,
+            vec![
+                ("LEGACY", "", false),
+                ("SRGB", "", false),
+                ("DISPLAY_P3", "", false),
+            ],
+        ),
         ("Blob", 1, vec![("bytes", "byte", true)]),
         // Messages (kind = 2)
         ("OptionalVector", 2, vec![("value", "Vector", false)]),
-        ("Image", 2, vec![("hash", "byte", true), ("name", "string", false), ("dataBlob", "uint", false)]),
+        (
+            "Image",
+            2,
+            vec![
+                ("hash", "byte", true),
+                ("name", "string", false),
+                ("dataBlob", "uint", false),
+            ],
+        ),
         (
             "PaintFilterMessage",
             2,
@@ -380,19 +725,66 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("shadows", "float", false),
             ],
         ),
-        ("AssetRef", 2, vec![("key", "string", false), ("version", "string", false)]),
-        ("StyleId", 2, vec![("guid", "GUID", false), ("assetRef", "AssetRef", false)]),
-        ("VariableID", 2, vec![("guid", "GUID", false), ("assetRef", "AssetRef", false)]),
-        ("VariableSetID", 2, vec![("guid", "GUID", false), ("assetRef", "AssetRef", false)]),
-        ("ExpressionFunction", 0, vec![
-            ("ADDITION", "", false), ("SUBTRACTION", "", false), ("RESOLVE_VARIANT", "", false),
-            ("MULTIPLY", "", false), ("DIVIDE", "", false), ("EQUALS", "", false), ("NOT_EQUAL", "", false),
-            ("LESS_THAN", "", false), ("LESS_THAN_OR_EQUAL", "", false), ("GREATER_THAN", "", false),
-            ("GREATER_THAN_OR_EQUAL", "", false), ("AND", "", false), ("OR", "", false), ("NOT", "", false),
-            ("STRINGIFY", "", false), ("TERNARY", "", false), ("VAR_MODE_LOOKUP", "", false), ("NEGATE", "", false),
-        ]),
-        ("Expression", 2, vec![("expressionFunction", "ExpressionFunction", false), ("expressionArguments", "VariableData", true)]),
-        ("ConditionalActions", 2, vec![("actions", "PrototypeAction", true), ("condition", "VariableData", false)]),
+        (
+            "AssetRef",
+            2,
+            vec![("key", "string", false), ("version", "string", false)],
+        ),
+        (
+            "StyleId",
+            2,
+            vec![("guid", "GUID", false), ("assetRef", "AssetRef", false)],
+        ),
+        (
+            "VariableID",
+            2,
+            vec![("guid", "GUID", false), ("assetRef", "AssetRef", false)],
+        ),
+        (
+            "VariableSetID",
+            2,
+            vec![("guid", "GUID", false), ("assetRef", "AssetRef", false)],
+        ),
+        (
+            "ExpressionFunction",
+            0,
+            vec![
+                ("ADDITION", "", false),
+                ("SUBTRACTION", "", false),
+                ("RESOLVE_VARIANT", "", false),
+                ("MULTIPLY", "", false),
+                ("DIVIDE", "", false),
+                ("EQUALS", "", false),
+                ("NOT_EQUAL", "", false),
+                ("LESS_THAN", "", false),
+                ("LESS_THAN_OR_EQUAL", "", false),
+                ("GREATER_THAN", "", false),
+                ("GREATER_THAN_OR_EQUAL", "", false),
+                ("AND", "", false),
+                ("OR", "", false),
+                ("NOT", "", false),
+                ("STRINGIFY", "", false),
+                ("TERNARY", "", false),
+                ("VAR_MODE_LOOKUP", "", false),
+                ("NEGATE", "", false),
+            ],
+        ),
+        (
+            "Expression",
+            2,
+            vec![
+                ("expressionFunction", "ExpressionFunction", false),
+                ("expressionArguments", "VariableData", true),
+            ],
+        ),
+        (
+            "ConditionalActions",
+            2,
+            vec![
+                ("actions", "PrototypeAction", true),
+                ("condition", "VariableData", false),
+            ],
+        ),
         (
             "VariableAnyValue",
             2,
@@ -414,13 +806,55 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("resolvedDataType", "VariableResolvedDataType", false),
             ],
         ),
-        ("VariableSetMode", 2, vec![("id", "GUID", false), ("name", "string", false), ("sortPosition", "string", false)]),
-        ("VariableDataValuesEntry", 2, vec![("modeID", "GUID", false), ("variableData", "VariableData", false)]),
-        ("VariableDataValues", 2, vec![("entries", "VariableDataValuesEntry", true)]),
-        ("VariableDataMapEntry", 2, vec![("nodeField", "uint", false), ("variableData", "VariableData", false), ("variableField", "VariableField", false)]),
-        ("VariableDataMap", 2, vec![("entries", "VariableDataMapEntry", true)]),
-        ("VariableModeBySetMapEntry", 2, vec![("variableSetID", "VariableSetID", false), ("variableModeID", "GUID", false)]),
-        ("VariableModeBySetMap", 2, vec![("entries", "VariableModeBySetMapEntry", true)]),
+        (
+            "VariableSetMode",
+            2,
+            vec![
+                ("id", "GUID", false),
+                ("name", "string", false),
+                ("sortPosition", "string", false),
+            ],
+        ),
+        (
+            "VariableDataValuesEntry",
+            2,
+            vec![
+                ("modeID", "GUID", false),
+                ("variableData", "VariableData", false),
+            ],
+        ),
+        (
+            "VariableDataValues",
+            2,
+            vec![("entries", "VariableDataValuesEntry", true)],
+        ),
+        (
+            "VariableDataMapEntry",
+            2,
+            vec![
+                ("nodeField", "uint", false),
+                ("variableData", "VariableData", false),
+                ("variableField", "VariableField", false),
+            ],
+        ),
+        (
+            "VariableDataMap",
+            2,
+            vec![("entries", "VariableDataMapEntry", true)],
+        ),
+        (
+            "VariableModeBySetMapEntry",
+            2,
+            vec![
+                ("variableSetID", "VariableSetID", false),
+                ("variableModeID", "GUID", false),
+            ],
+        ),
+        (
+            "VariableModeBySetMap",
+            2,
+            vec![("entries", "VariableModeBySetMapEntry", true)],
+        ),
         (
             "Paint",
             2,
@@ -472,10 +906,38 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("seed", "uint", false),
             ],
         ),
-        ("ArcData", 2, vec![("startingAngle", "float", false), ("endingAngle", "float", false), ("innerRadius", "float", false)]),
-        ("Path", 2, vec![("windingRule", "WindingRule", false), ("commandsBlob", "uint", false), ("styleID", "uint", false)]),
-        ("VectorData", 2, vec![("vectorNetworkBlob", "uint", false), ("normalizedSize", "Vector", false), ("styleOverrideTable", "NodeChange", true)]),
-        ("Hyperlink", 2, vec![("url", "string", false), ("openInNewTab", "bool", false)]),
+        (
+            "ArcData",
+            2,
+            vec![
+                ("startingAngle", "float", false),
+                ("endingAngle", "float", false),
+                ("innerRadius", "float", false),
+            ],
+        ),
+        (
+            "Path",
+            2,
+            vec![
+                ("windingRule", "WindingRule", false),
+                ("commandsBlob", "uint", false),
+                ("styleID", "uint", false),
+            ],
+        ),
+        (
+            "VectorData",
+            2,
+            vec![
+                ("vectorNetworkBlob", "uint", false),
+                ("normalizedSize", "Vector", false),
+                ("styleOverrideTable", "NodeChange", true),
+            ],
+        ),
+        (
+            "Hyperlink",
+            2,
+            vec![("url", "string", false), ("openInNewTab", "bool", false)],
+        ),
         (
             "TextLineData",
             2,
@@ -511,23 +973,126 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("pattern", "LayoutGridPattern", false),
             ],
         ),
-        ("ExportConstraint", 2, vec![("type", "ExportConstraintType", false), ("value", "float", false)]),
-        ("ExportSettings", 2, vec![("suffix", "string", false), ("imageType", "ImageType", false), ("constraint", "ExportConstraint", false)]),
-        ("Guide", 2, vec![("axis", "Axis", false), ("offset", "float", false), ("guid", "GUID", false)]),
-        ("GUIDPositionMapEntry", 2, vec![("id", "GUID", false), ("position", "string", false)]),
-        ("GUIDPositionMap", 2, vec![("entries", "GUIDPositionMapEntry", true)]),
-        ("GridTrackSizingFunction", 2, vec![("type", "GridTrackSizingType", false), ("value", "float", false)]),
-        ("GridTrackSize", 2, vec![("minSizing", "GridTrackSizingFunction", false), ("maxSizing", "GridTrackSizingFunction", false)]),
-        ("GUIDGridTrackSizeMapEntry", 2, vec![("id", "GUID", false), ("trackSize", "GridTrackSize", false)]),
-        ("GUIDGridTrackSizeMap", 2, vec![("entries", "GUIDGridTrackSizeMapEntry", true)]),
+        (
+            "ExportConstraint",
+            2,
+            vec![
+                ("type", "ExportConstraintType", false),
+                ("value", "float", false),
+            ],
+        ),
+        (
+            "ExportSettings",
+            2,
+            vec![
+                ("suffix", "string", false),
+                ("imageType", "ImageType", false),
+                ("constraint", "ExportConstraint", false),
+            ],
+        ),
+        (
+            "Guide",
+            2,
+            vec![
+                ("axis", "Axis", false),
+                ("offset", "float", false),
+                ("guid", "GUID", false),
+            ],
+        ),
+        (
+            "GUIDPositionMapEntry",
+            2,
+            vec![("id", "GUID", false), ("position", "string", false)],
+        ),
+        (
+            "GUIDPositionMap",
+            2,
+            vec![("entries", "GUIDPositionMapEntry", true)],
+        ),
+        (
+            "GridTrackSizingFunction",
+            2,
+            vec![
+                ("type", "GridTrackSizingType", false),
+                ("value", "float", false),
+            ],
+        ),
+        (
+            "GridTrackSize",
+            2,
+            vec![
+                ("minSizing", "GridTrackSizingFunction", false),
+                ("maxSizing", "GridTrackSizingFunction", false),
+            ],
+        ),
+        (
+            "GUIDGridTrackSizeMapEntry",
+            2,
+            vec![("id", "GUID", false), ("trackSize", "GridTrackSize", false)],
+        ),
+        (
+            "GUIDGridTrackSizeMap",
+            2,
+            vec![("entries", "GUIDGridTrackSizeMapEntry", true)],
+        ),
         ("GUIDPath", 2, vec![("guids", "GUID", true)]),
-        ("SymbolData", 2, vec![("symbolID", "GUID", false), ("symbolOverrides", "NodeChange", true)]),
-        ("ComponentPropValue", 2, vec![("boolValue", "bool", false), ("textValue", "TextData", false), ("guidValue", "GUID", false)]),
-        ("ComponentPropDef", 2, vec![("id", "GUID", false), ("name", "string", false), ("initialValue", "ComponentPropValue", false), ("type", "ComponentPropType", false)]),
-        ("ComponentPropAssignment", 2, vec![("defID", "GUID", false), ("value", "ComponentPropValue", false)]),
-        ("ComponentPropRef", 2, vec![("defID", "GUID", false), ("componentPropNodeField", "ComponentPropNodeField", false)]),
-        ("FlowStartingPoint", 2, vec![("nodeID", "GUID", false), ("name", "string", false)]),
-        ("PrototypeEvent", 2, vec![("interactionType", "InteractionType", false), ("interactionMaintained", "bool", false), ("transitionTimeout", "float", false)]),
+        (
+            "SymbolData",
+            2,
+            vec![
+                ("symbolID", "GUID", false),
+                ("symbolOverrides", "NodeChange", true),
+            ],
+        ),
+        (
+            "ComponentPropValue",
+            2,
+            vec![
+                ("boolValue", "bool", false),
+                ("textValue", "TextData", false),
+                ("guidValue", "GUID", false),
+            ],
+        ),
+        (
+            "ComponentPropDef",
+            2,
+            vec![
+                ("id", "GUID", false),
+                ("name", "string", false),
+                ("initialValue", "ComponentPropValue", false),
+                ("type", "ComponentPropType", false),
+            ],
+        ),
+        (
+            "ComponentPropAssignment",
+            2,
+            vec![
+                ("defID", "GUID", false),
+                ("value", "ComponentPropValue", false),
+            ],
+        ),
+        (
+            "ComponentPropRef",
+            2,
+            vec![
+                ("defID", "GUID", false),
+                ("componentPropNodeField", "ComponentPropNodeField", false),
+            ],
+        ),
+        (
+            "FlowStartingPoint",
+            2,
+            vec![("nodeID", "GUID", false), ("name", "string", false)],
+        ),
+        (
+            "PrototypeEvent",
+            2,
+            vec![
+                ("interactionType", "InteractionType", false),
+                ("interactionMaintained", "bool", false),
+                ("transitionTimeout", "float", false),
+            ],
+        ),
         (
             "PrototypeAction",
             2,
@@ -555,7 +1120,15 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("conditionalActions", "ConditionalActions", true),
             ],
         ),
-        ("PrototypeInteraction", 2, vec![("id", "GUID", false), ("event", "PrototypeEvent", false), ("actions", "PrototypeAction", true)]),
+        (
+            "PrototypeInteraction",
+            2,
+            vec![
+                ("id", "GUID", false),
+                ("event", "PrototypeEvent", false),
+                ("actions", "PrototypeAction", true),
+            ],
+        ),
         (
             "NodeChange",
             2,
@@ -633,7 +1206,11 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("stackWrap", "StackWrap", false),
                 ("stackPrimaryAlignItems", "StackJustify", false),
                 ("stackCounterAlignItems", "StackAlign", false),
-                ("stackCounterAlignContent", "StackCounterAlignContent", false),
+                (
+                    "stackCounterAlignContent",
+                    "StackCounterAlignContent",
+                    false,
+                ),
                 ("stackPrimarySizing", "StackSize", false),
                 ("stackCounterSizing", "StackSize", false),
                 ("stackReverseZIndex", "bool", false),
@@ -695,13 +1272,28 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
     // Keep all existing type and field numbers. The optional definitions
     // below match the schema in figma-materials-native-2026-10-08.fig.
     if extended_text {
-        raw.push(("TextWrapStyle", 0, vec![
-            ("AUTO", "", false), ("BALANCE", "", false), ("PRETTY", "", false),
-        ]));
-        raw.push(("FontVariation", 2, vec![
-            ("axisTag", "uint", false), ("axisName", "string", false), ("value", "float", false),
-        ]));
-        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
+        raw.push((
+            "TextWrapStyle",
+            0,
+            vec![
+                ("AUTO", "", false),
+                ("BALANCE", "", false),
+                ("PRETTY", "", false),
+            ],
+        ));
+        raw.push((
+            "FontVariation",
+            2,
+            vec![
+                ("axisTag", "uint", false),
+                ("axisName", "string", false),
+                ("value", "float", false),
+            ],
+        ));
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
         fields.extend([
             ("fontVariations", "FontVariation", true),
             ("listSpacing", "float", false),
@@ -709,39 +1301,110 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         ]);
     }
     if open_type {
-        raw.push(("OpenTypeFeature", 0, OPEN_TYPE_FEATURES.iter().map(|&name| (name, "", false)).collect()));
-        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
+        raw.push((
+            "OpenTypeFeature",
+            0,
+            OPEN_TYPE_FEATURES
+                .iter()
+                .map(|&name| (name, "", false))
+                .collect(),
+        ));
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
         fields.extend([
             ("toggledOnOTFeatures", "OpenTypeFeature", true),
             ("toggledOffOTFeatures", "OpenTypeFeature", true),
         ]);
     }
     if internal_pages {
-        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
         fields.push(("internalOnly", "bool", false));
     }
-    raw.push(("StyleType", 0, vec![
-        ("NONE", "", false), ("FILL", "", false), ("STROKE", "", false), ("TEXT", "", false),
-        ("EFFECT", "", false), ("EXPORT", "", false), ("GRID", "", false), ("ANIMATION", "", false),
-    ]));
-    raw.push(("SharedStyleMasterData", 2, vec![
-        ("styleKey", "string", false), ("sortPosition", "string", false), ("fileKey", "string", false),
-    ]));
-    raw.push(("VariableScope", 0, vec![
-        ("ALL_SCOPES", "", false), ("TEXT_CONTENT", "", false), ("CORNER_RADIUS", "", false),
-        ("WIDTH_HEIGHT", "", false), ("GAP", "", false), ("ALL_FILLS", "", false),
-        ("FRAME_FILL", "", false), ("SHAPE_FILL", "", false), ("TEXT_FILL", "", false),
-        ("STROKE", "", false), ("STROKE_FLOAT", "", false), ("EFFECT_FLOAT", "", false),
-        ("EFFECT_COLOR", "", false), ("OPACITY", "", false), ("FONT_STYLE", "", false),
-        ("FONT_FAMILY", "", false), ("FONT_SIZE", "", false), ("LINE_HEIGHT", "", false),
-        ("LETTER_SPACING", "", false), ("PARAGRAPH_SPACING", "", false), ("PARAGRAPH_INDENT", "", false),
-        ("FONT_VARIATIONS", "", false), ("TRANSFORM", "", false), ("COLOR_OPACITY", "", false),
-    ]));
-    raw.push(("CodeSyntaxPlatform", 0, vec![("WEB", "", false), ("ANDROID", "", false), ("iOS", "", false)]));
-    raw.push(("CodeSyntaxMapEntry", 2, vec![("platform", "CodeSyntaxPlatform", false), ("value", "string", false)]));
-    raw.push(("CodeSyntaxMap", 2, vec![("entries", "CodeSyntaxMapEntry", true)]));
+    raw.push((
+        "StyleType",
+        0,
+        vec![
+            ("NONE", "", false),
+            ("FILL", "", false),
+            ("STROKE", "", false),
+            ("TEXT", "", false),
+            ("EFFECT", "", false),
+            ("EXPORT", "", false),
+            ("GRID", "", false),
+            ("ANIMATION", "", false),
+        ],
+    ));
+    raw.push((
+        "SharedStyleMasterData",
+        2,
+        vec![
+            ("styleKey", "string", false),
+            ("sortPosition", "string", false),
+            ("fileKey", "string", false),
+        ],
+    ));
+    raw.push((
+        "VariableScope",
+        0,
+        vec![
+            ("ALL_SCOPES", "", false),
+            ("TEXT_CONTENT", "", false),
+            ("CORNER_RADIUS", "", false),
+            ("WIDTH_HEIGHT", "", false),
+            ("GAP", "", false),
+            ("ALL_FILLS", "", false),
+            ("FRAME_FILL", "", false),
+            ("SHAPE_FILL", "", false),
+            ("TEXT_FILL", "", false),
+            ("STROKE", "", false),
+            ("STROKE_FLOAT", "", false),
+            ("EFFECT_FLOAT", "", false),
+            ("EFFECT_COLOR", "", false),
+            ("OPACITY", "", false),
+            ("FONT_STYLE", "", false),
+            ("FONT_FAMILY", "", false),
+            ("FONT_SIZE", "", false),
+            ("LINE_HEIGHT", "", false),
+            ("LETTER_SPACING", "", false),
+            ("PARAGRAPH_SPACING", "", false),
+            ("PARAGRAPH_INDENT", "", false),
+            ("FONT_VARIATIONS", "", false),
+            ("TRANSFORM", "", false),
+            ("COLOR_OPACITY", "", false),
+        ],
+    ));
+    raw.push((
+        "CodeSyntaxPlatform",
+        0,
+        vec![
+            ("WEB", "", false),
+            ("ANDROID", "", false),
+            ("iOS", "", false),
+        ],
+    ));
+    raw.push((
+        "CodeSyntaxMapEntry",
+        2,
+        vec![
+            ("platform", "CodeSyntaxPlatform", false),
+            ("value", "string", false),
+        ],
+    ));
+    raw.push((
+        "CodeSyntaxMap",
+        2,
+        vec![("entries", "CodeSyntaxMapEntry", true)],
+    ));
     {
-        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
         fields.extend([
             ("isFillStyle", "bool", false),
             ("inheritFillStyleID", "GUID", false),
@@ -769,14 +1432,56 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
     }
     if spatial_3d {
         raw.extend([
-            ("Transform3DType", 0, vec![("FIXED_ORDER", "", false), ("FREEFORM", "", false)]),
-            ("TransformOrigin", 2, vec![("x", "Number", false), ("y", "Number", false)]),
-            ("Scene3D", 2, vec![("perspective", "float", false), ("preserve3d", "bool", false), ("visible", "bool", false), ("perspectiveOrigin", "TransformOrigin", false)]),
-            ("FixedOrderTransform3D", 2, vec![("translateZ", "float", false), ("rotateX", "float", false), ("rotateY", "float", false), ("rotateZ", "float", false)]),
-            ("Transform3DValue", 2, vec![("fixedOrderTransform3d", "FixedOrderTransform3D", false)]),
-            ("Transform3D", 2, vec![("type", "Transform3DType", false), ("backfaceHidden", "bool", false), ("visible", "bool", false), ("value", "Transform3DValue", false)]),
+            (
+                "Transform3DType",
+                0,
+                vec![("FIXED_ORDER", "", false), ("FREEFORM", "", false)],
+            ),
+            (
+                "TransformOrigin",
+                2,
+                vec![("x", "Number", false), ("y", "Number", false)],
+            ),
+            (
+                "Scene3D",
+                2,
+                vec![
+                    ("perspective", "float", false),
+                    ("preserve3d", "bool", false),
+                    ("visible", "bool", false),
+                    ("perspectiveOrigin", "TransformOrigin", false),
+                ],
+            ),
+            (
+                "FixedOrderTransform3D",
+                2,
+                vec![
+                    ("translateZ", "float", false),
+                    ("rotateX", "float", false),
+                    ("rotateY", "float", false),
+                    ("rotateZ", "float", false),
+                ],
+            ),
+            (
+                "Transform3DValue",
+                2,
+                vec![("fixedOrderTransform3d", "FixedOrderTransform3D", false)],
+            ),
+            (
+                "Transform3D",
+                2,
+                vec![
+                    ("type", "Transform3DType", false),
+                    ("backfaceHidden", "bool", false),
+                    ("visible", "bool", false),
+                    ("value", "Transform3DValue", false),
+                ],
+            ),
         ]);
-        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
         fields.extend([
             ("scene3d", "Scene3D", false),
             ("transform3d", "Transform3D", false),
@@ -784,8 +1489,15 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         ]);
     }
     if progressive_blur {
-        raw.push(("BlurOpType", 0, vec![("NORMAL", "", false), ("PROGRESSIVE", "", false)]));
-        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "Effect").expect("Effect schema");
+        raw.push((
+            "BlurOpType",
+            0,
+            vec![("NORMAL", "", false), ("PROGRESSIVE", "", false)],
+        ));
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "Effect")
+            .expect("Effect schema");
         fields.extend([
             ("blurOpType", "BlurOpType", false),
             ("startOffset", "Vector", false),
@@ -803,7 +1515,10 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("smoothen", "float", false),
             ],
         ));
-        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
         fields.extend([
             ("dynamicStrokeSettings", "DynamicStrokeSettings", false),
             ("strokeSeed", "uint64", false),
@@ -820,13 +1535,22 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("segmentId", "int", false),
             ],
         ));
-        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
         fields.push(("variableWidthPoints", "VariableWidthPoint", true));
     }
     if slots {
-        let (_, _, ptypes) = raw.iter_mut().find(|t| t.0 == "ComponentPropType").expect("ComponentPropType schema");
+        let (_, _, ptypes) = raw
+            .iter_mut()
+            .find(|t| t.0 == "ComponentPropType")
+            .expect("ComponentPropType schema");
         ptypes.push(("SLOT", "", false));
-        let (_, _, pfields) = raw.iter_mut().find(|t| t.0 == "ComponentPropNodeField").expect("ComponentPropNodeField schema");
+        let (_, _, pfields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "ComponentPropNodeField")
+            .expect("ComponentPropNodeField schema");
         pfields.push(("SLOT_CONTENT_ID", "", false));
     }
     let index: HashMap<&str, i64> = raw
@@ -930,8 +1654,14 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
 }
 
 /// The Blob struct is a Kiwi byte array. Write its length and bytes directly.
-fn encode_export_message(types: &[TypeDef], nodes: Vec<Value>, blobs: &[Vec<u8>]) -> Result<Vec<u8>, Error> {
-    let message = types.iter().find(|ty| ty.name == "Message")
+fn encode_export_message(
+    types: &[TypeDef],
+    nodes: Vec<Value>,
+    blobs: &[Vec<u8>],
+) -> Result<Vec<u8>, Error> {
+    let message = types
+        .iter()
+        .find(|ty| ty.name == "Message")
         .ok_or_else(|| Error::Malformed("missing Message schema".into()))?;
     let nodes = Value::Array(nodes);
     let mut writer = Writer(Vec::new());
@@ -952,7 +1682,11 @@ fn encode_export_message(types: &[TypeDef], nodes: Vec<Value>, blobs: &[Vec<u8>]
             "sessionID" => &Value::from(0),
             "ackID" => &Value::from(0),
             "nodeChanges" => &nodes,
-            other => return Err(Error::Unsupported(format!("unexpected FIG message field {other}"))),
+            other => {
+                return Err(Error::Unsupported(format!(
+                    "unexpected FIG message field {other}"
+                )));
+            }
         };
         encode_value(&mut writer, types, field.type_id, field.array, value, true)?;
     }
@@ -965,18 +1699,31 @@ pub fn encode_snapshot(
     blobs: &[Vec<u8>],
     has_internal_page: bool,
 ) -> Result<Vec<u8>, Error> {
-    let extended_text = node_changes.iter().any(|n|
-        n.get("fontVariations").is_some() || n.get("listSpacing").is_some() || n.get("textWrapStyle").is_some()
-            || n["textData"]["styleOverrideTable"].as_array()
-                .is_some_and(|rows| rows.iter().any(|r| r.get("fontVariations").is_some())));
-    let open_type = node_changes.iter().any(|n|
+    let extended_text = node_changes.iter().any(|n| {
+        n.get("fontVariations").is_some()
+            || n.get("listSpacing").is_some()
+            || n.get("textWrapStyle").is_some()
+            || n["textData"]["styleOverrideTable"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|r| r.get("fontVariations").is_some()))
+    });
+    let open_type = node_changes.iter().any(|n| {
         n.get("toggledOnOTFeatures").is_some()
             || n.get("toggledOffOTFeatures").is_some()
-            || n["textData"]["styleOverrideTable"].as_array().is_some_and(|rows| {
-                rows.iter().any(|r| r.get("toggledOnOTFeatures").is_some() || r.get("toggledOffOTFeatures").is_some())
-            }));
-    let spatial_3d = node_changes.iter().any(|n|
-        n.get("scene3d").is_some() || n.get("transform3d").is_some() || n.get("transformOrigin").is_some());
+            || n["textData"]["styleOverrideTable"]
+                .as_array()
+                .is_some_and(|rows| {
+                    rows.iter().any(|r| {
+                        r.get("toggledOnOTFeatures").is_some()
+                            || r.get("toggledOffOTFeatures").is_some()
+                    })
+                })
+    });
+    let spatial_3d = node_changes.iter().any(|n| {
+        n.get("scene3d").is_some()
+            || n.get("transform3d").is_some()
+            || n.get("transformOrigin").is_some()
+    });
     let progressive_blur = node_changes.iter().any(|n| {
         n.get("effects")
             .and_then(Value::as_array)
@@ -991,12 +1738,17 @@ pub fn encode_snapshot(
     let slots = node_changes.iter().any(|n| {
         n.get("componentPropDefs")
             .and_then(Value::as_array)
-            .is_some_and(|defs| defs.iter().any(|d| d.get("type").and_then(Value::as_str) == Some("SLOT")))
+            .is_some_and(|defs| {
+                defs.iter()
+                    .any(|d| d.get("type").and_then(Value::as_str) == Some("SLOT"))
+            })
             || n.get("componentPropRefs")
                 .and_then(Value::as_array)
                 .is_some_and(|refs| {
-                    refs.iter()
-                        .any(|r| r.get("componentPropNodeField").and_then(Value::as_str) == Some("SLOT_CONTENT_ID"))
+                    refs.iter().any(|r| {
+                        r.get("componentPropNodeField").and_then(Value::as_str)
+                            == Some("SLOT_CONTENT_ID")
+                    })
                 })
     });
     let types = build_export_schema(ExportSchemaFeatures {

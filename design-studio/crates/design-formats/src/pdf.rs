@@ -974,7 +974,6 @@ fn png_unpredict(
     Ok(out)
 }
 
-
 impl Parser<'_> {
     /// Read one content-stream token, including operators as keywords.
     pub fn next_token(&mut self) -> Result<Option<Obj>, String> {

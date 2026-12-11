@@ -137,7 +137,7 @@ pub fn axis(start: f64, size: f64, old: f64, new: f64, bits: u8) -> Result<(f64,
         1 => (start, size),                   // leading edge + fixed size
         2 => (start, new - start - trailing), // both edges
         3 => (start, size * new / old),       // leading edge + proportional size
-        4 => (new - trailing - size, size), // trailing edge + fixed size
+        4 => (new - trailing - size, size),   // trailing edge + fixed size
         5 => ((start + size / 2.0) * new / old - size / 2.0, size),
         6 => {
             // trailing edge + proportional size
@@ -195,9 +195,18 @@ pub fn pin_axis(start: f64, size: f64, old: f64, new: f64, bits: u8) -> Result<(
 /// supplies that extent; the pinned edge still stays put instead of scaling
 /// with the whole axis.
 pub fn pin_flexible_edge(
-    start: f64, size: f64, old: f64, new: f64, extent: f64, bits: u8,
+    start: f64,
+    size: f64,
+    old: f64,
+    new: f64,
+    extent: f64,
+    bits: u8,
 ) -> Result<(f64, f64)> {
-    if ![start, size, old, new, extent].iter().all(|value| value.is_finite()) || old == 0. {
+    if ![start, size, old, new, extent]
+        .iter()
+        .all(|value| value.is_finite())
+        || old == 0.
+    {
         return Err(Error::Invalid("nonfinite or zero resize geometry".into()));
     }
     let extent = extent.max(0.01);

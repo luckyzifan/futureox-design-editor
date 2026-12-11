@@ -157,7 +157,11 @@ impl<'a> SqliteReader<'a> {
             return Err(Error::Invalid("not a SQLite3 header".into()));
         }
         let raw_ps = u16::from_be_bytes([bytes[16], bytes[17]]);
-        let page_size = if raw_ps == 1 { 65_536 } else { usize::from(raw_ps) };
+        let page_size = if raw_ps == 1 {
+            65_536
+        } else {
+            usize::from(raw_ps)
+        };
         if !(512..=65_536).contains(&page_size) || !page_size.is_power_of_two() {
             return Err(Error::Invalid("invalid SQLite3 page size".into()));
         }
@@ -189,17 +193,26 @@ impl<'a> SqliteReader<'a> {
             .ok_or_else(|| Error::Invalid("truncated SQLite3 page".into()))
     }
 
-    fn read_cell_payload(&self, page: &'a [u8], cell_offset: usize, limit: usize, remaining: &mut usize) -> Result<Vec<u8>> {
+    fn read_cell_payload(
+        &self,
+        page: &'a [u8],
+        cell_offset: usize,
+        limit: usize,
+        remaining: &mut usize,
+    ) -> Result<Vec<u8>> {
         let mut pos = cell_offset;
         let total = usize::try_from(
-            read_varint(page, &mut pos).ok_or_else(|| Error::Invalid("SQLite3 cell varint".into()))?,
+            read_varint(page, &mut pos)
+                .ok_or_else(|| Error::Invalid("SQLite3 cell varint".into()))?,
         )
         .map_err(|_| Error::Limit("entry bytes"))?;
         if total > self.max_blob || total > self.bytes.len() {
             return Err(Error::Limit("entry bytes"));
         }
         let wanted = total.min(limit);
-        *remaining = remaining.checked_sub(wanted).ok_or(Error::Limit("table bytes"))?;
+        *remaining = remaining
+            .checked_sub(wanted)
+            .ok_or(Error::Limit("table bytes"))?;
         let _rowid =
             read_varint(page, &mut pos).ok_or_else(|| Error::Invalid("SQLite3 rowid".into()))?;
         let u = self.usable_size;
@@ -234,12 +247,19 @@ impl<'a> SqliteReader<'a> {
             out.extend_from_slice(&ovf[4..4 + chunk]);
         }
         if wanted == total && next_page != 0 {
-            return Err(Error::Invalid("SQLite3 overflow chain does not terminate".into()));
+            return Err(Error::Invalid(
+                "SQLite3 overflow chain does not terminate".into(),
+            ));
         }
         Ok(out)
     }
 
-    fn find_record<T>(&self, root_page: u32, prefix: usize, mut match_record: impl FnMut(&[u8]) -> Option<T>) -> Result<Option<T>> {
+    fn find_record<T>(
+        &self,
+        root_page: u32,
+        prefix: usize,
+        mut match_record: impl FnMut(&[u8]) -> Option<T>,
+    ) -> Result<Option<T>> {
         let mut stack = vec![root_page];
         let mut visited = HashSet::new();
         let mut remaining = self.bytes.len();
@@ -254,8 +274,12 @@ impl<'a> SqliteReader<'a> {
                 .get(hdr)
                 .ok_or_else(|| Error::Invalid("SQLite3 B-tree header".into()))?;
             let count = usize::from(u16::from_be_bytes([
-                *page.get(hdr + 3).ok_or_else(|| Error::Invalid("SQLite3 cell count".into()))?,
-                *page.get(hdr + 4).ok_or_else(|| Error::Invalid("SQLite3 cell count".into()))?,
+                *page
+                    .get(hdr + 3)
+                    .ok_or_else(|| Error::Invalid("SQLite3 cell count".into()))?,
+                *page
+                    .get(hdr + 4)
+                    .ok_or_else(|| Error::Invalid("SQLite3 cell count".into()))?,
             ]));
             match flag {
                 0x0d => {
@@ -263,14 +287,19 @@ impl<'a> SqliteReader<'a> {
                     for i in 0..count {
                         let off_at = ptr_base + i * 2;
                         let cell_off = usize::from(u16::from_be_bytes([
-                            *page.get(off_at).ok_or_else(|| Error::Invalid("cell ptr".into()))?,
-                            *page.get(off_at + 1).ok_or_else(|| Error::Invalid("cell ptr".into()))?,
+                            *page
+                                .get(off_at)
+                                .ok_or_else(|| Error::Invalid("cell ptr".into()))?,
+                            *page
+                                .get(off_at + 1)
+                                .ok_or_else(|| Error::Invalid("cell ptr".into()))?,
                         ]));
                         cells += 1;
                         if cells > 16_384 {
                             return Err(Error::Limit("archive entries"));
                         }
-                        let payload = self.read_cell_payload(page, cell_off, prefix, &mut remaining)?;
+                        let payload =
+                            self.read_cell_payload(page, cell_off, prefix, &mut remaining)?;
                         if let Some(found) = match_record(&payload) {
                             return Ok(Some(found));
                         }
@@ -291,8 +320,12 @@ impl<'a> SqliteReader<'a> {
                     for i in (0..count).rev() {
                         let off_at = ptr_base + i * 2;
                         let cell_off = usize::from(u16::from_be_bytes([
-                            *page.get(off_at).ok_or_else(|| Error::Invalid("cell ptr".into()))?,
-                            *page.get(off_at + 1).ok_or_else(|| Error::Invalid("cell ptr".into()))?,
+                            *page
+                                .get(off_at)
+                                .ok_or_else(|| Error::Invalid("cell ptr".into()))?,
+                            *page
+                                .get(off_at + 1)
+                                .ok_or_else(|| Error::Invalid("cell ptr".into()))?,
                         ]));
                         let left_bytes = page
                             .get(cell_off..cell_off + 4)
@@ -300,7 +333,11 @@ impl<'a> SqliteReader<'a> {
                         stack.push(u32::from_be_bytes(left_bytes.try_into().unwrap()));
                     }
                 }
-                _ => return Err(Error::Unsupported("unsupported SQLite3 B-tree page type".into())),
+                _ => {
+                    return Err(Error::Unsupported(
+                        "unsupported SQLite3 B-tree page type".into(),
+                    ));
+                }
             }
         }
         Ok(None)
@@ -312,31 +349,45 @@ impl<'a> SqliteReader<'a> {
                 return None;
             }
             u32::try_from(row.get(3)?.as_i64()?).ok()
-        })?.ok_or_else(|| Error::Missing("legacy Sketch SQLite3 payload table".into()))
+        })?
+        .ok_or_else(|| Error::Missing("legacy Sketch SQLite3 payload table".into()))
     }
-
 }
 
 /// Identify a main payload by its SQLite record header and plist signature.
 pub fn has_sketch_payload(bytes: &[u8]) -> bool {
-    let Ok(reader) = SqliteReader::open(bytes, archive::addressable_bytes(archive::max_document_bytes())) else {
+    let Ok(reader) = SqliteReader::open(
+        bytes,
+        archive::addressable_bytes(archive::max_document_bytes()),
+    ) else {
         return false;
     };
-    let Ok(root) = reader.payload_root() else { return false };
+    let Ok(root) = reader.payload_root() else {
+        return false;
+    };
     // Up to 64 serial types in a record header, followed by "main" and "bplist00".
-    matches!(reader.find_record(root, 9 * 65 + 12, |prefix| {
-        let mut pos = 0;
-        let header = usize::try_from(read_varint(prefix, &mut pos)?).ok()?;
-        let name = read_varint(prefix, &mut pos)?;
-        let blob = read_varint(prefix, &mut pos)?;
-        (pos <= header && name == 21 && blob >= 28 && blob % 2 == 0 &&
-            prefix.get(header..)?.starts_with(b"mainbplist00")).then_some(())
-    }), Ok(Some(())))
+    matches!(
+        reader.find_record(root, 9 * 65 + 12, |prefix| {
+            let mut pos = 0;
+            let header = usize::try_from(read_varint(prefix, &mut pos)?).ok()?;
+            let name = read_varint(prefix, &mut pos)?;
+            let blob = read_varint(prefix, &mut pos)?;
+            (pos <= header
+                && name == 21
+                && blob >= 28
+                && blob % 2 == 0
+                && prefix.get(header..)?.starts_with(b"mainbplist00"))
+            .then_some(())
+        }),
+        Ok(Some(()))
+    )
 }
 
 fn read_bounded_bplist(bytes: &[u8], max_bytes: usize) -> Result<Plist> {
     if bytes.len() > max_bytes || !bytes.starts_with(b"bplist00") {
-        return Err(Error::Invalid("legacy Sketch payload is not a valid bplist".into()));
+        return Err(Error::Invalid(
+            "legacy Sketch payload is not a valid bplist".into(),
+        ));
     }
     let mut events = Vec::new();
     let mut depth = 0usize;
@@ -356,7 +407,8 @@ fn read_bounded_bplist(bytes: &[u8], max_bytes: usize) -> Result<Plist> {
             _ => {}
         }
         let event_bytes = (events.len() + 1).saturating_mul(std::mem::size_of_val(&event));
-        if depth > MAX_PLIST_DEPTH || events.len() >= MAX_PLIST_EVENTS
+        if depth > MAX_PLIST_DEPTH
+            || events.len() >= MAX_PLIST_EVENTS
             || event_bytes.saturating_add(scalar_bytes) > allocation_limit
         {
             return Err(Error::Limit("document bytes"));
@@ -472,9 +524,17 @@ struct ExpansionBudget {
 
 impl ExpansionBudget {
     fn charge(&mut self, visits: usize, bytes: usize) -> Result<()> {
-        self.visits = self.visits.checked_sub(visits).ok_or(Error::Limit("expanded object visits"))?;
-        let cost = visits.saturating_mul(std::mem::size_of::<Value>()).saturating_add(bytes);
-        self.bytes = self.bytes.checked_sub(cost).ok_or(Error::Limit("expanded object bytes"))?;
+        self.visits = self
+            .visits
+            .checked_sub(visits)
+            .ok_or(Error::Limit("expanded object visits"))?;
+        let cost = visits
+            .saturating_mul(std::mem::size_of::<Value>())
+            .saturating_add(bytes);
+        self.bytes = self
+            .bytes
+            .checked_sub(cost)
+            .ok_or(Error::Limit("expanded object bytes"))?;
         Ok(())
     }
 
@@ -536,7 +596,11 @@ impl<'a> KeyedConverter<'a> {
 
     fn dictionary_string(&self, d: &'a Dictionary) -> Option<&'a str> {
         if matches!(self.class_name(d)?, "NSString" | "NSMutableString") {
-            if let Some(s) = d.get("NS.string").and_then(|x| self.deref(x)).and_then(Plist::as_string) {
+            if let Some(s) = d
+                .get("NS.string")
+                .and_then(|x| self.deref(x))
+                .and_then(Plist::as_string)
+            {
                 return Some(s);
             }
             if let Some(b) = d.get("NS.bytes").and_then(|x| self.data(x)) {
@@ -553,10 +617,18 @@ impl<'a> KeyedConverter<'a> {
         }
         let d = resolved.as_dictionary()?;
         if matches!(self.class_name(d)?, "NSData" | "NSMutableData") {
-            if let Some(b) = d.get("NS.data").and_then(|x| self.deref(x)).and_then(Plist::as_data) {
+            if let Some(b) = d
+                .get("NS.data")
+                .and_then(|x| self.deref(x))
+                .and_then(Plist::as_data)
+            {
                 return Some(b);
             }
-            if let Some(b) = d.get("NS.bytes").and_then(|x| self.deref(x)).and_then(Plist::as_data) {
+            if let Some(b) = d
+                .get("NS.bytes")
+                .and_then(|x| self.deref(x))
+                .and_then(Plist::as_data)
+            {
                 return Some(b);
             }
         }
@@ -564,13 +636,21 @@ impl<'a> KeyedConverter<'a> {
     }
 
     fn array_items(&self, v: &'a Plist, depth: usize) -> Result<Option<Vec<&'a Plist>>> {
-        if depth > MAX_OBJECT_DEPTH { return Err(Error::Limit("layer depth")); }
-        let Some(resolved) = self.deref(v) else { return Ok(None) };
+        if depth > MAX_OBJECT_DEPTH {
+            return Err(Error::Limit("layer depth"));
+        }
+        let Some(resolved) = self.deref(v) else {
+            return Ok(None);
+        };
         if let Some(arr) = resolved.as_array() {
             return Ok(Some(arr.iter().collect()));
         }
-        let Some(d) = resolved.as_dictionary() else {return Ok(None)};
-        let Some(cname) = self.class_name(d) else {return Ok(None)};
+        let Some(d) = resolved.as_dictionary() else {
+            return Ok(None);
+        };
+        let Some(cname) = self.class_name(d) else {
+            return Ok(None);
+        };
         if matches!(cname, "NSArray" | "NSMutableArray") {
             if let Some(arr) = d.get("NS.objects").and_then(Plist::as_array) {
                 return Ok(Some(arr.iter().collect()));
@@ -596,7 +676,9 @@ impl<'a> KeyedConverter<'a> {
             _ => sha1_hex(raw),
         };
         if !self.images.contains_key(&key) {
-            if self.images.len() >= archive::MAX_ENTRIES - 2 { return Err(Error::Limit("archive entries")); }
+            if self.images.len() >= archive::MAX_ENTRIES - 2 {
+                return Err(Error::Limit("archive entries"));
+            }
             if raw.len() as u64 > archive::max_entry_bytes() {
                 return Err(Error::Limit("entry bytes"));
             }
@@ -614,15 +696,22 @@ impl<'a> KeyedConverter<'a> {
 
     fn harvest_all_images(&mut self) -> Result<()> {
         for obj in self.objects {
-            let Some(d) = obj.as_dictionary() else { continue };
-            let Some(cname) = self.class_name(d) else { continue };
+            let Some(d) = obj.as_dictionary() else {
+                continue;
+            };
+            let Some(cname) = self.class_name(d) else {
+                continue;
+            };
             if matches!(cname, "MSImageData" | "MSImmutableImageData") {
                 if let Some(bytes) = d.get("data").and_then(|x| self.data(x)) {
                     let sha = d.get("sha1").and_then(|x| self.data(x));
                     self.register_image_bytes(sha, bytes)?;
                 }
             } else if matches!(cname, "MSImageCollection" | "MSImmutableImageCollection")
-                && let Some(images_dict) = d.get("images").and_then(|x| self.deref(x)).and_then(Plist::as_dictionary)
+                && let Some(images_dict) = d
+                    .get("images")
+                    .and_then(|x| self.deref(x))
+                    .and_then(Plist::as_dictionary)
             {
                 let pairs: Vec<(&Plist, &Plist)> = if let (Some(ks), Some(vs)) = (
                     images_dict.get("NS.keys").and_then(Plist::as_array),
@@ -658,7 +747,9 @@ impl<'a> KeyedConverter<'a> {
     }
 
     fn image_ref_value(&mut self, v: &'a Plist) -> Result<Option<Value>> {
-        let Some(resolved) = self.deref(v) else { return Ok(None) };
+        let Some(resolved) = self.deref(v) else {
+            return Ok(None);
+        };
         if let Some(sha) = self.data(resolved).filter(|b| b.len() == 20) {
             let key = hex_bytes(sha);
             if self.images.contains_key(&key) {
@@ -671,7 +762,10 @@ impl<'a> KeyedConverter<'a> {
             return Ok(None);
         }
         if let Some(d) = resolved.as_dictionary()
-            && matches!(self.class_name(d), Some("MSImageData" | "MSImmutableImageData"))
+            && matches!(
+                self.class_name(d),
+                Some("MSImageData" | "MSImmutableImageData")
+            )
             && let Some(bytes) = d.get("data").and_then(|x| self.data(x))
         {
             let sha = d.get("sha1").and_then(|x| self.data(x));
@@ -756,7 +850,9 @@ impl<'a> KeyedConverter<'a> {
         };
         if matches!(cname, "NSString" | "NSMutableString") {
             let value = self.dictionary_string(d);
-            if let Some(s) = value { self.budget.charge(0, s.len())?; }
+            if let Some(s) = value {
+                self.budget.charge(0, s.len())?;
+            }
             return Ok(value.map(|s| Value::String(s.to_owned())));
         }
         if matches!(
@@ -837,7 +933,9 @@ impl<'a> KeyedConverter<'a> {
             "NSAttributedString" | "NSMutableAttributedString" | "NSTextStorage"
         ) {
             let decoded = archived_text::decode_in_objects(self.objects, d);
-            if let Some(value) = &decoded { self.budget.charge_json(value)?; }
+            if let Some(value) = &decoded {
+                self.budget.charge_json(value)?;
+            }
             return Ok(decoded);
         }
         if matches!(cname, "MSAttributedString" | "MSImmutableAttributedString") {
@@ -850,7 +948,9 @@ impl<'a> KeyedConverter<'a> {
                 self.budget.charge_json(&decoded)?;
                 return Ok(Some(decoded));
             }
-            return Ok(Some(json!({"_class": "attributedString", "string": "", "attributes": []})));
+            return Ok(Some(
+                json!({"_class": "attributedString", "string": "", "attributes": []}),
+            ));
         }
         if matches!(cname, "MSTextStyle" | "MSImmutableTextStyle") {
             let attr_src = d.get("encodedAttributes").or_else(|| d.get("attributes"));
@@ -865,7 +965,10 @@ impl<'a> KeyedConverter<'a> {
             let num = |k: &str| {
                 d.get(k)
                     .and_then(|x| self.deref(x))
-                    .and_then(|x| x.as_real().or_else(|| x.as_signed_integer().map(|i| i as f64)))
+                    .and_then(|x| {
+                        x.as_real()
+                            .or_else(|| x.as_signed_integer().map(|i| i as f64))
+                    })
                     .unwrap_or(0.)
             };
             return Ok(Some(json!({
@@ -943,7 +1046,10 @@ impl<'a> KeyedConverter<'a> {
                     let nums: Vec<Value> = arr
                         .into_iter()
                         .filter_map(|x| self.deref(x))
-                        .filter_map(|x| x.as_real().or_else(|| x.as_signed_integer().map(|i| i as f64)))
+                        .filter_map(|x| {
+                            x.as_real()
+                                .or_else(|| x.as_signed_integer().map(|i| i as f64))
+                        })
                         .filter(|x| x.is_finite())
                         .map(|x| json!(x))
                         .collect();
@@ -981,9 +1087,12 @@ impl<'a> KeyedConverter<'a> {
             out.insert("do_objectID".into(), Value::String(final_id));
         }
         if sketch_class == "exportFormat" {
-            out.entry("absoluteSize".to_owned()).or_insert_with(|| json!(0));
-            out.entry("namingScheme".to_owned()).or_insert_with(|| json!(0));
-            out.entry("visibleScaleType".to_owned()).or_insert_with(|| json!(0));
+            out.entry("absoluteSize".to_owned())
+                .or_insert_with(|| json!(0));
+            out.entry("namingScheme".to_owned())
+                .or_insert_with(|| json!(0));
+            out.entry("visibleScaleType".to_owned())
+                .or_insert_with(|| json!(0));
             out.entry("name".to_owned()).or_insert_with(|| json!(""));
             out.entry("scale".to_owned()).or_insert_with(|| json!(1.0));
         }
@@ -997,11 +1106,14 @@ pub fn read_sqlite_sketch(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
     let max_total = archive::max_total_bytes();
     let reader = SqliteReader::open(bytes, max_doc)?;
     let root = reader.payload_root()?;
-    let main_blob = reader.find_record(root, usize::MAX, |bytes| {
-        let mut row = parse_record(bytes)?;
-        (row.len() >= 2 && row.first()?.as_str()? == "main")
-            .then(|| row.swap_remove(1).into_blob()).flatten()
-    })?.ok_or_else(|| Error::Missing("legacy Sketch SQLite3 main payload".into()))?;
+    let main_blob = reader
+        .find_record(root, usize::MAX, |bytes| {
+            let mut row = parse_record(bytes)?;
+            (row.len() >= 2 && row.first()?.as_str()? == "main")
+                .then(|| row.swap_remove(1).into_blob())
+                .flatten()
+        })?
+        .ok_or_else(|| Error::Missing("legacy Sketch SQLite3 main payload".into()))?;
 
     let plist = read_bounded_bplist(&main_blob, max_doc)?;
     let dict = plist
@@ -1011,7 +1123,9 @@ pub fn read_sqlite_sketch(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
         dict.get("$archiver").and_then(Plist::as_string),
         Some("NSKeyedArchiver" | "MSArchiver")
     ) {
-        return Err(Error::Invalid("legacy Sketch archiver must be NSKeyedArchiver or MSArchiver".into()));
+        return Err(Error::Invalid(
+            "legacy Sketch archiver must be NSKeyedArchiver or MSArchiver".into(),
+        ));
     }
     let objects = dict
         .get("$objects")
@@ -1041,7 +1155,9 @@ pub fn read_sqlite_sketch(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
         .convert_value(root_uid, 0, &mut active)?
         .ok_or_else(|| Error::Invalid("legacy Sketch MSDocumentData missing".into()))?;
     let Value::Object(mut doc_obj) = doc_val else {
-        return Err(Error::Invalid("legacy Sketch document must be an object".into()));
+        return Err(Error::Invalid(
+            "legacy Sketch document must be an object".into(),
+        ));
     };
 
     let raw_pages = doc_obj
@@ -1082,7 +1198,10 @@ pub fn read_sqlite_sketch(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
                 if layer.get("_class").and_then(Value::as_str) == Some("artboard")
                     && let Some(aid) = layer.get("do_objectID").and_then(Value::as_str)
                 {
-                    let aname = layer.get("name").and_then(Value::as_str).unwrap_or("Artboard");
+                    let aname = layer
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Artboard");
                     artboards.insert(aid.to_owned(), json!({ "name": aname }));
                 }
             }
@@ -1121,10 +1240,16 @@ pub fn read_sqlite_sketch(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
     }
     let mut total = 0u64;
     for (name, bytes) in &files {
-        if bytes.len() as u64 > archive::entry_limit(name) { return Err(Error::Limit("entry bytes")); }
-        total = total.checked_add(bytes.len() as u64).ok_or(Error::Limit("total bytes"))?;
+        if bytes.len() as u64 > archive::entry_limit(name) {
+            return Err(Error::Limit("entry bytes"));
+        }
+        total = total
+            .checked_add(bytes.len() as u64)
+            .ok_or(Error::Limit("total bytes"))?;
     }
-    if total > max_total { return Err(Error::Limit("total bytes")); }
+    if total > max_total {
+        return Err(Error::Limit("total bytes"));
+    }
     Ok(files)
 }
 
@@ -1137,16 +1262,34 @@ mod tests {
         let objects = vec![Plist::String("$null".into()), Plist::String("Label".into())];
         let field = Plist::Uid(plist::Uid::new(1));
         let mut converter = KeyedConverter {
-            objects: &objects, images: BTreeMap::new(), used_ids: HashSet::new(),
-            total_image_bytes: 0, max_total: 1024, next_seq: 0,
-            budget: ExpansionBudget { visits: 2, bytes: 2 * (std::mem::size_of::<Value>() + 5) },
+            objects: &objects,
+            images: BTreeMap::new(),
+            used_ids: HashSet::new(),
+            total_image_bytes: 0,
+            max_total: 1024,
+            next_seq: 0,
+            budget: ExpansionBudget {
+                visits: 2,
+                bytes: 2 * (std::mem::size_of::<Value>() + 5),
+            },
         };
         for _ in 0..2 {
-            assert_eq!(converter.convert_value(&field, 0, &mut HashSet::new()).unwrap(), Some(json!("Label")));
+            assert_eq!(
+                converter
+                    .convert_value(&field, 0, &mut HashSet::new())
+                    .unwrap(),
+                Some(json!("Label"))
+            );
         }
         assert_eq!((converter.budget.visits, converter.budget.bytes), (0, 0));
-        assert!(matches!(converter.budget.charge(1, 0), Err(Error::Limit(_))));
-        let mut bytes = ExpansionBudget { visits: 1, bytes: 2 };
+        assert!(matches!(
+            converter.budget.charge(1, 0),
+            Err(Error::Limit(_))
+        ));
+        let mut bytes = ExpansionBudget {
+            visits: 1,
+            bytes: 2,
+        };
         assert!(matches!(bytes.charge(0, 3), Err(Error::Limit(_))));
     }
 }

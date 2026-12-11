@@ -4,7 +4,6 @@
 //! (embedded binary Kiwi schema + raw-deflated `Message { nodeChanges, blobs }`)
 //! packaged inside a ZIP32 `.fig` bundle alongside `meta.json` and `images/<sha1>`.
 use super::Error;
-use futureox_design_formats::fig::{OPEN_TYPE_FEATURES, encode_snapshot};
 use crate::boolean::Operation as BooleanOp;
 use crate::components::PropertyKind;
 use crate::layout::{Align, Anchor, Flow, GridTrack, SizeMode, StackingOrder};
@@ -14,6 +13,7 @@ use crate::prototype::{Action, Interaction};
 use crate::prototype_logic::Expr;
 use crate::scene::{Document, Effect, Network, Node, Paint};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+use futureox_design_formats::fig::{OPEN_TYPE_FEATURES, encode_snapshot};
 use serde_json::{Map, Value, json};
 use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -44,18 +44,27 @@ fn fig_style_name(weight: f32, italic: bool) -> &'static str {
 
 // Layer defaults and TextData.styleOverrideTable entries are both
 // NodeChange messages, with the same FontVariation[] field.
-fn font_variations(axes: &[crate::font::TextVariation], weight: Option<(usize, f32)>) -> Result<Value, Error> {
+fn font_variations(
+    axes: &[crate::font::TextVariation],
+    weight: Option<(usize, f32)>,
+) -> Result<Value, Error> {
     let mut values = Vec::with_capacity(axes.len());
     for axis in axes {
-        let bytes = axis.tag.as_bytes().try_into()
+        let bytes = axis
+            .tag
+            .as_bytes()
+            .try_into()
             .map_err(|_| Error::Malformed("invalid OpenType axis tag".into()))?;
         values.push(json!({"axisTag": u32::from_be_bytes(bytes),
                            "axisName": axis.tag, "value": axis.value}));
     }
     if let Some((slot, value)) = weight {
-        values.insert(slot.min(values.len()), json!({
-            "axisTag": u32::from_be_bytes(*b"wght"), "axisName":"wght", "value":value
-        }));
+        values.insert(
+            slot.min(values.len()),
+            json!({
+                "axisTag": u32::from_be_bytes(*b"wght"), "axisName":"wght", "value":value
+            }),
+        );
     }
     Ok(Value::Array(values))
 }
@@ -67,9 +76,15 @@ fn encode_open_type(features: &[String], node: &mut Map<String, Value>) {
     let parsed: Vec<rustybuzz::Feature> = features.iter().filter_map(|s| s.parse().ok()).collect();
     let (mut on, mut off) = (Vec::new(), Vec::new());
     for (i, feature) in parsed.iter().enumerate() {
-        if parsed[..i].iter().any(|f| f.tag == feature.tag) ||
-            parsed[i..].iter().any(|f| f.tag == feature.tag &&
-                (f.start != 0 || f.end != u32::MAX || f.value > 1 || f.value != feature.value)) {
+        if parsed[..i].iter().any(|f| f.tag == feature.tag)
+            || parsed[i..].iter().any(|f| {
+                f.tag == feature.tag
+                    && (f.start != 0
+                        || f.end != u32::MAX
+                        || f.value > 1
+                        || f.value != feature.value)
+            })
+        {
             continue;
         }
         let mut tag = feature.tag.to_bytes();
@@ -78,8 +93,15 @@ fn encode_open_type(features: &[String], node: &mut Map<String, Value>) {
             continue;
         }
         tag.make_ascii_uppercase();
-        if let Some(name) = OPEN_TYPE_FEATURES.iter().find(|name| name.as_bytes() == tag) {
-            let switches = if feature.value == 1 { &mut on } else { &mut off };
+        if let Some(name) = OPEN_TYPE_FEATURES
+            .iter()
+            .find(|name| name.as_bytes() == tag)
+        {
+            let switches = if feature.value == 1 {
+                &mut on
+            } else {
+                &mut off
+            };
             switches.push(json!(name));
         }
     }
@@ -152,7 +174,7 @@ fn figma_scope_name(scope: &str) -> Result<&'static str, Error> {
         other => {
             return Err(Error::Unsupported(format!(
                 "FIG export cannot preserve variable scope {other}"
-            )))
+            )));
         }
     })
 }
@@ -175,8 +197,14 @@ fn parse_color_rgba(doc: &Document, raw: &str) -> Result<[f64; 4], Error> {
     use crate::color::{ColorSpace, parse};
     let settings = doc.color_management.unwrap_or_default();
     let (space, rgb, alpha) = parse(raw, settings.document_space).map_err(Error::Unsupported)?;
-    let target = if settings.document_space == ColorSpace::DisplayP3 { ColorSpace::DisplayP3 } else { ColorSpace::Srgb };
-    let [r, g, b] = if space == target { rgb } else {
+    let target = if settings.document_space == ColorSpace::DisplayP3 {
+        ColorSpace::DisplayP3
+    } else {
+        ColorSpace::Srgb
+    };
+    let [r, g, b] = if space == target {
+        rgb
+    } else {
         settings.from_working(settings.to_working(rgb, space), target)
     };
     Ok([r, g, b, alpha])
@@ -347,7 +375,9 @@ fn decode_data_url_image(data_url: &str) -> Result<Vec<u8>, Error> {
     let payload = data_url
         .split_once(";base64,")
         .map(|(_, b64)| b64)
-        .ok_or_else(|| Error::Unsupported("FIG image export requires a base64 image data URL".into()))?;
+        .ok_or_else(|| {
+            Error::Unsupported("FIG image export requires a base64 image data URL".into())
+        })?;
     BASE64
         .decode(payload.trim())
         .map_err(|e| Error::Malformed(format!("invalid image base64: {e}")))
@@ -456,7 +486,11 @@ fn order_edge_loop(
         used[position] = true;
         let next = edges[position];
         let e = &net.edges[next];
-        cur = if e.from == cur { e.to.as_str() } else { e.from.as_str() };
+        cur = if e.from == cur {
+            e.to.as_str()
+        } else {
+            e.from.as_str()
+        };
         ordered.push(next as u32);
     }
     (cur == start).then_some(ordered)
@@ -571,7 +605,9 @@ fn expand_arc_commands(path: &Path) -> Vec<Command> {
                     let a = start + sweep * step as f64 / steps as f64;
                     let b = start + sweep * (step + 1) as f64 / steps as f64;
                     let k = 4. / 3. * ((b - a) / 4.).tan();
-                    let p = |t: f64| Point::new(center.x + radius.x * t.cos(), center.y + radius.y * t.sin());
+                    let p = |t: f64| {
+                        Point::new(center.x + radius.x * t.cos(), center.y + radius.y * t.sin())
+                    };
                     let tan = |t: f64| Point::new(-radius.x * t.sin(), radius.y * t.cos());
                     out.push(Command::Cubic(p(a) + tan(a) * k, p(b) - tan(b) * k, p(b)));
                 }
@@ -697,7 +733,10 @@ impl<'a> FigExporter<'a> {
         let mut sorted_ids: Vec<&String> = doc.nodes.keys().collect();
         sorted_ids.sort();
         // Reserve every imported layer and page before allocating IDs to new content.
-        let owners = doc.pages.iter().map(|page| (&page.id, 0))
+        let owners = doc
+            .pages
+            .iter()
+            .map(|page| (&page.id, 0))
             .chain(sorted_ids.iter().map(|&id| (id, 1)));
         let mut needs_guid = Vec::new();
         for (id, session) in owners {
@@ -714,7 +753,10 @@ impl<'a> FigExporter<'a> {
         }
         // Prefer Figma's canonical (0, 2) GUID for the hidden internal canvas
         // whenever no imported layer or page already owns it.
-        if wants_internal_assets && !has_existing_internal_page && exp.used_guids.insert(INTERNAL_CANVAS_GUID) {
+        if wants_internal_assets
+            && !has_existing_internal_page
+            && exp.used_guids.insert(INTERNAL_CANVAS_GUID)
+        {
             exp.internal_canvas_guid = Some(INTERNAL_CANVAS_GUID);
         }
         for (id, session) in needs_guid {
@@ -737,7 +779,8 @@ impl<'a> FigExporter<'a> {
                     let m_gid = (next_mode_session, 0);
                     next_mode_session = next_mode_session.saturating_add(1);
                     exp.used_guids.insert(m_gid);
-                    exp.var_mode_guids.insert((col_id.clone(), mode.clone()), m_gid);
+                    exp.var_mode_guids
+                        .insert((col_id.clone(), mode.clone()), m_gid);
                 }
             }
             for var_id in ds.variables.keys() {
@@ -813,7 +856,9 @@ impl<'a> FigExporter<'a> {
 
     fn encode_paint(&mut self, p: &Paint, bound_var: Option<&str>) -> Result<Value, Error> {
         if p.video.is_some() {
-            return Err(Error::Unsupported("FIG export cannot preserve a video paint".into()));
+            return Err(Error::Unsupported(
+                "FIG export cannot preserve a video paint".into(),
+            ));
         }
         let mut m = Map::new();
         m.insert("visible".into(), json!(p.visible));
@@ -882,34 +927,58 @@ impl<'a> FigExporter<'a> {
             }
             "image" => {
                 let Some(src) = p.image.as_deref() else {
-                    return Err(Error::Unsupported("FIG image paint needs embedded image data".into()));
+                    return Err(Error::Unsupported(
+                        "FIG image paint needs embedded image data".into(),
+                    ));
                 };
                 let hash = self.register_image(src)?;
                 m.insert("type".into(), json!("IMAGE"));
                 m.insert("image".into(), json!({ "hash": hash }));
                 let scale_mode = if let Some(tile) = &p.tile {
                     use crate::pattern_fill::{GRID, STAGGER_HORIZONTAL, STAGGER_VERTICAL};
-                    if tile.size != [0., 0.] || tile.offset != [0., 0.] || p.transform.is_some() || p.fit != "cover" {
+                    if tile.size != [0., 0.]
+                        || tile.offset != [0., 0.]
+                        || p.transform.is_some()
+                        || p.fit != "cover"
+                    {
                         return Err(Error::Unsupported("FIG export cannot preserve a custom tile size, offset or image placement".into()));
                     }
                     let mode = match tile.mode.as_str() {
                         GRID => "RECTANGULAR",
                         STAGGER_HORIZONTAL => "HORIZONTAL_HEXAGONAL",
                         STAGGER_VERTICAL => "VERTICAL_HEXAGONAL",
-                        _ => return Err(Error::Unsupported("FIG export cannot preserve disabled tile settings".into())),
+                        _ => {
+                            return Err(Error::Unsupported(
+                                "FIG export cannot preserve disabled tile settings".into(),
+                            ));
+                        }
                     };
                     m.insert("patternTileType".into(), json!(mode));
                     m.insert("scale".into(), json!(tile.scale));
                     m.insert("rotation".into(), json!(tile.rotation));
-                    m.insert("patternSpacing".into(), json!({ "x": tile.spacing[0], "y": tile.spacing[1] }));
-                    m.insert("horizontalAlignment".into(), json!(tile.alignment[0].to_ascii_uppercase()));
-                    m.insert("verticalAlignment".into(), json!(tile.alignment[1].to_ascii_uppercase()));
+                    m.insert(
+                        "patternSpacing".into(),
+                        json!({ "x": tile.spacing[0], "y": tile.spacing[1] }),
+                    );
+                    m.insert(
+                        "horizontalAlignment".into(),
+                        json!(tile.alignment[0].to_ascii_uppercase()),
+                    );
+                    m.insert(
+                        "verticalAlignment".into(),
+                        json!(tile.alignment[1].to_ascii_uppercase()),
+                    );
                     "TILE"
                 } else if let Some(matrix) = p.transform {
                     if !matches!(p.fit.as_str(), "stretch" | "fill") {
-                        return Err(Error::Unsupported("FIG export cannot preserve this image fit and transform together".into()));
+                        return Err(Error::Unsupported(
+                            "FIG export cannot preserve this image fit and transform together"
+                                .into(),
+                        ));
                     }
-                    let inverse = matrix.inverse().map_err(|_| Error::Unsupported("singular FIG crop transform".into()))?;
+                    let inverse = matrix
+                        .inverse()
+                        .map_err(|_| Error::Unsupported("singular FIG crop transform".into()))?;
                     m.insert("transform".into(), matrix_json(inverse));
                     // v106 stores a crop as STRETCH with a node-to-image transform.
                     "STRETCH"
@@ -936,14 +1005,21 @@ impl<'a> FigExporter<'a> {
                     );
                 }
             }
-            _ => return Err(Error::Unsupported(format!("FIG export cannot preserve {} paint", p.kind))),
+            _ => {
+                return Err(Error::Unsupported(format!(
+                    "FIG export cannot preserve {} paint",
+                    p.kind
+                )));
+            }
         }
         Ok(Value::Object(m))
     }
 
     fn encode_effect(&self, e: &Effect, node_size: Option<[f64; 2]>) -> Result<Value, Error> {
         if e.inactive_gradient_blur.is_some() {
-            return Err(Error::Unsupported("FIG export cannot preserve this progressive blur".into()));
+            return Err(Error::Unsupported(
+                "FIG export cannot preserve this progressive blur".into(),
+            ));
         }
         let mut m = Map::new();
         m.insert("visible".into(), json!(e.visible));
@@ -953,11 +1029,17 @@ impl<'a> FigExporter<'a> {
         color[3] *= e.opacity;
         m.insert("color".into(), color_json(color));
         if let Some(gb) = &e.gradient_blur {
-            let Some([w, h]) = node_size.filter(|[w, h]| w.is_finite() && h.is_finite() && *w > 0. && *h > 0.) else {
-                return Err(Error::Unsupported("FIG export cannot preserve this progressive blur".into()));
+            let Some([w, h]) =
+                node_size.filter(|[w, h]| w.is_finite() && h.is_finite() && *w > 0. && *h > 0.)
+            else {
+                return Err(Error::Unsupported(
+                    "FIG export cannot preserve this progressive blur".into(),
+                ));
             };
             if e.kind != "background-blur" || gb.sketch.is_some() {
-                return Err(Error::Unsupported("FIG export cannot preserve this progressive blur".into()));
+                return Err(Error::Unsupported(
+                    "FIG export cannot preserve this progressive blur".into(),
+                ));
             }
             let scale = e.radius.max(0.);
             let start_radius = gb.start_count * scale;
@@ -966,11 +1048,15 @@ impl<'a> FigExporter<'a> {
             let sy = gb.start[1] / h;
             let ex = gb.end[0] / w;
             let ey = gb.end[1] / h;
-            if ![start_radius, end_radius, sx, sy, ex, ey].into_iter().all(f64::is_finite)
+            if ![start_radius, end_radius, sx, sy, ex, ey]
+                .into_iter()
+                .all(f64::is_finite)
                 || start_radius < 0.
                 || end_radius < 0.
             {
-                return Err(Error::Unsupported("FIG export cannot preserve this progressive blur".into()));
+                return Err(Error::Unsupported(
+                    "FIG export cannot preserve this progressive blur".into(),
+                ));
             }
             m.insert("type".into(), json!("BACKGROUND_BLUR"));
             m.insert("blurOpType".into(), json!("PROGRESSIVE"));
@@ -1011,7 +1097,9 @@ impl<'a> FigExporter<'a> {
                     m.insert("specularAngle".into(), json!(g.light_angle));
                     m.insert("specularIntensity".into(), json!(g.light_intensity));
                     m.insert("bevelSize".into(), json!(g.bevel_size()));
-                    if let Some(splay) = g.splay { m.insert("reflectionDistance".into(), json!(splay)); }
+                    if let Some(splay) = g.splay {
+                        m.insert("reflectionDistance".into(), json!(splay));
+                    }
                 }
             }
             "noise" => {
@@ -1029,7 +1117,9 @@ impl<'a> FigExporter<'a> {
                         _ => "MONOTONE",
                     };
                     m.insert("noiseType".into(), json!(nt));
-                    if let Some(seed) = n.seed { m.insert("seed".into(), json!(seed)); }
+                    if let Some(seed) = n.seed {
+                        m.insert("seed".into(), json!(seed));
+                    }
                     if let Some(sec) = &n.secondary_color {
                         m.insert(
                             "secondaryColor".into(),
@@ -1049,7 +1139,12 @@ impl<'a> FigExporter<'a> {
                     m.insert("clipToShape".into(), json!(t.clip_to_shape));
                 }
             }
-            _ => return Err(Error::Unsupported(format!("FIG export cannot preserve {} effect", e.kind))),
+            _ => {
+                return Err(Error::Unsupported(format!(
+                    "FIG export cannot preserve {} effect",
+                    e.kind
+                )));
+            }
         }
         Ok(Value::Object(m))
     }
@@ -1116,7 +1211,10 @@ impl<'a> FigExporter<'a> {
             };
             let mut entries = Vec::new();
             for mode in &col.modes {
-                let Some(&m_gid) = self.var_mode_guids.get(&(var.collection.clone(), mode.clone())) else {
+                let Some(&m_gid) = self
+                    .var_mode_guids
+                    .get(&(var.collection.clone(), mode.clone()))
+                else {
                     continue;
                 };
                 let val = var
@@ -1207,7 +1305,8 @@ impl<'a> FigExporter<'a> {
                     syntax_entries.push(json!({ "platform": "WEB", "value": var.code_syntax.web }));
                 }
                 if !var.code_syntax.android.is_empty() {
-                    syntax_entries.push(json!({ "platform": "ANDROID", "value": var.code_syntax.android }));
+                    syntax_entries
+                        .push(json!({ "platform": "ANDROID", "value": var.code_syntax.android }));
                 }
                 if !var.code_syntax.ios.is_empty() {
                     syntax_entries.push(json!({ "platform": "iOS", "value": var.code_syntax.ios }));
@@ -1670,7 +1769,10 @@ impl<'a> FigExporter<'a> {
                     if let Some(gid) = parts.stroke {
                         node.insert("inheritFillStyleIDForStroke".into(), guid_json(gid));
                         node.insert("inheritStrokeStyleID".into(), guid_json(gid));
-                        node.insert("styleIdForStrokeFill".into(), json!({ "guid": guid_json(gid) }));
+                        node.insert(
+                            "styleIdForStrokeFill".into(),
+                            json!({ "guid": guid_json(gid) }),
+                        );
                     }
                     if !n.style_refs.contains_key("effects")
                         && let Some(gid) = parts.effect
@@ -1687,7 +1789,10 @@ impl<'a> FigExporter<'a> {
                     };
                     node.insert("inheritFillStyleIDForStroke".into(), guid_json(gid));
                     node.insert("inheritStrokeStyleID".into(), guid_json(gid));
-                    node.insert("styleIdForStrokeFill".into(), json!({ "guid": guid_json(gid) }));
+                    node.insert(
+                        "styleIdForStrokeFill".into(),
+                        json!({ "guid": guid_json(gid) }),
+                    );
                 }
                 "effects" => {
                     let Some(gid) = parts.effect else {
@@ -1822,7 +1927,10 @@ impl<'a> FigExporter<'a> {
         if n.sticky_scroll == Some(true) {
             m.insert("scrollBehavior".into(), json!("STICKY_SCROLLS"));
         } else if n.fixed_to_viewport == Some(true) {
-            m.insert("scrollBehavior".into(), json!("FIXED_WHEN_CHILD_OF_SCROLLING_FRAME"));
+            m.insert(
+                "scrollBehavior".into(),
+                json!("FIXED_WHEN_CHILD_OF_SCROLLING_FRAME"),
+            );
         }
 
         // Corner radii & smoothing
@@ -1914,7 +2022,11 @@ impl<'a> FigExporter<'a> {
                 );
                 if !fill_path.commands.is_empty() {
                     let cmd_blob_id = self.push_blob(encode_commands_blob(&fill_path));
-                    let rule = if vg.fill_rule == "evenodd" { "ODD" } else { "NONZERO" };
+                    let rule = if vg.fill_rule == "evenodd" {
+                        "ODD"
+                    } else {
+                        "NONZERO"
+                    };
                     m.insert(
                         "fillGeometry".into(),
                         json!([{ "windingRule": rule, "commandsBlob": cmd_blob_id, "styleID": 0 }]),
@@ -1924,7 +2036,9 @@ impl<'a> FigExporter<'a> {
         }
 
         if n.auto_corners || n.corner_style.is_some() || n.corner_styles.is_some() {
-            return Err(Error::Unsupported("FIG export cannot preserve editable cut corner styles".into()));
+            return Err(Error::Unsupported(
+                "FIG export cannot preserve editable cut corner styles".into(),
+            ));
         }
         // Fills & Strokes
         let mut fill_paints = Vec::new();
@@ -1955,14 +2069,25 @@ impl<'a> FigExporter<'a> {
             }
             let first = &n.strokes[0];
             let weights = crate::individual_stroke::weights_for(n, first);
-            if n.strokes.iter().any(|st| crate::individual_stroke::weights_for(n, st) != weights
-                || st.width != first.width || st.align != first.align
-                || st.cap != first.cap || st.join != first.join || st.miter_limit != first.miter_limit
-                || st.end_marker != first.end_marker || st.dash != first.dash || st.dash_offset != 0.
-                || st.center_dashes || st.width_profile != first.width_profile || !st.start_marker.is_none()
-                || matches!(st.end_marker, crate::stroke::Marker::Bar))
-            {
-                return Err(Error::Unsupported(format!("FIG export cannot preserve stroke geometry on layer {}", n.id)));
+            if n.strokes.iter().any(|st| {
+                crate::individual_stroke::weights_for(n, st) != weights
+                    || st.width != first.width
+                    || st.align != first.align
+                    || st.cap != first.cap
+                    || st.join != first.join
+                    || st.miter_limit != first.miter_limit
+                    || st.end_marker != first.end_marker
+                    || st.dash != first.dash
+                    || st.dash_offset != 0.
+                    || st.center_dashes
+                    || st.width_profile != first.width_profile
+                    || !st.start_marker.is_none()
+                    || matches!(st.end_marker, crate::stroke::Marker::Bar)
+            }) {
+                return Err(Error::Unsupported(format!(
+                    "FIG export cannot preserve stroke geometry on layer {}",
+                    n.id
+                )));
             }
             m.insert("strokePaints".into(), Value::Array(stroke_paints));
             m.insert("strokeWeight".into(), json!(first.width.max(0.)));
@@ -2069,8 +2194,9 @@ impl<'a> FigExporter<'a> {
 
         // Export Settings
         if !n.export_settings.is_empty() {
-            let format_fields: Option<Vec<Value>> = crate::interop::sketch_binding(self.doc, n, "sketchExportFormatFields")
-                .and_then(|raw| serde_json::from_str(raw).ok());
+            let format_fields: Option<Vec<Value>> =
+                crate::interop::sketch_binding(self.doc, n, "sketchExportFormatFields")
+                    .and_then(|raw| serde_json::from_str(raw).ok());
             let exps: Vec<Value> = n
                 .export_settings
                 .iter()
@@ -2082,20 +2208,32 @@ impl<'a> FigExporter<'a> {
                         "svg" => "SVG",
                         "pdf" => "PDF",
                         _ => {
-                            self.omitted_preset_formats.insert(es.format.to_ascii_uppercase());
+                            self.omitted_preset_formats
+                                .insert(es.format.to_ascii_uppercase());
                             return None;
                         }
                     };
                     let constraint = if es.scale == 0. {
                         let fields = format_fields
                             .as_ref()
-                            .and_then(|list| list.iter().find(|entry| entry["index"].as_u64() == Some(index as u64)))
+                            .and_then(|list| {
+                                list.iter()
+                                    .find(|entry| entry["index"].as_u64() == Some(index as u64))
+                            })
                             .and_then(|entry| entry.get("fields"));
-                        let abs = fields.and_then(|f| f.get("absoluteSize")).and_then(Value::as_f64);
-                        let stype = fields.and_then(|f| f.get("visibleScaleType")).and_then(Value::as_u64);
+                        let abs = fields
+                            .and_then(|f| f.get("absoluteSize"))
+                            .and_then(Value::as_f64);
+                        let stype = fields
+                            .and_then(|f| f.get("visibleScaleType"))
+                            .and_then(Value::as_u64);
                         match (stype, abs) {
-                            (Some(1), Some(px)) if px > 0. => json!({ "type": "CONTENT_WIDTH", "value": px }),
-                            (Some(2), Some(px)) if px > 0. => json!({ "type": "CONTENT_HEIGHT", "value": px }),
+                            (Some(1), Some(px)) if px > 0. => {
+                                json!({ "type": "CONTENT_WIDTH", "value": px })
+                            }
+                            (Some(2), Some(px)) if px > 0. => {
+                                json!({ "type": "CONTENT_HEIGHT", "value": px })
+                            }
                             _ => json!({ "type": "CONTENT_SCALE", "value": es.scale }),
                         }
                     } else {
@@ -2195,7 +2333,10 @@ impl<'a> FigExporter<'a> {
                             .as_str()
                             .and_then(|tid| self.node_guids.get(tid).copied())
                             .unwrap_or((u32::MAX, u32::MAX));
-                        ("INSTANCE_SWAP", json!({ "guidValue": guid_json(target_gid) }))
+                        (
+                            "INSTANCE_SWAP",
+                            json!({ "guidValue": guid_json(target_gid) }),
+                        )
                     }
                 };
                 defs.push(json!({
@@ -2230,7 +2371,9 @@ impl<'a> FigExporter<'a> {
                             .iter()
                             .any(|t| t == target_key || t == node_id));
                 if matches_target
-                    && let Some(&p_gid) = self.prop_guids.get(&(comp_root_id.to_string(), prop_id.clone()))
+                    && let Some(&p_gid) = self
+                        .prop_guids
+                        .get(&(comp_root_id.to_string(), prop_id.clone()))
                 {
                     let field = match prop.kind {
                         PropertyKind::Boolean => "VISIBLE",
@@ -2245,7 +2388,9 @@ impl<'a> FigExporter<'a> {
             }
             for (slot_id, slot) in &comp.slots {
                 if (slot.target_key == target_key || slot.target_key == node_id)
-                    && let Some(&s_gid) = self.slot_guids.get(&(comp_root_id.to_string(), slot_id.clone()))
+                    && let Some(&s_gid) = self
+                        .slot_guids
+                        .get(&(comp_root_id.to_string(), slot_id.clone()))
                 {
                     refs.push(json!({
                         "defID": guid_json(s_gid),
@@ -2281,7 +2426,8 @@ impl<'a> FigExporter<'a> {
             ) {
                 export_overrides.entry(path).or_default().extend(fields);
             }
-            let overrides = self.encode_instance_overrides(&inst.component_id, &export_overrides)?;
+            let overrides =
+                self.encode_instance_overrides(&inst.component_id, &export_overrides)?;
             m.insert(
                 "symbolData".into(),
                 json!({
@@ -2297,7 +2443,8 @@ impl<'a> FigExporter<'a> {
                 for (prop_id, val) in &inst.property_values {
                     if let (Some(prop), Some(&p_gid)) = (
                         comp.properties.get(prop_id),
-                        self.prop_guids.get(&(inst.component_id.clone(), prop_id.clone())),
+                        self.prop_guids
+                            .get(&(inst.component_id.clone(), prop_id.clone())),
                     ) {
                         let cval = match prop.kind {
                             PropertyKind::Boolean => {
@@ -2429,11 +2576,19 @@ impl<'a> FigExporter<'a> {
                     weight
                 };
                 let hint_style = fig_style_name(hint_weight, hint_italic);
-                let family = hint.split('-').next().filter(|f| !f.trim().is_empty()).unwrap_or(hint);
+                let family = hint
+                    .split('-')
+                    .next()
+                    .filter(|f| !f.trim().is_empty())
+                    .unwrap_or(hint);
                 let candidate = Name {
                     family: family.trim().to_owned(),
                     style: hint_style.into(),
-                    postscript: if hint.contains(' ') { String::new() } else { hint.to_owned() },
+                    postscript: if hint.contains(' ') {
+                        String::new()
+                    } else {
+                        hint.to_owned()
+                    },
                 };
                 if candidate.valid() {
                     return candidate;
@@ -2488,7 +2643,10 @@ impl<'a> FigExporter<'a> {
         };
         m.insert("textAutoResize".into(), json!(auto_resize));
         if let Some(px) = style.line_height_pixels {
-            m.insert("lineHeight".into(), json!({ "units": "PIXELS", "value": px }));
+            m.insert(
+                "lineHeight".into(),
+                json!({ "units": "PIXELS", "value": px }),
+            );
         } else {
             m.insert(
                 "lineHeight".into(),
@@ -2543,7 +2701,10 @@ impl<'a> FigExporter<'a> {
                     .then_some((style.variations.len(), style.weight))
             });
         if weight.is_some() || !style.variations.is_empty() {
-            m.insert("fontVariations".into(), font_variations(&style.variations, weight)?);
+            m.insert(
+                "fontVariations".into(),
+                font_variations(&style.variations, weight)?,
+            );
         }
 
         let mut td = Map::new();
@@ -2567,9 +2728,12 @@ impl<'a> FigExporter<'a> {
                 let id = run.font_id.as_deref().unwrap_or(&style.font_id);
                 let run_has_wght = self.font_has_wght(id);
                 let weight = weights.position(run).zip(run.weight).or_else(|| {
-                    run.weight
-                        .filter(|_| run_has_wght)
-                        .map(|w| (run.variations.as_deref().unwrap_or(&style.variations).len(), w))
+                    run.weight.filter(|_| run_has_wght).map(|w| {
+                        (
+                            run.variations.as_deref().unwrap_or(&style.variations).len(),
+                            w,
+                        )
+                    })
                 });
                 if weight.is_some() || run.variations.is_some() {
                     let axes = run.variations.as_deref().unwrap_or(&style.variations);
@@ -2585,15 +2749,30 @@ impl<'a> FigExporter<'a> {
                     .filter(|name| font_source.is_none_or(|s| !s.resolved.contains(*name)));
                 // With an attested base, a clear or an explicit numeric axis
                 // needs no new FontName. Keep an absent override inherited.
-                let inherits = original.is_none() && weights.names.layer.is_some()
-                    && id == style.font_id && !run.italic &&
-                    (weight.is_some() || run.weight.is_none() ||
-                        run.weight == super::style_weight(&base.style));
-                if !inherits && (original.is_some() || run.font_id.is_some() || run.weight.is_some() || run.italic) {
+                let inherits = original.is_none()
+                    && weights.names.layer.is_some()
+                    && id == style.font_id
+                    && !run.italic
+                    && (weight.is_some()
+                        || run.weight.is_none()
+                        || run.weight == super::style_weight(&base.style));
+                if !inherits
+                    && (original.is_some()
+                        || run.font_id.is_some()
+                        || run.weight.is_some()
+                        || run.italic)
+                {
                     let run_weight = run.weight.unwrap_or(style.weight);
                     let fstyle = fig_style_name(run_weight, run.italic);
-                    let name = if original.is_none() && id == style.font_id && weights.names.layer.is_some() {
-                        super::face::Name { family: base.family.clone(), style: fstyle.into(), postscript:String::new() }
+                    let name = if original.is_none()
+                        && id == style.font_id
+                        && weights.names.layer.is_some()
+                    {
+                        super::face::Name {
+                            family: base.family.clone(),
+                            style: fstyle.into(),
+                            postscript: String::new(),
+                        }
                     } else {
                         self.selected_face(id, original, run_hint, run_weight, run.italic)
                     };
@@ -2620,7 +2799,10 @@ impl<'a> FigExporter<'a> {
                     entry.insert("textDecoration".into(), json!("STRIKETHROUGH"));
                 }
                 if let Some(ls) = run.letter_spacing {
-                    entry.insert("letterSpacing".into(), json!({ "units": "PIXELS", "value": ls }));
+                    entry.insert(
+                        "letterSpacing".into(),
+                        json!({ "units": "PIXELS", "value": ls }),
+                    );
                 }
                 if let Some(lh) = run.line_height {
                     entry.insert(
@@ -2641,7 +2823,10 @@ impl<'a> FigExporter<'a> {
                     entry.insert("textCase".into(), json!(fcase));
                 }
                 if let Some(url) = &run.link {
-                    entry.insert("hyperlink".into(), json!({ "url": url, "openInNewTab": true }));
+                    entry.insert(
+                        "hyperlink".into(),
+                        json!({ "url": url, "openInNewTab": true }),
+                    );
                 }
                 if let Some(run_feats) = run.features.as_deref().filter(|fs| !fs.is_empty()) {
                     encode_open_type(run_feats, &mut entry);
@@ -2750,8 +2935,11 @@ impl<'a> FigExporter<'a> {
                             .get(&(node_id.to_string(), false, ci))
                             .copied()
                             .unwrap_or_else(|| self.alloc_guid(2));
-                        col_pos.push(json!({ "id": guid_json(tgid), "position": position_key(ci) }));
-                        col_sz.push(json!({ "id": guid_json(tgid), "trackSize": track_size_json(ct) }));
+                        col_pos
+                            .push(json!({ "id": guid_json(tgid), "position": position_key(ci) }));
+                        col_sz.push(
+                            json!({ "id": guid_json(tgid), "trackSize": track_size_json(ct) }),
+                        );
                     }
                     let row_count = if !l.grid_rows.is_empty() {
                         l.grid_rows.len()
@@ -2783,8 +2971,11 @@ impl<'a> FigExporter<'a> {
                             .get(&(node_id.to_string(), true, ri))
                             .copied()
                             .unwrap_or_else(|| self.alloc_guid(2));
-                        row_pos.push(json!({ "id": guid_json(tgid), "position": position_key(ri) }));
-                        row_sz.push(json!({ "id": guid_json(tgid), "trackSize": track_size_json(rt) }));
+                        row_pos
+                            .push(json!({ "id": guid_json(tgid), "position": position_key(ri) }));
+                        row_sz.push(
+                            json!({ "id": guid_json(tgid), "trackSize": track_size_json(rt) }),
+                        );
                     }
                     m.insert("gridColumns".into(), json!({ "entries": col_pos }));
                     m.insert("gridRows".into(), json!({ "entries": row_pos }));
@@ -2857,16 +3048,18 @@ impl<'a> FigExporter<'a> {
                         {
                             m.insert("gridRowAnchor".into(), guid_json(rgid));
                         }
-                        let h_align = if s.width == SizeMode::Fill || s.align_self == Some(Align::Stretch) {
-                            "STRETCH"
-                        } else {
-                            grid_child_align_enum(s.align_self)
-                        };
-                        let v_align = if s.height == SizeMode::Fill || s.align_self == Some(Align::Stretch) {
-                            "STRETCH"
-                        } else {
-                            grid_child_align_enum(s.align_self)
-                        };
+                        let h_align =
+                            if s.width == SizeMode::Fill || s.align_self == Some(Align::Stretch) {
+                                "STRETCH"
+                            } else {
+                                grid_child_align_enum(s.align_self)
+                            };
+                        let v_align =
+                            if s.height == SizeMode::Fill || s.align_self == Some(Align::Stretch) {
+                                "STRETCH"
+                            } else {
+                                grid_child_align_enum(s.align_self)
+                            };
                         m.insert("gridChildHorizontalAlign".into(), json!(h_align));
                         m.insert("gridChildVerticalAlign".into(), json!(v_align));
                     }
@@ -2963,12 +3156,18 @@ impl<'a> FigExporter<'a> {
                 },
             });
             if vfield == "TEXT_DATA" {
-                entry.as_object_mut().unwrap().insert("nodeField".into(), json!(42u64));
+                entry
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("nodeField".into(), json!(42u64));
             }
             entries.push(entry);
         }
         if !entries.is_empty() {
-            m.insert("variableConsumptionMap".into(), json!({ "entries": entries }));
+            m.insert(
+                "variableConsumptionMap".into(),
+                json!({ "entries": entries }),
+            );
         }
     }
 
@@ -2981,7 +3180,10 @@ impl<'a> FigExporter<'a> {
             let Some(&col_gid) = self.var_col_guids.get(col_id) else {
                 continue;
             };
-            let Some(&mode_gid) = self.var_mode_guids.get(&(col_id.clone(), mode_name.clone())) else {
+            let Some(&mode_gid) = self
+                .var_mode_guids
+                .get(&(col_id.clone(), mode_name.clone()))
+            else {
                 continue;
             };
             entries.push(json!({
@@ -3034,10 +3236,20 @@ impl<'a> FigExporter<'a> {
     ) -> Result<Vec<Value>, Error> {
         let mut out = Vec::new();
         for (path, fields) in overrides {
-            let guids = self.resolve_override_guid_path(comp_id, path)
-                .ok_or_else(|| Error::Unsupported(format!("FIG cannot locate component override {path}")))?;
-            if let Some(key) = fields.keys().find(|k| !matches!(k.as_str(), "name" | "visible" | "opacity" | "text" | "swapComponent" | "fills")) {
-                return Err(Error::Unsupported(format!("FIG cannot preserve component override {path}.{key}")));
+            let guids = self
+                .resolve_override_guid_path(comp_id, path)
+                .ok_or_else(|| {
+                    Error::Unsupported(format!("FIG cannot locate component override {path}"))
+                })?;
+            if let Some(key) = fields.keys().find(|k| {
+                !matches!(
+                    k.as_str(),
+                    "name" | "visible" | "opacity" | "text" | "swapComponent" | "fills"
+                )
+            }) {
+                return Err(Error::Unsupported(format!(
+                    "FIG cannot preserve component override {path}.{key}"
+                )));
             }
             let mut ov = Map::new();
             ov.insert("guidPath".into(), json!({ "guids": guids }));
@@ -3076,11 +3288,16 @@ impl<'a> FigExporter<'a> {
         Ok(out)
     }
 
-    fn encode_prototype_interactions(&mut self, interactions: &[Interaction]) -> Result<Vec<Value>, Error> {
+    fn encode_prototype_interactions(
+        &mut self,
+        interactions: &[Interaction],
+    ) -> Result<Vec<Value>, Error> {
         let mut out = Vec::new();
         for inter in interactions {
             if inter.end_actions.as_ref().is_some_and(|a| !a.is_empty()) || inter.key.is_some() {
-                return Err(Error::Unsupported("FIG export cannot preserve this prototype key or end action".into()));
+                return Err(Error::Unsupported(
+                    "FIG export cannot preserve this prototype key or end action".into(),
+                ));
             }
             let (itype, maintained) = match inter.trigger.as_str() {
                 "click" => ("ON_CLICK", false),
@@ -3092,7 +3309,11 @@ impl<'a> FigExporter<'a> {
                 "mouse-down" => ("MOUSE_DOWN", false),
                 "mouse-up" => ("MOUSE_UP", false),
                 "drag" => ("DRAG", false),
-                trigger => return Err(Error::Unsupported(format!("FIG export cannot preserve {trigger} trigger"))),
+                trigger => {
+                    return Err(Error::Unsupported(format!(
+                        "FIG export cannot preserve {trigger} trigger"
+                    )));
+                }
             };
             let mut event = Map::new();
             event.insert("interactionType".into(), json!(itype));
@@ -3106,7 +3327,9 @@ impl<'a> FigExporter<'a> {
                 );
             }
             let mut actions = self.prototype_actions(&inter.actions)?;
-            if actions.is_empty() { continue; }
+            if actions.is_empty() {
+                continue;
+            }
             if let Some(guard) = &inter.condition {
                 // The wire representation adds an if and three expression
                 // nodes. Report an unrepresentable guard before encoding it.
@@ -3115,12 +3338,18 @@ impl<'a> FigExporter<'a> {
                     .map_err(|message| Error::Unsupported(format!("FIG prototype guard: {message}")))?;
                 let expr = Expr::Binary {
                     op: "eq".into(),
-                    left: Box::new(Expr::Variable { id: guard.variable.clone() }),
-                    right: Box::new(Expr::Literal { value: guard.equals.clone() }),
+                    left: Box::new(Expr::Variable {
+                        id: guard.variable.clone(),
+                    }),
+                    right: Box::new(Expr::Literal {
+                        value: guard.equals.clone(),
+                    }),
                 };
-                actions = vec![json!({ "connectionType": "CONDITIONAL", "conditionalActions": [{
+                actions = vec![
+                    json!({ "connectionType": "CONDITIONAL", "conditionalActions": [{
                     "condition": self.prototype_expr(&expr)?, "actions": actions
-                }] })];
+                }] }),
+                ];
             }
             let igid = self.alloc_guid(2);
             out.push(json!({
@@ -3153,39 +3382,65 @@ impl<'a> FigExporter<'a> {
     }
 
     fn prototype_expr(&self, expr: &Expr) -> Result<Value, Error> {
-        let invalid = || Error::Unsupported("FIG export cannot preserve prototype expression".into());
+        let invalid =
+            || Error::Unsupported("FIG export cannot preserve prototype expression".into());
         let (function, resolved, arguments) = match expr {
             Expr::Literal { value } => return prototype_literal(value).ok_or_else(invalid),
             Expr::Variable { id } => {
                 let guid = self.var_guids.get(id).ok_or_else(invalid)?;
-                let variable = self.doc.design_system.as_ref().and_then(|s| s.variables.get(id)).ok_or_else(invalid)?;
+                let variable = self
+                    .doc
+                    .design_system
+                    .as_ref()
+                    .and_then(|s| s.variables.get(id))
+                    .ok_or_else(invalid)?;
                 let resolved = match variable.kind.as_str() {
-                    "number" => "FLOAT", "string" => "STRING", "boolean" => "BOOLEAN", _ => return Err(invalid()),
+                    "number" => "FLOAT",
+                    "string" => "STRING",
+                    "boolean" => "BOOLEAN",
+                    _ => return Err(invalid()),
                 };
-                return Ok(json!({ "dataType": "ALIAS", "resolvedDataType": resolved, "value": { "alias": { "guid": guid_json(*guid) } } }));
+                return Ok(
+                    json!({ "dataType": "ALIAS", "resolvedDataType": resolved, "value": { "alias": { "guid": guid_json(*guid) } } }),
+                );
             }
             Expr::Unary { op, arg } => {
                 let (name, kind) = match op.as_str() {
-                    "not" => ("NOT", "BOOLEAN"), "negate" => ("NEGATE", "FLOAT"), _ => return Err(invalid()),
+                    "not" => ("NOT", "BOOLEAN"),
+                    "negate" => ("NEGATE", "FLOAT"),
+                    _ => return Err(invalid()),
                 };
                 (name, kind, vec![self.prototype_expr(arg)?])
             }
             Expr::Binary { op, left, right } => {
                 let (name, kind) = match op.as_str() {
-                    "add" => ("ADDITION", "FLOAT"), "concat" => ("ADDITION", "STRING"),
-                    "subtract" => ("SUBTRACTION", "FLOAT"), "multiply" => ("MULTIPLY", "FLOAT"),
-                    "divide" => ("DIVIDE", "FLOAT"), "eq" => ("EQUALS", "BOOLEAN"),
-                    "ne" => ("NOT_EQUAL", "BOOLEAN"), "lt" => ("LESS_THAN", "BOOLEAN"),
-                    "lte" => ("LESS_THAN_OR_EQUAL", "BOOLEAN"), "gt" => ("GREATER_THAN", "BOOLEAN"),
-                    "gte" => ("GREATER_THAN_OR_EQUAL", "BOOLEAN"), "and" => ("AND", "BOOLEAN"),
-                    "or" => ("OR", "BOOLEAN"), _ => return Err(invalid()),
+                    "add" => ("ADDITION", "FLOAT"),
+                    "concat" => ("ADDITION", "STRING"),
+                    "subtract" => ("SUBTRACTION", "FLOAT"),
+                    "multiply" => ("MULTIPLY", "FLOAT"),
+                    "divide" => ("DIVIDE", "FLOAT"),
+                    "eq" => ("EQUALS", "BOOLEAN"),
+                    "ne" => ("NOT_EQUAL", "BOOLEAN"),
+                    "lt" => ("LESS_THAN", "BOOLEAN"),
+                    "lte" => ("LESS_THAN_OR_EQUAL", "BOOLEAN"),
+                    "gt" => ("GREATER_THAN", "BOOLEAN"),
+                    "gte" => ("GREATER_THAN_OR_EQUAL", "BOOLEAN"),
+                    "and" => ("AND", "BOOLEAN"),
+                    "or" => ("OR", "BOOLEAN"),
+                    _ => return Err(invalid()),
                 };
-                (name, kind, vec![self.prototype_expr(left)?, self.prototype_expr(right)?])
+                (
+                    name,
+                    kind,
+                    vec![self.prototype_expr(left)?, self.prototype_expr(right)?],
+                )
             }
         };
-        Ok(json!({ "dataType": "EXPRESSION", "resolvedDataType": resolved, "value": {
+        Ok(
+            json!({ "dataType": "EXPRESSION", "resolvedDataType": resolved, "value": {
             "expressionValue": { "expressionFunction": function, "expressionArguments": arguments }
-        } }))
+        } }),
+        )
     }
 
     fn encode_prototype_action(&self, a: &Action) -> Option<Value> {
@@ -3256,9 +3511,14 @@ impl<'a> FigExporter<'a> {
                 }
             }
             "set-variable" => {
-                let var_id = a.target_variable.as_deref()
-                    .or_else(|| a.target_variable_data.as_ref()?.get("id")?.as_str()).or(a.target.as_deref());
-                let mode = a.target_variable_mode_id.as_deref()
+                let var_id = a
+                    .target_variable
+                    .as_deref()
+                    .or_else(|| a.target_variable_data.as_ref()?.get("id")?.as_str())
+                    .or(a.target.as_deref());
+                let mode = a
+                    .target_variable_mode_id
+                    .as_deref()
                     .or_else(|| a.target_variable_data.as_ref()?.get("modeId")?.as_str());
                 if var_id.is_none()
                     && let Some(col_id) = a
@@ -3268,11 +3528,15 @@ impl<'a> FigExporter<'a> {
                     && let Some(mode) = mode
                     && let (Some(&cgid), Some(&mgid)) = (
                         self.var_col_guids.get(col_id),
-                        self.var_mode_guids.get(&(col_id.to_string(), mode.to_string())),
+                        self.var_mode_guids
+                            .get(&(col_id.to_string(), mode.to_string())),
                     )
                 {
                     m.insert("connectionType".into(), json!("SET_VARIABLE_MODE"));
-                    m.insert("targetVariableSetID".into(), json!({ "guid": guid_json(cgid) }));
+                    m.insert(
+                        "targetVariableSetID".into(),
+                        json!({ "guid": guid_json(cgid) }),
+                    );
                     m.insert("targetVariableModeID".into(), guid_json(mgid));
                 } else if let Some(vid) = var_id
                     && let Some(&vgid) = self.var_guids.get(vid)
@@ -3281,7 +3545,9 @@ impl<'a> FigExporter<'a> {
                     m.insert("targetVariableID".into(), guid_json(vgid));
                     if let Some(mode) = mode {
                         let variable = self.doc.design_system.as_ref()?.variables.get(vid)?;
-                        let mode_guid = self.var_mode_guids.get(&(variable.collection.clone(), mode.to_owned()))?;
+                        let mode_guid = self
+                            .var_mode_guids
+                            .get(&(variable.collection.clone(), mode.to_owned()))?;
                         m.insert("targetVariableModeID".into(), guid_json(*mode_guid));
                     }
                     let vdata = if let Some(expr) = &a.expression {
@@ -3313,7 +3579,10 @@ impl<'a> FigExporter<'a> {
             _ => "SMART_ANIMATE",
         };
         m.insert("transitionType".into(), json!(ttype));
-        m.insert("transitionDuration".into(), json!(a.duration_ms as f64 / 1000.0));
+        m.insert(
+            "transitionDuration".into(),
+            json!(a.duration_ms as f64 / 1000.0),
+        );
         let easing = match a.easing_curve.as_deref() {
             Some("ease-in") => "IN_CUBIC",
             Some("ease-out") => "OUT_CUBIC",
@@ -3362,7 +3631,10 @@ pub fn export_fig_page(doc: Document, page_id: &str) -> Result<Vec<u8>, Error> {
 
 fn scope_page(mut doc: Document, page_id: &str) -> Result<Document, Error> {
     doc.validate().map_err(Error::Unsupported)?;
-    let page = doc.pages.iter().find(|page| page.id == page_id)
+    let page = doc
+        .pages
+        .iter()
+        .find(|page| page.id == page_id)
         .ok_or_else(|| Error::Unsupported("FIG export page missing".into()))?;
     let nodes = page_frame_set(&doc, page);
     doc.name = page.name.clone();
@@ -3378,14 +3650,22 @@ fn scope_page(mut doc: Document, page_id: &str) -> Result<Document, Error> {
     }
     if let Some(proto) = &mut doc.prototype {
         proto.interactions.retain(|id, _| nodes.contains(id));
-        if proto.start_node.as_ref().is_some_and(|id| !nodes.contains(id)) {
+        if proto
+            .start_node
+            .as_ref()
+            .is_some_and(|id| !nodes.contains(id))
+        {
             proto.start_node = None;
         }
         if let Some(flows) = &mut proto.flows {
             flows.retain(|flow| nodes.contains(&flow.start_node));
         }
     }
-    doc.validate().map_err(|e| Error::Unsupported(format!("FIG page references content outside its scope: {e}")))?;
+    doc.validate().map_err(|e| {
+        Error::Unsupported(format!(
+            "FIG page references content outside its scope: {e}"
+        ))
+    })?;
     Ok(doc)
 }
 
@@ -3399,13 +3679,20 @@ pub(crate) fn export_fig_owned(
     page_id: Option<&str>,
     preview_font: Option<&[u8]>,
 ) -> Result<(Vec<u8>, BTreeSet<String>), Error> {
-    let scoped = if let Some(id) = page_id { scope_page(doc, id)? } else { doc };
+    let scoped = if let Some(id) = page_id {
+        scope_page(doc, id)?
+    } else {
+        doc
+    };
     // Finish all authoritative fields and image bytes before handing the
     // disposable, scoped document to the navigation renderer.
     let mut data = encode_canvas(&scoped)?;
     let omitted_preset_formats = std::mem::take(&mut data.omitted_preset_formats);
     let thumbnail = preview_font.and_then(|font| page_thumbnail(scoped, font));
-    Ok((archive_fig(data, thumbnail.as_deref())?, omitted_preset_formats))
+    Ok((
+        archive_fig(data, thumbnail.as_deref())?,
+        omitted_preset_formats,
+    ))
 }
 
 struct FigFiles {
@@ -3417,15 +3704,25 @@ struct FigFiles {
 
 fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     doc.validate().map_err(Error::Unsupported)?;
-    if doc.nodes.values().any(|n|n.sketch_fade.is_some()) {
-        return Err(Error::Unsupported("FIG export cannot preserve editable Sketch Fade".into()));
+    if doc.nodes.values().any(|n| n.sketch_fade.is_some()) {
+        return Err(Error::Unsupported(
+            "FIG export cannot preserve editable Sketch Fade".into(),
+        ));
     }
     if crate::gradient_color::requires_schema38(doc) {
-        return Err(Error::Unsupported("FIG export cannot preserve editable Sketch gradient interpolation".into()));
+        return Err(Error::Unsupported(
+            "FIG export cannot preserve editable Sketch gradient interpolation".into(),
+        ));
     }
-    if doc.design_system.as_ref().is_some_and(|system| !system.sketch_datasets.is_empty())
-        || doc.nodes.values().any(|node| node.sketch_data.is_some()) {
-        return Err(Error::Unsupported("FIG export cannot preserve editable Sketch Data bindings or datasets".into()));
+    if doc
+        .design_system
+        .as_ref()
+        .is_some_and(|system| !system.sketch_datasets.is_empty())
+        || doc.nodes.values().any(|node| node.sketch_data.is_some())
+    {
+        return Err(Error::Unsupported(
+            "FIG export cannot preserve editable Sketch Data bindings or datasets".into(),
+        ));
     }
     if let Some(node) = doc.nodes.values().find(|n| n.vector_brush.is_some()) {
         return Err(Error::Unsupported(format!(
@@ -3459,14 +3756,20 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
 
     // Both FIG readers keep the mapped page IDs. These canvases can own
     // component masters or other dependencies, so never omit their nodes.
-    let internal: HashSet<&str> = doc.design_system.as_ref()
+    let internal: HashSet<&str> = doc
+        .design_system
+        .as_ref()
         .and_then(|s| s.sketch_containers.get("figDocument"))
         .filter(|r| r["source"] == "figma")
         .and_then(|r| r["internalPages"].as_array())
-        .into_iter().flatten().filter_map(Value::as_str).collect();
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
     let mut has_internal_page = false;
     let mut root_pos = 0usize;
-    let mut page_trees: Vec<((u32, u32), &crate::scene::Page)> = Vec::with_capacity(doc.pages.len());
+    let mut page_trees: Vec<((u32, u32), &crate::scene::Page)> =
+        Vec::with_capacity(doc.pages.len());
     for page in &doc.pages {
         let canvas_gid = exporter.node_guids[&page.id];
         let mut canvas = Map::new();
@@ -3595,7 +3898,9 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
         doc.name.trim()
     };
     Ok(FigFiles {
-        canvas: canvas_fig, images: exporter.images, name: file_name.to_string(),
+        canvas: canvas_fig,
+        images: exporter.images,
+        name: file_name.to_string(),
         omitted_preset_formats: exporter.omitted_preset_formats,
     })
 }
@@ -3633,12 +3938,14 @@ fn page_thumbnail(doc: Document, font: &[u8]) -> Option<Vec<u8>> {
         engine.load_font(font).ok()?;
     }
     crate::navigation_image::render_fit(&mut engine, doc, id, [x0, y0, x1 - x0, y1 - y0], 128)
-        .ok().map(|preview| preview.png)
+        .ok()
+        .map(|preview| preview.png)
 }
 
 // Sketch's FIG reader expects an uncompressed canvas and an actual PNG.
 // An unavailable preview must not block export or impersonate page content.
-const APP_ICON: &[u8] = include_bytes!("../../../../../frontend/design-desktop/assets/branding/futureox-desgin-32.png");
+const APP_ICON: &[u8] =
+    include_bytes!("../../../../../frontend/design-desktop/assets/branding/futureox-desgin-32.png");
 
 fn archive_fig(files: FigFiles, thumbnail: Option<&[u8]>) -> Result<Vec<u8>, Error> {
     let meta_bytes = serde_json::to_vec(&json!({
@@ -3659,7 +3966,8 @@ fn archive_fig(files: FigFiles, thumbnail: Option<&[u8]>) -> Result<Vec<u8>, Err
     std::io::Write::write_all(&mut zip, &files.canvas).map_err(|e| Error::Io(e.to_string()))?;
     zip.start_file("thumbnail.png", stored)
         .map_err(|e| Error::Io(e.to_string()))?;
-    std::io::Write::write_all(&mut zip, thumbnail.unwrap_or(APP_ICON)).map_err(|e| Error::Io(e.to_string()))?;
+    std::io::Write::write_all(&mut zip, thumbnail.unwrap_or(APP_ICON))
+        .map_err(|e| Error::Io(e.to_string()))?;
     for (hash, img_bytes) in &files.images {
         zip.start_file(format!("images/{hash}"), opts)
             .map_err(|e| Error::Io(e.to_string()))?;

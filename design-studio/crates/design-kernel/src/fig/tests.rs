@@ -168,12 +168,7 @@ mod kiwi_write {
 
     /// NodeChange field tuples used by the test schema, (name, type,
     /// array, ordinal); ids refer into `test_schema`.
-    pub fn nc(
-        name: &'static str,
-        ty: i64,
-        arr: bool,
-        ord: u64,
-    ) -> (&'static str, i64, bool, u64) {
+    pub fn nc(name: &'static str, ty: i64, arr: bool, ord: u64) -> (&'static str, i64, bool, u64) {
         (name, ty, arr, ord)
     }
 
@@ -858,7 +853,11 @@ mod conversion_tests {
         let mut vector = base_change("VECTOR", 1, 2);
         vector["vectorData"] = json!({"vectorNetworkBlob": 0});
         changes.push(vector);
-        let result = document_from_canvas(&json!({"nodeChanges": changes}), BTreeMap::new(), vec![Vec::new()]);
+        let result = document_from_canvas(
+            &json!({"nodeChanges": changes}),
+            BTreeMap::new(),
+            vec![Vec::new()],
+        );
         assert!(matches!(result, Err(Error::Malformed(_))));
     }
 
@@ -879,7 +878,14 @@ mod conversion_tests {
     }
 
     fn source_note<'a>(doc: &'a Document, node: &Node, key: &str) -> Option<&'a str> {
-        doc.design_system.as_ref()?.sketch_containers.get("nodeMetadata")?.get(&node.id)?.get("bindings")?.get(key)?.as_str()
+        doc.design_system
+            .as_ref()?
+            .sketch_containers
+            .get("nodeMetadata")?
+            .get(&node.id)?
+            .get("bindings")?
+            .get(key)?
+            .as_str()
     }
 
     // ---------------- unknown node types ----------------
@@ -1074,8 +1080,13 @@ mod conversion_tests {
         frame["stackCounterAlignItems"] = json!("BASELINE");
         changes.push(frame);
         let doc = doc_with(changes).unwrap();
-        assert_eq!(node_of(&doc, 1, 2).layout.as_ref().unwrap().align, Align::Baseline);
-        let err = align_of_stack_align("FIRST_BASELINE").unwrap_err().to_string();
+        assert_eq!(
+            node_of(&doc, 1, 2).layout.as_ref().unwrap().align,
+            Align::Baseline
+        );
+        let err = align_of_stack_align("FIRST_BASELINE")
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("FIRST_BASELINE"), "{err}");
     }
 
@@ -1148,25 +1159,44 @@ mod conversion_tests {
             let mut doc = doc_with(changes).unwrap();
             crate::layout::resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
             let f = node_of(&doc, 1, 2);
-            let painter = if first_on_top { ["fig-1-4", "fig-1-3"] } else { ["fig-1-3", "fig-1-4"] };
+            let painter = if first_on_top {
+                ["fig-1-4", "fig-1-3"]
+            } else {
+                ["fig-1-3", "fig-1-4"]
+            };
             assert_eq!(f.children, painter);
             assert_eq!(node_of(&doc, 1, 3).transform.0[4..6], [0., 0.]);
             assert_eq!(node_of(&doc, 1, 4).transform.0[4..6], [20., 0.]);
-            assert_eq!(f.layout.as_ref().unwrap().stacking_order,
-                first_on_top.then_some(StackingOrder::FirstOnTop));
-            assert_eq!(source_note(&doc, f, "figStackReverseZIndex"), first_on_top.then_some("true"));
+            assert_eq!(
+                f.layout.as_ref().unwrap().stacking_order,
+                first_on_top.then_some(StackingOrder::FirstOnTop)
+            );
+            assert_eq!(
+                source_note(&doc, f, "figStackReverseZIndex"),
+                first_on_top.then_some("true")
+            );
             if first_on_top {
                 assert!(doc.schema_version >= 31);
             }
 
             let mut engine = crate::Engine::new();
-            engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
-            let options = engine.parse_options(json!({ "pageId": doc.pages[0].id, "width": 200, "height": 100,
-                "view": {"x":0,"y":0,"zoom":1}, "rasterProfile": "figma" })).unwrap();
+            engine
+                .load_document(&serde_json::to_string(&doc).unwrap())
+                .unwrap();
+            let options = engine
+                .parse_options(
+                    json!({ "pageId": doc.pages[0].id, "width": 200, "height": 100,
+                "view": {"x":0,"y":0,"zoom":1}, "rasterProfile": "figma" }),
+                )
+                .unwrap();
             let pixels = engine.render(&options).unwrap();
             let offset = (10 * 200 + 40) * 4;
-            let expected = if first_on_top { [0, 0, 255, 255] } else { [255, 0, 0, 255] };
-            assert_eq!(&pixels[offset..offset+4], &expected);
+            let expected = if first_on_top {
+                [0, 0, 255, 255]
+            } else {
+                [255, 0, 0, 255]
+            };
+            assert_eq!(&pixels[offset..offset + 4], &expected);
         }
     }
 
@@ -1208,11 +1238,15 @@ mod conversion_tests {
             ]);
             let doc = doc_with(changes).unwrap();
             let mut engine = crate::Engine::new();
-            engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
-            let options = engine.parse_options(json!({
-                "pageId": doc.pages[0].id, "width": 28, "height": 16, "transparent": true,
-                "view": {"x":0,"y":0,"zoom":1}, "rasterProfile": "figma",
-            })).unwrap();
+            engine
+                .load_document(&serde_json::to_string(&doc).unwrap())
+                .unwrap();
+            let options = engine
+                .parse_options(json!({
+                    "pageId": doc.pages[0].id, "width": 28, "height": 16, "transparent": true,
+                    "view": {"x":0,"y":0,"zoom":1}, "rasterProfile": "figma",
+                }))
+                .unwrap();
             let pixels = engine.render(&options).unwrap();
             let sample = |x: usize| {
                 let at = (8 * 28 + x) * 4;
@@ -1328,7 +1362,10 @@ mod conversion_tests {
         let doc = doc_with(changes).unwrap();
         assert_eq!(doc.schema_version, 38);
         let rect_node = node_of(&doc, 1, 2);
-        assert_eq!(rect_node.stroke_weights.as_deref().copied(), Some([3., 1., 1., 1.]));
+        assert_eq!(
+            rect_node.stroke_weights.as_deref().copied(),
+            Some([3., 1., 1., 1.])
+        );
         assert!(source_note(&doc, rect_node, "figUntranslated").is_none());
         let ellipse_node = node_of(&doc, 1, 3);
         assert!(ellipse_node.stroke_weights.is_none());
@@ -1414,10 +1451,16 @@ mod conversion_tests {
         assert_eq!(fx[0].kind, "shadow");
         assert!((fx[0].x - 4.).abs() < 1e-9 && (fx[0].y - 6.).abs() < 1e-9);
         assert!((fx[0].spread - 2.).abs() < 1e-9);
-        assert_eq!(fx[0].color, "color(srgb 0.10000000149011612 0.20000000298023224 0.30000001192092896 / 1)");
+        assert_eq!(
+            fx[0].color,
+            "color(srgb 0.10000000149011612 0.20000000298023224 0.30000001192092896 / 1)"
+        );
         assert!((fx[0].opacity - 0.5).abs() < 1e-9);
         assert_eq!(fx[1].kind, "inner-shadow");
-        assert_eq!(fx[1].color, "color(srgb 0.5 0.10000000149011612 0.10000000149011612 / 1)");
+        assert_eq!(
+            fx[1].color,
+            "color(srgb 0.5 0.10000000149011612 0.10000000149011612 / 1)"
+        );
         assert!((fx[1].spread - 3.).abs() < 1e-9, "inner shadow spread");
         assert!((fx[1].x + 1.).abs() < 1e-9 && (fx[1].y + 2.).abs() < 1e-9);
         assert_eq!(fx[2].kind, "blur", "FOREGROUND_BLUR is the layer blur");
@@ -1443,10 +1486,19 @@ mod conversion_tests {
 
     #[test]
     fn kiwi_progressive_marker_accepts_the_integer_enum_and_rejects_a_rest_number() {
-        assert_eq!(fig_progressive_flag(&json!({"blurOpType": 1})).unwrap(), true);
-        assert_eq!(fig_progressive_flag(&json!({"blurOpType": 0})).unwrap(), false);
+        assert_eq!(
+            fig_progressive_flag(&json!({"blurOpType": 1})).unwrap(),
+            true
+        );
+        assert_eq!(
+            fig_progressive_flag(&json!({"blurOpType": 0})).unwrap(),
+            false
+        );
         assert!(fig_progressive_flag(&json!({"blurType": 1})).is_err());
-        assert!(fig_progressive_flag(&json!({"blurType": "PROGRESSIVE", "blurOpType": "NORMAL"})).is_err());
+        assert!(
+            fig_progressive_flag(&json!({"blurType": "PROGRESSIVE", "blurOpType": "NORMAL"}))
+                .is_err()
+        );
     }
 
     #[test]
@@ -1469,7 +1521,10 @@ mod conversion_tests {
             let gradient = fx.gradient_blur.as_ref().expect("two-end ramp");
             assert_eq!(gradient.start, [0., 20.]);
             assert_eq!(gradient.end, [80., 20.]);
-            assert_eq!((gradient.start_count, gradient.end_count, gradient.smooth), (0., 8., true));
+            assert_eq!(
+                (gradient.start_count, gradient.end_count, gradient.smooth),
+                (0., 8., true)
+            );
             assert!(source_note(&doc, node_of(&doc, 1, 2), "figUntranslated").is_none());
         }
     }
@@ -1490,7 +1545,10 @@ mod conversion_tests {
         assert!(fx.gradient_blur.is_none());
         assert_eq!(fx.radius, 80.);
         let note = source_note(&doc, node_of(&doc, 1, 2), "figUntranslated").unwrap();
-        assert!(note.contains("progressive-background-blur-radius-outside-model"), "{note}");
+        assert!(
+            note.contains("progressive-background-blur-radius-outside-model"),
+            "{note}"
+        );
     }
 
     #[test]
@@ -1506,7 +1564,10 @@ mod conversion_tests {
         assert!(fx.gradient_blur.is_none());
         assert_eq!(fx.radius, 6.);
         let note = source_note(&doc, node_of(&doc, 1, 2), "figUntranslated").unwrap();
-        assert!(note.contains("progressive-background-blur-equal-radii-kept-uniform"), "{note}");
+        assert!(
+            note.contains("progressive-background-blur-equal-radii-kept-uniform"),
+            "{note}"
+        );
     }
 
     #[test]
@@ -1518,11 +1579,17 @@ mod conversion_tests {
         let decision = progressive_background_import(&differing, None, "background-blur");
         assert!(decision.get("gradientBlur").is_none());
         assert!(decision.get("radius").is_none());
-        assert_eq!(decision["note"], "progressive-background-blur-needs-layer-bounds");
+        assert_eq!(
+            decision["note"],
+            "progressive-background-blur-needs-layer-bounds"
+        );
         let equal = json!({"type": "BACKGROUND_BLUR", "radius": 6, "startRadius": 6, "blurOpType": "PROGRESSIVE"});
         let uniform = progressive_background_import(&equal, None, "background-blur");
         assert_eq!(uniform["radius"], 6.);
-        assert_eq!(uniform["note"], "progressive-background-blur-equal-radii-kept-uniform");
+        assert_eq!(
+            uniform["note"],
+            "progressive-background-blur-equal-radii-kept-uniform"
+        );
         let placed = progressive_background_import(&differing, Some([80., 40.]), "background-blur");
         assert_eq!(placed["radius"], 1.);
         assert_eq!(placed["gradientBlur"]["start"], json!([0., 20.]));
@@ -1530,12 +1597,28 @@ mod conversion_tests {
         assert_eq!(placed["gradientBlur"]["startCount"], 0.);
         assert_eq!(placed["gradientBlur"]["endCount"], 8.);
         assert_eq!(placed["gradientBlur"]["smooth"], true);
-        let layer = progressive_background_import(&json!({
-            "type": "LAYER_BLUR", "radius": 6, "startRadius": 0, "blurType": "PROGRESSIVE"
-        }), Some([80., 40.]), "blur");
+        let layer = progressive_background_import(
+            &json!({
+                "type": "LAYER_BLUR", "radius": 6, "startRadius": 0, "blurType": "PROGRESSIVE"
+            }),
+            Some([80., 40.]),
+            "blur",
+        );
         assert!(layer.get("gradientBlur").is_none());
-        assert_eq!(layer["note"], "progressive-layer-blur-outside-background-scope");
-        assert!(progressive_background_import(&json!({"type": "BACKGROUND_BLUR", "radius": 4}), Some([80., 40.]), "background-blur").as_object().unwrap().is_empty());
+        assert_eq!(
+            layer["note"],
+            "progressive-layer-blur-outside-background-scope"
+        );
+        assert!(
+            progressive_background_import(
+                &json!({"type": "BACKGROUND_BLUR", "radius": 4}),
+                Some([80., 40.]),
+                "background-blur"
+            )
+            .as_object()
+            .unwrap()
+            .is_empty()
+        );
     }
 
     #[test]
@@ -1553,7 +1636,10 @@ mod conversion_tests {
         assert!(fx.gradient_blur.is_none());
         assert_eq!(fx.radius, 6.);
         let note = source_note(&doc, node_of(&doc, 1, 2), "figUntranslated").unwrap();
-        assert!(note.contains("progressive-layer-blur-outside-background-scope"), "{note}");
+        assert!(
+            note.contains("progressive-layer-blur-outside-background-scope"),
+            "{note}"
+        );
     }
 
     // ---------------- text ----------------
@@ -1574,7 +1660,12 @@ mod conversion_tests {
         changes.push(text.clone());
         // The small writer schema omits derived text metrics. Exercise the
         // native converter with the measured fields present in a real FIG.
-        let doc = document_from_canvas(&json!({"nodeChanges": changes}), BTreeMap::new(), Vec::new()).unwrap();
+        let doc = document_from_canvas(
+            &json!({"nodeChanges": changes}),
+            BTreeMap::new(),
+            Vec::new(),
+        )
+        .unwrap();
         let style = node_of(&doc, 1, 2).text_style.as_ref().unwrap();
         assert!(style.line_height_auto);
         assert_eq!(style.line_box_baseline, "figma-font-metrics");
@@ -1582,7 +1673,12 @@ mod conversion_tests {
         assert!(!has_fig_automatic_line_height(&text, 30.));
         changes.pop();
         changes.push(text);
-        let explicit = document_from_canvas(&json!({"nodeChanges": changes}), BTreeMap::new(), Vec::new()).unwrap();
+        let explicit = document_from_canvas(
+            &json!({"nodeChanges": changes}),
+            BTreeMap::new(),
+            Vec::new(),
+        )
+        .unwrap();
         let explicit_style = node_of(&explicit, 1, 2).text_style.as_ref().unwrap();
         assert!(!explicit_style.line_height_auto);
         assert_eq!(explicit_style.line_box_baseline, "figma-pixel-leading");
@@ -1729,8 +1825,7 @@ mod conversion_tests {
         assert!(runs[1].strikethrough);
         assert_eq!(runs[0].text_case, Some(crate::font::TextCase::Lower));
         assert!(
-            !source_note(&doc, n, "figUntranslated")
-                .is_some_and(|note| note.contains("textCase="))
+            !source_note(&doc, n, "figUntranslated").is_some_and(|note| note.contains("textCase="))
         );
     }
 
@@ -1779,7 +1874,8 @@ mod conversion_tests {
                 frame["name"] = json!("Frame 2");
                 frame["size"] = json!({"x": 125.0, "y": 100.0});
                 frame["parentIndex"]["position"] = json!("!");
-                frame["prototypeStartingPoint"] = json!({"name": "Details QA", "description": "", "position": "!"});
+                frame["prototypeStartingPoint"] =
+                    json!({"name": "Details QA", "description": "", "position": "!"});
                 frame["prototypeInteractions"] = json!([{
                     "event": {"interactionType": "ON_CLICK"},
                     "actions": [{
@@ -1797,11 +1893,17 @@ mod conversion_tests {
                 frame["name"] = json!("Frame 3");
                 frame["size"] = json!({"x": 100.0, "y": 80.0});
                 frame["parentIndex"]["position"] = json!("\"");
-                frame["prototypeStartingPoint"] = json!({"name": "Flow 1", "description": "", "position": "\""});
+                frame["prototypeStartingPoint"] =
+                    json!({"name": "Flow 1", "description": "", "position": "\""});
                 frame
             },
         ];
-        let doc = document_from_canvas(&json!({"nodeChanges": changes}), BTreeMap::new(), Vec::new()).unwrap();
+        let doc = document_from_canvas(
+            &json!({"nodeChanges": changes}),
+            BTreeMap::new(),
+            Vec::new(),
+        )
+        .unwrap();
         assert!(doc.validate().is_ok(), "{:?}", doc.validate());
         let flows = doc.prototype.as_ref().unwrap().flows.as_ref().unwrap();
         assert_eq!(flows[0].name, "Details QA");
@@ -1814,7 +1916,8 @@ mod conversion_tests {
         assert_eq!(click.actions[0].transition_style.as_deref(), Some("none"));
         assert!(doc.schema_version >= 35);
         assert!(source_note(&doc, node_of(&doc, 1, 2), "prototypeFlow").is_none());
-        let encoded = crate::binfmt::encode_authored_json(&serde_json::to_string(&doc).unwrap()).unwrap();
+        let encoded =
+            crate::binfmt::encode_authored_json(&serde_json::to_string(&doc).unwrap()).unwrap();
         let reopened = crate::binfmt::decode(&encoded).unwrap();
         assert_eq!(reopened.prototype, doc.prototype);
         assert_eq!(reopened.nodes["fig-1-2"].width, 125.);
@@ -1834,8 +1937,8 @@ mod conversion_tests {
         ]);
         changes.push(frame);
         let doc = doc_with(changes).unwrap();
-        let binding = source_note(&doc, node_of(&doc, 1, 2), "prototypeFlow")
-            .expect("prototypeFlow binding");
+        let binding =
+            source_note(&doc, node_of(&doc, 1, 2), "prototypeFlow").expect("prototypeFlow binding");
         let flows: Vec<Value> = serde_json::from_str(binding).unwrap();
         assert_eq!(flows.len(), 1, "deleted interactions are skipped");
         assert_eq!(flows[0]["trigger"], "ON_CLICK");
@@ -1901,10 +2004,7 @@ mod conversion_tests {
             "SYMBOL is a component frame, not a bare group"
         );
         assert!(n.component.is_some());
-        assert_eq!(
-            source_note(&doc, n, "symbolID"),
-            Some("fig-1-2")
-        );
+        assert_eq!(source_note(&doc, n, "symbolID"), Some("fig-1-2"));
         assert_eq!(n.children, vec!["fig-1-3".to_string()]);
     }
 
@@ -1950,7 +2050,10 @@ mod conversion_tests {
         let doc = doc_with(changes).unwrap();
         assert_eq!(doc.pages.len(), 1);
         assert_eq!(doc.pages[0].name, "Home");
-        assert_eq!(doc.pages[0].background, "color(srgb 0.20000000298023224 0.4000000059604645 0.6000000238418579 / 1)");
+        assert_eq!(
+            doc.pages[0].background,
+            "color(srgb 0.20000000298023224 0.4000000059604645 0.6000000238418579 / 1)"
+        );
     }
 
     #[test]
@@ -1991,9 +2094,9 @@ mod conversion_tests {
         op["booleanOperation"] = json!("XOR");
         changes.push(op);
         changes.push(base_change("BOOLEAN_OPERATION", 1, 3));
-        for (id,parent) in [(4,2),(5,3)] {
-            let mut child=base_change("RECTANGLE",1,id);
-            child["parentIndex"]=json!({"guid":guid(1,parent),"position":"!"});
+        for (id, parent) in [(4, 2), (5, 3)] {
+            let mut child = base_change("RECTANGLE", 1, id);
+            child["parentIndex"] = json!({"guid":guid(1,parent),"position":"!"});
             changes.push(child);
         }
         let doc = doc_with(changes).unwrap();
@@ -2026,11 +2129,22 @@ mod conversion_tests {
 
     #[test]
     fn luminance_mask_maps_and_outline_reports() {
-        let mut changes=canvas_only();let mut mask=base_change("ELLIPSE",1,2);
-        mask["mask"]=json!(true);mask["maskType"]=json!("LUMINANCE");changes.push(mask.clone());
-        let doc=doc_with(changes).unwrap();assert_eq!(node_of(&doc,1,2).mask_type.as_deref(),Some("luminance"));
-        mask["maskType"]=json!("OUTLINE");let mut changes=canvas_only();changes.push(mask);
-        assert_eq!(node_of(&doc_with(changes).unwrap(),1,2).mask_type.as_deref(),Some("outline"));
+        let mut changes = canvas_only();
+        let mut mask = base_change("ELLIPSE", 1, 2);
+        mask["mask"] = json!(true);
+        mask["maskType"] = json!("LUMINANCE");
+        changes.push(mask.clone());
+        let doc = doc_with(changes).unwrap();
+        assert_eq!(node_of(&doc, 1, 2).mask_type.as_deref(), Some("luminance"));
+        mask["maskType"] = json!("OUTLINE");
+        let mut changes = canvas_only();
+        changes.push(mask);
+        assert_eq!(
+            node_of(&doc_with(changes).unwrap(), 1, 2)
+                .mask_type
+                .as_deref(),
+            Some("outline")
+        );
     }
 
     #[test]
@@ -2315,43 +2429,80 @@ mod conversion_tests {
             ((-0.1, 0.6), (0., 1.)),
         ] {
             let point = t.point(crate::math::Point::new(gx, gy));
-            assert!((point.x - u).abs() < 1e-6 && (point.y - v).abs() < 1e-6, "{point:?}");
+            assert!(
+                (point.x - u).abs() < 1e-6 && (point.y - v).abs() < 1e-6,
+                "{point:?}"
+            );
         }
     }
 
     #[test]
     fn image_scale_mode_maps_fill_and_fit() {
-        let mut changes=canvas_only();
-        let mut image=base_change("RECTANGLE",1,2);
-        image["fillPaints"]=json!([{"type":"IMAGE","image":{"dataRef":"missing-ref"},"imageScaleMode":"FILL"}]);
+        let mut changes = canvas_only();
+        let mut image = base_change("RECTANGLE", 1, 2);
+        image["fillPaints"] =
+            json!([{"type":"IMAGE","image":{"dataRef":"missing-ref"},"imageScaleMode":"FILL"}]);
         changes.push(image);
-        assert!(doc_with(changes).unwrap_err().to_string().contains("image resource missing"));
+        assert!(
+            doc_with(changes)
+                .unwrap_err()
+                .to_string()
+                .contains("image resource missing")
+        );
     }
 
     #[test]
     fn tile_authored_tiling_parameters_map() {
-        let importer=FigImporter {display_p3:false,images:BTreeMap::from([("test".into(),vec![137])]),kiwi_blobs:vec![]};
-        let value=json!({"fillPaints":[{"type":"IMAGE","image":{"dataRef":"test"},"imageScaleMode":"TILE","spacing":96.,"scale":2.5,"rotation":90.,"horizontalAlignment":"CENTER","verticalAlignment":"END"}]});
-        importer.validate_record(&value).expect("authored tile parameters stay in range");
-        let mut notes=Vec::new();
-        let paint=importer.paint(&value["fillPaints"][0], &mut notes).unwrap();
-        let tile=paint.tile.expect("tile");
+        let importer = FigImporter {
+            display_p3: false,
+            images: BTreeMap::from([("test".into(), vec![137])]),
+            kiwi_blobs: vec![],
+        };
+        let value = json!({"fillPaints":[{"type":"IMAGE","image":{"dataRef":"test"},"imageScaleMode":"TILE","spacing":96.,"scale":2.5,"rotation":90.,"horizontalAlignment":"CENTER","verticalAlignment":"END"}]});
+        importer
+            .validate_record(&value)
+            .expect("authored tile parameters stay in range");
+        let mut notes = Vec::new();
+        let paint = importer.paint(&value["fillPaints"][0], &mut notes).unwrap();
+        let tile = paint.tile.expect("tile");
         assert_eq!(tile.spacing, [96., 96.]);
         assert_eq!(tile.scale, 2.5);
         assert_eq!(tile.rotation, 90.);
         assert_eq!(tile.alignment, ["center".to_string(), "end".to_string()]);
         assert_eq!(tile.size, [0., 0.]);
         assert!(notes.is_empty(), "{notes:?}");
-        let invalid=json!({"fillPaints":[{"type":"IMAGE","image":{"dataRef":"test"},"imageScaleMode":"TILE","scale":0.}]});
-        assert!(importer.validate_record(&invalid).unwrap_err().to_string().contains("out of range"));
-        let unknown=json!({"fillPaints":[{"type":"IMAGE","image":{"dataRef":"test"},"imageScaleMode":"TILE","horizontalAlignment":"SPACE"}]});
-        assert!(importer.validate_record(&unknown).unwrap_err().to_string().contains("not supported"));
-        let partial=json!({"fillPaints":[{"type":"IMAGE","image":{"dataRef":"test"},"imageScaleMode":"TILE","spacing":9.,"patternSpacing":{"x":2.}}]});
-        importer.validate_record(&partial).expect("partial patternSpacing");
-        let partial_paint=importer.paint(&partial["fillPaints"][0], &mut Vec::new()).unwrap();
+        let invalid = json!({"fillPaints":[{"type":"IMAGE","image":{"dataRef":"test"},"imageScaleMode":"TILE","scale":0.}]});
+        assert!(
+            importer
+                .validate_record(&invalid)
+                .unwrap_err()
+                .to_string()
+                .contains("out of range")
+        );
+        let unknown = json!({"fillPaints":[{"type":"IMAGE","image":{"dataRef":"test"},"imageScaleMode":"TILE","horizontalAlignment":"SPACE"}]});
+        assert!(
+            importer
+                .validate_record(&unknown)
+                .unwrap_err()
+                .to_string()
+                .contains("not supported")
+        );
+        let partial = json!({"fillPaints":[{"type":"IMAGE","image":{"dataRef":"test"},"imageScaleMode":"TILE","spacing":9.,"patternSpacing":{"x":2.}}]});
+        importer
+            .validate_record(&partial)
+            .expect("partial patternSpacing");
+        let partial_paint = importer
+            .paint(&partial["fillPaints"][0], &mut Vec::new())
+            .unwrap();
         assert_eq!(partial_paint.tile.unwrap().spacing, [2., 0.]);
-        let textual=json!({"fillPaints":[{"type":"IMAGE","image":{"dataRef":"test"},"imageScaleMode":"TILE","scale":"2.5"}]});
-        assert!(importer.validate_record(&textual).unwrap_err().to_string().contains("not a finite number"));
+        let textual = json!({"fillPaints":[{"type":"IMAGE","image":{"dataRef":"test"},"imageScaleMode":"TILE","scale":"2.5"}]});
+        assert!(
+            importer
+                .validate_record(&textual)
+                .unwrap_err()
+                .to_string()
+                .contains("not a finite number")
+        );
     }
 
     #[test]
@@ -2469,7 +2620,10 @@ mod conversion_tests {
         assert_eq!(n.effects[0].show_shadow_behind_node, Some(true));
         assert_eq!(n.effects[0].blend, "multiply");
         assert!(source_note(&doc, n, "figUntranslated").is_none());
-        assert_eq!(node_of(&doc, 1, 3).effects[0].show_shadow_behind_node, Some(false));
+        assert_eq!(
+            node_of(&doc, 1, 3).effects[0].show_shadow_behind_node,
+            Some(false)
+        );
         assert_eq!(node_of(&doc, 1, 3).effects[0].blend, "normal");
     }
 
@@ -2506,7 +2660,11 @@ mod conversion_tests {
         changes.push(text);
         let doc = doc_with(changes).unwrap();
         assert_eq!(
-            node_of(&doc, 1, 2).text_style.as_ref().unwrap().vertical_align,
+            node_of(&doc, 1, 2)
+                .text_style
+                .as_ref()
+                .unwrap()
+                .vertical_align,
             "center"
         );
         assert!(doc.schema_version >= 20, "{}", doc.schema_version);
@@ -2536,7 +2694,12 @@ mod conversion_tests {
         changes.push(code);
         let doc = doc_with(changes).unwrap();
         assert_eq!(
-            node_of(&doc, 1, 2).board.as_ref().unwrap().language.as_deref(),
+            node_of(&doc, 1, 2)
+                .board
+                .as_ref()
+                .unwrap()
+                .language
+                .as_deref(),
             Some("rust")
         );
         assert!(doc.validate().is_ok(), "{:?}", doc.validate().err());
@@ -2562,21 +2725,28 @@ mod conversion_tests {
 
     #[test]
     fn symbol_component_key_and_prop_defs_map() {
-        let mut changes=canvas_only();let mut symbol=base_change("SYMBOL",1,2);
-        symbol["componentPropDefs"]=json!([{"id":guid(1,8),"name":"Shown","type":"BOOL","initialValue":{"boolValue":true}}]);
+        let mut changes = canvas_only();
+        let mut symbol = base_change("SYMBOL", 1, 2);
+        symbol["componentPropDefs"] = json!([{"id":guid(1,8),"name":"Shown","type":"BOOL","initialValue":{"boolValue":true}}]);
         changes.push(symbol);
-        let doc=doc_with(changes).unwrap();
-        let property=&node_of(&doc,1,2).component.as_ref().unwrap().properties["fig-1-8"];
-        assert_eq!(property.name,"Shown");assert_eq!(property.default_value,json!(true));
-        assert!(property.unbound,"an unbound definition is preserved without inventing a target");
+        let doc = doc_with(changes).unwrap();
+        let property = &node_of(&doc, 1, 2).component.as_ref().unwrap().properties["fig-1-8"];
+        assert_eq!(property.name, "Shown");
+        assert_eq!(property.default_value, json!(true));
+        assert!(
+            property.unbound,
+            "an unbound definition is preserved without inventing a target"
+        );
     }
 
     #[test]
     fn instance_prop_assignments_map_to_property_values() {
-        let mut changes=canvas_only();changes.push(base_change("SYMBOL",1,2));
-        let mut instance=base_change("INSTANCE",1,5);
-        instance["symbolData"]=json!({"symbolID":guid(1,2)});
-        instance["componentPropAssignments"]=json!([{"defID":guid(1,8),"value":{"boolValue":true}}]);
+        let mut changes = canvas_only();
+        changes.push(base_change("SYMBOL", 1, 2));
+        let mut instance = base_change("INSTANCE", 1, 5);
+        instance["symbolData"] = json!({"symbolID":guid(1,2)});
+        instance["componentPropAssignments"] =
+            json!([{"defID":guid(1,8),"value":{"boolValue":true}}]);
         changes.push(instance);
         let doc = doc_with(changes).unwrap();
         assert!(node_of(&doc, 1, 5).instance.is_some());
@@ -2586,7 +2756,13 @@ mod conversion_tests {
             .and_then(|system| system.sketch_containers.get("figDocument"))
             .and_then(|receipt| receipt.get("notes"))
             .and_then(Value::as_array)
-            .map(|notes| notes.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"))
+            .map(|notes| {
+                notes
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
             .unwrap_or_default();
         assert!(
             notes.contains("property assignment fig-1-8"),
@@ -2654,11 +2830,24 @@ mod conversion_tests {
         .unwrap();
         let rgba = engine.render(&opts).unwrap();
         let center = &rgba[(10 * 20 + 10) * 4..(10 * 20 + 10) * 4 + 4];
-        assert_eq!(center, &[255, 255, 0, 255], "cropped bottom-right quadrant must be yellow");
+        assert_eq!(
+            center,
+            &[255, 255, 0, 255],
+            "cropped bottom-right quadrant must be yellow"
+        );
         let reopened = import_fig_native(&export_fig(&doc).unwrap()).unwrap();
-        engine.load_document(&serde_json::to_string(&reopened).unwrap()).unwrap();
-        let options = crate::renderer::RenderOptions { page_id: reopened.pages[0].id.clone(), ..opts };
-        assert_eq!(engine.render(&options).unwrap(), rgba, "the entire cropped region survives .fig export");
+        engine
+            .load_document(&serde_json::to_string(&reopened).unwrap())
+            .unwrap();
+        let options = crate::renderer::RenderOptions {
+            page_id: reopened.pages[0].id.clone(),
+            ..opts
+        };
+        assert_eq!(
+            engine.render(&options).unwrap(),
+            rgba,
+            "the entire cropped region survives .fig export"
+        );
     }
 
     #[test]
@@ -2709,12 +2898,18 @@ mod conversion_tests {
         let knocked_doc = make_doc(Some(false));
         let behind_doc = make_doc(Some(true));
         let default_fig_doc = make_doc(None);
-        assert_eq!(node_of(&default_fig_doc, 1, 2).effects[0].show_shadow_behind_node, Some(false));
+        assert_eq!(
+            node_of(&default_fig_doc, 1, 2).effects[0].show_shadow_behind_node,
+            Some(false)
+        );
 
         let knocked_px = render_center(&knocked_doc);
         let behind_px = render_center(&behind_doc);
         let default_px = render_center(&default_fig_doc);
-        assert_eq!(knocked_px, default_px, "FIG default omits showShadowBehindNode => false");
+        assert_eq!(
+            knocked_px, default_px,
+            "FIG default omits showShadowBehindNode => false"
+        );
         // Knocked-out center should only have the 20% white fill (~alpha 51, bright RGB ~255),
         // whereas showShadowBehindNode=true composites 20% white over the dark black shadow (~[155,155,155,84])!
         assert!(
@@ -2817,7 +3012,10 @@ mod conversion_tests {
                 unique.insert([rgba[i], rgba[i + 1], rgba[i + 2]]);
             }
         }
-        assert!(unique.len() > 3, "duotone noise must modulate interior pixels: {unique:?}");
+        assert!(
+            unique.len() > 3,
+            "duotone noise must modulate interior pixels: {unique:?}"
+        );
     }
 
     #[test]
@@ -2847,9 +3045,28 @@ mod conversion_tests {
         doc.validate().unwrap();
         let runs = &node_of(&doc, 1, 2).text_runs;
         assert_eq!(runs.len(), 3, "{runs:?}");
-        assert_eq!((runs[0].start, runs[0].end, runs[0].underline), (0, 2, true));
-        assert_eq!((runs[1].start, runs[1].end, runs[1].underline, runs[1].weight), (2, 6, true, Some(700.0)));
-        assert_eq!((runs[2].start, runs[2].end, runs[2].underline, runs[2].font_size), (6, 8, false, Some(18.0)));
+        assert_eq!(
+            (runs[0].start, runs[0].end, runs[0].underline),
+            (0, 2, true)
+        );
+        assert_eq!(
+            (
+                runs[1].start,
+                runs[1].end,
+                runs[1].underline,
+                runs[1].weight
+            ),
+            (2, 6, true, Some(700.0))
+        );
+        assert_eq!(
+            (
+                runs[2].start,
+                runs[2].end,
+                runs[2].underline,
+                runs[2].font_size
+            ),
+            (6, 8, false, Some(18.0))
+        );
     }
 
     #[test]
@@ -2897,8 +3114,13 @@ mod conversion_tests {
         assert_eq!(laid_out.lines.len(), 2, "maxLines=2 must clamp to 2 lines");
         let mut unclamped = n.clone();
         unclamped.text_style.as_mut().unwrap().max_lines = None;
-        let full_layout = fonts.node_layout(&unclamped, Some(unclamped.width)).unwrap();
-        assert!(full_layout.lines.len() >= 4, "without maxLines it wraps into 4+ lines");
+        let full_layout = fonts
+            .node_layout(&unclamped, Some(unclamped.width))
+            .unwrap();
+        assert!(
+            full_layout.lines.len() >= 4,
+            "without maxLines it wraps into 4+ lines"
+        );
         assert!(
             laid_out.glyphs.len() < full_layout.glyphs.len(),
             "maxLines=2 truncation replaces overflow with ellipsis"

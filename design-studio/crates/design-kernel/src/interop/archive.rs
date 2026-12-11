@@ -33,7 +33,10 @@ pub(super) fn read_zip(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
     read_zip_bounded(bytes, archive_limits())
 }
 
-pub(super) fn read_zip_bounded(bytes: &[u8], limits: ArchiveLimits) -> Result<BTreeMap<String, Vec<u8>>> {
+pub(super) fn read_zip_bounded(
+    bytes: &[u8],
+    limits: ArchiveLimits,
+) -> Result<BTreeMap<String, Vec<u8>>> {
     read_zip_bounded_filtered(bytes, limits, None)
 }
 
@@ -245,27 +248,42 @@ pub(super) fn sketch_zip_members(bytes: &[u8], limits: ArchiveLimits) -> Result<
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|e| Error::NotAZip(e.to_string()))?;
     if archive.central_directory_start() != directory_start as u64 {
-        return Err(Error::NotAZip("inconsistent central directory offset".into()));
+        return Err(Error::NotAZip(
+            "inconsistent central directory offset".into(),
+        ));
     }
     if records != archive.len() {
-        return Err(Error::NotAZip("duplicate central directory identity".into()));
+        return Err(Error::NotAZip(
+            "duplicate central directory identity".into(),
+        ));
     }
     let mut members = Vec::new();
     let mut names = BTreeSet::new();
     for i in 0..archive.len() {
         let file = archive.by_index(i).map_err(|e| Error::Io(e.to_string()))?;
-        let name = file.name().map_err(|e| Error::Io(e.to_string()))?.into_owned();
+        let name = file
+            .name()
+            .map_err(|e| Error::Io(e.to_string()))?
+            .into_owned();
         let path = name.strip_suffix('/').unwrap_or(&name);
         if !crate::sketch::archive::safe_path(path) || !names.insert(path.to_owned()) {
-            return Err(Error::NotAZip(format!("unsafe/duplicate archive path: {name}")));
+            return Err(Error::NotAZip(format!(
+                "unsafe/duplicate archive path: {name}"
+            )));
         }
-        if file.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000) {
+        if file
+            .unix_mode()
+            .is_some_and(|mode| mode & 0o170000 == 0o120000)
+        {
             return Err(Error::NotAZip("archive symlink".into()));
         }
         if file.is_dir() {
             continue;
         }
-        members.push(ZipMember { name, size: file.size() });
+        members.push(ZipMember {
+            name,
+            size: file.size(),
+        });
     }
     Ok(members)
 }

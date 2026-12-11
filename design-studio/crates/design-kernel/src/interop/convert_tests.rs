@@ -8,7 +8,10 @@ fn sketch_backdrop_flag_uses_the_gpu_wire_name_and_reads_older_documents() {
         let effect: Effect = serde_json::from_value(value).unwrap();
         assert!(effect.sketch_backdrop);
         // Uniform backdrop sigma is radius * scale * sqrt(2). Radius 6 at 2×.
-        assert_eq!(effect.sketch_backdrop_sigma(2.), 6. * 2. * std::f64::consts::SQRT_2);
+        assert_eq!(
+            effect.sketch_backdrop_sigma(2.),
+            6. * 2. * std::f64::consts::SQRT_2
+        );
         let wire = serde_json::to_value(effect).unwrap();
         assert_eq!(wire["sketchBackdrop"], true);
         assert!(wire.get("sketch_backdrop").is_none());
@@ -38,7 +41,11 @@ fn sketch_two_stop_background_blur_keeps_the_progressive_kernel() {
         assert_eq!(gradient.end, [80., 120.]);
         let ramp = gradient.sketch.expect("native Sketch filter");
         assert_eq!(ramp.shape, crate::scene::BlurRampShape::Linear);
-        let stops = ramp.stops.iter().map(|stop| (stop.offset, stop.strength)).collect::<Vec<_>>();
+        let stops = ramp
+            .stops
+            .iter()
+            .map(|stop| (stop.offset, stop.strength))
+            .collect::<Vec<_>>();
         assert_eq!(stops, [(0., strengths[0]), (1., strengths[1])]);
     }
 }
@@ -62,12 +69,26 @@ fn large_source_boolean_is_bounded_for_render_and_exports_original_hierarchy() {
         let mut editor_document = document.clone();
         crate::curve_boolean::resolve(&mut editor_document).unwrap();
         assert_eq!(export_sketch(&editor_document).unwrap(), bytes);
-        let helper = editor_document.nodes["n"].children.iter().find(|id| {
-            editor_document.nodes[*id].boolean_operation.is_some()
-        }).unwrap().clone();
-        let cached = editor_document.nodes.get_mut(&helper).unwrap().network.as_mut().unwrap();
+        let helper = editor_document.nodes["n"]
+            .children
+            .iter()
+            .find(|id| editor_document.nodes[*id].boolean_operation.is_some())
+            .unwrap()
+            .clone();
+        let cached = editor_document
+            .nodes
+            .get_mut(&helper)
+            .unwrap()
+            .network
+            .as_mut()
+            .unwrap();
         let cached = std::sync::Arc::make_mut(cached);
-        cached.fill_rule = if cached.fill_rule == "nonzero" { "evenodd" } else { "nonzero" }.into();
+        cached.fill_rule = if cached.fill_rule == "nonzero" {
+            "evenodd"
+        } else {
+            "nonzero"
+        }
+        .into();
         assert!(export_sketch(&editor_document).is_err());
         let parts = crate::sketch::archive::read(&bytes).unwrap();
         let page: Value = serde_json::from_slice(
@@ -222,7 +243,13 @@ fn rectangle_corners_and_proportion_lock_admit_and_round_trip() {
 }
 #[test]
 fn import_input_policy_does_not_raise_expansion_budget() {
-    assert_eq!(archive_limits().input, crate::sketch::archive::addressable_bytes(crate::capacity::memory_budget_bytes().clamp(1_073_741_824, crate::capacity::WASM_ADDRESS_BYTES)));
+    assert_eq!(
+        archive_limits().input,
+        crate::sketch::archive::addressable_bytes(
+            crate::capacity::memory_budget_bytes()
+                .clamp(1_073_741_824, crate::capacity::WASM_ADDRESS_BYTES)
+        )
+    );
     assert_eq!(archive_limits().entries, 4096);
 }
 
@@ -281,7 +308,8 @@ fn selected_members_skip_siblings_that_exceed_the_entry_budget() {
         ("meta.json".into(), br#"{"version":1}"#.to_vec()),
         ("keep.json".into(), vec![1; 100]),
         ("huge.json".into(), vec![2; 2000]),
-    ]).unwrap();
+    ])
+    .unwrap();
     let mut limits = archive_test_limits();
     limits.input = bytes.len();
     limits.entries = 8;
@@ -292,14 +320,30 @@ fn selected_members_skip_siblings_that_exceed_the_entry_budget() {
     let files = read_zip_bounded_filtered(&bytes, limits, Some(&only)).unwrap();
     assert!(files.contains_key("keep.json"));
     assert!(!files.contains_key("huge.json"));
-    assert!(read_zip_bounded_filtered(&bytes, limits, None).unwrap_err().to_string().contains("entry expanded"));
+    assert!(
+        read_zip_bounded_filtered(&bytes, limits, None)
+            .unwrap_err()
+            .to_string()
+            .contains("entry expanded")
+    );
     let wanted = BTreeSet::from(["huge.json".to_owned()]);
-    assert!(read_zip_bounded_filtered(&bytes, limits, Some(&wanted)).unwrap_err().to_string().contains("entry expanded"));
+    assert!(
+        read_zip_bounded_filtered(&bytes, limits, Some(&wanted))
+            .unwrap_err()
+            .to_string()
+            .contains("entry expanded")
+    );
 }
 
 #[test]
 fn over_budget_library_page_stays_unread_and_does_not_prove_a_symbol_missing() {
-    let limits = ArchiveLimits { input: 64 * 1024, entries: 8, entry: 800, document_entry: 4000, total: 8000 };
+    let limits = ArchiveLimits {
+        input: 64 * 1024,
+        entries: 8,
+        entry: 800,
+        document_entry: 4000,
+        total: 8000,
+    };
     let master = json!({
         "_class": "symbolMaster", "do_objectID": "LIB-MASTER", "name": "Button", "symbolID": "LIB-SYMBOL",
         "frame": {"_class": "rect", "x": 0, "y": 0, "width": 16, "height": 16},
@@ -311,26 +355,43 @@ fn over_budget_library_page_stays_unread_and_does_not_prove_a_symbol_missing() {
     });
     let library = write_zip(&[
         ("meta.json".into(), br#"{"version":144}"#.to_vec()),
-        ("document.json".into(), serde_json::to_vec(&library_document).unwrap()),
-        ("pages/small.json".into(), serde_json::to_vec(&json!({"_class":"page","do_objectID":"small","name":"Symbols","layers":[master]})).unwrap()),
+        (
+            "document.json".into(),
+            serde_json::to_vec(&library_document).unwrap(),
+        ),
+        (
+            "pages/small.json".into(),
+            serde_json::to_vec(
+                &json!({"_class":"page","do_objectID":"small","name":"Symbols","layers":[master]}),
+            )
+            .unwrap(),
+        ),
         ("pages/huge.json".into(), vec![b'x'; 2000]),
-    ]).unwrap();
+    ])
+    .unwrap();
     let (definitions, unchecked) = read_library_definitions_limited(&library, limits).unwrap();
     assert_eq!(unchecked, vec!["pages/huge.json".to_string()]);
     assert!(definitions.contains_key("pages/small.json"));
     assert!(!definitions.contains_key("pages/huge.json"));
-    assert!(read_zip_bounded(&library, limits).unwrap_err().to_string().contains("entry expanded"));
+    assert!(
+        read_zip_bounded(&library, limits)
+            .unwrap_err()
+            .to_string()
+            .contains("entry expanded")
+    );
 
     let project_document = json!({
         "_class": "document", "do_objectID": "DOC",
         "perDocumentLibraries": [{"_class": "MSImmutableDocumentLibraryInfo", "documentID": "LIB-DOC", "name": "uswds", "libraryType": 0}],
         "pages": [{"_class": "MSJSONFileReference", "_ref": "pages/page"}]
     });
-    let instance = |symbol: &str| json!({
-        "_class": "symbolInstance", "do_objectID": "INSTANCE", "name": "INSTANCE", "symbolID": symbol,
-        "overrideValues": [{"_class": "overrideValue", "overrideName": "LABEL_stringValue", "value": "From project"}],
-        "frame": {"_class": "rect", "x": 0, "y": 0, "width": 16, "height": 16}
-    });
+    let instance = |symbol: &str| {
+        json!({
+            "_class": "symbolInstance", "do_objectID": "INSTANCE", "name": "INSTANCE", "symbolID": symbol,
+            "overrideValues": [{"_class": "overrideValue", "overrideName": "LABEL_stringValue", "value": "From project"}],
+            "frame": {"_class": "rect", "x": 0, "y": 0, "width": 16, "height": 16}
+        })
+    };
     let project_for = |symbol: &str| {
         let mut files = BTreeMap::from([
             ("meta.json".into(), br#"{"version":144}"#.to_vec()),
@@ -340,10 +401,11 @@ fn over_budget_library_page_stays_unread_and_does_not_prove_a_symbol_missing() {
         attach_sketch_libraries_with(&mut files, &[&library], limits).unwrap();
         files
     };
-    let blocked = match finish_sketch_report(import_sketch_files(&project_for("ONLY-IN-UNREAD")).unwrap()) {
-        Err(error) => error.to_string(),
-        Ok(_) => panic!("a symbol that was only inside an unread page must stay blocked"),
-    };
+    let blocked =
+        match finish_sketch_report(import_sketch_files(&project_for("ONLY-IN-UNREAD")).unwrap()) {
+            Err(error) => error.to_string(),
+            Ok(_) => panic!("a symbol that was only inside an unread page must stay blocked"),
+        };
     assert!(blocked.contains("ONLY-IN-UNREAD"), "{blocked}");
     assert!(blocked.contains("未展开"), "{blocked}");
     assert!(blocked.contains("pages/huge.json"), "{blocked}");
@@ -351,12 +413,28 @@ fn over_budget_library_page_stays_unread_and_does_not_prove_a_symbol_missing() {
     assert!(!blocked.contains("上游定义缺失"), "{blocked}");
     assert!(blocked.contains("不会发明主组件"), "{blocked}");
 
-    let admitted = finish_sketch_report(import_sketch_files(&project_for("LIB-SYMBOL")).unwrap()).unwrap().document;
-    assert_eq!(admitted.nodes["INSTANCE"].instance.as_ref().unwrap().overrides["LABEL"]["text"], "From project");
+    let admitted = finish_sketch_report(import_sketch_files(&project_for("LIB-SYMBOL")).unwrap())
+        .unwrap()
+        .document;
+    assert_eq!(
+        admitted.nodes["INSTANCE"]
+            .instance
+            .as_ref()
+            .unwrap()
+            .overrides["LABEL"]["text"],
+        "From project"
+    );
     admitted.validate().unwrap();
     let exported = export_sketch(&admitted).unwrap();
     let reopened = import_sketch_report(&exported).unwrap().document;
-    assert_eq!(reopened.nodes["INSTANCE"].instance.as_ref().unwrap().overrides["LABEL"]["text"], "From project");
+    assert_eq!(
+        reopened.nodes["INSTANCE"]
+            .instance
+            .as_ref()
+            .unwrap()
+            .overrides["LABEL"]["text"],
+        "From project"
+    );
 }
 
 #[test]
@@ -430,14 +508,12 @@ fn bounded_archive_rejects_forged_sizes_and_compression_bombs() {
         // by the reader before our budget gate: both rejections keep the
         // expansion bounded.
         assert!(
-            error.contains("entry expanded bytes")
-                || error.contains("declared uncompressed size"),
+            error.contains("entry expanded bytes") || error.contains("declared uncompressed size"),
             "declared={declared}: {error}"
         );
     }
     // A lying second entry must also stop at the remaining total allowance.
-    let mut bytes =
-        write_zip(&[("a".into(), vec![0; 800]), ("b".into(), vec![1; 800])]).unwrap();
+    let mut bytes = write_zip(&[("a".into(), vec![0; 800]), ("b".into(), vec![1; 800])]).unwrap();
     for at in 0..bytes.len().saturating_sub(47) {
         let offset = if &bytes[at..at + 4] == b"PK\x01\x02" && bytes[at + 46] == b'b' {
             Some(24)
@@ -741,22 +817,37 @@ fn sample_document() -> Document {
 fn native_bitmap_without_a_crop_stretches_the_complete_image_to_its_frame() {
     use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
     let mut bytes = std::io::Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(RgbaImage::from_fn(2, 3, |x,y| {
+    DynamicImage::ImageRgba8(RgbaImage::from_fn(2, 3, |x, y| {
         Rgba([255 * x as u8, (96 * y) as u8, 0, 255])
-    })).write_to(&mut bytes, ImageFormat::Png).unwrap();
-    let layer = |id, mask| json!({
-        "_class":"bitmap","do_objectID":id,"frame":{"width":24,"height":7,"x":-3.5,"y":4.25},
-        "image":{"_class":"MSJSONFileReference","_ref_class":"MSImageData","_ref":"images/check.png"},
-        "clippingMask":mask,"isFlippedHorizontal":true
-    });
-    let layers = [layer("full", "{{0, 0}, {1, 1}}"), layer("cropped", "{{0.1, 0}, {0.9, 1}}")];
+    }))
+    .write_to(&mut bytes, ImageFormat::Png)
+    .unwrap();
+    let layer = |id, mask| {
+        json!({
+            "_class":"bitmap","do_objectID":id,"frame":{"width":24,"height":7,"x":-3.5,"y":4.25},
+            "image":{"_class":"MSJSONFileReference","_ref_class":"MSImageData","_ref":"images/check.png"},
+            "clippingMask":mask,"isFlippedHorizontal":true
+        })
+    };
+    let layers = [
+        layer("full", "{{0, 0}, {1, 1}}"),
+        layer("cropped", "{{0.1, 0}, {0.9, 1}}"),
+    ];
     let files = BTreeMap::from([
         ("meta.json".into(), br#"{"version":168}"#.to_vec()),
-        ("document.json".into(), br#"{"pages":[{"_ref":"pages/p"}]}"#.to_vec()),
-        ("pages/p.json".into(), serde_json::to_vec(&json!({"_class":"page","layers":layers})).unwrap()),
+        (
+            "document.json".into(),
+            br#"{"pages":[{"_ref":"pages/p"}]}"#.to_vec(),
+        ),
+        (
+            "pages/p.json".into(),
+            serde_json::to_vec(&json!({"_class":"page","layers":layers})).unwrap(),
+        ),
         ("images/check.png".into(), bytes.into_inner()),
     ]);
-    let doc = finish_sketch_report(import_sketch_files(&files).unwrap()).unwrap().document;
+    let doc = finish_sketch_report(import_sketch_files(&files).unwrap())
+        .unwrap()
+        .document;
     assert_eq!(doc.nodes["full"].fills[0].fit, "stretch");
     assert_eq!(doc.nodes["cropped"].fills[0].fit, "cover");
     let reopened = import_sketch(&export_sketch(&doc).unwrap()).unwrap();
@@ -780,10 +871,18 @@ fn sketch_artboard_and_modern_frame_clipping_are_separate_from_masks() {
     ]);
     let files = BTreeMap::from([
         ("meta.json".into(), br#"{"version":168}"#.to_vec()),
-        ("document.json".into(), br#"{"pages":[{"_ref":"pages/p"}]}"#.to_vec()),
-        ("pages/p.json".into(), serde_json::to_vec(&json!({"_class":"page","layers":layers})).unwrap()),
+        (
+            "document.json".into(),
+            br#"{"pages":[{"_ref":"pages/p"}]}"#.to_vec(),
+        ),
+        (
+            "pages/p.json".into(),
+            serde_json::to_vec(&json!({"_class":"page","layers":layers})).unwrap(),
+        ),
     ]);
-    let doc = finish_sketch_report(import_sketch_files(&files).unwrap()).unwrap().document;
+    let doc = finish_sketch_report(import_sketch_files(&files).unwrap())
+        .unwrap()
+        .document;
     assert!(doc.nodes["legacy"].clip);
     assert!(!doc.nodes["legacy-open"].clip);
     assert_eq!(doc.nodes["frame"].kind, "frame");
@@ -808,10 +907,18 @@ fn sketch_graphic_resize_preserves_editable_geometry_and_archive_type() {
     }]);
     let files = BTreeMap::from([
         ("meta.json".into(), br#"{"version":168}"#.to_vec()),
-        ("document.json".into(), br#"{"pages":[{"_ref":"pages/p"}]}"#.to_vec()),
-        ("pages/p.json".into(), serde_json::to_vec(&json!({"_class":"page","layers":layers})).unwrap()),
+        (
+            "document.json".into(),
+            br#"{"pages":[{"_ref":"pages/p"}]}"#.to_vec(),
+        ),
+        (
+            "pages/p.json".into(),
+            serde_json::to_vec(&json!({"_class":"page","layers":layers})).unwrap(),
+        ),
     ]);
-    let mut doc = finish_sketch_report(import_sketch_files(&files).unwrap()).unwrap().document;
+    let mut doc = finish_sketch_report(import_sketch_files(&files).unwrap())
+        .unwrap()
+        .document;
     assert!(doc.nodes["graphic"].graphic);
     assert_eq!(doc.schema_version, 23);
     let fonts = crate::font::Fonts::new();
@@ -824,7 +931,10 @@ fn sketch_graphic_resize_preserves_editable_geometry_and_archive_type() {
     expected.0[4] *= 1.5;
     expected.0[5] *= 0.5;
     assert_eq!(doc.nodes["shape"].transform, expected);
-    assert_eq!((doc.nodes["shape"].width, doc.nodes["shape"].height), (before.width * 1.5, before.height * 0.5));
+    assert_eq!(
+        (doc.nodes["shape"].width, doc.nodes["shape"].height),
+        (before.width * 1.5, before.height * 0.5)
+    );
     crate::layout::resolve(&mut doc, &fonts).unwrap();
     assert_eq!(doc.nodes["shape"].transform, expected);
     let native = export_sketch_layer_fields(&doc, "graphic").unwrap();
@@ -834,7 +944,13 @@ fn sketch_graphic_resize_preserves_editable_geometry_and_archive_type() {
     assert!(reopened.nodes["graphic"].graphic);
     assert_eq!(reopened.nodes["graphic"].width, 150.);
     assert_eq!(reopened.nodes["shape"].transform, expected);
-    assert_eq!((reopened.nodes["shape"].width, reopened.nodes["shape"].height), (36., 8.));
+    assert_eq!(
+        (
+            reopened.nodes["shape"].width,
+            reopened.nodes["shape"].height
+        ),
+        (36., 8.)
+    );
 }
 
 #[test]
@@ -854,12 +970,24 @@ fn nested_sketch_graphic_resizes_the_position_of_flexible_text_by_its_center() {
     }]);
     let files = BTreeMap::from([
         ("meta.json".into(), br#"{"version":168}"#.to_vec()),
-        ("document.json".into(), br#"{"pages":[{"_ref":"pages/p"}]}"#.to_vec()),
-        ("pages/p.json".into(), serde_json::to_vec(&json!({"_class":"page","layers":layers})).unwrap()),
+        (
+            "document.json".into(),
+            br#"{"pages":[{"_ref":"pages/p"}]}"#.to_vec(),
+        ),
+        (
+            "pages/p.json".into(),
+            serde_json::to_vec(&json!({"_class":"page","layers":layers})).unwrap(),
+        ),
     ]);
-    let mut doc = finish_sketch_report(import_sketch_files(&files).unwrap()).unwrap().document;
+    let mut doc = finish_sketch_report(import_sketch_files(&files).unwrap())
+        .unwrap()
+        .document;
     let mut fonts = crate::font::Fonts::new();
-    fonts.load(include_bytes!("../../../../../frontend/design-client/public/fonts/NotoSansSC.ttf")).unwrap();
+    fonts
+        .load(include_bytes!(
+            "../../../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+        ))
+        .unwrap();
     crate::layout::resolve(&mut doc, &fonts).unwrap();
     let caption = doc.nodes["caption"].clone();
     let outer = doc.nodes.get_mut("outer").unwrap();
@@ -867,9 +995,15 @@ fn nested_sketch_graphic_resizes_the_position_of_flexible_text_by_its_center() {
     outer.height = 42.;
     crate::layout::resolve(&mut doc, &fonts).unwrap();
 
-    assert_eq!((doc.nodes["inner"].width, doc.nodes["inner"].height), (216., 42.));
+    assert_eq!(
+        (doc.nodes["inner"].width, doc.nodes["inner"].height),
+        (216., 42.)
+    );
     let resized = doc.nodes["caption"].clone();
-    assert_eq!((resized.width, resized.height), (caption.width, caption.height));
+    assert_eq!(
+        (resized.width, resized.height),
+        (caption.width, caption.height)
+    );
     assert_eq!(resized.sizing, caption.sizing);
     assert_eq!(resized.font_size, caption.font_size);
     let [_, _, _, _, x, y] = resized.transform.0;
@@ -883,29 +1017,47 @@ fn nested_sketch_graphic_resizes_the_position_of_flexible_text_by_its_center() {
 fn modern_sketch_stack_flows_in_reverse_without_reordering_paint() {
     for vertical in [false, true] {
         let frame = json!({"_class":"group","groupBehavior":1,"do_objectID":"stack",
-            "frame":{"width":240,"height":240},"topPadding":16,"rightPadding":16,"bottomPadding":16,"leftPadding":16,
-            "groupLayout":{"_class":"MSImmutableFlexGroupLayout","flexDirection":u8::from(vertical),"allGuttersGap":10},
-            "layers":[
-                {"_class":"rectangle","do_objectID":"fixed","frame":{"width":40,"height":40}},
-                {"_class":"rectangle","do_objectID":"fill","frame":{"width":40,"height":40},
-                 "horizontalSizing":if vertical {0} else {2},"verticalSizing":if vertical {2} else {0}}
-            ]});
+        "frame":{"width":240,"height":240},"topPadding":16,"rightPadding":16,"bottomPadding":16,"leftPadding":16,
+        "groupLayout":{"_class":"MSImmutableFlexGroupLayout","flexDirection":u8::from(vertical),"allGuttersGap":10},
+        "layers":[
+            {"_class":"rectangle","do_objectID":"fixed","frame":{"width":40,"height":40}},
+            {"_class":"rectangle","do_objectID":"fill","frame":{"width":40,"height":40},
+             "horizontalSizing":if vertical {0} else {2},"verticalSizing":if vertical {2} else {0}}
+        ]});
         let files = BTreeMap::from([
             ("meta.json".into(), br#"{"version":168}"#.to_vec()),
-            ("document.json".into(), br#"{"pages":[{"_ref":"pages/p"}]}"#.to_vec()),
-            ("pages/p.json".into(), serde_json::to_vec(&json!({"_class":"page","layers":[frame]})).unwrap()),
+            (
+                "document.json".into(),
+                br#"{"pages":[{"_ref":"pages/p"}]}"#.to_vec(),
+            ),
+            (
+                "pages/p.json".into(),
+                serde_json::to_vec(&json!({"_class":"page","layers":[frame]})).unwrap(),
+            ),
         ]);
-        let mut doc = finish_sketch_report(import_sketch_files(&files).unwrap()).unwrap().document;
+        let mut doc = finish_sketch_report(import_sketch_files(&files).unwrap())
+            .unwrap()
+            .document;
         assert_eq!(doc.schema_version, 22);
         assert!(doc.nodes["stack"].layout.as_ref().unwrap().reverse_flow);
         let axis = 4 + usize::from(vertical);
         for gap in [10., 24.] {
-            doc.nodes.get_mut("stack").unwrap().layout.as_mut().unwrap().gap = gap;
+            doc.nodes
+                .get_mut("stack")
+                .unwrap()
+                .layout
+                .as_mut()
+                .unwrap()
+                .gap = gap;
             crate::layout::resolve(&mut doc, &crate::font::Fonts::new()).unwrap();
             assert_eq!(doc.nodes["stack"].children, ["fixed", "fill"]);
             assert_eq!(doc.nodes["fill"].transform.0[axis], 16.);
             assert_eq!(doc.nodes["fixed"].transform.0[axis], 184.);
-            let size = if vertical { doc.nodes["fill"].height } else { doc.nodes["fill"].width };
+            let size = if vertical {
+                doc.nodes["fill"].height
+            } else {
+                doc.nodes["fill"].width
+            };
             assert_eq!(size, 168. - gap);
         }
     }
@@ -990,7 +1142,9 @@ fn gradient_and_shadow_survive_roundtrip() {
         shadow_knockout: false,
         sketch_backdrop: false,
         color_controls: None,
-        zoom_blur: None, motion_angle: 0., motion_zoom_origin: None,
+        zoom_blur: None,
+        motion_angle: 0.,
+        motion_zoom_origin: None,
     });
     let back = import_sketch(&export_sketch(&doc).unwrap()).unwrap();
     let node = back.nodes.get("n1").unwrap();
@@ -1010,11 +1164,11 @@ fn gradient_and_shadow_survive_roundtrip() {
 fn image_fill_roundtrips_through_content_addressed_blob() {
     // 1x1 transparent PNG
     let png: [u8; 67] = [
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
-        0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
-        0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78,
-        0x9C, 0x62, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
-        0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x62, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
     ];
     let mut doc = sample_document();
     let node = doc.nodes.get_mut("n1").unwrap();
@@ -1075,11 +1229,23 @@ fn sketch_curve_units_keep_f64_bits_and_match_the_triangle_example() {
     ] {
         let text = sketch_unit(value).unwrap();
         assert!(sketch_unit_schema(&text), "{text}");
-        assert!(text.parse::<f64>().unwrap().to_bits() == value.to_bits(), "{text}");
+        assert!(
+            text.parse::<f64>().unwrap().to_bits() == value.to_bits(),
+            "{text}"
+        );
     }
-    assert_eq!(sketch_curve_coordinate(0., 24., 24., 24.).unwrap(), "{0, 1}");
-    assert_eq!(sketch_curve_coordinate(12., 0., 24., 24.).unwrap(), "{0.5, 0}");
-    assert_eq!(sketch_curve_coordinate(24., 24., 24., 24.).unwrap(), "{1, 1}");
+    assert_eq!(
+        sketch_curve_coordinate(0., 24., 24., 24.).unwrap(),
+        "{0, 1}"
+    );
+    assert_eq!(
+        sketch_curve_coordinate(12., 0., 24., 24.).unwrap(),
+        "{0.5, 0}"
+    );
+    assert_eq!(
+        sketch_curve_coordinate(24., 24., 24., 24.).unwrap(),
+        "{1, 1}"
+    );
     assert!(frame_unit(5., 0.).is_err());
     assert_eq!(frame_unit(-0.0, 0.).unwrap().to_bits(), (-0.0f64).to_bits());
 }
@@ -1090,51 +1256,54 @@ fn curve_handles_round_trip_through_curve_points() {
     let mut doc = sample_document();
     let mut path = crate::facet::sample_node("n3", "path");
     path.name = "Blob".into();
-    path.network = Some((crate::scene::Network {
-        filled_faces: None,
-        curve_modes: None,
-        vertices: vec![
-            crate::scene::Vertex {
-                id: "v0".into(),
-                x: 0.,
-                y: 0.,
-            },
-            crate::scene::Vertex {
-                id: "v1".into(),
-                x: 1.,
-                y: 0.,
-            },
-            crate::scene::Vertex {
-                id: "v2".into(),
-                x: 1.,
-                y: 1.,
-            },
-        ],
-        edges: vec![
-            crate::scene::Edge {
-                id: "e0".into(),
-                from: "v0".into(),
-                to: "v1".into(),
-                c1: Some(crate::math::Point::new(0.4, -0.1)),
-                c2: Some(crate::math::Point::new(0.8, 0.2)),
-            },
-            crate::scene::Edge {
-                id: "e1".into(),
-                from: "v1".into(),
-                to: "v2".into(),
-                c1: Some(crate::math::Point::new(1.2, 0.3)),
-                c2: None,
-            },
-            crate::scene::Edge {
-                id: "e2".into(),
-                from: "v2".into(),
-                to: "v0".into(),
-                c1: None,
-                c2: None,
-            },
-        ],
-        fill_rule: "nonzero".into(),
-    }).into());
+    path.network = Some(
+        (crate::scene::Network {
+            filled_faces: None,
+            curve_modes: None,
+            vertices: vec![
+                crate::scene::Vertex {
+                    id: "v0".into(),
+                    x: 0.,
+                    y: 0.,
+                },
+                crate::scene::Vertex {
+                    id: "v1".into(),
+                    x: 1.,
+                    y: 0.,
+                },
+                crate::scene::Vertex {
+                    id: "v2".into(),
+                    x: 1.,
+                    y: 1.,
+                },
+            ],
+            edges: vec![
+                crate::scene::Edge {
+                    id: "e0".into(),
+                    from: "v0".into(),
+                    to: "v1".into(),
+                    c1: Some(crate::math::Point::new(0.4, -0.1)),
+                    c2: Some(crate::math::Point::new(0.8, 0.2)),
+                },
+                crate::scene::Edge {
+                    id: "e1".into(),
+                    from: "v1".into(),
+                    to: "v2".into(),
+                    c1: Some(crate::math::Point::new(1.2, 0.3)),
+                    c2: None,
+                },
+                crate::scene::Edge {
+                    id: "e2".into(),
+                    from: "v2".into(),
+                    to: "v0".into(),
+                    c1: None,
+                    c2: None,
+                },
+            ],
+            fill_rule: "nonzero".into(),
+        })
+        .into(),
+    );
     doc.pages[0].children.push("n3".into());
     doc.nodes.insert("n3".into(), path);
 
@@ -1162,44 +1331,47 @@ fn non_ring_networks_report_topology_loss() {
     // A branch cannot be one shapePath, so the exporter reports that.
     let mut doc = sample_document();
     let mut path = crate::facet::sample_node("n3", "path");
-    path.network = Some((crate::scene::Network {
-        filled_faces: None,
-        curve_modes: None,
-        vertices: vec![
-            crate::scene::Vertex {
-                id: "v0".into(),
-                x: 0.,
-                y: 0.,
-            },
-            crate::scene::Vertex {
-                id: "v1".into(),
-                x: 1.,
-                y: 1.,
-            },
-            crate::scene::Vertex {
-                id: "v2".into(),
-                x: 0.,
-                y: 1.,
-            },
-        ],
-        edges: vec![
-            crate::scene::Edge {
-                id: "e0".into(),
-                from: "v0".into(),
-                to: "v1".into(),
-                c1: Some(crate::math::Point::new(0.5, 0.5)),
-                c2: None,
-            },
-            crate::scene::Edge {
-                id: "e1".into(),
-                from: "v0".into(),
-                to: "v2".into(),
-                c1: None,
-                c2: None,
-            },
-        ],
-        fill_rule: "nonzero".into(),
-    }).into());
+    path.network = Some(
+        (crate::scene::Network {
+            filled_faces: None,
+            curve_modes: None,
+            vertices: vec![
+                crate::scene::Vertex {
+                    id: "v0".into(),
+                    x: 0.,
+                    y: 0.,
+                },
+                crate::scene::Vertex {
+                    id: "v1".into(),
+                    x: 1.,
+                    y: 1.,
+                },
+                crate::scene::Vertex {
+                    id: "v2".into(),
+                    x: 0.,
+                    y: 1.,
+                },
+            ],
+            edges: vec![
+                crate::scene::Edge {
+                    id: "e0".into(),
+                    from: "v0".into(),
+                    to: "v1".into(),
+                    c1: Some(crate::math::Point::new(0.5, 0.5)),
+                    c2: None,
+                },
+                crate::scene::Edge {
+                    id: "e1".into(),
+                    from: "v0".into(),
+                    to: "v2".into(),
+                    c1: None,
+                    c2: None,
+                },
+            ],
+            fill_rule: "nonzero".into(),
+        })
+        .into(),
+    );
     doc.pages[0].children.push("n3".into());
     doc.nodes.insert("n3".into(), path);
     let back = import_sketch(&export_sketch(&doc).unwrap()).unwrap();
@@ -1218,27 +1390,30 @@ fn curve_modes_map_all_values_and_corner_radii_round_trip() {
     let mut doc = sample_document();
     let mut path = crate::facet::sample_node("n3", "path");
     path.name = "Modes".into();
-    path.network = Some((crate::scene::Network {
-        filled_faces: None,
-        curve_modes: None,
-        vertices: (0..4)
-            .map(|i| crate::scene::Vertex {
-                id: format!("v{i}"),
-                x: 0.,
-                y: 0.,
-            })
-            .collect(),
-        edges: (0..4)
-            .map(|i| crate::scene::Edge {
-                id: format!("e{i}"),
-                from: format!("v{i}"),
-                to: format!("v{}", (i + 1) % 4),
-                c1: None,
-                c2: None,
-            })
-            .collect(),
-        fill_rule: "nonzero".into(),
-    }).into());
+    path.network = Some(
+        (crate::scene::Network {
+            filled_faces: None,
+            curve_modes: None,
+            vertices: (0..4)
+                .map(|i| crate::scene::Vertex {
+                    id: format!("v{i}"),
+                    x: 0.,
+                    y: 0.,
+                })
+                .collect(),
+            edges: (0..4)
+                .map(|i| crate::scene::Edge {
+                    id: format!("e{i}"),
+                    from: format!("v{i}"),
+                    to: format!("v{}", (i + 1) % 4),
+                    c1: None,
+                    c2: None,
+                })
+                .collect(),
+            fill_rule: "nonzero".into(),
+        })
+        .into(),
+    );
     doc.pages[0].children.push("n3".into());
     doc.nodes.insert("n3".into(), path);
 
@@ -1349,14 +1524,17 @@ fn multi_run_rich_text_round_trips() {
         p.color = "#102030".into();
         p
     });
-    text.text_style = Some((crate::font::TextStyle {
-        align: "center".into(),
-        line_height: 1.5,
-        letter_spacing: 0.8,
-        paragraph_spacing: 3.,
-        wrap: true,
-        ..Default::default()
-    }).into());
+    text.text_style = Some(
+        (crate::font::TextStyle {
+            align: "center".into(),
+            line_height: 1.5,
+            letter_spacing: 0.8,
+            paragraph_spacing: 3.,
+            wrap: true,
+            ..Default::default()
+        })
+        .into(),
+    );
     text.text_runs = vec![
         crate::font::TextRun {
             variations: None,
@@ -1394,7 +1572,8 @@ fn multi_run_rich_text_round_trips() {
             letter_spacing: None,
             line_height: None,
         },
-    ].into();
+    ]
+    .into();
     let bytes = export_sketch(&doc).unwrap();
     let files = read_zip(&bytes).unwrap();
     let name = files
@@ -1430,10 +1609,7 @@ fn multi_run_rich_text_round_trips() {
     assert_eq!(attrs[2]["location"], 8);
     assert_eq!(attrs[2]["attributes"]["strikethroughStyle"], 1);
     // paragraph properties ride on every segment
-    assert_eq!(
-        attrs[0]["attributes"]["paragraphStyle"]["alignment"],
-        2
-    );
+    assert_eq!(attrs[0]["attributes"]["paragraphStyle"]["alignment"], 2);
     let px = attrs[0]["attributes"]["paragraphStyle"]["minimumLineHeight"]
         .as_f64()
         .unwrap();
@@ -1470,20 +1646,28 @@ fn sketch_style_font_descriptor_remains_separate_from_the_first_run() {
     use base64::Engine as _;
     let bytes = export_sketch(&sample_document()).unwrap();
     let files = read_zip(&bytes).unwrap();
-    let page_name = files.keys().find(|name| name.starts_with("pages/")).unwrap().clone();
+    let page_name = files
+        .keys()
+        .find(|name| name.starts_with("pages/"))
+        .unwrap()
+        .clone();
     let mut page: Value = serde_json::from_slice(&files[&page_name]).unwrap();
     let layer = &mut page["layers"][1];
     assert!(native_style_font_descriptor(layer).is_none());
 
     let native = json!({"_class":"fontDescriptor","attributes":{"name":"StyleFace","size":19}});
     let run = json!({"_class":"fontDescriptor","attributes":{"name":"RunFace","size":14}});
-    layer["style"]["textStyle"]["encodedAttributes"] = json!({"MSAttributedStringFontAttribute":native});
+    layer["style"]["textStyle"]["encodedAttributes"] =
+        json!({"MSAttributedStringFontAttribute":native});
     layer["attributedString"] = json!({
         "_class":"attributedString","string":"AB","attributes":[
             {"_class":"stringAttribute","location":0,"length":2,"attributes":{"MSAttributedStringFontAttribute":run}}
         ]
     });
-    layer["userInfo"]["com.futureox.design-kernel"].as_object_mut().unwrap().remove("textModel");
+    layer["userInfo"]["com.futureox.design-kernel"]
+        .as_object_mut()
+        .unwrap()
+        .remove("textModel");
 
     let pack = |page: &Value| {
         let mut files = files.clone();
@@ -1497,15 +1681,27 @@ fn sketch_style_font_descriptor_remains_separate_from_the_first_run() {
     assert!(!node.bindings.contains_key(SKETCH_STYLE_FONT_RECEIPT));
     let retained = |document: &Document| {
         let zip = read_zip(&export_sketch(document).unwrap()).unwrap();
-        let (_, json) = zip.iter().find(|(name, _)| name.starts_with("pages/")).unwrap();
+        let (_, json) = zip
+            .iter()
+            .find(|(name, _)| name.starts_with("pages/"))
+            .unwrap();
         serde_json::from_slice::<Value>(json).unwrap()
     };
 
-    let fd = crate::binfmt::encode_authored_json(&serde_json::to_string(&imported).unwrap()).unwrap();
-    let decoded: Document = serde_json::from_str(&crate::binfmt::decode_authored_json(&fd).unwrap()).unwrap();
+    let fd =
+        crate::binfmt::encode_authored_json(&serde_json::to_string(&imported).unwrap()).unwrap();
+    let decoded: Document =
+        serde_json::from_str(&crate::binfmt::decode_authored_json(&fd).unwrap()).unwrap();
     let out = retained(&decoded);
-    assert_eq!(native_style_font_descriptor(&out["layers"][1]), Some(&native));
-    assert_eq!(out["layers"][1]["attributedString"]["attributes"][0]["attributes"]["MSAttributedStringFontAttribute"]["attributes"]["name"], "RunFace");
+    assert_eq!(
+        native_style_font_descriptor(&out["layers"][1]),
+        Some(&native)
+    );
+    assert_eq!(
+        out["layers"][1]["attributedString"]["attributes"][0]["attributes"]["MSAttributedStringFontAttribute"]
+            ["attributes"]["name"],
+        "RunFace"
+    );
 
     let mut edited = decoded.clone();
     edited.nodes.get_mut("n2").unwrap().font_size = 28.;
@@ -1515,15 +1711,29 @@ fn sketch_style_font_descriptor_remains_separate_from_the_first_run() {
     assert_eq!(descriptor["attributes"]["size"].as_f64(), Some(28.));
     assert_eq!(out["layers"][1]["attributedString"]["attributes"][0]["attributes"]["MSAttributedStringFontAttribute"]["attributes"]["size"].as_f64(), Some(14.));
 
-    let resource = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),
-        "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"));
-    edited.fonts.insert("chosen".into(), crate::font::FontResource {
-        family: "ABeeZee".into(),
-        postscript: Some("ABeeZee-Regular".into()),
-        data: base64::engine::general_purpose::STANDARD.encode(resource).into(),
-        index: 0,
-    });
-    edited.nodes.get_mut("n2").unwrap().text_style.as_mut().unwrap().font_id = "chosen".into();
+    let resource = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"
+    ));
+    edited.fonts.insert(
+        "chosen".into(),
+        crate::font::FontResource {
+            family: "ABeeZee".into(),
+            postscript: Some("ABeeZee-Regular".into()),
+            data: base64::engine::general_purpose::STANDARD
+                .encode(resource)
+                .into(),
+            index: 0,
+        },
+    );
+    edited
+        .nodes
+        .get_mut("n2")
+        .unwrap()
+        .text_style
+        .as_mut()
+        .unwrap()
+        .font_id = "chosen".into();
     let out = retained(&edited);
     let descriptor = native_style_font_descriptor(&out["layers"][1]).unwrap();
     assert_eq!(descriptor["attributes"]["name"], "ABeeZee-Regular");
@@ -1644,8 +1854,14 @@ fn rich_text_full_key_set_round_trips() {
     for run in attrs {
         assert_eq!(run["attributes"]["textStyleVerticalAlignmentKey"], 1);
     }
-    assert_eq!(attrs[0]["attributes"]["MSAttributedStringTextTransformAttribute"], 1);
-    assert_eq!(attrs[1]["attributes"]["MSAttributedStringTextTransformAttribute"], 0);
+    assert_eq!(
+        attrs[0]["attributes"]["MSAttributedStringTextTransformAttribute"],
+        1
+    );
+    assert_eq!(
+        attrs[1]["attributes"]["MSAttributedStringTextTransformAttribute"],
+        0
+    );
     assert_eq!(attrs[0]["attributes"]["kerning"], 0.909);
     assert_eq!(attrs[0]["attributes"]["underlineStyle"], 1);
     assert_eq!(attrs[1]["attributes"]["strikethroughStyle"], 1);
@@ -1738,7 +1954,12 @@ fn layer_blur_round_trips_and_glass_reports_loss() {
         notes.iter().any(|n| n.contains("texture")),
         "texture degradation must be reported: {notes:?}"
     );
-    assert!(node.effects.iter().any(|e| e.kind=="glass" && e.glass.as_ref().is_some_and(|g|g.refraction==0.75 && g.depth==2.)));
+    assert!(node.effects.iter().any(|e| {
+        e.kind == "glass"
+            && e.glass
+                .as_ref()
+                .is_some_and(|g| g.refraction == 0.75 && g.depth == 2.)
+    }));
 }
 
 fn shadow_like() -> Effect {
@@ -1763,7 +1984,9 @@ fn shadow_like() -> Effect {
         shadow_knockout: false,
         sketch_backdrop: false,
         color_controls: None,
-        zoom_blur: None, motion_angle: 0., motion_zoom_origin: None,
+        zoom_blur: None,
+        motion_angle: 0.,
+        motion_zoom_origin: None,
     }
 }
 
@@ -1793,28 +2016,34 @@ fn symbol_master_and_instance_round_trip() {
     master
         .bindings
         .insert("symbolID".into(), "SYMBOL-UUID-1".into());
-    master.component = Some((crate::components::Component {
-        slots: Default::default(),
-        variants: [("Size".into(), "M".into())].into_iter().collect(),
-        properties: BTreeMap::new(),
-    }).into());
+    master.component = Some(
+        (crate::components::Component {
+            slots: Default::default(),
+            variants: [("Size".into(), "M".into())].into_iter().collect(),
+            properties: BTreeMap::new(),
+        })
+        .into(),
+    );
     let mut instance = crate::facet::sample_node("n4", "frame");
     instance.name = "Button instance".into();
-    instance.instance = Some((crate::components::Instance {
-        slot_contents: Default::default(),
-        component_id: "SYMBOL-UUID-1".into(),
-        overrides: {
-            let mut overrides = crate::components::Overrides::new();
-            let mut fields = BTreeMap::new();
-            fields.insert("stringValue".into(), json!("Pressed"));
-            overrides.insert("ABC-LAYER-1".into(), fields);
-            let mut self_fields = BTreeMap::new();
-            self_fields.insert("containerID_horizontalSizing".into(), json!(1));
-            overrides.insert("self".into(), self_fields);
-            overrides
-        },
-        property_values: [("visible".into(), json!(true))].into_iter().collect(),
-    }).into());
+    instance.instance = Some(
+        (crate::components::Instance {
+            slot_contents: Default::default(),
+            component_id: "SYMBOL-UUID-1".into(),
+            overrides: {
+                let mut overrides = crate::components::Overrides::new();
+                let mut fields = BTreeMap::new();
+                fields.insert("stringValue".into(), json!("Pressed"));
+                overrides.insert("ABC-LAYER-1".into(), fields);
+                let mut self_fields = BTreeMap::new();
+                self_fields.insert("containerID_horizontalSizing".into(), json!(1));
+                overrides.insert("self".into(), self_fields);
+                overrides
+            },
+            property_values: [("visible".into(), json!(true))].into_iter().collect(),
+        })
+        .into(),
+    );
     let page = &mut doc.pages[0];
     page.children.push("n3".into());
     page.children.push("n4".into());
@@ -1873,27 +2102,45 @@ fn export_resolved_symbol_keeps_grid_on_the_master() {
     doc.schema_version = 12;
     let mut master = crate::facet::sample_node("master", "frame");
     master.component = Some(Default::default());
-    master.layout_grid = Some(serde_json::from_value(json!({
-        "axis":"uniform", "count":1, "gutter":0, "margin":0,
-        "color":"#ff0000", "opacity":0.25, "visible":true
-    })).unwrap());
+    master.layout_grid = Some(
+        serde_json::from_value(json!({
+            "axis":"uniform", "count":1, "gutter":0, "margin":0,
+            "color":"#ff0000", "opacity":0.25, "visible":true
+        }))
+        .unwrap(),
+    );
     let mut instance = master.clone();
     instance.id = "instance".into();
     instance.component = None;
-    instance.instance = Some(crate::components::Instance {
-        component_id: master.id.clone(),
-        slot_contents: Default::default(),
-        overrides: Default::default(),
-        property_values: Default::default(),
-    }.into());
-    doc.pages[0].children.extend([master.id.clone(), instance.id.clone()]);
+    instance.instance = Some(
+        crate::components::Instance {
+            component_id: master.id.clone(),
+            slot_contents: Default::default(),
+            overrides: Default::default(),
+            property_values: Default::default(),
+        }
+        .into(),
+    );
+    doc.pages[0]
+        .children
+        .extend([master.id.clone(), instance.id.clone()]);
     doc.nodes.insert(master.id.clone(), master);
     doc.nodes.insert(instance.id.clone(), instance);
 
     let reopened = import_sketch(&export_sketch(&doc).unwrap()).unwrap();
-    assert_eq!(reopened.nodes["master"].layout_grid, doc.nodes["master"].layout_grid);
+    assert_eq!(
+        reopened.nodes["master"].layout_grid,
+        doc.nodes["master"].layout_grid
+    );
     assert!(reopened.nodes["instance"].layout_grid.is_none());
-    assert_eq!(reopened.nodes["instance"].instance.as_ref().unwrap().component_id, "master");
+    assert_eq!(
+        reopened.nodes["instance"]
+            .instance
+            .as_ref()
+            .unwrap()
+            .component_id,
+        "master"
+    );
 }
 
 #[test]
@@ -2120,8 +2367,12 @@ fn document_color_space_round_trips() {
         let files = read_zip(&bytes).unwrap();
         let document: Value = serde_json::from_slice(&files["document.json"]).unwrap();
         assert_eq!(document["colorSpace"], 2);
-        let marker = document.pointer("/userInfo/com.futureox.design-kernel/linearDisplayP3Composite");
-        assert_eq!(marker.and_then(Value::as_bool), compositing_space.is_none().then_some(true));
+        let marker =
+            document.pointer("/userInfo/com.futureox.design-kernel/linearDisplayP3Composite");
+        assert_eq!(
+            marker.and_then(Value::as_bool),
+            compositing_space.is_none().then_some(true)
+        );
         let back = import_sketch(&bytes).unwrap();
         assert_eq!(back.color_management, doc.color_management);
         let reopened = crate::binfmt::decode(&crate::binfmt::encode(&back)).unwrap();
@@ -2174,17 +2425,20 @@ fn layout_grid_round_trips_through_native_dicts() {
     doc.schema_version = 12;
     let frame = doc.nodes.get_mut("n1").unwrap();
     frame.width = 320.;
-    frame.layout_grid = Some((crate::scene::LayoutGrid {
-        axis: "column".into(),
-        count: 8,
-        gutter: 16.,
-        margin: 24.,
-        color: "#00a0ff".into(),
-        visible: true,
-        opacity: 0.3,
-        alignment: None,
-        section_size: None,
-    }).into());
+    frame.layout_grid = Some(
+        (crate::scene::LayoutGrid {
+            axis: "column".into(),
+            count: 8,
+            gutter: 16.,
+            margin: 24.,
+            color: "#00a0ff".into(),
+            visible: true,
+            opacity: 0.3,
+            alignment: None,
+            section_size: None,
+        })
+        .into(),
+    );
     let bytes = export_sketch(&doc).unwrap();
     let files = read_zip(&bytes).unwrap();
     let name = files
@@ -2225,17 +2479,20 @@ fn layout_grid_round_trips_through_native_dicts() {
     doc.schema_version = 12;
     let frame = doc.nodes.get_mut("n1").unwrap();
     frame.width = 320.;
-    frame.layout_grid = Some((crate::scene::LayoutGrid {
-        axis: "uniform".into(),
-        count: 8,
-        gutter: 0.,
-        margin: 0.,
-        color: "#ff0000".into(),
-        visible: false,
-        opacity: 0.1,
-        alignment: None,
-        section_size: None,
-    }).into());
+    frame.layout_grid = Some(
+        (crate::scene::LayoutGrid {
+            axis: "uniform".into(),
+            count: 8,
+            gutter: 0.,
+            margin: 0.,
+            color: "#ff0000".into(),
+            visible: false,
+            opacity: 0.1,
+            alignment: None,
+            section_size: None,
+        })
+        .into(),
+    );
     let bytes = export_sketch(&doc).unwrap();
     let files = read_zip(&bytes).unwrap();
     let name = files
@@ -2407,8 +2664,11 @@ fn prototype_flows_round_trip_natively_and_via_userinfo() {
         "kernel-native curve travels through userInfo"
     );
     assert_eq!(text_layer["flow"]["animationTiming"], 3);
-    assert!(!lossy_of(back.nodes.get("n2").unwrap())
-        .iter().any(|n| n.contains("easing-curve")));
+    assert!(
+        !lossy_of(back.nodes.get("n2").unwrap())
+            .iter()
+            .any(|n| n.contains("easing-curve"))
+    );
 
     // Foreign native flow (overlay flavor) imports as an overlay action
     // and reports the unmapped overlaySettings position fields.
@@ -2450,18 +2710,17 @@ fn prototype_flows_round_trip_natively_and_via_userinfo() {
 /// one-page .sketch zip with a document.json the test can extend.
 fn gap_test_files(page_layers: Value, document_extra: Value) -> Vec<u8> {
     let mut document = json!({"pages": [{"_ref": "pages/p"}]});
-    if let (Some(target), Some(extra)) = (document.as_object_mut(), document_extra.as_object())
-    {
+    if let (Some(target), Some(extra)) = (document.as_object_mut(), document_extra.as_object()) {
         for (key, value) in extra {
             target.insert(key.clone(), value.clone());
         }
     }
     let files = BTreeMap::from([
+        ("meta.json".to_owned(), br#"{"version":136}"#.to_vec()),
         (
-            "meta.json".to_owned(),
-            br#"{"version":136}"#.to_vec(),
+            "document.json".to_owned(),
+            serde_json::to_vec(&document).unwrap(),
         ),
-        ("document.json".to_owned(), serde_json::to_vec(&document).unwrap()),
         (
             "pages/p.json".to_owned(),
             serde_json::to_vec(&json!({
@@ -2488,7 +2747,14 @@ fn ghent_back_easing_and_overlay_interaction_roundtrip() {
         }]);
         let doc = import_sketch(&gap_test_files(layers.clone(), json!({}))).unwrap();
         let files = read_zip(&export_sketch(&doc).unwrap()).unwrap();
-        let page: Value = serde_json::from_slice(files.iter().find(|(k, _)| k.starts_with("pages/")).unwrap().1).unwrap();
+        let page: Value = serde_json::from_slice(
+            files
+                .iter()
+                .find(|(k, _)| k.starts_with("pages/"))
+                .unwrap()
+                .1,
+        )
+        .unwrap();
         let layer = &page["layers"][0];
         assert_eq!(layer["presentationStyle"], 1);
         assert_eq!(layer["overlayBackgroundInteraction"], code);
@@ -2518,7 +2784,14 @@ fn ghent_overlay_backdrop_and_flow_placement_roundtrip_separately() {
     let overlay = &doc.nodes[&doc.pages[0].children[1]];
     assert!(overlay.fills.is_empty() && overlay.effects.is_empty());
     let files = read_zip(&export_sketch(&doc).unwrap()).unwrap();
-    let page: Value = serde_json::from_slice(files.iter().find(|(k, _)| k.starts_with("pages/")).unwrap().1).unwrap();
+    let page: Value = serde_json::from_slice(
+        files
+            .iter()
+            .find(|(k, _)| k.starts_with("pages/"))
+            .unwrap()
+            .1,
+    )
+    .unwrap();
     let flow = &page["layers"][0]["flow"];
     assert_eq!(flow["overlaySettings"], settings);
     assert_eq!(flow["interactionAction"], 2);
@@ -2552,12 +2825,18 @@ fn legacy_back_link_keeps_explicit_slide_direction_and_nested_duration() {
         assert_eq!(action.transition_style.as_deref(), Some(style));
         assert_eq!(action.duration_ms, 250);
         let files = read_zip(&export_sketch(&doc).unwrap()).unwrap();
-        let raw = files.iter().find(|(key, _)| key.starts_with("pages/")).unwrap();
+        let raw = files
+            .iter()
+            .find(|(key, _)| key.starts_with("pages/"))
+            .unwrap();
         let page: Value = serde_json::from_slice(raw.1).unwrap();
         assert_eq!(page["layers"][0]["flow"]["animationType"], code);
         assert_eq!(page["layers"][0]["flow"]["duration"], 0.25);
         if code == 0 {
-            layers[0]["flow"].as_object_mut().unwrap().remove("animationType");
+            layers[0]["flow"]
+                .as_object_mut()
+                .unwrap()
+                .remove("animationType");
             let doc = import_sketch(&gap_test_files(layers, json!({}))).unwrap();
             let id = &doc.pages[0].children[0];
             let action = &doc.prototype.as_ref().unwrap().interactions[id][0].actions[0];
@@ -2568,7 +2847,11 @@ fn legacy_back_link_keeps_explicit_slide_direction_and_nested_duration() {
 
 #[test]
 fn ghent_native_visibility_stays_independent_of_navigation() {
-    for (mode, trigger, expected) in [(1, 4, vec!["while-pressing"]), (2, 6, vec!["while-hovering", "while-pressing"]), (4, 1, vec!["click"])] {
+    for (mode, trigger, expected) in [
+        (1, 4, vec!["while-pressing"]),
+        (2, 6, vec!["while-hovering", "while-pressing"]),
+        (4, 1, vec!["click"]),
+    ] {
         let layers = json!([{
             "_class":"rectangle","do_objectID":"chip","name":"Chip",
             "frame":{"_class":"rect","x":0,"y":0,"width":100,"height":40},
@@ -2580,10 +2863,24 @@ fn ghent_native_visibility_stays_independent_of_navigation() {
         let id = &doc.pages[0].children[0];
         let events = &doc.prototype.as_ref().unwrap().interactions[id];
         assert_eq!(events[0].actions[0].kind, "back");
-        assert_eq!(events.iter().skip(1).map(|e| &*e.trigger).collect::<Vec<_>>(), expected);
+        assert_eq!(
+            events
+                .iter()
+                .skip(1)
+                .map(|e| &*e.trigger)
+                .collect::<Vec<_>>(),
+            expected
+        );
         let archive = export_sketch(&doc).unwrap();
         let files = read_zip(&archive).unwrap();
-        let page: Value = serde_json::from_slice(files.iter().find(|(k, _)| k.starts_with("pages/")).unwrap().1).unwrap();
+        let page: Value = serde_json::from_slice(
+            files
+                .iter()
+                .find(|(k, _)| k.starts_with("pages/"))
+                .unwrap()
+                .1,
+        )
+        .unwrap();
         let node = &page["layers"][0];
         assert_eq!(node["hasCustomPrototypeVisibility"], true);
         assert_eq!(node["prototypeVisibility"], mode);
@@ -2605,7 +2902,11 @@ fn ghent_native_edits_take_precedence_for_fully_representable_reactions() {
     }]);
     let doc = import_sketch(&gap_test_files(layers, json!({}))).unwrap();
     let mut files = read_zip(&export_sketch(&doc).unwrap()).unwrap();
-    let page = files.keys().find(|k| k.starts_with("pages/")).unwrap().clone();
+    let page = files
+        .keys()
+        .find(|k| k.starts_with("pages/"))
+        .unwrap()
+        .clone();
     let mut body: Value = serde_json::from_slice(&files[&page]).unwrap();
     let layer = &mut body["layers"][0];
     layer["flow"]["duration"] = json!(0.6);
@@ -2622,12 +2923,21 @@ fn ghent_native_edits_take_precedence_for_fully_representable_reactions() {
 
 #[test]
 fn ghent_keeps_start_flags_and_flow_names_until_unmarked_in_sketch() {
-    let frame = |id: &str, home: bool| json!({
-        "_class":"group","groupBehavior":1,"do_objectID":id,"name":id,
-        "frame":{"_class":"rect","x":0,"y":0,"width":80,"height":50},
-        "isFlowHome":home
-    });
-    let archive = gap_test_files(json!([frame("cart",true),frame("order",false),frame("welcome",true)]), json!({}));
+    let frame = |id: &str, home: bool| {
+        json!({
+            "_class":"group","groupBehavior":1,"do_objectID":id,"name":id,
+            "frame":{"_class":"rect","x":0,"y":0,"width":80,"height":50},
+            "isFlowHome":home
+        })
+    };
+    let archive = gap_test_files(
+        json!([
+            frame("cart", true),
+            frame("order", false),
+            frame("welcome", true)
+        ]),
+        json!({}),
+    );
     let mut doc = import_sketch(&archive).unwrap();
     assert!(doc.schema_version >= 35);
     let starts = doc.prototype.as_mut().unwrap();
@@ -2642,11 +2952,20 @@ fn ghent_keeps_start_flags_and_flow_names_until_unmarked_in_sketch() {
     assert_eq!(doc.prototype, import_sketch(&bytes).unwrap().prototype);
 
     let mut parts = read_zip(&bytes).unwrap();
-    let name = parts.keys().find(|key| key.starts_with("pages/")).unwrap().clone();
+    let name = parts
+        .keys()
+        .find(|key| key.starts_with("pages/"))
+        .unwrap()
+        .clone();
     let mut page: Value = serde_json::from_slice(&parts[&name]).unwrap();
     let layers = page["layers"].as_array_mut().unwrap();
-    assert_eq!(layers.iter().map(|l| l["isFlowHome"].as_bool().unwrap()).collect::<Vec<_>>(),
-        [true, false, true]);
+    assert_eq!(
+        layers
+            .iter()
+            .map(|l| l["isFlowHome"].as_bool().unwrap())
+            .collect::<Vec<_>>(),
+        [true, false, true]
+    );
     layers[0]["isFlowHome"] = json!(false);
     layers[1]["isFlowHome"] = json!(true);
     parts.insert(name.clone(), serde_json::to_vec(&page).unwrap());
@@ -2654,8 +2973,16 @@ fn ghent_keeps_start_flags_and_flow_names_until_unmarked_in_sketch() {
     let p = edited.prototype.as_ref().unwrap();
     assert!(p.start_node.is_none());
     assert_eq!(p.flows.as_ref().unwrap()[0].name, "Onboarding");
-    assert_eq!(start_points::ids(&edited), [children[1].clone(), children[2].clone()].into());
-    assert_eq!(edited.prototype, import_sketch(&export_sketch(&edited).unwrap()).unwrap().prototype);
+    assert_eq!(
+        start_points::ids(&edited),
+        [children[1].clone(), children[2].clone()].into()
+    );
+    assert_eq!(
+        edited.prototype,
+        import_sketch(&export_sketch(&edited).unwrap())
+            .unwrap()
+            .prototype
+    );
     page["layers"][1]["isFlowHome"] = json!(false);
     page["layers"][2]["isFlowHome"] = json!(false);
     parts.insert(name, serde_json::to_vec(&page).unwrap());
@@ -2680,16 +3007,32 @@ fn ghent_automatic_flow_and_custom_scrolling_roundtrip() {
     }]);
     let doc = import_sketch(&gap_test_files(layers, json!({}))).unwrap();
     let frame = &doc.nodes[&doc.pages[0].children[0]];
-    assert_eq!(frame.prototype_overflow, Some(crate::prototype::Overflow::Vertical));
+    assert_eq!(
+        frame.prototype_overflow,
+        Some(crate::prototype::Overflow::Vertical)
+    );
     let chip = &frame.children[0];
     let event = &doc.prototype.as_ref().unwrap().interactions[chip][0];
     assert_eq!(event.trigger, "hover");
-    assert_eq!(event.actions[0].value, Some(json!("sketch-auto-link-right")));
+    assert_eq!(
+        event.actions[0].value,
+        Some(json!("sketch-auto-link-right"))
+    );
     assert_eq!(event.actions[0].duration_ms, 450);
-    assert_eq!(event.actions[0].transition_style.as_deref(), Some("dissolve"));
+    assert_eq!(
+        event.actions[0].transition_style.as_deref(),
+        Some("dissolve")
+    );
     let archive = export_sketch(&doc).unwrap();
     let files = read_zip(&archive).unwrap();
-    let page: Value = serde_json::from_slice(files.iter().find(|(k, _)| k.starts_with("pages/")).unwrap().1).unwrap();
+    let page: Value = serde_json::from_slice(
+        files
+            .iter()
+            .find(|(k, _)| k.starts_with("pages/"))
+            .unwrap()
+            .1,
+    )
+    .unwrap();
     let art = &page["layers"][0];
     assert_eq!(art["prototypeScrolling"], 2);
     assert_eq!(art["prototypeScrollingArea"], 1);
@@ -2701,7 +3044,10 @@ fn ghent_automatic_flow_and_custom_scrolling_roundtrip() {
     assert_eq!(flow["animationTiming"], 3);
     assert_eq!(flow["duration"], 0.45);
     let back = import_sketch(&archive).unwrap();
-    assert_eq!(back.prototype.as_ref().unwrap().interactions[chip][0], *event);
+    assert_eq!(
+        back.prototype.as_ref().unwrap().interactions[chip][0],
+        *event
+    );
 }
 
 #[test]
@@ -2724,13 +3070,31 @@ fn nested_sketch_artboards_keep_the_native_white_backdrop() {
         }]
     }]);
     let doc = import_sketch(&gap_test_files(page, json!({}))).unwrap();
-    let outer = doc.nodes.values().find(|node| node.name == "Outer").unwrap();
-    let inner = doc.nodes.values().find(|node| node.name == "Inner").unwrap();
-    assert!(outer.fills.is_empty(), "top-level artboard keeps its authored background");
-    assert_eq!(inner.fills.len(), 1, "nested artboard keeps the native white backdrop");
+    let outer = doc
+        .nodes
+        .values()
+        .find(|node| node.name == "Outer")
+        .unwrap();
+    let inner = doc
+        .nodes
+        .values()
+        .find(|node| node.name == "Inner")
+        .unwrap();
+    assert!(
+        outer.fills.is_empty(),
+        "top-level artboard keeps its authored background"
+    );
+    assert_eq!(
+        inner.fills.len(),
+        1,
+        "nested artboard keeps the native white backdrop"
+    );
     assert_eq!(inner.fills[0].kind, "solid");
     let color = &inner.fills[0].color;
-    assert!(color.starts_with("#ffffff") || color.contains("1 1 1"), "{color}");
+    assert!(
+        color.starts_with("#ffffff") || color.contains("1 1 1"),
+        "{color}"
+    );
 }
 
 #[test]
@@ -2769,9 +3133,13 @@ fn sketches_saved_before_frames_keep_disabled_nested_backgrounds_transparent() {
         (None, 144, false),
     ] {
         let mut files = base.clone();
-        files.insert("meta.json".into(), serde_json::to_vec(&json!({
-            "app": "com.bohemiancoding.sketch3", "version": format, "appVersion": version,
-        })).unwrap());
+        files.insert(
+            "meta.json".into(),
+            serde_json::to_vec(&json!({
+                "app": "com.bohemiancoding.sketch3", "version": format, "appVersion": version,
+            }))
+            .unwrap(),
+        );
         let bytes = write_zip(&files.clone().into_iter().collect::<Vec<_>>()).unwrap();
         let imported = import_sketch_report(&bytes).unwrap().document;
         let native = crate::sketch::Document::from_sketch(&bytes).unwrap();
@@ -2791,7 +3159,14 @@ fn sketches_saved_before_frames_keep_disabled_nested_backgrounds_transparent() {
             let exported = export_sketch(&imported).unwrap();
             let roundtrip = import_sketch_report(&exported).unwrap().document;
             check(&roundtrip);
-            assert_eq!(sketch_binding(&roundtrip, &roundtrip.nodes["inner"], "sketchOmitFrameFillInExport"), Some("true"));
+            assert_eq!(
+                sketch_binding(
+                    &roundtrip,
+                    &roundtrip.nodes["inner"],
+                    "sketchOmitFrameFillInExport"
+                ),
+                Some("true")
+            );
         }
     }
 }
@@ -2844,7 +3219,8 @@ fn legacy_sketch_artboards_and_symbol_masters_ignore_style_fills() {
         "style": {"_class": "style", "fills": red_fill},
         "layers": []
     }]);
-    let base = crate::sketch::archive::read(&gap_test_files(page, json!({"_class": "document"}))).unwrap();
+    let base =
+        crate::sketch::archive::read(&gap_test_files(page, json!({"_class": "document"}))).unwrap();
     for (app, version, format, legacy) in [
         ("com.bohemiancoding.sketch3", Some("48.2"), 97, true),
         ("com.bohemiancoding.sketch3", Some("93"), 144, true),
@@ -2852,9 +3228,13 @@ fn legacy_sketch_artboards_and_symbol_masters_ignore_style_fills() {
         ("com.futureox.design-kernel", Some("1.0"), 144, false),
     ] {
         let mut files = base.clone();
-        files.insert("meta.json".into(), serde_json::to_vec(&json!({
-            "app": app, "version": format, "appVersion": version,
-        })).unwrap());
+        files.insert(
+            "meta.json".into(),
+            serde_json::to_vec(&json!({
+                "app": app, "version": format, "appVersion": version,
+            }))
+            .unwrap(),
+        );
         let bytes = write_zip(&files.clone().into_iter().collect::<Vec<_>>()).unwrap();
         let imported = import_sketch_report(&bytes).unwrap().document;
         let native = crate::sketch::Document::from_sketch(&bytes).unwrap();
@@ -2863,7 +3243,9 @@ fn legacy_sketch_artboards_and_symbol_masters_ignore_style_fills() {
         let is_wfp_blue = |color: &str| {
             let lower = color.to_ascii_lowercase();
             lower == "#0a6eb4"
-                || (lower.starts_with("color(srgb 0.0392") && lower.contains("0.4313") && lower.contains("0.7058"))
+                || (lower.starts_with("color(srgb 0.0392")
+                    && lower.contains("0.4313")
+                    && lower.contains("0.7058"))
         };
         let check = |doc: &Document, label: &str| {
             let ab_bg = &doc.nodes["ab-bg"];
@@ -2872,22 +3254,55 @@ fn legacy_sketch_artboards_and_symbol_masters_ignore_style_fills() {
             let sm_nobg = &doc.nodes["sm-nobg"];
             if legacy {
                 assert_eq!(ab_bg.fills.len(), 1, "{label} {app} {version:?} ab-bg");
-                assert!(is_wfp_blue(&ab_bg.fills[0].color), "{label} {app} {version:?} ab-bg color: {}", ab_bg.fills[0].color);
-                assert!(ab_nobg.fills.is_empty(), "{label} {app} {version:?} ab-nobg");
+                assert!(
+                    is_wfp_blue(&ab_bg.fills[0].color),
+                    "{label} {app} {version:?} ab-bg color: {}",
+                    ab_bg.fills[0].color
+                );
+                assert!(
+                    ab_nobg.fills.is_empty(),
+                    "{label} {app} {version:?} ab-nobg"
+                );
                 assert_eq!(sm_bg.fills.len(), 1, "{label} {app} {version:?} sm-bg");
-                assert!(is_wfp_blue(&sm_bg.fills[0].color), "{label} {app} {version:?} sm-bg color: {}", sm_bg.fills[0].color);
-                assert!(sm_nobg.fills.is_empty(), "{label} {app} {version:?} sm-nobg");
+                assert!(
+                    is_wfp_blue(&sm_bg.fills[0].color),
+                    "{label} {app} {version:?} sm-bg color: {}",
+                    sm_bg.fills[0].color
+                );
+                assert!(
+                    sm_nobg.fills.is_empty(),
+                    "{label} {app} {version:?} sm-nobg"
+                );
             } else {
-                assert_eq!(ab_bg.fills.len(), 2, "{label} {app} {version:?} modern ab-bg keeps style.fills");
-                assert_eq!(ab_nobg.fills.len(), 1, "{label} {app} {version:?} modern ab-nobg keeps style.fills");
-                assert_eq!(sm_bg.fills.len(), 2, "{label} {app} {version:?} modern sm-bg keeps style.fills");
-                assert_eq!(sm_nobg.fills.len(), 1, "{label} {app} {version:?} modern sm-nobg keeps style.fills");
+                assert_eq!(
+                    ab_bg.fills.len(),
+                    2,
+                    "{label} {app} {version:?} modern ab-bg keeps style.fills"
+                );
+                assert_eq!(
+                    ab_nobg.fills.len(),
+                    1,
+                    "{label} {app} {version:?} modern ab-nobg keeps style.fills"
+                );
+                assert_eq!(
+                    sm_bg.fills.len(),
+                    2,
+                    "{label} {app} {version:?} modern sm-bg keeps style.fills"
+                );
+                assert_eq!(
+                    sm_nobg.fills.len(),
+                    1,
+                    "{label} {app} {version:?} modern sm-nobg keeps style.fills"
+                );
             }
         };
         check(&imported, "import");
         check(&preview.document, "preview");
         #[cfg(not(target_arch = "wasm32"))]
-        check(&import_sketch_source_window(&files).unwrap().document, "source_window");
+        check(
+            &import_sketch_source_window(&files).unwrap().document,
+            "source_window",
+        );
     }
 }
 
@@ -2902,7 +3317,11 @@ fn wfp_favicons_legacy_artboards_preserve_blue_background_over_unused_style_fill
         .values()
         .find(|node| node.kind == "frame" && node.name == "192x192")
         .expect("192x192 artboard");
-    assert_eq!(board.fills.len(), 1, "unused legacy white style.fills must not sit on top of backgroundColor");
+    assert_eq!(
+        board.fills.len(),
+        1,
+        "unused legacy white style.fills must not sit on top of backgroundColor"
+    );
     assert_eq!(board.fills[0].color.to_ascii_lowercase(), "#0a6eb4");
 
     let mut engine = crate::Engine::default();
@@ -2929,8 +3348,14 @@ fn wfp_favicons_legacy_artboards_preserve_blue_background_over_unused_style_fill
             color_output: None,
         })
         .expect("render 192x192 artboard");
-    let img = image::load_from_memory(&png).expect("decode png").to_rgba8();
-    assert_eq!(img.get_pixel(0, 0).0, [10, 110, 180, 255], "artboard corner must render WFP blue, not white");
+    let img = image::load_from_memory(&png)
+        .expect("decode png")
+        .to_rgba8();
+    assert_eq!(
+        img.get_pixel(0, 0).0,
+        [10, 110, 180, 255],
+        "artboard corner must render WFP blue, not white"
+    );
 }
 
 #[test]
@@ -2956,28 +3381,49 @@ fn positive_scale_tiff_is_executable_while_eps_and_zero_scale_stay_preserved() {
     let formats: Vec<_> = node
         .export_settings
         .iter()
-        .map(|setting| (setting.format.as_str(), setting.scale, setting.suffix.as_str()))
+        .map(|setting| {
+            (
+                setting.format.as_str(),
+                setting.scale,
+                setting.suffix.as_str(),
+            )
+        })
         .collect();
     assert_eq!(
         formats,
-        vec![("tiff", 2., "@2x"), ("heic", 1., ""), ("eps", 1., ""), ("tiff", 0., ""), ("png", 1., "")]
+        vec![
+            ("tiff", 2., "@2x"),
+            ("heic", 1., ""),
+            ("eps", 1., ""),
+            ("tiff", 0., ""),
+            ("png", 1., "")
+        ]
     );
     let lossy = import_lossy_of(node);
     let preserved = lossy
         .iter()
         .filter(|note| note.as_str() == "export-setting-preserved-without-local-render-support")
         .count();
-    assert_eq!(preserved, 1, "EPS only. Scale zero with 100w is executable, got {lossy:?}");
+    assert_eq!(
+        preserved, 1,
+        "EPS only. Scale zero with 100w is executable, got {lossy:?}"
+    );
     for (size, kind) in [(0., 1), (12.5, 2), (100., 0)] {
-        let bytes = gap_test_files(json!([{
-            "_class":"rectangle","do_objectID":"n1","frame":{"width":120,"height":90},
-            "exportOptions":{"exportFormats":[{"fileFormat":"tiff","scale":0,
-                "absoluteSize":size,"visibleScaleType":kind}]}
-        }]), json!({}));
+        let bytes = gap_test_files(
+            json!([{
+                "_class":"rectangle","do_objectID":"n1","frame":{"width":120,"height":90},
+                "exportOptions":{"exportFormats":[{"fileFormat":"tiff","scale":0,
+                    "absoluteSize":size,"visibleScaleType":kind}]}
+            }]),
+            json!({}),
+        );
         let invalid = import_sketch(&bytes).unwrap();
         assert_eq!(invalid.nodes["n1"].export_settings[0].scale, 0.);
-        assert!(import_lossy_of(&invalid.nodes["n1"]).iter()
-            .any(|note| note == "export-setting-preserved-without-local-render-support"));
+        assert!(
+            import_lossy_of(&invalid.nodes["n1"])
+                .iter()
+                .any(|note| note == "export-setting-preserved-without-local-render-support")
+        );
     }
     let again = import_sketch(&export_sketch(&back).unwrap()).unwrap();
     let round_trip: Vec<_> = again.nodes["n1"]
@@ -2985,7 +3431,16 @@ fn positive_scale_tiff_is_executable_while_eps_and_zero_scale_stay_preserved() {
         .iter()
         .map(|setting| (setting.format.as_str(), setting.scale))
         .collect();
-    assert_eq!(round_trip, vec![("tiff", 2.), ("heic", 1.), ("eps", 1.), ("tiff", 0.), ("png", 1.)]);
+    assert_eq!(
+        round_trip,
+        vec![
+            ("tiff", 2.),
+            ("heic", 1.),
+            ("eps", 1.),
+            ("tiff", 0.),
+            ("png", 1.)
+        ]
+    );
     let fields = again.nodes["n1"]
         .bindings
         .get("sketchExportFormatFields")
@@ -3015,9 +3470,7 @@ fn first_exported_page(re_files: &BTreeMap<String, Vec<u8>>) -> Value {
 
 #[test]
 fn pattern_fills_map_fit_and_tile_and_round_trip() {
-    let png = [
-        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4,
-    ];
+    let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
     let files = BTreeMap::from([
         (
             "meta.json".to_owned(),
@@ -3068,9 +3521,11 @@ fn pattern_fills_map_fit_and_tile_and_round_trip() {
         .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         .expect("tile scale retained");
     assert_eq!(scale["fills-3"], json!(2.5));
-    assert!(import_lossy_of(node)
-        .iter()
-        .any(|n| n.contains("pattern-tile-scale")));
+    assert!(
+        import_lossy_of(node)
+            .iter()
+            .any(|n| n.contains("pattern-tile-scale"))
+    );
     // Pattern tiling gated the document onto schema 14.
     assert!(back.schema_version >= 14);
 
@@ -3092,88 +3547,161 @@ fn sketch_pattern_scale_changes_pixels_and_edited_period_round_trips() {
         let mut encoder = png::Encoder::new(&mut png, 4, 2);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
-        let row = [255,0,0,255, 255,0,0,255, 0,0,255,255, 0,0,255,255];
-        encoder.write_header().unwrap().write_image_data(&row.repeat(2)).unwrap();
+        let row = [
+            255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 255,
+        ];
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&row.repeat(2))
+            .unwrap();
     }
-    let encoded = gap_test_files(json!([{
-        "_class":"rectangle", "do_objectID":"pattern", "frame":{"x":0,"y":0,"width":48,"height":24},
-        "style":{"fills":[{"isEnabled":true,"fillType":4,"image":{"_ref":"checker"},
-            "patternFillType":0,"patternTileScale":2.5}]}
-    }]), json!({"colorSpace":1}));
+    let encoded = gap_test_files(
+        json!([{
+            "_class":"rectangle", "do_objectID":"pattern", "frame":{"x":0,"y":0,"width":48,"height":24},
+            "style":{"fills":[{"isEnabled":true,"fillType":4,"image":{"_ref":"checker"},
+                "patternFillType":0,"patternTileScale":2.5}]}
+        }]),
+        json!({"colorSpace":1}),
+    );
     let mut files = read_zip(&encoded).unwrap();
     files.insert("images/checker".into(), png);
-    let mut doc = import_sketch_report(&write_zip(&files.into_iter().collect::<Vec<_>>()).unwrap()).unwrap().document;
-    assert_eq!(doc.nodes["pattern"].fills[0].tile.as_ref().unwrap().size, [10.,5.]);
-    assert!(!doc.nodes["pattern"].bindings.contains_key("sketchSourcePatternScale"));
-    assert!(!import_lossy_of(&doc.nodes["pattern"]).iter().any(|n|n.contains("pattern-tile-scale")));
+    let mut doc = import_sketch_report(&write_zip(&files.into_iter().collect::<Vec<_>>()).unwrap())
+        .unwrap()
+        .document;
+    assert_eq!(
+        doc.nodes["pattern"].fills[0].tile.as_ref().unwrap().size,
+        [10., 5.]
+    );
+    assert!(
+        !doc.nodes["pattern"]
+            .bindings
+            .contains_key("sketchSourcePatternScale")
+    );
+    assert!(
+        !import_lossy_of(&doc.nodes["pattern"])
+            .iter()
+            .any(|n| n.contains("pattern-tile-scale"))
+    );
     let render = |doc: &Document| {
         let mut engine = crate::Engine::new();
-        engine.load_document(&serde_json::to_string(doc).unwrap()).unwrap();
-        let options = engine.parse_options(json!({"pageId":doc.pages[0].id,"width":48,"height":24,
-            "view":{"x":0,"y":0,"zoom":1}})).unwrap();
+        engine
+            .load_document(&serde_json::to_string(doc).unwrap())
+            .unwrap();
+        let options = engine
+            .parse_options(json!({"pageId":doc.pages[0].id,"width":48,"height":24,
+            "view":{"x":0,"y":0,"zoom":1}}))
+            .unwrap();
         engine.render(&options).unwrap()
     };
     let before = render(&doc);
     let mut native = doc.clone();
-    native.nodes.get_mut("pattern").unwrap().fills[0].tile.as_mut().unwrap().size = [0.,0.];
-    assert_ne!(before, render(&native), "source scale must affect rendered pixels");
+    native.nodes.get_mut("pattern").unwrap().fills[0]
+        .tile
+        .as_mut()
+        .unwrap()
+        .size = [0., 0.];
+    assert_ne!(
+        before,
+        render(&native),
+        "source scale must affect rendered pixels"
+    );
     let exported = export_sketch(&doc).unwrap();
     let page = first_exported_page(&read_zip(&exported).unwrap());
-    assert_eq!(page["layers"][0]["style"]["fills"][0]["patternTileScale"],2.5);
-    assert_eq!(before, render(&import_sketch_report(&exported).unwrap().document));
+    assert_eq!(
+        page["layers"][0]["style"]["fills"][0]["patternTileScale"],
+        2.5
+    );
+    assert_eq!(
+        before,
+        render(&import_sketch_report(&exported).unwrap().document)
+    );
 
     // The Inspector edits this existing size slot. Export must use the
     // edited value instead of replaying the original source scale.
-    doc.nodes.get_mut("pattern").unwrap().fills[0].tile.as_mut().unwrap().size = [16.,8.];
+    doc.nodes.get_mut("pattern").unwrap().fills[0]
+        .tile
+        .as_mut()
+        .unwrap()
+        .size = [16., 8.];
     let edited = render(&doc);
     assert_ne!(before, edited);
     let exported = export_sketch(&doc).unwrap();
     let page = first_exported_page(&read_zip(&exported).unwrap());
-    assert_eq!(page["layers"][0]["style"]["fills"][0]["patternTileScale"],4.);
-    assert_eq!(edited, render(&import_sketch_report(&exported).unwrap().document));
+    assert_eq!(
+        page["layers"][0]["style"]["fills"][0]["patternTileScale"],
+        4.
+    );
+    assert_eq!(
+        edited,
+        render(&import_sketch_report(&exported).unwrap().document)
+    );
 }
 
 #[test]
 fn old_fd_noise_receipts_do_not_duplicate_or_resurrect_supported_paints() {
-    let raw=json!({"_class":"fill","isEnabled":true,"fillType":0,"noiseIndex":3,"noiseIntensity":0.5,
+    let raw = json!({"_class":"fill","isEnabled":true,"fillType":0,"noiseIndex":3,"noiseIntensity":0.5,
         "color":{"red":0.2,"green":0.4,"blue":0.7,"alpha":0.5}});
-    for deleted in [false,true] {
-        let mut doc=sample_document();let node=doc.nodes.get_mut("n1").unwrap();
-        node.bindings.insert("sketchSourceNoiseFills".into(),json!({"fills-0":raw}).to_string());
-        if deleted {node.fills.clear();}else{node.fills[0].color="#ef3344".into();}
-        let files=read_zip(&export_sketch(&doc).unwrap()).unwrap();let page=first_exported_page(&files);
-        let fills=page["layers"][0]["style"]["fills"].as_array().unwrap();assert_eq!(fills.len(),usize::from(!deleted));
-        if !deleted {assert_eq!(fills[0]["noiseIndex"],3);assert_eq!(fills[0]["noiseIntensity"],0.5);}
+    for deleted in [false, true] {
+        let mut doc = sample_document();
+        let node = doc.nodes.get_mut("n1").unwrap();
+        node.bindings.insert(
+            "sketchSourceNoiseFills".into(),
+            json!({"fills-0":raw}).to_string(),
+        );
+        if deleted {
+            node.fills.clear();
+        } else {
+            node.fills[0].color = "#ef3344".into();
+        }
+        let files = read_zip(&export_sketch(&doc).unwrap()).unwrap();
+        let page = first_exported_page(&files);
+        let fills = page["layers"][0]["style"]["fills"].as_array().unwrap();
+        assert_eq!(fills.len(), usize::from(!deleted));
+        if !deleted {
+            assert_eq!(fills[0]["noiseIndex"], 3);
+            assert_eq!(fills[0]["noiseIntensity"], 0.5);
+        }
     }
 }
 
 #[test]
 fn inactive_noise_metadata_does_not_duplicate_an_admitted_fill() {
-    let source=gap_test_files(json!([{"_class":"shapePath","do_objectID":"n1","frame":{"x":0,"y":0,"width":10,"height":10},"isClosed":true,
+    let source = gap_test_files(
+        json!([{"_class":"shapePath","do_objectID":"n1","frame":{"x":0,"y":0,"width":10,"height":10},"isClosed":true,
         "points":[{"point":"{0,0}"},{"point":"{1,0}"},{"point":"{1,1}"},{"point":"{0,1}"}],
         "style":{"fills":[{"_class":"fill","isEnabled":true,"fillType":0,"noiseIndex":3,"noiseIntensity":0.5,
-            "color":{"red":0.2,"green":0.4,"blue":0.7,"alpha":0.5}}]}}]),json!({}));
-    let doc=import_sketch(&source).unwrap();let node=&doc.nodes["n1"];
-    assert_eq!(node.fills.len(),1);assert!(!node.bindings.contains_key("sketchSourceNoiseFills"));
-    let files=read_zip(&export_sketch(&doc).unwrap()).unwrap();let page=first_exported_page(&files);let fills=page["layers"][0]["style"]["fills"].as_array().unwrap();
-    assert_eq!(fills.len(),1);assert_eq!(fills[0]["fillType"],0);assert_eq!(fills[0]["noiseIndex"],3);assert_eq!(fills[0]["noiseIntensity"],0.5);
+            "color":{"red":0.2,"green":0.4,"blue":0.7,"alpha":0.5}}]}}]),
+        json!({}),
+    );
+    let doc = import_sketch(&source).unwrap();
+    let node = &doc.nodes["n1"];
+    assert_eq!(node.fills.len(), 1);
+    assert!(!node.bindings.contains_key("sketchSourceNoiseFills"));
+    let files = read_zip(&export_sketch(&doc).unwrap()).unwrap();
+    let page = first_exported_page(&files);
+    let fills = page["layers"][0]["style"]["fills"].as_array().unwrap();
+    assert_eq!(fills.len(), 1);
+    assert_eq!(fills[0]["fillType"], 0);
+    assert_eq!(fills[0]["noiseIndex"], 3);
+    assert_eq!(fills[0]["noiseIntensity"], 0.5);
 }
 
 #[test]
 fn noise_fills_and_color_controls_round_trip_instead_of_dropping() {
     let encoded = gap_test_files(
         json!([{"_class": "shapePath", "do_objectID": "n1",
-                "frame": {"x":0,"y":0,"width":10,"height":10},
-                "points": [{"point":"{0,0}"},{"point":"{1,0}"},{"point":"{1,1}"},{"point":"{0,1}"}],
-                "isClosed": true,
-                "style": {
-                    "fills": [
-                        {"isEnabled": true, "fillType": 0, "color": {"red":1,"green":0,"blue":0,"alpha":1}},
-                        {"isEnabled": true, "fillType": 4, "noiseIndex": 3, "noiseIntensity": 0.5}
-                    ],
-                    "colorControls": {"_class": "colorControls", "isEnabled": true,
-                                      "brightness": 0.2, "contrast": 1.4, "hue": 0.1, "saturation": 0.8}
-                }}]),
+        "frame": {"x":0,"y":0,"width":10,"height":10},
+        "points": [{"point":"{0,0}"},{"point":"{1,0}"},{"point":"{1,1}"},{"point":"{0,1}"}],
+        "isClosed": true,
+        "style": {
+            "fills": [
+                {"isEnabled": true, "fillType": 0, "color": {"red":1,"green":0,"blue":0,"alpha":1}},
+                {"isEnabled": true, "fillType": 4, "noiseIndex": 3, "noiseIntensity": 0.5}
+            ],
+            "colorControls": {"_class": "colorControls", "isEnabled": true,
+                              "brightness": 0.2, "contrast": 1.4, "hue": 0.1, "saturation": 0.8}
+        }}]),
         json!({}),
     );
     let back = import_sketch(&encoded).unwrap();
@@ -3195,8 +3723,16 @@ fn noise_fills_and_color_controls_round_trip_instead_of_dropping() {
     assert_eq!(controls["brightness"], json!(0.2));
     let lossy = import_lossy_of(node);
     assert!(lossy.iter().any(|n| n.contains("noise-fill-not-modeled")));
-    assert!(!lossy.iter().any(|n| n.contains("color-controls-not-modeled")));
-    assert!(node.effects.iter().any(|e| e.kind == "color-controls" && e.visible));
+    assert!(
+        !lossy
+            .iter()
+            .any(|n| n.contains("color-controls-not-modeled"))
+    );
+    assert!(
+        node.effects
+            .iter()
+            .any(|e| e.kind == "color-controls" && e.visible)
+    );
 
     let re = export_sketch(&back).unwrap();
     let re_files = read_zip(&re).unwrap();
@@ -3213,15 +3749,15 @@ fn noise_fills_and_color_controls_round_trip_instead_of_dropping() {
 fn border_markers_map_both_directions_with_honest_approximations() {
     let encoded = gap_test_files(
         json!([{"_class": "shapePath", "do_objectID": "n1",
-                "frame": {"x":0,"y":0,"width":30,"height":10},
-                "points": [{"point":"{0,0}"},{"point":"{1,1}"}],
-                "isClosed": false,
-                "style": {
-                    "borders": [{"isEnabled": true, "fillType": 0, "thickness": 2,
-                                 "color": {"red":0,"green":0,"blue":0,"alpha":1}}],
-                    "borderOptions": {"lineCapStyle": 0, "lineJoinStyle": 0,
-                                      "startMarkerType": 7, "endMarkerType": 1}
-                }}]),
+        "frame": {"x":0,"y":0,"width":30,"height":10},
+        "points": [{"point":"{0,0}"},{"point":"{1,1}"}],
+        "isClosed": false,
+        "style": {
+            "borders": [{"isEnabled": true, "fillType": 0, "thickness": 2,
+                         "color": {"red":0,"green":0,"blue":0,"alpha":1}}],
+            "borderOptions": {"lineCapStyle": 0, "lineJoinStyle": 0,
+                              "startMarkerType": 7, "endMarkerType": 1}
+        }}]),
         json!({}),
     );
     let back = import_sketch(&encoded).unwrap();
@@ -3242,39 +3778,41 @@ fn border_markers_map_both_directions_with_honest_approximations() {
     // Open variants map to the nearest filled shape with a note.
     let encoded = gap_test_files(
         json!([{"_class": "shapePath", "do_objectID": "n1",
-                "frame": {"x":0,"y":0,"width":30,"height":10},
-                "points": [{"point":"{0,0}"},{"point":"{1,1}"}],
-                "isClosed": false,
-                "style": {
-                    "borders": [{"isEnabled": true, "fillType": 0, "thickness": 2,
-                                 "color": {"red":0,"green":0,"blue":0,"alpha":1}}],
-                    "borderOptions": {"startMarkerType": 3, "endMarkerType": 0}
-                }}]),
+        "frame": {"x":0,"y":0,"width":30,"height":10},
+        "points": [{"point":"{0,0}"},{"point":"{1,1}"}],
+        "isClosed": false,
+        "style": {
+            "borders": [{"isEnabled": true, "fillType": 0, "thickness": 2,
+                         "color": {"red":0,"green":0,"blue":0,"alpha":1}}],
+            "borderOptions": {"startMarkerType": 3, "endMarkerType": 0}
+        }}]),
         json!({}),
     );
     let back = import_sketch(&encoded).unwrap();
     let node = &back.nodes["n1"];
     assert_eq!(node.strokes[0].start_marker, crate::stroke::Marker::Circle);
-    assert!(import_lossy_of(node)
-        .iter()
-        .any(|n| n.contains("marker-open-circle")));
+    assert!(
+        import_lossy_of(node)
+            .iter()
+            .any(|n| n.contains("marker-open-circle"))
+    );
 }
 
 #[test]
 fn per_run_text_transform_maps_to_authored_text_case() {
     let encoded = gap_test_files(
         json!([{"_class": "text", "do_objectID": "n1",
-                "frame": {"x":0,"y":0,"width":120,"height":20},
-                "textBehaviour": 0,
-                "attributedString": {"string": "Big small",
-                    "attributes": [
-                        {"location": 0, "length": 3,
-                         "attributes": {"MSAttributedStringFontAttribute": {"_class": "fontDescriptor", "attributes": {"name": "A", "size": 12}},
-                                        "MSAttributedStringTextTransformAttribute": 1}},
-                        {"location": 3, "length": 6,
-                         "attributes": {"MSAttributedStringFontAttribute": {"_class": "fontDescriptor", "attributes": {"name": "A", "size": 12}},
-                                        "MSAttributedStringTextTransformAttribute": 2}}
-                    ]}}]),
+        "frame": {"x":0,"y":0,"width":120,"height":20},
+        "textBehaviour": 0,
+        "attributedString": {"string": "Big small",
+            "attributes": [
+                {"location": 0, "length": 3,
+                 "attributes": {"MSAttributedStringFontAttribute": {"_class": "fontDescriptor", "attributes": {"name": "A", "size": 12}},
+                                "MSAttributedStringTextTransformAttribute": 1}},
+                {"location": 3, "length": 6,
+                 "attributes": {"MSAttributedStringFontAttribute": {"_class": "fontDescriptor", "attributes": {"name": "A", "size": 12}},
+                                "MSAttributedStringTextTransformAttribute": 2}}
+            ]}}]),
         json!({}),
     );
     let back = import_sketch(&encoded).unwrap();
@@ -3287,14 +3825,24 @@ fn per_run_text_transform_maps_to_authored_text_case() {
         node.text_runs[1].text_case,
         Some(crate::font::TextCase::Lower)
     );
-    assert!(!import_lossy_of(node).iter().any(|n| n.contains("transform")));
+    assert!(
+        !import_lossy_of(node)
+            .iter()
+            .any(|n| n.contains("transform"))
+    );
 
     let re = export_sketch(&back).unwrap();
     let re_files = read_zip(&re).unwrap();
     let page = first_exported_page(&re_files);
     let attrs = &page["layers"][0]["attributedString"]["attributes"];
-    assert_eq!(attrs[0]["attributes"]["MSAttributedStringTextTransformAttribute"], json!(1));
-    assert_eq!(attrs[1]["attributes"]["MSAttributedStringTextTransformAttribute"], json!(2));
+    assert_eq!(
+        attrs[0]["attributes"]["MSAttributedStringTextTransformAttribute"],
+        json!(1)
+    );
+    assert_eq!(
+        attrs[1]["attributes"]["MSAttributedStringTextTransformAttribute"],
+        json!(2)
+    );
 }
 
 #[test]
@@ -3325,10 +3873,17 @@ fn modern_layout_fields_and_inferred_groups_round_trip() {
     assert_eq!(inferred["_class"], json!("MSImmutableInferredGroupLayout"));
     assert_eq!(inferred["axis"], json!(1));
     assert!(group.layout.is_none(), "static frames, no stack");
-    assert!(!import_lossy_of(group)
-        .iter()
-        .any(|n| n.contains("inferred-group-layout")), "modeled Smart Layout is not lossy");
-    assert!(group.bindings.contains_key(crate::sketch_smart_layout::MODEL_BINDING));
+    assert!(
+        !import_lossy_of(group)
+            .iter()
+            .any(|n| n.contains("inferred-group-layout")),
+        "modeled Smart Layout is not lossy"
+    );
+    assert!(
+        group
+            .bindings
+            .contains_key(crate::sketch_smart_layout::MODEL_BINDING)
+    );
     let child = &back.nodes["n1"];
     let modern = child
         .bindings
@@ -3339,15 +3894,20 @@ fn modern_layout_fields_and_inferred_groups_round_trip() {
     assert_eq!(modern["__horizontalPins"], json!(5));
     assert_eq!(modern["__horizontalSizing"], json!(1));
     assert_eq!(modern["_flexItem"]["flexGrow"], json!(1.5));
-    assert!(import_lossy_of(child)
-        .iter()
-        .any(|n| n.contains("modern-layout-untranslated")));
+    assert!(
+        import_lossy_of(child)
+            .iter()
+            .any(|n| n.contains("modern-layout-untranslated"))
+    );
 
     let re = export_sketch(&back).unwrap();
     let re_files = read_zip(&re).unwrap();
     let page = first_exported_page(&re_files);
     let group = &page["layers"][0];
-    assert_eq!(group["groupLayout"]["_class"], json!("MSImmutableInferredGroupLayout"));
+    assert_eq!(
+        group["groupLayout"]["_class"],
+        json!("MSImmutableInferredGroupLayout")
+    );
     assert_eq!(group["groupLayout"]["axis"], json!(1));
     let child = &group["layers"][0];
     assert_eq!(child["__horizontalPins"], json!(5));
@@ -3364,22 +3924,24 @@ fn modern_layout_fields_and_inferred_groups_round_trip() {
 fn real_corpus_gap_slots_round_trip_stably() {
     let path = std::env::var("CORPUS_SKETCH").expect("CORPUS_SKETCH");
     let bytes = std::fs::read(&path).expect("corpus file readable");
-    let profile = |doc: &Document| serde_json::json!({
-        "pages": doc.pages.len(),
-        "guidePages": doc.pages.iter().filter(|p| !p.guides.is_empty()).count(),
-        "guides": doc.pages.iter().map(|p| p.guides.len()).sum::<usize>(),
-        "tileFills": doc.nodes.values().filter(|n| n.fills.iter().any(|f| f.tile.is_some())).count(),
-        "markers": doc.nodes.values().filter(|n| n.strokes.iter().any(|s| !s.start_marker.is_none() || !s.end_marker.is_none())).count(),
-        "caseRuns": doc.nodes.values().map(|n| n.text_runs.iter().filter(|r| r.text_case.is_some()).count()).sum::<usize>(),
-        "modernLayout": doc.nodes.values().filter(|n| n.bindings.contains_key("sketchModernLayout")).count(),
-        "inferred": doc.nodes.values().filter(|n| n.bindings.contains_key("sketchInferredGroupLayout")).count(),
-        "noiseFills": doc.nodes.values().filter(|n| n.bindings.contains_key("sketchSourceNoiseFills")).count(),
-        "colorControls": doc.nodes.values().filter(|n| n.bindings.contains_key("sketchSourceColorControls")).count(),
-        "patternScale": doc.nodes.values().filter(|n| n.bindings.contains_key("sketchSourcePatternScale")).count(),
-        "assets": doc.design_system.as_ref().is_some_and(|d| d.sketch_containers.contains_key("assets")),
-        "rulerData": doc.design_system.as_ref().is_some_and(|d| d.sketch_containers.contains_key("rulerData")),
-        "schema": doc.schema_version,
-    });
+    let profile = |doc: &Document| {
+        serde_json::json!({
+            "pages": doc.pages.len(),
+            "guidePages": doc.pages.iter().filter(|p| !p.guides.is_empty()).count(),
+            "guides": doc.pages.iter().map(|p| p.guides.len()).sum::<usize>(),
+            "tileFills": doc.nodes.values().filter(|n| n.fills.iter().any(|f| f.tile.is_some())).count(),
+            "markers": doc.nodes.values().filter(|n| n.strokes.iter().any(|s| !s.start_marker.is_none() || !s.end_marker.is_none())).count(),
+            "caseRuns": doc.nodes.values().map(|n| n.text_runs.iter().filter(|r| r.text_case.is_some()).count()).sum::<usize>(),
+            "modernLayout": doc.nodes.values().filter(|n| n.bindings.contains_key("sketchModernLayout")).count(),
+            "inferred": doc.nodes.values().filter(|n| n.bindings.contains_key("sketchInferredGroupLayout")).count(),
+            "noiseFills": doc.nodes.values().filter(|n| n.bindings.contains_key("sketchSourceNoiseFills")).count(),
+            "colorControls": doc.nodes.values().filter(|n| n.bindings.contains_key("sketchSourceColorControls")).count(),
+            "patternScale": doc.nodes.values().filter(|n| n.bindings.contains_key("sketchSourcePatternScale")).count(),
+            "assets": doc.design_system.as_ref().is_some_and(|d| d.sketch_containers.contains_key("assets")),
+            "rulerData": doc.design_system.as_ref().is_some_and(|d| d.sketch_containers.contains_key("rulerData")),
+            "schema": doc.schema_version,
+        })
+    };
     let first = import_sketch(&bytes).expect("corpus import");
     let profile_first = profile(&first);
     let exported = export_sketch(&first).expect("corpus export");
@@ -3399,7 +3961,10 @@ fn real_corpus_gap_slots_round_trip_stably() {
     }
     let second = import_sketch(&exported).expect("re-import of own export");
     let profile_second = profile(&second);
-    assert_eq!(profile_first, profile_second, "round-trip changed fidelity slots");
+    assert_eq!(
+        profile_first, profile_second,
+        "round-trip changed fidelity slots"
+    );
     println!("corpus {path}");
     println!("{}", serde_json::to_string_pretty(&profile_first).unwrap());
 }
@@ -3434,11 +3999,7 @@ fn ruler_guides_and_assets_round_trip() {
     assert_eq!(guides[1].axis, "y");
     assert_eq!(guides[1].position, -3.0);
     assert!(back.schema_version >= 11, "guides gate schema 11");
-    let containers = &back
-        .design_system
-        .as_ref()
-        .unwrap()
-        .sketch_containers;
+    let containers = &back.design_system.as_ref().unwrap().sketch_containers;
     assert!(containers.contains_key("rulerData"));
     let assets = containers.get("assets").expect("assets retained");
     assert_eq!(assets["colorAssets"].as_array().unwrap().len(), 1);
@@ -3449,20 +4010,21 @@ fn ruler_guides_and_assets_round_trip() {
     // Raw ruler payload is authoritative while guide counts match, so
     // even the guide color survives.
     assert_eq!(
-        re_page["horizontalRulerData"]["guides"][0]["pos"], json!(24.5)
+        re_page["horizontalRulerData"]["guides"][0]["pos"],
+        json!(24.5)
     );
     assert_eq!(
         re_page["horizontalRulerData"]["guides"][0]["color"]["red"].as_f64(),
         Some(1.0),
         "raw ruler payload preferred over modeled rebuild"
     );
-    assert_eq!(re_page["verticalRulerData"]["guides"][0]["pos"], json!(-3.0));
+    assert_eq!(
+        re_page["verticalRulerData"]["guides"][0]["pos"],
+        json!(-3.0)
+    );
     let document: Value = serde_json::from_slice(&re_files["document.json"]).unwrap();
     assert_eq!(
-        document["assets"]["colorAssets"]
-            .as_array()
-            .unwrap()
-            .len(),
+        document["assets"]["colorAssets"].as_array().unwrap().len(),
         1
     );
 }

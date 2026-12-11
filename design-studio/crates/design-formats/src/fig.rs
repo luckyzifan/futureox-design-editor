@@ -333,11 +333,10 @@ fn decode_array(
     }
     let count = count as usize;
     if bytes {
-        let end = r
-            .p
-            .checked_add(count)
-            .filter(|end| *end <= r.b.len())
-            .ok_or_else(|| Error::Malformed("eof".into()))?;
+        let end =
+            r.p.checked_add(count)
+                .filter(|end| *end <= r.b.len())
+                .ok_or_else(|| Error::Malformed("eof".into()))?;
         let items = r.b[r.p..end]
             .iter()
             .map(|byte| Value::from(i64::from(*byte)))
@@ -353,7 +352,12 @@ fn decode_array(
     for _ in 0..count {
         if !message {
             items.push(decode_value_limited(
-                r, types, type_id, false, budget, element_depth,
+                r,
+                types,
+                type_id,
+                false,
+                budget,
+                element_depth,
             )?);
             continue;
         }
@@ -365,7 +369,12 @@ fn decode_array(
                 r.p = at;
                 budget.work = 0;
                 items.push(decode_value_limited(
-                    r, types, type_id, false, budget, element_depth,
+                    r,
+                    types,
+                    type_id,
+                    false,
+                    budget,
+                    element_depth,
                 )?);
             }
             Err(err) => return Err(err),
@@ -403,13 +412,13 @@ fn decode_message(
             if spacing {
                 // Same one-read charge as any other scalar field.
                 charge(budget, child_depth)?;
-                    let gap = r.float()?;
-                    if gap.is_infinite() {
-                        return Err(Error::Malformed("Infinite stackCounterSpacing".into()));
-                    }
-                    // Kiwi encodes an inherited wrap gap as NaN. JSON has no NaN;
-                    // preserve that one sentinel without accepting infinite spacing.
-                    return Ok(json_float(gap));
+                let gap = r.float()?;
+                if gap.is_infinite() {
+                    return Err(Error::Malformed("Infinite stackCounterSpacing".into()));
+                }
+                // Kiwi encodes an inherited wrap gap as NaN. JSON has no NaN;
+                // preserve that one sentinel without accepting infinite spacing.
+                return Ok(json_float(gap));
             }
             decode_value_limited(r, types, type_id, is_array, budget, child_depth)
         };
@@ -525,7 +534,9 @@ fn zstd_decompress(raw: &[u8]) -> Result<Vec<u8>, Error> {
     #[cfg(not(feature = "fig-zstd"))]
     {
         let _ = raw;
-        Err(Error::Io("FIG Zstandard decompression is disabled in this kernel build".into()))
+        Err(Error::Io(
+            "FIG Zstandard decompression is disabled in this kernel build".into(),
+        ))
     }
 }
 
@@ -615,12 +626,27 @@ fn encode_value(
         match -type_id {
             1 => w.byte(u8::from(v.as_bool().unwrap_or(false))),
             2 => w.byte((v.as_i64().unwrap_or(0).rem_euclid(256)) as u8),
-            3 => w.int(v.as_i64().ok_or_else(|| Error::Malformed("expected int".into()))?),
-            4 => w.uint(v.as_u64().ok_or_else(|| Error::Malformed("expected uint".into()))?),
-            7 => w.int64(v.as_i64().ok_or_else(|| Error::Malformed("expected int64".into()))?),
-            8 => w.uint64(v.as_u64().ok_or_else(|| Error::Malformed("expected uint64".into()))?),
+            3 => w.int(
+                v.as_i64()
+                    .ok_or_else(|| Error::Malformed("expected int".into()))?,
+            ),
+            4 => w.uint(
+                v.as_u64()
+                    .ok_or_else(|| Error::Malformed("expected uint".into()))?,
+            ),
+            7 => w.int64(
+                v.as_i64()
+                    .ok_or_else(|| Error::Malformed("expected int64".into()))?,
+            ),
+            8 => w.uint64(
+                v.as_u64()
+                    .ok_or_else(|| Error::Malformed("expected uint64".into()))?,
+            ),
             5 => w.float(f64_value(v).unwrap_or(0.)),
-            6 => w.string(v.as_str().ok_or_else(|| Error::Malformed("expected string".into()))?),
+            6 => w.string(
+                v.as_str()
+                    .ok_or_else(|| Error::Malformed("expected string".into()))?,
+            ),
             other => return Err(Error::Malformed(format!("bad builtin {other}"))),
         }
         return Ok(());
@@ -630,9 +656,17 @@ fn encode_value(
         .and_then(|index| types.get(index))
         .ok_or_else(|| Error::Malformed(format!("type {type_id} out of range")))?;
     if strict_fields && ty.kind != 0 {
-        let fields = v.as_object().ok_or_else(|| Error::Malformed(format!("expected {}", ty.name)))?;
-        if let Some(key) = fields.keys().find(|key| !ty.fields.iter().any(|f| &f.name == *key)) {
-            return Err(Error::Unsupported(format!("FIG schema cannot encode {}.{key}", ty.name)));
+        let fields = v
+            .as_object()
+            .ok_or_else(|| Error::Malformed(format!("expected {}", ty.name)))?;
+        if let Some(key) = fields
+            .keys()
+            .find(|key| !ty.fields.iter().any(|f| &f.name == *key))
+        {
+            return Err(Error::Unsupported(format!(
+                "FIG schema cannot encode {}.{key}",
+                ty.name
+            )));
         }
     }
     let mut ordered: Vec<&FieldDef> = ty.fields.iter().collect();
@@ -644,14 +678,16 @@ fn encode_value(
                 .iter()
                 .find(|f| f.name == name)
                 .map(|f| f.ordinal)
-                .ok_or_else(|| Error::Malformed(format!("enum member {name} not in {}", ty.name)))?;
+                .ok_or_else(|| {
+                    Error::Malformed(format!("enum member {name} not in {}", ty.name))
+                })?;
             w.uint(ordinal);
         }
         1 => {
             for f in ordered {
-                let value = v
-                    .get(&f.name)
-                    .ok_or_else(|| Error::Malformed(format!("struct field {} missing in {}", f.name, ty.name)))?;
+                let value = v.get(&f.name).ok_or_else(|| {
+                    Error::Malformed(format!("struct field {} missing in {}", f.name, ty.name))
+                })?;
                 encode_value(w, types, f.type_id, f.array, value, strict_fields)?;
             }
         }
@@ -687,10 +723,7 @@ pub(super) fn encode_schema(types: &[TypeDef]) -> Vec<u8> {
 
 /// Encode a decoded canvas tree back into the kiwi message body.
 pub fn encode_canvas_message(types: &[TypeDef], tree: &Value) -> Result<Vec<u8>, Error> {
-    let root_id = types
-        .iter()
-        .position(|t| t.name == "Message")
-        .unwrap_or(0) as i64;
+    let root_id = types.iter().position(|t| t.name == "Message").unwrap_or(0) as i64;
     let mut w = Writer(Vec::new());
     encode_value(&mut w, types, root_id, false, tree, false)?;
     Ok(w.0)
@@ -776,7 +809,12 @@ mod tests {
     }
 
     fn field_def(name: &str, type_id: i64, array: bool, ordinal: u64) -> FieldDef {
-        FieldDef { name: name.into(), type_id, array, ordinal }
+        FieldDef {
+            name: name.into(),
+            type_id,
+            array,
+            ordinal,
+        }
     }
 
     fn item_message_types() -> Vec<TypeDef> {
@@ -789,7 +827,10 @@ mod tests {
             TypeDef {
                 name: "Message".into(),
                 kind: 2,
-                fields: vec![field_def("items", 0, true, 1), field_def("tail", -4, true, 2)],
+                fields: vec![
+                    field_def("items", 0, true, 1),
+                    field_def("tail", -4, true, 2),
+                ],
             },
         ]
     }
@@ -821,7 +862,10 @@ mod tests {
         assert_eq!(reader.p, bytes.len());
         let decoded = value["items"].as_array().unwrap();
         assert_eq!(decoded.len(), items as usize);
-        assert_eq!(decoded[0]["values"].as_array().unwrap().len(), values as usize);
+        assert_eq!(
+            decoded[0]["values"].as_array().unwrap().len(),
+            values as usize
+        );
         assert_eq!(decoded[0]["values"][0], Value::from(1));
         assert_eq!(
             decoded[items as usize - 1]["values"][values as usize - 1],
@@ -839,15 +883,14 @@ mod tests {
     fn one_struct_over_the_segment_budget_still_rejects() {
         let mut fields = Vec::new();
         for index in 0..11 {
-            fields.push(field_def(
-                &format!("column{index}"),
-                -4,
-                true,
-                index,
-            ));
+            fields.push(field_def(&format!("column{index}"), -4, true, index));
         }
         let types = vec![
-            TypeDef { name: "Heavy".into(), kind: 1, fields },
+            TypeDef {
+                name: "Heavy".into(),
+                kind: 1,
+                fields,
+            },
             TypeDef {
                 name: "Item".into(),
                 kind: 2,
@@ -892,7 +935,10 @@ mod tests {
         too_deep.push(0);
         let mut reader = Reader { b: &too_deep, p: 0 };
         let error = decode_value(&mut reader, &types, 0, false).unwrap_err();
-        assert!(matches!(error, Error::Malformed(ref message) if message == FIG_DEPTH), "{error}");
+        assert!(
+            matches!(error, Error::Malformed(ref message) if message == FIG_DEPTH),
+            "{error}"
+        );
     }
 
     #[test]
@@ -938,7 +984,10 @@ mod tests {
             fields: vec![field_def("values", -4, true, 1)],
         }];
         let error = decode_value(&mut reader, &uints, 0, false).unwrap_err();
-        assert!(matches!(error, Error::Malformed(ref message) if message == "array too large"), "{error}");
+        assert!(
+            matches!(error, Error::Malformed(ref message) if message == "array too large"),
+            "{error}"
+        );
     }
 
     // ---------------- float wire format ----------------
@@ -997,9 +1046,13 @@ mod tests {
             loop {
                 let mut byte = (value & 0x7f) as u8;
                 value >>= 7;
-                if value != 0 { byte |= 0x80 }
+                if value != 0 {
+                    byte |= 0x80
+                }
                 out.push(byte);
-                if value == 0 { break }
+                if value == 0 {
+                    break;
+                }
             }
         }
         // One STRUCT type with one field; the field type is a zigzag varint.

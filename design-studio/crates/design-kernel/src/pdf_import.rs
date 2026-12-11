@@ -19,11 +19,11 @@ use crate::export::encode_rgba;
 use crate::font::{FontResource, Fonts, TextStyle};
 use crate::math::{Point, Transform};
 use crate::scene::{Document, Edge, Network, Node, Page, Paint, Stroke, Vertex};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
 pub use futureox_design_formats::pdf::is_pdf_file;
 use futureox_design_formats::pdf::{
     MAX_STREAM_BYTES, Obj, PageSpec, Parser, PdfFile, PdfObject, SCENE_LIMIT,
 };
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const MAX_PATH_COMMANDS: usize = 2_000_000;
 const MAX_NODES: u64 = 40_000;

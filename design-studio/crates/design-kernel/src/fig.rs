@@ -10,18 +10,18 @@
 mod components;
 mod document;
 mod export;
-mod text_indices;
+pub(crate) mod face;
 mod properties;
 mod singular;
 mod spatial;
+mod text_indices;
 pub(crate) mod weight;
-pub(crate) mod face;
-pub use export::{export_fig, export_fig_page};
-pub use spatial::fig_spatial_from_json;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use export::export_fig_owned;
+pub use export::{export_fig, export_fig_page};
 #[cfg(target_arch = "wasm32")]
-pub(crate) use singular::{singular_container_decision, SingularRequest};
+pub(crate) use singular::{SingularRequest, singular_container_decision};
+pub use spatial::fig_spatial_from_json;
 
 use crate::math::Transform;
 use crate::scene::{Document, Effect, Node, Page, Paint, Stroke};
@@ -50,7 +50,11 @@ pub fn rewrite_fig(bytes: &[u8]) -> Result<Vec<u8>, Error> {
     let rewritten = rewrite_canvas(canvas, &tree)?;
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, data) in &files {
-        let payload = if name == "canvas.fig" { &rewritten } else { data };
+        let payload = if name == "canvas.fig" {
+            &rewritten
+        } else {
+            data
+        };
         zip.start_file(name.as_str(), zip::write::SimpleFileOptions::default())
             .map_err(|e| Error::Io(e.to_string()))?;
         std::io::Write::write_all(&mut zip, payload).map_err(|e| Error::Io(e.to_string()))?;
@@ -73,15 +77,28 @@ pub fn read_fig(bytes: &[u8]) -> Result<(Value, BTreeMap<String, Vec<u8>>, Vec<V
     Ok((tree, images, blobs))
 }
 
-type FigArchive = (Value, BTreeMap<String, Vec<u8>>, Vec<Vec<u8>>, Option<String>);
+type FigArchive = (
+    Value,
+    BTreeMap<String, Vec<u8>>,
+    Vec<Vec<u8>>,
+    Option<String>,
+);
 fn parse_fig_archive(bytes: &[u8]) -> Result<FigArchive, Error> {
     let files = if bytes.starts_with(b"fig-kiwi") {
         BTreeMap::from([("canvas.fig".into(), bytes.to_vec())])
-    } else { crate::interop::read_zip_public(bytes).map_err(|e| Error::Io(e.to_string()))? };
-    let name = files.get("meta.json").filter(|bytes| bytes.len() <= 64 * 1024)
+    } else {
+        crate::interop::read_zip_public(bytes).map_err(|e| Error::Io(e.to_string()))?
+    };
+    let name = files
+        .get("meta.json")
+        .filter(|bytes| bytes.len() <= 64 * 1024)
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
-        .and_then(|meta| meta["file_name"].as_str().filter(|name|
-            !name.trim().is_empty() && name.encode_utf16().count() <= 200).map(str::to_owned));
+        .and_then(|meta| {
+            meta["file_name"]
+                .as_str()
+                .filter(|name| !name.trim().is_empty() && name.encode_utf16().count() <= 200)
+                .map(str::to_owned)
+        });
     let canvas = files
         .get("canvas.fig")
         .ok_or(Error::NotAFig("canvas.fig missing".into()))?;
@@ -137,8 +154,12 @@ fn fig_progressive_flag(effect: &Value) -> Result<bool, &'static str> {
     };
     match (marker("blurType", false), marker("blurOpType", true)) {
         (None, None) => Ok(false),
-        (Some(Err(())), _) | (_, Some(Err(()))) => Err("progressive-background-blur-marker-unknown"),
-        (Some(Ok(left)), Some(Ok(right))) if left != right => Err("progressive-background-blur-marker-conflict"),
+        (Some(Err(())), _) | (_, Some(Err(()))) => {
+            Err("progressive-background-blur-marker-unknown")
+        }
+        (Some(Ok(left)), Some(Ok(right))) if left != right => {
+            Err("progressive-background-blur-marker-conflict")
+        }
         (Some(Ok(value)), _) | (_, Some(Ok(value))) => Ok(value),
     }
 }
@@ -160,13 +181,22 @@ enum FigProgressive {
 /// `startRadius` the start radius, and offsets are normalized object space.
 /// Differing radii that fit the strength field become that field with base
 /// radius 1. Equal radii stay uniform. Nothing here is a framebuffer oracle.
-fn fig_background_progressive(effect: &Value, size: Option<[f64; 2]>) -> Result<FigProgressive, &'static str> {
+fn fig_background_progressive(
+    effect: &Value,
+    size: Option<[f64; 2]>,
+) -> Result<FigProgressive, &'static str> {
     if !fig_progressive_flag(effect)? {
         return Ok(FigProgressive::NotProgressive);
     }
-    let finite = |key: &str| effect.get(key).and_then(Value::as_f64).filter(|value| value.is_finite() && *value >= 0.);
+    let finite = |key: &str| {
+        effect
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite() && *value >= 0.)
+    };
     let end_radius = finite("radius").ok_or("progressive-background-blur-radius-outside-model")?;
-    let start_radius = finite("startRadius").ok_or("progressive-background-blur-start-radius-missing")?;
+    let start_radius =
+        finite("startRadius").ok_or("progressive-background-blur-start-radius-missing")?;
     let (start, end) = if start_radius == end_radius {
         ([0., 0.], [1., 0.])
     } else {
@@ -174,21 +204,33 @@ fn fig_background_progressive(effect: &Value, size: Option<[f64; 2]>) -> Result<
             return Err("progressive-background-blur-needs-layer-bounds");
         };
         (
-            fig_offset(effect, "startOffset", size).ok_or("progressive-background-blur-endpoints-missing")?,
-            fig_offset(effect, "endOffset", size).ok_or("progressive-background-blur-endpoints-missing")?,
+            fig_offset(effect, "startOffset", size)
+                .ok_or("progressive-background-blur-endpoints-missing")?,
+            fig_offset(effect, "endOffset", size)
+                .ok_or("progressive-background-blur-endpoints-missing")?,
         )
     };
     match crate::gradient_blur::admit_two_end_progressive(start, end, start_radius, end_radius) {
-        Ok(crate::gradient_blur::TwoEndAdmission::Uniform(radius)) => Ok(FigProgressive::Uniform(radius)),
+        Ok(crate::gradient_blur::TwoEndAdmission::Uniform(radius)) => {
+            Ok(FigProgressive::Uniform(radius))
+        }
         Ok(crate::gradient_blur::TwoEndAdmission::Ramp(params)) => Ok(FigProgressive::Ramp(params)),
-        Err(crate::gradient_blur::TwoEndReject::Endpoints) => Err("progressive-background-blur-endpoints-missing"),
-        Err(crate::gradient_blur::TwoEndReject::OutsideModel) => Err("progressive-background-blur-radius-outside-model"),
+        Err(crate::gradient_blur::TwoEndReject::Endpoints) => {
+            Err("progressive-background-blur-endpoints-missing")
+        }
+        Err(crate::gradient_blur::TwoEndReject::OutsideModel) => {
+            Err("progressive-background-blur-radius-outside-model")
+        }
     }
 }
 
 /// Editor FIG import calls this through WASM. A missing layer box cannot place
 /// normalized ends, so differing radii stay on the uniform radius and name why.
-pub(crate) fn progressive_background_import(effect: &Value, size: Option<[f64; 2]>, kind: &str) -> Value {
+pub(crate) fn progressive_background_import(
+    effect: &Value,
+    size: Option<[f64; 2]>,
+    kind: &str,
+) -> Value {
     let mut out = serde_json::Map::new();
     let note = |out: &mut serde_json::Map<String, Value>, message: &str| {
         out.insert("note".into(), Value::String(message.into()));
@@ -198,7 +240,10 @@ pub(crate) fn progressive_background_import(effect: &Value, size: Option<[f64; 2
             Ok(FigProgressive::NotProgressive) => {}
             Ok(FigProgressive::Uniform(radius)) => {
                 out.insert("radius".into(), Value::from(radius));
-                note(&mut out, "progressive-background-blur-equal-radii-kept-uniform");
+                note(
+                    &mut out,
+                    "progressive-background-blur-equal-radii-kept-uniform",
+                );
             }
             Ok(FigProgressive::Ramp(params)) => {
                 out.insert("radius".into(), Value::from(1.));
@@ -255,13 +300,15 @@ fn tile_gap(paint: &Value) -> Result<(f64, f64), Error> {
                     .into(),
             )
         })?;
-        let axis = |key: &str| match axes.get(key) {
+        let axis = |key: &str| {
+            match axes.get(key) {
             None => Ok(0.),
             Some(value) => finite_number(value).ok_or_else(|| {
                 Error::Unsupported(format!(
                     "FIG image tile patternSpacing.{key} is not a finite number; the source file was not modified"
                 ))
             }),
+        }
         };
         return Ok((axis("x")?, axis("y")?));
     }
@@ -290,7 +337,9 @@ fn reject_unrepresentable_tile(paint: &Value) -> Result<(), Error> {
     let (gap_x, gap_y) = tile_gap(paint)?;
     if !(scale > 0. && scale <= 1e6)
         || rotation.abs() > 1e6
-        || ![gap_x, gap_y].iter().all(|value| *value >= 0. && *value <= 1e7)
+        || ![gap_x, gap_y]
+            .iter()
+            .all(|value| *value >= 0. && *value <= 1e7)
     {
         return Err(Error::Unsupported(
             "FIG image tile spacing/scale/rotation is out of range; the source file was not modified"
@@ -298,8 +347,13 @@ fn reject_unrepresentable_tile(paint: &Value) -> Result<(), Error> {
         ));
     }
     for key in ["horizontalAlignment", "verticalAlignment"] {
-        if paint.get(key).is_some() && !matches!(str_of(paint, key), Some("START" | "CENTER" | "END")) {
-            let value = paint.get(key).map(|item| item.to_string()).unwrap_or_default();
+        if paint.get(key).is_some()
+            && !matches!(str_of(paint, key), Some("START" | "CENTER" | "END"))
+        {
+            let value = paint
+                .get(key)
+                .map(|item| item.to_string())
+                .unwrap_or_default();
             return Err(Error::Unsupported(format!(
                 "FIG image tile {key}={value} is not supported; the source file was not modified"
             )));
@@ -311,7 +365,10 @@ fn reject_unrepresentable_tile(paint: &Value) -> Result<(), Error> {
             Some("RECTANGULAR" | "HORIZONTAL_HEXAGONAL" | "VERTICAL_HEXAGONAL")
         )
     {
-        let mode = paint.get("patternTileType").map(|item| item.to_string()).unwrap_or_default();
+        let mode = paint
+            .get("patternTileType")
+            .map(|item| item.to_string())
+            .unwrap_or_default();
         return Err(Error::Unsupported(format!("patternTileType={mode}")));
     }
     Ok(())
@@ -429,7 +486,9 @@ pub(crate) fn authored_miter_limit(value: Option<&Value>) -> Result<f64, String>
         return Ok(4.);
     };
     match value.as_f64() {
-        Some(limit) if limit.is_finite() && (1. ..=crate::stroke::MITER_LIMIT_MAX).contains(&limit) => {
+        Some(limit)
+            if limit.is_finite() && (1. ..=crate::stroke::MITER_LIMIT_MAX).contains(&limit) =>
+        {
             Ok(limit)
         }
         _ => Err(format!("miterLimit={value}")),
@@ -443,7 +502,7 @@ fn page_background(record: &Value, display_p3: bool) -> Result<String, Error> {
         Some(_) => {
             return Err(Error::Malformed(
                 "FIG backgroundEnabled is not a boolean".into(),
-            ))
+            ));
         }
     };
     let opacity = match record.get("backgroundOpacity") {
@@ -470,8 +529,13 @@ fn page_background(record: &Value, display_p3: bool) -> Result<String, Error> {
 
 fn fig_color(color: &Value, display_p3: bool, alpha: f64) -> String {
     let rgb = ["r", "g", "b"].map(|key| f64_of(Some(color), key));
-    if !display_p3 && alpha == 1. && rgb.iter().all(|v| (0. ..=1.).contains(v) && (v * 255.).round() / 255. == *v) {
-        let [r,g,b] = rgb.map(|v| (v * 255.).round() as u8);
+    if !display_p3
+        && alpha == 1.
+        && rgb
+            .iter()
+            .all(|v| (0. ..=1.).contains(v) && (v * 255.).round() / 255. == *v)
+    {
+        let [r, g, b] = rgb.map(|v| (v * 255.).round() as u8);
         format!("#{r:02x}{g:02x}{b:02x}")
     } else {
         let space = if display_p3 { "display-p3" } else { "srgb" };
@@ -557,31 +621,50 @@ fn line_height_multiplier(number: &Value, font_size: f64) -> Option<f64> {
 
 fn has_fig_automatic_line_height(change: &Value, size: f64) -> bool {
     let height = &change["lineHeight"];
-    if str_of(height, "units") != Some("PERCENT") || height["value"].as_f64() != Some(100.)
-        || !matches!(str_of(change, "textAutoResize"), Some("WIDTH_AND_HEIGHT" | "HEIGHT"))
-        || change["textData"]["styleOverrideTable"].as_array()
+    if str_of(height, "units") != Some("PERCENT")
+        || height["value"].as_f64() != Some(100.)
+        || !matches!(
+            str_of(change, "textAutoResize"),
+            Some("WIDTH_AND_HEIGHT" | "HEIGHT")
+        )
+        || change["textData"]["styleOverrideTable"]
+            .as_array()
             .is_some_and(|runs| runs.iter().any(|run| run.get("lineHeight").is_some()))
     {
         return false;
     }
     let derived = &change["derivedTextData"];
-    let Some(faces) = derived["fontMetaData"].as_array().filter(|faces| faces.len() == 1) else {
+    let Some(faces) = derived["fontMetaData"]
+        .as_array()
+        .filter(|faces| faces.len() == 1)
+    else {
         return false;
     };
-    let Some(intrinsic) = faces[0]["fontLineHeight"].as_f64().map(|height| height * size) else {
+    let Some(intrinsic) = faces[0]["fontLineHeight"]
+        .as_f64()
+        .map(|height| height * size)
+    else {
         return false;
     };
-    let Some(lines) = derived["baselines"].as_array().filter(|lines| !lines.is_empty()) else {
+    let Some(lines) = derived["baselines"]
+        .as_array()
+        .filter(|lines| !lines.is_empty())
+    else {
         return false;
     };
     let advance = intrinsic.round();
-    advance > 0. && (advance - size).abs() > 0.5
-        && derived["layoutSize"]["y"].as_f64().is_some_and(|height|
-            (height - lines.len() as f64 * advance).abs() < 1e-3)
-        && lines.iter().enumerate().all(|(index, line)|
-            line["lineHeight"].as_f64().is_some_and(|height|
-                (height - intrinsic).abs() < 1e-3 || (height - advance).abs() < 1e-3)
-                && line["lineY"].as_f64().is_some_and(|y| (y - index as f64 * advance).abs() < 1e-3))
+    advance > 0.
+        && (advance - size).abs() > 0.5
+        && derived["layoutSize"]["y"]
+            .as_f64()
+            .is_some_and(|height| (height - lines.len() as f64 * advance).abs() < 1e-3)
+        && lines.iter().enumerate().all(|(index, line)| {
+            line["lineHeight"].as_f64().is_some_and(|height| {
+                (height - intrinsic).abs() < 1e-3 || (height - advance).abs() < 1e-3
+            }) && line["lineY"]
+                .as_f64()
+                .is_some_and(|y| (y - index as f64 * advance).abs() < 1e-3)
+        })
 }
 
 /// `Number { value, units }` → letter spacing in px, per fig2sketch
@@ -736,17 +819,35 @@ pub(crate) const STROKE_CAPS: &[(&str, &str, Marker)] = &[
 impl FigImporter {
     pub(super) fn image_bytes<'a>(&'a self, paint: &Value) -> Result<&'a [u8], Error> {
         let image = &paint["image"];
-        let hash = image.get("hash").and_then(Value::as_array).map(|xs| {
-            xs.iter().map(|v| v.as_u64().filter(|v| *v <= 255).map(|v| format!("{v:02x}")))
-                .collect::<Option<String>>()
-        }).flatten();
-        for name in [hash.as_deref(), str_of(image, "dataRef"), str_of(image, "bytesRef")].into_iter().flatten() {
-            if let Some(bytes) = self.images.get(name) { return Ok(bytes); }
+        let hash = image
+            .get("hash")
+            .and_then(Value::as_array)
+            .map(|xs| {
+                xs.iter()
+                    .map(|v| v.as_u64().filter(|v| *v <= 255).map(|v| format!("{v:02x}")))
+                    .collect::<Option<String>>()
+            })
+            .flatten();
+        for name in [
+            hash.as_deref(),
+            str_of(image, "dataRef"),
+            str_of(image, "bytesRef"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(bytes) = self.images.get(name) {
+                return Ok(bytes);
+            }
         }
         if let Some(index) = image.get("dataBlob").and_then(Value::as_u64) {
-            if let Some(bytes) = self.kiwi_blob(index) { return Ok(bytes); }
+            if let Some(bytes) = self.kiwi_blob(index) {
+                return Ok(bytes);
+            }
         }
-        Err(Error::Malformed("FIG image resource missing (hash/dataBlob)".into()))
+        Err(Error::Malformed(
+            "FIG image resource missing (hash/dataBlob)".into(),
+        ))
     }
 
     // Inspect nested paints/overrides as well as node fields before publishing.
@@ -756,10 +857,18 @@ impl FigImporter {
 
     fn validate_record_value(&self, value: &Value, in_symbol_data: bool) -> Result<(), Error> {
         match value {
-            Value::Array(xs) => for x in xs { self.validate_record_value(x, in_symbol_data)?; },
+            Value::Array(xs) => {
+                for x in xs {
+                    self.validate_record_value(x, in_symbol_data)?;
+                }
+            }
             Value::Object(fields) => {
                 if let Some(space) = str_of(value, "interpolationColorSpace") {
-                    if space != "DEFAULT" { return Err(Error::Unsupported(format!("interpolationColorSpace={space}"))); }
+                    if space != "DEFAULT" {
+                        return Err(Error::Unsupported(format!(
+                            "interpolationColorSpace={space}"
+                        )));
+                    }
                 }
                 if let Some(mode) = str_of(value, "blendMode") {
                     let mapped = match mode {
@@ -773,16 +882,31 @@ impl FigImporter {
                 }
                 if bool_of(value, "mask").unwrap_or(false) {
                     if let Some(kind) = str_of(value, "maskType") {
-                        if !matches!(kind, "ALPHA" | "LUMINANCE" | "OUTLINE") { return Err(Error::Unsupported(format!("maskType={kind}"))); }
+                        if !matches!(kind, "ALPHA" | "LUMINANCE" | "OUTLINE") {
+                            return Err(Error::Unsupported(format!("maskType={kind}")));
+                        }
                     }
                 }
                 for key in ["fillPaints", "strokePaints", "backgroundPaints"] {
-                    for paint in value.get(key).and_then(Value::as_array).into_iter().flatten() {
+                    for paint in value
+                        .get(key)
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
                         let kind = str_of(paint, "type").unwrap_or("SOLID");
                         if matches!(kind, "PATTERN" | "VIDEO" | "EMOJI") {
                             continue;
                         }
-                        if !matches!(kind, "SOLID" | "IMAGE" | "GRADIENT_LINEAR" | "GRADIENT_RADIAL" | "GRADIENT_ANGULAR" | "GRADIENT_DIAMOND") {
+                        if !matches!(
+                            kind,
+                            "SOLID"
+                                | "IMAGE"
+                                | "GRADIENT_LINEAR"
+                                | "GRADIENT_RADIAL"
+                                | "GRADIENT_ANGULAR"
+                                | "GRADIENT_DIAMOND"
+                        ) {
                             return Err(Error::Unsupported(format!("paintType={kind}")));
                         }
                         if kind == "IMAGE" {
@@ -791,32 +915,68 @@ impl FigImporter {
                             }
                             reject_unrepresentable_tile(paint)?;
                         }
-                        if let Some(filter)=paint.get("paintFilter").or_else(||paint.get("filterColorAdjust")) {
-                            for (key,value) in filter.as_object().into_iter().flatten() {
-                                if value.as_f64().is_none_or(|v|!v.is_finite() || v.abs()>1.) {
+                        if let Some(filter) = paint
+                            .get("paintFilter")
+                            .or_else(|| paint.get("filterColorAdjust"))
+                        {
+                            for (key, value) in filter.as_object().into_iter().flatten() {
+                                if value
+                                    .as_f64()
+                                    .is_none_or(|v| !v.is_finite() || v.abs() > 1.)
+                                {
                                     return Err(Error::Malformed(format!("paintFilter.{key}")));
                                 }
-                                if !["exposure","contrast","vibrance","temperature","tint","highlights","shadows"].contains(&key.as_str()) && value.as_f64()!=Some(0.) {
-                                    return Err(Error::Unsupported(format!("paintFilter.{key} is not rendered")));
+                                if ![
+                                    "exposure",
+                                    "contrast",
+                                    "vibrance",
+                                    "temperature",
+                                    "tint",
+                                    "highlights",
+                                    "shadows",
+                                ]
+                                .contains(&key.as_str())
+                                    && value.as_f64() != Some(0.)
+                                {
+                                    return Err(Error::Unsupported(format!(
+                                        "paintFilter.{key} is not rendered"
+                                    )));
                                 }
                             }
                         }
                         if let Some(mode) = str_of(paint, "imageScaleMode") {
-                            if !matches!(mode, "STRETCH" | "FIT" | "FILL" | "TILE" | "CROP") { return Err(Error::Unsupported(format!("imageScaleMode={mode}"))); }
+                            if !matches!(mode, "STRETCH" | "FIT" | "FILL" | "TILE" | "CROP") {
+                                return Err(Error::Unsupported(format!("imageScaleMode={mode}")));
+                            }
                         }
                     }
                 }
-                for effect in value.get("effects").and_then(Value::as_array).into_iter().flatten() {
+                for effect in value
+                    .get("effects")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
                     let kind = str_of(effect, "type").unwrap_or("");
-                    if !matches!(kind, "DROP_SHADOW" | "INNER_SHADOW" | "FOREGROUND_BLUR" | "LAYER_BLUR" | "BACKGROUND_BLUR" | "GLASS" | "GRAIN" | "NOISE") {
+                    if !matches!(
+                        kind,
+                        "DROP_SHADOW"
+                            | "INNER_SHADOW"
+                            | "FOREGROUND_BLUR"
+                            | "LAYER_BLUR"
+                            | "BACKGROUND_BLUR"
+                            | "GLASS"
+                            | "GRAIN"
+                            | "NOISE"
+                    ) {
                         return Err(Error::Unsupported(format!("effectType={kind}")));
                     }
                 }
                 for (k, field) in fields {
                     self.validate_record_value(field, in_symbol_data || k == "symbolData")?;
                 }
-            },
-            _ => {},
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -870,10 +1030,15 @@ impl FigImporter {
                     ]);
                     paint.transform = if kind == "GRADIENT_LINEAR" {
                         match transform.inverse() {
-                            Ok(value)=>Some(value),
-                            Err(_)=>{untranslated.push("singular linear gradient transform".into());return None;}
+                            Ok(value) => Some(value),
+                            Err(_) => {
+                                untranslated.push("singular linear gradient transform".into());
+                                return None;
+                            }
                         }
-                    } else {Some(transform)};
+                    } else {
+                        Some(transform)
+                    };
                 }
                 paint
             }
@@ -1044,10 +1209,15 @@ impl FigImporter {
         let fig_type = str_of(change, "type").unwrap_or("GROUP");
         // Native resize-to-fit FRAME records without a stack are groups,
         // not clipping frames. Keep component sets and auto-layout frames distinct.
-        let native_group = fig_type == "FRAME" && bool_of(change, "resizeToFit") == Some(true)
+        let native_group = fig_type == "FRAME"
+            && bool_of(change, "resizeToFit") == Some(true)
             && bool_of(change, "isStateGroup") != Some(true)
             && matches!(str_of(change, "stackMode"), None | Some("NONE"));
-        let kind = if native_group { "group" } else { kind_of(fig_type).unwrap_or("group") };
+        let kind = if native_group {
+            "group"
+        } else {
+            kind_of(fig_type).unwrap_or("group")
+        };
         let id = guid_string(change.get("guid").unwrap_or(&Value::Null));
         let mut node = crate::facet::sample_node(&id, kind);
         node.name = str_of(change, "name").unwrap_or_default().into();
@@ -1068,10 +1238,13 @@ impl FigImporter {
             node.kind = "vector".into();
             node.width = w.max(0.01);
             node.height = h.max(0.01);
-            node.network = Some(serde_json::from_value(serde_json::json!({
-                "vertices":[{"id":"0","x":0.,"y":0.},{"id":"1","x":w,"y":h}],
-                "edges":[{"id":"0","from":"0","to":"1"}],"fillRule":"nonzero"
-            })).expect("static line network"));
+            node.network = Some(
+                serde_json::from_value(serde_json::json!({
+                    "vertices":[{"id":"0","x":0.,"y":0.},{"id":"1","x":w,"y":h}],
+                    "edges":[{"id":"0","from":"0","to":"1"}],"fillRule":"nonzero"
+                }))
+                .expect("static line network"),
+            );
         }
         if fig_type == "VECTOR"
             && (node.width == 0. || node.height == 0.)
@@ -1079,9 +1252,7 @@ impl FigImporter {
         {
             node.width = node.width.max(0.01);
             node.height = node.height.max(0.01);
-            untranslated.push(
-                "zero-size vector kept with a minimum positive layout box".into(),
-            );
+            untranslated.push("zero-size vector kept with a minimum positive layout box".into());
         }
         if node.width >= 0. && node.height >= 0. && (node.width < 0.01 || node.height < 0.01) {
             untranslated.push(format!("size={},{}", node.width, node.height));
@@ -1115,7 +1286,7 @@ impl FigImporter {
         }
         node.mask = bool_of(change, "mask").unwrap_or(false);
         if str_of(change, "maskType") == Some("OUTLINE") {
-            node.mask_type=Some("outline".into());
+            node.mask_type = Some("outline".into());
         } else if str_of(change, "maskType") == Some("LUMINANCE") {
             node.mask_type = Some("luminance".into());
         } else if let Some(mt) = str_of(change, "maskType").filter(|mt| *mt != "ALPHA") {
@@ -1129,11 +1300,15 @@ impl FigImporter {
             if let Some(value) = change.get("layoutGrids") {
                 let (grids, incomplete) = properties::layout_grids(value);
                 node.layout_grids = grids.into();
-                if incomplete { untranslated.push("layoutGrids(partial)".into()); }
+                if incomplete {
+                    untranslated.push("layoutGrids(partial)".into());
+                }
             }
             if let Some(value) = change.get("scrollDirection") {
                 node.prototype_overflow = properties::prototype_overflow(value);
-                if node.prototype_overflow.is_none() { untranslated.push(format!("scrollDirection={value}")); }
+                if node.prototype_overflow.is_none() {
+                    untranslated.push(format!("scrollDirection={value}"));
+                }
             }
         }
         if let Some(value) = change.get("exportSettings") {
@@ -1145,16 +1320,26 @@ impl FigImporter {
                     serde_json::to_string(&retained_fields).expect("valid export fields json"),
                 );
             }
-            if incomplete { untranslated.push("exportSettings(partial)".into()); }
+            if incomplete {
+                untranslated.push("exportSettings(partial)".into());
+            }
         }
-        if let Some(behavior) = str_of(change, "scrollBehavior").filter(|value| !matches!(*value, "SCROLLS" | "SCROLLS_WITH_PARENT")) {
-            node.bindings.insert("figScrollBehavior".into(), behavior.into());
-            if matches!(behavior, "FIXED_WHEN_CHILD_OF_SCROLLING_FRAME" | "FIXED_WHEN_SCROLLING") {
+        if let Some(behavior) = str_of(change, "scrollBehavior")
+            .filter(|value| !matches!(*value, "SCROLLS" | "SCROLLS_WITH_PARENT"))
+        {
+            node.bindings
+                .insert("figScrollBehavior".into(), behavior.into());
+            if matches!(
+                behavior,
+                "FIXED_WHEN_CHILD_OF_SCROLLING_FRAME" | "FIXED_WHEN_SCROLLING"
+            ) {
                 node.fixed_to_viewport = Some(true);
             } else if behavior == "STICKY_SCROLLS" {
                 node.sticky_scroll = Some(true);
             } else {
-                untranslated.push(format!("scrollBehavior={behavior} retained as non-executable source metadata"));
+                untranslated.push(format!(
+                    "scrollBehavior={behavior} retained as non-executable source metadata"
+                ));
             }
         }
 
@@ -1210,7 +1395,13 @@ impl FigImporter {
             }
         }
         if let Some(paints) = change.get("strokePaints").and_then(Value::as_array) {
-            let clamp_border = |v: f64| if v.is_finite() { v.clamp(0., 10000.) } else { 0. };
+            let clamp_border = |v: f64| {
+                if v.is_finite() {
+                    v.clamp(0., 10000.)
+                } else {
+                    0.
+                }
+            };
             let mut weight = change
                 .get("strokeWeight")
                 .and_then(Value::as_f64)
@@ -1281,7 +1472,10 @@ impl FigImporter {
                     if vals.iter().all(|&v| v == 0.) {
                         String::new()
                     } else {
-                        vals.into_iter().map(|v| format!("{v}")).collect::<Vec<_>>().join(" ")
+                        vals.into_iter()
+                            .map(|v| format!("{v}"))
+                            .collect::<Vec<_>>()
+                            .join(" ")
                     }
                 })
                 .unwrap_or_default();
@@ -1333,17 +1527,20 @@ impl FigImporter {
                     .map(|o| (f64_of(Some(o), "x"), f64_of(Some(o), "y")))
                     .unwrap_or((0., 0.));
                 let blend = effect_blend_name(str_of(e, "blendMode"), untranslated);
-                let show_shadow_behind_node = (kind == "shadow")
-                    .then(|| bool_of(e, "showShadowBehindNode").unwrap_or(false));
+                let show_shadow_behind_node =
+                    (kind == "shadow").then(|| bool_of(e, "showShadowBehindNode").unwrap_or(false));
                 let mut radius = f64_of(Some(e), "radius");
                 let mut gradient_blur = None;
                 if kind == "background-blur" || kind == "blur" {
-                    let decision = progressive_background_import(e, Some([node.width, node.height]), kind);
+                    let decision =
+                        progressive_background_import(e, Some([node.width, node.height]), kind);
                     if let Some(value) = decision.get("radius").and_then(Value::as_f64) {
                         radius = value;
                     }
                     if let Some(params) = decision.get("gradientBlur") {
-                        gradient_blur = Some(serde_json::from_value(params.clone()).expect("admitted gradient blur"));
+                        gradient_blur = Some(
+                            serde_json::from_value(params.clone()).expect("admitted gradient blur"),
+                        );
                     }
                     if let Some(note) = decision.get("note").and_then(Value::as_str) {
                         untranslated.push(note.to_owned());
@@ -1456,25 +1653,39 @@ impl FigImporter {
                     } else {
                         0.
                     },
-                    glass: if kind == "glass" { Some(crate::scene::GlassParameters {
-                        bevel_size: e.get("bevelSize").and_then(Value::as_f64),
-                        splay: e.get("reflectionDistance").and_then(Value::as_f64).filter(|value| *value != 0.),
-                        depth: f64_of(Some(e), "refractionRadius"),
-                        refraction: f64_of(Some(e), "refractionIntensity"),
-                        dispersion: f64_of(Some(e), "chromaticAberration"),
-                        light_angle: f64_of(Some(e), "specularAngle"),
-                        light_intensity: f64_of(Some(e), "specularIntensity"),
-                    }) } else { None },
-                    texture: if kind == "texture" { Some(crate::scene::TextureParameters {
-                        noise_size: e.get("noiseSize")
-                            .map(|ns| [
-                                f64_of(Some(ns), "x").clamp(0.001, 10_000.),
-                                f64_of(Some(ns), "y").clamp(0.001, 10_000.),
-                            ])
-                            .unwrap_or([8., 8.]),
-                        clip_to_shape: bool_of(e, "clipToShape").unwrap_or(false),
-                        noise: None,
-                    }) } else { None },
+                    glass: if kind == "glass" {
+                        Some(crate::scene::GlassParameters {
+                            bevel_size: e.get("bevelSize").and_then(Value::as_f64),
+                            splay: e
+                                .get("reflectionDistance")
+                                .and_then(Value::as_f64)
+                                .filter(|value| *value != 0.),
+                            depth: f64_of(Some(e), "refractionRadius"),
+                            refraction: f64_of(Some(e), "refractionIntensity"),
+                            dispersion: f64_of(Some(e), "chromaticAberration"),
+                            light_angle: f64_of(Some(e), "specularAngle"),
+                            light_intensity: f64_of(Some(e), "specularIntensity"),
+                        })
+                    } else {
+                        None
+                    },
+                    texture: if kind == "texture" {
+                        Some(crate::scene::TextureParameters {
+                            noise_size: e
+                                .get("noiseSize")
+                                .map(|ns| {
+                                    [
+                                        f64_of(Some(ns), "x").clamp(0.001, 10_000.),
+                                        f64_of(Some(ns), "y").clamp(0.001, 10_000.),
+                                    ]
+                                })
+                                .unwrap_or([8., 8.]),
+                            clip_to_shape: bool_of(e, "clipToShape").unwrap_or(false),
+                            noise: None,
+                        })
+                    } else {
+                        None
+                    },
                     noise: noise_params,
                     gradient_blur,
                     inactive_gradient_blur: None,
@@ -1482,7 +1693,9 @@ impl FigImporter {
                     shadow_knockout: false,
                     sketch_backdrop: false,
                     color_controls: None,
-                    zoom_blur: None, motion_angle: 0., motion_zoom_origin: None,
+                    zoom_blur: None,
+                    motion_angle: 0.,
+                    motion_zoom_origin: None,
                 });
             }
         }
@@ -1505,11 +1718,17 @@ impl FigImporter {
                 }
             }
             "ELLIPSE" => {
-                if let Some(arc)=change.get("arcData") {
-                    let start=f64_of(Some(arc),"startingAngle");
-                    let mut sweep=f64_of(Some(arc),"endingAngle")-start;
-                    if sweep.abs()==(std::f64::consts::TAU as f32) as f64 {sweep=std::f64::consts::TAU.copysign(sweep);}
-                    node.arc=Some(crate::scene::EllipseArc {start_angle:start,sweep_angle:sweep,inner_radius:f64_of(Some(arc),"innerRadius")});
+                if let Some(arc) = change.get("arcData") {
+                    let start = f64_of(Some(arc), "startingAngle");
+                    let mut sweep = f64_of(Some(arc), "endingAngle") - start;
+                    if sweep.abs() == (std::f64::consts::TAU as f32) as f64 {
+                        sweep = std::f64::consts::TAU.copysign(sweep);
+                    }
+                    node.arc = Some(crate::scene::EllipseArc {
+                        start_angle: start,
+                        sweep_angle: sweep,
+                        inner_radius: f64_of(Some(arc), "innerRadius"),
+                    });
                 }
             }
             "STAR" | "REGULAR_POLYGON" => {
@@ -1526,19 +1745,31 @@ impl FigImporter {
                     Some("SUBTRACT") => Some(crate::boolean::Operation::Subtract),
                     Some("XOR") => Some(crate::boolean::Operation::Exclude),
                     None | Some("UNION") => Some(crate::boolean::Operation::Union),
-                    Some(other) => return Err(Error::Unsupported(format!("booleanOperation={other}"))),
+                    Some(other) => {
+                        return Err(Error::Unsupported(format!("booleanOperation={other}")));
+                    }
                 };
-                let baked = |field: &str| change[field].as_array().is_some_and(|items| !items.is_empty());
+                let baked = |field: &str| {
+                    change[field]
+                        .as_array()
+                        .is_some_and(|items| !items.is_empty())
+                };
                 if baked("strokeGeometry")
                     && !node.fills.iter().any(|p| p.visible && p.opacity > 0.)
-                    && node.strokes.iter().any(|s| s.paint.visible && s.paint.opacity > 0.)
+                    && node
+                        .strokes
+                        .iter()
+                        .any(|s| s.paint.visible && s.paint.opacity > 0.)
                 {
                     node.fills = node.strokes.drain(..).map(|s| s.paint).collect();
-                    node.bindings.insert("figBooleanStrokeOperands".into(), "true".into());
+                    node.bindings
+                        .insert("figBooleanStrokeOperands".into(), "true".into());
                 } else if node.boolean_operation == Some(crate::boolean::Operation::Union)
-                    && !baked("fillGeometry") && !baked("strokeGeometry")
+                    && !baked("fillGeometry")
+                    && !baked("strokeGeometry")
                 {
-                    node.bindings.insert("figBooleanStrokeOperands".into(), "unbaked-union".into());
+                    node.bindings
+                        .insert("figBooleanStrokeOperands".into(), "unbaked-union".into());
                 }
             }
             "SYMBOL" => {
@@ -1549,20 +1780,28 @@ impl FigImporter {
             }
             "INSTANCE" => {
                 // Resolve references and literal values after tree assembly.
-                node.instance = Some((crate::components::Instance {
-                    component_id: String::new(), overrides: BTreeMap::new(),
-                    property_values: BTreeMap::new(), slot_contents: Default::default(),
-                }).into());
+                node.instance = Some(
+                    (crate::components::Instance {
+                        component_id: String::new(),
+                        overrides: BTreeMap::new(),
+                        property_values: BTreeMap::new(),
+                        slot_contents: Default::default(),
+                    })
+                    .into(),
+                );
             }
             "STICKY" => {
                 // Whiteboard sticky: frame + BoardContent{sticky}; the
                 // characters survive as node text.
-                node.board = Some((crate::scene::BoardContent {
-                    language: None,
-                    kind: "sticky".into(),
-                    rows: None,
-                    columns: None,
-                }).into());
+                node.board = Some(
+                    (crate::scene::BoardContent {
+                        language: None,
+                        kind: "sticky".into(),
+                        rows: None,
+                        columns: None,
+                    })
+                    .into(),
+                );
                 let td = change.get("textData").cloned().unwrap_or(Value::Null);
                 if let Some(text) = str_of(&td, "characters") {
                     node.text = text.into();
@@ -1605,12 +1844,15 @@ impl FigImporter {
                     }
                     None => None,
                 };
-                node.board = Some((crate::scene::BoardContent {
-                    language,
-                    kind: "code-block".into(),
-                    rows: None,
-                    columns: None,
-                }).into());
+                node.board = Some(
+                    (crate::scene::BoardContent {
+                        language,
+                        kind: "code-block".into(),
+                        rows: None,
+                        columns: None,
+                    })
+                    .into(),
+                );
                 let td = change.get("textData").cloned().unwrap_or(Value::Null);
                 if let Some(text) = str_of(&td, "characters") {
                     node.text = text.into();
@@ -1628,12 +1870,15 @@ impl FigImporter {
                     Some("ROUNDED_RECTANGLE") => "shape-whiteboard-rounded-rectangle",
                     _ => unreachable!("classification pass filters unsupported shapes"),
                 };
-                node.board = Some((crate::scene::BoardContent {
-                    language: None,
-                    kind: kind.into(),
-                    rows: None,
-                    columns: None,
-                }).into());
+                node.board = Some(
+                    (crate::scene::BoardContent {
+                        language: None,
+                        kind: kind.into(),
+                        rows: None,
+                        columns: None,
+                    })
+                    .into(),
+                );
                 let td = change.get("textData").cloned().unwrap_or(Value::Null);
                 if let Some(text) = str_of(&td, "characters") {
                     node.text = text.into();
@@ -1651,12 +1896,15 @@ impl FigImporter {
                         .map(Vec::len)
                         .unwrap_or(0)
                 };
-                node.board = Some((crate::scene::BoardContent {
-                    language: None,
-                    kind: "table".into(),
-                    rows: Some(count("tableRowHeights") as u32),
-                    columns: Some(count("tableColumnWidths") as u32),
-                }).into());
+                node.board = Some(
+                    (crate::scene::BoardContent {
+                        language: None,
+                        kind: "table".into(),
+                        rows: Some(count("tableRowHeights") as u32),
+                        columns: Some(count("tableColumnWidths") as u32),
+                    })
+                    .into(),
+                );
             }
             "CONNECTOR" => {
                 // Connector endpoints: fig ConnectorEndpoint{endpointNodeID,
@@ -1720,11 +1968,14 @@ impl FigImporter {
                             anchor: None,
                         }),
                 );
-                node.connector = Some((crate::connectors::Connector {
-                    from,
-                    to,
-                    style: style.into(),
-                }).into());
+                node.connector = Some(
+                    (crate::connectors::Connector {
+                        from,
+                        to,
+                        style: style.into(),
+                    })
+                    .into(),
+                );
             }
             _ => {}
         }
@@ -1750,14 +2001,27 @@ impl FigImporter {
                     if change["fillGeometry"].as_array().is_none_or(Vec::is_empty) {
                         return Err(err);
                     }
-                    let stroke = crate::fig_geometry::decode_network_stroke(blob, scale.0, scale.1)?;
-                    untranslated.push(format!("using baked fill contours for vector network: {err}"));
+                    let stroke =
+                        crate::fig_geometry::decode_network_stroke(blob, scale.0, scale.1)?;
+                    untranslated.push(format!(
+                        "using baked fill contours for vector network: {err}"
+                    ));
                     Ok(stroke)
-                }).map_err(Error::Malformed)?;
-            if scalar_radius>0.||vd.get("styleOverrideTable").is_some(){
-                if !crate::fig_geometry::round_network(&mut decoded,scalar_radius,node.smoothing,
-                    vd.get("styleOverrideTable").unwrap_or(&Value::Null)).map_err(Error::Malformed)? {
-                    untranslated.push("vector corner styles require unsupported contour/smoothing semantics".into());
+                })
+                .map_err(Error::Malformed)?;
+            if scalar_radius > 0. || vd.get("styleOverrideTable").is_some() {
+                if !crate::fig_geometry::round_network(
+                    &mut decoded,
+                    scalar_radius,
+                    node.smoothing,
+                    vd.get("styleOverrideTable").unwrap_or(&Value::Null),
+                )
+                .map_err(Error::Malformed)?
+                {
+                    untranslated.push(
+                        "vector corner styles require unsupported contour/smoothing semantics"
+                            .into(),
+                    );
                 }
             }
             if decoded
@@ -1812,10 +2076,14 @@ impl FigImporter {
             } else {
                 fill.clone()
             };
-            let mut geometry = crate::vector_geometry::VectorGeometry::from_paths(&fill, &stroke, rule)
-                .map_err(Error::Malformed)?;
+            let mut geometry =
+                crate::vector_geometry::VectorGeometry::from_paths(&fill, &stroke, rule)
+                    .map_err(Error::Malformed)?;
             if fig_type == "VECTOR" && change.get("strokeBrushGuid").is_none() {
-                geometry.corner_source = node.vector_geometry.as_ref().and_then(|g| g.corner_source.clone());
+                geometry.corner_source = node
+                    .vector_geometry
+                    .as_ref()
+                    .and_then(|g| g.corner_source.clone());
             }
             node.vector_geometry = Some(geometry.into());
             node.network = None;
@@ -1826,12 +2094,18 @@ impl FigImporter {
                 untranslated.push(format!("brushType={btype}"));
             }
             if node.vector_geometry.is_none() && node.network.is_none() {
-                untranslated.push(format!("Brush preset {:?} has no usable outline", node.name));
+                untranslated.push(format!(
+                    "Brush preset {:?} has no usable outline",
+                    node.name
+                ));
             }
         }
         Self::import_dynamic_stroke(&mut node, change, untranslated);
         Self::import_variable_width_points(&mut node, change, untranslated);
-        if change.get("scene3d").is_some() || change.get("transform3d").is_some() || change.get("transformOrigin").is_some() {
+        if change.get("scene3d").is_some()
+            || change.get("transform3d").is_some()
+            || change.get("transformOrigin").is_some()
+        {
             let decision = spatial::decide_fig_spatial(&spatial::FigSpatialInput {
                 kind: &node.kind,
                 graphic: node.graphic,
@@ -1849,7 +2123,10 @@ impl FigImporter {
         Ok(node)
     }
 
-    fn baked_geometry(&self, entries: &[Value]) -> Result<(crate::path::Path, &'static str), Error> {
+    fn baked_geometry(
+        &self,
+        entries: &[Value],
+    ) -> Result<(crate::path::Path, &'static str), Error> {
         let winding = |entry: &Value| match str_of(entry, "windingRule") {
             Some("ODD" | "EVENODD") => "evenodd",
             _ => "nonzero",
@@ -1858,33 +2135,57 @@ impl FigImporter {
         let mut fill = crate::path::Path::default();
         for entry in entries {
             if winding(entry) != rule {
-                return Err(Error::Unsupported("Mixed FIG fill winding requires separate paint geometry".into()));
+                return Err(Error::Unsupported(
+                    "Mixed FIG fill winding requires separate paint geometry".into(),
+                ));
             }
-            let blob = entry.get("commandsBlob").and_then(Value::as_u64)
+            let blob = entry
+                .get("commandsBlob")
+                .and_then(Value::as_u64)
                 .and_then(|index| usize::try_from(index).ok())
                 .and_then(|index| self.kiwi_blobs.get(index))
                 .ok_or_else(|| Error::Malformed("FIG baked geometry blob unavailable".into()))?;
             let path = crate::fig_geometry::decode_fill_commands(blob).map_err(Error::Malformed)?;
             if fill.commands.len() + path.commands.len() > crate::vector_geometry::MAX_COMMANDS {
-                return Err(Error::Malformed("FIG baked geometry exceeds its command allowance".into()));
+                return Err(Error::Malformed(
+                    "FIG baked geometry exceeds its command allowance".into(),
+                ));
             }
             fill.commands.extend(path.commands);
         }
         Ok((fill, rule))
     }
 
-    fn styled_mixed_vector(&self, record: &Value, notes: &mut Vec<String>) -> Result<Option<(Node, Vec<Node>)>, Error> {
-        let Some(entries) = record["fillGeometry"].as_array().filter(|entries|
-            entries.iter().any(|entry| matches!(str_of(entry, "windingRule"), Some("ODD" | "EVENODD")))
-            && entries.iter().any(|entry| str_of(entry, "windingRule") == Some("NONZERO")))
-        else { return Ok(None) };
-        if str_of(record, "type") != Some("VECTOR") { return Ok(None) }
+    fn styled_mixed_vector(
+        &self,
+        record: &Value,
+        notes: &mut Vec<String>,
+    ) -> Result<Option<(Node, Vec<Node>)>, Error> {
+        let Some(entries) = record["fillGeometry"].as_array().filter(|entries| {
+            entries
+                .iter()
+                .any(|entry| matches!(str_of(entry, "windingRule"), Some("ODD" | "EVENODD")))
+                && entries
+                    .iter()
+                    .any(|entry| str_of(entry, "windingRule") == Some("NONZERO"))
+        }) else {
+            return Ok(None);
+        };
+        if str_of(record, "type") != Some("VECTOR") {
+            return Ok(None);
+        }
         if bool_of(record, "mask") == Some(true) || record.get("strokeBrushGuid").is_some() {
-            return Err(Error::Unsupported("Mixed FIG fill geometry requires an ordinary vector layer".into()));
+            return Err(Error::Unsupported(
+                "Mixed FIG fill geometry requires an ordinary vector layer".into(),
+            ));
         }
         let source = &record["vectorData"];
-        let blob = source["vectorNetworkBlob"].as_u64().and_then(|id| self.kiwi_blob(id))
-            .ok_or_else(|| Error::Malformed("Mixed FIG fill geometry has no source network".into()))?;
+        let blob = source["vectorNetworkBlob"]
+            .as_u64()
+            .and_then(|id| self.kiwi_blob(id))
+            .ok_or_else(|| {
+                Error::Malformed("Mixed FIG fill geometry has no source network".into())
+            })?;
         let mut without_geometry = record.clone();
         if let Some(fields) = without_geometry.as_object_mut() {
             fields.remove("fillGeometry");
@@ -1892,62 +2193,95 @@ impl FigImporter {
         }
         let mut layer = self.node(&without_geometry, notes)?;
         let normalized = source.get("normalizedSize");
-        let scale = normalized.map(|size| (
-            positive_axis_scale(layer.width, f64_of(Some(size), "x")),
-            positive_axis_scale(layer.height, f64_of(Some(size), "y")),
-        )).unwrap_or((1., 1.));
+        let scale = normalized
+            .map(|size| {
+                (
+                    positive_axis_scale(layer.width, f64_of(Some(size), "x")),
+                    positive_axis_scale(layer.height, f64_of(Some(size), "y")),
+                )
+            })
+            .unwrap_or((1., 1.));
         let decoded = crate::fig_geometry::decode_network_stroke(blob, scale.0, scale.1)
             .map_err(Error::Malformed)?;
         if decoded.region_styles.len() != entries.len() {
-            return Err(Error::Unsupported("Mixed FIG fill geometry does not cover every source region".into()));
+            return Err(Error::Unsupported(
+                "Mixed FIG fill geometry does not cover every source region".into(),
+            ));
         }
         let mut children = Vec::with_capacity(entries.len() + 1);
         let mut commands = 0usize;
         for (index, entry) in entries.iter().enumerate() {
             let style = entry["styleID"].as_u64().unwrap_or(0);
             let (path, rule) = self.baked_geometry(std::slice::from_ref(entry))?;
-            if u64::from(decoded.region_styles[index]) != style || decoded.region_windings[index] != rule {
-                return Err(Error::Unsupported("Mixed FIG baked fill does not match its source region".into()));
+            if u64::from(decoded.region_styles[index]) != style
+                || decoded.region_windings[index] != rule
+            {
+                return Err(Error::Unsupported(
+                    "Mixed FIG baked fill does not match its source region".into(),
+                ));
             }
             commands += path.commands.len();
             if commands > crate::vector_geometry::MAX_COMMANDS {
-                return Err(Error::Malformed("FIG baked geometry exceeds its command allowance".into()));
+                return Err(Error::Malformed(
+                    "FIG baked geometry exceeds its command allowance".into(),
+                ));
             }
             let paints = if style == 0 {
                 layer.fills.clone()
             } else {
-                let table = source["styleOverrideTable"].as_array().into_iter().flatten();
+                let table = source["styleOverrideTable"]
+                    .as_array()
+                    .into_iter()
+                    .flatten();
                 let mut matches = table.filter(|entry| entry["styleID"].as_u64() == Some(style));
-                let definition = matches.next().filter(|_| matches.next().is_none())
-                    .ok_or_else(|| Error::Unsupported("Mixed FIG region has no unique paint style".into()))?;
+                let definition = matches
+                    .next()
+                    .filter(|_| matches.next().is_none())
+                    .ok_or_else(|| {
+                        Error::Unsupported("Mixed FIG region has no unique paint style".into())
+                    })?;
                 if let Some(link) = definition.get("inheritFillStyleID")
                     && !(link["sessionID"].as_u64() == Some(u64::from(u32::MAX))
-                        && link["localID"].as_u64() == Some(u64::from(u32::MAX))) {
-                    return Err(Error::Unsupported("Mixed FIG regions with inherited paint styles are not supported".into()));
+                        && link["localID"].as_u64() == Some(u64::from(u32::MAX)))
+                {
+                    return Err(Error::Unsupported(
+                        "Mixed FIG regions with inherited paint styles are not supported".into(),
+                    ));
                 }
                 if let Some(raw_paints) = definition.get("fillPaints") {
-                    let source_paints = raw_paints.as_array()
-                        .ok_or_else(|| Error::Unsupported("Mixed FIG region has no literal fill paints".into()))?;
-                    let paints: Vec<_> = source_paints.iter().filter_map(|paint| self.paint(paint, notes)).collect();
+                    let source_paints = raw_paints.as_array().ok_or_else(|| {
+                        Error::Unsupported("Mixed FIG region has no literal fill paints".into())
+                    })?;
+                    let paints: Vec<_> = source_paints
+                        .iter()
+                        .filter_map(|paint| self.paint(paint, notes))
+                        .collect();
                     if paints.len() != source_paints.len() {
-                        return Err(Error::Unsupported("Mixed FIG region fill cannot be represented".into()));
+                        return Err(Error::Unsupported(
+                            "Mixed FIG region fill cannot be represented".into(),
+                        ));
                     }
                     paints
                 } else {
                     layer.fills.clone()
                 }
             };
-            let mut fill = crate::facet::sample_node(&format!("{}:region:{index}", layer.id), "vector");
+            let mut fill =
+                crate::facet::sample_node(&format!("{}:region:{index}", layer.id), "vector");
             fill.name = format!("Fill region {}", index + 1);
             fill.width = layer.width;
             fill.height = layer.height;
             fill.fills = paints;
-            fill.vector_geometry = Some(crate::vector_geometry::VectorGeometry::from_paths(&path, &path, rule)
-                .map_err(Error::Malformed)?.into());
+            fill.vector_geometry = Some(
+                crate::vector_geometry::VectorGeometry::from_paths(&path, &path, rule)
+                    .map_err(Error::Malformed)?
+                    .into(),
+            );
             children.push(fill);
         }
         if !layer.strokes.is_empty() {
-            let mut stroke = crate::facet::sample_node(&format!("{}:region-stroke", layer.id), "vector");
+            let mut stroke =
+                crate::facet::sample_node(&format!("{}:region-stroke", layer.id), "vector");
             stroke.name = "Source stroke".into();
             stroke.width = layer.width;
             stroke.height = layer.height;
@@ -1983,7 +2317,9 @@ impl FigImporter {
         } else {
             None
         };
-        let Some(settings) = settings else { return; };
+        let Some(settings) = settings else {
+            return;
+        };
         let frequency = f64_of(Some(settings), "frequency").clamp(0., 100.);
         let wiggle = f64_of(Some(settings), "wiggle").clamp(0., 100.);
         let smoothen = f64_of(Some(settings), "smoothen").clamp(0., 1.);
@@ -2001,13 +2337,18 @@ impl FigImporter {
             || node.boolean_operation.is_some()
             || dyn_stroke.validate().is_err()
         {
-            untranslated.push("dynamicStrokeSettings requires a non-boolean vector or shape".into());
+            untranslated
+                .push("dynamicStrokeSettings requires a non-boolean vector or shape".into());
             return;
         }
         node.dynamic_stroke = Some(Box::new(dyn_stroke));
     }
 
-    fn import_variable_width_points(node: &mut Node, change: &Value, untranslated: &mut Vec<String>) {
+    fn import_variable_width_points(
+        node: &mut Node,
+        change: &Value,
+        untranslated: &mut Vec<String>,
+    ) {
         let Some(entries) = change
             .get("variableWidthPoints")
             .and_then(Value::as_array)
@@ -2100,19 +2441,23 @@ impl FigImporter {
         }
     }
 
-    fn path_to_guide_network(path: &crate::path::Path, fill_rule: &str) -> Option<crate::scene::Network> {
+    fn path_to_guide_network(
+        path: &crate::path::Path,
+        fill_rule: &str,
+    ) -> Option<crate::scene::Network> {
         use crate::path::Command;
         let mut vertices = Vec::new();
         let mut edges = Vec::new();
-        let add_vertex = |vertices: &mut Vec<crate::scene::Vertex>, p: crate::math::Point| -> usize {
-            let idx = vertices.len();
-            vertices.push(crate::scene::Vertex {
-                id: format!("v{idx}"),
-                x: p.x,
-                y: p.y,
-            });
-            idx
-        };
+        let add_vertex =
+            |vertices: &mut Vec<crate::scene::Vertex>, p: crate::math::Point| -> usize {
+                let idx = vertices.len();
+                vertices.push(crate::scene::Vertex {
+                    id: format!("v{idx}"),
+                    x: p.x,
+                    y: p.y,
+                });
+                idx
+            };
         let mut start: Option<usize> = None;
         let mut cur: Option<usize> = None;
         for cmd in &path.commands {
@@ -2191,7 +2536,9 @@ impl FigImporter {
                     let mut from = cur?;
                     let first = start?;
                     let fp = vertices[first].point();
-                    let steps = ((sweep.abs() / std::f64::consts::FRAC_PI_4).ceil().max(1.) as usize).min(64);
+                    let steps = ((sweep.abs() / std::f64::consts::FRAC_PI_4).ceil().max(1.)
+                        as usize)
+                        .min(64);
                     let da = sweep / steps as f64;
                     let alpha = 4. / 3. * (da * 0.25).tan();
                     for step in 0..steps {
@@ -2199,11 +2546,24 @@ impl FigImporter {
                         let a1 = a0 + da;
                         let (s0, c0) = a0.sin_cos();
                         let (s1, c1_ang) = a1.sin_cos();
-                        let p0 = crate::math::Point::new(center.x + radius.x * c0, center.y + radius.y * s0);
-                        let p3 = crate::math::Point::new(center.x + radius.x * c1_ang, center.y + radius.y * s1);
-                        let ctrl1 = crate::math::Point::new(p0.x - alpha * radius.x * s0, p0.y + alpha * radius.y * c0);
-                        let ctrl2 = crate::math::Point::new(p3.x + alpha * radius.x * s1, p3.y - alpha * radius.y * c1_ang);
-                        let to = if step + 1 == steps && (p3 - fp).length() <= 1e-6 && from != first {
+                        let p0 = crate::math::Point::new(
+                            center.x + radius.x * c0,
+                            center.y + radius.y * s0,
+                        );
+                        let p3 = crate::math::Point::new(
+                            center.x + radius.x * c1_ang,
+                            center.y + radius.y * s1,
+                        );
+                        let ctrl1 = crate::math::Point::new(
+                            p0.x - alpha * radius.x * s0,
+                            p0.y + alpha * radius.y * c0,
+                        );
+                        let ctrl2 = crate::math::Point::new(
+                            p3.x + alpha * radius.x * s1,
+                            p3.y - alpha * radius.y * c1_ang,
+                        );
+                        let to = if step + 1 == steps && (p3 - fp).length() <= 1e-6 && from != first
+                        {
                             first
                         } else {
                             add_vertex(&mut vertices, p3)
@@ -2241,17 +2601,32 @@ impl FigImporter {
         Some(crate::scene::Network {
             vertices,
             edges,
-            fill_rule: if fill_rule == "evenodd" { "evenodd" } else { "nonzero" }.into(),
+            fill_rule: if fill_rule == "evenodd" {
+                "evenodd"
+            } else {
+                "nonzero"
+            }
+            .into(),
             filled_faces: None,
             curve_modes: None,
         })
     }
 
-    fn brush_source_network(&self, brush_node: &Node, brush_record: &Value) -> Option<crate::scene::Network> {
+    fn brush_source_network(
+        &self,
+        brush_node: &Node,
+        brush_record: &Value,
+    ) -> Option<crate::scene::Network> {
         if brush_record
             .get("fillPaints")
             .and_then(Value::as_array)
-            .is_some_and(|paints| paints.iter().filter(|p| bool_of(p, "visible").unwrap_or(true)).count() > 1)
+            .is_some_and(|paints| {
+                paints
+                    .iter()
+                    .filter(|p| bool_of(p, "visible").unwrap_or(true))
+                    .count()
+                    > 1
+            })
         {
             return None;
         }
@@ -2339,7 +2714,11 @@ impl FigImporter {
         Some(net)
     }
 
-    fn guide_network_for_brush(&self, node: &Node, change: &Value) -> Option<crate::scene::Network> {
+    fn guide_network_for_brush(
+        &self,
+        node: &Node,
+        change: &Value,
+    ) -> Option<crate::scene::Network> {
         let fig_type = str_of(change, "type").unwrap_or("");
         if fig_type == "VECTOR" {
             let vd = change.get("vectorData")?;
@@ -2360,7 +2739,8 @@ impl FigImporter {
                 })
                 .unwrap_or((1., 1.));
             let blob = self.kiwi_blob(blob_id)?;
-            let decoded = crate::fig_geometry::decode_network_stroke(blob, scale.0, scale.1).ok()?;
+            let decoded =
+                crate::fig_geometry::decode_network_stroke(blob, scale.0, scale.1).ok()?;
             if let Some(net) = decoded.network
                 && net.vertices.len() <= 4096
                 && net.edges.len() <= 4096
@@ -2382,8 +2762,10 @@ impl FigImporter {
         {
             return Self::sanitize_brush_guide((**net).clone());
         }
-        if matches!(node.kind.as_str(), "line" | "ellipse" | "rectangle" | "polygon" | "star")
-            && node.children.is_empty()
+        if matches!(
+            node.kind.as_str(),
+            "line" | "ellipse" | "rectangle" | "polygon" | "star"
+        ) && node.children.is_empty()
         {
             let mut plain = node.clone();
             plain.dynamic_stroke = None;
@@ -2540,7 +2922,8 @@ impl FigImporter {
         fill.network = node.network.take();
         fill.vector_geometry = node.vector_geometry.take();
 
-        let mut stroke_child = crate::facet::sample_node(&format!("{}:brush-stroke", node.id), "vector");
+        let mut stroke_child =
+            crate::facet::sample_node(&format!("{}:brush-stroke", node.id), "vector");
         stroke_child.name = brush_node.name.clone();
         if stroke_child.name.is_empty() {
             stroke_child.name = "Brush stroke".into();
@@ -2563,7 +2946,13 @@ impl FigImporter {
         Some(vec![fill, stroke_child])
     }
 
-    fn stroke_override_paints(&self, style_id: u64, defaults: &[Paint], change: &Value, notes: &mut Vec<String>) -> Vec<Paint> {
+    fn stroke_override_paints(
+        &self,
+        style_id: u64,
+        defaults: &[Paint],
+        change: &Value,
+        notes: &mut Vec<String>,
+    ) -> Vec<Paint> {
         if style_id == 0 {
             return defaults.to_vec();
         }
@@ -2581,8 +2970,13 @@ impl FigImporter {
             return defaults.to_vec();
         };
         for field in ["strokePaints", "fillPaints"] {
-            if let Some(arr) = def.get(field).and_then(Value::as_array).filter(|a| !a.is_empty()) {
-                let resolved: Vec<Paint> = arr.iter().filter_map(|p| self.paint(p, notes)).collect();
+            if let Some(arr) = def
+                .get(field)
+                .and_then(Value::as_array)
+                .filter(|a| !a.is_empty())
+            {
+                let resolved: Vec<Paint> =
+                    arr.iter().filter_map(|p| self.paint(p, notes)).collect();
                 if !resolved.is_empty() {
                     return resolved;
                 }
@@ -2605,8 +2999,9 @@ impl FigImporter {
             .into_iter()
             .map(|s| s.paint)
             .collect();
-        let vector_leaf =
-            node.kind == "vector" && node.children.is_empty() && change.get("inheritFillStyleID").is_none();
+        let vector_leaf = node.kind == "vector"
+            && node.children.is_empty()
+            && change.get("inheritFillStyleID").is_none();
         let container = matches!(node.kind.as_str(), "frame" | "group" | "section");
         if !(vector_leaf || container)
             || (node.mask && node.mask_type.as_deref() == Some("outline"))
@@ -2646,7 +3041,8 @@ impl FigImporter {
                     && let Ok(geom) =
                         crate::vector_geometry::VectorGeometry::from_paths(&fill, &fill, rule)
                 {
-                    let entry_paints = self.stroke_override_paints(style_id, &paints, change, notes);
+                    let entry_paints =
+                        self.stroke_override_paints(style_id, &paints, change, notes);
                     pieces.push((geom, entry_paints));
                 }
             }
@@ -2684,10 +3080,17 @@ impl FigImporter {
             fill
         });
         let place_outside_clipped_container = container
-            && (node.clip || node.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None))
+            && (node.clip
+                || node
+                    .layout
+                    .as_ref()
+                    .is_some_and(|l| l.mode != crate::layout::Flow::None))
             && !(node.clip
                 && str_of(change, "strokeAlign") == Some("INSIDE")
-                && node.layout.as_ref().is_none_or(|l| l.mode == crate::layout::Flow::None));
+                && node
+                    .layout
+                    .as_ref()
+                    .is_none_or(|l| l.mode == crate::layout::Flow::None));
         let mut outlines = Vec::with_capacity(pieces.len());
         for (idx, (outline, entry_paints)) in pieces.into_iter().enumerate() {
             let suffix = if idx == 0 {
@@ -2724,7 +3127,7 @@ impl FigImporter {
             .unwrap_or(16.);
         node.font_size = font_size.max(1.);
         let mut style = crate::font::TextStyle {
-            wrap: str_of(change,"textAutoResize") != Some("WIDTH_AND_HEIGHT"),
+            wrap: str_of(change, "textAutoResize") != Some("WIDTH_AND_HEIGHT"),
             ..Default::default()
         };
         apply_fig_text_flow(&mut style, change, untranslated);
@@ -2736,7 +3139,9 @@ impl FigImporter {
             .get("paragraphIndent")
             .and_then(Value::as_f64)
             .unwrap_or(0.);
-        style.list_spacing = change.get("listSpacing").and_then(Value::as_f64)
+        style.list_spacing = change
+            .get("listSpacing")
+            .and_then(Value::as_f64)
             .filter(|value| (0. ..=10000.).contains(value));
         style.align = match str_of(change, "textAlignHorizontal") {
             Some("CENTER") => "center",
@@ -2764,7 +3169,9 @@ impl FigImporter {
                     }
                     style.line_height = m.clamp(0.1, 10.);
                     if str_of(lh, "units") == Some("PIXELS") {
-                        style.line_height_pixels = lh["value"].as_f64().filter(|value| (0.1..=40960.).contains(value));
+                        style.line_height_pixels = lh["value"]
+                            .as_f64()
+                            .filter(|value| (0.1..=40960.).contains(value));
                     }
                     if has_fig_automatic_line_height(change, node.font_size) {
                         style.line_height_auto = true;
@@ -2860,8 +3267,10 @@ impl FigImporter {
             if let Some((_, Some((slot, value)))) = range_font_variations(items) {
                 style.weight = value;
                 weights.layer = Some(slot);
-            } else if items.as_array().is_some_and(|axes| axes.iter().any(|a|
-                a["axisTag"] == 0x77676874u32 || a["axisName"] == "wght")) {
+            } else if items.as_array().is_some_and(|axes| {
+                axes.iter()
+                    .any(|a| a["axisTag"] == 0x77676874u32 || a["axisName"] == "wght")
+            }) {
                 push_note(untranslated, "fontVariations.wght");
             }
         }
@@ -2905,13 +3314,24 @@ impl FigImporter {
                 });
             }
         }
-        apply_fig_text_lists(&mut style, &mut runs, &characters, &td, change, untranslated);
+        apply_fig_text_lists(
+            &mut style,
+            &mut runs,
+            &characters,
+            &td,
+            change,
+            untranslated,
+        );
         node.text_runs = runs.into();
         node.text_style = Some(style.into());
-        if !weights.names.empty() && serde_json::to_vec(&weights.names)
-            .is_ok_and(|raw| raw.len() > 64 * 1024) {
+        if !weights.names.empty()
+            && serde_json::to_vec(&weights.names).is_ok_and(|raw| raw.len() > 64 * 1024)
+        {
             weights.names.ranges.clear();
-            push_note(untranslated, "font name range storage limit; keep source FIG");
+            push_note(
+                untranslated,
+                "font name range storage limit; keep source FIG",
+            );
         }
         weights.store(node);
     }
@@ -2934,7 +3354,9 @@ pub(crate) fn styled_text_runs(
 ) -> Vec<crate::font::TextRun> {
     let style_ids = text_indices::utf16_ids(
         characters,
-        td.get("characterStyleIDs").and_then(Value::as_array).map_or(&[], Vec::as_slice),
+        td.get("characterStyleIDs")
+            .and_then(Value::as_array)
+            .map_or(&[], Vec::as_slice),
     );
     let empty_table = Vec::new();
     let table = td
@@ -2979,13 +3401,17 @@ pub(crate) fn styled_text_runs(
         utf16 = end;
         let entry = entry.expect("checked");
         if let Some(name) = face::Name::parse(&entry["fontName"])
-            && style_ids.get(start..end).is_some_and(|ids| ids.iter().all(|v| v == &ids[0])) {
-            weights.names.ranges.push((start,end,name));
+            && style_ids
+                .get(start..end)
+                .is_some_and(|ids| ids.iter().all(|v| v == &ids[0]))
+        {
+            weights.names.ranges.push((start, end, name));
         }
         let variations = entry.get("fontVariations").and_then(|items| {
             // A UTF-16 style change inside a grapheme cannot become a
             // whole-grapheme axis override.
-            let axes = style_ids.get(start..end)
+            let axes = style_ids
+                .get(start..end)
                 .filter(|ids| ids.iter().all(|v| v == &ids[0]))
                 .and_then(|_| range_font_variations(items));
             if axes.is_none() {
@@ -3024,7 +3450,7 @@ pub(crate) fn styled_text_runs(
         }
         if let Some((slot, value)) = axis_weight {
             run.weight = Some(value);
-            weights.ranges.push([start,end,slot]);
+            weights.ranges.push([start, end, slot]);
         }
         if let Some(paint) = entry
             .get("fillPaints")
@@ -3032,8 +3458,10 @@ pub(crate) fn styled_text_runs(
             .and_then(|ps| ps.first())
             && let Some(color) = paint.get("color")
         {
-            let mut color=color.clone();
-            color["a"]=Value::from(alpha_of(Some(&color))*paint.get("opacity").and_then(Value::as_f64).unwrap_or(1.));
+            let mut color = color.clone();
+            color["a"] = Value::from(
+                alpha_of(Some(&color)) * paint.get("opacity").and_then(Value::as_f64).unwrap_or(1.),
+            );
             run.color = Some(fig_color(&color, display_p3, alpha_of(Some(&color))));
         }
         match str_of(entry, "textDecoration").or(base_decoration) {
@@ -3065,11 +3493,18 @@ pub(crate) fn styled_text_runs(
         if let Some(case) = str_of(entry, "textCase").filter(|c| !TEXT_CASES.contains(c)) {
             dropped.push(format!("textCase={case}"));
         }
-        if entry.get("toggledOnOTFeatures").is_some() || entry.get("toggledOffOTFeatures").is_some() {
-            if style_ids.get(start..end).is_some_and(|ids| ids.iter().all(|v| v == &ids[0])) {
+        if entry.get("toggledOnOTFeatures").is_some() || entry.get("toggledOffOTFeatures").is_some()
+        {
+            if style_ids
+                .get(start..end)
+                .is_some_and(|ids| ids.iter().all(|v| v == &ids[0]))
+            {
                 let mut run_features = Vec::new();
                 let mut valid_ot = true;
-                for (field, on) in [("toggledOnOTFeatures", true), ("toggledOffOTFeatures", false)] {
+                for (field, on) in [
+                    ("toggledOnOTFeatures", true),
+                    ("toggledOffOTFeatures", false),
+                ] {
                     if let Some(tags) = entry.get(field) {
                         if let Some(arr) = tags.as_array() {
                             for tag in arr {
@@ -3149,23 +3584,38 @@ pub(crate) fn styled_text_runs(
 
 /// A range may replace all inherited axes, including with an empty list.
 /// Keep malformed records out of the replacement path.
-fn range_font_variations(items: &Value) -> Option<(Vec<crate::font::TextVariation>, Option<(usize, f32)>)> {
+fn range_font_variations(
+    items: &Value,
+) -> Option<(Vec<crate::font::TextVariation>, Option<(usize, f32)>)> {
     let items = items.as_array().filter(|v| v.len() <= 17)?;
-    let mut axes: Vec<_> = items.iter().map(|item| {
-        let tag = if let Some(raw) = item.get("axisTag") {
-            let bytes = u32::try_from(raw.as_u64()?).ok()?.to_be_bytes();
-            std::str::from_utf8(&bytes).ok()?.to_owned()
-        } else {
-            item.get("axisName")?.as_str().filter(|v| v.len() == 4)?.to_owned()
-        };
-        Some(crate::font::TextVariation { tag, value: item.get("value")?.as_f64()? })
-    }).collect::<Option<_>>()?;
+    let mut axes: Vec<_> = items
+        .iter()
+        .map(|item| {
+            let tag = if let Some(raw) = item.get("axisTag") {
+                let bytes = u32::try_from(raw.as_u64()?).ok()?.to_be_bytes();
+                std::str::from_utf8(&bytes).ok()?.to_owned()
+            } else {
+                item.get("axisName")?
+                    .as_str()
+                    .filter(|v| v.len() == 4)?
+                    .to_owned()
+            };
+            Some(crate::font::TextVariation {
+                tag,
+                value: item.get("value")?.as_f64()?,
+            })
+        })
+        .collect::<Option<_>>()?;
     let weight = if let Some(slot) = axes.iter().position(|axis| axis.tag == "wght") {
         let value = axes.remove(slot).value;
-        if !(1. ..=1000.).contains(&value) { return None; }
+        if !(1. ..=1000.).contains(&value) {
+            return None;
+        }
         Some((slot, value as f32))
-    } else { None };
-    crate::font::valid_run_variations(&axes).then_some((axes,weight))
+    } else {
+        None
+    };
+    crate::font::valid_run_variations(&axes).then_some((axes, weight))
 }
 
 fn push_note(notes: &mut Vec<String>, message: &str) {
@@ -3192,7 +3642,9 @@ fn paragraph_byte_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
 }
 
 fn utf16_prefix(text: &str, byte: usize) -> usize {
-    text.get(..byte).map(|prefix| prefix.encode_utf16().count()).unwrap_or(0)
+    text.get(..byte)
+        .map(|prefix| prefix.encode_utf16().count())
+        .unwrap_or(0)
 }
 
 fn indentation_level(value: &Value, notes: &mut Vec<String>) -> u8 {
@@ -3205,7 +3657,12 @@ fn indentation_level(value: &Value, notes: &mut Vec<String>) -> u8 {
     if (0..=4).contains(&level) {
         return level as u8;
     }
-    push_note(notes, &format!("indentationLevel={level} is outside 0..=4; the list uses the nearest supported level"));
+    push_note(
+        notes,
+        &format!(
+            "indentationLevel={level} is outside 0..=4; the list uses the nearest supported level"
+        ),
+    );
     level.clamp(0, 4) as u8
 }
 
@@ -3222,7 +3679,10 @@ fn line_list_kind(line_type: &str, notes: &mut Vec<String>) -> FigListKind {
         "ORDERED_LIST" => FigListKind::Ordered,
         "UNORDERED_LIST" => FigListKind::Bullet,
         "CHECKLIST" => {
-            push_note(notes, "lineType=CHECKLIST is not drawn; checked state was not imported");
+            push_note(
+                notes,
+                "lineType=CHECKLIST is not drawn; checked state was not imported",
+            );
             FigListKind::Plain
         }
         other => {
@@ -3232,7 +3692,11 @@ fn line_list_kind(line_type: &str, notes: &mut Vec<String>) -> FigListKind {
     }
 }
 
-fn listed_paragraph(style: &crate::font::TextStyle, list: &str, level: u8) -> crate::font::TextParagraph {
+fn listed_paragraph(
+    style: &crate::font::TextStyle,
+    list: &str,
+    level: u8,
+) -> crate::font::TextParagraph {
     crate::font::TextParagraph {
         align: style.align.clone(),
         spacing: style.paragraph_spacing,
@@ -3243,12 +3707,20 @@ fn listed_paragraph(style: &crate::font::TextStyle, list: &str, level: u8) -> cr
     }
 }
 
-fn attach_paragraph(runs: &mut Vec<crate::font::TextRun>, start: usize, end: usize, paragraph: crate::font::TextParagraph) {
+fn attach_paragraph(
+    runs: &mut Vec<crate::font::TextRun>,
+    start: usize,
+    end: usize,
+    paragraph: crate::font::TextParagraph,
+) {
     if start >= end {
         return;
     }
     runs.sort_by_key(|run| run.start);
-    if let Some(index) = runs.iter().position(|run| run.start <= start && start < run.end) {
+    if let Some(index) = runs
+        .iter()
+        .position(|run| run.start <= start && start < run.end)
+    {
         if runs[index].start == start {
             if runs[index].paragraph.is_none() {
                 runs[index].paragraph = Some(paragraph);
@@ -3262,7 +3734,11 @@ fn attach_paragraph(runs: &mut Vec<crate::font::TextRun>, start: usize, end: usi
         runs.insert(index + 1, right);
         return;
     }
-    let next = runs.iter().find(|run| run.start > start).map(|run| run.start).unwrap_or(end);
+    let next = runs
+        .iter()
+        .find(|run| run.start > start)
+        .map(|run| run.start)
+        .unwrap_or(end);
     let run_end = next.min(end);
     if run_end > start {
         runs.push(crate::font::TextRun {
@@ -3301,38 +3777,59 @@ fn apply_line_lists(
     if let Some(lines) = lines.filter(|lines| !lines.is_empty()) {
         let paragraphs = paragraph_byte_ranges(characters);
         if lines.len() != paragraphs.len() {
-            push_note(notes, &format!(
-                "textData.lines ({}) does not match paragraphs ({}); list styles were not applied",
-                lines.len(),
-                paragraphs.len()
-            ));
+            push_note(
+                notes,
+                &format!(
+                    "textData.lines ({}) does not match paragraphs ({}); list styles were not applied",
+                    lines.len(),
+                    paragraphs.len()
+                ),
+            );
             return;
         }
         let mut items = Vec::with_capacity(lines.len());
         for (index, line) in lines.iter().enumerate() {
             let kind = line_list_kind(str_of(line, "lineType").unwrap_or("PLAIN"), notes);
             if kind == FigListKind::Ordered
-                && line.get("listStartOffset").and_then(Value::as_i64).is_some_and(|offset| offset != 0)
+                && line
+                    .get("listStartOffset")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|offset| offset != 0)
             {
-                let offset = line.get("listStartOffset").and_then(Value::as_i64).unwrap_or(0);
-                push_note(notes, &format!("listStartOffset={offset} is not applied; ordered items start at 1"));
+                let offset = line
+                    .get("listStartOffset")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                push_note(
+                    notes,
+                    &format!("listStartOffset={offset} is not applied; ordered items start at 1"),
+                );
             }
             if kind == FigListKind::Ordered
                 && bool_of(line, "isFirstLineOfList") == Some(true)
                 && index > 0
                 && str_of(&lines[index - 1], "lineType") == Some("ORDERED_LIST")
             {
-                push_note(notes, "isFirstLineOfList is not applied; ordered numbering continues");
+                push_note(
+                    notes,
+                    "isFirstLineOfList is not applied; ordered numbering continues",
+                );
             }
             items.push((kind, indentation_level(line, notes)));
         }
-        let executable: Vec<Option<(&str, u8)>> = items.iter().map(|(kind, level)| match kind {
-            FigListKind::Bullet => Some(("bullet", *level)),
-            FigListKind::Ordered => Some(("ordered", *level)),
-            FigListKind::Plain => None,
-        }).collect();
+        let executable: Vec<Option<(&str, u8)>> = items
+            .iter()
+            .map(|(kind, level)| match kind {
+                FigListKind::Bullet => Some(("bullet", *level)),
+                FigListKind::Ordered => Some(("ordered", *level)),
+                FigListKind::Plain => None,
+            })
+            .collect();
         let listed: Vec<(&str, u8)> = executable.iter().copied().flatten().collect();
-        if !listed.is_empty() && executable.iter().all(Option::is_some) && listed.iter().all(|item| *item == listed[0]) {
+        if !listed.is_empty()
+            && executable.iter().all(Option::is_some)
+            && listed.iter().all(|item| *item == listed[0])
+        {
             style.list = listed[0].0.into();
             style.list_level = (listed[0].1 > 0).then_some(listed[0].1);
             return;
@@ -3352,7 +3849,9 @@ fn apply_line_lists(
         }
         return;
     }
-    let Some(data) = change.get("textListData") else { return };
+    let Some(data) = change.get("textListData") else {
+        return;
+    };
     let level = indentation_level(data, notes);
     match str_of(data, "bulletType") {
         Some("ORDERED") => {
@@ -3363,15 +3862,24 @@ fn apply_line_lists(
             style.list = "bullet".into();
             style.list_level = (level > 0).then_some(level);
         }
-        Some("INDENT") => push_note(notes, "textListData.bulletType=INDENT is not drawn as a list marker"),
+        Some("INDENT") => push_note(
+            notes,
+            "textListData.bulletType=INDENT is not drawn as a list marker",
+        ),
         Some("NO_LIST") | None => {}
-        Some(other) => push_note(notes, &format!("textListData.bulletType={other} is not applied")),
+        Some(other) => push_note(
+            notes,
+            &format!("textListData.bulletType={other} is not applied"),
+        ),
     }
     if let Some(number) = data.get("lineNumber").and_then(Value::as_i64)
         && number != 0
         && number != 1
     {
-        push_note(notes, &format!("textListData.lineNumber={number} is not applied; ordered items start at 1"));
+        push_note(
+            notes,
+            &format!("textListData.lineNumber={number} is not applied; ordered items start at 1"),
+        );
     }
 }
 
@@ -3402,7 +3910,11 @@ fn attach_link(runs: &mut Vec<crate::font::TextRun>, characters: &str, url: &str
             index += 1;
             continue;
         }
-        let next = if index < runs.len() { runs[index].start } else { end };
+        let next = if index < runs.len() {
+            runs[index].start
+        } else {
+            end
+        };
         if next <= cursor {
             break;
         }
@@ -3418,8 +3930,15 @@ fn attach_link(runs: &mut Vec<crate::font::TextRun>, characters: &str, url: &str
     runs.sort_by_key(|run| run.start);
 }
 
-fn apply_hyperlink(runs: &mut Vec<crate::font::TextRun>, characters: &str, change: &Value, notes: &mut Vec<String>) {
-    let Some(link) = change.get("hyperlink") else { return };
+fn apply_hyperlink(
+    runs: &mut Vec<crate::font::TextRun>,
+    characters: &str,
+    change: &Value,
+    notes: &mut Vec<String>,
+) {
+    let Some(link) = change.get("hyperlink") else {
+        return;
+    };
     if bool_of(link, "openInNewTab") == Some(true) {
         push_note(notes, "hyperlink.openInNewTab is not applied");
     }
@@ -3437,7 +3956,10 @@ fn apply_hyperlink(runs: &mut Vec<crate::font::TextRun>, characters: &str, chang
         return;
     }
     if characters.is_empty() {
-        push_note(notes, &format!("hyperlink.url={url} was not applied to empty text"));
+        push_note(
+            notes,
+            &format!("hyperlink.url={url} was not applied to empty text"),
+        );
         return;
     }
     attach_link(runs, characters, url);
@@ -3465,7 +3987,9 @@ pub(crate) fn apply_fig_text_lists(
                 notes,
                 &format!("maxLines={lines} is not applied; the full string stays editable"),
             ),
-            Some(lines) if lines < 0 => push_note(notes, &format!("maxLines={lines} is not applied")),
+            Some(lines) if lines < 0 => {
+                push_note(notes, &format!("maxLines={lines} is not applied"))
+            }
             Some(_) => {
                 style.max_lines = None;
             }
@@ -3473,7 +3997,10 @@ pub(crate) fn apply_fig_text_lists(
         }
     }
     match bool_of(change, "hangingList") {
-        Some(true) => push_note(notes, "hangingList is not applied; list markers indent the text"),
+        Some(true) => push_note(
+            notes,
+            "hangingList is not applied; list markers indent the text",
+        ),
         Some(false) | None if change.get("hangingList").is_none() => {}
         Some(false) => {}
         None => push_note(notes, "hangingList is not a boolean and was not applied"),
@@ -3492,10 +4019,7 @@ struct ParsedFigGridTracks {
 
 fn guid_pair_of(v: Option<&Value>) -> Option<(u64, u64)> {
     let v = v?;
-    Some((
-        v.get("sessionID")?.as_u64()?,
-        v.get("localID")?.as_u64()?,
-    ))
+    Some((v.get("sessionID")?.as_u64()?, v.get("localID")?.as_u64()?))
 }
 
 fn sorted_fig_entries(entries: &[Value]) -> Vec<&Value> {
@@ -3564,41 +4088,46 @@ fn parse_fig_grid_tracks(record: &Value) -> Result<Option<ParsedFigGridTracks>, 
     if !valid_tracks(col_sz) || !valid_tracks(row_sz) {
         return Err(layout_unsupported("stackMode", "GRID"));
     }
-    let decode_axis = |entries: &[Value], sizing: &[Value]| -> Option<(Vec<GridTrack>, Vec<(u64, u64)>)> {
-        let ordered = sorted_fig_entries(entries);
-        let mut tracks = Vec::with_capacity(ordered.len());
-        let mut ids = Vec::with_capacity(ordered.len());
-        for (idx, entry) in ordered.into_iter().enumerate() {
-            let gid = guid_pair_of(entry.get("id"));
-            ids.push(gid.unwrap_or((u64::MAX, idx as u64)));
-            let sz_entry = gid
-                .and_then(|target| {
-                    sizing
-                        .iter()
-                        .find(|s| guid_pair_of(s.get("id")) == Some(target))
-                })
-                .or_else(|| sizing.get(idx))?;
-            let min_s = sz_entry.get("trackSize")?.get("minSizing")?;
-            let max_s = sz_entry.get("trackSize")?.get("maxSizing")?;
-            let min_t = str_of(min_s, "type")?;
-            let max_t = str_of(max_s, "type")?;
-            let min_v = min_s.get("value").and_then(Value::as_f64).unwrap_or(0.);
-            let max_v = max_s.get("value").and_then(Value::as_f64).unwrap_or(0.);
-            let track = match (min_t, max_t) {
-                ("HUG", "HUG") => GridTrack::Hug,
-                ("FIXED", "FIXED") if (min_v - max_v).abs() <= 1e-4 => GridTrack::Fixed { value: max_v },
-                ("FLEX", "FLEX") if (min_v - max_v).abs() <= 1e-4 => GridTrack::Flex { value: max_v },
-                ("HUG", "FLEX") => GridTrack::Flex { value: max_v },
-                ("FIXED", "FLEX") if min_v == 0. => GridTrack::Flex { value: max_v },
-                _ => return None,
-            };
-            if !track.is_valid() {
-                return None;
+    let decode_axis =
+        |entries: &[Value], sizing: &[Value]| -> Option<(Vec<GridTrack>, Vec<(u64, u64)>)> {
+            let ordered = sorted_fig_entries(entries);
+            let mut tracks = Vec::with_capacity(ordered.len());
+            let mut ids = Vec::with_capacity(ordered.len());
+            for (idx, entry) in ordered.into_iter().enumerate() {
+                let gid = guid_pair_of(entry.get("id"));
+                ids.push(gid.unwrap_or((u64::MAX, idx as u64)));
+                let sz_entry = gid
+                    .and_then(|target| {
+                        sizing
+                            .iter()
+                            .find(|s| guid_pair_of(s.get("id")) == Some(target))
+                    })
+                    .or_else(|| sizing.get(idx))?;
+                let min_s = sz_entry.get("trackSize")?.get("minSizing")?;
+                let max_s = sz_entry.get("trackSize")?.get("maxSizing")?;
+                let min_t = str_of(min_s, "type")?;
+                let max_t = str_of(max_s, "type")?;
+                let min_v = min_s.get("value").and_then(Value::as_f64).unwrap_or(0.);
+                let max_v = max_s.get("value").and_then(Value::as_f64).unwrap_or(0.);
+                let track = match (min_t, max_t) {
+                    ("HUG", "HUG") => GridTrack::Hug,
+                    ("FIXED", "FIXED") if (min_v - max_v).abs() <= 1e-4 => {
+                        GridTrack::Fixed { value: max_v }
+                    }
+                    ("FLEX", "FLEX") if (min_v - max_v).abs() <= 1e-4 => {
+                        GridTrack::Flex { value: max_v }
+                    }
+                    ("HUG", "FLEX") => GridTrack::Flex { value: max_v },
+                    ("FIXED", "FLEX") if min_v == 0. => GridTrack::Flex { value: max_v },
+                    _ => return None,
+                };
+                if !track.is_valid() {
+                    return None;
+                }
+                tracks.push(track);
             }
-            tracks.push(track);
-        }
-        Some((tracks, ids))
-    };
+            Some((tracks, ids))
+        };
     let Some((col_tracks, col_ids)) = decode_axis(cols, col_sz) else {
         return Ok(None);
     };
@@ -3616,13 +4145,23 @@ fn parse_fig_grid_tracks(record: &Value) -> Result<Option<ParsedFigGridTracks>, 
     let cols_uniform_flex = is_uniform_flex(&col_tracks);
     let rows_uniform_flex = is_uniform_flex(&row_tracks);
     let rows_uniform_hug = row_tracks.iter().all(|t| matches!(t, GridTrack::Hug));
-    let has_flex_row = row_tracks.iter().any(|t| matches!(t, GridTrack::Flex { .. }));
+    let has_flex_row = row_tracks
+        .iter()
+        .any(|t| matches!(t, GridTrack::Flex { .. }));
     Ok(Some(ParsedFigGridTracks {
         columns: col_tracks.len(),
         fill_rows: rows_uniform_flex,
         has_flex_row,
-        grid_columns: if cols_uniform_flex { Vec::new() } else { col_tracks },
-        grid_rows: if rows_uniform_flex || rows_uniform_hug { Vec::new() } else { row_tracks },
+        grid_columns: if cols_uniform_flex {
+            Vec::new()
+        } else {
+            col_tracks
+        },
+        grid_rows: if rows_uniform_flex || rows_uniform_hug {
+            Vec::new()
+        } else {
+            row_tracks
+        },
         col_ids,
         row_ids,
     }))
@@ -3779,8 +4318,11 @@ impl FigImporter {
                 node.layout = Some(Box::new(Layout {
                     mode,
                     gap,
-                    line_gap: if record.get("stackCounterSpacing") == Some(&Value::Null) { gap }
-                        else { spacing(record, "stackCounterSpacing")? },
+                    line_gap: if record.get("stackCounterSpacing") == Some(&Value::Null) {
+                        gap
+                    } else {
+                        spacing(record, "stackCounterSpacing")?
+                    },
                     padding,
                     wrap,
                     justify,
@@ -4141,36 +4683,73 @@ pub(super) fn fig_collection_modes(record: &Value) -> FigCollectionModes {
 }
 
 fn normalize_mask_runs(doc: &mut Document) -> Result<(), Error> {
-    let parents: Vec<_> = doc.nodes.keys().map(|id| (id.clone(), false))
-        .chain(doc.pages.iter().map(|page| (page.id.clone(), true))).collect();
+    let parents: Vec<_> = doc
+        .nodes
+        .keys()
+        .map(|id| (id.clone(), false))
+        .chain(doc.pages.iter().map(|page| (page.id.clone(), true)))
+        .collect();
     for (id, page) in parents {
         let children = if page {
-            doc.pages.iter().find(|page| page.id == id).unwrap().children.clone()
+            doc.pages
+                .iter()
+                .find(|page| page.id == id)
+                .unwrap()
+                .children
+                .clone()
         } else {
             doc.nodes[&id].children.clone()
         };
-        let flags: Vec<u8> = children.iter()
-            .map(|id| u8::from(doc.nodes.get(id).is_some_and(|node| node.mask && node.visible)))
+        let flags: Vec<u8> = children
+            .iter()
+            .map(|id| {
+                u8::from(
+                    doc.nodes
+                        .get(id)
+                        .is_some_and(|node| node.mask && node.visible),
+                )
+            })
             .collect();
         let indices = crate::fig_geometry::mask_suffixes(&flags).map_err(Error::Malformed)?;
-        let Some(first) = indices.last().map(|index| *index as usize) else { continue };
+        let Some(first) = indices.last().map(|index| *index as usize) else {
+            continue;
+        };
         if !page && indices.len() == 1 && first == 0 {
             continue;
         }
-        if !page && (doc.nodes[&id].boolean_operation.is_some()
-            || doc.nodes[&id].layout.as_ref().is_some_and(|layout| layout.mode != Flow::None)) {
+        if !page
+            && (doc.nodes[&id].boolean_operation.is_some()
+                || doc.nodes[&id]
+                    .layout
+                    .as_ref()
+                    .is_some_and(|layout| layout.mode != Flow::None))
+        {
             let parent = doc.nodes.get_mut(&id).unwrap();
-            let mut notes: Vec<String> = parent.bindings.get("figUntranslated")
-                .and_then(|notes| serde_json::from_str(notes).ok()).unwrap_or_default();
+            let mut notes: Vec<String> = parent
+                .bindings
+                .get("figUntranslated")
+                .and_then(|notes| serde_json::from_str(notes).ok())
+                .unwrap_or_default();
             notes.push("mask suffix in automatic layout/boolean requires source semantics".into());
-            parent.bindings.insert("figUntranslated".into(), serde_json::to_string(&notes).unwrap());
+            parent.bindings.insert(
+                "figUntranslated".into(),
+                serde_json::to_string(&notes).unwrap(),
+            );
             continue;
         }
-        let (width, height) = if page { (1., 1.) } else { (doc.nodes[&id].width, doc.nodes[&id].height) };
+        let (width, height) = if page {
+            (1., 1.)
+        } else {
+            (doc.nodes[&id].width, doc.nodes[&id].height)
+        };
         let length = children.len();
         let mut source = children.into_iter();
         let mut scoped: Vec<_> = source.by_ref().take(first).collect();
-        let mut masks = indices.into_iter().rev().map(|index| index as usize).peekable();
+        let mut masks = indices
+            .into_iter()
+            .rev()
+            .map(|index| index as usize)
+            .peekable();
         while let Some(start) = masks.next() {
             let end = masks.peek().copied().unwrap_or(length);
             let run: Vec<_> = source.by_ref().take(end - start).collect();
@@ -4196,7 +4775,11 @@ fn normalize_mask_runs(doc: &mut Document) -> Result<(), Error> {
             doc.nodes.insert(key, group);
         }
         if page {
-            doc.pages.iter_mut().find(|page| page.id == id).unwrap().children = scoped;
+            doc.pages
+                .iter_mut()
+                .find(|page| page.id == id)
+                .unwrap()
+                .children = scoped;
         } else {
             doc.nodes.get_mut(&id).unwrap().children = scoped;
         }
@@ -4251,20 +4834,34 @@ pub fn document_from_canvas(
         }
     }
 
-    let display_p3 = records.values().any(|r| !bool_of(r, "internalOnly").unwrap_or(false)
-        && str_of(r, "type") == Some("DOCUMENT")
-        && ["documentColorProfile", "colorProfile"].iter().any(|key| str_of(r, key) == Some("DISPLAY_P3")));
+    let display_p3 = records.values().any(|r| {
+        !bool_of(r, "internalOnly").unwrap_or(false)
+            && str_of(r, "type") == Some("DOCUMENT")
+            && ["documentColorProfile", "colorProfile"]
+                .iter()
+                .any(|key| str_of(r, key) == Some("DISPLAY_P3"))
+    });
     if display_p3 {
         doc.color_management = Some(crate::color::ColorSettings {
-            document_space: crate::color::ColorSpace::DisplayP3, ..Default::default()
+            document_space: crate::color::ColorSpace::DisplayP3,
+            ..Default::default()
         });
         doc.raster_profile = Some(crate::fidelity::RasterProfile::Figma);
     }
-    let importer = FigImporter { images, kiwi_blobs, display_p3 };
-    for record in records.values().filter(|r| !bool_of(r, "internalOnly").unwrap_or(false)) {
+    let importer = FigImporter {
+        images,
+        kiwi_blobs,
+        display_p3,
+    };
+    for record in records
+        .values()
+        .filter(|r| !bool_of(r, "internalOnly").unwrap_or(false))
+    {
         for key in ["documentColorProfile", "colorProfile"] {
             if let Some(profile) = str_of(record, key) {
-                if (display_p3 && profile != "DISPLAY_P3") || (!display_p3 && !matches!(profile, "LEGACY" | "SRGB")) {
+                if (display_p3 && profile != "DISPLAY_P3")
+                    || (!display_p3 && !matches!(profile, "LEGACY" | "SRGB"))
+                {
                     return Err(Error::Unsupported(format!("{key}={profile}")));
                 }
             }
@@ -4364,7 +4961,9 @@ pub fn document_from_canvas(
                 .to_string();
             canvases.push((position, id.clone()));
         } else {
-            let mut node = if let Some((layer, regions)) = importer.styled_mixed_vector(record, &mut untranslated)? {
+            let mut node = if let Some((layer, regions)) =
+                importer.styled_mixed_vector(record, &mut untranslated)?
+            {
                 let children = children_of.entry(layer.id.clone()).or_default();
                 for (index, region) in regions.into_iter().enumerate() {
                     children.push((format!("{index:06}"), region.id.clone()));
@@ -4423,7 +5022,10 @@ pub fn document_from_canvas(
             // single child so it stays reachable
             kids = vec![canvas_id.clone()];
         }
-        if record.and_then(|r| bool_of(r, "internalOnly")).unwrap_or(false) {
+        if record
+            .and_then(|r| bool_of(r, "internalOnly"))
+            .unwrap_or(false)
+        {
             internal_pages.push(canvas_id.clone());
         }
         doc.pages.push(Page {
@@ -4488,7 +5090,8 @@ pub fn document_from_canvas(
                         }
                         if !attached {
                             for parent in nodes.values_mut() {
-                                if let Some(pos) = parent.children.iter().position(|cid| cid == id) {
+                                if let Some(pos) = parent.children.iter().position(|cid| cid == id)
+                                {
                                     if parent
                                         .layout
                                         .as_ref()
@@ -4514,11 +5117,17 @@ pub fn document_from_canvas(
         }
     }
     for (id, record) in &records {
-        let Some(mut node) = nodes.remove(id) else { continue; };
+        let Some(mut node) = nodes.remove(id) else {
+            continue;
+        };
         if let Some(op) = node.boolean_operation
             && node.children.is_empty()
-            && (record.get("size").is_some_and(|s| s.get("x") == Some(&Value::Null))
-                || record.get("transform").is_some_and(|m| m.get("m00") == Some(&Value::Null)))
+            && (record
+                .get("size")
+                .is_some_and(|s| s.get("x") == Some(&Value::Null))
+                || record
+                    .get("transform")
+                    .is_some_and(|m| m.get("m00") == Some(&Value::Null)))
         {
             untranslated_by_id
                 .entry(id.clone())
@@ -4529,17 +5138,24 @@ pub fn document_from_canvas(
         if let Some(op) = node.boolean_operation
             && node.children.len() > 64
         {
-            let field = if node.bindings.get("figBooleanStrokeOperands").map(String::as_str) == Some("true") {
+            let field = if node
+                .bindings
+                .get("figBooleanStrokeOperands")
+                .map(String::as_str)
+                == Some("true")
+            {
                 "strokeGeometry"
             } else {
                 "fillGeometry"
             };
-            if let Some(items) = record
-                .get(field)
-                .and_then(Value::as_array)
-                .filter(|items| !items.is_empty() && items.iter().all(|item| item.get("styleID").and_then(Value::as_u64).unwrap_or(0) == 0))
-                && let Ok((fill, rule)) = importer.baked_geometry(items)
-                && let Ok(geometry) = crate::vector_geometry::VectorGeometry::from_paths(&fill, &fill, rule)
+            if let Some(items) = record.get(field).and_then(Value::as_array).filter(|items| {
+                !items.is_empty()
+                    && items
+                        .iter()
+                        .all(|item| item.get("styleID").and_then(Value::as_u64).unwrap_or(0) == 0)
+            }) && let Ok((fill, rule)) = importer.baked_geometry(items)
+                && let Ok(geometry) =
+                    crate::vector_geometry::VectorGeometry::from_paths(&fill, &fill, rule)
             {
                 for cid in &node.children {
                     if let Some(cnode) = nodes.get_mut(cid) {
@@ -4564,15 +5180,32 @@ pub fn document_from_canvas(
                     .push(format!("booleanOperation={op:?}(>64 operands baked)"));
             }
         }
-        if node.boolean_operation.is_some() && (node.strokes.is_empty() || node.strokes.iter().all(|s| !s.paint.visible)) {
-            let field = if node.bindings.get("figBooleanStrokeOperands").map(String::as_str) == Some("true") {
+        if node.boolean_operation.is_some()
+            && (node.strokes.is_empty() || node.strokes.iter().all(|s| !s.paint.visible))
+        {
+            let field = if node
+                .bindings
+                .get("figBooleanStrokeOperands")
+                .map(String::as_str)
+                == Some("true")
+            {
                 "strokeGeometry"
-            } else { "fillGeometry" };
-            if let Some(items) = record.get(field).and_then(Value::as_array)
-                .filter(|items| !items.is_empty() && items.iter().all(|item| item.get("styleID").and_then(Value::as_u64).unwrap_or(0) == 0))
-                && let Some(children) = node.children.iter().map(|id| nodes.get(id)).collect::<Option<Vec<_>>>()
+            } else {
+                "fillGeometry"
+            };
+            if let Some(items) = record.get(field).and_then(Value::as_array).filter(|items| {
+                !items.is_empty()
+                    && items
+                        .iter()
+                        .all(|item| item.get("styleID").and_then(Value::as_u64).unwrap_or(0) == 0)
+            }) && let Some(children) = node
+                .children
+                .iter()
+                .map(|id| nodes.get(id))
+                .collect::<Option<Vec<_>>>()
                 && let Ok((fill, rule)) = importer.baked_geometry(items)
-                && let Ok(geometry) = crate::vector_geometry::VectorGeometry::from_paths(&fill, &fill, rule)
+                && let Ok(geometry) =
+                    crate::vector_geometry::VectorGeometry::from_paths(&fill, &fill, rule)
             {
                 node.vector_geometry = Some(geometry.into());
                 if let Some(key) = crate::curve_boolean::fig_outline_key(&node, &children) {
@@ -4618,8 +5251,15 @@ pub fn document_from_canvas(
     }) {
         version = version.max(4);
     }
-    if doc.nodes.values().any(|n|n.arc.is_some() || n.corner_radius!=0.) {version=version.max(7);}
-    if crate::stroke::has_markers(&doc) || doc.nodes.values().any(|n| !n.export_settings.is_empty()) {
+    if doc
+        .nodes
+        .values()
+        .any(|n| n.arc.is_some() || n.corner_radius != 0.)
+    {
+        version = version.max(7);
+    }
+    if crate::stroke::has_markers(&doc) || doc.nodes.values().any(|n| !n.export_settings.is_empty())
+    {
         version = version.max(8);
     }
     if doc.nodes.values().any(|n| {
@@ -4629,7 +5269,11 @@ pub fn document_from_canvas(
     }) {
         version = version.max(10);
     }
-    if doc.nodes.values().any(|n| !n.layout_grids.is_empty() || n.prototype_overflow.is_some()) {
+    if doc
+        .nodes
+        .values()
+        .any(|n| !n.layout_grids.is_empty() || n.prototype_overflow.is_some())
+    {
         version = version.max(12);
     }
     if doc.nodes.values().any(|n| n.kind == "slice") {
@@ -4648,7 +5292,9 @@ pub fn document_from_canvas(
         n.vector_brush.is_some()
             || n.dynamic_stroke.is_some()
             || n.component.as_ref().is_some_and(|c| !c.slots.is_empty())
-            || n.instance.as_ref().is_some_and(|i| !i.slot_contents.is_empty())
+            || n.instance
+                .as_ref()
+                .is_some_and(|i| !i.slot_contents.is_empty())
             || n.text_style
                 .as_ref()
                 .is_some_and(|s| s.text_case != crate::font::TextCase::Original)
@@ -4705,38 +5351,62 @@ pub fn document_from_canvas(
     // Source receipts are inert metadata, never executable variable bindings.
     let mut metadata = serde_json::Map::new();
     for node in doc.nodes.values_mut() {
-        if node.layout.as_ref().is_some_and(|layout| layout.stacking_order.is_some()) {
+        if node
+            .layout
+            .as_ref()
+            .is_some_and(|layout| layout.stacking_order.is_some())
+        {
             version = version.max(31);
         }
         if !node.bindings.is_empty() {
-            metadata.insert(node.id.clone(), serde_json::json!({"format":"fig","bindings":std::mem::take(&mut node.bindings)}));
+            metadata.insert(
+                node.id.clone(),
+                serde_json::json!({"format":"fig","bindings":std::mem::take(&mut node.bindings)}),
+            );
         }
     }
     if !metadata.is_empty() {
-        doc.design_system.get_or_insert_with(Default::default).sketch_containers.insert("nodeMetadata".into(), Value::Object(metadata));
-        version=version.max(4);
+        doc.design_system
+            .get_or_insert_with(Default::default)
+            .sketch_containers
+            .insert("nodeMetadata".into(), Value::Object(metadata));
+        version = version.max(4);
     }
     // Receipts above stay inert. import_variables then adds only bindings
     // whose property and variable kind the design system can execute.
     document::import_variables(&mut doc, &records, &mut document_notes);
     document::write_receipt(&mut doc, &records, tree, &internal_pages, &document_notes);
-    let text_layouts: serde_json::Map<_, _> = doc.nodes.values().filter_map(|node| {
-        let sizing = node.sizing.as_ref()?;
-        (node.kind == "text" && (sizing.width == SizeMode::Hug || sizing.height == SizeMode::Hug)).then(|| {
-            (node.id.clone(), serde_json::json!({
-                "format":"fig", "signature":crate::interop::text_layout_signature(node),
-                "width":node.width, "height":node.height, "transform":node.transform
-            }))
+    let text_layouts: serde_json::Map<_, _> = doc
+        .nodes
+        .values()
+        .filter_map(|node| {
+            let sizing = node.sizing.as_ref()?;
+            (node.kind == "text"
+                && (sizing.width == SizeMode::Hug || sizing.height == SizeMode::Hug))
+                .then(|| {
+                    (
+                        node.id.clone(),
+                        serde_json::json!({
+                            "format":"fig", "signature":crate::interop::text_layout_signature(node),
+                            "width":node.width, "height":node.height, "transform":node.transform
+                        }),
+                    )
+                })
         })
-    }).collect();
+        .collect();
     if !text_layouts.is_empty() {
-        doc.design_system.get_or_insert_with(Default::default).sketch_containers
+        doc.design_system
+            .get_or_insert_with(Default::default)
+            .sketch_containers
             .insert("textSourceLayouts".into(), Value::Object(text_layouts));
     }
-    version = version.max(components::schema_floor(&doc)).max(prototype_floor);
+    version = version
+        .max(components::schema_floor(&doc))
+        .max(prototype_floor);
     document::raise_schema(&doc, &mut version);
     doc.schema_version = version;
-    doc.validate().map_err(|e| Error::Unsupported(format!("imported document: {e}")))?;
+    doc.validate()
+        .map_err(|e| Error::Unsupported(format!("imported document: {e}")))?;
     Ok(doc)
 }
 
@@ -4762,7 +5432,9 @@ fn attach_children(
 pub fn import_fig_native(bytes: &[u8]) -> Result<Document, Error> {
     let (tree, images, kiwi_blobs, name) = parse_fig_archive(bytes)?;
     let mut doc = document_from_canvas(&tree, images, kiwi_blobs)?;
-    if doc.name == "Document" && let Some(name) = name {
+    if doc.name == "Document"
+        && let Some(name) = name
+    {
         doc.name = name;
     }
     Ok(doc)

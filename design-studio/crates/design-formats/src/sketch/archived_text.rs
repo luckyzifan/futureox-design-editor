@@ -86,7 +86,11 @@ impl<'a> Archive<'a> {
         }
         let object = value.as_dictionary()?;
         if matches!(self.class(object)?, "NSString" | "NSMutableString") {
-            if let Some(s) = object.get("NS.string").and_then(|v| self.get(v))?.as_string() {
+            if let Some(s) = object
+                .get("NS.string")
+                .and_then(|v| self.get(v))?
+                .as_string()
+            {
                 return Some(s);
             }
             if let Some(bytes) = object.get("NS.bytes").and_then(|v| self.data(v)) {
@@ -103,10 +107,18 @@ impl<'a> Archive<'a> {
         }
         let object = value.as_dictionary()?;
         if matches!(self.class(object)?, "NSData" | "NSMutableData") {
-            if let Some(d) = object.get("NS.data").and_then(|v| self.get(v)).and_then(Plist::as_data) {
+            if let Some(d) = object
+                .get("NS.data")
+                .and_then(|v| self.get(v))
+                .and_then(Plist::as_data)
+            {
                 return Some(d);
             }
-            if let Some(d) = object.get("NS.bytes").and_then(|v| self.get(v)).and_then(Plist::as_data) {
+            if let Some(d) = object
+                .get("NS.bytes")
+                .and_then(|v| self.get(v))
+                .and_then(Plist::as_data)
+            {
                 return Some(d);
             }
         }
@@ -313,18 +325,19 @@ impl<'a> Archive<'a> {
         if !matches!(self.class(sets_dict)?, "NSArray" | "NSMutableArray") {
             return None;
         }
-        let sets: Vec<&'a Plist> = if let Some(arr) = sets_dict.get("NS.objects").and_then(Plist::as_array) {
-            arr.iter().collect()
-        } else {
-            let mut out = Vec::new();
-            for i in 0..=MAX_RUNS {
-                let Some(item) = sets_dict.get(&format!("NS.object.{i}")) else {
-                    break;
-                };
-                out.push(item);
-            }
-            out
-        };
+        let sets: Vec<&'a Plist> =
+            if let Some(arr) = sets_dict.get("NS.objects").and_then(Plist::as_array) {
+                arr.iter().collect()
+            } else {
+                let mut out = Vec::new();
+                for i in 0..=MAX_RUNS {
+                    let Some(item) = sets_dict.get(&format!("NS.object.{i}")) else {
+                        break;
+                    };
+                    out.push(item);
+                }
+                out
+            };
         if sets.len() > MAX_RUNS {
             return None;
         }
@@ -412,12 +425,17 @@ pub(crate) fn decode_in_objects(objects: &[Plist], root: &Dictionary) -> Option<
         }
         (None, info) => (vec![], info.is_some()),
     };
-    Some(json!({"_class":"attributedString","string":text,"attributes":attributes,"unsupportedArchiveAttributes":unsupported}))
+    Some(
+        json!({"_class":"attributedString","string":text,"attributes":attributes,"unsupportedArchiveAttributes":unsupported}),
+    )
 }
 
 /// Project an archived `NSDictionary` of AppKit text attributes onto Sketch's
 /// `textStyle.encodedAttributes` map.
-pub(crate) fn decode_style_attributes(objects: &[Plist], value: &Plist) -> Option<Map<String, Value>> {
+pub(crate) fn decode_style_attributes(
+    objects: &[Plist],
+    value: &Plist,
+) -> Option<Map<String, Value>> {
     let archive = Archive { objects };
     archive.attributes(value).map(|(attrs, _)| attrs)
 }

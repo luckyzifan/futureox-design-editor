@@ -6,18 +6,39 @@ use crate::scene::{Document, Node, Paint};
 use serde_json::{Map, Value};
 
 pub(crate) fn sketch_binding<'a>(doc: &'a Document, node: &'a Node, key: &str) -> Option<&'a str> {
-    node.bindings.get(key).map(String::as_str).or_else(||doc.design_system.as_ref()?.sketch_containers.get("nodeMetadata")?.get(&node.id)?.get("bindings")?.get(key)?.as_str())
+    node.bindings.get(key).map(String::as_str).or_else(|| {
+        doc.design_system
+            .as_ref()?
+            .sketch_containers
+            .get("nodeMetadata")?
+            .get(&node.id)?
+            .get("bindings")?
+            .get(key)?
+            .as_str()
+    })
 }
 
 /// Older FD files stored the Sketch spacing code in format metadata but
 /// rendered all fixed boxes using the generic nearest-point fallback.
 pub(crate) fn restore_legacy_sketch_line_box(node: &mut Node, metadata: Option<&Value>) {
-    let Some(style) = node.text_style.as_mut().filter(|style| style.line_box_baseline == "nearest-point") else {
+    let Some(style) = node
+        .text_style
+        .as_mut()
+        .filter(|style| style.line_box_baseline == "nearest-point")
+    else {
         return;
     };
-    let spacing = node.bindings.get("sketchLineSpacingBehaviour").map(String::as_str).or_else(|| {
-        metadata?.get(&node.id)?.get("bindings")?.get("sketchLineSpacingBehaviour")?.as_str()
-    });
+    let spacing = node
+        .bindings
+        .get("sketchLineSpacingBehaviour")
+        .map(String::as_str)
+        .or_else(|| {
+            metadata?
+                .get(&node.id)?
+                .get("bindings")?
+                .get("sketchLineSpacingBehaviour")?
+                .as_str()
+        });
     if matches!(spacing, Some("0" | "1")) {
         style.line_box_baseline = "sketch-font-leading".into();
     }
@@ -90,22 +111,37 @@ pub(crate) fn has_standard_sketch_resize_geometry(node: &Node) -> bool {
 }
 
 pub(crate) fn sketch_fixed_unpinned_axes(doc: &Document, node: &Node, source: &Node) -> [bool; 2] {
-    let Some(constraints) = node.constraints.as_ref().filter(|_| has_standard_sketch_resize_geometry(node)) else {
+    let Some(constraints) = node
+        .constraints
+        .as_ref()
+        .filter(|_| has_standard_sketch_resize_geometry(node))
+    else {
         return [false; 2];
     };
     let Some([x, y]) = sketch_binding(doc, source, SKETCH_FIXED_UNPINNED_AXES)
-        .and_then(|raw| serde_json::from_str::<[bool; 2]>(raw).ok()) else {
+        .and_then(|raw| serde_json::from_str::<[bool; 2]>(raw).ok())
+    else {
         return [false; 2];
     };
     let sizing = node.sizing_value();
-    [(x, constraints.horizontal, sizing.width), (y, constraints.vertical, sizing.height)]
-        .map(|(fixed_unpinned, anchor, size)| fixed_unpinned
-            && anchor == crate::layout::Anchor::Scale && size == crate::layout::SizeMode::Fixed)
+    [
+        (x, constraints.horizontal, sizing.width),
+        (y, constraints.vertical, sizing.height),
+    ]
+    .map(|(fixed_unpinned, anchor, size)| {
+        fixed_unpinned
+            && anchor == crate::layout::Anchor::Scale
+            && size == crate::layout::SizeMode::Fixed
+    })
 }
 
 /// Select a bounded Sketch resize rule only for an unchanged source axis.
 /// A modern field takes precedence even when its value has to stay opaque.
-pub(crate) fn sketch_resize_axes(doc: &Document, node: &Node, use_master_source: bool) -> [Option<u8>; 2] {
+pub(crate) fn sketch_resize_axes(
+    doc: &Document,
+    node: &Node,
+    use_master_source: bool,
+) -> [Option<u8>; 2] {
     // Identity frames use the translation directly. A rigid rotation or flip
     // still has a frame; bits 3 and 6 must pin that frame instead of falling
     // through to whole-axis scale of the baked translation.
@@ -113,18 +149,24 @@ pub(crate) fn sketch_resize_axes(doc: &Document, node: &Node, use_master_source:
     let rigid = !standard
         && !node.constrain_proportions
         && node.transform.0[..4] != [1., 0., 0., 1.]
-        && crate::sketch::geometry::frame_placement(node.transform, node.width, node.height).is_some();
+        && crate::sketch::geometry::frame_placement(node.transform, node.width, node.height)
+            .is_some();
     let Some(constraints) = node.constraints.as_ref().filter(|_| standard || rigid) else {
         return [None; 2];
     };
     let source = if use_master_source {
-        node.instance_origin.as_ref().and_then(|origin| doc.nodes.get(&origin.source))
+        node.instance_origin
+            .as_ref()
+            .and_then(|origin| doc.nodes.get(&origin.source))
     } else {
         None
-    }.unwrap_or(node);
+    }
+    .unwrap_or(node);
     let [fixed_x, fixed_y] = sketch_fixed_unpinned_axes(doc, node, source);
     let [horizontal, vertical] = LegacyConstraintReceipt::from_node(doc, source)
-        .map_or([None; 2], |receipt| receipt.retained_axes(constraints, [None; 2]));
+        .map_or([None; 2], |receipt| {
+            receipt.retained_axes(constraints, [None; 2])
+        });
     if !fixed_x && !fixed_y && horizontal.is_none() && vertical.is_none() {
         return [None; 2];
     }
@@ -133,19 +175,22 @@ pub(crate) fn sketch_resize_axes(doc: &Document, node: &Node, use_master_source:
     [
         (fixed_x, horizontal, "horizontalPins", "horizontalSizing"),
         (fixed_y, vertical, "verticalPins", "verticalSizing"),
-    ].map(|(fixed_unpinned, bits, pins, _sizing)| {
+    ]
+    .map(|(fixed_unpinned, bits, pins, _sizing)| {
         if fixed_unpinned {
             // The legacy compatibility mask for a fixed proportional center.
             return Some(5);
         }
         // An explicit modern pin owns the axis. Relative sizing alone does
         // not: the legacy mask still says which single edge stays put.
-        if modern.as_ref().is_some_and(|fields| {
-            fields.keys().any(|key| key.trim_start_matches('_') == pins)
-        }) {
+        if modern
+            .as_ref()
+            .is_some_and(|fields| fields.keys().any(|key| key.trim_start_matches('_') == pins))
+        {
             return None;
         }
-        bits.filter(|bits| matches!(bits, 3 | 5 | 6)).map(|bits| bits as u8)
+        bits.filter(|bits| matches!(bits, 3 | 5 | 6))
+            .map(|bits| bits as u8)
     })
 }
 
@@ -153,15 +198,22 @@ pub(crate) fn sketch_responsive_instance(doc: &Document, node: &Node) -> bool {
     if node.kind != "frame" || node.instance.is_none() {
         return false;
     }
-    let source = node.instance_origin.as_ref()
-        .and_then(|origin| doc.nodes.get(&origin.source)).unwrap_or(node);
+    let source = node
+        .instance_origin
+        .as_ref()
+        .and_then(|origin| doc.nodes.get(&origin.source))
+        .unwrap_or(node);
     sketch_binding(doc, source, SKETCH_RESPONSIVE_INSTANCE) == Some("true")
 }
 
 /// True when a non-responsive Sketch `symbolInstance` (`instanceOf`) has resized
 /// dimensions relative to its `symbolMaster` and every descendant inside the
 /// master uses Sketch's default unpinned proportional constraint (`63`).
-pub(crate) fn sketch_unpinned_scale_instance(doc: &Document, placement: &Node, master: &Node) -> bool {
+pub(crate) fn sketch_unpinned_scale_instance(
+    doc: &Document,
+    placement: &Node,
+    master: &Node,
+) -> bool {
     let source = placement
         .instance_origin
         .as_ref()
@@ -170,13 +222,24 @@ pub(crate) fn sketch_unpinned_scale_instance(doc: &Document, placement: &Node, m
     if sketch_binding(doc, source, "instanceOf").is_none()
         || sketch_responsive_instance(doc, placement)
         || master.graphic
-        || master.layout.as_ref().is_some_and(|layout| layout.mode != crate::layout::Flow::None)
-        || !(master.width.is_finite() && master.height.is_finite() && master.width > 0. && master.height > 0.)
-        || !(placement.width.is_finite() && placement.height.is_finite() && placement.width > 0. && placement.height > 0.)
+        || master
+            .layout
+            .as_ref()
+            .is_some_and(|layout| layout.mode != crate::layout::Flow::None)
+        || !(master.width.is_finite()
+            && master.height.is_finite()
+            && master.width > 0.
+            && master.height > 0.)
+        || !(placement.width.is_finite()
+            && placement.height.is_finite()
+            && placement.width > 0.
+            && placement.height > 0.)
     {
         return false;
     }
-    if (placement.width - master.width).abs() <= 1e-6 && (placement.height - master.height).abs() <= 1e-6 {
+    if (placement.width - master.width).abs() <= 1e-6
+        && (placement.height - master.height).abs() <= 1e-6
+    {
         return false;
     }
     fn all_unpinned(doc: &Document, ids: &[String], depth: usize) -> bool {
@@ -184,7 +247,9 @@ pub(crate) fn sketch_unpinned_scale_instance(doc: &Document, placement: &Node, m
             return false;
         }
         ids.iter().all(|id| {
-            let Some(node) = doc.nodes.get(id) else { return false };
+            let Some(node) = doc.nodes.get(id) else {
+                return false;
+            };
             if LegacyConstraintReceipt::from_node(doc, node).is_some()
                 || node.constraints.is_some()
                 || sketch_binding(doc, node, "sketchModernLayout").is_some()
@@ -202,20 +267,27 @@ pub(crate) fn sketch_unpinned_scale_instance(doc: &Document, placement: &Node, m
 pub(crate) fn sketch_reserves_space(doc: &Document, node: &Node) -> bool {
     sketch_binding(doc, node, "sketchModernLayout")
         .and_then(|s| serde_json::from_str::<Value>(s).ok())
-        .is_some_and(|fields| sketch_layout_value(&fields, "flexItem")
-            .is_some_and(|item| item["preserveSpaceWhenHidden"] == true))
+        .is_some_and(|fields| {
+            sketch_layout_value(&fields, "flexItem")
+                .is_some_and(|item| item["preserveSpaceWhenHidden"] == true)
+        })
 }
 
 pub(crate) fn sketch_layout_value<'a>(layer: &'a Value, field: &str) -> Option<&'a Value> {
     [format!("__{field}"), format!("_{field}"), field.to_owned()]
-        .iter().find_map(|spelling| layer.get(spelling))
+        .iter()
+        .find_map(|spelling| layer.get(spelling))
 }
 
 /// Sketch stores a uniform style scale separately from the two frame
 /// dimensions. It must never be inferred from either width or height.
 pub(crate) fn sketch_symbol_scale(doc: &Document, placement: &Node) -> Option<f64> {
-    let flags: Value = serde_json::from_str(sketch_binding(doc, placement, "sketchLayerFlags")?).ok()?;
-    flags.get("scale")?.as_f64().filter(|s| *s != 1. && *s > 0. && s.is_finite())
+    let flags: Value =
+        serde_json::from_str(sketch_binding(doc, placement, "sketchLayerFlags")?).ok()?;
+    flags
+        .get("scale")?
+        .as_f64()
+        .filter(|s| *s != 1. && *s > 0. && s.is_finite())
 }
 
 #[derive(serde::Deserialize, PartialEq)]
@@ -251,20 +323,29 @@ pub(crate) fn fig_instance_text_layout<'a>(
     layouts: &'a Value,
     origin: &crate::components::Origin,
 ) -> Option<&'a Value> {
-    let layout = layouts.get(&origin.owner)?.get("instances")?.get(&origin.key)?;
+    let layout = layouts
+        .get(&origin.owner)?
+        .get("instances")?
+        .get(&origin.key)?;
     (layout.get("format").and_then(Value::as_str) == Some("fig")).then_some(layout)
 }
 
 /// Retain a measured FIG occurrence only while its inherited inputs match.
-pub(crate) fn restore_fig_instance_text_layout(doc: &Document, node: &mut Node, origin: &crate::components::Origin) {
-    let Some(layout) = doc.design_system.as_ref()
+pub(crate) fn restore_fig_instance_text_layout(
+    doc: &Document,
+    node: &mut Node,
+    origin: &crate::components::Origin,
+) {
+    let Some(layout) = doc
+        .design_system
+        .as_ref()
         .and_then(|system| system.sketch_containers.get("textSourceLayouts"))
         .and_then(|layouts| fig_instance_text_layout(layouts, origin))
-    else { return; };
-    let base = &layout["base"];
-    let pose = |entry: &Value| {
-        serde_json::from_value::<Transform>(entry["transform"].clone()).ok()
+    else {
+        return;
     };
+    let base = &layout["base"];
+    let pose = |entry: &Value| serde_json::from_value::<Transform>(entry["transform"].clone()).ok();
     if base["width"].as_f64() != Some(node.width)
         || base["height"].as_f64() != Some(node.height)
         || pose(base) != Some(node.transform)
@@ -272,17 +353,25 @@ pub(crate) fn restore_fig_instance_text_layout(doc: &Document, node: &mut Node, 
     {
         return;
     }
-    let (Some(font), Some(width), Some(height), Some(transform)) =
-        (layout["fontId"].as_str(), layout["width"].as_f64(), layout["height"].as_f64(), pose(layout))
-    else { return; };
-    if !doc.fonts.contains_key(font) || !(0. < width && width <= 1e7 && 0. < height && height <= 1e7)
+    let (Some(font), Some(width), Some(height), Some(transform)) = (
+        layout["fontId"].as_str(),
+        layout["width"].as_f64(),
+        layout["height"].as_f64(),
+        pose(layout),
+    ) else {
+        return;
+    };
+    if !doc.fonts.contains_key(font)
+        || !(0. < width && width <= 1e7 && 0. < height && height <= 1e7)
         || transform.0.iter().any(|n| !n.is_finite() || n.abs() > 1e7)
         || (transform.0[0] * transform.0[3] - transform.0[1] * transform.0[2]).abs() < 1e-9
     {
         return;
     }
     let mut measured = node.clone();
-    let Some(style) = measured.text_style.as_mut() else { return; };
+    let Some(style) = measured.text_style.as_mut() else {
+        return;
+    };
     style.font_id = font.into();
     measured.width = width;
     measured.height = height;
@@ -330,15 +419,21 @@ pub(crate) fn gradient_stop_color(color: &Value, space: ColorSpace) -> String {
     let resolved = adaptable_resolved(color);
     let channels = ["red", "green", "blue"].map(|key| f64_at(resolved, key));
     let alpha = color_alpha(color);
-    if alpha == 1. && channels.into_iter().all(|v|
-        (0. ..=1.).contains(&v) && (v - (255. * v).round() / 255.).abs() <= 1e-15)
+    if alpha == 1.
+        && channels
+            .into_iter()
+            .all(|v| (0. ..=1.).contains(&v) && (v - (255. * v).round() / 255.).abs() <= 1e-15)
     {
         return color_hex(color);
     }
     // Preserve non-byte and extended P3 stop values. The shared admission
     // path decides whether an authored value is allowed in this profile.
-    let [r,g,b] = channels;
-    let profile = if space == ColorSpace::DisplayP3 { "display-p3" } else { "srgb" };
+    let [r, g, b] = channels;
+    let profile = if space == ColorSpace::DisplayP3 {
+        "display-p3"
+    } else {
+        "srgb"
+    };
     format!("color({profile} {r} {g} {b} / {alpha})")
 }
 

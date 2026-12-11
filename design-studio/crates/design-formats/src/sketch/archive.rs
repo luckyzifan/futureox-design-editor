@@ -23,7 +23,11 @@ pub fn max_document_bytes() -> u64 {
     (crate::capacity::memory_budget_bytes() / 4).clamp(16 * 1024 * 1024, 2 * 1024 * 1024 * 1024)
 }
 pub(super) fn entry_limit(name: &str) -> u64 {
-    if name == "document.json" { max_document_bytes() } else { max_entry_bytes() }
+    if name == "document.json" {
+        max_document_bytes()
+    } else {
+        max_entry_bytes()
+    }
 }
 /// Encoded input floor matches frontend import-input-policy.ts
 /// IMPORT_INPUT_MAX_BYTES; the process memory budget can widen it.
@@ -231,15 +235,26 @@ mod input_policy_tests {
 
     #[test]
     fn compressed_input_admission_boundaries_without_allocation() {
-        for len in [0, 32 * 1024 * 1024 - 1, 32 * 1024 * 1024,
-            1024 * 1024 * 1024 - 1, max_input_bytes()] {
+        for len in [
+            0,
+            32 * 1024 * 1024 - 1,
+            32 * 1024 * 1024,
+            1024 * 1024 * 1024 - 1,
+            max_input_bytes(),
+        ] {
             assert!(check_input_len(len).is_ok(), "admission rejected {len}");
         }
         if let Some(over) = max_input_bytes().checked_add(1) {
-            assert!(matches!(check_input_len(over), Err(Error::Limit("archive input"))));
+            assert!(matches!(
+                check_input_len(over),
+                Err(Error::Limit("archive input"))
+            ));
         }
         if max_input_bytes() < usize::MAX {
-            assert!(matches!(check_input_len(usize::MAX), Err(Error::Limit("archive input"))));
+            assert!(matches!(
+                check_input_len(usize::MAX),
+                Err(Error::Limit("archive input"))
+            ));
         }
         // wasm32 cannot hold 2^32. A truncating cast is 0 and rejects every archive.
         assert_eq!(u32::try_from(1u64 << 32).unwrap_or(u32::MAX), u32::MAX);
@@ -252,10 +267,16 @@ mod input_policy_tests {
     #[test]
     fn limits_derive_from_the_process_memory_budget() {
         let budget = crate::capacity::memory_budget_bytes();
-        assert_eq!(max_input_bytes() as u64, budget.clamp(1_073_741_824, crate::capacity::WASM_ADDRESS_BYTES));
+        assert_eq!(
+            max_input_bytes() as u64,
+            budget.clamp(1_073_741_824, crate::capacity::WASM_ADDRESS_BYTES)
+        );
         assert_eq!(max_total_bytes(), total_bytes_for(budget));
         assert_eq!(max_entry_bytes(), entry_bytes_for(budget));
-        assert_eq!(max_document_bytes(), (budget / 4).clamp(16_777_216, 2_147_483_648));
+        assert_eq!(
+            max_document_bytes(),
+            (budget / 4).clamp(16_777_216, 2_147_483_648)
+        );
         assert_eq!(MAX_ENTRIES, 4096);
         assert_eq!(MAX_RATIO, 200);
         // document.json keeps its wider window at every budget.
