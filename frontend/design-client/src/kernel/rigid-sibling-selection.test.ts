@@ -3,6 +3,7 @@ import { blank, effect, node, type Matrix } from '../model'
 import { interactionOffsets, interactionPatchedOffsets, planInteractionLayers } from './interaction-layers'
 import { InteractionRenderer } from './interaction-renderer'
 import type { KernelClient } from './client'
+import { VectorEngine } from '../generated/design-kernel/design_kernel'
 
 afterEach(() => { vi.unstubAllEnvs() })
 
@@ -106,4 +107,25 @@ test('fractional world shifts must reproduce every local patch exactly', () => {
   expect(interactionPatchedOffsets(group, doc, patches, undefined, delta)?.get(ids[0])).toEqual({x:.1, y:.2})
   patches[ids[10]].transform[4] += 1e-8
   expect(interactionPatchedOffsets(group, doc, patches, undefined, delta)).toBeNull()
+})
+
+test('folding one neutral group preserves original kernel pixels at native and fractional camera phases', () => {
+  const { doc, page, plan } = fixture()
+  // Look at both original and folded geometry, including the frame clip.
+  const moving = plan()!.layers.find(layer => layer.moving)!
+  const original = new VectorEngine(), projection = new VectorEngine()
+  try {
+    original.load_document(JSON.stringify(doc))
+    projection.load_document(JSON.stringify(moving.document))
+    for (const zoom of [0.75, 1, 1.375]) {
+      const options = JSON.stringify({ pageId: page.id, width: 240, height: 152,
+        view: { x: -15.25, y: -28.5, zoom }, transparent: false, rasterProfile: 'analytic' })
+      const expectBytes = original.render_rgba(options)
+      expect(new Set(expectBytes).size).toBeGreaterThan(2)
+      expect(projection.render_rgba(options)).toEqual(expectBytes)
+    }
+  } finally {
+    original.free()
+    projection.free()
+  }
 })
