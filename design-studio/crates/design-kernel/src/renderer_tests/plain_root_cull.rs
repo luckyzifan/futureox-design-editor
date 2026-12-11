@@ -81,11 +81,21 @@ fn selection_exports_do_not_share_root_culling_with_other_regions() {
         engine
     };
     let mut shared = engine();
-    for (id, x) in [(Some("on"), 8.), (Some("off0000"), 4000.), (Some("off0001"), 4020.),
-                    (None, 4000.), (Some("on"), 8.)] {
+    for (id, x) in [
+        (Some("on"), 8.),
+        (Some("off0000"), 4000.),
+        (Some("off0001"), 4020.),
+        (None, 4000.),
+        (Some("on"), 8.),
+    ] {
         let request = RegionRequest {
             page_id: "p".into(),
-            bounds: ExportBounds { x, y: 0., width: 32., height: 32. },
+            bounds: ExportBounds {
+                x,
+                y: 0.,
+                width: 32.,
+                height: 32.,
+            },
             scale: 1.,
             node_ids: id.map(|id| vec![id.into()]),
             raster_profile: Some(crate::fidelity::RasterProfile::Analytic),

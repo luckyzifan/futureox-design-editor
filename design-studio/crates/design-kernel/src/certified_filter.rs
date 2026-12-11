@@ -4,7 +4,7 @@
 use crate::{
     blend::{Pixel, Surface},
     math::Rect,
-    rational_filter::{round_certified_dyadic, Q64Prefix, RationalKernel},
+    rational_filter::{Q64Prefix, RationalKernel, round_certified_dyadic},
 };
 #[derive(Clone, Copy, Default)]
 struct Prefix {
@@ -254,7 +254,12 @@ fn scaled_sample(value: f32, minimum: u32) -> i128 {
     }
 }
 
-fn prepare_channel(line: &[Pixel], channel: usize, bound: u32, scratch: &mut ChannelScratch) -> ChannelPlan {
+fn prepare_channel(
+    line: &[Pixel],
+    channel: usize,
+    bound: u32,
+    scratch: &mut ChannelScratch,
+) -> ChannelPlan {
     scratch.values.clear();
     scratch.sums.clear();
     scratch.moments.clear();
@@ -265,7 +270,11 @@ fn prepare_channel(line: &[Pixel], channel: usize, bound: u32, scratch: &mut Cha
     for pixel in line {
         let bits = pixel.0[channel].to_bits();
         if !pixel.0[channel].is_finite() {
-            return ChannelPlan { mode: ChannelMode::Slow, minimum: 0, span: 0 };
+            return ChannelPlan {
+                mode: ChannelMode::Slow,
+                minimum: 0,
+                span: 0,
+            };
         }
         if first.is_none() {
             first = Some(bits);
@@ -281,33 +290,64 @@ fn prepare_channel(line: &[Pixel], channel: usize, bound: u32, scratch: &mut Cha
     // Outside this line is transparent. A line of zeros stays zero. Any other
     // constant still changes at the border, so it has to be filtered.
     if uniform && f32::from_bits(first.unwrap_or(0)) == 0. {
-        return ChannelPlan { mode: ChannelMode::Constant(0.), minimum: 0, span: 0 };
+        return ChannelPlan {
+            mode: ChannelMode::Constant(0.),
+            minimum: 0,
+            span: 0,
+        };
     }
     if maximum == 0 {
-        return ChannelPlan { mode: ChannelMode::Slow, minimum: 0, span: 0 };
+        return ChannelPlan {
+            mode: ChannelMode::Slow,
+            minimum: 0,
+            span: 0,
+        };
     }
     let span = maximum - minimum;
     if span > 40 || 24 + span + bound > 123 {
-        return ChannelPlan { mode: ChannelMode::Slow, minimum, span };
+        return ChannelPlan {
+            mode: ChannelMode::Slow,
+            minimum,
+            span,
+        };
     }
     scratch.values.reserve(line.len());
     for pixel in line {
-        scratch.values.push(scaled_sample(pixel.0[channel], minimum));
+        scratch
+            .values
+            .push(scaled_sample(pixel.0[channel], minimum));
     }
     scratch.sums.resize(line.len() + 1, 0);
     scratch.moments.resize(line.len() + 1, 0);
     let mut alive = true;
     for (index, &value) in scratch.values.iter().enumerate() {
-        let Some(sum) = scratch.sums[index].checked_add(value) else { alive = false; break; };
-        let Some(product) = value.checked_mul(index as i128) else { alive = false; break; };
-        let Some(moment) = scratch.moments[index].checked_add(product) else { alive = false; break; };
+        let Some(sum) = scratch.sums[index].checked_add(value) else {
+            alive = false;
+            break;
+        };
+        let Some(product) = value.checked_mul(index as i128) else {
+            alive = false;
+            break;
+        };
+        let Some(moment) = scratch.moments[index].checked_add(product) else {
+            alive = false;
+            break;
+        };
         scratch.sums[index + 1] = sum;
         scratch.moments[index + 1] = moment;
     }
     if !alive {
-        return ChannelPlan { mode: ChannelMode::Slow, minimum, span };
+        return ChannelPlan {
+            mode: ChannelMode::Slow,
+            minimum,
+            span,
+        };
     }
-    ChannelPlan { mode: ChannelMode::Prefix, minimum, span }
+    ChannelPlan {
+        mode: ChannelMode::Prefix,
+        minimum,
+        span,
+    }
 }
 
 fn prefix_bits(
@@ -335,10 +375,14 @@ fn prefix_bits(
         .checked_add(left.checked_add(right)?.checked_mul(plan.intercept)?)?
         .checked_sub(distances.checked_mul(plan.slope)?)?;
     for distance in interior + 1..=reach {
-        let left_sample = x.checked_sub(distance).and_then(|index| scratch.values.get(index).copied()).unwrap_or(0);
+        let left_sample = x
+            .checked_sub(distance)
+            .and_then(|index| scratch.values.get(index).copied())
+            .unwrap_or(0);
         let right_sample = scratch.values.get(x + distance).copied().unwrap_or(0);
         let weight = i128::try_from(*plan.weights.get(distance)?).ok()?;
-        numerator = numerator.checked_add(left_sample.checked_add(right_sample)?.checked_mul(weight)?)?;
+        numerator =
+            numerator.checked_add(left_sample.checked_add(right_sample)?.checked_mul(weight)?)?;
     }
     let width = (interior * interior + 7 * interior + 1 + 2 * (reach - interior)) as i128;
     let error = (0xff_ffff_i128).checked_shl(span)?.checked_mul(width)?;
@@ -348,16 +392,27 @@ fn prefix_bits(
     (low == high && low & 0x7f80_0000 != 0x7f80_0000).then_some(low)
 }
 
-fn blur_q64_prefix(mut current: Surface, kernel: &RationalKernel, plan: &Q64Prefix) -> Result<Surface, String> {
+fn blur_q64_prefix(
+    mut current: Surface,
+    kernel: &RationalKernel,
+    plan: &Q64Prefix,
+) -> Result<Surface, String> {
     let reach = kernel.reach();
     let _taps = current.reserve_scratch::<f32>(reach * 2 + 1)?;
     let mut taps = vec![0.; reach * 2 + 1];
     for horizontal in [true, false] {
         let Rect { x, y, w, h } = current.rect;
-        let (lines, len) = if horizontal { (h as i32, w as i32) } else { (w as i32, h as i32) };
+        let (lines, len) = if horizontal {
+            (h as i32, w as i32)
+        } else {
+            (w as i32, h as i32)
+        };
         let len_usize = len.max(0) as usize;
-        let words = len_usize.checked_mul(3).and_then(|n| n.checked_add(2))
-            .and_then(|n| n.checked_mul(4)).ok_or("Q64 scratch size overflow")?;
+        let words = len_usize
+            .checked_mul(3)
+            .and_then(|n| n.checked_add(2))
+            .and_then(|n| n.checked_mul(4))
+            .ok_or("Q64 scratch size overflow")?;
         let _prefix = current.reserve_scratch::<i128>(words)?;
         let _line = current.reserve_scratch::<Pixel>(len_usize)?;
         // Exact capacities avoid an uncharged amortized growth across axes.
@@ -492,7 +547,12 @@ mod q64_cpu_boundary_tests {
                 let y = rect.y + (index / 84) as i32;
                 for channel in 0..4 {
                     for (tap, d) in taps.iter_mut().zip(-reach..=reach) {
-                        *tap = if horizontal { source.at(x + d, y) } else { source.at(x, y + d) }.0[channel];
+                        *tap = if horizontal {
+                            source.at(x + d, y)
+                        } else {
+                            source.at(x, y + d)
+                        }
+                        .0[channel];
                     }
                     result.0[channel] = kernel.convolve(&taps).unwrap();
                 }
@@ -510,8 +570,10 @@ mod q64_cpu_boundary_tests {
             let mut source = Surface::new(Rect::new(0, 0, 32, 3)).unwrap();
             source.pixels[48] = Pixel([value, 0., 0., 1.]);
             let kernel = RationalKernel::tent(64.).unwrap();
-            assert!(blur_owned(source, 64., false, &kernel).is_err(),
-                "a nonfinite sample must not become finite prefix output");
+            assert!(
+                blur_owned(source, 64., false, &kernel).is_err(),
+                "a nonfinite sample must not become finite prefix output"
+            );
         }
     }
 
@@ -525,8 +587,10 @@ mod q64_cpu_boundary_tests {
             *pixel = Pixel([if i % 2 == 0 { 0.35 } else { 0.25 }, 1., -0.5, 0.125]);
         }
         let kernel = RationalKernel::tent(64.).unwrap();
-        assert!(blur_owned(source, 64., false, &kernel).is_err(),
-            "two planes leave no room for line and prefix storage");
+        assert!(
+            blur_owned(source, 64., false, &kernel).is_err(),
+            "two planes leave no room for line and prefix storage"
+        );
         assert_eq!(budget.usage().live_bytes, 0);
     }
 }
