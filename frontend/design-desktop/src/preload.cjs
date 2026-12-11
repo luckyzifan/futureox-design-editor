@@ -367,7 +367,7 @@ contextBridge.exposeInMainWorld(
     }),
     nativeRender: Object.freeze({
       load: (value) => ipcRenderer.invoke('native-render:load', value),
-      frame: (options, pan) => ipcRenderer.invoke('native-render:frame', options, pan),
+      frame: (options, pan, intent) => ipcRenderer.invoke('native-render:frame', options, pan, intent),
       stop: () => ipcRenderer.invoke('native-render:stop'),
       stats: () => ipcRenderer.invoke('native-render:stats'),
     }),
