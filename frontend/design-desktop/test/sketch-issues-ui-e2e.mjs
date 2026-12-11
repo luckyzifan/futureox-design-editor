@@ -432,8 +432,10 @@ try {
     await expect(input).toBeVisible({ timeout: 10_000 })
     await input.click({ clickCount: 3 })
     await input.fill(String(newValue))
-    await input.press('Enter')
-    await page.waitForTimeout(150)
+    // Committing this 12-page archive re-resolves the instance tree.
+    // Wait for the authored field and then the caller's exact frame check.
+    await input.press('Enter', { timeout: 90_000 })
+    await expect.poll(() => readInspectorField(labelText), { timeout: 45_000 }).toBe(newValue)
   }
 
   await ensureSketchMode()

@@ -85,12 +85,12 @@ export async function withGhentWindow(run, {
     await press('Meta+1')
     const viewport = await canvas.boundingBox()
     const sidebar = await page.locator('.adaptive-layers-shell').boundingBox()
-    const inspector = await page.locator('.properties-workspace').boundingBox()
-    assert.ok(viewport && sidebar && inspector)
+    const inspectorBox = await page.locator('.properties-workspace').boundingBox()
+    assert.ok(viewport && sidebar && inspectorBox)
     assert.equal(sidebar.x, 0)
     assert.equal(viewport.x, sidebar.width)
     // Only the inspector has a one-pixel divider. No spacer precedes the canvas.
-    assert.equal(viewport.x + viewport.width + 1, inspector.x)
+    assert.equal(viewport.x + viewport.width + 1, inspectorBox.x)
     const fitZoom = viewport.width
     assert.equal(fitZoom, 1280 - 230 - 262 - 1)
     await expect.poll(async () => Number(await canvas.locator('.kernel-presentation').getAttribute('data-camera-zoom')))
