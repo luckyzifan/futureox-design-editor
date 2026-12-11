@@ -249,7 +249,8 @@ test('Figma Desktop native menu bar exposes Object, Text, Arrange, Vector, and V
     }
 
     const vectorLabels = top('Vector').submenu.filter(item => item.label).map(item => item.label)
-    assert.deepEqual(vectorLabels, ['Flatten', 'Join Selection', 'Close Path', 'Outline Stroke'])
+    assert.deepEqual(vectorLabels, ['Flatten', 'Join Selection', 'Smooth Join Selection', 'Delete and Heal Selection',
+      'Split Vector', 'Close Path', 'Simplify Vector', 'Offset Vector', 'Outline Stroke'])
 
     assert.equal(top('View').submenu.find(item => item.label === 'Layout Grids').accelerator, 'Shift+G')
     assert.equal(top('View').submenu.find(item => item.label === 'Show/Hide UI').accelerator, 'CmdOrCtrl+\\')
