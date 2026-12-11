@@ -1,6 +1,6 @@
 //! Explicit FRB1 response codec. JSON remains the default; rendering is unchanged.
 use base64::Engine as _;
-use futureox_design_gpu::frame_shm::FrameShm;
+use crate::frame_shm::FrameShm;
 use serde_json::{Value, json};
 use std::io::Write;
 pub const MAX_METADATA_BYTES: usize = 64 * 1024;
@@ -135,7 +135,7 @@ mod tests {
             use std::sync::atomic::{AtomicU32, Ordering};
             static NEXT: AtomicU32 = AtomicU32::new(0);
             let path = std::env::temp_dir().join(format!("futureox-frs1-{}-{}.rgba", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-            std::fs::File::create(&path).unwrap().set_len(futureox_design_gpu::frame_shm::MIN_SLOT_BYTES).unwrap();
+            std::fs::File::create(&path).unwrap().set_len(crate::frame_shm::MIN_SLOT_BYTES).unwrap();
             Self(path)
         }
         fn open(&self) -> FrameShm { FrameShm::open(&self.0).unwrap() }

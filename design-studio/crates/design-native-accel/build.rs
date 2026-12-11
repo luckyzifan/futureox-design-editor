@@ -18,6 +18,9 @@ fn main() {
         println!("cargo::rustc-link-lib=framework=CoreText");
         println!("cargo::rustc-link-lib=framework=CoreGraphics");
         println!("cargo::rustc-link-lib=framework=CoreFoundation");
+        // libcompression supplies the raw LZ4 block encoder used by the
+        // prepare role's pose transport (macos_lz4raw_compress).
+        println!("cargo::rustc-link-lib=dylib=compression");
     }
 
     build.compile("futureox_native_accel");

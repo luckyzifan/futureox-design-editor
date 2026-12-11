@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 use std::fmt;
+#[cfg(target_arch = "wasm32")]
 use std::sync::OnceLock;
 
 pub const ALPHA_COUNT: u32 = 4081;
@@ -29,6 +30,7 @@ pub const RESIDUAL_SHA256: &str =
 
 static ROOTS: &[u8; BASELINE_BYTES] = include_bytes!("clip-baseline-fifth-root.f32");
 
+#[cfg(target_arch = "wasm32")]
 fn residuals() -> &'static [u8] {
     static DECOMPRESSED: OnceLock<Box<[u8]>> = OnceLock::new();
     DECOMPRESSED
@@ -43,6 +45,13 @@ fn residuals() -> &'static [u8] {
             decoded.into_boxed_slice()
         })
         .as_ref()
+}
+
+/// Native: the shared read-only resource mapping (asset 10), SHA-256 verified
+/// against RESIDUAL_SHA256. Bit-identical to the WASM deflate path above.
+#[cfg(not(target_arch = "wasm32"))]
+fn residuals() -> &'static [u8] {
+    crate::lut_resource::asset(10)
 }
 
 /// Shared immutable little-endian f32 fifth-root values, indexed by Q4 alpha.

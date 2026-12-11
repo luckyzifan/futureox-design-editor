@@ -1,3 +1,10 @@
+// mimalloc: cross-platform allocator matching the other native binaries.
+// Allocation only — agent planning/serving semantics are unchanged. The
+// target gate keeps any future wasm32 reuse of the agent core from linking it.
+#[cfg(not(target_arch = "wasm32"))]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::io::{self, Read};
 
 fn fail(message: impl std::fmt::Display, code: i32) -> ! {

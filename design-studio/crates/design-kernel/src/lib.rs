@@ -147,6 +147,10 @@ pub mod pdf_export;
 pub mod pdf_import;
 pub mod preview;
 pub mod preparation;
+/// The `prepare` role of the native multi-call binary (bounded NDJSON child).
+/// Native-only: the WASM lib never hosts process roles.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod prepare_bin;
 #[cfg(not(target_arch="wasm32"))]
 pub mod navigation_image;
 #[cfg(target_arch="wasm32")]

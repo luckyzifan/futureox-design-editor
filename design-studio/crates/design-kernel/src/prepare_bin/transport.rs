@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::io;
 pub const CHUNK_BYTES: usize = 1024 * 1024;
 pub fn transfer_byte_limit() -> usize {
-    futureox_design_kernel::capacity::document_byte_limit()
+    crate::capacity::document_byte_limit()
         .saturating_mul(2)
         .saturating_add(64 * 1024)
 }

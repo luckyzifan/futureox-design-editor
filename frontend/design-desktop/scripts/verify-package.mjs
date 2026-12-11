@@ -151,14 +151,20 @@ try {
   manifest.checks.push('packaged Electron stdio + loopback HTTP discovery, reads and resource revocation')
   manifest.artifacts['app.asar'] = sha(await readFile(archive))
   manifest.artifacts[`sidecar/${binaryName}`] = sha(native)
-  for (const name of ['design-render', 'design-prepare', 'futureox-design-agent',
-    ...(process.platform === 'darwin' ? ['futureox-sketch-font-outlines'] : [])]) {
+  for (const name of ['design-render', 'design-prepare', 'futureox-design-agent']) {
     const filename = `${name}${process.platform === 'win32' ? '.exe' : ''}`
     const packaged = await readFile(path.join(resources, 'bin', filename))
     assert.equal(sha(packaged), sha(await readFile(path.join(desktop, 'dist/bin', filename))), `${name} must match the current build`)
     assert.equal(packaged.subarray(0,4).toString('hex'), native.subarray(0,4).toString('hex'), `${name} must use the host executable format`)
     manifest.artifacts[`bin/${filename}`] = sha(packaged)
   }
+  // The shared read-only LUT resource lives at the runtime root; every native
+  // role maps this one file, so its bytes must match the build output exactly.
+  const lutName = 'futureox-noise-luts.v1.bin'
+  const packagedLuts = await readFile(path.join(resources, lutName))
+  assert.equal(sha(packagedLuts), sha(await readFile(path.join(desktop, 'dist', lutName))), 'LUT resource must match the current build')
+  assert.equal(packagedLuts.subarray(0, 4).toString('ascii'), 'FNL1', 'LUT resource magic must be FNL1')
+  manifest.artifacts[lutName] = sha(packagedLuts)
   const ffmpegBytes = await assertPackagedFfmpeg({
     resourcesBin: path.join(resources, 'bin'),
     distBin: path.join(desktop, 'dist/bin'),

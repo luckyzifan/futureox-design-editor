@@ -25,7 +25,7 @@ heic-export = []
 video-export = ["futureox-design-runtime/video-export"]
 svg-export = []
 sketch-legacy-plist = ["dep:plist"]
-fig-zstd = ["dep:ruzstd"]
+fig-zstd = ["dep:ruzstd", "dep:zstd"]
 extra-raster-formats = ["image/webp", "image/gif", "image/tiff", "futureox-design-color/extra-raster-formats"]
 native-sonic-json = ["dep:sonic-rs"]
 compact-node-vectors = ["dep:thin-vec"]
@@ -63,7 +63,6 @@ sha1 = "0.10"
 im.workspace = true
 lz4_flex.workspace = true
 zip.workspace = true
-ruzstd = { workspace = true, optional = true }
 miniz_oxide.workspace = true
 plist = { version = "=1.10.1", optional = true, default-features = false, features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
 
@@ -73,14 +72,21 @@ plist = { version = "=1.10.1", optional = true, default-features = false, featur
 splash-glyph = { path = "../splash-glyph" }
 sonic-rs = { version = "=0.5.10", optional = true, default-features = false }
 rkyv = { version = "=0.8.18", optional = true, default-features = false, features = ["std", "bytecheck", "little_endian", "unaligned", "pointer_width_64"] }
-memmap2 = { version = "=0.9.11", optional = true }
+memmap2 = { workspace = true, optional = true }
+# Native .fig decompression uses the C libzstd / libdeflate libraries. Both are
+# decompression-only (the exported bytes come from the unchanged miniz_oxide /
+# zlib-rs compressors), and both are target-gated so wasm32 never links them.
+zstd = { workspace = true, optional = true }
+libdeflater.workspace = true
 # Native bins (design-prepare/render/sketch_import) use mimalloc; the WASM lib
 # never links it (target-gated), so wasm32 builds are unaffected.
-mimalloc = "0.1.52"
+mimalloc.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen.workspace = true
 js-sys.workspace = true
+# WASM keeps the pure-Rust Zstandard decoder; the C libzstd path is native-only.
+ruzstd = { workspace = true, optional = true }
 
 [[bench]]
 name = "raster"

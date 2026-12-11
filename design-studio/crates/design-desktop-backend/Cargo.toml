@@ -15,6 +15,10 @@ mapped-source-snapshot = ["futureox-design-kernel/mapped-source-snapshot"]
 futureox-design-foundation = { path = "../design-foundation" }
 futureox-design-runtime = { path = "../design-runtime" }
 futureox-design-kernel = { path = "../design-kernel" }
+# Multi-call dispatch: the desktop-backend binary also hosts the native render
+# role (design-gpu). design-gpu never depends on this crate, so the graph stays
+# acyclic; the renderer binary hosts render+prepare and fails closed on backend.
+futureox-design-gpu = { path = "../design-gpu" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -27,7 +31,7 @@ ttf-parser.workspace = true
 fs2 = "=0.4.3"
 tokio.workspace = true
 sqlx = { version = "0.9.0", default-features = false, features = ["sqlite", "runtime-tokio"] }
-mimalloc = "0.1.52"
+mimalloc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 same-file = "=1.0.6"

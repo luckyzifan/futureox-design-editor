@@ -489,8 +489,38 @@ pub fn decode_canvas(data: &[u8]) -> Result<Value, Error> {
 }
 
 fn zlib_inflate(raw: &[u8]) -> Result<Vec<u8>, Error> {
-    miniz_oxide::inflate::decompress_to_vec_with_limit(raw, 256 << 20)
-        .map_err(|e| Error::Io(format!("inflate: {e:?}")))
+    // Decompression-only acceleration: the inflated bytes are determined by
+    // the input, so the decoder choice cannot change document content. Every
+    // compressor that emits wire bytes (.fig writer, ZIP, PNG) is unchanged.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // C libdeflate with the same hard output ceiling the miniz_oxide path
+        // always had: the retry buffer never grows past the cap, so a tiny
+        // input can never allocate past it (decompression-bomb window).
+        const LIMIT: usize = 256 << 20;
+        let mut decompressor = libdeflater::Decompressor::new();
+        let mut capacity = raw.len().saturating_mul(4).clamp(1 << 16, LIMIT);
+        loop {
+            let mut out = vec![0u8; capacity];
+            match decompressor.zlib_decompress(raw, &mut out) {
+                Ok(written) => {
+                    out.truncate(written);
+                    return Ok(out);
+                }
+                Err(libdeflater::DecompressionError::InsufficientSpace)
+                    if capacity < LIMIT =>
+                {
+                    capacity = (capacity * 2).min(LIMIT);
+                }
+                Err(e) => return Err(Error::Io(format!("inflate: {e:?}"))),
+            }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        miniz_oxide::inflate::decompress_to_vec_with_limit(raw, 256 << 20)
+            .map_err(|e| Error::Io(format!("inflate: {e:?}")))
+    }
 }
 
 /// Decompress a `.fig` message chunk with a hard output ceiling (the zlib
@@ -498,7 +528,31 @@ fn zlib_inflate(raw: &[u8]) -> Result<Vec<u8>, Error> {
 /// RUSTSEC-2026-0344 decompression-bomb window). The decoder writes into a
 /// caller-sized buffer, so a tiny input can never allocate past the cap.
 fn zstd_decompress(raw: &[u8]) -> Result<Vec<u8>, Error> {
-    #[cfg(feature = "fig-zstd")]
+    #[cfg(all(feature = "fig-zstd", not(target_arch = "wasm32")))]
+    {
+        use std::io::Read as _;
+        const LIMIT: usize = 256 << 20;
+        // C libzstd (zstd-sys) streaming decoder. `Take` enforces the same
+        // hard ceiling: at most LIMIT+1 bytes are ever read into memory, and
+        // anything past LIMIT is a structured error, never a partial result.
+        // `single_frame` matches the one-frame .fig chunk contract; trailing
+        // concatenated frames are not silently accepted.
+        let decoder = zstd::stream::Decoder::new(raw)
+            .map_err(|e| Error::Io(format!("zstd: {e}")))?
+            .single_frame();
+        let mut out = Vec::new();
+        decoder
+            .take(LIMIT as u64 + 1)
+            .read_to_end(&mut out)
+            .map_err(|e| Error::Io(format!("zstd: {e}")))?;
+        if out.len() > LIMIT {
+            return Err(Error::Io(
+                "zstd: decompressed output exceeds the 256 MiB ceiling".into(),
+            ));
+        }
+        Ok(out)
+    }
+    #[cfg(all(feature = "fig-zstd", target_arch = "wasm32"))]
     {
         use ruzstd::decoding::FrameDecoder;
         const LIMIT: usize = 256 << 20;

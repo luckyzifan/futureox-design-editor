@@ -35,6 +35,18 @@ lz4_flex = "0.14"
 zip = { version = "9.4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 ruzstd = "0.9"
 miniz_oxide = "0.9"
+# Native-only C acceleration. zstd links the bundled C libzstd (zstd-sys) for
+# .fig Zstandard chunks; libdeflater links the bundled C libdeflate for .fig
+# zlib chunks. Both are decompression-only integrations: every compressor that
+# produces wire bytes (zip/zlib-rs, miniz_oxide, png) stays unchanged so
+# exported .fig/.sketch/PNG bytes remain bit-identical. WASM keeps ruzstd and
+# miniz_oxide; neither C crate is linked there (target-gated in the kernel).
+zstd = { version = "0.13.3", default-features = false }
+libdeflater = "1.27.0"
+# Allocation-only native allocator (never linked on wasm32).
+mimalloc = "0.1.52"
+# Read-only shared mapping of the design-noise LUT resource file.
+memmap2 = "=0.9.11"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 png = "0.18.1"
 half = "2.7.1"

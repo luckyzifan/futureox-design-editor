@@ -8,7 +8,17 @@ description = "Deterministic deflated numerical LUTs, clip-weight tables, and Ga
 
 [dependencies]
 futureox-design-foundation = { path = "../design-foundation" }
+futureox-design-native-accel = { path = "../design-native-accel" }
 miniz_oxide.workspace = true
+
+# Native processes read the 11 numeric LUTs from one shared read-only resource
+# file (memmap2) instead of each decompressing ~29 MiB into private heap. The
+# mapping helper lives in design-native-accel (the audited unsafe crate); this
+# crate stays #![forbid(unsafe_code)]. wasm32 keeps the embedded deflate path.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+memmap2.workspace = true
+sha2.workspace = true
 
 [build-dependencies]
 miniz_oxide.workspace = true
+sha2.workspace = true
