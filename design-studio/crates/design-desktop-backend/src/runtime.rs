@@ -140,7 +140,7 @@ type Handler = Arc<dyn Fn(Request, &AtomicBool) -> Response + Send + Sync>;
 struct SqliteJob {
     request: Request,
     cancel: Arc<AtomicBool>,
-    done: tokio::sync::oneshot::Sender<io::Result<Vec<u8>>>,
+    done: tokio::sync::oneshot::Sender<Response>,
 }
 async fn serve_impl<R, W>(
     backend: Arc<Backend>,
@@ -263,7 +263,10 @@ where
                     request,
                     &cancel,
                 ));
-                let _ = done.send(encode(response));
+                // Hand the typed response back immediately; its JSON serialization
+                // runs on the blocking pool in the awaiting task, so this driver
+                // thread returns to SQLite work without doing response CPU here.
+                let _ = done.send(response);
             }
         })
         .map_err(io::Error::other)?;
@@ -305,7 +308,18 @@ where
                     }) {
                         Ok(()) => tokio::spawn(async move {
                             match done_rx.await {
-                                Ok(encoded) => encoded,
+                                Ok(response) => {
+                                    // Response JSON serialization is CPU work; keep it
+                                    // off the sqlite-io driver thread on the pool.
+                                    match tokio::task::spawn_blocking(move || encode(response)).await {
+                                        Ok(encoded) => encoded,
+                                        Err(e) => encode(failed(
+                                            Value::Null,
+                                            "INTERNAL_ERROR",
+                                            &format!("Response encoding task failed: {e}"),
+                                        )),
+                                    }
+                                }
                                 Err(_) => encode(failed(
                                     Value::Null,
                                     "WORKSPACE_UNAVAILABLE",
@@ -387,7 +401,7 @@ where
                                     Some(failed(request.id,"DUPLICATE_ID","Request ID is already pending"))
                                 } else if request.method=="cancel" {
                                     #[derive(serde::Deserialize)] #[serde(rename_all="camelCase",deny_unknown_fields)] struct Cancel { request_id:Value }
-                                    match serde_json::from_value::<Cancel>(request.params) {
+                                    match serde_json::from_str::<Cancel>(request.params.get()) {
                                         Ok(c) if protocol::valid_id(&c.request_id)=> {
                                             let index=queue.iter().position(|j|j.request.id==c.request_id);
                                             let mut cancelled=false; let mut active=false;

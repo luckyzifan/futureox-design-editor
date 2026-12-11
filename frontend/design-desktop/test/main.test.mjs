@@ -186,6 +186,16 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       decryptString() { throw new Error('unavailable') },
     },
     shell: { showItemInFolder(target) { state.revealed.push(target) } },
+    // The Node host test never sets process.versions.electron, so NativePreparation
+    // keeps the worker_threads path; this stub only satisfies the named import.
+    utilityProcess: {
+      fork() {
+        const child = new EventEmitter()
+        child.postMessage = () => {}
+        child.kill = () => setImmediate(() => child.emit('exit', 0))
+        return child
+      },
+    },
     clipboard: {
       read: async()=>state.clipboardItems||[],
       write: async items=>{
@@ -284,8 +294,8 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   const src = new URL('../src/main.mjs', import.meta.url)
   let source = await readFile(src, 'utf8')
   source = source.replace(
-    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell \} from 'electron'/,
-    `const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } = globalThis[${JSON.stringify(key)}].electron`,
+    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess \} from 'electron'/,
+    `const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } = globalThis[${JSON.stringify(key)}].electron`,
   )
   source = source.replace("from './render-terminal-diagnostics.mjs'", `from ${JSON.stringify(new URL('../src/render-terminal-diagnostics.mjs', import.meta.url).href)}`)
   source = source.replace("from './pet/host.mjs'", `from ${JSON.stringify(new URL('../src/pet/host.mjs', import.meta.url).href)}`)

@@ -317,7 +317,7 @@ async fn chat_stream_handler(
             candidates,
             request,
             cancel,
-            ccswitch::default_db(),
+            ccswitch::default_db().await,
             config,
             known_secrets,
             salt,
@@ -469,7 +469,7 @@ async fn hydrate_usage(State(core): State<AgentCore>, Json(req): Json<UsageHydra
 }
 
 async fn ccswitch_handler() -> Json<CcSwitchSnapshot> {
-    Json(ccswitch::load_catalog(&ccswitch::default_db()).await.snapshot())
+    Json(ccswitch::load_catalog(&ccswitch::default_db().await).await.snapshot())
 }
 
 struct ApiError(String);

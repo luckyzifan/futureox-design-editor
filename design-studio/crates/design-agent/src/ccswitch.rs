@@ -10,14 +10,56 @@
 //! Reads go through the bundled SQLite library in this process, so no host has
 //! to ship a `sqlite3` command-line tool.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{Map, Value};
-use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqliteRow};
-use sqlx::{AssertSqlSafe, Column, Connection, Row, Sqlite, TypeInfo, ValueRef};
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions, SqliteRow};
+use sqlx::{AssertSqlSafe, Column, Row, Sqlite, TypeInfo, ValueRef};
+#[cfg(test)]
+use sqlx::{sqlite::SqliteConnection, Connection};
 
 use crate::providers::{Provider, ProviderKind, Wire};
+
+/// Persistent read-only connection pools keyed by database path. Opening a fresh
+/// SQLite connection per profile read paid connection setup on every turn; a
+/// small bounded cache reuses warm read-only connections across reads. Evicted
+/// pools are closed asynchronously so no handle leaks.
+static POOL_CACHE: OnceLock<Mutex<HashMap<PathBuf, SqlitePool>>> = OnceLock::new();
+const MAX_CACHED_POOLS: usize = 4;
+
+async fn read_pool(db: &Path) -> Result<SqlitePool, String> {
+    let cache = POOL_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(pool) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(db) {
+        return Ok(pool.clone());
+    }
+    let options = SqliteConnectOptions::new().filename(db).read_only(true).create_if_missing(false);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(2)
+        .min_connections(1)
+        .acquire_timeout(Duration::from_secs(2))
+        .connect_with(options)
+        .await
+        .map_err(|error| format!("sqlite: {error}"))?;
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    // Another task may have built the same pool while we connected; keep one.
+    if let Some(existing) = guard.get(db) {
+        let duplicate = pool.clone();
+        tokio::spawn(async move { duplicate.close().await });
+        return Ok(existing.clone());
+    }
+    while guard.len() >= MAX_CACHED_POOLS {
+        let Some(key) = guard.keys().next().cloned() else { break };
+        if let Some(old) = guard.remove(&key) {
+            tokio::spawn(async move { old.close().await });
+        }
+    }
+    guard.insert(db.to_path_buf(), pool.clone());
+    Ok(pool)
+}
 
 #[derive(Clone)]
 pub struct Profile {
@@ -108,7 +150,7 @@ impl Catalog {
     }
 }
 
-pub fn default_db() -> PathBuf {
+pub async fn default_db() -> PathBuf {
     if let Ok(path) = std::env::var("CCSWITCH_DB") {
         return PathBuf::from(path);
     }
@@ -136,12 +178,22 @@ pub fn default_db() -> PathBuf {
                 .join("cc-switch.db"),
         );
     }
-    candidates.iter().find(|path| path.exists()).cloned().unwrap_or(legacy)
+    // Filesystem existence probing is blocking I/O; keep it off the async workers.
+    let fallback = legacy.clone();
+    tokio::task::spawn_blocking(move || {
+        candidates.iter().find(|path| path.exists()).cloned().unwrap_or(legacy)
+    })
+    .await
+    .unwrap_or(fallback)
 }
 
 pub async fn load_catalog(db: &Path) -> Catalog {
     let database = db.display().to_string();
-    if !db.exists() {
+    let owned = db.to_path_buf();
+    let exists = tokio::task::spawn_blocking(move || owned.exists())
+        .await
+        .unwrap_or(false);
+    if !exists {
         return Catalog { database, detail: format!("CC Switch database is not at {}", db.display()), ..Catalog::default() };
     }
     match read_rows(db).await {
@@ -278,16 +330,10 @@ fn flag(row: &Value, key: &str) -> bool {
 /// Rows as JSON objects, matching what `sqlite3 -json` printed: an empty
 /// result is an empty list, and a SQL failure is the readable error text.
 async fn sqlite_json(db: &Path, sql: &str) -> Result<Vec<Value>, String> {
-    let mut connection = open(db).await?;
+    let pool = read_pool(db).await?;
     // The statement is built only from fixed column names, never from caller input.
-    let rows = sqlx::query::<Sqlite>(AssertSqlSafe(sql)).fetch_all(&mut connection).await.map_err(|error| error.to_string())?;
+    let rows = sqlx::query::<Sqlite>(AssertSqlSafe(sql)).fetch_all(&pool).await.map_err(|error| error.to_string())?;
     Ok(rows.iter().map(row_json).collect())
-}
-
-/// Read the existing catalog without creating or changing its database.
-async fn open(db: &Path) -> Result<SqliteConnection, String> {
-    let options = SqliteConnectOptions::new().filename(db).read_only(true).create_if_missing(false);
-    SqliteConnection::connect_with(&options).await.map_err(|error| format!("sqlite: {error}"))
 }
 
 fn row_json(row: &SqliteRow) -> Value {

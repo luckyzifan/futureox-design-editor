@@ -163,6 +163,100 @@ function postOwnedFrame(id, wireBytes, frame) {
   parentPort.postMessage({ id, wireBytes, frame: transferable }, [transferable.buffer])
 }
 
+function skipJsonWs(buf, i) {
+  const len = buf.length
+  while (i < len) {
+    const b = buf[i]
+    if (b !== 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) break
+    i++
+  }
+  return i
+}
+
+// Index just past the JSON value starting at `i`. Strings are skipped with the
+// strict scanner; containers balance their own bracket type while skipping
+// strings, so a bracket inside a string or a nested container never miscounts.
+function scanJsonValueEnd(buf, i) {
+  const len = buf.length
+  i = skipJsonWs(buf, i)
+  if (i >= len) throw Error('Invalid document')
+  const c = buf[i]
+  if (c === 0x22) return scanJsonString(buf, i + 1)
+  if (c === 0x7b || c === 0x5b) {
+    const open = c
+    const close = open === 0x7b ? 0x7d : 0x5d
+    let depth = 0
+    while (i < len) {
+      const ch = buf[i]
+      if (ch === 0x22) { i = scanJsonString(buf, i + 1); continue }
+      if (ch === open) depth++
+      else if (ch === close) { depth--; if (depth === 0) return i + 1 }
+      i++
+    }
+    throw Error('Invalid document')
+  }
+  if (c === 0x74) {
+    if (i + 3 >= len || buf[i + 1] !== 0x72 || buf[i + 2] !== 0x75 || buf[i + 3] !== 0x65) throw Error('Invalid document')
+    return i + 4
+  }
+  if (c === 0x66) {
+    if (i + 4 >= len || buf[i + 1] !== 0x61 || buf[i + 2] !== 0x6c || buf[i + 3] !== 0x73 || buf[i + 4] !== 0x65) throw Error('Invalid document')
+    return i + 5
+  }
+  if (c === 0x6e) {
+    if (i + 3 >= len || buf[i + 1] !== 0x75 || buf[i + 2] !== 0x6c || buf[i + 3] !== 0x6c) throw Error('Invalid document')
+    return i + 4
+  }
+  return scanJsonNumber(buf, i)
+}
+
+// Locate the raw byte span of `result.document` without parsing the document
+// subtree. Only the envelope's direct keys are walked; every other value is
+// skipped wholesale, so a nested "document" key can never be mistaken for it.
+// Returns null when the shape is not a plain object document.
+function extractResultDocumentSpan(buf) {
+  const len = buf.length
+  const readKey = (i) => {
+    if (buf[i] !== 0x22) throw Error('Invalid document')
+    const start = i + 1
+    const end = scanJsonString(buf, start)
+    return { key: buf.toString('utf8', start, end - 1), next: skipJsonWs(buf, end) }
+  }
+  let i = skipJsonWs(buf, 0)
+  if (i >= len || buf[i] !== 0x7b) return null
+  i++
+  while (i < len) {
+    i = skipJsonWs(buf, i)
+    if (buf[i] === 0x7d) return null
+    const { key, next } = readKey(i)
+    if (buf[next] !== 0x3a) return null
+    const valueStart = skipJsonWs(buf, next + 1)
+    if (key === 'result') {
+      if (buf[valueStart] !== 0x7b) return null
+      let j = valueStart + 1
+      while (j < len) {
+        j = skipJsonWs(buf, j)
+        if (buf[j] === 0x7d) return null
+        const inner = readKey(j)
+        if (buf[inner.next] !== 0x3a) return null
+        const docStart = skipJsonWs(buf, inner.next + 1)
+        if (inner.key === 'document') {
+          if (buf[docStart] !== 0x7b) return null
+          return { start: docStart, end: scanJsonValueEnd(buf, docStart) }
+        }
+        j = skipJsonWs(buf, scanJsonValueEnd(buf, docStart))
+        if (buf[j] === 0x2c) { j++; continue }
+        return null
+      }
+      return null
+    }
+    i = skipJsonWs(buf, scanJsonValueEnd(buf, valueStart))
+    if (buf[i] === 0x2c) { i++; continue }
+    return null
+  }
+  return null
+}
+
 parentPort.on('message', (message) => {
   try {
     if (message.op === 'encode-request') {
@@ -210,8 +304,25 @@ parentPort.on('message', (message) => {
       return
     }
     if (message.op === 'decode-response') {
-      const bytes = Buffer.isBuffer(message.frame) ? message.frame : Buffer.from(message.frame)
+      // Zero-copy view over the transferred frame; Buffer.from(uint8) would copy.
+      const bytes = Buffer.isBuffer(message.frame)
+        ? message.frame
+        : Buffer.from(message.frame.buffer, message.frame.byteOffset, message.frame.byteLength)
       if (bytes.length > DOCUMENT_TRANSFER_BYTES) throw Error('Document exceeds the available working-memory allowance')
+      let span = null
+      try { span = extractResultDocumentSpan(bytes) } catch { span = null }
+      if (span && span.end - span.start >= 1024) {
+        // Parse only the metadata shell (document replaced by null) and decode the
+        // raw canonical document bytes once. This removes the previous
+        // JSON.parse(whole frame) -> JSON.stringify(document) round-trip and keeps
+        // the backend's exact serialized bytes for hash fidelity.
+        const shellText = bytes.toString('utf8', 0, span.start) + 'null' + bytes.toString('utf8', span.end)
+        const response = JSON.parse(shellText)
+        response.result.documentJson = bytes.toString('utf8', span.start, span.end)
+        delete response.result.document
+        parentPort.postMessage({ id: message.id, response })
+        return
+      }
       const text = bytes.toString('utf8')
       const response = JSON.parse(text)
       const document = response?.result?.document

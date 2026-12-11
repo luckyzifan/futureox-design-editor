@@ -27,7 +27,7 @@ import { launchFilesFromArgv, resolveAcceptanceProfile, selectDesktopProfile } f
 import { cleanupLocalWindowProfile, createLocalWindowProfile, sweepOrphanedLocalWindowProfiles } from './local-window-profile.mjs'
 import { killProcessTree } from './process-tree.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
 import path from 'node:path'
 import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -344,7 +344,6 @@ let closePending = false
 let closeFinalizing = false
 let closeRequestId
 let closeTimer
-let operationActive = false
 let recoveryId = randomUUID()
 let shutdownPromise
 let shutdownComplete = false
@@ -480,22 +479,43 @@ function saveWindowState(target) {
     .catch(error => { console.warn('Could not save window preferences:', error.message) })
   return windowStateWrites
 }
-async function exclusive(action) {
-  if (operationActive) return resultError({ code: 'BUSY' })
-  operationActive = true
+// Per-resource asynchronous lanes replace the old single global mutex. Operations
+// that share a resource (native file dialogs/grants, workspace writes, background
+// recovery snapshots, workspace-root transitions, Sketch sessions) serialize on
+// their own lane; unrelated lanes run concurrently, so a background recovery
+// snapshot no longer reports false BUSY for an unrelated save or workspace read.
+// Each lane is bounded: pathological pile-up fails closed with BUSY.
+const operationLanes = new Map()
+const LANE_QUEUE_LIMIT = 32
+function laneQueue(lane, action) {
+  let state = operationLanes.get(lane)
+  if (!state) { state = { tail: Promise.resolve(), depth: 0 }; operationLanes.set(lane, state) }
+  if (state.depth >= LANE_QUEUE_LIMIT) return Promise.resolve(resultError({ code: 'BUSY' }))
+  state.depth++
+  const run = state.tail.then(() => action())
+  const settled = run.then(() => {}, () => {})
+  state.tail = settled
+  void settled.then(() => {
+    state.depth--
+    if (state.depth === 0 && operationLanes.get(lane) === state) operationLanes.delete(lane)
+  })
+  return run
+}
+async function exclusive(action, lane = 'file') {
   try {
-    return await action()
+    return await laneQueue(lane, action)
   } catch (error) {
     return resultError(error)
-  } finally {
-    operationActive = false
   }
 }
 function register(name, action, exclusiveOperation = true) {
   ipcMain.handle(`design-desktop:${name}`, async (event, value) => {
     assertSender(event, window)
-    if (exclusiveOperation) return exclusive(() => action(value))
-    try { return await action(value) } catch (error) { return resultError(error) }
+    if (exclusiveOperation === false) {
+      try { return await action(value) } catch (error) { return resultError(error) }
+    }
+    const lane = exclusiveOperation === true ? 'file' : exclusiveOperation
+    return exclusive(() => action(value), lane)
   })
 }
 function registerMethods(prefix, target, specs, exclusiveOperation = false) {
@@ -845,6 +865,7 @@ const closeNativePreparation = registerNativePreparation(ipcMain, {
   assertSender: event => assertSender(event, window),
   resolveSourceSnapshot: (token, senderId) => largeDocuments.resolveCanvasSnapshot(token, senderId),
   sourceBitmaps: senderId=>largeDocuments.bitmapGrant(senderId,workspaceRoots.config(workspaceRoots.current).recoveryDir),
+  utilityProcess,
 })
 registerVideoEncode(ipcMain, {
   packaged: () => app.isPackaged,
@@ -904,11 +925,11 @@ function stageWorkspaceRoot(useDefault = false) {
 register('workspace-root-select', rootAction(value => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   return stageWorkspaceRoot()
-}))
+}), 'workspace-root')
 register('workspace-root-default', rootAction(value => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   return stageWorkspaceRoot(true)
-}))
+}), 'workspace-root')
 async function activateWorkspaceRoot(selectionId) {
   if (closePending || quitRequested || pendingWorkspaceRoot) throw Object.assign(new Error('Closing'), { code: 'BUSY' })
   const root = await workspaceRoots.take(selectionId)
@@ -920,7 +941,7 @@ async function activateWorkspaceRoot(selectionId) {
 register('workspace-root-activate', rootAction(async value => {
   const request = record(value, ['selectionId'])
   return activateWorkspaceRoot(request.selectionId)
-}))
+}), 'workspace-root')
 register('live-initial',()=>({status:'ok',documentId:initialWorkspaceId||null,sessionId:localSessionId}),false)
 register('live-observe',async value=>{
   const request=record(value,['documentId','pageId','view','cursor','selection','viewHash'])
@@ -1010,19 +1031,19 @@ register('workspace-commit', async (value) => {
   return workspacePublic(await requestDocumentWrite('workspace.commit', r, {
     expectedRevision: r.expectedRevision, mutationId: r.mutationId,
   }))
-})
+}, 'workspace')
 register('workspace-commit-delta', async (value) => {
   const r = record(value, ['id', 'expectedRevision', 'mutationId', 'delta'])
   workspaceIdentity(r.id); workspaceRevision(r.expectedRevision); mutationIdentity(r.mutationId)
   assertDocumentSerialization(r.delta, 256 * 1024)
   return workspacePublic(await backend.request('workspace.commitDelta', r))
-})
+}, 'workspace')
 register('workspace-trash', async (value) => {
   const r = record(value, ['id', 'expectedRevision', 'mutationId', 'deleted'])
   workspaceIdentity(r.id); mutationIdentity(r.mutationId); workspaceRevision(r.expectedRevision)
   if (r.deleted !== undefined && typeof r.deleted !== 'boolean') throw new Error('Invalid trash state')
   return workspacePublic(await backend.request('workspace.trash', r))
-})
+}, 'workspace')
 register('workspace-revisions', async (value) => {
   const r = record(value, ['id', 'beforeRevision'])
   workspaceIdentity(r.id)
@@ -1033,7 +1054,7 @@ register('workspace-restore', async (value) => {
   const r = record(value, ['id', 'revision', 'expectedRevision', 'mutationId'])
   workspaceIdentity(r.id); mutationIdentity(r.mutationId); workspaceRevision(r.revision); workspaceRevision(r.expectedRevision)
   return workspacePublic(await backend.request('workspace.restore', r))
-})
+}, 'workspace')
 register('workspace-reveal', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   const root = workspaceRoots.current
@@ -1135,7 +1156,7 @@ registerMethods('sketch-session', sketchSessions, [
   'open', 'rename', ['resize-legacy-container', 'resizeLegacyContainer'],
   ['set-text-override', 'setTextOverride'], ['save-as', 'saveAs'],
   ['set-leaf-frame', 'setLeafFrame'], 'status', 'undo', 'redo', 'close',
-], true)
+], 'sketch-session')
 registerMethods('sketch-session', sketchSessions, [
   ['text-targets', 'textTargets'], ['text-value', 'textValue'],
   ['leaf-frame', 'leafFrame'], 'preview',
@@ -1401,7 +1422,7 @@ register('recovery-write', async (value) => {
     sourceHash: source?.hash ?? null,
   })
   return { status: 'ok', ...(saved.warning ? { warning: saved.warning } : {}) }
-})
+}, 'recovery')
 register('recovery-clear', async (value) => {
   const params = value === undefined ? {} : record(value, ['recoveryHandle'])
   if (
@@ -1418,7 +1439,7 @@ register('recovery-clear', async (value) => {
   }
   recoveryId = randomUUID()
   return { status: 'ok' }
-})
+}, 'recovery')
 register('recovery-read', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   const found = await backend.request('recovery.list')
@@ -1481,7 +1502,7 @@ register('recovery-accept', async (value) => {
   recoveredSources.set(params.recoveryHandle, sourceId)
   recoveryGrants.delete(params.recoveryHandle)
   return { status: 'ok' }
-})
+}, 'recovery')
 register(
   'reclaim-memory',
   async () => memoryCleaner.reclaim('manual'),

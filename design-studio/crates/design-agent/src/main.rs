@@ -26,7 +26,11 @@ fn main() {
             other => fail(format!("unknown argument {other}"), 2),
         }
     }
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    {
         Ok(rt) => rt,
         Err(error) => fail(format!("failed to initialize tokio runtime: {error}"), 1),
     };
