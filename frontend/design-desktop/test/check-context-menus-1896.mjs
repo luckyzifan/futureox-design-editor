@@ -147,7 +147,7 @@ try {
   await page.keyboard.press('Control+Tab')
   await expect.poll(activeIndex).not.toBe(startTab)
   if (await tabs.count() > 1) {
-    await page.keyboard.press('Control+1')
+    await page.keyboard.press(`${mod}+1`)
     await expect.poll(activeIndex).toBe(0)
   }
 
@@ -174,11 +174,13 @@ try {
   await expect(page.locator('.document-tab-menu [data-menu-command="close-tab"]')).toBeVisible()
   await page.screenshot({ path: path.join(shots, 'sketch-tab-menu.png') })
   assert.deepEqual(errors, [])
-  const artifacts = '/opt/cursor/artifacts'
-  await mkdir(artifacts, { recursive: true })
-  for (const name of ['figma-empty-canvas-menu.png', 'figma-page-menu.png', 'figma-tab-menu.png', 'sketch-empty-canvas-menu.png', 'sketch-tab-menu.png'])
-    await copyFile(path.join(shots, name), path.join(artifacts, name))
-  console.log('PASS context menus #1896', { shots, artifacts })
+  const artifacts = process.env.FUTUREOX_TEST_ARTIFACTS
+  if (artifacts) {
+    await mkdir(artifacts, { recursive: true })
+    for (const name of ['figma-empty-canvas-menu.png', 'figma-page-menu.png', 'figma-tab-menu.png', 'sketch-empty-canvas-menu.png', 'sketch-tab-menu.png'])
+      await copyFile(path.join(shots, name), path.join(artifacts, name))
+  }
+  console.log('PASS context menus #1896', { shots, artifacts: artifacts || 'scratch-only' })
 } catch (error) {
   failure = error
   console.error('TEST_FAILED', error)
