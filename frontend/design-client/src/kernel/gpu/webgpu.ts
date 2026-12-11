@@ -19,7 +19,7 @@ import { textureByteLength } from './texture-byte-length'
 /// <reference types="@webgpu/types" />
 import vectorShader from '../../../../../design-studio/crates/design-kernel/shaders/vector.wgsl?raw'
 import { analyticSolidBatchWgsl, sampledSolidBatchWgsl } from './compositor-solid-shaders'
-import { minifiedPreviewRgba8, unorm8ToFloat32 } from './rgba8'
+import { minifiedPreviewRgba8, packReadbackRows, unorm8ToFloat32 } from './rgba8'
 import samplingShader from '../../../../../design-studio/crates/design-kernel/shaders/sampling.wgsl?raw'
 import { exactFilterWgsl, rationalStubWgsl } from './exact-filter'
 import { canvasBlurPassEligible, canvasBlurSceneEligible, canvasBlurGeometry } from './canvas-blur-filter'
@@ -3021,8 +3021,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       encoder.copyTextureToBuffer({texture:source.resource as GPUTexture},{buffer,bytesPerRow:stride},[width,height])
       this.submitQueue(encoder.finish());this.commandSubmissions++
       await buffer.mapAsync(GPUMapMode.READ)
-      const raw=new Uint8Array(buffer.getMappedRange()),packed=new Uint8Array(width*height*bpp)
-      for(let y=0;y<height;y++)packed.set(raw.subarray(y*stride,y*stride+width*bpp),y*width*bpp)
+      const raw=new Uint8Array(buffer.getMappedRange()),packed=packReadbackRows(raw,stride,width*bpp,height)
       if(source.scalarCoverage){const values=new Float32Array(packed.buffer);return Float32Array.from({length:values.length*4},(_,i)=>values[Math.floor(i/4)])}
       if(bpp===16)return new Float32Array(packed.buffer)
       if(bpp===8)return decodeFloat16ToFloat32(new Uint16Array(packed.buffer))

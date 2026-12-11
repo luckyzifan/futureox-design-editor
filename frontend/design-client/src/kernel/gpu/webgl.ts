@@ -1,7 +1,7 @@
 import { textureByteLength } from './texture-byte-length'
 import { validateLinearImageDimensions, writeLinearImageRows } from './linear-image-rows'
 import vectorFragment from './vector.glsl?raw'
-import { minifiedPreviewRgba8 } from './rgba8'
+import { linearToStraightRgba8, minifiedPreviewRgba8 } from './rgba8'
 import sampling from './sampling.glsl?raw'
 import { exactFilterGlsl, rationalStubGlsl } from './exact-filter'
 import { compositorModes } from './compositor-modes'
@@ -783,7 +783,7 @@ export class WebGlDriver implements Driver {
     const error = gl.getError()
     if (error !== gl.NO_ERROR) throw new Error(`WebGL 渲染错误 0x${error.toString(16)}`)
     if (bytePreview && linear) {
-      straightRgba = Uint8Array.from(linear, (v) => Math.round(Math.max(0, Math.min(1, v)) * 255))
+      straightRgba = linearToStraightRgba8(linear)
       linear = undefined
     }
     if (rgba && preview && preview.scale < 1) {
