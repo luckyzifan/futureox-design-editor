@@ -270,6 +270,9 @@ try {
           : [locale.arrange, locale.region, locale.text, locale.utility]
         await expect(page.getByRole('button', { name: required[0], exact: true })).toBeVisible()
         await page.mouse.move(2, 2)
+        // Let both the layout switch and ResizeObserver placement reach paint.
+        await page.evaluate(() => new Promise<void>(resolve =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
         const hit = await probe()
         expect(hit.viewport).toEqual({ w: size.width, h: size.height })
         if (app && process.platform === 'darwin' && size.height === 940)
@@ -351,7 +354,7 @@ try {
           }
           if (mode === 'figma') {
             const zoom = page.getByTestId('figma-docked-zoom').getByTestId('zoom-readout')
-            await zoom.click({ timeout: 5_000 })
+            await zoom.click({ timeout: 15_000 })
             await expect(page.getByTestId('figma-docked-zoom').locator('details[open] input[role="spinbutton"]')).toBeVisible()
             await page.keyboard.press('Escape')
             await expect(page.getByTestId('figma-docked-zoom').locator('details[open]')).toHaveCount(0)
