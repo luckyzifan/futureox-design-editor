@@ -9,6 +9,7 @@ import { effectsAreKnown } from './render-dependency'
  * never enters this path. */
 export type MotionAffineSessionFlags = {
   affineContentRoot?: string
+  affineContentRoots?: readonly string[]
   native?: boolean
   affine?: boolean
   fixedWindow?: boolean
@@ -46,33 +47,55 @@ export type MotionAffineAdmission = {
   scene: MotionAffineSceneFlags
 }
 export type MotionTranslationAdmission = MotionAffineAdmission & { pureTranslation: boolean }
-/** The cached slot contains the whole capture. Moving it is valid only when
- * its visible content belongs to the selected root and does not sample a
- * stationary backdrop. Check the immutable source once when opening the slot. */
-export function affineContentRoot(document: DesignDocument, pageId: string, selection: readonly string[]) {
-  if (selection.length !== 1) return
+/** Return the selected page roots when the cached full-viewport capture's
+ * visible content belongs exclusively to those moving roots (single or
+ * multi-select) and does not sample a stationary backdrop. */
+export function affineContentRoots(document: DesignDocument, pageId: string, selection: readonly string[]): readonly string[] | undefined {
+  if (selection.length < 1 || new Set(selection).size !== selection.length) return
   const page = document.pages.find(candidate => candidate.id === pageId)
-  const root = selection[0]
-  if (!page?.children.includes(root) || !document.nodes[root]?.visible ||
-      page.children.some(id => id !== root && document.nodes[id]?.visible)) return
-  const pending = [root]
+  if (!page) return
+  const selected = new Set(selection)
+  for (const id of selection) {
+    if (!page.children.includes(id) || !document.nodes[id]?.visible) return
+  }
+  if (page.children.some(id => !selected.has(id) && document.nodes[id]?.visible)) return
+  const pending = [...selection]
+  const seen = new Set<string>()
   while (pending.length) {
-    const node = document.nodes[pending.pop()!]
+    const id = pending.pop()!
+    if (seen.has(id)) continue
+    seen.add(id)
+    const node = document.nodes[id]
     if (!node) return
     if (!node.visible) continue
     if (!effectsAreKnown(node.effects) ||
         node.effects.some(effect => effect.visible && (effect.kind === 'glass' || effect.kind === 'background-blur'))) return
     for (const child of node.children) pending.push(child)
   }
-  return root
+  return [...selection]
+}
+
+/** The cached slot contains the whole capture. Moving it is valid only when
+ * its visible content belongs to the selected root and does not sample a
+ * stationary backdrop. Check the immutable source once when opening the slot. */
+export function affineContentRoot(document: DesignDocument, pageId: string, selection: readonly string[]) {
+  if (selection.length !== 1) return
+  const roots = affineContentRoots(document, pageId, selection)
+  return roots?.[0]
 }
 function motionCaptureReprojectable(input: MotionAffineAdmission, gesture: boolean) {
   const session = input.session, scene = input.scene
+  const roots = session.affineContentRoots?.length
+    ? session.affineContentRoots
+    : session.affineContentRoot !== undefined
+      ? [session.affineContentRoot]
+      : undefined
+  const keys = Object.keys(input.transforms)
+  const rootsMatch = !!roots && keys.length === roots.length && roots.every(id => Object.hasOwn(input.transforms, id))
   return gesture && input.enabled && !input.terminal && !input.forceExact && input.coversDisplay &&
     session.native === true && !session.stopped && !session.bitmapPreviewOnly &&
     (!session.nativePosePending || input.compileInFlight === true) &&
-    session.affineContentRoot !== undefined && Object.hasOwn(input.transforms, session.affineContentRoot) &&
-    Object.keys(input.transforms).length === 1 && !scene.checkerboard &&
+    rootsMatch && !scene.checkerboard &&
     !scene.interactionLocalFootprint && !scene.interactionFixedMask &&
     !scene.displayFilters && !scene.displayMaterialSource && !scene.displayImageSource &&
     !scene.linearRetainedCapture && !scene.resolve && !scene.presentation && !scene.softwareRaster

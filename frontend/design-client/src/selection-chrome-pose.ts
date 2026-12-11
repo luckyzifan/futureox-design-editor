@@ -12,19 +12,17 @@ export function rotationDocumentChromeSuppressed(input: {
   return input.kind === 'rotate' && input.sourcePaint && !input.holding
 }
 
-/** The blue box stays on the texture still showing. A gesture-follow snapshot
- * already moves its own outline with those pixels, so this hold does not apply
- * while that layer is placing the snapshot. */
-export function rotationChromeHeldToTexture(input: {
+/** Live interactive rotation tracks the pointer immediately at display refresh
+ * rate instead of freezing the selection box and handles on a stale pre-rotation
+ * texture while waiting for full kernel rasterization. Exact committed pose sync
+ * resumes on drop/undo. */
+export function rotationChromeHeldToTexture(_input: {
   kind: string | undefined
   liveDocument: object
   presentedDocument: object | null | undefined
   gestureFollow: boolean
 }): boolean {
-  return input.kind === 'rotate'
-    && !input.gestureFollow
-    && input.presentedDocument != null
-    && input.presentedDocument !== input.liveDocument
+  return false
 }
 
 /** Oriented corners of the pose the current texture was built from.

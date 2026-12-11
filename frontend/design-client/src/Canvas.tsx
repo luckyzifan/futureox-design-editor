@@ -197,9 +197,9 @@ import { ERASER_SCREEN_PX } from './vector-eraser'
 import { dragThresholdPassed, selectedGroupDragIntent, selectedChildDragIntent, selectedOwnedDragIntent, selectionPointerDown, frameTitleHit } from './canvas-pointer-intent'
 import { isInnerShadowFill } from './kernel/interaction-patch-transforms'
 import { moveCanvasFeedback, concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
-import { mountGestureFollow, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, type GestureFollowLayer } from './gesture-follow'
+import { mountGestureFollow, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, screenWarp, type GestureFollowLayer } from './gesture-follow'
 import { groupDragDeviceOffset, groupDragFits, groupDragPreviewPlan, isGroupDragLayer, mountGroupDragPreview, type GroupDragPreviewPlan } from './group-drag-preview'
-import { mountRotationSource, rotationSourceCandidateBox, rotationSourcePlan } from './rotation-source-preview'
+import { isRotationCompositeLayer, mountRotationComposite, mountRotationSource, rotationCompositePlan, rotationSourceCandidateBox, rotationSourcePlan, type RotationCompositePlan } from './rotation-source-preview'
 import { retainedBoardPlan } from './retained-board-preview'
 import { interactivePath, navigateSelection } from './selection-hierarchy'
 import { presentedPenVertex, remapPointerAnchor } from './canvas-published-input'
@@ -343,6 +343,8 @@ type Drag = {
   groupFollow?: GroupDragPreviewPlan | null
   /** This gesture's own-paint image failed to load or static preconditions rejected it. */
   rotationSourceRejected?: boolean
+  /** Captured-layer composite rotation plan. Null means this drag cannot use one. */
+  rotationCompositePlan?: RotationCompositePlan | null
   rotationSourceOthers?: Bounds[]
   rotationSourceAncestors?: { node: DesignNode; matrix: Matrix }[]
   renderRotationRaster?: boolean
@@ -660,6 +662,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   }, [editor, paper])
   const drag = useRef<Drag | null>(null)
   const gestureFollow = useRef<GestureFollowLayer | null>(null)
+  const rotationHintRef = useRef<HTMLDivElement | null>(null)
+  const updateRotationHint = (screen: Point, degrees: number) => {
+    const hint = rotationHintRef.current
+    if (!hint) return
+    hint.style.left = `${screen.x + 18}px`
+    hint.style.top = `${screen.y + 18}px`
+    hint.textContent = formatAngleDegrees(degrees)
+  }
   const sourceRotation = useRef(false)
   const [sourceRotationPaint, setSourceRotationPaint] = useState(false)
   const noteSourceRotation = (active: boolean) => {
@@ -679,7 +689,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     noteSourceRotation(false)
   }
   const keepGpuGesture = (gesture: Drag | null) => {
-    if (gesture?.kind === 'rotate') gesture.rotationSourceRejected = true
+    if (gesture?.kind === 'rotate') { gesture.rotationSourceRejected = true; gesture.rotationCompositePlan = null }
     else if (gesture) { gesture.followPlan = null; gesture.leafFollow = null }
     dropGestureFollow()
   }
@@ -942,7 +952,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if ((event.kind === 'undo' || event.kind === 'redo') && event.session === editor.sessionGeneration) {
       restoreGpuOverlays()
       clearFallbackMove()
-      if (gestureFollow.current?.leaf || gestureFollow.current?.holding) dropGestureFollow()
+      if (gestureFollow.current) dropGestureFollow()
       gpuMove.current?.applyHistoryDocument?.(paperDocument(editor.state.doc, editor.state.page, paper))
       setRefineDocument(editor.state.doc)
     }
@@ -1787,10 +1797,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           pose.control && pose.control !== gpuMove.current) return
       if (!gestureFollow.current && host.current) {
         const shownDoc = shownPixelDocumentRef.current
-        if (!shownDoc || shownDoc === editor.state.doc) {
+        // Live rotation feedback already tracks the latest pointer angle on
+        // move; ignore stale older in-flight sequences so chrome never jitters back.
+        const staleRotationPose = gesture.kind === 'rotate' &&
+          pose.sequence < (gpuMove.current?.inputSequence?.() || 0)
+        if (!staleRotationPose && (!shownDoc || shownDoc === editor.state.doc)) {
           gpuMovedBaseDoc.current = editor.state.doc
           moveCanvasFeedback(host.current, gesture.ids, pose.offset, gpuMovedOverlays.current)
-        } else if (!heldGpuRelease.current && gpuMovedOverlays.current.size > 0) {
+        } else if (!heldGpuRelease.current && gpuMovedOverlays.current.size > 0 && shownDoc && shownDoc !== editor.state.doc) {
           restoreGpuOverlays()
         }
       }
@@ -2073,11 +2087,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const ownedDrag = drag.current?.session === editor.sessionGeneration && drag.current.page === state.page
     ? drag.current : null
   shownPixelDocumentRef.current = shownPixelDocument
+  const liveRotationChrome = ownedDrag?.kind === 'rotate'
   const domEditPreviewActive =
     editPreviewVisible && !gpuPreviewAvailable &&
     (vectorPreviewSupported || (!exactRotation && !!retainedMove.current?.covers(state.doc, state.selection, view)))
   const domPreviewShowsLiveDoc =
     domEditPreviewActive ||
+    liveRotationChrome ||
     (!!gestureFollow.current && !gestureFollow.current.holding)
   const chromeDocument = !domPreviewShowsLiveDoc && shownPixelDocument !== null && shownPixelDocument !== state.doc &&
     shownPixelDocument.pages.some(page => page.id === state.page) &&
@@ -2187,6 +2203,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     return frameTitleShown(e, n, selection, e.depth ? state.doc.nodes[e.parent] : undefined, uiMode)
   }), [entries, state.doc, selection, uiMode])
   const activeGesture = !!ownedDrag
+  const liveRotating = ownedDrag?.kind === 'rotate' && !!ownedDrag.sampledMovement
   const overlay = useMemo(() => canvasOverlayCommands({
     document:interactionDocument,pageId:state.page,epoch:editor.sessionGeneration,tool:state.tool,pixelGrid:showPixelGrid,
     canTransform:showTransformHandles,selected:showSelectionChrome ? selected : [],owners:selectionFeedback.ids,frameTitles,localSelection,
@@ -2241,10 +2258,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   // Keep the acknowledged outline with its pixels while its selection and
   // handles are still current, except during geometry-mutating non-pose
   // gestures (such as resize).
-  const nonPoseGesture = !!ownedDrag && !['move', 'rotate', 'scale', 'pan', 'zoom', 'pivot'].includes(ownedDrag.kind)
-  const gpuSelectionOwnsOutline = presentationScopeMatches && !nonPoseGesture &&
+  const nonPoseGesture = !!ownedDrag && (
+    !['move', 'rotate', 'scale', 'pan', 'zoom', 'pivot'].includes(ownedDrag.kind) || liveRotating
+  )
+  const gpuBakedSelection = presentationScopeMatches &&
     overlay.selectionIdentity !== undefined &&
     presented.gpuSelectionIdentity === overlay.selectionIdentity
+  const gpuSelectionOwnsOutline = !nonPoseGesture && gpuBakedSelection
   useLayoutEffect(() => {
     if (gpuSelectionOwnsOutline && gestureFollow.current) keepGpuGesture(ownedDrag)
   }, [gpuSelectionOwnsOutline, ownedDrag])
@@ -2797,6 +2817,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         if (blurEditActive.current) exitBlurEditor.current?.()
         finishDragTrace(cancelledDraft, ActionOutcome.cancelled, ActionReason.escape)
         drag.current = null
+        if (cancelledDraft) { dropGestureFollow(); restoreGpuOverlays() }
         setPanning(false)
         setRubber(null)
         clearMoveGuides()
@@ -3943,101 +3964,170 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       intentResolvedComparison: snapped.x === p.x - d.start.x && snapped.y === p.y - d.start.y ? 1 : 2,
     }
   }
-  function placeRotationSource(d: Drag, matrix: Matrix, screen: Point, degrees?: number) {
-    if (d.renderRotationRaster || d.rotationSourceRejected || d.duplicating || d.ids.length !== 1 || !host.current) {
-      dropGestureFollow()
-      return
-    }
-    if (gestureFollow.current?.holding) dropGestureFollow()
-    const id = d.ids[0]
+  function placeRotationComposite(d: Drag, matrix: Matrix, screen: Point, degrees?: number): boolean {
+    if (d.rotationCompositePlan === null || d.duplicating || !host.current) return false
+    if (gestureFollow.current && !isRotationCompositeLayer(gestureFollow.current)) return false
     const source = d.sourceDocument || state.doc
-    const node = source.nodes[id]
-    const world = d.matrices[id]
-    const documentSpace = source.colorManagement?.documentSpace ?? 'srgb'
-    const candidateBox = rotationSourceCandidateBox(
-      node, world, documentSpace, state.grid, state.checkerboard, state.pixelPreview !== 0,
-    )
-    if (!candidateBox || !node || !world) {
-      d.rotationSourceRejected = true
-      dropGestureFollow()
-      return
-    }
-    const page = source.pages.find(item => item.id === state.page)
-    if (!page) {
-      d.rotationSourceRejected = true
-      dropGestureFollow()
-      return
-    }
-    const center = d.rotationCenter || { x: d.box.x + d.box.width / 2, y: d.box.y + d.box.height / 2 }
-    let ancestors = d.rotationSourceAncestors
-    let others = d.rotationSourceOthers
-    if (!ancestors || !others) {
-      const listed = d.sourceEntries || entries
-      const self = listed.find(entry => entry.id === id)
-      if (!self) { d.rotationSourceRejected = true; dropGestureFollow(); return }
-      ancestors = []
-      for (const ancestorId of self.ancestors) {
-        const item = listed.find(entry => entry.id === ancestorId)
-        const ancestor = source.nodes[ancestorId]
-        if (!item || !ancestor) { d.rotationSourceRejected = true; dropGestureFollow(); return }
-        ancestors.push({ node: ancestor, matrix: item.matrix })
+    const listed = d.sourceEntries || entries
+    if (d.rotationCompositePlan === undefined) {
+      const plan = rotationCompositePlan({
+        document: source, pageId: state.page, ids: d.ids, entries: listed,
+      })
+      if (!plan) {
+        d.rotationCompositePlan = null
+        return false
       }
-      const moving = new Set(d.ids)
-      const ancestorIds = new Set(ancestors.map(ancestor => ancestor.node.id))
-      const maxCornerRadius = Math.max(
-        Math.hypot(candidateBox.x - center.x, candidateBox.y - center.y),
-        Math.hypot(candidateBox.x + candidateBox.width - center.x, candidateBox.y - center.y),
-        Math.hypot(candidateBox.x - center.x, candidateBox.y + candidateBox.height - center.y),
-        Math.hypot(candidateBox.x + candidateBox.width - center.x, candidateBox.y + candidateBox.height - center.y),
-      ) + 2
-      const minX = center.x - maxCornerRadius, maxX = center.x + maxCornerRadius
-      const minY = center.y - maxCornerRadius, maxY = center.y + maxCornerRadius
-      others = []
-      for (let i = 0; i < listed.length; i++) {
-        const entry = listed[i]
-        if (entry.id === id || ancestorIds.has(entry.id) || entry.ancestors.some(ancestor => moving.has(ancestor))) continue
-        const b = entry.bounds
-        if (b.x + b.width < minX || b.x > maxX || b.y + b.height < minY || b.y > maxY) continue
-        others.push(b)
-      }
-      d.rotationSourceAncestors = ancestors
-      d.rotationSourceOthers = others
-    }
-    const parent = ancestors.at(-1)?.node ?? null
-    const plan = rotationSourcePlan({
-      node, world, others, center, degrees: degrees ?? 0, pageBackground: page.background, parent, ancestors,
-      nodes: source.nodes,
-      documentSpace,
-      grid: state.grid, checkerboard: state.checkerboard, pixelPreview: state.pixelPreview !== 0,
-    })
-    if (!plan) { dropGestureFollow(); return }
-    // A browser transform gives solid edges different coverage. Use the
-    // document renderer throughout this gesture when Figma sampling is set.
-    if (plan.paint.kind === 'solid' && (source.rasterProfile === 'figma' || source.rasterProfile === 'figmaSoftware')) {
-      d.renderRotationRaster = true
-      dropGestureFollow()
-      return
+      d.rotationCompositePlan = plan
     }
     let layer = gestureFollow.current
     if (!layer) {
-      const mounted = mountRotationSource(host.current, {
-        plan, view: d.view, viewport: {
+      const entryById = new Map(listed.map(entry => [entry.id, entry]))
+      const memberCorners = d.ids.length > 1
+        ? d.ids.flatMap(id => {
+          const entry = entryById.get(id)
+          const corners = entry ? selectionMemberCorners(source, id, entry.matrix) : null
+          return corners ? [corners] : []
+        })
+        : undefined
+      const mounted = mountRotationComposite(host.current, {
+        plan: d.rotationCompositePlan,
+        view: d.view,
+        viewport: {
           width: host.current.clientWidth || size.width,
           height: host.current.clientHeight || size.height,
         },
-        corners: selectionCorners, drawSelection: true, selectionColor, ids: d.ids,
-        onPaintError: () => { d.rotationSourceRejected = true },
+        corners: selectionCorners,
+        memberCorners,
+        drawSelection: true,
+        selectionColor,
+        ids: d.ids,
+        onRotationHint: updateRotationHint,
         onDestroy: () => {
           if (gestureFollow.current === mounted) gestureFollow.current = null
           noteSourceRotation(false)
           restoreGpuOverlays()
         },
       })
-      if (!mounted) return
+      if (!mounted) {
+        d.rotationCompositePlan = null
+        return false
+      }
       gestureFollow.current = layer = mounted
       noteSourceRotation(true)
     }
     layer.place(matrix, screen, degrees)
+    return true
+  }
+  function placeRotationSource(d: Drag, matrix: Matrix, screen: Point, degrees?: number) {
+    if (d.renderRotationRaster || d.duplicating || !host.current) {
+      dropGestureFollow()
+      return
+    }
+    if (gestureFollow.current?.holding) dropGestureFollow()
+    if (isRotationCompositeLayer(gestureFollow.current)) {
+      gestureFollow.current.place(matrix, screen, degrees)
+      return
+    }
+    const trySource = !d.rotationSourceRejected && d.ids.length === 1
+    if (trySource) {
+      const id = d.ids[0]
+      const source = d.sourceDocument || state.doc
+      const node = source.nodes[id]
+      const world = d.matrices[id]
+      const documentSpace = source.colorManagement?.documentSpace ?? 'srgb'
+      const candidateBox = rotationSourceCandidateBox(
+        node, world, documentSpace, state.grid, state.checkerboard, state.pixelPreview !== 0,
+      )
+      const page = source.pages.find(item => item.id === state.page)
+      if (!candidateBox || !node || !world || !page) {
+        d.rotationSourceRejected = true
+      } else {
+        const center = d.rotationCenter || { x: d.box.x + d.box.width / 2, y: d.box.y + d.box.height / 2 }
+        let ancestors = d.rotationSourceAncestors
+        let others = d.rotationSourceOthers
+        if (!ancestors || !others) {
+          const listed = d.sourceEntries || entries
+          const self = listed.find(entry => entry.id === id)
+          if (!self) {
+            d.rotationSourceRejected = true
+          } else {
+            ancestors = []
+            for (const ancestorId of self.ancestors) {
+              const item = listed.find(entry => entry.id === ancestorId)
+              const ancestor = source.nodes[ancestorId]
+              if (!item || !ancestor) { d.rotationSourceRejected = true; ancestors = undefined; break }
+              ancestors.push({ node: ancestor, matrix: item.matrix })
+            }
+            if (ancestors) {
+              const moving = new Set(d.ids)
+              const ancestorIds = new Set(ancestors.map(ancestor => ancestor.node.id))
+              const maxCornerRadius = Math.max(
+                Math.hypot(candidateBox.x - center.x, candidateBox.y - center.y),
+                Math.hypot(candidateBox.x + candidateBox.width - center.x, candidateBox.y - center.y),
+                Math.hypot(candidateBox.x - center.x, candidateBox.y + candidateBox.height - center.y),
+                Math.hypot(candidateBox.x + candidateBox.width - center.x, candidateBox.y + candidateBox.height - center.y),
+              ) + 2
+              const minX = center.x - maxCornerRadius, maxX = center.x + maxCornerRadius
+              const minY = center.y - maxCornerRadius, maxY = center.y + maxCornerRadius
+              others = []
+              for (let i = 0; i < listed.length; i++) {
+                const entry = listed[i]
+                if (entry.id === id || ancestorIds.has(entry.id) || entry.ancestors.some(ancestor => moving.has(ancestor))) continue
+                const b = entry.bounds
+                if (b.x + b.width < minX || b.x > maxX || b.y + b.height < minY || b.y > maxY) continue
+                others.push(b)
+              }
+              d.rotationSourceAncestors = ancestors
+              d.rotationSourceOthers = others
+            }
+          }
+        }
+        if (!d.rotationSourceRejected && ancestors && others) {
+          const parent = ancestors.at(-1)?.node ?? null
+          const plan = rotationSourcePlan({
+            node, world, others, center, degrees: degrees ?? 0, pageBackground: page.background, parent, ancestors,
+            nodes: source.nodes,
+            documentSpace,
+            grid: state.grid, checkerboard: state.checkerboard, pixelPreview: state.pixelPreview !== 0,
+          })
+          if (plan) {
+            // Live interactive rotation mounts own-paint preview across both
+            // analytic/Sketch and Figma profiles; exact kernel/WebGPU rendering
+            // settles immediately on pointer release.
+            let layer = gestureFollow.current
+            if (!layer) {
+              const mounted = mountRotationSource(host.current, {
+                plan, view: d.view, viewport: {
+                  width: host.current.clientWidth || size.width,
+                  height: host.current.clientHeight || size.height,
+                },
+                corners: selectionCorners, drawSelection: true, selectionColor, ids: d.ids,
+                onRotationHint: updateRotationHint,
+                onPaintError: () => { d.rotationSourceRejected = true },
+                onDestroy: () => {
+                  if (gestureFollow.current === mounted) gestureFollow.current = null
+                  noteSourceRotation(false)
+                  restoreGpuOverlays()
+                },
+              })
+              if (!mounted) return
+              gestureFollow.current = layer = mounted
+              noteSourceRotation(true)
+            }
+            layer.place(matrix, screen, degrees)
+            return
+          }
+          if (gestureFollow.current) {
+            // Own-paint was active and rotated into a neighbor; release cleanly
+            // to exact kernel/GPU rendering rather than capturing mid-gesture.
+            d.rotationCompositePlan = null
+            dropGestureFollow()
+            return
+          }
+        }
+      }
+    }
+    if (!placeRotationComposite(d, matrix, screen, degrees)) dropGestureFollow()
   }
   function placeGroupDrag(d: Drag, matrix: Matrix, _screen: Point) {
     if (!host.current || d.groupFollow === null || d.followPlan) return false
@@ -4094,7 +4184,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     return placeGroupDrag(d, matrix, screen)
   }
   function placeGestureFollow(d: Drag, matrix: Matrix, screen: Point, degrees?: number) {
-    if (gpuSelectionOwnsOutline) {
+    if (gpuSelectionOwnsOutline || gpuBakedSelection) {
       // A local snapshot cannot erase the outline baked into the visible
       // bitmap. Keep the same renderer through this captured gesture.
       keepGpuGesture(d)
@@ -4643,9 +4733,18 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           guidePoses.current.set(sequence, { drag:d, document:editor.state.doc, control:gpuMove.current, guides:moveGuides })
           while (guidePoses.current.size > 128) guidePoses.current.delete(guidePoses.current.keys().next().value!)
         } else { guidePoses.current.clear(); showMoveGuides(moveGuides) }
-        if (!gestureFollow.current && !gpuMove.current?.feedbackPending?.() && host.current) {
+        if (!gestureFollow.current && (d.kind === 'rotate' || !gpuMove.current?.feedbackPending?.()) && host.current) {
           gpuMovedBaseDoc.current = editor.state.doc
-          moveCanvasFeedback(host.current, d.ids, offset, gpuMovedOverlays.current)
+          const feedbackOffset = d.kind === 'rotate'
+            ? {
+                ...offset,
+                matrix: transform,
+                rotationFromStart: transform,
+                ...(d.view.zoom > 16 ? { screenMatrix: screenWarp(d.view, transform) ?? undefined } : {}),
+              }
+            : offset
+          moveCanvasFeedback(host.current, d.ids, feedbackOffset, gpuMovedOverlays.current)
+          if (d.kind === 'rotate' && d.rotationDegrees !== undefined) updateRotationHint(pointerScreen, d.rotationDegrees)
         }
         if (d.actionToken) actionTrace.sample(d.actionToken, { renderRouteCode: 1, poseSubmittedSequence: gpuMove.current?.inputSequence?.() || 0 })
         pendingBoardMove.current = [patches, placement]
@@ -4703,6 +4802,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     editor.cancel()
     finishDragTrace(draft, ActionOutcome.cancelled, reason)
     drag.current = null
+    dropGestureFollow()
+    restoreGpuOverlays()
     setPanning(false); setShapePreview(null); setHeldCreation(null); setRubber(null); clearMoveGuides()
     restoreCancelledMarqueeSelection(draft)
   }
@@ -5622,8 +5723,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         <p data-testid="color-sample-label">{colorPick.label}</p>
       </div>}
       {drag.current?.kind==='rotate' && drag.current.rotationDegrees!==undefined && cursor && <div
+        ref={rotationHintRef}
         className="canvas-rotation-hint" role="status" data-testid="rotation-feedback"
-        style={{left:cursor.x*zoom+displayView.x+18,top:cursor.y*zoom+displayView.y+18}}>
+        style={{left:(cursorPoint.current ?? cursor).x*zoom+displayView.x+18,top:(cursorPoint.current ?? cursor).y*zoom+displayView.y+18}}>
         {formatAngleDegrees(drag.current.rotationDegrees)}
       </div>}
       {contextMenu && <CanvasContextMenu key={`${contextMenu.origin ?? ''}:${contextMenu.layerPickerOnly ? 1 : 0}:${contextMenu.x}:${contextMenu.y}`} editor={editor} {...contextMenu} onEditText={editSelectedText}

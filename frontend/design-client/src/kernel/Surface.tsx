@@ -860,10 +860,10 @@ export function KernelSurface(props: SurfaceProps) {
           onPresentation={onReferencePresentation}
         />
       })}
-      {!visualFrame && (!props.suppressLoadingPlaceholder || renderFailed) && <div className="kernel-first-frame" role="status" aria-live="polite" aria-atomic="true"
+      {!visualFrame && renderFailed && <div className="kernel-first-frame" role="status" aria-live="polite" aria-atomic="true"
         style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center',
-          pointerEvents: 'none', fontSize: 12, color: renderFailed ? '#bd3b54' : '#777c8e' }}>
-        {tr(renderFailed ? '画布暂未绘制完成' : '正在绘制画布…')}
+          pointerEvents: 'none', fontSize: 12, color: '#bd3b54' }}>
+        {tr('画布暂未绘制完成')}
       </div>}
     </div>
   )

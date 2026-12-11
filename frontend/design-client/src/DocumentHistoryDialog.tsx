@@ -328,6 +328,7 @@ function RevisionPreview({
             height={height}
             view={{ x: -frame.x * zoom, y: -frame.y * zoom, zoom }}
             grid={false}
+            suppressLoadingPlaceholder
           />
         </div>
       </div>

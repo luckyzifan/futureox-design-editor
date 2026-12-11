@@ -1782,7 +1782,7 @@ const StillFrame = memo(function StillFrame({ document, pageId, width, height, x
   y: number
   zoom: number
 }) {
-  return <KernelSurface document={document} pageId={pageId} width={width} height={height} view={{ x, y, zoom }} grid={false} />
+  return <KernelSurface document={document} pageId={pageId} width={width} height={height} view={{ x, y, zoom }} grid={false} suppressLoadingPlaceholder />
 })
 
 function PrototypeVideoLayer({
@@ -1959,6 +1959,7 @@ function Overlay({
         height={Math.ceil(box.height * zoom)}
         view={{ x: -box.x * zoom, y: -box.y * zoom, zoom }}
         grid={false}
+        suppressLoadingPlaceholder
       />}
       {entries
         .filter((e) => children.has(e.id) && effectivePrototypeInteractions(doc, e.id).length > 0)

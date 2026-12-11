@@ -1,11 +1,14 @@
-import type { Bounds, DesignNode, Matrix, Point } from './model'
+import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
 import type { ColorSpace } from './color'
 import { isIdentityImageAdjust } from './model'
 import { apply, boxPoints } from './commands/affine'
+import { intersects, unionBounds } from './geometry'
 import { color_fully_opaque, rotation_source_preview_allowed } from './generated/design-kernel/design_kernel'
 import { concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
-import { elementMatrix, followCamera, screenWarp, type FollowCamera, type GestureFollowLayer } from './gesture-follow'
-import { SELECTION_BLUE, SELECTION_UNION_STROKE_PX } from './selection-blue'
+import { elementMatrix, followCamera, gestureHoleColor, screenWarp, type FollowCamera, type GestureFollowLayer } from './gesture-follow'
+import { uniformCropColor } from './group-drag-preview'
+import { retainedCaptureGeometry } from './retained-board-capture'
+import { SELECTION_BLUE, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX } from './selection-blue'
 import { sourceBitmap } from './source-bitmap'
 
 /** Redraw one node's own paint. There is no crop: a viewport slice cannot
@@ -325,6 +328,7 @@ export function mountRotationSource(host: HTMLElement, options: {
   drawSelection: boolean
   selectionColor?: string
   ids: readonly string[]
+  onRotationHint?: (screen: Point, degrees: number) => void
   onDestroy?: () => void
   onPaintError?: () => void
 }): GestureFollowLayer | null {
@@ -422,7 +426,7 @@ export function mountRotationSource(host: HTMLElement, options: {
     get holding() { return holding },
     get waiting() { return waiting },
     reconceal(next) { if (!destroyed) concealCanvasFeedback(next, options.ids, hidden) },
-    place(worldDelta) {
+    place(worldDelta, screen, degrees) {
       if (destroyed) return
       const warp = screenWarp(view, worldDelta)
       if (!warp) return
@@ -434,6 +438,7 @@ export function mountRotationSource(host: HTMLElement, options: {
           return `${at.x},${at.y}`
         }).join(' '))
       }
+      if (degrees !== undefined) options.onRotationHint?.(screen, degrees)
     },
     holdForCommit() {
       holding = true
@@ -460,5 +465,491 @@ export function mountRotationSource(host: HTMLElement, options: {
   }
   destroyPaint = () => layer.destroy()
   if (paintFailed) queueMicrotask(() => { if (!destroyed) layer.destroy() })
+  return layer
+}
+
+/** Scene entry metadata used to plan live captured-layer composited rotation
+ * for general single layers (ellipse, text, vector, group, rounded rect,
+ * strokes, effects, opacity < 1, wide-gamut) and multi-selection. */
+export type RotationCompositeEntry = {
+  id: string
+  parent: string
+  bounds: Bounds
+  hitBounds?: Bounds
+  ancestors: readonly string[]
+  matrix: Matrix
+}
+
+export type RotationCompositeSprite = {
+  /** World-space padded capture footprint for one selected root or merged cluster. */
+  box: Bounds
+  /** Optional stationary axis-aligned ancestor clip in world space. */
+  clip?: Bounds
+  /** Exact proven opaque ancestor/page backdrop rectangles when available. */
+  holes?: readonly RotationBackdropPatch[]
+  /** Fallback solid fill color if border sampling is unavailable. */
+  fallbackHoleColor: string
+}
+
+export type RotationCompositePlan = {
+  sprites: readonly RotationCompositeSprite[]
+  ids: readonly string[]
+}
+
+export type RotationCompositeLayer = GestureFollowLayer & {
+  readonly composite: true
+  readonly spriteCount: number
+}
+
+export function isRotationCompositeLayer(layer: GestureFollowLayer | null | undefined): layer is RotationCompositeLayer {
+  return !!layer && (layer as RotationCompositeLayer).composite === true
+}
+
+const MAX_COMPOSITE_ROOTS = 64
+
+function finiteCompositeBox(box: Bounds): boolean {
+  return [box.x, box.y, box.width, box.height].every(Number.isFinite) && box.width > AREA_EPS && box.height > AREA_EPS
+}
+
+function rotationPaintPad(node: DesignNode, matrix: Matrix): number {
+  const scale = Math.max(Math.hypot(matrix[0], matrix[1]), Math.hypot(matrix[2], matrix[3]))
+  if (!(scale > 0) || !Number.isFinite(scale)) return Number.NaN
+  let pad = 0
+  for (const stroke of node.strokes) {
+    if (!stroke.visible) continue
+    const width = stroke.sideWeights ? Math.max(...stroke.sideWeights) : stroke.width
+    const extra = width * 2
+    if (extra > pad) pad = extra
+  }
+  for (const effect of node.effects) {
+    if (!effect.visible) continue
+    const extent = Math.abs(effect.radius) * 3 + Math.abs(effect.spread || 0) + Math.abs(effect.x || 0) + Math.abs(effect.y || 0)
+    if (extent > pad) pad = extent
+  }
+  const scaled = pad * scale
+  return Number.isFinite(scaled) && scaled <= 4096 ? scaled : Number.NaN
+}
+
+function paddedCompositeBounds(entry: RotationCompositeEntry, node: DesignNode | undefined): Bounds | null {
+  const base = entry.hitBounds ?? entry.bounds
+  if (![base.x, base.y, base.width, base.height].every(Number.isFinite) || base.width < 0 || base.height < 0) return null
+  const extra = node ? rotationPaintPad(node, entry.matrix) : 0
+  if (!Number.isFinite(extra)) return null
+  const padded = extra > 0
+    ? { x: base.x - extra, y: base.y - extra, width: base.width + extra * 2, height: base.height + extra * 2 }
+    : base
+  if (padded.width <= AREA_EPS && padded.height <= AREA_EPS) return null
+  // Lines and zero-thickness strokes still need a small non-degenerate capture box.
+  const minSpan = 2
+  const x = padded.width < minSpan ? padded.x - (minSpan - padded.width) / 2 : padded.x
+  const y = padded.height < minSpan ? padded.y - (minSpan - padded.height) / 2 : padded.y
+  const width = Math.max(minSpan, padded.width)
+  const height = Math.max(minSpan, padded.height)
+  return finiteCompositeBox({ x, y, width, height }) ? { x, y, width, height } : null
+}
+
+function subtreeHasBackdropEffect(document: DesignDocument, rootId: string): boolean {
+  const stack = [rootId]
+  const seen = new Set<string>()
+  while (stack.length) {
+    const id = stack.pop()!
+    if (seen.has(id)) continue
+    seen.add(id)
+    const item = document.nodes[id]
+    if (!item || !item.visible) continue
+    if (item.effects.some(effect => effect.visible && (effect.kind === 'background-blur' || effect.kind === 'glass'))) {
+      return true
+    }
+    for (const child of item.children) stack.push(child)
+  }
+  return false
+}
+
+function sameOptionalBounds(a: Bounds | undefined, b: Bounds | undefined): boolean {
+  if (!a && !b) return true
+  if (!a || !b) return false
+  return Math.abs(a.x - b.x) <= AREA_EPS && Math.abs(a.y - b.y) <= AREA_EPS &&
+    Math.abs(a.width - b.width) <= AREA_EPS && Math.abs(a.height - b.height) <= AREA_EPS
+}
+
+/** Plan live captured-bitmap rotation for any general single layer (ellipse,
+ * text, vector, group, frame with children, rounded rect, strokes, drop/inner
+ * shadow, layer blur, opacity < 1, wide-gamut, Figma/Sketch) or multi-selection.
+ * Rejects optical backdrop-sampling effects (background-blur/glass) and cases
+ * where a stationary sibling already overlaps the initial capture footprint. */
+export function rotationCompositePlan(input: {
+  document: DesignDocument
+  pageId: string
+  ids: readonly string[]
+  entries: readonly RotationCompositeEntry[]
+}): RotationCompositePlan | null {
+  const { document, pageId, ids, entries } = input
+  const page = document.pages.find(item => item.id === pageId)
+  if (!page || ids.length < 1 || ids.length > MAX_COMPOSITE_ROOTS || new Set(ids).size !== ids.length) return null
+  const byId = new Map(entries.map(entry => [entry.id, entry]))
+  const selected = new Set(ids)
+  if (ids.some(id => !byId.has(id) || !document.nodes[id]?.visible)) return null
+  const roots = ids.filter(id => !byId.get(id)!.ancestors.some(ancestor => selected.has(ancestor)))
+  if (!roots.length) return null
+  for (const rootId of roots) {
+    if (subtreeHasBackdropEffect(document, rootId)) return null
+  }
+
+  const subtreeBounds = new Map<string, Bounds>()
+  const addBounds = (id: string, box: Bounds) => {
+    const previous = subtreeBounds.get(id)
+    subtreeBounds.set(id, previous ? unionBounds([previous, box]) : box)
+  }
+  for (const entry of entries) {
+    const node = document.nodes[entry.id]
+    if (!node?.visible) continue
+    const box = paddedCompositeBounds(entry, node)
+    if (!box) continue
+    addBounds(entry.id, box)
+    for (const ancestor of entry.ancestors) addBounds(ancestor, box)
+  }
+
+  const rootSet = new Set(roots)
+  const ancestorIds = new Set<string>()
+  for (const rootId of roots) {
+    for (const ancestorId of byId.get(rootId)!.ancestors) ancestorIds.add(ancestorId)
+  }
+
+  const rawSprites: RotationCompositeSprite[] = []
+  for (const rootId of roots) {
+    const node = document.nodes[rootId]
+    const entry = byId.get(rootId)!
+    let box = subtreeBounds.get(rootId)
+    if (!box || !finiteCompositeBox(box)) return null
+
+    let clip: Bounds | undefined
+    const ancestors: RotationAncestor[] = []
+    for (const ancestorId of entry.ancestors) {
+      const ancestorNode = document.nodes[ancestorId]
+      const ancestorEntry = byId.get(ancestorId)
+      if (!ancestorNode || !ancestorEntry) return null
+      ancestors.push({ node: ancestorNode, matrix: ancestorEntry.matrix })
+      if (ancestorNode.clip) {
+        const ancestorBox = axisAlignedBox(ancestorNode, ancestorEntry.matrix)
+        if (!ancestorBox) return null
+        const next = clip ? intersectArea(clip, ancestorBox) : ancestorBox
+        if (!next) return null
+        clip = next
+      }
+    }
+    if (node.clip) {
+      const ownClip = axisAlignedBox(node, entry.matrix)
+      if (ownClip) {
+        const clipped = intersectArea(box, ownClip)
+        if (clipped) box = clipped
+      }
+    }
+    if (clip) {
+      const clipped = intersectArea(box, clip)
+      if (!clipped) return null
+      box = clipped
+    }
+
+    const parentId = entry.ancestors.at(-1)
+    const parentNode = parentId ? document.nodes[parentId] : undefined
+    const proven = proveRotationBackdrop({
+      node, world: entry.matrix, others: [], center: { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+      degrees: 0, pageBackground: page.background,
+      documentSpace: document.colorManagement?.documentSpace ?? 'srgb',
+      parent: parentNode ?? null, ancestors, nodes: document.nodes,
+      grid: false, checkerboard: false, pixelPreview: false,
+    }, box, ancestors)
+    rawSprites.push({
+      box,
+      ...(clip ? { clip } : {}),
+      ...(proven?.holes.length ? { holes: proven.holes } : {}),
+      fallbackHoleColor: gestureHoleColor(document, pageId, parentNode),
+    })
+  }
+
+  // Merge selected sprites whose initial boxes overlap and share the same clip
+  // so two selected overlapping siblings are captured once without erasing each other.
+  const merged: RotationCompositeSprite[] = []
+  for (const candidate of rawSprites) {
+    let current = candidate
+    let didMerge = true
+    while (didMerge) {
+      didMerge = false
+      for (let index = merged.length - 1; index >= 0; index -= 1) {
+        const existing = merged[index]
+        if (!intersects(existing.box, current.box)) continue
+        if (!sameOptionalBounds(existing.clip, current.clip)) return null
+        current = {
+          box: unionBounds([existing.box, current.box]),
+          ...(existing.clip ? { clip: existing.clip } : {}),
+          fallbackHoleColor: existing.fallbackHoleColor,
+        }
+        merged.splice(index, 1)
+        didMerge = true
+      }
+    }
+    merged.push(current)
+  }
+
+  // Never capture pixels belonging to a stationary unselected sibling sitting
+  // inside any sprite's initial bounding box.
+  for (const entry of entries) {
+    if (rootSet.has(entry.id) || ancestorIds.has(entry.id)) continue
+    if (entry.ancestors.some(ancestor => rootSet.has(ancestor))) continue
+    const stationary = document.nodes[entry.id]
+    if (!stationary?.visible) continue
+    const bounds = paddedCompositeBounds(entry, stationary)
+    if (!bounds) continue
+    if (merged.some(sprite => intersects(sprite.box, bounds))) return null
+  }
+
+  return { sprites: merged, ids: [...roots] }
+}
+
+export type CapturedPresentationSnapshot = {
+  canvas: HTMLCanvasElement
+  width: number
+  height: number
+  pixelRatio: number
+}
+
+function snapshotRotationPresentation(host: HTMLElement): CapturedPresentationSnapshot | null {
+  const presentation = host.querySelector('.kernel-presentation[data-presentation-ready="true"]')
+  if (!presentation) return null
+  const hostBox = host.getBoundingClientRect()
+  const pixelRatio = window.devicePixelRatio || 1
+  if (!(pixelRatio > 0) || !(hostBox.width > 0) || !(hostBox.height > 0)) return null
+  const pixelWidth = Math.ceil(hostBox.width * pixelRatio)
+  const pixelHeight = Math.ceil(hostBox.height * pixelRatio)
+  if (pixelWidth * pixelHeight > 8_388_608) return null
+  const canvas = document.createElement('canvas')
+  canvas.width = pixelWidth
+  canvas.height = pixelHeight
+  const context = canvas.getContext('2d')
+  if (!context) return null
+  context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0)
+  const computed = (host.ownerDocument.defaultView ?? window).getComputedStyle
+  const sources = Array.from(presentation.querySelectorAll('canvas')).filter(source => {
+    const style = computed(source)
+    return source.width > 0 && source.height > 0 && style.visibility !== 'hidden' &&
+      style.display !== 'none' && source.getAttribute('aria-hidden') !== 'true'
+  }).sort((a, b) => (Number(computed(a).zIndex) || 0) - (Number(computed(b).zIndex) || 0))
+  if (!sources.length) return null
+  for (const source of sources) {
+    const rect = source.getBoundingClientRect()
+    context.drawImage(source, rect.x - hostBox.x, rect.y - hostBox.y, rect.width, rect.height)
+  }
+  return { canvas, width: pixelWidth / pixelRatio, height: pixelHeight / pixelRatio, pixelRatio }
+}
+
+/** Lift the rendered pixels of single or multi-selected layers and rotate them
+ * smoothly around the exact world rotation pivot at display refresh rate.
+ * On release, exact kernel/WebGPU rendering replaces this transient layer. */
+export function mountRotationComposite(host: HTMLElement, options: {
+  plan: RotationCompositePlan
+  view: FollowCamera
+  viewport: { width: number; height: number }
+  corners: readonly Point[]
+  memberCorners?: readonly (readonly Point[])[]
+  drawSelection: boolean
+  selectionColor?: string
+  ids: readonly string[]
+  capturePresentation?: (host: HTMLElement) => CapturedPresentationSnapshot | null
+  onRotationHint?: (screen: Point, degrees: number) => void
+  onDestroy?: () => void
+}): RotationCompositeLayer | null {
+  const { plan, view } = options
+  if (!(view.zoom > 0) || !(options.viewport.width > 0) || !(options.viewport.height > 0) || !plan.sprites.length) return null
+  const warp0 = screenWarp(view, [1, 0, 0, 1, 0, 0])
+  if (!warp0) return null
+  let shot: CapturedPresentationSnapshot | null = null
+  try { shot = (options.capturePresentation ?? snapshotRotationPresentation)(host) }
+  catch { return null }
+  if (!shot) return null
+  const { canvas: background, width, height, pixelRatio } = shot
+  const backgroundContext = background.getContext('2d')
+  if (!backgroundContext) return null
+
+  const worldView = {
+    x: -view.x / view.zoom, y: -view.y / view.zoom,
+    width: options.viewport.width / view.zoom, height: options.viewport.height / view.zoom,
+  }
+  const erases: HTMLElement[] = []
+  const layers: HTMLElement[] = []
+  const placed: Array<{ element: HTMLElement; origin: Point }> = []
+
+  for (const sprite of plan.sprites) {
+    const geometry = retainedCaptureGeometry(width, height, sprite.box, view, pixelRatio)
+    if (!geometry) return null
+    const foreground = document.createElement('canvas')
+    foreground.width = geometry.pixelCrop.width
+    foreground.height = geometry.pixelCrop.height
+    const foregroundContext = foreground.getContext('2d')
+    if (!foregroundContext) return null
+    foregroundContext.drawImage(
+      background,
+      geometry.pixelCrop.x, geometry.pixelCrop.y, geometry.pixelCrop.width, geometry.pixelCrop.height,
+      0, 0, geometry.pixelCrop.width, geometry.pixelCrop.height,
+    )
+    foreground.dataset.testid = 'rotation-composite-sprite'
+    foreground.dataset.sourceBox = `${sprite.box.x},${sprite.box.y},${sprite.box.width},${sprite.box.height}`
+
+    if (sprite.holes?.length) {
+      for (const hole of sprite.holes) {
+        const visible = intersectArea(hole.box, worldView)
+        if (!visible) continue
+        const holeScreen = screenRect(visible, view)
+        const patch = document.createElement('div')
+        patch.dataset.testid = 'rotation-composite-hole'
+        patch.dataset.holeColor = hole.color
+        Object.assign(patch.style, {
+          position: 'absolute', left: `${holeScreen.x}px`, top: `${holeScreen.y}px`,
+          width: `${holeScreen.width}px`, height: `${holeScreen.height}px`, background: hole.color,
+        })
+        erases.push(patch)
+      }
+    } else {
+      let eraseColor = sprite.fallbackHoleColor
+      if (geometry.pixelCrop.x >= 1 && geometry.pixelCrop.y >= 1 &&
+          geometry.pixelCrop.x + geometry.pixelCrop.width < background.width &&
+          geometry.pixelCrop.y + geometry.pixelCrop.height < background.height) {
+        try {
+          const sampled = uniformCropColor(backgroundContext, geometry.pixelCrop)
+          if (sampled) eraseColor = `rgb(${sampled[0]}, ${sampled[1]}, ${sampled[2]})`
+        } catch { /* Fall back to documented page/parent fill color. */ }
+      }
+      const patch = document.createElement('div')
+      patch.dataset.testid = 'rotation-composite-hole'
+      patch.dataset.holeColor = eraseColor
+      Object.assign(patch.style, {
+        position: 'absolute', left: `${geometry.crop.x}px`, top: `${geometry.crop.y}px`,
+        width: `${geometry.crop.width}px`, height: `${geometry.crop.height}px`, background: eraseColor,
+      })
+      erases.push(patch)
+    }
+
+    const clipScreen = sprite.clip ? screenRect(sprite.clip, view) : null
+    Object.assign(foreground.style, {
+      position: 'absolute',
+      left: `${geometry.crop.x - (clipScreen?.x ?? 0)}px`,
+      top: `${geometry.crop.y - (clipScreen?.y ?? 0)}px`,
+      width: `${geometry.crop.width}px`,
+      height: `${geometry.crop.height}px`,
+      transformOrigin: '0 0',
+      willChange: 'transform',
+    })
+    if (clipScreen) {
+      const clipHost = document.createElement('div')
+      clipHost.dataset.testid = 'rotation-composite-clip'
+      Object.assign(clipHost.style, {
+        position: 'absolute', overflow: 'hidden', pointerEvents: 'none',
+        left: `${clipScreen.x}px`, top: `${clipScreen.y}px`,
+        width: `${clipScreen.width}px`, height: `${clipScreen.height}px`,
+      })
+      clipHost.append(foreground)
+      layers.push(clipHost)
+    } else {
+      layers.push(foreground)
+    }
+    placed.push({ element: foreground, origin: { x: geometry.crop.x, y: geometry.crop.y } })
+  }
+
+  const root = document.createElement('div')
+  root.dataset.testid = 'rotation-composite-preview'
+  root.dataset.spriteCount = String(placed.length)
+  root.setAttribute('aria-hidden', 'true')
+  Object.assign(root.style, {
+    position: 'absolute', inset: '0', zIndex: '2', pointerEvents: 'none', overflow: 'hidden',
+  })
+  root.append(...erases, ...layers)
+
+  const hidden = new Map<SVGElement, string>()
+  concealCanvasFeedback(host, options.ids, hidden)
+
+  let polygon: SVGPolygonElement | undefined
+  const memberPolygons: Array<{ element: SVGPolygonElement; corners: readonly Point[] }> = []
+  if (options.drawSelection && options.corners.length >= 3) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    svg.setAttribute('width', String(options.viewport.width))
+    svg.setAttribute('height', String(options.viewport.height))
+    Object.assign(svg.style, { position: 'absolute', inset: '0', overflow: 'visible' })
+    const strokeColor = options.selectionColor ?? SELECTION_BLUE
+    if (options.memberCorners && options.memberCorners.length > 1) {
+      for (const corners of options.memberCorners) {
+        if (corners.length < 3) continue
+        const member = document.createElementNS('http://www.w3.org/2000/svg', 'polygon')
+        member.dataset.testid = 'rotation-composite-member'
+        member.setAttribute('fill', 'none')
+        member.setAttribute('stroke', strokeColor)
+        member.setAttribute('stroke-width', String(SELECTION_MEMBER_STROKE_PX))
+        svg.append(member)
+        memberPolygons.push({ element: member, corners })
+      }
+    }
+    polygon = document.createElementNS('http://www.w3.org/2000/svg', 'polygon')
+    polygon.dataset.testid = 'rotation-composite-outline'
+    polygon.setAttribute('fill', 'none')
+    polygon.setAttribute('stroke', strokeColor)
+    polygon.setAttribute('stroke-width', String(SELECTION_UNION_STROKE_PX))
+    svg.append(polygon)
+    root.append(svg)
+  }
+
+  host.append(root)
+  let destroyed = false
+  let holding = false
+  let waiting: DesignDocument | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const layer: RotationCompositeLayer = {
+    composite: true,
+    spriteCount: placed.length,
+    get holding() { return holding },
+    get waiting() { return waiting },
+    reconceal(next) { if (!destroyed) concealCanvasFeedback(next, options.ids, hidden) },
+    place(worldDelta, screen, degrees) {
+      if (destroyed) return
+      const warp = screenWarp(view, worldDelta)
+      if (!warp) return
+      for (const sprite of placed) {
+        sprite.element.style.transform = `matrix(${elementMatrix(warp, sprite.origin).join(',')})`
+      }
+      const camera = followCamera(view)
+      if (polygon) {
+        polygon.setAttribute('points', options.corners.map(corner => {
+          const at = apply(camera, apply(worldDelta, corner))
+          return `${at.x},${at.y}`
+        }).join(' '))
+      }
+      for (const member of memberPolygons) {
+        member.element.setAttribute('points', member.corners.map(corner => {
+          const at = apply(camera, apply(worldDelta, corner))
+          return `${at.x},${at.y}`
+        }).join(' '))
+      }
+      if (degrees !== undefined) options.onRotationHint?.(screen, degrees)
+    },
+    holdForCommit() {
+      holding = true
+    },
+    waitFor(next) {
+      holding = true
+      waiting = next
+      clearTimeout(timer)
+      timer = setTimeout(() => layer.destroy(), 1500)
+    },
+    releaseIfPresented(frame) {
+      if (frame && waiting && frame.document === waiting && !frame.preview) layer.destroy()
+    },
+    destroy() {
+      if (destroyed) return
+      destroyed = true
+      holding = false
+      waiting = undefined
+      clearTimeout(timer)
+      restoreCanvasFeedbackVisibility(hidden)
+      root.remove()
+      options.onDestroy?.()
+    },
+  }
   return layer
 }

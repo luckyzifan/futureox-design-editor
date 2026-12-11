@@ -1,9 +1,19 @@
 /** @vitest-environment jsdom */
-import { expect, test } from 'vitest'
-import { around, inverse, apply, boxPoints, rotate } from './geometry'
-import { effect, node } from './model'
+import { expect, test, vi } from 'vitest'
+import { around, inverse, apply, boxPoints, rotate, scene } from './geometry'
+import { blank, effect, node, paint, type DesignNode } from './model'
 import { rotation_screenshot_admitted } from './generated/design-kernel/design_kernel'
-import { mountRotationSource, rotationBackdropColor, rotationImageAddress, rotationSourceCoversScreen, rotationSourcePlan, type RotationSourcePlan } from './rotation-source-preview'
+import {
+  isRotationCompositeLayer,
+  mountRotationComposite,
+  mountRotationSource,
+  rotationBackdropColor,
+  rotationCompositePlan,
+  rotationImageAddress,
+  rotationSourceCoversScreen,
+  rotationSourcePlan,
+  type RotationSourcePlan,
+} from './rotation-source-preview'
 
 const view = { x: 0, y: 0, zoom: 1 }
 const source = { x: -100, y: -100, width: 300, height: 300 }
@@ -406,3 +416,154 @@ function paintCovers(host: HTMLElement, x: number, y: number): boolean {
   }
   return winding !== 0
 }
+
+function fakeCanvas2dContext() {
+  return {
+    drawImage: vi.fn(),
+    getImageData: vi.fn((_x: number, _y: number, w: number, h: number) => {
+      const data = new Uint8ClampedArray(w * h * 4)
+      for (let i = 0; i < data.length; i += 4) {
+        data[i] = 245; data[i + 1] = 245; data[i + 2] = 245; data[i + 3] = 255
+      }
+      return { data }
+    }),
+    setTransform: vi.fn(),
+    fillRect: vi.fn(),
+  } as unknown as CanvasRenderingContext2D
+}
+
+function docWith(nodes: DesignNode[], roots = nodes.map(item => item.id)) {
+  const doc = blank('Composite rotation')
+  doc.pages[0].background = '#ffffff'
+  doc.nodes = Object.fromEntries(nodes.map(item => [item.id, item]))
+  doc.pages[0].children = roots
+  return doc
+}
+
+test('rotationCompositePlan admits ellipse, text, vector, group, rounded rect with stroke/effects, opacity < 1, wide-gamut, and multi-select', () => {
+  const ellipse = node('ellipse', 40, 40, 80, 60)
+  const text = node('text', 200, 40, 120, 32)
+  const vec = node('vector', 40, 160, 70, 50)
+  const rounded = node('rectangle', 200, 160, 90, 60)
+  rounded.radii = [12, 12, 12, 12]
+  rounded.opacity = 0.7
+  rounded.strokes = [{ id: 's1', paint: paint('#111111'), width: 4, visible: true, align: 'center', cap: 'round', join: 'round', dash: '' }]
+  rounded.effects = [{ ...effect('shadow'), radius: 6, x: 2, y: 4, spread: 1 }]
+  const child = node('star', 10, 10, 40, 40)
+  const group = node('group', 360, 40, 80, 80)
+  group.children = [child.id]
+  const poly = node('polygon', 360, 170, 70, 70)
+  poly.cornerRadius = 6
+  poly.fills = [paint('#ff0000', 'linear')]
+
+  const doc = docWith([ellipse, text, vec, rounded, group, child, poly], [ellipse.id, text.id, vec.id, rounded.id, group.id, poly.id])
+  doc.colorManagement = { documentSpace: 'display-p3', referenceWhiteNits: 203, peakLuminanceNits: 203 }
+  doc.rasterProfile = 'figma'
+  const entries = scene(doc, doc.pages[0].id)
+
+  for (const target of [ellipse, text, vec, rounded, group, poly]) {
+    const plan = rotationCompositePlan({ document: doc, pageId: doc.pages[0].id, ids: [target.id], entries })
+    expect(plan, `expected composite rotation plan for ${target.kind}`).not.toBeNull()
+    expect(plan!.sprites).toHaveLength(1)
+  }
+  // Drop shadow & stroke expand the sprite capture box beyond raw node geometry.
+  const roundedPlan = rotationCompositePlan({ document: doc, pageId: doc.pages[0].id, ids: [rounded.id], entries })!
+  expect(roundedPlan.sprites[0].box.x).toBeLessThan(200)
+  expect(roundedPlan.sprites[0].box.width).toBeGreaterThan(90)
+
+  // Disjoint multi-selection produces independent sprites without touching unselected siblings in between.
+  const multiPlan = rotationCompositePlan({
+    document: doc, pageId: doc.pages[0].id, ids: [ellipse.id, poly.id], entries,
+  })
+  expect(multiPlan).not.toBeNull()
+  expect(multiPlan!.sprites).toHaveLength(2)
+
+  // Selecting both group and its child deduplicates cleanly to the group root.
+  const nestedPlan = rotationCompositePlan({
+    document: doc, pageId: doc.pages[0].id, ids: [group.id, child.id], entries,
+  })
+  expect(nestedPlan).not.toBeNull()
+  expect(nestedPlan!.ids).toEqual([group.id])
+  expect(nestedPlan!.sprites).toHaveLength(1)
+})
+
+test('rotationCompositePlan fails closed on backdrop-blur, glass, and overlapping stationary siblings', () => {
+  const blurred = node('rectangle', 40, 40, 100, 80)
+  blurred.effects = [effect('background-blur')]
+  const doc1 = docWith([blurred])
+  expect(rotationCompositePlan({ document: doc1, pageId: doc1.pages[0].id, ids: [blurred.id], entries: scene(doc1, doc1.pages[0].id) })).toBeNull()
+
+  const glass = node('frame', 40, 40, 100, 80)
+  glass.effects = [effect('glass')]
+  const doc2 = docWith([glass])
+  expect(rotationCompositePlan({ document: doc2, pageId: doc2.pages[0].id, ids: [glass.id], entries: scene(doc2, doc2.pages[0].id) })).toBeNull()
+
+  // Overlapping stationary sibling blocks lift so stationary pixels are never rotated.
+  const a = node('ellipse', 40, 40, 100, 80)
+  const overlapping = node('rectangle', 100, 60, 80, 60)
+  const doc3 = docWith([a, overlapping])
+  expect(rotationCompositePlan({ document: doc3, pageId: doc3.pages[0].id, ids: [a.id], entries: scene(doc3, doc3.pages[0].id) })).toBeNull()
+
+  // Selecting BOTH overlapping siblings merges them into 1 clean sprite!
+  const merged = rotationCompositePlan({ document: doc3, pageId: doc3.pages[0].id, ids: [a.id, overlapping.id], entries: scene(doc3, doc3.pages[0].id) })
+  expect(merged).not.toBeNull()
+  expect(merged!.sprites).toHaveLength(1)
+})
+
+test('mountRotationComposite rotates multi-select sprites around exact pivot, updates live angle hint, settles on exact presentation, and cleans up on destroy', () => {
+  const a = node('ellipse', 60, 60, 80, 60)
+  const b = node('text', 220, 60, 100, 40)
+  const doc = docWith([a, b])
+  const entries = scene(doc, doc.pages[0].id)
+  const plan = rotationCompositePlan({ document: doc, pageId: doc.pages[0].id, ids: [a.id, b.id], entries })!
+  expect(plan.sprites).toHaveLength(2)
+
+  const ctxSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation((() => fakeCanvas2dContext()) as unknown as typeof HTMLCanvasElement.prototype.getContext)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const hintUpdates: Array<{ screen: { x: number; y: number }; degrees: number }> = []
+  try {
+    const fakeShot = document.createElement('canvas')
+    fakeShot.width = 500
+    fakeShot.height = 400
+    const layer = mountRotationComposite(host, {
+      plan,
+      view: { x: 0, y: 0, zoom: 1 },
+      viewport: { width: 500, height: 400 },
+      corners: boxPoints({ x: 60, y: 60, width: 260, height: 60 }),
+      memberCorners: [boxPoints({ x: 60, y: 60, width: 80, height: 60 }), boxPoints({ x: 220, y: 60, width: 100, height: 40 })],
+      drawSelection: true,
+      ids: [a.id, b.id],
+      capturePresentation: () => ({ canvas: fakeShot, width: 500, height: 400, pixelRatio: 1 }),
+      onRotationHint: (screen, degrees) => hintUpdates.push({ screen, degrees }),
+    })
+    expect(isRotationCompositeLayer(layer)).toBe(true)
+    expect(layer!.spriteCount).toBe(2)
+
+    const pivot = { x: 190, y: 90 }
+    layer!.place(around(pivot, rotate(15)), { x: 240, y: 80 }, 15)
+    layer!.place(around(pivot, rotate(45)), { x: 260, y: 120 }, 45)
+    expect(hintUpdates).toHaveLength(2)
+    expect(hintUpdates[0].degrees).toBe(15)
+    expect(hintUpdates[1].degrees).toBe(45)
+
+    const sprites = host.querySelectorAll<HTMLElement>('[data-testid="rotation-composite-sprite"]')
+    expect(sprites).toHaveLength(2)
+    expect(sprites[0].style.transform).toContain('matrix(')
+    expect(sprites[1].style.transform).toContain('matrix(')
+    expect(host.querySelectorAll('[data-testid="rotation-composite-member"]')).toHaveLength(2)
+    expect(host.querySelector('[data-testid="rotation-composite-outline"]')?.getAttribute('points')).toBeTruthy()
+
+    // Exact release settle: preview frame does not destroy; exact committed frame replaces cleanly.
+    const committed = { ...doc, name: 'Committed rotation' }
+    layer!.holdForCommit()
+    layer!.waitFor(committed)
+    layer!.releaseIfPresented({ document: committed, preview: true })
+    expect(host.querySelector('[data-testid="rotation-composite-preview"]')).not.toBeNull()
+    layer!.releaseIfPresented({ document: committed, preview: false })
+    expect(host.querySelector('[data-testid="rotation-composite-preview"]')).toBeNull()
+  } finally {
+    ctxSpy.mockRestore()
+    host.remove()
+  }
+})

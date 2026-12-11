@@ -76,7 +76,7 @@ import { FrozenResidentOverlayPoses, resolveResidentOverlayFrame, stickyPresente
 import { ClippedPhaseReplay } from './gpu/clipped-phase-replay'
 import { expandBitmapRotationPatch, expandTransformOnlyPatch, interactionPatchTransforms, isBitmapPoseLayer, isBitmapTranslationPatch, isInnerShadowFill, isInnerShadowPosePatch, isProgressiveBlurEditPatch } from './interaction-patch-transforms'
 import { capturePoseOrigins, captureTranslationBasis, residentPoseShift } from './gpu/resident-pose-origin'
-import { affineContentRoot, MotionAffineQuietWindow, motionAffineEligible, motionTranslationEligible } from './motion-affine-preview'
+import { affineContentRoot, affineContentRoots, MotionAffineQuietWindow, motionAffineEligible, motionTranslationEligible } from './motion-affine-preview'
 import { tilePrepareViewport, localDisplayPrepareScope, tileLocalPrepareViewport } from './tile-prepare-viewport'
 import { compiledFilterColumnSupport, FilterTileOrder, validTileFillPriorities } from './filter-tile-order'
 import { GPU_PRIORITY_BURST, RenderWorkQueue } from './render-work-queue'
@@ -585,7 +585,7 @@ type PoseSession={pageId:string;firstInputWithoutCache?:boolean;retainedBoardSta
   /** Transforms of the last motion-affine-preview pose. While set, incoming
    * main-thread display frames are reprojected with the same content affine so
    * a React repaint cannot snap the cached texture back to its base pose. */
-  affineContentRoot?:string;affinePreview?:Record<string,Matrix>}
+  affineContentRoot?:string;affineContentRoots?:readonly string[];affinePreview?:Record<string,Matrix>}
 let poseSession:PoseSession|undefined,pendingPose:ResidentPose|undefined,poseQueued=false
 let canonicalTileRepair: { before:object; after:object; pageId:string; node:string; damage:NonNullable<PaintDamage['nativeDisplay']> } | undefined
 let canonicalTileHistory: { document:DesignDocument; owner:object; after:object;
@@ -1039,8 +1039,16 @@ function affinePreviewFrame(frame: import('./gpu/resident-presenter').ResidentFr
   if (!frame.items.some(item => item.active && item.tile.gpuTile === session.slot)) return undefined
   const content = residentContentAffines(session.scene, transforms)
   const ids = Object.keys(transforms)
-  if (ids.length !== 1 || !content[ids[0]]) return undefined
+  if (!ids.length) return undefined
   const affine = content[ids[0]]
+  if (!affine) return undefined
+  // Multi-select motion reprojection requires every moving root to share one
+  // screen-space affine (always true for group/multi-select rotation or scale
+  // around a shared pivot).
+  for (let index = 1; index < ids.length; index += 1) {
+    const other = content[ids[index]]
+    if (!other || other.some((value, i) => Math.abs(value - affine[i]) > 1e-4)) return undefined
+  }
   const bounds = session.bounds ?? { x: (session.window.x - session.scene.view.x) / session.scene.view.zoom,
     y: (session.window.y - session.scene.view.y) / session.scene.view.zoom,
     width: session.window.w / session.scene.view.zoom, height: session.window.h / session.scene.view.zoom }
@@ -4386,6 +4394,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 vectorTranslationBasis,
                 affineContentRoot: MOTION_AFFINE_PREVIEW && interactionNative
                   ? affineContentRoot(laneState.interactionDocument, renderOptions.pageId, interactionSelection ?? []) : undefined,
+                affineContentRoots: MOTION_AFFINE_PREVIEW && interactionNative
+                  ? affineContentRoots(laneState.interactionDocument, renderOptions.pageId, interactionSelection ?? []) : undefined,
                 retainedBoardStandby:interactionRetainedBoardStandby === true,
                 firstInputWithoutCache:import.meta.env.VITE_DESIGN_FIRST_INPUT_NATIVE_RASTER !== '0' && interactionColdBootstrap === true,
                 baseFill:interactionBaseFill,softEffectPreview,scene:scene!,

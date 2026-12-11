@@ -46,7 +46,7 @@ export function SketchDisplayPreview({snapshot}:{snapshot:SketchDisplaySnapshot}
       onPointerMove={e=>{e.stopPropagation();const a=drag.current;if(a?.pointer===e.pointerId)setView({...a.view,x:a.view.x+e.clientX-a.x,y:a.view.y+e.clientY-a.y})}}
       onPointerUp={e=>{e.stopPropagation();const a=drag.current;if(a?.pointer===e.pointerId){setView({...a.view,x:a.view.x+e.clientX-a.x,y:a.view.y+e.clientY-a.y});drag.current=null}}}
       onPointerCancel={()=>{drag.current=null}} onLostPointerCapture={()=>{drag.current=null}}>
-      {document&&<KernelSurface key={`${snapshot.owner.document_id}:${snapshot.revision}:${root}`} document={document} pageId={snapshot.pageId} view={view} width={size.width} height={size.height} grid={false} onPresentation={frame=>setReady(!!frame&&frame.document===document&&frame.view.x===view.x&&frame.view.y===view.y&&frame.view.zoom===view.zoom&&frame.width===size.width&&frame.height===size.height)} onRenderFailure={()=>setReady(false)}/>}
+      {document&&<KernelSurface key={`${snapshot.owner.document_id}:${snapshot.revision}:${root}`} document={document} pageId={snapshot.pageId} view={view} width={size.width} height={size.height} grid={false} suppressLoadingPlaceholder onPresentation={frame=>setReady(!!frame&&frame.document===document&&frame.view.x===view.x&&frame.view.y===view.y&&frame.view.zoom===view.zoom&&frame.width===size.width&&frame.height===size.height)} onRenderFailure={()=>setReady(false)}/>}
     </div>
     <details><summary>{fontReplacementSummary(snapshot.sourceFonts.length, locale)}</summary><p>{snapshot.sourceFonts.join(locale === 'en' ? ', ' : '、')}</p></details>
   </div>
