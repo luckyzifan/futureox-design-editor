@@ -3331,12 +3331,16 @@ pub(crate) fn present_bytes(
 ) -> Result<(Vec<u8>, Option<Vec<f32>>), String> {
     if !floating {
         let mut rgba = rgba;
+        if !straight_bytes && !software_raster {
+            futureox_design_kernel::figma_sampling::unpremultiply_rgba8_in_place(&mut rgba)?;
+            return Ok((rgba, None));
+        }
         for p in rgba.chunks_exact_mut(4) {
             if straight_bytes {
                 // Minified pixel preview has a Q12 premultiplied-byte resolve
                 // followed by the CPU preview's half-up integer conversion.
                 // Ordinary Metal byte display uses a different reciprocal/tie
-                // contract, e.g. [36,72,108,136] must become [68,135,203,136].
+                // contract, yielding [67,135,202,136] where Q12 gives [68,135,203,136].
                 let alpha = u32::from(p[3]);
                 for c in 0..3 {
                     p[c] = if alpha == 0 {
@@ -3345,19 +3349,11 @@ pub(crate) fn present_bytes(
                         ((u32::from(p[c]) * 510 + alpha) / (alpha * 2)).min(255) as u8
                     };
                 }
-                continue;
-            }
-            if software_raster {
+            } else {
                 p.copy_from_slice(&futureox_design_kernel::software_raster::straight_rgba8([
                     p[0], p[1], p[2], p[3],
                 ]));
-                continue;
             }
-            p.copy_from_slice(
-                &futureox_design_kernel::figma_sampling::unpremultiply_rgba8([
-                    p[0], p[1], p[2], p[3],
-                ]),
-            );
         }
         return Ok((rgba, None));
     }
@@ -3401,6 +3397,23 @@ pub(crate) fn present_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readback_keeps_byte_surface_preview_and_software_rounding_separate() {
+        let sample = [36, 72, 108, 136];
+        let read = |software, preview| {
+            present_bytes(sample.to_vec(), false, None, software, preview)
+                .unwrap()
+                .0
+        };
+        assert_eq!(read(false, false), [67, 135, 202, 136]);
+        assert_eq!(read(false, true), [68, 135, 203, 136]);
+        assert_eq!(read(true, true), [68, 135, 203, 136]);
+        assert_eq!(
+            read(true, false),
+            futureox_design_kernel::software_raster::straight_rgba8(sample)
+        );
+    }
 
     #[test]
     fn adapter_rank_prefers_discrete_and_rejects_cpu() {

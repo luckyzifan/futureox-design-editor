@@ -149,6 +149,17 @@ test('release gates follow node count; rAF gates without §8 basis print NOT_ASS
   assert.equal(missing.verdict, 'NOT_ASSERTED')
 })
 
+test('the first large pan can fail even with fast warm releases', () => {
+  const input = { variant: 'hand-pan', count: 20000, tierHz: 120, raf: rafSummary([8]), releases: [87, 139] }
+  const slow = evaluateDragGates({ ...input, firstReleaseMs: 19976 })
+  assert.equal(slow.checks[2].result, 'PASS')
+  assert.equal(slow.checks[3].metric, 'firstReleaseMs')
+  assert.equal(slow.checks[3].result, 'FAIL')
+  assert.equal(thresholdsExitCode('strict', slow), STRICT_EXIT.FAIL)
+  assert.equal(evaluateDragGates({ ...input, firstReleaseMs: 400 }).verdict, 'PASS')
+  assert.equal(evaluateDragGates({ ...input, variant: 'single', firstReleaseMs: 500 }).verdict, 'PASS')
+})
+
 test('strict exits with a distinct code when nothing was asserted; report and off never fail', () => {
   const nothing = gates('single', 300, 60)
   assert.equal(nothing.verdict, 'NOT_ASSERTED')
@@ -296,6 +307,7 @@ test('the run summary carries node count, refresh rate, percentiles and gate ver
   assert.equal(summary.sampling.warmupRoundsDropped, 1)
   assert.equal(summary.sampling.gapsSampled, 6)
   assert.equal(summary.raf.over25ms, 1)
+  assert.equal(summary.firstReleaseMs, 999)
   assert.equal(summary.releaseMs.maxMs, 151)
   assert.equal(summary.pixels, 'abc')
   assert.equal(summary.gates.checks[2].result, 'FAIL')

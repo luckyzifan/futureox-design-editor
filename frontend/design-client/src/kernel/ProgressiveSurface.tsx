@@ -1956,11 +1956,23 @@ export function ProgressiveSurfaceImpl(
       Number.isSafeInteger(Math.round(wholeViewportCropY)) &&
       Math.abs(Math.round(wholeViewportCropX) - wholeViewportCropX) <= 1e-7 &&
       Math.abs(Math.round(wholeViewportCropY) - wholeViewportCropY) <= 1e-7
+    // A deeply minified overview packs many world cells into one screen.
+    // Start with reusable world tiles so the first pan only fills exposed
+    // cells. Filtered and color-managed pages keep their shared effect halo.
+    const unfilteredDesktop = renderExecutionPolicy.desktopDisplay && rasterProfile === 'analytic' &&
+      !doc.colorManagement && !filteredContent
+    const reuseOverviewTiles = unfilteredDesktop && detailLevel <= 1 / 8
+    // Large selections can invalidate the full visible tile cohort. After
+    // synchronization, allow the existing 75% miss test to choose one exact
+    // capture, even when the previous edit frame still covers the viewport.
+    const selectionSize = props.interaction?.selection.length ?? 0
+    const batchEdit = unfilteredDesktop && selectionSize > 16 && selectionSize <= 128
     const canWholeViewportRefineBase = import.meta.env.VITE_DESIGN_WHOLE_VIEWPORT_REFINE !== '0' &&
+      !reuseOverviewTiles &&
       wholeViewportExactEffects && wholeViewportCropAligned &&
       residentDisplay && backend === 'webgpu' && !hdrCompositing &&
       !navigationZoom.active && !cameraMoving && !zooming &&
-      !props.panGestureActive && !props.interaction?.active && !retainedEditViewport &&
+      !props.panGestureActive && !props.interaction?.active && (!retainedEditViewport || batchEdit) &&
       !nativeVisibleTiles && !sharpNavigation && !cameraDependent &&
       !props.grid && !props.checkerboard && !props.pixelPreview && !props.animation &&
       phaseExact && renderScale === detailLevel && stableDensity === detailLevel &&
@@ -3365,7 +3377,8 @@ export function ProgressiveSurfaceImpl(
         if (!props.progressiveBlurWarm) progressiveWarmAttempt.current = undefined
         const warmCapture = warm && progressiveWarmAttempt.current !== warmKey ? warm : undefined
         const preflightCommit = matchedPreflight?.kind === 'commit' && !captureFocus && !warmCapture ? matchedPreflight : null
-        const canWholeViewportRefine = canWholeViewportRefineBase && !bands && !captureFocus && !warmCapture && !matchedPreflight && plan.length >= 4
+        const canWholeViewportRefine = canWholeViewportRefineBase && !bands && !captureFocus && !warmCapture &&
+          (!matchedPreflight || batchEdit && !!preflightCommit) && plan.length >= 4
         let wholeViewportAttempted = false
         if (syncedDoc.current !== doc || lastSubmittedSyncDoc.current !== doc || captureFocus || warmCapture || preflightCommit) {
           if (captureFocus) focusCaptureAttempt.current = frameKey
