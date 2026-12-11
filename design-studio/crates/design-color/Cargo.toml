@@ -8,10 +8,16 @@ description = "Extended-range linear/Display-P3/HDR color spaces, ICC/cICP decod
 
 [features]
 default = []
+fast-rgba8 = []
+native-rgba8 = ["fast-rgba8", "dep:bytemuck", "dep:futureox-design-native-accel"]
 extra-raster-formats = ["image/webp", "image/gif", "image/tiff"]
 # Exposes the ICC-preparation test counter to dependent crates' test builds.
 # Off by default; production builds never compile the counter or its increment.
 test-support = []
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+bytemuck = { version = "1.25.2", features = ["derive"], optional = true }
+futureox-design-native-accel = { path = "../design-native-accel", features = ["rgba8"], optional = true }
 
 [dependencies]
 futureox-design-foundation = { path = "../design-foundation" }

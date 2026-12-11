@@ -115,6 +115,11 @@ mod surface_storage_tests {
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(transparent)]
+#[cfg_attr(
+    all(feature = "native-rgba8", not(target_arch = "wasm32")),
+    derive(bytemuck::NoUninit)
+)]
 pub struct Pixel(pub [f32; 4]);
 impl Pixel {
     pub fn straight_rgba8(self) -> [u8; 4] {
@@ -897,6 +902,14 @@ impl Surface {
     }
 }
 
+#[cfg(any(test, feature = "fast-rgba8"))]
+#[path = "rgba8_rows.rs"]
+mod rgba8_rows;
+
+#[cfg(feature = "fast-rgba8")]
+use rgba8_rows::encode_straight_row;
+
+#[cfg(not(feature = "fast-rgba8"))]
 #[inline(always)]
 fn encode_straight_row(pixels: &[Pixel], dest: &mut [u8]) {
     for (pixel, slot) in pixels.iter().zip(dest.chunks_exact_mut(4)) {
