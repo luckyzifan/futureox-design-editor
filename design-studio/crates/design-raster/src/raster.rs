@@ -92,7 +92,7 @@ fn validate_sample(sample: Option<usize>) -> Result<(), String> {
     }
 }
 
-pub(crate) fn validate_points(cs: &[Contour]) -> Result<(), String> {
+pub fn validate_points(cs: &[Contour]) -> Result<(), String> {
     for (i, p) in cs.iter().flat_map(|c| &c.points).enumerate() {
         if i % 256 == 0 {
             checkpoint()?;
@@ -106,7 +106,7 @@ pub(crate) fn validate_points(cs: &[Contour]) -> Result<(), String> {
 
 /// Validate all input points, but only fillable contours contribute bounds.
 /// Computing these together avoids a separate finite-point pass for CPU/GPU.
-pub(crate) fn clipped_rect(cs: &[Contour], limit: Rect) -> Result<Rect, String> {
+pub fn clipped_rect(cs: &[Contour], limit: Rect) -> Result<Rect, String> {
     checkpoint()?;
     clip_bounds(Rect::default(), limit)?;
     let mut min = Point::new(f64::INFINITY, f64::INFINITY);
@@ -137,7 +137,7 @@ pub(crate) fn clipped_rect(cs: &[Contour], limit: Rect) -> Result<Rect, String> 
     clip_bounds(bounds, limit)
 }
 
-pub(crate) fn clip_bounds(bounds: Rect, limit: Rect) -> Result<Rect, String> {
+pub fn clip_bounds(bounds: Rect, limit: Rect) -> Result<Rect, String> {
     bounds
         .checked_intersect(limit)
         .ok_or_else(|| "Invalid interval geometry limit".into())
@@ -267,7 +267,7 @@ fn stamp_horizontal_pixel_bars(cs: &[Contour], mask: &mut Mask) -> Result<bool, 
 }
 
 fn pixel_span(rect: Rect, row: u32, left: f64, right: f64) -> std::ops::Range<usize> {
-    let sx = crate::fidelity::SAMPLE_OFFSETS[(row % 4) as usize].0;
+    let sx = crate::sampling::SAMPLE_OFFSETS[(row % 4) as usize].0;
     let start = ((left - sx).ceil() as i32).clamp(rect.x, rect.right());
     let end = ((right - sx).ceil() as i32).clamp(start, rect.right());
     let base = (row / 4) as usize * rect.w as usize;
@@ -443,7 +443,7 @@ impl RasterWorkspace {
 }
 
 // Geometry-only consumers validate once before entering these scanners.
-pub(crate) fn visit_sample_spans(
+pub fn visit_sample_spans(
     cs: &[Contour],
     rect: Rect,
     even_odd: bool,
@@ -453,7 +453,7 @@ pub(crate) fn visit_sample_spans(
     RasterWorkspace::default()
         .sample_spans(cs, rect, even_odd, sample, |row, l, r| Ok(emit(row, l, r)))
 }
-pub(crate) fn visit_spans(
+pub fn visit_spans(
     cs: &[Contour],
     rect: Rect,
     even_odd: bool,
@@ -462,7 +462,7 @@ pub(crate) fn visit_spans(
     RasterWorkspace::default().area_spans(cs, rect, even_odd, |row, l, r| Ok(emit(row, l, r)))
 }
 #[cfg(test)]
-pub(crate) use scan::check_work;
+pub use scan::check_work;
 #[cfg(test)]
 #[path = "raster_bucket_tests.rs"]
 mod bucket_tests;
