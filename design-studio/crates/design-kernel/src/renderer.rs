@@ -1003,9 +1003,14 @@ enum TiledAssembly {
     Preview,
     BudgetFallback,
 }
+struct PanRepair {
+    pixels: u64,
+    rects: Vec<(u32, u32, u32, u32)>,
+}
 struct ExactViewport {
     key: ExactViewportKey,
     bytes: Vec<u8>,
+    shifted: bool,
 }
 struct PanTile {
     key: ExactViewportKey,
@@ -4722,6 +4727,14 @@ impl Engine {
         options: &RenderOptions,
         bytes: &[u8],
     ) -> Result<(), String> {
+        self.store_exact_viewport(options, bytes, false)
+    }
+    fn store_exact_viewport(
+        &mut self,
+        options: &RenderOptions,
+        bytes: &[u8],
+        shifted: bool,
+    ) -> Result<(), String> {
         let Some(key) = ExactViewportKey::from_options(self.content_revision(), options) else {
             return Ok(());
         };
@@ -4749,6 +4762,7 @@ impl Engine {
             .iter_mut()
             .find(|frame| frame.key == key)
         {
+            slot.shifted = shifted;
             if let Some(staged) = staged {
                 slot.bytes = staged;
             } else {
@@ -4756,6 +4770,25 @@ impl Engine {
                 slot.bytes.extend_from_slice(bytes);
             }
             return Ok(());
+        }
+        // Consecutive backdrop pans need one stable origin and the latest
+        // shifted frame. A round trip can then copy the original exact pixels
+        // instead of rasterising its expensive trailing edge again. Change
+        // slots only after the cancellable copy has passed its last fence.
+        if shifted
+            && let [origin, recent] = self.exact_viewports.as_slice()
+            && !origin.shifted
+            && recent.shifted
+            && integer_pan_delta(
+                &origin.key,
+                origin.bytes.len(),
+                options,
+                key.revision,
+                expected,
+            )
+            .is_some()
+        {
+            self.exact_viewports.pop();
         }
         while !self.exact_viewports.is_empty()
             && (self.exact_viewports.len() >= EXACT_VIEWPORT_LIMIT
@@ -4765,6 +4798,7 @@ impl Engine {
         }
         self.exact_viewports.push(ExactViewport {
             key,
+            shifted,
             bytes: staged.unwrap_or_else(|| bytes.to_vec()),
         });
         Ok(())
@@ -4991,8 +5025,26 @@ impl Engine {
         }
         Ok((1..=256).contains(&halo).then_some(halo))
     }
-    /// Rebuild an analytic frame from the closest retained exact camera when
-    /// the move is an integer number of device pixels on both axes.
+    /// Bound each possible integer shift by the actual work of both edge strips.
+    fn pan_repair(
+        &mut self,
+        options: &RenderOptions,
+        dx: i32,
+        dy: i32,
+    ) -> Result<Option<PanRepair>, String> {
+        let Some(halo) = self.pan_translation_halo(options, dx, dy)? else {
+            return Ok(None);
+        };
+        let rects = pan_repaint_rects(options.width, options.height, dx, dy, halo);
+        let pixels = rects
+            .iter()
+            .map(|&(_, _, w, h)| u64::from(w) * u64::from(h))
+            .sum::<u64>();
+        let frame_pixels = u64::from(options.width) * u64::from(options.height);
+        Ok((pixels > 0 && pixels.saturating_mul(2) <= frame_pixels)
+            .then_some(PanRepair { pixels, rects }))
+    }
+
     fn shift_exact_pan(&mut self, options: &RenderOptions) -> Result<Option<Vec<u8>>, String> {
         if options.grid {
             return Ok(None);
@@ -5032,21 +5084,30 @@ impl Engine {
         let Some((kind, index, dx, dy, _)) = best else {
             return Ok(None);
         };
-        // Backdrop samples can see the viewport edge. Grow the repaint until
-        // every reader that touches the moved edge is inside it, and keep the
-        // full frame when that reach is not bounded.
-        let Some(halo) = self.pan_translation_halo(options, dx, dy)? else {
+        // A shorter translation can expose a much wider filter halo than
+        // the same destination reached from the other end of a pan. Price
+        // both certified sources by the actual device bands to repaint.
+        let mut chosen = self
+            .pan_repair(options, dx, dy)?
+            .map(|repair| (kind, index, dx, dy, repair));
+        if kind == 0 && self.exact_viewports.len() == 2 && self.exact_viewports[1].shifted {
+            let other = 1 - index;
+            let frame = &self.exact_viewports[other];
+            if let Some((ox, oy, _)) =
+                integer_pan_delta(&frame.key, frame.bytes.len(), options, revision, expected)
+                && (ox.signum() != dx.signum() || oy.signum() != dy.signum())
+                && let Some(repair) = self.pan_repair(options, ox, oy)?
+                && chosen
+                    .as_ref()
+                    .is_none_or(|(_, _, _, _, prior)| repair.pixels < prior.pixels)
+            {
+                chosen = Some((0, other, ox, oy, repair));
+            }
+        }
+        let Some((kind, index, dx, dy, repair)) = chosen else {
             return Ok(None);
         };
-        let rects = pan_repaint_rects(options.width, options.height, dx, dy, halo);
-        let mut repaint = 0u64;
-        for (_, _, w, h) in &rects {
-            repaint = repaint.saturating_add(u64::from(*w).saturating_mul(u64::from(*h)));
-        }
-        let frame_pixels = u64::from(options.width).saturating_mul(u64::from(options.height));
-        if rects.is_empty() || repaint == 0 || repaint.saturating_mul(2) > frame_pixels {
-            return Ok(None);
-        }
+        let rects = repair.rects;
         // Shift one working copy in place. Keep the source slot live until
         // the replacement commits, including when strip work is cancelled.
         let mut shifted = if kind == 0 {
@@ -6816,7 +6877,7 @@ impl Engine {
                     bytes
                 } else if let Ok(Some(bytes)) = self.shift_exact_pan(options) {
                     crate::render_cancellation::checkpoint()?;
-                    self.remember_exact_viewport(options, &bytes)?;
+                    self.store_exact_viewport(options, &bytes, backdrop_viewport)?;
                     bytes
                 } else {
                     let bytes = self.render_unretained(options)?;

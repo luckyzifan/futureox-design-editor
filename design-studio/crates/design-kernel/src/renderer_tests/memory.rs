@@ -762,3 +762,70 @@ fn degraded_display_budget_does_not_double_expand_already_padded_shadow_surface(
     assert!(effect_exceeds_display_budget(&shadow, 256.0, Rect::new(0, 0, 128, 128)));
     assert_eq!(fitted_display_halo(Rect::new(0, 0, 2000, 2000), 128), 0);
 }
+
+#[test]
+fn backdrop_pan_retains_the_start_until_release_without_adding_a_cache_slot() {
+    let document = json!({"schemaVersion":1,"id":"pan","name":"pan",
+    "pages":[{"id":"p","name":"p","children":["ink","blur"],"background":"#f7f4ee"}],
+    "nodes":{
+      "ink":{"id":"ink","kind":"rectangle","width":220,"height":80,"transform":[1,0,0,1,-20,8],
+        "fills":[{"kind":"solid","color":"#d4532b"}]},
+      "blur":{"id":"blur","kind":"rectangle","width":90,"height":48,"transform":[1,0,0,1,24,18],
+        "fills":[{"kind":"solid","color":"#ffffff","opacity":0.2}],
+        "effects":[{"kind":"background-blur","radius":6,"color":"#000000"}]}
+    }})
+    .to_string();
+    let mut engine = Engine::new();
+    let mut oracle = Engine::new();
+    engine.load_document(&document).unwrap();
+    oracle.load_document(&document).unwrap();
+    let view = |x: f64| -> RenderOptions {
+        serde_json::from_value(json!({
+            "pageId":"p","width":160,"height":96,"transparent":false,
+            "view":{"x":x,"y":4,"zoom":1},"rasterProfile":"analytic"
+        }))
+        .unwrap()
+    };
+    let start = view(0.);
+    let original = oracle.render_unretained(&start).unwrap();
+    for x in [0., 8., 16., 24., 16., 8., 0.] {
+        let camera = view(x);
+        let frame = engine.render_tiled_frame(&camera, None).unwrap();
+        assert!(frame.exact_viewport);
+        assert_pixels(
+            "pan",
+            &frame.rgba,
+            &oracle.render_unretained(&camera).unwrap(),
+        );
+        assert!(engine.exact_viewports.len() <= 2);
+        assert!(engine.exact_viewport_bytes() <= EXACT_VIEWPORT_BYTES);
+        assert_pixels(
+            "origin",
+            &engine.recall_exact_viewport(&start).unwrap(),
+            &original,
+        );
+    }
+    let cached: Vec<_> = engine
+        .exact_viewports
+        .iter()
+        .map(|f| f.bytes.clone())
+        .collect();
+    let cancelled = crate::render_cancellation::with_probe(
+        || true,
+        || engine.render_tiled_frame(&view(32.), None),
+    );
+    assert_eq!(
+        cancelled.err().as_deref(),
+        Some(crate::error_codes::PREVIEW_CANCELLED)
+    );
+    assert_eq!(
+        engine
+            .exact_viewports
+            .iter()
+            .map(|f| f.bytes.clone())
+            .collect::<Vec<_>>(),
+        cached
+    );
+    engine.set_text_quantization(true);
+    assert!(engine.recall_exact_viewport(&start).is_none());
+}
