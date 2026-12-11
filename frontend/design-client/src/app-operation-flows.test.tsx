@@ -17,7 +17,7 @@ import { fontTestBytes } from './font-test-fixtures'
 import { export_sketch_json, forma_decode_json, forma_encode_json, import_sketch_json } from './generated/design-kernel/design_kernel'
 import { worldMatrix } from './geometry'
 import { selectionParentBounds } from './canvas-view'
-import { screenToWorld, zoomAt } from './canvas-camera'
+import { fitSelectedBounds, fitSketchTopLevelFrameBounds, screenToWorld, zoomAt } from './canvas-camera'
 import { kernelFillWorld } from './kernel/picking'
 import { blank, defaultLayout, defaultLayoutGrid, defaultSizing, defaultTextStyle, effect, node, paint, stroke, uid } from './model'
 import { copyProperties } from './property-clipboard'
@@ -158,7 +158,7 @@ test('Sketch component shortcuts use six local categories and preserve the canva
     expect(editor!.state.view).toEqual(view)
   }
   const frameTab = [...region.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(tab => tab.textContent === '画框模板')!
-  frameTab.focus()
+  await act(async () => frameTab.focus())
   await press(frameTab, 'f', { code: 'KeyF', metaKey: true, altKey: true })
   expect(document.activeElement).toBe(search)
   await act(async () => {
@@ -1235,8 +1235,147 @@ test('Sketch Auto Pin Contents pins only direct children and is a single undoabl
   expect(editor!.canUndo).toBe(false)
 })
 
+test.each([
+  { name: 'wide tall selection', width: 1190, height: 968, inset: 60, shapeWidth: 208, shapeHeight: 190 },
+  { name: 'medium tall selection', width: 902, height: 862, inset: 60, shapeWidth: 208, shapeHeight: 190 },
+  { name: 'narrow horizontal selection', width: 642, height: 702, inset: 60, shapeWidth: 110, shapeHeight: 65 },
+  { name: 'narrow square selection', width: 642, height: 702, inset: 60, shapeWidth: 48, shapeHeight: 48 },
+])('Figma fit keeps the size label above the floating toolbar: $name', async ({ width, height, inset, shapeWidth, shapeHeight }) => {
+  applyInterfaceLayout('figma')
+  await render()
+  const current = editor!, doc = blank('Toolbar-safe fit'), shape = node('rectangle', 0, 0, shapeWidth, shapeHeight)
+  const sibling = node('rectangle', 500, -100, 100, 80)
+  doc.nodes = { [shape.id]: shape, [sibling.id]: sibling }; doc.pages[0].children = [shape.id, sibling.id]
+  await act(async () => { current.load(doc); current.select([shape.id]); canvas().focus() })
+  const host = canvas(), toolbar = document.querySelector<HTMLElement>('.canvas-workspace > .floating-toolbar')!
+  Object.defineProperties(host, {
+    clientWidth: { configurable: true, value: width }, clientHeight: { configurable: true, value: height },
+  })
+  const rect = (top: number, bottom: number) => ({ left: 0, top, right: width, bottom, width, height: bottom - top, x: 0, y: top, toJSON() {} })
+  host.getBoundingClientRect = () => rect(0, height)
+  toolbar.getBoundingClientRect = () => rect(height - inset, height)
+  const before = current.authoredDocument, version = current.state.version
+  const selectionBox = { x: 0, y: 0, width: shapeWidth, height: shapeHeight }
+  const expected = fitSelectedBounds(selectionBox, { width, height: height - inset }, 'figma')
+
+  await key('2', { code: 'Digit2', shiftKey: true })
+  expect(current.state.view).toEqual(expected)
+  const toolbarTop = height - inset
+  const selectionBottom = shapeHeight * current.state.view.zoom + current.state.view.y
+  expect(toolbarTop - selectionBottom).toBeGreaterThanOrEqual(40 - 1e-7)
+  const label = document.querySelector<SVGGElement>('[data-testid="canvas-selection-size"]')!
+  const labelFrame = label.querySelector<SVGRectElement>('rect')!
+  const labelBottom = (Number(labelFrame.getAttribute('y')) + Number(labelFrame.getAttribute('height'))) * current.state.view.zoom + current.state.view.y
+  expect(labelBottom).toBeLessThanOrEqual(toolbarTop)
+  expect(document.querySelector('[data-testid^="resize-"]')).not.toBeNull()
+
+  const fullBox = { x: 0, y: -100, width: 600, height: shapeHeight + 100 }
+  const fullExpected = fitSelectedBounds(fullBox, { width, height: height - inset }, 'figma')
+  await key('1', { code: 'Digit1', shiftKey: true })
+  expect(current.state.view).toEqual(fullExpected)
+  const fullBottom = (fullBox.y + fullBox.height) * current.state.view.zoom + current.state.view.y
+  expect(toolbarTop - fullBottom).toBeGreaterThanOrEqual(40 - 1e-7)
+  expect(current.state.selection).toEqual([shape.id])
+  expect(current.authoredDocument).toBe(before)
+  expect(current.state.version).toBe(version)
+  expect(current.canUndo).toBe(false)
+})
+
+test('Sketch layer search admits view commands but keeps text input isolated and Escape walks parents', async () => {
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+  vi.spyOn(dom.window.HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const toolbar = this.classList.contains('sketch-window-toolbar')
+    return { left: 0, top: 0, right: 1000, bottom: toolbar ? 0 : 800, width: 1000, height: toolbar ? 0 : 800, x: 0, y: 0, toJSON() {} }
+  })
+  Object.defineProperty(window, 'coreDesktop', { configurable: true, value: {
+    version: 1, renderPolicy: { cpuOnly: true }, onCommand: () => () => {}, onCloseRequested: () => () => {},
+    setDirty: async () => ({}), readRecovery: async () => ({ status: 'cancelled' }), writeRecovery: async () => ({ status: 'ok' }),
+  } as unknown as DesktopBridge })
+  applyInterfaceLayout('sketch')
+  await render()
+  const current = editor!, doc = blank('Search navigation')
+  const stack = node('frame', 0, 0, 315, 240), nest = node('frame', 20, 20, 140, 140), spot = node('rectangle', 10, 10, 48, 48)
+  const accent = node('rectangle', 70, 10, 30, 30), strip = node('rectangle', 10, 70, 30, 30), panel = node('frame', 500, 0, 200, 200)
+  stack.name = 'Stack'; nest.name = 'Nest'; spot.name = 'Spot'; accent.name = 'Accent'; strip.name = 'Strip'; panel.name = 'Panel'
+  nest.children = [strip.id, spot.id, accent.id]; stack.children = [nest.id]
+  for (const n of [stack, nest, spot, accent, strip, panel]) doc.nodes[n.id] = n
+  doc.pages[0].children = [stack.id, panel.id]
+  await act(async () => { current.load(doc); current.select([spot.id]); canvas().focus() })
+  const before = current.authoredDocument, version = current.state.version
+  const field = () => document.querySelector<HTMLInputElement>('.sketch-layer-search input')!
+  const setQuery = async (value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field(), value)
+      field().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  const pressField = async (key: string, code: string, init: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent('keydown', { key, code, bubbles: true, cancelable: true, ...init })
+    await act(async () => { field().dispatchEvent(event) })
+    return event
+  }
+  await key('ƒ', { code: 'KeyF', metaKey: true, altKey: true })
+  expect(document.activeElement).toBe(field())
+  await setQuery('Spo')
+  expect([...document.querySelectorAll('[role="treeitem"]')].map(row => row.getAttribute('aria-label'))).toEqual([
+    'Stack', 'Nest', 'Accent', 'Spot', 'Strip',
+  ])
+
+  const zooms: number[] = []
+  for (const digit of [2, 4, 1]) {
+    const previous = current.state.view
+    const event = await pressField(String(digit), `Digit${digit}`, { metaKey: true })
+    expect(event.defaultPrevented).toBe(true)
+    expect(current.state.view).not.toEqual(previous)
+    expect(field().value).toBe('Spo')
+    expect(document.activeElement).toBe(field())
+    expect(current.state.selection).toEqual([spot.id])
+    zooms.push(current.state.view.zoom)
+  }
+  expect(new Set(zooms).size).toBe(3)
+
+  const beforeIme = current.state.view
+  const ime = await pressField('2', 'Digit2', { metaKey: true, isComposing: true })
+  expect(ime.defaultPrevented).toBe(false)
+  expect(current.state.view).toEqual(beforeIme)
+  await setQuery('no matching layer')
+  expect(document.querySelectorAll('[role="treeitem"]')).toHaveLength(0)
+  const beforeEmptyResult = current.state.view
+  await pressField('2', 'Digit2', { metaKey: true })
+  expect(current.state.view).not.toEqual(beforeEmptyResult)
+  expect(field().value).toBe('no matching layer')
+  expect(document.activeElement).toBe(field())
+
+  const beforeOtherKeys = { view: current.state.view, tool: current.state.tool }
+  for (const [key, code, init] of [
+    ['x', 'KeyX', { metaKey: true }], ['Backspace', 'Backspace', {}], ['Delete', 'Delete', {}], ['4', 'Digit4', {}],
+  ] as const) await pressField(key, code, init)
+  expect(current.state.view).toEqual(beforeOtherKeys.view)
+  expect(current.state.tool).toBe(beforeOtherKeys.tool)
+  expect(current.state.selection).toEqual([spot.id])
+  expect(current.state.doc).toBe(before)
+
+  await setQuery('Spot')
+  await pressField('Escape', 'Escape')
+  expect(field().value).toBe('')
+  expect(document.activeElement).toBe(field())
+  expect(current.state.selection).toEqual([spot.id])
+  await pressField('Escape', 'Escape')
+  expect(document.activeElement).toBe(canvas())
+  expect(current.state.selection).toEqual([nest.id])
+  await key('Escape', { code: 'Escape' })
+  expect(current.state.selection).toEqual([stack.id])
+  expect(current.authoredDocument).toBe(before)
+  expect(current.state.version).toBe(version)
+  expect(current.canUndo).toBe(false)
+})
+
 test.each([false, true])('Sketch zooms a nested selection to its top-level frame (desktop: %s)', async desktop => {
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+  vi.spyOn(dom.window.HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const toolbar = this.classList.contains('sketch-window-toolbar')
+    return { left: 0, top: 0, right: 1000, bottom: toolbar ? 0 : 800, width: 1000, height: toolbar ? 0 : 800, x: 0, y: 0, toJSON() {} }
+  })
   if (desktop) Object.defineProperty(window, 'coreDesktop', { configurable: true, value: {
     version: 1, renderPolicy: { cpuOnly: true }, onCommand: () => () => {}, onCloseRequested: () => () => {},
     setDirty: async () => ({}), readRecovery: async () => ({ status: 'cancelled' }), writeRecovery: async () => ({ status: 'ok' }),
@@ -1256,7 +1395,9 @@ test.each([false, true])('Sketch zooms a nested selection to its top-level frame
   await act(async () => { editor!.select([frame.id]); canvas().focus() })
   await key('2', { code: 'Digit2', shiftKey: true })
   const fitted = editor!.state.view
+  const topLevelFit = fitSketchTopLevelFrameBounds({ x: 430, y: 190, width: 340, height: 240 }, { width: 1000, height: 800 })
   expect(fitted).not.toEqual(view)
+  expect(topLevelFit.zoom).toBeLessThan(fitted.zoom)
   const before = editor!.authoredDocument, revision = editor!.state.version
   await act(async () => { editor!.select([child.id]); editor!.set({ view }) })
   const cmd4 = async () => {
@@ -1265,13 +1406,19 @@ test.each([false, true])('Sketch zooms a nested selection to its top-level frame
     return event.defaultPrevented
   }
   expect(await cmd4()).toBe(desktop)
-  expect(editor!.state.view).toEqual(desktop ? fitted : view)
+  expect(editor!.state.view).toEqual(desktop ? topLevelFit : view)
   if (!desktop) {
     const zoom = document.querySelector<HTMLDetailsElement>('.view-menu')!
     await act(async () => { zoom.open = true; button('缩放到顶层画框').click() })
-    expect(editor!.state.view).toEqual(fitted)
+    expect(editor!.state.view).toEqual(topLevelFit)
   }
   expect(editor!.state.selection).toEqual([child.id])
+
+  await act(async () => { editor!.select([frame.id]); editor!.set({ view }); canvas().focus() })
+  if (desktop) { await cmd4(); await cmd4() }
+  else await act(async () => button('缩放到顶层画框').click())
+  expect(editor!.state.view).toEqual(topLevelFit)
+  expect(editor!.state.selection).toEqual([frame.id])
 
   await act(async () => { editor!.select([outside.id]); editor!.set({ view }); canvas().focus() })
   if (desktop) await cmd4()
@@ -2218,6 +2365,9 @@ test('native undo finalizes only the owned keyboard nudge, while modal text comm
   const pointerPreview = editor!.state.doc
   await act(async () => command('undo')); expect(editor!.state.doc).toBe(pointerPreview); expect(editor!.interactionActive).toBe(true)
   await act(async () => { editor!.cancel(); document.querySelector<HTMLButtonElement>('[aria-label="文件菜单"]')!.click() })
+  await act(async () => command('settings'))
+  expect(document.querySelector('.file-menu')).not.toBeNull()
+  expect(document.querySelector('.settings-dialog')).toBeNull()
   await act(async () => button('设置').click())
   const input = document.querySelector<HTMLInputElement>('.nudge-settings input')!
   await act(async () => input.focus())
@@ -2567,6 +2717,7 @@ test('layout round trip replaces the chrome hosts while keeping the canvas, page
   expect(document.querySelector('.figma-file-menu')).not.toBeNull()
   const before = hosts()
   expect(before).toHaveLength(3)
+  await act(async () => document.querySelector<HTMLButtonElement>('.menu-scrim')!.click())
   await key('ß', { code: 'KeyS', altKey: true, metaKey: true })
   expect(document.querySelector('.figma-file-menu')).toBeNull()
   expect(document.querySelector('.workspace-rail')).toBeNull()
@@ -2578,6 +2729,7 @@ test('layout round trip replaces the chrome hosts while keeping the canvas, page
   await act(async () => file().click())
   expect(document.querySelector('.sketch-file-menu')).not.toBeNull()
   const sketch = hosts()
+  await act(async () => document.querySelector<HTMLButtonElement>('.menu-scrim')!.click())
   await act(async () => document.querySelector<HTMLButtonElement>('.ui-mode-switch button:first-child')!.click())
   expect(sketch).toHaveLength(3)
   expect(sketch.every(host => !host.isConnected)).toBe(true)
@@ -2598,6 +2750,74 @@ test('layout round trip replaces the chrome hosts while keeping the canvas, page
   expect(current.authoredDocument.nodes[shape.id].opacity).toBe(.5)
   await act(async () => current.undo())
   expect(current.authoredDocument).toEqual(initial)
+})
+
+
+for (const layout of ['figma', 'sketch'] as const) test(`${layout} file menu owns keyboard without changing selection or history`, async () => {
+  applyInterfaceLayout(layout)
+  await render()
+  const doc = blank(), frame = node('frame'), panel = node('rectangle', 16, 20), sibling = node('rectangle', 80, 20)
+  panel.name = 'Panel'; frame.children = [panel.id, sibling.id]
+  doc.nodes = { [frame.id]: frame, [panel.id]: panel, [sibling.id]: sibling }; doc.pages[0].children = [frame.id]
+  const current = editor!
+  await act(async () => current.load(doc))
+  const opener = document.querySelector<HTMLButtonElement>('[aria-label="文件菜单"]')!
+  const press = async (key: string, options: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent('keydown', { key, code: key === 'r' ? 'KeyR' : key, bubbles: true, cancelable: true, ...options })
+    await act(async () => (document.activeElement as HTMLElement).dispatchEvent(event))
+    return event.defaultPrevented
+  }
+  for (const selection of [[], [frame.id], [panel.id], [panel.id, sibling.id]]) {
+    await act(async () => { current.select(selection); canvas().focus() })
+    const before = current.authoredDocument, version = current.state.version, tool = current.state.tool, view = current.state.view
+    if (selection.length === 0 || selection.length > 1) await act(async () => opener.click())
+    else {
+      await act(async () => opener.focus())
+      await press(selection[0] === frame.id ? 'Enter' : ' ')
+    }
+    const menu = document.querySelector<HTMLElement>('.file-menu')!
+    expect(menu.getAttribute('role')).toBe('menu')
+    const items = [...menu.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
+    expect(document.activeElement).toBe(items[0])
+    await press('ArrowDown'); expect(document.activeElement).toBe(items[1])
+    await press('ArrowUp'); expect(document.activeElement).toBe(items[0])
+    await press('Tab', { shiftKey: true }); expect(document.activeElement).toBe(items.at(-1))
+    await press('Tab'); expect(document.activeElement).toBe(items[0])
+    for (const [key, options] of [['Backspace'], ['ArrowRight'], ['r'], ['c', { metaKey: true }], ['v', { metaKey: true }], ['z', { metaKey: true }], [',', { metaKey: true }]] as const) {
+      expect(await press(key, options)).toBe(true)
+      expect(menu.isConnected).toBe(true)
+      expect(menu.contains(document.activeElement)).toBe(true)
+      expect(current.authoredDocument).toBe(before)
+      expect(current.state.version).toBe(version)
+      expect(current.state.selection).toEqual(selection)
+      expect(current.state.tool).toBe(tool)
+      expect(current.state.view).toEqual(view)
+    }
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    await act(async () => (document.activeElement as HTMLElement).dispatchEvent(paste))
+    expect(paste.defaultPrevented).toBe(true)
+    expect(current.authoredDocument).toBe(before)
+    expect(current.canUndo).toBe(false)
+    expect(await press('Escape')).toBe(true)
+    expect(document.querySelector('.file-menu')).toBeNull()
+    expect(document.activeElement).toBe(opener)
+    expect(current.authoredDocument).toBe(before)
+    expect(current.state.selection).toEqual(selection)
+    expect(current.canUndo).toBe(false)
+  }
+  await act(async () => opener.click())
+  const settings = [...document.querySelectorAll<HTMLButtonElement>('.file-menu button')].find(item => item.textContent?.includes('设置'))!
+  await act(async () => settings.focus())
+  expect(await press('Enter')).toBe(true)
+  expect(document.querySelector('.file-menu')).toBeNull()
+  expect(document.querySelector('.settings-dialog')).not.toBeNull()
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="关闭设置"]')!.click())
+  await act(async () => { current.select([panel.id]); canvas().focus() })
+  await key('Backspace')
+  expect(current.authoredDocument.nodes[panel.id]).toBeUndefined()
+  await act(async () => current.undo())
+  expect(current.authoredDocument).toEqual(doc)
+  expect(current.canUndo).toBe(false)
 })
 
 
@@ -2736,8 +2956,17 @@ test('Figma shortcut reference stays interactive, reflects used keys and remaps 
   expect(dock()).toBeNull()
 })
 
-test('Figma property labels reveal only icon captions and preserve document and layout options', async () => {
+test('Figma property labels synchronize inspector captions, navigation text, and native View commands', async () => {
   applyInterfaceLayout('figma')
+  const setFigmaPropertyLabels = vi.fn().mockResolvedValue({ status: 'ok' })
+  let nativeCommand: ((name: any) => void) | undefined
+  Object.defineProperty(window, 'coreDesktop', { configurable: true, value: {
+    version: 1, renderPolicy: { cpuOnly: true },
+    onCommand: (callback: (name: any) => void) => { nativeCommand = callback; return () => {} },
+    onCloseRequested: () => () => {}, setDirty: async () => ({}),
+    readRecovery: async () => ({ status: 'cancelled' }), writeRecovery: async () => ({ status: 'ok' }),
+    setFigmaPropertyLabels,
+  } as unknown as DesktopBridge })
   await render()
   const current = editor!, doc = blank(), frame = node('frame'), child = node('rectangle')
   frame.children = [child.id]; doc.nodes = { [frame.id]: frame, [child.id]: child }; doc.pages[0].children = [frame.id]
@@ -2747,10 +2976,23 @@ test('Figma property labels reveal only icon captions and preserve document and 
   const caption = (label: string) => icon(label).querySelector('.property-control-caption')?.textContent
   const readout = () => document.querySelector<HTMLElement>('[data-testid="zoom-readout"]')!
   const toggle = () => [...document.querySelectorAll('label')].find(label => label.textContent?.trim() === '属性标签')?.querySelector<HTMLInputElement>('input')
+  const navigation = () => [...document.querySelectorAll<HTMLButtonElement>('.workspace-rail > button')]
+  const navigationCaptions = () => document.querySelectorAll('.workspace-rail > button > span')
+  const navigationCount = navigation().length
+  const names = navigation().map(button => button.getAttribute('aria-label'))
+  const titles = navigation().map(button => button.title)
+  const selected = navigation().map(button => button.getAttribute('aria-pressed'))
+  expect(navigationCount).toBeGreaterThan(0)
+  expect(navigationCaptions()).toHaveLength(0)
+  expect(setFigmaPropertyLabels).toHaveBeenLastCalledWith(false)
   expect(caption('左对齐')).toBeUndefined()
+
   await act(async () => readout().click())
   await act(async () => toggle()!.click())
   expect(toggle()?.checked).toBe(true)
+  expect(navigation()).toHaveLength(navigationCount)
+  expect(navigationCaptions()).toHaveLength(navigationCount)
+  expect(setFigmaPropertyLabels).toHaveBeenLastCalledWith(true)
   expect(caption('左对齐')).toBe('左对齐')
   expect(caption('水平翻转')).toBe('水平翻转')
   expect(caption('顺时针旋转 90°')).toBe('顺时针旋转 90°')
@@ -2760,11 +3002,30 @@ test('Figma property labels reveal only icon captions and preserve document and 
   await act(async () => applyInterfaceLayout('sketch'))
   expect(toggle()).toBeUndefined()
   expect(document.querySelector('.property-control-caption')).toBeNull()
+  expect(document.querySelector('.workspace-rail')).toBeNull()
   await act(async () => applyInterfaceLayout('figma'))
   expect(caption('左对齐')).toBe('左对齐')
-  await act(async () => readout().click())
-  await act(async () => toggle()!.click())
+  expect(navigationCaptions()).toHaveLength(navigationCount)
+
+  await act(async () => nativeCommand!('toggle-property-labels'))
+  expect(interfacePreference.getSnapshot().figmaPropertyLabels).toBe(false)
+  expect(navigationCaptions()).toHaveLength(0)
   expect(caption('左对齐')).toBeUndefined()
+  expect(setFigmaPropertyLabels).toHaveBeenLastCalledWith(false)
+  await act(async () => nativeCommand!('toggle-property-labels'))
+  expect(navigationCaptions()).toHaveLength(navigationCount)
+  expect(caption('左对齐')).toBe('左对齐')
+
+  await act(async () => readout().click())
+  expect(toggle()?.checked).toBe(true)
+  await act(async () => toggle()!.click())
+  expect(toggle()?.checked).toBe(false)
+  expect(navigationCaptions()).toHaveLength(0)
+  expect(caption('左对齐')).toBeUndefined()
+  expect(setFigmaPropertyLabels).toHaveBeenLastCalledWith(false)
+  expect(navigation().map(button => button.getAttribute('aria-label'))).toEqual(names)
+  expect(navigation().map(button => button.title)).toEqual(titles)
+  expect(navigation().map(button => button.getAttribute('aria-pressed'))).toEqual(selected)
   expect(current.authoredDocument).toBe(before)
   expect(current.state.view).toEqual(view)
   expect(current.state.selection).toEqual([child.id])
@@ -2844,6 +3105,64 @@ test('Figma A and F arm the frame tool and display both keys without interceptin
   expect(current.state.tool).toBe('frame')
   expect(current.authoredDocument).toBe(before)
   expect(current.canUndo).toBe(false)
+})
+
+test('lazy animation panel measures bottom chrome after mount and keeps keyframe controls reachable', async () => {
+  applyInterfaceLayout('figma')
+  let panelHeight = 285
+  const resizeCallbacks: ResizeObserverCallback[] = []
+  vi.spyOn(dom.window.HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const panel = this.classList.contains('animation-panel')
+    return { left: 0, top: 0, right: 1000, bottom: panel ? panelHeight : 800, width: 1000, height: panel ? panelHeight : 800, x: 0, y: 0, toJSON() {} }
+  })
+  vi.stubGlobal('MutationObserver', dom.window.MutationObserver)
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: ResizeObserverCallback) { resizeCallbacks.push(callback) }
+    observe() {} disconnect() {} unobserve() {}
+  })
+  await render()
+  const current = editor!, doc = blank('Animation footer'), shape = node('rectangle')
+  doc.nodes[shape.id] = shape; doc.pages[0].children = [shape.id]
+  await act(async () => { current.load(doc); current.select([shape.id]) })
+  const bottomChrome = () => document.querySelector<HTMLElement>('.app-shell')!.style.getPropertyValue('--editor-bottom-chrome')
+  const animationToggle = () => [...document.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')].find(button => button.textContent?.trim() === '动画')!
+  await act(async () => {
+    animationToggle().click()
+    for (let i = 0; i < 100 && !document.querySelector('.animation-panel'); i++) await new Promise(resolve => setTimeout(resolve, 0))
+  })
+  expect(animationToggle().getAttribute('aria-pressed')).toBe('true')
+  expect(document.querySelector('.animation-panel')).not.toBeNull()
+  expect(bottomChrome()).toBe(`${panelHeight}px`)
+
+  await act(async () => button('从选区创建动画').click())
+  const time = document.querySelector<HTMLInputElement>('input[aria-label="关键帧时间"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(time, '500')
+    time.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => button('记录选区当前状态').click())
+  const footer = document.querySelector<HTMLElement>('.editor-shell > footer')!
+  expect(footer.hidden).toBe(false)
+  expect(footer.textContent).toContain('记录动画关键帧')
+  expect(900 - (78 + panelHeight)).toBeLessThan(900 - panelHeight)
+  for (const name of ['控制点 X1', '控制点 Y1']) {
+    const input = document.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)!
+    await act(async () => { input.focus() })
+    expect(document.activeElement).toBe(input)
+  }
+
+  await act(async () => button('收起动画').click())
+  expect(bottomChrome()).toBe('')
+  await act(async () => {
+    animationToggle().click()
+    for (let i = 0; i < 100 && !document.querySelector('.animation-panel'); i++) await new Promise(resolve => setTimeout(resolve, 0))
+  })
+  expect(bottomChrome()).toBe(`${panelHeight}px`)
+  panelHeight = 240
+  await act(async () => { resizeCallbacks.at(-1)!.call({} as ResizeObserver, [], {} as ResizeObserver) })
+  expect(bottomChrome()).toBe(`${panelHeight}px`)
+  await act(async () => current.undo())
+  expect(bottomChrome()).toBe(`${panelHeight}px`)
 })
 
 test('native Sketch Prototype commands edit through history and open the document preview', async () => {

@@ -10,7 +10,30 @@ async function fixture(t, stubborn = false) {
   const root = await mkdtemp(path.join(tmpdir(), 'forma-render-owner-'))
   await mkdir(path.join(root, 'bin'))
   const binary = path.join(root, 'bin', `design-render${process.platform === 'win32' ? '.exe' : ''}`)
-  await writeFile(binary, `#!${process.execPath}\nimport readline from 'node:readline';\n${stubborn ? "process.on('SIGTERM',()=>{});" : ''}\nreadline.createInterface({input:process.stdin}).on('line',line=>{const v=JSON.parse(line);if(v.cmd==='load')console.log(JSON.stringify({type:'loaded'}));if(v.cmd==='stats')console.log(JSON.stringify({type:'stats',stats:{pid:process.pid}}));if(v.cmd==='frame'&&!v.options.hang)console.log(JSON.stringify({type:'frame',width:1,height:1,rgba:'AAAAAA==',stats:{}}));});\n`)
+  const previous = process.env.CORE_NATIVE_RENDER_PROTOCOL
+  delete process.env.CORE_NATIVE_RENDER_PROTOCOL
+  t.after(() => {
+    if (previous !== undefined) process.env.CORE_NATIVE_RENDER_PROTOCOL = previous
+  })
+  await writeFile(binary, `#!${process.execPath}
+import readline from 'node:readline'
+${stubborn ? "process.on('SIGTERM',()=>{})" : ''}
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const { cmd, session, id, options } = JSON.parse(line)
+  const reply = (metadata, pixels = Buffer.alloc(0)) => {
+    const body = Buffer.from(JSON.stringify({ session, id, ...metadata }))
+    const header = Buffer.alloc(12)
+    header.write('FRB1')
+    header.writeUInt32LE(body.length, 4)
+    header.writeUInt32LE(pixels.length, 8)
+    process.stdout.write(Buffer.concat([header, body, pixels]))
+  }
+  if (cmd === 'load') reply({ type: 'loaded' })
+  if (cmd === 'stats') reply({ type: 'stats', stats: { pid: process.pid } })
+  if (cmd === 'frame' && !options.hang)
+    reply({ type: 'frame', width: 1, height: 1, encoding: 'rgba8', stats: {} }, Buffer.alloc(4))
+})
+`)
   await chmod(binary, 0o700)
   const handlers = new Map(), sender = Object.assign(new EventEmitter(), {id:7})
   const stop = registerNativeRender({handle:(name,fn)=>handlers.set(name,fn)}, {
@@ -28,6 +51,9 @@ async function exited(pid) {
 }
 test('navigation and owner destruction retire native render children and pending frames',{skip:process.platform==='win32'},async t=>{
   const f=await fixture(t), first=await f.load()
+  const frame = await f.call('frame', { protocol: 'json', width: 1, height: 1 })
+  assert.equal(frame.encoding, 'rgba8')
+  assert.deepEqual(frame.rgba, new Uint8Array(4))
   f.sender.emit('did-start-navigation',{},'design-app://app/#same',true,true)
   assert.equal((await f.call('stats')).stats.pid,first,'same-document navigation keeps the owner')
   f.sender.emit('did-start-navigation',{},'design-app://app/index.html',false,true)

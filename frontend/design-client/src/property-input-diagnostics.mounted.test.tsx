@@ -16,6 +16,7 @@ import { selectionMetric, resizeNodeDimension } from './selection-properties'
 import { parentBounds } from './canvas-view'
 import { canvasActions, ActionOutcome, closeCanvasActions } from './canvas-action-diagnostics'
 import { InputFamily, InputPhase } from './input-diagnostics'
+import { hasPendingEdits } from './pending-edits'
 import { forma_decode_json, forma_encode_json } from './generated/design-kernel/design_kernel'
 const bootstrap = await vi.hoisted(async () => {
   // @ts-expect-error jsdom runtime dependency
@@ -44,7 +45,7 @@ const input = (label: string) => mount.querySelector<HTMLInputElement>(`input[ar
 async function type(field: HTMLInputElement, value: string) {
   await act(async () => { field.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value); field.dispatchEvent(new Event('input', { bubbles: true })) })
 }
-async function key(field: HTMLInputElement, key: string) { await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))) }
+async function key(field: HTMLInputElement, key: string, options: KeyboardEventInit = {}) { await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options }))) }
 const completed = () => canvasActions(editor).snapshot().rows.filter(r => r.actionPhase === 2)
 test('the 3D pivot accepts independent percentages and retains its value through FD and undo', async () => {
   expect(addSpatialEffect(editor, id, 'pose')).toBe(true)
@@ -86,6 +87,56 @@ test('blank-document width and height author geometry agrees with selection boun
     await act(async () => editor.undo()); expect(editor.state.doc.nodes[id][axis]).toBe(before)
   }
 })
+test('arrow steps commit immediately, Escape releases focus, and hand-written drafts still cancel', async () => {
+  await act(async () => root.render(<Dimensions />))
+  const width = input('W'), before = editor.state.doc
+  await act(async () => width.focus())
+  await key(width, 'ArrowUp')
+  expect(editor.state.doc.nodes[id].width).toBe(101)
+  expect(width.value).toBe('101')
+  expect(hasPendingEdits(editor)).toBe(false)
+  await key(width, 'Escape')
+  expect(width.value).toBe('101')
+  expect(document.activeElement).not.toBe(width)
+  expect(editor.state.doc.nodes[id].width).toBe(101)
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(before)
+  await act(async () => width.focus())
+  await key(width, 'ArrowUp', { shiftKey: true })
+  expect(editor.state.doc.nodes[id].width).toBe(110)
+  await act(async () => input('H').focus())
+  expect(width.value).toBe('110')
+  expect(editor.state.doc.nodes[id].width).toBe(110)
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(before)
+  await type(width, '208')
+  await key(width, 'Enter')
+  const continuousBefore = editor.state.doc
+  await act(async () => width.focus())
+  for (let index = 0; index < 3; index++) await key(width, 'ArrowUp')
+  expect(editor.state.doc.nodes[id].width).toBe(211)
+  await key(width, 'Escape')
+  expect(document.activeElement).not.toBe(width)
+  expect(editor.state.doc.nodes[id].width).toBe(211)
+  for (let index = 0; index < 3; index++) await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(continuousBefore)
+  const beforeCancel = editor.state.doc
+  await type(width, '208+16')
+  await key(width, 'Escape')
+  expect(editor.state.doc).toBe(beforeCancel)
+  expect(width.value).toBe('208')
+  expect(document.activeElement).not.toBe(width)
+  expect(hasPendingEdits(editor)).toBe(false)
+  await type(width, 'invalid')
+  await key(width, 'Enter')
+  expect(editor.state.doc).toBe(beforeCancel)
+  expect(width.validity.customError).toBe(true)
+  await key(width, 'Escape')
+  expect(width.validity.customError).toBe(false)
+  expect(editor.state.doc).toBe(beforeCancel)
+  expect(hasPendingEdits(editor)).toBe(false)
+})
+
 test('min/max invalid draft and Escape do not author; ratio lock preserves ratio', async () => {
   editor.updateProperties([id], n => { n.constrainProportions = true })
   await act(async () => root.render(<Dimensions />)); const before = editor.state.doc

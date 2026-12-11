@@ -210,8 +210,17 @@ parentPort.on('message', (message) => {
       return
     }
     if (message.op === 'decode-response') {
-      const bytes = Buffer.isBuffer(message.frame) ? message.frame : Buffer.from(message.frame)
-      if (bytes.length > DOCUMENT_TRANSFER_BYTES) throw Error('Document exceeds the available working-memory allowance')
+      const { parts } = message
+      if (!Array.isArray(parts) || !parts.length) throw Error('Invalid response')
+      let total = 0
+      for (const part of parts) {
+        if (!(part instanceof Uint8Array) || !part.byteLength) throw Error('Invalid response')
+        total += part.byteLength
+        if (total > DOCUMENT_TRANSFER_BYTES) throw Error('Document exceeds the available working-memory allowance')
+      }
+      const bytes = parts.length === 1
+        ? Buffer.from(parts[0].buffer, parts[0].byteOffset, total)
+        : Buffer.concat(parts, total)
       const text = bytes.toString('utf8')
       const response = JSON.parse(text)
       const document = response?.result?.document

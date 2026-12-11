@@ -103,6 +103,7 @@ let sketchLibraryEdit = 'none'
 let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true, comments:true, resolved:false, prototyping:false }
 let sketchFrameOrder='ltr'
 let figmaKeyboardLayout = 'us-qwerty'
+let figmaPropertyLabels = false
 let rebuildApplicationMenu = () => {}
 
 const renderDiagnosticsEnabled = !app.isPackaged && ['1','detail'].includes(process.env.CORE_RENDER_DIAGNOSTICS)
@@ -110,8 +111,11 @@ const terminalDiagnostics=createRenderDiagnostics({enabled:renderDiagnosticsEnab
 const smoke = process.argv.includes('--desktop-smoke')
 const cpuOnly = process.argv.includes('--core-cpu-only') || smoke
 if (smoke && process.platform === 'darwin') app.setActivationPolicy('accessory')
-const gpuWorkingBudgetMiB = selectGpuWorkingBudgetMiB(process.env.CORE_GPU_WORKING_BUDGET_MIB,
-  { platform: process.platform, arch: process.arch, ...STARTUP_MEMORY })
+const gpuBudgetSetting = process.env.CORE_GPU_WORKING_BUDGET_MIB
+const gpuBudgetHost = { platform: process.platform, arch: process.arch, ...STARTUP_MEMORY }
+// Validate explicit configuration before IPC registration. Display geometry
+// becomes available only after Electron is ready.
+let gpuWorkingBudgetMiB = selectGpuWorkingBudgetMiB(gpuBudgetSetting, gpuBudgetHost)
 const rendererMaxOldSpaceMb = selectRendererMaxOldSpaceMb(process.env.CORE_RENDERER_MAX_OLD_SPACE_MB,
   { platform: process.platform, ...STARTUP_MEMORY })
 // Host-owned renderer working-set ceiling derived from the same trusted
@@ -657,6 +661,14 @@ register('set-figma-keyboard-layout', value => {
   }
   return { status: 'ok' }
 }, false)
+register('set-figma-property-labels', value => {
+  if (typeof value !== 'boolean') throw new TypeError('Unsupported Figma property label state')
+  if (value !== figmaPropertyLabels) {
+    figmaPropertyLabels = value
+    rebuildApplicationMenu()
+  }
+  return { status: 'ok' }
+}, false)
 let petHost = null
 function getPetHost() {
   if (!petHost) {
@@ -845,7 +857,7 @@ const closeNativeRender = registerNativeRender(ipcMain, {
   cpuOnly,
   timeoutMs: nativeRenderTimeoutMs,
   gpuPreference,
-  gpuWorkingBudgetMiB,
+  get gpuWorkingBudgetMiB() { return gpuWorkingBudgetMiB },
   pipelineCacheDir: path.join(app.getPath('userData'), 'gpu-pipeline-cache'),
   assertSender: (event) => assertSender(event, window),
 })
@@ -1611,6 +1623,12 @@ async function buildWindow() {
   const placement = fitWindowState(saved, screen.getAllDisplays(), screen.getPrimaryDisplay(), {
     layout, preferredWidth: windowLayoutWidths[layout],
   })
+  if (process.platform === 'win32') {
+    const display = screen.getDisplayMatching?.(placement.bounds) ?? screen.getPrimaryDisplay()
+    gpuWorkingBudgetMiB = selectGpuWorkingBudgetMiB(gpuBudgetSetting, {
+      ...gpuBudgetHost, viewport: placement.bounds, scaleFactor: display.scaleFactor,
+    })
+  }
   permitClose = !!renderCheck; closePending = false; closeRequestId = undefined; dirty = !renderCheck; rendererReady = false
   const isolated = session.fromPartition('persist:forma-desktop')
   if (!sessionConfigured) {
@@ -1855,6 +1873,7 @@ async function buildWindow() {
       figmaMenu,
       sketchMenu,
       sketchView,
+      figmaPropertyLabels,
       sendCommand,
     })
     return Menu.setApplicationMenu(

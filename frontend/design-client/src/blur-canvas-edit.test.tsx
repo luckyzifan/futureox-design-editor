@@ -107,7 +107,7 @@ beforeEach(() => {
 })
 afterEach(async () => {
   await act(async () => root.unmount()); editor.dispose(); dom.window.close()
-  vi.unstubAllGlobals(); vi.restoreAllMocks(); expect(errors).toEqual([])
+  vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); expect(errors).toEqual([])
 })
 
 const host = () => mount.querySelector<HTMLElement>('[data-testid="canvas"]')!
@@ -231,6 +231,7 @@ test('gradient endpoints drag in a flipped rotated nest, stay in sync, and undo 
 })
 
 test('zoom focus follows the same pose at another zoom, and Esc or pointer cancel ends cleanly', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
   const { flip, turn, shape, other } = posedRectangle()
   shape.effects = [effect('zoom-blur'), effect('glass')]
   shape.effects[0].zoomBlur = { amount: 18, center: [0.25, 0.75] }
@@ -285,6 +286,9 @@ test('zoom focus follows the same pose at another zoom, and Esc or pointer cance
   expect(button('在画布上编辑模糊')).toBeUndefined()
   expect(mount.querySelector('[data-testid="corner-radius-0"]')).toBeNull()
   await act(async () => editor.hoverLayer(other.id, 'canvas'))
+  expect(mount.querySelector('[data-testid="corner-radius-0"]')).toBeTruthy()
+  await act(async () => { await vi.advanceTimersByTimeAsync(151) })
+  expect(editor.state.hover).toBe(other.id)
   expect(mount.querySelector('[data-testid="corner-radius-0"]')).toBeTruthy()
 })
 

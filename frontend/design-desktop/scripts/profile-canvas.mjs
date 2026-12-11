@@ -2,13 +2,14 @@
 // production host/math policy and enable only existing pass/budget telemetry.
 // node scripts/profile-canvas.mjs FIXTURE_FD NEW_OUTPUT_DIRECTORY
 import assert from 'node:assert/strict'
-import { cp, mkdir, readFile, readdir, writeFile, appendFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
-import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
+import { captureProfilerLogs } from './lib/profiler-logs.mjs'
+import { closeTestElectron, createTestScratch, preserveAcceptanceError } from '../../../scripts/lib/test-scratch.mjs'
 const desktop=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),client=path.resolve(desktop,'../design-client')
 const require=createRequire(path.join(client,'package.json'))
 // The pinned runtime is a desktop devDependency; its exported path is
@@ -52,7 +53,7 @@ const output=path.resolve(rawOutput);await mkdir(output,{recursive:false})
 const zooms=(process.env.DESIGN_PROFILE_ZOOMS||'50,100,47.3').split(',').map(Number)
 assert(zooms.length&&zooms.every(n=>Number.isFinite(n)&&n>0&&n<=6400),'Invalid profile zooms')
 const scratch=await createTestScratch()
-let app,page,child;const events=[],rows=[];let phase='startup'
+let app,page,child,flushLogs,failure;const events=[],rows=[];let phase='startup'
 try{
  const host=path.join(scratch.root,'host');await mkdir(path.join(host,'dist'),{recursive:true})
  await cp(path.join(desktop,'src'),path.join(host,'src'),{recursive:true})
@@ -77,9 +78,9 @@ try{
    'src/kernel/gpu/box-prefix.ts','src/kernel/gpu/scene-index.ts','src/kernel/gpu/certified-rational.glsl',
    'src/kernel/client.ts','src/kernel/render-worker.ts','src/kernel/render-policy.ts',
    'src/kernel/ProgressiveSurface.tsx','src/kernel/canvas-raster-plan.ts','src/kernel/tile-scheduler.ts',
-   '../../design-studio/crates/design-kernel/shaders/sampling.wgsl',
-   '../../design-studio/crates/design-kernel/shaders/vector.wgsl',
-   '../../design-studio/crates/design-kernel/shaders/certified-rational.wgsl',
+   '../../design-studio/crates/design-gpu-packet/shaders/sampling.wgsl',
+   '../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl',
+   '../../design-studio/crates/design-gpu-packet/shaders/certified-rational.wgsl',
   ].map(async name => {
     const content = await readFile(path.join(client, name)).catch(() => null)
     return content ? { name, sha256: createHash('sha256').update(content).digest('hex') } : null
@@ -89,8 +90,8 @@ try{
   args:[host,'--desktop-gui-test'],chromiumSandbox:true,timeout:60000,
   env:scratch.environment(Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^(ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/.test(k))))})
  child=app.process()
- for(const [name,stream] of [['stdout',child.stdout],['stderr',child.stderr]])stream?.on('data',data=>void appendFile(path.join(output,`host-${name}.log`),data))
- child.on('exit',(code,signal)=>{events.push({phase,at:Date.now(),event:'host-exit',code,signal});void appendFile(path.join(output,'host-exit.jsonl'),JSON.stringify({at:Date.now(),code,signal})+'\n')})
+ flushLogs=captureProfilerLogs(child,output)
+ child.once('exit',(code,signal)=>events.push({phase,at:Date.now(),event:'host-exit',code,signal}))
  page=await app.firstWindow();page.on('crash',()=>events.push({phase,at:Date.now(),event:'renderer-crash'}));page.on('close',()=>events.push({phase,at:Date.now(),event:'page-close'}));await page.waitForURL(/^design-app:/)
  page.on('console',m=>{if(m.text().startsWith('DESIGN_')||['warning','error'].includes(m.type()))events.push({phase,at:Date.now(),type:m.type(),text:m.text()})})
  page.on('pageerror',e=>events.push({phase,error:String(e)}))
@@ -101,18 +102,25 @@ try{
   w.setTitle('画布性能诊断副本 · 自动测试')
   if(process.env.DESIGN_PROFILE_VISIBLE!=='1'){w.on('show',()=>w.hide());w.hide()}
   const debug=w.webContents.debugger;debug.attach('1.3')
-  const state={debug,sessions:new Map(),pending:[],errors:[]};globalThis.__canvasProfile=state
-  debug.on('message',(_event,method,params,sessionId)=>{
+  const state={debug,sessions:new Map(),pending:[],errors:[],workers:0,detached:0}
+  globalThis.__canvasProfile=state
+  debug.on('message',(_event,method,params)=>{
+   // A short-lived importer may exit before the final profiler stop.
+   // Only live sessions can supply a profile. Keep retired labels unique.
+   if(method==='Target.detachedFromTarget' && state.sessions.delete(params.sessionId)) state.detached++
    if(method==='Target.attachedToTarget'&&params.targetInfo.type==='worker'){
-    state.sessions.set(params.sessionId,params.targetInfo)
-    state.pending.push(debug.sendCommand('Profiler.enable',{},params.sessionId).then(()=>debug.sendCommand('Profiler.start',{},params.sessionId)).catch(e=>state.errors.push(String(e))))
+    const id=params.sessionId
+    state.sessions.set(id,`worker-${++state.workers}`)
+    state.pending.push(debug.sendCommand('Profiler.enable',{},id)
+      .then(()=>state.sessions.has(id) && debug.sendCommand('Profiler.start',{},id))
+      .catch(()=>{if(state.sessions.delete(id))state.errors.push('worker-profiler-start')}))
    }
   })
   await debug.sendCommand('Profiler.enable');await debug.sendCommand('Profiler.start')
   await debug.sendCommand('Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:false,flatten:true})
   // Bounded cross-process trace (recordUntilFull caps memory). Failures are
   // non-fatal: the V8 CPU profiles below remain the primary flamegraph source.
-  try{await contentTracing.startRecording({includedCategories:categories,excludedCategories:[],recordMode:'recordUntilFull'})}catch(e){state.errors.push(String(e))}
+  try{await contentTracing.startRecording({includedCategories:categories,excludedCategories:[],recordMode:'recordUntilFull'})}catch{state.errors.push('trace-start')}
  },TRACE_CATEGORIES)
  const surface=page.locator('.kernel-presentation'),tiles=page.locator('.kernel-tiles')
  const settle=async()=>{
@@ -122,10 +130,17 @@ try{
   const errors=await page.locator('.kernel-status.error').allTextContents();if(errors.length)throw Error(errors.join('; '))
  }
  await expect(page.locator('.app-shell')).toHaveAttribute('data-desktop-ready','true',{timeout:60000})
+ if(await page.getByTestId('home-new-design').isVisible()){
+  await page.locator('.local-home').getByRole('button',{name:'Figma',exact:true}).click()
+  await page.getByTestId('home-new-design').click()
+  await expect(page.getByTestId('canvas').first()).toBeVisible()
+ }
  phase='import';const importStart=performance.now();await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixture)
  await expect(page.getByLabel('文档名称',{exact:true})).toHaveValue(document.name,{timeout:120000})
  await expect(page.locator('.document-transition')).toHaveCount(0,{timeout:120000})
- await expect(page.locator('.save-status')).toHaveText(/已保存到本机|已自动保存到工作副本/,{timeout:120000})
+ const saved = () => expect(page.locator('.save-status-label')).toHaveText(
+  /^(?:已保存到本机|已自动保存到工作副本|已保存到文件)$/, {timeout:120000})
+ await saved()
  await page.waitForFunction(()=>{
   const s=document.querySelector('.kernel-presentation')
   return s?.getAttribute('data-displayed-document')===s?.getAttribute('data-requested-document')
@@ -134,7 +149,10 @@ try{
  rows.push({phase,ms:performance.now()-importStart})
  for(const percent of zooms){
   phase=`zoom-${percent}`;const start=performance.now()
-  await page.getByLabel('缩放与视图设置',{exact:true}).click();await page.getByLabel('缩放比例',{exact:true}).fill(String(percent));await page.getByLabel('缩放比例',{exact:true}).press('Enter');await page.getByLabel('缩放与视图设置',{exact:true}).click()
+  await page.getByLabel('缩放与视图设置',{exact:true}).click()
+  const input=page.getByLabel('缩放比例',{exact:true})
+  await input.fill(String(percent));await input.press('Enter')
+  if(await input.isVisible())await input.press('Escape')
   await expect(surface).toHaveAttribute('data-requested-camera-zoom',String(percent/100))
   try{await settle();rows.push({phase,ms:performance.now()-start,tiles:await tiles.evaluate(e=>({...e.dataset}))})}catch(e){rows.push({phase,error:String(e)})}
   if(!page.isClosed()) assert.equal(Number(await surface.getAttribute('data-requested-camera-zoom')),percent/100,'Camera changed during profiling; discard this run')
@@ -155,31 +173,40 @@ try{
  }
  if(process.env.DESIGN_PROFILE_FIT!=='0'){
  phase='fit-selection'
- const group=Object.values(document.nodes).find(n=>n.name==='组合 51');assert(group)
- await page.getByLabel('搜索图层',{exact:true}).fill(group.name);await page.getByTestId(`layer-${group.id}`).click();await page.getByLabel('搜索图层',{exact:true}).fill('')
+ const target = page.locator('.layer-row[data-testid^="layer-"]:not(.hidden-layer):not(.inherited-lock):visible').first()
+ await target.click({timeout:10000})
+ await expect(target).toHaveClass(/\bselected\b/)
  await page.getByTestId('canvas').focus();const fitStart=performance.now();await page.keyboard.press('Shift+2')
  try{await settle();rows.push({phase,ms:performance.now()-fitStart,tiles:await tiles.evaluate(e=>({...e.dataset}))})}catch(e){rows.push({phase,ms:performance.now()-fitStart,error:String(e),fallback:await surface.getAttribute('data-fallback-reason'),tiles:await tiles.evaluate(e=>({...e.dataset}))})}
  }
  const profiles=await app.evaluate(async()=>{
   const s=globalThis.__canvasProfile;await Promise.all(s.pending)
   const out=[{target:'renderer',...(await s.debug.sendCommand('Profiler.stop'))}]
-  for(const [id,info] of s.sessions)try{out.push({target:info,...await s.debug.sendCommand('Profiler.stop',{},id)})}catch(e){s.errors.push(String(e))}
-  return {profiles:out,errors:s.errors}
+  for(const [id,target] of s.sessions){
+   try{out.push({target,...await s.debug.sendCommand('Profiler.stop',{},id)})}
+   catch{if(s.sessions.has(id))s.errors.push('worker-profiler-stop')}
+  }
+  return {profiles:out,errors:s.errors,detachedWorkers:s.detached}
  })
  await writeFile(path.join(output,'cpu-profiles.json'),JSON.stringify(profiles))
  // Standalone flamegraph (火炬图) SVG per sampled target, plus the bounded
  // cross-process Chromium trace for Perfetto / chrome://tracing.
  for(const entry of profiles.profiles){
   const svg=flamegraphSvg(entry)
-  if(svg){const tag=String(entry.target?.type??entry.target??'renderer').replace(/[^A-Za-z0-9_-]/g,'_');await writeFile(path.join(output,`flamegraph-${tag}.svg`),svg)}
+  if(svg)await writeFile(path.join(output,`flamegraph-${entry.target}.svg`),svg)
  }
  try{
-  const tracePath=await app.evaluate(async({contentTracing})=>{try{return await contentTracing.stopRecording()}catch{return ''}})
-  if(typeof tracePath==='string'&&tracePath)await cp(tracePath,path.join(output,'trace.json'))
- }catch(e){events.push({phase,event:'trace-stop-error',error:String(e)})}
+  await app.evaluate(({contentTracing},file)=>contentTracing.stopRecording(file),path.join(output,'trace.json'))
+ }catch{profiles.errors.push('trace-stop')}
  await writeFile(path.join(output,'events.json'),JSON.stringify(events))
- await writeFile(path.join(output,'results.json'),JSON.stringify({rows,profilerErrors:profiles.errors},null,2))
+ await writeFile(path.join(output,'results.json'),JSON.stringify({rows,profilerErrors:profiles.errors,detachedWorkers:profiles.detachedWorkers},null,2))
  console.log(JSON.stringify({output,profiles:profiles.profiles.map(p=>p.target),rows:rows.map(({phase,ms,error,fallback,drawing})=>({phase,ms,error,fallback,sha256:drawing?.sha256}))}))
- await page.getByTestId('canvas').focus();await page.keyboard.press(process.platform==='darwin'?'Meta+s':'Control+s');await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:120000})
+ await page.getByTestId('canvas').focus();await page.keyboard.press(process.platform==='darwin'?'Meta+s':'Control+s');await saved()
 }catch(error){await writeFile(path.join(output,'events.json'),JSON.stringify(events));throw error}
-finally{await closeTestElectron(scratch,app,child)}
+finally{
+ try{await closeTestElectron(scratch,app,child)}catch(error){failure=preserveAcceptanceError(failure,error)}
+ try{await flushLogs?.()}catch(error){failure=preserveAcceptanceError(failure,error)}
+ try{await writeFile(path.join(output,'events.json'),JSON.stringify(events))}catch(error){failure=preserveAcceptanceError(failure,error)}
+ if(failure)throw failure
+}
+if(rows.some(row=>row.error))throw Error('One or more profiling phases failed')

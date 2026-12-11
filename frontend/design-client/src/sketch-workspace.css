@@ -14,6 +14,9 @@
   --editor-chrome-divider: #fff;
   --sketch-tool-size: 36px;
   --sketch-controls-inset: 8px;
+  /* The horizontal ruler and its origin must stay below the window toolbar;
+     otherwise the floating tool groups cover every hit point on the ruler. */
+  --sketch-ruler-inset: 52px;
   grid-template-rows: 52px 0 minmax(0, 1fr) auto;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   &[data-window-controls="inset"] { --sketch-controls-inset: 78px; }
@@ -30,9 +33,16 @@
   }
   .editor-header .header-divider { display: none; }
   .canvas-workspace { grid-row: 1 / 4; }
-  &:not(.chrome-hide-layers,.chrome-hidden,.chrome-minimized) .editor-workspace > .canvas-workspace { margin-left: 1px; }
   &:not(.chrome-hide-inspector,.chrome-hidden,.chrome-minimized) .editor-workspace > .canvas-workspace { margin-right: 1px; }
   .canvas-workspace:has(.source-document-status) { grid-row: 3; }
+  /* The canvas starts under the 52px window toolbar. Keep the horizontal
+     ruler and the draggable origin in that unobstructed band instead of
+     leaving them underneath the toolbar's hit targets. The vertical ruler
+     remains at the left edge. */
+  .canvas-guide-layer > .canvas-ruler.horizontal,
+  .canvas-guide-layer > .ruler-origin {
+    top: var(--sketch-ruler-inset);
+  }
   .canvas-workspace:not(:has(.source-document-status)) .import-notice { top: 64px; }
   .sketch-inactive-corner:not(:hover) { opacity: 0; }
   .selection-size-pill { fill: #595bff; }
@@ -70,8 +80,10 @@
   }
   .editor-header .floating-toolbar.sketch-window-tools {
     grid-column: 2;
+    min-width: 0;
+    container: sketch-tools / inline-size;
     padding: 0 8px;
-    gap: 8px;
+    gap: 6px;
     align-items: center;
     overscroll-behavior-inline: contain;
   }
@@ -187,8 +199,8 @@
   .layers-panel .layer-row.selected { color: white; }
   .layers-panel .layer-row.selected .layer-name { color: inherit; }
   .layers-panel .sketch-layer-search { padding: 12px 11px 14px 14px; display: flex; align-items: center; gap: 6px; }
-  .sketch-layer-search .layer-search { flex: 1; height: 25px; background: #f3f3f4; border: 0; border-radius: 15px; }
-  .sketch-layer-search .layer-search input { font-size: 11.5px; }
+  .sketch-layer-search .layer-search { flex: 1; height: 29px; background: #f3f3f4; border: 0; border-radius: 15px; }
+  .sketch-layer-search .layer-search input { height: 27px; padding-block: 0; font-size: 11px; }
   .sketch-focus-list { display: grid; place-items: center; padding: 0; width: 24px; height: 25px; border-radius: 50%; }
   .sketch-focus-list[aria-pressed=true] { color: var(--workspace-accent); }
   .sketch-layer-filter-options { top: auto; bottom: calc(100% + 6px); border-radius: 12px; }
@@ -275,6 +287,30 @@
   .sketch-appearance-opacity:is(:hover,:focus-within) input[type=range] { opacity: 1; pointer-events: auto; }
   .sketch-appearance-opacity .number-field { width: 100%; }
   .sketch-style-row .sketch-style-header { padding-left: 2px; }
+}
+/* The available column changes independently of the window when either
+   side panel is resized. Secondary commands are also in the popover menus. */
+@container sketch-tools (max-width: 960px) {
+  .editor-shell[data-ui-mode="sketch"] .sketch-window-tools .tool-group {
+    --sketch-tool-size: 32px;
+    padding-inline: 2px;
+  }
+}
+@container sketch-tools (max-width: 770px) {
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-group > button.sketch-secondary-tool {
+    display: none;
+  }
+}
+@container sketch-tools (max-width: 520px) {
+  .editor-shell[data-ui-mode="sketch"] .sketch-window-tools .tool-group {
+    --sketch-tool-size: 28px;
+    padding-inline: 0;
+  }
+}
+@container sketch-tools (max-width: 385px) {
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools [data-sketch-tools="create"] > button[data-sketch-create]:not([data-sketch-create="text"]) {
+    display: none;
+  }
 }
 @media (max-width: 1100px) {
   .editor-shell[data-ui-mode="sketch"] {

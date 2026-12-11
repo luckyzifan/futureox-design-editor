@@ -30,6 +30,27 @@ def custom(name, payload):
 
 
 class BuildWebTests(unittest.TestCase):
+    def test_external_and_gpu_packet_inputs_invalidate_the_reuse_key(self):
+        args = build_web.argument_parser().parse_args([])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for relative in ('frontend/design-desktop/src/preparation-methods-v1.ts',
+                             'frontend/design-desktop/assets/branding/futureox-desgin-32.png',
+                             'design-studio/crates/design-gpu-packet/Cargo.toml',
+                             'design-studio/crates/design-gpu-packet/src/frame_wire.rs',
+                             'design-studio/crates/design-gpu-packet/shaders/vector.wgsl'):
+                with self.subTest(relative=relative):
+                    path = root / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b'original')
+                    key = build_web.kernel_input_fingerprint(args, root)
+                    path.write_bytes(b'modified')
+                    self.assertNotEqual(key, build_web.kernel_input_fingerprint(args, root))
+                    path.write_bytes(b'original')
+                    self.assertEqual(key, build_web.kernel_input_fingerprint(args, root))
+                    path.unlink()
+                    self.assertNotEqual(key, build_web.kernel_input_fingerprint(args, root))
+
     def test_only_optional_names_removed(self):
         header = b'\0asm\1\0\0\0'
         kept = [section(1, b'\0'), section(7, b'\0'), custom(b'target_features', b'features'),

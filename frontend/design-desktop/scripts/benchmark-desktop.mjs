@@ -1,6 +1,8 @@
 // Paired packaged Electron benchmark, owned profiles and real Rust/SQLite.
 // node benchmark-desktop.mjs FIXTURE OUTPUT BEFORE_EXECUTABLE AFTER_EXECUTABLE
+import { waitForWorkspaceSave } from './lib/workspace-save.mjs'
 import assert from 'node:assert/strict'
+import { benchmarkDragPercent, benchmarkFixture, selectBenchmarkLayer } from './lib/benchmark-fixture.mjs'
 import { createRequire } from 'node:module'
 import { readFile, mkdir, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
@@ -13,6 +15,8 @@ assert(fixture&&output&&executables.length===2)
 await mkdir(output,{recursive:true})
 const fixtureSha256=createHash('sha256').update(await readFile(fixture)).digest('hex')
 const envelope=JSON.parse(await readFile(fixture,'utf8')),fixtureDocument=envelope.document??envelope
+const expected=benchmarkFixture(fixtureDocument,process.env.DESIGN_BENCH_LAYER_ID)
+const dragPercent=benchmarkDragPercent(fixtureDocument.nodes[expected.id])
 const rows=[]
 const order=(process.env.DESIGN_BENCH_ORDER||'0,1,1,0').split(',').map(Number)
 assert(order.length&&order.every(value=>value===0||value===1))
@@ -37,20 +41,45 @@ for(const variant of order){
   }
   const zoom=async percent=>{
    await page.getByLabel('缩放与视图设置',{exact:true}).click()
-   await page.getByLabel('缩放比例',{exact:true}).fill(String(percent));await page.getByLabel('缩放比例',{exact:true}).press('Enter')
-   await page.getByLabel('缩放与视图设置',{exact:true}).click()
+   const input=page.getByLabel('缩放比例',{exact:true})
+   await input.fill(String(percent));await input.press('Enter')
+   if(await input.isVisible())await input.press('Escape')
    await expect(surface).toHaveAttribute('data-requested-camera-zoom',String(percent/100));await settle()
   }
-  await expect(page.locator('.app-shell')).toHaveAttribute('data-desktop-ready','true',{timeout:45000});await settle()
+  await expect(page.locator('.app-shell')).toHaveAttribute('data-desktop-ready','true',{timeout:45000})
+  if (await page.getByTestId('home-new-design').isVisible()) {
+   await page.locator('.local-home').getByRole('button',{name:'Figma',exact:true}).click()
+   await page.getByTestId('home-new-design').click()
+  }
+  await settle()
   const startupMs=performance.now()-started
   const capabilities=await page.evaluate(()=>({nativePreparation:!!window.coreDesktop.preparation,localCodec:!!window.coreDesktop.documentCodec,dpr:devicePixelRatio,width:innerWidth,height:innerHeight}))
   const importAt=performance.now();await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixture)
   await expect(page.getByLabel('文档名称',{exact:true})).toHaveValue(fixtureDocument.name,{timeout:120000})
   await expect(page.locator('.document-transition')).toHaveCount(0,{timeout:120000});await settle()
-  await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:120000})
+  const saved=()=>waitForWorkspaceSave(page,expect,120000)
+  await saved()
   const importedMs=performance.now()-importAt
-  const doc=await page.evaluate(async()=>{const list=await window.coreDesktop.workspace.list();if(list.status!=='ok')throw Error('Workspace list failed');const latest=[...list.documents].sort((a,b)=>b.updatedAt-a.updatedAt)[0];const opened=await window.coreDesktop.workspace.open({id:latest.id});if(opened.status!=='ok')throw Error('Workspace open failed');return JSON.parse(opened.documentJson)})
-  assert.equal(Object.keys(doc.nodes).length,752)
+  const entryId=await page.evaluate(async name=>{
+   const list=await window.coreDesktop.workspace.list()
+   if(list.status!=='ok')throw Error('Workspace list failed')
+   const entries=list.documents.filter(d=>!d.deleted&&d.name===name)
+   if(entries.length!==1)throw Error('Expected one imported benchmark document')
+   return entries[0].id
+  },fixtureDocument.name)
+  const readStored=layerId=>page.evaluate(async ({id,layerId})=>{
+   const opened=await window.coreDesktop.workspace.open({id})
+   if(opened.status!=='ok')throw Error('Workspace open failed')
+   const document=JSON.parse(opened.documentJson)
+   if(!layerId)return document
+   const matrix=document.nodes[layerId]?.transform
+   if(!Array.isArray(matrix)||matrix.length!==6||!matrix.every(Number.isFinite))
+    throw Error('Missing or invalid saved layer transform')
+   return matrix
+  },{id:entryId,layerId})
+  const doc=await readStored()
+  const group=benchmarkFixture(doc,expected.id)
+  assert.deepEqual(group,expected,'Imported benchmark count or selected layer changed')
   const operations=[]
   for(const percent of [50,100,47.3,100]){
    const at=performance.now()
@@ -70,32 +99,41 @@ for(const variant of order){
   })
   const drawingPng=Buffer.from(drawing.png,'base64')
   await writeFile(path.join(output,`drawing-${run}-${variant}.png`),drawingPng)
-  const group=Object.values(doc.nodes).find(n=>n.name==='组合 51');assert(group)
-  await page.getByLabel('搜索图层',{exact:true}).fill(group.name);await page.getByTestId(`layer-${group.id}`).click();await page.getByLabel('搜索图层',{exact:true}).fill('')
+  await selectBenchmarkLayer(page,group)
   await canvas.focus();const fitStart=performance.now();await page.keyboard.press('Shift+2')
   let fitSelection
   try {await settle();fitSelection={ok:true,ms:performance.now()-fitStart,zoom:await surface.getAttribute('data-requested-camera-zoom')}}
   catch(error){fitSelection={ok:false,ms:performance.now()-fitStart,error:String(error),zoom:await surface.getAttribute('data-requested-camera-zoom')};await page.screenshot({path:path.join(output,`fit-failure-${run}.png`)})}
   if(variant===1)assert(fitSelection.ok,`Candidate fit-to-selection failed: ${fitSelection.error}`)
   // The baseline records the known failure; candidate completion is required.
-  // Compare drag at the same 100% scale, centered on the selected object.
-  await zoom(100)
+  await zoom(dragPercent)
   const box=await page.getByTestId('canvas-selection-outline').first().boundingBox();assert(box)
   const x=box.x+box.width*.45,y=box.y+box.height*.55
-  await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+96,y+32,{steps:24})
+  await page.mouse.move(x,y)
+  // Hover can mount a corner control between mousemove and pointerdown.
+  // Sample the actual hit after layout before measuring a translation.
+  const canDrag=await canvas.evaluate(async(el,{x,y})=>{
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+    const hit=document.elementFromPoint(x,y)
+    return !!hit && el.contains(hit) && !hit.closest('[data-testid^="corner-radius-"]')
+  },{x,y})
+  assert(canDrag,'Benchmark drag point is covered by a control')
+  await page.mouse.down();await page.mouse.move(x+96,y+32,{steps:24})
   const release=performance.now();await page.mouse.up();await settle()
-  operations.push({kind:'drag-release-to-detail',ms:performance.now()-release})
+  operations.push({kind:'drag-release-to-detail',percent:dragPercent,ms:performance.now()-release})
+  const original=doc.nodes[group.id].transform
+  const readTransform=()=>readStored(group.id)
+  await saved()
+  await expect.poll(readTransform,{timeout:30000}).not.toEqual(original)
   const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
   await canvas.focus();await page.keyboard.press(`${mod}+z`);await settle()
   await canvas.focus();await page.keyboard.press(`${mod}+s`)
-  await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:120000})
-  // Flush the host IPC ordering after the saved status is published, before
-  // quitting. Closing while autosave is pending correctly asks the user.
-  await page.evaluate(()=>window.coreDesktop.workspace.list())
-  rows.push({run,variant,executable,capabilities,startupMs,importedMs,operations,fitSelection,
+  await saved()
+  await expect.poll(readTransform,{timeout:30000}).toEqual(original)
+  rows.push({run,variant,executable,capabilities,startupMs,importedMs,operations,fitSelection,persistedDragAndUndo:true,
    drawing:{width:drawing.width,height:drawing.height,sha256:createHash('sha256').update(drawingPng).digest('hex')},
    canvasSha256:createHash('sha256').update(screenshot).digest('hex')})
-  await writeFile(path.join(output,'results.json'),JSON.stringify({fixtureSha256,scope:'Same-host packaged Electron, fresh profiles, ABBA order; UI completion latency, not physical input-to-photon',rows},null,2))
+  await writeFile(path.join(output,'results.json'),JSON.stringify({fixtureSha256,scope:'Same-host Electron, fresh profiles, UI completion latency',order,rows},null,2))
   console.log(JSON.stringify(rows.at(-1)))
  }catch(error){console.error(error);await page?.screenshot({path:path.join(output,`failure-${run}.png`)}).catch(()=>{});throw error}
  finally{await closeTestElectron(owned,app,child)}

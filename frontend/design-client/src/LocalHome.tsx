@@ -119,6 +119,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     const when = new Date(entry.updatedAt).toLocaleString()
     const meta = locale === 'en' ? `Version ${entry.revision} · Updated ${when}` : `版本 ${entry.revision} · 更新于 ${when}`
     const editing = renaming?.id === entry.id ? renaming : null
+    const current = source.currentId === entry.id
     const card = <><span className="local-home-placeholder" aria-hidden="true"><FileMark kind="fd" size={40}/></span>
      <span className="local-home-file-meta">
       {editing
@@ -137,7 +138,8 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     {latest.current.ops&&!disabled&&<button type="button" className="local-home-entry-menu" aria-label={`${text.designEntryActions} · ${entry.name}`} aria-haspopup="menu" aria-expanded={menuFor===entry.id} onClick={()=>{setRenaming(null);setMenuFor(menuFor===entry.id?null:entry.id)}}><MoreVertical size={16}/></button>}
     {menuFor===entry.id&&<div role="menu" className="local-home-entry-actions" aria-label={`${text.designEntryActions} · ${entry.name}`}>
      <button type="button" role="menuitem" onClick={()=>{setMenuFor(null);void run(()=>latest.current.open(entry.id))}}>{text.openDesignEntry}</button>
-     <button type="button" role="menuitem" onClick={()=>{setRenaming({id:entry.id,name:entry.name});setMenuFor(null)}}>{text.renameDesignEntry}</button>
+     <button type="button" role="menuitem" disabled={current} title={current?text.renameCurrentDesignHint:undefined} aria-description={current?text.renameCurrentDesignHint:undefined}
+      onClick={()=>{if(current)return;setRenaming({id:entry.id,name:entry.name});setMenuFor(null)}}>{text.renameDesignEntry}</button>
      <button type="button" role="menuitem" onClick={()=>{setMenuFor(null);void operate(()=>latest.current.ops!.duplicate(entry.id))}}>{text.duplicateDesignEntry}</button>
      <button type="button" role="menuitem" onClick={()=>{setMenuFor(null);void operate(()=>latest.current.ops!.trash(entry.id,entry.revision))}}>{text.trashDesignEntry}</button>
     </div>}

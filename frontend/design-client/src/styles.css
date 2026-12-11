@@ -2005,10 +2005,18 @@ footer button {
 
 .section-title { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
 .section-title h3 { margin: 0; }
-.node-export-title-actions { display: inline-flex; align-items: center; gap: 4px; flex: none; }
-.node-export-setting { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; margin: 8px 0; }
+.node-export-panel .section-title { min-width: 0; }
+.node-export-panel .section-title h3 { flex: none; white-space: nowrap; }
+.node-export-title-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; flex: 1 1 auto; min-width: 0; }
+.node-export-title-actions select { flex: 1 1 0; min-width: 0; max-width: 100%; }
+.node-export-title-actions > button { flex: none; white-space: nowrap; }
+.node-export-setting { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
+.node-export-setting > .number-field { flex: 1 1 82px; min-width: 0; }
+.node-export-setting > select { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.node-export-setting > input { flex: 1 1 72px; min-width: 0; }
+.node-export-setting > button { flex: none; }
 .node-export-scale-preset { display:block; width:100%; margin-top:8px; }
-.node-export-span { grid-column:1 / -1; }
+.node-export-span { flex: 1 1 100%; }
 .node-export-encoding { display:flex; align-items:center; gap:8px; margin:8px 0; }
 .node-export-encoding select { flex:1; min-width:0; }
 .node-export-setting input { min-width:0; }
@@ -2380,7 +2388,6 @@ footer button {
 
 .color-input{display:inline-flex;align-items:center;gap:3px;min-width:0}.color-input>input{min-width:0;flex:1}.color-input>button{display:inline-flex;align-items:center;justify-content:center;width:23px;height:24px;padding:3px}.color-input>[role=alert]{font-size:10px;color:#b42318}
 
-.node-export-setting{grid-template-columns:minmax(0,1fr) auto}
 .canvas-eyedropper{cursor:crosshair}.canvas-eyedropper>svg{visibility:hidden}
 .canvas-color-loupe{position:absolute;z-index:60;width:96px;height:96px;transform:translate(-50%,-50%);pointer-events:none}
 .canvas-color-loupe .canvas-color-grid{width:96px;height:96px;display:grid;border-radius:50%;overflow:hidden;background:#1a1a1a;box-shadow:0 0 0 2px #fff,0 8px 18px #00000055}

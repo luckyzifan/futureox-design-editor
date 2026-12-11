@@ -1,3 +1,4 @@
+import { displayTextureBudget } from './display-budget'
 import { afterEach, expect, test, vi } from 'vitest'
 import { workingSetBudget, usesNativeNavigationWorkingBudget } from './working-set-budget'
 import { GpuRenderer } from './renderer'
@@ -124,4 +125,12 @@ test('default allocation boundary stays finite and explicit lower limits remain 
     expect(renderer.lastBudgetFailure.budgetBytes).toBe(budget)
     expect(() => renderer.overBudget(-1)).toThrow('无效的 GPU 分配字节数')
   }
+})
+
+test('the display ledger shares the trusted ceiling and never exceeds native admission', () => {
+  expect(displayTextureBudget()).toBe(512 * 1024 ** 2)
+  for (const [working, display] of [[256, 128], [512, 256], [768, 384], [2048, 512]]) {
+    expect(displayTextureBudget(working)).toBe(display * 1024 ** 2)
+  }
+  expect(() => displayTextureBudget(4097)).toThrow('Invalid GPU working budget')
 })

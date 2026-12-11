@@ -17,7 +17,7 @@ import { commitVectorBranch, isVectorBranchArmed, isVectorEditableNode, vectorVe
 import { buildTextPathPolyline, projectPointOntoTextPathPolyline, sampleTextPathAtDistance, type TextPathPolyline } from './typography-advanced'
 import { canUseSketchFade } from './SketchFadeSection'
 import { useSketchAppearance, authoredPageDocument, paperDocument } from './sketch-appearance'
-import { HOVER_BLUE, HOVER_STROKE_PX, MARQUEE_FILL, SELECTION_BLUE, SELECTION_HANDLE_PX, selectionStroke, SKETCH_HANDLE_BORDER, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
+import { HOVER_BLUE, HOVER_STROKE_PX, KEYBOARD_CURSOR_SIZE_PX, KEYBOARD_CURSOR_STROKE_PX, KEYBOARD_MARQUEE_DASH_PX, KEYBOARD_MARQUEE_FILL, KEYBOARD_SELECTION_PINK, MARQUEE_FILL, SELECTION_BLUE, SELECTION_HANDLE_PX, selectionStroke, SKETCH_HANDLE_BORDER, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
 import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
 import { SpatialCanvasControls, spatialPivotPoint, spatialPoseAfterDrag, type SpatialHandle } from './spatial-canvas-controls'
 import { kernelSpatialPivotPlane, kernelSpatialSelectionCorners, type SpatialPivotPlane } from './kernel/picking'
@@ -100,6 +100,7 @@ import {
   kernelSnapPoint,
   kernelHitWorld,
   kernelFillWorld,
+  kernelTextLayout,
   kernelTextVerticalMeasurement,
   pickingGeometryEpoch,
   type StrokeHandle,
@@ -1652,7 +1653,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     navigationUntil.current = performance.now() + 150
     editor.hoverLayer(null, 'canvas')
     if (hoverTimer.current !== null) clearTimeout(hoverTimer.current)
-    hoverTimer.current = setTimeout(() => { hoverTimer.current = null; navigationUntil.current = 0; refreshHover.current() }, 150)
+    hoverTimer.current = setTimeout(() => {
+      hoverTimer.current = null
+      navigationUntil.current = 0
+      // Another owner may have published a newer hit during the settle delay.
+      if (editor.state.hover === null) refreshHover.current()
+    }, 150)
   }
   useEffect(() => () => { if (hoverTimer.current !== null) clearTimeout(hoverTimer.current) }, [])
   const [contextMenu, setContextMenu] = useState<Pick<CanvasContextMenuProps, 'x' | 'y' | 'worldPoint' | 'origin' | 'candidates' | 'layerPickerOnly'> | null>(null)
@@ -1913,6 +1919,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     // Camera publications can refresh hover throughout wheel momentum.
     // Skip the canvas layout read while Figma hover is suspended.
     const client = hoverPoint.current
+    // A captured corner owns its handle through the release. Re-picking
+    // during a preview can remove the very control receiving the gesture.
+    if (drag.current?.kind === 'parameter' && drag.current.parameter === 'rectangleCorner') return
     if (!client || !displayedSnapshot || drag.current || pencil.current || textEdit ||
         performance.now() < navigationUntil.current || uiMode === 'figma' && space.current) {
       editor.hoverLayer(null, 'canvas')
@@ -1947,7 +1956,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       previous.x !== view.x || previous.y !== view.y || previous.zoom !== view.zoom) suspendNavigationHover()
     else if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && presentationScopeMatches && presented) {
       if (presented.document !== state.doc) return
-      const timer = setTimeout(() => refreshHover.current(), 32)
+      // A delayed presentation must not clear a later explicit hover or
+      // re-run a hit test for a pointer that has since moved.
+      const pointer = hoverPoint.current
+      const { hover, hoverSource } = editor.state
+      const timer = setTimeout(() => {
+        if (pointer === hoverPoint.current && hover === editor.state.hover && hoverSource === editor.state.hoverSource)
+          refreshHover.current()
+      }, 32)
       return () => clearTimeout(timer)
     } else refreshHover.current()
   }, [editor, view, presented, eagerDisplayedIndex, displayedSnapshot?.document, textEdit, state.tool, measureKeys.deep, figmaHandHoverSuspended, devInspect])
@@ -2154,7 +2170,6 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     (ownedDrag?.kind === 'pan' || !ownedDrag && !editor.interactionActive)
   const showSelectionChrome = !hideSelection && !hidePanChrome && (uiMode !== 'figma' || !editingBlur)
   const canRotateSelection = uiMode !== 'sketch' || !state.selection.some(id => state.doc.nodes[id]?.kind === 'section')
-  const showTransformHandles = !hideSelection && !hidePanChrome && canTransform && !editingBlur && !editingFade
   const spatialId = state.selection.length === 1 ? state.selection[0] : undefined
   const shownSpatialDocument = displayedSnapshot?.document
   const shownPose = spatialId && shownSpatialDocument?.nodes[spatialId]?.spatial?.pose
@@ -2165,6 +2180,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     spatialId && shownSpatialDocument && shownPose && shownPose.visible && state.doc.nodes[spatialId]?.visible
     ? kernelSpatialPivotPlane(shownSpatialDocument, spatialId) : undefined
   const spatialPivot = spatialPlane && shownPose ? spatialPivotPoint(spatialPlane, shownPose.origin) : null
+  const showTransformHandles = !hideSelection && !hidePanChrome && canTransform && !editingBlur && !editingFade && !spatialPivot
   const showPixelGrid = !hidePanChrome && state.pixelGrid
   const frameTitles = useMemo(() => entries.filter(e => {
     const n = state.doc.nodes[e.id]
@@ -2834,6 +2850,15 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             const point = keyboardPlacementPoint(displayViewRef.current, { width, height },
               geometryReadyRef.current && (editor.state.snapPixels || placeTool === 'frame' || placeTool === 'section'))
             const placed = keyboardPlacedNode(placeTool, point, false, seedForTool(placeTool))
+            if (placed.kind === 'text' && geometryReadyRef.current) {
+              // Point text hugs its glyphs. Center the resolved box before
+              // hit-testing the destination frame and publishing one edit.
+              const metrics = kernelTextLayout(placed)
+              placed.width = Math.max(0.01, metrics.width)
+              placed.height = Math.max(0.01, metrics.height)
+              placed.transform[4] = point.x - placed.width / 2
+              placed.transform[5] = point.y - placed.height / 2
+            }
             const pageId = editor.state.page
             const result = editor.change(`创建${placed.name}`, document => {
               insertKeyboardPlacedNode(document, pageId, placed)
@@ -2914,6 +2939,16 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         return
       }
       if (penRef.current && !['Shift', 'Alt', 'Control', 'Meta'].includes(e.key) && e.code !== 'Space') finishPen()
+      if (!editor.state.selection.length && !mod && !e.altKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+        e.preventDefault()
+        if (editor.state.busy || editor.interactionActive) return
+        const amount = mode === 'figma' && e.shiftKey ? 100 : 10, direction = mode === 'figma' ? -1 : 1
+        const view = editor.flushPendingView()
+        const dx = (e.key === 'ArrowLeft' ? -amount : e.key === 'ArrowRight' ? amount : 0) * direction
+        const dy = (e.key === 'ArrowUp' ? -amount : e.key === 'ArrowDown' ? amount : 0) * direction
+        editor.setViewFromCommand({ ...view, x: view.x + dx, y: view.y + dy })
+        return
+      }
       if (shortcut && isDimensionNudgeCommand(shortcut.command)) {
         const preserveFrameContents = !!shortcut.preserveFrameContents
         if (preserveFrameContents && !editableFrameCrop(editor)) return
@@ -2952,7 +2987,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             '删除矢量节点',
           )
           editor.set({ editingVertex: null, editingVertices:[] })
-        } else editor.remove()
+        } else void dispatchEditorCommand(editor, 'delete')
       } else if (!mod && !e.altKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
         e.preventDefault()
         if (editor.state.busy || (editor.interactionActive && !nudge.active)) return
@@ -2982,8 +3017,6 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               Object.assign(n, pointNetworkPatch(n, network))
             }
           }, '微移矢量节点'))
-        } else if (!editor.state.selection.length) {
-          // Mac Figma: Arrow and Shift+Arrow with nothing selected do not pan.
         } else if (editor.selectionSplitsLocked()) {
           // A mixed locked selection stays put so unlocked layers do not leave the locked ones behind.
         } else if (editor.topSelection().length) {
@@ -4017,7 +4050,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   function placeGroupDrag(d: Drag, matrix: Matrix, _screen: Point) {
     if (!host.current || d.groupFollow === null || d.followPlan) return false
     if (gestureFollow.current && !isGroupDragLayer(gestureFollow.current)) { d.groupFollow = null; return false }
-    const dpr = window.devicePixelRatio || 1
+    const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1
     if (!groupDragDeviceOffset(matrix, d.view.zoom, dpr)) {
       dropGestureFollow()
       d.groupFollow = null
@@ -4545,7 +4578,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         x: d.layoutPointerOrigin.x + p.x - d.start.x,
         y: d.layoutPointerOrigin.y + p.y - d.start.y,
       } : placementPoint
-      const free = d.ids.some(id => !insideParentFrame(d.sourceDocument || editor.state.doc, id, placementPoint, d.sourceParents))
+      const free = !insideParentFrame(d.sourceDocument || editor.state.doc, d.ids, placementPoint, d.sourceParents)
       if (!d.duplicating) editor.previewFreeMove(d.ids, free, uiMode === 'figma')
       if (!free && !d.duplicating && d.ids.length === 1 && editor.previewLayoutOrder(d.ids[0], layoutPointer)) {
         dropGestureFollow()
@@ -5633,20 +5666,26 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         const screen = worldToScreen(displayView, keyboardMark.point)
         const box = keyboardMark.area
         const corner = box && worldToScreen(displayView, { x: box.x, y: box.y })
+        const half = KEYBOARD_CURSOR_SIZE_PX / 2
         return <>
-          <svg className="keyboard-box-selection-overlay" aria-hidden="true">
+          <svg className="keyboard-box-selection-overlay" aria-hidden="true" data-selection-input="keyboard">
             {box && corner && <rect data-testid="keyboard-selection-box" x={corner.x} y={corner.y}
               width={box.width * displayView.zoom} height={box.height * displayView.zoom}
-              fill={MARQUEE_FILL} stroke={SELECTION_BLUE} strokeWidth={SELECTION_UNION_STROKE_PX} shapeRendering="crispEdges" />}
-            <circle data-testid="keyboard-selection-cursor" cx={screen.x} cy={screen.y} r={5}
-              fill={SELECTION_BLUE} stroke="#fff" strokeWidth={1.5} />
+              fill={KEYBOARD_MARQUEE_FILL} stroke={KEYBOARD_SELECTION_PINK} strokeWidth={SELECTION_UNION_STROKE_PX}
+              strokeDasharray={`${KEYBOARD_MARQUEE_DASH_PX} ${KEYBOARD_MARQUEE_DASH_PX}`} shapeRendering="crispEdges" />}
+            {/* Figma's accessibility cursor is a hollow pink square, never the
+                pointer's blue filled dot. Keep the existing test id so keyboard
+                focus and screen-reader tests share one stable hook. */}
+            <rect data-testid="keyboard-selection-cursor" data-cursor-shape="square"
+              x={screen.x - half} y={screen.y - half} width={KEYBOARD_CURSOR_SIZE_PX} height={KEYBOARD_CURSOR_SIZE_PX}
+              fill="none" stroke={KEYBOARD_SELECTION_PINK} strokeWidth={KEYBOARD_CURSOR_STROKE_PX} />
             {keyboardMark.pick && (() => {
               const entry = currentScene.entry(keyboardMark.pick)
               const corners = entry && selectionMemberCorners(state.doc, entry.id, entry.matrix)
               if (!corners) return null
               const points = corners.map(point => worldToScreen(displayView, point))
               return <polygon data-testid="keyboard-pick-outline" points={points.map(point => `${point.x},${point.y}`).join(' ')}
-                fill="none" stroke={HOVER_BLUE} strokeWidth={HOVER_STROKE_PX} shapeRendering="crispEdges" />
+                fill="none" stroke={KEYBOARD_SELECTION_PINK} strokeWidth={HOVER_STROKE_PX} shapeRendering="crispEdges" />
             })()}
           </svg>
           <span className="sr-only" role="status">{keyboardMark.pick ? (locale === 'en' ? 'Keyboard pick selection' : '键盘点选') : (locale === 'en' ? 'Keyboard box selection' : '键盘框选')}</span>

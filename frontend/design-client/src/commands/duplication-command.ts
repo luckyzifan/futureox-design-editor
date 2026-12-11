@@ -25,12 +25,35 @@ export const FIGMA_TOP_LEVEL_FRAME_DUPLICATE_GAP = 40
 export function duplicationCanvas(uiMode: string | undefined): 'figma' | 'ordinary' {
   return uiMode === 'sketch' ? 'ordinary' : 'figma'
 }
+/** Native Sketch copy names reuse the source name with a localized suffix:
+ * "Panel" → "Panel备份", then "Panel备份 2" on a repeated copy. */
+export function sketchCopyName(name: string, suffix: string) {
+  const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = new RegExp(`^(.*)${escape(suffix)}(?: (\\d+))?$`).exec(name)
+  const stem = match ? match[1] : name
+  const number = match?.[2] ? Number(match[2]) : 0
+  const next = match ? (Number.isSafeInteger(number) && number > 0 ? number + 1 : 2) : 1
+  return (next === 1 ? `${stem}${suffix}` : `${stem}${suffix} ${next}`).slice(0, 200)
+}
+/** A nested ordinary layer duplicates on its source coordinates. Frames,
+ * sections, groups, symbols, instances and page-level roots keep the existing
+ * +10,+10 default; the issue only establishes that nested ordinary layer rule. */
+function sketchNestedOrdinary(doc: DesignDocument, id: string, parents: ParentMap) {
+  const node = doc.nodes[id], parentId = parents.get(id)
+  if (!node || !parentId || !doc.nodes[parentId]) return false
+  if (node.kind === 'frame' || node.kind === 'section' || node.kind === 'group' || node.kind === 'slice') return false
+  return !node.instance && !node.component && !node.componentSet && !node.instanceOrigin
+}
 export interface DuplicationPlan {
   content: GraphCopy
   transforms: Map<string, Matrix>
   pageId: string
   /** Apply Figma sibling numbering and section growth after the default duplicate. */
   figmaDefault: boolean
+  /** Sketch keeps a nested ordinary layer on its source coordinates and names
+   * the copy with the native suffix. */
+  sketchCopies: boolean
+  copySuffix: string
 }
 const reject = (code: string, message: string): never => { throw new SelectionCommandError(code, message) }
 /** Explicit MCP axes retain their established world-space meaning, including
@@ -77,7 +100,7 @@ function copyForDuplication(doc: DesignDocument, roots: string[], mutable: boole
   return { nodes, roots, document: source }
 }
 export function prepareDuplication(doc: DesignDocument, selected: readonly string[], intent: DuplicationIntent,
-  state: { fresh: boolean; singleStep: boolean; mutable: boolean; repeat?: DuplicationRepeat | null; destination?: string; canvas?: 'figma' | 'ordinary' }): DuplicationPlan {
+  state: { fresh: boolean; singleStep: boolean; mutable: boolean; repeat?: DuplicationRepeat | null; destination?: string; canvas?: 'figma' | 'ordinary'; copySuffix?: string }): DuplicationPlan {
   const index = indexSelection(doc, selected)
   for (const id of index.ids) {
     assertStructuralParent(doc, index.parents.get(id)!, index.parents)
@@ -96,6 +119,9 @@ export function prepareDuplication(doc: DesignDocument, selected: readonly strin
   // selection stops at the first miss and keeps translate(10, 10).
   const rightDuplicate = state.canvas === 'figma' && intent.kind === 'default' && !repeat
     && index.ids.every(id => figmaRightDuplicate(doc, id, index))
+  const figmaDefault = state.canvas === 'figma' && intent.kind === 'default'
+  const sketchCopies = state.canvas === 'ordinary' && intent.kind === 'default'
+  const copySuffix = state.copySuffix ?? '备份'
   const frameShift = rightDuplicate ? unionBounds(index.ids.map(id => {
     const n = doc.nodes[id], matrix = worldMatrix(doc, id, index.parents)
     return bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(matrix, point)))
@@ -104,12 +130,14 @@ export function prepareDuplication(doc: DesignDocument, selected: readonly strin
   for (const id of index.ids) {
     const delta = intent.kind === 'world-offset' ? translate(intent.x, intent.y) : repeat
       ? supportedRepeatDelta(worldMatrix(doc, id, index.parents), repeat.reference.get(id)!)
-      : frameShift !== null ? translate(frameShift, 0) : translate(10, 10)
+      : frameShift !== null ? translate(frameShift, 0)
+      : sketchCopies && sketchNestedOrdinary(doc, id, index.parents) ? identity()
+      : translate(10, 10)
     if (!delta || !finite(delta)) throw new SelectionCommandError('unsupported_duplicate_transform', 'Duplicate repeat supports finite translation and rotation only')
     transforms.set(id, delta)
   }
   return { content: copyForDuplication(doc, index.ids, state.mutable, index.parents), transforms, pageId: index.pageId,
-    figmaDefault: state.canvas === 'figma' && intent.kind === 'default' }
+    figmaDefault, sketchCopies, copySuffix }
 }
 function activeFlow(node: DesignNode | undefined) {
   return !!node?.layout && node.layout.mode !== 'none'
@@ -201,6 +229,10 @@ function accommodateFigmaDuplicateSections(doc: DesignDocument, created: Duplica
 export function applyDuplication(doc: DesignDocument, plan: DuplicationPlan, behindSource = false): Duplication {
   const created = duplicateGraph(doc, plan.content, { transforms: plan.transforms, behindSource, numberFigmaCopies: plan.figmaDefault })
   if (plan.figmaDefault) accommodateFigmaDuplicateSections(doc, created, allParents(plan.content.document))
+  if (plan.sketchCopies) created.roots.forEach((id, index) => {
+    const copy = doc.nodes[id], source = doc.nodes[created.sourceRoots[index]]
+    if (copy && source) copy.name = sketchCopyName(source.name, plan.copySuffix)
+  })
   return created
 }
 /** Retain repeat only across a provable authored root transform-only chain.

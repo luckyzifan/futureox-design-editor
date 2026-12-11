@@ -192,7 +192,7 @@ export function isWatchedFolderSelfRename(folder, name, platform = process.platf
 }
 
 /** Reconcile live directory watches from the same bounded catalog scan. */
-export function createPluginCatalogWatcher(profile, refresh) {
+export function createPluginCatalogWatcher(profile, refresh, watchDirectory = watch) {
   const watchers = new Map()
   let timer
   let closed = false
@@ -211,12 +211,14 @@ export function createPluginCatalogWatcher(profile, refresh) {
       for (const [folder, watcher] of watchers) {
         if (!next.has(folder)) { watcher.close(); watchers.delete(folder) }
       }
+      let added = false
       for (const folder of next) {
         if (watchers.has(folder)) continue
         try {
-          const watcher = watch(folder, { persistent: false }, (event, name) => {
+          const watcher = watchDirectory(folder, { persistent: false }, (event, name) => {
+            if (closed || watchers.get(folder) !== watcher) return
             if (folder !== profile && event === 'rename' && isWatchedFolderSelfRename(folder, name)) {
-              if (process.platform !== 'win32' || watchers.get(folder) === watcher) watchers.delete(folder)
+              watchers.delete(folder)
               watcher.close()
             }
             const isPluginsDir = name == null || (process.platform === 'win32'
@@ -225,14 +227,21 @@ export function createPluginCatalogWatcher(profile, refresh) {
             if (folder !== profile || isPluginsDir) changed()
           })
           watchers.set(folder, watcher)
+          added = true
           watcher.on('error', () => {
             if (watchers.get(folder) !== watcher) return
             watchers.delete(folder)
             watcher.close()
-            if (process.platform === 'win32' && folder !== profile) changed()
+            // Only another scan can tell whether the folder is gone or still listed.
+            if (folder !== profile) changed()
           })
         } catch { /* The catalog can still refresh when the panel opens. */ }
       }
+      // fs.watch delivers nothing until the event loop has started the watch, so a
+      // change made right after this call reports nowhere by itself. One debounced
+      // rescan closes that gap and settles on its own: an unchanged catalog adds no
+      // watch and therefore schedules nothing further.
+      if (added) changed()
     },
     close() {
       closed = true

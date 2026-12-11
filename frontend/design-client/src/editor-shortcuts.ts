@@ -15,6 +15,14 @@ import { requestSketchWorkspaceAction } from './sketch-workspace-actions'
 import { startOrResumeAgentSession, toggleAgentDock } from './design-ai/design-agent-dock'
 export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
   const binding = resolveShortcut(event, context)
+  // In Sketch the vertical Arrange shortcuts also crop an eligible frame.
+  // Keep the usual layer ordering action for every other selection.
+  if (context.uiMode === 'sketch' && context.platform === 'mac' && context.profile === 'sketch-like' &&
+      (binding?.command === 'bring-forward' || binding?.command === 'send-backward') &&
+      (event.key === 'ArrowUp' || event.key === 'ArrowDown') && editableFrameCrop(editor)) {
+    return { ...binding, command: event.key === 'ArrowUp' ? 'resize-height-decrease' : 'resize-height-increase',
+      preserveFrameContents: true, repeat: true }
+  }
   // Sketch also assigns this chord to a large frame crop. Nested layers which
   // cannot crop can use the Arrange command without stealing a frame resize.
   if (context.uiMode === 'sketch' && binding?.preserveFrameContents && binding.command === 'resize-height-decrease-large'
@@ -101,7 +109,7 @@ export function applyOpacityDigit(editor: Editor, digit: number) {
   const pair = previous && previous.selection === selection && previous.version === version &&
     previous.session === session && previous.page === page && now - previous.time <= OPACITY_DIGIT_INTERVAL_MS
   const percent = pair ? previous.digit * 10 + digit : digit === 0 ? 100 : digit * 10
-  editor.update(ids, { opacity: percent / 100 }, '设置图层不透明度')
+  editor.update(ids, { opacity: percent / 100 }, '设置图层不透明度', undefined, pair && interfacePreference.getSnapshot().uiMode === 'sketch')
   if (pair) opacityDigits.delete(editor)
   else opacityDigits.set(editor, { digit, selection: editor.state.selection, version: editor.state.version, session, page, time: now })
   return true

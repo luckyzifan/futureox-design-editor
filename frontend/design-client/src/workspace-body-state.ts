@@ -10,7 +10,7 @@ export function useBodyWorkspaceState(
   state: { uiMode: string; insetWindowControls: boolean; colorPicking: boolean }, ownsEditorShell = true,
 ) {
   useLayoutEffect(() => {
-    if (!ownsEditorShell) return
+    if (!ownsEditorShell || typeof document === 'undefined') return
     const body = document.body
     body.dataset.uiMode = state.uiMode
     if (state.insetWindowControls) body.dataset.windowControls = 'inset'

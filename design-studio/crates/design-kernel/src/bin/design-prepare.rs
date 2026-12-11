@@ -4,11 +4,15 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use futureox_design_kernel::preparation::Preparation;
-mod transport;
+use futureox_design_runtime::document_transport as transport;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
@@ -16,8 +20,8 @@ struct Request {
     lane: String,
     method: String,
     args: Vec<Value>,
-    #[serde(rename="sourceBitmaps",default)]
-    source_bitmaps:Option<futureox_design_kernel::source_bitmap_pixels::Directory>,
+    #[serde(rename = "sourceBitmaps", default)]
+    source_bitmaps: Option<futureox_design_kernel::source_bitmap_pixels::Directory>,
 }
 struct PackedPose {
     bytes: Vec<u8>,
@@ -44,8 +48,14 @@ fn compress_pose_block(bytes: &[u8], destination: &mut [u8]) -> Option<usize> {
     // Both buffers are live and disjoint. The SDK bounds all writes by the
     // supplied destination length; null scratch requests framework storage.
     let size = unsafe {
-        compression_encode_buffer(destination.as_mut_ptr(), destination.len(),
-            bytes.as_ptr(), bytes.len(), std::ptr::null_mut(), LZ4_RAW)
+        compression_encode_buffer(
+            destination.as_mut_ptr(),
+            destination.len(),
+            bytes.as_ptr(),
+            bytes.len(),
+            std::ptr::null_mut(),
+            LZ4_RAW,
+        )
     };
     (size > 0 && size < destination.len()).then_some(size)
 }
@@ -71,7 +81,8 @@ fn pack_two_pose_blocks(bytes: &[u8], destination: &mut [u8]) -> Option<(usize, 
     let (left, right) = destination.split_at_mut(boundary);
     let (first_len, second_len) = std::thread::scope(|scope| {
         let first_job = std::thread::Builder::new()
-            .spawn_scoped(scope, || compress_pose_block(first, left)).ok()?;
+            .spawn_scoped(scope, || compress_pose_block(first, left))
+            .ok()?;
         let second_len = compress_pose_block(second, right);
         Some((first_job.join().ok()??, second_len?))
     })?;
@@ -85,14 +96,21 @@ fn pack_pose_packet(bytes: &[u8], two_blocks: bool, scratch: &mut Vec<u8>) -> Op
         return None;
     }
     scratch.resize(cap, 0);
-    if two_blocks && bytes.len() >= 8 * 1024 * 1024 &&
-        std::thread::available_parallelism().is_ok_and(|cores| cores.get() >= 4) &&
-        let Some((split, size)) = pack_two_pose_blocks(bytes, scratch)
+    if two_blocks
+        && bytes.len() >= 8 * 1024 * 1024
+        && std::thread::available_parallelism().is_ok_and(|cores| cores.get() >= 4)
+        && let Some((split, size)) = pack_two_pose_blocks(bytes, scratch)
     {
-        return Some(PackedPose { bytes: scratch[..size].to_vec(), split: Some(split) });
+        return Some(PackedPose {
+            bytes: scratch[..size].to_vec(),
+            split: Some(split),
+        });
     }
     let size = compress_pose_block(bytes, scratch)?;
-    Some(PackedPose { bytes: scratch[..size].to_vec(), split: None })
+    Some(PackedPose {
+        bytes: scratch[..size].to_vec(),
+        split: None,
+    })
 }
 
 #[cfg(test)]
@@ -101,10 +119,12 @@ mod pose_block_tests {
     fn linux_pose_block_round_trips_a_repetitive_block_under_the_size_gate() {
         let bytes = vec![7u8; 2 * 1024 * 1024];
         let mut destination = vec![0u8; bytes.len() * 3 / 4];
-        let size = super::compress_pose_block(&bytes, &mut destination).expect("compressible pose block");
+        let size =
+            super::compress_pose_block(&bytes, &mut destination).expect("compressible pose block");
         assert!(size * 4 < bytes.len(), "wire {size}");
         let mut restored = vec![0u8; bytes.len()];
-        let written = lz4_flex::block::decompress_into(&destination[..size], &mut restored).expect("lz4");
+        let written =
+            lz4_flex::block::decompress_into(&destination[..size], &mut restored).expect("lz4");
         assert_eq!(written, bytes.len());
         assert_eq!(restored, bytes);
     }
@@ -137,53 +157,106 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (sender, receiver) = mpsc::sync_channel::<Result<(Request, Arc<AtomicBool>), String>>(1);
     std::thread::spawn(move || {
         let run = || -> Result<(), String> {
-            #[derive(Deserialize)] #[serde(deny_unknown_fields)] struct Cancel { cancel:u32 }
-            let stdin=io::stdin();let mut input=stdin.lock();
-            let mut assembler=transport::Assembler::default();
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Cancel {
+                cancel: u32,
+            }
+            let stdin = io::stdin();
+            let mut input = stdin.lock();
+            let mut assembler = transport::Assembler::default();
             loop {
-                let mut frame=Vec::new();
-                let n=std::io::Read::take(&mut input,68*1024*1024+1).read_until(b'\n',&mut frame).map_err(|e|e.to_string())?;
-                if n==0 {return if assembler.incomplete(){Err("Incomplete preparation transfer".into())}else{Ok(())}}
-                if n>68*1024*1024||frame.last()!=Some(&b'\n'){return Err("Invalid preparation frame size".into())}
-                if frame.len()<=64 {
-                    if let Ok(cancel)=serde_json::from_slice::<Cancel>(&frame){
-                        if let Some(flag)=reader_in_flight.lock().unwrap_or_else(|e|e.into_inner()).get(&cancel.cancel){
-                            flag.store(true,Ordering::Release);
+                let mut frame = Vec::new();
+                let n = std::io::Read::take(&mut input, 68 * 1024 * 1024 + 1)
+                    .read_until(b'\n', &mut frame)
+                    .map_err(|e| e.to_string())?;
+                if n == 0 {
+                    return if assembler.incomplete() {
+                        Err("Incomplete preparation transfer".into())
+                    } else {
+                        Ok(())
+                    };
+                }
+                if n > 68 * 1024 * 1024 || frame.last() != Some(&b'\n') {
+                    return Err("Invalid preparation frame size".into());
+                }
+                if frame.len() <= 64 {
+                    if let Ok(cancel) = serde_json::from_slice::<Cancel>(&frame) {
+                        if let Some(flag) = reader_in_flight
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .get(&cancel.cancel)
+                        {
+                            flag.store(true, Ordering::Release);
                         }
-                        continue
+                        continue;
                     }
                 }
-                let Some(frame)=assembler.accept(frame,transport::transfer_byte_limit()).map_err(|e|e.to_string())?else{continue};
-                let request:Request=serde_json::from_slice(&frame).map_err(|e|e.to_string())?;
-                if request.id==0||request.args.len()>3{return Err("Invalid preparation request".into())}
-                let flag=Arc::new(AtomicBool::new(false));
-                if matches!(request.method.as_str(), "compile_gpu_packet" | "render_cpu_frame") {
-                    reader_in_flight.lock().unwrap_or_else(|e|e.into_inner()).insert(request.id, flag.clone());
+                let Some(frame) = assembler
+                    .accept(frame, transport::transfer_byte_limit())
+                    .map_err(|e| e.to_string())?
+                else {
+                    continue;
+                };
+                let request: Request = serde_json::from_slice(&frame).map_err(|e| e.to_string())?;
+                if request.id == 0 || request.args.len() > 3 {
+                    return Err("Invalid preparation request".into());
                 }
-                if sender.send(Ok((request,flag))).is_err(){return Ok(())}
+                let flag = Arc::new(AtomicBool::new(false));
+                if matches!(
+                    request.method.as_str(),
+                    "compile_gpu_packet" | "render_cpu_frame"
+                ) {
+                    reader_in_flight
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(request.id, flag.clone());
+                }
+                if sender.send(Ok((request, flag))).is_err() {
+                    return Ok(());
+                }
             }
         };
-        if let Err(error)=run(){let _=sender.send(Err(error));}
+        if let Err(error) = run() {
+            let _ = sender.send(Err(error));
+        }
     });
-    let stdout=io::stdout();let mut output=stdout.lock();
+    let stdout = io::stdout();
+    let mut output = stdout.lock();
     let mut pose_scratch = Vec::new();
     for incoming in receiver {
-        let (request, cancelled)=incoming?;
+        let (request, cancelled) = incoming?;
         let probe = Arc::clone(&cancelled);
         let (mut metadata, mut bytes) =
-            match futureox_design_kernel::render_cancellation::with_probe(move || probe.load(Ordering::Acquire),
+            match futureox_design_kernel::render_cancellation::with_probe(
+                move || probe.load(Ordering::Acquire),
                 || match request.source_bitmaps {
-                    Some(grant)=>session.render_with_bitmaps(&request.lane,&request.method,&request.args,grant),
-                    None=>session.request(&request.lane,&request.method,&request.args),
-                }) {
+                    Some(grant) => session.render_with_bitmaps(
+                        &request.lane,
+                        &request.method,
+                        &request.args,
+                        grant,
+                    ),
+                    None => session.request(&request.lane, &request.method, &request.args),
+                },
+            ) {
                 Ok(reply) => (reply.metadata, reply.bytes),
                 Err(error) => (json!({"error":error}), Vec::new()),
             };
-        in_flight.lock().unwrap_or_else(|e|e.into_inner()).remove(&request.id);
-        let pack = metadata.as_object_mut().and_then(|fields| fields.remove("packPose"))
-            .and_then(|value| value.as_bool()) == Some(true);
+        in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&request.id);
+        let pack = metadata
+            .as_object_mut()
+            .and_then(|fields| fields.remove("packPose"))
+            .and_then(|value| value.as_bool())
+            == Some(true);
         let mut native_packed = false;
-        if pack && !cancelled.load(Ordering::Acquire) && (262_144..=33_554_432).contains(&bytes.len()) {
+        if pack
+            && !cancelled.load(Ordering::Acquire)
+            && (262_144..=33_554_432).contains(&bytes.len())
+        {
             let encoding = metadata["compileStats"]["nativeEncodeMs"].as_f64();
             let start = encoding.map(|_| std::time::Instant::now());
             // Older consumers omit this argument and keep one raw block.
@@ -200,7 +273,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 pose_scratch.shrink_to(8 * 1024 * 1024);
             }
             if let (Some(encoding), Some(start)) = (encoding, start) {
-                metadata["compileStats"]["nativeEncodeMs"] = json!(encoding + start.elapsed().as_secs_f64() * 1000.0);
+                metadata["compileStats"]["nativeEncodeMs"] =
+                    json!(encoding + start.elapsed().as_secs_f64() * 1000.0);
             }
         }
         // Canvas pan and any other compile that did not take the native pose
@@ -214,7 +288,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         {
             let encoding = metadata["compileStats"]["nativeEncodeMs"].as_f64();
             let start = encoding.map(|_| std::time::Instant::now());
-            match futureox_design_kernel::gpu::compact_large_scene_packet(std::mem::take(&mut bytes)) {
+            match futureox_design_kernel::gpu::compact_large_scene_packet(std::mem::take(
+                &mut bytes,
+            )) {
                 Ok(next) => bytes = next,
                 Err(error) => {
                     metadata = json!({"error": error});
@@ -223,7 +299,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if let (Some(encoding), Some(start)) = (encoding, start) {
                 if metadata.get("error").is_none() {
-                    metadata["compileStats"]["nativeEncodeMs"] = json!(encoding + start.elapsed().as_secs_f64() * 1000.0);
+                    metadata["compileStats"]["nativeEncodeMs"] =
+                        json!(encoding + start.elapsed().as_secs_f64() * 1000.0);
                 }
             }
         }
@@ -236,7 +313,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if detailed_diagnostics
             && request.lane == "interaction"
             && request.method == "compile_gpu_packet"
-            && let Some(stats) = metadata.get_mut("compileStats").and_then(Value::as_object_mut)
+            && let Some(stats) = metadata
+                .get_mut("compileStats")
+                .and_then(Value::as_object_mut)
         {
             // Count the FPR1 payload after any native transport packing.
             stats.insert("nativeWireBytes".into(), json!(bytes.len()));

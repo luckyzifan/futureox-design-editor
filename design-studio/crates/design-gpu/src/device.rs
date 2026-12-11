@@ -187,7 +187,9 @@ fn compiler_from_env() -> (wgpu::Dx12Compiler, &'static str) {
             }
         }
         "dxc" => (
-            wgpu::Dx12Compiler::DynamicDxc { dxc_path: "dxcompiler.dll".into() },
+            wgpu::Dx12Compiler::DynamicDxc {
+                dxc_path: "dxcompiler.dll".into(),
+            },
             "dynamic-dxc",
         ),
         "fxc" => (wgpu::Dx12Compiler::Fxc, "fxc"),
@@ -304,7 +306,9 @@ impl PipelineCompileJournal {
         if let Some(parent) = self.path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let tmp = self.path.with_extension(format!("tmp.{}", std::process::id()));
+        let tmp = self
+            .path
+            .with_extension(format!("tmp.{}", std::process::id()));
         if std::fs::write(&tmp, &data).is_ok() && std::fs::rename(&tmp, &self.path).is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
@@ -554,8 +558,7 @@ fn best_adapter_for(
     adapters
         .into_iter()
         .filter_map(|adapter| {
-            adapter_rank_for(adapter.get_info().device_type, preference)
-                .map(|rank| (rank, adapter))
+            adapter_rank_for(adapter.get_info().device_type, preference).map(|rank| (rank, adapter))
         })
         .min_by_key(|(rank, _)| *rank)
         .map(|(_, adapter)| adapter)
@@ -598,9 +601,9 @@ fn native_surface_budget_bytes(raw: Option<&str>) -> Result<u64, String> {
                         .into(),
                 );
             }
-            let mib: u64 = value.parse().map_err(|_| {
-                "CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from 256 to 4096"
-            })?;
+            let mib: u64 = value.parse().map_err(
+                |_| "CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from 256 to 4096",
+            )?;
             if !(256..=4096).contains(&mib) {
                 return Err(
                     "CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from 256 to 4096"
@@ -644,7 +647,9 @@ impl NativeGpu {
             std::env::var("CORE_GPU_WORKING_BUDGET_MIB").ok().as_deref(),
         )?;
         let compile_budget = parse_compile_budget(
-            std::env::var("FUTUREOX_GPU_COMPILE_BUDGET_MS").ok().as_deref(),
+            std::env::var("FUTUREOX_GPU_COMPILE_BUDGET_MS")
+                .ok()
+                .as_deref(),
         )?;
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = backends;
@@ -703,7 +708,7 @@ impl NativeGpu {
             }
         };
         let info = adapter.get_info();
-// Timestamp diagnostics are opt-in twice over: the host must ask, and
+        // Timestamp diagnostics are opt-in twice over: the host must ask, and
         // the adapter must expose both the query feature and the encoder-level
         // writes this path uses. Otherwise nothing is requested and the
         // default device is described exactly as before.
@@ -711,8 +716,7 @@ impl NativeGpu {
         let timings_requested = gpu_timestamps_from_env();
         let timestamps = timings_requested
             && adapter_features.contains(wgpu::Features::TIMESTAMP_QUERY)
-            && adapter_features
-                .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+            && adapter_features.contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
         if timings_requested && !timestamps {
             eprintln!("gpu_timings unavailable=adapter");
         }
@@ -786,14 +790,31 @@ impl NativeGpu {
             Cow::Owned(futureox_design_kernel::gpu::area_shader()),
         );
         #[cfg(windows)]
-        let shader_sources: (Cow<'static, str>, Cow<'static, str>, Cow<'static, str>) = if lazy_dx12 {
+        let shader_sources: (Cow<'static, str>, Cow<'static, str>, Cow<'static, str>) = if lazy_dx12
+        {
             let dx12 = crate::dx12_shader::sources()?;
-            (Cow::Owned(dx12.vector), Cow::Owned(dx12.byte_vector), Cow::Owned(dx12.area))
+            (
+                Cow::Owned(dx12.vector),
+                Cow::Owned(dx12.byte_vector),
+                Cow::Owned(dx12.area),
+            )
         } else {
             shader_sources
         };
         let (vector_source, byte_source, area_source) = shader_sources;
-        let slide_source = include_str!("../../design-kernel/shaders/slide-blur.wgsl");
+        // Specialize before fingerprinting the program for the device cache.
+        let byte_source = if std::env::var("FUTUREOX_GPU_ZERO_PHASE_SAMPLING")
+            .is_ok_and(|value| value == "1")
+        {
+            Cow::Owned(byte_source.replacen(
+                "const SMP_POINT_FAST:bool=false;",
+                "const SMP_POINT_FAST:bool=true;",
+                1,
+            ))
+        } else {
+            byte_source
+        };
+        let slide_source = include_str!("../../design-gpu-packet/shaders/slide-blur.wgsl");
         let compile_journal = std::env::var_os("FUTUREOX_PIPELINE_CACHE_DIR")
             .map(PathBuf::from)
             .filter(|dir| dir.is_absolute())
@@ -888,7 +909,11 @@ impl NativeGpu {
                 wgpu::ShaderStages::VERTEX_FRAGMENT,
             )],
         });
-        let pipeline = |solid: bool, over: bool, format: wgpu::TextureFormat, area: bool, exact_mode: Option<f64>| {
+        let pipeline = |solid: bool,
+                        over: bool,
+                        format: wgpu::TextureFormat,
+                        area: bool,
+                        exact_mode: Option<f64>| {
             let module = if area {
                 &area_module
             } else if solid {
@@ -954,13 +979,7 @@ impl NativeGpu {
             ComposePipelines::Generic {
                 paint: pipeline(false, false, wgpu::TextureFormat::Rgba8Unorm, false, None),
                 over: pipeline(false, true, wgpu::TextureFormat::Rgba8Unorm, false, None),
-                planes: create_planes_pipeline(
-                    &device,
-                    &byte_module,
-                    &paint_layout,
-                    false,
-                    None,
-                ),
+                planes: create_planes_pipeline(&device, &byte_module, &paint_layout, false, None),
             }
         };
         let float_filter_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1049,7 +1068,12 @@ impl NativeGpu {
         let slide_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Sliding box"),
             entries: &[
-                buffer_entry(0, wgpu::BufferBindingType::Uniform, 1024, wgpu::ShaderStages::COMPUTE),
+                buffer_entry(
+                    0,
+                    wgpu::BufferBindingType::Uniform,
+                    1024,
+                    wgpu::ShaderStages::COMPUTE,
+                ),
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -1074,11 +1098,13 @@ impl NativeGpu {
         });
         let slide_box = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Sliding box"),
-            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Sliding box"),
-                bind_group_layouts: &[Some(&slide_layout)],
-                immediate_size: 0,
-            })),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("Sliding box"),
+                    bind_group_layouts: &[Some(&slide_layout)],
+                    immediate_size: 0,
+                }),
+            ),
             module: &slide_module,
             entry_point: Some("slideBox"),
             compilation_options: Default::default(),
@@ -1213,10 +1239,18 @@ impl NativeGpu {
         over: bool,
     ) -> Result<&wgpu::RenderPipeline, String> {
         match &self.compose {
-            ComposePipelines::Generic { paint, over: over_pipe, .. } => {
-                Ok(if over { over_pipe } else { paint })
-            }
-            ComposePipelines::PerMode { module, layout, paint, over: over_table, .. } => {
+            ComposePipelines::Generic {
+                paint,
+                over: over_pipe,
+                ..
+            } => Ok(if over { over_pipe } else { paint }),
+            ComposePipelines::PerMode {
+                module,
+                layout,
+                paint,
+                over: over_table,
+                ..
+            } => {
                 let mode = float_paint_mode(raw_mode)?;
                 let slots = if over { over_table } else { paint };
                 let slot = &slots[mode];
@@ -1248,20 +1282,20 @@ impl NativeGpu {
     fn byte_planes_pipeline(&self, raw_mode: f32) -> Result<&wgpu::RenderPipeline, String> {
         match &self.compose {
             ComposePipelines::Generic { planes, .. } => Ok(planes),
-            ComposePipelines::PerMode { module, layout, planes, .. } => {
+            ComposePipelines::PerMode {
+                module,
+                layout,
+                planes,
+                ..
+            } => {
                 let mode = float_paint_mode(raw_mode)?;
                 let slot = &planes[mode];
                 if let Some(pipeline) = slot.get() {
                     return Ok(pipeline);
                 }
                 let started = self.begin_lazy_compile()?;
-                let pipeline = create_planes_pipeline(
-                    &self.device,
-                    module,
-                    layout,
-                    false,
-                    Some(mode as f64),
-                );
+                let pipeline =
+                    create_planes_pipeline(&self.device, module, layout, false, Some(mode as f64));
                 self.finish_lazy_compile(&format!("byte_planes_{mode}"), started);
                 self.check_errors()?;
                 Ok(slot.get_or_init(|| pipeline))
@@ -1269,7 +1303,11 @@ impl NativeGpu {
         }
     }
     fn byte_exact_pipeline(&self, mode: u32) -> Result<&wgpu::RenderPipeline, String> {
-        let slot = if mode == 61 { &self.byte_motion } else { &self.byte_zoom };
+        let slot = if mode == 61 {
+            &self.byte_motion
+        } else {
+            &self.byte_zoom
+        };
         if let Some(pipeline) = slot.get() {
             return Ok(pipeline);
         }
@@ -1296,7 +1334,11 @@ impl NativeGpu {
     }
 
     fn area_pipeline(&self, floating: bool) -> Result<&wgpu::RenderPipeline, String> {
-        let slot = if floating { &self.area } else { &self.byte_area };
+        let slot = if floating {
+            &self.area
+        } else {
+            &self.byte_area
+        };
         if let Some(pipeline) = slot.get() {
             return Ok(pipeline);
         }
@@ -1422,10 +1464,16 @@ impl NativeGpu {
     /// skip the upload; a moved subtree writes only the differing span.
     fn sync_curves(&self, values: &[f32]) -> (wgpu::Buffer, usize, usize) {
         let empty = [0.; 4];
-        let words = if values.is_empty() { &empty[..] } else { values };
+        let words = if values.is_empty() {
+            &empty[..]
+        } else {
+            values
+        };
         let logical = words.len() * 4;
         let mut resident = self.resident_curves.borrow_mut();
-        let replace = resident.as_ref().is_none_or(|entry| entry.capacity < logical);
+        let replace = resident
+            .as_ref()
+            .is_none_or(|entry| entry.capacity < logical);
         if replace {
             let capacity = logical.max(16);
             let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1501,8 +1549,9 @@ impl NativeGpu {
             output,
             width,
             height,
-            scene.presentation.as_ref().is_some_and(|preview|
-                scene.color_management.is_none() && (scene.float_compositing || preview.scale < 1.)),
+            scene.presentation.as_ref().is_some_and(|preview| {
+                scene.color_management.is_none() && (scene.float_compositing || preview.scale < 1.)
+            }),
         );
         self.check_errors()?;
         let mut result = readback?;
@@ -1844,7 +1893,11 @@ impl<'a> Frame<'a> {
                     usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
-                (uniform, instances, Vec::with_capacity(UNIFORM_BYTES as usize))
+                (
+                    uniform,
+                    instances,
+                    Vec::with_capacity(UNIFORM_BYTES as usize),
+                )
             }
         };
         uniforms.clear();
@@ -2057,13 +2110,26 @@ impl<'a> Frame<'a> {
     }
     pub fn snapshot(&mut self, source: Surface) -> Result<Surface, String> {
         self.commands += 1;
-        if self.commands > self.command_limit { return Err("Native GPU command budget exceeded".into()); }
+        if self.commands > self.command_limit {
+            return Err("Native GPU command budget exceeded".into());
+        }
         self.flush_pending_draws();
         let target = self.acquire_impl(source.rect, true, self.textures[source.id].floating)?;
-        let image = |id: usize| wgpu::TexelCopyTextureInfo { texture: &self.textures[id].texture, mip_level: 0,
-            origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All };
-        self.encoder.as_mut().unwrap().copy_texture_to_texture(image(source.id),image(target.id),
-            wgpu::Extent3d{width:source.rect.w,height:source.rect.h,depth_or_array_layers:1});
+        let image = |id: usize| wgpu::TexelCopyTextureInfo {
+            texture: &self.textures[id].texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        };
+        self.encoder.as_mut().unwrap().copy_texture_to_texture(
+            image(source.id),
+            image(target.id),
+            wgpu::Extent3d {
+                width: source.rect.w,
+                height: source.rect.h,
+                depth_or_array_layers: 1,
+            },
+        );
         Ok(target)
     }
     fn acquire_impl(&mut self, rect: Rect, reuse: bool, floating: bool) -> Result<Surface, String> {
@@ -2104,7 +2170,11 @@ impl<'a> Frame<'a> {
                 | wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::COPY_DST
-                | if floating { wgpu::TextureUsages::empty() } else { wgpu::TextureUsages::STORAGE_BINDING },
+                | if floating {
+                    wgpu::TextureUsages::empty()
+                } else {
+                    wgpu::TextureUsages::STORAGE_BINDING
+                },
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
@@ -2306,7 +2376,8 @@ impl<'a> Frame<'a> {
         Ok(Surface { id, rect })
     }
     fn ensure_bind_group(&mut self, inputs: &[Surface]) -> [usize; 4] {
-        let key: [usize; 4] = std::array::from_fn(|i| inputs.get(i).copied().unwrap_or(self.blank).id);
+        let key: [usize; 4] =
+            std::array::from_fn(|i| inputs.get(i).copied().unwrap_or(self.blank).id);
         if !self.bind_groups.contains_key(&key) {
             let uniform_buf = self.uniform.as_ref().unwrap();
             let entries = [
@@ -2377,27 +2448,27 @@ impl<'a> Frame<'a> {
         let full_overwrite = !self.pending_draws[0].over
             && self.pending_draws[0].scissor.is_none()
             && self.pending_draws[0].instances.is_none();
-        let mut pass = self
-            .encoder
-            .as_mut()
-            .unwrap()
-            .begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Self-developed vector pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.textures[target_id].view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: if full_overwrite {
-                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-                        } else {
-                            wgpu::LoadOp::Load
+        let mut pass =
+            self.encoder
+                .as_mut()
+                .unwrap()
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Self-developed vector pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.textures[target_id].view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: if full_overwrite {
+                                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
+                            store: wgpu::StoreOp::Store,
                         },
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
+                    })],
+                    ..Default::default()
+                });
         let full_scissor = [0, 0, target_w, target_h];
         let mut current_scissor = full_scissor;
         let mut current_pipeline_ptr: usize = 0;
@@ -2725,10 +2796,19 @@ impl<'a> Frame<'a> {
         self.draw(out, u, inputs, false, None)?;
         Ok(out)
     }
-    pub(crate) fn byte_targets(&self) -> bool { !self.floating }
+    pub(crate) fn byte_targets(&self) -> bool {
+        !self.floating
+    }
     /// Byte uniform box with a per-scanline sliding sum. Same rounding as shader mode 22
     /// when the fourth blur uniform is above 1.5. Float and tent paths stay on that fragment loop.
-    pub fn slide_uniform_box(&mut self, input: Surface, output_rect: Rect, radius: f32, axis: f32, clamp_edges: bool) -> Result<Surface, String> {
+    pub fn slide_uniform_box(
+        &mut self,
+        input: Surface,
+        output_rect: Rect,
+        radius: f32,
+        axis: f32,
+        clamp_edges: bool,
+    ) -> Result<Surface, String> {
         if self.floating || self.textures[input.id].floating || radius < 1. {
             return Err("Sliding box is the byte uniform path".into());
         }
@@ -2750,27 +2830,44 @@ impl<'a> Frame<'a> {
         u[39] = 2.;
         let offset = self.uniforms.len() as u64;
         extend_floats(&mut self.uniforms, &u);
-        let bind = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Sliding box"),
-            layout: &self.gpu.slide_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: self.uniform.as_ref().unwrap(),
-                        offset,
-                        size: NonZeroU64::new(1024),
-                    }),
-                },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.textures[input.id].view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.textures[out.id].view) },
-            ],
-        });
-        let lines = if axis < 0.5 { output_rect.h } else { output_rect.w };
-        let mut pass = self.encoder.as_mut().unwrap().begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("Sliding box"),
-            timestamp_writes: None,
-        });
+        let bind = self
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Sliding box"),
+                layout: &self.gpu.slide_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: self.uniform.as_ref().unwrap(),
+                            offset,
+                            size: NonZeroU64::new(1024),
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&self.textures[input.id].view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&self.textures[out.id].view),
+                    },
+                ],
+            });
+        let lines = if axis < 0.5 {
+            output_rect.h
+        } else {
+            output_rect.w
+        };
+        let mut pass =
+            self.encoder
+                .as_mut()
+                .unwrap()
+                .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Sliding box"),
+                    timestamp_writes: None,
+                });
         pass.set_pipeline(&self.gpu.slide_box);
         pass.set_bind_group(0, &bind, &[]);
         pass.dispatch_workgroups(lines.div_ceil(64), 1, 1);
@@ -2823,7 +2920,8 @@ impl<'a> Frame<'a> {
         };
         let stride = (width * bpp).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let band_rows = (MAX_READBACK_STAGING_BYTES / u64::from(stride)).min(u64::from(height)) as u32;
+        let band_rows =
+            (MAX_READBACK_STAGING_BYTES / u64::from(stride)).min(u64::from(height)) as u32;
         if band_rows == 0 {
             return Err("GPU readback row exceeds the staging budget".into());
         }
@@ -2905,9 +3003,11 @@ impl<'a> Frame<'a> {
             }
             self.submit();
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
-            buffer.slice(0..band_bytes).map_async(wgpu::MapMode::Read, move |result| {
-                let _ = tx.send(result);
-            });
+            buffer
+                .slice(0..band_bytes)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    let _ = tx.send(result);
+                });
             self.gpu
                 .device
                 .poll(wgpu::PollType::Wait {
@@ -2915,9 +3015,13 @@ impl<'a> Frame<'a> {
                     timeout: Some(deadline.saturating_duration_since(Instant::now())),
                 })
                 .map_err(|e| format!("GPU completion: {e}"))?;
-            rx.recv_timeout(deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(1)))
-                .map_err(|e| format!("GPU mapping callback: {e}"))?
-                .map_err(|e| format!("GPU readback: {e}"))?;
+            rx.recv_timeout(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_secs(1)),
+            )
+            .map_err(|e| format!("GPU mapping callback: {e}"))?
+            .map_err(|e| format!("GPU readback: {e}"))?;
             let mapped = buffer
                 .get_mapped_range(0..band_bytes)
                 .map_err(|e| format!("GPU mapped range: {e}"))?;
@@ -2955,7 +3059,8 @@ impl<'a> Frame<'a> {
     ) -> Result<(), String> {
         // Both staging allocations are charged; the guard frees them on every
         // return path, early errors included.
-        self.ledger.alloc(GpuMemoryCategory::Blob, staging_bytes * 2);
+        self.ledger
+            .alloc(GpuMemoryCategory::Blob, staging_bytes * 2);
         let _blob = LedgerBlob(self.ledger.clone(), staging_bytes * 2);
         let staging = |label: &str| {
             self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -3023,9 +3128,11 @@ impl<'a> Frame<'a> {
             }
             let submission = self.submit();
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
-            buffers[slot].slice(0..band_bytes).map_async(wgpu::MapMode::Read, move |result| {
-                let _ = tx.send(result);
-            });
+            buffers[slot]
+                .slice(0..band_bytes)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    let _ = tx.send(result);
+                });
             if let Some((prev_slot, prev_submission, prev_rx, prev_bytes)) = inflight.take() {
                 self.consume_band(
                     &buffers[prev_slot],
@@ -3214,8 +3321,7 @@ impl Drop for Frame<'_> {
         // buckets give their bytes back here. Persistent images are not
         // frame-scoped: Frame::new's eviction path and NativeGpu::drop free
         // those. Blob readbacks free through LedgerBlob at their own scope.
-        self.ledger
-            .free(GpuMemoryCategory::Buffer, UNIFORM_BYTES);
+        self.ledger.free(GpuMemoryCategory::Buffer, UNIFORM_BYTES);
         self.ledger.free(
             GpuMemoryCategory::FixedArray,
             (MAX_INSTANCES as u64) * 4 + self.ledger_curves_bytes,
@@ -3237,31 +3343,29 @@ pub(crate) fn present_bytes(
 ) -> Result<(Vec<u8>, Option<Vec<f32>>), String> {
     if !floating {
         let mut rgba = rgba;
+        if !straight_bytes && !software_raster {
+            futureox_design_kernel::figma_sampling::unpremultiply_rgba8_in_place(&mut rgba)?;
+            return Ok((rgba, None));
+        }
         for p in rgba.chunks_exact_mut(4) {
             if straight_bytes {
                 // Minified pixel preview has a Q12 premultiplied-byte resolve
                 // followed by the CPU preview's half-up integer conversion.
                 // Ordinary Metal byte display uses a different reciprocal/tie
-                // contract, e.g. [36,72,108,136] must become [68,135,203,136].
+                // contract, yielding [67,135,202,136] where Q12 gives [68,135,203,136].
                 let alpha = u32::from(p[3]);
                 for c in 0..3 {
-                    p[c] = if alpha == 0 { 0 } else {
+                    p[c] = if alpha == 0 {
+                        0
+                    } else {
                         ((u32::from(p[c]) * 510 + alpha) / (alpha * 2)).min(255) as u8
                     };
                 }
-                continue;
-            }
-            if software_raster {
+            } else {
                 p.copy_from_slice(&futureox_design_kernel::software_raster::straight_rgba8([
                     p[0], p[1], p[2], p[3],
                 ]));
-                continue;
             }
-            p.copy_from_slice(
-                &futureox_design_kernel::figma_sampling::unpremultiply_rgba8([
-                    p[0], p[1], p[2], p[3],
-                ]),
-            );
         }
         return Ok((rgba, None));
     }
@@ -3305,6 +3409,23 @@ pub(crate) fn present_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readback_keeps_byte_surface_preview_and_software_rounding_separate() {
+        let sample = [36, 72, 108, 136];
+        let read = |software, preview| {
+            present_bytes(sample.to_vec(), false, None, software, preview)
+                .unwrap()
+                .0
+        };
+        assert_eq!(read(false, false), [67, 135, 202, 136]);
+        assert_eq!(read(false, true), [68, 135, 203, 136]);
+        assert_eq!(read(true, true), [68, 135, 203, 136]);
+        assert_eq!(
+            read(true, false),
+            futureox_design_kernel::software_raster::straight_rgba8(sample)
+        );
+    }
 
     #[test]
     fn adapter_rank_prefers_discrete_and_rejects_cpu() {
@@ -3357,7 +3478,9 @@ mod tests {
         for raw in ["1", "true", "TRUE", " on ", "Yes", "On"] {
             assert!(switch_from_str(raw), "{raw:?} must opt in");
         }
-        for raw in ["", " ", "0", "false", "off", "no", "2", "enable", "pipeline"] {
+        for raw in [
+            "", " ", "0", "false", "off", "no", "2", "enable", "pipeline",
+        ] {
             assert!(!switch_from_str(raw), "{raw:?} must keep the default");
         }
         // Unset names are the normal case: the switches are off.
@@ -3373,10 +3496,15 @@ mod tests {
         for (width, height, multi_band) in [(97u32, 73u32, false), (2049, 4094, true)] {
             let rect = Rect::new(0, 0, width, height);
             let stride = width * 4;
-            let source: Vec<u8> = (0..stride * height).map(|index| (index % 251) as u8).collect();
+            let source: Vec<u8> = (0..stride * height)
+                .map(|index| (index % 251) as u8)
+                .collect();
             let padded = stride.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
                 * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-            assert_eq!(u64::from(padded) * u64::from(height) > MAX_READBACK_STAGING_BYTES, multi_band);
+            assert_eq!(
+                u64::from(padded) * u64::from(height) > MAX_READBACK_STAGING_BYTES,
+                multi_band
+            );
             for pipelined in [false, true] {
                 gpu.pipelined_readback = pipelined;
                 let mut frame = Frame::new(&mut gpu, &[], None, false, false);
@@ -3394,10 +3522,17 @@ mod tests {
                         bytes_per_row: Some(stride),
                         rows_per_image: Some(height),
                     },
-                    wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                    wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
                 );
                 let actual = frame.read_surface_rect(surface, rect).unwrap();
-                assert!(actual == source, "{width}x{height} byte mismatch (pipelined={pipelined})");
+                assert!(
+                    actual == source,
+                    "{width}x{height} byte mismatch (pipelined={pipelined})"
+                );
             }
         }
     }
@@ -3423,8 +3558,14 @@ mod tests {
     fn issue_2028_adapter_preference_limits_and_surface_budget_align_with_renderer() {
         assert_eq!(parse_gpu_preference(None), Ok(GpuPreference::Auto));
         assert_eq!(parse_gpu_preference(Some("auto")), Ok(GpuPreference::Auto));
-        assert_eq!(parse_gpu_preference(Some("discrete")), Ok(GpuPreference::Discrete));
-        assert_eq!(parse_gpu_preference(Some("integrated")), Ok(GpuPreference::Integrated));
+        assert_eq!(
+            parse_gpu_preference(Some("discrete")),
+            Ok(GpuPreference::Discrete)
+        );
+        assert_eq!(
+            parse_gpu_preference(Some("integrated")),
+            Ok(GpuPreference::Integrated)
+        );
         assert!(parse_gpu_preference(Some("high-performance")).is_err());
 
         assert_eq!(
@@ -3454,19 +3595,43 @@ mod tests {
         high.max_storage_buffer_binding_size = 1024 * 1024 * 1024;
         high.max_color_attachment_bytes_per_sample = 128;
         let requested = native_required_limits(&high);
-        assert_eq!(requested.max_texture_dimension_2d, high.max_texture_dimension_2d);
+        assert_eq!(
+            requested.max_texture_dimension_2d,
+            high.max_texture_dimension_2d
+        );
         assert_eq!(requested.max_buffer_size, high.max_buffer_size);
-        assert_eq!(requested.max_storage_buffer_binding_size, high.max_storage_buffer_binding_size);
-        assert_eq!(requested.max_color_attachment_bytes_per_sample, high.max_color_attachment_bytes_per_sample);
+        assert_eq!(
+            requested.max_storage_buffer_binding_size,
+            high.max_storage_buffer_binding_size
+        );
+        assert_eq!(
+            requested.max_color_attachment_bytes_per_sample,
+            high.max_color_attachment_bytes_per_sample
+        );
 
         let base = wgpu::Limits::default();
-        assert_eq!(native_required_limits(&base).max_texture_dimension_2d, base.max_texture_dimension_2d);
+        assert_eq!(
+            native_required_limits(&base).max_texture_dimension_2d,
+            base.max_texture_dimension_2d
+        );
 
         assert_eq!(native_surface_budget_bytes(None), Ok(256 * 1024 * 1024));
-        assert_eq!(native_surface_budget_bytes(Some("auto")), Ok(256 * 1024 * 1024));
-        assert_eq!(native_surface_budget_bytes(Some("384")), Ok(384 * 1024 * 1024));
-        assert_eq!(native_surface_budget_bytes(Some("512")), Ok(512 * 1024 * 1024));
-        assert_eq!(native_surface_budget_bytes(Some("2048")), Ok(512 * 1024 * 1024));
+        assert_eq!(
+            native_surface_budget_bytes(Some("auto")),
+            Ok(256 * 1024 * 1024)
+        );
+        assert_eq!(
+            native_surface_budget_bytes(Some("384")),
+            Ok(384 * 1024 * 1024)
+        );
+        assert_eq!(
+            native_surface_budget_bytes(Some("512")),
+            Ok(512 * 1024 * 1024)
+        );
+        assert_eq!(
+            native_surface_budget_bytes(Some("2048")),
+            Ok(512 * 1024 * 1024)
+        );
         assert!(native_surface_budget_bytes(Some("128")).is_err());
         assert!(native_surface_budget_bytes(Some("0512")).is_err());
     }
@@ -3476,14 +3641,49 @@ mod tests {
         assert_eq!(parse_compile_budget(None), Ok(None));
         assert_eq!(parse_compile_budget(Some("auto")), Ok(None));
         assert_eq!(parse_compile_budget(Some("0")), Ok(None));
-        assert_eq!(parse_compile_budget(Some("30000")), Ok(Some(Duration::from_millis(30_000))));
+        assert_eq!(
+            parse_compile_budget(Some("30000")),
+            Ok(Some(Duration::from_millis(30_000)))
+        );
         assert!(parse_compile_budget(Some("500")).is_err());
         assert!(parse_compile_budget(Some("abc")).is_err());
 
-        let a = pipeline_cache_filename(0x10de, 0x2482, wgpu::Backend::Dx12, "dx12", "1.0", Some("fxc"), &["shader-v1"]);
-        let b = pipeline_cache_filename(0x10de, 0x2482, wgpu::Backend::Dx12, "dx12", "1.0", Some("fxc"), &["shader-v1"]);
-        let c = pipeline_cache_filename(0x10de, 0x2482, wgpu::Backend::Dx12, "dx12", "1.0", Some("fxc"), &["shader-v2"]);
-        let d = pipeline_cache_filename(0x10de, 0x2482, wgpu::Backend::Dx12, "dx12", "1.0", Some("dxc"), &["shader-v1"]);
+        let a = pipeline_cache_filename(
+            0x10de,
+            0x2482,
+            wgpu::Backend::Dx12,
+            "dx12",
+            "1.0",
+            Some("fxc"),
+            &["shader-v1"],
+        );
+        let b = pipeline_cache_filename(
+            0x10de,
+            0x2482,
+            wgpu::Backend::Dx12,
+            "dx12",
+            "1.0",
+            Some("fxc"),
+            &["shader-v1"],
+        );
+        let c = pipeline_cache_filename(
+            0x10de,
+            0x2482,
+            wgpu::Backend::Dx12,
+            "dx12",
+            "1.0",
+            Some("fxc"),
+            &["shader-v2"],
+        );
+        let d = pipeline_cache_filename(
+            0x10de,
+            0x2482,
+            wgpu::Backend::Dx12,
+            "dx12",
+            "1.0",
+            Some("dxc"),
+            &["shader-v1"],
+        );
         assert_eq!(a, b);
         assert_ne!(a, c);
         assert_ne!(a, d);
@@ -3503,7 +3703,7 @@ mod tests {
             let swap = ay > ax;
             let z = if swap { ax / ay } else { ay / ax };
             let (u, base) = if z > 0.41421357_f32 {
-                ((z - 1.0_f32) / (z + 1.0_f32), 0.7853981633974483_f32)
+                ((z - 1.0_f32) / (z + 1.0_f32), std::f32::consts::FRAC_PI_4)
             } else {
                 (z, 0.0_f32)
             };
@@ -3518,10 +3718,10 @@ mod tests {
             let poly = u + (u * u2) * p;
             let mut a = base + poly;
             if swap {
-                a = 1.5707963267948966_f32 - a;
+                a = std::f32::consts::FRAC_PI_2 - a;
             }
             if x < 0.0 {
-                a = 3.141592653589793_f32 - a;
+                a = std::f32::consts::PI - a;
             }
             if y < 0.0 {
                 a = -a;
@@ -3530,8 +3730,7 @@ mod tests {
         }
         let mut max_err = 0.0_f64;
         for i in 0..10_000 {
-            let theta = -std::f64::consts::PI
-                + (i as f64 / 10_000.0) * std::f64::consts::TAU;
+            let theta = -std::f64::consts::PI + (i as f64 / 10_000.0) * std::f64::consts::TAU;
             let x = theta.cos() as f32;
             let y = theta.sin() as f32;
             let got = f64::from(atan2_rn_f32(y, x));

@@ -643,6 +643,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "futureox-design-formats"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futureox-design-color",
+ "futureox-design-runtime",
+ "miniz_oxide 0.9.1",
+ "plist",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "sha1",
+ "unicode-segmentation",
+ "zip",
+]
+
+[[package]]
 name = "futureox-design-foundation"
 version = "0.1.0"
 dependencies = [
@@ -675,6 +692,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "futureox-design-gpu-packet"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "zmij",
+]
+
+[[package]]
 name = "futureox-design-kernel"
 version = "0.1.0"
 dependencies = [
@@ -682,8 +708,10 @@ dependencies = [
  "bytemuck",
  "flo_curves",
  "futureox-design-color",
+ "futureox-design-formats",
  "futureox-design-foundation",
  "futureox-design-geometry",
+ "futureox-design-gpu-packet",
  "futureox-design-native-accel",
  "futureox-design-noise",
  "futureox-design-raster",
@@ -702,7 +730,6 @@ dependencies = [
  "png",
  "rkyv",
  "rustybuzz",
- "ruzstd",
  "serde",
  "serde_json",
  "sha1",
@@ -749,6 +776,7 @@ dependencies = [
 name = "futureox-design-runtime"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "futureox-design-foundation",
  "futureox-design-native-accel",
  "png",

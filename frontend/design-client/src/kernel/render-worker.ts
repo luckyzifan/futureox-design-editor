@@ -3646,7 +3646,9 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               regional:renderOptions.gpuGaussianRegions,hdr:executionPolicy.hdrCompositing,pixelPreview:renderOptions.pixelPreview,
               animation:renderOptions.animation,exportRegion:renderOptions.exportRegion},
               {auto:import.meta.env.VITE_DESIGN_GAUSSIAN_AUTO,prefix:import.meta.env.VITE_DESIGN_GAUSSIAN_PREFIX,regions:import.meta.env.VITE_DESIGN_GAUSSIAN_REGIONS})
-            const reuseUnusedPacket = cancelOversampledTile && !canStreamGaussian && !request.debug
+            // Only the ordinary, exactly keyed packet can be reused. Availability
+            // of a Gaussian retry does not change the ordinary compile.
+            const reuseUnusedPacket = cancelOversampledTile && !request.debug
             const slot = (tile: RasterTile) => namespace + '/' + coordinateSlot([
               tile.x, tile.y, tile.width, tile.height, tile.zoom, tile.phaseX ?? 0, tile.phaseY ?? 0,
               ...(cameraDependent ? [renderOptions.view.x, renderOptions.view.y, tile.zoom] : [])])
@@ -3723,6 +3725,9 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 catch (error) {
                   if(!current() || !canStreamGaussian || !blurBudgetRetryFailure(error))throw error
                   const packet=await inBands()
+                  // The retry uses distinct regional options and must never
+                  // be retained under the failed ordinary packet's key.
+                  packetOptions = undefined
                   if(windowKey && current())fullDensityGaussianWindow=windowKey
                   return packet
                 }

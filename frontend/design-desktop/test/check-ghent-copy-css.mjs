@@ -75,10 +75,8 @@ try {
   await page.locator('input[type=file][accept*=".fd"]').first().setInputFiles(file)
   const row=page.getByTestId('layer-'+id(42))
   await expect(row).toBeVisible({timeout:60000})
-  // Rows appear while the imported working copy is still being committed.
-  // Await the final import notice before checking the command's own notice.
   const footer=shell.locator('footer').last()
-  await expect(footer).toContainText('导入完成',{timeout:60000})
+  await expect(shell).toHaveAttribute('aria-busy','false',{timeout:60000})
   await expect(shell.locator('.save-status-label')).toHaveText('已自动保存到工作副本',{timeout:60000})
   const notice=page.getByRole('button',{name:'关闭导入提示'})
   if(await notice.isVisible())await notice.click()

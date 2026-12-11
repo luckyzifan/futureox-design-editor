@@ -8,6 +8,8 @@ members = [
     "crates/design-color",
     "crates/design-raster",
     "crates/design-runtime",
+    "crates/design-formats",
+    "crates/design-gpu-packet",
     "crates/design-kernel",
     "crates/design-gpu",
     "crates/design-desktop-backend",
@@ -22,18 +24,21 @@ publish = false
 license = "MIT"
 
 [workspace.dependencies]
+sqlx = { version = "0.9.0", default-features = false, features = ["sqlite", "runtime-tokio"] }
 axum = "0.8.9"
 tokio = { version = "1.54.1", default-features = false, features = ["macros", "rt", "rt-multi-thread", "net", "signal", "sync", "fs", "io-util", "io-std", "time"] }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "1.0.154", features = ["float_roundtrip", "raw_value"] }
 uuid = { version = "1.29.0", features = ["v4", "serde"] }
 sha2 = "0.10.9"
+sha1 = "0.10"
 wasm-bindgen = "=0.2.130"
 js-sys = "=0.3.107"
 im = "15.1"
 lz4_flex = "0.14"
 zip = { version = "9.4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 ruzstd = "0.9"
+plist = { version = "=1.10.1", default-features = false, features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
 miniz_oxide = "0.9"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 png = "0.18.1"

@@ -273,7 +273,12 @@ test('closing a pending read and choosing again does not let the old completion 
   click(mount.querySelector<HTMLButtonElement>('.system-font-picker button[style]')!); click(button('关闭'))
   click(button('选择本机字体')); await settle(() => !!mount.querySelector('.system-font-picker button[style]') && !button('选择本机字体').disabled)
   click(mount.querySelector<HTMLButtonElement>('.system-font-picker button[style]')!)
-  await act(async () => { resolves[1]({ status: 'ok', ...host.data }); await new Promise(r => setTimeout(r, 10)) })
+  await act(async () => { resolves[1]({ status: 'ok', ...host.data }) })
+  await settle(() => {
+    const doc = editor.state.doc
+    const id = doc.nodes[ids[0]].textStyle?.fontId
+    return !!id && id !== 'default' && !!doc.fonts?.[id]
+  })
   const after = editor.state.doc, version = editor.state.version; expect(after.nodes[ids[0]].textStyle?.fontId).not.toBe('default')
   await act(async () => { resolves[0]({ status: 'ok', ...host.data, data: btoa('invalid stale bytes') }); await new Promise(r => setTimeout(r, 10)) })
   expect(editor.state.doc).toBe(after); expect(editor.state.version).toBe(version)

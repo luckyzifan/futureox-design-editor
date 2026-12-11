@@ -58,3 +58,6 @@ mod figma_strict_parity_180;
 
 #[path = "figma_viewport_backdrop.rs"]
 mod figma_viewport_backdrop;
+
+#[path = "fig_wire_compatibility.rs"]
+mod fig_wire_compatibility;

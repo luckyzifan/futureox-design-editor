@@ -249,7 +249,8 @@ test('Figma Desktop native menu bar exposes Object, Text, Arrange, Vector, and V
     }
 
     const vectorLabels = top('Vector').submenu.filter(item => item.label).map(item => item.label)
-    assert.deepEqual(vectorLabels, ['Flatten', 'Join Selection', 'Close Path', 'Outline Stroke'])
+    assert.deepEqual(vectorLabels, ['Flatten', 'Join Selection', 'Smooth Join Selection', 'Delete and Heal Selection',
+      'Split Vector', 'Close Path', 'Simplify Vector', 'Offset Vector', 'Outline Stroke'])
 
     assert.equal(top('View').submenu.find(item => item.label === 'Layout Grids').accelerator, 'Shift+G')
     assert.equal(top('View').submenu.find(item => item.label === 'Show/Hide UI').accelerator, 'CmdOrCtrl+\\')
@@ -258,12 +259,18 @@ test('Figma Desktop native menu bar exposes Object, Text, Arrange, Vector, and V
     assert.equal(top('Edit').submenu.find(item => item.label === 'Paste to Replace').accelerator, 'CmdOrCtrl+Shift+Alt+V')
     const viewLabels = top('View').submenu.filter(item => item.label && !item.role).map(item => item.label)
     for (const expected of [
-      'Pixel Grid', 'Layout Grids', 'Rulers', 'Outlines', 'Show/Hide UI',
+      'Pixel Grid', 'Layout Grids', 'Rulers', 'Outlines', 'Additional labels', 'Show/Hide UI',
       'Center Selection', 'Zoom to Fit', 'Zoom to Selection',
       'Previous Page', 'Next Page', 'Actual Size', 'Zoom In', 'Zoom Out',
     ]) {
       assert.ok(viewLabels.includes(expected), `View > ${expected}`)
     }
+
+    const additionalLabels = top('View').submenu.find(item => item.label === 'Additional labels')
+    assert.equal(additionalLabels.type, 'checkbox')
+    assert.equal(additionalLabels.checked, false)
+    await state.invoke('set-figma-property-labels', true)
+    assert.equal(top('View').submenu.find(item => item.label === 'Additional labels').checked, true)
 
     const helpLabels = top('Help').submenu.filter(item => item.label && !item.role).map(item => item.label)
     assert.deepEqual(helpLabels, ['Keyboard Shortcuts', 'Run Command…'])
@@ -302,6 +309,7 @@ test('Figma Desktop native menu bar exposes Object, Text, Arrange, Vector, and V
     assert.ok(top('矢量').submenu.some(item => item.label === '连接所选路径'))
     assert.ok(top('视图').submenu.some(item => item.label === '布局网格'))
     assert.ok(top('视图').submenu.some(item => item.label === '显示/隐藏界面'))
+    assert.ok(top('视图').submenu.some(item => item.label === '属性标签' && item.checked === true))
   } finally {
     await state.dispose()
   }

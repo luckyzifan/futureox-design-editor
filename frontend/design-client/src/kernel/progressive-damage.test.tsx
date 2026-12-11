@@ -3117,6 +3117,85 @@ test('default-on wholeViewportCommit commits atomically with physical camera, ac
   expect(worker.calls).toHaveLength(2)
 })
 
+test.each([
+  { zoom: 1 / 16, profile: 'analytic', whole: false },
+  { zoom: 1 / 8, profile: 'analytic', whole: true },
+  { zoom: 1 / 16, profile: 'figmaSubpixel', whole: true },
+])('initial overview at $zoom with $profile chooses the exact native-density plan', async ({ zoom, profile, whole }) => {
+  vi.stubGlobal('WebGL2RenderingContext', class {})
+  vi.stubGlobal('navigator', { gpu: {} })
+  Object.assign(worker.policy, { desktopFullMath: true, desktopDisplay: true })
+  worker.cameraMoving = false
+  worker.dpr = 2
+  worker.dynamicPlan = true
+  const h = harness(false)
+  h.render({ backend: 'webgpu', width: 905, height: 922, view: { x: 0, y: 0, zoom }, rasterProfile: profile })
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
+  const first = worker.calls[0].options
+  expect(!!first.wholeViewportCommit).toBe(whole)
+  expect(first.view.zoom).toBe(zoom * worker.dpr)
+  if (!whole) {
+    worker.calls[0].resolve()
+    await vi.waitFor(() => expect(worker.calls.length).toBeGreaterThan(1))
+    const fill = worker.calls[1].options
+    expect(fill.wholeViewportCommit).toBeUndefined()
+    expect(fill.tileViewport.length).toBeGreaterThan(0)
+    expect(fill.tileViewport.every((tile: RasterTile) => tile.zoom === zoom * worker.dpr)).toBe(true)
+  }
+})
+
+test.each([
+  { count: 16, whole: false },
+  { count: 17, whole: true },
+  { count: 100, whole: true },
+  { count: 128, whole: true },
+  { count: 129, whole: false },
+  { count: 100, whole: false, disabled: true },
+])('large settled edits choose a single capture only after damage invalidates the visible cohort: %o',
+  async ({ count, whole, disabled }) => {
+    nativeNavigationHost()
+    vi.stubEnv('VITE_DESIGN_NATIVE_NAVIGATION', '0')
+    if (disabled) vi.stubEnv('VITE_DESIGN_WHOLE_VIEWPORT_REFINE', '0')
+    worker.dynamicPlan = true
+    const doc = blank()
+    const shapes = Array.from({ length: count }, (_, i) => makeNode('rectangle', i * 4, 10, 3, 3))
+    const selection = shapes.map(shape => shape.id)
+    doc.pages[0].children = selection
+    doc.nodes = Object.fromEntries(shapes.map(shape => [shape.id, shape]))
+    const view = { x: 0, y: 0, zoom: 1 }
+    const size = { width: 768, height: 512 }
+    const seeds = planTiles({ x: 0, y: 0, ...size }, 2).map((tile, i) => ({ ...tile, gpuTile: 1700 + i }))
+    const h = harness(seeds, doc)
+    const interaction = { document: doc, selection, active: false, epoch: 0, control: { current: null }, onReady() {} }
+    let commit: (event: unknown) => void
+    const subscribeDocumentCommits = (receive: typeof commit) => { commit = receive; return () => {} }
+    const base = { ...size, view, rasterProfile: 'analytic', interaction, subscribeDocumentCommits }
+    h.render(base)
+    await flushRasterWork()
+    const { compositor } = surfaceParts(h.render(base))
+    compositor.props.onPresented({ ...size, view, dpr: 2, interaction: false, ids: seeds.map(tile => tile.gpuTile) },
+      compositor.props.presentation, { client: worker.clients[0], deviceWorkerScope: 1, deviceIncarnation: 1, deviceOwner: 1 })
+    expect(surfaceParts(h.render(base)).wrapper.props['data-detail-ready']).toBe('true')
+    const next = structuredClone(doc)
+    for (const id of selection) next.nodes[id].transform[4] += 12
+    const before = worker.calls.length
+    commit!({ document: next, pageId: doc.pages[0].id, session: 0, kind: 'commit' })
+    const edit = { ...base, document: next, interaction: { ...interaction, document: next } }
+    h.render(edit)
+    await settleRejected()
+    expect(worker.calls).toHaveLength(before + 1)
+    const sync = worker.calls[before]
+    expect(sync.options.tileViewport).toEqual([])
+    expect(sync.options.wholeViewportCommit).toBeUndefined()
+    worker.clients[0].onDamage({ full: true })
+    sync.resolve()
+    await settleRejected()
+    const fill = worker.calls[before + 1].options
+    expect(!!fill.wholeViewportCommit).toBe(whole)
+    expect(fill.tileViewport.length).toBe(whole ? 0 : seeds.length)
+    expect(surfaceParts(h.render(edit)).wrapper.props['data-detail-ready']).toBe('false')
+  })
+
 test('wholeViewportCommit budget fallback delivers replacement tiles atomically without piecemeal partial exposure', async () => {
   vi.stubGlobal('WebGL2RenderingContext', class {})
   vi.stubGlobal('navigator', { gpu: {} })

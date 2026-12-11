@@ -240,18 +240,28 @@ to every `native-render:load/frame/stats` request and only decides when the host
 stops waiting and retires the sidecar. It changes no pixel and never relaxes an
 export, readback or reference path.
 
+### Native frame protocol
+
+The desktop bridge and `design-render --serve` default to `frb1`. Send one JSON
+line per command with a stable session (1–64 ASCII letters, digits or hyphens)
+and an increasing positive safe integer `id`. Each reply starts with `FRB1`
+and two little-endian u32 lengths for UTF-8 JSON metadata and raw RGBA8 pixels.
+Metadata echoes the session and id. Control replies have no pixels. Frames
+carry at most 48 MiB of pixels and 64 KiB of metadata.
+
+For legacy JSON lines with Base64 pixels, set `CORE_NATIVE_RENDER_PROTOCOL=json`
+in the desktop host or pass `--serve-protocol json` to the CLI. Unknown protocol
+names fail at startup. Neither protocol changes the selected rendering backend.
+
 ### Experimental frame slot transport
 
-`CORE_FRAME_TRANSPORT=shm` is an experimental, host-owned opt-in that is off by
-default; unset and every other value keep the current behaviour. It is a
-file-backed slot rather than a cross-process `mmap`: the renderer crate forbids
-unsafe code and memmap2's file mappings are unsafe constructors. The win is
-removing the per-frame stdout pipe and JSON base64 hop, not zero-copy pixels. It applies only
-when the bridge also runs the correlated `frb1` protocol
-(`CORE_NATIVE_RENDER_PROTOCOL=frb1`); under `json` it is ignored with one warning.
+Set `CORE_FRAME_TRANSPORT=shm` to move FRB1 pixel data from stdout to a
+host-owned file. This experiment is off by default. The renderer uses safe
+file I/O through the OS cache. Under legacy JSON the host ignores the setting
+and warns once.
 
 ```sh
-CORE_NATIVE_RENDER_PROTOCOL=frb1 CORE_FRAME_TRANSPORT=shm npm start
+CORE_FRAME_TRANSPORT=shm npm start
 ```
 
 For each spawn the host creates a `futureox-shm-*` directory under the OS temp

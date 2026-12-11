@@ -14,6 +14,7 @@ test('desktop package staging includes the preparation worker and its frame deco
  try{
   for(const directory of ['scripts','src','assets/branding','dist/renderer','node_modules/@electron/packager'])
    await mkdir(path.join(root,directory),{recursive:true})
+  await cp(new URL('../../../scripts/fastscan.mjs',import.meta.url),path.join(temporary,'scripts/fastscan.mjs'))
   await cp(new URL('../scripts/build-inputs.mjs',import.meta.url),path.join(root,'scripts/build-inputs.mjs'))
   // build-inputs hashes through the shared repo-root scanner; the synthetic
   // checkout needs it too (self-contained, Node builtins only).

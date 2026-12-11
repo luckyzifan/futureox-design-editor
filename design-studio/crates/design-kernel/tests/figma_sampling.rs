@@ -21,6 +21,31 @@ fn every_byte_pair_matches_independent_apple_unpremultiply_shader_readback() {
 }
 
 #[test]
+fn batch_unpremultiply_matches_every_metal_byte_pair_in_each_channel() {
+    let raw = include_bytes!(
+        "../../../../testing/fixtures/design/apple-unpremultiply-2026-10-13/conversion.rgba"
+    );
+    let mut input = Vec::new();
+    let mut expected = Vec::new();
+    for a in 0..=u8::MAX {
+        for c in 0..=u8::MAX {
+            let reference = |v: u8| raw[(usize::from(a) * 256 + usize::from(v)) * 4];
+            let [r, g, b] = [c, c.wrapping_add(73), !c];
+            input.extend_from_slice(&[r, g, b, a]);
+            expected.extend_from_slice(&[reference(r), reference(g), reference(b), a]);
+        }
+    }
+    unpremultiply_rgba8_in_place(&mut input).unwrap();
+    assert_eq!(input, expected);
+    unpremultiply_rgba8_in_place(&mut []).unwrap();
+    let mut odd = [36, 72, 108, 136, 9];
+    assert!(unpremultiply_rgba8_in_place(&mut odd).is_err());
+    assert_eq!(odd, [36, 72, 108, 136, 9]);
+    unpremultiply_rgba8_in_place(&mut odd[..4]).unwrap();
+    assert_eq!(odd, [67, 135, 202, 136, 9]);
+}
+
+#[test]
 fn native_metal_unorm8_filter_vectors() {
     // Independent M2 Pro texture2d_array<float>.sample readbacks, 2026-10-08.
     // One fixed first UV from each of 16 random palettes (seed 2026100802).

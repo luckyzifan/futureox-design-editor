@@ -36,6 +36,8 @@ test('loopback check rejects other addresses', () => {
   assert.equal(loopbackAddressAllowed('10.0.0.8'), false)
 })
 
+// Isolate short-lived servers from pooled HTTP sockets left by previous tests.
+// The dedicated default-port test below still exercises 3845 and fallback.
 const authorization = `Bearer ${token}`
 const initialize = { jsonrpc: '2.0', id: 1, method: 'initialize', params: {
   protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'integration-test', version: '1' },
@@ -97,7 +99,7 @@ test('HTTP server refuses public bind and serves only authorized clients with th
 })
 
 test('two HTTP clients can initialize concurrently and use the same request IDs independently', async t => {
-  const server = await startLoopbackFigmaMcp({ backend: facade(), token })
+  const server = await startLoopbackFigmaMcp({ backend: facade(), token, port: 0 })
   t.after(() => server.close())
   const [first, second] = await Promise.all([openClient(server.url), openClient(server.url)])
   assert.notEqual(first['mcp-session-id'], second['mcp-session-id'])
@@ -122,7 +124,7 @@ function readWithin(reader, ms) {
 }
 
 test('HTTP GET opens one text/event-stream per session, and DELETE ends it', async t => {
-  const server = await startLoopbackFigmaMcp({ backend: facade(), token })
+  const server = await startLoopbackFigmaMcp({ backend: facade(), token, port: 0 })
   t.after(() => server.close())
   const headers = await openClient(server.url)
   const missing = await fetch(server.url, { headers: { authorization, accept: 'text/event-stream' } })
@@ -152,7 +154,7 @@ test('HTTP validates a tool session assertion against the current client before 
   const execute = backend.execute
   const forwarded = []
   backend.execute = (request, context) => { forwarded.push(request); return execute(request, context) }
-  const server = await startLoopbackFigmaMcp({ backend, token })
+  const server = await startLoopbackFigmaMcp({ backend, token, port: 0 })
   t.after(() => server.close())
   const [first, second] = await Promise.all([openClient(server.url), openClient(server.url)])
   const request = { ...selectionRequest, params: { ...selectionRequest.params, arguments: { sessionId: first['mcp-session-id'] } } }
@@ -182,7 +184,7 @@ test('a pending HTTP tool can be cancelled and grant revocation retires every cl
       started()
     }),
   }
-  const server = await startLoopbackFigmaMcp({ backend, token })
+  const server = await startLoopbackFigmaMcp({ backend, token, port: 0 })
   t.after(() => server.close())
   const [first, second] = await Promise.all([openClient(server.url), openClient(server.url)])
   const active = post(server.url, selectionRequest, authorization, first)
@@ -199,7 +201,7 @@ test('a pending HTTP tool can be cancelled and grant revocation retires every cl
 })
 
 test('HTTP body and session limits allow recovery without replacing another client', async t => {
-  const server = await startLoopbackFigmaMcp({ backend: facade(), token })
+  const server = await startLoopbackFigmaMcp({ backend: facade(), token, port: 0 })
   t.after(() => server.close())
   const oversize = await post(server.url, { ...initialize, extra: 'x'.repeat(1024 * 1024) }, authorization)
   assert.equal(oversize.status, 413)
@@ -229,7 +231,7 @@ test('HTTP download_assets URLs require the same bearer and are not anonymous', 
         : {},
     }),
   })
-  const server = await startLoopbackFigmaMcp({ backend, token })
+  const server = await startLoopbackFigmaMcp({ backend, token, port: 0 })
   t.after(() => server.close())
   const exporter = await openClient(server.url)
   const response = await post(server.url, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: {
@@ -261,7 +263,7 @@ test('HTTP use_figma sends plugin code to the injected host bridge and keeps the
   }
   const execute = async request => ({ ok: true, method: request.method, documentId: 'doc', session: 1, revision: 2, result: {} })
   const bridged = new FigmaFacade({ execute, methods: [{ name: 'document.get' }], scope: 'write', pluginBridge: bridge })
-  const server = await startLoopbackFigmaMcp({ backend: bridged, token })
+  const server = await startLoopbackFigmaMcp({ backend: bridged, token, port: 0 })
   t.after(() => server.close())
   const headers = await openClient(server.url)
   const call = await post(server.url, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: {
@@ -273,7 +275,7 @@ test('HTTP use_figma sends plugin code to the injected host bridge and keeps the
   assert.deepEqual(seen, [{ code: 'figma.currentPage.selection.length', description: 'Plugin edit', documentId: 'doc', session: 1, revision: 2 }])
 
   const bare = new FigmaFacade({ execute, methods: [{ name: 'document.get' }, { name: 'batch.apply' }], scope: 'write', pluginBridge: null })
-  const blockedServer = await startLoopbackFigmaMcp({ backend: bare, token })
+  const blockedServer = await startLoopbackFigmaMcp({ backend: bare, token, port: 0 })
   t.after(() => blockedServer.close())
   const blockedHeaders = await openClient(blockedServer.url)
   const blocked = await post(blockedServer.url, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: {
@@ -286,7 +288,7 @@ test('HTTP use_figma sends plugin code to the injected host bridge and keeps the
 })
 
 test('IPv6 loopback publishes its own reachable URL', async t => {
-  const server = await startLoopbackFigmaMcp({ backend: facade(), token, host: '::1' })
+  const server = await startLoopbackFigmaMcp({ backend: facade(), token, host: '::1', port: 0 })
   t.after(() => server.close())
   assert.match(server.url, /^http:\/\/\[::1\]:\d+\/mcp$/)
   const response = await fetch(server.url)
@@ -310,7 +312,7 @@ test('PDF export URLs return the PDF bytes only with the bearer', async t => {
         : {},
     }),
   })
-  const server = await startLoopbackFigmaMcp({ backend, token })
+  const server = await startLoopbackFigmaMcp({ backend, token, port: 0 })
   t.after(() => server.close())
   const headers = await openClient(server.url)
   let requestId = 2
@@ -356,7 +358,7 @@ test('get_screenshot URL is the PNG and the default crop includes overlapping co
       }
     },
   })
-  const server = await startLoopbackFigmaMcp({ backend, token })
+  const server = await startLoopbackFigmaMcp({ backend, token, port: 0 })
   t.after(() => server.close())
   const headers = await openClient(server.url)
   const response = await post(server.url, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: {

@@ -12,6 +12,7 @@ crate-type = ["rlib"]
 
 [features]
 default = [
+    "document-interop",
     "pdf-interop",
     "heic-export",
     "video-export",
@@ -20,20 +21,25 @@ default = [
     "fig-zstd",
     "extra-raster-formats",
 ]
-pdf-interop = []
+# Scene conversion is optional for a standalone native renderer. The default
+# desktop and WebAssembly builds keep all document adapters.
+document-interop = ["futureox-design-formats/fig"]
+pdf-interop = ["futureox-design-formats/pdf-interop"]
 heic-export = []
 video-export = ["futureox-design-runtime/video-export"]
 svg-export = []
-sketch-legacy-plist = ["dep:plist"]
-fig-zstd = ["dep:ruzstd"]
+sketch-legacy-plist = ["document-interop", "futureox-design-formats/sketch-legacy-plist"]
+fig-zstd = ["document-interop", "futureox-design-formats/fig-zstd"]
 extra-raster-formats = ["image/webp", "image/gif", "image/tiff", "futureox-design-color/extra-raster-formats"]
 native-sonic-json = ["dep:sonic-rs"]
 compact-node-vectors = ["dep:thin-vec"]
 mapped-source-snapshot = ["dep:rkyv", "dep:memmap2"]
 # Measurement-only example. Lib tests compile the same module via cfg(test).
 frame-split-profile = []
+fast-rgba8 = ["futureox-design-color/fast-rgba8"]
 
 [dependencies]
+futureox-design-formats = { path = "../design-formats", default-features = false }
 futureox-design-foundation = { path = "../design-foundation" }
 futureox-design-native-accel = { path = "../design-native-accel" }
 futureox-design-noise = { path = "../design-noise" }
@@ -41,6 +47,7 @@ futureox-design-geometry = { path = "../design-geometry" }
 futureox-design-color = { path = "../design-color" }
 futureox-design-raster = { path = "../design-raster" }
 futureox-design-runtime = { path = "../design-runtime", default-features = false }
+futureox-design-gpu-packet = { path = "../design-gpu-packet" }
 serde.workspace = true
 serde_json.workspace = true
 zmij = "1.0.23"
@@ -59,13 +66,11 @@ unicode-bidi.workspace = true
 unicode-linebreak.workspace = true
 unicode-segmentation.workspace = true
 sha2.workspace = true
-sha1 = "0.10"
+sha1.workspace = true
 im.workspace = true
 lz4_flex.workspace = true
 zip.workspace = true
-ruzstd = { workspace = true, optional = true }
 miniz_oxide.workspace = true
-plist = { version = "=1.10.1", optional = true, default-features = false, features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Splash text masks. System FreeType is Poppler's text rasterizer. WASM keeps
@@ -79,6 +84,7 @@ memmap2 = { version = "=0.9.11", optional = true }
 mimalloc = "0.1.52"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+futureox-design-formats = { path = "../design-formats", default-features = false, features = ["fig"] }
 wasm-bindgen.workspace = true
 js-sys.workspace = true
 
@@ -133,8 +139,16 @@ harness = false
 [build-dependencies]
 serde_json.workspace = true
 
+[[bin]]
+name = "sketch_import"
+path = "src/bin/sketch_import.rs"
+required-features = ["document-interop"]
+
 [dev-dependencies]
+# Legacy Sketch fixtures construct binary property lists directly.
+plist.workspace = true
 futureox-design-color = { path = "../design-color", features = ["test-support"] }
+futureox-design-formats = { path = "../design-formats", default-features = false, features = ["fig"] }
 image = { workspace = true, features = ["webp", "gif", "tiff"] }
 base64.workspace = true
 tiny-skia = { version = "=0.12.0", default-features = false, features = ["std"] }

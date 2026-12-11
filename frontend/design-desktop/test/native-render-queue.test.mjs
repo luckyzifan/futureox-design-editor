@@ -17,7 +17,10 @@ function fixture(t, options = {}) {
     queueMicrotask(() => { child.signalCode = signal; child.emit('exit', null, signal); child.emit('close') })
     return true
   }
-  const bridge = new NativeRenderProcess('/owned/design-render', undefined, 'cpu', { spawnProcess: () => child, ...options })
+  const bridge = new NativeRenderProcess('/owned/design-render', undefined, 'cpu', { protocol: 'json', spawnProcess: (_binary, args) => {
+    assert.deepEqual(args, ['--serve', '--backend', 'cpu', '--serve-protocol', 'json'])
+    return child
+  }, ...options })
   bridge.spawnProcess()
   t.after(() => bridge.stop())
   const reply = value => child.stdout.write(JSON.stringify(value) + '\n')

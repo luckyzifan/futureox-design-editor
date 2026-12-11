@@ -205,16 +205,15 @@ export function NumberField({ label, value, onChange, resolveInput, min = -1e6, 
           e.preventDefault()
           startDraft()
           draftRevision.current++
-          diagnostic.start()
           try {
             const fineStep = e.altKey && (interfacePreference.getSnapshot().uiMode !== 'figma' || shortcutPlatform() !== 'mac')
             const next = Math.min(max, Math.max(min, propertyExpression(draft.current, original.current, unit) + (e.key === 'ArrowUp' ? 1 : -1) * step * (e.shiftKey ? 10 : fineStep ? .1 : 1)))
-            draft.current = shown(next); dirty.current = true; e.currentTarget.value = draft.current; changed()
+            draft.current = shown(next); dirty.current = true; e.currentTarget.value = draft.current; finish()
           } catch { setValidity('请先修正数值表达式') }
         }
         if (e.key === 'Escape') {
           e.preventDefault(); diagnostic.cancel(); original.current = value; draft.current = String(value); dirty.current = false
-          e.currentTarget.value = shown(value); setValidity(''); changed()
+          e.currentTarget.value = shown(value); setValidity(''); changed(); e.currentTarget.blur()
         }
         if (e.key === 'Enter' && finish()) e.currentTarget.blur()
       }}

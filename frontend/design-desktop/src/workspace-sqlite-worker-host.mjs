@@ -71,13 +71,13 @@ class WorkspaceSqliteWorker {
   }
 
   decodeResponse(frame) {
-    if (frame instanceof Uint8Array && frame.byteLength > 0 && frame.buffer instanceof ArrayBuffer &&
-        !(frame.buffer instanceof SharedArrayBuffer) &&
-        frame.byteOffset === 0 && frame.byteLength === frame.buffer.byteLength) {
-      return this.call('decode-response', { frame }, [frame.buffer])
-    }
-    const copy = new Uint8Array(frame)
-    return this.call('decode-response', { frame: copy }, [copy.buffer])
+    // Pooled or sliced views must never expose or detach a sibling's storage.
+    const parts = (Array.isArray(frame) ? frame : [frame]).map(part => {
+      if (part instanceof Uint8Array && part.buffer instanceof ArrayBuffer &&
+          part.byteOffset === 0 && part.byteLength === part.buffer.byteLength) return part
+      return new Uint8Array(part)
+    })
+    return this.call('decode-response', { parts }, parts.map(part => part.buffer))
   }
 
   close() {

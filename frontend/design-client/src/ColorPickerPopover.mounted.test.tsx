@@ -400,6 +400,94 @@ test('selection and fill readouts keep a Display P3 swatch and badge', async () 
   expect(mount.querySelector<HTMLInputElement>('input.paint-inline-color')?.value).toBe('1 0.15 0.1')
 })
 
+for (const uiMode of ['figma', 'sketch'] as const) test(`${uiMode} gradient stop drag survives a stale capture notification and creates one history step`, async () => {
+  interfacePreference.set({ uiMode, locale: 'zh-CN' })
+  const doc = structuredClone(editor.authoredDocument)
+  doc.nodes[id].fills[0] = { ...doc.nodes[id].fills[0], kind: 'linear', color: '#000000', stops: [
+    { offset: 0, color: '#000000' }, { offset: .29, color: '#777777' }, { offset: 1, color: '#ffffff' },
+  ] }
+  editor.load(doc); editor.select([id])
+  await act(async () => root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>))
+  await click(button('颜色'))
+  let bar = document.querySelector<HTMLElement>('[data-testid="popover-gradient-stops"]')!
+  bar.getBoundingClientRect = () => ({ left: 0, top: 0, right: 100, bottom: 20, width: 100, height: 20, x: 0, y: 0, toJSON() {} })
+  let capture: number | null = null
+  const fire = async (target: Element, type: string, clientX: number, button = 0) => {
+    const event = new PointerEvent(type, { bubbles: true, cancelable: true, clientX, button })
+    Object.defineProperties(event, { pointerId: { value: 1 }, isPrimary: { value: true } })
+    Object.assign(target, {
+      setPointerCapture: (id: number) => { capture = id },
+      hasPointerCapture: (id: number) => capture === id,
+      releasePointerCapture: () => { capture = null },
+    })
+    await act(async () => { target.dispatchEvent(event) })
+  }
+  const thumb = (index: number) => bar.querySelectorAll<HTMLButtonElement>('.gradient-stop-thumb')[index]
+  const offsets = () => editor.state.doc.nodes[id].fills[0].stops.map(stop => stop.offset)
+  await fire(thumb(1), 'pointerdown', 29, 2)
+  await fire(thumb(1), 'pointerup', 29, 2)
+  await fire(thumb(1), 'pointerdown', 29)
+  await fire(thumb(1), 'pointerup', 29)
+  await fire(thumb(1), 'pointerdown', 29)
+  await fire(thumb(1), 'pointerup', 29)
+  await fire(thumb(1), 'dblclick', 29)
+  await fire(bar, 'pointerdown', 82)
+  await fire(bar, 'pointerup', 82)
+  expect(offsets()).toEqual([0, .29, .82, 1])
+  const inserted = editor.state.doc
+  await fire(thumb(1), 'pointerdown', 29)
+  for (let step = 1; step <= 14; step++) await fire(thumb(1), 'pointermove', 29 + Math.round(31 * step / 14))
+  expect(offsets()).toEqual([0, .6, .82, 1])
+  await fire(thumb(1), 'lostpointercapture', 29)
+  await fire(thumb(1), 'pointerup', 60)
+  expect(offsets()).toEqual([0, .6, .82, 1])
+  expect(editor.interactionActive).toBe(false)
+  const moved = editor.state.doc
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 210)) })
+  expect(editor.state.doc).toBe(moved)
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 700)) })
+  expect(editor.state.doc).toBe(moved)
+  await act(async () => dialog()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
+  expect(dialog()).toBeNull()
+  expect(editor.state.doc).toBe(moved)
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toBe(inserted)
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(doc)
+  expect(editor.canUndo).toBe(false)
+  await act(async () => { editor.redo(); editor.redo() })
+  await click(button('颜色'))
+  bar = document.querySelector<HTMLElement>('[data-testid="popover-gradient-stops"]')!
+  bar.getBoundingClientRect = () => ({ left: 0, top: 0, right: 100, bottom: 20, width: 100, height: 20, x: 0, y: 0, toJSON() {} })
+  const beforeReorder = editor.state.doc
+  await fire(thumb(1), 'pointerdown', 60)
+  for (let step = 1; step <= 14; step++) await fire(thumb(1), 'pointermove', 60 + Math.round(35 * step / 14))
+  expect(offsets()).toEqual([0, .95, .82, 1])
+  await fire(thumb(1), 'lostpointercapture', 29)
+  await fire(thumb(1), 'pointerup', 95)
+  expect(offsets()).toEqual([0, .82, .95, 1])
+  expect(thumb(2).getAttribute('aria-pressed')).toBe('true')
+  expect(editor.interactionActive).toBe(false)
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(beforeReorder)
+  const beforeCancel = editor.state.doc, version = editor.state.version
+  await fire(thumb(1), 'pointerdown', 60)
+  await fire(thumb(1), 'pointermove', 40)
+  await fire(thumb(1), 'pointercancel', 40)
+  expect(editor.state.doc).toBe(beforeCancel)
+  expect(editor.state.version).toBe(version)
+  expect(editor.interactionActive).toBe(false)
+  await fire(thumb(1), 'pointerdown', 60)
+  await fire(thumb(1), 'pointermove', 75)
+  capture = null
+  await fire(thumb(1), 'lostpointercapture', 75)
+  expect(offsets()).toEqual([0, .75, .82, 1])
+  expect(editor.interactionActive).toBe(false)
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(beforeCancel)
+})
+
+
 test('native tool command settles its own focused popover but cannot bypass an invalid draft', async () => {
   await open(); await type(field('填充颜色值'), '#invalid')
   await act(async () => dispatchEditorCommand(editor, 'set-tool-rectangle'))

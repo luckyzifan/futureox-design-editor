@@ -44,6 +44,21 @@ test('#2045: buildUnifiedFontFamilies indexes 1,000 local font faces without O(F
   expect(catalogEntryFor('NotARealFontFamilyXYZ')).toBeUndefined()
 })
 
+test('#2045: repeated local cuts preserve normalized aliases, italic styles and catalog refreshes', () => {
+  const local = (id: string, family: string, style: string, italic = false) => ({
+    id, family, style, postscript: id, index: 0, italic,
+  })
+  const localFonts = [
+    local('first', 'Family 123', 'Semi Bold'),
+    local('alias', 'Ｆａｍｉｌｙ 123', 'Semi-Bold'),
+    local('italic', 'Family 123', 'Semi_Bold', true),
+  ]
+  const group = buildUnifiedFontFamilies({ localFonts }).find(family => family.key === 'family123')
+  expect(group?.styles.map(style => style.localFont?.id)).toEqual(['first', 'italic'])
+  const refreshed = buildUnifiedFontFamilies({ localFonts: localFonts.slice(1) }).find(family => family.key === 'family123')
+  expect(refreshed?.styles.map(style => style.localFont?.id)).toEqual(['alias', 'italic'])
+})
+
 test('#2045: ensureBundledFamilyPreviews bounds concurrent FontFace loads to 4 in flight', async () => {
   let inFlight = 0
   let peakInFlight = 0
@@ -207,5 +222,6 @@ test('#2112: strict opt-in compute-alpha flag, lossless rgba32float compression,
   expect(prefix).not.toContain("import.meta.env.VITE_DESIGN_PREFIX_COMPUTE_ALPHA !== '0'")
 
   const progressive = fs.readFileSync(path.join(srcDir, 'kernel/ProgressiveSurface.tsx'), 'utf8')
-  expect(progressive).toContain('if (!coldDesktopExactStartup && displayed && allowsReducedSampling(view.zoom)')
+  expect(progressive).toContain('const canFillCoarse = !directDesktopExactStartup || (reusableFrame && displayed && !displayed.preview)')
+  expect(progressive).toContain('if (canFillCoarse && displayed && allowsReducedSampling(view.zoom)')
 })

@@ -1,4 +1,4 @@
-import sampleCoverageWgsl from '../../../../../design-studio/crates/design-kernel/shaders/sample-coverage.wgsl?raw'
+import sampleCoverageWgsl from '../../../../../design-studio/crates/design-gpu-packet/shaders/sample-coverage.wgsl?raw'
 
 /** Sampled interval classification without analytic coverage64 routines or
  * module-scope private scratch arrays (`cvWords[35]`). */

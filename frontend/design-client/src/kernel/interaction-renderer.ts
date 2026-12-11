@@ -1347,7 +1347,10 @@ export class InteractionRenderer {
     const token = this.nextGeneration()
     if (!this.sharedClient) this.client?.cancelPreview()
     this.pending = { document: props.document, pageId, ids: key, scale: requestedScale,viewportRevision:this.viewportRevision }
-    const contentGesture = props.active && (!!r && !this.baseOffsets(r.plan, props.document) || ['rotate', 'scale'].includes(props.gestureKind || ''))
+    // Resize changes content bounds, even before its first document patch.
+    // Warm the same live capture used by the subsequent resize samples.
+    const contentGesture = props.active && (!!r && !this.baseOffsets(r.plan, props.document) ||
+      ['resize', 'rotate', 'scale'].includes(props.gestureKind || ''))
     // Managed layers require linear-light recomposition. The legacy byte
     // presenter leaves that work to the kernel instead of blending sRGB bytes.
     const pad = 128 / view.zoom

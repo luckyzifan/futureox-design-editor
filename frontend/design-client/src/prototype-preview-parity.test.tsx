@@ -17,8 +17,11 @@ import {
 import { PrototypePlayer } from './PrototypePlayer'
 
 vi.mock('./kernel/Surface', () => ({
-  KernelSurface: ({ width, height, view }: { width: number; height: number; view: { zoom: number } }) =>
-    React.createElement('div', { 'data-testid': 'mock-kernel-surface', 'data-width': width, 'data-height': height, 'data-zoom': view.zoom }),
+  KernelSurface: ({ document, width, height, view }: { document: { nodes: Record<string, { kind: string; width: number }> }; width: number; height: number; view: { zoom: number } }) =>
+    React.createElement('div', {
+      'data-testid': 'mock-kernel-surface', 'data-width': width, 'data-height': height, 'data-zoom': view.zoom,
+      'data-frame-widths': Object.values(document.nodes).filter(node => node.kind === 'frame').map(node => node.width).join(','),
+    }),
 }))
 
 vi.mock('./TransparentOverlay', () => ({
@@ -304,6 +307,139 @@ describe('mounted PrototypePlayer Figma & Sketch parity interactions', () => {
         }))
       })
       expect(card.querySelector('header strong')?.textContent).toContain('Home v2 Live')
+    } finally {
+      await act(async () => root.unmount())
+    }
+  })
+
+  test('Figma Inline Options closes on Escape before the preview itself', async () => {
+    const { dom, host, root } = mountDom(1440, 900)
+    const doc = blank('Inline Esc'), first = node('frame', 0, 0, 400, 300), second = node('frame', 500, 0, 400, 300)
+    doc.nodes[first.id] = first; doc.nodes[second.id] = second; doc.pages[0].children = [first.id, second.id]
+    let closed = 0
+    try {
+      await act(async () => {
+        root.render(React.createElement(PrototypePlayer, {
+          document: doc, inline: true, pageId: doc.pages[0].id, startNode: first.id, onClose: () => { closed++ },
+        }))
+      })
+      const options = host.querySelector<HTMLDetailsElement>('[data-testid="prototype-options"]')!
+      options.open = true
+      await act(async () => {
+        options.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }))
+      })
+      expect(options.open).toBe(false)
+      expect(closed).toBe(0)
+      await act(async () => {
+        host.querySelector<HTMLElement>('.prototype-player')!.dispatchEvent(
+          new dom.window.KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }))
+      })
+      expect(closed).toBe(1)
+    } finally {
+      await act(async () => root.unmount())
+    }
+  })
+
+  test('Figma Inline Escape closes the preview when the last-frame pager disabled and focus fell to body', async () => {
+    const { dom, host, root } = mountDom(1440, 900)
+    const doc = blank('Inline Last'), first = node('frame', 0, 0, 400, 300), second = node('frame', 500, 0, 400, 300)
+    doc.nodes[first.id] = first; doc.nodes[second.id] = second; doc.pages[0].children = [first.id, second.id]
+    let closed = 0
+    try {
+      await act(async () => {
+        root.render(React.createElement(PrototypePlayer, {
+          document: doc, inline: true, pageId: doc.pages[0].id, startNode: first.id, onClose: () => { closed++ },
+        }))
+      })
+      const next = host.querySelector<HTMLButtonElement>('[data-testid="prototype-next-frame"]')!
+      await act(async () => next.click())
+      expect(next.disabled).toBe(true)
+      await act(async () => {
+        dom.window.document.body.focus()
+        dom.window.document.body.dispatchEvent(new dom.window.KeyboardEvent('keydown', {
+          key: 'Escape', code: 'Escape', bubbles: true, cancelable: true,
+        }))
+      })
+      expect(closed).toBe(1)
+    } finally {
+      await act(async () => root.unmount())
+    }
+  })
+
+  test('Figma Inline Options expose Responsive and Follow prototype instead of scaling the authored frame', async () => {
+    const { dom, host, root } = mountDom(1440, 900)
+    const doc = blank('Inline Responsive'), first = node('frame', 0, 0, 1920, 1080), second = node('frame', 2100, 0, 1920, 1080)
+    doc.nodes[first.id] = first; doc.nodes[second.id] = second; doc.pages[0].children = [first.id, second.id]
+    const followed: string[] = []
+    try {
+      await act(async () => {
+        root.render(React.createElement(PrototypePlayer, {
+          document: doc, inline: true, pageId: doc.pages[0].id, startNode: first.id,
+          onClose: () => {}, onFollowFrame: id => followed.push(id),
+        }))
+      })
+      const player = host.querySelector<HTMLElement>('.prototype-player')!
+      const responsive = host.querySelector<HTMLInputElement>('[data-testid="prototype-responsive-toggle"]')!
+      expect(responsive).not.toBeNull()
+      const scrollEl = host.querySelector<HTMLElement>('[data-testid="prototype-scroll"]')!
+      const frameWidths = () => (host.querySelector<HTMLElement>('[data-testid="mock-kernel-surface"]')!.dataset.frameWidths || '')
+        .split(',').filter(Boolean).map(Number)
+      const scaled = Number(scrollEl.dataset.zoomPercent)
+      expect(scaled).toBeLessThan(50)
+      expect(Math.min(...frameWidths())).toBe(1920)
+      await act(async () => { responsive.click() })
+      expect(player.dataset.responsive).toBe('true')
+      expect(Number(scrollEl.dataset.zoomPercent)).toBe(100)
+      // Responsive relayouts the current frame at the container size; it does
+      // not keep the authored 1920-wide scaling snapshot.
+      expect(Math.min(...frameWidths())).toBeLessThan(600)
+      expect(Math.max(...frameWidths())).toBe(1920)
+
+      const follow = host.querySelector<HTMLInputElement>('[data-testid="prototype-follow-prototype"]')!
+      await act(async () => { follow.click() })
+      expect(followed.at(-1)).toBe(first.id)
+      await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="prototype-next-frame"]')!.click() })
+      expect(followed.at(-1)).toBe(second.id)
+      await act(async () => { follow.click() })
+      const count = followed.length
+      await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="prototype-prev-frame"]')!.click() })
+      expect(followed).toHaveLength(count)
+      expect(player.dataset.followPrototype).toBeUndefined()
+    } finally {
+      await act(async () => root.unmount())
+    }
+  })
+
+  test('Figma Inline Options resize the window to 100% and reset a freely dragged aspect ratio', async () => {
+    const { dom, host, root } = mountDom(1440, 900)
+    const doc = blank('Inline Resize'), frame = node('frame', 0, 0, 400, 300)
+    doc.nodes[frame.id] = frame; doc.pages[0].children = [frame.id]
+    try {
+      await act(async () => {
+        root.render(React.createElement(PrototypePlayer, {
+          document: doc, inline: true, pageId: doc.pages[0].id, startNode: frame.id, onClose: () => {},
+        }))
+      })
+      const card = host.querySelector<HTMLElement>('.prototype-inline-card')!
+      const handle = host.querySelector<HTMLElement>('[data-testid="prototype-inline-resize"]')!
+      const pointer = (type: string, x: number, y: number) => new dom.window.MouseEvent(type, {
+        bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y,
+      })
+      await act(async () => handle.dispatchEvent(pointer('pointerdown', 0, 0)))
+      await act(async () => handle.dispatchEvent(pointer('pointermove', 80, 120)))
+      await act(async () => handle.dispatchEvent(pointer('pointerup', 80, 120)))
+      const stretched = { width: parseInt(card.style.width, 10), height: parseInt(card.style.height, 10) }
+      expect(stretched.width / stretched.height).not.toBeCloseTo(400 / 300, 2)
+
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="prototype-reset-aspect"]')!.click())
+      const ratio = (parseInt(card.style.width, 10) - 20) / (parseInt(card.style.height, 10) - 56)
+      expect(ratio).toBeCloseTo(400 / 300, 1)
+
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="prototype-resize-window"]')!.click())
+      expect(parseInt(card.style.width, 10)).toBeGreaterThanOrEqual(300)
+      expect(parseInt(card.style.height, 10)).toBeGreaterThanOrEqual(240)
+      expect(parseInt(card.style.width, 10)).toBeLessThanOrEqual(dom.window.innerWidth - 24)
+      expect(parseInt(card.style.height, 10)).toBeLessThanOrEqual(dom.window.innerHeight - 96)
     } finally {
       await act(async () => root.unmount())
     }

@@ -102,91 +102,178 @@ pub(crate) fn analytic_display_damage(
     native_zoom: f64,
     fonts: &Fonts,
 ) -> Option<AnalyticDisplayDamage> {
-    if doc.color_management.is_some() || !doc.animations.is_empty() { return None; }
+    if doc.color_management.is_some() || !doc.animations.is_empty() {
+        return None;
+    }
     let selected = doc.nodes.get(moved)?;
-    if selected.kind != "vector" || selected.mask || !selected.render_children().is_empty() ||
-        selected.effects.iter().any(|e| e.visible) ||
-        parents.ancestors(moved).any(|id| doc.nodes.get(id).is_none_or(|node|
-            node.mask || doc.mask_child(node).is_some() || node.boolean_operation.is_some() ||
-                node.effects.iter().any(|e| e.visible)))
-    { return None; }
-    let outlined_stroke = outlined_stroke_translation_bounds(doc, parents, moved, transform, native_zoom);
+    if selected.kind != "vector"
+        || selected.mask
+        || !selected.render_children().is_empty()
+        || selected.effects.iter().any(|e| e.visible)
+        || parents.ancestors(moved).any(|id| {
+            doc.nodes.get(id).is_none_or(|node| {
+                node.mask
+                    || doc.mask_child(node).is_some()
+                    || node.boolean_operation.is_some()
+                    || node.effects.iter().any(|e| e.visible)
+            })
+        })
+    {
+        return None;
+    }
+    let outlined_stroke =
+        outlined_stroke_translation_bounds(doc, parents, moved, transform, native_zoom);
     let mut repair_blockers = outlined_stroke.map(|_| Vec::new());
     let root = parents.ancestors(moved).last().unwrap_or(moved);
-    let page = doc.pages.iter().find(|page| page.children.iter().any(|id| id == root))?;
-    let mut stack: Vec<_> = page.children.iter().rev().map(|id| (id.as_str(), Transform::default(), true)).collect();
+    let page = doc
+        .pages
+        .iter()
+        .find(|page| page.children.iter().any(|id| id == root))?;
+    let mut stack: Vec<_> = page
+        .children
+        .iter()
+        .rev()
+        .map(|id| (id.as_str(), Transform::default(), true))
+        .collect();
     let mut reads = Vec::new();
     let mut painted_move = false;
     let mut visited = 0;
     while let Some((id, parent, pointwise)) = stack.pop() {
         visited += 1;
-        if visited > 4096 { return None; }
+        if visited > 4096 {
+            return None;
+        }
         let node = doc.nodes.get(id)?;
-        if !node.visible || node.opacity <= 0. { continue; }
+        if !node.visible || node.opacity <= 0. {
+            continue;
+        }
         painted_move |= id == moved;
         let matrix = parent.concat(node.transform);
-        let visible: Vec<_> = node.effects.iter().filter(|effect| effect.visible).collect();
-        let local = visible.iter().all(|effect| effect.kind == "background-blur");
+        let visible: Vec<_> = node
+            .effects
+            .iter()
+            .filter(|effect| effect.visible)
+            .collect();
+        let local = visible
+            .iter()
+            .all(|effect| effect.kind == "background-blur");
         // A pass-through filter can consume the incoming painter even without
         // an explicit backdrop effect. It has no certificate in this lane.
-        if node.passes_backdrop() && !local { return None; }
+        if node.passes_backdrop() && !local {
+            return None;
+        }
         if let Some(effect) = node.backdrop_effect() {
-            let [a,b,c,d,_,_] = matrix.0;
-            if !pointwise || !local || node.mask || node.passes_backdrop() || node.clip ||
-                node.kind == "text" || effect.glass.is_some() ||
-                visible.len() != 1 ||
-                effect.kind != "background-blur" || !effect.sketch_backdrop ||
-                effect.gradient_blur.is_some() || b != 0. || c != 0. || a <= 0. || d <= 0.
-            { return None; }
+            let [a, b, c, d, _, _] = matrix.0;
+            if !pointwise
+                || !local
+                || node.mask
+                || node.passes_backdrop()
+                || node.clip
+                || node.kind == "text"
+                || effect.glass.is_some()
+                || visible.len() != 1
+                || effect.kind != "background-blur"
+                || !effect.sketch_backdrop
+                || effect.gradient_blur.is_some()
+                || b != 0.
+                || c != 0.
+                || a <= 0.
+                || d <= 0.
+            {
+                return None;
+            }
             let reach = 3. * effect.sketch_backdrop_sigma(matrix.max_scale());
-            if !reach.is_finite() || !(0. ..=128.).contains(&reach) || reads.len() >= 12 { return None; }
+            if !reach.is_finite() || !(0. ..=128.).contains(&reach) || reads.len() >= 12 {
+                return None;
+            }
             // Boolean paint is a resolved outline; render_children() omits
             // the operands. Bounds use the same fill path as the GPU.
             let paths = node.paths().ok()?;
             let b = crate::bounds::path_bounds(&paths.0, matrix)?;
             let bounds = [b.x - 2., b.y - 2., b.width + 4., b.height + 4.];
-            if bounds.iter().any(|v| !v.is_finite() || v.abs() > 1_000_000.) { return None; }
+            if bounds
+                .iter()
+                .any(|v| !v.is_finite() || v.abs() > 1_000_000.)
+            {
+                return None;
+            }
             // Backdrops capture the incoming painter before drawing their
             // own children. Anything painted before the moving leaf has the
             // same input in both revisions.
             if painted_move {
                 reads.push(AnalyticBackdropRead { bounds, reach });
             }
-            if let Some(blockers) = &mut repair_blockers { blockers.push(bounds); }
+            if let Some(blockers) = &mut repair_blockers {
+                blockers.push(bounds);
+            }
         }
         for child in node.render_children().iter().rev() {
-            stack.push((child.as_str(), matrix, pointwise && local && !node.mask &&
-                node.boolean_operation.is_none()));
+            stack.push((
+                child.as_str(),
+                matrix,
+                pointwise && local && !node.mask && node.boolean_operation.is_none(),
+            ));
         }
     }
-    if !painted_move { return None; }
+    if !painted_move {
+        return None;
+    }
     // The general damage envelope may interleave ancestor or reader bounds.
     // Issue the old and new resolved footprints directly for this certificate.
-    let direct = outlined_stroke.or_else(|| resolved_translation_bounds(doc, parents, moved, transform, fonts))?
+    let direct = outlined_stroke
+        .or_else(|| resolved_translation_bounds(doc, parents, moved, transform, fonts))?
         .map(bounds_rect);
-    Some(AnalyticDisplayDamage { direct, reads, repair_blockers })
+    Some(AnalyticDisplayDamage {
+        direct,
+        reads,
+        repair_blockers,
+    })
 }
 
 /// Compute the actual outlined ink with the same device-scale tolerance as
 /// the analytic tile compiler. The authored miter limit is only a ceiling.
 fn outlined_stroke_translation_bounds(
-    doc: &Document, parents: &crate::render_index::Parents, id: &str, next: Transform, native_zoom: f64,
+    doc: &Document,
+    parents: &crate::render_index::Parents,
+    id: &str,
+    next: Transform,
+    native_zoom: f64,
 ) -> Option<[[f64; 4]; 2]> {
     let node = doc.nodes.get(id)?;
-    let mut strokes = node.strokes.iter().filter(|s| crate::individual_stroke::stroke_has_ink(node, s));
+    let mut strokes = node
+        .strokes
+        .iter()
+        .filter(|s| crate::individual_stroke::stroke_has_ink(node, s));
     let stroke = strokes.next()?;
-    if strokes.next().is_some() || node.fills.iter().any(|p| p.visible) ||
-        node.blend != "normal" || node.clip || node.derived_path.is_some() ||
-        node.vector_brush.is_some() || node.dynamic_stroke.is_some() || node.path_offset != 0. ||
-        node.network.as_ref().is_none_or(|network| crate::stroke::has_zero_seam_edge(network)) ||
-        crate::individual_stroke::weights_for(node, stroke).is_some() || stroke.paint.kind != "solid" ||
-        stroke.align != "center" || !matches!(stroke.cap.as_str(), "butt" | "square") ||
-        !matches!(stroke.join.as_str(), "miter" | "bevel") || !stroke.dash.is_empty() ||
-        !stroke.width_profile.is_empty() || !stroke.start_marker.is_none() || !stroke.end_marker.is_none() ||
-        !(0. ..=128.).contains(&stroke.width)
-    { return None; }
+    if strokes.next().is_some()
+        || node.fills.iter().any(|p| p.visible)
+        || node.blend != "normal"
+        || node.clip
+        || node.derived_path.is_some()
+        || node.vector_brush.is_some()
+        || node.dynamic_stroke.is_some()
+        || node.path_offset != 0.
+        || node
+            .network
+            .as_ref()
+            .is_none_or(|network| crate::stroke::has_zero_seam_edge(network))
+        || crate::individual_stroke::weights_for(node, stroke).is_some()
+        || stroke.paint.kind != "solid"
+        || stroke.align != "center"
+        || !matches!(stroke.cap.as_str(), "butt" | "square")
+        || !matches!(stroke.join.as_str(), "miter" | "bevel")
+        || !stroke.dash.is_empty()
+        || !stroke.width_profile.is_empty()
+        || !stroke.start_marker.is_none()
+        || !stroke.end_marker.is_none()
+        || !(0. ..=128.).contains(&stroke.width)
+    {
+        return None;
+    }
     let (_, path) = node.paths().ok()?;
-    if path.commands.len() > 32 { return None; }
+    if path.commands.len() > 32 {
+        return None;
+    }
     let ancestors: Vec<_> = parents.ancestors(id).collect();
     let mut matrix = Transform::default();
     let mut device = Transform([native_zoom, 0., 0., native_zoom, 0., 0.]);
@@ -196,19 +283,30 @@ fn outlined_stroke_translation_bounds(
         device = device.concat(transform);
     }
     let scale = device.concat(node.transform).max_scale();
-    if !(0.125 ..=64.).contains(&scale) { return None; }
+    if !(0.125..=64.).contains(&scale) {
+        return None;
+    }
     let tolerance = 0.125 / scale;
     let lines = path.flatten(Transform::default(), tolerance).ok()?;
     let outline = crate::stroke::expand(&lines, stroke, tolerance, 0.).ok()?;
     let bounds = |transform| {
         let m = matrix.concat(transform);
-        let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        let mut b = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
         for point in outline.iter().flat_map(|c| c.points.iter()) {
             let p = m.point(*point);
-            if !p.finite() { return None; }
+            if !p.finite() {
+                return None;
+            }
             union_box(&mut b, [p.x - 2., p.y - 2., p.x + 2., p.y + 2.]);
         }
-        b.iter().all(|v| v.is_finite() && v.abs() <= 1_000_000.).then_some(b)
+        b.iter()
+            .all(|v| v.is_finite() && v.abs() <= 1_000_000.)
+            .then_some(b)
     };
     Some([bounds(node.transform)?, bounds(next)?])
 }
@@ -220,10 +318,15 @@ fn outlined_stroke_translation_bounds(
 fn parent_index(doc: &Document) -> BTreeMap<&str, &str> {
     parent_index_pages(doc, None)
 }
-fn parent_index_pages<'a>(doc: &'a Document, only: Option<&std::collections::BTreeSet<&'a str>>) -> BTreeMap<&'a str, &'a str> {
+fn parent_index_pages<'a>(
+    doc: &'a Document,
+    only: Option<&std::collections::BTreeSet<&'a str>>,
+) -> BTreeMap<&'a str, &'a str> {
     let mut parents = BTreeMap::new();
     for page in &doc.pages {
-        if only.is_some_and(|pages| !pages.contains(page.id.as_str())) { continue; }
+        if only.is_some_and(|pages| !pages.contains(page.id.as_str())) {
+            continue;
+        }
         let mut stack: Vec<&String> = page.children.iter().collect();
         while let Some(id) = stack.pop() {
             if let Some(node) = doc.nodes.get(id) {
@@ -246,23 +349,38 @@ struct DamageContext<'a> {
 }
 impl<'a> DamageContext<'a> {
     fn new(document: &'a Document, pages: Option<&std::collections::BTreeSet<&'a str>>) -> Self {
-        Self { document, pages: pages.cloned(), parents: parent_index_pages(document, pages),
-            with_pages: std::cell::OnceCell::new() }
+        Self {
+            document,
+            pages: pages.cloned(),
+            parents: parent_index_pages(document, pages),
+            with_pages: std::cell::OnceCell::new(),
+        }
     }
     fn including_pages(&self) -> &BTreeMap<&'a str, &'a str> {
         self.with_pages.get_or_init(|| {
             // The optical map includes page roots. The mask-chain map does
             // not. Preserve the original traversal for ambiguous raw graphs.
-            let selected = |page: &&crate::scene::Page| self.pages.as_ref().is_none_or(|ids| ids.contains(page.id.as_str()));
-            if self.document.pages.iter().filter(selected).any(|page|
-                self.document.nodes.contains_key(&page.id) || page.children.iter().any(|id| self.parents.contains_key(id.as_str()))) {
+            let selected = |page: &&crate::scene::Page| {
+                self.pages
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(page.id.as_str()))
+            };
+            if self.document.pages.iter().filter(selected).any(|page| {
+                self.document.nodes.contains_key(&page.id)
+                    || page
+                        .children
+                        .iter()
+                        .any(|id| self.parents.contains_key(id.as_str()))
+            }) {
                 return parent_map_pages(self.document, self.pages.as_ref());
             }
             #[cfg(test)]
             PARENT_MAP_CONSTRUCTIONS.with(|count| count.set(count.get() + 1));
             let mut parents = self.parents.clone();
             for page in self.document.pages.iter().filter(selected) {
-                for id in &page.children { parents.insert(id.as_str(), page.id.as_str()); }
+                for id in &page.children {
+                    parents.insert(id.as_str(), page.id.as_str());
+                }
             }
             parents
         })
@@ -270,18 +388,33 @@ impl<'a> DamageContext<'a> {
 }
 /// Pages that own every edited id. None means an id is not under any page, so
 /// the caller keeps the full index.
-fn edited_pages<'a>(doc: &'a Document, ids: &[&str]) -> Option<std::collections::BTreeSet<&'a str>> {
-    let mut pending: std::collections::BTreeSet<&str> = ids.iter().copied().filter(|id| doc.nodes.contains_key(*id)).collect();
+fn edited_pages<'a>(
+    doc: &'a Document,
+    ids: &[&str],
+) -> Option<std::collections::BTreeSet<&'a str>> {
+    let mut pending: std::collections::BTreeSet<&str> = ids
+        .iter()
+        .copied()
+        .filter(|id| doc.nodes.contains_key(*id))
+        .collect();
     let mut pages = std::collections::BTreeSet::new();
-    if pending.is_empty() { return Some(pages); }
+    if pending.is_empty() {
+        return Some(pages);
+    }
     for page in &doc.pages {
-        if pending.is_empty() { break; }
+        if pending.is_empty() {
+            break;
+        }
         let mut stack: Vec<&str> = page.children.iter().map(String::as_str).collect();
         let mut guard = 0usize;
         while let Some(id) = stack.pop() {
             guard += 1;
-            if guard > doc.nodes.len() { return None; }
-            if pending.remove(id) { pages.insert(page.id.as_str()); }
+            if guard > doc.nodes.len() {
+                return None;
+            }
+            if pending.remove(id) {
+                pages.insert(page.id.as_str());
+            }
             if let Some(node) = doc.nodes.get(id) {
                 stack.extend(node.children.iter().map(String::as_str));
             }
@@ -289,15 +422,35 @@ fn edited_pages<'a>(doc: &'a Document, ids: &[&str]) -> Option<std::collections:
     }
     pending.is_empty().then_some(pages)
 }
-fn foreign_connector_targets(doc: &Document, pages: &std::collections::BTreeSet<&str>, parents: &BTreeMap<&str, &str>, edited: &[&str]) -> bool {
+fn foreign_connector_targets(
+    doc: &Document,
+    pages: &std::collections::BTreeSet<&str>,
+    parents: &BTreeMap<&str, &str>,
+    edited: &[&str],
+) -> bool {
     for page in &doc.pages {
-        if pages.contains(page.id.as_str()) { continue; }
+        if pages.contains(page.id.as_str()) {
+            continue;
+        }
         let mut stack: Vec<&str> = page.children.iter().map(String::as_str).collect();
         while let Some(id) = stack.pop() {
-            let Some(node) = doc.nodes.get(id) else { continue; };
+            let Some(node) = doc.nodes.get(id) else {
+                continue;
+            };
             if let Some(connector) = &node.connector {
-                for endpoint in [connector.from.node_id.as_deref(), connector.to.node_id.as_deref()].into_iter().flatten() {
-                    if edited.iter().any(|id| inside_edited_subtree(parents, endpoint, id)) { return true; }
+                for endpoint in [
+                    connector.from.node_id.as_deref(),
+                    connector.to.node_id.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if edited
+                        .iter()
+                        .any(|id| inside_edited_subtree(parents, endpoint, id))
+                    {
+                        return true;
+                    }
                 }
             }
             stack.extend(node.children.iter().map(String::as_str));
@@ -305,16 +458,28 @@ fn foreign_connector_targets(doc: &Document, pages: &std::collections::BTreeSet<
     }
     false
 }
-fn each_page_node<'a>(doc: &'a Document, pages: Option<&std::collections::BTreeSet<&str>>, mut visit: impl FnMut(&'a str, &'a Node) -> bool) -> bool {
+fn each_page_node<'a>(
+    doc: &'a Document,
+    pages: Option<&std::collections::BTreeSet<&str>>,
+    mut visit: impl FnMut(&'a str, &'a Node) -> bool,
+) -> bool {
     for page in &doc.pages {
-        if pages.is_some_and(|set| !set.contains(page.id.as_str())) { continue; }
+        if pages.is_some_and(|set| !set.contains(page.id.as_str())) {
+            continue;
+        }
         let mut stack: Vec<&str> = page.children.iter().map(String::as_str).collect();
         let mut guard = 0usize;
         while let Some(id) = stack.pop() {
             guard += 1;
-            if guard > doc.nodes.len() { return false; }
-            let Some(node) = doc.nodes.get(id) else { continue; };
-            if !visit(id, node) { return false; }
+            if guard > doc.nodes.len() {
+                return false;
+            }
+            let Some(node) = doc.nodes.get(id) else {
+                continue;
+            };
+            if !visit(id, node) {
+                return false;
+            }
             stack.extend(node.children.iter().map(String::as_str));
         }
     }
@@ -323,7 +488,9 @@ fn each_page_node<'a>(doc: &'a Document, pages: Option<&std::collections::BTreeS
 fn inside_edited_subtree(parents: &BTreeMap<&str, &str>, endpoint: &str, edited: &str) -> bool {
     let mut cursor = endpoint;
     loop {
-        if cursor == edited { return true; }
+        if cursor == edited {
+            return true;
+        }
         match parents.get(cursor) {
             Some(parent) => cursor = parent,
             None => return false,
@@ -367,14 +534,22 @@ pub(crate) fn resolved_material_damage(
 /// but cannot spread it. Use the lowered ancestors and the original effect
 /// and stroke outsets rather than the visual bounds of the logical group.
 pub(crate) fn resolved_mask_consumer_damage(
-    doc: &Document, id: &str, transform: Transform, fonts: &Fonts,
+    doc: &Document,
+    id: &str,
+    transform: Transform,
+    fonts: &Fonts,
 ) -> Option<PatchDamage> {
     let parents = crate::render_index::Parents::new(doc);
     let [old, new] = resolved_translation_bounds(doc, &parents, id, transform, fonts)?;
     let mut union = old;
     union_box(&mut union, new);
-    Some(PatchDamage { full: false, reason: None, bounds: Some(bounds_rect(union)),
-        rects: Some(vec![bounds_rect(old), bounds_rect(new)]), translation_only: Some(true) })
+    Some(PatchDamage {
+        full: false,
+        reason: None,
+        bounds: Some(bounds_rect(union)),
+        rects: Some(vec![bounds_rect(old), bounds_rect(new)]),
+        translation_only: Some(true),
+    })
 }
 
 fn bounds_rect([x, y, right, bottom]: [f64; 4]) -> [f64; 4] {
@@ -382,17 +557,41 @@ fn bounds_rect([x, y, right, bottom]: [f64; 4]) -> [f64; 4] {
 }
 
 fn resolved_translation_bounds(
-    doc: &Document, parents: &crate::render_index::Parents, id: &str, transform: Transform, fonts: &Fonts,
+    doc: &Document,
+    parents: &crate::render_index::Parents,
+    id: &str,
+    transform: Transform,
+    fonts: &Fonts,
 ) -> Option<[[f64; 4]; 2]> {
     let node = doc.nodes.get(id)?;
     let ancestors: Vec<_> = parents.ancestors(id).collect();
-    let matrix = ancestors.iter().rev().try_fold(Transform::default(), |matrix, id|
-        Some(matrix.concat(doc.nodes.get(*id)?.transform)))?;
+    let matrix = ancestors
+        .iter()
+        .rev()
+        .try_fold(Transform::default(), |matrix, id| {
+            Some(matrix.concat(doc.nodes.get(*id)?.transform))
+        })?;
     let mut next = node.clone();
     next.transform = transform;
     let old = subtree_bounds_from(doc, id, matrix, Some(fonts), false)?;
-    let new = subtree_bounds_node_observed(doc, id, matrix, Some(fonts), false, false, &mut |_, _| true, Some(&next), None)?;
-    if old.iter().chain(new.iter()).any(|v| !v.is_finite() || v.abs() > 1e9) { return None; }
+    let new = subtree_bounds_node_observed(
+        doc,
+        id,
+        matrix,
+        Some(fonts),
+        false,
+        false,
+        &mut |_, _| true,
+        Some(&next),
+        None,
+    )?;
+    if old
+        .iter()
+        .chain(new.iter())
+        .any(|v| !v.is_finite() || v.abs() > 1e9)
+    {
+        return None;
+    }
     Some([old, new])
 }
 
@@ -400,44 +599,95 @@ fn resolved_translation_bounds(
 /// Borrow the existing parent index and evaluate only the old/new leaf paths.
 /// Effects/masks on the affected path and any backdrop reading that isolation
 /// keep the complete old damage derivation; no clip-box guess narrows support.
-pub(crate) fn resolved_leaf_pose_damage(doc:&Document,parents:&crate::render_index::Parents,
-    transforms:&BTreeMap<String,Transform>,fonts:&Fonts)->Option<PatchDamage>{
-    if transforms.is_empty()||transforms.len()>16{return None}
-    let contains=|ancestor:&str,child:&str|{
-        if ancestor==child||parents.ancestors(child).any(|p|p==ancestor){return true}
-        let root=parents.ancestors(child).last().unwrap_or(child);
-        doc.pages.iter().any(|p|p.id==ancestor&&p.children.iter().any(|id|id==root))
-    };
-    for (id,node) in &doc.nodes{
-        if node.effects.iter().any(|e|e.visible&&e.kind=="noise"){return None}
-        if node.backdrop_effect().is_none(){continue}
-        let mut root=id.as_str();let mut scope=None;
-        for parent in parents.ancestors(id){
-            if !doc.nodes.get(parent)?.passes_backdrop(){scope=Some(parent);break}
-            root=parent;
-        }
-        let scope=scope.or_else(||doc.pages.iter().find(|p|p.children.iter().any(|id|id==root)).map(|p|p.id.as_str()))?;
-        if transforms.keys().any(|edited|contains(scope,edited)||contains(edited,scope)){return None}
+pub(crate) fn resolved_leaf_pose_damage(
+    doc: &Document,
+    parents: &crate::render_index::Parents,
+    transforms: &BTreeMap<String, Transform>,
+    fonts: &Fonts,
+) -> Option<PatchDamage> {
+    if transforms.is_empty() || transforms.len() > 16 {
+        return None;
     }
-    let mut union:Option<[f64;4]>=None;let mut rects=Vec::new();let mut translation=true;
-    for (id,transform) in transforms{
-        let node=doc.nodes.get(id)?;
-        if node.mask { return None; }
+    let contains = |ancestor: &str, child: &str| {
+        if ancestor == child || parents.ancestors(child).any(|p| p == ancestor) {
+            return true;
+        }
+        let root = parents.ancestors(child).last().unwrap_or(child);
+        doc.pages
+            .iter()
+            .any(|p| p.id == ancestor && p.children.iter().any(|id| id == root))
+    };
+    for (id, node) in &doc.nodes {
+        if node.effects.iter().any(|e| e.visible && e.kind == "noise") {
+            return None;
+        }
+        if node.backdrop_effect().is_none() {
+            continue;
+        }
+        let mut root = id.as_str();
+        let mut scope = None;
+        for parent in parents.ancestors(id) {
+            if !doc.nodes.get(parent)?.passes_backdrop() {
+                scope = Some(parent);
+                break;
+            }
+            root = parent;
+        }
+        let scope = scope.or_else(|| {
+            doc.pages
+                .iter()
+                .find(|p| p.children.iter().any(|id| id == root))
+                .map(|p| p.id.as_str())
+        })?;
+        if transforms
+            .keys()
+            .any(|edited| contains(scope, edited) || contains(edited, scope))
+        {
+            return None;
+        }
+    }
+    let mut union: Option<[f64; 4]> = None;
+    let mut rects = Vec::new();
+    let mut translation = true;
+    for (id, transform) in transforms {
+        let node = doc.nodes.get(id)?;
+        if node.mask {
+            return None;
+        }
         // A container pose stays local when this node itself does not filter.
         // Child support still comes from the same subtree bounds oracle; a
         // visible effect on the container can sample outside that proof.
-        if !node.render_children().is_empty() && (node.clip || node.boolean_operation.is_some() ||
-            node.effects.iter().any(|e| e.visible)) { return None; }
+        if !node.render_children().is_empty()
+            && (node.clip
+                || node.boolean_operation.is_some()
+                || node.effects.iter().any(|e| e.visible))
+        {
+            return None;
+        }
         let has_effects = node.effects.iter().any(|e| e.visible);
-        if has_effects && (node.kind != "vector" || node.blend != "normal" || node.path_offset != 0. ||
-            node.vector_brush.is_some() || node.derived_path.is_some() || node.strokes.iter().any(|s| s.visible) ||
-            !node.fills.iter().any(|p| p.visible) ||
-            node.effects.iter().any(|e| e.visible && e.kind != "inner-shadow")) { return None; }
-        let ancestors:Vec<_>=parents.ancestors(id).collect();let mut matrix=Transform::default();
-        for id in ancestors.into_iter().rev(){
-            let n=doc.nodes.get(id)?;
-            if n.mask||n.effects.iter().any(|e|e.visible)||n.boolean_operation.is_some(){return None}
-            matrix=matrix.concat(n.transform);
+        if has_effects
+            && (node.kind != "vector"
+                || node.blend != "normal"
+                || node.path_offset != 0.
+                || node.vector_brush.is_some()
+                || node.derived_path.is_some()
+                || node.strokes.iter().any(|s| s.visible)
+                || !node.fills.iter().any(|p| p.visible)
+                || node
+                    .effects
+                    .iter()
+                    .any(|e| e.visible && e.kind != "inner-shadow"))
+        {
+            return None;
+        }
+        let ancestors: Vec<_> = parents.ancestors(id).collect();
+        let mut matrix = Transform::default();
+        for id in ancestors.into_iter().rev() {
+            let n = doc.nodes.get(id)?;
+            if n.mask || n.effects.iter().any(|e| e.visible) || n.boolean_operation.is_some() {
+                return None;
+            }
+            matrix = matrix.concat(n.transform);
         }
         let bounds = if has_effects {
             // An inner shadow multiplies its coverage by the original plane's
@@ -450,22 +700,61 @@ pub(crate) fn resolved_leaf_pose_damage(doc:&Document,parents:&crate::render_ind
             };
             [support(node.transform)?, support(*transform)?]
         } else {
-            let before=subtree_bounds_from(doc,id,matrix,Some(fonts),false)?;
-            let mut next=node.clone();next.transform=*transform;
-            let after=subtree_bounds_node_observed(doc,id,matrix,Some(fonts),false,false,&mut|_,_|true,Some(&next),None)?;
-            [before,after]
+            let before = subtree_bounds_from(doc, id, matrix, Some(fonts), false)?;
+            let mut next = node.clone();
+            next.transform = *transform;
+            let after = subtree_bounds_node_observed(
+                doc,
+                id,
+                matrix,
+                Some(fonts),
+                false,
+                false,
+                &mut |_, _| true,
+                Some(&next),
+                None,
+            )?;
+            [before, after]
         };
         for bounds in bounds {
-            if bounds.iter().any(|v|!v.is_finite()||v.abs()>1e9){return None}
-            if let Some(union)=&mut union{union_box(union,bounds)}else{union=Some(bounds)}
-            rects.push([bounds[0],bounds[1],bounds[2]-bounds[0],bounds[3]-bounds[1]]);
+            if bounds.iter().any(|v| !v.is_finite() || v.abs() > 1e9) {
+                return None;
+            }
+            if let Some(union) = &mut union {
+                union_box(union, bounds)
+            } else {
+                union = Some(bounds)
+            }
+            rects.push([
+                bounds[0],
+                bounds[1],
+                bounds[2] - bounds[0],
+                bounds[3] - bounds[1],
+            ]);
         }
-        translation&=node.transform.0[..4].iter().zip(transform.0).all(|(a,b)|a.to_bits()==b.to_bits());
+        translation &= node.transform.0[..4]
+            .iter()
+            .zip(transform.0)
+            .all(|(a, b)| a.to_bits() == b.to_bits());
     }
-    let bounds=union?;
-    Some(PatchDamage{full:false,reason:None,bounds:Some([bounds[0],bounds[1],bounds[2]-bounds[0],bounds[3]-bounds[1]]),
-        rects:Some(rects),translation_only:translation.then_some(true)})
+    let bounds = union?;
+    Some(PatchDamage {
+        full: false,
+        reason: None,
+        bounds: Some([
+            bounds[0],
+            bounds[1],
+            bounds[2] - bounds[0],
+            bounds[3] - bounds[1],
+        ]),
+        rects: Some(rects),
+        translation_only: translation.then_some(true),
+    })
 }
+
+// Each moved leaf contributes its old and new footprint to the 256-rect
+// certificate. Larger selections keep the full dependency walk.
+pub(crate) const MAX_INDEXED_POSE_NODES: usize = 128;
 
 /// Fast-path exact leaf-pose damage using the cached `RenderIndex`.
 /// Handles finite `background-blur` readers in O(edited + blurs) instead of
@@ -478,9 +767,25 @@ pub(crate) fn resolved_leaf_pose_damage_indexed(
     transforms: &BTreeMap<String, Transform>,
     fonts: &Fonts,
 ) -> Option<PatchDamage> {
-    if transforms.is_empty() || transforms.len() > 16 { return None; }
-    if index.has_noise || index.has_glass_backdrop { return None; }
+    if transforms.is_empty() || transforms.len() > MAX_INDEXED_POSE_NODES {
+        return None;
+    }
+    if index.has_noise || index.has_glass_backdrop {
+        return None;
+    }
     let has_blurs = !index.background_blurs.is_empty();
+    // For a large selection, never walk a reader chain per moved node or
+    // derive bounds under a parent that might itself move in this patch.
+    let batch = transforms.len() > 16;
+    if batch
+        && (has_blurs
+            || !index.simple_page_tree
+            || index.has_repeats
+            || index.has_connectors
+            || !index.sketch_mask_owners.is_empty())
+    {
+        return None;
+    }
     if has_blurs && (!index.simple_page_tree || index.has_connectors || index.has_repeats) {
         return None;
     }
@@ -503,13 +808,31 @@ pub(crate) fn resolved_leaf_pose_damage_indexed(
         subtree_bounds_from(doc, id, matrix, Some(fonts), false)
     };
     let push_rect = |rects: &mut Vec<[f64; 4]>, union: &mut Option<[f64; 4]>, bounds: [f64; 4]| {
-        if let Some(u) = union { union_box(u, bounds); } else { *union = Some(bounds); }
-        let rect = [bounds[0], bounds[1], bounds[2] - bounds[0], bounds[3] - bounds[1]];
-        if !rects.contains(&rect) { rects.push(rect); }
+        if let Some(u) = union {
+            union_box(u, bounds);
+        } else {
+            *union = Some(bounds);
+        }
+        let rect = [
+            bounds[0],
+            bounds[1],
+            bounds[2] - bounds[0],
+            bounds[3] - bounds[1],
+        ];
+        if !rects.contains(&rect) {
+            rects.push(rect);
+        }
         if rects.len() > 256 {
             let mut merged = bounds;
-            for r in rects.iter() { union_box(&mut merged, [r[0], r[1], r[0] + r[2], r[1] + r[3]]); }
-            *rects = vec![[merged[0], merged[1], merged[2] - merged[0], merged[3] - merged[1]]];
+            for r in rects.iter() {
+                union_box(&mut merged, [r[0], r[1], r[0] + r[2], r[1] + r[3]]);
+            }
+            *rects = vec![[
+                merged[0],
+                merged[1],
+                merged[2] - merged[0],
+                merged[3] - merged[1],
+            ]];
         }
     };
     let mut edited_pages = std::collections::HashSet::new();
@@ -518,24 +841,51 @@ pub(crate) fn resolved_leaf_pose_damage_indexed(
     let mut translation = true;
     for (id, transform) in transforms {
         let node = doc.nodes.get(id)?;
-        if node.mask { return None; }
-        if has_blurs && (node.component.is_some() || node.component_set || index.in_sketch_mask_chain(id)) {
+        if node.mask {
             return None;
         }
-        if !node.render_children().is_empty() && (node.clip || node.boolean_operation.is_some()
-            || node.effects.iter().any(|e| e.visible))
+        if batch
+            && (!matches!(node.kind.as_str(), "rectangle" | "ellipse")
+                || !node.children.is_empty()
+                || node.effects.iter().any(|effect| effect.visible)
+                || node.transform.0[..4]
+                    .iter()
+                    .zip(transform.0)
+                    .any(|(a, b)| a.to_bits() != b.to_bits()))
+        {
+            return None;
+        }
+        if has_blurs
+            && (node.component.is_some() || node.component_set || index.in_sketch_mask_chain(id))
+        {
+            return None;
+        }
+        if !node.render_children().is_empty()
+            && (node.clip
+                || node.boolean_operation.is_some()
+                || node.effects.iter().any(|e| e.visible))
         {
             return None;
         }
         let has_effects = node.effects.iter().any(|e| e.visible);
-        if has_effects && (node.kind != "vector" || node.blend != "normal" || node.path_offset != 0.
-            || node.vector_brush.is_some() || node.derived_path.is_some()
-            || node.strokes.iter().any(|s| s.visible) || !node.fills.iter().any(|p| p.visible)
-            || node.effects.iter().any(|e| e.visible && e.kind != "inner-shadow"))
+        if has_effects
+            && (node.kind != "vector"
+                || node.blend != "normal"
+                || node.path_offset != 0.
+                || node.vector_brush.is_some()
+                || node.derived_path.is_some()
+                || node.strokes.iter().any(|s| s.visible)
+                || !node.fills.iter().any(|p| p.visible)
+                || node
+                    .effects
+                    .iter()
+                    .any(|e| e.visible && e.kind != "inner-shadow"))
         {
             return None;
         }
-        if has_blurs { edited_pages.insert(page_of(id)?); }
+        if has_blurs {
+            edited_pages.insert(page_of(id)?);
+        }
         let ancestors: Vec<_> = parents.ancestors(id).collect();
         let mut matrix = Transform::default();
         for anc in ancestors.into_iter().rev() {
@@ -543,10 +893,13 @@ pub(crate) fn resolved_leaf_pose_damage_indexed(
             if n.mask || n.effects.iter().any(|e| e.visible) || n.boolean_operation.is_some() {
                 return None;
             }
-            if has_blurs && (n.layout.is_some()
-                || n.sizing.as_ref().is_some_and(|s| matches!(s.width, crate::layout::SizeMode::Hug)
-                    || matches!(s.height, crate::layout::SizeMode::Hug))
-                || doc.mask_child(n).is_some())
+            if (has_blurs || batch)
+                && (n.layout.is_some()
+                    || n.sizing.as_ref().is_some_and(|s| {
+                        matches!(s.width, crate::layout::SizeMode::Hug)
+                            || matches!(s.height, crate::layout::SizeMode::Hug)
+                    })
+                    || doc.mask_child(n).is_some())
             {
                 return None;
             }
@@ -563,21 +916,42 @@ pub(crate) fn resolved_leaf_pose_damage_indexed(
             let before = subtree_bounds_from(doc, id, matrix, Some(fonts), false)?;
             let mut next = node.clone();
             next.transform = *transform;
-            let after = subtree_bounds_node_observed(doc, id, matrix, Some(fonts), false, false, &mut |_, _| true, Some(&next), None)?;
+            let after = subtree_bounds_node_observed(
+                doc,
+                id,
+                matrix,
+                Some(fonts),
+                false,
+                false,
+                &mut |_, _| true,
+                Some(&next),
+                None,
+            )?;
             [before, after]
         };
         for b in bounds {
-            if b.iter().any(|v| !v.is_finite() || v.abs() > 1e9) { return None; }
+            if b.iter().any(|v| !v.is_finite() || v.abs() > 1e9) {
+                return None;
+            }
             push_rect(&mut rects, &mut union, b);
         }
-        translation &= node.transform.0[..4].iter().zip(transform.0).all(|(a, b)| a.to_bits() == b.to_bits());
+        translation &= node.transform.0[..4]
+            .iter()
+            .zip(transform.0)
+            .all(|(a, b)| a.to_bits() == b.to_bits());
     }
     if !index.background_blurs.is_empty() {
         let mut candidates: Vec<(&str, [f64; 4], bool)> = Vec::new();
         for blur_id in &index.background_blurs {
-            let Some(blur_page) = page_of(blur_id) else { continue; };
-            if !edited_pages.contains(blur_page) { continue; }
-            if transforms.keys().any(|edited| contains(edited, blur_id)) { return None; }
+            let Some(blur_page) = page_of(blur_id) else {
+                continue;
+            };
+            if !edited_pages.contains(blur_page) {
+                continue;
+            }
+            if transforms.keys().any(|edited| contains(edited, blur_id)) {
+                return None;
+            }
             let mut scope = None;
             for anc in parents.ancestors(blur_id) {
                 if !doc.nodes.get(anc)?.passes_backdrop() {
@@ -586,28 +960,43 @@ pub(crate) fn resolved_leaf_pose_damage_indexed(
                 }
             }
             let scope = scope.unwrap_or(blur_page);
-            if !transforms.keys().any(|edited| contains(scope, edited) || contains(edited, scope)) {
+            if !transforms
+                .keys()
+                .any(|edited| contains(scope, edited) || contains(edited, scope))
+            {
                 continue;
             }
-            if candidates.len() >= 512 { return None; }
+            if candidates.len() >= 512 {
+                return None;
+            }
             let read = bounds_with_parents(blur_id)?;
-            if !read.iter().all(|v| v.is_finite() && v.abs() <= 1e9) { return None; }
+            if !read.iter().all(|v| v.is_finite() && v.abs() <= 1e9) {
+                return None;
+            }
             candidates.push((blur_id.as_str(), read, false));
         }
         loop {
             let mut expanded = false;
             for (blur_id, read, activated) in &mut candidates {
-                if *activated { continue; }
-                if rects.iter().any(|dirty|
-                    dirty[0] <= read[2] && dirty[0] + dirty[2] >= read[0]
-                    && dirty[1] <= read[3] && dirty[1] + dirty[3] >= read[1])
-                {
+                if *activated {
+                    continue;
+                }
+                if rects.iter().any(|dirty| {
+                    dirty[0] <= read[2]
+                        && dirty[0] + dirty[2] >= read[0]
+                        && dirty[1] <= read[3]
+                        && dirty[1] + dirty[3] >= read[1]
+                }) {
                     push_rect(&mut rects, &mut union, *read);
                     for anc_id in parents.ancestors(blur_id) {
-                        let Some(anc) = doc.nodes.get(anc_id) else { break; };
+                        let Some(anc) = doc.nodes.get(anc_id) else {
+                            break;
+                        };
                         if subtree_retemplates(anc) || doc.mask_child(anc).is_some() {
                             let anc_bounds = bounds_with_parents(anc_id)?;
-                            if !anc_bounds.iter().all(|v| v.is_finite() && v.abs() <= 1e9) { return None; }
+                            if !anc_bounds.iter().all(|v| v.is_finite() && v.abs() <= 1e9) {
+                                return None;
+                            }
                             push_rect(&mut rects, &mut union, anc_bounds);
                         }
                     }
@@ -615,14 +1004,21 @@ pub(crate) fn resolved_leaf_pose_damage_indexed(
                     expanded = true;
                 }
             }
-            if !expanded { break; }
+            if !expanded {
+                break;
+            }
         }
     }
     let bounds = union?;
     Some(PatchDamage {
         full: false,
         reason: None,
-        bounds: Some([bounds[0], bounds[1], bounds[2] - bounds[0], bounds[3] - bounds[1]]),
+        bounds: Some([
+            bounds[0],
+            bounds[1],
+            bounds[2] - bounds[0],
+            bounds[3] - bounds[1],
+        ]),
         rects: Some(rects),
         translation_only: translation.then_some(true),
     })
@@ -640,30 +1036,62 @@ fn backdrop_reads_edited_scope(
     let mut root = backdrop;
     let scope = loop {
         if let Some(parent) = parents.get(root).copied() {
-            if doc.nodes.get(parent).is_none_or(|n| !n.passes_backdrop()) { break Some(parent); }
+            if doc.nodes.get(parent).is_none_or(|n| !n.passes_backdrop()) {
+                break Some(parent);
+            }
             root = parent;
         } else {
-            break doc.pages.iter().find(|p|p.children.iter().any(|id|id==root)).map(|p|p.id.as_str());
+            break doc
+                .pages
+                .iter()
+                .find(|p| p.children.iter().any(|id| id == root))
+                .map(|p| p.id.as_str());
         }
     };
-    let Some(scope) = scope else { return true; };
+    let Some(scope) = scope else {
+        return true;
+    };
     let contains = |ancestor: &str, child: &str| {
         let mut at = child;
         loop {
-            if at == ancestor { return true; }
-            if let Some(parent) = parents.get(at).copied() { at = parent; }
-            else { return doc.pages.iter().any(|p|p.id==ancestor&&p.children.iter().any(|id|id==at)); }
+            if at == ancestor {
+                return true;
+            }
+            if let Some(parent) = parents.get(at).copied() {
+                at = parent;
+            } else {
+                return doc
+                    .pages
+                    .iter()
+                    .any(|p| p.id == ancestor && p.children.iter().any(|id| id == at));
+            }
         }
     };
-    edited.iter().any(|id| doc.nodes.contains_key(*id) && (contains(scope,id) || contains(id,scope)))
+    edited
+        .iter()
+        .any(|id| doc.nodes.contains_key(*id) && (contains(scope, id) || contains(id, scope)))
 }
 
-pub(crate) fn has_unbounded_backdrop_for_patch(doc: &Document, patch: &crate::editing::DocumentPatch) -> bool {
-    let lenses: Vec<_> = doc.nodes.iter().filter(|(_,n)| n.backdrop_effect().is_some_and(|e|e.kind!="background-blur")).collect();
-    if lenses.is_empty() { return false; }
+pub(crate) fn has_unbounded_backdrop_for_patch(
+    doc: &Document,
+    patch: &crate::editing::DocumentPatch,
+) -> bool {
+    let lenses: Vec<_> = doc
+        .nodes
+        .iter()
+        .filter(|(_, n)| {
+            n.backdrop_effect()
+                .is_some_and(|e| e.kind != "background-blur")
+        })
+        .collect();
+    if lenses.is_empty() {
+        return false;
+    }
     let parents = parent_index(doc);
     let edited: Vec<_> = patch.nodes.keys().map(String::as_str).collect();
-    lenses.into_iter().any(|(id,_)|backdrop_reads_edited_scope(doc,&parents,id,&edited))
+    lenses
+        .into_iter()
+        .any(|(id, _)| backdrop_reads_edited_scope(doc, &parents, id, &edited))
 }
 
 pub(crate) fn displaced_child_permutation_ids(a: &[String], b: &[String]) -> Option<Vec<String>> {
@@ -758,7 +1186,9 @@ fn patch_damage_impl(
                         return full("doc-level:structural-field");
                     }
                     if bp.children != ap.children {
-                        let Some(displaced) = displaced_child_permutation_ids(&bp.children, &ap.children) else {
+                        let Some(displaced) =
+                            displaced_child_permutation_ids(&bp.children, &ap.children)
+                        else {
                             return full("doc-level:structural-field");
                         };
                         if displaced.is_empty()
@@ -783,8 +1213,14 @@ fn patch_damage_impl(
     for (id, next_opt) in &patch.nodes {
         if let (Some(old), Some(next)) = (before.nodes.get(id), next_opt.as_ref())
             && old.children != next.children
-            && old.layout.as_ref().is_none_or(|l| l.mode == crate::layout::Flow::None)
-            && next.layout.as_ref().is_none_or(|l| l.mode == crate::layout::Flow::None)
+            && old
+                .layout
+                .as_ref()
+                .is_none_or(|l| l.mode == crate::layout::Flow::None)
+            && next
+                .layout
+                .as_ref()
+                .is_none_or(|l| l.mode == crate::layout::Flow::None)
             && !crate::sketch_smart_layout::has_model(before, old)
             && !crate::sketch_smart_layout::has_model(after, next)
             && old.boolean_operation.is_none()
@@ -792,7 +1228,10 @@ fn patch_damage_impl(
             && old.component.is_none()
             && !old.component_set
             && !old.children.iter().any(|cid| {
-                before.nodes.get(cid).is_none_or(crate::sketch_masks::starts)
+                before
+                    .nodes
+                    .get(cid)
+                    .is_none_or(crate::sketch_masks::starts)
                     || after.nodes.get(cid).is_none_or(crate::sketch_masks::starts)
             })
             && let Some(displaced) = displaced_child_permutation_ids(&old.children, &next.children)
@@ -816,7 +1255,9 @@ fn patch_damage_impl(
     let edited_ids: Vec<&str> = expanded_node_ids.iter().map(String::as_str).collect();
     let same_document = std::ptr::eq(before, after);
     let scoped_pages = edited_pages(before, &edited_ids).and_then(|mut pages| {
-        if same_document { return Some(pages); }
+        if same_document {
+            return Some(pages);
+        }
         let after_pages = edited_pages(after, &edited_ids)?;
         pages.extend(after_pages);
         Some(pages)
@@ -840,7 +1281,10 @@ fn patch_damage_impl(
             let Some(node) = doc.nodes.get(node_id) else {
                 return true;
             };
-            if node.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None)
+            if node
+                .layout
+                .as_ref()
+                .is_some_and(|l| l.mode != crate::layout::Flow::None)
                 || node.sizing.as_ref().is_some_and(|s| {
                     matches!(s.width, crate::layout::SizeMode::Hug)
                         || matches!(s.height, crate::layout::SizeMode::Hug)
@@ -855,12 +1299,11 @@ fn patch_damage_impl(
     // Component definitions are mirrored into every instance, so editing
     // one repaints wherever instances live. Instance edits apply inside the
     // instance's own subtree and stay bounded by its before/after bounds.
-    let component_definition =
-        |doc: &Document, id: &str| {
-            doc.nodes
-                .get(id)
-                .is_some_and(|n| n.component.is_some() || n.component_set)
-        };
+    let component_definition = |doc: &Document, id: &str| {
+        doc.nodes
+            .get(id)
+            .is_some_and(|n| n.component.is_some() || n.component_set)
+    };
     // Connectors redraw outside the edited subtree when an attached endpoint
     // moves. Ordinary backdrop blur has finite read support in the
     // propagation below; glass/refraction keeps the full fallback until its
@@ -869,18 +1312,30 @@ fn patch_damage_impl(
     let glass = |doc: &Document, parents: &BTreeMap<&str, &str>| {
         let mut hit = false;
         let _ = each_page_node(doc, scoped_pages.as_ref(), |id, n| {
-            if n.backdrop_effect().is_some_and(|e| e.kind != "background-blur") &&
-                backdrop_reads_edited_scope(doc, parents, id, &edited) { hit = true; return false; }
+            if n.backdrop_effect()
+                .is_some_and(|e| e.kind != "background-blur")
+                && backdrop_reads_edited_scope(doc, parents, id, &edited)
+            {
+                hit = true;
+                return false;
+            }
             true
         });
         hit
     };
-    fn attached_endpoints<'a>(doc: &'a Document, pages: Option<&std::collections::BTreeSet<&str>>) -> Vec<&'a str> {
+    fn attached_endpoints<'a>(
+        doc: &'a Document,
+        pages: Option<&std::collections::BTreeSet<&str>>,
+    ) -> Vec<&'a str> {
         let mut endpoints = Vec::new();
         let _ = each_page_node(doc, pages, |_id, n| {
             if let Some(connector) = &n.connector {
-                if let Some(id) = connector.from.node_id.as_deref() { endpoints.push(id); }
-                if let Some(id) = connector.to.node_id.as_deref() { endpoints.push(id); }
+                if let Some(id) = connector.from.node_id.as_deref() {
+                    endpoints.push(id);
+                }
+                if let Some(id) = connector.to.node_id.as_deref() {
+                    endpoints.push(id);
+                }
             }
             true
         });
@@ -890,9 +1345,10 @@ fn patch_damage_impl(
     }
     let attached_before = attached_endpoints(before, scoped_pages.as_ref());
     let attached_after = attached_endpoints(after, scoped_pages.as_ref());
-    if scoped_pages.as_ref().is_some_and(|pages|
-        foreign_connector_targets(before, pages, &parents_before, &edited) ||
-        foreign_connector_targets(after, pages, &parents_after, &edited)) {
+    if scoped_pages.as_ref().is_some_and(|pages| {
+        foreign_connector_targets(before, pages, &parents_before, &edited)
+            || foreign_connector_targets(after, pages, &parents_after, &edited)
+    }) {
         return full("attached-endpoint");
     }
     if glass(before, &parents_before) || glass(after, &parents_after) {
@@ -905,8 +1361,14 @@ fn patch_damage_impl(
             return false;
         };
         if old.children == new.children
-            || old.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None)
-            || new.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None)
+            || old
+                .layout
+                .as_ref()
+                .is_some_and(|l| l.mode != crate::layout::Flow::None)
+            || new
+                .layout
+                .as_ref()
+                .is_some_and(|l| l.mode != crate::layout::Flow::None)
             || crate::sketch_smart_layout::has_model(before, old)
             || crate::sketch_smart_layout::has_model(after, new)
         {
@@ -923,8 +1385,10 @@ fn patch_damage_impl(
         if component_definition(before, id) || component_definition(after, id) {
             return full("component-definition");
         }
-        if !resolved_material && !pure_child_order(id) && (propagation_chain(before, &parents_before, id)
-            || propagation_chain(after, &parents_after, id))
+        if !resolved_material
+            && !pure_child_order(id)
+            && (propagation_chain(before, &parents_before, id)
+                || propagation_chain(after, &parents_after, id))
         {
             return full("propagation-chain");
         }
@@ -944,8 +1408,13 @@ fn patch_damage_impl(
     let masked_chain = |doc: &Document, parents: &BTreeMap<&str, &str>, id: &str| {
         let mut current = Some(id);
         while let Some(node_id) = current {
-            if doc.nodes.get(node_id).is_some_and(|n| n.mask) &&
-                (!resolved_material || parents.get(node_id).and_then(|parent|doc.nodes.get(*parent)).is_none()) {
+            if doc.nodes.get(node_id).is_some_and(|n| n.mask)
+                && (!resolved_material
+                    || parents
+                        .get(node_id)
+                        .and_then(|parent| doc.nodes.get(*parent))
+                        .is_none())
+            {
                 return true;
             }
             current = parents.get(node_id).copied();
@@ -977,22 +1446,42 @@ fn patch_damage_impl(
         };
     }
     let before_map = before_context.including_pages();
-    let after_map = after_context.as_ref().unwrap_or(&before_context).including_pages();
+    let after_map = after_context
+        .as_ref()
+        .unwrap_or(&before_context)
+        .including_pages();
     // This passive leaf writes only through its unchanged coverage mask.
     // Its upstream sampling halo remains in compilation, and the ordinary
     // dependency walk still expands damage for later consumers and ancestors.
     let backdrop_write = if resolved_material && patch.nodes.len() == 1 {
         patch.nodes.first_key_value().and_then(|(id, next)| {
             let old = before.nodes.get(id)?;
-            if !old.children.is_empty() || old.mask || old.passes_backdrop() ||
-                !crate::derived_invalidation::sketch_backdrop_ramp_only(old, next.as_ref()?) { return None; }
+            if !old.children.is_empty()
+                || old.mask
+                || old.passes_backdrop()
+                || !crate::derived_invalidation::sketch_backdrop_ramp_only(old, next.as_ref()?)
+            {
+                return None;
+            }
             let mut shape = old.clone();
             shape.effects.clear();
             let matrix = parent_transform(before, before_map, id)?;
-            subtree_bounds_node_observed(before, id, matrix, fonts, false, false, &mut |_, _| true, Some(&shape), None)
-                .map(|bounds| (id.as_str(), bounds))
+            subtree_bounds_node_observed(
+                before,
+                id,
+                matrix,
+                fonts,
+                false,
+                false,
+                &mut |_, _| true,
+                Some(&shape),
+                None,
+            )
+            .map(|bounds| (id.as_str(), bounds))
         })
-    } else { None };
+    } else {
+        None
+    };
     let region = dirty_region_prepared(
         before,
         after,
@@ -1060,22 +1549,35 @@ std::thread_local! {
 #[cfg(not(test))]
 fn note_indexed() {}
 #[cfg(test)]
-fn note_indexed() { INDEXED_NODES.with(|count| count.set(count.get() + 1)); }
+fn note_indexed() {
+    INDEXED_NODES.with(|count| count.set(count.get() + 1));
+}
 
 /// child id -> parent id, from page children lists and node children lists.
-fn parent_map_pages<'a>(doc: &'a Document, only: Option<&std::collections::BTreeSet<&'a str>>) -> BTreeMap<&'a str, &'a str> {
+fn parent_map_pages<'a>(
+    doc: &'a Document,
+    only: Option<&std::collections::BTreeSet<&'a str>>,
+) -> BTreeMap<&'a str, &'a str> {
     #[cfg(test)]
     PARENT_MAP_CONSTRUCTIONS.with(|count| count.set(count.get() + 1));
     let mut map = BTreeMap::new();
     for page in &doc.pages {
-        if only.is_some_and(|pages| !pages.contains(page.id.as_str())) { continue; }
-        for child in &page.children { map.insert(child.as_str(), page.id.as_str()); }
+        if only.is_some_and(|pages| !pages.contains(page.id.as_str())) {
+            continue;
+        }
+        for child in &page.children {
+            map.insert(child.as_str(), page.id.as_str());
+        }
         if let Some(node) = doc.nodes.get(&page.id) {
-            for child in &node.children { map.insert(child.as_str(), page.id.as_str()); }
+            for child in &node.children {
+                map.insert(child.as_str(), page.id.as_str());
+            }
         }
         let mut stack: Vec<&str> = page.children.iter().map(String::as_str).collect();
         while let Some(id) = stack.pop() {
-            let Some(node) = doc.nodes.get(id) else { continue; };
+            let Some(node) = doc.nodes.get(id) else {
+                continue;
+            };
             note_indexed();
             for child in &node.children {
                 map.insert(child.as_str(), id);
@@ -1117,7 +1619,9 @@ fn effect_margin(n: &Node, m: Transform) -> f64 {
 fn stroke_margin(n: &Node, m: Transform) -> f64 {
     let mut strokes: f64 = 0.;
     for stroke in n.strokes.iter().filter(|s| s.visible) {
-        let width = crate::individual_stroke::node_max_stroke_width(n, stroke) * crate::stroke::allowance_scale(stroke) * m.max_scale();
+        let width = crate::individual_stroke::node_max_stroke_width(n, stroke)
+            * crate::stroke::allowance_scale(stroke)
+            * m.max_scale();
         if !width.is_finite() {
             return f64::NAN;
         }
@@ -1137,187 +1641,261 @@ fn union_box(a: &mut [f64; 4], b: [f64; 4]) {
 /// node's effects expand the union of its own geometry and completed children.
 /// Invisible nodes still contribute bounds when they might become the
 /// difference between revisions; the caller unions both revisions.
-fn subtree_bounds_from(doc:&Document,id:&str,matrix:Transform,fonts:Option<&Fonts>,device:bool)->Option<[f64;4]> {
-    subtree_bounds_observed(doc,id,matrix,fonts,device,false,&mut|_,_|true)
+fn subtree_bounds_from(
+    doc: &Document,
+    id: &str,
+    matrix: Transform,
+    fonts: Option<&Fonts>,
+    device: bool,
+) -> Option<[f64; 4]> {
+    subtree_bounds_observed(doc, id, matrix, fonts, device, false, &mut |_, _| true)
 }
 /// Render support in the layer's local coordinates, including glyph paths,
 /// stroke joins, all child transforms and effect halos. Avoid an inverse
 /// placement (or a full document clone) for an isolated opacity mask.
-pub(crate) fn local_render_bounds(doc: &Document, node: &Node, fonts: &Fonts) -> Result<[f64;4], String> {
+pub(crate) fn local_render_bounds(
+    doc: &Document,
+    node: &Node,
+    fonts: &Fonts,
+) -> Result<[f64; 4], String> {
     let mut local = node.clone();
     local.transform = Transform::default();
-    let bounds = subtree_bounds_node_observed(doc, &node.id, Transform::default(), Some(fonts),
-        true, false, &mut |_, _| crate::render_cancellation::checkpoint().is_ok(), Some(&local), None);
+    let bounds = subtree_bounds_node_observed(
+        doc,
+        &node.id,
+        Transform::default(),
+        Some(fonts),
+        true,
+        false,
+        &mut |_, _| crate::render_cancellation::checkpoint().is_ok(),
+        Some(&local),
+        None,
+    );
     crate::render_cancellation::checkpoint()?;
     bounds.ok_or_else(|| "Unable to bound opacity mask content".into())
 }
 
 /// Shared conservative geometry oracle for the filter source planner.
-pub(crate) fn render_bounds_map(doc:&Document,roots:&[String],camera:Transform,fonts:&Fonts)
-    ->Result<HashMap<String,([f64;4],Transform)>,String> {
+pub(crate) fn render_bounds_map(
+    doc: &Document,
+    roots: &[String],
+    camera: Transform,
+    fonts: &Fonts,
+) -> Result<HashMap<String, ([f64; 4], Transform)>, String> {
     render_bounds_map_with_paths(doc, roots, camera, fonts, None)
 }
 
 /// Existing local paths from the same resolved document are independent of
 /// the camera. Borrow them when available, without retaining offscreen paths.
 pub(crate) fn render_bounds_map_with_paths(
-    doc: &Document, roots: &[String], camera: Transform, fonts: &Fonts,
+    doc: &Document,
+    roots: &[String],
+    camera: Transform,
+    fonts: &Fonts,
     path_cache: Option<&HashMap<String, SharedPaths>>,
 ) -> Result<HashMap<String, ([f64; 4], Transform)>, String> {
-    let mut result=HashMap::new();
-    result.try_reserve(doc.nodes.len()).map_err(|_|"Zoom bounds allocation failed")?;
+    let mut result = HashMap::new();
+    result
+        .try_reserve(doc.nodes.len())
+        .map_err(|_| "Zoom bounds allocation failed")?;
     for id in roots {
-        let value=subtree_bounds_node_observed(doc,id,camera,Some(fonts),true,false,&mut|id,value|{
-            if crate::render_cancellation::checkpoint().is_err(){return false}
-            if let Some(value)=value {result.insert(id.to_owned(),value);} true
-        },None,path_cache);
-        if value.is_none(){crate::render_cancellation::checkpoint()?;return Err("Unable to bound zoom source geometry".into())}
+        let value = subtree_bounds_node_observed(
+            doc,
+            id,
+            camera,
+            Some(fonts),
+            true,
+            false,
+            &mut |id, value| {
+                if crate::render_cancellation::checkpoint().is_err() {
+                    return false;
+                }
+                if let Some(value) = value {
+                    result.insert(id.to_owned(), value);
+                }
+                true
+            },
+            None,
+            path_cache,
+        );
+        if value.is_none() {
+            crate::render_cancellation::checkpoint()?;
+            return Err("Unable to bound zoom source geometry".into());
+        }
     }
     Ok(result)
 }
 
-fn subtree_bounds_observed<F: FnMut(&str, Option<([f64;4], Transform)>) -> bool>(
-        doc: &Document,
-        id: &str,
-        matrix: Transform,
-        fonts: Option<&Fonts>,
-        device: bool,
-        controls: bool,
-        observe: &mut F,
-    ) -> Option<[f64; 4]> {
-        subtree_bounds_node_observed(doc,id,matrix,fonts,device,controls,observe,None,None)
+fn subtree_bounds_observed<F: FnMut(&str, Option<([f64; 4], Transform)>) -> bool>(
+    doc: &Document,
+    id: &str,
+    matrix: Transform,
+    fonts: Option<&Fonts>,
+    device: bool,
+    controls: bool,
+    observe: &mut F,
+) -> Option<[f64; 4]> {
+    subtree_bounds_node_observed(
+        doc, id, matrix, fonts, device, controls, observe, None, None,
+    )
 }
-fn subtree_bounds_node_observed<F: FnMut(&str, Option<([f64;4], Transform)>) -> bool>(
-        doc:&Document,id:&str,matrix:Transform,fonts:Option<&Fonts>,device:bool,controls:bool,
-        observe:&mut F,override_node:Option<&Node>,path_cache:Option<&HashMap<String,SharedPaths>>,
-    )->Option<[f64;4]>{
-        if !observe(id,None) {return None;}
-        let Some(node) = override_node.or_else(||doc.nodes.get(id)) else {
-            return None;
-        };
-        let m = matrix.concat(node.transform);
-        if !m.0.iter().all(|v| v.is_finite())
-            || ![node.width, node.height].iter().all(|v| v.is_finite())
-        {
+fn subtree_bounds_node_observed<F: FnMut(&str, Option<([f64; 4], Transform)>) -> bool>(
+    doc: &Document,
+    id: &str,
+    matrix: Transform,
+    fonts: Option<&Fonts>,
+    device: bool,
+    controls: bool,
+    observe: &mut F,
+    override_node: Option<&Node>,
+    path_cache: Option<&HashMap<String, SharedPaths>>,
+) -> Option<[f64; 4]> {
+    if !observe(id, None) {
+        return None;
+    }
+    let Some(node) = override_node.or_else(|| doc.nodes.get(id)) else {
+        return None;
+    };
+    let m = matrix.concat(node.transform);
+    if !m.0.iter().all(|v| v.is_finite())
+        || ![node.width, node.height].iter().all(|v| v.is_finite())
+    {
+        return None;
+    }
+    let corners = [
+        m.point(crate::math::Point::new(0., 0.)),
+        m.point(crate::math::Point::new(node.width, 0.)),
+        m.point(crate::math::Point::new(0., node.height)),
+        m.point(crate::math::Point::new(node.width, node.height)),
+    ];
+    let halo = effect_margin(node, m);
+    // Preserve the original operation order for this node's geometry,
+    // including leaves: p +/- ((halo + strokes) + 2).
+    let margin = if device {
+        halo.ceil() + stroke_margin(node, m).ceil() + 4.
+    } else {
+        halo + stroke_margin(node, m) + 2.
+    };
+    if !margin.is_finite() || !halo.is_finite() || halo < 0. {
+        return None;
+    }
+    let mut bounds = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for p in corners {
+        if !p.finite() {
             return None;
         }
-        let corners = [
-            m.point(crate::math::Point::new(0., 0.)),
-            m.point(crate::math::Point::new(node.width, 0.)),
-            m.point(crate::math::Point::new(0., node.height)),
-            m.point(crate::math::Point::new(node.width, node.height)),
+        bounds[0] = bounds[0].min(p.x - margin);
+        bounds[1] = bounds[1].min(p.y - margin);
+        bounds[2] = bounds[2].max(p.x + margin);
+        bounds[3] = bounds[3].max(p.y + margin);
+    }
+    // Include actual authored curve/glyph geometry as well as the
+    // selection box. Curves and unwrapped text may extend outside W/H.
+    // Page-background certificates may use a wider authored control hull.
+    // Damage and zoom dependency oracles retain their original tight paths.
+    // Unknown/generated curves keep the exact path builder below.
+    let control = controls
+        .then(|| crate::geometry_support::leaf_control_bounds(node, m))
+        .flatten();
+    let built;
+    let paths = if let Some(actual) = control {
+        let b = [
+            f64::from(actual.x) - margin,
+            f64::from(actual.y) - margin,
+            f64::from(actual.right()) + margin,
+            f64::from(actual.bottom()) + margin,
         ];
-        let halo = effect_margin(node, m);
-        // Preserve the original operation order for this node's geometry,
-        // including leaves: p +/- ((halo + strokes) + 2).
-        let margin = if device { halo.ceil() + stroke_margin(node,m).ceil() + 4. } else { halo + stroke_margin(node,m) + 2. };
-        if !margin.is_finite() || !halo.is_finite() || halo < 0. {
+        if !b.iter().all(|v| v.is_finite()) {
             return None;
         }
-        let mut bounds = [
-            f64::INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NEG_INFINITY,
-        ];
-        for p in corners {
-            if !p.finite() {
-                return None;
-            }
-            bounds[0] = bounds[0].min(p.x - margin);
-            bounds[1] = bounds[1].min(p.y - margin);
-            bounds[2] = bounds[2].max(p.x + margin);
-            bounds[3] = bounds[3].max(p.y + margin);
-        }
-        // Include actual authored curve/glyph geometry as well as the
-        // selection box. Curves and unwrapped text may extend outside W/H.
-        // Page-background certificates may use a wider authored control hull.
-        // Damage and zoom dependency oracles retain their original tight paths.
-        // Unknown/generated curves keep the exact path builder below.
-        let control = controls.then(||crate::geometry_support::leaf_control_bounds(node,m)).flatten();
-        let built;
-        let paths = if let Some(actual)=control {
-            let b=[f64::from(actual.x)-margin,f64::from(actual.y)-margin,
-                f64::from(actual.right())+margin,f64::from(actual.bottom())+margin];
-            if !b.iter().all(|v|v.is_finite()){return None}
-            union_box(&mut bounds,b);None
-        } else if node.kind == "text" {
-            if node.text.is_empty() {
-                None
-            } else {
-                let Some(fonts) = fonts else {
-                    return None;
-                };
-                let Ok(path) = fonts.node_path_shared(node) else {
-                    return None;
-                };
-                built = LocalPaths::Text(path);
-                Some(&built)
-            }
-        } else if let Some(path) = path_cache.and_then(|paths| paths.get(id))
-            && matches!(path.as_ref(), LocalPaths::Owned(_))
-        {
-            Some(path.as_ref())
+        union_box(&mut bounds, b);
+        None
+    } else if node.kind == "text" {
+        if node.text.is_empty() {
+            None
         } else {
-            let Ok(paths) = node.paths() else {
+            let Some(fonts) = fonts else {
                 return None;
             };
-            built = LocalPaths::Owned(paths);
+            let Ok(path) = fonts.node_path_shared(node) else {
+                return None;
+            };
+            built = LocalPaths::Text(path);
             Some(&built)
+        }
+    } else if let Some(path) = path_cache.and_then(|paths| paths.get(id))
+        && matches!(path.as_ref(), LocalPaths::Owned(_))
+    {
+        Some(path.as_ref())
+    } else {
+        let Ok(paths) = node.paths() else {
+            return None;
         };
-        if let Some(paths) = paths {
-            let (fill,stroke)=paths.pair();
-            for path in [fill, stroke] {
-                if let Some(actual) = crate::bounds::path_bounds(path, m) {
-                    let b = [
-                        actual.x - margin,
-                        actual.y - margin,
-                        actual.x + actual.width + margin,
-                        actual.y + actual.height + margin,
-                    ];
-                    if !b.iter().all(|v| v.is_finite()) {
-                        return None;
-                    }
-                    union_box(&mut bounds, b);
+        built = LocalPaths::Owned(paths);
+        Some(&built)
+    };
+    if let Some(paths) = paths {
+        let (fill, stroke) = paths.pair();
+        for path in [fill, stroke] {
+            if let Some(actual) = crate::bounds::path_bounds(path, m) {
+                let b = [
+                    actual.x - margin,
+                    actual.y - margin,
+                    actual.x + actual.width + margin,
+                    actual.y + actual.height + margin,
+                ];
+                if !b.iter().all(|v| v.is_finite()) {
+                    return None;
                 }
+                union_box(&mut bounds, b);
             }
         }
-        if !bounds.iter().all(|v| v.is_finite()) {
+    }
+    if !bounds.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    // Preserve conservative clip handling: do not crop to a logical box,
+    // which need not enclose the actual clip path. Children are already
+    // in world units, including their own effects; never transform twice.
+    let mut children: Option<[f64; 4]> = None;
+    for child in &node.children {
+        let child = subtree_bounds_node_observed(
+            doc, child, m, fonts, device, controls, observe, None, path_cache,
+        )?;
+        if let Some(children) = &mut children {
+            union_box(children, child);
+        } else {
+            children = Some(child);
+        }
+    }
+    // Rendering composites children before applying foreground effects.
+    // The own geometry already has this halo; only the completed child
+    // union still needs it. Expansion distributes over union, without
+    // changing the original leaf arithmetic or adding ancestor stroke/AA.
+    // None avoids expanding an empty +/-infinity child sentinel.
+    if let Some(children) = children {
+        let halo = if device { halo.ceil() + 4. } else { halo };
+        let expanded = [
+            children[0] - halo,
+            children[1] - halo,
+            children[2] + halo,
+            children[3] + halo,
+        ];
+        if !expanded.iter().all(|v| v.is_finite()) {
             return None;
         }
-        // Preserve conservative clip handling: do not crop to a logical box,
-        // which need not enclose the actual clip path. Children are already
-        // in world units, including their own effects; never transform twice.
-        let mut children: Option<[f64; 4]> = None;
-        for child in &node.children {
-            let child = subtree_bounds_node_observed(doc, child, m, fonts, device, controls, observe, None, path_cache)?;
-            if let Some(children) = &mut children {
-                union_box(children, child);
-            } else {
-                children = Some(child);
-            }
-        }
-        // Rendering composites children before applying foreground effects.
-        // The own geometry already has this halo; only the completed child
-        // union still needs it. Expansion distributes over union, without
-        // changing the original leaf arithmetic or adding ancestor stroke/AA.
-        // None avoids expanding an empty +/-infinity child sentinel.
-        if let Some(children) = children {
-            let halo = if device { halo.ceil() + 4. } else { halo };
-            let expanded = [
-                children[0] - halo,
-                children[1] - halo,
-                children[2] + halo,
-                children[3] + halo,
-            ];
-            if !expanded.iter().all(|v| v.is_finite()) {
-                return None;
-            }
-            union_box(&mut bounds, expanded);
-        }
-        if !(bounds[2]-bounds[0]).is_finite() || !(bounds[3]-bounds[1]).is_finite() {return None;}
-        observe(id,Some((bounds,m))).then_some(bounds)
+        union_box(&mut bounds, expanded);
     }
+    if !(bounds[2] - bounds[0]).is_finite() || !(bounds[3] - bounds[1]).is_finite() {
+        return None;
+    }
+    observe(id, Some((bounds, m))).then_some(bounds)
+}
 
 fn subtree_bounds(
     doc: &Document,
@@ -1341,24 +1919,42 @@ fn parent_transform(doc: &Document, parents: &BTreeMap<&str, &str>, id: &str) ->
         ancestors.push(node.transform);
         cursor = parent;
     }
-    Some(ancestors
-        .into_iter()
-        .rev()
-        .fold(Transform::default(), Transform::concat))
+    Some(
+        ancestors
+            .into_iter()
+            .rev()
+            .fold(Transform::default(), Transform::concat),
+    )
 }
 
 /// An empty pass-through container contributes no pixels of its own. Its
 /// selection rectangle is UI metadata, not paint support. Keep all compositing,
 /// masking and generated-geometry boundaries on the ordinary subtree oracle.
 fn sparse_paint_container(n: &Node) -> bool {
-    matches!(n.kind.as_str(), "group" | "frame") && n.visible && n.opacity == 1.
-        && n.blend == "pass-through" && !n.clip && !n.mask
-        && n.fills.is_empty() && n.strokes.is_empty() && n.effects.is_empty()
-        && n.layout.is_none() && n.sizing.is_none() && n.constraints.is_none()
-        && n.instance.is_none() && n.component.is_none() && n.repeat.is_none()
-        && n.boolean_operation.is_none() && n.connector.is_none()
-        && n.vector_brush.is_none() && n.dynamic_stroke.is_none() && n.text_path.is_none() && n.path_offset == 0.
-        && n.derived_path.is_none() && n.network.is_none() && n.vector_geometry.is_none()
+    matches!(n.kind.as_str(), "group" | "frame")
+        && n.visible
+        && n.opacity == 1.
+        && n.blend == "pass-through"
+        && !n.clip
+        && !n.mask
+        && n.fills.is_empty()
+        && n.strokes.is_empty()
+        && n.effects.is_empty()
+        && n.layout.is_none()
+        && n.sizing.is_none()
+        && n.constraints.is_none()
+        && n.instance.is_none()
+        && n.component.is_none()
+        && n.repeat.is_none()
+        && n.boolean_operation.is_none()
+        && n.connector.is_none()
+        && n.vector_brush.is_none()
+        && n.dynamic_stroke.is_none()
+        && n.text_path.is_none()
+        && n.path_offset == 0.
+        && n.derived_path.is_none()
+        && n.network.is_none()
+        && n.vector_geometry.is_none()
         && n.board.is_none()
 }
 
@@ -1368,36 +1964,100 @@ fn sparse_paint_container(n: &Node) -> bool {
 /// never publish the small box as complete page support or cache it as None.
 /// Use the same zero-translation arithmetic then translation as the cached
 /// page proof, including its existing per-root margin operation order.
-pub(crate) fn page_background_can_sample(doc:&Document,page:&str,camera:Transform,translation:[f64;2],output:crate::math::Rect)->bool {
-    let Some(page)=doc.pages.iter().find(|p|p.id==page)else{return true};
+pub(crate) fn page_background_can_sample(
+    doc: &Document,
+    page: &str,
+    camera: Transform,
+    translation: [f64; 2],
+    output: crate::math::Rect,
+) -> bool {
+    let Some(page) = doc.pages.iter().find(|p| p.id == page) else {
+        return true;
+    };
     for id in &page.children {
-        let Some(node)=doc.nodes.get(id)else{continue};
-        if sparse_paint_container(node) { continue; }
-        let m=camera.concat(node.transform);
-        let halo=effect_margin(node,m);let margin=halo.ceil()+stroke_margin(node,m).ceil()+4.;
-        if !halo.is_finite()||halo<0.||!margin.is_finite(){continue}
-        let mut b=[f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY];
-        for p in [crate::math::Point::new(0.,0.),crate::math::Point::new(node.width,0.),crate::math::Point::new(0.,node.height),crate::math::Point::new(node.width,node.height)] {
-            let p=m.point(p);if !p.finite(){return true}
-            b[0]=b[0].min(p.x-margin);b[1]=b[1].min(p.y-margin);b[2]=b[2].max(p.x+margin);b[3]=b[3].max(p.y+margin);
+        let Some(node) = doc.nodes.get(id) else {
+            continue;
+        };
+        if sparse_paint_container(node) {
+            continue;
         }
-        if b[0]+translation[0]<=f64::from(output.x)&&b[1]+translation[1]<=f64::from(output.y)&&
-            b[2]+translation[0]>=f64::from(output.right())&&b[3]+translation[1]>=f64::from(output.bottom()){return false}
+        let m = camera.concat(node.transform);
+        let halo = effect_margin(node, m);
+        let margin = halo.ceil() + stroke_margin(node, m).ceil() + 4.;
+        if !halo.is_finite() || halo < 0. || !margin.is_finite() {
+            continue;
+        }
+        let mut b = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for p in [
+            crate::math::Point::new(0., 0.),
+            crate::math::Point::new(node.width, 0.),
+            crate::math::Point::new(0., node.height),
+            crate::math::Point::new(node.width, node.height),
+        ] {
+            let p = m.point(p);
+            if !p.finite() {
+                return true;
+            }
+            b[0] = b[0].min(p.x - margin);
+            b[1] = b[1].min(p.y - margin);
+            b[2] = b[2].max(p.x + margin);
+            b[3] = b[3].max(p.y + margin);
+        }
+        if b[0] + translation[0] <= f64::from(output.x)
+            && b[1] + translation[1] <= f64::from(output.y)
+            && b[2] + translation[0] >= f64::from(output.right())
+            && b[3] + translation[1] >= f64::from(output.bottom())
+        {
+            return false;
+        }
     }
     true
 }
 
-pub(crate) fn page_paint_support_known(doc:&Document)->bool {
+pub(crate) fn page_paint_support_known(doc: &Document) -> bool {
     // Marker geometry has its own support; the generic stroke-width margin
     // cannot certify an arbitrarily extended marker as empty background.
-    if crate::stroke::has_markers(doc) { return false; }
-    if doc.nodes.values().any(|n|n.effects.iter().any(|e|e.visible&&!matches!(e.kind.as_str(),
-        "blur"|"gaussian-blur"|"motion-blur"|"zoom-blur"|"color-controls"|"shadow"|"inner-shadow"|"background-blur"|"glass"|"noise"|"texture"))) {return false;}
+    if crate::stroke::has_markers(doc) {
+        return false;
+    }
+    if doc.nodes.values().any(|n| {
+        n.effects.iter().any(|e| {
+            e.visible
+                && !matches!(
+                    e.kind.as_str(),
+                    "blur"
+                        | "gaussian-blur"
+                        | "motion-blur"
+                        | "zoom-blur"
+                        | "color-controls"
+                        | "shadow"
+                        | "inner-shadow"
+                        | "background-blur"
+                        | "glass"
+                        | "noise"
+                        | "texture"
+                )
+        })
+    }) {
+        return false;
+    }
     true
 }
-pub(crate) fn root_paint_rect(doc:&Document,id:&str,fonts:&Fonts,camera:Transform)->Option<[f64;4]> {
-    subtree_bounds_observed(doc,id,camera,Some(fonts),true,true,&mut|_,_|crate::render_cancellation::checkpoint().is_ok())
-        .filter(|b|b.iter().all(|v|v.is_finite()&&v.abs()<=16_000_000.))
+pub(crate) fn root_paint_rect(
+    doc: &Document,
+    id: &str,
+    fonts: &Fonts,
+    camera: Transform,
+) -> Option<[f64; 4]> {
+    subtree_bounds_observed(doc, id, camera, Some(fonts), true, true, &mut |_, _| {
+        crate::render_cancellation::checkpoint().is_ok()
+    })
+    .filter(|b| b.iter().all(|v| v.is_finite() && v.abs() <= 16_000_000.))
 }
 
 #[derive(Clone, Default)]
@@ -1445,7 +2105,7 @@ impl PageSupportCache {
         quantized: bool,
         revision: u64,
         path_cache: Option<&HashMap<String, SharedPaths>>,
-    ) -> Option<&[ [f64; 4] ]> {
+    ) -> Option<&[[f64; 4]]> {
         let zoom_bits = zoom.to_bits();
         if self.revision != revision
             || self.page != page_id
@@ -1461,12 +2121,21 @@ impl PageSupportCache {
             self.resolved = None;
         }
         if self.resolved.is_none() {
-            let known = *self.known.get_or_insert_with(|| page_paint_support_known(doc));
+            let known = *self
+                .known
+                .get_or_insert_with(|| page_paint_support_known(doc));
             let computed = if !known {
                 None
             } else {
                 let camera = Transform([zoom, 0., 0., zoom, 0., 0.]);
-                page_paint_rects_cached(doc, page_id, fonts, camera, path_cache, Some(&mut self.root_rects))
+                page_paint_rects_cached(
+                    doc,
+                    page_id,
+                    fonts,
+                    camera,
+                    path_cache,
+                    Some(&mut self.root_rects),
+                )
             };
             if crate::render_cancellation::checkpoint().is_err() {
                 return None;
@@ -1501,14 +2170,23 @@ fn page_paint_rects_cached(
             return None;
         }
         let node = doc.nodes.get(id)?;
-        if sparse_paint_container(node) && rects.len() + pending.len() + node.children.len() <= 4096 {
+        if sparse_paint_container(node) && rects.len() + pending.len() + node.children.len() <= 4096
+        {
             let next = matrix.concat(node.transform);
             if !next.0.iter().all(|v| v.is_finite()) {
                 return None;
             }
-            pending.extend(node.children.iter().rev().map(|id| (id.as_str(), next, false)));
+            pending.extend(
+                node.children
+                    .iter()
+                    .rev()
+                    .map(|id| (id.as_str(), next, false)),
+            );
         } else if top_level
-            && let Some(cached) = root_cache.as_deref().and_then(|cache| cache.get(id)).copied()
+            && let Some(cached) = root_cache
+                .as_deref()
+                .and_then(|cache| cache.get(id))
+                .copied()
         {
             rects.push(cached);
         } else {
@@ -1541,15 +2219,29 @@ fn page_paint_rects_cached(
 /// Complete conservative page paint support at this exact physical sampling
 /// scale. No viewport culling; unknown effects decline the certificate.
 /// Extra device pixels cover rounding/filter neighbours through every ancestor.
-pub(crate) fn page_paint_rects(doc:&Document,page:&str,fonts:&Fonts,camera:Transform)->Option<Vec<[f64;4]>> {
-    if !page_paint_support_known(doc){return None}
+pub(crate) fn page_paint_rects(
+    doc: &Document,
+    page: &str,
+    fonts: &Fonts,
+    camera: Transform,
+) -> Option<Vec<[f64; 4]>> {
+    if !page_paint_support_known(doc) {
+        return None;
+    }
     page_paint_rects_cached(doc, page, fonts, camera, None, None)
 }
 
 type BoundsCache = BTreeMap<String, Option<[f64; 4]>>;
-fn cached_subtree_bounds(doc: &Document, parents: &BTreeMap<&str, &str>, id: &str,
-    fonts: Option<&Fonts>, cache: &mut BoundsCache) -> Option<[f64; 4]> {
-    if let Some(bounds) = cache.get(id) { return *bounds; }
+fn cached_subtree_bounds(
+    doc: &Document,
+    parents: &BTreeMap<&str, &str>,
+    id: &str,
+    fonts: Option<&Fonts>,
+    cache: &mut BoundsCache,
+) -> Option<[f64; 4]> {
+    if let Some(bounds) = cache.get(id) {
+        return *bounds;
+    }
     let bounds = subtree_bounds(doc, parents, id, fonts);
     cache.insert(id.to_owned(), bounds);
     bounds
@@ -1561,8 +2253,11 @@ fn subtree_retemplates(node: &Node) -> bool {
     // Backdrop effects run before children; changing a child cannot change
     // the ancestor's already sampled backdrop. Foreground effects still can
     // spread child pixels across their container.
-    node.effects.iter().any(|e| e.visible && !matches!(e.kind.as_str(), "background-blur" | "glass"))
-        || node.mask || node.boolean_operation.is_some()
+    node.effects
+        .iter()
+        .any(|e| e.visible && !matches!(e.kind.as_str(), "background-blur" | "glass"))
+        || node.mask
+        || node.boolean_operation.is_some()
 }
 
 /// A changed backdrop can change a later background-blur layer, whose output
@@ -1600,31 +2295,56 @@ fn propagate_background_reads<'a>(
     let edited: Vec<_> = ops.iter().flat_map(op_targets).collect();
     let mut failed = false;
     for (revision, doc) in docs.iter().enumerate() {
-        if failed { break; }
+        if failed {
+            break;
+        }
         let ok = each_page_node(doc, pages, |id, node| {
-            if !node.backdrop_effect().is_some_and(|e| e.kind == "background-blur") { return true; }
+            if !node
+                .backdrop_effect()
+                .is_some_and(|e| e.kind == "background-blur")
+            {
+                return true;
+            }
             let is_descendant = |edited: &str| {
                 let mut cursor = Some(edited);
                 while let Some(at) = cursor {
-                    if at == id { return true; }
+                    if at == id {
+                        return true;
+                    }
                     cursor = parents[revision].get(at).copied();
                 }
                 false
             };
-            if ops.iter().flat_map(op_targets).all(is_descendant) { return true; }
-            if !backdrop_reads_edited_scope(doc, parents[revision], id, &edited) { return true; }
-            if candidates.len() >= 512 { failed = true; return false; }
-            let Some(read) = cached_subtree_bounds(doc, parents[revision], id, fonts, &mut caches[revision]) else {
+            if ops.iter().flat_map(op_targets).all(is_descendant) {
+                return true;
+            }
+            if !backdrop_reads_edited_scope(doc, parents[revision], id, &edited) {
+                return true;
+            }
+            if candidates.len() >= 512 {
+                failed = true;
+                return false;
+            }
+            let Some(read) =
+                cached_subtree_bounds(doc, parents[revision], id, fonts, &mut caches[revision])
+            else {
                 failed = true;
                 return false;
             };
-            if !read.iter().all(|v| v.is_finite()) { failed = true; return false; }
+            if !read.iter().all(|v| v.is_finite()) {
+                failed = true;
+                return false;
+            }
             candidates.push((revision, id, read, false));
             true
         });
-        if !ok { failed = true; }
+        if !ok {
+            failed = true;
+        }
     }
-    if failed { return false; }
+    if failed {
+        return false;
+    }
     loop {
         let mut expanded = false;
         for (revision, id, read, activated) in &mut candidates {
@@ -1634,16 +2354,25 @@ fn propagate_background_reads<'a>(
             let Some(_) = region.world_bounds else {
                 return false;
             };
-            if region.world_rects.iter().any(|dirty| dirty[0] <= read[2]
-                && dirty[0] + dirty[2] >= read[0]
-                && dirty[1] <= read[3]
-                && dirty[1] + dirty[3] >= read[1])
-            {
+            if region.world_rects.iter().any(|dirty| {
+                dirty[0] <= read[2]
+                    && dirty[0] + dirty[2] >= read[0]
+                    && dirty[1] <= read[3]
+                    && dirty[1] + dirty[3] >= read[1]
+            }) {
                 let op = Op::SetTransform {
                     id: (*id).into(),
                     matrix: Transform::default().0,
                 };
-                if !accumulate(docs[*revision], &parents[*revision], id, &op, region, fonts, &mut caches[*revision]) {
+                if !accumulate(
+                    docs[*revision],
+                    &parents[*revision],
+                    id,
+                    &op,
+                    region,
+                    fonts,
+                    &mut caches[*revision],
+                ) {
                     return false;
                 }
                 *activated = true;
@@ -1669,7 +2398,9 @@ pub(crate) fn sketch_mask_range(
     patch: &crate::editing::DocumentPatch,
     fonts: &Fonts,
 ) -> Option<PatchDamage> {
-    if patch.nodes.is_empty() { return None; }
+    if patch.nodes.is_empty() {
+        return None;
+    }
     let parents_before = parent_map(before);
     let parents_after = parent_map(after);
     let edited: Vec<&str> = patch.nodes.keys().map(String::as_str).collect();
@@ -1680,8 +2411,10 @@ pub(crate) fn sketch_mask_range(
     {
         return None;
     }
-    let owners_before = crate::sketch_masks::owners(before, &crate::render_index::Parents::new(before));
-    let owners_after = crate::sketch_masks::owners(after, &crate::render_index::Parents::new(after));
+    let owners_before =
+        crate::sketch_masks::owners(before, &crate::render_index::Parents::new(before));
+    let owners_after =
+        crate::sketch_masks::owners(after, &crate::render_index::Parents::new(after));
     let mut corners = Vec::new();
     for id in &edited {
         for (doc, parents, owners) in [
@@ -1689,17 +2422,28 @@ pub(crate) fn sketch_mask_range(
             (after, &parents_after, &owners_after),
         ] {
             let root = containing_mask_owner(parents, owners, id)?;
-            if subtree_effect_unbounded(doc, root) { return None; }
+            if subtree_effect_unbounded(doc, root) {
+                return None;
+            }
             let bounds = subtree_bounds(doc, parents, root, Some(fonts))?;
-            if !bounds.iter().all(|v| v.is_finite() && v.abs() <= 1e9) { return None; }
+            if !bounds.iter().all(|v| v.is_finite() && v.abs() <= 1e9) {
+                return None;
+            }
             corners.push(bounds);
         }
     }
-    if corners.is_empty() { return None; }
+    if corners.is_empty() {
+        return None;
+    }
     let mut region = DirtyRegion {
         full: false,
         reason: None,
-        world_bounds: Some([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY]),
+        world_bounds: Some([
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ]),
         world_rects: Vec::new(),
         tiles: Vec::new(),
     };
@@ -1707,35 +2451,69 @@ pub(crate) fn sketch_mask_range(
         add_paint_rect(&mut region, *bounds);
         union_box(region.world_bounds.as_mut()?, *bounds);
     }
-    let ops: Vec<Op> = edited.iter().map(|id| Op::SetTransform { id: (*id).to_string(), matrix: Transform::default().0 }).collect();
-    if !propagate_background_reads(before, after, &mut region, Some(fonts), &ops, &mut Default::default(),
-        Some([&parents_before, &parents_after]), None)
-    {
+    let ops: Vec<Op> = edited
+        .iter()
+        .map(|id| Op::SetTransform {
+            id: (*id).to_string(),
+            matrix: Transform::default().0,
+        })
+        .collect();
+    if !propagate_background_reads(
+        before,
+        after,
+        &mut region,
+        Some(fonts),
+        &ops,
+        &mut Default::default(),
+        Some([&parents_before, &parents_after]),
+        None,
+    ) {
         return None;
     }
     let bounds = region.world_bounds?;
-    if !bounds.iter().all(|v| v.is_finite()) || bounds[0] > bounds[2] || bounds[1] > bounds[3] { return None; }
+    if !bounds.iter().all(|v| v.is_finite()) || bounds[0] > bounds[2] || bounds[1] > bounds[3] {
+        return None;
+    }
     Some(PatchDamage {
         translation_only: None,
         full: false,
         reason: None,
-        bounds: Some([bounds[0], bounds[1], bounds[2] - bounds[0], bounds[3] - bounds[1]]),
+        bounds: Some([
+            bounds[0],
+            bounds[1],
+            bounds[2] - bounds[0],
+            bounds[3] - bounds[1],
+        ]),
         rects: Some(region.world_rects),
     })
 }
 
-fn edited_page_has_root_mask(doc: &Document, parents: &BTreeMap<&str, &str>, edited: &[&str]) -> bool {
+fn edited_page_has_root_mask(
+    doc: &Document,
+    parents: &BTreeMap<&str, &str>,
+    edited: &[&str],
+) -> bool {
     edited.iter().any(|id| {
         let mut cursor = *id;
         for _ in 0..doc.nodes.len().saturating_add(2) {
             if let Some(page) = doc.pages.iter().find(|page| page.id == cursor) {
-                return page.children.iter().any(|child| doc.nodes.get(child).is_some_and(crate::sketch_masks::starts));
+                return page.children.iter().any(|child| {
+                    doc.nodes
+                        .get(child)
+                        .is_some_and(crate::sketch_masks::starts)
+                });
             }
             match parents.get(cursor).copied() {
                 Some(parent) => cursor = parent,
                 None => {
-                    return doc.pages.iter().any(|page| page.children.iter().any(|child| child == id)
-                        && page.children.iter().any(|child| doc.nodes.get(child).is_some_and(crate::sketch_masks::starts)));
+                    return doc.pages.iter().any(|page| {
+                        page.children.iter().any(|child| child == id)
+                            && page.children.iter().any(|child| {
+                                doc.nodes
+                                    .get(child)
+                                    .is_some_and(crate::sketch_masks::starts)
+                            })
+                    });
                 }
             }
         }
@@ -1748,11 +2526,15 @@ fn containing_mask_owner<'a>(
     owners: &std::collections::HashSet<String>,
     id: &'a str,
 ) -> Option<&'a str> {
-    if owners.contains(id) { return Some(id); }
+    if owners.contains(id) {
+        return Some(id);
+    }
     let mut cursor = parents.get(id).copied();
     for _ in 0..parents.len().saturating_add(1) {
         let at = cursor?;
-        if owners.contains(at) { return Some(at); }
+        if owners.contains(at) {
+            return Some(at);
+        }
         cursor = parents.get(at).copied();
     }
     None
@@ -1763,13 +2545,24 @@ fn subtree_effect_unbounded(doc: &Document, id: &str) -> bool {
     let mut seen = 0usize;
     while let Some(id) = stack.pop() {
         seen += 1;
-        if seen > doc.nodes.len() { return true; }
-        let Some(node) = doc.nodes.get(id) else { return true; };
-        if node.boolean_operation.is_some() { return true; }
-        if node.effects.iter().any(|effect| effect.visible && (
-            effect.glass.is_some() || effect.texture.is_some() || effect.gradient_blur.is_some()
-            || matches!(effect.kind.as_str(), "glass" | "noise" | "texture")
-        )) { return true; }
+        if seen > doc.nodes.len() {
+            return true;
+        }
+        let Some(node) = doc.nodes.get(id) else {
+            return true;
+        };
+        if node.boolean_operation.is_some() {
+            return true;
+        }
+        if node.effects.iter().any(|effect| {
+            effect.visible
+                && (effect.glass.is_some()
+                    || effect.texture.is_some()
+                    || effect.gradient_blur.is_some()
+                    || matches!(effect.kind.as_str(), "glass" | "noise" | "texture"))
+        }) {
+            return true;
+        }
         stack.extend(node.children.iter().map(String::as_str));
     }
     false
@@ -1789,15 +2582,27 @@ pub(crate) fn clipped_root_patch_damage(
         bounds: None,
         rects: None,
     };
-    if doc.pages.iter().flat_map(|p| &p.children).any(|id| doc.nodes[id].mask)
-        || doc.nodes.values().any(|n| n.backdrop_effect().is_some_and(|e| e.kind != "background-blur"))
+    if doc
+        .pages
+        .iter()
+        .flat_map(|p| &p.children)
+        .any(|id| doc.nodes[id].mask)
+        || doc.nodes.values().any(|n| {
+            n.backdrop_effect()
+                .is_some_and(|e| e.kind != "background-blur")
+        })
     {
         return full("unbounded-root-backdrop-dependency");
     }
     let mut region = DirtyRegion {
         full: false,
         reason: None,
-        world_bounds: Some([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY]),
+        world_bounds: Some([
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ]),
         world_rects: Vec::new(),
         tiles: Vec::new(),
     };
@@ -1810,14 +2615,21 @@ pub(crate) fn clipped_root_patch_damage(
         let scoped_pages: std::collections::BTreeSet<&str> = doc
             .pages
             .iter()
-            .filter(|page| page.children.iter().any(|root| ids.iter().any(|id| id == root)))
+            .filter(|page| {
+                page.children
+                    .iter()
+                    .any(|root| ids.iter().any(|id| id == root))
+            })
             .map(|page| page.id.as_str())
             .collect();
         let pages_ref = (!scoped_pages.is_empty()).then_some(&scoped_pages);
         let pmap = parent_map_pages(doc, pages_ref);
         let ops: Vec<_> = ids
             .into_iter()
-            .map(|id| Op::SetTransform { id, matrix: Transform::default().0 })
+            .map(|id| Op::SetTransform {
+                id,
+                matrix: Transform::default().0,
+            })
             .collect();
         if !propagate_background_reads(
             doc,
@@ -1842,7 +2654,12 @@ pub(crate) fn clipped_root_patch_damage(
     }
 }
 
-pub(crate) fn clipped_translation_damage(doc: &Document, rects: Vec<[f64;4]>, ids: Vec<String>, fonts: &Fonts) -> PatchDamage {
+pub(crate) fn clipped_translation_damage(
+    doc: &Document,
+    rects: Vec<[f64; 4]>,
+    ids: Vec<String>,
+    fonts: &Fonts,
+) -> PatchDamage {
     clipped_root_patch_damage(doc, rects, ids, fonts, Some(true))
 }
 
@@ -1903,7 +2720,18 @@ fn dirty_region_with_fonts(
 ) -> DirtyRegion {
     let before_parents = parent_map(before);
     let after_parents = parent_map(after);
-    dirty_region_prepared(before, after, ops, grid, viewport_world, fonts, &before_parents, &after_parents, None, None)
+    dirty_region_prepared(
+        before,
+        after,
+        ops,
+        grid,
+        viewport_world,
+        fonts,
+        &before_parents,
+        &after_parents,
+        None,
+        None,
+    )
 }
 fn dirty_region_prepared<'a>(
     before: &'a Document,
@@ -1920,7 +2748,9 @@ fn dirty_region_prepared<'a>(
     let mut region = full();
     let mut caches = [BoundsCache::new(), BoundsCache::new()];
     if let Some((id, bounds)) = backdrop_write {
-        for cache in &mut caches { cache.insert(id.into(), Some(bounds)); }
+        for cache in &mut caches {
+            cache.insert(id.into(), Some(bounds));
+        }
     }
     let mut missing = false;
     for op in ops {
@@ -1931,10 +2761,30 @@ fn dirty_region_prepared<'a>(
                 missing = true;
                 continue;
             }
-            if in_before && !accumulate(before, &before_parents, id, op, &mut region, fonts, &mut caches[0]) {
+            if in_before
+                && !accumulate(
+                    before,
+                    &before_parents,
+                    id,
+                    op,
+                    &mut region,
+                    fonts,
+                    &mut caches[0],
+                )
+            {
                 return DirtyRegion::everything("non-finite geometry in prior revision");
             }
-            if in_after && !accumulate(after, &after_parents, id, op, &mut region, fonts, &mut caches[1]) {
+            if in_after
+                && !accumulate(
+                    after,
+                    &after_parents,
+                    id,
+                    op,
+                    &mut region,
+                    fonts,
+                    &mut caches[1],
+                )
+            {
                 return DirtyRegion::everything("non-finite geometry in updated revision");
             }
         }
@@ -1942,8 +2792,16 @@ fn dirty_region_prepared<'a>(
     if missing {
         return DirtyRegion::everything("op target missing from both revisions");
     }
-    if !propagate_background_reads(before, after, &mut region, fonts, ops, &mut caches,
-        Some([before_parents, after_parents]), pages) {
+    if !propagate_background_reads(
+        before,
+        after,
+        &mut region,
+        fonts,
+        ops,
+        &mut caches,
+        Some([before_parents, after_parents]),
+        pages,
+    ) {
         return DirtyRegion::everything("unbounded background-blur dependency");
     }
     let Some(mut bounds) = region.world_bounds else {
@@ -1988,7 +2846,7 @@ fn dirty_region_prepared<'a>(
                 full: false,
                 reason: None,
                 world_bounds: Some(world_bounds),
-            world_rects: region.world_rects.clone(),
+                world_rects: region.world_rects.clone(),
                 tiles,
             }
         }
@@ -2005,12 +2863,21 @@ fn dirty_region_prepared<'a>(
 }
 
 fn add_paint_rect(region: &mut DirtyRegion, bounds: [f64; 4]) {
-    let next = [bounds[0], bounds[1], bounds[2] - bounds[0], bounds[3] - bounds[1]];
-    if !region.world_rects.contains(&next) { region.world_rects.push(next); }
+    let next = [
+        bounds[0],
+        bounds[1],
+        bounds[2] - bounds[0],
+        bounds[3] - bounds[1],
+    ];
+    if !region.world_rects.contains(&next) {
+        region.world_rects.push(next);
+    }
     if region.world_rects.len() > 256 {
         let mut union = bounds;
-        for r in &region.world_rects { union_box(&mut union, [r[0], r[1], r[0]+r[2], r[1]+r[3]]); }
-        region.world_rects = vec![[union[0],union[1],union[2]-union[0],union[3]-union[1]]];
+        for r in &region.world_rects {
+            union_box(&mut union, [r[0], r[1], r[0] + r[2], r[1] + r[3]]);
+        }
+        region.world_rects = vec![[union[0], union[1], union[2] - union[0], union[3] - union[1]]];
     }
 }
 
@@ -2095,7 +2962,11 @@ mod tests {
         })).unwrap()];
         let move_endpoint = |document: &Document| {
             let mut next = document.clone();
-            next.nodes.get_mut("a").unwrap().effects[0].gradient_blur.as_mut().unwrap().end = [55., 12.];
+            next.nodes.get_mut("a").unwrap().effects[0]
+                .gradient_blur
+                .as_mut()
+                .unwrap()
+                .end = [55., 12.];
             next
         };
         let fonts = Fonts::new();
@@ -2191,11 +3062,10 @@ mod tests {
             }))
             .unwrap(),
         );
-        before.nodes.get_mut("stack").unwrap().layout =
-            Some(Box::new(crate::layout::Layout {
-                mode: crate::layout::Flow::Vertical,
-                ..Default::default()
-            }));
+        before.nodes.get_mut("stack").unwrap().layout = Some(Box::new(crate::layout::Layout {
+            mode: crate::layout::Flow::Vertical,
+            ..Default::default()
+        }));
         before.pages[0].children.push("stack".into());
         let mut after = before.clone();
         after.nodes.get_mut("a").unwrap().transform.0[4] += 24.;
@@ -2215,13 +3085,22 @@ mod tests {
         for index in 0..200 {
             let id = format!("asset{index}");
             cold.push(id.clone());
-            before.nodes.insert(id.clone(), serde_json::from_value(json!({
-                "id": id, "kind": "rectangle", "width": 8., "height": 8.,
-                "fills": [{"kind": "solid", "color": "#cccccc"}]
-            })).unwrap());
+            before.nodes.insert(
+                id.clone(),
+                serde_json::from_value(json!({
+                    "id": id, "kind": "rectangle", "width": 8., "height": 8.,
+                    "fills": [{"kind": "solid", "color": "#cccccc"}]
+                }))
+                .unwrap(),
+            );
         }
-        before.pages.push(crate::scene::Page { guides: Vec::new(), id: "assets".into(), name: "assets".into(),
-            children: cold, background: "#ffffff".into() });
+        before.pages.push(crate::scene::Page {
+            guides: Vec::new(),
+            id: "assets".into(),
+            name: "assets".into(),
+            children: cold,
+            background: "#ffffff".into(),
+        });
         let mut after = before.clone();
         after.nodes.get_mut("a").unwrap().fills[0].color = "#112233".into();
         INDEXED_NODES.with(|count| count.set(0));
@@ -2254,11 +3133,10 @@ mod tests {
             }))
             .unwrap(),
         );
-        before.nodes.get_mut("stack").unwrap().layout =
-            Some(Box::new(crate::layout::Layout {
-                mode: crate::layout::Flow::Vertical,
-                ..Default::default()
-            }));
+        before.nodes.get_mut("stack").unwrap().layout = Some(Box::new(crate::layout::Layout {
+            mode: crate::layout::Flow::Vertical,
+            ..Default::default()
+        }));
         before.pages[0].children.push("stack".into());
         // Resizing a child reflows the stack's siblings and possibly the
         // frame itself: bounded subtree damage cannot express that.
@@ -2289,11 +3167,10 @@ mod tests {
             }))
             .unwrap(),
         );
-        before.nodes.get_mut("stack").unwrap().layout =
-            Some(Box::new(crate::layout::Layout {
-                mode: crate::layout::Flow::Vertical,
-                ..Default::default()
-            }));
+        before.nodes.get_mut("stack").unwrap().layout = Some(Box::new(crate::layout::Layout {
+            mode: crate::layout::Flow::Vertical,
+            ..Default::default()
+        }));
         before.pages[0].children.push("stack".into());
         let mut after = before.clone();
         after.nodes.get_mut("a").unwrap().fills[0].color = "#cc4488".into();
@@ -2319,11 +3196,12 @@ mod tests {
     #[test]
     fn component_definition_edits_are_full_but_instance_edits_stay_local() {
         let mut before = document(json!(["a", "b"]));
-        before.nodes.get_mut("a").unwrap().component =
-            Some(serde_json::from_value(json!({
+        before.nodes.get_mut("a").unwrap().component = Some(
+            serde_json::from_value(json!({
                 "variants": {}, "properties": {}
             }))
-            .unwrap());
+            .unwrap(),
+        );
         let mut after = before.clone();
         after.nodes.get_mut("a").unwrap().transform.0[4] += 24.;
         assert!(
@@ -2342,17 +3220,22 @@ mod tests {
             .unwrap(),
         );
         instance_doc.pages[0].children.push("main".into());
-        instance_doc.nodes.get_mut("b").unwrap().instance =
-            Some(serde_json::from_value(json!({
+        instance_doc.nodes.get_mut("b").unwrap().instance = Some(
+            serde_json::from_value(json!({
                 "componentId": "main", "overrides": {}, "propertyValues": {}
             }))
-            .unwrap());
+            .unwrap(),
+        );
         // Component resolution mirrors the definition into the instance, so
         // the instance's own authored fills do not rasterize; a plain-node
         // edit in the same document must stay bounded regardless.
         let mut instance_after = instance_doc.clone();
         instance_after.nodes.get_mut("a").unwrap().fills[0].color = "#112233".into();
-        let damage = patch_damage(&instance_doc, &instance_after, &patch(&instance_doc, &instance_after));
+        let damage = patch_damage(
+            &instance_doc,
+            &instance_after,
+            &patch(&instance_doc, &instance_after),
+        );
         assert!(
             !damage.full,
             "instances elsewhere in the document do not globalize a plain edit"
@@ -2396,7 +3279,11 @@ mod tests {
         );
         let mut detached_after = detached.clone();
         detached_after.nodes.get_mut("a").unwrap().transform.0[4] += 24.;
-        let damage = patch_damage(&detached, &detached_after, &patch(&detached, &detached_after));
+        let damage = patch_damage(
+            &detached,
+            &detached_after,
+            &patch(&detached, &detached_after),
+        );
         assert!(!damage.full);
         assert!(damage.bounds.unwrap()[2] < 100.);
     }
@@ -2496,7 +3383,14 @@ mod tests {
         let fonts = Fonts::new();
         let damage = analytic_display_damage(&doc, &parents, "a", moved, 1., &fonts).unwrap();
         assert_eq!(damage.direct, [[22., 22., 64., 44.], [38., 54., 64., 44.]]);
-        assert_eq!(damage.reads.iter().map(|read| read.bounds[0]).collect::<Vec<_>>(), [48., 108.]);
+        assert_eq!(
+            damage
+                .reads
+                .iter()
+                .map(|read| read.bounds[0])
+                .collect::<Vec<_>>(),
+            [48., 108.]
+        );
         doc.nodes.get_mut("far").unwrap().effects[0].sketch_backdrop = false;
         assert!(analytic_display_damage(&doc, &parents, "a", moved, 1., &fonts).is_none());
     }
@@ -2513,8 +3407,9 @@ mod tests {
                 "cap":"butt","join":"miter","miterLimit":10.}]
         })).unwrap());
         let parents = crate::render_index::Parents::new(&doc);
-        let next = Transform([1.,0.,0.,1.,60.,32.]);
-        let [old, moved] = outlined_stroke_translation_bounds(&doc,&parents,"a",next,0.85).unwrap();
+        let next = Transform([1., 0., 0., 1., 60., 32.]);
+        let [old, moved] =
+            outlined_stroke_translation_bounds(&doc, &parents, "a", next, 0.85).unwrap();
         let old = bounds_rect(old);
         let moved = bounds_rect(moved);
         assert!(old[2] > 24. && old[2] < 40.);
@@ -2546,17 +3441,25 @@ mod tests {
             add_background_blur(&mut before, "lens", 90., 80.);
             before.pages[0].children.retain(|id| id != "lens");
             before.pages[0].children.push("board".into());
-            before.nodes.insert("board".into(), serde_json::from_value(json!({
-                "id":"board","kind":"frame","width":240,"height":100,
-                "blend":if passthrough {"pass-through"} else {"normal"},
-                "opacity":0.8,"children":["lens"]
-            })).unwrap());
+            before.nodes.insert(
+                "board".into(),
+                serde_json::from_value(json!({
+                    "id":"board","kind":"frame","width":240,"height":100,
+                    "blend":if passthrough {"pass-through"} else {"normal"},
+                    "opacity":0.8,"children":["lens"]
+                }))
+                .unwrap(),
+            );
             let mut after = before.clone();
             after.nodes.get_mut("a").unwrap().transform.0[4] += 24.;
             let damage = patch_damage(&before, &after, &patch(&before, &after));
             assert!(!damage.full);
             let end = damage.bounds.unwrap()[0] + damage.bounds.unwrap()[2];
-            assert_eq!(end > 150., passthrough, "isolation must determine the read scope");
+            assert_eq!(
+                end > 150.,
+                passthrough,
+                "isolation must determine the read scope"
+            );
             assert_changed_pixels_inside(&before, &after, damage, None);
         }
     }
@@ -2565,48 +3468,61 @@ mod tests {
     fn internal_edits_still_propagate_to_internal_background_reads() {
         let mut before = document(json!(["a"]));
         before.color_management = Some(Default::default());
-        add_background_blur(&mut before,"lens",90.,80.);
-        before.pages[0].children=vec!["board".into(),"b".into()];
-        before.nodes.insert("board".into(),serde_json::from_value(json!({
-            "id":"board","kind":"frame","width":240,"height":100,"children":["a","lens"]
-        })).unwrap());
-        let mut after=before.clone();after.nodes.get_mut("a").unwrap().transform.0[4]+=24.;
-        let damage=patch_damage(&before,&after,&patch(&before,&after));
+        add_background_blur(&mut before, "lens", 90., 80.);
+        before.pages[0].children = vec!["board".into(), "b".into()];
+        before.nodes.insert(
+            "board".into(),
+            serde_json::from_value(json!({
+                "id":"board","kind":"frame","width":240,"height":100,"children":["a","lens"]
+            }))
+            .unwrap(),
+        );
+        let mut after = before.clone();
+        after.nodes.get_mut("a").unwrap().transform.0[4] += 24.;
+        let damage = patch_damage(&before, &after, &patch(&before, &after));
         assert!(!damage.full);
-        assert!(damage.bounds.unwrap()[0]+damage.bounds.unwrap()[2]>150.);
-        assert_changed_pixels_inside(&before,&after,damage,None);
+        assert!(damage.bounds.unwrap()[0] + damage.bounds.unwrap()[2] > 150.);
+        assert_changed_pixels_inside(&before, &after, damage, None);
     }
 
     #[test]
     fn child_edits_do_not_invalidate_the_ancestors_prior_backdrop_pass() {
-        let mut before=document(json!(["b","board"]));
-        before.schema_version=5;
-        before.color_management=Some(Default::default());
-        before.nodes.insert("board".into(),serde_json::from_value(json!({
-            "id":"board","kind":"frame","width":200,"height":90,"children":["a"],
-            "effects":[{"kind":"background-blur","radius":8,"color":"#000000"}]
-        })).unwrap());
-        let mut after=before.clone();after.nodes.get_mut("a").unwrap().transform.0[4]+=24.;
-        let damage=patch_damage(&before,&after,&patch(&before,&after));
-        assert!(!damage.full);assert!(damage.bounds.unwrap()[2]<100.);
-        assert_changed_pixels_inside(&before,&after,damage,None);
-        let mut external=before.clone();external.nodes.get_mut("b").unwrap().transform.0[4]=50.;
-        external.nodes.get_mut("b").unwrap().transform.0[5]=20.;
-        let damage=patch_damage(&before,&external,&patch(&before,&external));
-        assert!(damage.bounds.unwrap()[2]>200.);
-        assert_changed_pixels_inside(&before,&external,damage,None);
+        let mut before = document(json!(["b", "board"]));
+        before.schema_version = 5;
+        before.color_management = Some(Default::default());
+        before.nodes.insert(
+            "board".into(),
+            serde_json::from_value(json!({
+                "id":"board","kind":"frame","width":200,"height":90,"children":["a"],
+                "effects":[{"kind":"background-blur","radius":8,"color":"#000000"}]
+            }))
+            .unwrap(),
+        );
+        let mut after = before.clone();
+        after.nodes.get_mut("a").unwrap().transform.0[4] += 24.;
+        let damage = patch_damage(&before, &after, &patch(&before, &after));
+        assert!(!damage.full);
+        assert!(damage.bounds.unwrap()[2] < 100.);
+        assert_changed_pixels_inside(&before, &after, damage, None);
+        let mut external = before.clone();
+        external.nodes.get_mut("b").unwrap().transform.0[4] = 50.;
+        external.nodes.get_mut("b").unwrap().transform.0[5] = 20.;
+        let damage = patch_damage(&before, &external, &patch(&before, &external));
+        assert!(damage.bounds.unwrap()[2] > 200.);
+        assert_changed_pixels_inside(&before, &external, damage, None);
     }
 
     #[test]
     fn separated_old_and_new_footprints_do_not_dirty_a_blur_in_the_gap() {
-        let mut before=document(json!(["a","b"]));
-        add_background_blur(&mut before,"gap",500.,80.);
-        let mut after=before.clone();after.nodes.get_mut("a").unwrap().transform.0[4]=1200.;
-        let damage=patch_damage(&before,&after,&patch(&before,&after));
+        let mut before = document(json!(["a", "b"]));
+        add_background_blur(&mut before, "gap", 500., 80.);
+        let mut after = before.clone();
+        after.nodes.get_mut("a").unwrap().transform.0[4] = 1200.;
+        let damage = patch_damage(&before, &after, &patch(&before, &after));
         assert!(!damage.full);
-        let rects=damage.rects.unwrap();
-        assert_eq!(rects.len(),2);
-        assert!(!rects.iter().any(|r|r[0]<=550.&&r[0]+r[2]>=550.));
+        let rects = damage.rects.unwrap();
+        assert_eq!(rects.len(), 2);
+        assert!(!rects.iter().any(|r| r[0] <= 550. && r[0] + r[2] >= 550.));
     }
 
     #[test]
@@ -2671,7 +3587,8 @@ mod tests {
     #[test]
     fn animation_changes_are_full() {
         let mut before = document(json!(["a", "b"]));
-        before.animations = vec![serde_json::from_value(json!({
+        before.animations =
+            vec![serde_json::from_value(json!({
             "id": "clip-1", "name": "slide", "pageId": "p", "durationMs": 600.,
             "tracks": [{"nodeId": "a", "keyframes": [
                 {"timeMs": 0., "value": {"kind": "transform", "transform": [1.,0.,0.,1.,0.,0.],
@@ -2740,8 +3657,12 @@ mod tests {
                     "changed pixel ({x},{y}) escaped damage {bounds:?}"
                 );
                 if let Some(rects) = &damage.rects {
-                    assert!(rects.iter().any(|r|x>=r[0]&&x<r[0]+r[2]&&y>=r[1]&&y<r[1]+r[3]),
-                        "changed pixel ({x},{y}) escaped the rectangle certificate");
+                    assert!(
+                        rects
+                            .iter()
+                            .any(|r| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]),
+                        "changed pixel ({x},{y}) escaped the rectangle certificate"
+                    );
                 }
             }
         }
@@ -2947,9 +3868,14 @@ mod tests {
         let mut after = before.clone();
         after.nodes.get_mut("c").unwrap().opacity = 0.5;
         let damage = dirty_region(
-            before, &after,
-            &[Op::SetOpacity { id: "c".into(), opacity: 0.5 }],
-            &grid(), [0., 0., 2048., 2048.],
+            before,
+            &after,
+            &[Op::SetOpacity {
+                id: "c".into(),
+                opacity: 0.5,
+            }],
+            &grid(),
+            [0., 0., 2048., 2048.],
         );
         (after, damage)
     }
@@ -2957,12 +3883,16 @@ mod tests {
     fn assert_ancestor_damage_covers(damage: &DirtyRegion, point: [f64; 2]) {
         assert!(!damage.full, "bounded effect must stay local: {damage:?}");
         let contains = |b: &[f64; 4]| {
-            point[0] >= b[0] && point[0] < b[0] + b[2]
-                && point[1] >= b[1] && point[1] < b[1] + b[3]
+            point[0] >= b[0] && point[0] < b[0] + b[2] && point[1] >= b[1] && point[1] < b[1] + b[3]
         };
-        assert!(contains(&damage.world_bounds.unwrap()), "{point:?}: {damage:?}");
-        assert!(damage.world_rects.iter().any(contains),
-            "paint-rectangle certificate missed {point:?}: {damage:?}");
+        assert!(
+            contains(&damage.world_bounds.unwrap()),
+            "{point:?}: {damage:?}"
+        );
+        assert!(
+            damage.world_rects.iter().any(contains),
+            "paint-rectangle certificate missed {point:?}: {damage:?}"
+        );
     }
 
     #[test]
@@ -2975,25 +3905,36 @@ mod tests {
         let b = damage.world_bounds.unwrap();
         assert!(b[0] + b[2] >= 564.);
         assert!(damage.tiles.contains(&[1, 0]), "{damage:?}");
-        assert!(b[2] < 1024., "do not replace a local proof with canvas-wide damage");
+        assert!(
+            b[2] < 1024.,
+            "do not replace a local proof with canvas-wide damage"
+        );
         let patch_damage = patch_damage(&before, &after, &patch(&before, &after));
         assert!(!patch_damage.full);
         let b = patch_damage.bounds.unwrap();
         assert!(b[0] + b[2] >= 564.);
-        assert!(patch_damage.rects.unwrap().iter()
-            .any(|r| r[0] <= 563. && r[0] + r[2] > 563.
-                && r[1] <= 30. && r[1] + r[3] > 30.));
+        assert!(
+            patch_damage
+                .rects
+                .unwrap()
+                .iter()
+                .any(|r| r[0] <= 563. && r[0] + r[2] > 563. && r[1] <= 30. && r[1] + r[3] > 30.)
+        );
     }
 
     #[test]
     fn ancestor_effects_compose_in_post_order_through_nested_groups() {
         let mut before = ancestor_shadow_document();
-        before.nodes.insert("outer".into(), serde_json::from_value(json!({
-            "id": "outer", "kind": "group", "width": 100., "height": 100.,
-            "fills": [], "children": ["g"],
-            "effects": [{"kind": "shadow", "x": 48., "radius": 0.,
-                         "opacity": 1., "color": "#000000"}]
-        })).unwrap());
+        before.nodes.insert(
+            "outer".into(),
+            serde_json::from_value(json!({
+                "id": "outer", "kind": "group", "width": 100., "height": 100.,
+                "fills": [], "children": ["g"],
+                "effects": [{"kind": "shadow", "x": 48., "radius": 0.,
+                             "opacity": 1., "color": "#000000"}]
+            }))
+            .unwrap(),
+        );
         before.pages[0].children = vec!["outer".into()];
         let (_, damage) = ancestor_opacity_change(&before);
         // The outer shadow includes the inner shadow: 500 + 64 + 48 = 612.
@@ -3019,15 +3960,17 @@ mod tests {
     #[test]
     fn ancestor_effects_use_composed_world_scale_without_double_transform() {
         let mut before = ancestor_shadow_document();
-        before.nodes.get_mut("g").unwrap().transform =
-            Transform([0., 2., -3., 0., 1200., 0.]);
+        before.nodes.get_mut("g").unwrap().transform = Transform([0., 2., -3., 0., 1200., 0.]);
         let (_, damage) = ancestor_opacity_change(&before);
         // The rotated anisotropic parent maps the shadow offset to (0,128).
         // Its child plus shadow reaches y=1128; max_scale=3 is conservative.
         assert_ancestor_damage_covers(&damage, [1110., 1127.]);
         let b = damage.world_bounds.unwrap();
         assert!(b[1] + b[3] >= 1128.);
-        assert!(b[1] + b[3] <= 1200., "world coordinates applied twice: {b:?}");
+        assert!(
+            b[1] + b[3] <= 1200.,
+            "world coordinates applied twice: {b:?}"
+        );
         assert!(damage.tiles.contains(&[2, 2]));
     }
 
@@ -3056,12 +3999,16 @@ mod tests {
         for i in 0..4 {
             let id = format!("outer-{i}");
             let child = before.pages[0].children[0].clone();
-            before.nodes.insert(id.clone(), serde_json::from_value(json!({
-                "id": id, "kind": "group", "width": 100., "height": 100.,
-                "fills": [], "children": [child],
-                "strokes": [{"width": 2., "visible": true,
-                             "paint": {"kind": "solid", "color": "#000000"}}]
-            })).unwrap());
+            before.nodes.insert(
+                id.clone(),
+                serde_json::from_value(json!({
+                    "id": id, "kind": "group", "width": 100., "height": 100.,
+                    "fills": [], "children": [child],
+                    "strokes": [{"width": 2., "visible": true,
+                                 "paint": {"kind": "solid", "color": "#000000"}}]
+                }))
+                .unwrap(),
+            );
             before.pages[0].children = vec![id];
         }
         let (_, damage) = ancestor_opacity_change(&before);
@@ -3084,10 +4031,13 @@ mod tests {
             node.children.clear();
             node.transform = Transform([1., 0., 0., 1., x, y]);
             node.effects[0].x = offset;
-            node.strokes = vec![serde_json::from_value(json!({
-                "width": width, "visible": true,
-                "paint": {"kind": "solid", "color": "#000000"}
-            })).unwrap()];
+            node.strokes = vec![
+                serde_json::from_value(json!({
+                    "width": width, "visible": true,
+                    "paint": {"kind": "solid", "color": "#000000"}
+                }))
+                .unwrap(),
+            ];
             // Explicit original arithmetic for this identity-scale, 100x100
             // logical group, whose own path is empty. Do not call the new
             // margin helpers to calculate the reference under test.
@@ -3095,12 +4045,17 @@ mod tests {
             let strokes = width * 4.;
             let margin = (halo + strokes) + 2.;
             let expected = [
-                x - margin, y - margin,
-                (100. + x) + margin, (100. + y) + margin,
+                x - margin,
+                y - margin,
+                (100. + x) + margin,
+                (100. + y) + margin,
             ];
             let actual = subtree_bounds(&doc, &parent_map(&doc), "g", None).unwrap();
-            assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits),
-                "leaf arithmetic changed for x={x}, y={y}, offset={offset}, width={width}");
+            assert_eq!(
+                actual.map(f64::to_bits),
+                expected.map(f64::to_bits),
+                "leaf arithmetic changed for x={x}, y={y}, offset={offset}, width={width}"
+            );
         }
     }
 
@@ -3110,9 +4065,14 @@ mod tests {
         let mut after = before.clone();
         after.nodes.get_mut("c").unwrap().transform.0[4] = 960.;
         let damage = dirty_region(
-            &before, &after,
-            &[Op::SetTransform { id: "c".into(), matrix: after.nodes["c"].transform.0 }],
-            &grid(), [0., 0., 2048., 2048.],
+            &before,
+            &after,
+            &[Op::SetTransform {
+                id: "c".into(),
+                matrix: after.nodes["c"].transform.0,
+            }],
+            &grid(),
+            [0., 0., 2048., 2048.],
         );
         assert_ancestor_damage_covers(&damage, [563., 30.]);
         assert_ancestor_damage_covers(&damage, [1043., 30.]);
@@ -3126,8 +4086,11 @@ mod tests {
         after.nodes.remove("c");
         after.nodes.get_mut("g").unwrap().children.clear();
         let damage = dirty_region(
-            &before, &after, &[Op::RemoveNode { id: "c".into() }],
-            &grid(), VIEWPORT,
+            &before,
+            &after,
+            &[Op::RemoveNode { id: "c".into() }],
+            &grid(),
+            VIEWPORT,
         );
         assert_ancestor_damage_covers(&damage, [563., 30.]);
         assert!(damage.tiles.contains(&[1, 0]));
@@ -3139,8 +4102,14 @@ mod tests {
         let mut after = before.clone();
         after.nodes.get_mut("c").unwrap().visible = false;
         let damage = dirty_region(
-            &before, &after, &[Op::SetVisible { id: "c".into(), visible: false }],
-            &grid(), VIEWPORT,
+            &before,
+            &after,
+            &[Op::SetVisible {
+                id: "c".into(),
+                visible: false,
+            }],
+            &grid(),
+            VIEWPORT,
         );
         assert_ancestor_damage_covers(&damage, [563., 30.]);
         assert!(damage.tiles.contains(&[1, 0]));
@@ -3154,20 +4123,38 @@ mod tests {
             // 1e308 has finite extrema but an overflowing expanded extent.
             after.nodes.get_mut("g").unwrap().effects[0].x = invalid;
             let damage = dirty_region(
-                &before, &after, &[Op::SetOpacity { id: "c".into(), opacity: 0.5 }],
-                &grid(), VIEWPORT,
+                &before,
+                &after,
+                &[Op::SetOpacity {
+                    id: "c".into(),
+                    opacity: 0.5,
+                }],
+                &grid(),
+                VIEWPORT,
             );
             assert!(damage.full, "invalid support {invalid}: {damage:?}");
-            assert_eq!(damage.reason, Some("non-finite geometry in updated revision"));
+            assert_eq!(
+                damage.reason,
+                Some("non-finite geometry in updated revision")
+            );
         }
         let before = ancestor_shadow_document();
         let mut after = before.clone();
         after.nodes.get_mut("g").unwrap().transform.0[0] = 1e308;
         let damage = dirty_region(
-            &before, &after, &[Op::SetOpacity { id: "c".into(), opacity: 0.5 }],
-            &grid(), VIEWPORT,
+            &before,
+            &after,
+            &[Op::SetOpacity {
+                id: "c".into(),
+                opacity: 0.5,
+            }],
+            &grid(),
+            VIEWPORT,
         );
-        assert!(damage.full, "finite matrix can overflow composed corners/scale");
+        assert!(
+            damage.full,
+            "finite matrix can overflow composed corners/scale"
+        );
     }
 
     #[test]
@@ -3298,13 +4285,24 @@ mod tests {
         let fonts = Fonts::new();
         let mut turned = BTreeMap::new();
         turned.insert("a".into(), Transform([0., 1., -1., 0., 24., 24.]));
-        let damage = resolved_leaf_pose_damage(&doc, &parents, &turned, &fonts).expect("plain leaf rotation");
+        let damage = resolved_leaf_pose_damage(&doc, &parents, &turned, &fonts)
+            .expect("plain leaf rotation");
         assert!(!damage.full);
         let bounds = damage.bounds.expect("union");
-        assert!(bounds[0] <= -16. && bounds[1] <= 24. && bounds[0] + bounds[2] >= 84. && bounds[1] + bounds[3] >= 84.);
+        assert!(
+            bounds[0] <= -16.
+                && bounds[1] <= 24.
+                && bounds[0] + bounds[2] >= 84.
+                && bounds[1] + bounds[3] >= 84.
+        );
         assert!(damage.rects.is_some_and(|rects| rects.len() == 2));
         let mut backdrop = doc.clone();
-        backdrop.nodes.get_mut("b").unwrap().effects.push(serde_json::from_value(json!({"kind":"background-blur","radius":4.,"color":"#000000","visible":true})).unwrap());
+        backdrop.nodes.get_mut("b").unwrap().effects.push(
+            serde_json::from_value(
+                json!({"kind":"background-blur","radius":4.,"color":"#000000","visible":true}),
+            )
+            .unwrap(),
+        );
         let parents = crate::render_index::Parents::new(&backdrop);
         assert!(resolved_leaf_pose_damage(&backdrop, &parents, &turned, &fonts).is_none());
     }
@@ -3324,15 +4322,22 @@ mod tests {
                     "transform": [1., 0., 0., 1., 400., 300.],
                     "fills": [{"kind": "solid", "color": "#112233"}]}
             }
-        })).unwrap();
+        }))
+        .unwrap();
         let parents = crate::render_index::Parents::new(&doc);
         let fonts = Fonts::new();
         let mut turned = BTreeMap::new();
         turned.insert("g".into(), Transform([0., -1., 1., 0., 24., 24.]));
-        let damage = resolved_leaf_pose_damage(&doc, &parents, &turned, &fonts).expect("plain group rotation");
+        let damage = resolved_leaf_pose_damage(&doc, &parents, &turned, &fonts)
+            .expect("plain group rotation");
         assert!(!damage.full);
         let bounds = damage.bounds.expect("union");
-        let covers = |x: f64, y: f64| bounds[0] <= x && bounds[1] <= y && bounds[0] + bounds[2] >= x && bounds[1] + bounds[3] >= y;
+        let covers = |x: f64, y: f64| {
+            bounds[0] <= x
+                && bounds[1] <= y
+                && bounds[0] + bounds[2] >= x
+                && bounds[1] + bounds[3] >= y
+        };
         assert!(covers(34., 34.), "old child missed {bounds:?}");
         assert!(covers(40., 0.), "rotated child missed {bounds:?}");
         assert!(!covers(400., 300.), "far sibling entered {bounds:?}");
@@ -3342,9 +4347,12 @@ mod tests {
         let parents = crate::render_index::Parents::new(&clipped);
         assert!(resolved_leaf_pose_damage(&clipped, &parents, &turned, &fonts).is_none());
         let mut filtered = doc.clone();
-        filtered.nodes.get_mut("g").unwrap().effects.push(serde_json::from_value(json!({
-            "kind": "blur", "radius": 4., "color": "#000000", "visible": true
-        })).unwrap());
+        filtered.nodes.get_mut("g").unwrap().effects.push(
+            serde_json::from_value(json!({
+                "kind": "blur", "radius": 4., "color": "#000000", "visible": true
+            }))
+            .unwrap(),
+        );
         let parents = crate::render_index::Parents::new(&filtered);
         assert!(resolved_leaf_pose_damage(&filtered, &parents, &turned, &fonts).is_none());
     }
@@ -3376,7 +4384,12 @@ mod tests {
         let damage = sketch_mask_range(&doc, &turned, &patch, &fonts).expect("nested chain");
         assert!(!damage.full);
         let bounds = damage.bounds.expect("union");
-        let covers = |x: f64, y: f64| bounds[0] <= x && bounds[1] <= y && bounds[0] + bounds[2] >= x && bounds[1] + bounds[3] >= y;
+        let covers = |x: f64, y: f64| {
+            bounds[0] <= x
+                && bounds[1] <= y
+                && bounds[0] + bounds[2] >= x
+                && bounds[1] + bounds[3] >= y
+        };
         assert!(covers(100., 120.), "old mover missed {bounds:?}");
         assert!(covers(88., 182.), "rotated mover missed {bounds:?}");
         assert!(covers(52., 112.), "rotated mover missed {bounds:?}");
@@ -3390,55 +4403,90 @@ mod tests {
         })).unwrap());
         backdrop.pages[0].children.push("reader".into());
         let mut backdrop_turned = backdrop.clone();
-        backdrop_turned.nodes.get_mut("mover").unwrap().transform = Transform([0., 1., -1., 0., 40., 48.]);
-        let backdrop_patch = crate::editing::DocumentPatch::between(&backdrop, &backdrop_turned).unwrap();
-        let backdrop_damage = sketch_mask_range(&backdrop, &backdrop_turned, &backdrop_patch, &fonts).expect("overlapping backdrop stays bounded");
+        backdrop_turned.nodes.get_mut("mover").unwrap().transform =
+            Transform([0., 1., -1., 0., 40., 48.]);
+        let backdrop_patch =
+            crate::editing::DocumentPatch::between(&backdrop, &backdrop_turned).unwrap();
+        let backdrop_damage =
+            sketch_mask_range(&backdrop, &backdrop_turned, &backdrop_patch, &fonts)
+                .expect("overlapping backdrop stays bounded");
         let backdrop_bounds = backdrop_damage.bounds.expect("backdrop union");
-        let backdrop_covers = |x: f64, y: f64| backdrop_bounds[0] <= x && backdrop_bounds[1] <= y
-            && backdrop_bounds[0] + backdrop_bounds[2] >= x && backdrop_bounds[1] + backdrop_bounds[3] >= y;
-        assert!(backdrop_covers(70., 90.), "overlapping background read missed {backdrop_bounds:?}");
+        let backdrop_covers = |x: f64, y: f64| {
+            backdrop_bounds[0] <= x
+                && backdrop_bounds[1] <= y
+                && backdrop_bounds[0] + backdrop_bounds[2] >= x
+                && backdrop_bounds[1] + backdrop_bounds[3] >= y
+        };
+        assert!(
+            backdrop_covers(70., 90.),
+            "overlapping background read missed {backdrop_bounds:?}"
+        );
         let mut distant = backdrop.clone();
         distant.nodes.get_mut("reader").unwrap().transform.0[4] = 1400.;
         distant.nodes.get_mut("reader").unwrap().transform.0[5] = 900.;
         let mut distant_turned = distant.clone();
-        distant_turned.nodes.get_mut("mover").unwrap().transform = Transform([0., 1., -1., 0., 40., 48.]);
-        let distant_patch = crate::editing::DocumentPatch::between(&distant, &distant_turned).unwrap();
-        let distant_damage = sketch_mask_range(&distant, &distant_turned, &distant_patch, &fonts).expect("distant backdrop stays bounded");
+        distant_turned.nodes.get_mut("mover").unwrap().transform =
+            Transform([0., 1., -1., 0., 40., 48.]);
+        let distant_patch =
+            crate::editing::DocumentPatch::between(&distant, &distant_turned).unwrap();
+        let distant_damage = sketch_mask_range(&distant, &distant_turned, &distant_patch, &fonts)
+            .expect("distant backdrop stays bounded");
         let distant_bounds = distant_damage.bounds.expect("distant union");
-        assert!(distant_bounds[0] + distant_bounds[2] < 1400., "distant background read was pulled into {distant_bounds:?}");
+        assert!(
+            distant_bounds[0] + distant_bounds[2] < 1400.,
+            "distant background read was pulled into {distant_bounds:?}"
+        );
         let mut page_mask = doc.clone();
         page_mask.pages[0].children = vec!["mask".into(), "mover".into(), "far".into()];
         page_mask.nodes.get_mut("board").unwrap().children.clear();
         let mut page_turned = page_mask.clone();
-        page_turned.nodes.get_mut("mover").unwrap().transform = Transform([0., 1., -1., 0., 40., 48.]);
+        page_turned.nodes.get_mut("mover").unwrap().transform =
+            Transform([0., 1., -1., 0., 40., 48.]);
         let page_patch = crate::editing::DocumentPatch::between(&page_mask, &page_turned).unwrap();
-        assert!(sketch_mask_range(&page_mask, &page_turned, &page_patch, &fonts).is_none(), "page-root mask stays full");
+        assert!(
+            sketch_mask_range(&page_mask, &page_turned, &page_patch, &fonts).is_none(),
+            "page-root mask stays full"
+        );
         let mut engine = crate::renderer::Engine::new();
-        engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+        engine
+            .load_document(&serde_json::to_string(&doc).unwrap())
+            .unwrap();
         let options = serde_json::from_value(json!({"pageId":"p","width":512,"height":512,
-            "view":{"x":0.,"y":0.,"zoom":1.},"rasterProfile":"analytic"})).unwrap();
+            "view":{"x":0.,"y":0.,"zoom":1.},"rasterProfile":"analytic"}))
+        .unwrap();
         let before = engine.render(&options).unwrap();
         let admitted = engine.apply_document_patch_with_damage(&patch).unwrap();
         assert!(!admitted.full, "{:?}", admitted.reason);
         let after = engine.render(&options).unwrap();
         let rects = admitted.rects.clone().expect("chain rects");
         let mut changed = 0;
-        for (i, (a, b)) in before.chunks_exact(4).zip(after.chunks_exact(4)).enumerate() {
-            if a == b { continue; }
+        for (i, (a, b)) in before
+            .chunks_exact(4)
+            .zip(after.chunks_exact(4))
+            .enumerate()
+        {
+            if a == b {
+                continue;
+            }
             changed += 1;
             let x = (i % 512) as f64;
             let y = (i / 512) as f64;
-            assert!(rects.iter().any(|r| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]),
-                "changed pixel {x},{y} escaped {rects:?}");
+            assert!(
+                rects
+                    .iter()
+                    .any(|r| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]),
+                "changed pixel {x},{y} escaped {rects:?}"
+            );
         }
         assert!(changed > 0);
         let mut fresh = crate::renderer::Engine::new();
-        fresh.load_document(&serde_json::to_string(&turned).unwrap()).unwrap();
+        fresh
+            .load_document(&serde_json::to_string(&turned).unwrap())
+            .unwrap();
         let presented = engine.render_tiled_frame(&options, Some(&rects)).unwrap();
         assert_eq!(presented.rgba, fresh.render(&options).unwrap());
     }
 }
-
 
 #[cfg(test)]
 mod parent_map_reuse_tests {
@@ -3461,8 +4509,12 @@ mod parent_map_reuse_tests {
         })).unwrap()
     }
 
-    fn constructions() -> usize { PARENT_MAP_CONSTRUCTIONS.with(|count| count.get()) }
-    fn reset_constructions() { PARENT_MAP_CONSTRUCTIONS.with(|count| count.set(0)); }
+    fn constructions() -> usize {
+        PARENT_MAP_CONSTRUCTIONS.with(|count| count.get())
+    }
+    fn reset_constructions() {
+        PARENT_MAP_CONSTRUCTIONS.with(|count| count.set(0));
+    }
 
     #[test]
     fn bounded_patch_builds_only_its_existing_parent_map_pair() {
@@ -3473,8 +4525,15 @@ mod parent_map_reuse_tests {
         let patch = crate::editing::DocumentPatch::between(&before, &after).unwrap();
         reset_constructions();
         let damage = patch_damage(&before, &after, &patch);
-        assert!(!damage.full, "this case must reach bounded background-read propagation");
-        assert_eq!(constructions(), 2, "parent_index has distinct semantics and is not counted");
+        assert!(
+            !damage.full,
+            "this case must reach bounded background-read propagation"
+        );
+        assert_eq!(
+            constructions(),
+            2,
+            "parent_index has distinct semantics and is not counted"
+        );
     }
 
     #[test]
@@ -3482,7 +4541,10 @@ mod parent_map_reuse_tests {
         let before = source();
         let mut after = before.clone();
         after.nodes.get_mut("leaf").unwrap().transform.0[4] = 14.375;
-        let ops = [Op::SetTransform { id: "leaf".into(), matrix: after.nodes["leaf"].transform.0 }];
+        let ops = [Op::SetTransform {
+            id: "leaf".into(),
+            matrix: after.nodes["leaf"].transform.0,
+        }];
         let before_parents = parent_map(&before);
         let after_parents = parent_map(&after);
         for rects in [vec![[10., 10., 20., 24.]], Vec::new()] {
@@ -3493,14 +4555,37 @@ mod parent_map_reuse_tests {
                 union_box(owned.world_bounds.as_mut().unwrap(), bounds);
             }
             let mut supplied = owned.clone();
-            let owned_result = propagate_background_reads(&before, &after, &mut owned, None, &ops,
-                &mut Default::default(), None, None);
+            let owned_result = propagate_background_reads(
+                &before,
+                &after,
+                &mut owned,
+                None,
+                &ops,
+                &mut Default::default(),
+                None,
+                None,
+            );
             reset_constructions();
-            let supplied_result = propagate_background_reads(&before, &after, &mut supplied, None, &ops,
-                &mut Default::default(), Some([&before_parents, &after_parents]), None);
+            let supplied_result = propagate_background_reads(
+                &before,
+                &after,
+                &mut supplied,
+                None,
+                &ops,
+                &mut Default::default(),
+                Some([&before_parents, &after_parents]),
+                None,
+            );
             assert_eq!(supplied_result, owned_result);
-            assert_eq!(supplied, owned, "same arithmetic, activation order and output damage");
-            assert_eq!(constructions(), 0, "borrowed exact maps are not reconstructed");
+            assert_eq!(
+                supplied, owned,
+                "same arithmetic, activation order and output damage"
+            );
+            assert_eq!(
+                constructions(),
+                0,
+                "borrowed exact maps are not reconstructed"
+            );
         }
     }
 
@@ -3509,13 +4594,23 @@ mod parent_map_reuse_tests {
         let document = source();
         let fonts = Fonts::new();
         reset_constructions();
-        let damage = clipped_translation_damage(&document, vec![[0., 0., 30., 30.]],
-            vec!["frame".into()], &fonts);
+        let damage = clipped_translation_damage(
+            &document,
+            vec![[0., 0., 30., 30.]],
+            vec!["frame".into()],
+            &fonts,
+        );
         assert!(!damage.full);
-        assert_eq!(constructions(), 1, "before and after use the same document hierarchy");
+        assert_eq!(
+            constructions(),
+            1,
+            "before and after use the same document hierarchy"
+        );
         let bounds = damage.bounds.unwrap();
-        assert!(bounds[0] <= 0. && bounds[0] + bounds[2] >= 68.,
-            "damage includes the overlapping backdrop reader: {bounds:?}");
+        assert!(
+            bounds[0] <= 0. && bounds[0] + bounds[2] >= 68.,
+            "damage includes the overlapping backdrop reader: {bounds:?}"
+        );
     }
 
     #[test]
@@ -3530,62 +4625,121 @@ mod parent_map_reuse_tests {
     }
 }
 
-#[cfg(test)] mod page_control_tests {
+#[cfg(test)]
+mod page_control_tests {
     use super::*;
     use serde_json::json;
-    fn document()->Document {serde_json::from_value(json!({"schemaVersion":20,"id":"d","name":"page-proof","pages":[{"id":"p","name":"p","children":["group"],"background":"#fff"}],"nodes":{
+    fn document() -> Document {
+        serde_json::from_value(json!({"schemaVersion":20,"id":"d","name":"page-proof","pages":[{"id":"p","name":"p","children":["group"],"background":"#fff"}],"nodes":{
         "group":{"id":"group","kind":"group","width":1,"height":1,"transform":[1.25,0.125,-0.375,0.75,1000.125,-928.375],"children":["curve"],"effects":[{"kind":"shadow","radius":3.75,"x":-2.25,"color":"#000000"}]},
         "curve":{"id":"curve","kind":"vector","width":10,"height":10,"transform":[0.5,-0.2,0.125,1.3,-1000.125,928.375],"vectorGeometry":{"fillRule":"nonzero","fill":[{"move":[-20,1]},{"cubic":[-100,30,280,-140,110,80]},{"line":[4,170]},"close"]},"strokes":[{"width":3.25,"paint":{"kind":"solid","color":"#000000"}}],"effects":[{"kind":"gaussian-blur","radius":1.125,"color":"#000000"}]}
-    }})).unwrap()}
-    #[test] fn page_controls_enclose_original_geometry_with_affine_effects_and_fallbacks(){
-        for offset in [0.,2.] {
-            let mut d=document();d.nodes.get_mut("curve").unwrap().path_offset=offset;
-            for scale in [0.001,0.125,1.,1.25,19.,64.,128.] {
-                let camera=Transform([scale,0.,0.,scale,0.25,-0.375]);let fonts=Fonts::new();
-                let old=subtree_bounds_from(&d,"group",camera,Some(&fonts),true).unwrap();
-                let new=page_paint_rects(&d,"p",&fonts,camera).unwrap()[0];
-                assert!(new[0]<=old[0]&&new[1]<=old[1]&&new[2]>=old[2]&&new[3]>=old[3],"offset={offset}, scale={scale}: {new:?} vs {old:?}");
-                if offset!=0. {assert_eq!(new,old)}
+    }})).unwrap()
+    }
+    #[test]
+    fn page_controls_enclose_original_geometry_with_affine_effects_and_fallbacks() {
+        for offset in [0., 2.] {
+            let mut d = document();
+            d.nodes.get_mut("curve").unwrap().path_offset = offset;
+            for scale in [0.001, 0.125, 1., 1.25, 19., 64., 128.] {
+                let camera = Transform([scale, 0., 0., scale, 0.25, -0.375]);
+                let fonts = Fonts::new();
+                let old = subtree_bounds_from(&d, "group", camera, Some(&fonts), true).unwrap();
+                let new = page_paint_rects(&d, "p", &fonts, camera).unwrap()[0];
+                assert!(
+                    new[0] <= old[0] && new[1] <= old[1] && new[2] >= old[2] && new[3] >= old[3],
+                    "offset={offset}, scale={scale}: {new:?} vs {old:?}"
+                );
+                if offset != 0. {
+                    assert_eq!(new, old)
+                }
             }
         }
     }
-    #[test] fn covered_output_declines_only_useless_background_sampling(){
-        let mut d=document();let root=d.nodes.get_mut("group").unwrap();root.width=1000.;root.height=1000.;root.transform=Transform::default();
-        for scale in [0.125,1.,19.,64.] {for shift in [[0.,0.],[17.25,-9.375]] {
-            let camera=Transform([scale,0.,0.,scale,0.,0.]);
-            let output=crate::math::Rect::new(32,32,32,32);
-            assert!(!page_background_can_sample(&d,"p",camera,shift,output));
-            let full=page_paint_rects(&d,"p",&Fonts::new(),camera).unwrap()[0];
-            assert!(full[0]+shift[0]<=32.&&full[1]+shift[1]<=32.&&full[2]+shift[0]>=64.&&full[3]+shift[1]>=64.);
-            assert!(page_background_can_sample(&d,"p",camera,shift,crate::math::Rect::new(1000000,0,64,64)));
-        }}
+    #[test]
+    fn covered_output_declines_only_useless_background_sampling() {
+        let mut d = document();
+        let root = d.nodes.get_mut("group").unwrap();
+        root.width = 1000.;
+        root.height = 1000.;
+        root.transform = Transform::default();
+        for scale in [0.125, 1., 19., 64.] {
+            for shift in [[0., 0.], [17.25, -9.375]] {
+                let camera = Transform([scale, 0., 0., scale, 0., 0.]);
+                let output = crate::math::Rect::new(32, 32, 32, 32);
+                assert!(!page_background_can_sample(&d, "p", camera, shift, output));
+                let full = page_paint_rects(&d, "p", &Fonts::new(), camera).unwrap()[0];
+                assert!(
+                    full[0] + shift[0] <= 32.
+                        && full[1] + shift[1] <= 32.
+                        && full[2] + shift[0] >= 64.
+                        && full[3] + shift[1] >= 64.
+                );
+                assert!(page_background_can_sample(
+                    &d,
+                    "p",
+                    camera,
+                    shift,
+                    crate::math::Rect::new(1000000, 0, 64, 64)
+                ));
+            }
+        }
     }
-    #[test] fn empty_stage_keeps_disjoint_paint_and_real_white_shapes_remain_paint(){
+    #[test]
+    fn empty_stage_keeps_disjoint_paint_and_real_white_shapes_remain_paint() {
         let mut d:Document=serde_json::from_value(json!({"schemaVersion":20,"id":"s","name":"s","pages":[{"id":"p","name":"p","children":["stage"],"background":"#ffffff"}],"nodes":{
             "stage":{"id":"stage","kind":"frame","width":10000,"height":10000,"blend":"pass-through","children":["a","b"],"transform":[1.25,0.25,-0.125,0.75,10.125,-8.5]},
             "a":{"id":"a","kind":"rectangle","width":100,"height":100,"fills":[{"kind":"solid","color":"#ffffff"}]},
             "b":{"id":"b","kind":"rectangle","width":100,"height":100,"transform":[1,0,0,1,4000,4000],"fills":[{"kind":"solid","color":"#abcdef"}]}
         }})).unwrap();
-        let fonts=Fonts::new();let camera=Transform([2.,0.,0.,2.,0.125,0.375]);
-        let sparse=page_paint_rects(&d,"p",&fonts,camera).unwrap();assert_eq!(sparse.len(),2);
-        let matrix=camera.concat(d.nodes["stage"].transform);
-        let outward=|bounds:[f64;4]|[bounds[0].floor(),bounds[1].floor(),bounds[2].ceil(),bounds[3].ceil()];
-        assert_eq!(sparse[0],outward(subtree_bounds_from(&d,"a",matrix,Some(&fonts),true).unwrap()));
-        assert_eq!(sparse[1],outward(subtree_bounds_from(&d,"b",matrix,Some(&fonts),true).unwrap()));
-        assert!(page_background_can_sample(&d,"p",camera,[0.,0.],crate::math::Rect::new(500,500,64,64)));
+        let fonts = Fonts::new();
+        let camera = Transform([2., 0., 0., 2., 0.125, 0.375]);
+        let sparse = page_paint_rects(&d, "p", &fonts, camera).unwrap();
+        assert_eq!(sparse.len(), 2);
+        let matrix = camera.concat(d.nodes["stage"].transform);
+        let outward = |bounds: [f64; 4]| {
+            [
+                bounds[0].floor(),
+                bounds[1].floor(),
+                bounds[2].ceil(),
+                bounds[3].ceil(),
+            ]
+        };
+        assert_eq!(
+            sparse[0],
+            outward(subtree_bounds_from(&d, "a", matrix, Some(&fonts), true).unwrap())
+        );
+        assert_eq!(
+            sparse[1],
+            outward(subtree_bounds_from(&d, "b", matrix, Some(&fonts), true).unwrap())
+        );
+        assert!(page_background_can_sample(
+            &d,
+            "p",
+            camera,
+            [0., 0.],
+            crate::math::Rect::new(500, 500, 64, 64)
+        ));
         // A white rectangle is paint even on a white page: it may occlude a
         // preceding object. Only an empty container's selection box disappears.
-        d.nodes.get_mut("stage").unwrap().fills=d.nodes["a"].fills.clone();
-        assert_eq!(page_paint_rects(&d,"p",&fonts,camera).unwrap().len(),1);
-        d.nodes.get_mut("stage").unwrap().fills.clear();d.nodes.get_mut("stage").unwrap().clip=true;
-        assert_eq!(page_paint_rects(&d,"p",&fonts,camera).unwrap().len(),1);
+        d.nodes.get_mut("stage").unwrap().fills = d.nodes["a"].fills.clone();
+        assert_eq!(page_paint_rects(&d, "p", &fonts, camera).unwrap().len(), 1);
+        d.nodes.get_mut("stage").unwrap().fills.clear();
+        d.nodes.get_mut("stage").unwrap().clip = true;
+        assert_eq!(page_paint_rects(&d, "p", &fonts, camera).unwrap().len(), 1);
     }
-    #[test] fn cancelled_page_proof_stops_before_curve_expansion(){
-        let d=document();let fonts=Fonts::new();
-        let stopped=crate::render_cancellation::with_probe(||true,||page_paint_rects(&d,"p",&fonts,Transform::default()));
-        assert!(stopped.is_none());assert!(page_paint_rects(&d,"p",&fonts,Transform::default()).is_some());
+    #[test]
+    fn cancelled_page_proof_stops_before_curve_expansion() {
+        let d = document();
+        let fonts = Fonts::new();
+        let stopped = crate::render_cancellation::with_probe(
+            || true,
+            || page_paint_rects(&d, "p", &fonts, Transform::default()),
+        );
+        assert!(stopped.is_none());
+        assert!(page_paint_rects(&d, "p", &fonts, Transform::default()).is_some());
     }
-    #[test] fn indexed_leaf_pose_damage_matches_full_patch_damage_with_background_blurs(){
+    #[test]
+    fn indexed_leaf_pose_damage_matches_full_patch_damage_with_background_blurs() {
         let doc:Document=serde_json::from_value(json!({
             "schemaVersion":20,"id":"d","name":"blurs",
             "pages":[{"id":"p","name":"p","children":["board"],"background":"#ffffff"}],
@@ -3598,27 +4752,57 @@ mod parent_map_reuse_tests {
                 "far":{"id":"far","kind":"rectangle","width":50,"height":50,"transform":[1,0,0,1,800,800],"fills":[{"kind":"solid","color":"#00000033"}],"effects":[{"kind":"background-blur","radius":10,"visible":true,"color":"#000000"}]}
             }
         })).unwrap();
-        let fonts=Fonts::new();
-        let index=crate::render_index::RenderIndex::new(&doc);
+        let fonts = Fonts::new();
+        let index = crate::render_index::RenderIndex::new(&doc);
         // Move leaf into blur1 (which chains into blur2, while far stays untouched)
-        let moved_t=Transform([1.,0.,0.,1.,170.,170.]);
-        let mut after=doc.clone();
-        after.nodes.get_mut("leaf").unwrap().transform=moved_t;
-        let patch=crate::editing::DocumentPatch::between(&doc,&after).unwrap();
-        let expected=patch_damage_with_fonts(&doc,&after,&patch,&fonts);
-        let fast=resolved_leaf_pose_damage_indexed(&doc,&index,&BTreeMap::from([("leaf".into(),moved_t)]),&fonts).unwrap();
-        assert_eq!(fast.full,expected.full);
-        assert_eq!(fast.bounds,expected.bounds);
-        assert_eq!(fast.rects,expected.rects);
-        assert_eq!(fast.translation_only,Some(true));
-        assert_eq!(fast.rects.as_ref().unwrap().len(),4);
+        let moved_t = Transform([1., 0., 0., 1., 170., 170.]);
+        let mut after = doc.clone();
+        after.nodes.get_mut("leaf").unwrap().transform = moved_t;
+        let patch = crate::editing::DocumentPatch::between(&doc, &after).unwrap();
+        let expected = patch_damage_with_fonts(&doc, &after, &patch, &fonts);
+        let fast = resolved_leaf_pose_damage_indexed(
+            &doc,
+            &index,
+            &BTreeMap::from([("leaf".into(), moved_t)]),
+            &fonts,
+        )
+        .unwrap();
+        assert_eq!(fast.full, expected.full);
+        assert_eq!(fast.bounds, expected.bounds);
+        assert_eq!(fast.rects, expected.rects);
+        assert_eq!(fast.translation_only, Some(true));
+        assert_eq!(fast.rects.as_ref().unwrap().len(), 4);
         // Moving the board container that contains background-blurs must fail closed (None)
-        assert!(resolved_leaf_pose_damage_indexed(&doc,&index,&BTreeMap::from([("board".into(),Transform([1.,0.,0.,1.,10.,0.]))]),&fonts).is_none());
+        assert!(
+            resolved_leaf_pose_damage_indexed(
+                &doc,
+                &index,
+                &BTreeMap::from([("board".into(), Transform([1., 0., 0., 1., 10., 0.]))]),
+                &fonts
+            )
+            .is_none()
+        );
         // Adding noise makes RenderIndex::preserved_by reject and indexed damage return None
-        let mut noisy=doc.clone();
-        noisy.nodes.get_mut("far").unwrap().effects.push(serde_json::from_value(json!({"kind":"noise","radius":2,"visible":true,"color":"#000000"})).unwrap());
-        assert!(!crate::render_index::RenderIndex::preserved_by(&doc,&crate::editing::DocumentPatch::between(&doc,&noisy).unwrap()));
-        let noisy_idx=crate::render_index::RenderIndex::new(&noisy);
-        assert!(resolved_leaf_pose_damage_indexed(&noisy,&noisy_idx,&BTreeMap::from([("leaf".into(),moved_t)]),&fonts).is_none());
+        let mut noisy = doc.clone();
+        noisy.nodes.get_mut("far").unwrap().effects.push(
+            serde_json::from_value(
+                json!({"kind":"noise","radius":2,"visible":true,"color":"#000000"}),
+            )
+            .unwrap(),
+        );
+        assert!(!crate::render_index::RenderIndex::preserved_by(
+            &doc,
+            &crate::editing::DocumentPatch::between(&doc, &noisy).unwrap()
+        ));
+        let noisy_idx = crate::render_index::RenderIndex::new(&noisy);
+        assert!(
+            resolved_leaf_pose_damage_indexed(
+                &noisy,
+                &noisy_idx,
+                &BTreeMap::from([("leaf".into(), moved_t)]),
+                &fonts
+            )
+            .is_none()
+        );
     }
 }

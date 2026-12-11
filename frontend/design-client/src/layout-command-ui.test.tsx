@@ -10,7 +10,7 @@ function find(tree: any, predicate: (v: any) => boolean): any {
 }
 function panel(e: Editor, id: string, ids = [id], uiMode?: 'figma' | 'sketch') {
   const slots: any[] = []; let cursor = 0
-  const hooks = { useSyncExternalStore(_subscribe: unknown, snapshot: () => unknown) { return snapshot() },
+  const hooks = { useEffect() { cursor++ }, useSyncExternalStore(_subscribe: unknown, snapshot: () => unknown) { return snapshot() },
     useState(initial: any) { const i = cursor++; if (!(i in slots)) slots[i] = initial; return [slots[i], (v: any) => slots[i] = v] } }
   return () => {
     cursor = 0

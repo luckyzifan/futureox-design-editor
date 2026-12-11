@@ -11,18 +11,24 @@ std::thread_local! {
     static FORCE_SERIAL: Cell<bool> = const { Cell::new(false) };
 }
 
-pub struct ForceSerial;
+pub struct ForceSerial {
+    previous: bool,
+    // Restore the same thread-local slot that was changed on entry.
+    _thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
+}
 
 impl ForceSerial {
     pub fn new() -> Self {
-        FORCE_SERIAL.with(|flag| flag.set(true));
-        Self
+        Self {
+            previous: FORCE_SERIAL.with(|flag| flag.replace(true)),
+            _thread_bound: std::marker::PhantomData,
+        }
     }
 }
 
 impl Drop for ForceSerial {
     fn drop(&mut self) {
-        FORCE_SERIAL.with(|flag| flag.set(false));
+        FORCE_SERIAL.with(|flag| flag.set(self.previous));
     }
 }
 
@@ -129,7 +135,10 @@ where
                 }
             }
             for join in joins {
-                if let Err(error) = join.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)) {
+                if let Err(error) = join
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                {
                     if failure.is_none() {
                         failure = Some(error);
                     }
@@ -148,6 +157,26 @@ mod tests {
     use super::workers;
 
     #[test]
+    fn nested_serial_bands_restore_the_outer_worker_state() {
+        let before = super::worth(512 * 512, 512);
+        {
+            let _outer = super::ForceSerial::new();
+            {
+                let _inner = super::ForceSerial::new();
+                assert!(!super::worth(512 * 512, 512));
+            }
+            assert!(!super::worth(512 * 512, 512));
+            assert_eq!(
+                std::thread::spawn(|| super::worth(512 * 512, 512))
+                    .join()
+                    .unwrap(),
+                before
+            );
+        }
+        assert_eq!(super::worth(512 * 512, 512), before);
+    }
+
+    #[test]
     fn worker_count_respects_platform_cap() {
         let count = workers();
         assert!(count >= 1);
@@ -156,5 +185,4 @@ mod tests {
         #[cfg(not(any(windows, target_arch = "wasm32")))]
         assert!(count <= 4);
     }
-
 }

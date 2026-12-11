@@ -278,7 +278,9 @@ try {
   const { tierHz, notes } = selectDisplayTier({ displayHz, forcedHz })
   const raf = rafSummary(collectRoundGaps(rows))
   const releases = releaseSamples(rows)
-  const gates = thresholdsMode === 'off' ? null : evaluateDragGates({ variant, count, tierHz, raf, releases })
+  const gates = thresholdsMode === 'off' ? null : evaluateDragGates({
+    variant, count, tierHz, raf, releases, firstReleaseMs: rows[0].releaseMs,
+  })
   const summary = summarizeDragRun({ variant, count, nodesTotal: plan.nodesTotal, displayHz, tierHz, thresholdsMode, rows, raf, releases, gates, notes })
   console.log(JSON.stringify({ count, host, observation, manifest: hash(manifest), fixture: hash(bytes), rows,
     variant, displayHz, tierHz, summary }))
