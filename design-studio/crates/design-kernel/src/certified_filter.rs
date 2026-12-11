@@ -371,12 +371,32 @@ fn blur_q64_prefix(mut current: Surface, kernel: &RationalKernel, plan: &Q64Pref
         let mut out = current.new_like(current.rect)?;
         for line_index in 0..lines {
             crate::render_cancellation::checkpoint()?;
-            for at in 0..len {
-                line[at as usize] = if horizontal {
-                    current.at(x + at, y + line_index)
+            // Consecutive scanlines of a mask often have the same coverage.
+            // The input buffer still holds the preceding line. Compare the bits
+            // before overwriting it, including signed zero and extended RGB.
+            let mut repeated = line_index != 0;
+            for (at, slot) in line.iter_mut().enumerate() {
+                let pixel = if horizontal {
+                    current.at(x + at as i32, y + line_index)
                 } else {
-                    current.at(x + line_index, y + at)
+                    current.at(x + line_index, y + at as i32)
                 };
+                if repeated && slot.0.map(f32::to_bits) != pixel.0.map(f32::to_bits) {
+                    repeated = false;
+                }
+                *slot = pixel;
+            }
+            if repeated {
+                let i = line_index as usize;
+                if horizontal {
+                    let start = i * len_usize;
+                    out.pixels.copy_within(start - len_usize..start, start);
+                } else {
+                    for row in out.pixels.chunks_exact_mut(w as usize) {
+                        row[i] = row[i - 1];
+                    }
+                }
+                continue;
             }
             let plans = [
                 prepare_channel(&line, 0, plan.bound, &mut scratch[0]),
@@ -384,11 +404,20 @@ fn blur_q64_prefix(mut current: Surface, kernel: &RationalKernel, plan: &Q64Pref
                 prepare_channel(&line, 2, plan.bound, &mut scratch[2]),
                 prepare_channel(&line, 3, plan.bound, &mut scratch[3]),
             ];
+            // A zero-only window has exact rational result +0. Restrict this
+            // shortcut to finite, fully prepared channels. Slow channels still
+            // go through convolve, including its non-finite rejection.
+            let support = scratch.each_ref().map(|channel| {
+                let first = channel.values.iter().position(|&v| v != 0).unwrap_or(0);
+                let last = channel.values.iter().rposition(|&v| v != 0).unwrap_or(0);
+                first.saturating_sub(reach)..=last.saturating_add(reach)
+            });
             for at in 0..len_usize {
                 let mut output = [0.; 4];
                 for channel in 0..4 {
                     output[channel] = match plans[channel].mode {
                         ChannelMode::Constant(value) => value,
+                        ChannelMode::Prefix if !support[channel].contains(&at) => 0.,
                         ChannelMode::Prefix => {
                             if let Some(bits) = prefix_bits(
                                 &scratch[channel],
@@ -439,6 +468,41 @@ fn blur_q64_prefix(mut current: Surface, kernel: &RationalKernel, plan: &Q64Pref
 #[cfg(test)]
 mod q64_cpu_boundary_tests {
     use super::*;
+
+    #[test]
+    fn repeated_mask_lines_and_empty_windows_match_direct_convolution() {
+        let radius = 32.25;
+        let kernel = RationalKernel::tent(radius).unwrap();
+        let reach = kernel.reach() as i32;
+        let rect = Rect::new(-7, 3, 84, 9);
+        let mut source = Surface::new(rect).unwrap();
+        for y in 2..8 {
+            for x in 39..45 {
+                source.pixels[y * 84 + x] = Pixel([0.25, -0.5, 2., 1.]);
+            }
+        }
+        source.pixels[5 * 84 + 42].0[0] = 0.25_f32.next_up();
+        source.pixels[6 * 84 + 41].0[2] = -0.;
+        let actual = blur_owned(source.try_clone().unwrap(), radius, false, &kernel).unwrap();
+        let mut taps = vec![0.; 2 * reach as usize + 1];
+        for horizontal in [true, false] {
+            let mut out = source.new_like(rect).unwrap();
+            for (index, result) in out.pixels.iter_mut().enumerate() {
+                let x = rect.x + (index % 84) as i32;
+                let y = rect.y + (index / 84) as i32;
+                for channel in 0..4 {
+                    for (tap, d) in taps.iter_mut().zip(-reach..=reach) {
+                        *tap = if horizontal { source.at(x + d, y) } else { source.at(x, y + d) }.0[channel];
+                    }
+                    result.0[channel] = kernel.convolve(&taps).unwrap();
+                }
+            }
+            source = out;
+        }
+        for (a, b) in actual.pixels.iter().zip(&source.pixels) {
+            assert_eq!(a.0.map(f32::to_bits), b.0.map(f32::to_bits));
+        }
+    }
 
     #[test]
     fn nonfinite_channels_retain_the_rational_rejection() {

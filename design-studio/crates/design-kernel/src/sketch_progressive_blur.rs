@@ -1047,8 +1047,35 @@ fn blur_uniform_plate(
                 crate::render_cancellation::checkpoint()?;
                 let start = if horizontal { k * w } else { k };
                 let line = &mut scratch.original[..len];
-                for (i, px) in line.iter_mut().enumerate() { *px = out.pixels[start + i * stride].0; }
-                for i in 0..len {
+                // The scratch line is immutable during each convolution. It
+                // doubles as the exact key for the previous output line.
+                let mut repeated = k > 0;
+                let mut uniform = clamp_edges;
+                let first = out.pixels[start].0.map(f32::to_bits);
+                for (i, px) in line.iter_mut().enumerate() {
+                    let input = out.pixels[start + i * stride].0;
+                    if repeated || uniform {
+                        let bits = input.map(f32::to_bits);
+                        repeated = repeated && bits == px.map(f32::to_bits);
+                        uniform = uniform && bits == first;
+                    }
+                    *px = input;
+                }
+                if repeated {
+                    if horizontal {
+                        out.pixels.copy_within(start - w..start, start);
+                    } else {
+                        for row in out.pixels.chunks_exact_mut(w) {
+                            row[k] = row[k - 1];
+                        }
+                    }
+                    continue;
+                }
+                // For replicated edges every tap of a constant line is the
+                // same. Still evaluate the weighted sum once: a normalized
+                // f32 kernel need not sum to exactly one in this order.
+                let count = if uniform { 1 } else { len };
+                for i in 0..count {
                     let mut sum = line[i].map(|v| v * weights[0]);
                     for (d, &weight) in weights.iter().enumerate().skip(1) {
                         let left = if d <= i { line[i - d] } else if clamp_edges { line[0] } else { [0.; 4] };
@@ -1056,6 +1083,12 @@ fn blur_uniform_plate(
                         for c in 0..4 { sum[c] += (left[c] + right[c]) * weight; }
                     }
                     out.pixels[start + i * stride] = Pixel(sum);
+                }
+                if uniform {
+                    let pixel = out.pixels[start];
+                    for i in 1..len {
+                        out.pixels[start + i * stride] = pixel;
+                    }
                 }
             }
             if byte { out.quantize_rgba8(); }
@@ -1602,6 +1635,45 @@ mod tests {
             "the steep interior has no samples above the sharp fade"
         );
         (sum / count as f64, max, over16)
+    }
+
+    #[test]
+    fn repeated_plate_lines_match_independent_fir_gathers() {
+        for clamp in [false, true] {
+            for byte in [false, true] {
+                let mut source = stripes(18, 13);
+                source.pixels[4 * 18 + 5].0[1] = 0.25_f32.next_up();
+                source.pixels[8 * 18 + 7].0[2] = -0.125;
+                let mut actual = source.new_like(source.rect).unwrap();
+                let mut scratch = PlateScratch { prefix: vec![], original: vec![[0.; 4]; 18] };
+                blur_uniform_plate(&source, &mut actual, &mut scratch, 2.75, clamp, byte).unwrap();
+                let filter = plate_filter(2.75, clamp);
+                let weights = &filter[2..];
+                for horizontal in [true, false] {
+                    let mut expected = source.new_like(source.rect).unwrap();
+                    let sample = |x: i32, y: i32| {
+                        if clamp { source.at(x.clamp(0,17), y.clamp(0,12)) } else { source.at(x,y) }
+                    };
+                    for (idx, dst) in expected.pixels.iter_mut().enumerate() {
+                        let x = (idx % 18) as i32;
+                        let y = (idx / 18) as i32;
+                        let mut sum = sample(x,y).0.map(|v| v * weights[0]);
+                        for (d, &weight) in weights.iter().enumerate().skip(1) {
+                            let (dx,dy) = if horizontal { (d as i32,0) } else { (0,d as i32) };
+                            let a = sample(x-dx,y-dy);
+                            let b = sample(x+dx,y+dy);
+                            for c in 0..4 { sum[c] += (a.0[c] + b.0[c]) * weight; }
+                        }
+                        *dst = Pixel(sum);
+                    }
+                    if byte { expected.quantize_rgba8(); }
+                    source = expected;
+                }
+                for (a,b) in actual.pixels.iter().zip(&source.pixels) {
+                    assert_eq!(a.0.map(f32::to_bits),b.0.map(f32::to_bits));
+                }
+            }
+        }
     }
 
     #[test]
