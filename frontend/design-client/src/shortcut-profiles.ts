@@ -20,6 +20,7 @@ export function shortcutPlatform(platform = typeof navigator === 'undefined' ? '
   return /Mac|iPhone|iPad/.test(platform) ? 'mac' : /Win/.test(platform) ? 'windows' : 'linux'
 }
 const common: ShortcutBinding[] = [
+  { command: 'open-shortcut-reference', combo: 'Ctrl+Shift+/', physicalCode: 'Slash' },
   { command: 'undo', combo: 'Mod+Z' }, { command: 'redo', combo: 'Mod+Shift+Z' },
   { command: 'copy', combo: 'Mod+C' }, { command: 'cut', combo: 'Mod+X' }, { command: 'paste', combo: 'Mod+V' },
   { command: 'paste-over-selection', combo: 'Mod+Shift+V' }, { command: 'duplicate', combo: 'Mod+D' },
@@ -56,7 +57,6 @@ const figmaBindings: ShortcutBinding[] = [
   { command: 'detach-instance', combo: 'Mod+Alt+B' },
   { command: 'toggle-pixel-grid', combo: "Shift+'", physicalCode: 'Quote' },
   { command: 'toggle-pixel-snapping', combo: "Mod+Shift+'", physicalCode: 'Quote' },
-  { command: 'open-shortcut-reference', combo: 'Ctrl+Shift+/', physicalCode: 'Slash' },
   { command: 'select-parent', combo: '\\' },
 ]
 

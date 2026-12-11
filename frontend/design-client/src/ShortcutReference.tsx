@@ -3,7 +3,7 @@ import { X } from 'lucide-react'
 import { commandTitleForShortcuts } from './command-search'
 import { desktopBridge } from './desktop'
 import { interfacePreference, useInterfacePreferences, type FigmaKeyboardLayout, type InterfaceLocale } from './interface-preference'
-import { formatShortcutCombo, shortcutBindings, shortcutPlatform, type ShortcutAction, type ShortcutBinding } from './shortcut-profiles'
+import { formatShortcutCombo, shortcutBindings, shortcutPlatform, shortcutProfileForUiMode, type ShortcutAction, type ShortcutBinding } from './shortcut-profiles'
 import { closeShortcutReference, shortcutReferenceOpen, shortcutUseKey, subscribeShortcutReference, subscribeUsedShortcuts, usedShortcutSnapshot } from './shortcut-reference-session'
 import { localizedToolCommands } from './tool-registry'
 import { useFigmaDrawMode } from './figma-toolbelt'
@@ -53,7 +53,7 @@ export function ShortcutReference() {
 }
 
 function ShortcutDock() {
-  const { locale, figmaKeyboardLayout } = useInterfacePreferences()
+  const { locale, figmaKeyboardLayout, uiMode } = useInterfacePreferences()
   const figmaDraw = useFigmaDrawMode()
   const used = useSyncExternalStore(subscribeUsedShortcuts, usedShortcutSnapshot)
   const [tab, setTab] = useState<Tab>('tools')
@@ -63,8 +63,10 @@ function ShortcutDock() {
     for (const tool of localizedToolCommands(locale)) if (!map.has(tool.id)) map.set(tool.id, tool.label)
     return map
   }, [locale])
-  const bindings = shortcutBindings({ profile: 'figma-like', uiMode: 'figma', platform,
-    desktop: !!desktopBridge(), keyboardLayout: figmaKeyboardLayout, figmaDraw })
+  // The dock follows the active layout and its shortcut profile, so Sketch
+  // lists the keys that Sketch actually dispatches.
+  const bindings = shortcutBindings({ profile: shortcutProfileForUiMode(uiMode), uiMode, platform,
+    desktop: !!desktopBridge(), keyboardLayout: figmaKeyboardLayout, figmaDraw: uiMode === 'figma' && figmaDraw })
   const rows = useMemo(() => {
     const result = new Map<ShortcutAction, ShortcutBinding[]>()
     for (const binding of bindings) {

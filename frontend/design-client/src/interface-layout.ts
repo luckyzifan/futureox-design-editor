@@ -10,6 +10,12 @@ export const sketchToolMenu = ['select', 'hand', 'scale', 'zoom', 'pencil', 'bru
 const sketchToolbarTools = new Set<Tool>([...sketchInsertTools, ...sketchToolMenu, 'vector'])
 export function sketchToolbarSupportsTool(tool: Tool) { return sketchToolbarTools.has(tool) }
 
+/** Sketch has no bend or paint-bucket sub-tool of its own. A live vector edit
+ * session falls back to anchor editing instead of silently dropping to select. */
+export function vectorEditFallbackTool(tool: Tool, mode: UiMode): Tool | null {
+  return mode === 'sketch' && (tool === 'bend' || tool === 'paint-bucket') ? 'vector' : null
+}
+
 /** Grid tracks and Figma's cross-axis spacing stop at zero in their controls. */
 export function layoutGapMinimum(mode: AutoLayout['mode'], field: 'gap' | 'lineGap', uiMode: UiMode) {
   return mode === 'grid' || (field === 'lineGap' && uiMode === 'figma') ? 0 : -LAYOUT_GAP_LIMIT
