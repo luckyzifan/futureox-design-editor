@@ -8,14 +8,14 @@ function fixture(t, options={}) {
  const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),exitCode:null,signalCode:null})
  const writes=[],signals=[],spawns=[];child.stdin.on('data',bytes=>writes.push(JSON.parse(bytes.toString())))
  child.kill=signal=>{signals.push(signal);queueMicrotask(()=>{child.signalCode=signal;child.emit('close')});return true}
- const bridge=new NativeRenderProcess('/owned/design-render',undefined,'cpu',{protocol:'frb1',spawnProcess:(...args)=>{spawns.push(args);return child},...options});bridge.spawnProcess();t.after(()=>bridge.stop())
+ const bridge=new NativeRenderProcess('/owned/design-render',undefined,'cpu',{spawnProcess:(...args)=>{spawns.push(args);return child},...options});bridge.spawnProcess();t.after(()=>bridge.stop())
  const reply=(value,bytes=new Uint8Array(),override={})=>{
   const last=writes.at(-1);const metadata=Buffer.from(JSON.stringify({session:last.session,id:last.id,...value,...override}));const header=Buffer.alloc(12);header.write('FRB1');header.writeUInt32LE(metadata.length,4);header.writeUInt32LE(bytes.length,8)
   child.stdout.write(header.subarray(0,3));child.stdout.write(header.subarray(3));child.stdout.write(metadata);if(bytes.length)child.stdout.write(bytes)
  }
  return{bridge,child,writes,signals,spawns,reply}
 }
-test('FRB1 is explicit, correlated and FIFO with exact owned bytes',async t=>{
+test('default FRB1 is correlated and FIFO with exact owned bytes',async t=>{
  const f=fixture(t),load=f.bridge.load('{}'),frame=f.bridge.frame({width:1,height:1}),stats=f.bridge.stats()
  assert.deepEqual(f.spawns[0][1],['--serve','--backend','cpu','--serve-protocol','frb1']);assert.equal(f.writes.length,1)
  const env = f.spawns[0][2].env
@@ -45,9 +45,10 @@ test('backpressure and close-after-final-response boundaries are preserved',asyn
  const a=f.bridge.stats(),b=f.bridge.stats();f.reply({type:'stats',stats:{seq:1}});await a;assert.equal(f.writes.length,1);f.child.stdin.emit('drain');assert.equal(f.writes.length,2)
  f.child.exitCode=0;f.child.emit('exit',0,null);f.reply({type:'stats',stats:{seq:2}});f.child.emit('close');assert.deepEqual(await b,{seq:2});assert.equal(f.bridge.closed,true)
 })
-test('unknown protocol selection fails closed and legacy remains default',()=>{
+test('unknown protocol selection fails closed and FRB1 is the default',()=>{
  assert.throws(()=>new NativeRenderProcess('x',undefined,'cpu',{protocol:'future'}),/Unknown/)
- const bridge=new NativeRenderProcess('x',undefined,'cpu');assert.equal(bridge.protocol,'json')
+ const bridge=new NativeRenderProcess('x',undefined,'cpu');assert.equal(bridge.protocol,'frb1')
+ assert.equal(bridge.frameShm,false)
 })
 test('corrupt magic and invalid UTF-8 retire the child and release all pending ownership',async t=>{
  for(const corrupt of ['magic','utf8']){

@@ -1,4 +1,4 @@
-//! Explicit FRB1 response codec. JSON remains the default; rendering is unchanged.
+//! FRB1 responses carry raw pixels. Explicit legacy JSON uses Base64.
 use base64::Engine as _;
 use futureox_design_gpu::frame_shm::FrameShm;
 use serde_json::{Value, json};
@@ -36,6 +36,17 @@ pub const FRS1: &[u8; 4] = b"FRS1";
 /// Correlated metadata plus the validated frame flag, built only after every
 /// size check passed so a rejected reply writes neither slot nor stdout.
 struct Envelope { metadata: Vec<u8>, frame: bool }
+
+/// Check before rendering as well as before writing. A frame outside the
+/// transport budget gets a correlated error without losing the session.
+pub fn rgba_bytes(width: u64, height: u64) -> Result<usize, String> {
+    width.checked_mul(height)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .filter(|bytes| (1..=MAX_RGBA_BYTES as u64).contains(bytes))
+        .map(|bytes| bytes as usize)
+        .ok_or_else(|| "Invalid native render pixel size".into())
+}
+
 fn envelope(reply: &mut Reply, correlation: Option<&Correlation>) -> Result<Envelope, String> {
     let correlation = correlation.ok_or("Missing render response identity")?;
     reply.metadata["session"] = json!(correlation.session); reply.metadata["id"] = json!(correlation.id);
@@ -44,7 +55,7 @@ fn envelope(reply: &mut Reply, correlation: Option<&Correlation>) -> Result<Enve
     if frame {
         let width = reply.metadata.get("width").and_then(Value::as_u64).ok_or("Invalid frame width")?;
         let height = reply.metadata.get("height").and_then(Value::as_u64).ok_or("Invalid frame height")?;
-        if width == 0 || height == 0 || width.checked_mul(height).and_then(|n| n.checked_mul(4)) != Some(rgba.len() as u64) || rgba.len() > MAX_RGBA_BYTES { return Err("Invalid native render pixel size".into()); }
+        if rgba_bytes(width, height)? != rgba.len() { return Err("Invalid native render pixel size".into()); }
         reply.metadata["encoding"] = json!("rgba8");
     } else if !rgba.is_empty() { return Err("Unexpected native render payload".into()); }
     let metadata = serde_json::to_vec(&reply.metadata).map_err(|e| e.to_string())?;
@@ -105,6 +116,13 @@ mod tests {
         for reply in [Reply::control(json!({"type":"loaded"})),Reply::control(json!({"type":"stats","stats":{"gpu_memory":{"totalBytes":42}}})),Reply::error("invalid options")] {
             let expected=reply.metadata.clone(); let mut wire=Vec::new();emit(&mut wire,Protocol::Frb1,reply,Some(&scope())).unwrap(); assert_eq!(&wire[8..12],&[0;4]); let meta:Value=serde_json::from_slice(&wire[12..]).unwrap();
             for (field,value) in expected.as_object().unwrap() {assert_eq!(&meta[field],value)} assert_eq!(meta["id"],7);assert_eq!(meta["session"],"test-session");
+        }
+    }
+    #[test]
+    fn framed_pixel_budget_is_exact_and_checked_for_overflow() {
+        assert_eq!(rgba_bytes(4096, 3072).unwrap(), MAX_RGBA_BYTES);
+        for (width, height) in [(4096, 3073), (0, 1), (1, 0), (u64::MAX, 2), (u64::MAX, 1)] {
+            assert!(rgba_bytes(width, height).is_err());
         }
     }
     #[test]

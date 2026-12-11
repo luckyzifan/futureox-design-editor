@@ -42,13 +42,12 @@ struct Args {
     cpu_tiled: bool,
     pan_step: Option<f64>,
     /// Interactive daemon mode (`--serve`, also implied by `--input -`): the
-    /// Electron native render bridge drives the renderer over stdin/stdout
-    /// JSON lines instead of a one-shot batch file.
+    /// Electron bridge sends JSON commands and receives framed replies.
     serve: bool,
     serve_protocol: Protocol,
     /// Opt-in FRS1 slot: the Electron host pre-creates this file and reads raw
-    /// RGBA from offset 0 instead of stdout. Only valid with `--serve
-    /// --serve-protocol frb1`; every other combination fails at startup.
+    /// RGBA from offset 0 instead of stdout. Requires serve mode and the
+    /// default FRB1 protocol.
     frame_shm: Option<PathBuf>,
 }
 fn args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -67,12 +66,12 @@ fn args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut cpu_tiled = false;
     let mut pan_step: Option<f64> = None;
     let mut serve = false;
-    let mut serve_protocol = Protocol::Json;
+    let mut serve_protocol = Protocol::Frb1;
     let mut frame_shm: Option<PathBuf> = None;
     while let Some(key) = args.next() {
         if key == "--help" || key == "-h" {
             println!(
-                "design-render --input request.json --output result.png [--backend auto|metal|vulkan|dx12|cpu] [--font font.ttf] [--compare-cpu] [--rgba result.rgba] [--repeat 1..100] [--linear result.f32] [--color-output srgb|display-p3|rec2100-pq|rec2100-hlg] [--tone-map clip|reinhard|none] [--no-tile-cache] [--image-mips] [--cpu-tiled]\ndesign-render --serve [--serve-protocol json|frb1] [--backend auto|metal|vulkan|dx12|cpu] [--font font.ttf] [--cpu-tiled] [--frame-shm <path>]\nInput JSON: {{\"document\": <design document>, \"options\": <RenderOptions>}}. Native GPU supports analytic, figma, figmaSubpixel and figmaSoftware. GPU errors are reported; CPU is an explicit backend. Repeated renders reuse the dirty tile cache (byte-identical, falls back to full frames on rejection); --image-mips enables level-selected image sampling on both engines. --cpu-tiled routes frames through the kernel's Sketch-parity CPU tiled renderer (bucket-snapped zooms assemble tile residency byte-identically; other conditions fall back to full frames and are reported).\nServe mode speaks stdin/stdout JSON lines (the Electron native render bridge protocol): {{\"cmd\":\"load\",\"document\":\"<json>\",\"font\":\"<base64, optional>\"}} -> {{\"type\":\"loaded\"}}, {{\"cmd\":\"frame\",\"options\":<RenderOptions>,\"damage\":null|[[x,y,w,h]...],\"pan\":0}} -> {{\"type\":\"frame\",\"width\":W,\"height\":H,\"rgba\":\"<base64>\",\"stats\":{{...,\"gpu_memory\":<four-bucket breakdown>}}}}, {{\"cmd\":\"stats\"}} -> {{\"type\":\"stats\",\"stats\":{{\"gpu_memory\":...}}}}, {{\"cmd\":\"stop\"}} exits; errors answer {{\"type\":\"error\",\"message\":\"...\"}} and keep the loop alive. The default serve backend is the native GPU (Metal on macOS) with the kernel's four-bucket memory ledger installed into the device; --backend cpu forces the CPU tiled host for debugging."
+                "design-render --input request.json --output result.png [--backend auto|metal|vulkan|dx12|cpu] [--font font.ttf] [--compare-cpu] [--rgba result.rgba] [--repeat 1..100] [--linear result.f32] [--color-output srgb|display-p3|rec2100-pq|rec2100-hlg] [--tone-map clip|reinhard|none] [--no-tile-cache] [--image-mips] [--cpu-tiled]\ndesign-render --serve [--serve-protocol json|frb1] [--backend auto|metal|vulkan|dx12|cpu] [--font font.ttf] [--cpu-tiled] [--frame-shm <path>]\nInput JSON: {{\"document\": <design document>, \"options\": <RenderOptions>}}. Native GPU supports analytic, figma, figmaSubpixel and figmaSoftware. GPU errors are reported; CPU is an explicit backend. Repeated renders reuse the dirty tile cache (byte-identical, falls back to full frames on rejection); --image-mips enables level-selected image sampling on both engines. --cpu-tiled routes frames through the kernel's Sketch-parity CPU tiled renderer (bucket-snapped zooms assemble tile residency byte-identically; other conditions fall back to full frames and are reported).\nServe mode reads JSON lines on stdin. Default frb1 requests require a stable session and increasing positive id, e.g. {{\"session\":\"demo\",\"id\":1,\"cmd\":\"load\",\"document\":\"<json>\"}}. Commands: load (document, optional base64 font), frame (options, optional damage and pan), stats, stop. Replies use FRB1 + little-endian u32 metadata length + u32 pixel length + UTF-8 JSON metadata + raw RGBA8 bytes. Control replies have no pixels. Use --serve-protocol json for legacy JSON lines and base64 frames. The default serve backend is the native GPU (Metal on macOS) with the kernel's four-bucket memory ledger installed into the device; --backend cpu forces the CPU tiled host for debugging."
             );
             println!("--cpu-tiled selects CPU before device initialization and requires --backend auto or cpu.");
             println!("--frame-shm <path> (opt-in, frb1 only) carries frame pixels through one host-preallocated 48 MiB file instead of stdout: the frame is written at offset 0 (visible through the OS file cache, no fsync), then stdout carries only FRS1 + metadata length + pixel length + metadata. Controls keep the FRB1 wire. The bridge is serial (one pending request), so a single slot suffices.");
@@ -239,13 +238,26 @@ mod cli_tests {
     }
 
     #[test]
+    fn serve_defaults_to_framed_replies_and_accepts_explicit_json() {
+        use super::Protocol;
+        for flags in [vec!["--serve"], vec!["--input", "-"]] {
+            let serve = args(flags.into_iter().map(str::to_owned)).unwrap();
+            assert!(serve.serve);
+            assert_eq!(serve.serve_protocol, Protocol::Frb1);
+            assert!(serve.frame_shm.is_none());
+        }
+        let legacy = args(["--serve", "--serve-protocol", "json"].into_iter().map(str::to_owned)).unwrap();
+        assert_eq!(legacy.serve_protocol, Protocol::Json);
+    }
+
+    #[test]
     fn frame_shm_requires_serve_and_the_frb1_protocol() {
-        let serve = args(["--serve", "--serve-protocol", "frb1", "--frame-shm", "C:/slot.rgba"].into_iter().map(str::to_owned)).unwrap();
+        let serve = args(["--serve", "--frame-shm", "C:/slot.rgba"].into_iter().map(str::to_owned)).unwrap();
         assert_eq!(serve.frame_shm.as_deref(), Some(std::path::Path::new("C:/slot.rgba")));
         let joined = args(["--serve", "--serve-protocol", "frb1", "--frame-shm=C:/slot.rgba"].into_iter().map(str::to_owned)).unwrap();
         assert_eq!(joined.frame_shm.as_deref(), Some(std::path::Path::new("C:/slot.rgba")));
         // Combined with the json protocol the transport fails closed at startup.
-        assert_eq!(args(["--serve", "--frame-shm", "C:/slot.rgba"].into_iter().map(str::to_owned)).err().as_deref(), Some("--frame-shm requires --serve-protocol frb1"));
+        assert_eq!(args(["--serve", "--serve-protocol", "json", "--frame-shm", "C:/slot.rgba"].into_iter().map(str::to_owned)).err().as_deref(), Some("--frame-shm requires --serve-protocol frb1"));
         // A batch render never opens the slot.
         assert_eq!(args(["--input", "i.json", "--output", "o.png", "--serve-protocol", "frb1", "--frame-shm", "C:/slot.rgba"].into_iter().map(str::to_owned)).err().as_deref(), Some("--frame-shm requires --serve"));
         assert!(args(["--serve", "--serve-protocol", "frb1", "--frame-shm="].into_iter().map(str::to_owned)).is_err());
@@ -396,8 +408,7 @@ fn run() -> Result<(), String> {
 
 
 // ---------------------------------------------------------------------------
-// Serve mode: stdin/stdout JSON-lines daemon driven by the Electron native
-// render bridge (frontend/design-client/src/kernel/native-render-bridge.ts).
+// Serve mode for frontend/design-desktop/src/native-render.mjs.
 // ---------------------------------------------------------------------------
 
 // Some Windows driver stacks (hybrid GPUs, remote or virtual displays) block
@@ -608,6 +619,7 @@ fn serve_loop(
                     Err(err)
                 } else {
                     let first = serve_frame(
+                        protocol,
                         &message,
                         engine.as_mut(),
                         host.as_mut(),
@@ -629,6 +641,7 @@ fn serve_loop(
                                 allow_gpu_recreate,
                             ) {
                                 Ok(true) => serve_frame(
+                                    protocol,
                                     &message,
                                     engine.as_mut(),
                                     host.as_mut(),
@@ -719,6 +732,7 @@ fn serve_load(
 }
 
 fn serve_frame(
+    protocol: Protocol,
     message: &serde_json::Value,
     engine: Option<&mut Engine>,
     mut host: Option<&mut TiledFrameHost>,
@@ -734,6 +748,9 @@ fn serve_frame(
         .cloned()
         .ok_or("Frame command requires render options")?;
     let mut options = engine.parse_options(options_value)?;
+    if protocol == Protocol::Frb1 {
+        serve_protocol::rgba_bytes(options.width.into(), options.height.into())?;
+    }
     // The bridge's pan axis shifts the camera before this frame, matching the
     // batch interactive benchmark's pan_step semantics.
     if let Some(pan) = message.get("pan").and_then(|pan| pan.as_f64()) {
