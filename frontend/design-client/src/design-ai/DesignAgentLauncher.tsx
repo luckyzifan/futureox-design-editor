@@ -15,7 +15,7 @@ export function DesignAgentLauncher({ editor, disabled }: {
 }) {
   const open = useSyncExternalStore(subscribeAgentDock, () => getAgentDock().open)
   const text = useInterfaceText()
-  const { uiMode, locale } = useInterfacePreferences()
+  const { uiMode, locale, figmaPropertyLabels } = useInterfacePreferences()
   const trigger = useRef<HTMLButtonElement>(null)
   useEffect(() => { if (disabled) setAgentDockOpen(false) }, [disabled])
   const sketchHint = uiMode === 'sketch'
@@ -27,5 +27,5 @@ export function DesignAgentLauncher({ editor, disabled }: {
     onClick={() => {
       if (open) { setAgentDockOpen(false); return }
       if (!editor.state.busy && !editor.interactionActive && commitPendingEdits(editor)) openAgentDock()
-    }}><Sparkles size={16}/><span>{label}</span></button>
+    }}><Sparkles size={16}/>{(uiMode === 'sketch' || figmaPropertyLabels) && <span>{label}</span>}</button>
 }

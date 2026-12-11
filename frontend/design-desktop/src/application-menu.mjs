@@ -11,7 +11,7 @@ const SKETCH_ALIGNMENTS = [
   ['Bottom', 'align-bottom', 'Control+Command+Down'],
 ]
 
-export function buildViewMenu({ guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, sendCommand }) {
+export function buildViewMenu({ guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, sendCommand }) {
   return {
     label: 'View',
     submenu: [
@@ -25,6 +25,8 @@ export function buildViewMenu({ guiTest, captureGuiScreenshot, figmaMenu, sketch
         { label: 'Layout Grids', accelerator: 'Shift+G', registerAccelerator: false, click: () => sendCommand('toggle-layout-grids') },
         { label: 'Rulers', accelerator: 'Shift+R', registerAccelerator: false, click: () => sendCommand('toggle-rulers') },
         { label: 'Outlines', accelerator: 'Shift+O', registerAccelerator: false, click: () => sendCommand('toggle-outlines') },
+        { label: 'Additional labels', type: 'checkbox', checked: figmaPropertyLabels === true,
+          click: item => { if (item) item.checked = figmaPropertyLabels === true; sendCommand('toggle-property-labels') } },
         { label: 'Show/Hide UI', accelerator: 'CmdOrCtrl+\\', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
         { type: 'separator' },
       ] : []),
