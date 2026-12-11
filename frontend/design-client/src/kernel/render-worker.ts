@@ -3932,6 +3932,10 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 wholeCompileFailure = error
               }
               const verifyMs = performance.now() - compileStarted + speculativeSavedMs, cached = !!result
+              // A cached witness owns its payload; a fresh tile inserted into
+              // the exact cache does too. Only a tile that leaves no cache
+              // entry may transfer its buffers without a defensive copy.
+              let exactCacheRetained = cached
               terminalDiagnostics.record('cache',{requestId:request.id,tileIndex,cached,reasonCode:cached?0:disableExactCache?3:request.debug?.disableCertifiedTileReuse?4:5,generation,fillGeneration})
               tileCompileMs += verifyMs
               milliseconds += verifyMs
@@ -4012,11 +4016,13 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 if (tileFence(false) === 'cancel') throw new Error('PREVIEW_CANCELLED')
                 // Only the exact scene actually rendered once certifies these pixels.
                 // Budget-subdivided assemblies have no accepted single-scene witness.
-                if (!disableExactCache && witness && result.previewTiles === 1 && ownsExactTileBytes(result) && cacheOwner.current(cacheTicket))
+                if (!disableExactCache && witness && result.previewTiles === 1 && ownsExactTileBytes(result) && cacheOwner.current(cacheTicket)) {
                   cacheOwner.set(cacheKey, witness(), {...result,tileCost:undefined,worldBounds:[
                     (crop.x-renderOptions.view.x-2)/tile.zoom,(crop.y-renderOptions.view.y-2)/tile.zoom,
                     (tile.width+4)/tile.zoom,(tile.height+4)/tile.zoom,
                   ]}, exactTilePayloadBytes(result), cacheTicket)
+                  exactCacheRetained = true
+                }
                 rendered++
                 tileLeaves += result.previewTiles
                 tileBitmapLeaves += result.bitmapLeaves
@@ -4053,7 +4059,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 renderIntent === 'canvas' && !request.png && !request.readback && !exportFormat && !renderOptions.exportRegion
               if (sendSdr && result.buffer.byteLength !== tile.width * tile.height * 4)
                 throw Error('SDR_TILE_BYTES_UNAVAILABLE')
-              const linearBuffer = sendSdr ? undefined : result.linearBuffer?.slice(0)
+              const linearBuffer = sendSdr ? undefined : exactCacheRetained ? result.linearBuffer?.slice(0) : result.linearBuffer
               const transfer: Transferable[] = []
               // GPU-present tiles arrive as a transferred bitmap with no CPU
               // payload: nothing to decode and nothing to copy.
@@ -4086,7 +4092,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               undelivered = { ...result, bitmap }
               if (bitmap) transfer.push(bitmap)
               else if (!linearBuffer && result.buffer.byteLength) {
-                buffer = (result.buffer as ArrayBuffer).slice(0)
+                buffer = exactCacheRetained ? (result.buffer as ArrayBuffer).slice(0) : result.buffer as ArrayBuffer
                 transfer.push(buffer)
               }
               self.postMessage(
