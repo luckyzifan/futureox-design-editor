@@ -802,7 +802,7 @@ impl NativeGpu {
             shader_sources
         };
         let (vector_source, byte_source, area_source) = shader_sources;
-        let slide_source = include_str!("../../design-kernel/shaders/slide-blur.wgsl");
+        let slide_source = include_str!("../../design-gpu-packet/shaders/slide-blur.wgsl");
         let compile_journal = std::env::var_os("FUTUREOX_PIPELINE_CACHE_DIR")
             .map(PathBuf::from)
             .filter(|dir| dir.is_absolute())

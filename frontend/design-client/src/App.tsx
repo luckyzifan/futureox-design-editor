@@ -28,7 +28,7 @@ import { FigmaVectorEditToolbar } from './FigmaVectorEditToolbar'
 import { vectorEditChrome } from './figma-vector-edit'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { setFigmaDrawMode, useFigmaDrawMode } from './figma-toolbelt'
-import { DevInspector } from './DevInspector'
+const DevInspector = lazy(() => import('./DevInspector').then(m => ({ default: m.DevInspector })))
 import { frameSizePresetGate } from './frame-presets'
 import { LocalHome, HomeCanvasGate } from './LocalHome'
 import { localHomeSource, admitHomeDocumentCommand } from './local-home-source'
@@ -2378,7 +2378,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       : <div id="design-agent-dock" className="design-agent-dock" hidden />,
   }
   const inspectorContent = source && !source.showLayers ? <SourcePageInspector source={source} editor={editor} />
-    : figmaDev ? <DevInspector key={`${s.version}:${s.selection.join(',')}`} editor={editor} document={s.doc} page={s.page} selection={s.selection} locale={locale} />
+    : figmaDev ? <Suspense fallback={null}><DevInspector key={`${s.version}:${s.selection.join(',')}`} editor={editor} document={s.doc} page={s.page} selection={s.selection} locale={locale} /></Suspense>
     : ['comments','annotate'].includes(s.tool) ? <ReviewsPanel editor={editor} />
     : uiMode === 'figma' && activeProperties === 'prototype' ?
       <DesignTools editor={editor} initialTab="prototype" embedded onClose={() => setPropertiesTab('design')}

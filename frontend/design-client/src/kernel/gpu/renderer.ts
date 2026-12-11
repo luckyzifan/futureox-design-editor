@@ -1,4 +1,4 @@
-import sketchGradientRanks from '../../../../../design-studio/crates/design-kernel/shaders/sketch-gradient-noise.json'
+import sketchGradientRanks from '../../../../../design-studio/crates/design-gpu-packet/shaders/sketch-gradient-noise.json'
 import { isKernelErrorCode, KERNEL_ERROR_CODES } from '../error-codes'
 import { wide_image_gaussian_pixels, wide_image_gaussian_source_window } from '../../generated/design-kernel/design_kernel'
 import {compactSourceAxes,hostedDenseByteFrame,readSourceGrid,readSourceWindow,readDenseSourceGrid,readDenseSourceGridBytes} from './source-bitmap-grid'

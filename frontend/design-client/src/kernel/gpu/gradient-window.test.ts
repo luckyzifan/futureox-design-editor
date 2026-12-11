@@ -4,7 +4,7 @@ import { gradient_sampling_grid, gradient_sampling_grid_region } from '../../gen
 import { gradientWindowSource } from './gradient-window-source'
 
 test('gradient window addressing leaves the generated arithmetic body intact',()=>{
- const source=readFileSync(new URL('../../../../../design-studio/crates/design-kernel/shaders/vector.wgsl',import.meta.url),'utf8')
+ const source=readFileSync(new URL('../../../../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl',import.meta.url),'utf8')
  const extra='\n if(u(47).x>0.5){address=vec2<i32>(floor(p-u(0).xy-u(47).yz));}'
  const patched=gradientWindowSource(source)
  expect(patched.replace(extra,'')).toBe(source)

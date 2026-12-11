@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 import { displayArithmeticSource } from './display-arithmetic'
 test('display specialization keeps blend equations and color conversion while using native arithmetic', () => {
-  const source = ['sampling', 'vector'].map(file => readFileSync(new URL(`../../../../../design-studio/crates/design-kernel/shaders/${file}.wgsl`, import.meta.url), 'utf8')).join('\n')
+  const source = ['sampling', 'vector'].map(file => readFileSync(new URL(`../../../../../design-studio/crates/design-gpu-packet/shaders/${file}.wgsl`, import.meta.url), 'utf8')).join('\n')
   const display = displayArithmeticSource(source)
   expect(display).toContain('fn addRN(a:f32,b:f32)->f32{return a+b;}')
   expect(display).toContain('fn mulRN(a:f32,b:f32)->f32{return a*b;}')
