@@ -391,8 +391,9 @@ export class ResidentPresenter {
     private report: (stats: Record<string, unknown>) => void,
     private atomic = false,
     private observeQueueCompletion?: (completion: Promise<void>) => void,
+    displayBudgetBytes = DISPLAY_TEXTURE_BUDGET,
   ) {
-    this.payload = new PresenterPayloadLedger(() => device.queue.onSubmittedWorkDone(), DISPLAY_TEXTURE_BUDGET, () => this.overlay?.residentBytes || 0)
+    this.payload = new PresenterPayloadLedger(() => device.queue.onSubmittedWorkDone(), displayBudgetBytes, () => this.overlay?.residentBytes || 0)
     const diagnosticIdentity = registerDeviceDiagnosticOwner(this, device, 2)
     const payload = this.payload
     // A healthy parked driver is disposed but deliberately retains this

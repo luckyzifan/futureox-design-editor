@@ -13,7 +13,7 @@ export function parseGpuWorkingBudgetMiB(value) {
   return budget
 }
 
-export function selectGpuWorkingBudgetMiB(value, { platform, arch, total, available, constrained } = {}) {
+export function selectGpuWorkingBudgetMiB(value, { platform, arch, total, available, constrained, viewport, scaleFactor } = {}) {
   const configured = parseGpuWorkingBudgetMiB(value)
   if (configured !== undefined) return configured
   if (!Number.isSafeInteger(total) || !Number.isSafeInteger(available)) return undefined
@@ -24,9 +24,20 @@ export function selectGpuWorkingBudgetMiB(value, { platform, arch, total, availa
     return total >= 16 * GiB && usable >= 4 * GiB ? 2048 : undefined
   }
   if (platform === 'win32' && (arch === 'x64' || arch === 'arm64')) {
-    // Align Windows 16+ GiB hosts with the renderer's 512 MiB surface budget
-    // ceiling while keeping lower-memory machines on the 256 MiB default.
-    return total >= 16 * GiB && usable >= 4 * GiB ? 512 : undefined
+    // Use only the host's launch geometry. A document or an oversized
+    // export must never authorize a larger budget. Keep at least 3/4 of the
+    // available memory outside this ceiling, rounded down to 256 MiB steps.
+    const step = MIN_GPU_WORKING_BUDGET_MIB
+    if (total < 16 * GiB || usable < 4 * GiB) return step
+    const ceiling = Math.min(2048, Math.floor(Math.min(total / 16, usable / 4) / (step * 1024 ** 2)) * step)
+    const { width, height } = viewport ?? {}
+    if (![width, height].every(n => Number.isSafeInteger(n) && n > 0) ||
+        !Number.isFinite(scaleFactor) || scaleFactor <= 0) return 512
+    // Allow six simultaneous 16-byte intermediate surfaces at display DPR.
+    const pixels = Math.ceil(width * scaleFactor) * Math.ceil(height * scaleFactor)
+    if (!Number.isSafeInteger(pixels) || pixels <= 0) return 512
+    const demand = Math.ceil(pixels * 96 / (step * 1024 ** 2)) * step
+    return Math.min(ceiling, Math.max(512, demand))
   }
   return undefined
 }
