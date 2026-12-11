@@ -802,6 +802,18 @@ impl NativeGpu {
             shader_sources
         };
         let (vector_source, byte_source, area_source) = shader_sources;
+        // Specialize before fingerprinting the program for the device cache.
+        let byte_source = if std::env::var("FUTUREOX_GPU_ZERO_PHASE_SAMPLING")
+            .is_ok_and(|value| value == "1")
+        {
+            Cow::Owned(byte_source.replacen(
+                "const SMP_POINT_FAST:bool=false;",
+                "const SMP_POINT_FAST:bool=true;",
+                1,
+            ))
+        } else {
+            byte_source
+        };
         let slide_source = include_str!("../../design-gpu-packet/shaders/slide-blur.wgsl");
         let compile_journal = std::env::var_os("FUTUREOX_PIPELINE_CACHE_DIR")
             .map(PathBuf::from)
