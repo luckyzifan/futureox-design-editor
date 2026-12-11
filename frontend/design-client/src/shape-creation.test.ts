@@ -143,6 +143,21 @@ test('line clicks create a 100px horizontal path with stable endpoints and compa
   }
 })
 
+test('Option draws a line outward from its center in every direction', () => {
+  for (const [dx, dy] of [[60, 30], [-45, 12], [0, -70], [18, 0]] as const) {
+    const result = resolveShapeCreation(createShapeSeed('line', 'l'), { ...options, pointer: { x: anchor.x + dx, y: anchor.y + dy }, screenDistance: 60, alt: true })
+    expect(result.start).toEqual({ x: anchor.x - dx, y: anchor.y - dy })
+    expect(result.end).toEqual({ x: anchor.x + dx, y: anchor.y + dy })
+    expect((result.start.x + result.end.x) / 2).toBe(anchor.x)
+    expect((result.start.y + result.end.y) / 2).toBe(anchor.y)
+    // Each dimension spans twice the drag; an axis-aligned line keeps its 1px box.
+    expect(result.bounds.width).toBe(Math.max(2 * Math.abs(dx), 1))
+    expect(result.bounds.height).toBe(Math.max(2 * Math.abs(dy), 1))
+    if (dx) expect(result.bounds.x).toBe(anchor.x - Math.abs(dx))
+    if (dy) expect(result.bounds.y).toBe(anchor.y - Math.abs(dy))
+  }
+})
+
 for (const [dx, dy, expected] of [[20, 4, 0], [20, 13, 45], [3, 20, 90], [-13, 20, 135], [-20, 3, 180], [-20, -13, -135], [3, -20, -90], [20, -13, -45]] as const) {
   test(`Shift line ${dx}/${dy} locks to ${expected} degrees without a different commit path`, () => {
     const result = resolveShapeCreation(createShapeSeed('line', 'l'), { anchor, pointer: { x: anchor.x + dx, y: anchor.y + dy }, screenDistance: 40, shift: true, alt: true, snap: true })

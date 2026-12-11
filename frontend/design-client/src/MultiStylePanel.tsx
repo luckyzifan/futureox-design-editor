@@ -134,7 +134,7 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
           return <>
             <label className="labeled-select">{displayLabel(`${title}四边`)}<select aria-label={displayLabel(`${title}四边`)} value={typeof sharedSide === 'string' ? sharedSide : ''} onChange={e => applySidePreset(e.target.value as IndividualStrokeSide)}>
               <option value="" disabled>{tr("混合")}</option>
-              {([['all', '全部'], ['top', '上'], ['bottom', '下'], ['left', '左'], ['right', '右'], ['custom', '自定义']] as const).map(([v, text]) => <option key={v} value={v}>{tr(text)}</option>)}
+              {([['all', '全部'], ['top', '上'], ['left', '左'], ['bottom', '下'], ['right', '右'], ['custom', '自定义']] as const).map(([v, text]) => <option key={v} value={v}>{tr(text)}</option>)}
             </select></label>
             {showCustomInputs && ([0, 1, 2, 3] as const).map(sideIdx => {
               const sideSuffix = INDIVIDUAL_STROKE_SIDE_LABELS[sideIdx]
