@@ -137,8 +137,10 @@ test('Figma layout Return places text, returns to the move tool, and one undo re
   const created = editor.state.doc.nodes[editor.state.doc.pages[0].children[0]]
   const center = viewportCenter(editor)
   expect(created.kind).toBe('text')
-  expect(created.width).toBe(100)
-  expect(created.height).toBe(100)
+  expect(created.sizing).toMatchObject({ width: 'hug', height: 'hug' })
+  expect(created.textStyle?.wrap).toBe(false)
+  expect(created.width).toBe(72)
+  expect(created.height).toBeGreaterThan(0)
   expect(created.transform[4] + created.width / 2).toBeCloseTo(center.x, 5)
   expect(created.transform[5] + created.height / 2).toBeCloseTo(center.y, 5)
   expect(editor.state.selection).toEqual([created.id])

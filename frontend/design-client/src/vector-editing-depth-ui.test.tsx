@@ -3,6 +3,7 @@ import { afterEach, expect, test } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { Inspector } from './Inspector'
+import { VectorEditBar } from './VectorEditOverlay'
 import { Editor } from './engine'
 import { dispatchEditorCommand } from './editor-commands'
 import { editableNetwork } from './editable-network'
@@ -28,7 +29,10 @@ function mount(editor: Editor) {
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
-  act(() => { root!.render(<Inspector editor={editor} />) })
+  const active = editor.state.doc.nodes[editor.state.selection[0]]
+  act(() => { root!.render(<><Inspector editor={editor} />
+    {active && editor.state.tool === 'vector' && <VectorEditBar editor={editor} node={active} tool="vector" locale="zh-CN" />}
+  </>) })
   return host
 }
 
@@ -44,14 +48,14 @@ test('Figma vector edit shows the anchor panel and commits a mirrored point', ()
   editor.select([rect.id])
   editor.set({ tool: 'vector', editingVertex: draft.vertices[0].id, editingVertices: [draft.vertices[0].id] })
   const view = mount(editor)
-  expect(view.querySelector('[data-testid="sketch-point-controls"]')).not.toBeNull()
-  expect(view.querySelector('[data-testid="vector-network-summary"]')?.textContent).toMatch(/顶点/)
-  const mirror = view.querySelector('button[aria-label="镜像角度和长度"]') as HTMLButtonElement
+  expect(view.querySelector('[data-testid="vector-point-controls"]')).not.toBeNull()
+  expect(view.querySelector('[data-testid="vector-network-stats"]')?.textContent).toMatch(/4 点/)
+  const mirror = view.querySelector('button[data-testid="vector-point-mode-mirrored"]') as HTMLButtonElement
   expect(mirror.disabled).toBe(false)
   act(() => { mirror.click() })
   const network = editor.state.doc.nodes[rect.id].network
   expect(network?.curveModes?.[draft.vertices[0].id]).toBe('mirrored')
-  const scissors = view.querySelector('[data-testid="vector-tool-scissors"]') as HTMLButtonElement
+  const scissors = view.querySelector('[role="toolbar"][data-testid="vector-edit-toolbar"] [data-tool="cut"]') as HTMLButtonElement
   act(() => { scissors.click() })
   expect(editor.state.tool).toBe('cut')
 })
