@@ -16,6 +16,15 @@ export const SELECTION_HANDLE_PX = 8
 export const SIZE_PILL_TEXT = '#ffffff'
 /** Marquee wash measured on the Mac desktop drag. The border is the selection blue. */
 export const MARQUEE_FILL = '#dce9f5'
+/** Keyboard box selection is a separate accessibility affordance from the
+ * pointer marquee. Figma desktop draws it in pink with a dashed screen-space
+ * border and a hollow square cursor. */
+export const KEYBOARD_SELECTION_PINK = '#ff24bd'
+export const KEYBOARD_MARQUEE_FILL = 'rgba(255, 36, 189, 0.12)'
+/** Screen pixels. Dashes stay 1:1 with the cursor at every canvas zoom. */
+export const KEYBOARD_MARQUEE_DASH_PX = 4
+export const KEYBOARD_CURSOR_SIZE_PX = 10
+export const KEYBOARD_CURSOR_STROKE_PX = 1.5
 
 export function srgbUnit(hex: string): [number, number, number, number] {
   const value = Number.parseInt(hex.slice(1), 16)

@@ -17,7 +17,7 @@ import { commitVectorBranch, isVectorBranchArmed, isVectorEditableNode, vectorVe
 import { buildTextPathPolyline, projectPointOntoTextPathPolyline, sampleTextPathAtDistance, type TextPathPolyline } from './typography-advanced'
 import { canUseSketchFade } from './SketchFadeSection'
 import { useSketchAppearance, authoredPageDocument, paperDocument } from './sketch-appearance'
-import { HOVER_BLUE, HOVER_STROKE_PX, MARQUEE_FILL, SELECTION_BLUE, SELECTION_HANDLE_PX, selectionStroke, SKETCH_HANDLE_BORDER, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
+import { HOVER_BLUE, HOVER_STROKE_PX, KEYBOARD_CURSOR_SIZE_PX, KEYBOARD_CURSOR_STROKE_PX, KEYBOARD_MARQUEE_DASH_PX, KEYBOARD_MARQUEE_FILL, KEYBOARD_SELECTION_PINK, MARQUEE_FILL, SELECTION_BLUE, SELECTION_HANDLE_PX, selectionStroke, SKETCH_HANDLE_BORDER, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
 import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
 import { SpatialCanvasControls, spatialPivotPoint, spatialPoseAfterDrag, type SpatialHandle } from './spatial-canvas-controls'
 import { kernelSpatialPivotPlane, kernelSpatialSelectionCorners, type SpatialPivotPlane } from './kernel/picking'
@@ -5658,20 +5658,26 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         const screen = worldToScreen(displayView, keyboardMark.point)
         const box = keyboardMark.area
         const corner = box && worldToScreen(displayView, { x: box.x, y: box.y })
+        const half = KEYBOARD_CURSOR_SIZE_PX / 2
         return <>
-          <svg className="keyboard-box-selection-overlay" aria-hidden="true">
+          <svg className="keyboard-box-selection-overlay" aria-hidden="true" data-selection-input="keyboard">
             {box && corner && <rect data-testid="keyboard-selection-box" x={corner.x} y={corner.y}
               width={box.width * displayView.zoom} height={box.height * displayView.zoom}
-              fill={MARQUEE_FILL} stroke={SELECTION_BLUE} strokeWidth={SELECTION_UNION_STROKE_PX} shapeRendering="crispEdges" />}
-            <circle data-testid="keyboard-selection-cursor" cx={screen.x} cy={screen.y} r={5}
-              fill={SELECTION_BLUE} stroke="#fff" strokeWidth={1.5} />
+              fill={KEYBOARD_MARQUEE_FILL} stroke={KEYBOARD_SELECTION_PINK} strokeWidth={SELECTION_UNION_STROKE_PX}
+              strokeDasharray={`${KEYBOARD_MARQUEE_DASH_PX} ${KEYBOARD_MARQUEE_DASH_PX}`} shapeRendering="crispEdges" />}
+            {/* Figma's accessibility cursor is a hollow pink square, never the
+                pointer's blue filled dot. Keep the existing test id so keyboard
+                focus and screen-reader tests share one stable hook. */}
+            <rect data-testid="keyboard-selection-cursor" data-cursor-shape="square"
+              x={screen.x - half} y={screen.y - half} width={KEYBOARD_CURSOR_SIZE_PX} height={KEYBOARD_CURSOR_SIZE_PX}
+              fill="none" stroke={KEYBOARD_SELECTION_PINK} strokeWidth={KEYBOARD_CURSOR_STROKE_PX} />
             {keyboardMark.pick && (() => {
               const entry = currentScene.entry(keyboardMark.pick)
               const corners = entry && selectionMemberCorners(state.doc, entry.id, entry.matrix)
               if (!corners) return null
               const points = corners.map(point => worldToScreen(displayView, point))
               return <polygon data-testid="keyboard-pick-outline" points={points.map(point => `${point.x},${point.y}`).join(' ')}
-                fill="none" stroke={HOVER_BLUE} strokeWidth={HOVER_STROKE_PX} shapeRendering="crispEdges" />
+                fill="none" stroke={KEYBOARD_SELECTION_PINK} strokeWidth={HOVER_STROKE_PX} shapeRendering="crispEdges" />
             })()}
           </svg>
           <span className="sr-only" role="status">{keyboardMark.pick ? (locale === 'en' ? 'Keyboard pick selection' : '键盘点选') : (locale === 'en' ? 'Keyboard box selection' : '键盘框选')}</span>

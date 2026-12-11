@@ -55,7 +55,7 @@ function maskCommandFixture() {
   return { doc, mask, selected, unselected }
 }
 
-test('Figma uses one selected layer as an in-place alpha mask', async () => {
+test('Figma wraps one selected layer in a Mask group and removes the wrapper as one undo step', async () => {
   const previous = interfacePreference.getSnapshot().uiMode
   interfacePreference.set({ uiMode: 'figma' })
   const { doc, mask } = maskCommandFixture()
@@ -67,10 +67,14 @@ test('Figma uses one selected layer as an in-place alpha mask', async () => {
     expect(item.disabled).toBe(false)
     await dispatchEditorCommand(editor, 'mask-selection')
     const after = editor.authoredDocument
+    const groupId = allParents(after).get(mask.id)!
+    const group = after.nodes[groupId]
+    expect(group).toMatchObject({ kind: 'group', children: [mask.id] })
+    expect(group.name).toMatch(/蒙版组|Mask group/)
     expect(after.nodes[mask.id]).toMatchObject({ mask: true, maskType: 'alpha', maskChain: 'start' })
-    expect(after.pages[0].children).toEqual(before.pages[0].children)
-    expect(Object.keys(after.nodes)).toEqual(Object.keys(before.nodes))
-    expect(canvasPixels(after, [[2, 2], [12, 8]])).toEqual([[255, 0, 0, 255], [0, 255, 0, 255]])
+    expect(after.pages[0].children).toEqual([before.pages[0].children[0], groupId, ...before.pages[0].children.slice(2)])
+    expect(Object.keys(after.nodes)).toHaveLength(Object.keys(before.nodes).length + 1)
+    expect(canvasPixels(after, [[2, 2], [12, 8]])).toEqual([[0, 255, 0, 255], [0, 255, 0, 255]])
     expect(editor.state.selection).toEqual([mask.id])
     expect(canvasMenuItems(editor).find(item => item.command === 'mask-selection')?.label).toMatch(/移除蒙版|Remove mask/)
     editor.undo()
@@ -78,8 +82,10 @@ test('Figma uses one selected layer as an in-place alpha mask', async () => {
     expect(editor.canUndo).toBe(false)
     editor.redo()
     await dispatchEditorCommand(editor, 'mask-selection')
+    expect(editor.authoredDocument.nodes[groupId]).toBeUndefined()
     expect(editor.authoredDocument.nodes[mask.id].mask).toBe(false)
     expect(editor.authoredDocument.nodes[mask.id].maskChain).toBeUndefined()
+    expect(editor.state.selection).toEqual([mask.id])
     expect(canvasPixels(editor.authoredDocument, [[2, 2], [12, 8]])).toEqual([[0, 255, 0, 255], [0, 255, 0, 255]])
   } finally {
     editor.dispose()

@@ -1019,6 +1019,20 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
   font-size: 11px;
   opacity: 0.76;
 }
+.prototype-option-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 22px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.prototype-option-check input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: #0d99ff;
+}
 .prototype-option-field select {
   height: 26px;
   min-width: 0;
