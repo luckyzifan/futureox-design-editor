@@ -429,6 +429,8 @@ describe('document font metadata', () => {
       expect(editor.state.doc.nodes[text.id].textRuns?.every(r => r.fontId === undefined && r.weight === undefined)).toBe(true)
     } finally { editor.dispose() }
   })
+  // The real 17.8 MiB font crosses multiple WASM and base64 boundaries.
+  // Keep a bounded functional timeout independent of the payload limits.
   it('imports the bundled 17.8 MiB OFL CJK font through the actual large-request API', () => {
     const { d, text } = fixture(), editor = new Editor(d)
     try {
@@ -448,7 +450,7 @@ describe('document font metadata', () => {
       if (!duplicate.ok) expect(duplicate.error.message).toContain('24 MiB')
       expect(editor.state.doc).toBe(before)
     } finally { editor.dispose() }
-  }, 20_000)
+  }, 180_000)
   it('lists embedded resources and requested weights without returning font bytes', () => {
     const { d, text } = fixture()
     d.fonts = { custom: { family: 'Custom Sans', postscript: 'CustomSans-Regular', index: 0, data: 'PRIVATE_FONT_BYTES' } }

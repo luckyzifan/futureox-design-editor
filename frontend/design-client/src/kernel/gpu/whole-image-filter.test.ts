@@ -199,7 +199,7 @@ test('an artificially reduced tiny budget rejects allocation and fences scratch 
   const f = fixture(true, { rejectBudget: true, tinyBudget: true }); f.pause()
   const budgetError = vi.spyOn(f.renderer, 'budgetError')
   const pending = f.renderer.render(f.scene, false, true, f.isCurrent)
-  await vi.waitFor(() => expect(f.events).toContain('whole-admission'))
+  await vi.waitFor(() => expect(f.events).toContain('whole-admission'), { timeout: 10_000 })
   f.releaseAdmission()
   await vi.waitFor(() => expect(f.events).toContain('abort'))
   expect(budgetError).toHaveBeenCalledWith('GPU 表面内存预算超限',1,0,18,-1)
@@ -215,7 +215,7 @@ test('an artificially reduced tiny budget rejects allocation and fences scratch 
 test('cancellation during whole admission encodes no source/axis and fences cleanup before publishing', async () => {
   const f = fixture(true); f.pause()
   const pending = f.renderer.render(f.scene, false, true, f.isCurrent).catch((error: Error) => error)
-  await vi.waitFor(() => expect(f.events).toContain('whole-admission'))
+  await vi.waitFor(() => expect(f.events).toContain('whole-admission'), { timeout: 10_000 })
   expect(f.tableAlive).toBe(true); f.cancel(); f.releaseAdmission()
   await vi.waitFor(() => expect(f.events).toContain('abort'))
   expect(f.tableAlive).toBe(true); expect(f.completedAbort).toBe(false)

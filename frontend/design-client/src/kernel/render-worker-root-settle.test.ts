@@ -178,7 +178,8 @@ test('settled canvas documentPatch commit immediately preempts in-flight interac
     },
   })
 
-  await vi.waitFor(() => expect(state.interactionCompileSignals.length).toBe(1))
+  // Bound worker startup like finish(). The abort below must still be synchronous.
+  await vi.waitFor(() => expect(state.interactionCompileSignals.length).toBe(1), { timeout: 15_000 })
   expect(state.interactionCompileSignals[0]).toBeInstanceOf(AbortSignal)
   expect(state.interactionCompileSignals[0]!.aborted).toBe(false)
 

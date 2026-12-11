@@ -59,11 +59,14 @@ import {NativeSourceSurface,type NativeSourceStatus} from './NativeSourceSurface
 
 let dom:JSDOM,root:Root,frames:Map<number,FrameRequestCallback>,sequence:number,statuses:NativeSourceStatus[]
 const source:SourceCanvasSnapshot={owner:{documentId:'source',sessionEpoch:1},revision:0,token:'source-token',bytes:1000,nodes:20,roots:4,pageId:'page',stageId:'stage',bounds:{x:0,y:0,width:2000,height:2000},warnings:[],rasterProfile:'figma',colorManaged:true}
-const pause=()=>new Promise(resolve=>setTimeout(resolve,5))
+// Tests on either side of the 32 ms input boundary must not depend on
+// host load. Advance timers and the clock used by the production scheduler.
+const pause = async (ms = 5) => { await vi.advanceTimersByTimeAsync(ms) }
 const draw=(view={x:0,y:0,zoom:1},snapshot=source)=>act(async()=>{root.render(<NativeSourceSurface source={snapshot} view={view} width={800} height={700} onStatus={value=>statuses.push(value)}/>);await pause()})
 const deliver=(job:Job,index:number,id:number)=>job.receive({...job.options.tileViewport![index],gpuTile:id} as TileResult)
 const paint=()=>{const pending=[...frames.values()];frames.clear();pending.forEach(fn=>fn(performance.now()))}
 beforeEach(()=>{
+ vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
  dom=new JSDOM('<div id="root"></div>')
  for(const name of ['window','document','navigator'])vi.stubGlobal(name,name==='window'?dom.window:dom.window[name])
  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);frames=new Map;sequence=0;statuses=[]
@@ -73,7 +76,11 @@ beforeEach(()=>{
  Object.assign(state,{jobs:[],frames:[],released:[],active:0,maxActive:0,disposed:0,phaseExact:true,positionedTiles:false,motionMultiplier:1,viewportTiles:4,prefetchEnabled:false,preview:false,bitmap:false,echoZoomUnderlay:false,deferAck:false,acks:[] as (()=>void)[],notify:undefined as undefined|((stats:Record<string,unknown>)=>void)})
  root=createRoot(document.getElementById('root')!)
 })
-afterEach(async()=>{await act(async()=>{root.unmount();await pause()});dom.window.close();vi.unstubAllGlobals();expect(state.active).toBe(0)})
+afterEach(async () => {
+  try { await act(async () => { root.unmount(); await pause() }) }
+  finally { vi.useRealTimers(); dom.window.close(); vi.unstubAllGlobals() }
+  expect(state.active).toBe(0)
+})
 
 test('the visible viewport presents in one frame as soon as its last tile arrives',async()=>{
  await draw();const first=state.jobs[0]
@@ -93,7 +100,7 @@ test('the visible viewport presents in one frame as soon as its last tile arrive
  await act(async()=>{deliver(second,1,14)})
  expect(state.frames).toHaveLength(1)
  // Let navigation settle after the exact frame has been acknowledged.
- await act(async()=>{second.finish();await new Promise(resolve=>setTimeout(resolve,300));paint()})
+ await act(async()=>{second.finish();await pause(300);paint()})
  expect(state.frames).toHaveLength(1)
  expect(state.maxActive).toBe(1)
  expect(state.frames.at(-1)?.items.map(item=>item.tile.gpuTile).sort()).toEqual([11,12,13,14])
@@ -110,7 +117,7 @@ test('a settled dense source streams visible tiles and cancels pending work on a
  const opening=state.jobs[0]
  expect(opening.options.tileViewport).toHaveLength(2)
  await act(async()=>{
-  await new Promise(resolve=>setTimeout(resolve,45))
+  await pause(45)
   deliver(opening,0,11);deliver(opening,1,12);opening.finish();await pause()
  })
  const settled=state.jobs[1]
@@ -143,7 +150,7 @@ test('an exact camera return restores the displayed bitmap’s clear status with
  const initial = { x: 0, y: 0, zoom: 0.25 }
 
  await draw(initial, overview)
- await act(async () => { await new Promise(resolve => setTimeout(resolve, 45)) })
+ await act(async () => { await pause(45) })
  let tileId = 80
  for (let attempt = 0; attempt < 4 && !statuses.at(-1)?.sharp; attempt++) {
   const job = state.jobs.find(item => item.active)
@@ -337,7 +344,7 @@ test('quiet input keeps a zoom-out tier that still paints uncovered pixels, then
  await draw({x:0,y:0,zoom:.75});const coverage=state.jobs.at(-1)!
  expect(coverage.options.view.zoom).toBe(.84375)
  // Controlled transport only; real pixel latency is measured by the replay.
- await act(async()=>{await new Promise(r=>setTimeout(r,60));paint()})
+ await act(async()=>{await pause(60);paint()})
  expect(coverage.signal?.aborted).toBe(false)
  await act(async()=>{deliver(coverage,0,221);deliver(coverage,1,222);coverage.finish();await pause();paint()})
  expect(state.jobs.at(-1)?.options.view.zoom).toBe(.75)
@@ -492,7 +499,7 @@ test('pasteboard at 8% queues one coarse page tile and a pan publishes it',async
    if(!job?.active)break
    job.options.tileViewport!.forEach((_,index)=>deliver(job,index,700+guard*10+index))
    job.finish()
-   await new Promise(resolve=>setTimeout(resolve,40))
+   await pause(40)
   }
  })
  const strip=state.jobs.find(job=>job.options.tileViewport?.[0].key.startsWith('navigation-overview:'))
@@ -730,7 +737,7 @@ test('a return pan after 3200% does not stay ready on the stale high-density til
  await draw({x:220,y:0,zoom:0.25})
  await act(async()=>{paint();await pause()})
  await draw(home)
- await act(async()=>{paint();await pause();await new Promise(resolve=>setTimeout(resolve,40));paint();await pause()})
+ await act(async()=>{paint();await pause();await pause(40);paint();await pause()})
  await finish()
  const target=home.zoom
  const frame=state.frames.at(-1)
@@ -761,7 +768,7 @@ test('a partial 3200% band cohort continues on the ordinary lattice instead of s
   await finishOrdinary()
   expect(statuses.at(-1)).toMatchObject({phase:'ready',sharp:true,view:{zoom:0.25}})
   await render({x:0,y:0,zoom:32})
-  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,40));paint()})
+  await act(async()=>{await pause(40);paint()})
   const delivered=new Set<string>()
   let sawWide=false
   await act(async()=>{
@@ -849,7 +856,7 @@ test('an unfinished 3200% band releases the cached overview instead of keeping t
   })
   expect(statuses.at(-1)).toMatchObject({phase:'ready',sharp:true,view:{zoom:0.25}})
   await render({x:0,y:0,zoom:32})
-  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,40));paint()})
+  await act(async()=>{await pause(40);paint()})
   const wide=state.jobs.find(item=>item.active&&item.options.tileViewport?.some(tile=>tile.width>514))
   expect(wide).toBeTruthy()
   await act(async()=>{deliver(wide!,0,91);paint()})

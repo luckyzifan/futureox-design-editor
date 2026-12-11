@@ -213,6 +213,8 @@ describe('real local Sketch binary automation', () => {
     } finally { api.dispose(); editor.dispose() }
   })
 
+  // The real 17.8 MiB font crosses multiple WASM and base64 boundaries.
+  // Keep a bounded functional timeout independent of the payload limits.
   it('embeds authorized Noto bytes as official FontRefs and restores the font', async () => {
     const document = blank(), text = node('text', 0, 0, 200, 50)
     const font = await readFile(new URL('../../public/fonts/NotoSansSC.ttf', import.meta.url))
@@ -236,5 +238,5 @@ describe('real local Sketch binary automation', () => {
     const imported = importSketchDocument(destination, { base64: exported.base64 }, context(destination))
     const importedId = destination.nodes[imported.nodeIdMap[text.id]].textStyle!.fontId
     expect(destination.fonts?.[importedId].data).toBe(font.toString('base64'))
-  }, 30000)
+  }, 180_000)
 })

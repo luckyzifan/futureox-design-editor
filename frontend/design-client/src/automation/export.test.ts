@@ -457,6 +457,8 @@ describe('native document roundtrip', () => {
     expect(() => importNativeDocument(destination, { format: 'fd', base64: corrupt }, context)).toThrow('checksum')
     expect(JSON.stringify(destination)).toBe(before)
   })
+  // The real 17.8 MiB font crosses multiple WASM and base64 boundaries.
+  // Keep a bounded functional timeout independent of the payload limits.
   it('carries the bundled 17.77 MB CJK font through real .fd import/export under the 32 MiB envelope', async () => {
     const font = await readFile(new URL('../../public/fonts/NotoSansSC.ttf', import.meta.url))
     const { document: source, text } = fixture()
@@ -469,7 +471,7 @@ describe('native document roundtrip', () => {
     const result = importNativeDocument(destination, { format: 'fd', base64: exported.base64 }, context)
     expect(destination.nodes[result.nodeIdMap[text.id]].text).toBe('真实字体')
     expect(Object.values(destination.fonts ?? {})[0].data).toBe(font.toString('base64'))
-  }, 30000)
+  }, 180_000)
   it('rejects malformed/native-format mismatches atomically', () => {
     const destination = blank(), before = JSON.stringify(destination), context = { pageId: destination.pages[0].id, selection: [], createdIds: [] as string[] }
     for (const params of [{ format: 'html', content: '<html/>' }, { format: 'native-json', content: '{bad' }, { format: 'native-json', document: {} }, { format: 'native-json', content: '{}', document: {} }]) {

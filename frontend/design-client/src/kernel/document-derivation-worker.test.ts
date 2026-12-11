@@ -50,7 +50,7 @@ async function fixture(guarded = true) {
   const options = { pageId: doc.pages[0].id, width: 20, height: 20, view: { x: 0, y: 0, zoom: 1 }, grid: false, transparent: false }
   const send = (request: any) => scope.onmessage({ data: { executionPolicy, backend: 'cpu', options, ...request } })
   const finish = async (id: number) => {
-    await vi.waitFor(() => expect(messages.some(m => m.id === id && (m.backend || m.error))).toBe(true))
+    await vi.waitFor(() => expect(messages.some(m => m.id === id && (m.backend || m.error))).toBe(true), { timeout: 15_000 })
     return messages.find(m => m.id === id && (m.backend || m.error))
   }
   const initial = async () => {

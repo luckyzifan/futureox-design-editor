@@ -10,7 +10,7 @@ test('the GPU factory passes the host budget to the real renderer without eager 
   const device = vi.spyOn(WebGpuDriver, 'create').mockResolvedValue(driver)
   const renderer = await createGpu('webgpu', true, true, undefined, undefined, false, true, false, false, false, 4096)
   expect(renderer.memoryPolicy().workingBudgetBytes).toBe(4_294_967_296)
-  expect(device).toHaveBeenCalledExactlyOnceWith(true, false, false, true, false)
+  expect(device).toHaveBeenCalledExactlyOnceWith(true, false, false, true, false, 4096)
   expect(create).not.toHaveBeenCalled()
   renderer.dispose()
   expect(dispose).toHaveBeenCalledOnce()
