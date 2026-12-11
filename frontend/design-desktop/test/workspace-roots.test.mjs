@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import os from 'node:os'
 import { mkdtemp, mkdir, readFile, writeFile, rm, rename, symlink, link, realpath, chmod } from 'node:fs/promises'
-import { WorkspaceRoots, WORKSPACE_DIRECTORY, WORKSPACE_SELECTION } from '../src/workspace-roots.mjs'
+import { WorkspaceRoots, WORKSPACE_DIRECTORY, WORKSPACE_SELECTION, workspaceRootError } from '../src/workspace-roots.mjs'
 
 async function fixture(t) {
   const base = await realpath(await mkdtemp(path.join(os.tmpdir(), 'workspace-selection-')))
@@ -190,4 +190,58 @@ test('read-only selected directory fails staging without granting a root or chan
     assert.equal(f.roots.pending, undefined)
     assert.equal(await readFile(f.roots.selectionFile, 'utf8'), before)
   } finally { await chmod(f.second, 0o700) }
+})
+
+test('a timed-out default workspace retries the same verified root and retains the saved selection', async t => {
+  const f = await fixture(t)
+  await f.roots.startup({ isolated: true })
+  await f.roots.persist(f.roots.current)
+  const selection = path.join(f.profile, WORKSPACE_SELECTION)
+  const original = await readFile(selection)
+  const probes = []
+  const roots = new WorkspaceRoots({ profileRoot: f.profile, dialog: f.dialog, probe: async config => {
+    probes.push(config)
+    if (probes.length === 1) throw Object.assign(new Error('private path'), { code: 'BACKEND_TIMEOUT' })
+  } })
+  f.choices.push(0)
+  assert.equal((await roots.startup()).storagePath, f.profile)
+  assert.equal(probes.length, 2)
+  assert.deepEqual(probes[0], probes[1])
+  assert.equal(f.prompts.length, 1)
+  assert.match(f.prompts[0].message, /超时/)
+  assert.doesNotMatch(f.prompts[0].message, /private path|权限/)
+  assert.deepEqual(await readFile(selection), original)
+})
+
+test('slow startup offers cancellation while the cold probe is still running, without adopting its root', async t => {
+  const f = await fixture(t)
+  await f.roots.startup({ isolated: true })
+  await f.roots.persist(f.roots.current)
+  const selection = path.join(f.profile, WORKSPACE_SELECTION)
+  const original = await readFile(selection)
+  const started = Promise.withResolvers()
+  const roots = new WorkspaceRoots({ profileRoot: f.profile, dialog: f.dialog, probe: async (config, signal) => {
+    started.resolve(signal)
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+  } })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  f.choices.push(1)
+  const opening = roots.startup()
+  const signal = await started.promise
+  t.mock.timers.tick(14_999)
+  assert.equal(f.prompts.length, 0)
+  t.mock.timers.tick(1)
+  assert.equal(await opening, undefined)
+  assert.equal(signal.aborted, true)
+  assert.equal(roots.current, undefined)
+  assert.equal(f.prompts[0].buttons[1], '取消检查')
+  assert.deepEqual(await readFile(selection), original)
+})
+
+test('permission, startup timeout and database errors have distinct content-free guidance', () => {
+  const message = code => workspaceRootError({ code, message: 'sensitive text' }).message
+  assert.match(message('EPERM'), /权限/)
+  assert.match(message('BACKEND_TIMEOUT'), /超时/)
+  assert.match(message('WORKSPACE_FUTURE_SCHEMA'), /版本检查/)
+  assert.doesNotMatch(message('CATALOG_UNAVAILABLE'), /sensitive text/)
 })

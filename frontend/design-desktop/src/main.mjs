@@ -289,8 +289,12 @@ let pendingWorkspaceRoot
 const workspaceRoots = new WorkspaceRoots({
   profileRoot: app.getPath('userData'), dialog, getWindow: () => window,
   canSwitch: () => peerWindowId === undefined && localChildren.size === 0 && pendingPeerLaunches === 0,
-  probe: async ({ recoveryDir, catalogDb, workspaceDb }) => {
-    const candidate = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, sqliteCodec })
+  probe: async ({ recoveryDir, catalogDb, workspaceDb }, signal) => {
+    const candidate = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, sqliteCodec, startupTimeoutMs: signal ? 150_000 : 0 })
+    // This process belongs exclusively to the probe. Never interrupt the
+    // running editor backend or automatically retry an in-flight mutation.
+    const cancel = () => candidate.fail(Object.assign(new Error('Workspace check cancelled'), { code: 'WORKSPACE_PROBE_CANCELLED' }))
+    signal?.addEventListener('abort', cancel, { once: true })
     try {
       const health = await candidate.request('health')
       if (health.protocolVersion !== 1 || health.documentCapacity?.memoryBytes !== DOCUMENT_MEMORY_BYTES || health.documentTransferVersion !== 1) throw new Error('Backend protocol mismatch')
@@ -298,6 +302,7 @@ const workspaceRoots = new WorkspaceRoots({
       await candidate.request('workspace.list', {})
       await candidate.request('catalog.list', {})
     } finally {
+      signal?.removeEventListener('abort', cancel)
       if (!(await candidate.stop())) throw Object.assign(new Error('Candidate backend did not stop'), { code: 'WORKSPACE_ROOT_BUSY' })
     }
   },
@@ -2069,7 +2074,7 @@ else {
       let pluginStorageDb
       try { pluginStorageDb = path.join(await realpath(app.getPath('userData')), 'plugin-storage-v1.sqlite3') }
       catch { console.warn('Local plugin storage profile is unavailable') }
-      backend = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, pluginStorageDb, sqliteCodec })
+      backend = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, pluginStorageDb, sqliteCodec, startupTimeoutMs: 150_000 })
       const backendCheck = backend.request('health').then(health => {
         if (health.protocolVersion !== 1 || health.documentCapacity?.memoryBytes !== DOCUMENT_MEMORY_BYTES || health.documentTransferVersion !== 1)
           throw new Error('Backend protocol mismatch')

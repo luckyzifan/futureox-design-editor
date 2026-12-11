@@ -403,3 +403,19 @@ test('scene cancellation uses the reserved control slot without admitting a nint
     if (cleanupFailure) throw cleanupFailure
   }
 })
+
+test('cold-start grace ends on the first reply and cannot be extended by request fields', async t => {
+  const fixture = fake({ respond: false })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const client = new Sidecar('/trusted/backend', '/trusted/recovery', { ...fixture, timeoutMs: 30_000, startupTimeoutMs: 150_000 })
+  const health = client.request('health')
+  const [id] = client.pending.keys()
+  t.mock.timers.tick(98_000)
+  assert.equal(client.pending.size, 1)
+  client.applyResponse({ id, result: { protocolVersion: 1 } })
+  assert.equal((await health).protocolVersion, 1)
+  const later = assert.rejects(client.request('health', { startupTimeoutMs: 150_000 }), { code: 'BACKEND_TIMEOUT' })
+  t.mock.timers.tick(30_000)
+  await later
+  assert.equal(await client.stop(), true)
+})
