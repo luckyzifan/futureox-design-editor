@@ -2736,8 +2736,17 @@ test('Figma shortcut reference stays interactive, reflects used keys and remaps 
   expect(dock()).toBeNull()
 })
 
-test('Figma property labels reveal only icon captions and preserve document and layout options', async () => {
+test('Figma property labels synchronize inspector captions, navigation text, and native View commands', async () => {
   applyInterfaceLayout('figma')
+  const setFigmaPropertyLabels = vi.fn().mockResolvedValue({ status: 'ok' })
+  let nativeCommand: ((name: any) => void) | undefined
+  Object.defineProperty(window, 'coreDesktop', { configurable: true, value: {
+    version: 1, renderPolicy: { cpuOnly: true },
+    onCommand: (callback: (name: any) => void) => { nativeCommand = callback; return () => {} },
+    onCloseRequested: () => () => {}, setDirty: async () => ({}),
+    readRecovery: async () => ({ status: 'cancelled' }), writeRecovery: async () => ({ status: 'ok' }),
+    setFigmaPropertyLabels,
+  } as unknown as DesktopBridge })
   await render()
   const current = editor!, doc = blank(), frame = node('frame'), child = node('rectangle')
   frame.children = [child.id]; doc.nodes = { [frame.id]: frame, [child.id]: child }; doc.pages[0].children = [frame.id]
@@ -2747,10 +2756,23 @@ test('Figma property labels reveal only icon captions and preserve document and 
   const caption = (label: string) => icon(label).querySelector('.property-control-caption')?.textContent
   const readout = () => document.querySelector<HTMLElement>('[data-testid="zoom-readout"]')!
   const toggle = () => [...document.querySelectorAll('label')].find(label => label.textContent?.trim() === '属性标签')?.querySelector<HTMLInputElement>('input')
+  const navigation = () => [...document.querySelectorAll<HTMLButtonElement>('.workspace-rail > button')]
+  const navigationCaptions = () => document.querySelectorAll('.workspace-rail > button > span')
+  const navigationCount = navigation().length
+  const names = navigation().map(button => button.getAttribute('aria-label'))
+  const titles = navigation().map(button => button.title)
+  const selected = navigation().map(button => button.getAttribute('aria-pressed'))
+  expect(navigationCount).toBeGreaterThan(0)
+  expect(navigationCaptions()).toHaveLength(0)
+  expect(setFigmaPropertyLabels).toHaveBeenLastCalledWith(false)
   expect(caption('左对齐')).toBeUndefined()
+
   await act(async () => readout().click())
   await act(async () => toggle()!.click())
   expect(toggle()?.checked).toBe(true)
+  expect(navigation()).toHaveLength(navigationCount)
+  expect(navigationCaptions()).toHaveLength(navigationCount)
+  expect(setFigmaPropertyLabels).toHaveBeenLastCalledWith(true)
   expect(caption('左对齐')).toBe('左对齐')
   expect(caption('水平翻转')).toBe('水平翻转')
   expect(caption('顺时针旋转 90°')).toBe('顺时针旋转 90°')
@@ -2760,11 +2782,30 @@ test('Figma property labels reveal only icon captions and preserve document and 
   await act(async () => applyInterfaceLayout('sketch'))
   expect(toggle()).toBeUndefined()
   expect(document.querySelector('.property-control-caption')).toBeNull()
+  expect(document.querySelector('.workspace-rail')).toBeNull()
   await act(async () => applyInterfaceLayout('figma'))
   expect(caption('左对齐')).toBe('左对齐')
-  await act(async () => readout().click())
-  await act(async () => toggle()!.click())
+  expect(navigationCaptions()).toHaveLength(navigationCount)
+
+  await act(async () => nativeCommand!('toggle-property-labels'))
+  expect(interfacePreference.getSnapshot().figmaPropertyLabels).toBe(false)
+  expect(navigationCaptions()).toHaveLength(0)
   expect(caption('左对齐')).toBeUndefined()
+  expect(setFigmaPropertyLabels).toHaveBeenLastCalledWith(false)
+  await act(async () => nativeCommand!('toggle-property-labels'))
+  expect(navigationCaptions()).toHaveLength(navigationCount)
+  expect(caption('左对齐')).toBe('左对齐')
+
+  await act(async () => readout().click())
+  expect(toggle()?.checked).toBe(true)
+  await act(async () => toggle()!.click())
+  expect(toggle()?.checked).toBe(false)
+  expect(navigationCaptions()).toHaveLength(0)
+  expect(caption('左对齐')).toBeUndefined()
+  expect(setFigmaPropertyLabels).toHaveBeenLastCalledWith(false)
+  expect(navigation().map(button => button.getAttribute('aria-label'))).toEqual(names)
+  expect(navigation().map(button => button.title)).toEqual(titles)
+  expect(navigation().map(button => button.getAttribute('aria-pressed'))).toEqual(selected)
   expect(current.authoredDocument).toBe(before)
   expect(current.state.view).toEqual(view)
   expect(current.state.selection).toEqual([child.id])
