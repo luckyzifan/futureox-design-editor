@@ -34,7 +34,7 @@ test('kernel axes proof throws the oversize guard message the matcher expects', 
 })
 
 test('byteImageCoordinateSource rewrites byteImageAddress to subtract u(51).xy while keeping WGSL structure intact', () => {
-  const source = readFileSync(new URL('../../../../../design-studio/crates/design-kernel/shaders/vector.wgsl', import.meta.url), 'utf8')
+  const source = readFileSync(new URL('../../../../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl', import.meta.url), 'utf8')
   const patched = byteImageCoordinateSource(source)
   expect(patched).toContain('fn byteImageAddress(p:vec2<f32>)->vec4<f32>{')
   expect(patched).toContain('let pixel:vec2<i32>=vec2<i32>(floor(p-u(51).xy));')

@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test } from 'bun:test'
 import { ResourceLedger } from './resource-ledger'
 
 type Tex = { id: number; bytes: number }

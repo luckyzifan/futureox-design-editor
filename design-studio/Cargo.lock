@@ -675,6 +675,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "futureox-design-gpu-packet"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "zmij",
+]
+
+[[package]]
 name = "futureox-design-kernel"
 version = "0.1.0"
 dependencies = [
@@ -684,6 +693,7 @@ dependencies = [
  "futureox-design-color",
  "futureox-design-foundation",
  "futureox-design-geometry",
+ "futureox-design-gpu-packet",
  "futureox-design-native-accel",
  "futureox-design-noise",
  "futureox-design-raster",

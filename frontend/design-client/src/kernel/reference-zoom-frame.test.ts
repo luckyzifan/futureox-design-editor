@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test } from 'bun:test'
 import { acceptFinishedReferenceFrame, coveringReferenceIndex, referenceFrameCoveragePx, referenceOverlayCamera, retainMovedReferenceFrame } from './reference-zoom-frame'
 
 const view = { width: 800, height: 600 }

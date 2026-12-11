@@ -5,7 +5,7 @@ import {resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
 
 const folders=[process.env.DESIGN_SCALAR_BINDINGS,process.env.DESIGN_SIMD_BINDINGS]
-if(folders.some(p=>!p))throw Error('Set DESIGN_SCALAR_BINDINGS and DESIGN_SIMD_BINDINGS to isolated build-web.py outputs')
+if(folders.some(p=>!p))throw Error('Set DESIGN_SCALAR_BINDINGS and DESIGN_SIMD_BINDINGS to isolated build-web.ts outputs')
 const variants=await Promise.all(folders.map(async folder=>{
   const bytes=await readFile(resolve(folder,'design_kernel_bg.wasm'))
   const compiled=await WebAssembly.compile(bytes)

@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test } from 'bun:test'
 import { blank, effect, node, paint, stroke, type Matrix } from '../model'
 import { applyDocumentPatch, type DocumentPatch } from '../document-patch'
 import { bitmapRotationPatch, expandBitmapRotationPatch, expandTransformOnlyPatch, interactionPatchTransforms, isBitmapTranslationPatch, isInnerShadowPosePatch, isProgressiveBlurEditPatch, transformOnlyPatch } from './interaction-patch-transforms'

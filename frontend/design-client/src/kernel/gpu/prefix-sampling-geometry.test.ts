@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test } from 'bun:test'
 import { parameters } from './types'
 import { prefixSamplingGeometry } from './prefix-sampling-geometry'
 import { backdropFilterRegion } from './backdrop-filter-region'

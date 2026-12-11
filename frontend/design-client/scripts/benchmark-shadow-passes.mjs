@@ -22,7 +22,7 @@ const baseline = git('rev-parse', '--verify', values.baseline + '^{commit}').tri
 // Pin the GPU TS graph (including its scene-plan WeakMaps) and raw shaders
 // on side A. Both sides still use the same WASM compiler and input packet.
 const gpuDir = 'frontend/design-client/src/kernel/gpu'
-const shaderDir = 'design-studio/crates/design-kernel/shaders'
+const shaderDir = 'design-studio/crates/design-gpu-packet/shaders'
 const files = new Map(git('ls-tree', '-r', '--name-only', baseline, '--', gpuDir, shaderDir)
   .trim().split('\n').map(file => [resolve(repo, file), file]))
 const modules = new Map(), shaderHashes = {}

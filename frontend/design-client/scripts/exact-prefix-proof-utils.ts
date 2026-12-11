@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 
 export const project = fileURLToPath(new URL('..', import.meta.url))
 export const repository = fileURLToPath(new URL('../../..', import.meta.url))
-export const shaderRoot = join(repository, 'design-studio/crates/design-kernel/shaders')
+export const shaderRoot = join(repository, 'design-studio/crates/design-gpu-packet/shaders')
 export const sha256 = (input: string | Uint8Array) =>
   createHash('sha256').update(input).digest('hex')
 

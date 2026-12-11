@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test } from 'bun:test'
 import { LodSnapshotCache } from './lod-snapshot-cache'
 
 // Canvas ownership model only: actual browser drawing and rapid document edits

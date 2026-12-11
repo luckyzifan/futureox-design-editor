@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test } from 'bun:test'
 import {
   SDR_SURFACE_COLOR_SPACE,
   displayPresentationModeCode,

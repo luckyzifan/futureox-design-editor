@@ -1,4 +1,4 @@
-import {expect,test} from 'vitest'
+import {expect,test} from 'bun:test'
 import {CoordinateRetirementSet} from './coordinate-retirement-set'
 test('owned accounting matches filtering with overlapping pins and removals',()=>{
  const set=new CoordinateRetirementSet<{bytes:number}>(),a={bytes:12},b={bytes:20},c={bytes:30},foreign={bytes:100}

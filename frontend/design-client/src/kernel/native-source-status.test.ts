@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test } from 'bun:test'
 import { nativeSourceBadgeText } from './native-source-status'
 
 test('a reprojected frame is not labeled sharp, and a held zero-tile refine is not 0/N', () => {

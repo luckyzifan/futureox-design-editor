@@ -24,21 +24,22 @@ for (const sub of ['src', 'scripts']) {
 files.sort()
 
 if (typeof Bun !== 'undefined') {
-  const transpiler = new Bun.Transpiler({ loader: 'js' })
-  let failed = 0
-  for (const file of files) {
-    try {
-      transpiler.transformSync(await Bun.file(file).text())
-    } catch (error) {
-      failed += 1
-      console.error(`[syntax] ${path.relative(desktop, file)}: ${error.message}`)
-    }
-  }
-  if (failed) {
-    console.error(`FAILED: ${failed} host module(s) with syntax errors`)
+  // One in-memory Bun.build bundles every host module (write:false), validating
+  // syntax AND local import resolution in a single process instead of 22 serial
+  // cold `node --check` starts. Bare packages (electron, etc.) stay external.
+  const result = await Bun.build({
+    entrypoints: files,
+    target: 'node',
+    write: false,
+    splitting: false,
+    packages: 'external',
+  })
+  if (!result.success) {
+    for (const log of result.logs) console.error(String(log))
+    console.error('FAILED: host bundle validation reported errors')
     process.exit(1)
   }
-  console.log(`PASSED: ${files.length} host modules syntax-checked via Bun.Transpiler`)
+  console.log(`PASSED: ${files.length} host modules validated via Bun.build (syntax + local resolution)`)
 } else {
   const CONCURRENCY = 8
   let next = 0

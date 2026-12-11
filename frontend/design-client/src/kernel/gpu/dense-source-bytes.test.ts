@@ -85,7 +85,7 @@ test('managed WebGPU decodes the straight grid with the linear image path',()=>{
  noteHostedStraightImage(u,true,false,false)
  expect([u[187],u[206],u[207]]).toEqual([0,0,1])
  u[240]=1
- const vector=readFileSync(new URL('../../../../../design-studio/crates/design-kernel/shaders/vector.wgsl',import.meta.url),'utf8')
+ const vector=readFileSync(new URL('../../../../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl',import.meta.url),'utf8')
  const addressed=imageCoordinateSource(vector+imageResolveStepWgsl)
  const hosted=hostedByteImageSource(addressed)
  const texelAt=hosted.indexOf('fn linearImageTexel(')

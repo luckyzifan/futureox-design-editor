@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test } from 'bun:test'
 import { compositeDrawPlan, compositeRasterQuad } from './composite-draw-plan'
 import type { CompositeItem } from './tile-compositor'
 const view = { x: 0, y: 0, zoom: 1 }

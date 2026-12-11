@@ -21,7 +21,7 @@ fn phase_table() -> &'static PhaseTable {
     static TABLE: std::sync::OnceLock<PhaseTable> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
         let entries: Vec<u8> =
-            serde_json::from_str(include_str!("../shaders/sketch-gradient-noise.json"))
+            serde_json::from_str(futureox_design_gpu_packet::shaders::SKETCH_GRADIENT_NOISE)
                 .expect("bundled Sketch gradient rank table");
         let bytes: [u8; 256] = entries
             .try_into()

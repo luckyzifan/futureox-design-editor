@@ -1,5 +1,5 @@
 // Test harness: execute the production helpers, not a copied shader model.
-import wgsl from '../../../../../design-studio/crates/design-kernel/shaders/sampling.wgsl?raw'
+import wgsl from '../../../../../design-studio/crates/design-gpu-packet/shaders/sampling.wgsl?raw'
 import glsl from './sampling.glsl?raw'
 import corpus from '../../../../../testing/fixtures/design/sampling-vectors.json'
 import boundedCorpus from '../../../../../testing/fixtures/design/bounded-sampling-vectors.json'

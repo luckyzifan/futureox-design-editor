@@ -1,7 +1,7 @@
 // Execute the production integer certificate on actual GPU backends; no copied model.
-import samplingWgsl from '../../../../../design-studio/crates/design-kernel/shaders/sampling.wgsl?raw'
+import samplingWgsl from '../../../../../design-studio/crates/design-gpu-packet/shaders/sampling.wgsl?raw'
 import samplingGlsl from './sampling.glsl?raw'
-import certifiedWgsl from '../../../../../design-studio/crates/design-kernel/shaders/certified-rational.wgsl?raw'
+import certifiedWgsl from '../../../../../design-studio/crates/design-gpu-packet/shaders/certified-rational.wgsl?raw'
 import certifiedGlsl from './certified-rational.glsl?raw'
 import corpus from '../../../../../testing/fixtures/design/certified-filter-vectors.json'
 import { certified_tent_kernel_rgba, certified_box_kernel_rgba } from '../../generated/design-kernel/design_kernel'

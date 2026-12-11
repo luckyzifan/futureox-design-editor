@@ -1,4 +1,4 @@
-import vectorShader from '../../../../../design-studio/crates/design-kernel/shaders/vector.wgsl?raw'
+import vectorShader from '../../../../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl?raw'
 import { imageTableQuarterWgsl } from './image-table-quarter'
 import { exactImageXTableBuildWgsl, exactImageXTableSampleWgsl, type ExactImageXTablePlan } from './exact-image-x-table'
 

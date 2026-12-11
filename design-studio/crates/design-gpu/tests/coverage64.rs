@@ -19,7 +19,7 @@ async fn coverage64_matches_independent_rational_oracle() {
                 .flat_map(|v| (v.as_u64().unwrap() as u32).to_le_bytes())
         })
         .collect();
-    let source = include_str!("../../design-kernel/shaders/vector.wgsl");
+    let source = include_str!("../../design-gpu-packet/shaders/vector.wgsl");
     let first = source.find("fn fixedLinear").unwrap();
     let start = source.find("fn scaledPositive64").unwrap();
     let end = source.find("fn paintUV").unwrap();
@@ -27,7 +27,7 @@ async fn coverage64_matches_independent_rational_oracle() {
         "{}\n{}\n{}\n{}",
         &source[..first],
         &source[start..end],
-        include_str!("../../design-kernel/shaders/coverage64.wgsl"),
+        include_str!("../../design-gpu-packet/shaders/coverage64.wgsl"),
         r#"
 @group(0) @binding(0) var<storage,read> inputs:array<u32>;
 @group(0) @binding(1) var<storage,read_write> outputs:array<u32>;

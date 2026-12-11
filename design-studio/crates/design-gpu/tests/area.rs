@@ -129,7 +129,7 @@ async fn area_program_matches_cpu_for_curves_holes_and_thin_negative_coordinates
         words[i * 4..i * 4 + 4].copy_from_slice(&[offsets[p[0] as usize], p[1], p[2], p[3]]);
     }
     let input: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
-    let source = include_str!("../../design-kernel/shaders/vector.wgsl");
+    let source = include_str!("../../design-gpu-packet/shaders/vector.wgsl");
     let first = source.find("fn fixedLinear").unwrap();
     let start = source.find("fn scaledPositive64").unwrap();
     let end = source.find("fn paintUV").unwrap();
@@ -137,9 +137,9 @@ async fn area_program_matches_cpu_for_curves_holes_and_thin_negative_coordinates
         "{}\n{}\n{}\n{}\n{}\n{}",
         &source[..first],
         &source[start..end],
-        include_str!("../../design-kernel/shaders/coverage64.wgsl"),
-        include_str!("../../design-kernel/shaders/sample-coverage.wgsl"),
-        include_str!("../../design-kernel/shaders/area.wgsl"),
+        include_str!("../../design-gpu-packet/shaders/coverage64.wgsl"),
+        include_str!("../../design-gpu-packet/shaders/sample-coverage.wgsl"),
+        include_str!("../../design-gpu-packet/shaders/area.wgsl"),
         r#"
 @group(0) @binding(0) var<storage,read> inputs:array<u32>;
 @group(0) @binding(1) var<storage,read_write> outputs:array<u32>;

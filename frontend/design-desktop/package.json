@@ -11,7 +11,7 @@
     "build": "node scripts/build.mjs",
     "ffmpeg:windows": "node scripts/ffmpeg-fetch.mjs --download",
     "ffmpeg:windows:check": "node scripts/ffmpeg-fetch.mjs",
-    "build:host": "node scripts/check-host-syntax.mjs",
+    "build:host": "bun scripts/check-host-syntax.mjs",
     "build:host:bun": "bun scripts/check-host-syntax.mjs",
     "fastscan:build": "go build -C ../../tools/fastscan -o fastscan .",
     "start": "electron .",

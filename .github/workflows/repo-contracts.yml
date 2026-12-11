@@ -171,7 +171,7 @@ jobs:
 
   wasm-kernel-windows:
     # Optional WASM/kernel build on Windows. This validates the wasm-bindgen and
-    # Python fallbacks in design-studio/scripts/build-web.py on a non-POSIX host.
+    # native Bun builder (design-studio/scripts/build-web.ts) on a non-POSIX host.
     runs-on: windows-2025
     timeout-minutes: 45
     env:

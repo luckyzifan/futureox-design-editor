@@ -39,8 +39,8 @@ async fn shader_rational_filter_matches_exact_oracle() {
         );
     }
     let input: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
-    let sampling = include_str!("../../design-kernel/shaders/sampling.wgsl");
-    let rational = include_str!("../../design-kernel/shaders/rational-filter.wgsl");
+    let sampling = include_str!("../../design-gpu-packet/shaders/sampling.wgsl");
+    let rational = include_str!("../../design-gpu-packet/shaders/rational-filter.wgsl");
     let shader = format!(
         "{}\n{}\n{}",
         sampling.split("fn bsParts").next().unwrap(),

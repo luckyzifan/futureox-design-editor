@@ -1,5 +1,5 @@
-import samplingWgsl from '../../../../../design-studio/crates/design-kernel/shaders/sampling.wgsl?raw'
-import solidBatchWgsl from '../../../../../design-studio/crates/design-kernel/shaders/solid-batch.wgsl?raw'
+import samplingWgsl from '../../../../../design-studio/crates/design-gpu-packet/shaders/sampling.wgsl?raw'
+import solidBatchWgsl from '../../../../../design-studio/crates/design-gpu-packet/shaders/solid-batch.wgsl?raw'
 import { areaCoverageWgsl } from './area-shader'
 import { sampleCoverageKernelWgsl } from './sample-only-area-shader'
 import { replaceWgslBody } from './display-arithmetic'

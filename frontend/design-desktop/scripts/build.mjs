@@ -57,7 +57,7 @@ function run(command, args, cwd) {
   runBuildCommand(command, args, cwd)
 }
 // Build the existing React client and its real Rust/WASM kernel, not a second renderer.
-// Forward `--fast` (`desktop-dev`) and `--debug` (`dev`) to build-web.py so dev
+// Forward `--fast` (`desktop-dev`) and `--debug` (`dev`) to build-web.ts so dev
 // iterations avoid full Thin LTO / single-CGU release WASM compilation.
 const wasmProfile = profile === 'debug' ? 'dev' : profile
 const kernelBuildFlags = [

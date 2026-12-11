@@ -1,4 +1,4 @@
-import compositor from '../../../../../design-studio/crates/design-kernel/shaders/vector.wgsl?raw'
+import compositor from '../../../../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl?raw'
 import {sampleCoverageKernelWgsl} from './sample-only-area-shader'
 // Both shaders consume the original native four-phase interval buffer. The
 // uniform layout (including vec4 offsets) is packed by sourceLayer().

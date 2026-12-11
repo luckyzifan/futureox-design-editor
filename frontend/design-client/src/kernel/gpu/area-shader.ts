@@ -1,9 +1,9 @@
-import vectorWgsl from '../../../../../design-studio/crates/design-kernel/shaders/vector.wgsl?raw'
+import vectorWgsl from '../../../../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl?raw'
 import vectorGlsl from './vector.glsl?raw'
-import coverageWgsl from '../../../../../design-studio/crates/design-kernel/shaders/coverage64.wgsl?raw'
+import coverageWgsl from '../../../../../design-studio/crates/design-gpu-packet/shaders/coverage64.wgsl?raw'
 import coverageGlsl from './coverage64.glsl?raw'
-import sampleCoverageWgsl from '../../../../../design-studio/crates/design-kernel/shaders/sample-coverage.wgsl?raw'
-import areaWgsl from '../../../../../design-studio/crates/design-kernel/shaders/area.wgsl?raw'
+import sampleCoverageWgsl from '../../../../../design-studio/crates/design-gpu-packet/shaders/sample-coverage.wgsl?raw'
+import areaWgsl from '../../../../../design-studio/crates/design-gpu-packet/shaders/area.wgsl?raw'
 import areaGlsl from './area.glsl?raw'
 
 export const areaCoverageWgsl =

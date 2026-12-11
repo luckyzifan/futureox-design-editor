@@ -28,13 +28,13 @@ pub fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, String> {
 /// A frame encodes hundreds of independent records. Reuse allocation space
 /// and exact scalar spellings, while each record still starts its own string
 /// dictionary and assigns the same wire IDs as a standalone encoding.
-pub(super) struct Batch {
+pub struct Batch {
     writer: Writer,
     aux: Writer,
 }
 
 impl Batch {
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         let mut writer = Writer::with_capacity(1024, 128);
         writer.scalar_cache = Some(Box::new([(0, 0.); 256]));
         Self {
@@ -44,24 +44,24 @@ impl Batch {
     }
 
     #[cfg(test)]
-    pub(super) fn encode<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<Vec<u8>, String> {
+    pub fn encode<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<Vec<u8>, String> {
         Ok(self.encode_slice(value)?.to_vec())
     }
 
-    pub(super) fn encode_slice<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<&[u8], String> {
+    pub fn encode_slice<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<&[u8], String> {
         self.record_slice(value, false)
     }
 
     /// Compiled path addresses are relocatable. Preserve every other field.
     #[cfg(test)]
-    pub(super) fn encode_source<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<Vec<u8>, String> {
+    pub fn encode_source<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<Vec<u8>, String> {
         Ok(self.record_slice(value, true)?.to_vec())
     }
 
     /// Encode canonical node bytes starting with the `"node"` field interned at
     /// wire ID 0 and relocatable `"first"` offsets zeroed, matching the single-pass
     /// `NodeResource` canonical slice byte-for-byte.
-    pub(super) fn append_node_source<T: Serialize + ?Sized>(
+    pub fn append_node_source<T: Serialize + ?Sized>(
         &mut self,
         node: &T,
         out: &mut Vec<u8>,
@@ -84,7 +84,7 @@ impl Batch {
     /// as an exact finite number, returns the encoded `node` slice and relative
     /// 8-byte payload offsets of those `"first"` fields so the caller can form
     /// the canonical source key without serializing `node` a second time.
-    pub(super) fn begin_node_resource<T: Serialize + ?Sized>(
+    pub fn begin_node_resource<T: Serialize + ?Sized>(
         &mut self,
         node: &T,
         track_first_offsets: bool,
@@ -103,14 +103,14 @@ impl Batch {
         }
     }
 
-    pub(super) fn child_list_reference(&mut self, id: u32) -> Result<(), String> {
+    pub fn child_list_reference(&mut self, id: u32) -> Result<(), String> {
         self.writer.field("childList").map_err(|e| e.to_string())?;
         self.writer.number(f64::from(id));
         Ok(())
     }
 
     /// Complete the in-progress `NodeResource` started by `begin_node_resource`.
-    pub(super) fn finish_node_resource(&mut self, source_identity: u32) -> Result<&[u8], String> {
+    pub fn finish_node_resource(&mut self, source_identity: u32) -> Result<&[u8], String> {
         self.writer.field("sourceIdentity").map_err(|e| e.to_string())?;
         self.writer.number(f64::from(source_identity));
         self.writer.bytes.push(0);
@@ -119,7 +119,7 @@ impl Batch {
 
     /// Encode an auxiliary record (such as child source identities) without
     /// disturbing an in-progress `NodeResource` in `self.writer`.
-    pub(super) fn append_aux<T: Serialize + ?Sized>(
+    pub fn append_aux<T: Serialize + ?Sized>(
         &mut self,
         value: &T,
         out: &mut Vec<u8>,
@@ -139,14 +139,14 @@ impl Batch {
 
 /// Producer-only marker. Its wire representation is still an ordinary u32
 /// encoded as f64; a source replay may update that field, never scene words.
-pub(super) struct FrameSequence(pub u32);
+pub struct FrameSequence(pub u32);
 impl Serialize for FrameSequence {
     fn serialize<S: ser::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_newtype_struct("GpuFrameSequence", &self.0)
     }
 }
 
-pub(super) fn encode_frame<T: Serialize + ?Sized>(
+pub fn encode_frame<T: Serialize + ?Sized>(
     value: &T,
     estimated_strings: usize,
 ) -> Result<(Vec<u8>, usize), String> {

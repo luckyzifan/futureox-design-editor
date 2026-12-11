@@ -1,10 +1,10 @@
 /** A dedicated exact filter entry point keeps the compositor's other passes
  * free of the large integer reducer. Both paths use the shared production math. */
-import samplingWgsl from '../../../../../design-studio/crates/design-kernel/shaders/sampling.wgsl?raw'
+import samplingWgsl from '../../../../../design-studio/crates/design-gpu-packet/shaders/sampling.wgsl?raw'
 import samplingGlsl from './sampling.glsl?raw'
-import rationalWgsl from '../../../../../design-studio/crates/design-kernel/shaders/rational-filter.wgsl?raw'
+import rationalWgsl from '../../../../../design-studio/crates/design-gpu-packet/shaders/rational-filter.wgsl?raw'
 import rationalGlsl from './rational-filter.glsl?raw'
-import certifiedWgsl from '../../../../../design-studio/crates/design-kernel/shaders/certified-rational.wgsl?raw'
+import certifiedWgsl from '../../../../../design-studio/crates/design-gpu-packet/shaders/certified-rational.wgsl?raw'
 import certifiedGlsl from './certified-rational.glsl?raw'
 import { canvasBlurChannelWgsl, canvasBlurRgbaWgsl } from './canvas-blur-filter'
 export const rationalStubWgsl = 'fn rationalBlur(point:vec2<f32>,axis:vec2<f32>)->vec4<f32>{return vec4<f32>(0);}'

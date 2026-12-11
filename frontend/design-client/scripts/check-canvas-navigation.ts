@@ -13,7 +13,7 @@ const workspace = await mkdtemp(join(tmpdir(), 'forma-navigation-'))
 // Preserve the repository-relative shader imports in the frozen source tree.
 const output = join(workspace, 'frontend/design-client')
 await mkdir(output, { recursive: true })
-await cp(new URL('../../../design-studio/crates/design-kernel/shaders', import.meta.url), join(workspace, 'design-studio/crates/design-kernel/shaders'), { recursive: true })
+await cp(new URL('../../../design-studio/crates/design-gpu-packet/shaders', import.meta.url), join(workspace, 'design-studio/crates/design-gpu-packet/shaders'), { recursive: true })
 for (const name of ['src','public','index.html','vite.config.ts','package.json','tsconfig.json']) await cp(join(sourceRoot,name),join(output,name),{recursive:true})
 await symlink(join(root,'node_modules'),join(output,'node_modules'))
 const hashes:Record<string,string>={}

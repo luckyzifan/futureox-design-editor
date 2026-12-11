@@ -474,7 +474,7 @@ function artifactsFor(crate, hostTarget, binaries, wasmFiles) {
 
 function inventoryWasm(files, packages, kernel, projectLicense) {
   const quickJsSources = packages.flatMap(item => item.wasm &&
-    /^@jitl\/quickjs-wasmfile-(debug|release)-(sync|asyncify)$/.test(item.package)
+    /^@jitl\/quickjs-wasmfile-release-sync$/.test(item.package)
     ? [{ name: path.posix.join(item.package, 'dist/emscripten-module.wasm'), sha256: item.wasm.sha256, item }]
     : [])
   return files.map(file => {

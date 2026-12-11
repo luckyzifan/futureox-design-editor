@@ -261,7 +261,7 @@ fn accepts_container(node: &Node) -> bool {
 
 struct Collector<'a> {
     doc: &'a Document,
-    fonts: Option<&'a crate::font::Fonts>,
+    fonts: Option<&'a dyn crate::text_model::TextMetrics>,
     defer_text: bool,
     page_from_frame: Transform,
     tolerance: f64,
@@ -395,7 +395,7 @@ impl<'a> Collector<'a> {
         });
         let scene_to_local = placement.inverse()?;
         let (outline, even_odd, paints, paint_projection) = if is_text {
-            let text_path = self.fonts.expect("text projection has resident fonts").node_path_shared(node)?;
+            let text_path = self.fonts.expect("text projection has resident fonts").text_outline(node)?;
             let contours = crate::spatial_curve::project_contours(&text_path, self.tolerance, project)?;
             let pp = if sampled_fill {
                 Some(crate::spatial::PaintProjection::new(
@@ -465,7 +465,7 @@ pub(crate) fn project_scene(
     camera: Option<Camera>,
     page_from_frame: Transform,
     pose: Option<Pose>,
-    fonts: Option<&crate::font::Fonts>,
+    fonts: Option<&dyn crate::text_model::TextMetrics>,
     defer_text: bool,
 ) -> Result<BTreeMap<String, Projection>, String> {
     if !accepts_container(frame) {

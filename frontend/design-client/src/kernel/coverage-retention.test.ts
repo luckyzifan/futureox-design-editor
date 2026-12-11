@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test } from 'bun:test'
 import { CoverageRetention, hasNativeViewportSamples } from './coverage-retention'
 
 const frame = (key: string, width: number, revision = 1, bytes = 20) => ({

@@ -1,7 +1,7 @@
 //! Responsive layout in document space. Shared by native rendering and WASM editing.
 use crate::{
     constraint_projection::{self, ConstraintOpcode},
-    font::Fonts,
+    text_model::TextMetrics,
     math::Transform,
     scene::{Document, Node},
 };
@@ -339,9 +339,9 @@ pub(crate) fn would_resize_noop(n: &Node, width: f64, height: f64) -> bool {
 // Resolve the width constraint before deriving a wrapping text node's Hug height.
 // Keep the clamped intrinsic width: a wrapped line can be narrower than its box
 // or overflow it when a single shaped cluster cannot fit.
-fn size_text_cached(
+fn size_text_cached<F: TextMetrics>(
     n: &mut Node,
-    fonts: &Fonts,
+    fonts: &F,
     cache: &mut std::collections::HashMap<(String, Option<u64>), (f64, f64)>,
 ) -> Result<bool, String> {
     let s = n.sizing_value();
@@ -356,7 +356,7 @@ fn size_text_cached(
         if let Some(&dims) = cache.get(&key) {
             return Ok(dims);
         }
-        let measured = fonts.node_measure(node, constraint)?;
+        let measured = fonts.measure_text(node, constraint)?;
         let dims = (measured.width, measured.height);
         cache.insert(key, dims);
         Ok(dims)
@@ -629,7 +629,7 @@ fn enforce_node_layout_invariants(nodes: &crate::scene::DocumentNodes, frame: &s
     Ok(())
 }
 
-fn flex(doc: &mut Document, id: &str, l: &Layout, fonts: Option<&Fonts>) -> Result<(), String> {
+fn flex<F: TextMetrics>(doc: &mut Document, id: &str, l: &Layout, fonts: Option<&F>) -> Result<(), String> {
     let children_before = doc.nodes[id].children.clone();
     let n = &doc.nodes[id];
     let axis = usize::from(l.mode == Flow::Vertical);
@@ -775,7 +775,7 @@ fn flex(doc: &mut Document, id: &str, l: &Layout, fonts: Option<&Fonts>) -> Resu
         let fonts = match fonts {
             Some(fonts) => fonts,
             None => {
-                resources = Fonts::new().with_resources(&doc.fonts)?;
+                resources = F::from_resources(&doc.fonts)?;
                 &resources
             }
         };
@@ -1775,7 +1775,7 @@ fn state(doc: &Document) -> Vec<(Transform, f64, f64)> {
 }
 /// Place children of auto-layout frames whose item spacing was just sampled.
 /// Callers restore tracked nodes afterwards so position keyframes win.
-pub(crate) fn reflow_animated_stacks(doc: &mut Document, ids: &[String], fonts: Option<&Fonts>) -> Result<(), String> {
+pub(crate) fn reflow_animated_stacks<F: TextMetrics>(doc: &mut Document, ids: &[String], fonts: Option<&F>) -> Result<(), String> {
     if ids.is_empty() {
         return Ok(());
     }
@@ -1884,15 +1884,15 @@ pub(crate) fn resolve_auto_corners(doc: &mut Document, roots: Option<&std::colle
     }
 }
 
-pub fn resolve(doc: &mut Document, fonts: &Fonts) -> Result<(), String> {
+pub fn resolve<F: TextMetrics>(doc: &mut Document, fonts: &F) -> Result<(), String> {
     resolve_roots(doc,fonts,None)
 }
-pub(crate) fn resolve_roots(doc:&mut Document,fonts:&Fonts,roots:Option<&std::collections::BTreeSet<String>>)->Result<(),String>{
+pub(crate) fn resolve_roots<F: TextMetrics>(doc:&mut Document,fonts:&F,roots:Option<&std::collections::BTreeSet<String>>)->Result<(),String>{
     resolve_with_smart_layout(doc, fonts, roots, true)
 }
 
-pub(crate) fn resolve_with_smart_layout(
-    doc: &mut Document, fonts: &Fonts, roots: Option<&std::collections::BTreeSet<String>>, reflow_smart: bool,
+pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
+    doc: &mut Document, fonts: &F, roots: Option<&std::collections::BTreeSet<String>>, reflow_smart: bool,
 ) -> Result<(), String> {
     if roots.is_none(){crate::code_blocks::resolve(doc)?;}
     if !doc
@@ -2018,7 +2018,7 @@ pub(crate) fn resolve_with_smart_layout(
     }
     Err("Layout did not converge; inspect nested hug/fill sizing".into())
 }
-pub fn changes(json: &str, fonts: &Fonts) -> Result<String, String> {
+pub fn changes<F: TextMetrics>(json: &str, fonts: &F) -> Result<String, String> {
     crate::capacity::check_document_bytes(json.len())?;
     let mut doc: Document = serde_json::from_str(json).map_err(|e| e.to_string())?;
     doc.validate()?;
@@ -2180,7 +2180,7 @@ mod hug_clamp_tests {
     #[test]
     fn hug_fits_children_plus_gap_and_padding() {
         let mut doc = stack_doc(10., [5., 6., 7., 8.], plain_hug());
-        resolve(&mut doc, &Default::default()).unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         let f = &doc.nodes["f"];
         // padding = [top, right, bottom, left]: width pads = 8+6, height pads = 5+7.
         // cross (width): max(100,120) + 14 = 134; main (height): 50+70+10 + 12 = 142.
@@ -2196,7 +2196,7 @@ mod hug_clamp_tests {
             ..plain_hug()
         };
         let mut doc = stack_doc(10., [0.; 4], sizing);
-        resolve(&mut doc, &Default::default()).unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         assert!(
             (doc.nodes["f"].height - 200.).abs() < 1e-9,
             "height {}",
@@ -2211,7 +2211,7 @@ mod hug_clamp_tests {
             ..plain_hug()
         };
         let mut doc = stack_doc(10., [0.; 4], sizing);
-        resolve(&mut doc, &Default::default()).unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         assert!(
             (doc.nodes["f"].width - 60.).abs() < 1e-9,
             "width {}",
@@ -2288,7 +2288,7 @@ mod wrap_tests {
         frame.height = 200.;
         frame.layout.as_mut().unwrap().align = Align::UnsafeCenter;
         let layout = frame.layout.clone().unwrap();
-        flex(&mut wrapped, "f", &layout, None).unwrap();
+        flex::<crate::font::Fonts>(&mut wrapped, "f", &layout, None).unwrap();
         // Two 50-high lines with an 8-unit gap leave 92 units to distribute.
         assert_eq!(place_of(&wrapped,"c0"), (20.,46.));
         assert_eq!(place_of(&wrapped,"c2"), (75.,104.));
@@ -2299,7 +2299,7 @@ mod wrap_tests {
     fn greedy_break_moves_third_child_to_second_line() {
         // capacity 250: c1(100)+gap+c2(100)=210 fits; c3 needs +110 → line 2.
         let mut doc = wrap_doc(250., 10., 20., true, Align::Start);
-        resolve(&mut doc, &Default::default()).unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         let (x0, y0) = place_of(&doc, "c0");
         let (x1, y1) = place_of(&doc, "c1");
         let (x2, y2) = place_of(&doc, "c2");
@@ -2321,7 +2321,7 @@ mod wrap_tests {
     #[test]
     fn no_wrap_keeps_single_line_overflowing() {
         let mut doc = wrap_doc(150., 10., 20., false, Align::Start);
-        resolve(&mut doc, &Default::default()).unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         let (_, y0) = place_of(&doc, "c0");
         let (_, y2) = place_of(&doc, "c2");
         assert!((y0 - y2).abs() < 1e-9, "no wrap: all children on one line");
@@ -2334,7 +2334,7 @@ mod wrap_tests {
         let mut doc = wrap_doc(120., 10., 5., true, Align::Start);
         // widen c1 past capacity
         doc.nodes.get_mut("c1").unwrap().width = 300.;
-        resolve(&mut doc, &Default::default()).unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         let (_, y0) = place_of(&doc, "c0");
         let (_, y1) = place_of(&doc, "c1");
         let (_, y2) = place_of(&doc, "c2");
@@ -2349,7 +2349,7 @@ mod wrap_tests {
     fn per_line_justify_space_between() {
         // Each wrapped line justifies independently within the capacity.
         let mut doc = wrap_doc(250., 10., 20., true, Align::SpaceBetween);
-        resolve(&mut doc, &Default::default()).unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         let (x0, _) = place_of(&doc, "c0");
         let (x1, _) = place_of(&doc, "c1");
         // line 1 free = 250-210 = 40 → gap grows by 40 → x1 = 100+50 = 150
@@ -2360,7 +2360,7 @@ mod wrap_tests {
     #[test]
     fn line_gap_separates_lines_with_default_heights() {
         let mut doc = wrap_doc(250., 0., 33., true, Align::Start);
-        resolve(&mut doc, &Default::default()).unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         let (_, y0) = place_of(&doc, "c0");
         let (_, y2) = place_of(&doc, "c2");
         assert!((y2 - y0 - 50. - 33.).abs() < 1e-9, "y2 {y2} y0 {y0}");
@@ -2372,7 +2372,7 @@ mod wrap_tests {
         // 60 + 40.00000005 = 100.00000005 ≤ capacity + 1e-7: stays.
         stays.nodes.get_mut("c0").unwrap().width = 60.;
         stays.nodes.get_mut("c1").unwrap().width = 40. + 5e-8;
-        resolve(&mut stays, &Default::default()).unwrap();
+        resolve(&mut stays, &crate::font::Fonts::default()).unwrap();
         let (_, y0) = place_of(&stays, "c0");
         let (_, y1) = place_of(&stays, "c1");
         assert!(
@@ -2383,7 +2383,7 @@ mod wrap_tests {
         // 60 + 40.0000005 = 100.0000005 > capacity + 1e-7: wraps.
         wraps.nodes.get_mut("c0").unwrap().width = 60.;
         wraps.nodes.get_mut("c1").unwrap().width = 40. + 5e-7;
-        resolve(&mut wraps, &Default::default()).unwrap();
+        resolve(&mut wraps, &crate::font::Fonts::default()).unwrap();
         let (_, y0) = place_of(&wraps, "c0");
         let (_, y1) = place_of(&wraps, "c1");
         assert!(y1 > y0, "5e-7 overflow exceeds the epsilon and wraps");
@@ -2394,7 +2394,7 @@ mod wrap_tests {
     #[test]
     fn near_zero_capacity_still_places_every_child() {
         let mut doc = wrap_doc(1e-8, 0., 0., true, Align::Start);
-        resolve(&mut doc, &Default::default()).unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         let mut last_y = f64::NEG_INFINITY;
         for i in 0..3 {
             let (x, y) = place_of(&doc, &format!("c{i}"));
@@ -2454,7 +2454,7 @@ mod stack_invariant_tests {
     #[test]
     fn solved_stack_passes_the_invariant_check() {
         let mut doc = stack_doc();
-        resolve(&mut doc, &Default::default()).unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         let before = doc.nodes["f"].children.clone();
         enforce_stack_layout_invariants(&doc, "f", &before).unwrap();
     }
@@ -2462,7 +2462,7 @@ mod stack_invariant_tests {
     #[test]
     fn negative_child_geometry_violates_the_invariant() {
         let mut doc = stack_doc();
-        resolve(&mut doc, &Default::default()).unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         let before = doc.nodes["f"].children.clone();
         doc.nodes.get_mut("a").unwrap().width = -1.;
         let err = enforce_stack_layout_invariants(&doc, "f", &before).unwrap_err();
@@ -2472,7 +2472,7 @@ mod stack_invariant_tests {
     #[test]
     fn reordered_children_violate_the_invariant() {
         let mut doc = stack_doc();
-        resolve(&mut doc, &Default::default()).unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         let before = doc.nodes["f"].children.clone();
         doc.nodes.get_mut("f").unwrap().children.reverse();
         assert!(enforce_stack_layout_invariants(&doc, "f", &before).is_err());
@@ -2481,7 +2481,7 @@ mod stack_invariant_tests {
     #[test]
     fn non_finite_translation_violates_the_invariant() {
         let mut doc = stack_doc();
-        resolve(&mut doc, &Default::default()).unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         let before = doc.nodes["f"].children.clone();
         doc.nodes.get_mut("a").unwrap().transform.0[4] = f64::NAN;
         assert!(enforce_stack_layout_invariants(&doc, "f", &before).is_err());
@@ -2496,7 +2496,7 @@ mod stack_invariant_tests {
             columns: 2,
             ..Default::default()
         }));
-        resolve(&mut doc, &Default::default()).unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         let before = doc.nodes["f"].children.clone();
         enforce_stack_layout_invariants(&doc, "f", &before).unwrap();
     }
@@ -2578,7 +2578,7 @@ mod grid_tests {
             8.,
             &[(60., 60., 1, 1), (60., 80., 1, 1), (60., 50., 1, 1)],
         );
-        resolve(&mut doc, &Default::default()).unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         let (x0, y0) = origin(&doc, "c0");
         let (x1, y1) = origin(&doc, "c1");
         let (x2, y2) = origin(&doc, "c2");
@@ -2607,7 +2607,7 @@ mod grid_tests {
             column_span: 2,
             ..Default::default()
         });
-        resolve(&mut doc, &Default::default()).unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         assert!(
             (doc.nodes["c0"].width - 400.).abs() < 1e-9,
             "span width {}",
@@ -2626,7 +2626,7 @@ mod grid_tests {
             8.,
             &[(60., 60., 1, 2), (60., 60., 1, 1), (60., 60., 1, 1)],
         );
-        resolve(&mut doc, &Default::default()).unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         let (_, y2) = origin(&doc, "c2");
         assert!(y2 > 0., "c2 avoids the spanned area (y {y2})");
     }
@@ -2646,7 +2646,7 @@ mod grid_tests {
             row_span: 2, column_start: Some(2), row_start: Some(1), ..Sizing::default()
         });
         for _ in 0..3 {
-            resolve(&mut doc, &Default::default()).unwrap();
+            resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
             assert_eq!(grid_tracks(&doc, "f").unwrap().1, vec![54., 46.]);
             assert_eq!(doc.nodes["c0"].height, 54.);
             assert_eq!((doc.nodes["c1"].width, doc.nodes["c1"].height), (20., 100.));
@@ -2656,7 +2656,7 @@ mod grid_tests {
     #[test]
     fn full_width_grid_span_blocks_all_64_columns() {
         let mut doc = grid_doc(64, 0., 8., &[(60., 60., 64, 2), (20., 20., 1, 1)]);
-        resolve(&mut doc, &Default::default()).unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         let (x, y) = origin(&doc, "c1");
         assert_eq!(x, 0.);
         assert!(y > 60., "the second item must start after both occupied rows");
@@ -2675,7 +2675,7 @@ mod grid_tests {
             height: SizeMode::Hug,
             ..Default::default()
         });
-        resolve(&mut doc, &Default::default()).unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         // rows 80 + 50 + line_gap 8 = 138
         assert!(
             (doc.nodes["f"].height - 138.).abs() < 1e-9,
@@ -2692,7 +2692,7 @@ mod grid_tests {
             column_span: 3,
             ..Default::default()
         });
-        resolve(&mut doc, &Default::default()).unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         assert_eq!(&doc.nodes["c0"].transform.0[4..], &[0., 0.]);
         assert_eq!(doc.nodes["c0"].width, 60.);
         assert_eq!(doc.nodes["c0"].height, 60.);
@@ -2760,7 +2760,7 @@ mod measured_truth_tests {
             children: vec!["f".into()],
             background: "#ffffff".into(),
         });
-        resolve(&mut doc, &Default::default()).unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         for (id, expect_y) in [("c0", 16.), ("c1", 79.), ("c2", 142.)] {
             let n = &doc.nodes[id];
             assert!(

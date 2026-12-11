@@ -19,6 +19,26 @@ export default defineConfig({
     hookTimeout: 30_000,
     setupFiles: ['./src/test-setup.ts'],
     include: ['src/**/*.test.{ts,tsx}'],
-    exclude: ['src/kernel/render-policy.test.ts', '**/node_modules/**', '**/dist/**'],
+    // Pure-logic suites migrated to `bun test` (see test:bun). They import
+    // bun:test, so Vitest must not also collect them.
+    exclude: [
+      'src/kernel/render-policy.test.ts',
+      'src/kernel/display-presentation-plan.test.ts',
+      'src/kernel/interaction-pose-damage.test.ts',
+      'src/kernel/interaction-patch-transforms.test.ts',
+      'src/kernel/lod-snapshot-cache.test.ts',
+      'src/kernel/painter-support-policy.test.ts',
+      'src/kernel/native-source-status.test.ts',
+      'src/kernel/gpu/resource-ledger.test.ts',
+      'src/kernel/gpu/coordinate-retirement-set.test.ts',
+      'src/kernel/gpu/composite-draw-plan.test.ts',
+      'src/kernel/gpu/pipeline-registry.test.ts',
+      'src/kernel/gpu/scalar-coverage.test.ts',
+      'src/kernel/gpu/prefix-sampling-geometry.test.ts',
+      'src/kernel/coverage-retention.test.ts',
+      'src/kernel/reference-zoom-frame.test.ts',
+      '**/node_modules/**',
+      '**/dist/**',
+    ],
   },
 })

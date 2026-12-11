@@ -27,8 +27,8 @@ for (const name of [
 ])
   await cp(join(project, name), join(root, name), { recursive: true })
 await cp(
-  join(project, '../../design-studio/crates/design-kernel/shaders'),
-  join(output, 'snapshot/design-studio/crates/design-kernel/shaders'),
+  join(project, '../../design-studio/crates/design-gpu-packet/shaders'),
+  join(output, 'snapshot/design-studio/crates/design-gpu-packet/shaders'),
   { recursive: true },
 )
 await symlink(join(project, 'node_modules'), join(root, 'node_modules'), 'dir')

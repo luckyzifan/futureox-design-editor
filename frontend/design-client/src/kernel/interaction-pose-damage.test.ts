@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test } from 'bun:test'
 import { settledPoseDamage } from './interaction-pose-damage'
 
 test('a proved leaf rotation stays local and an open dependency stays full', () => {

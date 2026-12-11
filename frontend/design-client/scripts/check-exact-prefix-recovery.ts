@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const project = fileURLToPath(new URL('..', import.meta.url))
 const repository = resolve(project, '../..')
-const shaderRoot = join(repository, 'design-studio/crates/design-kernel/shaders')
+const shaderRoot = join(repository, 'design-studio/crates/design-gpu-packet/shaders')
 const fixturePath = process.env.DESIGN_CACHE_FIXTURE && resolve(process.env.DESIGN_CACHE_FIXTURE)
 const runId = randomUUID(), startedAt = new Date().toISOString()
 let output = process.env.DESIGN_TEST_OUTPUT || ''

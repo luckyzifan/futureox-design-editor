@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'bun:test'
 import { PipelineRegistry } from './pipeline-registry'
 describe('device pipeline admission', () => {
   it('compiles only demanded programs and shares in-flight requests', async () => {

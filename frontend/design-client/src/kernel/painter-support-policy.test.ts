@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test } from 'bun:test'
 import { usesPainterCaptureReads, usesPainterSupport } from './painter-support-policy'
 const preview = { backend: 'webgpu', renderIntent: 'preview', livePreview: true }
 test('only strict host opt-in can admit an ordinary GPU preview', () => {

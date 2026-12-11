@@ -16,8 +16,8 @@ import { straightImageUploadRows } from '../src/kernel/gpu/source-bitmap-grid'
 import { chromePath } from './lib/resolve-tools'
 
 const root = resolve(import.meta.dir, '../../..')
-const sampling = readFileSync(resolve(root, 'design-studio/crates/design-kernel/shaders/sampling.wgsl'), 'utf8')
-const vector = readFileSync(resolve(root, 'design-studio/crates/design-kernel/shaders/vector.wgsl'), 'utf8')
+const sampling = readFileSync(resolve(root, 'design-studio/crates/design-gpu-packet/shaders/sampling.wgsl'), 'utf8')
+const vector = readFileSync(resolve(root, 'design-studio/crates/design-gpu-packet/shaders/vector.wgsl'), 'utf8')
 const rationalStub = 'fn rationalBlur(point:vec2<f32>,axis:vec2<f32>)->vec4<f32>{return vec4<f32>(0);}'
 const integerSample = `fn integerSample(tex:texture_2d<f32>,p:vec2<f32>,r:vec4<f32>)->vec4<f32>{return bsCorner4(at(tex,p,r),at(tex,p+vec2<f32>(1.,0.),r),at(tex,p+vec2<f32>(0.,1.),r),at(tex,p+vec2<f32>(1.,1.),r));}\n`
 const shader = hostedByteImageSource(scalarCoverageSource(gradientWindowSource(imageCoordinateSource(

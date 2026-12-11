@@ -3,10 +3,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync, existsSync } from 'node:fs'
-import { registerHooks, stripTypeScriptTypes } from 'node:module'
+import * as nodeModule from 'node:module'
 import React from 'react'
 
-const hooks = registerHooks({
+// Bun resolves and strips TypeScript natively; the Node loader hooks below are
+// only registered under Node so the same file runs on both test runners.
+const hooks = typeof Bun === 'undefined' ? nodeModule.registerHooks({
   resolve(specifier, context, next) {
     if (specifier.startsWith('.') && context.parentURL?.startsWith('file:')) {
       const url = new URL(specifier, context.parentURL)
@@ -17,12 +19,12 @@ const hooks = registerHooks({
   },
   load(url, context, next) {
     if (url.startsWith('file:') && url.endsWith('.ts')) return { format: 'module', shortCircuit: true,
-      source: stripTypeScriptTypes(readFileSync(new URL(url), 'utf8'), { mode: 'strip' }) }
+      source: nodeModule.stripTypeScriptTypes(readFileSync(new URL(url), 'utf8'), { mode: 'strip' }) }
     return next(url, context)
   },
-})
+}) : null
 const { useZoomActivity, useCameraActivity } = await import('./use-zoom-activity.ts')
-hooks.deregister()
+hooks?.deregister()
 
 function activityHarness(t, hook = useZoomActivity) {
   const states = [], refs = [], effects = [], pending = new Map()

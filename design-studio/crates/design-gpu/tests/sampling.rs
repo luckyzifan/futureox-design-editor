@@ -30,7 +30,7 @@ async fn shader_sampling_matches_exact_rational_oracle() {
         .collect();
     let shader = format!(
         "{}\n{}",
-        include_str!("../../design-kernel/shaders/sampling.wgsl"),
+        include_str!("../../design-gpu-packet/shaders/sampling.wgsl"),
         r#"
 @group(0) @binding(0) var<storage,read> inputs:array<vec4<u32>>;
 @group(0) @binding(1) var<storage,read_write> outputs:array<u32>;

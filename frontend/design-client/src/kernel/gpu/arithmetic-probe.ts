@@ -1,5 +1,5 @@
 // Test harness: execute the production helpers, not a copied shader model.
-import wgsl from '../../../../../design-studio/crates/design-kernel/shaders/vector.wgsl?raw'
+import wgsl from '../../../../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl?raw'
 import glsl from './vector.glsl?raw'
 import corpus from '../../../../../testing/fixtures/design/arithmetic-vectors.json'
 
