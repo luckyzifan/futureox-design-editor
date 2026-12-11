@@ -150,15 +150,17 @@ test('fractional movement under scaled/rotated parents, vector movement and dime
   await act(async () => editor.undo()); expect(editor.state.doc).toEqual(vectorBefore)
 })
 
-test('empty-selection arrows do not pan, with or without Shift, and do not write history', async () => {
-  interfacePreference.set({ uiMode: 'figma' })
+test.each([
+  { mode: 'figma' as const, direction: -1, accelerated: 100 },
+  { mode: 'sketch' as const, direction: 1, accelerated: 10 },
+])('empty-selection repeated arrows pan $mode without moving objects or writing history', async ({ mode, direction, accelerated }) => {
+  interfacePreference.set({ uiMode: mode })
   const before = await render([])
   await act(async () => { editor.set({ tool: 'frame', view: { x: 12, y: -4, zoom: 2 } }); nudgePreference.set({ small: 1, big: 10 }) })
-  const view = { ...editor.state.view }
   await act(async () => {
-    key('ArrowRight'); key('ArrowLeft'); key('ArrowUp'); key('ArrowDown', { shiftKey: true })
+    key('ArrowRight'); key('ArrowRight', { repeat: true }); key('ArrowLeft'); key('ArrowUp'); key('ArrowDown', { shiftKey: true })
   })
-  expect(editor.state.view).toEqual(view)
+  expect(editor.state.view).toEqual({ x: 12 + 10 * direction, y: -4 - 10 * direction + accelerated * direction, zoom: 2 })
   expect(editor.state.doc).toBe(before)
   expect(editor.canUndo).toBe(false)
 })
