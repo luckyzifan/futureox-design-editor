@@ -15400,7 +15400,7 @@ mod tests {
     }
 
     #[test]
-    fn sketches_saved_before_frames_keep_disabled_nested_backgrounds_transparent() {
+    fn nested_default_white_survives_legacy_migration_and_export_exclusion() {
         let page = json!([{
             "_class": "artboard", "do_objectID": "outer", "name": "Outer",
             "frame": {"x": 0, "y": 0, "width": 100, "height": 100},
@@ -15427,12 +15427,12 @@ mod tests {
         }]);
         let base = gap_test_files(page, json!({"_class": "document"}));
         let base = crate::sketch::archive::read(&base).unwrap();
-        for (version, format, transparent) in [
-            (Some("93"), 144, true),
-            (Some("101.9"), 160, true),
-            (Some("2025.1"), 168, false),
-            (Some("101.9-beta"), 160, false),
-            (None, 144, false),
+        for (version, format) in [
+            (Some("93"), 144),
+            (Some("101.9"), 160),
+            (Some("2025.1"), 168),
+            (Some("101.9-beta"), 160),
+            (None, 144),
         ] {
             let mut files = base.clone();
             files.insert("meta.json".into(), serde_json::to_vec(&json!({
@@ -15446,14 +15446,17 @@ mod tests {
             let check = |document: &Document| {
                 let board = &document.nodes["inner"];
                 assert!(board.clip && board.children == ["child"]);
-                assert_eq!(board.fills.is_empty(), transparent, "saved by {version:?}");
+                assert!(document.nodes["outer"].fills.is_empty());
+                assert_eq!(board.fills.len(), 1, "saved by {version:?}");
+                let color = &board.fills[0].color;
+                assert!(color.starts_with("#ffffff") || color.contains("1 1 1"), "{color}");
                 assert_eq!(document.nodes["explicit"].fills.len(), 1);
             };
             check(&imported);
             check(&preview.document);
             #[cfg(not(target_arch = "wasm32"))]
             check(&import_sketch_source_window(&files).unwrap().document);
-            if transparent {
+            {
                 let exported = export_sketch(&imported).unwrap();
                 let roundtrip = import_sketch_report(&exported).unwrap().document;
                 check(&roundtrip);
