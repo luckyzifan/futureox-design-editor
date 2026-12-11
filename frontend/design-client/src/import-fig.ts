@@ -764,15 +764,20 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
   if (r.horizontalConstraint !== undefined || r.verticalConstraint !== undefined) {
     const anchors = { ...align, STRETCH: 'stretch', SCALE: 'scale' } as const,
       reference = parent?.size
+    // A binary32 0.01 decodes just below the editable 0.01 floor. Layer
+    // geometry is clamped to that same floor, so reference the normalized
+    // parent box rather than the raw float32 value. Otherwise this importer's
+    // own export cannot pass validateDocument on the next open.
+    const referenceAxis = (value: number | undefined) =>
+      typeof value === 'number' && Number.isFinite(value) && value > 0
+        ? Math.min(1e7, Math.max(0.01, value))
+        : undefined
+    const referenceWidth = referenceAxis(reference?.x), referenceHeight = referenceAxis(reference?.y)
     n.constraints = {
       horizontal: choice('horizontalConstraint', anchors, 'start'),
       vertical: choice('verticalConstraint', anchors, 'start'),
-      ...(reference && Number.isFinite(reference.x) && reference.x > 0
-        ? { referenceWidth: reference.x }
-        : {}),
-      ...(reference && Number.isFinite(reference.y) && reference.y > 0
-        ? { referenceHeight: reference.y }
-        : {}),
+      ...(referenceWidth !== undefined ? { referenceWidth } : {}),
+      ...(referenceHeight !== undefined ? { referenceHeight } : {}),
     }
   }
 }
