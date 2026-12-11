@@ -118,6 +118,9 @@ if __name__=='__main__':
     outputs={DEST:generate()}
     wgsl=(ROOT/'design-studio/crates/design-kernel/shaders/vector.wgsl').read_text()
     vector=ROOT/'frontend/design-client/src/kernel/gpu/vector.glsl';text=vector.read_text()
+    # Both conic gradients and generated blend modes call this exact helper.
+    angle=wgsl[wgsl.index('fn atan2RN('):wgsl.index('fn gradientT(')]
+    text=replace_block(text,'POLAR ANGLE',translate(angle))
     source=wgsl.split('// BEGIN GENERATED MATERIAL MATH SOURCE\n',1)[1].split('// END GENERATED MATERIAL MATH SOURCE',1)[0]
     text=replace_block(text,'MATERIAL MATH','uint materialSelect(uint a,uint b,bool s){return s?b:a;}\nint materialSelect(int a,int b,bool s){return s?b:a;}\n'+translate(material_source(source)).replace('rfSelect(', 'materialSelect('))
     source=wgsl.split('// BEGIN GENERATED BLEND MATH SOURCE\n',1)[1].split('// END GENERATED BLEND MATH SOURCE',1)[0]

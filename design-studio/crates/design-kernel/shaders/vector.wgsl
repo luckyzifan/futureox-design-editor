@@ -202,22 +202,23 @@ fn projectiveLocal(q:vec2<f32>)->vec2<f32>{let h=vec3<f32>(q,1.);let w=dot(u(51)
 // Portable IEEE-RN atan2 using only addRN/mulRN/divideRN so D3D12/FXC, Metal,
 // Vulkan, and WebGPU agree bit-for-bit within 1 ULP of binary32 (f64 oracle).
 fn atan2RN(y:f32,x:f32)->f32{
- let ax=abs(x);let ay=abs(y);
+ let ax:f32=abs(x);let ay:f32=abs(y);
  if(ax==0.&&ay==0.){return 0.;}
- let swap=ay>ax;
- let z=select(divideRN(ay,ax),divideRN(ax,ay),swap);
- var u=z;var base=0.;
+ let swap:bool=ay>ax;
+ var z:f32;
+ if(swap){z=divideRN(ax,ay);}else{z=divideRN(ay,ax);}
+ var u:f32=z;var base:f32=0.;
  if(z>0.41421357){u=divideRN(addRN(z,-1.),addRN(z,1.));base=0.7853981633974483;}
- let u2=mulRN(u,u);
- var p=-0.06666667;
+ let u2:f32=mulRN(u,u);
+ var p:f32=-0.06666667;
  p=addRN(mulRN(p,u2),0.07692308);
  p=addRN(mulRN(p,u2),-0.09090909);
  p=addRN(mulRN(p,u2),0.11111111);
  p=addRN(mulRN(p,u2),-0.14285715);
  p=addRN(mulRN(p,u2),0.2);
  p=addRN(mulRN(p,u2),-0.33333334);
- let poly=addRN(u,mulRN(mulRN(u,u2),p));
- var a=addRN(base,poly);
+ let poly:f32=addRN(u,mulRN(mulRN(u,u2),p));
+ var a:f32=addRN(base,poly);
  if(swap){a=addRN(1.5707963267948966,-a);}
  if(x<0.){a=addRN(3.141592653589793,-a);}
  if(y<0.){a=-a;}
