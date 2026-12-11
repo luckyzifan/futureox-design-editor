@@ -197,3 +197,21 @@ test('streaming byte validator frames >4 MiB documents without JSON.parse and re
     await codec.close()
   }
 })
+
+test('multipart codec joins UTF-8 across owned and pooled views without detaching siblings', async () => {
+  const codec = createWorkspaceSqliteCodec()
+  try {
+    const body = { name: '设计', text: 'x'.repeat(40000) }
+    const payload = Buffer.from(JSON.stringify({ id: 'test', result: { document: body } }))
+    const cut = payload.indexOf('设') + 1
+    const start = payload.subarray(0, cut)
+    const rest = new Uint8Array(payload.subarray(cut))
+    const { response } = await codec.decodeResponse([start, rest])
+    assert.deepEqual(JSON.parse(response.result.documentJson), body)
+    assert.equal(rest.byteLength, 0)
+    assert.equal(payload.indexOf('设') + 1, cut)
+    await assert.rejects(codec.decodeResponse([Buffer.from('{'), Buffer.from('bad')]))
+  } finally {
+    await codec.close()
+  }
+})

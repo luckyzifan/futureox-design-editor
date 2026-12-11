@@ -135,3 +135,31 @@ test('renderer falls back to four original mask calls when the packed driver dec
   expect(f.driver.maskAll).toHaveBeenCalledOnce(); expect(f.driver.mask).toHaveBeenCalledTimes(4)
   expect(f.driver.mask.mock.calls.map(call => call[2])).toEqual([0, 1, 2, 3])
 })
+
+test.each([
+  [undefined, true, false, false, 1],
+  ['0', true, false, false, 1],
+  ['true', true, false, false, 1],
+  ['1', false, false, false, 1],
+  ['1', true, true, false, 1],
+  ['1', true, false, true, 1],
+  ['1', true, false, false, 2],
+] as const)('vertex upload gate %s display=%s software=%s hdr=%s', async (flag, display, software, hdr, count) => {
+  vi.stubEnv('VITE_DESIGN_SPARSE_VERTEX_UPLOAD', flag)
+  const f = fixture(null)
+  f.scene.softwareRaster = software
+  f.raw.hdr = hdr
+  const values = new Float32Array(65536)
+  const writes: number[] = []
+  f.raw.device.queue.writeBuffer = (buffer: unknown, _offset: number, data: Uint32Array) => {
+    if (buffer === f.raw.vertices) writes.push(data.byteLength)
+  }
+  await f.driver.prepareScene(f.scene, display)
+  f.driver.begin(values, f.curves)
+  writes.length = 0
+  values[0] = 5
+  values[values.length - 1] = 7
+  await f.driver.prepareScene(f.scene, display)
+  f.driver.begin(values, f.curves)
+  expect(writes).toEqual(count === 2 ? [4, 4] : [values.byteLength])
+})

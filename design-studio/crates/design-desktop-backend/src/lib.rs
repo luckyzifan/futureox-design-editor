@@ -20,8 +20,9 @@ pub(crate) fn digest_hex(bytes: &[u8]) -> String {
     out
 }
 
-pub mod protocol;
+mod large_document;
 pub mod plugin_storage;
+pub mod protocol;
 mod recovery;
 pub mod runtime;
 mod sketch_file;
@@ -33,7 +34,6 @@ mod storage;
 pub mod workspace;
 mod workspace_path;
 mod workspace_snapshot;
-mod large_document;
 
 use futureox_design_kernel::scene::Document;
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,7 @@ pub use recovery::{RecoveryEntry, RecoveryList, RecoveryRecord};
 pub use storage::{OpenedDocument, SavedDocument, TargetState};
 
 pub use futureox_design_kernel::capacity::document_byte_limit;
-pub(crate) mod document_transport;
+pub(crate) use futureox_design_runtime::document_transport;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_RECOVERIES: usize = 16;
 pub(crate) const MAX_PATH_BYTES: usize = 32 * 1024;
@@ -93,7 +93,9 @@ impl BackendError {
         if is_storage_full_io(&error) {
             return Self::new(
                 "WORKSPACE_STORAGE_FULL",
-                format!("{context}. This change was not written and the last committed revision is unchanged: {error}"),
+                format!(
+                    "{context}. This change was not written and the last committed revision is unchanged: {error}"
+                ),
             );
         }
         Self::new("IO_ERROR", format!("{context}: {error}"))
@@ -175,7 +177,10 @@ impl BackendError {
 }
 
 impl Serialize for BackendError {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
         let mut state = serializer.serialize_struct("BackendError", 6)?;
         state.serialize_field("code", &self.code)?;
@@ -248,7 +253,9 @@ impl Backend {
     }
 
     pub(crate) fn plugin_storage(&self) -> Result<&plugin_storage::PluginStorage> {
-        self.plugin_storage.as_ref().ok_or_else(|| BackendError::new("PLUGIN_STORAGE_FAILED", "Plugin storage is unavailable"))
+        self.plugin_storage.as_ref().ok_or_else(|| {
+            BackendError::new("PLUGIN_STORAGE_FAILED", "Plugin storage is unavailable")
+        })
     }
 
     pub fn with_workspace_unavailable(mut self, reason: &'static str) -> Self {

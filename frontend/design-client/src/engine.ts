@@ -455,7 +455,7 @@ export class Editor {
     // has a separate pixel receipt. A visible effect stays on the node, so a
     // transform-only pose is still that node's authored document.
     if (Object.keys(patches).some(id => !before.nodes[id] || before.nodes[id].mask)) return
-    const next=producePoseDocument(before,patches,reuseOwnedPose)
+    const next=producePoseDocument(before,patches,reuseOwnedPose,this.transaction ? this.state.doc : undefined)
     if(next&&this.publicationValid(before)&&immutableDocument(next))this.validatedPublications.add(next)
     const origin = next && next !== before
       ? (poseDocumentSource(before, next) ? before : (() => {
