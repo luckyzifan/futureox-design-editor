@@ -142,7 +142,7 @@ try {
       }) })
     })
     page.on('pageerror', error => errors.push(String(error)))
-    await page.goto(base)
+    await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 90_000 })
   }
   const create = page.getByRole('button', { name: '新建设计', exact: true })
   await expect(create).toBeEnabled({ timeout: 90_000 })
