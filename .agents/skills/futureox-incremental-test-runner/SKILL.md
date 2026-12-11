@@ -48,8 +48,14 @@ The Rust workspace (`design-studio/Cargo.toml`) splits foundational math, LUTs, 
     CARGO_TARGET_DIR=<shared-target-dir> cargo check --locked --manifest-path design-studio/Cargo.toml -p futureox-design-kernel --no-default-features --lib --target wasm32-unknown-unknown
     ```
   - Enable single format boundaries selectively with `--no-default-features --features <feature>` (`pdf-interop`, `heic-export`, `video-export`, `svg-export`, `sketch-legacy-plist`, `fig-zstd`, `extra-raster-formats`).
-- **Share `CARGO_TARGET_DIR` across worktrees**:
-  - Export a persistent `CARGO_TARGET_DIR` using the pinned toolchain (`rust-toolchain.toml`) before running `cargo` or `build-web.py`, and scope tests with `-p <crate> --test <target>`.
+- **Multi-agent concurrent isolation (10+ agents on one machine)**:
+  - When only a single agent is running, you may export a persistent `CARGO_TARGET_DIR` using the pinned toolchain (`rust-toolchain.toml`).
+  - **Never point multiple concurrent agents at the same `CARGO_TARGET_DIR`**: Cargo holds an exclusive `.cargo-lock` (`Blocking waiting for file lock on build directory`) and differing feature/branch flags cause incremental cache ping-pong.
+  - Instead, run `node scripts/seed-cargo-target.mjs --source=<warm-target-dir>` in each new worktree to Copy-on-Write clone (`cp -cR` on macOS APFS / `--reflink=always` on Linux) precompiled `deps`, `build`, and `.fingerprint` directories into the worktree's private `design-studio/target` in <2s with **0 extra physical disk blocks** and **0 lock contention**.
+  - Cap per-agent parallelism (`CARGO_BUILD_JOBS=2` or `3`, `vitest run --maxWorkers=2`) so 10 concurrent agents do not exceed host CPU cores or unified memory (e.g. 12 cores / 16 GiB RAM).
+  - Unchanged WASM bindings hydrate automatically across worktrees from `~/.cache/futureox-build/wasm/<inputSha256>` (`build-web.py --if-stale`, overrideable via `FUTUREOX_BUILD_CACHE_DIR`) without invoking Cargo.
+  - Scope Cargo commands to the affected crate (`-p futureox-design-foundation`, `-p futureox-design-noise`, `-p futureox-design-geometry`, `-p futureox-design-runtime`, `-p futureox-design-kernel`, `-p futureox-design-gpu`, `-p futureox-design-desktop-backend`, `-p futureox-design-agent`) and specific `--test <target>` instead of compiling all 240+ integration test binaries at once.
+  - **Mandatory teardown**: as soon as a worktree's work is merged/pushed or abandoned, tear it down via `git-isolated-worktree-cleanup` so `target/`, `dist/`, and worktree registrations never accumulate on disk.
 
 ## 4. Platform-Aware Test Routing
 
