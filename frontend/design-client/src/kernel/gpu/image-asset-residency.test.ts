@@ -1,5 +1,4 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { UNLIMITED_GPU_WORKING_BUDGET_BYTES } from './working-set-budget'
 import { GpuRenderer } from './renderer'
 import { WebGpuDriver } from './webgpu'
 import type { Driver, GpuScene, Texture } from './types'
@@ -320,7 +319,7 @@ test('same-epoch completion does not retire reads encoded after that earlier che
 test.each([undefined, 256])('retired assets require a new checkpoint with budget override %s even when the pool has prior-epoch proof', async budgetMiB => {
   const f = fixture(); await f.region([])
   if (budgetMiB !== undefined) f.renderer.frameBudget = budgetMiB * 1024 * 1024
-  else expect(f.renderer.frameBudget).toBe(UNLIMITED_GPU_WORKING_BUDGET_BYTES)
+  else expect(f.renderer.frameBudget).toBe(1024 * 1024 * 1024)
   const edge = budgetMiB === 256 ? 2048 : 4096
   const asset = { width: edge, height: edge, bytes: f.renderer.frameBudget / 4, resource: {} } as Texture
   const pooled = { width: 512, height: 512, bytes: 4 * 1024 * 1024, resource: {} } as Texture

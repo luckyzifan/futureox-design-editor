@@ -16,15 +16,10 @@ export type RenderPolicy = Readonly<{ cpuOnly: boolean; hdrCompositing: boolean;
    * compositor confines it to the final canvas present, so exports and readbacks
    * stay byte-identical. Absent means the historical no-dither behavior. */
   displayDither?: boolean }>
-export const UNLIMITED_GPU_WORKING_BUDGET_MIB = 0
-export const MAX_GPU_WORKING_BUDGET_MIB = Math.floor(Number.MAX_SAFE_INTEGER / (1024 * 1024))
 /** Explicit host admission budget, not preallocation or an adapter-memory
- * query. Never derive it from documents or individual render requests.
- * `0` denotes explicit unlimited; positive integers >= 256 enforce a host cap
- * with no artificial 4096 MiB ceiling. */
+ * query. Never derive it from documents or individual render requests. */
 export function validGpuWorkingBudgetMiB(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) &&
-    (value === UNLIMITED_GPU_WORKING_BUDGET_MIB || (value >= 256 && value <= MAX_GPU_WORKING_BUDGET_MIB))
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 256 && value <= 4096
 }
 export type RenderBackend = 'auto' | 'webgpu' | 'webgl2' | 'cpu'
 export type DisplayRenderRequest = {
@@ -106,7 +101,7 @@ export function prefersNativeBackend(preference: unknown): preference is NativeB
 export function createRenderPolicy(cpuOnly: boolean, hdrCompositing = false, imageMips = false, imageAtlas = false,
   desktopFullMath = false, desktopDisplay = false, gpuWorkingBudgetMiB?: number, displayDither = false): RenderPolicy {
   if (gpuWorkingBudgetMiB !== undefined && !validGpuWorkingBudgetMiB(gpuWorkingBudgetMiB))
-    throw Error('Invalid GPU working budget; expected 0 (unlimited) or an integer >= 256 MiB')
+    throw Error('Invalid GPU working budget; expected an integer from 256 to 4096 MiB')
   return Object.freeze({ cpuOnly, hdrCompositing, imageMips, imageAtlas, desktopFullMath, desktopDisplay,
     ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),
     ...(displayDither ? { displayDither: true } : {}) })

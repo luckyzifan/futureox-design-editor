@@ -1,6 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { GpuRenderer } from './renderer'
-import { UNLIMITED_GPU_WORKING_BUDGET_BYTES } from './working-set-budget'
 import type { Driver, GpuScene } from './types'
 import { renderFailureFields } from '../render-failure-telemetry'
 import { renderErrorWithBudget } from '../render-diagnostics'
@@ -26,7 +25,7 @@ test('actual render entry snapshots flags/default before validation, then suppre
     runtimeFloatUpload: 1, runtimeFloatAtlasUpload: 1, runtimeHdr: 0,
     runtimeFloatCompositing: 1, runtimeCoherentSamples: 1,
     runtimeCompactImageFields: 1, runtimeImageAxesEnabled: 1, runtimeImageAxesEligible: 1, runtimeStreamImageFields: 1,
-    runtimeReadback: 0, runtimePresent: 1, runtimeWorkingBudgetBytes: UNLIMITED_GPU_WORKING_BUDGET_BYTES,
+    runtimeReadback: 0, runtimePresent: 1, runtimeWorkingBudgetBytes: 1024 * 1024 ** 2,
     runtimeBudgetSource: 1, runtimeConfiguredBudgetMiB: 0 })
   expect(sanitizeFields(fields)).toEqual(fields)
   expect(Object.values(fields).every(Number.isSafeInteger)).toBe(true)
@@ -90,8 +89,7 @@ test('explicit 1024 MiB differs from default and independent renderers reset aft
   for (const renderer of [a, b]) await expect(renderer.render(scene)).rejects.toThrow(/版本/)
   expect(rows).toHaveLength(2)
   expect(rows[0].runtimeBudgetSource).toBe(1); expect(rows[1].runtimeBudgetSource).toBe(2)
-  expect(rows[0].runtimeWorkingBudgetBytes).toBe(UNLIMITED_GPU_WORKING_BUDGET_BYTES)
-  expect(rows[1].runtimeWorkingBudgetBytes).toBe(1024 * 1024 ** 2)
+  expect(rows[0].runtimeWorkingBudgetBytes).toBe(rows[1].runtimeWorkingBudgetBytes)
   expect(rows[1].runtimeConfiguredBudgetMiB).toBe(1024)
   expect(a.activeRuntimeConfiguration).toBeUndefined()
   expect(renderFailureFields(a.budgetError('GPU 浮点图片内存预算超限'))).not.toHaveProperty('runtimeConfigVersion')

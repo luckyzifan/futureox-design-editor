@@ -70,9 +70,7 @@ test('generation freshness rejects invalid/future generations and marks stale ge
 test('exact render invariants hold across policy, preview ratio, tent-radius coupling, and GPU budget bounds', () => {
   assert.doesNotThrow(() => assertExactRenderInvariantDefaults())
   assert.equal(RENDER_INVARIANT_BOUNDS.maxPreviewScaleRatio, 2)
-  assert.equal(RENDER_INVARIANT_BOUNDS.gpuWorkingBudgetMiB.min, 256)
-  assert.equal(RENDER_INVARIANT_BOUNDS.gpuWorkingBudgetMiB.unlimited, 0)
-  assert.ok(RENDER_INVARIANT_BOUNDS.gpuWorkingBudgetMiB.max > 4096)
+  assert.deepEqual(RENDER_INVARIANT_BOUNDS.gpuWorkingBudgetMiB, { min: 256, max: 4096 })
   const tilePreviewSource = readFileSync(path.join(SRC_ROOT, 'kernel/tile-preview.ts'), 'utf8')
   assert.match(tilePreviewSource, /\bexport const MAX_PREVIEW_SCALE_RATIO\s*=\s*2\b/)
 })
