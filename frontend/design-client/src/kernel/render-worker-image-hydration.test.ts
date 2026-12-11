@@ -542,7 +542,7 @@ test.each(['preview', 'reverse zoom'] as const)('real render worker retires obso
     if (reverse) {
       camera(4)                      // same-density pan
       camera(1, cameraSequence - 1)  // stale frame
-      camera(3)                      // small reversal
+      camera(3.75)                   // small reversal within the 15% density band
       expect(preparation.cancelFlag && Atomics.load(preparation.cancelFlag, 0)).toBe(0)
     }
     cancel()

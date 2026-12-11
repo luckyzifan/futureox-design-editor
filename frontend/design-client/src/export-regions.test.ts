@@ -26,6 +26,7 @@ class CpuWorker {
     workers.push(this)
   }
   postMessage(request: Request) {
+    if ('command' in request && request.command === 'wasm-module') return
     requests.push(request)
     if (held) return
     queueMicrotask(() => {
