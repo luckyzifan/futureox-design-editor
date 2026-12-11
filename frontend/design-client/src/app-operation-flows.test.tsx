@@ -2846,6 +2846,64 @@ test('Figma A and F arm the frame tool and display both keys without interceptin
   expect(current.canUndo).toBe(false)
 })
 
+test('lazy animation panel measures bottom chrome after mount and keeps keyframe controls reachable', async () => {
+  applyInterfaceLayout('figma')
+  let panelHeight = 285
+  const resizeCallbacks: ResizeObserverCallback[] = []
+  vi.spyOn(dom.window.HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const panel = this.classList.contains('animation-panel')
+    return { left: 0, top: 0, right: 1000, bottom: panel ? panelHeight : 800, width: 1000, height: panel ? panelHeight : 800, x: 0, y: 0, toJSON() {} }
+  })
+  vi.stubGlobal('MutationObserver', dom.window.MutationObserver)
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: ResizeObserverCallback) { resizeCallbacks.push(callback) }
+    observe() {} disconnect() {} unobserve() {}
+  })
+  await render()
+  const current = editor!, doc = blank('Animation footer'), shape = node('rectangle')
+  doc.nodes[shape.id] = shape; doc.pages[0].children = [shape.id]
+  await act(async () => { current.load(doc); current.select([shape.id]) })
+  const bottomChrome = () => document.querySelector<HTMLElement>('.app-shell')!.style.getPropertyValue('--editor-bottom-chrome')
+  const animationToggle = () => [...document.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')].find(button => button.textContent?.trim() === '动画')!
+  await act(async () => {
+    animationToggle().click()
+    for (let i = 0; i < 100 && !document.querySelector('.animation-panel'); i++) await new Promise(resolve => setTimeout(resolve, 0))
+  })
+  expect(animationToggle().getAttribute('aria-pressed')).toBe('true')
+  expect(document.querySelector('.animation-panel')).not.toBeNull()
+  expect(bottomChrome()).toBe(`${panelHeight}px`)
+
+  await act(async () => button('从选区创建动画').click())
+  const time = document.querySelector<HTMLInputElement>('input[aria-label="关键帧时间"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(time, '500')
+    time.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => button('记录选区当前状态').click())
+  const footer = document.querySelector<HTMLElement>('.editor-shell > footer')!
+  expect(footer.hidden).toBe(false)
+  expect(footer.textContent).toContain('记录动画关键帧')
+  expect(900 - (78 + panelHeight)).toBeLessThan(900 - panelHeight)
+  for (const name of ['控制点 X1', '控制点 Y1']) {
+    const input = document.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)!
+    await act(async () => { input.focus() })
+    expect(document.activeElement).toBe(input)
+  }
+
+  await act(async () => button('收起动画').click())
+  expect(bottomChrome()).toBe('')
+  await act(async () => {
+    animationToggle().click()
+    for (let i = 0; i < 100 && !document.querySelector('.animation-panel'); i++) await new Promise(resolve => setTimeout(resolve, 0))
+  })
+  expect(bottomChrome()).toBe(`${panelHeight}px`)
+  panelHeight = 240
+  await act(async () => { resizeCallbacks.at(-1)!.call({} as ResizeObserver, [], {} as ResizeObserver) })
+  expect(bottomChrome()).toBe(`${panelHeight}px`)
+  await act(async () => current.undo())
+  expect(bottomChrome()).toBe(`${panelHeight}px`)
+})
+
 test('native Sketch Prototype commands edit through history and open the document preview', async () => {
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
   applyInterfaceLayout('sketch')
