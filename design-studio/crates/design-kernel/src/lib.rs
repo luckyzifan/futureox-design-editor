@@ -987,16 +987,7 @@ mod wasm {
     }
     #[wasm_bindgen]
     pub fn figma_unpremultiply_rgba8(bytes: &mut [u8]) -> Result<(), JsValue> {
-        if !bytes.len().is_multiple_of(4) {
-            return Err(JsValue::from_str("Invalid RGBA8 buffer"));
-        }
-        for pixel in bytes.chunks_exact_mut(4) {
-            let value = crate::figma_sampling::unpremultiply_rgba8([
-                pixel[0], pixel[1], pixel[2], pixel[3],
-            ]);
-            pixel.copy_from_slice(&value);
-        }
-        Ok(())
+        crate::figma_sampling::unpremultiply_rgba8_in_place(bytes).map_err(JsValue::from_str)
     }
     #[wasm_bindgen]
     pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, JsValue> {

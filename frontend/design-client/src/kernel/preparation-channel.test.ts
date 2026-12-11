@@ -60,20 +60,23 @@ test('closing preparation rejects outstanding work and future work', async () =>
 test('cancelled in-flight packet releases its consumer but fences physical preparation; only latest queued packet is sent', async () => {
   const { client, server } = fixture(), received: any[] = []
   server.onmessage = event => { received.push(event.data) }
+  const nextDelivery = () => new Promise<MessageEvent>(resolve => server.addEventListener('message', resolve, { once: true }))
   const first = new AbortController(), second = new AbortController()
+  const dispatched = nextDelivery()
   const old = client.request('canvas', 'compile_gpu_packet', ['old'], first.signal)
-  const rejectedOld = expect(old).rejects.toThrow('PREVIEW_CANCELLED')
-  await new Promise(resolve => setTimeout(resolve, 10))
+  await dispatched
   expect(received.map(x => x.args[0])).toEqual(['old'])
-  first.abort(); await rejectedOld
+  first.abort()
+  await expect(old).rejects.toThrow('PREVIEW_CANCELLED')
   const obsolete = client.request('canvas', 'compile_gpu_packet', ['obsolete'], second.signal)
   const rejectedObsolete = expect(obsolete).rejects.toThrow('PREVIEW_CANCELLED')
   second.abort(); await rejectedObsolete
   const latest = client.request('interaction', 'compile_gpu_packet', ['latest'])
-  await new Promise(resolve => setTimeout(resolve, 10))
+  await settle()
   expect(received.map(x => x.args[0])).toEqual(['old'])
+  const resumed = nextDelivery()
   server.postMessage({ id: received[0].id, value: new Uint8Array([1]) })
-  await new Promise(resolve => setTimeout(resolve, 10))
+  await resumed
   expect(received.map(x => x.args[0])).toEqual(['old', 'latest'])
   server.postMessage({ id: received[1].id, value: new Uint8Array([2]) })
   expect((await latest).value).toEqual(new Uint8Array([2]))

@@ -1560,7 +1560,7 @@ impl Engine {
         }
         let pose = self.retained_pose(patch, true);
         let translation = pose.is_some_and(|proof| !proof.affine);
-        if patch.nodes.len() <= 16
+        if patch.nodes.len() <= crate::dirty_region::MAX_INDEXED_POSE_NODES
             && let Some(proof) = pose
         {
             let source = self.source_doc.as_ref().unwrap();
