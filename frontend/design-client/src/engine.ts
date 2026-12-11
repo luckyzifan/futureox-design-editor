@@ -5,7 +5,7 @@ import { PreviewLayout } from './kernel/preview-layout'
 import { PoseTopology, TranslationPreviewPlan, translationOnlyChanges } from './kernel/translation-preview'
 import type { OperationStatus, MessagePresentation } from './operation-status-messages'
 import { prepareBooleanCreate, applyBooleanCreate } from './commands/boolean-command'
-import { applyDuplication, prepareDuplication, canContinueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
+import { applyDuplication, prepareDuplication, sketchNestedOrdinary, canContinueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
 import { selectionLocalBounds } from './canvas-view'
 import { sketchComponentAction } from './sketch-variants'
 import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from './sketch-sections'
@@ -3754,6 +3754,8 @@ export class Editor {
       const plan = prepareDuplication(base, this.state.selection, { kind: 'default' },
         { fresh: true, singleStep: true, mutable: false, repeat: this.duplicationRepeat(),
           canvas: duplicationCanvas(uiMode), copySuffix: locale === 'en' ? ' Copy' : '备份' })
+      const clearUndoSelection = sketch && (!behindSource ||
+        plan.content.roots.every(id => sketchNestedOrdinary(base, id, this.parentMap(base))))
       const selected: string[] = []
       let reference = new Map<string, Matrix>()
       const result = this.change(behindSource ? '在原图层后面创建副本' : '创建副本', draft => {
@@ -3773,7 +3775,7 @@ export class Editor {
           for (const [id, roots] of bySection) tileSketchSection(draft, id, roots, parents)
         }
         reference = created.reference
-      }, selected, undefined, 'user', 'other', undefined, false, sketch ? [] : undefined)
+      }, selected, undefined, 'user', 'other', undefined, false, clearUndoSelection ? [] : undefined)
       this.rememberDuplication(result, selected, reference)
       return result
     } catch (error) {
