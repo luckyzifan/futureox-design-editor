@@ -686,6 +686,7 @@ dependencies = [
  "futureox-design-geometry",
  "futureox-design-native-accel",
  "futureox-design-noise",
+ "futureox-design-raster",
  "futureox-design-runtime",
  "half",
  "im",
@@ -733,6 +734,15 @@ version = "0.1.0"
 dependencies = [
  "futureox-design-foundation",
  "miniz_oxide 0.9.1",
+]
+
+[[package]]
+name = "futureox-design-raster"
+version = "0.1.0"
+dependencies = [
+ "futureox-design-foundation",
+ "futureox-design-geometry",
+ "serde_json",
 ]
 
 [[package]]

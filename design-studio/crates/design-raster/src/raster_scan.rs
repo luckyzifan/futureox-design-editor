@@ -180,9 +180,9 @@ impl RasterWorkspace {
         }
         let mut indices = [0, 1, 2, 3];
         indices.sort_by(|&a, &b| {
-            crate::fidelity::SAMPLE_OFFSETS[a]
+            crate::sampling::SAMPLE_OFFSETS[a]
                 .1
-                .total_cmp(&crate::fidelity::SAMPLE_OFFSETS[b].1)
+                .total_cmp(&crate::sampling::SAMPLE_OFFSETS[b].1)
         });
         if let Some([x0, y0, x1, y1]) = crate::coverage::rectangle(cs) {
             for y in rect.y..rect.bottom() {
@@ -191,7 +191,7 @@ impl RasterWorkspace {
                     if sample.is_some_and(|s| s != index) {
                         continue;
                     }
-                    let py = f64::from(y) + crate::fidelity::SAMPLE_OFFSETS[index].1;
+                    let py = f64::from(y) + crate::sampling::SAMPLE_OFFSETS[index].1;
                     if py >= y0 && py < y1 && !emit((y - rect.y) as u32 * 4 + index as u32, x0, x1)?
                     {
                         return Ok(false);
@@ -215,7 +215,7 @@ impl RasterWorkspace {
                 }
                 // Also runs on empty/retraced rows, before any output callback.
                 checkpoint()?;
-                let py = f64::from(y) + crate::fidelity::SAMPLE_OFFSETS[index].1;
+                let py = f64::from(y) + crate::sampling::SAMPLE_OFFSETS[index].1;
                 self.active.retain(|a| self.edges[a.index].b.y > py);
                 while next < self.edges.len() && self.edges[next].a.y <= py {
                     if next % 256 == 0 {
@@ -340,6 +340,6 @@ fn emit_crossings(
 }
 
 #[cfg(test)]
-pub(crate) fn check_work(cs: &[Contour], rect: Rect, samples: u32, max: u64) -> Result<(), String> {
+pub fn check_work(cs: &[Contour], rect: Rect, samples: u32, max: u64) -> Result<(), String> {
     RasterWorkspace::default().prepare(cs, rect, samples, max)
 }

@@ -1,12 +1,7 @@
 use crate::{RenderOptions, View};
 use serde::{Deserialize, Serialize};
 
-pub const SAMPLE_OFFSETS: [(f64, f64); 4] = [
-    (0.375, 0.125),
-    (0.875, 0.375),
-    (0.125, 0.625),
-    (0.625, 0.875),
-];
+pub use futureox_design_foundation::sampling::SAMPLE_OFFSETS;
 
 /// Independent Sketch 2025.1.3 and 2026.3.1 exports agree that a
 /// uniform layer Gaussian below 0.5 authored points is an identity.

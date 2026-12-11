@@ -55,19 +55,19 @@ pub struct Span {
 
 impl Span {
     #[inline]
-    pub(crate) fn fill_flatten() -> Self { Self::begin(Kind::FillFlatten) }
+    pub fn fill_flatten() -> Self { Self::begin(Kind::FillFlatten) }
     #[inline]
-    pub(crate) fn stroke_style_key() -> Self { Self::begin(Kind::StrokeStyleKey) }
+    pub fn stroke_style_key() -> Self { Self::begin(Kind::StrokeStyleKey) }
     #[inline]
-    pub(crate) fn stroke_expand() -> Self { Self::begin(Kind::StrokeExpand) }
+    pub fn stroke_expand() -> Self { Self::begin(Kind::StrokeExpand) }
     #[inline]
-    pub(crate) fn stroke_transform() -> Self { Self::begin(Kind::StrokeTransform) }
+    pub fn stroke_transform() -> Self { Self::begin(Kind::StrokeTransform) }
     #[inline]
-    pub(crate) fn boolean_key() -> Self { Self::begin(Kind::BooleanKey) }
+    pub fn boolean_key() -> Self { Self::begin(Kind::BooleanKey) }
     #[inline]
-    pub(crate) fn boolean_hit() -> Self { Self::begin(Kind::BooleanHit) }
+    pub fn boolean_hit() -> Self { Self::begin(Kind::BooleanHit) }
     #[inline]
-    pub(crate) fn boolean_solve() -> Self { Self::begin(Kind::BooleanSolve) }
+    pub fn boolean_solve() -> Self { Self::begin(Kind::BooleanSolve) }
     #[inline]
     fn begin(kind: Kind) -> Self {
         Self { kind, start: ENABLED.with(Cell::get).then(Instant::now) }
@@ -99,7 +99,7 @@ pub fn reset() {
     COUNTERS.with(|slot| *slot.borrow_mut() = Counters::default());
 }
 
-pub(crate) fn add_fill_points(points: usize) {
+pub fn add_fill_points(points: usize) {
     if !ENABLED.with(Cell::get) { return; }
     COUNTERS.with(|slot| {
         let mut counters = slot.borrow_mut();
@@ -107,7 +107,7 @@ pub(crate) fn add_fill_points(points: usize) {
     });
 }
 
-pub(crate) fn add_stroke_points(points: usize) {
+pub fn add_stroke_points(points: usize) {
     if !ENABLED.with(Cell::get) { return; }
     COUNTERS.with(|slot| {
         let mut counters = slot.borrow_mut();
