@@ -95,6 +95,32 @@ export const BUILD_FILES = [
   'frontend/design-desktop/vendor/ffmpeg/win32-x64/source.json',
 ]
 
+// Build-time controls only. Keep the exact same switches in the freshness
+// check and the Vite environment so an A/B run cannot reuse the other arm.
+export function renderExperiments(args, env = process.env) {
+  const all = args.includes('--render-accel')
+  const switches = [
+    'VITE_DESIGN_ADAPTIVE_PAN_TILES',
+    'VITE_DESIGN_PARALLEL_TILE_COMPILE',
+    'VITE_DESIGN_RIGID_SIBLING_SELECTION',
+    'VITE_DESIGN_SPARSE_TRANSFORM_UPLOAD',
+    'VITE_DESIGN_SPARSE_VERTEX_UPLOAD',
+    'VITE_DESIGN_SPATIAL_SOLID_BATCH',
+  ]
+  const enabled = switches.filter(key => env[key] === '1' || (all && env[key] === undefined))
+  const native = all || args.includes('--native-rgba8')
+  const fast = native || args.includes('--fast-rgba8')
+  const plan = all || args.includes('--incremental-frame-plan')
+  return {
+    enabled,
+    native: [
+      ...(fast ? [native ? 'futureox-design-kernel/native-rgba8' : 'futureox-design-kernel/fast-rgba8'] : []),
+      ...(plan ? ['futureox-design-kernel/incremental-frame-plan'] : []),
+    ],
+    wasm: [...(fast ? ['--fast-rgba8'] : []), ...(plan ? ['--incremental-frame-plan'] : [])],
+  }
+}
+
 export function buildProfile(args) {
   const chosen = ['--debug', '--fast', '--release'].filter((flag) => args.includes(flag))
   if (chosen.length > 1) throw Error(`Choose one of --debug, --fast or --release (got ${chosen.join(' + ')})`)
@@ -212,6 +238,7 @@ export async function assertCurrentDesktopBuild(
     expectedProfile,
     expectedTarget,
     expectedNativeFeatures,
+    expectedRenderExperiments,
     expectedInputs,
   } = {},
 ) {
@@ -246,6 +273,8 @@ export async function assertCurrentDesktopBuild(
     reject('Desktop build target mismatch')
   if (expectedNativeFeatures !== undefined && !isDeepStrictEqual(manifest.nativeFeatures ?? [], expectedNativeFeatures))
     reject('Desktop build native feature mismatch')
+  if (expectedRenderExperiments !== undefined && !isDeepStrictEqual(manifest.renderExperiments ?? [], expectedRenderExperiments))
+    reject('Desktop build render experiment mismatch')
   for (const file of desktopRuntimeFiles()) await check(file)
   const inputs = expectedInputs ?? await buildInputs(core)
   if (!isDeepStrictEqual(manifest.sources, inputs)) reject('Desktop build is stale relative to source')
