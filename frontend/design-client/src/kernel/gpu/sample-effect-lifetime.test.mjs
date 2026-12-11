@@ -282,8 +282,8 @@ test('a pre-resolved first blur keeps its original mean and skips a second resol
 })
 
 for (const kind of ['shadow', 'inner-shadow']) for (const scalar of [false, true]) {
-  test(`${kind} retains the required ${scalar ? 'scalar-alpha' : 'RGBA'} resolve after noise`, async () => {
-    const h = setup([effect('noise'), effect(kind, { radius: 0 })])
+  test(`fractional ${kind} reads the ${scalar ? 'scalar-alpha' : 'RGBA'} resolve after noise`, async () => {
+    const h = setup([effect('noise'), effect(kind, { radius: 0, x: 0.125 })])
     h.rec.driver.scalarAlphaFilter = scalar
     try {
       const output = await h.renderer.applySampleEffects(h.n, h.planes, {})
@@ -292,7 +292,10 @@ for (const kind of ['shadow', 'inner-shadow']) for (const scalar of [false, true
       assert.deepEqual(resolves[0].expression.inputs, h.rec.passes.slice(0, 4).map(p => p.expression))
       const shadows = h.rec.passes.filter(p => p.expression.mode === 6)
       assert.equal(shadows.length, 4)
-      for (const shadow of shadows) assert.equal(shadow.expression.inputs[0], shadow.expression.inputs[1], 'integer zero-radius shadow still reads its individual sample')
+      for (const [i, shadow] of shadows.entries()) {
+        assert.equal(shadow.expression.inputs[0], h.rec.passes[i].expression)
+        assert.equal(shadow.expression.inputs[1], resolves[0].expression)
+      }
       h.renderer.release(...output); assert.equal(h.renderer.busy.size, 0); assertPool(h.renderer)
     } finally { await dispose(h) }
   })

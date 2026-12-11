@@ -15,11 +15,12 @@ fn compare64(a:vec2<u32>,b:vec2<u32>)->i32{
  var less:bool=a.y<b.y||(a.y==b.y&&a.x<b.x);
  if(negative){less=!less;}if(less){return -1;}return 1;
 }
-fn sampleInside(pixel:i32,offset:f32,range:vec4<f32>,left:vec2<u32>,right:vec2<u32>)->bool{
+// Only an endpoint pixel needs the corresponding binary64 residual.
+fn sampleInside(pixel:i32,offset:f32,range:vec4<f32>,firstEndpoint:u32)->bool{
  let lo:i32=i32(range.x);let hi:i32=i32(range.y);
  if(pixel<lo||pixel>hi){return false;}
- if(pixel==lo&&compare64(sampleBits(offset,range.z),left)<0){return false;}
- if(pixel==hi&&compare64(sampleBits(offset,range.w),right)>=0){return false;}
+ if(pixel==lo&&compare64(sampleBits(offset,range.z),cvBits(cvFetch(firstEndpoint)))<0){return false;}
+ if(pixel==hi&&compare64(sampleBits(offset,range.w),cvBits(cvFetch(firstEndpoint+1u)))>=0){return false;}
  return true;
 }
 fn sampleOffset(index:u32)->vec2<f32>{
@@ -52,14 +53,14 @@ fn sampleCoverage(pixel:vec2<i32>,index:u32)->f32{
  let header:vec4<f32>=cvFetch(0u);let offset:vec2<f32>=sampleOffset(index);
  if(header.x==5.){return compactSample(pixel,index,u32(header.z));}
  if(header.x==4.){
-  if(sampleInside(pixel.x,offset.x,cvFetch(1u),cvBits(cvFetch(3u)),cvBits(cvFetch(4u)))&&sampleInside(pixel.y,offset.y,cvFetch(2u),cvBits(cvFetch(5u)),cvBits(cvFetch(6u)))){return 1.;}return 0.;
+  if(sampleInside(pixel.x,offset.x,cvFetch(1u),3u)&&sampleInside(pixel.y,offset.y,cvFetch(2u),5u)){return 1.;}return 0.;
  }
  let record:vec4<f32>=cvFetch(u32(header.y)+u32(pixel.y)*4u+index);
  for(var span:u32=firstSpan(pixel.x,u32(record.x),u32(record.y));span<u32(record.y);span=span+1u){
   let at:u32=u32(record.x)+span*3u;let range:vec4<f32>=cvFetch(at);
   if(pixel.x<i32(range.x)){break;}
   if(pixel.x>i32(range.y)){continue;}
-  if(sampleInside(pixel.x,offset.x,range,cvBits(cvFetch(at+1u)),cvBits(cvFetch(at+2u)))){return 1.;}
+  if(sampleInside(pixel.x,offset.x,range,at+1u)){return 1.;}
  }
  return 0.;
 }

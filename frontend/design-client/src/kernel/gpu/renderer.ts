@@ -8052,10 +8052,6 @@ export class GpuRenderer {
       } else if (fx.kind === 'shadow' || fx.kind === 'inner-shadow') {
         if (sharesShadowBasis && !shadowBasis && planes.length) shadowBasis = planes.map(plane => this.retain(plane))
         const basisPlanes = shadowBasis?.length ? shadowBasis : planes
-        const scalarAlpha = !!(this.optimized && this.driver.managed && this.driver.scalarAlphaFilter &&
-          this.scene.integratedBlur && !this.displayFilterActive(fx.radius * scale(n.matrix)) && fx.spread === 0)
-        const resolved = resolvedFirstBlur || this.run(scalarAlpha ? 49 : 23, n.rect, basisPlanes, undefined, 15, undefined, scalarAlpha)
-        resolvedFirstBlur = undefined
         const inner = fx.kind === 'inner-shadow'
         const cast = fx.shadowKnockout ? n.shadowPaintAlpha : undefined
         const pointwise =
@@ -8064,29 +8060,34 @@ export class GpuRenderer {
           fx.spread === 0 &&
           Number.isInteger(n.matrix[0] * fx.x + n.matrix[2] * fx.y) &&
           Number.isInteger(n.matrix[1] * fx.x + n.matrix[3] * fx.y)
-        const silhouette = cast === undefined ? resolved
-          : this.run(63, n.rect, [resolved], u => { u[41] = 1 / cast })
         const spreadMesh = this.scene.shadowSpreadPaths?.[spreadPathKey(n.id, fx)]
-        const needsMorph = !spreadMesh && Math.abs(fx.spread * sc) >= 0.5 && !this.sourceShadowField(n, fx)
-        if (needsMorph && this.surfaceNeedsAdmission(silhouette.rect, 2)) await this.reclaimForSurface(silhouette.rect, 2)
-        const alpha = spreadMesh
-          ? await this.spreadAlphaSurface(spreadMesh, n.rect)
-          : needsMorph
-            ? this.morphology(
-                silhouette,
-                Math.round(Math.abs(fx.spread * sc)),
-                inner ? fx.spread < 0 : fx.spread > 0,
-              )
-            : silhouette
-        const blurred = cast === undefined
-          ? await this.foregroundBlur(alpha, n, fx, fx.radius * sc / 2, true)
-          : await this.blur(alpha, fx.radius * sc / 2, false, true, false, true, false, true)
-        // Filtering has encoded the last read of its input. Shadow assembly
-        // only needs the individual planes and blurred alpha, not the resolved
-        // source/morphology intermediates. Keep aliases when blur is identity.
-        if (resolved !== blurred) this.release(resolved)
-        if (silhouette !== resolved && silhouette !== blurred) this.release(silhouette)
-        if (alpha !== silhouette && alpha !== blurred) this.release(alpha)
+        const sourceField = this.sourceShadowField(n, fx)
+        let filteredAlpha: Surface | undefined
+        // An integer-offset hard shadow samples its original phase. Explicit
+        // filter plans still go through their normal validation and admission.
+        if (!pointwise || resolvedFirstBlur || spreadMesh || sourceField || !Number.isFinite(sc)) {
+          const scalarAlpha = !!(this.optimized && this.driver.managed && this.driver.scalarAlphaFilter &&
+            this.scene.integratedBlur && !this.displayFilterActive(fx.radius * sc) && fx.spread === 0)
+          const resolved = resolvedFirstBlur || this.run(scalarAlpha ? 49 : 23, n.rect, basisPlanes, undefined, 15, undefined, scalarAlpha)
+          resolvedFirstBlur = undefined
+          const silhouette = cast === undefined ? resolved
+            : this.run(63, n.rect, [resolved], u => { u[41] = 1 / cast })
+          const needsMorph = !spreadMesh && Math.abs(fx.spread * sc) >= 0.5 && !sourceField
+          if (needsMorph && this.surfaceNeedsAdmission(silhouette.rect, 2)) await this.reclaimForSurface(silhouette.rect, 2)
+          const alpha = spreadMesh
+            ? await this.spreadAlphaSurface(spreadMesh, n.rect)
+            : needsMorph
+              ? this.morphology(silhouette, Math.round(Math.abs(fx.spread * sc)), inner ? fx.spread < 0 : fx.spread > 0)
+              : silhouette
+          const blurred = cast === undefined
+            ? await this.foregroundBlur(alpha, n, fx, fx.radius * sc / 2, true)
+            : await this.blur(alpha, fx.radius * sc / 2, false, true, false, true, false, true)
+          if (resolved !== blurred) this.release(resolved)
+          if (silhouette !== resolved && silhouette !== blurred) this.release(silhouette)
+          if (alpha !== silhouette && alpha !== blurred) this.release(alpha)
+          if (pointwise) this.release(blurred)
+          else filteredAlpha = blurred
+        }
         const singleCorner = boundedCorners || !coverage.value && this.boundedSampleShadow(n, fx)
         const outputs: Surface[] = [],
           shared = new Map<Texture, Surface>()
@@ -8096,7 +8097,7 @@ export class GpuRenderer {
           if (!next) {
             await this.reclaimScratch()
             const shape = shadowBasis?.[index] ?? plane
-            const alphaSource = pointwise ? shape : blurred
+            const alphaSource = filteredAlpha ?? shape
             // Inner coverage reads source alpha. After the first inner shadow
             // that alpha lives on the retained silhouette, not the composite.
             const separateShape = inner && shape.texture !== plane.texture
@@ -8132,7 +8133,7 @@ export class GpuRenderer {
           if (!(!inner && separateOuterShadows)) this.release(plane)
           outputs.push(next)
         }
-        this.release(resolved, alpha, blurred)
+        this.release(filteredAlpha)
         if (!inner && separateOuterShadows) {
           underShadows!.push({ planes: outputs, blend: fx.blend ?? 'normal' })
         } else {
