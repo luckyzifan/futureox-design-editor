@@ -75,7 +75,7 @@ CREATE TABLE proxy_config (app_type TEXT PRIMARY KEY, listen_address TEXT, liste
 INSERT INTO proxy_config VALUES ('codex','127.0.0.1',15721,1,1);`])
   assert.equal(created.status, 0, created.stderr?.toString())
   const host = createDesignAgentHost({
-    bin, port: 39284, storePath: path.join(dir, 'providers.json'),
+    bin, port: nextPort(), storePath: path.join(dir, 'providers.json'),
     env: { ...process.env, CCSWITCH_DB: db },
   })
   try {
@@ -99,7 +99,7 @@ INSERT INTO proxy_config VALUES ('codex','127.0.0.1',15721,1,1);`])
     assert.equal(JSON.stringify(switched).includes('do-not-leak'), false)
     const saved = await readFile(path.join(dir, 'providers.json'), 'utf8')
     assert.match(saved, /plan-secret-value/)
-    const again = createDesignAgentHost({ bin, port: 39285, storePath: path.join(dir, 'providers.json'), env: process.env })
+    const again = createDesignAgentHost({ bin, port: nextPort(), storePath: path.join(dir, 'providers.json'), env: process.env })
     try {
       const restored = await again.status()
       assert.equal(restored.providers.some(item => item.id === 'shop-plan' && item.has_secret), true)
@@ -130,7 +130,7 @@ function activeId(status) {
 test('remove persists the kernel active connection and a second host does not restore the deleted one', { timeout: 60_000 }, async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'design-agent-remove-'))
   const file = path.join(dir, 'providers.json')
-  const host = createDesignAgentHost({ bin, port: 39311, storePath: file, env: process.env })
+  const host = createDesignAgentHost({ bin, port: nextPort(), storePath: file, env: process.env })
   try {
     assert.equal((await host.upsert(savedProvider('qa-a'))).status, 'ok')
     assert.equal((await host.upsert(savedProvider('qa-b', 'token_plan'))).status, 'ok')
@@ -169,7 +169,7 @@ test('remove persists the kernel active connection and a second host does not re
     assert.deepEqual(await readFile(file), againBytes)
     assert.equal(activeId(await host.status()), 'local')
   } finally { host.dispose() }
-  const restoredHost = createDesignAgentHost({ bin, port: 39312, storePath: file, env: process.env })
+  const restoredHost = createDesignAgentHost({ bin, port: nextPort(), storePath: file, env: process.env })
   try {
     const restored = await restoredHost.status()
     assert.equal(activeId(restored), 'local')
@@ -185,7 +185,7 @@ test('remove persists the kernel active connection and a second host does not re
 test('a failed provider store write does not report success or drop the saved connection', { timeout: 60_000 }, async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'design-agent-store-fail-'))
   const file = path.join(dir, 'providers.json')
-  const host = createDesignAgentHost({ bin, port: 39321, storePath: file, env: process.env })
+  const host = createDesignAgentHost({ bin, port: nextPort(), storePath: file, env: process.env })
   try {
     assert.equal((await host.upsert(savedProvider('qa-keep'))).status, 'ok')
     assert.equal((await host.activate({ id: 'qa-keep' })).status, 'ok')
@@ -205,7 +205,7 @@ test('a failed provider store write does not report success or drop the saved co
       assert.equal(JSON.stringify(status).includes('synthetic-qa-keep-key'), false)
     } finally { await chmod(dir, 0o755) }
   } finally { host.dispose() }
-  const restoredHost = createDesignAgentHost({ bin, port: 39322, storePath: file, env: process.env })
+  const restoredHost = createDesignAgentHost({ bin, port: nextPort(), storePath: file, env: process.env })
   try {
     const restored = await restoredHost.status()
     assert.equal(activeId(restored), 'qa-keep')
@@ -245,7 +245,7 @@ test('activating a saved connection sends the next turn to that provider and kee
   const base = `http://127.0.0.1:${address.port}/v1`
   const dir = await mkdtemp(path.join(tmpdir(), 'design-agent-switch-'))
   const file = path.join(dir, 'providers.json')
-  const host = createDesignAgentHost({ bin, port: 39341, storePath: file, env: process.env })
+  const host = createDesignAgentHost({ bin, port: nextPort(), storePath: file, env: process.env })
   const context = { current_page_id: 'page-1', pages: [{ id: 'page-1', name: '原稿' }], nodes: [], selection: [] }
   const documentName = 'qa-document-must-stay'
   try {
