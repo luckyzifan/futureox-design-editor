@@ -100,11 +100,18 @@ export class DocumentFrameAssembler {
   constructor(limit) { this.limit = limit; this.active = undefined }
   clear() { this.active = undefined }
   accept(line) {
+    const frame = this.acceptParts(line)
+    if (!frame) return
+    return frame.parts.length === 1 ? frame.parts[0] : Buffer.concat(frame.parts, frame.total)
+  }
+  // Expose only complete, validated responses. The codec worker can join the
+  // owned chunks without a whole-document allocation on the main thread.
+  acceptParts(line) {
     // Normal JSON is parsed only by the caller. Small reserved envelopes are
     // detected before attempting to create a document-sized JS object.
     if (!line.subarray(0, 17).toString().startsWith('{"desktopChunk":')) {
       if (this.active) throw Error('Interrupted desktop document transfer')
-      return line
+      return { parts: [line], total: line.length }
     }
     const envelope = JSON.parse(line.toString('utf8'))
     const chunk = envelope.desktopChunk
@@ -129,6 +136,6 @@ export class DocumentFrameAssembler {
     active.parts.push(bytes); active.received += bytes.length
     if (active.received !== active.total) return undefined
     this.active = undefined
-    return Buffer.concat(active.parts, active.total)
+    return { parts: active.parts, total: active.total }
   }
 }
