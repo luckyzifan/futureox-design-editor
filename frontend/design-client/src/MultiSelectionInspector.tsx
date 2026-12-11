@@ -138,7 +138,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
     if (!sketch && dimension && nodes.some(node => node.kind === 'text' && node.sizing?.[field] === 'hug')) {
       return <CalculatedDimension label={field === 'width' ? 'W' : 'H'} value={shared} />
     }
-    const shortCaption = rotation ? '∠' : opacity && !sketch ? (locale === 'en' ? 'Opacity' : '不透明') : undefined
+    const shortCaption = rotation ? '∠' : opacity && !sketch ? '◐' : undefined
     return <MixedNumberField historyLabel={label} unit={opacity ? 'percent' : rotation ? 'angle' : 'length'}
       diagnosticFamily={opacity ? 10 : field === 'width' ? 3 : field === 'height' ? 4 : 2}
       label={tr(label)} caption={shortCaption} formatValue={rotation ? formatAngleDegrees : undefined} value={shared}
@@ -292,7 +292,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       <section data-property-section="appearance">
         <h3>{tr('外观')}</h3>
         {uiMode === 'figma' && <LayerVariableModes editor={editor} ids={ids} />}
-        <div className={sketch ? undefined : 'field-grid'}>
+        <div className={sketch ? undefined : 'multi-appearance-row'}>
           {metricField('opacity', '透明度 %')}
           {roundedLayers && <MixedNumberField label={tr('圆角')} historyLabel="圆角" unit="length" diagnosticFamily={2}
             value={cornerRadius} min={0} onChange={radius => update('修改所选图层圆角', (node, units) => {

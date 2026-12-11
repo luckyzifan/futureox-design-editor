@@ -3,6 +3,7 @@ import { afterEach, expect, test } from 'vitest'
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { Inspector } from './Inspector'
+import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { Editor } from './engine'
 import { blank, node, paint } from './model'
 import { interfacePreference } from './interface-preference'
@@ -94,5 +95,49 @@ test('switching to a linear gradient keeps the popover open and replaces the sol
   expect(document.querySelector('[role="dialog"]')).not.toBeNull()
   await act(async () => dialog!.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', metaKey: true, bubbles: true })))
   expect(editor.state.doc.nodes[rect.id].fills[0].stops.map(stop => stop.color)).toEqual(before)
+  editor.dispose()
+})
+
+test('a full ellipse shows 360 sweep and compact arc captions', () => {
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  const doc = blank('Ellipse arc')
+  const ellipse = node('ellipse', 10, 10, 80, 80)
+  doc.nodes[ellipse.id] = ellipse
+  doc.pages[0].children = [ellipse.id]
+  const editor = new Editor(doc)
+  editor.select([ellipse.id])
+  const container = mount(editor)
+  const sweep = container.querySelector<HTMLInputElement>('input[aria-label="圆弧扫过 °"]')!
+  expect(sweep.value).toBe('360.00')
+  const fields = container.querySelector('.ellipse-arc-fields')!
+  expect(fields.querySelector('input[aria-label="圆弧起始 °"]')).not.toBeNull()
+  expect(fields.querySelector('input[aria-label="圆环内径 %"]')).not.toBeNull()
+  expect([...fields.querySelectorAll('.number-scrub')].map(item => item.textContent)).toEqual(['⌒', '◡', '◎'])
+  editor.dispose()
+})
+
+test('multi-select fill stays one row with a swatch and the blend label does not orphan a character', () => {
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  const doc = blank('Multi fill')
+  const nodes = [0, 1, 2].map(index => {
+    const rect = node('rectangle', index * 40, 0, 30, 30)
+    rect.fills = [paint('#d9d9d9')]
+    doc.nodes[rect.id] = rect
+    return rect
+  })
+  doc.pages[0].children = nodes.map(item => item.id)
+  const editor = new Editor(doc)
+  editor.select(nodes.map(item => item.id))
+  const container = mount(editor, <MultiSelectionInspector editor={editor} nodes={nodes.map(item => editor.state.doc.nodes[item.id])} />)
+  const row = container.querySelector('.multi-fill-row')!
+  expect(row.querySelector('.color-swatch-trigger')).not.toBeNull()
+  expect(row.querySelector<HTMLInputElement>('.multi-fill-hex')!.value).toBe('D9D9D9')
+  expect(row.querySelector('input[aria-label="填充 1不透明度 %"]')).not.toBeNull()
+  expect(row.querySelector('button[aria-label="隐藏填充 1"]')).not.toBeNull()
+  expect(row.querySelector('button[aria-label="删除填充 1"]')).not.toBeNull()
+  const blend = container.querySelector('select[aria-label="填充 1混合模式"]')!
+  expect(blend.parentElement!.querySelector('span')!.textContent).toBe('填充 1混合模式')
+  expect(container.querySelector('.multi-appearance-row input[aria-label="透明度 %"]')).not.toBeNull()
+  expect(container.querySelector('.multi-appearance-row .number-scrub')!.textContent).toBe('◐')
   editor.dispose()
 })
