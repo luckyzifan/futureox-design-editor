@@ -36,9 +36,12 @@ export function layerTreeRows(doc: DesignDocument, pageId: string, expansion: La
     if (!node) return false
     let include = node.name.toLocaleLowerCase().includes(query)
     if (include) matches.add(id)
+    let matchingChild = false
     for (const child of node.children) {
       if (scan(child)) include = true
+      if (matches.has(child)) matchingChild = true
     }
+    if (matchingChild) for (const child of node.children) included.add(child)
     if (include) included.add(id)
     return include
   }
