@@ -22,7 +22,7 @@ const MAX_PLIST_EVENTS: usize = 2_000_000;
 const MAX_PLIST_DEPTH: usize = 96;
 const MAX_OBJECT_DEPTH: usize = 64;
 
-pub(crate) fn is_sqlite_header(bytes: &[u8]) -> bool {
+pub fn is_sqlite_header(bytes: &[u8]) -> bool {
     bytes.len() >= 100 && &bytes[..16] == SQLITE_MAGIC
 }
 
@@ -318,7 +318,7 @@ impl<'a> SqliteReader<'a> {
 }
 
 /// Identify a main payload by its SQLite record header and plist signature.
-pub(crate) fn has_sketch_payload(bytes: &[u8]) -> bool {
+pub fn has_sketch_payload(bytes: &[u8]) -> bool {
     let Ok(reader) = SqliteReader::open(bytes, archive::addressable_bytes(archive::max_document_bytes())) else {
         return false;
     };
@@ -992,7 +992,7 @@ impl<'a> KeyedConverter<'a> {
     }
 }
 
-pub(crate) fn read_sqlite_sketch(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
+pub fn read_sqlite_sketch(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
     let max_doc = usize::try_from(archive::max_document_bytes()).unwrap_or(usize::MAX);
     let max_total = archive::max_total_bytes();
     let reader = SqliteReader::open(bytes, max_doc)?;

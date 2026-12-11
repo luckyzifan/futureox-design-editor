@@ -27,6 +27,8 @@ test('local desktop defaults to optimized native products and records GPU source
   assert.equal(buildProfile(['--release']), 'release')
   assert.equal(buildProfile(['--debug']), 'debug')
   assert.throws(() => buildProfile(['--debug', '--release']), /Choose/)
+  assert.ok(BUILD_DIRECTORIES.includes('design-studio/crates/design-formats/src'))
+  assert.ok(BUILD_FILES.includes('design-studio/crates/design-formats/Cargo.toml'))
   assert.ok(BUILD_DIRECTORIES.includes('design-studio/crates/design-gpu/src'))
   assert.ok(BUILD_FILES.includes('design-studio/crates/design-gpu/Cargo.toml'))
   assert.ok(BUILD_DIRECTORIES.includes('design-studio/crates/design-agent/src'))

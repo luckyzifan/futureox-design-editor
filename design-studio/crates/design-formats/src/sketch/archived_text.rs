@@ -15,7 +15,7 @@ const MAX_DEPTH: usize = 32;
 const MAX_RUNS: usize = 4_096;
 const INVALID: &str = "invalid archived Sketch attributed string";
 
-pub(crate) fn legacy_archive(value: &Value) -> Option<Result<&str, &'static str>> {
+pub fn legacy_archive(value: &Value) -> Option<Result<&str, &'static str>> {
     if value.get("string").and_then(Value::as_str).is_some() {
         return None;
     }
@@ -424,7 +424,7 @@ pub(crate) fn decode_style_attributes(objects: &[Plist], value: &Plist) -> Optio
 
 /// Return modern-shaped attributes for keyed text archives. Unknown layouts
 /// preserve the string and are diagnosed by callers.
-pub(crate) fn decode(encoded: &str) -> Result<Value, &'static str> {
+pub fn decode(encoded: &str) -> Result<Value, &'static str> {
     let plist = read_archive(encoded)?;
     let dictionary = plist.as_dictionary().ok_or(INVALID)?;
     if dictionary.get("$archiver").and_then(Plist::as_string) != Some("NSKeyedArchiver") {

@@ -154,6 +154,7 @@ design-studio/
 ├── crates/design-geometry/         2D paths, Boolean curves, analytic segments, snapping, tile planning
 ├── crates/design-color/            Linear/P3/HDR color, premultiplied blend, ICC/cICP, image planes
 ├── crates/design-runtime/          Host capacity admission, streaming large-JSON, bounded telemetry, workers
+├── crates/design-formats/          Sketch archives and history, FIG Kiwi streams, PDF objects
 ├── crates/design-kernel/           Documents, layout, history, formats, scene graph, CPU/WASM rendering
 ├── crates/design-gpu/              Native GPU devices, resources, rendering (tokio-free production binary)
 ├── crates/design-desktop-backend/  Local files, SQLite, recovery

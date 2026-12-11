@@ -15,6 +15,7 @@ files themselves show.
   - `crates/design-geometry`
   - `crates/design-color`
   - `crates/design-runtime`
+  - `crates/design-formats`
   - `crates/design-kernel`
   - `crates/design-gpu`
   - `crates/design-desktop-backend`

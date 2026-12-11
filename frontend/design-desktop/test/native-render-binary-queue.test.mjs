@@ -22,6 +22,8 @@ test('default FRB1 is correlated and FIFO with exact owned bytes',async t=>{
  if (process.platform === 'win32') {
    assert.equal(env.CORE_DOCUMENT_MEMORY_BYTES, String(DOCUMENT_MEMORY_BYTES))
    assert.equal(env.CORE_DOCUMENT_MEMORY_INHERITED, '1')
+ } else if (process.platform === 'linux') {
+   assert.ok(JSON.parse(env.FUTUREOX_FONT_FALLBACKS).dirs.includes('/usr/share/fonts'))
  } else assert.equal(env, undefined)
  f.reply({type:'loaded'});await load
  f.reply({type:'frame',width:1,height:1,encoding:'rgba8',stats:{label:'中文'}},Uint8Array.of(0,1,254,255))

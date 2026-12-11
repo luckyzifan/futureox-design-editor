@@ -2,7 +2,7 @@ use crate::sketch::{Error, Result};
 use std::collections::{BTreeMap, HashSet};
 use std::io::{Cursor, Read, Write};
 
-pub(crate) const MAX_ENTRIES: usize = 4096;
+pub const MAX_ENTRIES: usize = 4096;
 /// Archive admission derives from the trusted process memory budget instead
 /// of fixed caps: bigger hosts admit bigger single-page archives and
 /// CORE_DOCUMENT_MEMORY_BYTES overrides everything. The zip-bomb ratio guard
@@ -13,13 +13,13 @@ pub(crate) const MAX_ENTRIES: usize = 4096;
 pub(crate) fn entry_bytes_for(memory: u64) -> u64 {
     (memory / 8).clamp(4 * 1024 * 1024, 1024 * 1024 * 1024)
 }
-pub(crate) fn max_entry_bytes() -> u64 {
+pub fn max_entry_bytes() -> u64 {
     entry_bytes_for(crate::capacity::memory_budget_bytes())
 }
 /// document.json legitimately carries inline MSFontData: 24 MiB of bounded
 /// font bytes base64 needs 32 MiB before metadata, so it keeps a wider
 /// window than ordinary entries.
-pub(crate) fn max_document_bytes() -> u64 {
+pub fn max_document_bytes() -> u64 {
     (crate::capacity::memory_budget_bytes() / 4).clamp(16 * 1024 * 1024, 2 * 1024 * 1024 * 1024)
 }
 pub(super) fn entry_limit(name: &str) -> u64 {
@@ -30,10 +30,10 @@ pub(super) fn entry_limit(name: &str) -> u64 {
 /// `2^32` is a legal `u64` ceiling and not a `usize` on wasm32. A truncating
 /// cast becomes 0, so every sketch archive is rejected as `archive input`
 /// when the host pins the address ceiling.
-pub(crate) fn addressable_bytes(limit: u64) -> usize {
+pub fn addressable_bytes(limit: u64) -> usize {
     usize::try_from(limit).unwrap_or(usize::MAX)
 }
-pub(crate) fn max_input_bytes() -> usize {
+pub fn max_input_bytes() -> usize {
     addressable_bytes(
         crate::capacity::memory_budget_bytes()
             .clamp(1024 * 1024 * 1024, crate::capacity::WASM_ADDRESS_BYTES),
@@ -42,7 +42,7 @@ pub(crate) fn max_input_bytes() -> usize {
 pub(crate) fn total_bytes_for(memory: u64) -> u64 {
     memory.clamp(16 * 1024 * 1024, crate::capacity::WASM_ADDRESS_BYTES)
 }
-pub(crate) fn max_total_bytes() -> u64 {
+pub fn max_total_bytes() -> u64 {
     total_bytes_for(crate::capacity::memory_budget_bytes())
 }
 
@@ -59,7 +59,7 @@ pub(super) fn expanded_byte_limit(encoded_bytes: usize) -> usize {
     addressable_bytes(RATIO_FLOOR.max((encoded_bytes as u64).saturating_mul(MAX_RATIO)))
 }
 
-pub(crate) fn safe_path(path: &str) -> bool {
+pub fn safe_path(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= 1024
         && !path.starts_with('/')
@@ -112,7 +112,7 @@ fn central_record_count(bytes: &[u8], start: u64) -> Result<usize> {
     Ok(count)
 }
 
-pub(crate) fn read(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
+pub fn read(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
     check_input_len(bytes.len())?;
     if crate::sketch::legacy_sqlite::is_sqlite_header(bytes) {
         return crate::sketch::legacy_sqlite::read_sqlite_sketch(bytes);

@@ -54,9 +54,11 @@ pub mod facet;
 pub mod fidelity;
 #[cfg(any(test, feature = "frame-split-profile"))]
 pub mod frame_split_profile;
+#[cfg(any(feature = "document-interop", target_arch = "wasm32", test))]
 pub mod fig;
 #[cfg(test)]
 mod fig_open_capacity;
+#[cfg(any(feature = "document-interop", target_arch = "wasm32", test))]
 pub mod fig_prototype;
 pub mod figma_gradient;
 pub use futureox_design_foundation::figma_sampling;
@@ -118,6 +120,7 @@ pub use futureox_design_geometry::image_adjust;
 pub use futureox_design_color::image_mipmap;
 pub mod inferred_layout;
 pub mod interop;
+#[cfg(any(feature = "document-interop", target_arch = "wasm32", test))]
 mod interop_resources;
 pub mod sketch;
 pub use futureox_design_geometry::sketch_data;

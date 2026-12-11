@@ -309,7 +309,7 @@ impl Document {
             legacy_transparent_artboards,
         })
     }
-    pub(crate) fn uses_legacy_transparent_artboards(&self) -> bool {
+    pub fn uses_legacy_transparent_artboards(&self) -> bool {
         self.legacy_transparent_artboards
     }
     pub fn pages(&self) -> &[NativePage] {
