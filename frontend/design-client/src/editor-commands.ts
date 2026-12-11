@@ -290,6 +290,8 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   try {
   const active = typeof document === 'undefined' ? null : document.activeElement
   const editable = editableOwnsKeyboard(active)
+  const layerSearchNavigation = interfacePreference.getSnapshot().uiMode === 'sketch' && !!active?.closest?.('[data-sketch-layer-search]') &&
+    ['zoom-fit', 'zoom-selection', 'zoom-top-level-frame'].includes(command)
   const ownsPropertyPopover = ownedPropertyPreviewTarget(editor, active)
   const textCommand = command === 'select-all' ? 'selectAll' : (command === 'paste-in-place' || command === 'paste-over-selection') ? 'paste' : command
   // Resolve focused text ownership before any document boundary. Native menus
@@ -307,7 +309,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   // Only this popover's first Undo and explicit tool activation may cross its
   // keyboard boundary. Unrelated text fields/dialogs cannot settle its draft.
   const propertyCommand = ownsPropertyPopover && (command === 'undo' || command.startsWith('set-tool-'))
-  if ((editable || modalOwnsKeyboard(active)) && !propertyCommand) { action.result(ActionOutcome.blocked, ActionReason.wrongOwner); return }
+  if ((editable || modalOwnsKeyboard(active)) && !propertyCommand && !layerSearchNavigation) { action.result(ActionOutcome.blocked, ActionReason.wrongOwner); return }
   if (interfacePreference.getSnapshot().uiMode === 'sketch' && command.startsWith('rotate-') &&
       editor.topSelection().some(id => editor.state.doc.nodes[id].kind === 'section')) return
   if (command === 'toggle-outlines') {
@@ -373,7 +375,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   const before = editor.state.doc, epoch = editor.sessionGeneration, version = editor.state.version, page = editor.state.page, selection = editor.state.selection.join('\n')
   const matches = () => editor.state.doc === before && !editor.state.busy && editor.sessionGeneration === epoch && editor.state.version === version && editor.state.page === page &&
     editor.state.selection.join('\n') === selection && !editor.interactionActive &&
-    (typeof document === 'undefined' || (!editableOwnsKeyboard(document.activeElement) && !modalOwnsKeyboard(document.activeElement)))
+    (typeof document === 'undefined' || layerSearchNavigation || (!editableOwnsKeyboard(document.activeElement) && !modalOwnsKeyboard(document.activeElement)))
   let invalidated = false
   const stopFence = editor.subscribe(() => { if (!matches()) invalidated = true })
   const current = () => !invalidated && matches()

@@ -1281,6 +1281,95 @@ test.each([
   expect(current.canUndo).toBe(false)
 })
 
+test('Sketch layer search admits view commands but keeps text input isolated and Escape walks parents', async () => {
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+  vi.spyOn(dom.window.HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const toolbar = this.classList.contains('sketch-window-toolbar')
+    return { left: 0, top: 0, right: 1000, bottom: toolbar ? 0 : 800, width: 1000, height: toolbar ? 0 : 800, x: 0, y: 0, toJSON() {} }
+  })
+  Object.defineProperty(window, 'coreDesktop', { configurable: true, value: {
+    version: 1, renderPolicy: { cpuOnly: true }, onCommand: () => () => {}, onCloseRequested: () => () => {},
+    setDirty: async () => ({}), readRecovery: async () => ({ status: 'cancelled' }), writeRecovery: async () => ({ status: 'ok' }),
+  } as unknown as DesktopBridge })
+  applyInterfaceLayout('sketch')
+  await render()
+  const current = editor!, doc = blank('Search navigation')
+  const stack = node('frame', 0, 0, 315, 240), nest = node('frame', 20, 20, 140, 140), spot = node('rectangle', 10, 10, 48, 48)
+  const accent = node('rectangle', 70, 10, 30, 30), strip = node('rectangle', 10, 70, 30, 30), panel = node('frame', 500, 0, 200, 200)
+  stack.name = 'Stack'; nest.name = 'Nest'; spot.name = 'Spot'; accent.name = 'Accent'; strip.name = 'Strip'; panel.name = 'Panel'
+  nest.children = [strip.id, spot.id, accent.id]; stack.children = [nest.id]
+  for (const n of [stack, nest, spot, accent, strip, panel]) doc.nodes[n.id] = n
+  doc.pages[0].children = [stack.id, panel.id]
+  await act(async () => { current.load(doc); current.select([spot.id]); canvas().focus() })
+  const before = current.authoredDocument, version = current.state.version
+  const field = () => document.querySelector<HTMLInputElement>('.sketch-layer-search input')!
+  const setQuery = async (value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field(), value)
+      field().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  const pressField = async (key: string, code: string, init: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent('keydown', { key, code, bubbles: true, cancelable: true, ...init })
+    await act(async () => { field().dispatchEvent(event) })
+    return event
+  }
+  await key('ƒ', { code: 'KeyF', metaKey: true, altKey: true })
+  expect(document.activeElement).toBe(field())
+  await setQuery('Spo')
+  expect([...document.querySelectorAll('[role="treeitem"]')].map(row => row.getAttribute('aria-label'))).toEqual([
+    'Stack', 'Nest', 'Accent', 'Spot', 'Strip',
+  ])
+
+  const zooms: number[] = []
+  for (const digit of [2, 4, 1]) {
+    const previous = current.state.view
+    const event = await pressField(String(digit), `Digit${digit}`, { metaKey: true })
+    expect(event.defaultPrevented).toBe(true)
+    expect(current.state.view).not.toEqual(previous)
+    expect(field().value).toBe('Spo')
+    expect(document.activeElement).toBe(field())
+    expect(current.state.selection).toEqual([spot.id])
+    zooms.push(current.state.view.zoom)
+  }
+  expect(new Set(zooms).size).toBe(3)
+
+  const beforeIme = current.state.view
+  const ime = await pressField('2', 'Digit2', { metaKey: true, isComposing: true })
+  expect(ime.defaultPrevented).toBe(false)
+  expect(current.state.view).toEqual(beforeIme)
+  await setQuery('no matching layer')
+  expect(document.querySelectorAll('[role="treeitem"]')).toHaveLength(0)
+  const beforeEmptyResult = current.state.view
+  await pressField('2', 'Digit2', { metaKey: true })
+  expect(current.state.view).not.toEqual(beforeEmptyResult)
+  expect(field().value).toBe('no matching layer')
+  expect(document.activeElement).toBe(field())
+
+  const beforeOtherKeys = { view: current.state.view, tool: current.state.tool }
+  for (const [key, code, init] of [
+    ['x', 'KeyX', { metaKey: true }], ['Backspace', 'Backspace', {}], ['Delete', 'Delete', {}], ['4', 'Digit4', {}],
+  ] as const) await pressField(key, code, init)
+  expect(current.state.view).toEqual(beforeOtherKeys.view)
+  expect(current.state.tool).toBe(beforeOtherKeys.tool)
+  expect(current.state.selection).toEqual([spot.id])
+  expect(current.state.doc).toBe(before)
+
+  await setQuery('Spot')
+  await pressField('Escape', 'Escape')
+  expect(field().value).toBe('')
+  expect(document.activeElement).toBe(field())
+  expect(current.state.selection).toEqual([spot.id])
+  await pressField('Escape', 'Escape')
+  expect(document.activeElement).toBe(canvas())
+  expect(current.state.selection).toEqual([nest.id])
+  await key('Escape', { code: 'Escape' })
+  expect(current.state.selection).toEqual([stack.id])
+  expect(current.authoredDocument).toBe(before)
+  expect(current.state.version).toBe(version)
+  expect(current.canUndo).toBe(false)
+})
+
 test.each([false, true])('Sketch zooms a nested selection to its top-level frame (desktop: %s)', async desktop => {
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
   vi.spyOn(dom.window.HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
