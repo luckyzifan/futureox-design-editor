@@ -95,14 +95,18 @@ test('context menus unify Figma dark surface, use menuitemcheckbox for checkable
   })
   expect(document.querySelector<HTMLElement>('.page-menu')?.getAttribute('data-ui-mode')).toBe('figma')
 
-  // Sketch empty canvas uses "Insert Frame" and omits Figma's "Show/Hide UI".
   await act(async () => { interfacePreference.set({ uiMode: 'sketch', locale: 'en' }) })
   const sketchLabels = [...canvasMenu.querySelectorAll<HTMLButtonElement>('button')].map(
     btn => btn.querySelector('.context-label')?.textContent?.trim() ?? btn.getAttribute('aria-label') ?? btn.textContent?.trim(),
   )
   expect(sketchLabels).toContain('Insert Frame')
+  expect(sketchLabels).toContain('Command Bar…')
   expect(sketchLabels).not.toContain('Insert Artboard')
   expect(sketchLabels).not.toContain('Show/Hide UI')
+  await act(async () => canvasMenu.querySelector<HTMLButtonElement>('[data-menu-group="view"]')!.click())
+  const sketchView = document.querySelector('.canvas-context-submenu[aria-label="View"]')!
+  expect(sketchView.querySelector('[aria-label="Show Rulers"]')).not.toBeNull()
+  expect(sketchView.querySelector('[aria-label="Show Interface"]')?.getAttribute('role')).toBe('menuitemcheckbox')
 })
 
 test('WorkspaceTabs switches tabs on ⇧⌘[ / ⇧⌘] and adapts reveal label per platform (#1978)', async () => {

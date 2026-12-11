@@ -581,7 +581,7 @@ function MoveGapGuides({ gaps, zoom, crisp }: { gaps: NonNullable<SmartSnapResul
     testId="canvas-gap-snap" pillPrefix="canvas-gap-pill" />
 }
 
-export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onToggleUi, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false }: {
+export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onToggleUi, interfaceVisible, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false }: {
   sketchPrototype?: boolean
   renderPaused?: boolean
   releaseRetainedSource?: boolean
@@ -589,6 +589,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
   blurEffectIndex?: number; blurStopIndex?: number; onSelectBlurStop?: (index: number) => void; onExitBlurEdit?: () => void
   editTextRef?: React.Ref<(id: string) => void>
   onToggleUi?: () => void
+  interfaceVisible?: boolean
   onPreviewFlow?: (startNode: string) => void
   startupPreview?: StartupPixels; loading?: boolean; suppressLoadingPlaceholder?: boolean
   onOpeningStatus?: (status: 'ready' | 'failed') => void
@@ -5385,6 +5386,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
         if (!displayedIndex) {
           const point = world(e)
           if (uiMode === 'sketch' && editor.state.selection.length) editor.select([])
+          host.current?.focus({ preventScroll: true })
           setContextMenu({ x: e.clientX, y: e.clientY, worldPoint: point, candidates: [], origin: 'empty-canvas' })
           return
         }
@@ -5641,7 +5643,8 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       </div>}
       {contextMenu && <CanvasContextMenu key={`${contextMenu.origin ?? ''}:${contextMenu.layerPickerOnly ? 1 : 0}:${contextMenu.x}:${contextMenu.y}`} editor={editor} {...contextMenu} onEditText={editSelectedText}
         onLayerPreview={uiMode === 'sketch' ? setLayerMenuPreview : undefined}
-        onToggleUi={onToggleUi} onClose={() => { setContextMenu(null); setLayerMenuPreview(null) }} />}
+        onToggleUi={onToggleUi} interfaceVisible={interfaceVisible}
+        onClose={() => { setContextMenu(null); setLayerMenuPreview(null) }} />}
       {textEdit && state.doc.nodes[textEdit] && (
         <CanvasTextEditor
           viewport={size}
