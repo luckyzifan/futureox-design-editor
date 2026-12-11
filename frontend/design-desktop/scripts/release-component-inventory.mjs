@@ -481,7 +481,8 @@ function fontLicense(root, relative) {
   if (relative.startsWith('fonts/inter/')) return { license: 'OFL-1.1', notice: 'frontend/design-client/public/fonts/inter/LICENSE.txt' }
   if (relative.startsWith('fonts/dejavu/')) return { license: 'Bitstream Vera', notice: 'frontend/design-client/public/fonts/dejavu/COPYRIGHT.txt' }
   if (relative.startsWith('fonts/abeezee/')) return { license: 'OFL-1.1', notice: 'frontend/design-client/public/fonts/abeezee/OFL.txt' }
-  if (relative === 'fonts/NotoSansSC.ttf' || relative === 'fonts/OFL.txt' || relative === 'fonts/source.json') {
+  if (relative === 'fonts/OFL.txt' || relative === 'fonts/source.json' ||
+      /^fonts\/NotoSans(?:SC|TC|JP|KR)\.ttf$/.test(relative)) {
     return { license: 'OFL-1.1', notice: 'frontend/design-client/public/fonts/OFL.txt' }
   }
   const dir = path.posix.dirname(relative)
@@ -535,7 +536,17 @@ function sourceHashes(root) {
   const notoPath = path.join(fontsRoot, 'source.json')
   if (existsSync(notoPath)) {
     const noto = JSON.parse(readFileSync(notoPath, 'utf8'))
-    if (noto.sha256) {
+    if (Array.isArray(noto.files)) {
+      for (const item of noto.files) {
+        if (!item?.file || !item?.sha256) continue
+        expected.set(`fonts/${item.file}`, {
+          sha256: item.sha256,
+          version: item.version ?? noto.version ?? null,
+          source: item.source ?? noto.source ?? 'frontend/design-client/public/fonts/source.json',
+          license: item.license ?? noto.license ?? null,
+        })
+      }
+    } else if (noto.sha256) {
       expected.set('fonts/NotoSansSC.ttf', {
         sha256: noto.sha256,
         version: noto.version ?? null,

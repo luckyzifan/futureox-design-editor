@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import { blank, defaultTextStyle, node } from './model'
 import { emptySystem } from './design-system'
 import { unmatchedSourceFonts } from './font-matching'
-import { abeezeeAbsentFaceDiagnosis, catalogEntryFor, matchFontStyle, parseFontStyle, resolveListedFace, suggestFontFace, unshippedAbeezeeFace } from './font-catalog'
+import { abeezeeAbsentFaceDiagnosis, BUNDLED_CJK_FONTS, bundledCjkFace, catalogEntryFor, matchFontStyle, parseFontStyle, resolveListedFace, substitutionDiagnosticFamily, suggestFontFace, unshippedAbeezeeFace } from './font-catalog'
 import { applyFontSubstitutions, suggestDocumentFont } from './font-substitution'
 import { svgFontFaceCss, cssFontStyle } from './svg-font-face'
 
@@ -74,6 +74,61 @@ test('CJK and web names suggest the built-in face until a real family is present
   const embedded = suggestDocumentFont('Arial', [face('Arimo', 'Regular', { id: 'arimo', weight: 400 }) as ReturnType<typeof face> & { id: string }])
   expect(embedded.fontId).toBe('arimo')
   expect(embedded.kind).toBe('substitute')
+})
+
+test('bundled CJK assets and script-aware substitutes select TC/HK/JP/KR/SC per script', () => {
+  expect(BUNDLED_CJK_FONTS.map(face => face.file).sort()).toEqual([
+    'NotoSansJP.ttf', 'NotoSansKR.ttf', 'NotoSansSC.ttf', 'NotoSansTC.ttf',
+  ])
+  expect(bundledCjkFace('Noto Sans TC')).toMatchObject({
+    file: 'NotoSansTC.ttf', postscript: 'NotoSansTC-Thin', weight: 400, variable: true,
+    axes: [{ tag: 'wght', min: 100, max: 900, default: 400 }],
+  })
+  expect(bundledCjkFace('Noto Sans HK')).toBeUndefined()
+  expect(catalogEntryFor('Noto Sans TC')?.entry).toMatchObject({
+    category: 'bundled',
+    asset: { file: 'NotoSansTC.ttf', postscript: 'NotoSansTC-Thin' },
+  })
+  expect(catalogEntryFor('Noto Sans JP')?.entry.asset?.file).toBe('NotoSansJP.ttf')
+  expect(catalogEntryFor('Noto Sans KR')?.entry.asset?.file).toBe('NotoSansKR.ttf')
+  expect(catalogEntryFor('Noto Sans HK')?.entry.asset).toBeUndefined()
+
+  expect(catalogEntryFor('PingFang TC')?.entry.substitutes).toEqual(['Noto Sans TC', 'Noto Sans HK', 'Noto Sans SC'])
+  expect(catalogEntryFor('微软正黑体')?.entry.substitutes).toEqual(['Noto Sans TC', 'Noto Sans HK', 'Noto Sans SC'])
+  expect(catalogEntryFor('Noto Sans HK')?.entry.substitutes).toEqual(['Noto Sans TC', 'Noto Sans SC'])
+  expect(catalogEntryFor('MS Gothic')?.entry.substitutes).toEqual(['Noto Sans JP', 'Noto Sans SC'])
+  expect(catalogEntryFor('Malgun Gothic')?.entry.substitutes).toEqual(['Noto Sans KR', 'Noto Sans SC'])
+  expect(catalogEntryFor('Microsoft YaHei')?.entry.substitutes).toEqual(['Noto Sans SC'])
+  for (const entry of [catalogEntryFor('PingFang TC')!.entry, catalogEntryFor('Droid Sans Fallback')!.entry]) {
+    expect(entry.substitutes.length).toBeLessThanOrEqual(3)
+    expect(entry.substitutes).not.toContain(entry.family)
+  }
+
+  const bundledVariable = (family: string, postscript: string) => ({
+    family: `${family} Regular`, style: '', postscript, weight: 400, variable: true,
+    axes: [{ tag: 'wght', min: 100, max: 900, default: 400 }],
+  })
+  const sc = { id: 'default', family: 'Noto Sans SC', style: 'Regular', postscript: 'NotoSansSC-Thin', weight: 400 }
+  const tc = { id: 'tc-0', ...bundledVariable('Noto Sans TC', 'NotoSansTC-Thin') }
+  const jp = { id: 'jp-0', ...bundledVariable('Noto Sans JP', 'NotoSansJP-Thin') }
+  const kr = { id: 'kr-0', ...bundledVariable('Noto Sans KR', 'NotoSansKR-Thin') }
+  const tcHit = suggestFontFace('PingFang TC', [sc, tc, jp, kr])
+  expect(tcHit.kind).toBe('substitute')
+  expect(tcHit.face).toBe(tc)
+  expect(suggestFontFace('MS Gothic', [sc, tc, jp, kr]).face).toBe(jp)
+  expect(suggestFontFace('Malgun Gothic', [sc, tc, jp, kr]).face).toBe(kr)
+  expect(suggestFontFace('Microsoft YaHei', [sc, tc, jp, kr]).face).toBe(sc)
+  expect(suggestFontFace('PingFang TC', [sc]).face).toBe(sc)
+
+  expect(substitutionDiagnosticFamily(tcHit.face?.family)).toBe('Noto Sans TC')
+  // Embedded document faces carry the "<Family> <Style>" suffix.
+  expect(substitutionDiagnosticFamily('Noto Sans TC Regular')).toBe('Noto Sans TC')
+  expect(substitutionDiagnosticFamily('Noto Sans KR Bold')).toBe('Noto Sans KR')
+  expect(substitutionDiagnosticFamily(jp.family)).toBe('Noto Sans JP')
+  expect(substitutionDiagnosticFamily(kr.family)).toBe('Noto Sans KR')
+  expect(substitutionDiagnosticFamily(sc.family)).toBe('Noto Sans SC')
+  expect(substitutionDiagnosticFamily(undefined)).toBe('Noto Sans SC')
+  expect(substitutionDiagnosticFamily(`Custom ${'字'.repeat(80)}`)).toBe('Noto Sans SC')
 })
 
 test('Chinese design-file aliases, macOS system faces, and newly bundled families resolve in FONT_CATALOG', () => {

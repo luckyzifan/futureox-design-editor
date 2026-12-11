@@ -1,6 +1,25 @@
 import { matchFont, type FontIdentity } from './font-matching'
 
 export type FontScript = 'latin' | 'sc' | 'tc' | 'jp' | 'kr'
+export type FontAxis = { tag: string; min: number; max: number; default: number }
+export type BundledCjkFace = {
+  family: string
+  /** File in `public/fonts/` next to `NotoSansSC.ttf`; served as `/fonts/<file>`. */
+  file: string
+  postscript: string
+  weight: number
+  italic: boolean
+  variable: boolean
+  axes: readonly FontAxis[]
+  scripts: readonly FontScript[]
+}
+export type CatalogAsset = {
+  file: string
+  postscript: string
+  weight: number
+  variable: boolean
+  axes: readonly FontAxis[]
+}
 export type CatalogFamily = {
   family: string
   aliases: readonly string[]
@@ -8,20 +27,77 @@ export type CatalogFamily = {
   category: 'bundled' | 'web' | 'cjk' | 'system'
   /** Other catalog families to try after this one is absent. Not an automatic install. */
   substitutes: readonly string[]
+  /** Shipped file backing a bundled family; absent for system/import-only names. */
+  asset?: CatalogAsset
 }
 
-/** The built-in file is the variable Noto Sans SC face. Axis numbers match
- * that file's fvar table; the shaper already drives `wght` from text weight. */
+/** Axis numbers match each file's fvar table: the variable Regular builds run
+ * wght 100–900 and the shaper already drives `wght` from text weight. */
+const CJK_WGHT_AXES: readonly FontAxis[] = Object.freeze([
+  Object.freeze({ tag: 'wght', min: 100, max: 900, default: 400 }),
+])
+
+/** Built-in CJK faces ship beside `NotoSansSC.ttf` with the same PascalCase
+ * asset names. The upstream google/fonts `ofl/notosans*` trees only publish the
+ * variable TTF whose default instance is Regular; static Regular cuts are not
+ * available there, so the verified variable files are bundled instead. */
+export const BUNDLED_CJK_FONTS: readonly BundledCjkFace[] = Object.freeze([
+  Object.freeze({ family: 'Noto Sans SC', file: 'NotoSansSC.ttf', postscript: 'NotoSansSC-Thin', weight: 400, italic: false, variable: true, axes: CJK_WGHT_AXES, scripts: ['sc', 'latin'] as const }),
+  Object.freeze({ family: 'Noto Sans TC', file: 'NotoSansTC.ttf', postscript: 'NotoSansTC-Thin', weight: 400, italic: false, variable: true, axes: CJK_WGHT_AXES, scripts: ['tc', 'latin'] as const }),
+  Object.freeze({ family: 'Noto Sans JP', file: 'NotoSansJP.ttf', postscript: 'NotoSansJP-Thin', weight: 400, italic: false, variable: true, axes: CJK_WGHT_AXES, scripts: ['jp', 'latin'] as const }),
+  Object.freeze({ family: 'Noto Sans KR', file: 'NotoSansKR.ttf', postscript: 'NotoSansKR-Thin', weight: 400, italic: false, variable: true, axes: CJK_WGHT_AXES, scripts: ['kr', 'latin'] as const }),
+])
+
+const BUNDLED_CJK_BY_FAMILY: ReadonlyMap<string, BundledCjkFace> = new Map(BUNDLED_CJK_FONTS.map(face => [face.family, face]))
+
+export function bundledCjkFace(family: string): BundledCjkFace | undefined {
+  return BUNDLED_CJK_BY_FAMILY.get(family)
+}
+
+/** The built-in default file is the variable Noto Sans SC face. */
 export const BUNDLED_NOTO_SANS_SC = Object.freeze({
   family: 'Noto Sans SC',
+  file: 'NotoSansSC.ttf',
+  postscript: 'NotoSansSC-Thin',
   weight: 400,
   italic: false,
   variable: true,
-  axes: Object.freeze([Object.freeze({ tag: 'wght', min: 100, max: 900, default: 400 })]),
+  axes: CJK_WGHT_AXES,
 })
 
-const cjk = (family: string, scripts: readonly FontScript[], aliases: readonly string[] = [], substitutes: readonly string[] = ['Noto Sans SC']): CatalogFamily =>
-  ({ family, aliases, scripts, category: 'cjk', substitutes })
+/** Script-aware fallback order for absent CJK families. Bounded to three
+ * entries per family and never widened by document content. */
+const CJK_SCRIPT_SUBSTITUTES: Readonly<Record<'sc' | 'tc' | 'jp' | 'kr', readonly string[]>> = Object.freeze({
+  sc: Object.freeze(['Noto Sans SC']),
+  tc: Object.freeze(['Noto Sans TC', 'Noto Sans HK', 'Noto Sans SC']),
+  jp: Object.freeze(['Noto Sans JP', 'Noto Sans SC']),
+  kr: Object.freeze(['Noto Sans KR', 'Noto Sans SC']),
+})
+const MAX_CJK_SUBSTITUTES = 3
+
+export function cjkSubstitutes(family: string, scripts: readonly FontScript[]): readonly string[] {
+  const picked: string[] = []
+  for (const script of scripts) {
+    if (script === 'latin') continue
+    for (const candidate of CJK_SCRIPT_SUBSTITUTES[script]) {
+      if (candidate === family || picked.includes(candidate)) continue
+      picked.push(candidate)
+      if (picked.length >= MAX_CJK_SUBSTITUTES) return Object.freeze(picked)
+    }
+  }
+  return Object.freeze(picked)
+}
+
+const catalogAsset = (face: BundledCjkFace): CatalogAsset =>
+  Object.freeze({ file: face.file, postscript: face.postscript, weight: face.weight, variable: face.variable, axes: face.axes })
+
+const cjk = (family: string, scripts: readonly FontScript[], aliases: readonly string[] = []): CatalogFamily =>
+  ({ family, aliases, scripts, category: 'cjk', substitutes: cjkSubstitutes(family, scripts) })
+const bundledCjk = (family: string, aliases: readonly string[]): CatalogFamily => {
+  const face = bundledCjkFace(family)
+  if (!face) throw new Error(`缺少内置字体资产：${family}`)
+  return { family, aliases, scripts: face.scripts, category: 'bundled', substitutes: cjkSubstitutes(family, face.scripts), asset: catalogAsset(face) }
+}
 const bundled = (family: string, aliases: readonly string[] = []): CatalogFamily =>
   ({ family, aliases, scripts: ['latin'], category: 'bundled', substitutes: [] })
 const web = (family: string, aliases: readonly string[] = []): CatalogFamily =>
@@ -30,15 +106,15 @@ const system = (family: string, aliases: readonly string[] = [], substitutes: re
   ({ family, aliases, scripts: ['latin'], category: 'system', substitutes })
 
 export const FONT_CATALOG: readonly CatalogFamily[] = Object.freeze([
-  { family: 'Noto Sans SC', aliases: ['Noto Sans CJK SC', 'Source Han Sans SC', 'Source Han Sans CN', '思源黑体', '思源黑体 SC', '思源黑体 CN', '思源黑体CN', 'NotoSansSC'], scripts: ['sc', 'latin'], category: 'bundled', substitutes: [] },
+  { family: 'Noto Sans SC', aliases: ['Noto Sans CJK SC', 'Source Han Sans SC', 'Source Han Sans CN', '思源黑体', '思源黑体 SC', '思源黑体 CN', '思源黑体CN', 'NotoSansSC'], scripts: ['sc', 'latin'], category: 'bundled', substitutes: [], asset: catalogAsset(bundledCjkFace('Noto Sans SC')!) },
   { family: 'Poppins', aliases: ['Poppins-Regular'], scripts: ['latin'], category: 'bundled', substitutes: [] },
   { family: 'ABeeZee', aliases: ['ABeeZee-Regular'], scripts: ['latin'], category: 'bundled', substitutes: [] },
   bundled('DejaVu Sans', ['DejaVuSans']),
   bundled('DejaVu Serif', ['DejaVuSerif']),
-  cjk('Noto Sans TC', ['tc', 'latin'], ['Noto Sans CJK TC', 'Source Han Sans TC', 'Source Han Sans HC', '思源黑体 TC']),
+  bundledCjk('Noto Sans TC', ['Noto Sans CJK TC', 'Source Han Sans TC', 'Source Han Sans HC', '思源黑体 TC']),
   cjk('Noto Sans HK', ['tc', 'latin'], ['Noto Sans CJK HK', 'Source Han Sans HK']),
-  cjk('Noto Sans JP', ['jp', 'latin'], ['Noto Sans CJK JP', 'Source Han Sans JP', '思源黑体 JP']),
-  cjk('Noto Sans KR', ['kr', 'latin'], ['Noto Sans CJK KR', 'Source Han Sans KR', '본고딕']),
+  bundledCjk('Noto Sans JP', ['Noto Sans CJK JP', 'Source Han Sans JP', '思源黑体 JP']),
+  bundledCjk('Noto Sans KR', ['Noto Sans CJK KR', 'Source Han Sans KR', '본고딕']),
   cjk('Noto Serif SC', ['sc', 'latin'], ['Noto Serif CJK SC', 'Source Han Serif SC', 'Source Han Serif CN', '思源宋体']),
   cjk('Noto Serif TC', ['tc', 'latin'], ['Noto Serif CJK TC', 'Source Han Serif TC']),
   cjk('Noto Serif JP', ['jp', 'latin'], ['Noto Serif CJK JP', 'Source Han Serif JP']),
@@ -469,6 +545,21 @@ export function abeezeeAbsentFaceDiagnosis(name: string): string | undefined {
   return `字体 ${name} 没有同名随包文件。不能把 Regular 或 Italic 的换行当成这个请求的结果。文字已保留，显示用当前回退。`
 }
 
+const BUNDLED_REGULAR_SUFFIX = /^(regular|normal|roman|variable)$/
+
+/** Bundled variable faces are stored as "<Family> Regular" document faces.
+ * A substitute label names only the family, so accept that one suffix rather
+ * than any other cut of the family. */
+function substituteFaceForLabel<T extends FontFaceInfo>(label: string, fonts: readonly T[]): T | undefined {
+  const exact = findExact(label, fonts)
+  if (exact) return exact
+  const wanted = norm(label)
+  return fonts.find(item => {
+    const family = norm(item.family)
+    return family === wanted || (family.startsWith(wanted) && BUNDLED_REGULAR_SUFFIX.test(family.slice(wanted.length)))
+  })
+}
+
 export function suggestFontFace<T extends FontFaceInfo & { id?: string }>(name: string, fonts: readonly T[]): FontSuggestion<T> {
   const entry = catalogEntryFor(name)?.entry
   const scripts = entry?.scripts ?? []
@@ -481,10 +572,21 @@ export function suggestFontFace<T extends FontFaceInfo & { id?: string }>(name: 
     const substituteEntry = FONT_CATALOG.find(item => item.family === substitute)
     const labels = substituteEntry ? [substituteEntry.family, ...substituteEntry.aliases] : [substitute]
     for (const label of labels) {
-      const face = findExact(label, fonts) ?? fonts.find(item => norm(item.family) === norm(label))
+      const face = substituteFaceForLabel(label, fonts)
       if (face) return { face, fontId: face.id, kind: 'substitute', distance: 1000, scripts }
     }
   }
   const builtin = fonts.find(face => face.id === 'default') ?? fonts.find(face => norm(face.family) === norm(BUNDLED_NOTO_SANS_SC.family))
   return { face: builtin, fontId: builtin?.id ?? 'default', kind: 'builtin', distance: 1000, scripts }
+}
+
+const MAX_DIAGNOSTIC_FAMILY_CHARS = 64
+
+/** Catalog-bounded family name for missing-font diagnostics. Maps the face
+ * actually suggested by `suggestFontFace` back to its catalog identity and
+ * never echoes arbitrary document font names; unknown families report the
+ * bundled default. */
+export function substitutionDiagnosticFamily(suggestedFamily: string | undefined): string {
+  const suggested = suggestedFamily ? catalogEntryFor(suggestedFamily)?.entry : undefined
+  return (suggested?.family ?? BUNDLED_NOTO_SANS_SC.family).slice(0, MAX_DIAGNOSTIC_FAMILY_CHARS)
 }

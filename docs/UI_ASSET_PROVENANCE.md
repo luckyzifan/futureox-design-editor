@@ -13,7 +13,7 @@ See [LICENSE_COVERAGE.md](LICENSE_COVERAGE.md) and
 | Material | Evidence | Status / action |
 | --- | --- | --- |
 | Futureox F/D branding | `frontend/design-mcp/examples/branding.test.ts` authors native vector networks; `docs/BRANDING.md`; `public/branding/` and desktop assets | Original authoring path inspected; no imported image/font in generator. Trademark clearance not established. |
-| Noto Sans SC | `frontend/design-client/public/fonts/source.json`, `OFL.txt` | OFL-1.1; retain full notice and font license. Native font staging now copies source/license alongside TTF. |
+| Noto Sans SC / TC / JP / KR | `frontend/design-client/public/fonts/source.json` (per-file SHA-256 and upstream URLs), `OFL.txt` | OFL-1.1; retain full notice and font license. The four files share one byte-identical OFL. Native font staging now copies source/license alongside TTF. TC/JP/KR are the variable google/fonts builds (2.004-H2) and serve script-aware missing-font fallback. |
 | Lucide icons | UI imports `lucide-react`; installed package LICENSE | Conditional on full ISC plus Feather-derived MIT attribution. Exact text retained under `public/licenses/`. |
 | React and other JS runtime code | Installed package license texts and `public/licenses/inventory.json` | Notices preserved; scope is listed packages, not a complete application SBOM. |
 | moxcms | `vendor/moxcms/Cargo.toml`, LICENSE.md, LICENSE-APACHE.md | BSD-3-Clause OR Apache-2.0. Both original texts retained. |
@@ -21,7 +21,10 @@ See [LICENSE_COVERAGE.md](LICENSE_COVERAGE.md) and
 | Figma-rendered calibration references | `frontend/design-client/public/fidelity/` provenance records, including browser-2026-10-07 and mcp-2026-10-06 | 298 PNGs / 349 total files at review. Created calibration node/export evidence exists; complete ownership/redistribution rights not established by acquisition records alone. |
 | Native calibration document | `testing/fixtures/design/figma-materials-native-2026-10-08.fig` and companion JSON | Source publication gate pending ownership/permission review. |
 
-Font SHA-256: `a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da`.
+Font SHA-256: `a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da` (Noto Sans SC);
+`864727d210d54f2537bbe23b3a839436c3992af72de9322af5270897246bd44f` (Noto Sans TC);
+`c2f3b4d463500a2ddcd3849cded1fceeb9fd6d1c32e6cbecd568453ba50fc68f` (Noto Sans JP);
+`194018e6b2b293a7964f037b25c0249ce1418bc9ab3c971060a03aa57861e252` (Noto Sans KR).
 The reviewed Futureox Ops sample ZIP includes that exact font, OFL.txt and source.json,
 byte-identical to repository copies. Its original UI generation sources are
 `frontend/design-mcp/examples/ops-platform-design.ts` and ops-platform.test.ts.

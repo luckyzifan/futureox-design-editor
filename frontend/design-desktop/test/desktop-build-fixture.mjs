@@ -19,7 +19,8 @@ export async function writeDesktopFixture(core) {
   const suffix = process.platform === 'win32' ? '.exe' : ''
   const files = [
     'renderer/index.html', 'renderer/prototype.html', 'renderer/kernel/design_kernel_bg.wasm',
-    'renderer/fonts/NotoSansSC.ttf', 'fonts/NotoSansSC.ttf', 'fonts/OFL.txt', 'fonts/source.json',
+    'renderer/fonts/NotoSansSC.ttf', 'renderer/fonts/NotoSansTC.ttf', 'renderer/fonts/NotoSansJP.ttf',
+    'renderer/fonts/NotoSansKR.ttf', 'fonts/NotoSansSC.ttf', 'fonts/OFL.txt', 'fonts/source.json',
     'sidecar/futureox-design-desktop-backend' + suffix, 'bin/design-prepare' + suffix,
     'bin/design-render' + suffix, 'bin/futureox-design-agent' + suffix,
     ...(process.platform === 'darwin' ? ['bin/futureox-sketch-font-outlines'] : []),

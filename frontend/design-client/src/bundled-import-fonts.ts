@@ -21,6 +21,9 @@ type ImportFace = {
   variable?: boolean
   /** Inclusive `[min, max]` range of the `wght` axis for variable faces. */
   wght?: readonly [number, number]
+  /** Exact shipped file size for large CJK faces. Also the per-face read and
+   * verify bound; absent faces keep the small default asset bound. */
+  assetBytes?: number
 }
 
 // These exact, unmodified OFL / Bitstream Vera faces ship with both web and desktop. Importing
@@ -142,6 +145,13 @@ export const bundledImportFonts: readonly ImportFace[] = [
   {family:'DM Mono',style:'Italic',postscript:'DMMono-Italic',sha:'32b5bad9cbce64eac6d05c8abbeb619317f7e4cb354e1c33db761adbfaae1b16',sha1:'58b90e5120fa43d129b5afb7258fe99aa16d91e0',file:'dmmono/DMMono-Italic.ttf'},
   {family:'Noto Sans',style:'Regular',postscript:'NotoSans-Regular',sha:'bfb7bb691513f12e734dc346c03a03f784912432d7e3fa8e56efcf906fe86b3d',sha1:'e1487b2a5a5bc85de552d839e069ddb5fba43b21',file:'notosans/NotoSans-Variable.ttf',variable:true,wght:[100,900]},
   {family:'Noto Serif',style:'Regular',postscript:'NotoSerif-Regular',sha:'4d8e6761424656867019081a1a01336f3cb086982682698714054fc33f782713',sha1:'35f023a37f126313403845ac2a8a733baac79f8c',file:'notoserif/NotoSerif-Variable.ttf',variable:true,wght:[100,900]},
+  // The bundled CJK faces are the same variable google/fonts builds as the
+  // Noto Sans SC default face (wght 100–900, Regular default instance), shipped
+  // at the fonts root. They embed only when a document actually asks for the
+  // family; the SC default is never embedded.
+  {family:'Noto Sans TC',style:'Regular',postscript:'NotoSansTC-Thin',sha:'864727d210d54f2537bbe23b3a839436c3992af72de9322af5270897246bd44f',sha1:'013dab6504135e750ff49d6a73ef547b743a82a8',file:'NotoSansTC.ttf',variable:true,wght:[100,900],assetBytes:11941968},
+  {family:'Noto Sans JP',style:'Regular',postscript:'NotoSansJP-Thin',sha:'c2f3b4d463500a2ddcd3849cded1fceeb9fd6d1c32e6cbecd568453ba50fc68f',sha1:'55c06f745ac2893afbe3296fbc6a98787865ea59',file:'NotoSansJP.ttf',variable:true,wght:[100,900],assetBytes:9589900},
+  {family:'Noto Sans KR',style:'Regular',postscript:'NotoSansKR-Thin',sha:'194018e6b2b293a7964f037b25c0249ce1418bc9ab3c971060a03aa57861e252',sha1:'79bfd054156deb890bac8797feb898a97ca64c7f',file:'NotoSansKR.ttf',variable:true,wght:[100,900],assetBytes:10414588},
 ]
 /** Older upstream versions require a FIG source digest for automatic selection.
  * Name-only matches keep using the faces above. See sources.json. */
@@ -163,6 +173,9 @@ export const bundledTypefaceOptions = [...bundledImportFonts, ...digestSourceFon
   return { id: fontId(face), label: `${face.family} ${style}${version ? ` (v${version})` : ''}` }
 })
 const MAX_ASSET_BYTES=2*1024*1024
+/** Large bundled faces declare their exact size; everything else keeps the
+ * small default bound. Hash verification still requires the exact bytes. */
+const assetBound = (face: Face) => face.assetBytes ?? MAX_ASSET_BYTES
 export const fontDownloads = [
   { family: 'Noto Sans SC', url: 'https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf', license: 'OFL-1.1', note: '本仓库已带 public/fonts/NotoSansSC.ttf，供画布渲染；不把 17MB 写进每份文档。' },
   { family: 'Roboto', url: 'https://github.com/googlefonts/roboto/releases', license: 'Apache-2.0' },
@@ -201,6 +214,9 @@ const BUNDLED_FAMILY_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ['montserrat', 'Montserrat'],
   ['bebasneue', 'Bebas Neue'],
   ['notoserif', 'Noto Serif'],
+  ['notosanstc', 'Noto Sans TC'],
+  ['notosansjp', 'Noto Sans JP'],
+  ['notosanskr', 'Noto Sans KR'],
   ['opensans', 'Open Sans'],
   ['worksans', 'Work Sans'],
   ['firasans', 'Fira Sans'],
@@ -310,13 +326,14 @@ async function readBundledFont(face:Face):Promise<Uint8Array>{
   // Worker scripts live in src/ during development and assets/ in a build.
   // Their sibling fonts/ directory retains the application's deployment base.
   // Node tests read the same files from public/fonts when that fetch has no origin.
+  const limit = assetBound(face)
   try {
     const response=await fetch(new URL(`../fonts/${fontRelative(face)}?v=${face.sha}`,self.location.href),{cache:'force-cache'})
     if(response.ok&&response.body){
       const reader=response.body.getReader(),parts:Uint8Array[]=[];let length=0
       try{
         while(true){const {value,done}=await reader.read();if(done)break
-          length+=value.byteLength;if(length>MAX_ASSET_BYTES){await reader.cancel();throw Error('Bundled font exceeds its bounded asset size')}
+          length+=value.byteLength;if(length>limit){await reader.cancel();throw Error('Bundled font exceeds its bounded asset size')}
           parts.push(value)
         }
       }finally{reader.releaseLock()}
@@ -358,7 +375,7 @@ function bundledFontCacheKey(face: Face, hash = face.sha): string {
 }
 
 async function verifyBundledFont(face: Face, bytes: Uint8Array): Promise<FontResource> {
-  if (bytes.byteLength > MAX_ASSET_BYTES) throw new Error('内置字体资源超过大小限制')
+  if (bytes.byteLength > assetBound(face)) throw new Error('内置字体资源超过大小限制')
   const hash = sha256Hex(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>))
   if (hash !== face.sha) throw new Error(`内置字体 ${face.family} ${face.style} 的文件校验不匹配`)
   const cacheKey = bundledFontCacheKey(face, hash)
@@ -384,7 +401,7 @@ async function loadBundledFaceBytes(face: Face): Promise<Readonly<FontResource>>
   await initializeKernelModule()
   const bytes = typeof document === 'undefined'
     ? await readBundledFont(face)
-    : await readKernelAsset(`/fonts/${fontRelative(face)}`, MAX_ASSET_BYTES, AbortSignal.timeout(30_000))
+    : await readKernelAsset(`/fonts/${fontRelative(face)}`, assetBound(face), AbortSignal.timeout(30_000))
   return verifyBundledFont(face, bytes)
 }
 
@@ -485,7 +502,17 @@ export async function matchBundledImportFonts(document:DesignDocument,read=readB
   const substitutions: {from:string; face:string}[] = []
   const requested=[...new Set([...asks.values()].map(ask=>selectBundledImportFace(ask.name, ask.digest)).filter((face):face is Face=>!!face))]
   const available=Math.max(0,32-Object.keys(document.fonts||{}).length)
-  const candidates=requested.filter(face=>document.fonts?.[fontId(face)]).concat(requested.filter(face=>!document.fonts?.[fontId(face)]).slice(0,available))
+  // The kernel rejects a document whose embedded faces exceed 24 MiB. Large
+  // bundled CJK faces declare their exact size; never build a document that the
+  // renderer would refuse to load. Skipped faces keep their source warning.
+  let plannedBytes=Object.values(document.fonts||{}).reduce((sum,resource)=>sum+Math.floor((resource.data.length*3)/4),0)
+  const newFaces=requested.filter(face=>!document.fonts?.[fontId(face)]).filter(face=>{
+    if (face.assetBytes === undefined) return true
+    if (plannedBytes + face.assetBytes > 24 * 1024 * 1024) return false
+    plannedBytes += face.assetBytes
+    return true
+  })
+  const candidates=requested.filter(face=>document.fonts?.[fontId(face)]).concat(newFaces.slice(0,available))
   const loaded=new Map<Face,{id:string;resource:FontResource}>();let next=0
   const prepare=async()=>{while(next<candidates.length){const face=candidates[next++]
     try{

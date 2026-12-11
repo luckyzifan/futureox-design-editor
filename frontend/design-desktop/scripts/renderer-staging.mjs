@@ -10,6 +10,9 @@ export const REQUIRED_RENDERER_ASSETS = Object.freeze([
   'branding/favicon.ico',
   'branding/apple-touch-icon.png',
   'fonts/NotoSansSC.ttf',
+  'fonts/NotoSansTC.ttf',
+  'fonts/NotoSansJP.ttf',
+  'fonts/NotoSansKR.ttf',
   'kernel/design_kernel_bg.wasm',
 ])
 

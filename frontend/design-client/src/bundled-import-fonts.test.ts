@@ -200,13 +200,13 @@ test('expanded Figma/Sketch variable font families match natively without false 
 })
 
 test('26 additional bundled OFL families match natively (including Sketch/FIG PostScript names) while protecting CJK and condensed prefixes', async () => {
-  // Prefix protection: CJK Noto families and condensed families must never be hijacked by Latin/normal cuts
+  // Prefix protection: the SC default and unrelated Noto cuts must never be
+  // hijacked by Latin/normal cuts. TC/JP/KR have their own shipped assets.
   for (const protectedName of [
     'Noto Sans SC',
     'Noto Sans SC Bold',
     'Noto Sans CJK SC',
     'Noto Serif SC Regular',
-    'Noto Sans JP Medium',
     'Noto Sans Mono',
     'Barlow Condensed Bold',
     'PT Sans Narrow',
@@ -214,6 +214,12 @@ test('26 additional bundled OFL families match natively (including Sketch/FIG Po
   ]) {
     expect(selectBundledImportFace(protectedName), protectedName).toBeUndefined()
   }
+  // Bundled CJK faces match their own names and never capture unrelated families.
+  expect(selectBundledImportFace('Noto Sans TC')?.postscript).toBe('NotoSansTC-Thin')
+  expect(selectBundledImportFace('Noto Sans JP Medium')?.family).toBe('Noto Sans JP')
+  expect(selectBundledImportFace('Noto Sans KR Bold')?.postscript).toBe('NotoSansKR-Thin')
+  expect(selectBundledImportFace('PingFang TC')).toBeUndefined()
+  expect(selectBundledImportFace('Source Han Sans JP')).toBeUndefined()
 
   const batch1 = [
     { source: 'Barlow-Medium', expectedFamily: 'Barlow', expectedPostscript: 'Barlow-Medium' },
@@ -297,4 +303,49 @@ test('Sketch metadata sketchSourceFonts attaches bundled fonts while preserving 
   expect(doc.fonts?.[barlow.textStyle.fontId!]?.postscript).toBe('Barlow-Medium')
   expect(alibaba.textStyle.fontId).toBe('default')
   expect(matched.missing).toEqual(['Alibaba PuHuiTi-Bold'])
+})
+
+test('Bundled Noto Sans TC/JP/KR files attach per script instead of the SC default', async () => {
+  for (const [name, postscript] of [
+    ['Noto Sans TC', 'NotoSansTC-Thin'],
+    ['Noto Sans JP Regular', 'NotoSansJP-Thin'],
+    ['Noto Sans KR', 'NotoSansKR-Thin'],
+  ]) {
+    const doc = blank(`CJK ${name}`)
+    const text = node('text', 0, 0, 180, 24)
+    text.text = '龍 日本語 한글'
+    text.textStyle = defaultTextStyle()
+    doc.nodes = { [text.id]: text }
+    doc.designSystem = { ...emptySystem(), fontSources: { [text.id]: { style: name } } }
+    const matched = await matchBundledImportFonts(doc)
+    expect(matched.missing, name).toEqual([])
+    expect(matched.substitutions, name).toEqual([])
+    const fontId = text.textStyle.fontId!
+    expect(fontId, name).toMatch(/^[0-9a-f]{64}-0$/)
+    expect(doc.fonts?.[fontId]?.postscript, name).toBe(postscript)
+    expect(doc.fonts?.[fontId]?.family, name).toContain('Noto Sans')
+  }
+})
+
+test('FIG import keeps large bundled CJK faces within the kernel document font byte cap', async () => {
+  const doc = blank('CJK 预算')
+  const names = ['Noto Sans TC', 'Noto Sans JP', 'Noto Sans KR']
+  const fontSources: NonNullable<ReturnType<typeof emptySystem>['fontSources']> = {}
+  names.forEach((name, index) => {
+    const text = node('text', 0, index * 28, 180, 24)
+    text.text = '龍'
+    text.textStyle = defaultTextStyle()
+    doc.nodes[text.id] = text
+    fontSources[text.id] = { style: name }
+  })
+  doc.designSystem = { ...emptySystem(), fontSources }
+  const reads: string[] = []
+  const matched = await matchBundledImportFonts(doc, async face => {
+    reads.push(face.family)
+    throw new Error('fixture read stops before allocation')
+  })
+  // TC + JP fit under 24 MiB; KR would exceed it and stays an explicit miss.
+  expect(reads).toEqual(['Noto Sans TC', 'Noto Sans JP'])
+  expect(matched.missing).toEqual(names)
+  expect(doc.fonts ?? {}).toEqual({})
 })

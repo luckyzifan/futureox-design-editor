@@ -10,7 +10,7 @@ export type DocumentFace = FontFaceInfo & { id: string }
 
 export function bundledFaceChoices(faces: readonly DocumentFace[]): DocumentFace[] {
   if (faces.some(face => face.id === 'default')) return [...faces]
-  return [{ id: 'default', family: BUNDLED_NOTO_SANS_SC.family, style: 'Regular', postscript: 'NotoSansSC-Regular', weight: BUNDLED_NOTO_SANS_SC.weight, italic: false, variable: true, axes: BUNDLED_NOTO_SANS_SC.axes }, ...faces]
+  return [{ id: 'default', family: BUNDLED_NOTO_SANS_SC.family, style: 'Regular', postscript: BUNDLED_NOTO_SANS_SC.postscript, weight: BUNDLED_NOTO_SANS_SC.weight, italic: false, variable: true, axes: BUNDLED_NOTO_SANS_SC.axes }, ...faces]
 }
 
 export function suggestDocumentFont(name: string, faces: readonly DocumentFace[]) {
