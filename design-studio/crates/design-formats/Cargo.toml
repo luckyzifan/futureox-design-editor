@@ -24,4 +24,4 @@ ruzstd = { workspace = true, optional = true }
 sha1 = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 unicode-segmentation = { workspace = true, optional = true }
-plist = { version = "=1.10.1", optional = true, default-features = false, features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
+plist = { workspace = true, optional = true }
