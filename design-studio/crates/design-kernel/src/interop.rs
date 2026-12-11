@@ -10503,7 +10503,9 @@ fn export_prepared_layer(
                     // needs its coordinate in the native descriptor.
                     let embedded_static = doc.fonts.contains_key(font)
                         && !images.font_weight_axes.get(font).copied().unwrap_or(false);
-                    let explicit = match run.filter(|r| r.weight.is_some()) {
+                    // A layer weight may be explicit even when the native run
+                    // used a static face without a variation dictionary.
+                    let explicit = match run {
                         Some(r) => weight_slots.position(r).is_some(),
                         None => weight_slots.layer.is_some(),
                     };
