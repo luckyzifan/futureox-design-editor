@@ -3766,7 +3766,7 @@ export class Editor {
           for (const [id, roots] of bySection) tileSketchSection(draft, id, roots, parents)
         }
         reference = created.reference
-      }, selected, undefined, 'user', 'other', undefined, false, sketch && !behindSource ? [] : undefined)
+      }, selected, undefined, 'user', 'other', undefined, false, sketch ? [] : undefined)
       this.rememberDuplication(result, selected, reference)
       return result
     } catch (error) {
