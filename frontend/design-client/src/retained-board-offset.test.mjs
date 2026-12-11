@@ -19,6 +19,7 @@ const hooks = registerHooks({
   load(url, context, next) {
     if (url === 'retained-test:geometry') return { format: 'module', shortCircuit: true, source: `
       export const scene = doc => doc.entries;
+      export const sceneRootId = entry => entry.rootId ?? entry.ancestors[0] ?? entry.id;
       export const intersects = (a,b) => a.x <= b.x+b.width && a.x+a.width >= b.x && a.y <= b.y+b.height && a.y+a.height >= b.y;
       export const unionBounds = boxes => {
         const x = Math.min(...boxes.map(b => b.x)), y = Math.min(...boxes.map(b => b.y));

@@ -6,9 +6,9 @@ import type { PropertiesTab } from './prototype-chrome'
 type LeftPanel = { panelRef: Ref<HTMLDivElement>; rail: ReactNode; navigation: ReactNode; resize: ReactNode; children: ReactNode; inactive?: boolean }
 
 function FigmaLayersWorkspace({ panelRef, rail, navigation, resize, children, inactive }: LeftPanel) {
-  return <>{rail}<div ref={panelRef} className="adaptive-layers-shell" data-workspace-host="figma-layers" inert={inactive}>
-    {navigation}{children}{resize}
-  </div></>
+  return <div ref={panelRef} className="adaptive-layers-shell" data-workspace-host="figma-layers" inert={inactive}>
+    {rail}{navigation}{children}{resize}
+  </div>
 }
 
 function SketchLayersWorkspace({ panelRef, navigation, resize, children }: LeftPanel) {

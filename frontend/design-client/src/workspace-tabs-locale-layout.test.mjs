@@ -174,7 +174,7 @@ async function measure() {
     sourcemap: 'inline',
     legalComments: 'none',
     nodePaths: [deps],
-    define: { 'process.env.NODE_ENV': '"production"' },
+    define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env': '{}' },
     plugins: overlay ? [overlayPlugin(overlay)] : [],
     logLevel: 'silent',
   })

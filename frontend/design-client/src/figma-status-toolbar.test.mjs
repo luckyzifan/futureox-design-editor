@@ -49,6 +49,8 @@ test('status toast adds the animation band, and the zoom capsule keeps a gap fro
   const canvas = { left: 200, top: 40, right: 1100, bottom: 740, width: 900, height: 700 }
   const toolbar = { left: 400, top: 680, right: 900, bottom: 728, width: 500, height: 48 }
   const capsule = { width: 140, height: 36 }
+  const above = figmaViewCapsuleOffset(canvas, toolbar, capsule, 16, 12, 64, 'above')
+  assert.deepEqual(above, { right: 0, bottom: toolbar.height + 12 })
   const corner = figmaViewCapsuleOffset(canvas, toolbar, capsule)
   assert.ok(corner)
   const capsuleRight = (toolbar.right - canvas.left) - corner.right
