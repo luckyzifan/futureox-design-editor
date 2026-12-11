@@ -932,6 +932,12 @@ main {
 .paint-editor .field-grid {
   margin-bottom: 0;
 }
+.sketch-locked-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
 /* Image adjustments: label + slider + value per row (Figma imageColorAdjust
  * sliders, all in [-100,100]% ⇔ uniform [-1,1]). */
 .image-adjust-heading {

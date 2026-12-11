@@ -209,6 +209,7 @@ import { PrototypeFlowBadges, PrototypeWire } from './PrototypeWire'
 import { usePrototypeTab } from './prototype-chrome'
 import { authorSketchHotspot, isSketchHotspot } from './sketch-hotspot'
 import { canvasLayerFeedback } from './canvas-layer-feedback'
+import { applyWholeTextStyle } from './text'
 import { presentChrome } from './english-chrome'
 import { CanvasOutlines, createOutlineScene, outlineHits } from './CanvasOutlines'
 import { ShapeBuilderCanvasOverlay } from './ShapeBuilderCanvasOverlay'
@@ -4880,6 +4881,10 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       const source = editor.state.doc
       const wrapEnclosed = uiMode === 'sketch' && (d.creationTool === 'frame' || d.creationTool === 'section') && !d.creationClick && !space.current
       const created = editor.change(`创建${n.name}`, document => {
+        if (d.creationTool === 'text' && d.creationClick) {
+          n.sizing = { ...defaultSizing(), ...n.sizing, width: 'hug', height: 'hug' }
+          applyWholeTextStyle(n, { wrap: false })
+        }
         if (d.creationTool === 'hotspot') authorSketchHotspot(document, n)
         if (n.graphic && document.schemaVersion < 23) document.schemaVersion = 23
         document.nodes[n.id] = n

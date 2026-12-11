@@ -1,4 +1,5 @@
 import { usePropertyText, propertyLayerCount, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
+import { lockedInHierarchy } from './geometry'
 import { FontManagementPanel } from './FontManagementPanel'
 import { MultiStylePanel } from './MultiStylePanel'
 import {smartSelection,smartSpacing} from './smart-selection'
@@ -124,6 +125,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   </div>
   const blend = commonValue(nodes.map((node) => node.blend))
   const visible = commonValue(nodes.map((node) => node.visible)), locked = commonValue(nodes.map((node) => node.locked))
+  const sketchLocked = sketch && nodes.some(node => lockedInHierarchy(editor.state.doc, node.id, editor.parentMap()))
   const metricField = (field: SelectionMetric, label: string) => {
     const rotation = field === 'rotation', opacity = field === 'opacity'
     const dimension = field === 'width' || field === 'height'
@@ -273,6 +275,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       </>}
     </div>
     <div className="inspector-scroll">
+      <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}>
       {styleDescription && <p role="note" className="property-unit-notice">{tr('＊ 最大缩放系数换算。')}{tr(styleDescription)}</p>}
       <fieldset className="inspector-edit-scope" disabled={!sketch && anyLocked}>
       <section className="geometry-position-section" data-property-section="position">
@@ -404,6 +407,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           >＋</button>
         </div>
       </section>
+      </fieldset>
     </div>
     </fieldset>
   </aside>
