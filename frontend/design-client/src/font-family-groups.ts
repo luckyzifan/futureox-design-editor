@@ -354,9 +354,26 @@ export function buildUnifiedFontFamilies(params: {
   }
 
   // 4. Local / System fonts (Electron fonts.list or Web queryLocalFonts)
+  // A system family typically arrives once per cut. Cache only during
+  // this build so a refreshed font list cannot inherit stale family data.
+  const localGroups = new Map<string, UnifiedFontFamily>()
+  const labelKeys = new Map<string, string>()
+  function labelKey(label: string) {
+    let key = labelKeys.get(label)
+    if (key === undefined) {
+      key = normalizeFamilyKey(label)
+      labelKeys.set(label, key)
+    }
+    return key
+  }
   for (const local of params.localFonts ?? []) {
-    if (!local.family.trim()) continue
-    const group = ensureGroup(local.family)
+    const family = local.family.trim()
+    if (!family) continue
+    let group = localGroups.get(family)
+    if (!group) {
+      group = ensureGroup(family)
+      localGroups.set(family, group)
+    }
     group.sources.local = true
     group.samplePostscript ??= local.postscript
     if (local.variable) group.variable = true
@@ -366,10 +383,11 @@ export function buildUnifiedFontFamilies(params: {
     const styleLabel = (local.style || '').trim() || 'Regular'
 
     // If an identical style is already loaded in document or builtin, keep that zero-read option primary
+    const styleKey = labelKey(styleLabel)
     const duplicate = group.styles.some(
       (s) =>
         (s.postscript && local.postscript && s.postscript === local.postscript) ||
-        (normalizeFamilyKey(s.label) === normalizeFamilyKey(styleLabel) && s.italic === italic),
+        (s.italic === italic && labelKey(s.label) === styleKey),
     )
     if (!duplicate) {
       group.styles.push({

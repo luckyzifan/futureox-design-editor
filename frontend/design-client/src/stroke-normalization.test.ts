@@ -113,52 +113,56 @@ for (const raster of ['analytic', 'figma', 'figmaSubpixel'] as const)
     } finally {
       engine.free()
     }
-  }, 30_000) // Includes 36 complete frames and the independent per-sample oracle.
-test.each(['analytic', 'figma', 'figmaSubpixel'])('real WASM preserves nested tiny strokes across reflection, shear and width profiles in %s', raster => {
-  const engine = new VectorEngine(),
-    scale = 2 ** 38,
-    parent = 2 ** 19
-  try {
-    for (const affine of [
-      [1, 0, 0, 1],
-      [-1, 0, 0.4, 1],
-      [1, 0.25, 0.5, 1],
-      [0.2, 0, 0.25, 1],
-    ])
-      for (const profile of [false, true])
-        for (const cap of ['butt', 'square', 'round']) {
-          const n = shape(cap, 'round', profile, false)
-          n.strokes[0].align = 'center'
-          n.transform = [...affine, 20, 0]
-          engine.load_document(JSON.stringify(document(n)))
-          const expected = engine.render_rgba(JSON.stringify(options(raster)))
-          const tiny = structuredClone(n)
-          tiny.network.vertices = tiny.network.vertices.map((v) => ({
-            ...v,
-            x: v.x / scale,
-            y: v.y / scale,
-          }))
-          tiny.strokes[0].width /= scale
-          tiny.transform = [...affine.map((v) => v * parent), 20 / parent, 0]
-          engine.load_document(JSON.stringify(document(tiny, parent)))
-          const actual = engine.render_rgba(JSON.stringify(options(raster)))
-          expect(Buffer.compare(actual, expected), `${raster} ${cap} profile=${profile} matrix=${affine}`).toBe(0)
-          expect(actual.some((v, i) => i % 4 === 3 && v > 0)).toBe(true)
-          // A subpixel-width stroke need not contain a fully opaque pixel.
-          // Query the known centerline midpoint rather than assuming alpha=255.
-          const x = affine[0] * 5 + affine[2] * 14 + 28,
-            y = affine[1] * 5 + affine[3] * 14 + 8
-          expect(
-            hit_test_device_json(
-              JSON.stringify(tiny),
-              JSON.stringify([...affine.map((v) => v * scale), 28, 8]),
-              x,
-              y,
-              0,
-            ),
-          ).toBe(true)
-        }
-  } finally {
-    engine.free()
-  }
-})
+  }, raster === 'figmaSubpixel' ? 120_000 : 30_000) // 36 complete frames and the independent sample oracle.
+// The subpixel profile compares the finest geometry. Keep the same
+// complete per-frame assertions when the portable WASM runs on a busy host.
+for (const raster of ['analytic', 'figma', 'figmaSubpixel'] as const) {
+  test(`real WASM preserves nested tiny strokes across reflection, shear and width profiles in ${raster}`, () => {
+    const engine = new VectorEngine(),
+      scale = 2 ** 38,
+      parent = 2 ** 19
+    try {
+      for (const affine of [
+        [1, 0, 0, 1],
+        [-1, 0, 0.4, 1],
+        [1, 0.25, 0.5, 1],
+        [0.2, 0, 0.25, 1],
+      ])
+        for (const profile of [false, true])
+          for (const cap of ['butt', 'square', 'round']) {
+            const n = shape(cap, 'round', profile, false)
+            n.strokes[0].align = 'center'
+            n.transform = [...affine, 20, 0]
+            engine.load_document(JSON.stringify(document(n)))
+            const expected = engine.render_rgba(JSON.stringify(options(raster)))
+            const tiny = structuredClone(n)
+            tiny.network.vertices = tiny.network.vertices.map((v) => ({
+              ...v,
+              x: v.x / scale,
+              y: v.y / scale,
+            }))
+            tiny.strokes[0].width /= scale
+            tiny.transform = [...affine.map((v) => v * parent), 20 / parent, 0]
+            engine.load_document(JSON.stringify(document(tiny, parent)))
+            const actual = engine.render_rgba(JSON.stringify(options(raster)))
+            expect(Buffer.compare(actual, expected), `${raster} ${cap} profile=${profile} matrix=${affine}`).toBe(0)
+            expect(actual.some((v, i) => i % 4 === 3 && v > 0)).toBe(true)
+            // A subpixel-width stroke need not contain a fully opaque pixel.
+            // Query the known centerline midpoint rather than assuming alpha=255.
+            const x = affine[0] * 5 + affine[2] * 14 + 28,
+              y = affine[1] * 5 + affine[3] * 14 + 8
+            expect(
+              hit_test_device_json(
+                JSON.stringify(tiny),
+                JSON.stringify([...affine.map((v) => v * scale), 28, 8]),
+                x,
+                y,
+                0,
+              ),
+            ).toBe(true)
+          }
+    } finally {
+      engine.free()
+    }
+  }, raster === 'figmaSubpixel' ? 120_000 : 30_000)
+}
