@@ -402,7 +402,7 @@ export function FigmaFontPicker({
     if (isElectronFonts && localFonts.length === 0) {
       void loadLocalCatalog(false)
     }
-  }, [editor, isElectronFonts, loadLocalCatalog, localFonts.length, variant])
+  }, [editor, isElectronFonts, loadLocalCatalog, localFonts.length, onBeforeOpen, variant])
 
   const closePopover = useCallback(
     (restore = true) => {
@@ -536,6 +536,8 @@ export function FigmaFontPicker({
     event.preventDefault()
     event.stopPropagation()
     setDraggingFiles(false)
+    if (busy) return
+    cancelCatalog()
     const dropped = Array.from(event.dataTransfer?.files ?? []).filter((f) =>
       /\.(ttf|otf|ttc|otc)$/i.test(f.name),
     )
@@ -639,6 +641,7 @@ export function FigmaFontPicker({
             type="button"
             role="tab"
             aria-selected={tab === key}
+            disabled={busy}
             className={`figma-font-tab${tab === key ? ' is-active' : ''}`}
             onClick={() => {
               if (tab === key) return
@@ -770,7 +773,8 @@ export function FigmaFontPicker({
           onChange={async (e) => {
             const files = e.currentTarget.files ? Array.from(e.currentTarget.files) : []
             e.currentTarget.value = ''
-            if (files.length === 0) return
+            if (files.length === 0 || busy) return
+            cancelCatalog()
             setBusy(true)
             try {
               await onImportFiles(files)

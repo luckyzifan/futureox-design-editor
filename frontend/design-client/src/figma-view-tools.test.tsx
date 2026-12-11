@@ -6,6 +6,7 @@ import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
 import { Editor } from './engine'
+import { node } from './model'
 import { interfacePreference } from './interface-preference'
 import { shortcutPreference } from './shortcut-preference'
 import * as localStore from './local-store'
@@ -130,6 +131,12 @@ test('Figma toolbelt has four keyboard modes and keeps the selection through Dev
   await openEditor()
   const radios = () => [...document.querySelectorAll<HTMLButtonElement>('.figma-toolbelt-mode [role="radio"]')]
   expect(radios().map(r => r.getAttribute('aria-label'))).toEqual(['绘制', '设计', '动效', '开发模式'])
+  const frame = node('frame', 30, 40, 100, 90)
+  await act(async () => {
+    editor!.change('frame', doc => { doc.nodes[frame.id] = frame; doc.pages[0].children.push(frame.id) })
+    editor!.select([frame.id])
+  })
+  expect(editor!.state.selection).toEqual([frame.id])
   const before = editor!.state.selection
   const move = async (key: string, index: number) => {
     const active = radios().find(r => r.getAttribute('aria-checked') === 'true')!

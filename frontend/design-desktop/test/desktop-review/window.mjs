@@ -40,6 +40,7 @@ export async function finishReviewWindow(lifecycle, close, priorError) {
     throw preserveAcceptanceError(priorError, new Error(lifecycle.cleanup, { cause: error }))
   }
   if (priorError) throw priorError
+  if (lifecycle.renderer === 'CRASH_DURING_CLEANUP') throw new Error('RENDERER_CRASH_DURING_CLEANUP')
 }
 
 export async function withReviewWindow(build, { timeoutMs, budgetMiB = 1024 }, run, lifecycle = {}) {
@@ -137,7 +138,7 @@ export async function withReviewWindow(build, { timeoutMs, budgetMiB = 1024 }, r
     }
     return await Promise.race([execute(), deadline, interrupted])
   } catch (error) {
-    priorError = error ?? new Error('REVIEW_FAILED')
+    priorError = error instanceof Error ? error : new Error('REVIEW_FAILED')
   } finally {
     clearTimeout(timer)
     process.off('SIGINT', interrupt)

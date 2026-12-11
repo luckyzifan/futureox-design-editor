@@ -88,6 +88,11 @@ test('desktop review distinguishes close failure from the product outcome and pr
   const success = {}
   await finishReviewWindow(success, async () => {})
   assert.deepEqual(success, { assertions: 'PASSED', cleanup: 'PASSED' })
+  const crash = { renderer: 'NO_EXIT_OBSERVED' }
+  await assert.rejects(finishReviewWindow(crash, async () => { crash.renderer = 'CRASH_DURING_CLEANUP' }),
+    { message: 'RENDERER_CRASH_DURING_CLEANUP' })
+  assert.equal(crash.assertions, 'PASSED')
+  assert.equal(crash.cleanup, 'PASSED')
   const late = {}
   await assert.rejects(finishReviewWindow(late, close), { message: 'ELECTRON_CLOSE_TIMEOUT' })
   assert.deepEqual(late, { assertions: 'PASSED', cleanup: 'ELECTRON_CLOSE_TIMEOUT' })
