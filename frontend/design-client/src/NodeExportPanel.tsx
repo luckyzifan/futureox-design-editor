@@ -85,8 +85,16 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
   const svgMode=useMemo(()=>!figmaMode && hasSvg && node.kind!=='slice'
     ? svgGradientOption(editor.state.doc,node.id) : 'none', [editor.state.doc,node.id,node.kind,hasSvg,figmaMode])
   const [allowApproximation,setAllowApproximation]=useState(false)
+  const [elapsed,setElapsed]=useState(0)
   const approximate=svgMode==='available' && allowApproximation
   useEffect(()=>{setAllowApproximation(false)},[node.id,editor.sessionGeneration,svgMode,figmaMode])
+  useEffect(()=>{
+    if(!busy){setElapsed(0);return}
+    const started=Date.now()
+    setElapsed(0)
+    const timer=setInterval(()=>setElapsed(Math.floor((Date.now()-started)/1000)),1000)
+    return ()=>clearInterval(timer)
+  },[busy])
   const p3Svg = !figmaMode && editor.state.doc.colorManagement?.compositingSpace === 'display-p3' &&
     node.exportSettings?.some(s=>s.format==='svg')
   const extendedPreview = vectorIssues.includes('扩展 sRGB 预览')
@@ -108,7 +116,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
   const release=()=>{for(const url of urls.current)URL.revokeObjectURL(url);urls.current=[]}
   useEffect(()=>{mounted.current=true;const manager=owner.current;manager.activate(editor);return()=>{mounted.current=false;manager.dispose();release()}},[editor,node.id])
   useEffect(()=>{setEncoding(explicit?'':'srgb')},[node.id,explicit])
-  useEffect(()=>{release();setPreviews([])},[node,editor.state.doc,editor.state.page,approximate])
+  useEffect(()=>{release();setPreviews([]);setMessage('')},[node,editor.state.doc,editor.state.page,approximate,selectedSampling,selected,figmaMode])
   const exportLocked = isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap())
   const update=(fn:(settings:ExportSetting[], target:DesignNode, doc:import('./model').DesignDocument)=>void)=>
     editor.updateProperties([node.id],(n,doc)=>{n.exportSettings??=[];fn(n.exportSettings,n,doc)},'修改图层导出设置')
@@ -118,6 +126,11 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     if (locale === 'en' && generated) {
       const count = Number(generated[1])
       return `Generated ${count} ${count === 1 ? 'file' : 'files'}`
+    }
+    const saved = /^已保存 (\d+) 个文件$/.exec(value)
+    if (locale === 'en' && saved) {
+      const count = Number(saved[1])
+      return `Saved ${count} ${count === 1 ? 'file' : 'files'}`
     }
     if (locale !== 'en') return value
     const wrapped = /^Error: ([\s\S]*)$/.exec(value)
@@ -171,7 +184,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     const target=node.kind==='slice' ? sliceExportTarget(request.document,node.id) : {kind:'selection' as const,nodeIds:[node.id]}
     const settings=request.document.nodes[node.id].exportSettings || []
     if(!settings.length || save && settings.length !== 1){owner.current.cancel(request);return}
-    setBusy(true);setMessage('正在生成导出预览…');release();setPreviews([])
+    setBusy(true);setMessage(en?'Preparing export…':'正在准备导出…');release();setPreviews([])
     try {
       // Ordinary sRGB uses the same explicit clip encoding as the top bar.
       // Wide-gamut, HDR and negative channels stay blocked until that choice
@@ -195,6 +208,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
       if (remaining < 0) throw new Error('批量导出总尺寸超过 6400 万像素，请拆分设置')
       const next:Preview[]=[]
       for (const [settingIndex, {setting, size, scale, pixels}] of batch.entries()) {
+        setMessage(en?`Rendering ${settingIndex + 1} of ${batch.length}…`:`正在渲染第 ${settingIndex + 1}/${batch.length} 项…`)
         const format=(setting.format==='jpg'?'jpeg':setting.format) as 'png'|'svg'|'jpeg'|'webp'|'pdf'|'pdf-vector'|'tiff'|'heic'
         const { document: source } = request
         const layer = source.nodes[node.id]
@@ -226,7 +240,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
         if(save){
           download(name,asset.blob)
           desktopPet.event('export')
-          setMessage(`已生成 1 个文件`)
+          setMessage(`已保存 1 个文件`)
           return
         }
         const url=URL.createObjectURL(asset.blob);urls.current.push(url)
@@ -437,7 +451,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     {hasVectorPreset && !colorNotice && <p className="muted">{locale === 'en'
       ? `Vector PDF writes paths, gradients and text outlines as native PDF objects, independent of scale${vectorIssues.length ? `; this layer includes ${vectorIssues.map(issue => tr(issue)).join(', ')}, and falls back to a bitmap PDF` : ''}.`
       : `矢量 PDF 把路径、渐变与文字轮廓写为原生 PDF 对象，与倍率无关${vectorIssues.length?`；当前图层包含${vectorIssues.join('、')}，将回退为位图 PDF`:''}。`}</p>}
-    {message&&<p role="status">{present(message)}</p>}
+    {message&&<p role="status">{present(message)}{busy&&elapsed>0?(en?` · waiting ${elapsed}s`:` · 已等待 ${elapsed} 秒`):''}</p>}
     {node.exportSettings?.some(s=>s.format==='tiff')&&<p className="muted">{locale === 'en' ? 'TIFF exports uncompressed 8-bit RGBA with transparency and the sRGB or Display P3 profile. 16-bit samples are quantized to 8-bit.' : 'TIFF 导出未压缩的 8 位 RGBA，保留透明度以及 sRGB 或 Display P3 配置。16 位样本会量化为 8 位。'}</p>}
     {node.exportSettings?.some(s=>s.format==='heic')&&<p className="muted">{locale === 'en' ? 'HEIC is lossless HEVC (I_PCM, 4:4:4) with straight transparency and the sRGB or Display P3 profile. 16-bit samples are quantized to 8-bit.' : 'HEIC 是无损 HEVC（I_PCM，4:4:4），保留直线透明度以及 sRGB 或 Display P3 配置。16 位样本会量化为 8 位。'}</p>}
     {previews.map((p,i)=><div key={p.url} className="node-export-preview">{p.pdf?<span>{p.pdfVector?tr('PDF · 矢量'):tr('PDF · 精确位图')}</span>:p.tiff?<span>{locale === 'en' ? 'TIFF · 8-bit uncompressed' : 'TIFF · 8 位未压缩'}</span>:p.heic?<span>{locale === 'en' ? 'HEIC · lossless 4:4:4' : 'HEIC · 无损 4:4:4'}</span>:<img src={p.url} alt={indexed('图层导出预览', 'Layer export preview', i)}/>}<a href={p.url} download={p.name}>{p.name}</a></div>)}
