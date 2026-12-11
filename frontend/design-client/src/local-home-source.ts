@@ -9,14 +9,14 @@ export type HomeDocumentOps = {
   duplicate:(id:string)=>Promise<boolean>
   trash:(id:string,revision:number)=>Promise<boolean>
 }
-export type HomeSource = { kind:'web-local'|'desktop-workspace'|'desktop-files'; list:(limit?:number)=>Promise<HomeEntry[]>; open:(id:string)=>Promise<boolean>; ops?:HomeDocumentOps }
-type DesktopHomeSession = Pick<DesktopSession,'supportsWorkspace'|'listWorkspace'|'openWorkspace'|'status'|'trashWorkspace'|'renameWorkspaceFile'|'duplicateWorkspaceFile'>
+export type HomeSource = { kind:'web-local'|'desktop-workspace'|'desktop-files'; currentId?:string; list:(limit?:number)=>Promise<HomeEntry[]>; open:(id:string)=>Promise<boolean>; ops?:HomeDocumentOps }
+type DesktopHomeSession = Pick<DesktopSession,'supportsWorkspace'|'activeDocumentId'|'listWorkspace'|'openWorkspace'|'status'|'trashWorkspace'|'renameWorkspaceFile'|'duplicateWorkspaceFile'>
 /** Capability routing only. No backend, authentication, document decoding or
  * preview generation while listing metadata. Opening retains existing guards. */
 export function localHomeSource(desktop: DesktopHomeSession | null | undefined, web: { list:()=>Promise<HomeEntry[]>; open:(id:string)=>Promise<boolean> }): HomeSource {
   if (!desktop) return {kind:'web-local',...web}
   if (!desktop.supportsWorkspace) return {kind:'desktop-files',list:async()=>[],open:async()=>false}
-  return {kind:'desktop-workspace',list:async limit=>{
+  return {kind:'desktop-workspace',currentId:desktop.activeDocumentId,list:async limit=>{
     const result=await (limit===undefined?desktop.listWorkspace(false):desktop.listWorkspace(false,limit))
     if(result.status==='cancelled')return []
     if(result.status!=='ok')throw new Error(result.message)
