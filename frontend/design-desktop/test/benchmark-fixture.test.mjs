@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { benchmarkFixture } from '../scripts/lib/benchmark-fixture.mjs'
+import { benchmarkDragPercent, benchmarkFixture } from '../scripts/lib/benchmark-fixture.mjs'
+
+test('paired drags keep large fixtures at 100% and clear the hover handles on tiny layers', () => {
+  assert.equal(benchmarkDragPercent({ width: 120, height: 64 }), 100)
+  assert.equal(benchmarkDragPercent({ width: 25, height: 26 }), 256)
+  assert.equal(benchmarkDragPercent({ width: 80, height: 25 }), 256)
+  assert.equal(benchmarkDragPercent({ width: 0.5, height: 30 }), 6400)
+  for (const width of [0, -1, NaN, Infinity, undefined]) {
+    assert.throws(() => benchmarkDragPercent({ width, height: 60 }), /dimensions/)
+  }
+})
 
 const layer = (id, kind, children = []) => ({ id, name: id, kind, width: 40, height: 25, children })
 const sample = () => ({

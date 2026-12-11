@@ -32,6 +32,16 @@ export function benchmarkFixture(document, targetId) {
   throw Error('No visible, editable benchmark layer on the first page')
 }
 
+// A 25×26 rectangle at 100% can put all four hover handles over its
+// interior. Use the same authored dimensions for both sides of a paired run.
+export function benchmarkDragPercent({ width, height }) {
+  if (![width, height].every(value => Number.isFinite(value) && value > 0)) {
+    throw Error('Invalid benchmark drag dimensions')
+  }
+  const minimumSidePx = 64
+  return Math.max(100, Math.min(6400, Math.ceil(100 * minimumSidePx / Math.min(width, height))))
+}
+
 /** The tree is virtualized. Figma's Find button replaces it with a listbox. */
 export async function selectBenchmarkLayer(page, layer) {
   const row = page.getByTestId(`layer-${layer.id}`)

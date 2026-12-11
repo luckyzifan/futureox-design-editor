@@ -2,7 +2,7 @@
 // node benchmark-desktop.mjs FIXTURE OUTPUT BEFORE_EXECUTABLE AFTER_EXECUTABLE
 import { waitForWorkspaceSave } from './lib/workspace-save.mjs'
 import assert from 'node:assert/strict'
-import { benchmarkFixture, selectBenchmarkLayer } from './lib/benchmark-fixture.mjs'
+import { benchmarkDragPercent, benchmarkFixture, selectBenchmarkLayer } from './lib/benchmark-fixture.mjs'
 import { createRequire } from 'node:module'
 import { readFile, mkdir, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
@@ -16,6 +16,7 @@ await mkdir(output,{recursive:true})
 const fixtureSha256=createHash('sha256').update(await readFile(fixture)).digest('hex')
 const envelope=JSON.parse(await readFile(fixture,'utf8')),fixtureDocument=envelope.document??envelope
 const expected=benchmarkFixture(fixtureDocument,process.env.DESIGN_BENCH_LAYER_ID)
+const dragPercent=benchmarkDragPercent(fixtureDocument.nodes[expected.id])
 const rows=[]
 const order=(process.env.DESIGN_BENCH_ORDER||'0,1,1,0').split(',').map(Number)
 assert(order.length&&order.every(value=>value===0||value===1))
@@ -105,13 +106,21 @@ for(const variant of order){
   catch(error){fitSelection={ok:false,ms:performance.now()-fitStart,error:String(error),zoom:await surface.getAttribute('data-requested-camera-zoom')};await page.screenshot({path:path.join(output,`fit-failure-${run}.png`)})}
   if(variant===1)assert(fitSelection.ok,`Candidate fit-to-selection failed: ${fitSelection.error}`)
   // The baseline records the known failure; candidate completion is required.
-  // Compare drag at the same 100% scale, centered on the selected object.
-  await zoom(100)
+  await zoom(dragPercent)
   const box=await page.getByTestId('canvas-selection-outline').first().boundingBox();assert(box)
   const x=box.x+box.width*.45,y=box.y+box.height*.55
-  await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+96,y+32,{steps:24})
+  await page.mouse.move(x,y)
+  // Hover can mount a corner control between mousemove and pointerdown.
+  // Sample the actual hit after layout before measuring a translation.
+  const canDrag=await canvas.evaluate(async(el,{x,y})=>{
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+    const hit=document.elementFromPoint(x,y)
+    return !!hit && el.contains(hit) && !hit.closest('[data-testid^="corner-radius-"]')
+  },{x,y})
+  assert(canDrag,'Benchmark drag point is covered by a control')
+  await page.mouse.down();await page.mouse.move(x+96,y+32,{steps:24})
   const release=performance.now();await page.mouse.up();await settle()
-  operations.push({kind:'drag-release-to-detail',ms:performance.now()-release})
+  operations.push({kind:'drag-release-to-detail',percent:dragPercent,ms:performance.now()-release})
   const original=doc.nodes[group.id].transform
   const readTransform=()=>readStored(group.id)
   await saved()
