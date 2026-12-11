@@ -659,7 +659,7 @@ test('blank canvas menus follow Mac Figma and Sketch and view toggles do not edi
     expect(sketch.find(item => item.command === 'paste-here')?.label).toBe('粘贴')
     expect(sketch.find(item => item.command === 'zoom-100')).toMatchObject({ label: '缩放至实际尺寸', shortcut: '⌘0' })
     expect(sketch.find(item => item.command === 'zoom-fit')).toMatchObject({ label: '适应画布', shortcut: '⌘1' })
-    expect(sketch.find(item => item.command === 'toggle-rulers')?.shortcut).toBe('⌃R')
+    expect(sketch.find(item => item.command === 'toggle-rulers')).toMatchObject({ label: '显示标尺', shortcut: '⌃R' })
     expect(sketch.find(item => item.command === 'toggle-grid')).toMatchObject({ label: '网格', checked: false, shortcut: '⌃G' })
     expect(sketch.find(item => item.command === 'toggle-layout-grids')).toMatchObject({ label: '布局', shortcut: '⌃L' })
     expect(sketch.find(item => item.command === 'set-tool-frame')?.label).toBe('插入画框')

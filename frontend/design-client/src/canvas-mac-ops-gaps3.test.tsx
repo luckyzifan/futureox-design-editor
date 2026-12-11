@@ -348,9 +348,13 @@ test('mounted empty-canvas menus list the Mac Figma and Sketch rows', async () =
   expect(labels()).toContain('插件')
   await act(async () => { interfacePreference.set({ uiMode: 'sketch' }) })
   expect(commands()).toEqual([
-    'paste-here', 'select-all', 'zoom-100', 'zoom-fit', 'toggle-rulers', 'toggle-grid', 'toggle-layout-grids', 'set-tool-frame', 'set-tool-rectangle', 'set-tool-ellipse', 'set-tool-text',
+    'paste-here', 'select-all', 'zoom-100', 'zoom-fit', 'toggle-grid', 'toggle-layout-grids', 'set-tool-frame', 'set-tool-rectangle', 'set-tool-ellipse', 'set-tool-text',
   ])
   expect(labels()).toContain('插入画框')
-  expect(labels()).not.toContain('显示/隐藏界面')
+  expect(labels()).toContain('命令栏…')
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-menu-group="view"]')!.click())
+  const view = document.querySelector<HTMLElement>('.canvas-context-submenu[aria-label="查看"]')!
+  expect([...view.querySelectorAll('[role="menuitemcheckbox"]')].map(item => item.getAttribute('aria-label')))
+    .toEqual(['显示标尺', '显示界面'])
   interfacePreference.set({ uiMode: 'figma' })
 })

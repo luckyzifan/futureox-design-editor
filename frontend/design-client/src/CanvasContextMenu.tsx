@@ -10,7 +10,7 @@ import { sendSelection, sendTargets } from './sketch-send'
 import { componentsPage } from './sketch-symbol'
 import { canvasContextItems, clampContextMenu, lockedSelectionIds, moveToPageIndex, pluginsMenuIndex, type ContextMenuOrigin } from './canvas-menu-model'
 import { useShortcutProfile } from './shortcut-preference'
-import { shortcutPlatform } from './shortcut-profiles'
+import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { desktopBridge } from './desktop'
 import { userPages } from './fig-document'
 import { pluginLaunchGrant, requestOpenPlugins } from './plugins/open-plugins'
@@ -31,6 +31,7 @@ export type CanvasContextMenuProps = {
   onClose: () => void
   onEditText?: (id: string) => void
   onToggleUi?: () => void
+  interfaceVisible?: boolean
   /** Figma layer rows. Collapses the tree; it does not edit the document. */
   onCollapseLayers?: () => void
 }
@@ -47,7 +48,7 @@ const sketchBranches = {
   path: ['close-path', 'join-paths', 'reverse-order', 'outline-stroke', 'flatten', 'rotate-copies'],
 } satisfies Record<string, EditorCommand[]>
 type SketchBranch = keyof typeof sketchBranches
-type MenuBranch = SketchBranch | 'more' | 'pages' | 'plugins' | 'copy-as' | 'selection' | 'order' | 'transform' | 'geometry'
+type MenuBranch = SketchBranch | 'more' | 'pages' | 'plugins' | 'copy-as' | 'selection' | 'order' | 'transform' | 'geometry' | 'view'
 const sketchDirect: EditorCommand[] = [
   'cut', 'copy', 'paste', 'duplicate', 'duplicate-behind', 'delete',
   'auto-layout', 'remove-auto-layout',
@@ -85,7 +86,8 @@ function menuButtons(menu: HTMLElement) {
 }
 
 export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.state.selection.length ? 'canvas' : 'empty-canvas',
-  candidates = [], layerPickerOnly = false, onLayerPreview, onClose, onEditText, onToggleUi, onCollapseLayers }: CanvasContextMenuProps) {
+  candidates = [], layerPickerOnly = false, onLayerPreview, onClose, onEditText, onToggleUi, interfaceVisible = true,
+  onCollapseLayers }: CanvasContextMenuProps) {
   const { locale, uiMode } = useInterfacePreferences(), text = canvasText[locale]
   const state = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const root = useRef<HTMLDivElement>(null), submenu = useRef<HTMLDivElement>(null), close = useRef(onClose)
@@ -114,6 +116,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     more: locale === 'en' ? 'More' : '更多',
     order: locale === 'en' ? 'Arrange' : '排列',
     geometry: locale === 'en' ? 'Geometry' : '几何',
+    view: text.viewMenu,
     layers: figma || layerPickerOnly ? text.selectLayer : locale === 'en' ? 'Select' : '选择', pages: send ? (locale === 'en' ? 'Send To' : '发送至') : text.moveToPage, plugins: text.plugins, 'copy-as': text.copyAs, selection: text.selectSame,
   }
   const items = layerPickerOnly ? [] : canvasContextItems(editor, { profile, platform: shortcutPlatform(), desktop: !!desktopBridge() }, uiMode, origin)
@@ -285,6 +288,18 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     return item ? [menuCommand(item)] : []
   })
   function renderBranch(name: MenuBranch) {
+    if (name === 'view') return <>
+      {commandRows(['toggle-rulers'])}
+      {onToggleUi && <button type="button" role="menuitemcheckbox" aria-label={text.showInterface}
+        aria-checked={interfaceVisible} disabled={state.busy || editor.interactionActive}
+        onClick={() => { restoreFocus.current = true; close.current(); onToggleUi() }}>
+        <span className="context-label">
+          <Check size={13} aria-hidden="true" style={{ visibility: interfaceVisible ? 'visible' : 'hidden', flex: 'none' }} />
+          {text.showInterface}
+        </span>
+        <kbd>{formatShortcutCombo('Mod+.', shortcutPlatform())}</kbd>
+      </button>}
+    </>
     const rows = figma ? visible.map(item => ({ ...item, depth: 0 })) : sketchPickerRows(visible, parents)
     return <>
       {name === 'layers' ? rows.map(candidate => <button type="button" role="menuitem" key={candidate.id}
@@ -364,6 +379,10 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
         </> : visibleItems.map((item, index) => {
           const separator = previousGroup && previousGroup !== item.group
           previousGroup = item.group
+          if (empty && !figma && item.command === 'toggle-rulers') return <div key={item.command} role="none">
+            {separator && <div role="separator" />}
+            {branchButton('view', item.disabled)}
+          </div>
           if (state.selection.length && foldedGroups.includes(item.group)) {
             const name = item.group as MenuBranch
             return <div key={item.group} role="none">
@@ -392,11 +411,13 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           {origin === 'canvas' && visible.length > 0 && branchButton('layers')}
           {pagePicker(state.busy || editor.interactionActive || locked || userPages(state.doc).length < 2)}
         </>}
-        {empty && figma && <>
+        {empty && <>
           <div role="separator" />
-          {onToggleUi && <button type="button" role="menuitem" onClick={() => { close.current(); onToggleUi() }}>{text.toggleUi}</button>}
-          <button type="button" role="menuitem" onClick={() => { close.current(); requestCommandSearch(previousFocus.current) }}>{commandSearchCopy(uiMode, locale).label}</button>
-          {pluginPicker}
+          {figma && onToggleUi && <button type="button" role="menuitem" onClick={() => { close.current(); onToggleUi() }}>{text.toggleUi}</button>}
+          <button type="button" role="menuitem" onClick={() => { close.current(); requestCommandSearch(previousFocus.current) }}>
+            {figma ? commandSearchCopy(uiMode, locale).label : text.commandBar}
+          </button>
+          {figma && pluginPicker}
         </>}
       </>}
     </div>
