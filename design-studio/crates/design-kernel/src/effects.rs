@@ -841,6 +841,56 @@ pub(crate) fn figma_export_tent_radius(device_radius: f64) -> f64 {
     }
 }
 
+/// Device PNG layer filters quantize before sibling paint and clipping.
+/// Native and reference compositors must agree on the radius, sample ties
+/// and dither coordinates. Masks only use the radius correction.
+#[derive(Clone, Copy)]
+pub struct DeviceLayerBlur {
+    profile: RasterProfile,
+    rectangle: bool,
+    uniform_dither: bool,
+}
+
+impl DeviceLayerBlur {
+    pub(crate) fn for_node(node: &crate::scene::Node, profile: RasterProfile, compatible: bool) -> Option<Self> {
+        (compatible && profile.is_device_export()).then_some(Self {
+            profile,
+            rectangle: node.kind == "rectangle",
+            uniform_dither: node.blend != "pass-through" && node.opacity == 1.,
+        })
+    }
+
+    pub fn radius(self, authored: f64) -> f64 {
+        if self.rectangle { figma_export_tent_radius(authored) } else { authored }
+    }
+
+    pub fn apply(
+        self,
+        source: Surface,
+        authored: f64,
+        fixes: &mut Vec<crate::fidelity::FalseHalfFix>,
+    ) -> Result<Surface, String> {
+        if authored == 1. {
+            return figma_portable_layer_blur(source, self.profile);
+        }
+        let radius = self.radius(authored);
+        if self.rectangle && authored >= 4. {
+            return figma_dithered_tent_blur(source, radius, self.profile);
+        }
+        // Record ties against the sharp layer. Final resolve may apply
+        // them only if all four composited planes still have these samples.
+        let means = figma_false_half_means(&source, radius);
+        let mut blurred = portable_tent_blur_edge(&source, radius, false)?;
+        if self.uniform_dither {
+            apply_figma_uniform_opaque_dither(&source, &mut blurred, radius, self.profile)?;
+        }
+        if !means.is_empty() {
+            fixes.extend(figma_false_half_fixes(&means, &blurred, self.profile)?);
+        }
+        Ok(blurred)
+    }
+}
+
 /// One device-pixel tent has separable integer weights [1, 4, 1]/6.
 /// The two byte-rounded passes can lose an exact half-code before the 2×2
 /// export resolve. Lift those ties only when the resolved byte then equals

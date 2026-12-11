@@ -1213,6 +1213,16 @@ fn reduced_gaussian_source(n:&Node,matrix:Transform,plan:&GaussianRegion,path:&c
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuNode {
+    /// Native material bridge only. Web effects already carry the adjusted
+    /// radius. Preserve the authored device radius for each filtered effect
+    /// so native export applies its radius correction exactly once.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[serde(skip)]
+    pub device_layer_blurs: Vec<(usize, crate::effects::DeviceLayerBlur, f64)>,
+    /// Geometric right edge, before viewport clipping or integer rounding.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[serde(skip)]
+    pub export_backdrop_right: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub analytic_region: Option<analytic_regions::NodeRegion>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2845,9 +2855,19 @@ impl Compiler<'_> {
             && n.background_fills().next().is_some_and(|paint| paint.kind == "linear")
             && prepared.and_then(|p| crate::coverage::rectangle(&p.fill)).is_some_and(|edges|
                 crate::sketch_gradient::SketchGradient::for_node(self.doc, n, matrix, edges).is_some());
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut device_layer_blurs = Vec::new();
         self.nodes.insert(
             id.to_owned(),
             GpuNode {
+                #[cfg(not(target_arch = "wasm32"))]
+                export_backdrop_right: if rgba8 && self.profile.is_export() && n.kind == "rectangle"
+                    && n.backdrop_effect().is_some()
+                {
+                    prepared.and_then(|p| crate::coverage::rectangle(&p.fill)).map(|edges| edges[2])
+                } else {
+                    None
+                },
                 analytic_region: analytic_region.clone(),
                 uniform_inner_shadow: uniform_shadow.is_some().then_some(true),
                 wide_image_gaussian,
@@ -2987,7 +3007,8 @@ impl Compiler<'_> {
                             !(omit_backdrop && e.kind == "background-blur") && !omit_filter
                     })
                     .cloned()
-                    .map(|mut e| {
+                    .enumerate()
+                    .map(|(_effect_index, mut e)| {
                         if e.kind == "shadow" && !rgba8 && self.doc.color_management.is_none() && scale > 0. {
                             let radius = n.text_shadow_radius(&e, scale);
                             if radius != e.radius * scale {
@@ -3001,6 +3022,14 @@ impl Compiler<'_> {
                         // native/WebGPU/WebGL2 consume the shared scene contract.
                         if e.kind == "blur" {
                             let device_radius = e.blur_radius() * scale;
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if e.gradient_blur.is_none()
+                                && let Some(plan) = crate::effects::DeviceLayerBlur::for_node(
+                                    n, self.profile, rgba8 && self.doc.color_management.is_none(),
+                                )
+                            {
+                                device_layer_blurs.push((_effect_index, plan, device_radius));
+                            }
                             if !crate::fidelity::layer_blur_active(
                                 device_radius,
                                 self.profile,
@@ -3025,6 +3054,8 @@ impl Compiler<'_> {
                         e
                     })
                     .collect(),
+                #[cfg(not(target_arch = "wasm32"))]
+                device_layer_blurs,
             },
         );
         for (fx_idx, fx) in n.effects.iter().enumerate().filter(|(_, e)| e.visible) {

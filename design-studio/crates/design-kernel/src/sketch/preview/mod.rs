@@ -510,6 +510,10 @@ fn visit(
     scene.nodes.insert(
         id.clone(),
         GpuNode {
+            #[cfg(not(target_arch = "wasm32"))]
+            device_layer_blurs: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            export_backdrop_right: None,
             analytic_region: None,
             uniform_inner_shadow: None,
             wide_image_gaussian: None,
