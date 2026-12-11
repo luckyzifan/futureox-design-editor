@@ -432,7 +432,11 @@ test.skipIf(process.platform !== 'darwin' || !MACOS_BACKEND_EXE)(
     const sidecar = new Sidecar(MACOS_BACKEND_EXE!, recoveryDir, { timeoutMs: 90_000 })
     const bridge: NonNullable<DesktopBridge['fonts']> = {
       async list() {
-        const res = await sidecar.request('fonts.list')
+        let res = await sidecar.request('fonts.list')
+        // A cold scan is chunked; keep requesting pages until complete.
+        for (let pages = 0; res.complete === false && pages < 64; pages++) {
+          res = await sidecar.request('fonts.list')
+        }
         return {
           status: 'ok',
           fonts: res.fonts as DesktopFont[],

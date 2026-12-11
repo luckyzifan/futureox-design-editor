@@ -640,8 +640,18 @@ fn dispatch(
             json!({"removed":backend.recovery_remove(&parse_params::<RecoveryId>(params)?.recovery_id)?}),
         ),
         "fonts.list" => {
-            parse_params::<Empty>(params)?;
-            output(backend.fonts.list()?)
+            // Additive chunked enumeration: `{}` resumes (or starts) a bounded
+            // scan and reports the accumulated page plus `complete`. `fresh`
+            // restarts from the first root for an explicit refresh action.
+            #[derive(Deserialize, Default)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct ListFonts {
+                fresh: Option<bool>,
+            }
+            let request = parse_params::<ListFonts>(params)?;
+            output(backend
+                .fonts
+                .list_page(request.fresh.unwrap_or(false), cancel)?)
         }
         "fonts.read" => {
             #[derive(Deserialize)]

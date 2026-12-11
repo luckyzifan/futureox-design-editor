@@ -13,6 +13,9 @@ export type DesktopOpenDialogResult =
   | { kind: 'large'; displayName: string; large: DesktopResult<LargeDocumentStatus> }
 export type DesktopFont = { id: string; family: string; style: string; postscript: string; index: number; sourceIndex?: number; weight?: number; italic?: boolean; variable?: boolean; axes?: ReadonlyArray<{ tag: string; min: number; max: number; default: number }> }
 export type DesktopFontData = { font: DesktopFont; data: string; index: number; sourceIndex: number; extracted: boolean }
+/** Chunked `fonts.list`: `complete === false` means more pages remain. Older
+ * backends omit both fields, which consumers treat as a complete listing. */
+export type DesktopFontListing = { fonts: DesktopFont[]; truncated: boolean; skippedCollections: number; complete?: boolean; scanId?: string }
 export type SketchLayerAction = 'sketch-collapse-layers' | 'sketch-focus-layers' | 'sketch-find-layer' | 'sketch-reveal-layer'
 export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' | 'sketch-replace-selected-library' | 'sketch-show-comments' | 'sketch-include-resolved' | 'sketch-show-prototyping' | 'sketch-open-workspace' | 'sketch-document-settings' | 'sketch-show-selection' | 'sketch-show-highlight' | 'sketch-show-guides' |
   'sketch-select-next' | 'sketch-select-previous' | 'sketch-deselect' | 'sketch-show-canvas' | 'sketch-show-assets' |
@@ -448,7 +451,9 @@ export interface DesktopBridge {
   rendererReady?(): Promise<DesktopResult>
   performTextCommand?(command: 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'delete' | 'selectAll'): Promise<DesktopResult>
   readonly fonts?: {
-    list(): Promise<DesktopResult<{ fonts: DesktopFont[]; truncated: boolean; skippedCollections: number }>>
+    list(): Promise<DesktopResult<DesktopFontListing>>
+    /** Explicit refresh that bypasses the host listing TTL and restarts the scan. */
+    refresh?(): Promise<DesktopResult<DesktopFontListing>>
     read(request: { id: string }): Promise<DesktopResult<DesktopFontData>>
   }
   readonly workspaceRoot?: WorkspaceRootBridge

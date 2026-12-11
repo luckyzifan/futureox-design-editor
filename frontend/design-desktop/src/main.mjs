@@ -1028,13 +1028,46 @@ register('workspace-reveal', async (value) => {
 }, false)
 register('fonts-list', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
-  // Reuse the first bounded enumeration across document/window changes. Reads
-  // still validate the actual font hash; expiration or stale reads trigger a rescan.
+  // Each backend chunk is bounded so it can never hit the sidecar deadline; the
+  // host loop below keeps the bridge contract of returning a complete listing.
+  // Only a completed listing is shared across document/window changes. Reads
+  // still validate the actual font hash; expiration or stale reads rescan.
   if (!fontListing || Date.now() - fontListedAt > 5 * 60_000) {
     fontListedAt = Date.now()
-    fontListing = backend.request('fonts.list').catch(error => { fontListing = undefined; throw error })
+    const pending = (async () => {
+      let result = await backend.request('fonts.list')
+      for (let pages = 0; result.complete === false && pages < 64; pages++) {
+        result = await backend.request('fonts.list')
+      }
+      return result
+    })().then(result => {
+      // A capped partial listing must not be pinned to the TTL cache.
+      if (result.complete === false && fontListing === pending) fontListing = undefined
+      return result
+    }).catch(error => {
+      if (fontListing === pending) fontListing = undefined
+      throw error
+    })
+    fontListing = pending
   }
   return { status: 'ok', ...await fontListing }
+}, false)
+// The picker's refresh action is an explicit host command: it bypasses the
+// five minute listing TTL and restarts the backend scan from the first root.
+// Changed files are still re-hashed because the backend validates metadata.
+register('fonts-refresh', async (value) => {
+  if (value !== undefined) throw new Error('Unexpected arguments')
+  fontListing = undefined
+  fontListedAt = 0
+  let result = await backend.request('fonts.list', { fresh: true })
+  for (let pages = 0; result.complete === false && pages < 64; pages++) {
+    result = await backend.request('fonts.list')
+  }
+  if (result.complete !== false) {
+    fontListing = Promise.resolve(result)
+    fontListedAt = Date.now()
+  }
+  return { status: 'ok', ...result }
 }, false)
 register('fonts-read', async (value) => {
   const r = record(value, ['id']); workspaceIdentity(r.id)

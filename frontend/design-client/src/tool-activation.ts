@@ -13,7 +13,8 @@ async function loadCodeFont(document:DesignDocument){
  if(existing){codeFont={id:existing[0],resource:existing[1]};return}
  const fonts=desktopBridge()?.fonts
  if(!fonts)throw new Error('请先通过字体面板导入等宽字体')
- const listed=await fonts.list();if(listed.status!=='ok')throw new Error(listed.status==='cancelled'?'已取消字体载入':listed.message)
+ let listed=await fonts.list();for(let pages=0;listed.status==='ok'&&listed.complete===false&&pages<64;pages++)listed=await fonts.list()
+ if(listed.status!=='ok')throw new Error(listed.status==='cancelled'?'已取消字体载入':listed.message)
  const candidates=listed.fonts.filter(f=>/Menlo|Monaco|Mono|Consolas|Courier/i.test(f.family)).sort((a,b)=>Number(!/Menlo/i.test(a.family))-Number(!/Menlo/i.test(b.family))||Number(!/Regular|Normal|Book/i.test(a.style))-Number(!/Regular|Normal|Book/i.test(b.style)))
  if(!candidates.length)throw new Error('没有找到本机等宽字体，请在字体面板导入')
  const result=await fonts.read({id:candidates[0].id});if(result.status!=='ok')throw new Error(result.status==='cancelled'?'已取消字体读取':result.message)

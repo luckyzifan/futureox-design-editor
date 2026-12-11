@@ -224,7 +224,12 @@ impl Backend {
             workspace: None,
             workspace_issue: Some("NOT_INITIALIZED"),
             plugin_storage: None,
-            fonts: fonts::FontCatalog::system(),
+            // The host-selected recovery directory is app-owned, so the font
+            // metadata cache lives beside it. Only *.recovery.json files in
+            // that directory are recovery records, so a cache file is inert.
+            fonts: fonts::FontCatalog::system_with_cache(
+                recovery_dir.join("font-catalog-v1.json"),
+            ),
             sketch_sessions: sketch_session::Sessions::default(),
             large_documents: large_document::Sessions::new(recovery_dir.join("large-documents")),
         })

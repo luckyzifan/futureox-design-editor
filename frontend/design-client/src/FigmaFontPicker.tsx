@@ -315,9 +315,25 @@ export function FigmaFontPicker({
       setStatus('正在读取本机字体…')
       try {
         if (native) {
-          const result = await importStep(request, () => native.list())
+          // A cold scan is chunked so it cannot block saves or hit the sidecar
+          // deadline. Keep requesting bounded pages until the host reports the
+          // enumeration complete; refresh restarts it from the first root.
+          let result = await importStep(request, () =>
+            forceRefresh && native.refresh ? native.refresh() : native.list(),
+          )
           if (result.status !== 'ok') {
             throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
+          }
+          for (let pages = 0; result.complete === false; pages++) {
+            if (pages >= 64) throw new Error('字体扫描耗时过长，请重新刷新本机字体')
+            setStatus({
+              zh: `正在读取本机字体…已发现 ${result.fonts.length} 款`,
+              en: `Reading local fonts… ${result.fonts.length} found`,
+            })
+            result = await importStep(request, () => native.list())
+            if (result.status !== 'ok') {
+              throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
+            }
           }
           nativeCatalogCache.set(native, result.fonts)
           bumpCatalogEpoch()
