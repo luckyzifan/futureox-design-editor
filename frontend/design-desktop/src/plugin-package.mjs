@@ -192,8 +192,9 @@ export function isWatchedFolderSelfRename(folder, name, platform = process.platf
 }
 
 /** Reconcile live directory watches from the same bounded catalog scan. */
-export function createPluginCatalogWatcher(profile, refresh) {
+export function createPluginCatalogWatcher(profile, refresh, watchDirectory = watch) {
   const watchers = new Map()
+  let requested = new Set()
   let timer
   let closed = false
   function changed() {
@@ -208,15 +209,20 @@ export function createPluginCatalogWatcher(profile, refresh) {
       // The profile watch sees creation/removal of the plugins directory itself.
       const ordered = [...folders].sort((left, right) => left.split(path.sep).length - right.split(path.sep).length)
       const next = new Set([profile, ...ordered.slice(0, LOCAL_PLUGIN_WATCH_LIMIT)])
+      // Reconcile once after expanding the watch set. A folder may disappear
+      // between the scan and fs.watch, without delivering a single event.
+      const expanded = [...next].some(folder => !requested.has(folder))
+      requested = next
       for (const [folder, watcher] of watchers) {
         if (!next.has(folder)) { watcher.close(); watchers.delete(folder) }
       }
       for (const folder of next) {
         if (watchers.has(folder)) continue
         try {
-          const watcher = watch(folder, { persistent: false }, (event, name) => {
+          const watcher = watchDirectory(folder, { persistent: false }, (event, name) => {
+            if (watchers.get(folder) !== watcher) return
             if (folder !== profile && event === 'rename' && isWatchedFolderSelfRename(folder, name)) {
-              if (process.platform !== 'win32' || watchers.get(folder) === watcher) watchers.delete(folder)
+              watchers.delete(folder)
               watcher.close()
             }
             const isPluginsDir = name == null || (process.platform === 'win32'
@@ -229,16 +235,18 @@ export function createPluginCatalogWatcher(profile, refresh) {
             if (watchers.get(folder) !== watcher) return
             watchers.delete(folder)
             watcher.close()
-            if (process.platform === 'win32' && folder !== profile) changed()
+            changed()
           })
-        } catch { /* The catalog can still refresh when the panel opens. */ }
+        } catch { /* The reconciliation scan below also covers failed registrations. */ }
       }
+      if (expanded) changed()
     },
     close() {
       closed = true
       clearTimeout(timer)
       for (const watcher of watchers.values()) watcher.close()
       watchers.clear()
+      requested.clear()
     },
   }
 }
