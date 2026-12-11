@@ -139,7 +139,8 @@ export const surfaceEnglish: Readonly<Record<string, string>> = Object.freeze({
   "交互原型": "Prototype",
   "样式名称": "Style name",
   "用选中图层更新": "Update from selection",
-  "发布当前文档的组件为带版本与摘要的组件库；在其他文件导入，同一组件库的更新保留实例覆盖。": "Publish this document’s components as a versioned library with a digest. Import it into other files. Updates to the same library keep instance overrides.",
+  "发布当前文档的组件为带版本与摘要的组件库；本地 .fig / .fd / .sketch 设计也能直接挂载为库快照；再次选择同名文件即更新版本并保留实例覆盖。": "Publish this document’s components as a versioned library with a digest. Local .fig / .fd / .sketch designs can also be mounted directly as library snapshots. Selecting a same-named file again updates the version and keeps instance overrides.",
+  "设计文件中没有组件、共享样式或变量": "The design file has no components, shared styles or variables",
   "组件库版本": "Library version",
   "发布组件库文件": "Publish library file",
   "导入 / 更新组件库": "Import / update library",
@@ -351,6 +352,7 @@ export const surfaceEnglish: Readonly<Record<string, string>> = Object.freeze({
   "组件库标识无效": "The library ID is invalid",
   "组件库版本倒退或同版本内容冲突": "The library version went backwards, or the same version has conflicting content",
   "组件库字体标识冲突": "A library font ID conflicts",
+  "组件库和当前文档的色彩设置不同，请先统一色彩设置": "Match the library and document color settings before importing",
 
   "表达式深度超过限制": "The expression is deeper than the limit",
   "表达式": "Expression",

@@ -7,7 +7,7 @@ import { validateDocument, type DesignDocument } from './model'
 import { sameDocumentPreparationRuntime, type DocumentPreparationRuntime } from './document-preparation-identity'
 import type { StructuredImportFormat } from './import-design-bytes'
 
-export type WorkerImportFormat = 'fig' | 'sketch' | 'sketch-library' | 'pdf'
+export type WorkerImportFormat = 'fig' | 'sketch' | 'sketch-library' | 'pdf' | 'fd'
 export type PreparedImportFormat = Exclude<WorkerImportFormat, 'sketch-library'> | StructuredImportFormat
 export type PreparedImportResult = ImportedDesign & { validatedJson: string; runtime: DocumentPreparationRuntime; figCacheKey?: string; figCacheHit?: boolean }
 

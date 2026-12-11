@@ -13,8 +13,10 @@ import { uid, defaultTextStyle, type DesignDocument } from './model'
 import {
   emptySystem,
   installLibrary,
+  librarySourceId,
   publishLibrary,
   verifyLibrary,
+  prepareDesignLibrary,
   prepareSketchLibrary,
   variableValue,
 } from './design-system'
@@ -233,7 +235,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
             <section className="design-tools-section">
               <div className="dialog-card">
                 <p className="dialog-status-note">
-                  {tr('发布当前文档的组件为带版本与摘要的组件库；在其他文件导入，同一组件库的更新保留实例覆盖。')}
+                  {tr('发布当前文档的组件为带版本与摘要的组件库；本地 .fig / .fd / .sketch 设计也能直接挂载为库快照；再次选择同名文件即更新版本并保留实例覆盖。')}
                 </p>
                 <div className="dialog-toolbar">
                   <input
@@ -271,7 +273,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                 ref={file}
                 hidden
                 type="file"
-                accept=".fdlib,.sketch"
+                accept=".fdlib,.sketch,.fig,.fd"
                 onChange={async (e) => {
                   const f = e.target.files?.[0]
                   e.target.value = ''
@@ -281,18 +283,32 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                     if (f.size > 32 * 1024 * 1024) throw new Error('组件库超过 32 MB')
                     const target = editor.state.doc
                     let warnings: string[] = []
+                    const sourceFormat = /\.(fig|fd)$/i.exec(f.name)?.[1]?.toLowerCase()
                     const p = f.name.toLowerCase().endsWith('.sketch')
                       ? await importStep(request, async () => {
                           const imported = await importFileInWorker(f, f.name.replace(/\.sketch$/i,''), 'sketch-library', request.signal)
                           warnings = imported.warnings
                           return prepareSketchLibrary(imported.document, target)
                         })
-                      : await (async () => {
-                          const source = await importStep(request, () => f.text())
-                          return importStep(request, () => verifyLibrary(JSON.parse(source)))
-                        })()
+                      : sourceFormat === 'fig' || sourceFormat === 'fd'
+                        ? await importStep(request, async () => {
+                            const bytes = await f.arrayBuffer()
+                            const id = await librarySourceId(f.name)
+                            const imported = await importFileInWorker(
+                              bytes,
+                              f.name.replace(/\.(fig|fd)$/i, ''),
+                              sourceFormat,
+                              request.signal,
+                            )
+                            warnings = imported.warnings
+                            return prepareDesignLibrary({ ...imported.document, id }, target)
+                          })
+                        : await (async () => {
+                            const source = await importStep(request, () => f.text())
+                            return importStep(request, () => verifyLibrary(JSON.parse(source)))
+                          })()
                     request.assertCurrent()
-                    const result=editor.change('安装组件库', (d) => installLibrary(d, p))
+                    const result=editor.change('安装组件库', (d) => installLibrary(d, p, sourceFormat === 'fig' || sourceFormat === 'fd'))
                     if(f.name.toLowerCase().endsWith('.sketch') && result.status!=='rejected' &&
                       request.isCurrent() && editor.state.doc.designSystem?.libraries[p.id]?.digest===p.digest){
                       registerLibrarySource(editor,p.id,f)
@@ -300,7 +316,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                     }
                     setError(editor.state.doc === target && editor.state.message !== '安装组件库' ? editor.state.message : warnings.join('；'))
                   } catch (e) {
-                    if (request.isCurrent()) setError(String(e))
+                    if (request.isCurrent()) setError(e instanceof Error ? e.message : String(e))
                   }
                 }}
               />
