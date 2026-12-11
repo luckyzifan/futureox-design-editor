@@ -1703,6 +1703,36 @@ fn sketch_style_font_descriptor_remains_separate_from_the_first_run() {
         "RunFace"
     );
 
+    // An explicitly authored default weight and a missing axis render
+    // alike, but must remain distinguishable in both native descriptors.
+    for (layer_axis, run_axis) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut input = page.clone();
+        let style_path =
+            "/style/textStyle/encodedAttributes/MSAttributedStringFontAttribute/attributes";
+        let run_path =
+            "/attributedString/attributes/0/attributes/MSAttributedStringFontAttribute/attributes";
+        for (path, explicit) in [(style_path, layer_axis), (run_path, run_axis)] {
+            if explicit {
+                input["layers"][1].pointer_mut(path).unwrap()["variation"] =
+                    json!({"2003265652":400.0});
+            }
+        }
+        let doc = import_sketch_report(&pack(&input)).unwrap().document;
+        let fd =
+            crate::binfmt::encode_authored_json(&serde_json::to_string(&doc).unwrap()).unwrap();
+        let doc = serde_json::from_str(&crate::binfmt::decode_authored_json(&fd).unwrap()).unwrap();
+        let output = retained(&doc);
+        for path in [style_path, run_path] {
+            let before = input["layers"][1].pointer(path).unwrap();
+            let after = output["layers"][1].pointer(path).unwrap();
+            assert_eq!(
+                after.get("variation"),
+                before.get("variation"),
+                "layer={layer_axis} run={run_axis} at {path}"
+            );
+        }
+    }
+
     let mut edited = decoded.clone();
     edited.nodes.get_mut("n2").unwrap().font_size = 28.;
     let out = retained(&edited);
