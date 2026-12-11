@@ -9,6 +9,7 @@ members = [
     "crates/design-raster",
     "crates/design-runtime",
     "crates/design-formats",
+    "crates/design-gpu-packet",
     "crates/design-kernel",
     "crates/design-gpu",
     "crates/design-desktop-backend",

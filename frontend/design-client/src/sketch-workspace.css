@@ -14,6 +14,9 @@
   --editor-chrome-divider: #fff;
   --sketch-tool-size: 36px;
   --sketch-controls-inset: 8px;
+  /* The horizontal ruler and its origin must stay below the window toolbar;
+     otherwise the floating tool groups cover every hit point on the ruler. */
+  --sketch-ruler-inset: 52px;
   grid-template-rows: 52px 0 minmax(0, 1fr) auto;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   &[data-window-controls="inset"] { --sketch-controls-inset: 78px; }
@@ -32,6 +35,14 @@
   .canvas-workspace { grid-row: 1 / 4; }
   &:not(.chrome-hide-inspector,.chrome-hidden,.chrome-minimized) .editor-workspace > .canvas-workspace { margin-right: 1px; }
   .canvas-workspace:has(.source-document-status) { grid-row: 3; }
+  /* The canvas starts under the 52px window toolbar. Keep the horizontal
+     ruler and the draggable origin in that unobstructed band instead of
+     leaving them underneath the toolbar's hit targets. The vertical ruler
+     remains at the left edge. */
+  .canvas-guide-layer > .canvas-ruler.horizontal,
+  .canvas-guide-layer > .ruler-origin {
+    top: var(--sketch-ruler-inset);
+  }
   .canvas-workspace:not(:has(.source-document-status)) .import-notice { top: 64px; }
   .sketch-inactive-corner:not(:hover) { opacity: 0; }
   .selection-size-pill { fill: #595bff; }

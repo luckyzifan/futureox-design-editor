@@ -5,7 +5,7 @@ import React, { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { CommandSearch } from './CommandSearch'
-import { commandSearchEntries, commandSearchText, filterCommandSearch, quickInsertEntries, runCommandSearch } from './command-search'
+import { commandSearchEntries, commandSearchGroupLabel, commandSearchText, filterCommandSearch, quickInsertEntries, runCommandSearch } from './command-search'
 import { recordCommandSearchUse, resetCommandSearchRecent } from './command-recent'
 import { closeCommandSearch, commandSearchSnapshot, requestCommandSearch } from './command-search-session'
 import { canvasMenuItems, sketchCommandLabel } from './canvas-menu-model'
@@ -189,6 +189,46 @@ test('entries reuse menu admission, names, aliases and profile shortcuts without
   expect(filterCommandSearch(entries, 'no-such-command')).toEqual([])
   expect(JSON.stringify(editor.state.doc)).not.toContain('group')
   expect(editor.canUndo).toBe(false)
+})
+
+test('every generated command group has a localized filter label in both layouts and languages', () => {
+  const shape = node('rectangle', 10, 20, 30, 40)
+  const editor = editorWith([shape])
+  editor.select([shape.id])
+  for (const [context, locale] of [[figma, 'zh-CN'], [figma, 'en'], [sketch, 'zh-CN'], [sketch, 'en']] as const) {
+    for (const entry of commandSearchEntries(editor, context, locale)) {
+      expect(commandSearchGroupLabel(entry.group, locale), `${context.uiMode} ${locale} ${entry.group}`)
+        .not.toBe(entry.group)
+    }
+  }
+  expect(commandSearchGroupLabel('edit', 'zh-CN')).toBe('编辑')
+  expect(commandSearchGroupLabel('edit', 'en')).toBe('Edit')
+})
+
+test.each(['figma', 'sketch'] as const)('%s edit filter shows its localized label and selected state', async mode => {
+  interfacePreference.set({ uiMode: mode, locale: 'zh-CN' })
+  shortcutPreference.set(mode === 'figma' ? 'figma-like' : 'sketch-like')
+  const shape = node('rectangle', 10, 20, 30, 40)
+  const editor = editorWith([shape])
+  editor.select([shape.id])
+  const input = await openSearch()
+  const filter = document.querySelector<HTMLButtonElement>('.command-search-filter')!
+  expect(filter.textContent).toBe('筛选')
+  await act(async () => filter.click())
+  const edit = [...document.querySelectorAll<HTMLButtonElement>('.command-search-filter-menu button')]
+    .find(button => button.textContent === '编辑')!
+  expect(edit).not.toBeUndefined()
+  await act(async () => edit.click())
+  expect(filter.textContent).toBe('编辑')
+  expect(option('place-image').textContent).toContain('置入图片')
+  expect(filter.textContent).not.toBe('edit')
+  await act(async () => filter.click())
+  const all = [...document.querySelectorAll<HTMLButtonElement>('.command-search-filter-menu button')]
+    .find(button => button.textContent === '全部命令')!
+  expect(all).not.toBeUndefined()
+  await act(async () => all.click())
+  expect(filter.textContent).toBe('筛选')
+  expect(input.getAttribute('aria-label')).toBe('搜索命令')
 })
 
 test('locked and empty commands show why they are disabled and do not edit', async () => {

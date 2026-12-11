@@ -1,5 +1,5 @@
-// Issue #1947. Linux CPU Electron window: Figma and Sketch object menus,
-// resident Sketch tools, and inspector mode isolation. Mac/Metal is not claimed.
+// Issue #1947. CPU Electron window with host-native shortcut labels.
+// Metal and real-GPU acceptance are not claimed.
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import path from 'node:path'
@@ -8,6 +8,9 @@ import { electronAppDirectory } from '../scripts/lib/electron-app-path.mjs'
 import { assertCurrentDesktopBuild } from '../scripts/build-inputs.mjs'
 
 const desktop = electronAppDirectory(import.meta.url)
+const primary = process.platform === 'darwin' ? 'Meta' : 'Control'
+const shortcutLabel = process.platform === 'darwin' ? /⌘/ : /Ctrl/
+const otherPlatformLabel = process.platform === 'darwin' ? /Ctrl/ : /⌘/
 await assertCurrentDesktopBuild(desktop)
 const client = createRequire(path.join(desktop, '../design-client/package.json'))
 const { _electron, expect: assertions } = client('@playwright/test')
@@ -80,8 +83,8 @@ try {
   assert.ok(labels.indexOf('垂直翻转') < labels.indexOf('选择图层'), labels.join(' | '))
   assert.ok(labels.indexOf('选择图层') < labels.indexOf('移动到页面'))
   const pasteShortcut = await page.locator('[data-menu-command="paste"] kbd').innerText()
-  assert.match(pasteShortcut, /Ctrl/)
-  assert.doesNotMatch(pasteShortcut, /⌘/)
+  assert.match(pasteShortcut, shortcutLabel)
+  assert.doesNotMatch(pasteShortcut, otherPlatformLabel)
   await page.keyboard.press('Escape')
 
   await page.locator('button[aria-label="排列与编辑"]').click()
@@ -92,16 +95,16 @@ try {
 
   await draw('r', 360, 160)
   await canvas.focus()
-  await page.keyboard.press('Control+a')
-  await page.keyboard.press('Control+g')
+  await page.keyboard.press(`${primary}+a`)
+  await page.keyboard.press(`${primary}+g`)
   await expect(page.locator('aside.inspector h2')).toHaveText('编组')
   await expect(page.locator('aside.inspector .geometry-clip')).toHaveCount(0)
-  await page.keyboard.press('Control+Shift+g')
+  await page.keyboard.press(`${primary}+Shift+g`)
   await draw('f', 520, 160)
   await expect(page.locator('aside.inspector .geometry-clip')).toHaveCount(1)
 
   await canvas.focus()
-  await page.keyboard.press('Control+Alt+KeyS')
+  await page.keyboard.press(`${primary}+Alt+KeyS`)
   await expect(shell).toHaveAttribute('data-ui-mode', 'sketch')
   const tools = page.locator('.sketch-window-tools')
   await expect(tools.locator('[data-sketch-tools="create"] button[aria-label="画框"]')).toBeVisible()
@@ -125,8 +128,8 @@ try {
   const forward = page.locator('.canvas-context-submenu [data-menu-command="bring-forward"] kbd')
   await expect(forward).toBeVisible()
   const forwardText = await forward.innerText()
-  assert.match(forwardText, /Ctrl/)
-  assert.doesNotMatch(forwardText, /⌘|Bring/)
+  assert.match(forwardText, shortcutLabel)
+  assert.doesNotMatch(forwardText, process.platform === 'darwin' ? /Ctrl|Bring/ : /⌘|Bring/)
   await page.keyboard.press('Escape')
 
   await expect(page.locator('#design-properties-tab')).toHaveAttribute('aria-selected', 'true')
@@ -134,13 +137,13 @@ try {
   await expect(page.locator('aside.inspector [data-property-section="stroke"] h3')).toContainText('边框')
   await expect(page.locator('aside.inspector')).not.toContainText('Hug contents')
   await expect(page.locator('aside.inspector')).not.toContainText('内容自适应')
-  await expect(page.locator('aside.inspector .layout-flow')).toHaveCount(0)
+  await expect(page.locator('aside.inspector').getByRole('radio', { name: '自由布局', exact: true })).toHaveAttribute('aria-checked', 'true')
   await expect(page.locator('aside.inspector [aria-label="选区颜色"]')).toHaveCount(0)
   await page.locator('#prototype-properties-tab').click()
   await expect(page.locator('.sketch-prototype-inspector .sketch-interaction-panel').first()).toBeVisible()
   await expect(page.locator('.properties-content .inspector')).toHaveCount(0)
   assert.deepEqual(errors, [])
-  console.log('Linux CPU Electron proved Figma and Sketch menus, shortcuts, and inspector isolation')
+  console.log('CPU Electron proved Figma and Sketch menus, host-native shortcuts, and inspector isolation')
 } catch (error) {
   failure = error
 } finally {

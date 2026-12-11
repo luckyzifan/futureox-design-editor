@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-const root=resolve(import.meta.dir,'..'), shader=resolve(root,'../../design-studio/crates/design-kernel/shaders/vector.wgsl')
+const root=resolve(import.meta.dir,'..'), shader=resolve(root,'../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl')
 const output=process.env.DESIGN_TEST_OUTPUT||await mkdtemp(join(tmpdir(),`forma-image-cost-${randomUUID()}-`))
 await mkdir(output,{recursive:true});if((await readdir(output)).length)throw Error('Refusing nonempty evidence output')
 const hash=(v:string|Uint8Array)=>createHash('sha256').update(v).digest('hex')

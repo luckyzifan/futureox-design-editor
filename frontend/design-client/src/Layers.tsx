@@ -1,7 +1,7 @@
 import { dispatchEditorCommand } from './editor-commands'
 import { hasHiddenAncestor, hasLockedAncestor, isEffectivelyLocked } from './layer-lock'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
-import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
+import { formatShortcutCombo, resolveShortcut, shortcutPlatform } from './shortcut-profiles'
 import { allowSketchLayerRename, dormantVariantSet } from './sketch-variants'
 import { sketchLayerFindOwnsChord } from './interface-layout'
 import { flushSync } from 'react-dom'
@@ -16,6 +16,7 @@ import { AssetsPanel } from './AssetsPanel'
 import { memo, useMemo, useState, useSyncExternalStore, useRef, useEffect, useId, useLayoutEffect, type ReactNode } from 'react'
 import {
   ChevronsDownUp, List, ListFilter,
+  ArrowRight as ArrowRightGlyph,
   SquareDashed as SquareDashedGlyph,
   Box as BoxGlyph,
   Component as VariantsGlyph,
@@ -51,6 +52,7 @@ const SquareDashed = memo(SquareDashedGlyph)
 const Box = memo(BoxGlyph)
 const VariantsIcon = memo(VariantsGlyph)
 const Plus = memo(PlusGlyph)
+const ArrowRight = memo(ArrowRightGlyph)
 const ChevronDown = memo(ChevronDownGlyph)
 const ChevronRight = memo(ChevronRightGlyph)
 const Eye = memo(EyeGlyph)
@@ -77,7 +79,7 @@ const Folder = memo(FolderGlyph)
 const Diamond = memo(DiamondGlyph)
 
 import type { Editor } from './engine'
-import type { SketchLayerAction } from './desktop'
+import { desktopBridge, type SketchLayerAction } from './desktop'
 import { container, type DesignDocument, type DesignNode } from './model'
 import { effectiveNodeVariableModes } from './design-system'
 import { explicitVariableModeLabel } from './LayerVariableModes'
@@ -198,6 +200,19 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   const text = useInterfaceText()
   const { uiMode, locale } = useInterfacePreferences()
   const windowFocused = useSyncExternalStore(subscribeWindowFocus, () => (typeof document === 'undefined' || (document.hasFocus?.() ?? true)), () => true)
+  const [optionActive, setOptionActive] = useState(false)
+  useEffect(() => {
+    const update = (event: KeyboardEvent) => setOptionActive(event.altKey && !event.getModifierState('AltGraph'))
+    const clear = () => setOptionActive(false)
+    window.addEventListener('keydown', update, true)
+    window.addEventListener('keyup', update, true)
+    window.addEventListener('blur', clear)
+    return () => {
+      window.removeEventListener('keydown', update, true)
+      window.removeEventListener('keyup', update, true)
+      window.removeEventListener('blur', clear)
+    }
+  }, [])
   const devMode = useFigmaDevMode() && uiMode === 'figma'
   const s = usePanelSnapshot(editor)
   rememberDocumentEditor(editor)
@@ -647,6 +662,18 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({preventScroll:true})
     }
   }
+  function zoomToLayer(id: string) {
+    choose(id)
+    if (renderSession === editor.sessionGeneration && editor.state.doc.id === s.doc.id &&
+        editor.state.page === s.page && editor.state.selection.length === 1 && editor.state.selection[0] === id)
+      void dispatchEditorCommand(editor, 'zoom-selection')
+  }
+  function locateLayer(event: React.MouseEvent<HTMLButtonElement>, id: string) {
+    event.preventDefault()
+    event.stopPropagation()
+    if (editor.interactionActive || editor.state.busy) return
+    zoomToLayer(id)
+  }
   function dropPlan(id: string | null, position: LayerDropPosition) {
     const payload = dragged.current
     if (!payload || payload.session !== editor.sessionGeneration || payload.page !== editor.state.page || payload.document !== editor.state.doc.id) return
@@ -747,6 +774,27 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [editor, uiMode])
+  function layerSearchKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
+    const native = event.nativeEvent
+    if (event.defaultPrevented || event.repeat || native.isComposing || native.keyCode === 229 || native.getModifierState('AltGraph')) return
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      if (search) { setSearch(''); return }
+      const target = document.querySelector<HTMLElement>('[data-testid="canvas"]')
+      target?.focus({ preventScroll: true })
+      if (target && editor.state.selection.length && !editor.state.busy && !editor.interactionActive)
+        void dispatchEditorCommand(editor, 'select-parent')
+      return
+    }
+    const command = resolveShortcut(native, {
+      profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: 'sketch',
+    })?.command
+    if (command !== 'zoom-fit' && command !== 'zoom-selection' && command !== 'zoom-top-level-frame') return
+    event.preventDefault()
+    event.stopPropagation()
+    if (!editor.state.busy && !editor.interactionActive) void dispatchEditorCommand(editor, command)
+  }
   const collapseShortcut = uiMode === 'sketch'
     ? (shortcutPlatform() === 'mac' ? formatShortcutCombo('Ctrl+Mod+C', 'mac') : '')
     : formatShortcutCombo('Alt+L', shortcutPlatform())
@@ -981,10 +1029,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                     if (commitPendingEdits(editor) && allowSketchLayerRename(editor,[id])) setRenaming(id)
                     return
                   }
-                  choose(id)
-                  if (renderSession === editor.sessionGeneration && editor.state.doc.id === s.doc.id &&
-                      editor.state.page === s.page && editor.state.selection.length === 1 && editor.state.selection[0] === id)
-                    void dispatchEditorCommand(editor, 'zoom-selection')
+                  zoomToLayer(id)
                 }}
                 onContextMenu={event => {
                   event.preventDefault(); event.stopPropagation()
@@ -1033,6 +1078,18 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   {uiMode === 'figma' && explicitVariableModeLabel(effectiveNodeVariableModes(n)) &&
                     <span className="layer-mode-badge">{explicitVariableModeLabel(effectiveNodeVariableModes(n))}</span>}
                 </span>}
+                {uiMode === 'sketch' && optionActive && s.hoverSource === 'layers' && s.hover === id && <button
+                  type="button"
+                  data-layer-locate=""
+                  className="always"
+                  title={locale === 'en' ? 'Locate on Canvas' : '在画布中定位'}
+                  aria-label={locale === 'en' ? 'Locate on Canvas' : '在画布中定位'}
+                  onDoubleClick={(event) => event.stopPropagation()}
+                  onClick={(event) => locateLayer(event, id)}
+                  onKeyDown={keepToggleActivationOnButton}
+                >
+                  <ArrowRight size={12} />
+                </button>}
                 <button
                   type="button"
                   data-layer-toggle="lock"
@@ -1102,18 +1159,12 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 }}>{locale === 'en' ? en : zh}</button>)}
             </div>
           </details>
-          <input ref={searchField} aria-label={text.searchLayers} aria-keyshortcuts="Meta+Alt+F" placeholder={locale === 'en' ? 'Search layers…' : '搜索图层…'} value={search}
+          <input ref={searchField} data-sketch-layer-search="" aria-label={text.searchLayers} aria-keyshortcuts="Meta+Alt+F" placeholder={locale === 'en' ? 'Search layers…' : '搜索图层…'} value={search}
             onChange={event => {
               setSearch(event.target.value); setScroll(0)
               if (list.current) list.current.scrollTop = 0
             }}
-            onKeyDown={event => {
-              if (event.key !== 'Escape') return
-              event.stopPropagation()
-              if (!search) {
-                document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
-              } else setSearch('')
-            }} />
+            onKeyDown={layerSearchKeyDown} />
           {(activeTypeFilters || !!search) && <button type="button" className="sketch-layer-filter-clear"
             data-testid="clear-layer-filters" aria-label={clearLabel} title={clearLabel} onClick={() => {
               setSearch('')

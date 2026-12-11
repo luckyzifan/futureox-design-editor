@@ -17,6 +17,22 @@ test('search retains ancestor context and entered marquee uses the same parent',
   expect(marqueeScope(doc, doc.pages[0].id, [group.id])).toBe(frame.id)
 })
 
+test('search retains direct siblings of a match without including unrelated top-level branches', () => {
+  const doc = blank(), stack = node('frame'), nest = node('frame'), spot = node('rectangle'), accent = node('rectangle'), strip = node('rectangle'), panel = node('frame')
+  stack.name = 'Stack'; nest.name = 'Nest'; spot.name = 'Spot'; accent.name = 'Accent'; strip.name = 'Strip'; panel.name = 'Panel'
+  nest.children = [strip.id, spot.id, accent.id]; stack.children = [nest.id]
+  for (const n of [stack, nest, spot, accent, strip, panel]) doc.nodes[n.id] = n
+  doc.pages[0].children = [stack.id, panel.id]
+  expect(layerTreeRows(doc, doc.pages[0].id, new Set(), 'Spo')).toEqual([
+    { id: stack.id, depth: 0, context: true },
+    { id: nest.id, depth: 1, context: true },
+    { id: accent.id, depth: 2, context: true },
+    { id: spot.id, depth: 2, context: false },
+    { id: strip.id, depth: 2, context: true },
+  ])
+  expect(layerTreeRows(doc, doc.pages[0].id, new Set(), 'missing')).toEqual([])
+})
+
 test('single-layer alignment uses rotated parent coordinates and can be undone', () => {
   const doc = blank(), frame = node('frame', 0, 0, 500, 300), child = node('rectangle', 10, 20, 100, 50)
   frame.transform = [0, 1, -1, 0, 500, 0]; frame.children = [child.id]

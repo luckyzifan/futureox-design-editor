@@ -84,7 +84,7 @@ const menuLabels = {
   'Left in Frame': '与画框左对齐', 'Horizontally in Frame': '与画框水平', 'Right in Frame': '与画框右对齐',
   'Top in Frame': '与画框顶端对齐', 'Vertically in Frame': '垂直于画框', 'Bottom in Frame': '与画框底端对齐',
   'Group as Graphic': '编组图形', 'Hide/Show Layers': '隐藏/显示图层', 'Lock/Unlock Layers': '锁定/解锁图层',
-  'View': '视图', 'Capture GUI test screenshot': '截取 GUI 测试截图',
+  'View': '视图', 'Capture GUI test screenshot': '截取 GUI 测试截图', 'Additional labels': '属性标签',
   'Center Selection': '居中显示所选图层', 'Actual Size': '实际大小', 'Zoom In': '放大', 'Zoom Out': '缩小',
   'Fit Canvas': '适应画布', 'Zoom to Selection': '缩放至所选内容', 'Show Pixels on Zoom': '缩放时显示像素', 'Toggle Pixel Grid': '切换像素网格',
   'Previous Page': '上一页', 'Next Page': '下一页', 'Previous Frame': '上一画框', 'Next Frame': '下一画框',

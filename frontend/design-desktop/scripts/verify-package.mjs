@@ -186,10 +186,9 @@ try {
       })),
   )
   const requireClient = createRequire(path.join(core, 'frontend/design-client/package.json'))
+  // Only the release-sync QuickJS variant is a runtime dependency; the debug and
+  // asyncify variants are deduped out of the dependency graph and must never ship.
   for (const variant of [
-    '@jitl/quickjs-wasmfile-debug-asyncify',
-    '@jitl/quickjs-wasmfile-debug-sync',
-    '@jitl/quickjs-wasmfile-release-asyncify',
     '@jitl/quickjs-wasmfile-release-sync',
   ]) {
     const wasm = path.join(path.dirname(requireClient.resolve(`${variant}/package.json`)), 'dist/emscripten-module.wasm')

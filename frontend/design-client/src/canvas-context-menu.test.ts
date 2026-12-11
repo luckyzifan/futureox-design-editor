@@ -356,7 +356,7 @@ test('Paste here into a translated frame preserves animated world poses even wit
   } finally { kernel.free(); editor.dispose() }
 })
 
-test('ordinary Figma and Sketch Duplicate steps 10px; top-level frames move right at unchanged y', () => {
+test('ordinary Figma Duplicate steps 10px; Sketch top-level layers still step and nested ordinary layers stay in place', () => {
   interfacePreference.set({ uiMode: 'figma' })
   const { editor, a, parent } = rotatedFixture()
   editor.select([a.id]); const before = worldMatrix(editor.state.doc, a.id)
@@ -365,10 +365,17 @@ test('ordinary Figma and Sketch Duplicate steps 10px; top-level frames move righ
   expect(copied[5] - before[5]).toBeCloseTo(10, 8)
   editor.undo()
   interfacePreference.set({ uiMode: 'sketch' })
-  editor.select([a.id]); editor.duplicate()
+  editor.select([parent.id]); const parentBefore = worldMatrix(editor.state.doc, parent.id)
+  editor.duplicate()
+  expect(editor.state.doc.nodes[editor.state.selection[0]].name).toBe('画板备份')
   const stepped = worldMatrix(editor.state.doc, editor.state.selection[0])
-  expect(stepped[4] - before[4]).toBeCloseTo(10, 8)
-  expect(stepped[5] - before[5]).toBeCloseTo(10, 8)
+  expect(stepped[4] - parentBefore[4]).toBeCloseTo(10, 8)
+  expect(stepped[5] - parentBefore[5]).toBeCloseTo(10, 8)
+  editor.undo()
+  editor.select([a.id]); editor.duplicate()
+  const nested = worldMatrix(editor.state.doc, editor.state.selection[0])
+  expect(nested[4] - before[4]).toBeCloseTo(0, 8)
+  expect(nested[5] - before[5]).toBeCloseTo(0, 8)
   editor.undo()
   interfacePreference.set({ uiMode: 'figma' })
   editor.select([parent.id]); const box = editor.selectionBounds()!

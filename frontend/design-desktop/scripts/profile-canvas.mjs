@@ -78,9 +78,9 @@ try{
    'src/kernel/gpu/box-prefix.ts','src/kernel/gpu/scene-index.ts','src/kernel/gpu/certified-rational.glsl',
    'src/kernel/client.ts','src/kernel/render-worker.ts','src/kernel/render-policy.ts',
    'src/kernel/ProgressiveSurface.tsx','src/kernel/canvas-raster-plan.ts','src/kernel/tile-scheduler.ts',
-   '../../design-studio/crates/design-kernel/shaders/sampling.wgsl',
-   '../../design-studio/crates/design-kernel/shaders/vector.wgsl',
-   '../../design-studio/crates/design-kernel/shaders/certified-rational.wgsl',
+   '../../design-studio/crates/design-gpu-packet/shaders/sampling.wgsl',
+   '../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl',
+   '../../design-studio/crates/design-gpu-packet/shaders/certified-rational.wgsl',
   ].map(async name => {
     const content = await readFile(path.join(client, name)).catch(() => null)
     return content ? { name, sha256: createHash('sha256').update(content).digest('hex') } : null

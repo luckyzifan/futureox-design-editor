@@ -14,7 +14,7 @@ async fn shader_arithmetic_matches_exact_rational_oracle() {
         .iter()
         .flat_map(|r| (0..4).flat_map(move |i| (r[i].as_u64().unwrap() as u32).to_le_bytes()))
         .collect();
-    let source = include_str!("../../design-kernel/shaders/vector.wgsl");
+    let source = include_str!("../../design-gpu-packet/shaders/vector.wgsl");
     let helpers = source.split("fn paintUV").next().unwrap();
     let start = helpers.find("fn fixedLinear").unwrap();
     let end = helpers.find("fn scaledPositive64").unwrap();

@@ -51,7 +51,7 @@ export default defineConfig(async ({ command }) => {
             groups: [
               { name: 'vendor-react', test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/ },
               { name: 'vendor-icons', test: /node_modules[\\/]lucide-react[\\/]/ },
-              { name: 'vendor-quickjs', test: /node_modules[\\/](?:quickjs-emscripten|@jitl[\\/]quickjs-wasmfile)/ },
+              { name: 'vendor-quickjs', test: /node_modules[\\/](?:quickjs-emscripten-core|@jitl[\\/]quickjs-wasmfile-release-sync|@jitl[\\/]quickjs-ffi-types)[\\/]/ },
               { name: 'vendor-fig-codec', test: /node_modules[\\/](?:kiwi-schema|fzstd)[\\/]/ },
               { name: 'vendor-xml', test: /node_modules[\\/]@xmldom[\\/]/ },
             ],
