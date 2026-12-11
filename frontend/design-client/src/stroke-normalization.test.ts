@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { expect, test } from 'vitest'
 import { VectorEngine, hit_test_device_json } from './generated/design-kernel/design_kernel'
@@ -103,7 +104,8 @@ for (const raster of ['analytic', 'figma', 'figmaSubpixel'] as const)
               const bytes = engine.render_rgba(JSON.stringify(options(raster)))
               if (raster !== 'analytic') {
                 const scene = JSON.parse(engine.compile_gpu(JSON.stringify(options(raster))))
-                expect(bytes).toEqual(opaqueStrokeOracle(scene, 'n', [34, 51, 68], 64, 64))
+                const reference = opaqueStrokeOracle(scene, 'n', [34, 51, 68], 64, 64)
+                expect(Buffer.compare(bytes, reference), `${raster} ${cap} ${join} profile=${profile} dash=${dash}`).toBe(0)
               }
               hash.update(bytes)
             }
@@ -141,7 +143,7 @@ test('real WASM preserves nested tiny strokes across reflection, shear, width pr
             tiny.transform = [...affine.map((v) => v * parent), 20 / parent, 0]
             engine.load_document(JSON.stringify(document(tiny, parent)))
             const actual = engine.render_rgba(JSON.stringify(options(raster)))
-            expect(actual).toEqual(expected)
+            expect(Buffer.compare(actual, expected), `${raster} ${cap} profile=${profile} matrix=${affine}`).toBe(0)
             expect(actual.some((v, i) => i % 4 === 3 && v > 0)).toBe(true)
             // A subpixel-width stroke need not contain a fully opaque pixel.
             // Query the known centerline midpoint rather than assuming alpha=255.
