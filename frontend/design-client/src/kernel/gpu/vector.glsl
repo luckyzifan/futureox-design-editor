@@ -279,6 +279,29 @@ float distanceField(vec2 p){vec2 q=decodePoint(at(sourceB,p,u[2]));return q.x<0.
 // BEGIN GENERATED MATERIAL MATH
 uint materialSelect(uint a,uint b,bool s){return s?b:a;}
 int materialSelect(int a,int b,bool s){return s?b:a;}
+float materialSelect(float a,float b,bool s){return s?b:a;}
+float atan2RN(float y,float x){
+ float ax=abs(x);float ay=abs(y);
+ if(ax==0.&&ay==0.){return 0.;}
+ bool swap=ay>ax;
+ float z=materialSelect(divideRN(ay,ax),divideRN(ax,ay),swap);
+ float reduced=z;float base=0.;
+ if(z>0.41421357){reduced=divideRN(addRN(z,-1.),addRN(z,1.));base=0.7853981633974483;}
+ float u2=mulRN(reduced,reduced);
+ float p=-0.06666667;
+ p=addRN(mulRN(p,u2),0.07692308);
+ p=addRN(mulRN(p,u2),-0.09090909);
+ p=addRN(mulRN(p,u2),0.11111111);
+ p=addRN(mulRN(p,u2),-0.14285715);
+ p=addRN(mulRN(p,u2),0.2);
+ p=addRN(mulRN(p,u2),-0.33333334);
+ float poly=addRN(reduced,mulRN(mulRN(reduced,u2),p));
+ float a=addRN(base,poly);
+ if(swap){a=addRN(1.5707963267948966,-a);}
+ if(x<0.){a=addRN(3.141592653589793,-a);}
+ if(y<0.){a=-a;}
+ return a;
+}
 // Independently derived bounded RGBA8 sampling arithmetic. Inputs must satisfy
 // the same contracts as design-kernel/src/figma_sampling.rs. No texture data,
 // reference pixels or vendor shader source is embedded here.
@@ -1089,8 +1112,8 @@ vec4 sketchPerceptual(uint left,uint right,float t){
   float cb=length(b.yz);
   float ha=0.;
   float hb=0.;
-  if(ca>=0.000004){ha=atan(a.z,a.y);}
-  if(cb>=0.000004){hb=atan(b.z,b.y);}else{hb=ha;}
+  if(ca>=0.000004){ha=atan2RN(a.z,a.y);}
+  if(cb>=0.000004){hb=atan2RN(b.z,b.y);}else{hb=ha;}
   if(ca<0.000004){ha=hb;}
   if(hb-ha>3.141592654){hb=hb-6.283185307;}
   if(hb-ha< -3.141592654){hb=hb+6.283185307;}

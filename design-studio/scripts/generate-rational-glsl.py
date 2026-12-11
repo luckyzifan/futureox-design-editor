@@ -74,6 +74,19 @@ fn softwareSpatialTaps(''')
     return re.sub(r'^fn (\w+)\(.*?(?=^fn |\Z)', annotate, source, flags=re.M|re.S)
 
 
+def material_program(wgsl):
+    # The hue interpolation in the material block depends on the same rounded
+    # polynomial as WGSL. Include it after the RN primitives and before use.
+    angle = wgsl[wgsl.index('fn atan2RN('):wgsl.index('fn gradientT(')]
+    angle = re.sub(r'\b(let|var) (ax|ay|z|u|base|u2|p|poly|a)=', r'\1 \2:f32=', angle)
+    angle = angle.replace('let swap=', 'let swap:bool=')
+    angle = re.sub(r'\bu\b', 'reduced', angle)  # u is the GLSL uniform array.
+    body = wgsl.split('// BEGIN GENERATED MATERIAL MATH SOURCE\n',1)[1].split('// END GENERATED MATERIAL MATH SOURCE',1)[0]
+    overloads = ''.join(f'{kind} materialSelect({kind} a,{kind} b,bool s){{return s?b:a;}}\n'
+                        for kind in ('uint', 'int', 'float'))
+    return overloads + translate(angle + material_source(body)).replace('rfSelect(', 'materialSelect(')
+
+
 def translate(source):
     kinds={'u32':'uint','i32':'int','f32':'float','bool':'bool',
            'vec2<u32>':'uvec2','vec3<u32>':'uvec3','vec4<u32>':'uvec4','vec2<i32>':'ivec2',
@@ -118,8 +131,7 @@ if __name__=='__main__':
     outputs={DEST:generate()}
     wgsl=(ROOT/'design-studio/crates/design-kernel/shaders/vector.wgsl').read_text()
     vector=ROOT/'frontend/design-client/src/kernel/gpu/vector.glsl';text=vector.read_text()
-    source=wgsl.split('// BEGIN GENERATED MATERIAL MATH SOURCE\n',1)[1].split('// END GENERATED MATERIAL MATH SOURCE',1)[0]
-    text=replace_block(text,'MATERIAL MATH','uint materialSelect(uint a,uint b,bool s){return s?b:a;}\nint materialSelect(int a,int b,bool s){return s?b:a;}\n'+translate(material_source(source)).replace('rfSelect(', 'materialSelect('))
+    text=replace_block(text,'MATERIAL MATH',material_program(wgsl))
     source=wgsl.split('// BEGIN GENERATED BLEND MATH SOURCE\n',1)[1].split('// END GENERATED BLEND MATH SOURCE',1)[0]
     text=replace_block(text,'BLEND MATH',translate(source))
     source=wgsl[wgsl.index('fn blendRN('):wgsl.index('fn fixedLinear(')]

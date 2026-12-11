@@ -16,6 +16,15 @@ class MaterialTests(unittest.TestCase):
         self.assertEqual(generator["translate"]("any(a!=b) && all(start<(limit+span))"),
                          "any(notEqual(a,b)) && all(lessThan(start,(limit+span)))")
 
+    def test_rounded_angle_is_defined_before_material_hue_calls(self):
+        wgsl = (generator['SOURCE'].parent / 'vector.wgsl').read_text()
+        code = generator['material_program'](wgsl)
+        self.assertEqual(code.count('float atan2RN('), 1)
+        self.assertLess(code.index('float atan2RN('), code.index('ha=atan2RN('))
+        self.assertIn('float materialSelect(float a,float b,bool s)', code)
+        self.assertIn('materialSelect(divideRN(ay,ax),divideRN(ax,ay),swap)', code)
+        self.assertNotIn('atan(', code)
+
     def test_unknown_declaration_and_array_are_rejected(self):
         for text in ["let x=other();", "fn x()->array<vec4<u32>,5>{}"]:
             with self.assertRaises((KeyError, ValueError)):
