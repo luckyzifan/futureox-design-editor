@@ -11,6 +11,7 @@ import { Editor } from './engine'
 import { blank, node, paint, stroke, type DesignDocument } from './model'
 import { emptySystem } from './design-system'
 import { VariablesPanel } from './VariablesPanel'
+import type { ReactElement } from 'react'
 import { DesignTools } from './DesignTools'
 import * as editing from './variable-editing'
 import { commitPendingEdits, hasPendingEdits } from './pending-edits'
@@ -135,10 +136,18 @@ test('alias-to-value UI uses the inactive column and rejects a cycle without cha
   choose('Spacing/0000 Light 值类型', 'literal')
   expect(label('Spacing/0000 Light').value).toBe('10')
 })
+// DesignTools loads its variables panel on first use (the module is imported
+// here). Mount first, then let that load land inside a second act.
+/** Let a panel load that an action started land inside act. */
+const settle = () => act(async () => { for (let i = 0; i < 40; i++) await Promise.resolve() })
+async function mountTools(element: ReactElement) {
+  await act(async () => { root.render(element) })
+  await settle()
+}
 
 test('invalid drafts veto Close and tab changes; Escape cancels the field without closing the dialog', async () => {
   const { doc } = fixture(), e = editor(doc), close = vi.fn()
-  await act(async () => root.render(<DesignTools editor={e} onClose={close} />))
+  await mountTools(<DesignTools editor={e} onClose={close} />)
   const field = label('Spacing/0000 Light'), before = e.state.doc
   type(field, '-')
   click(button('关闭')); expect(close).not.toHaveBeenCalled(); expect(mount.contains(field)).toBe(true)
@@ -147,7 +156,8 @@ test('invalid drafts veto Close and tab changes; Escape cancels the field withou
   key(field, 'Escape'); expect(field.value).toBe('10'); expect(close).not.toHaveBeenCalled()
   expect(hasPendingEdits(e)).toBe(false)
   click(button('共享样式')); expect(label('样式名称')).toBeTruthy()
-  click(button('变量与主题')); expect(label('Spacing/0000 Light').value).toBe('10')
+  // Back on the variables tab the panel loads again.
+  click(button('变量与主题')); await settle(); expect(label('Spacing/0000 Light').value).toBe('10')
   click(button('关闭')); expect(close).toHaveBeenCalledOnce()
 })
 
@@ -205,7 +215,7 @@ test('mode add, rename, default, safe delete and collection delete enforce their
 test('bounded rows and modes, search and type filtering keep all data accessible without camera rerenders', async () => {
   const { doc } = fixture(1000, 7), e = editor(doc), index = vi.spyOn(editing, 'variableIndex')
   const start = performance.now()
-  await act(async () => root.render(<DesignTools editor={e} onClose={() => {}} />))
+  await mountTools(<DesignTools editor={e} onClose={() => {}} />)
   expect(mount.querySelectorAll('[data-variable-id]')).toHaveLength(editing.VARIABLE_PAGE_SIZE)
   expect(mount.querySelectorAll('[aria-label^="重命名模式 "]')).toHaveLength(editing.MODE_PAGE_SIZE)
   const field = label('Spacing/0000 Light'), initialHtml = mount.innerHTML, calls = index.mock.calls.length
@@ -238,7 +248,7 @@ test('multi-selection binding shows mixed state then applies one typed variable 
 
 test('valid input commits before switching tabs and nonvariable tabs keep their original controls', async () => {
   const { doc } = fixture(), e = editor(doc), close = vi.fn()
-  await act(async () => root.render(<DesignTools editor={e} onClose={close} />))
+  await mountTools(<DesignTools editor={e} onClose={close} />)
   type(label('Spacing/0000 Light'), '34.625'); click(button('共享样式'))
   expect(e.state.doc.designSystem!.variables.v0.values.Light).toBe(34.625)
   expect(hasPendingEdits(e)).toBe(false); expect(label('样式名称')).toBeTruthy()
@@ -260,11 +270,13 @@ test('invalid numeric input remains recoverable and lifecycle commit refuses it 
 
 test('same-ID reopen remounts variable drafts for the new session while dirty invalid drafts veto replacement', async () => {
   const { doc } = fixture(), e = editor(doc)
-  await act(async () => root.render(<DesignTools editor={e} onClose={() => {}} />))
+  await mountTools(<DesignTools editor={e} onClose={() => {}} />)
   const oldField = label('Spacing/0000 Light'), generation = e.sessionGeneration
   const reopened = structuredClone(e.state.doc); reopened.designSystem!.variables.v0.values.Light = 35.5
   act(() => { expect(e.load(reopened)).toBe(true) })
   expect(e.sessionGeneration).toBe(generation + 1)
+  // The new session remounts the panel, which loads again.
+  await settle()
   expect(label('Spacing/0000 Light')).not.toBe(oldField)
   expect(label('Spacing/0000 Light').value).toBe('35.5')
   finish('Spacing/0000 Light', '67.25')
@@ -278,7 +290,7 @@ test('same-ID reopen remounts variable drafts for the new session while dirty in
 
 test.each(['1e1', '10.0', '+10', ' 10 '])('equivalent numeric draft %s finishes cleanly without fake history or revision', async spelling => {
   const { doc } = fixture(), e = editor(doc), close = vi.fn()
-  await act(async () => root.render(<DesignTools editor={e} onClose={close} />))
+  await mountTools(<DesignTools editor={e} onClose={close} />)
   const before = e.state.doc, version = e.state.version
   finish('Spacing/0000 Light', spelling)
   expect(e.state.doc).toBe(before); expect(e.state.version).toBe(version); expect(e.canUndo).toBe(false)

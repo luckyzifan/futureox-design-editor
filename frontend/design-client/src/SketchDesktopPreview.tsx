@@ -1,6 +1,7 @@
 import { fitsPreviewWindow, sketchPreviewSnapshot } from './prototype-snapshot'
 import { useEffect, useRef, useState } from 'react'
-import { PrototypePlayer } from './PrototypePlayer'
+import { DeferredPanel } from './deferred-panel'
+import { loadPrototypePlayer } from './design-tools-loaders'
 import type { Editor } from './engine'
 import { useInterfacePreferences, type InterfaceLocale } from './interface-preference'
 import { jumpToNode } from './canvas-navigation'
@@ -116,8 +117,9 @@ export function SketchDesktopPreview({ editor, host, locale, sequence, start, re
       if (reply.status === 'cancelled' && active.current === state && state.version === version && state.request === sequence) onClose.current()
     }).catch(fail)
   }, [editor, host, sequence, version, locale, frameOrder, start, restart, page, selected, paused])
-  return inlineStart ? <PrototypePlayer sketch key={sequence} document={doc} pageId={page} startNode={inlineStart}
-    onClose={close} previewNotice={locale==='en'
+  return inlineStart ? <DeferredPanel key={sequence} load={loadPrototypePlayer} locale={locale} component="prototype-player"
+    panelProps={{ sketch: true, document: doc, pageId: page, startNode: inlineStart,
+    onClose: close, previewNotice: locale==='en'
       ? 'This preview exceeds the 64 MiB separate-window limit. Playing in the editor. Press Esc to close.'
-      : '原型超出独立窗口的 64 MiB 上限，正在编辑器中预览。按 Esc 退出。'} /> : null
+      : '原型超出独立窗口的 64 MiB 上限，正在编辑器中预览。按 Esc 退出。' }} fallback={null} /> : null
 }
