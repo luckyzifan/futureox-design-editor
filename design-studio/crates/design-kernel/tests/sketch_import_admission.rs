@@ -23,7 +23,7 @@ fn render(document: &futureox_design_kernel::scene::Document, width: u32, height
             animation: None,
             raster_profile: futureox_design_kernel::fidelity::RasterProfile::Analytic,
             interactive_effects: false,
-        checkerboard: false,
+            checkerboard: false,
         })
         .unwrap()
 }
@@ -37,10 +37,7 @@ fn archive_with_meta(document: Value, pages: &[(&str, Vec<u8>)], meta: Value) ->
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
     for (name, bytes) in [
-        (
-            "meta.json".to_owned(),
-            serde_json::to_vec(&meta).unwrap(),
-        ),
+        ("meta.json".to_owned(), serde_json::to_vec(&meta).unwrap()),
         (
             "document.json".to_owned(),
             serde_json::to_vec(&document).unwrap(),
@@ -219,9 +216,20 @@ fn editable_report_only_emits_canonical_kinds_and_refuses_unmapped_source_layers
     assert_eq!(reopened.document.nodes["r"].kind, "rectangle");
     assert_eq!(reopened.document.nodes.len(), 2);
     assert_eq!(reopened.document.nodes["b"].fills[0].image, image.image);
-    let hotspot=archive(json!({"pages":[{"_ref":"pages/p"}]}),&[("p",page("p",vec![json!({"_class":"hotspot","do_objectID":"hotspot","frame":{"x":0,"y":0,"width":20,"height":20}})]))]);
-    let admitted=interop::import_sketch_report(&hotspot).unwrap();
-    assert_eq!(admitted.document.nodes["hotspot"].kind,"rectangle");
+    let hotspot = archive(
+        json!({"pages":[{"_ref":"pages/p"}]}),
+        &[(
+            "p",
+            page(
+                "p",
+                vec![
+                    json!({"_class":"hotspot","do_objectID":"hotspot","frame":{"x":0,"y":0,"width":20,"height":20}}),
+                ],
+            ),
+        )],
+    );
+    let admitted = interop::import_sketch_report(&hotspot).unwrap();
+    assert_eq!(admitted.document.nodes["hotspot"].kind, "rectangle");
     assert!(admitted.document.nodes["hotspot"].fills.is_empty());
     for class in ["futureUnknownClass"] {
         let layer = json!({"_class":class,"do_objectID":"unsupported-layer",
@@ -327,59 +335,60 @@ fn native_rotation_flips_and_open_beziers_share_one_placement_rule() {
 #[test]
 fn transparent_gradient_stops_render_translucent_pixels_and_export_source_alpha() {
     for color_space in [0, 1] {
-    let gradient = json!({"_class":"gradient","gradientType":0,"from":"{0, 0.5}","to":"{1, 0.5}",
-    "elipseLength":0,"stops":[
-        {"position":0,"color":{"red":0,"green":0,"blue":1,"alpha":0}},
-        {"position":1,"color":{"red":0,"green":0,"blue":1,"alpha":0.5}}
-    ]});
-    let rectangle = json!({"_class":"rectangle","do_objectID":"fade",
+        let gradient = json!({"_class":"gradient","gradientType":0,"from":"{0, 0.5}","to":"{1, 0.5}",
+        "elipseLength":0,"stops":[
+            {"position":0,"color":{"red":0,"green":0,"blue":1,"alpha":0}},
+            {"position":1,"color":{"red":0,"green":0,"blue":1,"alpha":0.5}}
+        ]});
+        let rectangle = json!({"_class":"rectangle","do_objectID":"fade",
         "frame":{"x":0,"y":0,"width":20,"height":10},
         "style":{"contextSettings":{"opacity":1},"fills":[{"isEnabled":true,"fillType":1,"gradient":gradient}]}});
-    let bytes = archive(
-        json!({"colorSpace":color_space,"pages":[{"_ref":"pages/p"}]}),
-        &[("p", page("p", vec![rectangle]))],
-    );
-    let report = interop::import_sketch_report(&bytes).unwrap();
-    assert!(report.document.color_management.is_none());
-    let exported_doc: Value = serde_json::from_slice(
-        interop::read_zip_public(&interop::export_sketch(&report.document).unwrap()).unwrap()
-            .get("document.json")
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(exported_doc["colorSpace"], color_space);
-    let paint = &report.document.nodes["fade"].fills[0];
-    assert_eq!(paint.kind, "linear");
-    assert!(paint.stops[0].color.ends_with("/ 0)"));
-    assert!(paint.stops[1].color.ends_with("/ 0.5)"));
-    let pixels = render(&report.document, 20, 10);
-    let alpha = |x: usize| pixels[(5 * 20 + x) * 4 + 3];
-    assert!(alpha(1) < alpha(10) && alpha(10) < alpha(18));
-    assert!((60..=75).contains(&alpha(10)));
-    assert!(alpha(18) <= 128);
-    let exported = interop::export_sketch(&report.document).unwrap();
-    let files = interop::read_zip_public(&exported).unwrap();
-    let page: Value = serde_json::from_slice(
-        files
-            .iter()
-            .find(|(name, _)| name.starts_with("pages/"))
-            .unwrap()
-            .1,
-    )
-    .unwrap();
-    assert_eq!(page["layers"][0]["style"]["fills"][0]["gradient"], gradient);
-    let reopened = interop::import_sketch_report(&exported).unwrap();
-    assert_eq!(render(&reopened.document, 20, 10), pixels);
-    let mut edited = report.document.clone();
-    edited.nodes.get_mut("fade").unwrap().fills[0].stops[1].color =
-        "color(srgb 0 0 1 / 0.25)".into();
-    let edited_export = interop::export_sketch(&edited).unwrap();
-    let edited_reopened = interop::import_sketch_report(&edited_export).unwrap();
-    assert!(
-        edited_reopened.document.nodes["fade"].fills[0].stops[1]
-            .color
-            .ends_with("/ 0.25)")
-    );
+        let bytes = archive(
+            json!({"colorSpace":color_space,"pages":[{"_ref":"pages/p"}]}),
+            &[("p", page("p", vec![rectangle]))],
+        );
+        let report = interop::import_sketch_report(&bytes).unwrap();
+        assert!(report.document.color_management.is_none());
+        let exported_doc: Value = serde_json::from_slice(
+            interop::read_zip_public(&interop::export_sketch(&report.document).unwrap())
+                .unwrap()
+                .get("document.json")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(exported_doc["colorSpace"], color_space);
+        let paint = &report.document.nodes["fade"].fills[0];
+        assert_eq!(paint.kind, "linear");
+        assert!(paint.stops[0].color.ends_with("/ 0)"));
+        assert!(paint.stops[1].color.ends_with("/ 0.5)"));
+        let pixels = render(&report.document, 20, 10);
+        let alpha = |x: usize| pixels[(5 * 20 + x) * 4 + 3];
+        assert!(alpha(1) < alpha(10) && alpha(10) < alpha(18));
+        assert!((60..=75).contains(&alpha(10)));
+        assert!(alpha(18) <= 128);
+        let exported = interop::export_sketch(&report.document).unwrap();
+        let files = interop::read_zip_public(&exported).unwrap();
+        let page: Value = serde_json::from_slice(
+            files
+                .iter()
+                .find(|(name, _)| name.starts_with("pages/"))
+                .unwrap()
+                .1,
+        )
+        .unwrap();
+        assert_eq!(page["layers"][0]["style"]["fills"][0]["gradient"], gradient);
+        let reopened = interop::import_sketch_report(&exported).unwrap();
+        assert_eq!(render(&reopened.document, 20, 10), pixels);
+        let mut edited = report.document.clone();
+        edited.nodes.get_mut("fade").unwrap().fills[0].stops[1].color =
+            "color(srgb 0 0 1 / 0.25)".into();
+        let edited_export = interop::export_sketch(&edited).unwrap();
+        let edited_reopened = interop::import_sketch_report(&edited_export).unwrap();
+        assert!(
+            edited_reopened.document.nodes["fade"].fills[0].stops[1]
+                .color
+                .ends_with("/ 0.25)")
+        );
     }
 }
 
@@ -469,17 +478,40 @@ fn mixed_native_boolean_operations_follow_source_order_and_restore_original_oper
         json!({"pages":[{"_ref":"pages/p"}]}),
         &[("p", page("p", vec![group]))],
     );
-    let doc=interop::import_sketch_report(&bytes).unwrap().document;
-    let pixels=render(&doc,20,20);
-    assert_eq!(pixels[(10*20+10)*4+3],0,"subtracted centre");
-    assert_eq!(pixels[(6*20+6)*4+3],255,"last operand adds its corner back");
-    let exported=interop::export_sketch(&doc).unwrap();
-    let files=interop::read_zip_public(&exported).unwrap();
-    let page:Value=serde_json::from_slice(&files.iter().find(|(name,_)|name.starts_with("pages/")).unwrap().1).unwrap();
-    let ops=page["layers"][0]["layers"].as_array().unwrap();
-    assert_eq!(ops.len(),3);
-    assert_eq!(ops.iter().map(|n|n["booleanOperation"].as_i64().unwrap()).collect::<Vec<_>>(),vec![1,1,0]);
-    assert_eq!(render(&interop::import_sketch_report(&exported).unwrap().document,20,20),pixels);
+    let doc = interop::import_sketch_report(&bytes).unwrap().document;
+    let pixels = render(&doc, 20, 20);
+    assert_eq!(pixels[(10 * 20 + 10) * 4 + 3], 0, "subtracted centre");
+    assert_eq!(
+        pixels[(6 * 20 + 6) * 4 + 3],
+        255,
+        "last operand adds its corner back"
+    );
+    let exported = interop::export_sketch(&doc).unwrap();
+    let files = interop::read_zip_public(&exported).unwrap();
+    let page: Value = serde_json::from_slice(
+        &files
+            .iter()
+            .find(|(name, _)| name.starts_with("pages/"))
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let ops = page["layers"][0]["layers"].as_array().unwrap();
+    assert_eq!(ops.len(), 3);
+    assert_eq!(
+        ops.iter()
+            .map(|n| n["booleanOperation"].as_i64().unwrap())
+            .collect::<Vec<_>>(),
+        vec![1, 1, 0]
+    );
+    assert_eq!(
+        render(
+            &interop::import_sketch_report(&exported).unwrap().document,
+            20,
+            20
+        ),
+        pixels
+    );
 }
 
 #[test]
@@ -492,7 +524,10 @@ fn native_intersection_and_difference_render_the_expected_parts_of_overlapping_s
             "frame":{"x":0,"y":0,"width":30,"height":20},
             "style":{"fills":[{"isEnabled":true,"fillType":0,"color":{"red":1,"green":0,"blue":0,"alpha":1}}]},
             "layers":[native_rectangle_path("left",0.,0.,20.,20.),right]});
-        let bytes = archive(json!({"pages":[{"_ref":"pages/p"}]}), &[("p", page("p", vec![group]))]);
+        let bytes = archive(
+            json!({"pages":[{"_ref":"pages/p"}]}),
+            &[("p", page("p", vec![group]))],
+        );
         let doc = interop::import_sketch_report(&bytes).unwrap().document;
         let check_plot = |doc: &futureox_design_kernel::scene::Document| {
             let pixels = render(doc, 30, 20);
@@ -505,15 +540,24 @@ fn native_intersection_and_difference_render_the_expected_parts_of_overlapping_s
         // Simulate an editable FD with the same operator saved by the old
         // importer from the opposite source code. Export must keep its pixels.
         let mut legacy = doc;
-        let metadata = legacy.design_system.as_mut().unwrap()
-            .sketch_containers.get_mut("nodeMetadata").unwrap();
+        let metadata = legacy
+            .design_system
+            .as_mut()
+            .unwrap()
+            .sketch_containers
+            .get_mut("nodeMetadata")
+            .unwrap();
         let raw = &mut metadata["boolean"]["bindings"]["sketchSourceShapeGroup"];
         let mut receipt: Value = serde_json::from_str(raw.as_str().unwrap()).unwrap();
-        receipt.as_object_mut().unwrap().remove("nativeBooleanCodes");
+        receipt
+            .as_object_mut()
+            .unwrap()
+            .remove("nativeBooleanCodes");
         receipt["operations"][1] = json!(5 - code);
         *raw = json!(receipt.to_string());
         let restored = interop::import_sketch_report(&interop::export_sketch(&legacy).unwrap())
-            .unwrap().document;
+            .unwrap()
+            .document;
         check_plot(&restored);
     }
 }
@@ -524,7 +568,10 @@ fn native_rotation_followed_by_flip_round_trips_without_changing_legacy_fd_place
     let mut shape = native_rectangle_path("shape", 10., 20., 40., 20.);
     shape["rotation"] = json!(90);
     shape["isFlippedHorizontal"] = json!(true);
-    let bytes = archive(json!({"pages":[{"_ref":"pages/p"}]}), &[("p", page("p", vec![shape]))]);
+    let bytes = archive(
+        json!({"pages":[{"_ref":"pages/p"}]}),
+        &[("p", page("p", vec![shape]))],
+    );
     let doc = interop::import_sketch_report(&bytes).unwrap().document;
     let check_top_left = |doc: &futureox_design_kernel::scene::Document, x: f64, y: f64| {
         let p = doc.nodes["shape"].transform.point(Point::new(0., 0.));
@@ -532,7 +579,8 @@ fn native_rotation_followed_by_flip_round_trips_without_changing_legacy_fd_place
     };
     let round_trip = |doc: &futureox_design_kernel::scene::Document| {
         interop::import_sketch_report(&interop::export_sketch(doc).unwrap())
-            .unwrap().document
+            .unwrap()
+            .document
     };
     // Sketch's exported SVG maps the shape's top left to the bottom right.
     check_top_left(&doc, 40., 50.);
@@ -542,8 +590,13 @@ fn native_rotation_followed_by_flip_round_trips_without_changing_legacy_fd_place
     let mut legacy = doc;
     let old = Transform([0., 1., 1., 0., 20., 10.]);
     legacy.nodes.get_mut("shape").unwrap().transform = old;
-    let metadata = legacy.design_system.as_mut().unwrap()
-        .sketch_containers.get_mut("nodeMetadata").unwrap();
+    let metadata = legacy
+        .design_system
+        .as_mut()
+        .unwrap()
+        .sketch_containers
+        .get_mut("nodeMetadata")
+        .unwrap();
     let raw = &mut metadata["shape"]["bindings"]["sketchSourceTransform"];
     let mut receipt: Value = serde_json::from_str(raw.as_str().unwrap()).unwrap();
     receipt["matrix"] = json!(old.0);
@@ -589,7 +642,10 @@ fn sketch_shadow_casts_from_a_translucent_outline_without_darkening_its_fill() {
         "style":{"fills":[{"isEnabled":true,"fillType":0,"color":{"red":1,"green":0,"blue":0,"alpha":0.5}}],
             "shadows":[{"isEnabled":true,"blurRadius":0,"offsetX":5,"offsetY":0,"spread":0,
                 "color":{"red":0,"green":0,"blue":1,"alpha":0.8}}]}});
-    let bytes = archive(json!({"pages":[{"_ref":"pages/p"}]}), &[("p", page("p", vec![shape]))]);
+    let bytes = archive(
+        json!({"pages":[{"_ref":"pages/p"}]}),
+        &[("p", page("p", vec![shape]))],
+    );
     let doc = interop::import_sketch_report(&bytes).unwrap().document;
     let exported = interop::export_sketch(&doc).unwrap();
     let reopened = interop::import_sketch_report(&exported).unwrap().document;
@@ -615,14 +671,26 @@ fn ignored_legacy_group_blur_stays_inactive_after_compatibility_export() {
             group["style"].as_object_mut().unwrap().remove("blur");
             group["style"]["blurs"] = json!([blur]);
         }
-        let bytes = archive(json!({"pages":[{"_ref":"pages/p"}]}), &[("p", page("p", vec![group]))]);
+        let bytes = archive(
+            json!({"pages":[{"_ref":"pages/p"}]}),
+            &[("p", page("p", vec![group]))],
+        );
         let doc = interop::import_sketch_report(&bytes).unwrap().document;
-        let halo = |doc: &futureox_design_kernel::scene::Document| render(doc, 40, 28)[(10 * 40 + 8) * 4 + 3];
+        let halo = |doc: &futureox_design_kernel::scene::Document| {
+            render(doc, 40, 28)[(10 * 40 + 8) * 4 + 3]
+        };
         assert_eq!(halo(&doc) > 16, modern, "the empty pixels beside the group");
 
         let exported = interop::export_sketch(&doc).unwrap();
         let files = interop::read_zip_public(&exported).unwrap();
-        let p: Value = serde_json::from_slice(&files.iter().find(|(name, _)| name.starts_with("pages/")).unwrap().1).unwrap();
+        let p: Value = serde_json::from_slice(
+            &files
+                .iter()
+                .find(|(name, _)| name.starts_with("pages/"))
+                .unwrap()
+                .1,
+        )
+        .unwrap();
         let style = &p["layers"][0]["style"];
         assert_eq!(style["blur"], blur);
         assert_eq!(style.get("blurs").is_some(), modern);
@@ -640,43 +708,73 @@ fn native_text_behaviour_uses_shared_sizing_and_retains_source_text_metadata() {
         (2, SizeMode::Fixed, SizeMode::Fixed, true),
     ] {
         let text = json!({"_class":"text","do_objectID":"text","name":"Text sizing",
-            "frame":{"x":30,"y":40,"width":200,"height":70},"textBehaviour":mode,
-            "lineSpacingBehaviour":1,
-            "attributedString":{"_class":"attributedString","string":"中文 AB","attributes":[{
-                "_class":"stringAttribute","location":0,"length":5,"attributes":{
-                    "MSAttributedStringFontAttribute":{"_class":"fontDescriptor","attributes":{"name":"Source Sans","size":20}},
-                    "MSAttributedStringColorAttribute":{"_class":"color","red":1,"green":1,"blue":1,"alpha":1},
-                    "textStyleVerticalAlignmentKey":1,
-                    "paragraphStyle":{"_class":"paragraphStyle","alignment":2}
-                }}]}});
-        let bytes = archive(json!({"pages":[{"_ref":"pages/p"}]}), &[("p", page("p", vec![text]))]);
+        "frame":{"x":30,"y":40,"width":200,"height":70},"textBehaviour":mode,
+        "lineSpacingBehaviour":1,
+        "attributedString":{"_class":"attributedString","string":"中文 AB","attributes":[{
+            "_class":"stringAttribute","location":0,"length":5,"attributes":{
+                "MSAttributedStringFontAttribute":{"_class":"fontDescriptor","attributes":{"name":"Source Sans","size":20}},
+                "MSAttributedStringColorAttribute":{"_class":"color","red":1,"green":1,"blue":1,"alpha":1},
+                "textStyleVerticalAlignmentKey":1,
+                "paragraphStyle":{"_class":"paragraphStyle","alignment":2}
+            }}]}});
+        let bytes = archive(
+            json!({"pages":[{"_ref":"pages/p"}]}),
+            &[("p", page("p", vec![text]))],
+        );
         let report = interop::import_sketch_report(&bytes).unwrap();
         let node = &report.document.nodes["text"];
-        let sizing = node.sizing.as_ref().expect("TextBehaviour must admit shared text sizing");
+        let sizing = node
+            .sizing
+            .as_ref()
+            .expect("TextBehaviour must admit shared text sizing");
         assert_eq!((sizing.width, sizing.height), (width, height));
         assert_eq!(node.text_style.as_ref().unwrap().wrap, wrap);
-        assert_eq!((node.width, node.height), (200., 70.), "The adapter preserves the source frame before shared font measurement");
-        assert!(!report.warnings.iter().any(|warning| warning.contains("textbehaviour-fixed-size-not-modeled")));
+        assert_eq!(
+            (node.width, node.height),
+            (200., 70.),
+            "The adapter preserves the source frame before shared font measurement"
+        );
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("textbehaviour-fixed-size-not-modeled"))
+        );
         let exported = interop::export_sketch(&report.document).unwrap();
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(exported)).unwrap();
         let mut json = String::new();
         use std::io::Read;
-        let name = zip.file_names().filter_map(Result::ok).find(|name| name.starts_with("pages/") && name.ends_with(".json")).unwrap().into_owned();
-        zip.by_name(&name).unwrap().read_to_string(&mut json).unwrap();
+        let name = zip
+            .file_names()
+            .filter_map(Result::ok)
+            .find(|name| name.starts_with("pages/") && name.ends_with(".json"))
+            .unwrap()
+            .into_owned();
+        zip.by_name(&name)
+            .unwrap()
+            .read_to_string(&mut json)
+            .unwrap();
         let value: Value = serde_json::from_str(&json).unwrap();
         let layer = &value["layers"][0];
         assert_eq!(layer["textBehaviour"], mode);
         assert_eq!(layer["lineSpacingBehaviour"], 1);
-        assert_eq!(layer["attributedString"]["attributes"][0]["attributes"]["textStyleVerticalAlignmentKey"], 1);
+        assert_eq!(
+            layer["attributedString"]["attributes"][0]["attributes"]["textStyleVerticalAlignmentKey"],
+            1
+        );
 
         // JS JSON.stringify turns integral doubles into JSON integers. The
         // opaque source signature must still compare to typed Rust fields.
         fn js_numbers(value: &mut Value) {
             match value {
                 Value::Number(number) => {
-                    if number.is_f64() && let Some(n) = number.as_f64()
-                        && n.fract() == 0. && n.abs() <= 9_007_199_254_740_991.
-                    { *value = json!(n as i64); }
+                    if number.is_f64()
+                        && let Some(n) = number.as_f64()
+                        && n.fract() == 0.
+                        && n.abs() <= 9_007_199_254_740_991.
+                    {
+                        *value = json!(n as i64);
+                    }
                 }
                 Value::Array(values) => values.iter_mut().for_each(js_numbers),
                 Value::Object(values) => values.values_mut().for_each(js_numbers),
@@ -685,23 +783,46 @@ fn native_text_behaviour_uses_shared_sizing_and_retains_source_text_metadata() {
         }
         let mut javascript = serde_json::to_value(&report.document).unwrap();
         js_numbers(&mut javascript);
-        let mut measured: futureox_design_kernel::scene::Document = serde_json::from_value(javascript).unwrap();
+        let mut measured: futureox_design_kernel::scene::Document =
+            serde_json::from_value(javascript).unwrap();
         let mut fonts = futureox_design_kernel::font::Fonts::new();
-        fonts.load(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf")).unwrap()).unwrap();
+        fonts
+            .load(
+                &std::fs::read(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+                ))
+                .unwrap(),
+            )
+            .unwrap();
         futureox_design_kernel::layout::resolve(&mut measured, &fonts).unwrap();
         let exported = interop::export_sketch(&measured).unwrap();
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(exported)).unwrap();
-        let name = zip.file_names().filter_map(Result::ok).find(|name| name.starts_with("pages/") && name.ends_with(".json")).unwrap().into_owned();
+        let name = zip
+            .file_names()
+            .filter_map(Result::ok)
+            .find(|name| name.starts_with("pages/") && name.ends_with(".json"))
+            .unwrap()
+            .into_owned();
         let mut page_json = String::new();
-        zip.by_name(&name).unwrap().read_to_string(&mut page_json).unwrap();
+        zip.by_name(&name)
+            .unwrap()
+            .read_to_string(&mut page_json)
+            .unwrap();
         let page: Value = serde_json::from_str(&page_json).unwrap();
-        assert_eq!(page["layers"][0]["frame"], json!({"x":30,"y":40,"width":200,"height":70}));
+        assert_eq!(
+            page["layers"][0]["frame"],
+            json!({"x":30,"y":40,"width":200,"height":70})
+        );
         // A real move is an authored edit even when all text fields match.
         measured.nodes.get_mut("text").unwrap().transform.0[4] += 0.125;
         let moved = interop::export_sketch(&measured).unwrap();
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(moved)).unwrap();
         let mut page_json = String::new();
-        zip.by_name(&name).unwrap().read_to_string(&mut page_json).unwrap();
+        zip.by_name(&name)
+            .unwrap()
+            .read_to_string(&mut page_json)
+            .unwrap();
         let page: Value = serde_json::from_str(&page_json).unwrap();
         assert_ne!(page["layers"][0]["frame"]["x"], 30);
     }
@@ -733,8 +854,7 @@ fn import_any_reports_archive_limits_instead_of_marker_miss() {
         );
         return;
     }
-    futureox_design_kernel::capacity::configure(64 * 1024 * 1024)
-        .expect("pins the process budget");
+    futureox_design_kernel::capacity::configure(64 * 1024 * 1024).expect("pins the process budget");
     assert_eq!(
         futureox_design_kernel::capacity::memory_budget_bytes(),
         64 * 1024 * 1024,
@@ -743,11 +863,15 @@ fn import_any_reports_archive_limits_instead_of_marker_miss() {
     let oversized = vec![b' '; 17 * 1024 * 1024];
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, body) in [
-        ("meta.json", &br#"{"app":"com.bohemiancoding.sketch3","appVersion":"74.1"}"#[..]),
+        (
+            "meta.json",
+            &br#"{"app":"com.bohemiancoding.sketch3","appVersion":"74.1"}"#[..],
+        ),
         ("document.json", &br#"{"_class":"document","pages":[]}"#[..]),
         ("pages/toolarge.json", oversized.as_slice()),
     ] {
-        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
         zip.write_all(body).unwrap();
     }
     let bytes = zip.finish().unwrap().into_inner();
@@ -823,7 +947,10 @@ fn sketch_absolute_size_zero_scale_roundtrips_and_native_zero_does_not() {
     );
     match interop::import_sketch_report(&bad) {
         Err(interop::Error::InvalidDocument(message)) => {
-            assert!(message.contains("Invalid layer export settings"), "{message}");
+            assert!(
+                message.contains("Invalid layer export settings"),
+                "{message}"
+            );
         }
         Err(error) => panic!("expected zero multiplier rejection, got {error}"),
         Ok(_) => panic!("expected zero multiplier rejection, import succeeded"),
@@ -853,18 +980,33 @@ fn sketch_legacy_nested_artboard_keeps_its_white_backdrop_and_open_border_matche
     let doc = interop::import_sketch_report(&bytes).unwrap().document;
     assert_eq!(doc.nodes["open"].strokes[0].align, "center");
     let mut engine = futureox_design_kernel::Engine::new();
-    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
-    let png = engine.render_region_png(&futureox_design_kernel::export::RegionRequest {
-        page_id: doc.pages[0].id.clone(), bounds: futureox_design_kernel::export::ExportBounds {x:0.,y:0.,width:40.,height:40.},
-        scale:1., node_ids:Some(vec!["outer".into()]), raster_profile:None,color_output:None,
-    }).unwrap();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    let png = engine
+        .render_region_png(&futureox_design_kernel::export::RegionRequest {
+            page_id: doc.pages[0].id.clone(),
+            bounds: futureox_design_kernel::export::ExportBounds {
+                x: 0.,
+                y: 0.,
+                width: 40.,
+                height: 40.,
+            },
+            scale: 1.,
+            node_ids: Some(vec!["outer".into()]),
+            raster_profile: None,
+            color_output: None,
+        })
+        .unwrap();
     let actual = image::load_from_memory(&png).unwrap().to_rgba8();
     // Background checkbox off: Sketch 2025.1.3 still exports the nested
     // artboard of 117.sketch on its white backgroundColor (#2360). The
     // top-level artboard stays transparent.
-    assert_eq!(actual.get_pixel(20,20).0, [255, 255, 255, 255]);
-    assert_eq!(actual.get_pixel(35,35).0[3], 0);
-    let back = interop::import_sketch_report(&interop::export_sketch(&doc).unwrap()).unwrap().document;
+    assert_eq!(actual.get_pixel(20, 20).0, [255, 255, 255, 255]);
+    assert_eq!(actual.get_pixel(35, 35).0[3], 0);
+    let back = interop::import_sketch_report(&interop::export_sketch(&doc).unwrap())
+        .unwrap()
+        .document;
     assert_eq!(back.nodes["open"].strokes[0].align, "center");
     assert!(back.nodes["nested"].fills.iter().any(|paint| paint.visible));
 }
@@ -881,11 +1023,18 @@ fn open_sketch_outline_with_a_repeated_anchor_still_fills() {
             {"point":"{0, 0}","curveMode":1}
         ],
         "style":{"fills":[{"isEnabled":true,"fillType":0,"color":{"red":0,"green":0,"blue":0,"alpha":1}}],"windingRule":1}});
-    let bytes = archive(json!({"pages":[{"_ref":"pages/p"}]}), &[("p", page("p", vec![shape]))]);
+    let bytes = archive(
+        json!({"pages":[{"_ref":"pages/p"}]}),
+        &[("p", page("p", vec![shape]))],
+    );
     let doc = interop::import_sketch_report(&bytes).unwrap().document;
     let pixels = render(&doc, 20, 20);
     let pixel = &pixels[(10 * 20 + 10) * 4..(10 * 20 + 10) * 4 + 4];
-    assert_eq!(pixel, &[0, 0, 0, 255], "the repeated anchor still encloses the fill");
+    assert_eq!(
+        pixel,
+        &[0, 0, 0, 255],
+        "the repeated anchor still encloses the fill"
+    );
     let again = interop::import_sketch_report(&interop::export_sketch(&doc).unwrap())
         .unwrap()
         .document;

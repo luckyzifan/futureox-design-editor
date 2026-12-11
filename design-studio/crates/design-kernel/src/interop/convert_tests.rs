@@ -3182,7 +3182,10 @@ fn nested_sketch_artboards_keep_the_white_backdrop_whatever_saved_the_document()
             assert!(board.clip && board.children == ["child"]);
             assert_eq!(board.fills.len(), 1, "saved by {version:?}");
             let color = &board.fills[0].color;
-            assert!(color.starts_with("#ffffff") || color.contains("1 1 1"), "{color}");
+            assert!(
+                color.starts_with("#ffffff") || color.contains("1 1 1"),
+                "{color}"
+            );
             assert_eq!(document.nodes["explicit"].fills.len(), 1);
         };
         check(&imported);

@@ -290,23 +290,36 @@ impl Projection<'_> {
         Ok(p)
     }
     fn geometry(&mut self, v: &Value, n: &mut Node) -> Result<()> {
-        let path_field = |key| v.as_object().and_then(|fields| crate::sketch::path_field(fields, key));
-        let raw = path_field("points").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-        if v["_class"] == "rectangle" && (raw.is_empty() || (raw.len() == 4
-            && raw.iter().zip([(0.,0.), (1.,0.), (1.,1.), (0.,1.)]).all(|(p,(x,y))|
-                point(&p["point"]).is_ok_and(|v| v.x == x && v.y == y)
-                    && !yes(p, "hasCurveFrom", false) && !yes(p, "hasCurveTo", false))))
+        let path_field = |key| {
+            v.as_object()
+                .and_then(|fields| crate::sketch::path_field(fields, key))
+        };
+        let raw = path_field("points")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if v["_class"] == "rectangle"
+            && (raw.is_empty()
+                || (raw.len() == 4
+                    && raw
+                        .iter()
+                        .zip([(0., 0.), (1., 0.), (1., 1.), (0., 1.)])
+                        .all(|(p, (x, y))| {
+                            point(&p["point"]).is_ok_and(|v| v.x == x && v.y == y)
+                                && !yes(p, "hasCurveFrom", false)
+                                && !yes(p, "hasCurveTo", false)
+                        })))
         {
             // A native rectangle remains rectangular even when Sketch also
             // writes the four canonical points. Vectorizing it here would
             // disable individual border geometry in the detached display.
-            let read_radius = |obj: &Value, key: &str, default: f64| {
-                match obj.get(key) {
-                    None => Ok(default),
-                    Some(v) => v.as_f64().map(crate::interop::sketch_radius)
-                        .filter(|r| (0. ..=crate::interop::MAX_SKETCH_RADIUS).contains(r))
-                        .ok_or_else(|| Error::Invalid("Sketch radius".into())),
-                }
+            let read_radius = |obj: &Value, key: &str, default: f64| match obj.get(key) {
+                None => Ok(default),
+                Some(v) => v
+                    .as_f64()
+                    .map(crate::interop::sketch_radius)
+                    .filter(|r| (0. ..=crate::interop::MAX_SKETCH_RADIUS).contains(r))
+                    .ok_or_else(|| Error::Invalid("Sketch radius".into())),
             };
             n.radii = [read_radius(v, "fixedRadius", 0.)?; 4];
             for (radius, p) in n.radii.iter_mut().zip(raw) {
@@ -347,7 +360,10 @@ impl Projection<'_> {
                 y: p.y,
             })
         }
-        let count = if path_field("isClosed").and_then(Value::as_bool).unwrap_or(true) {
+        let count = if path_field("isClosed")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+        {
             raw.len()
         } else {
             raw.len().saturating_sub(1)
@@ -431,7 +447,11 @@ impl Projection<'_> {
             ],
         );
         let style = &v["style"];
-        if style.pointer("/contextSettings/isProgressive").and_then(Value::as_bool) == Some(true) {
+        if style
+            .pointer("/contextSettings/isProgressive")
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
             self.warnings.insert(crate::interop::FADE_WARNING.into());
         }
         n.opacity = number(&style["contextSettings"], "opacity", 1.)?;
@@ -467,9 +487,15 @@ impl Projection<'_> {
             .enumerate()
             .filter(|(_, p)| yes(p, "isEnabled", true))
         {
-            let paint = self.paint(p, format!("{id}:border-paint{i}"), [n.width, n.height], true)?;
+            let paint = self.paint(
+                p,
+                format!("{id}:border-paint{i}"),
+                [n.width, n.height],
+                true,
+            )?;
             n.strokes.push(Stroke {
-                side_weights: crate::interop::sketch_border_weights(p).map_err(|note| Error::Invalid(note.into()))?,
+                side_weights: crate::interop::sketch_border_weights(p)
+                    .map_err(|note| Error::Invalid(note.into()))?,
                 id: format!("{id}:border{i}"),
                 paint,
                 width: number(p, "thickness", 1.)?,
@@ -554,7 +580,9 @@ impl Projection<'_> {
             }
             let blur_type = num(blur, "type", 0.) as i32;
             if blur_type == 4 {
-                if let Some(mut effect) = crate::interop::sketch_glass(blur, crate::color::ColorSpace::Srgb) {
+                if let Some(mut effect) =
+                    crate::interop::sketch_glass(blur, crate::color::ColorSpace::Srgb)
+                {
                     effect.id = format!("{id}:blur{i}");
                     n.effects.push(effect);
                 }
@@ -594,7 +622,8 @@ impl Projection<'_> {
                 match crate::interop::sketch_progressive_blur(blur, Some([n.width, n.height])) {
                     Ok(crate::interop::SketchProgressiveBlur::Ramp(radius, params)) => {
                         effect.radius = radius;
-                        effect.sketch_backdrop = effect.kind == "background-blur" && params.sketch.is_some();
+                        effect.sketch_backdrop =
+                            effect.kind == "background-blur" && params.sketch.is_some();
                         effect.gradient_blur = Some(params);
                     }
                     Err(note) => {
@@ -612,8 +641,15 @@ impl Projection<'_> {
         }
         if ["rectangle", "oval", "shapePath"].contains(&class) {
             self.geometry(&v, &mut n)?;
-            if class == "shapePath" && v.as_object().and_then(|fields| crate::sketch::path_field(fields, "isClosed")).and_then(Value::as_bool) == Some(false) {
-                for stroke in &mut n.strokes { stroke.align = "center".into(); }
+            if class == "shapePath"
+                && v.as_object()
+                    .and_then(|fields| crate::sketch::path_field(fields, "isClosed"))
+                    .and_then(Value::as_bool)
+                    == Some(false)
+            {
+                for stroke in &mut n.strokes {
+                    stroke.align = "center".into();
+                }
             }
         }
         if matches!(class, "artboard" | "symbolMaster")
@@ -644,7 +680,8 @@ impl Projection<'_> {
                     );
                 }
             } else if crate::sketch::implicit_white_artboard_background(&v, inside_artboard) {
-                n.fills.insert(0, solid(format!("{id}:background"), "#ffffff".into()));
+                n.fills
+                    .insert(0, solid(format!("{id}:background"), "#ffffff".into()));
             }
         } else if class == "symbolMaster"
             && yes(&v, "hasBackgroundColor", false)
@@ -782,20 +819,20 @@ impl Projection<'_> {
     fn text(&mut self, v: &Value, n: &mut Node) -> Result<()> {
         let modern = &v["attributedString"];
         let decoded;
-        let attributed = if let Some(archive) = super::super::archived_text::legacy_archive(modern) {
-            decoded = archive.and_then(super::super::archived_text::decode)
+        let attributed = if let Some(archive) = super::super::archived_text::legacy_archive(modern)
+        {
+            decoded = archive
+                .and_then(super::super::archived_text::decode)
                 .map_err(|reason| Error::Invalid(reason.into()))?;
             if decoded["unsupportedArchiveAttributes"] == true {
-                self.warnings.insert("sketch-archived-text-attributes-partially-supported".into());
+                self.warnings
+                    .insert("sketch-archived-text-attributes-partially-supported".into());
             }
             &decoded
         } else {
             modern
         };
-        n.text = attributed["string"]
-            .as_str()
-            .unwrap_or("")
-            .into();
+        n.text = attributed["string"].as_str().unwrap_or("").into();
         let len = n.text.encode_utf16().count();
         let raw = array(attributed, "attributes");
         let first = raw
@@ -842,7 +879,8 @@ impl Projection<'_> {
                     1.35
                 },
                 line_box_baseline: if fixed_line {
-                    crate::interop::sketch_fixed_line_baseline(v["lineSpacingBehaviour"].as_i64()).into()
+                    crate::interop::sketch_fixed_line_baseline(v["lineSpacingBehaviour"].as_i64())
+                        .into()
                 } else {
                     String::new()
                 },
@@ -964,9 +1002,12 @@ pub fn display_snapshot(session: &Session, page_id: &str) -> Result<DisplaySnaps
     let mut round_receipts = serde_json::Map::new();
     for (id, node) in p.nodes.iter_mut() {
         if node.bindings.remove(crate::sketch_round::RECEIPT).is_some() {
-            round_receipts.insert(id.clone(), serde_json::json!({
-                "bindings": { (crate::sketch_round::RECEIPT): "true" }
-            }));
+            round_receipts.insert(
+                id.clone(),
+                serde_json::json!({
+                    "bindings": { (crate::sketch_round::RECEIPT): "true" }
+                }),
+            );
         }
     }
     let mut document = DisplayDocument {
@@ -984,8 +1025,13 @@ pub fn display_snapshot(session: &Session, page_id: &str) -> Result<DisplaySnaps
         pages: vec![Page {
             id: page_id.into(),
             name: "Sketch".into(),
-            background: page.root().fields().get("style")
-                .and_then(|style| crate::interop::sketch_page_color(style, crate::color::ColorSpace::Srgb))
+            background: page
+                .root()
+                .fields()
+                .get("style")
+                .and_then(|style| {
+                    crate::interop::sketch_page_color(style, crate::color::ColorSpace::Srgb)
+                })
                 .filter(|(enabled, _)| *enabled)
                 .map_or_else(|| "#f5f5f5".to_owned(), |(_, color)| color),
             children: roots,
