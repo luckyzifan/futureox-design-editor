@@ -1,3 +1,4 @@
+import { displayTextureBudget } from './display-budget'
 import {DENSE_PAINT_MODE,densePaintWgsl} from './dense-paint-shader'
 import {sourceLayerWgsl,sourceImageLayerWgsl} from './source-layer-shader'
 import {SOURCE_LAYER_MODE,SOURCE_IMAGE_LAYER_MODE,noteHostedSourceImageLayer} from './source-layer'
@@ -321,7 +322,7 @@ export class WebGpuDriver implements Driver {
   attachPresenter(canvas: OffscreenCanvas, report: (stats: Record<string, unknown>) => void, atomic=false) {
     if(this.presenter)this.presenter.attachCanvas(canvas,atomic)
     else this.presenter=new ResidentPresenter(this.presentationDevice||this.device, canvas, this.format, report,atomic,
-      this.presentationDevice ? undefined : completion=>this.observeResidentRasterCompletion(completion))
+      this.presentationDevice ? undefined : completion=>this.observeResidentRasterCompletion(completion), this.displayBudgetBytes)
   }
   private observeResidentRasterCompletion(completion: Promise<void>) {
     // Snapshot the last fully validated raster before awaiting the compositor
@@ -777,19 +778,21 @@ private queuedNativeInteractionPresentation = false
     readonly linearLight = managed,
     readonly certifiedFilter = managed,
     readonly displayMath = false,
+    readonly displayBudgetBytes = displayTextureBudget(),
   ) {}
   private get layerFormat(): ManagedLayerFormat {
     return selectManagedLayerFormat(this.managed, this.hdr, this.displayMath, this.displayHalfFloatEnabled)
   }
-  static async create(managed = false, hdr = false, linearLight = managed, certified = true, displayMath = false) {
+  static async create(managed = false, hdr = false, linearLight = managed, certified = true, displayMath = false, gpuWorkingBudgetMiB?: number) {
     displayMath = displayMath && managed && !hdr
-    const poolKey = JSON.stringify([managed, hdr, linearLight, certified, displayMath])
+    const displayBudgetBytes = displayTextureBudget(gpuWorkingBudgetMiB)
+    const poolKey = JSON.stringify([managed, hdr, linearLight, certified, displayMath, displayBudgetBytes])
     const revived = await WebGpuDriver.reviveParked(poolKey)
     if (revived) {
       revived.prefixEnabled = managed && certified && import.meta.env.VITE_DESIGN_EXACT_PREFIX !== '0'
       return revived
     }
-    const driver = new WebGpuDriver(managed, hdr, linearLight, managed && certified && import.meta.env.VITE_DESIGN_CERTIFIED_FILTER !== '0', displayMath)
+    const driver = new WebGpuDriver(managed, hdr, linearLight, managed && certified && import.meta.env.VITE_DESIGN_CERTIFIED_FILTER !== '0', displayMath, displayBudgetBytes)
     try {
       await driver.initialize()
       if (driver.terminal) throw new Error('WebGPU 设备已丢失')

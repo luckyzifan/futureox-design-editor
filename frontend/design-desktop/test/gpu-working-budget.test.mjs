@@ -34,3 +34,16 @@ test('automatic desktop budget checks Apple unified memory and startup availabil
     { ...ample, arch: 'x64' },
   ]) assert.equal(selectGpuWorkingBudgetMiB('auto', memory), undefined)
 })
+
+test('Windows launch budgets follow physical viewport demand within the host memory envelope', () => {
+  const GiB = 1024 ** 3
+  const host = { platform: 'win32', arch: 'x64', total: 32 * GiB, available: 12 * GiB,
+    viewport: { width: 1920, height: 1080 }, scaleFactor: 1 }
+  assert.equal(selectGpuWorkingBudgetMiB('auto', host), 512)
+  assert.equal(selectGpuWorkingBudgetMiB('auto', { ...host, scaleFactor: 2 }), 768)
+  assert.equal(selectGpuWorkingBudgetMiB('auto', { ...host, scaleFactor: 4 }), 2048)
+  assert.equal(selectGpuWorkingBudgetMiB('auto', { ...host, scaleFactor: 4, constrained: 4 * GiB }), 1024)
+  assert.equal(selectGpuWorkingBudgetMiB('auto', { ...host, arch: 'arm64', available: 2 * GiB }), 256)
+  assert.equal(selectGpuWorkingBudgetMiB('auto', { ...host, scaleFactor: Infinity }), 512)
+  assert.equal(selectGpuWorkingBudgetMiB('256', { ...host, scaleFactor: 4 }), 256)
+})

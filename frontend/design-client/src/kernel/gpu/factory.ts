@@ -23,7 +23,7 @@ export async function createGpu(
     throw Error('Invalid GPU working budget')
   return new GpuRenderer(
     backend === 'webgpu'
-      ? await WebGpuDriver.create(floating, hdr, !!color, optimized, displayMath)
+      ? await WebGpuDriver.create(floating, hdr, !!color, optimized, displayMath, gpuWorkingBudgetMiB)
       : new WebGlDriver(floating, !!color, optimized, displayDither === true),
     optimized,
     solidBatch && !floating,

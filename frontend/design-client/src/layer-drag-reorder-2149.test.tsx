@@ -190,3 +190,50 @@ test('issue #2149: dragging 01_Dashboard below 02 in Figma Layers resolves to 02
     editor.dispose()
   }
 })
+
+test('issue #1826: Sketch name drag through the virtual spacer selects a range, Escape restores it without reparenting', () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+  const {doc} = threeFrameFixture()
+  const editor = new Editor(doc)
+  const mount = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(mount)
+  const original = document.elementFromPoint
+  const send = (target: Element, type: string, y: number) => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: 60, clientY: y })
+    Object.defineProperty(event, 'pointerId', { value: 1 })
+    act(() => { target.dispatchEvent(event) })
+  }
+  try {
+    act(() => { root.render(<Layers editor={editor} />) })
+    const list = mount.querySelector<HTMLElement>('.layer-list')!
+    const spacer = list.firstElementChild as HTMLElement
+    const rows = Array.from(list.querySelectorAll<HTMLElement>('[data-layer-id]'))
+    expect(rows).toHaveLength(3)
+    const first = rows[0], name = first.querySelector('.layer-name')!
+    const ids = rows.map(row => row.dataset.layerId!)
+    list.getBoundingClientRect = spacer.getBoundingClientRect = () => ({
+      left: 0, right: 240, top: 100, bottom: 175, width: 240, height: 75, x: 0, y: 100, toJSON() {},
+    })
+    let held = false
+    first.setPointerCapture = () => { held = true }
+    first.hasPointerCapture = () => held
+    first.releasePointerCapture = () => { held = false }
+    document.elementFromPoint = () => spacer
+    act(() => editor.select([ids[0]]))
+    const before = editor.state.doc
+    send(name, 'pointerdown', 112)
+    send(first, 'pointermove', 138)
+    expect(editor.state.selection).toEqual(ids.slice(0, 2))
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(editor.state.selection).toEqual([ids[0]])
+    send(name, 'pointerdown', 112)
+    send(first, 'pointerup', 138)
+    expect(editor.state.selection).toEqual(ids.slice(0, 2))
+    expect(editor.state.doc).toBe(before)
+    expect(editor.canUndo).toBe(false)
+  } finally {
+    document.elementFromPoint = original
+    act(() => root.unmount())
+    editor.dispose()
+  }
+})

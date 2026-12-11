@@ -7543,7 +7543,12 @@ fn shade_shared_row(
             let mut painted = if let Some(solid) = flags.solid {
                 solid
             } else {
-                shared.at(Point::new(x as f64 + sx, y as f64 + sy))
+                let point = Point::new(x as f64 + sx, y as f64 + sy);
+                if flags.compatible && flags.sample.is_some() && alpha == 1. {
+                    shared.at_rgba8(point)
+                } else {
+                    shared.at(point)
+                }
             }
             .opacity(alpha);
             if flags.compatible && flags.sample.is_some() {
@@ -9836,25 +9841,15 @@ impl Painter<'_> {
             } else if fx.kind == "blur" {
                 let resolved = self.resolve_effect_planes(&planes)?;
                 let authored_radius = fx.blur_radius() * scale;
-                let figma_layer_blur = fx.gradient_blur.is_none()
-                    && self.compatible
-                    && self.profile.is_device_export();
-                let figma_uniform_dither =
-                    figma_layer_blur && n.blend != "pass-through" && n.opacity == 1.;
-                let figma_rect_export_blur =
-                    figma_layer_blur && n.kind == "rectangle" && authored_radius >= 4.;
-                // Group and pass-through blurs keep the authored radius. The
-                // shorter tent moves those frozen exports the wrong way.
-                let tent_radius = if n.kind == "rectangle" && figma_layer_blur {
-                    effects::figma_export_tent_radius(authored_radius)
-                } else {
-                    authored_radius
-                };
+                let device_blur = effects::DeviceLayerBlur::for_node(
+                    n, self.profile, self.compatible && fx.gradient_blur.is_none()
+                        && self.doc.color_management.is_none(),
+                );
+                let tent_radius = device_blur.map_or(authored_radius, |plan| plan.radius(authored_radius));
                 let blur_filter = self.blur_filter(tent_radius);
                 let compatible = self.compatible;
-                let correct_export_ties = figma_layer_blur && authored_radius == 1.;
-                let filter_profile = self.profile;
-                let filter = |mut source: Surface, is_mask: bool| -> Result<Surface, String> {
+                let filter = |mut source: Surface, is_mask: bool,
+                              fixes: &mut Vec<crate::fidelity::FalseHalfFix>| -> Result<Surface, String> {
                     if let Some(g) = &fx.gradient_blur {
                         let blurred = blur_filter.apply(&source)?;
                         let inverse = m.inverse_composed(source.rect)?;
@@ -9865,53 +9860,22 @@ impl Painter<'_> {
                         Ok(source)
                     } else if is_mask {
                         blur_filter.apply(&source)
-                    } else if correct_export_ties {
-                        // Correct half-code ties on the layer before later
-                        // siblings and clips composite with the device samples.
-                        effects::figma_portable_layer_blur(source, filter_profile)
-                    } else if figma_rect_export_blur {
-                        effects::figma_dithered_tent_blur(source, tent_radius, filter_profile)
+                    } else if let Some(plan) = device_blur {
+                        plan.apply(source, authored_radius, fixes)
                     } else {
-                        let mut blurred = blur_filter.apply(&source)?;
-                        if figma_uniform_dither {
-                            effects::apply_figma_uniform_opaque_dither(
-                                &source,
-                                &mut blurred,
-                                tent_radius,
-                                filter_profile,
-                            )?;
-                        }
-                        Ok(blurred)
+                        blur_filter.apply(&source)
                     }
                 };
                 // This blur replaces all four source planes and the shadow
                 // basis. Release them before allocating the filter's buffers.
                 drop(planes);
                 drop(shadow_basis);
-                // Radius 1 lifts its constant half on the layer. Other figma
-                // layer blurs keep those bytes for later samples and only
-                // record a 2×2 whose byte average is a false half. The means
-                // are read from the sharp layer before the byte blur allocates.
-                let means = if !correct_export_ties && !figma_rect_export_blur && figma_layer_blur {
-                    effects::figma_false_half_means(&resolved, tent_radius)
-                } else {
-                    Vec::new()
-                };
-                let output = Arc::new(filter(resolved, false)?);
-                if !means.is_empty() {
-                    self.false_half_fixes
-                        .extend(effects::figma_false_half_fixes(
-                            &means,
-                            output.as_ref(),
-                            filter_profile,
-                        )?);
-                }
-
+                let output = Arc::new(filter(resolved, false, &mut self.false_half_fixes)?);
                 planes = std::array::from_fn(|_| output.clone());
                 shadow_basis = planes.clone();
                 if let Some(mask) = coverage {
                     let resolved_mask = self.resolve_effect_planes(mask)?;
-                    let filtered = Arc::new(filter(resolved_mask, true)?);
+                    let filtered = Arc::new(filter(resolved_mask, true, &mut self.false_half_fixes)?);
 
                     *mask = std::array::from_fn(|_| filtered.clone());
                 }

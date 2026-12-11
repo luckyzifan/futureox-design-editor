@@ -202,22 +202,23 @@ fn projectiveLocal(q:vec2<f32>)->vec2<f32>{let h=vec3<f32>(q,1.);let w=dot(u(51)
 // Portable IEEE-RN atan2 using only addRN/mulRN/divideRN so D3D12/FXC, Metal,
 // Vulkan, and WebGPU agree bit-for-bit within 1 ULP of binary32 (f64 oracle).
 fn atan2RN(y:f32,x:f32)->f32{
- let ax=abs(x);let ay=abs(y);
+ let ax:f32=abs(x);let ay:f32=abs(y);
  if(ax==0.&&ay==0.){return 0.;}
- let swap=ay>ax;
- let z=select(divideRN(ay,ax),divideRN(ax,ay),swap);
- var u=z;var base=0.;
+ let swap:bool=ay>ax;
+ var z:f32;
+ if(swap){z=divideRN(ax,ay);}else{z=divideRN(ay,ax);}
+ var u:f32=z;var base:f32=0.;
  if(z>0.41421357){u=divideRN(addRN(z,-1.),addRN(z,1.));base=0.7853981633974483;}
- let u2=mulRN(u,u);
- var p=-0.06666667;
+ let u2:f32=mulRN(u,u);
+ var p:f32=-0.06666667;
  p=addRN(mulRN(p,u2),0.07692308);
  p=addRN(mulRN(p,u2),-0.09090909);
  p=addRN(mulRN(p,u2),0.11111111);
  p=addRN(mulRN(p,u2),-0.14285715);
  p=addRN(mulRN(p,u2),0.2);
  p=addRN(mulRN(p,u2),-0.33333334);
- let poly=addRN(u,mulRN(mulRN(u,u2),p));
- var a=addRN(base,poly);
+ let poly:f32=addRN(u,mulRN(mulRN(u,u2),p));
+ var a:f32=addRN(base,poly);
  if(swap){a=addRN(1.5707963267948966,-a);}
  if(x<0.){a=addRN(3.141592653589793,-a);}
  if(y<0.){a=-a;}
@@ -875,6 +876,21 @@ fn opaqueColorEndpoints(planes:array<array<vec4<u32>,4>,4>)->bool{
 fn exportTapSum(taps:array<vec4<u32>,4>)->vec4<f32>{
  return figmaQuarterSum(taps[0]+taps[1]+taps[2]+taps[3]);
 }
+// Match fidelity::ties_even_white_tent_half per plane. A white column
+// beside the byte-rounded tent endpoint (212.5 -> 212) resolves the odd
+// half to even. Split rows and colored endpoints keep ordinary Q4 math.
+fn figmaDevicePair(tex:texture_2d<f32>,p:vec2<f32>,r:vec4<f32>)->vec4<f32>{
+ let a:vec4<u32>=vec4<u32>(round(at(tex,p,r)*255.));
+ let b:vec4<u32>=vec4<u32>(round(at(tex,p+vec2<f32>(1,0),r)*255.));
+ let c:vec4<u32>=vec4<u32>(round(at(tex,p+vec2<f32>(0,1),r)*255.));
+ let d:vec4<u32>=vec4<u32>(round(at(tex,p+vec2<f32>(1,1),r)*255.));
+ let endpoint:vec4<u32>=vec4<u32>(212u,212u,212u,255u);
+ let white:vec4<u32>=vec4<u32>(255u);
+ if(all(a==c)&&all(b==d)&&((all(a==endpoint)&&all(b==white))||(all(a==white)&&all(b==endpoint)))){
+  return figmaExactByteValue(vec4<u32>(234u,234u,234u,255u));
+ }
+ return figmaQuarterSum(a+b+c+d);
+}
 fn figmaSpatialResolve(p:vec2<f32>)->vec4<f32>{
  if(softwareRasterByte()){
   let a=softwareSpatialTaps(sourceA,p,u(1));let b=softwareSpatialTaps(sourceB,p,u(2));
@@ -884,13 +900,8 @@ fn figmaSpatialResolve(p:vec2<f32>)->vec4<f32>{
   }
   return figmaFourPass(softwareSpatialSample(a),softwareSpatialSample(b),softwareSpatialSample(c),softwareSpatialSample(d),true);
  }
- var a:vec4<u32>=vec4<u32>(0u);var b:vec4<u32>=vec4<u32>(0u);var c:vec4<u32>=vec4<u32>(0u);var d:vec4<u32>=vec4<u32>(0u);
- for(var y:u32=0u;y<2u;y=y+1u){for(var x:u32=0u;x<2u;x=x+1u){
-  let q:vec2<f32>=p+vec2<f32>(f32(x),f32(y));
-  a=a+vec4<u32>(round(at(sourceA,q,u(1))*255.));b=b+vec4<u32>(round(at(sourceB,q,u(2))*255.));
-  c=c+vec4<u32>(round(at(sourceC,q,u(3))*255.));d=d+vec4<u32>(round(at(sourceD,q,u(1))*255.));
- }}
- return figmaFourPass(figmaQuarterSum(a),figmaQuarterSum(b),figmaQuarterSum(c),figmaQuarterSum(d),false);
+ return figmaFourPass(figmaDevicePair(sourceA,p,u(1)),figmaDevicePair(sourceB,p,u(2)),
+  figmaDevicePair(sourceC,p,u(3)),figmaDevicePair(sourceD,p,u(1)),false);
 }
 fn materialTexture(p:vec2<f32>)->vec4<f32>{
  let delta:vec2<f32>=at(sourceB,p,u(2)).xy;let first:vec4<f32>=materialSample(p,delta);

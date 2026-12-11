@@ -151,7 +151,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       : id === 'ellipse' ? [menuTool(id), triangleItem]
       : [menuTool(id)])
   const insertTool = (id: Tool, name: string, icon: ReactNode) =>
-    <button type="button" className="sketch-main-tool" aria-label={name} data-tooltip={name} aria-pressed={s.tool === id} onClick={() => tool(id)}>{icon}</button>
+    <button type="button" className="sketch-main-tool" data-sketch-create={id} aria-label={name} data-tooltip={name} aria-pressed={s.tool === id} onClick={() => tool(id)}>{icon}</button>
   const menu = (id: Menu, name: string, icon: ReactNode, children: ReactNode, enabled = true, className?: string) =>
     <ToolPopover label={name} icon={icon} className={className} disabled={!enabled} open={enabled && open === id}
       onOpenChange={next => setOpen(next ? id : null)}>{children}</ToolPopover>
@@ -234,6 +234,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         {menuAction('create-component', componentLabel)}
         {menuAction('undo', text.undo)}{menuAction('redo', text.redo)}
         {menuAction('mask-selection', text.maskGroup)}
+        {menuAction('rotate-copies', label('旋转副本', 'Rotate Copies'))}
         <button type="button" role="menuitem" tabIndex={-1} disabled={!selected.length || s.busy}
           onClick={() => { setOpen(null); onShapeBuilder() }}>{text.shapeBuilder}</button>
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onSection('layers') }}>{label('显示画布', 'Show canvas')}</button>

@@ -1795,15 +1795,42 @@ pub(crate) enum SharedPaint<'a> {
         base: Pixel,
         coordinates: &'a GradientCoordinates,
         stops: &'a [(f64, Pixel)],
+        byte_stops: &'a [[f32; 4]],
         ramp: Option<&'a crate::gradient_color::Ramp>,
     },
 }
 
+fn byte_gradient(
+    coordinates: &GradientCoordinates,
+    stops: &[[f32; 4]],
+    opacity: f32,
+    device: Point,
+) -> Option<Pixel> {
+    let (left, right, k) = coordinates.locate(device)?;
+    let value = if left == right {
+        stops[left]
+    } else {
+        std::array::from_fn(|c| (stops[right][c] - stops[left][c]).mul_add(k, stops[left][c]))
+    };
+    Some(Pixel(value.map(|v| (v * opacity).round_ties_even() / 255.)))
+}
+
 impl SharedPaint<'_> {
+    // Interpolate the same quantized stops as the scalar byte painter.
+    // Interpolating normalized floats first moves exact half-code ties.
+    pub(crate) fn at_rgba8(&self, device: Point) -> Pixel {
+        if let Self::Gradient { coordinates, byte_stops, opacity, ramp: None, .. } = self
+            && let Some(pixel) = byte_gradient(coordinates, byte_stops, *opacity, device)
+        {
+            return pixel;
+        }
+        self.at(device).rgba8_quantized()
+    }
+
     pub(crate) fn at(&self, device: crate::math::Point) -> Pixel {
         match self {
             Self::Solid(pixel) => *pixel,
-            Self::Gradient { opacity, base, coordinates, stops, ramp } => {
+            Self::Gradient { opacity, base, coordinates, stops, ramp, .. } => {
                 let color = match coordinates.locate(device) {
                     None => *base,
                     Some((left, right, k)) => {
@@ -1838,6 +1865,7 @@ impl Sampler {
                 base: self.base,
                 coordinates,
                 stops: &self.stops,
+                byte_stops: &self.byte_stops,
                 ramp: self.color_ramp.as_deref(),
             });
         }
@@ -2198,22 +2226,9 @@ impl Sampler {
             {
                 return self.at(device);
             }
-            let Some((left, right, k)) = self
-                .gradient_coordinates
-                .as_ref()
-                .and_then(|g| g.locate(device))
-            else {
-                return self.at(device);
-            };
-            let value = if left == right {
-                self.byte_stops[left]
-            } else {
-                std::array::from_fn(|c| {
-                    (self.byte_stops[right][c] - self.byte_stops[left][c])
-                        .mul_add(k, self.byte_stops[left][c])
-                })
-            };
-            return Pixel(value.map(|v| (v * self.opacity).round_ties_even() / 255.));
+            return self.gradient_coordinates.as_ref()
+                .and_then(|g| byte_gradient(g, &self.byte_stops, self.opacity, device))
+                .unwrap_or_else(|| self.at(device));
         };
         if let Some(filtered) = self.half_scale_stretch(image, device) {
             let opacity = if self.adjust.is_some() { 1. } else { self.opacity };
@@ -2932,6 +2947,26 @@ mod tests {
         assert_eq!((surface.rect.w, surface.rect.h, count), (2, 1, 2));
         assert!(surface.pixels[1].0[0] > surface.pixels[0].0[0], "adjacent 16-bit samples must not collapse to RGBA8");
         assert_eq!(surface.pixels[0].0[3], 1.);
+    }
+
+    #[test]
+    fn shared_gradient_matches_scalar_byte_sampling_at_half_codes() {
+        let node: crate::scene::Node = serde_json::from_value(serde_json::json!({
+            "id":"n", "kind":"rectangle", "width":24, "height":16,
+            "fills":[{"kind":"radial","opacity":0.25,"color":"#2ccd29",
+                "stops":[{"offset":0,"color":"#e08149"},{"offset":1,"color":"#428bd1"}]}]
+        })).unwrap();
+        let mut images = Images::default();
+        let sampler = Sampler::new(&node.fills[0], &node, Transform::default(),
+            Rect::new(0, 0, 24, 16), &mut images).unwrap();
+        let shared = sampler.shared_paint().unwrap();
+        for x in 0..24 {
+            for y in 0..16 {
+                let point = Point::new(x as f64 + 0.375, y as f64 + 0.125);
+                assert_eq!(bits(shared.at_rgba8(point)), bits(sampler.at_rgba8(point)));
+            }
+        }
+        assert_eq!(shared.at_rgba8(Point::new(0., 0.)).0[0], 16. / 255.);
     }
 
     fn bits(pixel: Pixel) -> [u32; 4] {
