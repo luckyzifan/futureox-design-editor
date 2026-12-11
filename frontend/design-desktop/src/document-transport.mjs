@@ -3,6 +3,11 @@
 export const DOCUMENT_CHUNK_BYTES = 1024 * 1024
 const MAX_CHUNK_BASE64_CHARS = Math.ceil(DOCUMENT_CHUNK_BYTES / 3) * 4
 const newline = Buffer.from('\n')
+// design-prepare's read_until counts LF. The SQLite sidecar counts only the body.
+export const PREPARATION_LINE_BYTES = 68 * 1024 * 1024
+export function preparationWrites(bytes, transferId) {
+  return documentWrites(bytes, transferId, PREPARATION_LINE_BYTES - newline.length)
+}
 const BASE64_SEXTET = new Uint8Array(256).fill(255)
 for (let i = 0; i < 26; i++) {
   BASE64_SEXTET[65 + i] = i

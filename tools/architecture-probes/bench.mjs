@@ -155,9 +155,9 @@ async function geometry() {
 }
 
 async function framing() {
-  const { documentWrites } = await import('../../frontend/design-desktop/src/document-transport.mjs')
+  const { preparationWrites } = await import('../../frontend/design-desktop/src/document-transport.mjs')
   const { assertDocumentSerialization, DOCUMENT_TRANSFER_BYTES } = await import('../../frontend/design-desktop/src/document-capacity.mjs')
-  // Mirror the two size constants at the reviewed revision. Only the JS writer runs here.
+  // Independently mirror the native read_until cap. Only the JS writer runs here.
   const limit = 68 * 1024 * 1024
   for (const size of [limit - 1, limit, limit + 1]) {
     const request = { id: 1, lane: 'canvas', method: 'load_document', args: [''] }
@@ -165,7 +165,7 @@ async function framing() {
     assert.equal(assertDocumentSerialization(request, DOCUMENT_TRANSFER_BYTES), size)
     const bytes = Buffer.from(JSON.stringify(request))
     let line = 0, longest = 0, frames = 0
-    for (const part of documentWrites(bytes, '1', limit)) {
+    for (const part of preparationWrites(bytes, '1')) {
       line += part.length
       if (part.at(-1) === 10) {
         longest = Math.max(longest, line)
