@@ -52,7 +52,8 @@ export function AutomationDialog({editor,desktop,onClose,onHistory}:{editor:Edit
   const [auditRows,setAuditRows]=useState<AutomationAuditRecord[]>([]),[nextAudit,setNextAudit]=useState<number|null>(null)
   const [config,setConfig]=useState<AutomationConfig|null>(null)
   const [filter,setFilter]=useState(''),[result,setResult]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('')
-  const [preview,setPreview]=useState<string|null>(null),[html,setHtml]=useState<string|null>(null)
+  const [preview,setPreview]=useState<string|null>(null),[html,setHtml]=useState<string|null>(null),[htmlSize,setHtmlSize]=useState<{width:number;height:number}|null>(null)
+  const [htmlScope,setHtmlScope]=useState<'selection'|'page'>(editor.state.selection.length?'selection':'page')
   const active=useRef<AbortController|null>(null), mounted=useRef(true), dialogRef=useRef<HTMLElement>(null)
   const bridge=desktop?.automation
   const methods=api.methods().filter(m=>m.name.includes(filter)||m.description.toLowerCase().includes(filter.toLowerCase()))
@@ -103,9 +104,11 @@ export function AutomationDialog({editor,desktop,onClose,onHistory}:{editor:Edit
   }
   const saveNative=()=>{const data=exportNativeDocument(editor.state.doc);download('design.json',data.content,'application/json')}
   const exportHtml=async(view=false)=>{
-    const data=exportDesignCode(editor.state.doc,{pageId:editor.state.page,maxNodes:500})
-    setResult(JSON.stringify({warnings:data.warnings,assets:data.assets.map(a=>({...a,dataUrl:undefined}))},null,2))
-    if(view)setHtml(sandboxedCodePreview(data))
+    const scopeSelection=htmlScope==='selection'
+    if(view)setHtml(null)
+    const data=exportDesignCode(editor.state.doc,{pageId:editor.state.page,nodeIds:scopeSelection?editor.state.selection:undefined,maxNodes:500,localOrigin:scopeSelection})
+    setResult(JSON.stringify({warnings:data.warnings,bounds:data.bounds,assets:data.assets.map(a=>({...a,dataUrl:undefined}))},null,2))
+    if(view){setHtml(sandboxedCodePreview(data));setHtmlSize({width:Math.max(1,data.bounds.width),height:Math.max(1,data.bounds.height)})}
     else await publishProduct('html-zip','design-html.zip',codeExportZip(data))
   }
   return <div className="modal-backdrop" onPointerDown={e=>{if(e.target===e.currentTarget&&!busy)onClose()}}>
@@ -181,6 +184,13 @@ export function AutomationDialog({editor,desktop,onClose,onHistory}:{editor:Edit
             <button type="button" onClick={()=>void task(()=>{execute('font.list')})}>{text.checkFonts}</button>
             <button type="button" onClick={()=>void task(async signal=>{const doc=editor.state.doc,session=editor.sessionGeneration;const output=await captureDesignPreview(doc,{pageId:editor.state.page,signal});if(signal.aborted||!mounted.current||session!==editor.sessionGeneration||doc!==editor.state.doc)throw new Error(text.stalePreview);setPreview(output.dataUrl)})}>{text.previewPage}</button>
           </div>
+          <label className="dialog-field">
+            <span>{text.htmlScope}</span>
+            <select aria-label={text.htmlScope} value={htmlScope} onChange={e=>{setHtml(null);setHtmlScope(e.target.value as 'selection'|'page')}}>
+              <option value="selection" disabled={!editor.state.selection.length}>{text.scopeSelection}</option>
+              <option value="page">{text.scopePage}</option>
+            </select>
+          </label>
           <div className="automation-copy-bar">
             <button type="button" onClick={()=>void task(async()=>{const r=api.execute({method:'document.export',params:{format:'fd'}});if(!r.ok)throw new Error(r.error.message);const out=r.result as {base64:string;encoding?:string;filename?:string;mimeType?:string};if(out.encoding!=='base64')throw new Error(text.fdNotReady);const bytes=Uint8Array.from(atob(out.base64),c=>c.charCodeAt(0));await publishProduct('fd',out.filename??'design.fd',bytes)})}>{text.exportFd}</button>
             <button type="button" onClick={()=>void task(()=>{const r=api.execute({method:'sketch.export',params:{}});if(!r.ok)throw new Error(r.error.message);const out=r.result as {base64:string;filename:string;mimeType:string;warnings:unknown[];lossless:boolean};const bytes=Uint8Array.from(atob(out.base64),c=>c.charCodeAt(0));download(out.filename,bytes,out.mimeType);setResult(JSON.stringify({lossless:out.lossless,warnings:out.warnings},null,2))})}>{text.exportSketch}</button>
@@ -197,7 +207,10 @@ export function AutomationDialog({editor,desktop,onClose,onHistory}:{editor:Edit
 
         {busy && <div className="dialog-row"><span className="dialog-status-note">…</span><button type="button" className="dialog-btn" onClick={()=>active.current?.abort()}>{text.cancelAction}</button></div>}
         {preview && <div className="dialog-card"><img src={preview} alt={text.previewAlt} style={{maxWidth:'100%',maxHeight:260,objectFit:'contain'}}/></div>}
-        {html && <div className="dialog-card"><iframe title={text.htmlPreview} sandbox="" srcDoc={html} style={{width:'100%',height:320,border:'1px solid var(--workspace-border)',borderRadius:6}}/></div>}
+        {html && <div className="dialog-card"><iframe title={text.htmlPreview} sandbox="" srcDoc={html}
+          style={htmlSize
+            ? {width:'100%',aspectRatio:`${htmlSize.width} / ${htmlSize.height}`,maxHeight:420,border:'1px solid var(--workspace-border)',borderRadius:6}
+            : {width:'100%',height:320,border:'1px solid var(--workspace-border)',borderRadius:6}}/></div>}
         {!!result && <details className="dialog-details" open><summary>{text.result}</summary><div className="dialog-details-body"><pre style={{margin:0,whiteSpace:'pre-wrap',maxHeight:220,overflow:'auto',fontSize:11}}>{result}</pre></div></details>}
 
         {bridge && <details className="dialog-details">
