@@ -831,7 +831,7 @@ fn sketch_absolute_size_zero_scale_roundtrips_and_native_zero_does_not() {
 }
 
 #[test]
-fn sketch_legacy_nested_artboard_and_open_border_match_canvas_semantics() {
+fn sketch_legacy_nested_artboard_keeps_its_white_backdrop_and_open_border_matches_canvas() {
     let shape = json!({"_class":"shapePath","do_objectID":"open","name":"Open border","isClosed":false,
         "frame":{"width":10,"height":10},"points":[
             {"point":"{0, 1}","curveMode":1},{"point":"{0, 0}","curveMode":1},{"point":"{1, 0}","curveMode":1}
@@ -859,13 +859,14 @@ fn sketch_legacy_nested_artboard_and_open_border_match_canvas_semantics() {
         scale:1., node_ids:Some(vec!["outer".into()]), raster_profile:None,color_output:None,
     }).unwrap();
     let actual = image::load_from_memory(&png).unwrap().to_rgba8();
-    // Background checkbox off: the nested artboard does not paint a white
-    // viewport. The archived 117 preview shows the layers underneath.
-    assert_eq!(actual.get_pixel(20,20).0[3], 0);
+    // Background checkbox off: Sketch 2025.1.3 still exports the nested
+    // artboard of 117.sketch on its white backgroundColor (#2360). The
+    // top-level artboard stays transparent.
+    assert_eq!(actual.get_pixel(20,20).0, [255, 255, 255, 255]);
     assert_eq!(actual.get_pixel(35,35).0[3], 0);
     let back = interop::import_sketch_report(&interop::export_sketch(&doc).unwrap()).unwrap().document;
     assert_eq!(back.nodes["open"].strokes[0].align, "center");
-    assert!(back.nodes["nested"].fills.iter().all(|paint| !paint.visible));
+    assert!(back.nodes["nested"].fills.iter().any(|paint| paint.visible));
 }
 
 #[test]

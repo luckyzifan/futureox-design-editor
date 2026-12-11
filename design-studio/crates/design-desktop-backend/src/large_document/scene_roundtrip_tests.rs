@@ -232,7 +232,9 @@ fn native_sketch_snapshots_keep_the_archive_background_semantics() {
         }]
     }).to_string();
     let cancel = AtomicBool::new(false);
-    for (version, transparent) in [("101.9", true), ("2025.1", false), ("101..9", false)] {
+    // A nested artboard paints its archived background in every document
+    // version: Sketch 2025.1.3 exports the legacy 117 artboard that way.
+    for version in ["101.9", "2025.1", "101..9"] {
         let metadata = serde_json::to_vec(&json!({
             "app": "com.bohemiancoding.sketch3", "version": 144, "appVersion": version,
         })).unwrap();
@@ -243,7 +245,7 @@ fn native_sketch_snapshots_keep_the_archive_background_semantics() {
         let slot = fixture.sessions.current.lock().unwrap();
         let early = opening::selected_snapshot_for_test(slot.as_ref().unwrap(), RECT, &cancel)
             .unwrap().unwrap();
-        assert_eq!(full.nodes[OTHER].fills.is_empty(), transparent);
+        assert_eq!(full.nodes[OTHER].fills.len(), 1, "saved by {version}");
         for snapshot in [rendered, early] {
             let path = PathBuf::from(snapshot["path"].as_str().unwrap());
             let store = serde_json::from_value(snapshot["store"].clone()).unwrap();

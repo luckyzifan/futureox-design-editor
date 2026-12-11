@@ -76,19 +76,10 @@ pub fn uses_legacy_transparent_artboards(meta: &Value) -> bool {
         && parts.all(is_number)
 }
 
-pub fn implicit_white_artboard_background(
-    layer: &Value,
-    inside_artboard: bool,
-    legacy_transparent_artboards: bool,
-) -> bool {
-    let legacy_background_disabled = legacy_transparent_artboards
-        && layer.get("hasBackgroundColor").and_then(Value::as_bool) == Some(false)
-        && layer
-            .get("includeBackgroundColorInExport")
-            .and_then(Value::as_bool)
-            == Some(false);
+/// Sketch exports a nested artboard on its archived `backgroundColor`, even
+/// with both background switches off, in every document version.
+pub fn implicit_white_artboard_background(layer: &Value, inside_artboard: bool) -> bool {
     inside_artboard
-        && !legacy_background_disabled
         && layer.get("backgroundColor").is_some()
         && !layer
             .pointer("/userInfo/com.futureox.design-kernel")

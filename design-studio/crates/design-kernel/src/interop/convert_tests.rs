@@ -3128,7 +3128,7 @@ fn nested_sketch_artboards_keep_the_native_white_backdrop() {
 }
 
 #[test]
-fn sketches_saved_before_frames_keep_disabled_nested_backgrounds_transparent() {
+fn nested_sketch_artboards_keep_the_white_backdrop_whatever_saved_the_document() {
     let page = json!([{
         "_class": "artboard", "do_objectID": "outer", "name": "Outer",
         "frame": {"x": 0, "y": 0, "width": 100, "height": 100},
@@ -3155,12 +3155,14 @@ fn sketches_saved_before_frames_keep_disabled_nested_backgrounds_transparent() {
     }]);
     let base = gap_test_files(page, json!({"_class": "document"}));
     let base = crate::sketch::archive::read(&base).unwrap();
-    for (version, format, transparent) in [
-        (Some("93"), 144, true),
-        (Some("101.9"), 160, true),
-        (Some("2025.1"), 168, false),
-        (Some("101.9-beta"), 160, false),
-        (None, 144, false),
+    // Sketch 2025.1.3 exports the legacy 117 artboard with this backing
+    // although the nested artboard has both background switches off.
+    for (version, format) in [
+        (Some("93"), 144),
+        (Some("101.9"), 160),
+        (Some("2025.1"), 168),
+        (Some("101.9-beta"), 160),
+        (None, 144),
     ] {
         let mut files = base.clone();
         files.insert(
@@ -3178,26 +3180,17 @@ fn sketches_saved_before_frames_keep_disabled_nested_backgrounds_transparent() {
         let check = |document: &Document| {
             let board = &document.nodes["inner"];
             assert!(board.clip && board.children == ["child"]);
-            assert_eq!(board.fills.is_empty(), transparent, "saved by {version:?}");
+            assert_eq!(board.fills.len(), 1, "saved by {version:?}");
+            let color = &board.fills[0].color;
+            assert!(color.starts_with("#ffffff") || color.contains("1 1 1"), "{color}");
             assert_eq!(document.nodes["explicit"].fills.len(), 1);
         };
         check(&imported);
         check(&preview.document);
         #[cfg(not(target_arch = "wasm32"))]
         check(&import_sketch_source_window(&files).unwrap().document);
-        if transparent {
-            let exported = export_sketch(&imported).unwrap();
-            let roundtrip = import_sketch_report(&exported).unwrap().document;
-            check(&roundtrip);
-            assert_eq!(
-                sketch_binding(
-                    &roundtrip,
-                    &roundtrip.nodes["inner"],
-                    "sketchOmitFrameFillInExport"
-                ),
-                Some("true")
-            );
-        }
+        let exported = export_sketch(&imported).unwrap();
+        check(&import_sketch_report(&exported).unwrap().document);
     }
 }
 
