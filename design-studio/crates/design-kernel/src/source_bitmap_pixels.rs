@@ -256,7 +256,9 @@ fn pixel_from(settings: Option<ColorSettings>, p: &[u8]) -> Pixel {
         let [rgb, alpha] = crate::image_rows::srgb8_channels();
         let linear = [p[0], p[1], p[2]].map(|c| rgb[c as usize]);
         let [r, g, b] = if settings.uses_encoded_p3() {
-            settings.linear_srgb_to_working(linear.map(f64::from)).map(|v| v as f32)
+            settings
+                .linear_srgb_to_working(linear.map(f64::from))
+                .map(|v| v as f32)
         } else {
             linear
         };
@@ -295,12 +297,18 @@ impl Rows {
     /// before the new allocation, so the peak is one window plus the two
     /// scanlines. `y0 == y1` releases the window.
     pub(crate) fn cover_rows_with_budget(
-        &self, y0: u32, y1: u32, budget: &crate::memory::Budget,
+        &self,
+        y0: u32,
+        y1: u32,
+        budget: &crate::memory::Budget,
     ) -> Result<(), String> {
         self.cover_rows(y0, y1, Some(budget))
     }
     fn cover_rows(
-        &self, y0: u32, y1: u32, budget: Option<&crate::memory::Budget>,
+        &self,
+        y0: u32,
+        y1: u32,
+        budget: Option<&crate::memory::Budget>,
     ) -> Result<(), String> {
         if y1 < y0 || y1 > self.height {
             return Err("Source row window is outside the image".into());
@@ -440,9 +448,12 @@ pub(crate) mod pose_cost {
     use super::*;
     use std::time::Instant;
 
-    pub(crate) fn pose_file(name: &str, width: u32, height: u32) -> (std::path::PathBuf, String, Access) {
-        let root =
-            std::env::temp_dir().join(format!("futureox-{name}-{}", std::process::id()));
+    pub(crate) fn pose_file(
+        name: &str,
+        width: u32,
+        height: u32,
+    ) -> (std::path::PathBuf, String, Access) {
+        let root = std::env::temp_dir().join(format!("futureox-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let dir = root.join("bitmaps");
         std::fs::create_dir_all(&dir).unwrap();
@@ -474,10 +485,15 @@ pub(crate) mod pose_cost {
         let pixels = std::fs::read(asset.base.with_extension("rgba")).unwrap();
         let png = crate::export::encode_rgba(24, 18, &pixels).unwrap();
         std::fs::write(&asset.base, &png).unwrap();
-        let inline = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png));
+        let inline = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png)
+        );
         let render = |image: &str, native: bool, sketch: bool, scale: f64, x: f64, width: f64| {
             let mut engine = crate::Engine::new();
-            if native { engine.set_source_bitmaps(Some(access.clone())); }
+            if native {
+                engine.set_source_bitmaps(Some(access.clone()));
+            }
             let doc = serde_json::json!({
                 "schemaVersion":7,"id":"d","name":"Bitmap",
                 "pages":[{"id":"p","name":"p","children":["b"],"background":"#ffffff"}],
@@ -488,11 +504,21 @@ pub(crate) mod pose_cost {
                 }}}
             });
             engine.load_document(&doc.to_string()).unwrap();
-            engine.render_region_png(&crate::export::RegionRequest {
-                page_id: "p".into(), scale, node_ids: Some(vec!["b".into()]),
-                raster_profile: Some(crate::fidelity::RasterProfile::Analytic), color_output: None,
-                bounds: crate::export::ExportBounds { x, y: 0., width, height: 18. }
-            }).unwrap()
+            engine
+                .render_region_png(&crate::export::RegionRequest {
+                    page_id: "p".into(),
+                    scale,
+                    node_ids: Some(vec!["b".into()]),
+                    raster_profile: Some(crate::fidelity::RasterProfile::Analytic),
+                    color_output: None,
+                    bounds: crate::export::ExportBounds {
+                        x,
+                        y: 0.,
+                        width,
+                        height: 18.,
+                    },
+                })
+                .unwrap()
         };
         for scale in [1. / 3., 0.35] {
             let from_source = render(&uri, true, true, scale, 0., 24.);
@@ -500,8 +526,10 @@ pub(crate) mod pose_cost {
             assert_ne!(from_source, render(&uri, true, false, scale, 0., 24.));
             let full = image::load_from_memory(&from_source).unwrap().into_rgba8();
             let cropped = render(&uri, true, true, scale, 2. / scale, 4. / scale);
-            assert_eq!(image::load_from_memory(&cropped).unwrap().into_rgba8(),
-                image::imageops::crop_imm(&full, 2, 0, 4, full.height()).to_image());
+            assert_eq!(
+                image::load_from_memory(&cropped).unwrap().into_rgba8(),
+                image::imageops::crop_imm(&full, 2, 0, 4, full.height()).to_image()
+            );
         }
         std::fs::remove_dir_all(root).unwrap();
     }
