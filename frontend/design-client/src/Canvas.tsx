@@ -100,6 +100,7 @@ import {
   kernelSnapPoint,
   kernelHitWorld,
   kernelFillWorld,
+  kernelTextLayout,
   kernelTextVerticalMeasurement,
   pickingGeometryEpoch,
   type StrokeHandle,
@@ -1652,7 +1653,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     navigationUntil.current = performance.now() + 150
     editor.hoverLayer(null, 'canvas')
     if (hoverTimer.current !== null) clearTimeout(hoverTimer.current)
-    hoverTimer.current = setTimeout(() => { hoverTimer.current = null; navigationUntil.current = 0; refreshHover.current() }, 150)
+    hoverTimer.current = setTimeout(() => {
+      hoverTimer.current = null
+      navigationUntil.current = 0
+      // Another owner may have published a newer hit during the settle delay.
+      if (editor.state.hover === null) refreshHover.current()
+    }, 150)
   }
   useEffect(() => () => { if (hoverTimer.current !== null) clearTimeout(hoverTimer.current) }, [])
   const [contextMenu, setContextMenu] = useState<Pick<CanvasContextMenuProps, 'x' | 'y' | 'worldPoint' | 'origin' | 'candidates' | 'layerPickerOnly'> | null>(null)
@@ -1913,6 +1919,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     // Camera publications can refresh hover throughout wheel momentum.
     // Skip the canvas layout read while Figma hover is suspended.
     const client = hoverPoint.current
+    // A captured corner owns its handle through the release. Re-picking
+    // during a preview can remove the very control receiving the gesture.
+    if (drag.current?.kind === 'parameter' && drag.current.parameter === 'rectangleCorner') return
     if (!client || !displayedSnapshot || drag.current || pencil.current || textEdit ||
         performance.now() < navigationUntil.current || uiMode === 'figma' && space.current) {
       editor.hoverLayer(null, 'canvas')
@@ -1947,7 +1956,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       previous.x !== view.x || previous.y !== view.y || previous.zoom !== view.zoom) suspendNavigationHover()
     else if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && presentationScopeMatches && presented) {
       if (presented.document !== state.doc) return
-      const timer = setTimeout(() => refreshHover.current(), 32)
+      // A delayed presentation must not clear a later explicit hover or
+      // re-run a hit test for a pointer that has since moved.
+      const pointer = hoverPoint.current
+      const { hover, hoverSource } = editor.state
+      const timer = setTimeout(() => {
+        if (pointer === hoverPoint.current && hover === editor.state.hover && hoverSource === editor.state.hoverSource)
+          refreshHover.current()
+      }, 32)
       return () => clearTimeout(timer)
     } else refreshHover.current()
   }, [editor, view, presented, eagerDisplayedIndex, displayedSnapshot?.document, textEdit, state.tool, measureKeys.deep, figmaHandHoverSuspended, devInspect])
@@ -2154,7 +2170,6 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     (ownedDrag?.kind === 'pan' || !ownedDrag && !editor.interactionActive)
   const showSelectionChrome = !hideSelection && !hidePanChrome && (uiMode !== 'figma' || !editingBlur)
   const canRotateSelection = uiMode !== 'sketch' || !state.selection.some(id => state.doc.nodes[id]?.kind === 'section')
-  const showTransformHandles = !hideSelection && !hidePanChrome && canTransform && !editingBlur && !editingFade
   const spatialId = state.selection.length === 1 ? state.selection[0] : undefined
   const shownSpatialDocument = displayedSnapshot?.document
   const shownPose = spatialId && shownSpatialDocument?.nodes[spatialId]?.spatial?.pose
@@ -2165,6 +2180,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     spatialId && shownSpatialDocument && shownPose && shownPose.visible && state.doc.nodes[spatialId]?.visible
     ? kernelSpatialPivotPlane(shownSpatialDocument, spatialId) : undefined
   const spatialPivot = spatialPlane && shownPose ? spatialPivotPoint(spatialPlane, shownPose.origin) : null
+  const showTransformHandles = !hideSelection && !hidePanChrome && canTransform && !editingBlur && !editingFade && !spatialPivot
   const showPixelGrid = !hidePanChrome && state.pixelGrid
   const frameTitles = useMemo(() => entries.filter(e => {
     const n = state.doc.nodes[e.id]
@@ -2834,6 +2850,15 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             const point = keyboardPlacementPoint(displayViewRef.current, { width, height },
               geometryReadyRef.current && (editor.state.snapPixels || placeTool === 'frame' || placeTool === 'section'))
             const placed = keyboardPlacedNode(placeTool, point, false, seedForTool(placeTool))
+            if (placed.kind === 'text' && geometryReadyRef.current) {
+              // Point text hugs its glyphs. Center the resolved box before
+              // hit-testing the destination frame and publishing one edit.
+              const metrics = kernelTextLayout(placed)
+              placed.width = Math.max(0.01, metrics.width)
+              placed.height = Math.max(0.01, metrics.height)
+              placed.transform[4] = point.x - placed.width / 2
+              placed.transform[5] = point.y - placed.height / 2
+            }
             const pageId = editor.state.page
             const result = editor.change(`创建${placed.name}`, document => {
               insertKeyboardPlacedNode(document, pageId, placed)
@@ -4017,7 +4042,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   function placeGroupDrag(d: Drag, matrix: Matrix, _screen: Point) {
     if (!host.current || d.groupFollow === null || d.followPlan) return false
     if (gestureFollow.current && !isGroupDragLayer(gestureFollow.current)) { d.groupFollow = null; return false }
-    const dpr = window.devicePixelRatio || 1
+    const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1
     if (!groupDragDeviceOffset(matrix, d.view.zoom, dpr)) {
       dropGestureFollow()
       d.groupFollow = null

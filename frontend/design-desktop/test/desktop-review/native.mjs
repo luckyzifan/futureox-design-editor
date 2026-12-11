@@ -17,7 +17,7 @@ export function nativeFrameRecovery(build) {
   } }
   const commands = [{ cmd: 'load', document: JSON.stringify(document) }, frame, { cmd: 'frame' }, frame, { cmd: 'stop' }]
   const binary = path.join(build.desktop, 'dist/bin/design-render')
-  const out = spawnSync(binary, ['--serve', '--backend', 'auto'], {
+  const out = spawnSync(binary, ['--serve', '--backend', 'auto', '--serve-protocol', 'json'], {
     input: commands.map(command => JSON.stringify(command)).join('\n') + '\n',
     encoding: 'utf8', maxBuffer: 256 * 1024, timeout: 18_000, killSignal: 'SIGKILL',
   })

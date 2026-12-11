@@ -293,10 +293,14 @@ test.each(['grid','Space','Alt-target','title'] as const)('complete C then relea
   expect(mount.querySelectorAll('[data-testid="canvas-measurement"]').length).toBeGreaterThan(0)
   await act(async()=>pointer('pointermove',550,120,{altKey:true}));await flushFrames()
  }
+ // Hold the current ACK explicitly. Otherwise an immediate successful
+ // handoff can legitimately transfer ownership before the stale ACK arrives.
+ transport.holdAcks=true
  if(change==='title')await act(async()=>editor.update([h.selected.id],{name:'Renamed after release'},'Rename'))
  await tick()
  const current=editor.state.doc
  if(change!=='title')expect(current).toBe(h.B)
+ else expect(current.nodes[h.selected.id].name).toBe('Renamed after release')
  const latest=transport.acks.at(-1)!
  await act(async()=>h.ackS.callback?.(h.ackS.stats));await tick()
  expect(editor.state.doc).toBe(current)
@@ -306,8 +310,15 @@ test.each(['grid','Space','Alt-target','title'] as const)('complete C then relea
  if(change==='Alt-target')expect([...mount.querySelectorAll('[data-testid="canvas-measurement"]')].every(e=>e.getAttribute('opacity')==='1')).toBe(true)
  if(change==='title')expect(mount.querySelector('[data-frame-title]')?.textContent).toBe('Renamed after release')
  await act(async()=>latest.callback?.(latest.stats));await tick()
- expect(mount.querySelector('[data-frame-title]')?.getAttribute('opacity')).toBe('1')
- expect(lastFrame().overlay).toBeUndefined()
+ const title=mount.querySelector('[data-frame-title]')
+ if(change==='title') {
+  expect(lastFrame().overlay?.labels).toContainEqual(expect.objectContaining({kind:'frame-title',text:'Renamed after release'}))
+  expect(latest.stats.presented.gpuOverlay).toBe(true)
+  expect(title?.getAttribute('opacity')).toBe('0')
+ } else {
+  expect(title?.getAttribute('opacity')).toBe('1')
+  expect(lastFrame().overlay).toBeUndefined()
+ }
 })
 
 test.each(['cancel','page','client-destroyed'] as const)('completed C, pending D: %s rejects late capture and stale ACK ownership',async boundary=>{

@@ -172,7 +172,7 @@ test('the default transport parses FRB1 and creates no files', async t => {
   const json = new NativeRenderProcess('x', undefined, 'cpu', { protocol: 'json', frameTransport: 'shm' })
   assert.equal(json.frameShm, false)
 })
-test('default JSON and FRB1 launches leave the slot implementation unloaded', async t => {
+test('legacy JSON and default FRB1 launches leave the slot implementation unloaded', async t => {
   const nodeModule = await import('node:module')
   if (typeof nodeModule.registerHooks !== 'function') {
     t.skip('node:module registerHooks requires a newer Node release')
@@ -195,7 +195,7 @@ test('default JSON and FRB1 launches leave the slot implementation unloaded', as
     })
     const { NativeRenderProcess } = await import(host.href)
     assert.equal(slotLoads, 0)
-    for (const protocol of ['json', 'frb1']) {
+    for (const protocol of [undefined, 'json', 'frb1']) {
       assert.strictEqual(new NativeRenderProcess('x', undefined, 'cpu', { protocol }).slotTransport, undefined)
     }
     assert.equal(slotLoads, 0)

@@ -13,7 +13,9 @@ hardware-tests = []
 static-dxc = ["wgpu/static-dxc"]
 
 [dependencies]
-futureox-design-kernel = { path = "../design-kernel" }
+# The sidecar consumes admitted scenes. Keep all image decoders for exact
+# rendering, but leave authoring file conversion to the desktop backend.
+futureox-design-kernel = { path = "../design-kernel", default-features = false, features = ["extra-raster-formats"] }
 wgpu.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -32,6 +34,8 @@ wgpu = { workspace = true, features = ["dx12", "vulkan"] }
 wgpu = { workspace = true, features = ["vulkan"] }
 
 [dev-dependencies]
+# Hardware parity fixtures import Sketch documents.
+futureox-design-kernel = { path = "../design-kernel" }
 naga = { version = "=30.0.1", features = ["wgsl-in", "hlsl-out"] }
 tokio.workspace = true
 
