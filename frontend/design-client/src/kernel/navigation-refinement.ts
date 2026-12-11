@@ -1,5 +1,27 @@
 import type { RenderMailbox } from './render-mailbox'
 
+/** Product-default budget for one refinement burst: a 60 Hz display frame. */
+export const NAVIGATION_REFINEMENT_BUDGET_MS = 16
+/** Lower clamp for a derived burst budget (>= a 240 Hz display frame stays
+ * above it; faster panels keep a minimum useful turn instead of 1 ms). */
+export const MIN_NAVIGATION_REFINEMENT_BUDGET_MS = 4
+const MIN_DISPLAY_FREQUENCY_HZ = 1
+const MAX_DISPLAY_FREQUENCY_HZ = 1000
+
+/** Derive the refinement burst budget from the host-reported display refresh
+ * rate: one display frame (k = 1), clamped to [4, 16] ms. Hosts that did not
+ * report a frequency (web, older bridges, Electron's 0 "unknown") keep the
+ * exact 16 ms product default, so 60 Hz panels do not regress. The value is
+ * trusted host configuration only; it is never read from the document, storage
+ * or a render request. */
+export function navigationRefinementBudgetMs(displayFrequencyHz?: number): number {
+  if (displayFrequencyHz === undefined || !Number.isSafeInteger(displayFrequencyHz) ||
+      displayFrequencyHz < MIN_DISPLAY_FREQUENCY_HZ || displayFrequencyHz > MAX_DISPLAY_FREQUENCY_HZ)
+    return NAVIGATION_REFINEMENT_BUDGET_MS
+  return Math.min(NAVIGATION_REFINEMENT_BUDGET_MS,
+    Math.max(MIN_NAVIGATION_REFINEMENT_BUDGET_MS, 1000 / displayFrequencyHz))
+}
+
 export type NavigationRefinementGoal = {
   /** Includes content/session, viewport, DPR and presenter-device ownership. */
   scope: string

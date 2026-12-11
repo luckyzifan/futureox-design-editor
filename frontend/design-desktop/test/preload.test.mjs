@@ -49,6 +49,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'petConfigure',
       'petEvent',
       'onPetStatus',
+      'onDisplayFrequency',
       'diagnostics',
       'automation',
       'setInterfaceLocale',
@@ -407,6 +408,60 @@ test('malformed or duplicate host GPU budget arguments reject before exposing a 
     assert.throws(() => load([`--core-gpu-working-budget-mib=${value}`]), /core-gpu-working-budget-mib.*256.*4096/)
   assert.throws(() => load(['--core-gpu-working-budget-mib']), /core-gpu-working-budget-mib.*256.*4096/)
   assert.throws(() => load(['--core-gpu-working-budget-mib=256', '--core-gpu-working-budget-mib=4096']), /must occur once/)
+})
+
+test('tile frame budget and display frequency stay outside the frozen render policy', () => {
+  assert.equal(Object.hasOwn(load().api.renderPolicy, 'tileFrameBudgetMs'), false)
+  assert.equal(Object.hasOwn(load().api.renderPolicy, 'displayFrequencyHz'), false)
+  // Present only when the host forwarded the launch argument.
+  assert.equal(Object.hasOwn(load().api, 'tileFrameBudgetMs'), false)
+  assert.equal(Object.hasOwn(load().api, 'displayFrequencyHz'), false)
+  assert.equal(typeof load().api.onDisplayFrequency, 'function')
+  for (const value of [1, 34]) {
+    const argv = [`--core-tile-frame-budget-ms=${value}`]
+    const { api } = load(argv)
+    assert.equal(api.tileFrameBudgetMs, value)
+    argv[0] = '--core-tile-frame-budget-ms=16'
+    assert.equal(api.tileFrameBudgetMs, value)
+    assert.throws(() => { api.tileFrameBudgetMs = 16 }, TypeError)
+  }
+  for (const value of [60, 120, 1000]) {
+    const argv = [`--desktop-display-frequency=${value}`]
+    const { api } = load(argv)
+    assert.equal(api.displayFrequencyHz, value)
+    argv[0] = '--desktop-display-frequency=144'
+    assert.equal(api.displayFrequencyHz, value)
+    assert.throws(() => { api.displayFrequencyHz = 144 }, TypeError)
+  }
+})
+
+test('malformed or duplicate tile frame budget and display frequency arguments reject before exposing a bridge', () => {
+  for (const value of ['', 'auto', '0', '35', '08', '+8', '8.0', '8 ', 'abc', 'Infinity'])
+    assert.throws(() => load([`--core-tile-frame-budget-ms=${value}`]), /core-tile-frame-budget-ms.*1.*34/, String(value))
+  assert.throws(() => load(['--core-tile-frame-budget-ms=8', '--core-tile-frame-budget-ms=16']), /must occur once/)
+  for (const value of ['', '0', '1001', '060', '+60', '60.0', '60 ', 'abc', 'Infinity', '-60'])
+    assert.throws(() => load([`--desktop-display-frequency=${value}`]), /desktop-display-frequency.*1.*1000/, String(value))
+  assert.throws(() => load(['--desktop-display-frequency=60', '--desktop-display-frequency=120']), /must occur once/)
+})
+
+test('display frequency pushes forward only validated integers or undefined', () => {
+  const { api, events } = load(['--desktop-display-frequency=60'])
+  assert.equal(api.displayFrequencyHz, 60)
+  const received = []
+  const unsubscribe = api.onDisplayFrequency(value => received.push(value))
+  const push = value => events.emit('design-desktop:display-frequency', {}, value)
+  push(120)
+  push(undefined)
+  // Unknown refresh rate, out of range, wrong types: dropped by the preload.
+  push(0)
+  push(1001)
+  push(60.5)
+  push('120')
+  push(null)
+  assert.deepEqual(received, [120, undefined])
+  unsubscribe()
+  push(144)
+  assert.equal(received.length, 2)
 })
 
 

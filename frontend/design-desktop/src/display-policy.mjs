@@ -52,3 +52,24 @@ export function displayCapabilityArguments(display) {
   if (validDepth(display?.colorDepth)) args.push(`--desktop-display-color-depth=${display.colorDepth}`)
   return args
 }
+
+export const MIN_DISPLAY_FREQUENCY_HZ = 1
+export const MAX_DISPLAY_FREQUENCY_HZ = 1000
+
+/** Electron reports `displayFrequency` as an integer Hz value and 0 when a
+ * display has no reported refresh rate. Unknown or out-of-range values stay
+ * unreported, so the renderer keeps its product default instead of guessing a
+ * budget from unverifiable data. */
+export function selectDisplayFrequencyHz(display) {
+  const hz = display?.displayFrequency
+  return typeof hz === 'number' && Number.isSafeInteger(hz) &&
+    hz >= MIN_DISPLAY_FREQUENCY_HZ && hz <= MAX_DISPLAY_FREQUENCY_HZ ? hz : undefined
+}
+
+/** Launch argument carrying the window display's refresh rate to the preload.
+ * The main process re-sends validated updates on cross-display moves over the
+ * `design-desktop:display-frequency` channel. */
+export function displayFrequencyArgument(display) {
+  const hz = selectDisplayFrequencyHz(display)
+  return hz === undefined ? [] : [`--desktop-display-frequency=${hz}`]
+}

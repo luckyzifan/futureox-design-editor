@@ -40,6 +40,7 @@ vi.mock('./canvas-raster-plan', async original => {
 })
 vi.mock('./client', () => ({
   renderExecutionPolicy: worker.policy,
+  currentTileSchedulePolicy: () => ({}),
   KernelClient: class {
     onDamage?: (damage: unknown) => void
     recordViewportDiagnostic = vi.fn()
@@ -72,7 +73,7 @@ vi.mock('./tile-plan-aligned', async importOriginal => {
     planTilesAligned,
     // This harness pins damage/cancellation semantics, not the prefetch rim:
     // rings 0 keeps its plan identical to the pre-rim planner output.
-    tilePrefetchRingsFromHost: () => 0,
+    tilePrefetchRings: () => 0,
     planTilesWithPrefetchRim: (_bounds: unknown, scale: number, _limit: number, phase: { x: number; y: number }) => {
       worker.plannedScales.push(scale)
       worker.plannedPhases.push(phase)

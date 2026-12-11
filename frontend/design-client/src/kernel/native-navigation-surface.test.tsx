@@ -17,6 +17,7 @@ vi.mock('./tile-admission', async original => {
 vi.mock('./client', () => ({
   renderExecutionPolicy: { desktopDisplay: true, desktopFullMath: true, cpuOnly: false, hdrCompositing: false,
     imageMips: false, imageAtlas: false },
+  currentTileSchedulePolicy: () => ({}),
   KernelClient: class {
     cancelPreview = vi.fn(); cancelTileFill = vi.fn(); dispose = vi.fn(); releasePresented = vi.fn()
     recordViewportDiagnostic() {}
@@ -28,7 +29,7 @@ vi.mock('./client', () => ({
   },
 }))
 vi.mock('./module', () => ({ initializeKernelModule: async () => {} }))
-vi.mock('./tile-plan-aligned', () => ({ tilePrefetchRingsFromHost: () => 0,
+vi.mock('./tile-plan-aligned', () => ({ tilePrefetchRings: () => 0,
   planTilesAligned: () => [], planTilesWithPrefetchRim: (...args: any[]) => {
     state.plan(...args)
     return { viewport: [], rim: [], cacheLimitSkipped: 0 }
