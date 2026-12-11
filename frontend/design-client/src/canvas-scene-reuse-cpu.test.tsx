@@ -212,3 +212,25 @@ test('selected Grid overlays reuse solved tracks through camera/hover updates an
  expect(observed.gridQueries).toBe(first+1)
  expect(Array.from(mount.querySelectorAll('[data-testid="layout-grid-cell"]')).map(e=>e.getAttribute('points'))).not.toEqual(points)
 })
+
+test('multi-selection reuses world corners across zoom and remeasures an edited member', async () => {
+  await render(fixture(4, 'sparse', true))
+  const ids = [id(1001), id(1002)]
+  await act(async () => editor.select(ids))
+  const corners = () => observed.surface!.overlay!.commands.selection!.members!.map(member => member.corners)
+  const initial = corners()
+  expect(initial).toHaveLength(2)
+  for (const zoom of [2, 32]) {
+    await act(async () => editor.set({ view: { x: -5, y: 12, zoom } }))
+    await present()
+    expect(corners()[0]).toBe(initial[0])
+    expect(corners()[1]).toBe(initial[1])
+  }
+  await act(async () => editor.update([ids[0]], { width: 72.375 }))
+  await present()
+  const edited = corners()
+  expect(edited[0]).toEqual(original.boxPoints({ x: 0, y: 0, width: 72.375, height: 25.5 })
+    .map(point => original.apply(editor.state.doc.nodes[ids[0]].transform, point)))
+  expect(edited[0]).not.toEqual(initial[0])
+  expect(edited[1]).toEqual(initial[1])
+})

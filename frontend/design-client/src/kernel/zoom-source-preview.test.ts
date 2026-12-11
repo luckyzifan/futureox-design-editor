@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
 import { blank, effect, node, type DesignDocument, type Effect } from '../model'
+import { captureImmutable } from '../immutable-document'
 import { isZoomSourceHaloAdmission, zoomSourceFilterHaloDevicePixels, zoomSourcePreviewExceedsDeviceHalo } from './zoom-source-preview'
 
 function page(radius: number, place: 'covering' | 'remote') {
@@ -40,6 +41,29 @@ test('halo admission keeps its kernel wording', () => {
   expect(isZoomSourceHaloAdmission('webgpu: Combined zoom source dependency halo exceeds 2048 device pixels')).toBe(true)
   expect(isZoomSourceHaloAdmission('webgpu: GPU surface budget exceeded')).toBe(false)
   expect(isZoomSourceHaloAdmission('PREVIEW_CANCELLED')).toBe(false)
+})
+
+test('zoom-source absence belongs to one published page and revision', () => {
+  const { doc, image } = page(10, 'covering')
+  const first = doc.pages[0]
+  const radial = first.children.pop()!
+  const other = node('rectangle', -100, -100, 240, 240)
+  other.effects = structuredClone(image.effects)
+  doc.nodes[other.id] = other
+  const second = { ...first, id: crypto.randomUUID(), children: [other.id, radial] }
+  doc.pages.push(second)
+
+  const before = captureImmutable(doc)!
+  expect(zoomSourcePreviewExceedsDeviceHalo(before, first.id, scale, view)).toBe(false)
+  expect(zoomSourcePreviewExceedsDeviceHalo(before, second.id, scale, view)).toBe(true)
+  expect(zoomSourcePreviewExceedsDeviceHalo(before, second.id, 1, view)).toBe(false)
+  expect(zoomSourcePreviewExceedsDeviceHalo(before, first.id, 2 * scale, view)).toBe(false)
+
+  // The same mutable draft gains a zoom source before its next publication.
+  expect(zoomSourcePreviewExceedsDeviceHalo(doc, first.id, scale, view)).toBe(false)
+  first.children.push(second.children.pop()!)
+  expect(zoomSourcePreviewExceedsDeviceHalo(doc, first.id, scale, view)).toBe(true)
+  expect(zoomSourcePreviewExceedsDeviceHalo(captureImmutable(doc)!, first.id, scale, view)).toBe(true)
 })
 
 function scaledNeighbor(scale: number, x: number, y: number, width: number, height: number) {

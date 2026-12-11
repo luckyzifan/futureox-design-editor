@@ -30,10 +30,13 @@ pub fn rotate_point(x: f64, y: f64, center: (f64, f64), degrees: f64) -> Option<
     if ![x, y, center.0, center.1, degrees].iter().all(|v| v.is_finite()) {
         return None;
     }
-    let (sin, cos) = degrees.to_radians().sin_cos();
+    Some(rotate_with_basis((x, y), center, degrees.to_radians().sin_cos()))
+}
+
+fn rotate_with_basis((x, y): (f64, f64), center: (f64, f64), (sin, cos): (f64, f64)) -> (f64, f64) {
     let dx = x - center.0;
     let dy = y - center.1;
-    Some((cos * dx - sin * dy + center.0, sin * dx + cos * dy + center.1))
+    (cos * dx - sin * dy + center.0, sin * dx + cos * dy + center.1)
 }
 
 fn rect_contains(rect: (f64, f64, f64, f64), point: (f64, f64), eps: f64) -> bool {
@@ -99,19 +102,9 @@ pub fn screenshot_rotation_supplies(
     if source.2 <= 0. || source.3 <= 0. || crop.2 <= 0. || crop.3 <= 0. || viewport.2 <= 0. || viewport.3 <= 0. {
         return false;
     }
-    let corners = [
-        (viewport.0, viewport.1),
-        (viewport.0 + viewport.2, viewport.1),
-        (viewport.0 + viewport.2, viewport.1 + viewport.3),
-        (viewport.0, viewport.1 + viewport.3),
-    ];
-    let mut preimage = Vec::with_capacity(4);
-    for (x, y) in corners {
-        match rotate_point(x, y, center, -degrees) {
-            Some(point) => preimage.push(point),
-            None => return false,
-        }
-    }
+    let Some(preimage) = rotate_quad(rect_corners(viewport), center, -degrees) else {
+        return false;
+    };
     let needed = clip_rect(&preimage, source);
     if needed.is_empty() {
         return true;
@@ -119,13 +112,25 @@ pub fn screenshot_rotation_supplies(
     needed.iter().all(|point| rect_contains(crop, *point, 1e-6))
 }
 
-fn rect_corners(rect: (f64, f64, f64, f64)) -> [(f64, f64); 4] {
+type Quad = [(f64, f64); 4];
+
+fn rect_corners(rect: (f64, f64, f64, f64)) -> Quad {
     [
         (rect.0, rect.1),
         (rect.0 + rect.2, rect.1),
         (rect.0 + rect.2, rect.1 + rect.3),
         (rect.0, rect.1 + rect.3),
     ]
+}
+
+fn rotate_quad(corners: Quad, center: (f64, f64), degrees: f64) -> Option<Quad> {
+    if !center.0.is_finite() || !center.1.is_finite() || !degrees.is_finite()
+        || corners.iter().any(|(x, y)| !x.is_finite() || !y.is_finite())
+    {
+        return None;
+    }
+    let basis = degrees.to_radians().sin_cos();
+    Some(corners.map(|point| rotate_with_basis(point, center, basis)))
 }
 
 fn edges_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool {
@@ -137,15 +142,8 @@ fn edges_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bo
     ab_c * ab_d < 0. && cd_a * cd_b < 0.
 }
 
-fn rotated_hits_rect(source: (f64, f64, f64, f64), other: (f64, f64, f64, f64), center: (f64, f64), degrees: f64) -> bool {
-    let mut quad = [(0., 0.); 4];
-    for (index, (x, y)) in rect_corners(source).into_iter().enumerate() {
-        match rotate_point(x, y, center, degrees) {
-            Some(point) => quad[index] = point,
-            None => return true,
-        }
-    }
-    if quad.iter().any(|point| rect_contains(other, *point, 0.)) || rect_corners(other).iter().any(|point| {
+fn quad_hits_rect(quad: &Quad, other: (f64, f64, f64, f64), other_corners: &Quad) -> bool {
+    if quad.iter().any(|point| rect_contains(other, *point, 0.)) || other_corners.iter().any(|point| {
         // Point in the rotated quad by the same winding as the source rectangle.
         let mut winding = 0i32;
         for index in 0..4 {
@@ -164,7 +162,6 @@ fn rotated_hits_rect(source: (f64, f64, f64, f64), other: (f64, f64, f64, f64), 
     for index in 0..4 {
         let a = quad[index];
         let b = quad[(index + 1) % 4];
-        let other_corners = rect_corners(other);
         for other_index in 0..4 {
             let c = other_corners[other_index];
             let d = other_corners[(other_index + 1) % 4];
@@ -205,6 +202,25 @@ pub fn rotation_source_preview_allowed(
     degrees: f64,
     others: &[(f64, f64, f64, f64)],
 ) -> bool {
+    rotation_source_preview_allowed_iter(
+        color, opacity, image, backdrop, effects, strokes, source, center, degrees,
+        others.iter().copied(),
+    )
+}
+
+/// Accept streamed XYWH rectangles so the WASM adapter can borrow its packed input.
+pub fn rotation_source_preview_allowed_iter(
+    color: &str,
+    opacity: f64,
+    image: bool,
+    backdrop: bool,
+    effects: bool,
+    strokes: bool,
+    source: (f64, f64, f64, f64),
+    center: (f64, f64),
+    degrees: f64,
+    others: impl Iterator<Item = (f64, f64, f64, f64)>,
+) -> bool {
     let paint_opaque = if image {
         opacity.is_finite() && opacity >= 1. - 1e-9
     } else {
@@ -216,16 +232,50 @@ pub fn rotation_source_preview_allowed(
     if source.2 <= 0. || source.3 <= 0. {
         return false;
     }
-    !others.iter().any(|other| {
-        other.2 > 0. && other.3 > 0.
-            && (rotated_hits_rect(source, *other, center, 0.)
-                || rotated_hits_rect(source, *other, center, degrees))
+    let mut obstacles = others.filter(|other| other.2 > 0. && other.3 > 0.).peekable();
+    if obstacles.peek().is_none() {
+        return true;
+    }
+    let corners = rect_corners(source);
+    // Preserve the original center-relative arithmetic even at zero degrees.
+    let Some(original) = rotate_quad(corners, center, 0.) else { return false };
+    let Some(turned) = rotate_quad(corners, center, degrees) else { return false };
+    !obstacles.any(|other| {
+        let other_corners = rect_corners(other);
+        quad_hits_rect(&original, other, &other_corners)
+            || quad_hits_rect(&turned, other, &other_corners)
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_rotation_blocks_only_when_a_neighbor_has_positive_area() {
+        let source = (0., 0., 40., 20.);
+        let far = (100., 100., 3., 3.);
+        let allowed = |source, center, degrees, others: &[(f64, f64, f64, f64)]| {
+            rotation_source_preview_allowed("#ff0000", 1., false, false, false, false,
+                source, center, degrees, others)
+        };
+        let ignored = [(100., 100., 0., 1.), (0., 0., 1., -1.), (0., 0., f64::NAN, 2.)];
+        assert!(allowed(source, (0., 0.), f64::NAN, &[]));
+        assert!(allowed(source, (f64::INFINITY, 0.), 10., &ignored));
+        assert!(!allowed(source, (0., 0.), f64::NAN, &[far]));
+        assert!(!allowed(source, (f64::INFINITY, 0.), 10., &[far]));
+        assert!(!allowed((f64::MAX, 0., f64::MAX, 1.), (0., 0.), 10., &[far]));
+        assert!(!allowed((0., 0., 0., 1.), (0., 0.), 10., &[]));
+    }
+
+    #[test]
+    fn zero_degree_footprint_keeps_center_relative_rounding() {
+        // At this pivot all four corners round onto (0, 0) even at zero
+        // degrees. Substituting the unrotated source box would admit the crop.
+        let center = (2_f64.powi(60), 2_f64.powi(60));
+        assert!(!rotation_source_preview_allowed("#ffffff", 1., false, false, false, false,
+            (8., 8., 4., 4.), center, 0., &[(-1., -1., 2., 2.)]));
+    }
 
     #[test]
     fn original_footprint_cannot_erase_a_neighbor_when_rotation_moves_away() {

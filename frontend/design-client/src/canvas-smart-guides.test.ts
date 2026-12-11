@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { flatRects, parseSmartSnap, smartGuidesSnapWorld } from './canvas-smart-guides'
+import { flatRects, parseSmartSnap, smartGuideTargets, smartGuidesSnapWorld } from './canvas-smart-guides'
 import { movingSubtreeIds } from './geometry'
 import type { Bounds } from './model'
 // The shared test-setup.ts already initialized the real kernel module.
@@ -109,7 +109,7 @@ function legacyGuideCollections(entries: GuideEntry[], movingIds: Set<string>) {
   return { others, moving }
 }
 
-/** The unchanged spacing derivation Canvas runs on top of `others`. */
+/** Previous spacing rule, retained as an independent reference. */
 function spacingTargetsOf(entries: GuideEntry[], others: GuideEntry[], movingEntry: GuideEntry | undefined, originalIds: string[]) {
   if (!movingEntry) return undefined
   const movingParent = movingEntry.ancestors.at(-1)
@@ -145,16 +145,21 @@ test('movingSubtreeIds reproduces the ancestor-chain filters exactly on random t
       const movingEntry = entries.find(v => v.id === (originalIds[0] || [...movingIds][0]))
       // The legacy path, for reference.
       const legacy = legacyGuideCollections(entries, movingIds)
-      // The new path, exactly as ensureGuideIndex consumes it now.
       const insideMoving = movingSubtreeIds(entries, movingIds)
       const others = entries.filter(v => !movingIds.has(v.id) && !insideMoving.has(v.id))
       const moving = new Set(entries.filter(v => movingIds.has(v.id) || insideMoving.has(v.id)).map(v => v.id))
       expect(others.map(v => v.id)).toEqual(legacy.others.map(v => v.id))
       expect([...moving]).toEqual([...legacy.moving])
-      // spacingTargets is derived from `others` by unchanged Canvas code, so
-      // the identical others array must yield the identical spacing targets.
-      expect(spacingTargetsOf(entries, others, movingEntry, originalIds)?.map(v => v.id))
-        .toEqual(spacingTargetsOf(entries, legacy.others, movingEntry, originalIds)?.map(v => v.id))
+      const rows = entries.map(({ id, parent, bounds, ancestors }) => ({ id, parent, bounds, depth: ancestors.length }))
+      for (const ids of [originalIds, originalIds.map(id => `copy-${id}`)]) {
+        const expected = legacyGuideCollections(entries, new Set(ids))
+        const targets = smartGuideTargets(rows, ids, originalIds, true)
+        expect(targets.siblings).toEqual(expected.others.map(entry => entry.bounds))
+        expect(targets.excluded).toEqual(expected.moving)
+        expect(targets.parent).toEqual(ids.length === 1
+          ? entries.find(entry => entry.id === movingEntry?.ancestors.at(-1))?.bounds : undefined)
+        expect(targets.spacingTargets).toEqual(spacingTargetsOf(entries, expected.others, movingEntry, originalIds)?.map(entry => entry.bounds))
+      }
     }
   }
   // Selections containing ids that are not in the scene exclude nothing extra.

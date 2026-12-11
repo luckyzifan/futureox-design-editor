@@ -22,7 +22,7 @@ import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
 import { SpatialCanvasControls, spatialPivotPoint, spatialPoseAfterDrag, type SpatialHandle } from './spatial-canvas-controls'
 import { kernelSpatialPivotPlane, kernelSpatialSelectionCorners, type SpatialPivotPlane } from './kernel/picking'
 import { rotationChromeHeldToTexture, rotationDocumentChromeSuppressed, rotationStartMemberCorners, rotationStartOutline } from './selection-chrome-pose'
-import { selectionMemberCorners, sharedRotationFrame } from './selection-outline'
+import { selectionMemberCorners, selectionOutlineMembers, sharedRotationFrame } from './selection-outline'
 import { referenceOverlayCamera } from './kernel/reference-zoom-frame'
 import { canvasOverlayCommands, canvasGpuOverlayOwnsUi, selectionChromeChipWidth } from './canvas-overlay-commands'
 import { ALIGNMENT_GUIDE, clipSegmentToViewport, clippedScreenEdgesPath, crispOutlinePath, crispScreenOutlinePath, crispSegmentPath } from './kernel/gpu/canvas-overlay'
@@ -65,7 +65,7 @@ import {pixelGridPathData} from './pixel-grid'
 import {CanvasGuides, type GuideMeasureState} from './CanvasGuides'
 import { cancelComponentPlacement, takeComponentPlacement } from './component-placement'
 import {worldGuides} from './ruler-guides'
-import {createSmartGuidesIndex, placedSmartGuides, type SmartGuideSegment, type SmartSnapResult} from './canvas-smart-guides'
+import {createSmartGuidesIndex, flatRects, placedSmartGuides, smartGuideTargets, type SmartGuideSegment, type SmartSnapResult} from './canvas-smart-guides'
 import {useCanvasColorPicker} from './canvas-color-picker'
 import { captureContentPlane } from './kernel/content-plane'
 import { useUtilityTools, translateVertices } from './utility-tools'
@@ -136,7 +136,6 @@ import {
   multiply,
   worldMatrix,
   type ParentMap,
-  movingSubtreeIds,
   scene,
   SpatialIndex,
   unionBounds,
@@ -343,7 +342,7 @@ type Drag = {
   groupFollow?: GroupDragPreviewPlan | null
   /** This gesture's own-paint image failed to load or static preconditions rejected it. */
   rotationSourceRejected?: boolean
-  rotationSourceOthers?: Bounds[]
+  rotationSourceOthers?: Float64Array
   rotationSourceAncestors?: { node: DesignNode; matrix: Matrix }[]
   renderRotationRaster?: boolean
   rotationCenter?: Point
@@ -1214,7 +1213,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     input.focus({ preventScroll: true })
     input.select()
   }, [frameTitleEdit?.id, frameTitleEdit?.session])
-  const guideIndex = useRef<{ drag: Drag; rulers: boolean | undefined; ids: string; spacing: boolean;
+  const guideIndex = useRef<{ drag: Drag; rulers: boolean | undefined; ids: readonly string[]; spacing: boolean;
     index: ReturnType<typeof createSmartGuidesIndex> } | null>(null)
   const releaseGuideIndex = () => { guideIndex.current?.index?.free(); guideIndex.current = null }
   useEffect(() => releaseGuideIndex, [])
@@ -1869,11 +1868,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   // building the corresponding hit-test scene until an interaction needs it.
   const displayedScene = snapshots.displayedScene(displayedSnapshot?.document, displayedSnapshot?.pageId, uiMode !== 'figma')
   const eagerDisplayedIndex = uiMode !== 'figma' ? displayedScene?.index ?? null : null
-  const getDisplayedIndex = () => {
-    if (!displayedSnapshot) return null
-    return eagerDisplayedIndex ??
-      (displayedScene ?? snapshots.displayedScene(displayedSnapshot.document, displayedSnapshot.pageId))?.index ?? null
-  }
+  const getDisplayedScene = () => displayedScene ?? (displayedSnapshot
+    ? snapshots.displayedScene(displayedSnapshot.document, displayedSnapshot.pageId) : null)
+  const getDisplayedIndex = () => eagerDisplayedIndex ?? getDisplayedScene()?.index ?? null
   const hitOutline = (point: Point, eligible?: (node: DesignNode) => boolean) =>
     outlineScene && outlineHits(outlineScene, point, displayViewRef.current.zoom)
       .find(entry => !entry.locked && (!eligible || eligible(outlineScene.document.nodes[entry.id])))?.id
@@ -1986,23 +1983,18 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const looseSelectionBox = useMemo(() => unionBounds(selected.map(e => e.bounds)), [selected])
   const zoom = displayView.zoom
   const resizeNode = selected.length === 1 ? state.doc.nodes[selected[0].id] : null
-  const hasSpatialSelection = selected.some(entry => {
+  const hasSpatialSelection = useMemo(() => selected.some(entry => {
     const doc = state.doc
     return [entry.id, ...entry.ancestors].some(id => doc.nodes[id]?.spatial?.pose?.visible || doc.nodes[id]?.spatial?.preserve3d)
-  })
+  }), [state.doc, selected])
   const canOrient = !!resizeNode && !hasSpatialSelection
   const localSelection = useMemo(() => canOrient ? selectionLocalBounds(state.doc, resizeNode!.id) : null,
     [state.doc, resizeNode?.id, canOrient, geometryReady])
-  const sharedOutline = useMemo(() => {
-    if (hasSpatialSelection || selected.length < 2) return null
-    const members: { matrix: Matrix; corners: Point[] }[] = []
-    for (const entry of selected) {
-      const corners = selectionMemberCorners(state.doc, entry.id, entry.matrix)
-      if (!corners) return null
-      members.push({ matrix: entry.matrix, corners })
-    }
-    return sharedRotationFrame(members)
-  }, [state.doc, selected, hasSpatialSelection])
+  // Selected rows follow the snapshot's page and geometry epoch. Camera-only
+  // updates project the same world corners at the new zoom.
+  const selectionMembers = useMemo(() => selectionOutlineMembers(state.doc, selected), [state.doc, selected])
+  const sharedOutline = useMemo(() => hasSpatialSelection ? null : sharedRotationFrame(selectionMembers),
+    [selectionMembers, hasSpatialSelection])
   const selectionCorners = useMemo(() => localSelection
     ? boxPoints(localSelection).map((p) => apply(selected[0].matrix, p))
     : sharedOutline?.corners ?? boxPoints(looseSelectionBox), [localSelection, selected, looseSelectionBox, sharedOutline])
@@ -2056,8 +2048,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   } else if (interaction?.kind === 'anchor-place' && vectorFrom && cursor && vectorId) {
     directMeasurement = anchorPlacementBox(apply(worldMatrix(state.doc, vectorId), vectorFrom), vectorPlacementPoint(cursor))
   }
-  const measurementEntry = measurementTarget && displayedSnapshot
-    ? getDisplayedIndex()?.entries.find(e => e.id === measurementTarget) : undefined
+  const measurementEntry = measurementTarget ? getDisplayedScene()?.entry(measurementTarget) : undefined
   const measurementDocument = displayedSnapshot?.document
   const measurementText = uiMode === 'sketch' && measureKeys.text && measurementEntry
     ? measurementDocument?.nodes[measurementEntry.id] : undefined
@@ -2107,17 +2098,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const chromeLocalSelection = useMemo(() => chromeDocument === state.doc
     ? localSelection : (chromeCanOrient ? selectionLocalBounds(chromeDocument, chromeResizeNode!.id) : null),
     [chromeDocument, state.doc, localSelection, chromeCanOrient, chromeResizeNode?.id, geometryReady])
-  const chromeSharedOutline = useMemo(() => {
-    if (chromeDocument === state.doc) return sharedOutline
-    if (hasSpatialSelection || chromeSelected.length < 2) return null
-    const members: { matrix: Matrix; corners: Point[] }[] = []
-    for (const entry of chromeSelected) {
-      const corners = selectionMemberCorners(chromeDocument, entry.id, entry.matrix)
-      if (!corners) return null
-      members.push({ matrix: entry.matrix, corners })
-    }
-    return sharedRotationFrame(members)
-  }, [chromeDocument, state.doc, sharedOutline, chromeSelected, hasSpatialSelection])
+  const chromeSelectionMembers = useMemo(() => chromeDocument === state.doc ? selectionMembers
+    : selectionOutlineMembers(chromeDocument, chromeSelected), [chromeDocument, state.doc, selectionMembers, chromeSelected])
+  const chromeSharedOutline = useMemo(() => chromeSelectionMembers === selectionMembers ? sharedOutline
+    : hasSpatialSelection ? null : sharedRotationFrame(chromeSelectionMembers),
+    [chromeSelectionMembers, selectionMembers, sharedOutline, hasSpatialSelection])
   const chromeSelectionCorners = useMemo(() => {
     if (chromeDocument === state.doc) return selectionCorners
     return chromeLocalSelection
@@ -2193,7 +2178,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     selectionCorners:spatialOutline ?? selectionCorners,selectionBox,
     orientedFrame:sharedOutline,measurementTarget:measurementTarget&&measurementBounds?{id:measurementTarget,bounds:measurementBounds}:null,
     directMeasurement, zoom, uiMode, activeGesture, alignmentReference: state.alignmentReference,
-  }), [interactionDocument,state.page,state.tool,showPixelGrid,editor.sessionGeneration,frameTitles,showSelectionChrome,showTransformHandles,selected,
+  }, selectionMembers), [interactionDocument,state.page,state.tool,showPixelGrid,editor.sessionGeneration,frameTitles,showSelectionChrome,showTransformHandles,selected,selectionMembers,
     measurementTarget,measurementBounds,directMeasurement,spatialOutline,selectionCorners,selectionBox,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeGesture,state.alignmentReference])
   const frameTitleLabels = useMemo(() => new Map(overlay.commands.labels.filter(label =>
     label.kind === 'frame-title' || label.kind === 'section-title').map(label => [label.owners?.at(-1), label])), [overlay])
@@ -3657,7 +3642,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     const sourceEntries=sourceDocument===state.doc?entries:scene(sourceDocument,s.page)
     const matrices = Object.fromEntries(ids.map((id) => [id, worldMatrix(sourceDocument, id,sourceParents)]))
     const currentBox = ids.length === 0 ? emptyBox
-      : sourceEntries === entries && ids.length <= 64
+      : sourceEntries === entries
         ? unionBounds(ids.map(id => currentScene.entry(id)?.bounds).filter((b): b is Bounds => !!b))
         : (() => {
             const selectedIds = new Set(ids)
@@ -3671,11 +3656,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       ids.length === 1 && sourceDocument.nodes[ids[0]]?.kind === 'frame'
     const croppable = explicitCrop || commandCrop ? editableFrameCrop(editor) : undefined
     const orientDrag = ['resize', 'scale', 'rotate'].includes(dragKind)
-    const sameSelection = ids.length === selected.length && selected.every(entry => ids.includes(entry.id))
-    const dragBasis = orientDrag && sameSelection && ids.length === 1 && canOrient ? matrices[ids[0]]
-      : orientDrag && sameSelection && ids.length > 1 && sharedOutline ? sharedOutline.basis : undefined
-    const dragLocal = orientDrag && sameSelection && ids.length === 1 && canOrient ? localSelection || undefined
-      : orientDrag && sameSelection && ids.length > 1 && sharedOutline ? sharedOutline.box : undefined
+    const dragIds = orientDrag && ids.length === selected.length ? new Set(ids) : undefined
+    const sameSelection = dragIds && selected.every(entry => dragIds.has(entry.id))
+    const dragBasis = sameSelection && ids.length === 1 && canOrient ? matrices[ids[0]]
+      : sameSelection && ids.length > 1 && sharedOutline ? sharedOutline.basis : undefined
+    const dragLocal = sameSelection && ids.length === 1 && canOrient ? localSelection || undefined
+      : sameSelection && ids.length > 1 && sharedOutline ? sharedOutline.box : undefined
     drag.current = {
       pointerId: e.pointerId,
       session: editor.sessionGeneration, page: s.page,
@@ -3812,38 +3798,22 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     editor.setLiveRotation({ session: d.session, page: d.page, documentId: editor.state.doc.id, textById })
   }
   function ensureGuideIndex(d: Drag) {
-    const targetKey = d.ids.join(',')
     const spacing = uiMode === 'figma' && d.kind === 'move'
     if (!guideIndex.current || guideIndex.current.drag !== d ||
-        guideIndex.current.rulers !== editor.state.rulers || guideIndex.current.ids !== targetKey ||
+        guideIndex.current.rulers !== editor.state.rulers || guideIndex.current.ids !== d.ids ||
         guideIndex.current.spacing !== spacing) {
       releaseGuideIndex()
       const targetEntries = d.sourceEntries || entries, targetDocument = d.sourceDocument || editor.state.doc
-      const movingIds = new Set(d.ids)
-      const insideMoving = movingSubtreeIds(targetEntries, movingIds)
-      const others = targetEntries.filter(v => !movingIds.has(v.id) && !insideMoving.has(v.id))
-      const movingEntry = targetEntries.find(v => v.id === (d.originalIds?.[0] || d.ids[0]))
-      const parentId = d.ids.length === 1 ? movingEntry?.ancestors.at(-1) : undefined
-      const parent = parentId ? targetEntries.find(v => v.id === parentId)?.bounds : undefined
-      const siblings = others.map(v => v.bounds)
-      let spacingTargets: Bounds[] | undefined
-      if (spacing && movingEntry) {
-        const movingParent = movingEntry.ancestors.at(-1)
-        const sources = new Set(d.originalIds?.length ? d.originalIds : d.ids)
-        if (targetEntries.filter(entry => sources.has(entry.id) && entry.ancestors.at(-1) === movingParent).length === sources.size) {
-          spacingTargets = others.filter(entry => entry.ancestors.at(-1) === movingParent).map(entry => entry.bounds)
-        }
-      }
+      const { parent, siblings, spacingTargets, excluded } = smartGuideTargets(targetEntries, d.ids, d.originalIds, spacing)
       if (editor.state.rulers) {
-        const moving = new Set(targetEntries.filter(v => movingIds.has(v.id) || insideMoving.has(v.id)).map(v => v.id))
         for (const guide of worldGuides(targetDocument, editor.state.page, targetEntries)) {
-          if (moving.has(guide.owner)) continue
+          if (excluded.has(guide.owner)) continue
           if (Math.abs(guide.to.x - guide.from.x) < 1e-9) siblings.push({ x: guide.from.x, y: Math.min(guide.from.y, guide.to.y), width: 0, height: Math.abs(guide.to.y - guide.from.y) })
           if (Math.abs(guide.to.y - guide.from.y) < 1e-9) siblings.push({ x: Math.min(guide.from.x, guide.to.x), y: guide.from.y, width: Math.abs(guide.to.x - guide.from.x), height: 0 })
         }
       }
       guideIndex.current = {
-        drag: d, rulers: editor.state.rulers, ids: targetKey, spacing,
+        drag: d, rulers: editor.state.rulers, ids: d.ids, spacing,
         index: createSmartGuidesIndex(parent, siblings, spacingTargets),
       }
     }
@@ -3973,16 +3943,18 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     let others = d.rotationSourceOthers
     if (!ancestors || !others) {
       const listed = d.sourceEntries || entries
-      const self = listed.find(entry => entry.id === id)
+      const capturedEntry = listed === entries
+        ? (nodeId: string) => currentScene.entry(nodeId)
+        : (nodeId: string) => listed.find(entry => entry.id === nodeId)
+      const self = capturedEntry(id)
       if (!self) { d.rotationSourceRejected = true; dropGestureFollow(); return }
       ancestors = []
       for (const ancestorId of self.ancestors) {
-        const item = listed.find(entry => entry.id === ancestorId)
+        const item = capturedEntry(ancestorId)
         const ancestor = source.nodes[ancestorId]
         if (!item || !ancestor) { d.rotationSourceRejected = true; dropGestureFollow(); return }
         ancestors.push({ node: ancestor, matrix: item.matrix })
       }
-      const moving = new Set(d.ids)
       const ancestorIds = new Set(ancestors.map(ancestor => ancestor.node.id))
       const maxCornerRadius = Math.max(
         Math.hypot(candidateBox.x - center.x, candidateBox.y - center.y),
@@ -3992,14 +3964,15 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       ) + 2
       const minX = center.x - maxCornerRadius, maxX = center.x + maxCornerRadius
       const minY = center.y - maxCornerRadius, maxY = center.y + maxCornerRadius
-      others = []
+      const obstacles: Bounds[] = []
       for (let i = 0; i < listed.length; i++) {
         const entry = listed[i]
-        if (entry.id === id || ancestorIds.has(entry.id) || entry.ancestors.some(ancestor => moving.has(ancestor))) continue
+        if (entry.id === id || ancestorIds.has(entry.id)) continue
         const b = entry.bounds
         if (b.x + b.width < minX || b.x > maxX || b.y + b.height < minY || b.y > maxY) continue
-        others.push(b)
+        if (!entry.ancestors.includes(id)) obstacles.push(b)
       }
+      others = flatRects(obstacles)
       d.rotationSourceAncestors = ancestors
       d.rotationSourceOthers = others
     }
@@ -6199,7 +6172,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 })
               })()}
               {zoom <= 16 && chromeSelected.length > 1 && chromeSelected.map((entry, index) => {
-                const geometric = heldRotationMembers?.[index] ?? selectionMemberCorners(chromeDocument, entry.id, entry.matrix)
+                const geometric = heldRotationMembers?.[index] ?? chromeSelectionMembers[index].corners
                 if (!geometric?.length) return null
                 const reference = uiMode === 'sketch' && state.alignmentReference === entry.id
                 const points = geometric.map(point => `${point.x},${point.y}`).join(' ')
@@ -6536,7 +6509,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               data-selection-locked={selectionFeedback.locked || undefined}
               data-selection-count={chromeSelected.length}>
               {chromeSelected.length > 1 && chromeSelected.map((entry, index) => {
-                const geometric = heldRotationMembers?.[index] ?? selectionMemberCorners(chromeDocument, entry.id, entry.matrix)
+                const geometric = heldRotationMembers?.[index] ?? chromeSelectionMembers[index].corners
                 if (!geometric?.length) return null
                 const reference = uiMode === 'sketch' && state.alignmentReference === entry.id
                 const strokePx = reference ? 2 * SELECTION_MEMBER_STROKE_PX : SELECTION_MEMBER_STROKE_PX

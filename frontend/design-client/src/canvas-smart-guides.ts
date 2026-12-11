@@ -1,5 +1,6 @@
 import { smart_guides_snap, SmartGuidesIndex } from './generated/design-kernel/design_kernel'
 import { kernelModuleReady } from './kernel/module'
+import { movingSubtreeIds, type SceneEntry } from './geometry'
 import type { Bounds } from './model'
 
 export type SmartGuideSegment = {
@@ -21,7 +22,7 @@ export type SmartSnapResult = {
 }
 
 /** Preserve fractional world coordinates through the kernel snap query. */
-export function flatRects(rects: Bounds[]): Float64Array {
+export function flatRects(rects: readonly Bounds[]): Float64Array {
   const values = new Float64Array(rects.length * 4)
   for (let i = 0; i < rects.length; i++) {
     const r = rects[i], o = i * 4
@@ -94,6 +95,38 @@ export function placedSmartGuides(result: SmartSnapResult | undefined, moving: B
 }
 
 const NO_SNAP: SmartSnapResult = { dx: 0, dy: 0, guides: [null, null] }
+
+/** Collect alignment and equal-spacing targets in the scene's paint order.
+ * The immediate parent is already on every row, including the page for a
+ * root. Reading the lazy ancestor arrays here would materialize whole paths
+ * for stationary layers just to ask whether two layers are siblings. */
+export function smartGuideTargets(
+  entries: readonly Pick<SceneEntry, 'id' | 'parent' | 'depth' | 'bounds'>[],
+  ids: readonly string[],
+  originalIds: readonly string[] | undefined,
+  spacing: boolean,
+) {
+  const moving = new Set(ids)
+  const excluded = movingSubtreeIds(entries, moving)
+  const sourceIds = originalIds?.length ? originalIds : ids
+  const first = entries.find(entry => entry.id === sourceIds[0])
+  const parentId = ids.length === 1 && first?.depth ? first.parent : undefined
+  const sources = spacing && first ? new Set(sourceIds) : undefined
+  const spacingTargets: Bounds[] | undefined = sources ? [] : undefined
+  const siblings: Bounds[] = []
+  let parent: Bounds | undefined
+  let matched = 0
+  for (const entry of entries) {
+    if (entry.id === parentId) parent = entry.bounds
+    const sameParent = entry.parent === first?.parent
+    if (sameParent && sources?.has(entry.id)) matched++
+    if (moving.has(entry.id)) excluded.add(entry.id)
+    if (excluded.has(entry.id)) continue
+    siblings.push(entry.bounds)
+    if (sameParent) spacingTargets?.push(entry.bounds)
+  }
+  return { parent, siblings, spacingTargets: matched === sources?.size ? spacingTargets : undefined, excluded }
+}
 
 /** Kernel smart-guide snapping over world rects: `moving` is the dragged
  * rect, `parent` its immediate container, `siblings` every other snap target

@@ -2,7 +2,7 @@ import type { Bounds, DesignDocument, Matrix, Point } from './model'
 import { apply, type SceneEntry } from './geometry'
 import { DISTANCE_PILL_FONT_SIZE, DISTANCE_PILL_TEXT, spacingDiagram, type Measurement, type SpacingPill } from './canvas-measurements'
 import { selectionSizeLabel } from './selection-size-label'
-import { selectionMemberCorners } from './selection-outline'
+import { selectionOutlineMembers } from './selection-outline'
 import { SELECTION_BLUE, SIZE_PILL_TEXT, SKETCH_SELECTION } from './selection-blue'
 import type { CanvasLabel } from './kernel/gpu/canvas-labels'
 import type { CanvasOverlay } from './kernel/gpu/canvas-overlay'
@@ -46,7 +46,7 @@ export type CanvasOverlayInputs = {
  * Never infer that two targets are equivalent from their endpoints alone. */
 export { selectionChromeChipWidth } from './canvas-measurements'
 
-export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlayContext {
+export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMembers?: ReturnType<typeof selectionOutlineMembers>): CanvasOverlayContext {
   const { document, selected, owners, frameTitles, localSelection, selectionCorners, selectionBox, measurementTarget } = input
   const showSelection = !!selected.length && !['vector','width','pencil','brush','marker','washi-tape'].includes(input.tool)
   const selectedIds = new Set(showSelection ? selected.map(entry => entry.id) : [])
@@ -101,7 +101,7 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlay
   const crispMeasurements = input.uiMode === 'figma' && measurements.length > 0
   const uiIdentity = JSON.stringify([7, input.pixelGrid, selectionIdentity, selectionName, sizeText, spin, titleIdentity,
     targetIdentity, measurementZoom, ...(directIdentity ? [directIdentity] : []), crispMeasurements])
-  const chromeHoldIdentity = JSON.stringify([7, input.pixelGrid, selectionIdentity, selectionName, rawSizeText, spin, titleIdentity,
+  const chromeHoldIdentity = rawSizeText === sizeText ? uiIdentity : JSON.stringify([7, input.pixelGrid, selectionIdentity, selectionName, rawSizeText, spin, titleIdentity,
     targetIdentity, measurementZoom, ...(directIdentity ? [directIdentity] : []), crispMeasurements])
   // Mac Figma does not draw a layer name above an ordinary shape. Frame and
   // section titles are the names on the canvas. The chip under the box is the size.
@@ -113,10 +113,9 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlay
       size: DISTANCE_PILL_FONT_SIZE, color: DISTANCE_PILL_TEXT, centered: true, kind: 'measurement', frame: 'measure' })
   }
   const members = showSelection && selected.length > 1
-    ? selected.flatMap(entry => {
-        const corners = selectionMemberCorners(document, entry.id, entry.matrix)
+    ? (measuredMembers ?? selectionOutlineMembers(document, selected)).flatMap(({ id, corners }) => {
         if (!corners?.length) return []
-        const reference = uiMode === 'sketch' && input.alignmentReference === entry.id
+        const reference = uiMode === 'sketch' && input.alignmentReference === id
         return [reference ? { corners, reference: true } : { corners }]
       })
     : undefined
