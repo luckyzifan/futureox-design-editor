@@ -17,7 +17,7 @@ import { fontTestBytes } from './font-test-fixtures'
 import { export_sketch_json, forma_decode_json, forma_encode_json, import_sketch_json } from './generated/design-kernel/design_kernel'
 import { worldMatrix } from './geometry'
 import { selectionParentBounds } from './canvas-view'
-import { screenToWorld, zoomAt } from './canvas-camera'
+import { fitSketchTopLevelFrameBounds, screenToWorld, zoomAt } from './canvas-camera'
 import { kernelFillWorld } from './kernel/picking'
 import { blank, defaultLayout, defaultLayoutGrid, defaultSizing, defaultTextStyle, effect, node, paint, stroke, uid } from './model'
 import { copyProperties } from './property-clipboard'
@@ -1237,6 +1237,10 @@ test('Sketch Auto Pin Contents pins only direct children and is a single undoabl
 
 test.each([false, true])('Sketch zooms a nested selection to its top-level frame (desktop: %s)', async desktop => {
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+  vi.spyOn(dom.window.HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const toolbar = this.classList.contains('sketch-window-toolbar')
+    return { left: 0, top: 0, right: 1000, bottom: toolbar ? 0 : 800, width: 1000, height: toolbar ? 0 : 800, x: 0, y: 0, toJSON() {} }
+  })
   if (desktop) Object.defineProperty(window, 'coreDesktop', { configurable: true, value: {
     version: 1, renderPolicy: { cpuOnly: true }, onCommand: () => () => {}, onCloseRequested: () => () => {},
     setDirty: async () => ({}), readRecovery: async () => ({ status: 'cancelled' }), writeRecovery: async () => ({ status: 'ok' }),
@@ -1256,7 +1260,9 @@ test.each([false, true])('Sketch zooms a nested selection to its top-level frame
   await act(async () => { editor!.select([frame.id]); canvas().focus() })
   await key('2', { code: 'Digit2', shiftKey: true })
   const fitted = editor!.state.view
+  const topLevelFit = fitSketchTopLevelFrameBounds({ x: 430, y: 190, width: 340, height: 240 }, { width: 1000, height: 800 })
   expect(fitted).not.toEqual(view)
+  expect(topLevelFit.zoom).toBeLessThan(fitted.zoom)
   const before = editor!.authoredDocument, revision = editor!.state.version
   await act(async () => { editor!.select([child.id]); editor!.set({ view }) })
   const cmd4 = async () => {
@@ -1265,13 +1271,19 @@ test.each([false, true])('Sketch zooms a nested selection to its top-level frame
     return event.defaultPrevented
   }
   expect(await cmd4()).toBe(desktop)
-  expect(editor!.state.view).toEqual(desktop ? fitted : view)
+  expect(editor!.state.view).toEqual(desktop ? topLevelFit : view)
   if (!desktop) {
     const zoom = document.querySelector<HTMLDetailsElement>('.view-menu')!
     await act(async () => { zoom.open = true; button('缩放到顶层画框').click() })
-    expect(editor!.state.view).toEqual(fitted)
+    expect(editor!.state.view).toEqual(topLevelFit)
   }
   expect(editor!.state.selection).toEqual([child.id])
+
+  await act(async () => { editor!.select([frame.id]); editor!.set({ view }); canvas().focus() })
+  if (desktop) { await cmd4(); await cmd4() }
+  else await act(async () => button('缩放到顶层画框').click())
+  expect(editor!.state.view).toEqual(topLevelFit)
+  expect(editor!.state.selection).toEqual([frame.id])
 
   await act(async () => { editor!.select([outside.id]); editor!.set({ view }); canvas().focus() })
   if (desktop) await cmd4()

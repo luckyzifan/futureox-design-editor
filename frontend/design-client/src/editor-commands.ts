@@ -40,7 +40,7 @@ import { requestSketchSend, sendCommands, type SendCommand } from './sketch-send
 import { chooseSmartLayout, editSmartLayout, isSmartLayoutCommand, smartLayoutCommandIds, type SmartLayoutCommand } from './sketch-smart-layout-menu'
 import { editSketchPrototype, isSketchPrototypeEdit, sketchPrototypeEditIds, type SketchPrototypeEdit } from './sketch-prototype-menu'
 import { editSketchStack, isSketchStackCommand, sketchStackCommandIds, type SketchStackCommand } from './sketch-stack-commands'
-import { fitSelectedBounds, zoomAt, zoomStep } from './canvas-camera'
+import { fitSelectedBounds, fitSketchTopLevelFrameBounds, zoomAt, zoomStep } from './canvas-camera'
 import { jumpFrame, stepSketchFrame, jumpPage, jumpToNode, selectedTopLevelFrameBounds } from './canvas-navigation'
 import { togglePrototypeTab } from './prototype-chrome'
 import { allParents, around, apply, bounds, inverse, multiply, unionBounds, worldMatrix } from './geometry'
@@ -570,7 +570,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       const view = editor.flushPendingView()
       const inset = sketchToolbarInset(interfacePreference.getSnapshot().uiMode)
       const zoom = command === 'zoom-top-level-frame'
-        ? fitSelectedBounds(box, { width, height: height - inset }, 'sketch').zoom : view.zoom
+        ? fitSketchTopLevelFrameBounds(box, { width, height: height - inset }).zoom : view.zoom
       editor.setViewFromCommand({ ...view, zoom, x: width / 2 - (box.x + box.width / 2) * zoom,
         y: (inset + height) / 2 - (box.y + box.height / 2) * zoom })
       return
