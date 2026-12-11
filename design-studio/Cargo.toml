@@ -57,6 +57,10 @@ opt-level = 3
 [profile.release]
 lto = "thin"
 codegen-units = 1
+# No unwinding tables or landing pads in shipped binaries: smaller, faster
+# code. Test harnesses still compile with unwind (Cargo forces it for tests),
+# so panic-based assertions and catch_unwind tests keep working.
+panic = "abort"
 
 [profile.release.build-override]
 opt-level = 3
@@ -71,6 +75,7 @@ opt-level = 1
 lto = false
 codegen-units = 16
 incremental = true
+panic = "abort"
 
 [profile.desktop-dev.package."*"]
 opt-level = 2
@@ -84,6 +89,7 @@ opt-level = 3
 inherits = "release"
 debug = "line-tables-only"
 strip = false
+panic = "abort"
 
 [patch.crates-io]
 moxcms = { path = "../vendor/moxcms" }

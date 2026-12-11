@@ -21,9 +21,38 @@ git-fetch-with-cli = true
 # require a Homebrew or system FreeType installation.
 FREETYPE2_NO_PKG_CONFIG = { value = "1", force = true }
 
+# Native compile/link tuning. wasm32-unknown-unknown is deliberately absent:
+# it stays portable, and design-studio/scripts/build-web.py adds only +simd128
+# (never relaxed-simd), so exact software-reference rendering is unchanged.
+#
+# Linkers: rust-lld ships inside the rustc sysroot (no extra install) and is
+# resolved by rustc without PATH changes; Linux uses mold via clang. CI Linux
+# jobs install mold (see .github/workflows/core-quality.yml).
+#
+# target-cpu: apple-m1 on Apple Silicon, x86-64-v3 (AVX2) on x86_64 native
+# targets. These only enable ISA features; no fast-math/relaxed-math flag is
+# set, so strict IEEE floating-point order and rendered pixels are preserved.
+
 # Skip slow dsymutil archive bundling on macOS iterative and profiling builds.
 [target.aarch64-apple-darwin]
-rustflags = ["-C", "split-debuginfo=unpacked"]
+rustflags = ["-C", "split-debuginfo=unpacked", "-C", "target-cpu=apple-m1"]
+linker = "rust-lld"
 
 [target.x86_64-apple-darwin]
-rustflags = ["-C", "split-debuginfo=unpacked"]
+rustflags = ["-C", "split-debuginfo=unpacked", "-C", "target-cpu=x86-64-v3"]
+linker = "rust-lld"
+
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "target-cpu=x86-64-v3", "-C", "link-arg=-fuse-ld=mold"]
+
+[target.aarch64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+rustflags = ["-C", "target-cpu=x86-64-v3"]
+
+[target.aarch64-pc-windows-msvc]
+linker = "rust-lld"
