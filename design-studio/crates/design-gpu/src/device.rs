@@ -3402,12 +3402,17 @@ mod tests {
     fn readback_keeps_byte_surface_preview_and_software_rounding_separate() {
         let sample = [36, 72, 108, 136];
         let read = |software, preview| {
-            present_bytes(sample.to_vec(), false, None, software, preview).unwrap().0
+            present_bytes(sample.to_vec(), false, None, software, preview)
+                .unwrap()
+                .0
         };
         assert_eq!(read(false, false), [67, 135, 202, 136]);
         assert_eq!(read(false, true), [68, 135, 203, 136]);
         assert_eq!(read(true, true), [68, 135, 203, 136]);
-        assert_eq!(read(true, false), futureox_design_kernel::software_raster::straight_rgba8(sample));
+        assert_eq!(
+            read(true, false),
+            futureox_design_kernel::software_raster::straight_rgba8(sample)
+        );
     }
 
     #[test]
