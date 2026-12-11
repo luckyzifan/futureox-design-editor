@@ -1018,16 +1018,19 @@ export class Editor {
       label,
     }
   }
-  private push(h: History, after: DesignDocument, source: EditorEditEvent['source'] = 'user'): EditResult | undefined {
+  private push(h: History, after: DesignDocument, source: EditorEditEvent['source'] = 'user', amendLast = false): EditResult | undefined {
     if (!this.historyCore) this.historyCore = createEditingHistory(h.doc)
-    const revision = this.historyCore.revision
+    const revision = this.historyCore.revision, amend = amendLast && this.undoStack.length > 0
     // Provenance is supplied by the trusted editor route, never document data.
     // Rust calls the automation source "ai"; the UI/audit contract calls it
     // "automation". Do not change undo policy or grant authority from this tag.
-    const result = this.historyCore.apply(revision, after, { source: source === 'automation' ? 'ai' : 'user' })
+    const result = amend
+      ? this.historyCore.amend(revision, after, { source: source === 'automation' ? 'ai' : 'user' })
+      : this.historyCore.apply(revision, after, { source: source === 'automation' ? 'ai' : 'user' })
     retirePoseDocument(result.document)
     renewComponentResolution(result.document)
     if (result.revision === revision) return
+    if (amend) this.undoStack.pop()
     this.undoStack.push({ page: h.page, selection: h.selection, label: h.label })
     this.undoStack = this.undoStack.slice(-result.undoDepth)
     this.redoStack = []
@@ -1046,6 +1049,7 @@ export class Editor {
     diagnosticCategory: OperationCategory = 'other',
     // Trusted local admission after materialization, before history/publication.
     admitResolved?: (document: DesignDocument) => void,
+    amendLast = false,
   ) {
     if(this.mutationRestriction){this.lastChangeOutcome='rejected';this.notify(this.mutationRestriction);return {status:'rejected' as const,revision:this.state.version,message:this.mutationRestriction}}
     if (!this.propertyPreviewWrite && !this.settleOwnedPropertyPreview('edit')) {
@@ -1271,7 +1275,7 @@ export class Editor {
         this.set({ doc: resolved, selection: selection ?? this.state.selection.filter(id => !!resolved.nodes[id]), message: label })
         return { status: 'preview' as const, revision: this.state.version }
       }
-      const committed = this.push(before, resolved, source)
+      const committed = this.push(before, resolved, source, amendLast)
       if (!committed) { this.lastChangeOutcome = 'unchanged'; finish('unchanged'); return { status: 'unchanged' as const, revision: this.state.version } }
       this.lastChangeOutcome = 'committed'
       const editIdentity = { documentId: committed.document.id, session: this.sessionGeneration, revision: this.state.version + 1 }
@@ -2174,6 +2178,7 @@ export class Editor {
     patch: Partial<DesignNode> | ((n: DesignNode, document: DesignDocument) => void),
     label = '修改属性',
     source?: 'properties',
+    amendLast = false,
   ) {
     // Pointer previews are aggregated by their gesture owner, not logged per update.
     const commandCode = typeof patch !== 'function' && Object.hasOwn(patch, 'locked') ? 241 : typeof patch !== 'function' && Object.hasOwn(patch, 'visible') ? 242 : 240
@@ -2213,6 +2218,8 @@ export class Editor {
       ids,
       'user',
       (label === '编辑文字' || label === '编辑富文本') ? 'text' : patchCategory(patch),
+      undefined,
+      amendLast,
     )
     if (result?.status === 'rejected') action?.result(ActionOutcome.rejected, ActionReason.validation)
     } finally { action?.finish() }
