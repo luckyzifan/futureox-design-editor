@@ -100,6 +100,7 @@ import {
   kernelSnapPoint,
   kernelHitWorld,
   kernelFillWorld,
+  kernelTextLayout,
   kernelTextVerticalMeasurement,
   pickingGeometryEpoch,
   type StrokeHandle,
@@ -2154,7 +2155,6 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     (ownedDrag?.kind === 'pan' || !ownedDrag && !editor.interactionActive)
   const showSelectionChrome = !hideSelection && !hidePanChrome && (uiMode !== 'figma' || !editingBlur)
   const canRotateSelection = uiMode !== 'sketch' || !state.selection.some(id => state.doc.nodes[id]?.kind === 'section')
-  const showTransformHandles = !hideSelection && !hidePanChrome && canTransform && !editingBlur && !editingFade
   const spatialId = state.selection.length === 1 ? state.selection[0] : undefined
   const shownSpatialDocument = displayedSnapshot?.document
   const shownPose = spatialId && shownSpatialDocument?.nodes[spatialId]?.spatial?.pose
@@ -2165,6 +2165,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     spatialId && shownSpatialDocument && shownPose && shownPose.visible && state.doc.nodes[spatialId]?.visible
     ? kernelSpatialPivotPlane(shownSpatialDocument, spatialId) : undefined
   const spatialPivot = spatialPlane && shownPose ? spatialPivotPoint(spatialPlane, shownPose.origin) : null
+  const showTransformHandles = !hideSelection && !hidePanChrome && canTransform && !editingBlur && !editingFade && !spatialPivot
   const showPixelGrid = !hidePanChrome && state.pixelGrid
   const frameTitles = useMemo(() => entries.filter(e => {
     const n = state.doc.nodes[e.id]
@@ -2834,6 +2835,15 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             const point = keyboardPlacementPoint(displayViewRef.current, { width, height },
               geometryReadyRef.current && (editor.state.snapPixels || placeTool === 'frame' || placeTool === 'section'))
             const placed = keyboardPlacedNode(placeTool, point, false, seedForTool(placeTool))
+            if (placed.kind === 'text' && geometryReadyRef.current) {
+              // Point text hugs its glyphs. Center the resolved box before
+              // hit-testing the destination frame and publishing one edit.
+              const metrics = kernelTextLayout(placed)
+              placed.width = Math.max(0.01, metrics.width)
+              placed.height = Math.max(0.01, metrics.height)
+              placed.transform[4] = point.x - placed.width / 2
+              placed.transform[5] = point.y - placed.height / 2
+            }
             const pageId = editor.state.page
             const result = editor.change(`创建${placed.name}`, document => {
               insertKeyboardPlacedNode(document, pageId, placed)
@@ -4017,7 +4027,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   function placeGroupDrag(d: Drag, matrix: Matrix, _screen: Point) {
     if (!host.current || d.groupFollow === null || d.followPlan) return false
     if (gestureFollow.current && !isGroupDragLayer(gestureFollow.current)) { d.groupFollow = null; return false }
-    const dpr = window.devicePixelRatio || 1
+    const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1
     if (!groupDragDeviceOffset(matrix, d.view.zoom, dpr)) {
       dropGestureFollow()
       d.groupFollow = null

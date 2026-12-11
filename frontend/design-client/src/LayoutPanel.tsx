@@ -313,7 +313,7 @@ export function LayoutPanel({
       </div>}
       {uiMode === 'sketch' && ids.length === 1 && !active && !n.graphic &&
         <SketchSmartLayoutEditor editor={editor} doc={editor.state.doc} node={n} ids={ids} />}
-      {uiMode !== 'sketch' && !nativeStack && container(n) && <div className="layout-flow" role="radiogroup" aria-label={tr("布局方向")}>
+      {!nativeStack && container(n) && <div className="layout-flow" role="radiogroup" aria-label={tr("布局方向")}>
         {([['none','自由布局',LayoutDashboard],['vertical','纵向布局',Rows3],['horizontal','横向布局',Columns3],['grid','网格布局',Grid2X2]] as const)
           .filter(([mode]) => (allowsGrid || mode !== 'grid') && (!legacySmartLayout || mode !== 'none')).map(([mode,label,Icon]) => {
           const flowMode = active ? layout.mode : legacySmartLayout?.axis ?? 'none'
