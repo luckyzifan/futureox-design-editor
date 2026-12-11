@@ -39,8 +39,9 @@
 
 ### 6. 同步 `vm_stat` 子进程移除（`document-capacity.mjs`）
 
-- 删除启动路径上的 `execFileSync('/usr/bin/vm_stat')`；改用进程内 `process.availableMemory()` → Linux `/proc/meminfo` MemAvailable → `os.freemem()`。
-- **行为变化（保守方向）**：macOS 上 libuv 的可用内存计数（free + speculative + purgeable）不含 inactive 队列，比原 vm_stat free+inactive 记账更保守；内存受压宿主会准入更小的文档工作集（本机实测约 1 GiB → 157 MiB）。这是 fail-closed 方向，但确实改变了受压 Mac 上的准入边界。
+- 删除启动路径上的 `execFileSync('/usr/bin/vm_stat')`；macOS 改为**异步** `execFile('/usr/bin/vm_stat')`（固定路径、无 shell、`LC_ALL=C`、1 s 超时、16 KiB 输出上限），经 `sampleMacosAvailableMemory` 解析后由顶层 `await` 在任何 importer 求值前 pin 住样本；子进程经继承机制拿到确切字节，绝不重采样。
+- **记账语义保持不变**：仍为原 vm_stat `free + inactive` 记账（与 `capacity.rs` 及客户端解析器逐位对齐，刻意不含 speculative/purgeable，compressed 页本就在两个计数队列之外）。因此受压 Mac 上的文档工作集准入边界与原实现一致，**不再出现 libuv `process.availableMemory()` 不含 inactive 队列导致的额度收缩**。
+- 兜底链：vm_stat 不可用/超时/输出非法 → `process.availableMemory()` → Linux `/proc/meminfo` MemAvailable → `os.freemem()`；事件循环在子进程运行期间不被阻塞。
 - `macosAvailableMemoryBytes` 纯解析器保留导出，作为与客户端/Rust 解析器的记账参照及其阴性对照测试。
 - 两个依赖宿主内存的测试（>32 MiB 解析器、>64 MiB 分块传输）改为经生产子进程继承机制（`CORE_DOCUMENT_MEMORY_INHERITED=1` + `CORE_DOCUMENT_MEMORY_BYTES=1 GiB`，见 `test/fixtures/pinned-document-allowance.mjs`）固定准入额度：它们验证的是给定额度下的线协议/准入契约，不应随宿主内存状态漂移。
 
@@ -89,4 +90,4 @@
 
 - 未运行 Electron GUI、打包验收、真实 GPU 或启动耗时测量；COOP/COEP 在真实 Chromium 中激活 `crossOriginIsolated` 的效果、`enableCompileCache` 在 asar 内的命中率、bundle 后 packaged 启动的实际收益均待后续真机验收。
 - 头契约由 main.test.mjs 协议断言覆盖；SharedArrayBuffer 快速取消路径由既有 native-preparation 测试覆盖（其 waitAsync 阴性对照不变）。
-- macOS 受压宿主准入额度收缩（约 1 GiB → 157 MiB 本机实测）是本次唯一的产品行为收缩，方向 fail-closed；如需恢复 free+inactive 记账，需要异步 vm_stat 与容量 pin 时序的进一步重构，未在本分支实施。
+- macOS 准入记账已恢复为原 `free + inactive` 语义（异步 vm_stat + 顶层 await pin），受压宿主额度与原实现一致；早先 libuv `process.availableMemory()` 造成的额度收缩（约 1 GiB → 157 MiB）已修正，不再是产品行为收缩。vm_stat 异步采样在真实受压宿主上的时序与兜底链命中仍待真机验收。
