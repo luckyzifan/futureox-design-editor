@@ -10,6 +10,8 @@ import { MixedNumberField } from './MixedNumberField'
 import { DraftInput } from './DraftInput'
 import { InlineColorDialog, gradientPreview, isEditableGradient } from './ColorPickerPopover'
 import { validColor } from './color'
+import { useColorSample } from './ColorInput'
+import { commitPendingEdits } from './pending-edits'
 import { normalizePaintHex } from './color-field'
 import { clearWholeTextRunColor } from './text'
 import { styleSlots, editStyleSlot, styleValue, setStyleValue, type StyleField } from './style-stack'
@@ -259,13 +261,18 @@ function MultiFillRow({ title, displayTitle, kind, managed, color, gradient, opa
   const { locale, tr } = usePropertyText()
   const swatch = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
+  const { editor, sample, error, setError } = useColorSample(color ?? '', onColor)
   const gradientKind = isEditableGradient(kind)
   const shown = color && /^#[\da-f]{6}$/i.test(color) ? color.slice(1).toUpperCase() : (color ?? '')
   return <div className="multi-fill-row">
     {gradientKind ? <span className="paint-swatch" style={{ background: gradient || color || '#d9d9d9' }} aria-hidden="true" />
       : <button ref={swatch} type="button" className="color-swatch-trigger" aria-label={locale === 'en' ? `${displayTitle} swatch` : `${title}色块`}
         aria-haspopup="dialog" aria-expanded={open} style={{ background: color || 'repeating-linear-gradient(45deg,#ccc 0 4px,#fff 4px 8px)' }}
-        onClick={() => setOpen(value => !value)} />}
+        onClick={() => {
+          if (editor && (editor.interactionActive || !commitPendingEdits(editor))) return
+          setError('')
+          setOpen(value => !value)
+        }} />}
     {gradientKind ? <span className="paint-gradient-name">{tr(paintNames[kind] || kind)}</span>
       : <DraftInput className="multi-fill-hex" aria-label={colorLabel} value={shown} placeholder={tr('混合')} spellCheck={false}
         normalize={value => value.trim().replace(/^#(?=[\da-f]{6}$)/i, '')}
@@ -275,6 +282,7 @@ function MultiFillRow({ title, displayTitle, kind, managed, color, gradient, opa
     <button type="button" aria-label={hideLabel} onClick={onVisible}>{tr(visible ? '隐藏' : '显示')}</button>
     <button type="button" aria-label={removeLabel} onClick={onRemove}>{tr('删除')}</button>
     {open && !gradientKind && <InlineColorDialog trigger={swatch} color={color && validColor(color, managed) ? color : '#d9d9d9'}
-      onCommit={next => { setOpen(false); onColor(next) }} onCancel={() => setOpen(false)} onSample={() => setOpen(false)} />}
+      onCommit={next => { setOpen(false); onColor(next) }} onCancel={() => setOpen(false)} onSample={() => void sample()} />}
+    {error && <span role="alert">{error}</span>}
   </div>
 }

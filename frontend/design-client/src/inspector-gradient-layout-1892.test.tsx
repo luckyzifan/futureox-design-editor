@@ -3,6 +3,7 @@ import { afterEach, expect, test } from 'vitest'
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { Inspector } from './Inspector'
+import { acceptCanvasColor } from './canvas-color-picker'
 import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { Editor } from './engine'
 import { blank, node, paint } from './model'
@@ -116,7 +117,7 @@ test('a full ellipse shows 360 sweep and compact arc captions', () => {
   editor.dispose()
 })
 
-test('multi-select fill stays one row with a swatch and the blend label does not orphan a character', () => {
+test('multi-select fill stays one row and applies sampled colors to the selection in one undo', async () => {
   interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
   const doc = blank('Multi fill')
   const nodes = [0, 1, 2].map(index => {
@@ -139,5 +140,13 @@ test('multi-select fill stays one row with a swatch and the blend label does not
   expect(blend.parentElement!.querySelector('span')!.textContent).toBe('填充 1混合模式')
   expect(container.querySelector('.multi-appearance-row input[aria-label="透明度 %"]')).not.toBeNull()
   expect(container.querySelector('.multi-appearance-row .number-scrub')!.textContent).toBe('◐')
+  const before = editor.authoredDocument
+  await act(async () => row.querySelector<HTMLButtonElement>('.color-swatch-trigger')!.click())
+  await act(async () => button('从画布取色')!.click())
+  expect(editor.state.tool).toBe('eyedropper')
+  await act(async () => acceptCanvasColor(editor, '#cc2211'))
+  expect(nodes.map(n => editor.state.doc.nodes[n.id].fills[0].color)).toEqual(Array(3).fill('#cc2211'))
+  await act(async () => { editor.undo() })
+  expect(editor.authoredDocument).toEqual(before)
   editor.dispose()
 })

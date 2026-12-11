@@ -150,7 +150,7 @@ try {
     }
   })
 
-  for (const size of [{ width: 1440, height: 960 }, { width: 1440, height: 600 }] as const) {
+  for (const size of [{ width: 1440, height: 960 }, { width: 1440, height: 600 }, { width: 1000, height: 640 }] as const) {
     await page.setViewportSize({ width: size.width, height: size.height })
     const session = await page.context().newCDPSession(page)
     await session.send('Emulation.setDeviceMetricsOverride', { width: size.width, height: size.height, deviceScaleFactor: 1, mobile: false })
@@ -160,7 +160,7 @@ try {
     if (await rightToggle.getAttribute('aria-expanded') === 'false') await rightToggle.click()
     await expect(page.locator('[data-testid="figma-view-tools"] [data-testid="zoom-readout"]')).toBeVisible()
     const expanded = await measure()
-    if (!('pill' in expanded) || expanded.zoomInInspector || !expanded.handOk || !expanded.zoomOk ||
+    if (!('pill' in expanded) || expanded.pill.h > 70 || expanded.zoomInInspector || !expanded.handOk || !expanded.zoomOk ||
         [expanded.hand, expanded.zoom].some(box => {
           const gap = expanded.pill.y - box.y - box.h
           return gap < 4 || gap > 20 || !insideViewport(box, size.width, size.height) ||
