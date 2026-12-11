@@ -8,7 +8,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ffmpegProvenance } from '../scripts/ffmpeg-provenance.mjs'
 import { DESKTOP_FLOW, buildDesktopFlowReport, inspectReleasePackage } from '../scripts/release-desktop-flow.mjs'
-import { asarFromFiles, auditReleasePackageProblems, buildComponentInventory, openAsar, readAsarEntries, supplementalNoticeProblems, verifyPublishedRuntime } from '../scripts/release-component-inventory.mjs'
+import { asarFromFiles, auditReleasePackageProblems, buildComponentInventory, openAsar, parseBunLock, readAsarEntries, supplementalNoticeProblems, verifyPublishedRuntime } from '../scripts/release-component-inventory.mjs'
 import { assessColorFixtures, electronPackageLayout, inventoryFromPackageBytes, verifyPackageByteInventory } from '../scripts/release-package-bytes.mjs'
 import { hashPackageIdentity, stageElectronNotices, stageMacElectronNotices, verifyDeclaredResourceList, verifyPackagedAttribution, writeAsarArchive, writeUnsignedResourceList } from '../scripts/release-package-resources.mjs'
 
@@ -1046,10 +1046,9 @@ test('QuickJS WASM attribution uses lock-verified bytes without installed JS dep
     const sourceNotice = JSON.parse(await readFile(repoFile(inventoryPath), 'utf8'))
       .packages.find(item => item.package === packageName)
     assert.ok(sourceNotice)
-    const line = (await readFile(repoFile('frontend/design-client/bun.lock'), 'utf8')).split('\n')
-      .find(line => line.trimStart().startsWith(JSON.stringify(packageName) + ':'))
-    const integrity = line?.match(/"(sha512-[^"]+)"/)?.[1]
-    assert.ok(integrity)
+    const lock = parseBunLock(repoFile('frontend/design-client/bun.lock'))
+    const integrity = lock.packages[packageName]?.[3]
+    assert.match(integrity, /^sha512-/)
     const wasm = await readFile(repoFile(`frontend/design-client/node_modules/${packageName}/dist/emscripten-module.wasm`))
     const notice = await readFile(repoFile(path.join(licensesDir, sourceNotice.file)))
     const changed = Buffer.from(wasm)

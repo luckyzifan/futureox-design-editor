@@ -67,6 +67,7 @@ pub use futureox_design_foundation::figma_sampling;
 pub use futureox_design_geometry::{figma_rotation, figma_snap, rotation_preview, ruler_units};
 pub mod fixed_gradient;
 pub mod font;
+pub mod text_model;
 #[cfg(not(target_arch = "wasm32"))]
 mod font_splash;
 #[cfg(feature = "svg-export")]

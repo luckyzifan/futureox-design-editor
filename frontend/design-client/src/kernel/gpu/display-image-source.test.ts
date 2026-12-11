@@ -6,7 +6,7 @@ import { scalarCoverageSource } from './scalar-coverage'
 import { imageResolveStepWgsl } from './image-resolve-step'
 
 const original = ['sampling', 'vector'].map(name => readFileSync(new URL(
-  `../../../../../design-studio/crates/design-kernel/shaders/${name}.wgsl`, import.meta.url), 'utf8')).join('\n') + imageResolveStepWgsl
+  `../../../../../design-studio/crates/design-gpu-packet/shaders/${name}.wgsl`, import.meta.url), 'utf8')).join('\n') + imageResolveStepWgsl
 const addressed = scalarCoverageSource(imageCoordinateSource(original))
 const generated = displayImageSource(addressed)
 function definition(source: string, name: string) {

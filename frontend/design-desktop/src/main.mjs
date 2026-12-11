@@ -96,6 +96,7 @@ let sketchLibraryEdit = 'none'
 let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true, comments:true, resolved:false, prototyping:false }
 let sketchFrameOrder='ltr'
 let figmaKeyboardLayout = 'us-qwerty'
+let figmaPropertyLabels = false
 let rebuildApplicationMenu = () => {}
 
 const renderDiagnosticsEnabled = !app.isPackaged && ['1','detail'].includes(process.env.CORE_RENDER_DIAGNOSTICS)
@@ -647,6 +648,14 @@ register('set-figma-keyboard-layout', value => {
   if (value !== 'us-qwerty' && value !== 'de-qwertz') throw new TypeError('Unsupported Figma keyboard layout')
   if (value !== figmaKeyboardLayout) {
     figmaKeyboardLayout = value
+    rebuildApplicationMenu()
+  }
+  return { status: 'ok' }
+}, false)
+register('set-figma-property-labels', value => {
+  if (typeof value !== 'boolean') throw new TypeError('Unsupported Figma property label state')
+  if (value !== figmaPropertyLabels) {
+    figmaPropertyLabels = value
     rebuildApplicationMenu()
   }
   return { status: 'ok' }
@@ -1855,6 +1864,7 @@ async function buildWindow() {
       figmaMenu,
       sketchMenu,
       sketchView,
+      figmaPropertyLabels,
       sendCommand,
     })
     return Menu.setApplicationMenu(

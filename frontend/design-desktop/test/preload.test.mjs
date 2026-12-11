@@ -56,6 +56,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'setSketchViewOptions',
       'setSketchSmartLayoutPause',
       'setFigmaKeyboardLayout',
+      'setFigmaPropertyLabels',
       'rendererReady',
       'workspace',
       'workspaceRoot',
@@ -151,6 +152,17 @@ test('Figma keyboard layout updates use the fixed desktop IPC channel', async ()
   assert.deepEqual(calls, [
     ['design-desktop:set-figma-keyboard-layout', 'de-qwertz'],
     ['design-desktop:set-figma-keyboard-layout', 'us-qwerty'],
+  ])
+})
+
+test('Figma property label updates use the fixed desktop IPC channel', async () => {
+  const { api, calls } = load()
+  for (const visible of [true, false]) {
+    assert.deepEqual(await api.setFigmaPropertyLabels(visible), { status: 'ok' })
+  }
+  assert.deepEqual(calls, [
+    ['design-desktop:set-figma-property-labels', true],
+    ['design-desktop:set-figma-property-labels', false],
   ])
 })
 

@@ -223,7 +223,7 @@ describe('Issue #1264 Sketch 2025.1.3 UI, Inspector Interaction, Command Bar, Pa
     expect(animOptions).toEqual([
       ['none', '无'],
       ['smart', '智能动画'],
-      ['dissolve', '溶解'],
+      ['dissolve', '叠化'],
       ['slide-right', '从右侧滑入'],
       ['slide-left', '从左侧滑入'],
       ['slide-bottom', '从底部滑入'],

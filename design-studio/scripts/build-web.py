@@ -39,6 +39,7 @@ KERNEL_INPUT_FILES = (
     'design-studio/crates/design-native-accel/build.rs',
     'design-studio/crates/design-runtime/Cargo.toml',
     'design-studio/crates/design-formats/Cargo.toml',
+    'design-studio/crates/design-gpu-packet/Cargo.toml',
     'design-studio/crates/design-kernel/Cargo.toml',
     'design-studio/crates/design-kernel/build.rs',
     # Inputs outside Cargo's source tree read by build.rs and fig/export.rs.
@@ -61,8 +62,9 @@ KERNEL_INPUT_DIRS = (
     'design-studio/crates/design-native-accel/csrc',
     'design-studio/crates/design-runtime/src',
     'design-studio/crates/design-formats/src',
+    'design-studio/crates/design-gpu-packet/src',
     'design-studio/crates/design-kernel/src',
-    'design-studio/crates/design-kernel/shaders',
+    'design-studio/crates/design-gpu-packet/shaders',
     'vendor/moxcms/src',
     'vendor/flo_curves/src',
     'vendor/ttf-parser/src',

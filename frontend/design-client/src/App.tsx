@@ -1,6 +1,7 @@
 import { webPath } from './web-path'
 import { isDocumentCapacityError } from './kernel/error-codes'
 import { importInputStatus } from './import-input-policy'
+import { importFailureText } from './import-failure-text'
 import { beginImportDiagnostic, ImportStage, ImportFailure, type ImportDiagnostic } from './import-diagnostics'
 import { operationStatusText } from './operation-status-messages'
 import { translateProfessional } from './professional-dialog-messages'
@@ -28,7 +29,7 @@ import { FigmaVectorEditToolbar } from './FigmaVectorEditToolbar'
 import { vectorEditChrome } from './figma-vector-edit'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { setFigmaDrawMode, useFigmaDrawMode } from './figma-toolbelt'
-import { DevInspector } from './DevInspector'
+const DevInspector = lazy(() => import('./DevInspector').then(m => ({ default: m.DevInspector })))
 import { frameSizePresetGate } from './frame-presets'
 import { LocalHome, HomeCanvasGate } from './LocalHome'
 import { localHomeSource, admitHomeDocumentCommand } from './local-home-source'
@@ -133,7 +134,7 @@ import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
 import { DocumentOpening, openingMatches, useDocumentOpening, type DocumentOpeningStage } from './document-opening'
 import { activityKind, activityLabel, activityText } from './activity-chrome'
 import { toolGlyph, type GlyphIcon } from './chrome-icons'
-import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import {
   Settings as SettingsIcon,
@@ -250,7 +251,7 @@ const loadExportPanel = () => import('./ExportPanel').then(module => ({ default:
 const loadVariablesWorkspace = () => import('./VariablesWorkspace').then(module => ({ default: module.VariablesWorkspace }))
 const loadAgentDock = () => import('./design-ai/DesignAgentDock').then(module => ({ default: module.DesignAgentDock }))
 export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWorkspace}={}) {
-  const { locale, uiMode, figmaKeyboardLayout } = useInterfacePreferences()
+  const { locale, uiMode, figmaKeyboardLayout, figmaPropertyLabels } = useInterfacePreferences()
   const figmaDev = useFigmaDevMode() && uiMode === 'figma'
   const germanFigmaKeyboard = uiMode === 'figma' && figmaKeyboardLayout === 'de-qwertz'
   const { Layers: WorkspaceLayers, FileMenu: WorkspaceFileMenu } = workspaceLayoutHosts[uiMode]
@@ -498,6 +499,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }).catch(error => { if (active) editor.notify(String(error)) })
     return () => { active = false }
   }, [desktop, editor, figmaKeyboardLayout])
+  useEffect(() => {
+    if (!desktop?.setFigmaPropertyLabels) return
+    let active = true
+    void desktop.setFigmaPropertyLabels(figmaPropertyLabels).then(result => {
+      if (active && result.status === 'error') editor.notify(result.message)
+    }).catch(error => { if (active) editor.notify(String(error)) })
+    return () => { active = false }
+  }, [desktop, editor, figmaPropertyLabels])
   useEffect(() => desktopPet.bind(editor), [editor])
   useEffect(() => bindEditorSettings(editor), [editor])
   const [exports] = useState(() => new ExportOwner())
@@ -692,8 +701,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           setLargeDocument({ file: f, openingToken });return
         }
         desktopPet.event('error')
-        const reason = error instanceof Error ? error.message : String(error)
-        if (mode === 'open' && /\.sketch$/i.test(f.name) && sketchOpenBlock(reason)) setLibraryGap({ file: f, error: reason })
+        const raw = error instanceof Error ? error.message : String(error)
+        // Archive parser internals stay diagnostic-only. The localized notice
+        // preserves the existing atomic rejection and, on a canvas, says the
+        // current edits are retained.
+        const reason = importFailureText(error, locale, !showHome) ?? raw
+        if (mode === 'open' && /\.sketch$/i.test(f.name) && sketchOpenBlock(raw)) setLibraryGap({ file: f, error: raw })
         editor.notify(reason, importInputStatus(error))
         if (showHome) setHomeImportError(reason)
       }
@@ -915,6 +928,15 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [ready, setReady] = useState(false),
     [saved, setSaved] = useState('载入中'),
     [menu, setMenu] = useState(false)
+  const toggleFileMenu = () => { if (commitPendingEdits(editor)) setMenu(value => !value) }
+  const fileMenuKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+    if (event.key === 'Escape' && menu) {
+      event.preventDefault(); event.stopPropagation(); setMenu(false); return
+    }
+    if (event.repeat || !['Enter', ' ', 'ArrowDown'].includes(event.key)) return
+    event.preventDefault(); event.stopPropagation(); toggleFileMenu()
+  }
   useEffect(() => {
     if (placePickerGeneration === lastPlacePickerGen.current) return
     lastPlacePickerGen.current = placePickerGeneration
@@ -1095,12 +1117,19 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (chrome > 0) shell.style.setProperty('--editor-bottom-chrome', `${chrome}px`)
       else shell.style.removeProperty('--editor-bottom-chrome')
     }
-    apply()
     if (typeof ResizeObserver === 'undefined') return () => shell.style.removeProperty('--editor-bottom-chrome')
     const observer = new ResizeObserver(apply)
-    const panel = shell.querySelector<HTMLElement>(':scope > .animation-panel')
-    if (panel) observer.observe(panel)
+    const watch = () => {
+      observer.disconnect()
+      apply()
+      const panel = shell.querySelector<HTMLElement>(':scope > .animation-panel')
+      if (panel) observer.observe(panel)
+    }
+    watch()
+    const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(watch)
+    mutations?.observe(shell, { childList: true })
     return () => {
+      mutations?.disconnect()
       observer.disconnect()
       shell.style.removeProperty('--editor-bottom-chrome')
     }
@@ -1470,7 +1499,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }).catch(error => editor.notify(String(error)))
   }, [ready, desktop, editor])
   const openSettings = useCallback(() => {
-    if ((!ready && !showHome) || switching || (desktopStatus.transitioning && ready) || editor.interactionActive || modalOwnsKeyboard(document.activeElement)) return
+    if ((!ready && !showHome) || switching || (desktopStatus.transitioning && ready) || editor.interactionActive ||
+        (modalOwnsKeyboard(document.activeElement) && !document.activeElement?.closest?.('.file-menu'))) return
     if (!commitPendingEdits(editor)) return
     setMenu(false)
     setShowSettings(true)
@@ -1819,7 +1849,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         releaseResidentComponentBase()
         return
       }
-      if (largeDocument || source) return
+      if (largeDocument || source || menu) return
       if (name === 'settings') { openSettings(); return }
       if (name === 'sketch-find-color') {
         if (!switching && !desktopStatus.busy && !modalOwnsKeyboard(document.activeElement)) requestFindColor(editor)
@@ -1983,6 +2013,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (uiMode === 'sketch' && !shortcutTargetOwnsKeyboard(document.activeElement))
           togglePanel(name === 'toggle-left-sidebar' ? 'left' : 'right')
       }
+      else if (name === 'toggle-property-labels') {
+        if (uiMode === 'figma') interfacePreference.set({ figmaPropertyLabels: !interfacePreference.getSnapshot().figmaPropertyLabels })
+      }
       else if (name === 'toggle-ui') {
         if (!modalOwnsKeyboard(document.activeElement) && !shortcutTargetOwnsKeyboard(document.activeElement)) {
           if (uiMode === 'figma') setUiHidden(value => !value)
@@ -2084,7 +2117,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         })
     })
     return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.() }
-  }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace])
+  }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, menu, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace])
   function resumeEditor() {
     if (!ready) return
     setShowHome(false)
@@ -2378,7 +2411,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       : <div id="design-agent-dock" className="design-agent-dock" hidden />,
   }
   const inspectorContent = source && !source.showLayers ? <SourcePageInspector source={source} editor={editor} />
-    : figmaDev ? <DevInspector key={`${s.version}:${s.selection.join(',')}`} editor={editor} document={s.doc} page={s.page} selection={s.selection} locale={locale} />
+    : figmaDev ? <Suspense fallback={null}><DevInspector key={`${s.version}:${s.selection.join(',')}`} editor={editor} document={s.doc} page={s.page} selection={s.selection} locale={locale} /></Suspense>
     : ['comments','annotate'].includes(s.tool) ? <ReviewsPanel editor={editor} />
     : uiMode === 'figma' && activeProperties === 'prototype' ?
       <DesignTools editor={editor} initialTab="prototype" embedded onClose={() => setPropertiesTab('design')}
@@ -2686,8 +2719,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         } catch (error) {
           settleOpening(openingToken, 'failed')
           if (request.signal.aborted || !request.isCurrent()) return
-          const reason = error instanceof Error ? error.message : String(error)
-          setLibraryGap({ file: libraryGap.file, error: reason })
+          const raw = error instanceof Error ? error.message : String(error)
+          const reason = importFailureText(error, locale, !showHome) ?? raw
+          setLibraryGap({ file: libraryGap.file, error: raw })
           if (showHome) setHomeImportError(reason)
           editor.notify(reason, importInputStatus(error))
         } finally { request.finish(); cancelOpeningRead(openingToken); setImporting(false) }
@@ -2705,8 +2739,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       <header className={`editor-header${uiMode === 'sketch' ? ' sketch-window-toolbar' : ''}`} data-inline-tabs={inlineFigmaTabs || undefined}>
         <span className="header-divider" />
         {uiMode === 'sketch' && <div className="sketch-workspace-switch" role="group" aria-label={panelText.sidebarContent}>
-          <button ref={fileMenuTrigger} className="brand" aria-label={panelText.fileMenu} aria-expanded={menu}
-            onClick={() => setMenu(!menu)}>
+          <button ref={fileMenuTrigger} className="brand" aria-label={panelText.fileMenu} aria-haspopup="menu" aria-expanded={menu}
+            onKeyDown={fileMenuKeyDown} onClick={toggleFileMenu}>
             <img src={webPath('/branding/futureox-desgin.svg')} width="20" height="20" alt="" />
           </button>
           <UiModeSwitch disabled={editor.interactionActive || s.busy} />
@@ -2720,7 +2754,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </button>
         </div>}
         {uiMode === 'figma' && <div className="document-title">
-          <button ref={fileMenuTrigger} className="brand" aria-label={panelText.fileMenu} aria-expanded={menu} onClick={() => setMenu(!menu)}>
+          <button ref={fileMenuTrigger} className="brand" aria-label={panelText.fileMenu} aria-haspopup="menu" aria-expanded={menu} onKeyDown={fileMenuKeyDown} onClick={toggleFileMenu}>
             <img className="brand-mark" src={webPath('/branding/futureox-desgin.svg')} width="28" height="28" alt="" aria-hidden="true" />
             <strong>Futureox Design</strong>
             <ChevronDown size={13} />

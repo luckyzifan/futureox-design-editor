@@ -1,4 +1,4 @@
-import { detachSketchSymbols } from './sketch-detach'
+import { deleteSketchSelection, detachSketchSymbols } from './sketch-detach'
 import { autoLinkLabel } from './sketch-auto-link'
 import { ownedPropertyPreviewTarget } from './property-preview'
 import { beginEditorAction } from './editor-action-route'
@@ -40,7 +40,7 @@ import { requestSketchSend, sendCommands, type SendCommand } from './sketch-send
 import { chooseSmartLayout, editSmartLayout, isSmartLayoutCommand, smartLayoutCommandIds, type SmartLayoutCommand } from './sketch-smart-layout-menu'
 import { editSketchPrototype, isSketchPrototypeEdit, sketchPrototypeEditIds, type SketchPrototypeEdit } from './sketch-prototype-menu'
 import { editSketchStack, isSketchStackCommand, sketchStackCommandIds, type SketchStackCommand } from './sketch-stack-commands'
-import { fitSelectedBounds, zoomAt, zoomStep } from './canvas-camera'
+import { fitSelectedBounds, fitSketchTopLevelFrameBounds, zoomAt, zoomStep } from './canvas-camera'
 import { jumpFrame, stepSketchFrame, jumpPage, jumpToNode, selectedTopLevelFrameBounds } from './canvas-navigation'
 import { togglePrototypeTab } from './prototype-chrome'
 import { allParents, around, apply, bounds, inverse, multiply, unionBounds, worldMatrix } from './geometry'
@@ -250,14 +250,23 @@ function sketchToolbarInset(mode: UiMode) {
   if (!canvas || !header) return 0
   return Math.max(0, header.getBoundingClientRect().bottom - canvas.getBoundingClientRect().top)
 }
+function figmaFloatingToolbarInset(mode: UiMode) {
+  if (mode !== 'figma' || typeof document === 'undefined') return 0
+  const canvas = document.querySelector('[data-testid="canvas"]')
+  const toolbar = canvas?.closest('.editor-shell')?.querySelector('.floating-toolbar')
+  if (!canvas || !toolbar) return 0
+  const canvasRect = canvas.getBoundingClientRect(), toolbarRect = toolbar.getBoundingClientRect()
+  if (toolbarRect.width <= 0 || toolbarRect.height <= 0 || toolbarRect.bottom <= canvasRect.top || toolbarRect.top >= canvasRect.bottom) return 0
+  return Math.max(0, Math.min(canvasRect.height, canvasRect.bottom - toolbarRect.top))
+}
 
 export function fitEditorCamera(editor: Editor, size: { width: number; height: number }, onlySelection: boolean, uiMode: UiMode) {
   const selected = onlySelection ? new Set(editor.state.selection) : undefined
   const entries = editor.entries().filter(entry => selected ? selected.has(entry.id) : entry.depth === 0)
   if (!entries.length) return
   const box = unionBounds(entries.map(entry => entry.bounds))
-  const inset = sketchToolbarInset(uiMode)
-  const available = { ...size, height: size.height - inset }
+  const inset = sketchToolbarInset(uiMode), bottomInset = figmaFloatingToolbarInset(uiMode)
+  const available = { ...size, height: size.height - inset - bottomInset }
   const view = fitSelectedBounds(box, available, uiMode)
   editor.setViewFromCommand({ ...view, y: view.y + inset })
 }
@@ -281,6 +290,8 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   try {
   const active = typeof document === 'undefined' ? null : document.activeElement
   const editable = editableOwnsKeyboard(active)
+  const layerSearchNavigation = interfacePreference.getSnapshot().uiMode === 'sketch' && !!active?.closest?.('[data-sketch-layer-search]') &&
+    ['zoom-fit', 'zoom-selection', 'zoom-top-level-frame'].includes(command)
   const ownsPropertyPopover = ownedPropertyPreviewTarget(editor, active)
   const textCommand = command === 'select-all' ? 'selectAll' : (command === 'paste-in-place' || command === 'paste-over-selection') ? 'paste' : command
   // Resolve focused text ownership before any document boundary. Native menus
@@ -298,7 +309,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   // Only this popover's first Undo and explicit tool activation may cross its
   // keyboard boundary. Unrelated text fields/dialogs cannot settle its draft.
   const propertyCommand = ownsPropertyPopover && (command === 'undo' || command.startsWith('set-tool-'))
-  if ((editable || modalOwnsKeyboard(active)) && !propertyCommand) { action.result(ActionOutcome.blocked, ActionReason.wrongOwner); return }
+  if ((editable || modalOwnsKeyboard(active)) && !propertyCommand && !layerSearchNavigation) { action.result(ActionOutcome.blocked, ActionReason.wrongOwner); return }
   if (interfacePreference.getSnapshot().uiMode === 'sketch' && command.startsWith('rotate-') &&
       editor.topSelection().some(id => editor.state.doc.nodes[id].kind === 'section')) return
   if (command === 'toggle-outlines') {
@@ -364,7 +375,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   const before = editor.state.doc, epoch = editor.sessionGeneration, version = editor.state.version, page = editor.state.page, selection = editor.state.selection.join('\n')
   const matches = () => editor.state.doc === before && !editor.state.busy && editor.sessionGeneration === epoch && editor.state.version === version && editor.state.page === page &&
     editor.state.selection.join('\n') === selection && !editor.interactionActive &&
-    (typeof document === 'undefined' || (!editableOwnsKeyboard(document.activeElement) && !modalOwnsKeyboard(document.activeElement)))
+    (typeof document === 'undefined' || layerSearchNavigation || (!editableOwnsKeyboard(document.activeElement) && !modalOwnsKeyboard(document.activeElement)))
   let invalidated = false
   const stopFence = editor.subscribe(() => { if (!matches()) invalidated = true })
   const current = () => !invalidated && matches()
@@ -570,7 +581,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       const view = editor.flushPendingView()
       const inset = sketchToolbarInset(interfacePreference.getSnapshot().uiMode)
       const zoom = command === 'zoom-top-level-frame'
-        ? fitSelectedBounds(box, { width, height: height - inset }, 'sketch').zoom : view.zoom
+        ? fitSketchTopLevelFrameBounds(box, { width, height: height - inset }).zoom : view.zoom
       editor.setViewFromCommand({ ...view, zoom, x: width / 2 - (box.x + box.width / 2) * zoom,
         y: (inset + height) / 2 - (box.y + box.height / 2) * zoom })
       return
@@ -647,7 +658,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         break
       case 'undo': editor.undo(); break
       case 'redo': editor.redo(); break
-      case 'delete': editor.remove(); break
+      case 'delete': deleteSketchSelection(editor); break
       case 'duplicate': editor.duplicate(); break
       case 'go-to-main-component':
         if (interfacePreference.getSnapshot().uiMode === 'figma' && editor.state.selection.length === 1)

@@ -8,7 +8,7 @@ import argparse
 from pathlib import Path
 import re
 ROOT=Path(__file__).resolve().parents[2]
-SOURCE=ROOT/'design-studio/crates/design-kernel/shaders/rational-filter.wgsl'
+SOURCE=ROOT/'design-studio/crates/design-gpu-packet/shaders/rational-filter.wgsl'
 DEST=ROOT/'frontend/design-client/src/kernel/gpu/rational-filter.glsl'
 
 def vector_comparisons(source):
@@ -116,7 +116,7 @@ def replace_block(text,label,body):
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--check',action='store_true');args=parser.parse_args()
     outputs={DEST:generate()}
-    wgsl=(ROOT/'design-studio/crates/design-kernel/shaders/vector.wgsl').read_text()
+    wgsl=(ROOT/'design-studio/crates/design-gpu-packet/shaders/vector.wgsl').read_text()
     vector=ROOT/'frontend/design-client/src/kernel/gpu/vector.glsl';text=vector.read_text()
     # Both conic gradients and generated blend modes call this exact helper.
     angle=wgsl[wgsl.index('fn atan2RN('):wgsl.index('fn gradientT(')]
@@ -130,7 +130,7 @@ if __name__=='__main__':
         source=re.sub(r'\b(let|var) '+name+'=',r'\1 '+name+':'+kind+'=',source)
     text=replace_block(text,'BLEND COMPOSITE',translate(source));outputs[vector]=text
     for name in ['coverage64','area']:
-        source=(ROOT/f'design-studio/crates/design-kernel/shaders/{name}.wgsl').read_text()
+        source=(ROOT/f'design-studio/crates/design-gpu-packet/shaders/{name}.wgsl').read_text()
         if name == 'area':
             sampled = (SOURCE.parent/'sample-coverage.wgsl').read_text()
             for decl in ('row','x','stride','at','lo','hi','mid','span'):

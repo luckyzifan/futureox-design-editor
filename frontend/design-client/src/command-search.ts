@@ -80,6 +80,7 @@ const groupLabels: Readonly<Record<string, readonly [string, string]>> = {
   naming: ['命名', 'Naming'], selection: ['选区', 'Selection'], view: ['视图', 'View'],
   tools: ['工具', 'Tools'], arrange: ['排列', 'Arrange'], path: ['路径', 'Path'], prototype: ['原型', 'Prototype'],
   effects: ['效果', 'Effects'], style: ['样式', 'Style'], plugins: ['插件', 'Plugins'],
+  edit: ['编辑', 'Edit'],
 }
 
 export function commandSearchGroupLabel(group: string, locale: InterfaceLocale): string {

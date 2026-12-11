@@ -109,7 +109,7 @@ export function applyOpacityDigit(editor: Editor, digit: number) {
   const pair = previous && previous.selection === selection && previous.version === version &&
     previous.session === session && previous.page === page && now - previous.time <= OPACITY_DIGIT_INTERVAL_MS
   const percent = pair ? previous.digit * 10 + digit : digit === 0 ? 100 : digit * 10
-  editor.update(ids, { opacity: percent / 100 }, '设置图层不透明度')
+  editor.update(ids, { opacity: percent / 100 }, '设置图层不透明度', undefined, pair && interfacePreference.getSnapshot().uiMode === 'sketch')
   if (pair) opacityDigits.delete(editor)
   else opacityDigits.set(editor, { digit, selection: editor.state.selection, version: editor.state.version, session, page, time: now })
   return true

@@ -2924,6 +2924,16 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         return
       }
       if (penRef.current && !['Shift', 'Alt', 'Control', 'Meta'].includes(e.key) && e.code !== 'Space') finishPen()
+      if (!editor.state.selection.length && !mod && !e.altKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+        e.preventDefault()
+        if (editor.state.busy || editor.interactionActive) return
+        const amount = mode === 'figma' && e.shiftKey ? 100 : 10, direction = mode === 'figma' ? -1 : 1
+        const view = editor.flushPendingView()
+        const dx = (e.key === 'ArrowLeft' ? -amount : e.key === 'ArrowRight' ? amount : 0) * direction
+        const dy = (e.key === 'ArrowUp' ? -amount : e.key === 'ArrowDown' ? amount : 0) * direction
+        editor.setViewFromCommand({ ...view, x: view.x + dx, y: view.y + dy })
+        return
+      }
       if (shortcut && isDimensionNudgeCommand(shortcut.command)) {
         const preserveFrameContents = !!shortcut.preserveFrameContents
         if (preserveFrameContents && !editableFrameCrop(editor)) return
@@ -2962,7 +2972,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             '删除矢量节点',
           )
           editor.set({ editingVertex: null, editingVertices:[] })
-        } else editor.remove()
+        } else void dispatchEditorCommand(editor, 'delete')
       } else if (!mod && !e.altKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
         e.preventDefault()
         if (editor.state.busy || (editor.interactionActive && !nudge.active)) return
@@ -2992,8 +3002,6 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               Object.assign(n, pointNetworkPatch(n, network))
             }
           }, '微移矢量节点'))
-        } else if (!editor.state.selection.length) {
-          // Mac Figma: Arrow and Shift+Arrow with nothing selected do not pan.
         } else if (editor.selectionSplitsLocked()) {
           // A mixed locked selection stays put so unlocked layers do not leave the locked ones behind.
         } else if (editor.topSelection().length) {

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import vector from '../../../../../design-studio/crates/design-kernel/shaders/vector.wgsl?raw'
+import vector from '../../../../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl?raw'
 import driverSource from './webgpu.ts?raw'
 import { managedBackgroundEntryPoint, managedBackgroundWgsl } from './managed-background'
 import { imageCoordinateSource } from './image-coordinate-source'

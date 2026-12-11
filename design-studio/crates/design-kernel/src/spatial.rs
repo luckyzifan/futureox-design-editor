@@ -257,7 +257,7 @@ fn project(
     camera: Option<Camera>,
     page_parent: Transform,
     color_managed: bool,
-    fonts: Option<&crate::font::Fonts>,
+    fonts: Option<&dyn crate::text_model::TextMetrics>,
     defer_text: bool,
 ) -> Result<Projection, String> {
     let plane = Plane::new(node, pose);
@@ -356,7 +356,7 @@ fn project(
     } else {
         let owned;
         let path = if node.kind == "text" {
-            fonts.expect("text projection has resident fonts").node_path_shared(node)?
+            fonts.expect("text projection has resident fonts").text_outline(node)?
         } else {
             owned = std::sync::Arc::new(node.paths()?.0);
             owned
@@ -406,7 +406,7 @@ pub(crate) fn validate_projections(doc: &Document) -> Result<(), String> {
 
 fn projections_with_text(
     doc: &Document,
-    fonts: Option<&crate::font::Fonts>,
+    fonts: Option<&dyn crate::text_model::TextMetrics>,
     defer_text: bool,
 ) -> Result<BTreeMap<String, Projection>, String> {
     let mut result = BTreeMap::new();
@@ -416,7 +416,7 @@ fn projections_with_text(
         id: &str,
         camera: Option<Camera>,
         page_parent: Transform,
-        fonts: Option<&crate::font::Fonts>,
+        fonts: Option<&dyn crate::text_model::TextMetrics>,
         defer_text: bool,
         result: &mut BTreeMap<String, Projection>,
     ) -> Result<(), String> {
@@ -464,7 +464,7 @@ fn projections_with_text(
     Ok(result)
 }
 
-pub(crate) fn resolve_with_fonts(doc: &mut Document, fonts: &crate::font::Fonts) -> Result<(), String> {
+pub(crate) fn resolve_with_fonts(doc: &mut Document, fonts: &dyn crate::text_model::TextMetrics) -> Result<(), String> {
     let patches = projections_with_text(doc, Some(fonts), false)?;
     apply_projection(doc, patches)
 }

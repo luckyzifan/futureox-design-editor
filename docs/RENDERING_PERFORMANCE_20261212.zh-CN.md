@@ -1,6 +1,6 @@
 # 画布渲染性能分析 · 2026-12-12
 
-审阅从 `73e6fada5` 开始，提交基于 `78c0f1388`。大选区最值得追的是松手到原生密度清晰帧的尾延迟。旋转和多文件布局还要看首次捕获、编译和资源上传，单看 GPU 着色时间会漏掉这些成本。本次沿正常编辑器入口修改了算法和数据传递，只审阅源码与既有测量，当前补丁没有新的帧时或像素对照结果。
+审阅从 `73e6fada5` 开始，提交已与主线 `536b43e36` 合并，其中 WGSL 由共享的 `design-gpu-packet` 包提供。大选区最值得追的是松手到原生密度清晰帧的尾延迟。旋转和多文件布局还要看首次捕获、编译和资源上传，单看 GPU 着色时间会漏掉这些成本。本次沿正常编辑器入口修改了算法和数据传递，只审阅源码与既有测量，当前补丁没有新的帧时或像素对照结果。
 
 ## 现有测量能定位什么
 
@@ -31,7 +31,7 @@
 | 原生字节高斯 | 滑动方框滤镜从半径推导分母，该计算路径可以省去未绑定的系数纹理及上传 | 沿用内核推导的三个半径、两轴次序及边缘处理。读取系数纹理的片元路径继续绑定原系数 |
 | 原生 RGBA32F 独立纹理 | 按像素直接写小端上传缓冲，去掉整幅中间 f32 数组。2048² × 16 字节对应一份 64 MiB 临时数据。收集图片按 URI 与 mip 层级去重，保持首次出现的提交顺序 | 四通道位模式、小端字节序及原 mip 选择均由原路径决定。64 MiB 是该数组的大小，进程峰值和设备传输耗时另计 |
 
-以上数字是源码中删去的工作量。驱动实际会做哪些纹理读取、寄存器分配和指令调度，还需设备计时。[解析覆盖 WGSL](../design-studio/crates/design-kernel/shaders/area.wgsl)、[采样覆盖 WGSL](../design-studio/crates/design-kernel/shaders/sample-coverage.wgsl)、[WebGL2 GLSL](../frontend/design-client/src/kernel/gpu/area.glsl)、[浏览器合成器](../frontend/design-client/src/kernel/gpu/renderer.ts)、[原生合成器](../design-studio/crates/design-gpu/src/compositor.rs)
+以上数字是源码中删去的工作量。驱动实际会做哪些纹理读取、寄存器分配和指令调度，还需设备计时。[解析覆盖 WGSL](../design-studio/crates/design-gpu-packet/shaders/area.wgsl)、[采样覆盖 WGSL](../design-studio/crates/design-gpu-packet/shaders/sample-coverage.wgsl)、[WebGL2 GLSL](../frontend/design-client/src/kernel/gpu/area.glsl)、[浏览器合成器](../frontend/design-client/src/kernel/gpu/renderer.ts)、[原生合成器](../design-studio/crates/design-gpu/src/compositor.rs)
 
 ## 仍可能限制帧时的地方
 

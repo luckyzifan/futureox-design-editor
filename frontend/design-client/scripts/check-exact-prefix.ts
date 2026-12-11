@@ -21,7 +21,7 @@ let reference: Uint32Array | undefined
 
 const project = fileURLToPath(new URL('..', import.meta.url))
 const shaderRoot = fileURLToPath(
-  new URL('../../../design-studio/crates/design-kernel/shaders', import.meta.url),
+  new URL('../../../design-studio/crates/design-gpu-packet/shaders', import.meta.url),
 )
 const browserErrors: { mode: string; type: string; message: string }[] = []
 let ownedOutput = false
