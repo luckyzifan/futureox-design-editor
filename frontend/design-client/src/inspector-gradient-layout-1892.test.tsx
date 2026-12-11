@@ -150,3 +150,50 @@ test('multi-select fill stays one row and applies sampled colors to the selectio
   expect(editor.authoredDocument).toEqual(before)
   editor.dispose()
 })
+
+test.each(['figma', 'sketch'] as const)('%s gradient insertion and drag have independent history even on capture loss', async uiMode => {
+  interfacePreference.set({ uiMode, locale: 'zh-CN' })
+  const doc = blank(), rect = node('rectangle', 0, 0, 96, 72)
+  rect.fills = [{ ...paint('#ff0000'), kind: 'linear', stops: [0, .29, 1].map((offset, i) =>
+    ({ offset, color: ['#ff0000', '#00ff00', '#0000ff'][i] })) }]
+  doc.nodes[rect.id] = rect
+  doc.pages[0].children = [rect.id]
+  const editor = new Editor(doc)
+  editor.select([rect.id])
+  mount(editor)
+  const offsets = () => editor.state.doc.nodes[rect.id].fills[0].stops.map(stop => stop.offset)
+  const pointer = async (target: Element, type: string, clientX: number) => act(async () => {
+    const event = new MouseEvent(type, { clientX, button: 0, bubbles: true, cancelable: true })
+    Object.defineProperties(event, { isPrimary: { value: true }, pointerId: { value: 7 } })
+    target.dispatchEvent(event)
+  })
+  try {
+    await act(async () => button('颜色')!.click())
+    const bar = document.querySelector<HTMLElement>('[data-testid="popover-gradient-stops"]')!
+    bar.getBoundingClientRect = () => ({ left: 0, width: 100 } as DOMRect)
+    await pointer(bar, 'pointerdown', 82)
+    await pointer(bar, 'pointerup', 82)
+    expect(offsets()).toEqual([0, .29, .82, 1])
+    const thumb = bar.querySelectorAll('button')[1]
+    await pointer(thumb, 'pointerdown', 29)
+    await pointer(thumb, 'pointermove', 60)
+    await pointer(thumb, 'lostpointercapture', 60)
+    await pointer(thumb, 'pointerup', 60)
+    expect(offsets()).toEqual([0, .6, .82, 1])
+    await pointer(thumb, 'pointerdown', 60)
+    await pointer(thumb, 'pointermove', 85)
+    await pointer(thumb, 'pointercancel', 85)
+    expect(offsets()).toEqual([0, .6, .82, 1])
+    await pointer(thumb, 'pointerdown', 60)
+    await pointer(thumb, 'pointermove', 85)
+    await pointer(thumb, 'pointerup', 88)
+    await pointer(thumb, 'lostpointercapture', 88)
+    expect(offsets()).toEqual([0, .82, .88, 1])
+    await act(async () => { editor.undo() })
+    expect(offsets()).toEqual([0, .6, .82, 1])
+    await act(async () => { editor.undo() })
+    expect(offsets()).toEqual([0, .29, .82, 1])
+    await act(async () => { editor.undo() })
+    expect(offsets()).toEqual([0, .29, 1])
+  } finally { editor.dispose() }
+})
