@@ -387,4 +387,16 @@ export class LargeDocumentHost {
       !['validate','copy','expand','index','export','idle'].includes(result.phase)||!integer(result.processedBytes)||!integer(result.totalBytes))throw Error('Invalid large document progress')
     return {status:'ok',...result}
   }
+  clearRememberedScenes() {
+    this.#rememberedScenes.clear()
+  }
+  async dispose() {
+    this.#rememberedScenes.clear()
+    const active = this.#active
+    this.#active = undefined
+    if (!active) return
+    try {
+      await this.request('large.close', { owner: active.status.owner, expectedRevision: active.status.revision })
+    } catch { /* Sidecar may already be stopping or closing */ }
+  }
 }

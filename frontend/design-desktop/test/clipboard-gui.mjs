@@ -1,4 +1,5 @@
 // Real packaged Electron clipboard/keyboard workflow; owns its profile/process.
+import { waitForWorkspaceSave } from '../scripts/lib/workspace-save.mjs'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import {createRequire} from 'node:module'
@@ -28,7 +29,7 @@ try {
  assert.ok((await realpath(owner.profile)).startsWith((await realpath(output))+path.sep));assert.equal(owner.sandbox,true);assert.equal(owner.contextIsolation,true);assert.equal(owner.webSecurity,true)
  const canvas=page.getByTestId('canvas')
  const stored=()=>page.evaluate(async()=>{const list=await window.coreDesktop.workspace.list();if(list.status!=='ok')throw Error('list failed');const head=list.documents.find(d=>!d.deleted);if(!head)return null;const result=await window.coreDesktop.workspace.open({id:head.id});if(result.status!=='ok')throw Error('open failed');return JSON.parse(result.documentJson)})
- const waitCount=async n=>{await expect.poll(async()=>Object.keys((await stored())?.nodes||{}).length,{timeout:15000}).toBe(n);await expect(page.locator('.save-status')).toHaveText('已保存到本机');return await stored()}
+ const waitCount=async n=>{await expect.poll(async()=>Object.keys((await stored())?.nodes||{}).length,{timeout:15000}).toBe(n);await waitForWorkspaceSave(page, expect);return await stored()}
  const draw=async(tool,x)=>{await canvas.focus();await page.keyboard.press(tool);await expect(page.locator('.kernel-presentation')).toHaveAttribute('data-presentation-ready','true',{timeout:30000});const b=await canvas.boundingBox();await page.mouse.move(b.x+b.width*x,b.y+160);await page.mouse.down();await page.mouse.move(b.x+b.width*x+100,b.y+230,{steps:5});await page.mouse.up()}
  await draw('r',.15);const before=await waitCount(1),source=Object.values(before.nodes)[0]
  await page.keyboard.press('Meta+c')
@@ -56,7 +57,7 @@ try {
  await page.getByTestId(`layer-${source.id}`).click()
  await page.getByLabel('透明度 %',{exact:true}).fill('37.5');await page.getByLabel('透明度 %',{exact:true}).press('Enter')
  await expect.poll(async()=>(await stored()).nodes[source.id].opacity).toBe(.375)
- await expect(page.locator('.save-status')).toHaveText('已保存到本机')
+ await waitForWorkspaceSave(page, expect)
  const snapshot=await stored(),rectangle=snapshot.nodes[source.id]
  assert.deepEqual(rectangle.transform.slice(0,4),[1,0,0,1])
  const wasm=await readFile(path.join(core,'frontend/design-client/public/kernel/design_kernel_bg.wasm'))

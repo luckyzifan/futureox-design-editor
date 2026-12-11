@@ -34,7 +34,7 @@ vi.mock('./client', () => ({
     dispose() {}
   },
 }))
-vi.mock('./presentation', () => ({ useDevicePixelRatio: () => 1 }))
+vi.mock('./presentation', async importOriginal => ({ ...await importOriginal<typeof import('./presentation')>(), useDevicePixelRatio: () => 1 }))
 vi.mock('./tile-plan-aligned', () => {
   const planTilesAligned = (_bounds: unknown, zoom: number) =>
     [{ key: `tile:${zoom}`, x: 0, y: 0, width: 514, height: 514, zoom, gutter: 1 }]

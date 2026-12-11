@@ -1,5 +1,5 @@
-// Linux CPU Electron proof for prototype sticky scrolling, overlay scrim,
-// device-frame presentation, and Smart Animate playback. Mac/Metal is not run.
+// CPU Electron proof for prototype sticky scrolling, overlay scrim,
+// device-frame presentation, and Smart Animate playback. Metal is not run.
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import path from 'node:path'
@@ -140,12 +140,19 @@ try {
   await page.getByTestId('prototype-scroll').evaluate(element => { element.scrollTop = 120 })
   await expect(sticky).toHaveAttribute('data-sticky-screen', '0')
 
+  const openOptions = async () => {
+    const menu = page.locator('.prototype-figma-options-menu')
+    if (!await menu.isVisible()) await page.getByTestId('prototype-scale-trigger').click()
+    await expect(menu).toBeVisible()
+  }
+  await openOptions()
   await page.getByTestId('prototype-device-select').selectOption('iphone-16-pro')
   const shellFrame = page.getByTestId('prototype-device-shell')
   await expect(shellFrame).toHaveAttribute('data-device-frame', 'iphone-16-pro')
   await expect(shellFrame.locator('.prototype-device-island')).toBeVisible()
   await page.getByTestId('prototype-toggle-present').click()
   await expect(page.locator('.feature-backdrop')).toBeVisible()
+  await openOptions()
   await page.getByTestId('prototype-stage-background').selectOption('light')
   await expect(page.locator('.feature-backdrop')).toHaveCSS('background-color', 'rgb(236, 238, 242)')
 

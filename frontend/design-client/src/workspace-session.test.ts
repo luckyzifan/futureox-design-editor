@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from './engine'
 import { applyInterfaceLayout } from './interface-layout'
 import { interfacePreference } from './interface-preference'
-import { blank, node } from './model'
+import { blank, blankForLocale, node } from './model'
 import { DesktopSession } from './desktop-session'
 import type { DesktopBridge, WorkspaceBridge, WorkspaceOpened, WorkspaceDocument } from './desktop'
 import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
@@ -357,4 +357,91 @@ it('history restore rejects an older viewed head even after this session saves a
   expect(await f.session.restoreWorkspace(f.editor.state.doc.id, 1, 1)).toBe(false)
   expect(f.store.restore).not.toHaveBeenCalled()
   expect(f.editor.state.doc.name).toBe('Later saved edit')
+})
+
+it('marks a brand-new untouched blank design as pristineBlank until its first edit (#2293)', async () => {
+  vi.useFakeTimers()
+  const statuses: Array<{ dirty: boolean; pristineBlank: boolean; operation: string; revision?: number }> = []
+  const f = fixture(blankForLocale('zh-CN'))
+  const session = new DesktopSession(
+    f.bridge,
+    f.editor,
+    f.confirm,
+    status => statuses.push({ dirty: status.dirty, pristineBlank: status.pristineBlank, operation: status.operation, revision: status.revision }),
+  )
+  sessions.push(session)
+
+  await session.start(undefined, { deferLatest: true })
+  expect(session.status).toMatchObject({ dirty: true, pristineBlank: true, operation: 'idle', revision: undefined })
+
+  // Creating a brand-new blank design stays pristineBlank and does not persist to SQLite.
+  expect(await session.replace(blankForLocale('zh-CN'))).toBe(true)
+  expect(session.status).toMatchObject({ dirty: true, pristineBlank: true, operation: 'idle', revision: undefined })
+  await vi.advanceTimersByTimeAsync(AUTOSAVE_IDLE_MS + 500)
+  expect(f.store.commit).not.toHaveBeenCalled()
+  expect(session.status).toMatchObject({ dirty: true, pristineBlank: true, operation: 'idle' })
+
+  // The first edit clears pristineBlank immediately and triggers autosave to revision 1.
+  f.editor.change('Add rect', doc => {
+    const rect = node('rectangle', 20, 20, 80, 60)
+    doc.nodes[rect.id] = rect
+    doc.pages[0].children.push(rect.id)
+  })
+  expect(session.status).toMatchObject({ dirty: true, pristineBlank: false })
+  expect(statuses.at(-1)).toMatchObject({ dirty: true, pristineBlank: false })
+
+  await vi.advanceTimersByTimeAsync(AUTOSAVE_IDLE_MS + 100)
+  await flush()
+  expect(f.store.commit).toHaveBeenCalledTimes(1)
+  expect(session.status).toMatchObject({ dirty: false, pristineBlank: false, revision: 1 })
+})
+
+it('secondary peer window initial document invokes onPendingOpened so Home dismisses directly to canvas (#2315)', async () => {
+  const f = fixture()
+  const target = blank('Target Shared Design')
+  const rect = node('rectangle', 10, 10, 100, 80)
+  target.nodes[rect.id] = rect
+  target.pages[0].children = [rect.id]
+  f.rows.set(target.id, {
+    id: target.id,
+    name: target.name,
+    revision: 3,
+    hash: 'target-hash',
+    updatedAt: Date.now(),
+    deleted: false,
+    documentJson: JSON.stringify(target),
+  })
+  ;(f.bridge as unknown as Record<string, unknown>).live = {
+    initial: vi.fn(async () => ({ ...ok, documentId: target.id, sessionId: 'peer-session' })),
+    observe: vi.fn(async () => ({ ...ok, viewHash: 'v1', peers: [] })),
+    openWindow: vi.fn(async () => ({ ...ok, windowId: 'win-2' })),
+  }
+  const onOpened = vi.fn()
+  expect(await f.session.start(onOpened, { deferLatest: true })).toBe(true)
+  expect(onOpened).toHaveBeenCalledTimes(1)
+  expect(f.editor.state.doc.id).toBe(target.id)
+  expect(f.editor.state.doc.name).toBe('Target Shared Design')
+  expect(f.session.status).toMatchObject({ dirty: false, pristineBlank: false, revision: 3 })
+
+  // Main window (no initial documentId) stays on Home and does NOT invoke onOpened.
+  const main = fixture()
+  ;(main.bridge as unknown as Record<string, unknown>).live = {
+    initial: vi.fn(async () => ({ ...ok, documentId: null, sessionId: 'main-session' })),
+    observe: vi.fn(async () => ({ ...ok, viewHash: 'v1', peers: [] })),
+    openWindow: vi.fn(async () => ({ ...ok, windowId: 'win-3' })),
+  }
+  const mainOnOpened = vi.fn()
+  expect(await main.session.start(mainOnOpened, { deferLatest: true })).toBe(true)
+  expect(mainOnOpened).not.toHaveBeenCalled()
+
+  // Missing initial document fails closed and does NOT dismiss Home.
+  const broken = fixture()
+  ;(broken.bridge as unknown as Record<string, unknown>).live = {
+    initial: vi.fn(async () => ({ ...ok, documentId: 'missing-doc-id', sessionId: 'peer-broken' })),
+    observe: vi.fn(async () => ({ ...ok, viewHash: 'v1', peers: [] })),
+    openWindow: vi.fn(async () => ({ ...ok, windowId: 'win-4' })),
+  }
+  const brokenOnOpened = vi.fn()
+  expect(await broken.session.start(brokenOnOpened, { deferLatest: true })).toBe(false)
+  expect(brokenOnOpened).not.toHaveBeenCalled()
 })

@@ -57,14 +57,19 @@ export function allowsInteractionWindow(requested:boolean,scene:{resolve?:unknow
   return requested && !scene.resolve && !scene.presentation
 }
 type SamplingProfile = 'analytic' | 'figma' | 'figmaSubpixel' | 'figmaSoftware'
+/** Native source snapshots can also carry the exact browser/MCP CPU export
+ * references (r13 ABI audit). They are software-reference renders routed to
+ * CPU by the render worker, never the interactive 'figma' screen path, so
+ * they pass through the sampling decision unchanged. */
+export type SourceSamplingProfile = SamplingProfile | 'figmaBrowser' | 'figmaMcp'
 /** The browser display keeps four correlated coverage samples at screen
  * density. The file's Figma export profile additionally doubles both axes;
  * that supersampling belongs to export/exact reference, not every camera move.
  * The separately admitted desktop display tier can use that same screen AA,
  * while retaining desktop effect admission and four correlated samples. */
-export function canvasSamplingProfile(policy: RenderPolicy, profile: SamplingProfile,
+export function canvasSamplingProfile(policy: RenderPolicy, profile: SourceSamplingProfile,
   backend: RenderBackend, managed: boolean, pixelPreview = 0,
-  request: DisplayRenderRequest = { renderIntent: 'canvas' }): SamplingProfile {
+  request: DisplayRenderRequest = { renderIntent: 'canvas' }): SourceSamplingProfile {
   const display = { ...request, rasterProfile: profile, pixelPreview: pixelPreview || request.pixelPreview }
   const screenRequest = (request.renderIntent === 'canvas' || request.renderIntent === 'preview') &&
     !request.png && !request.readback && !request.exportFormat && !request.exportRegion && !display.pixelPreview

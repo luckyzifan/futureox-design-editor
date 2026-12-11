@@ -12,6 +12,8 @@ compact-node-vectors = ["futureox-design-kernel/compact-node-vectors"]
 mapped-source-snapshot = ["futureox-design-kernel/mapped-source-snapshot"]
 
 [dependencies]
+futureox-design-foundation = { path = "../design-foundation" }
+futureox-design-runtime = { path = "../design-runtime" }
 futureox-design-kernel = { path = "../design-kernel" }
 serde.workspace = true
 serde_json.workspace = true
@@ -23,8 +25,9 @@ zip.workspace = true
 flate2 = { version = "=1.1.10", default-features = false, features = ["zlib-rs"] }
 ttf-parser.workspace = true
 fs2 = "=0.4.3"
-tokio = { workspace = true, features = ["io-util", "io-std", "time"] }
-sqlx = { version = "0.9.0", default-features = false, features = ["sqlite", "runtime-tokio"] }
+tokio.workspace = true
+sqlx.workspace = true
+mimalloc = "0.1.52"
 
 [target.'cfg(windows)'.dependencies]
 same-file = "=1.0.6"
@@ -35,5 +38,4 @@ winreg = "=0.56.0"
 fs2 = "=0.4.3"
 serde_json.workspace = true
 sha2.workspace = true
-sqlx = { version = "0.9.0", default-features = false, features = ["sqlite", "runtime-tokio"] }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+tokio.workspace = true

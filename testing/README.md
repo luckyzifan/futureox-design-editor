@@ -29,11 +29,11 @@ Push-Location frontend/design-desktop; bun install --frozen-lockfile; Pop-Locati
 
 ```powershell
 powershell -NoProfile -File test-high-zoom.ps1 --list
-powershell -NoProfile -File test-new-features.ps1 --log-dir .	est-results
+powershell -NoProfile -File test-new-features.ps1 --log-dir .\test-results
 ```
 
 没有 `bash.exe` 时包装脚本以退出码 2 失败并说明原因，不会伪装成已运行。MCP
-的 `test:integration` 在 Windows 使用命名管道（`\.\pipeutureox-design-*`），
+的 `test:integration` 在 Windows 使用命名管道（`\.\pipe\futureox-design-*`），
 Unix 套接字的权限与符号链接用例在 Windows 显式跳过并给出理由。桌面宿主全套
 单测在 Windows 使用 `npm run test:windows-ci`：它运行能通过的套件，并逐条打印
 被排除套件或单个用例的原因（见 `frontend/design-desktop/test/windows-ci-exclusions.mjs`）。
@@ -48,14 +48,16 @@ Rust 变更后，从当前源码重建用于前端测试的 WASM 和受影响的
 | 共享客户端 Node 合约 | `(cd frontend/design-client && bun run test:render-contracts && bun run test:renderer-contracts && bun run test:node-entries)` |
 | 相机交接或高倍率 | `(cd frontend/design-client && bun run test --config camera-handoff.vitest.config.ts)` 或 `bash test-high-zoom.sh` |
 | 桌面宿主合约 | `(cd frontend/design-desktop && bun run build:host && bun run test)` |
-| Rust 内核和 SQLite 后端 | `cargo test --locked --manifest-path design-studio/Cargo.toml -p futureox-design-kernel -p futureox-design-desktop-backend` |
+| Rust 基础与几何叶节点 crate | `cargo test --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-foundation -p futureox-design-noise -p futureox-design-geometry -p futureox-design-runtime` |
+| Rust 内核和 SQLite 后端 | `cargo test --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-kernel -p futureox-design-desktop-backend`（纯核心渲染/场景图检查可加 `--no-default-features --lib` 跳过可选格式子系统） |
+| 标准化 7 阶段验收与紧缩性能门禁 | `node scripts/run-acceptance.mjs --stages=contracts,concurrency,human-ops,boundaries,perf-gate,cleanup-audit` 或单跑 `node scripts/capture-perf-report.mjs --check` |
 | MCP 协议与客户端 | `(cd frontend/design-mcp && npm run check && npm test)` |
 | MCP 实际本机传输 | `(cd frontend/design-mcp && npm run test:integration)`，使用测试 bridge 和真实 Unix socket |
 | Electron 运行与打包 | 先构建当前应用，再按[桌面开发说明](../frontend/design-desktop/README.md#develop-and-test)运行 `test:smoke`、`test:e2e-regression` 或打包验收。硬件 GPU 和打包交互另选具名驱动 |
 | 统一分层端到端回归流水线 | 先构建 `node frontend/design-desktop/scripts/build.mjs --release`，再运行 `node scripts/run-test.mjs -- node scripts/run-regression-suite.mjs`（支持 `--list`、`--tier=fast\|standard\|full`、`--stage=<id>`、`--json-out=/abs/report.json`） |
 | 运行器与夹具策略 | `node --test scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs testing/fixture-policy.test.mjs frontend/design-desktop/test/test-runner.test.mjs` |
 
-包脚本的确切选择见 [客户端](../frontend/design-client/package.json)、[Electron](../frontend/design-desktop/package.json)和 [MCP](../frontend/design-mcp/package.json)的清单。`*.test.mjs` 通常由 Node 测试运行器收集，`*.test.ts(x)` 通常由 Vitest 收集，以包脚本和专用配置为准。本工作树按包提供执行入口，`.github/` 的 Issue 与 PR 模板不运行测试。
+包脚本的确切选择见 [客户端](../frontend/design-client/package.json)、[Electron](../frontend/design-desktop/package.json)和 [MCP](../frontend/design-mcp/package.json)的清单。`*.test.mjs` 通常由 Node 测试运行器收集，`*.test.ts(x)` 通常由 Vitest 收集，以包脚本和专用配置为准。本工作树按包提供执行入口；`.github/workflows/` 的运行范围见各工作流定义，Issue/PR 模板本身不运行测试。
 
 `test:preparation` 对照当前源码构建的原生 `design-prepare` 与 WASM。二进制使用非默认位置时通过 `DESIGN_PREPARE_BINARY` 指定。
 
@@ -78,6 +80,8 @@ node scripts/run-test.mjs --worktree=baseline=HEAD^ --worktree=candidate=HEAD --
 ```
 
 运行器从调用目录启动命令。提供 `--worktree` 时取已提交版本，在第一个 detached checkout 中开始执行，其余 checkout 可通过 `FUTUREOX_TEST_RUN_DIR/<name>` 访问。用当前含未提交变更的工作区时省略 `--worktree`。将临时安装包、SDK、配置和生成文件置于 `FUTUREOX_TEST_RUN_DIR` 或其 `tmp/` 内。仓库正常的增量构建依赖仍按构建命令使用。
+
+手工创建隔离 `git worktree` 并行开发或验证 PR 时，避免复制 `node_modules` 或冷编译整套 `target/`：直接运行 `node scripts/prepare-worktree.mjs --worktree=/abs/path/to/worktree`，它会将三个前端包的 `node_modules` 符号链接到主仓库、通过 APFS `cp -cR` / Linux `--reflink` 零额外磁盘块克隆 `desktop-dev/{deps,build,.fingerprint}`（无 `.cargo-lock` 锁竞争），并水合已编译的 WASM 绑定；任务合并或放弃后立即移除临时 worktree 与本地分支。实窗像素门禁默认严格要求原生密度 WebGPU 帧；仅在验证已记录的精确 CPU 冷启动回退契约时显式传入 `--accept-cpu-fallback`（或 `FUTUREOX_ACCEPT_CPU_FALLBACK=1`）。
 
 运行器设置 `TMPDIR`、`TMP`、`TEMP`，退出时按顺序关闭可追踪的测试进程、注销它创建的工作树并删除临时目录。macOS 和 Linux 的 SIGINT/SIGTERM 路径覆盖该次运行的进程组。另行分离的浏览器或 Electron 会话由各自驱动关闭。尽量以前台命令启动测试。
 

@@ -55,6 +55,11 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   })
   const app = new EventEmitter()
   Object.assign(app, {
+    commandLine: {
+      switches: [],
+      appendSwitch(name, value) { this.switches.push([name, value]) },
+      getSwitchValue() { return '' },
+    },
     setName() {},
     setAppUserModelId() {},
     setUserTasks(tasks) { state.userTasks = tasks },
@@ -221,7 +226,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       if (method === 'workspace.list') { if (state.workspaceFailure) throw Object.assign(new Error('Invalid workspace'), { code: state.workspaceFailure }); return { documents: [] } }
       if (method === 'catalog.list') return { projects: [], directories: [], files: [] }
       if (method === 'health') return { protocolVersion: 1, maxDocumentBytes: DOCUMENT_BYTE_LIMIT, documentTransferVersion: 1, documentCapacity: { memoryBytes: DOCUMENT_MEMORY_BYTES } }
-      if (method === 'fonts.list') return { fonts: [{ id: 'font-1' }], truncated: false }
+      if (method === 'fonts.list') return { fonts: [{ id: 'a'.repeat(64) }], truncated: false }
       if (method === 'fonts.read') {
         if (state.fontChanged) throw Object.assign(new Error('changed'), { code: 'FONT_CHANGED' })
         return { font: { id: params.id }, data: 'AA==' }
@@ -1078,17 +1083,24 @@ test('workspace bridge rejects paths, invalid revisions and untrusted senders be
   try {
     for (const [method, request] of [
       ['workspace-open',{id:'doc',path:'/private'}],
+      ['workspace-open',{id:'x'.repeat(40)}],
       ['workspace-commit',{documentJson:'{}',expectedRevision:0,mutationId:'m'}],
       ['workspace-commit',{documentJson:'{}',expectedRevision:null,mutationId:''}],
+      ['workspace-commit',{documentJson:'{}',expectedRevision:1,mutationId:'x'.repeat(129)}],
+      ['workspace-commit',{documentJson:'{}',expectedRevision:1,mutationId:'bad.id'}],
       ['workspace-trash',{id:'doc',expectedRevision:1.5,mutationId:'m'}],
       ['workspace-restore',{id:'doc',revision:-1,expectedRevision:1,mutationId:'m'}],
       ['workspace-list',{includeDeleted:'all'}],
       ['fonts-read',{id:'font',path:'/private'}],
+      ['fonts-read',{id:'f'.repeat(63)}],
     ]) {
       const before=state.requests.length
       assert.equal((await state.invoke(method,request)).status,'error')
       assert.equal(state.requests.length,before)
     }
+    const validId = randomUUID()
+    assert.equal((await state.invoke('workspace-open',{id:validId})).status,'ok')
+    assert.equal(state.requests.findLast(request => request.method === 'workspace.open').params.id, validId)
     await assert.rejects(state.invoke('workspace-list', undefined, {sender:state.window.webContents,senderFrame:{url:'design-app://app/index.html'}}),/Untrusted/)
     assert.equal((await state.invoke('text-command','exec')).status,'error')
     assert.equal((await state.invoke('text-command','copy')).status,'ok')
@@ -1222,7 +1234,7 @@ test('font listing is shared across repeated requests and invalidated by a chang
     assert.deepEqual(await state.invoke('fonts-list'), first)
     assert.equal(state.requests.filter(request => request.method === 'fonts.list').length, 1)
     state.fontChanged = true
-    assert.equal((await state.invoke('fonts-read', { id: 'font-1' })).code, 'FONT_CHANGED')
+    assert.equal((await state.invoke('fonts-read', { id: 'a'.repeat(64) })).code, 'FONT_CHANGED')
     await state.invoke('fonts-list')
     assert.equal(state.requests.filter(request => request.method === 'fonts.list').length, 2)
   } finally { await state.dispose() }

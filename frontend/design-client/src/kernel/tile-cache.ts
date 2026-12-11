@@ -1,3 +1,4 @@
+import { DISPLAY_TEXTURE_BUDGET } from './gpu/display-budget'
 /** World-aligned geometric tiles. Raster owners additionally key their exact
  * computation camera, document revision and render contract; algebraically
  * translating an old float computation is not a proof of bitwise equivalence. */
@@ -27,13 +28,12 @@ export type RasterTile = {
 }
 export const TILE_SIDE = 512
 export const MIN_DISPLAY_TILE_BYTES = 128 * 1024 * 1024
-export const MAX_DISPLAY_TILE_BYTES = 512 * 1024 * 1024
+// Bound speculative density with the same per-surface ceiling as the presenter.
+export const MAX_DISPLAY_TILE_BYTES = DISPLAY_TEXTURE_BUDGET
 
-/** Display residency is distinct from the renderer's 256 MiB working pool.
+/** Display residency is distinct from the renderer working pool.
  * Reserve a complete old frame, a complete incoming frame and its payloads.
- * Include gutters and the extra row/column exposed by any sub-tile pan. The
- * viewport determines this allowance; zoom and document size cannot grow it.
- */
+ * Include gutters and the extra row/column exposed by any sub-tile pan. */
 export function displayTileBudget(width: number, height: number, dpr: number, hdr: boolean): number {
   if (![width, height, dpr].every(Number.isFinite) || width < 0 || height < 0 || dpr <= 0)
     throw new Error('Invalid display tile viewport')
@@ -41,7 +41,7 @@ export function displayTileBudget(width: number, height: number, dpr: number, hd
   const rows = Math.ceil(height * dpr / TILE_SIDE) + 1
   const resident = hdr ? 8 : 4, payload = hdr ? 20 : 4
   const bytes = columns * rows * (TILE_SIDE + 2) ** 2 * (2 * resident + payload)
-  if (columns * rows > 256 || bytes > MAX_DISPLAY_TILE_BYTES)
+  if (columns * rows > 1024 || bytes > MAX_DISPLAY_TILE_BYTES)
     throw new Error('Display viewport exceeds supported tile memory budget')
   return Math.max(MIN_DISPLAY_TILE_BYTES, Math.ceil(bytes / 1048576) * 1048576)
 }

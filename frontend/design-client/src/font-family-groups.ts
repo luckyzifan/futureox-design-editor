@@ -2,6 +2,7 @@ import { bundledFontPath, bundledImportFonts, digestSourceFonts, isBundledTypefa
 import { BUNDLED_NOTO_SANS_SC, catalogEntryFor, catalogFamilyForKey, parseFontStyle, recognizedFontStyle } from './font-catalog'
 import type { FontResource } from './font-matching'
 import type { DesignDocument } from './model'
+import { base64ToBytes } from './shared/encoding'
 
 export type FontFilterTab = 'all' | 'document' | 'builtin' | 'local'
 
@@ -353,9 +354,26 @@ export function buildUnifiedFontFamilies(params: {
   }
 
   // 4. Local / System fonts (Electron fonts.list or Web queryLocalFonts)
+  // A system family typically arrives once per cut. Cache only during
+  // this build so a refreshed font list cannot inherit stale family data.
+  const localGroups = new Map<string, UnifiedFontFamily>()
+  const labelKeys = new Map<string, string>()
+  function labelKey(label: string) {
+    let key = labelKeys.get(label)
+    if (key === undefined) {
+      key = normalizeFamilyKey(label)
+      labelKeys.set(label, key)
+    }
+    return key
+  }
   for (const local of params.localFonts ?? []) {
-    if (!local.family.trim()) continue
-    const group = ensureGroup(local.family)
+    const family = local.family.trim()
+    if (!family) continue
+    let group = localGroups.get(family)
+    if (!group) {
+      group = ensureGroup(family)
+      localGroups.set(family, group)
+    }
     group.sources.local = true
     group.samplePostscript ??= local.postscript
     if (local.variable) group.variable = true
@@ -365,10 +383,11 @@ export function buildUnifiedFontFamilies(params: {
     const styleLabel = (local.style || '').trim() || 'Regular'
 
     // If an identical style is already loaded in document or builtin, keep that zero-read option primary
+    const styleKey = labelKey(styleLabel)
     const duplicate = group.styles.some(
       (s) =>
         (s.postscript && local.postscript && s.postscript === local.postscript) ||
-        (normalizeFamilyKey(s.label) === normalizeFamilyKey(styleLabel) && s.italic === italic),
+        (s.italic === italic && labelKey(s.label) === styleKey),
     )
     if (!duplicate) {
       group.styles.push({
@@ -515,7 +534,8 @@ export function resolveActiveFamilyAndStyle(
 
 // --- Live Font Preview Registration (Browser & Electron Chromium) ---
 
-const registeredPreviewIds = new Set<string>()
+const MAX_LIVE_PREVIEW_FACES = 64
+const livePreviewFaces = new Map<string, FontFace | null>()
 const registeredBundledPreviewFamilies = new Set<string>()
 
 export function previewCssFamilyForId(id: string): string {
@@ -587,19 +607,32 @@ export function ensureLiveFontPreviews(
 ): void {
   if (!canRegisterBrowserFontFaces()) return
   const merged = { ...(docFonts ?? {}), ...(draftFonts ?? {}) }
+  // Evict embedded preview FontFaces from previously opened documents so
+  // `document.fonts` never accumulates closed documents' font tables.
+  for (const [id, existingFace] of livePreviewFaces) {
+    if (!Object.hasOwn(merged, id)) {
+      if (existingFace) document.fonts.delete?.(existingFace)
+      livePreviewFaces.delete(id)
+    }
+  }
   for (const [id, resource] of Object.entries(merged)) {
-    // Bundled fonts are previewed lazily via immutable-cached URLs rather than main-thread atob().
+    // Bundled fonts are previewed lazily via immutable-cached URLs rather than main-thread base64 decode.
     if (isBundledTypeface(id)) continue
-    if (registeredPreviewIds.has(id) || (resource.index && resource.index > 0)) continue
-    if (registeredPreviewIds.size >= 96) break
-    registeredPreviewIds.add(id)
+    if (livePreviewFaces.has(id) || (resource.index && resource.index > 0)) continue
+    if (livePreviewFaces.size >= MAX_LIVE_PREVIEW_FACES) break
+    livePreviewFaces.set(id, null)
     try {
-      const binary = atob(resource.data)
-      const bytes = new Uint8Array(binary.length)
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+      const bytes = base64ToBytes(resource.data)
+      const view = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+        ? (bytes.buffer as ArrayBuffer)
+        : bytes.slice().buffer
       const cssName = previewCssFamilyForId(id)
-      const face = new FontFace(cssName, bytes.buffer)
-      void face.load().then((loaded) => document.fonts.add(loaded)).catch(() => {})
+      const face = new FontFace(cssName, view)
+      void face.load().then((loaded) => {
+        if (!livePreviewFaces.has(id)) return
+        livePreviewFaces.set(id, loaded)
+        document.fonts.add(loaded)
+      }).catch(() => {})
     } catch {
       // Malformed test bytes or collection containers simply fall back to OS / sans-serif
     }

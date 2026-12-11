@@ -90,62 +90,9 @@ fn child_lists_requested(request: Option<&serde_json::Value>) -> bool {
 }
 const MAX_CURVE_WORDS: usize = 8_000_000;
 const MAX_CURVE_SPANS: usize = 8192;
-const CURVE_CHUNK_WORDS: usize = 8192;
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CurveResources {
-    words: usize,
-    ids: Vec<u32>,
-}
-
-fn curve_range(path: &GpuPath) -> Option<Option<(usize, usize)>> {
-    let (first, count, stride) = if let Some(area) = &path.area {
-        (area.first, area.count, 4)
-    } else if let Some(analytic) = &path.analytic {
-        (analytic.first, analytic.count, 16)
-    } else {
-        return Some(None);
-    };
-    if count == 0 { return Some(None); }
-    let start = (first as usize).checked_mul(4)?;
-    let len = (count as usize).checked_mul(stride)?;
-    Some(Some((start, start.checked_add(len)?)))
-}
-
-/// Preserve program boundaries when preceding programs grow or disappear.
-/// Gaps and overlapping references still encode every arena word exactly once.
-fn curve_spans(scene: &GpuScene) -> Option<Vec<std::ops::Range<usize>>> {
-    let words = scene.curves.len();
-    if !(16_384..=MAX_CURVE_WORDS).contains(&words) { return None; }
-    let mut edges = vec![0, words];
-    for node in scene.nodes.values() {
-        let paths = std::iter::once(&node.fill)
-            .chain(node.strokes.iter().map(|stroke| &stroke.path))
-            .chain(node.source_filter_field.iter().flat_map(|field| field.channels().map(|mesh| &mesh.path)));
-        for path in paths {
-            if let Some((start, end)) = curve_range(path)? {
-                if end > words || edges.len() >= MAX_CURVE_SPANS * 2 { return None; }
-                edges.extend([start, end]);
-            }
-        }
-    }
-    for path in scene.shadow_spread_paths.values() {
-        if let Some((start, end)) = curve_range(path)? {
-            if end > words || edges.len() >= MAX_CURVE_SPANS * 2 { return None; }
-            edges.extend([start, end]);
-        }
-    }
-    edges.sort_unstable();
-    edges.dedup();
-    let mut spans = Vec::with_capacity(edges.len());
-    for pair in edges.windows(2) {
-        for start in (pair[0]..pair[1]).step_by(CURVE_CHUNK_WORDS) {
-            if spans.len() == MAX_CURVE_SPANS { return None; }
-            spans.push(start..(start + CURVE_CHUNK_WORDS).min(pair[1]));
-        }
-    }
-    Some(spans)
+fn read_le_u32(buf: &[u8], offset: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(buf.get(offset..offset.checked_add(4)?)?.try_into().ok()?))
 }
 struct EncodedFrame {
     key:StaticRequest,
@@ -440,12 +387,14 @@ fn pack_fgcu(data: &[u8]) -> Result<Option<Vec<u8>>, String> {
 /// `f32` bits.
 fn repack_scene_curves(packet: Vec<u8>) -> Result<Vec<u8>, String> {
     if packet.len() < 24 || &packet[..4] != b"FGSC" { return Ok(packet) }
-    let version = u32::from_le_bytes(packet[4..8].try_into().unwrap());
+    let Some(version) = read_le_u32(&packet, 4) else { return Ok(packet) };
     if version != 1 { return Ok(packet) }
-    let meta = u32::from_le_bytes(packet[8..12].try_into().unwrap()) as usize;
-    let nv = u32::from_le_bytes(packet[12..16].try_into().unwrap()) as usize;
-    let nc = u32::from_le_bytes(packet[16..20].try_into().unwrap()) as usize;
-    let payload = u32::from_le_bytes(packet[20..24].try_into().unwrap()) as usize;
+    let (Some(meta), Some(nv), Some(nc), Some(payload)) = (
+        read_le_u32(&packet, 8).map(|v| v as usize),
+        read_le_u32(&packet, 12).map(|v| v as usize),
+        read_le_u32(&packet, 16).map(|v| v as usize),
+        read_le_u32(&packet, 20).map(|v| v as usize),
+    ) else { return Ok(packet) };
     let Some(start) = 24usize.checked_add(meta).and_then(|n| n.checked_add(3)).map(|n| n & !3) else { return Ok(packet) };
     let Some(inline_bytes) = nc.checked_mul(4) else { return Ok(packet) };
     let Some(geom_end) = start.checked_add(nv.saturating_mul(4)).and_then(|n| n.checked_add(inline_bytes)) else { return Ok(packet) };
@@ -465,8 +414,7 @@ fn repack_scene_curves(packet: Vec<u8>) -> Result<Vec<u8>, String> {
     let mut cursor = geom_end;
     let mut resource_shrunk = false;
     while cursor < packet.len() {
-        if packet.len() - cursor < 9 { return Ok(packet) }
-        let len = u32::from_le_bytes(packet[cursor + 5..cursor + 9].try_into().unwrap()) as usize;
+        let Some(len) = read_le_u32(&packet, cursor.saturating_add(5)).map(|v| v as usize) else { return Ok(packet) };
         let next = cursor.checked_add(9).and_then(|n| n.checked_add(len)).filter(|n| *n <= packet.len());
         let Some(next) = next else { return Ok(packet) };
         let kind = packet[cursor + 4];
@@ -728,7 +676,9 @@ impl FrameSceneContext {
         }
         let bytes = frame.emit(&ranges)?;
         let (compiled, authored, resolved) = (frame.nodes, frame.authored_nodes, frame.resolved_nodes);
-        let frame=self.source_history.remove(index).unwrap();self.source_history.push_back(frame);
+        if let Some(frame) = self.source_history.remove(index) {
+            self.source_history.push_back(frame);
+        }
         self.source_history_hits+=1;Ok(Some((bytes,compiled,authored,resolved)))
     }
     pub(crate) fn cached_scene_nodes(&self) -> Option<usize> {
@@ -996,7 +946,8 @@ let curve_spans = if !self.scope.is_empty() && curve_resources_requested(request
         let compiled_count = nodes.len();
         let mut source_key = Vec::with_capacity(1024);
         let mut transport_images = Vec::<u32>::new();
-        for name in order { let node=nodes.get_mut(name).unwrap();
+        for name in order {
+            let node = nodes.get_mut(name).ok_or_else(|| format!("Compiled scene plan references missing node {name}"))?;
             crate::render_cancellation::checkpoint()?;
             transport_images.clear();
             let mut mismatched_image = false;
@@ -1859,7 +1810,7 @@ pub fn compact_large_scene_packet(packet: Vec<u8>) -> Result<Vec<u8>, String> {
         }
         let doc = json!({"schemaVersion":20,"id":"u16","name":"u16",
             "pages":[{"id":"p","name":"p","background":"#ffffff","children":boards}],"nodes":nodes});
-        let mut options = json!({"pageId":"p","width":180,"height":120,"view":{"x":0.25,"y":0.125,"zoom":0.8},
+        let options = json!({"pageId":"p","width":180,"height":120,"view":{"x":0.25,"y":0.125,"zoom":0.8},
             "rasterProfile":"figmaSubpixel"});
         let mut engine = crate::Engine::new();
         engine.load_document(&doc.to_string()).unwrap();

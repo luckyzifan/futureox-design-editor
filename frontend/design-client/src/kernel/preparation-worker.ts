@@ -5,14 +5,22 @@ import { renderCpuFrame } from './cpu-frame'
 import type { PreparationMethod } from './preparation-channel'
 import { preparationProtocol } from '../../../design-desktop/src/preparation-methods-v1'
 import { loadKernelResources } from './kernel-resources'
+import { KERNEL_ERROR_CODES } from './error-codes'
 import { PreparationSnapshots } from './preparation-snapshot'
 import { PreparationStates } from './preparation-state'
 
 const allowed = new Set<PreparationMethod>(preparationProtocol.methods.flatMap(method => method.browser ? [method.name] : []))
 let initialized: Promise<Uint8Array> | undefined
+let sharedWasmModule: WebAssembly.Module | undefined
 const engines = new Map<string, VectorEngine>()
 function resources() {
-  initialized ??= loadKernelResources(() => initializeKernelModule())
+  if (!initialized) {
+    const attempt = loadKernelResources(() => initializeKernelModule(sharedWasmModule)).catch(error => {
+      if (initialized === attempt) initialized = undefined
+      throw error
+    })
+    initialized = attempt
+  }
   return initialized
 }
 async function engine(lane: string) {
@@ -30,6 +38,7 @@ let attached = false
 self.onmessage = event => {
   if (attached || !(event.data.port instanceof MessagePort)) return
   if (event.data.memoryBytes !== undefined) pinDocumentCapacity(event.data.memoryBytes, 'trusted-worker-bootstrap')
+  if (typeof WebAssembly !== 'undefined' && event.data.wasmModule instanceof WebAssembly.Module) sharedWasmModule = event.data.wasmModule
   attached = true
   const port = event.data.port as MessagePort
   let queue = Promise.resolve()
@@ -59,7 +68,7 @@ self.onmessage = event => {
           const request = states.validateDerive(lane, args)
           if (snapshots.imageMips('canvas') !== snapshots.imageMips('interaction')) throw Error('RESOURCE_POLICY_MISMATCH')
           const candidate = engines.get('canvas')?.fork_static_render_engine()
-          if (!candidate) throw Error('DERIVE_UNSUPPORTED_STATE')
+          if (!candidate) throw Error(KERNEL_ERROR_CODES.DERIVE_UNSUPPORTED_STATE)
           let settings: string
           try { settings = candidate.color_settings() } catch (error) { candidate.free(); throw error }
           // No await between validation, fork and atomic publication.

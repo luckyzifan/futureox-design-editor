@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
-import { NativeRenderProcess, NATIVE_RENDER_MAX_PENDING } from '../src/native-render.mjs'
+import { NativeRenderProcess, NATIVE_RENDER_MAX_PENDING, NATIVE_RENDER_RESPONSE_BYTES } from '../src/native-render.mjs'
 import { MAX_FRAME_BYTES } from '../src/security.mjs'
 
 function fixture(t, options = {}) {
@@ -17,7 +17,10 @@ function fixture(t, options = {}) {
     queueMicrotask(() => { child.signalCode = signal; child.emit('exit', null, signal); child.emit('close') })
     return true
   }
-  const bridge = new NativeRenderProcess('/owned/design-render', undefined, 'cpu', { spawnProcess: () => child, ...options })
+  const bridge = new NativeRenderProcess('/owned/design-render', undefined, 'cpu', { protocol: 'json', spawnProcess: (_binary, args) => {
+    assert.deepEqual(args, ['--serve', '--backend', 'cpu', '--serve-protocol', 'json'])
+    return child
+  }, ...options })
   bridge.spawnProcess()
   t.after(() => bridge.stop())
   const reply = value => child.stdout.write(JSON.stringify(value) + '\n')
@@ -91,9 +94,23 @@ test('split UTF-8 replies are decoded only after the full line arrives', async t
 test('oversized output is rejected before concatenation or JSON parsing', async t => {
   const f = fixture(t), rejected = assert.rejects(f.bridge.stats(), /response exceeded limit/)
   const part = Buffer.alloc(1024 * 1024, 32)
-  for (let bytes = 0; bytes <= MAX_FRAME_BYTES; bytes += part.length) f.child.stdout.write(part)
+  for (let bytes = 0; bytes <= NATIVE_RENDER_RESPONSE_BYTES; bytes += part.length) f.child.stdout.write(part)
   await rejected
   assert.equal(f.bridge.bufferBytes, 0)
+})
+
+test('the JSON response cap leaves room for a maximum base64 RGBA frame', () => {
+  const maximumRgba = 48 * 1024 * 1024
+  const encoded = 4 * Math.ceil(maximumRgba / 3)
+  assert.ok(NATIVE_RENDER_RESPONSE_BYTES >= encoded + 1024 * 1024)
+  assert.ok(encoded > MAX_FRAME_BYTES - 1024 * 1024, 'base64 alone nearly fills the old cap')
+})
+
+test('a document above the bridge request cap is refused with a structured code', async t => {
+  const f = fixture(t)
+  const error = await f.bridge.load('x'.repeat(MAX_FRAME_BYTES + 1)).then(() => null, value => value)
+  assert.equal(error?.code, 'NATIVE_RENDER_TOO_LARGE')
+  assert.match(error.message, /64 MiB/)
 })
 
 test('stdin failure rejects all outstanding work', async t => {

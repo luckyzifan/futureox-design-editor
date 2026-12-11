@@ -62,6 +62,7 @@ test('issue #2023: nativeTheme background colors, Windows Jump List tasks, and f
 test('issue #2026: shader compile progress heartbeats extend idle wait up to bounded maxTimeoutMs', async () => {
   let spawnedChild
   const bridge = new NativeRenderProcess('/fake/design-render', undefined, 'dx12', {
+    protocol: 'json',
     timeoutMs: 220,
     maxTimeoutMs: 700,
     platform: 'linux',
@@ -99,14 +100,16 @@ test('issue #2026: shader compile progress heartbeats extend idle wait up to bou
 test('issue #2028: host GPU preference, working budget, and pipeline cache dir reach native sidecar', async () => {
   const GiB = 1024 ** 3
   assert.equal(selectGpuWorkingBudgetMiB('auto', { platform: 'win32', arch: 'x64', total: 16 * GiB, available: 6 * GiB }), 512)
-  assert.equal(selectGpuWorkingBudgetMiB('auto', { platform: 'win32', arch: 'x64', total: 8 * GiB, available: 4 * GiB }), undefined)
-  assert.equal(selectGpuWorkingBudgetMiB('auto', { platform: 'win32', arch: 'x64', total: 16 * GiB, available: 2 * GiB }), undefined)
+  assert.throws(() => selectGpuWorkingBudgetMiB('unlimited', { platform: 'win32', arch: 'x64' }), TypeError)
+  assert.equal(selectGpuWorkingBudgetMiB('auto', { platform: 'win32', arch: 'x64', total: 8 * GiB, available: 4 * GiB }), 256)
+  assert.equal(selectGpuWorkingBudgetMiB('auto', { platform: 'win32', arch: 'x64', total: 16 * GiB, available: 2 * GiB }), 256)
 
   for (const platform of ['win32', 'darwin']) {
     let capturedOptions
     let child
     const bridge = new NativeRenderProcess('/fake/design-render', undefined, 'auto', {
       platform,
+      protocol: 'json',
       gpuPreference: 'integrated',
       gpuWorkingBudgetMiB: 512,
       pipelineCacheDir: '/tmp/futureox-cache',

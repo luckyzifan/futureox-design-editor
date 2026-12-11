@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { buildInputs, buildOutput, buildProfile, buildTarget, cargoArtifactDirectory, targetDetails } from './build-inputs.mjs'
+import { buildInputs, buildOutput, buildProfile, buildTarget, cargoArtifactDirectory, isCurrentDesktopBuild, targetDetails } from './build-inputs.mjs'
 import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar } from './install-sidecar.mjs'
 import { stageRendererBuild } from './renderer-staging.mjs'
-import { runBuildCommand } from './lib/run-command.mjs'
-import { mkdir, writeFile, copyFile } from 'node:fs/promises'
+import { runBuildCommand, runBuildCommandAsync } from './lib/run-command.mjs'
+import { mkdir, writeFile, copyFile, stat, rm } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 
@@ -17,16 +17,38 @@ const output = await buildOutput(desktop, process.argv.slice(2))
 // the host target and every path and artifact is unchanged.
 const triple = buildTarget(process.argv.slice(2))
 const targetHost = targetDetails(triple)
-const bundledFfmpeg = await installBundledFfmpeg({ desktop, output, platform: targetHost.platform, arch: targetHost.arch })
-if (bundledFfmpeg.installed) console.log(`Bundled FFmpeg (${bundledFfmpeg.triple}) -> ${bundledFfmpeg.dest}`)
-else console.warn(`FFmpeg is not vendored for ${bundledFfmpeg.triple}; motion video export stays unavailable (only win32-x64 vendors a binary: run scripts/ffmpeg-fetch.mjs --download on a win32/x64 host)`)
 const profile = buildProfile(process.argv.slice(2))
 // Explicit native-only candidate. WASM/editor semantics keep their normal
 // build; the source wire format remains behind its runtime publication switch.
 const nativeFeatures = process.argv.includes('--mapped-source-snapshot')
   ? ['futureox-design-kernel/mapped-source-snapshot', 'futureox-design-desktop-backend/mapped-source-snapshot'] : []
+const ifStale = process.argv.includes('--if-stale')
+const hasExplicitOutDir = process.argv.some(arg => arg.startsWith('--out-dir='))
 const bun = process.env.BUN_EXECUTABLE || 'bun'
 const inputs = await buildInputs(core)
+if (ifStale && !triple && !hasExplicitOutDir) {
+  const reusable = await isCurrentDesktopBuild(desktop, {
+    core,
+    output,
+    expectedProfile: profile,
+    expectedTarget: null,
+    expectedNativeFeatures: nativeFeatures,
+    expectedInputs: inputs,
+  })
+  if (reusable.current) {
+    console.log(`Desktop build in ${output} is already current (${profile}); skipping rebuild (--if-stale)`)
+    process.exit(0)
+  }
+}
+// A Windows rebuild must start with a clean payload for the target machine.
+// The freshness check above needs access to the previously staged binaries.
+if (targetHost.platform === 'win32') {
+  await rm(path.join(output, 'bin'), { recursive: true, force: true })
+  await rm(path.join(output, 'sidecar'), { recursive: true, force: true })
+}
+const bundledFfmpeg = await installBundledFfmpeg({ desktop, output, platform: targetHost.platform, arch: targetHost.arch })
+if (bundledFfmpeg.installed) console.log(`Bundled FFmpeg (${bundledFfmpeg.triple}) -> ${bundledFfmpeg.dest}`)
+else console.warn(`FFmpeg is not vendored for ${bundledFfmpeg.triple}; motion video export stays unavailable (only win32-x64 vendors a binary: run scripts/ffmpeg-fetch.mjs --download on a win32/x64 host)`)
 // Arguments are passed as an argv array. On Windows the runner resolves the
 // real executable (bun.exe beside bun.cmd) so paths containing spaces, &, ^, or
 // % never depend on shell quoting; a .cmd shim is only used through cmd.exe when
@@ -35,24 +57,17 @@ function run(command, args, cwd) {
   runBuildCommand(command, args, cwd)
 }
 // Build the existing React client and its real Rust/WASM kernel, not a second renderer.
-run(bun, ['run', 'build:kernel'], path.join(core, 'frontend/design-client'))
-run(bun, ['run', 'typecheck'], path.join(core, 'frontend/design-client'))
-await stageRendererBuild(output, (stagedRenderer) => {
-  run(
-    bun,
-    [
-      'run',
-      'vite',
-      'build',
-      '--base',
-      './',
-      '--outDir',
-      stagedRenderer,
-      '--emptyOutDir',
-    ],
-    path.join(core, 'frontend/design-client'),
-  )
-})
+// Forward `--fast` (`desktop-dev`) and `--debug` (`dev`) to build-web.py so dev
+// iterations avoid full Thin LTO / single-CGU release WASM compilation.
+const wasmProfile = profile === 'debug' ? 'dev' : profile
+const kernelBuildFlags = [
+  ...(wasmProfile === 'release' ? [] : ['--profile', wasmProfile]),
+  ...(ifStale ? ['--if-stale'] : []),
+]
+const kernelBuildArgs = kernelBuildFlags.length
+  ? ['run', 'build:kernel', '--', ...kernelBuildFlags]
+  : ['run', 'build:kernel']
+run(bun, kernelBuildArgs, path.join(core, 'frontend/design-client'))
 // 'debug' needs no flag (cargo dev profile); 'desktop-dev' and 'release' are
 // selected explicitly. Artifacts land in target/<profile>/ for all three, or
 // target/<triple>/<profile>/ for an explicit cross target.
@@ -62,27 +77,69 @@ const cargoProfileFlags =
     : profile === 'desktop-dev'
       ? ['--profile', 'desktop-dev']
       : []
-run(
-  'cargo',
-  [
-    'build',
-    '--locked',
-    '--manifest-path',
-    path.join(design, 'Cargo.toml'),
-    '-p',
-    'futureox-design-desktop-backend',
-    '-p',
-    'futureox-design-gpu',
-    '-p',
-    'futureox-design-kernel',
-    '-p',
-    'futureox-design-agent',
-    ...cargoProfileFlags,
-    ...(triple ? ['--target', triple] : []),
-    ...(nativeFeatures.length ? ['--features', nativeFeatures.join(',')] : []),
-  ],
-  design,
-)
+const nativeCargoEnv = (() => {
+  if (profile !== 'release') return process.env
+  const env = { ...process.env }
+  if (env.CARGO_ENCODED_RUSTFLAGS) {
+    env.CARGO_ENCODED_RUSTFLAGS = `${env.CARGO_ENCODED_RUSTFLAGS}\x1f-C\x1fstrip=symbols`
+  } else {
+    env.RUSTFLAGS = [env.RUSTFLAGS, '-C', 'strip=symbols'].filter(Boolean).join(' ')
+  }
+  return env
+})()
+// Run frontend typecheck + Vite bundle in parallel with native Cargo builds.
+await Promise.all([
+  (async () => {
+    await runBuildCommandAsync(bun, ['run', 'typecheck'], path.join(core, 'frontend/design-client'))
+    await stageRendererBuild(output, async (stagedRenderer) => {
+      await runBuildCommandAsync(
+        bun,
+        [
+          'run',
+          'vite',
+          'build',
+          '--base',
+          './',
+          '--outDir',
+          stagedRenderer,
+          '--emptyOutDir',
+        ],
+        path.join(core, 'frontend/design-client'),
+        profile === 'release' ? undefined : { env: { ...process.env, VITE_SOURCEMAP: '0' } },
+      )
+    })
+  })(),
+  runBuildCommandAsync(
+    'cargo',
+    [
+      'build',
+      '--locked',
+      '--manifest-path',
+      path.join(design, 'Cargo.toml'),
+      '-p',
+      'futureox-design-desktop-backend',
+      '--bin',
+      'futureox-design-desktop-backend',
+      '-p',
+      'futureox-design-gpu',
+      '--bin',
+      'design-render',
+      '-p',
+      'futureox-design-kernel',
+      '--bin',
+      'design-prepare',
+      '-p',
+      'futureox-design-agent',
+      '--bin',
+      'futureox-design-agent',
+      ...cargoProfileFlags,
+      ...(triple ? ['--target', triple] : []),
+      ...(nativeFeatures.length ? ['--features', nativeFeatures.join(',')] : []),
+    ],
+    design,
+    { env: nativeCargoEnv },
+  ),
+])
 const targetRoot = process.env.CARGO_TARGET_DIR
   ? path.resolve(design, process.env.CARGO_TARGET_DIR)
   : path.join(design, 'target')
@@ -107,8 +164,12 @@ await installSidecar(path.join(nativeDir, renderBinary), path.join(output, 'bin'
 const prepareBinary = `design-prepare${executable}`
 await installSidecar(path.join(nativeDir, prepareBinary), path.join(output, 'bin', prepareBinary), { expectedArch })
 if (targetHost.platform === 'darwin') {
-  run('xcrun', ['swiftc', '-O', path.join(design, 'crates/design-kernel/native/sketch_font_outline.swift'),
-    '-o', path.join(output, 'bin/futureox-sketch-font-outlines')], design)
+  const swiftSrc = path.join(design, 'crates/design-kernel/native/sketch_font_outline.swift')
+  const swiftOut = path.join(output, 'bin/futureox-sketch-font-outlines')
+  const [srcStat, outStat] = await Promise.all([stat(swiftSrc), stat(swiftOut).catch(() => null)])
+  if (!outStat || !outStat.isFile() || outStat.size <= 0 || outStat.mtimeMs < srcStat.mtimeMs) {
+    run('xcrun', ['swiftc', '-O', swiftSrc, '-o', swiftOut], design)
+  }
 }
 const agentBinary = `futureox-design-agent${executable}`
 await installSidecar(path.join(nativeDir, agentBinary), path.join(output, 'bin', agentBinary), { expectedArch })

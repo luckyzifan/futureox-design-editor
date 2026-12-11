@@ -30,7 +30,7 @@ async function sources() {
   }
   await walk(join(root, 'src'), 'src')
   await walk(join(root, 'public/kernel'), 'public/kernel')
-  await walk(resolve(root, '../../design-studio/crates/design-kernel/shaders'), 'shaders')
+  await walk(resolve(root, '../../design-studio/crates/design-gpu-packet/shaders'), 'shaders')
   for (const path of ['package.json', 'vite.config.ts', 'scripts/check-preview-contract.ts']) out[path] = hash(await readFile(join(root, path)))
   return out
 }
@@ -349,7 +349,7 @@ try {
       } finally { client.dispose() }
     }
     return rows
-  }, { coordinateOnly: process.argv.includes('--coordinate-only'), shaderSource: await readFile(resolve(root, '../../design-studio/crates/design-kernel/shaders/vector.wgsl'), 'utf8') })
+  }, { coordinateOnly: process.argv.includes('--coordinate-only'), shaderSource: await readFile(resolve(root, '../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl'), 'utf8') })
   await writeFile(join(output, 'tiles-export-results.json'), JSON.stringify(matrix, null, 2))
   expect(matrix.filter(r => r.status === 'rendered' && (r.byteDifferences || r.floatDifferences || r.coverageErrors || r.pngDifferences || r.revisitHits !== r.tiles))).toEqual([])
   expect(errors).toEqual([])

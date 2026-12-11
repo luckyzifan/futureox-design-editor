@@ -2,7 +2,6 @@
 //! its keys once; snapshots then share that index and a persistent vector of
 //! immutable node payloads. A property change replaces a slot, never the index.
 use super::Node;
-use either::Either;
 use im::Vector;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
@@ -11,6 +10,57 @@ use std::{
     ops::Index,
     sync::Arc,
 };
+
+pub enum EitherIter<L, R> {
+    Left(L),
+    Right(R),
+}
+
+impl<L, R, T> Iterator for EitherIter<L, R>
+where
+    L: Iterator<Item = T>,
+    R: Iterator<Item = T>,
+{
+    type Item = T;
+    fn next(&mut self) -> Option<T> {
+        match self {
+            Self::Left(l) => l.next(),
+            Self::Right(r) => r.next(),
+        }
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Self::Left(l) => l.size_hint(),
+            Self::Right(r) => r.size_hint(),
+        }
+    }
+}
+
+impl<L, R, T> DoubleEndedIterator for EitherIter<L, R>
+where
+    L: DoubleEndedIterator<Item = T>,
+    R: DoubleEndedIterator<Item = T>,
+{
+    fn next_back(&mut self) -> Option<T> {
+        match self {
+            Self::Left(l) => l.next_back(),
+            Self::Right(r) => r.next_back(),
+        }
+    }
+}
+
+impl<L, R, T> ExactSizeIterator for EitherIter<L, R>
+where
+    L: ExactSizeIterator<Item = T>,
+    R: ExactSizeIterator<Item = T>,
+{
+    fn len(&self) -> usize {
+        match self {
+            Self::Left(l) => l.len(),
+            Self::Right(r) => r.len(),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct DocumentNodes(Storage);
@@ -114,28 +164,28 @@ impl DocumentNodes {
     }
     pub fn keys(&self) -> impl DoubleEndedIterator<Item = &String> + ExactSizeIterator {
         match &self.0 {
-            Storage::Owned(map) => Either::Left(map.keys()),
-            Storage::Shared { index, .. } => Either::Right(index.keys()),
+            Storage::Owned(map) => EitherIter::Left(map.keys()),
+            Storage::Shared { index, .. } => EitherIter::Right(index.keys()),
         }
     }
     pub fn values(&self) -> impl DoubleEndedIterator<Item = &Node> + ExactSizeIterator {
         match &self.0 {
-            Storage::Owned(map) => Either::Left(map.values()),
-            Storage::Shared { slots, .. } => Either::Right(slots.iter().map(Arc::as_ref)),
+            Storage::Owned(map) => EitherIter::Left(map.values()),
+            Storage::Shared { slots, .. } => EitherIter::Right(slots.iter().map(Arc::as_ref)),
         }
     }
     pub fn into_values(self) -> impl DoubleEndedIterator<Item = Node> + ExactSizeIterator {
         match self.0 {
-            Storage::Owned(map) => Either::Left(map.into_values()),
+            Storage::Owned(map) => EitherIter::Left(map.into_values()),
             Storage::Shared { slots, .. } => {
-                Either::Right(slots.into_iter().map(Arc::unwrap_or_clone))
+                EitherIter::Right(slots.into_iter().map(Arc::unwrap_or_clone))
             }
         }
     }
     pub fn values_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut Node> + ExactSizeIterator {
         match &mut self.0 {
-            Storage::Owned(map) => Either::Left(map.values_mut()),
-            Storage::Shared { slots, .. } => Either::Right(slots.iter_mut().map(Arc::make_mut)),
+            Storage::Owned(map) => EitherIter::Left(map.values_mut()),
+            Storage::Shared { slots, .. } => EitherIter::Right(slots.iter_mut().map(Arc::make_mut)),
         }
     }
     pub fn iter(&self) -> <&Self as IntoIterator>::IntoIter {
@@ -272,7 +322,7 @@ impl IntoIterator for DocumentNodes {
 }
 impl<'a> IntoIterator for &'a DocumentNodes {
     type Item = (&'a String, &'a Node);
-    type IntoIter = Either<
+    type IntoIter = EitherIter<
         btree_map::Iter<'a, String, Node>,
         std::iter::Zip<
             btree_map::Keys<'a, String, usize>,
@@ -281,8 +331,8 @@ impl<'a> IntoIterator for &'a DocumentNodes {
     >;
     fn into_iter(self) -> Self::IntoIter {
         match &self.0 {
-            Storage::Owned(map) => Either::Left(map.iter()),
-            Storage::Shared { index, slots } => Either::Right(
+            Storage::Owned(map) => EitherIter::Left(map.iter()),
+            Storage::Shared { index, slots } => EitherIter::Right(
                 index
                     .keys()
                     .zip(slots.iter().map(Arc::as_ref as fn(&Arc<Node>) -> &Node)),
@@ -292,7 +342,7 @@ impl<'a> IntoIterator for &'a DocumentNodes {
 }
 impl<'a> IntoIterator for &'a mut DocumentNodes {
     type Item = (&'a String, &'a mut Node);
-    type IntoIter = Either<
+    type IntoIter = EitherIter<
         btree_map::IterMut<'a, String, Node>,
         std::iter::Zip<
             btree_map::Keys<'a, String, usize>,
@@ -304,8 +354,8 @@ impl<'a> IntoIterator for &'a mut DocumentNodes {
     >;
     fn into_iter(self) -> Self::IntoIter {
         match &mut self.0 {
-            Storage::Owned(map) => Either::Left(map.iter_mut()),
-            Storage::Shared { index, slots } => Either::Right(
+            Storage::Owned(map) => EitherIter::Left(map.iter_mut()),
+            Storage::Shared { index, slots } => EitherIter::Right(
                 index.keys().zip(
                     slots
                         .iter_mut()

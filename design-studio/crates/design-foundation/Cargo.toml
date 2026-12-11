@@ -1,0 +1,10 @@
+[package]
+name = "futureox-design-foundation"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Foundational math, RGBA8 sampling primitives, error codes, cancellation, and memory ledgers for Futureox Design."
+
+[dependencies]
+serde.workspace = true

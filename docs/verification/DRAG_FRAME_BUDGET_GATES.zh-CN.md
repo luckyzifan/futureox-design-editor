@@ -10,11 +10,12 @@
 | >25ms 计数 | 合并样本中严格大于 25ms 的间隔数（停顿计数；等于 25ms 不计）。 |
 | `releaseMs` | 每轮从指针松开（Node 侧时钟）到「精确帧」契约达成（原生密度 `detailReady` GPU 瓦片 revision 前进，`assertNativeZoomFrame` 校验）的耗时；门禁取非预热轮次的最差值。 |
 | 像素哈希 | 松手精确帧上 `canvas.kernel-compositor` 的 SHA-256（要求画面中存在彩色目标像素）。 |
+| `firstReleaseMs` | 适合视图后的第一次手势，单独报告松手到原生密度精确帧的耗时。20,000 图形的 `hand-pan` 独立检查 ≤400 ms，避免预热掩盖首次平移停顿。 |
 | `displayHz` | Electron 宿主 `screen.getPrimaryDisplay().displayFrequency`；宿主未上报或非正有限数时视为未知，只断言 60Hz 档并打印提示。 |
 
-采样方法：每个变体跑 3 轮手势（每轮 24 步真实指针移动），第 1 轮为预热并丢弃，第 2–3 轮合并进统计；`releaseMs` 逐轮记录。详见脚本内 `SAMPLING_METHOD` 常量（`frontend/design-client/scripts/drag-benchmark-gates.mjs`）。
+每个变体跑 3 轮手势，每轮 24 步真实指针移动。第 1 轮单列，第 2–3 轮合并计算 rAF 统计与最差热态松手耗时。详见脚本内 `SAMPLING_METHOD` 常量（`frontend/design-client/scripts/drag-benchmark-gates.mjs`）。
 
-## 阈值来源（§8 建议值）
+## 阈值来源（§8 建议值与大画布首轮平移）
 
 | 指标 | 目标 | 生效范围 |
 | --- | --- | --- |
@@ -22,6 +23,7 @@
 | >25ms 间隔数 | = 0 | `single` 变体、3000 节点、60Hz 档（§8 该行标注 60Hz） |
 | rAF 间隔 P95（120Hz） | ≤ 8.3ms | `single` 变体、3000 节点、仅当采集到的刷新率 ≥ 100Hz |
 | `releaseMs` | 3000 节点 ≤ 150ms；20000 节点 ≤ 400ms | 全部变体 |
+| `firstReleaseMs` | ≤ 400 ms | 仅 20000 图形 `hand-pan`，在同一松手预算内单独检验首次平移 |
 
 不在表内的组合（例如 300 节点、非 `single` 变体的 rAF P95、120Hz 档的停顿计数）没有已发表的实测依据，阈值保持 `null`，输出 `NOT_ASSERTED`，不参与判定。每变体汇总结果为 `PASS`（存在已断言且全部通过）、`FAIL`（任一已断言项超阈值）或 `NOT_ASSERTED`（本轮没有任何可断言项）。
 
@@ -33,10 +35,10 @@ bun frontend/design-client/scripts/benchmark-nested-drag.mjs <checkout> {300|300
 ```
 
 - 需要 `<checkout>` 下有与源码指纹一致的 `frontend/design-desktop/dist/build-manifest.json`。脚本通过 `buildInputs` 校验本次检出的桌面构建。
-- `--thresholds`（默认 `report`）：`report` 只计算并打印 `PASS/FAIL/NOT_ASSERTED`，从不因阈值失败；`strict` 超阈值以退出码 1 结束（`NOT_ASSERTED` 不算失败，但会明确打印未断言数量）；`off` 完全不计算门禁。
+- `--thresholds`（默认 `report`）：`report` 只计算并打印 `PASS/FAIL/NOT_ASSERTED`，从不因阈值失败；`strict` 超阈值以退出码 1 结束；`strict` 下若本轮没有任何已断言的检查（全部 `NOT_ASSERTED`），以退出码 3 结束——零断言的 strict 运行不能当作门禁通过；`off` 完全不计算门禁。`report` 模式下 `NOT_ASSERTED` 仍只打印未断言数量，不算失败。
 - `--display-hz=60|120` 显式选档：强制 120Hz 而宿主未上报或上报 < 100Hz 时，收敛到 60Hz 档并打印原因（fail closed）。
 - `--json-out` 写入结构化 JSON（变体、节点数、`nodesTotal`、`displayHz`、`tierHz`、rAF P50/P95/max、>25ms 计数、逐轮与最差 `releaseMs`、像素哈希、采样说明、逐项门禁结果），不含本机路径。
-- 无参数打印用法并以退出码 2 结束；`--variant=bogus`、未知参数、非法计数同样报错退出 2。纯函数（阈值表、分位数、预热丢弃、档位选择、判定、变体方案）由 `frontend/design-client/scripts/drag-benchmark-gates.test.mjs` 单测覆盖，无需桌面构建。
+- 无参数打印用法并以退出码 2 结束；`--variant=bogus`、未知参数、非法计数同样报错退出 2。纯函数（阈值表、分位数、预热丢弃、档位选择、判定、退出码、变体方案）由 `frontend/design-client/scripts/drag-benchmark-gates.test.mjs` 单测覆盖，无需桌面构建。
 
 ## 变体
 

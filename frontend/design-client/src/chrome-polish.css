@@ -517,30 +517,6 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
 .editor-shell[data-ui-mode=figma] .floating-toolbar .figma-view-tools {
   color: var(--workspace-text);
 }
-/* Restore Futureox navigation without taking over compact canvas overlays. */
-@media (min-width: 901px) {
-  .editor-shell[data-ui-mode=figma]:not(.chrome-hide-layers, .chrome-hidden, .chrome-minimized) {
-    grid-template-columns: 56px max-content minmax(0, 1fr) var(--workspace-inspector-width);
-  }
-  .editor-shell[data-ui-mode=figma].chrome-hide-inspector:not(.chrome-hide-layers, .chrome-hidden, .chrome-minimized) {
-    grid-template-columns: 56px max-content minmax(0, 1fr) 0;
-  }
-  .editor-shell[data-ui-mode=figma]:not(.chrome-hide-layers, .chrome-hidden, .chrome-minimized) .workspace-rail {
-    display: flex;
-    grid-column: 1;
-    grid-row: 3;
-    width: 56px;
-    padding: 9px 5px;
-    border-color: var(--rail-line);
-    background: var(--rail-heading);
-  }
-  .editor-shell[data-ui-mode=figma] .workspace-rail button {
-    border-radius: 8px;
-    min-height: 42px;
-    gap: 3px;
-  }
-}
-
 .editor-shell[data-ui-mode=sketch] .properties-workspace .properties-tabs {
   height: 40px;
   padding: 5px 9px;
@@ -1042,6 +1018,20 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
 .prototype-option-field > span {
   font-size: 11px;
   opacity: 0.76;
+}
+.prototype-option-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 22px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.prototype-option-check input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: #0d99ff;
 }
 .prototype-option-field select {
   height: 26px;

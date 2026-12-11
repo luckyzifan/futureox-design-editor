@@ -391,8 +391,9 @@ export class ResidentPresenter {
     private report: (stats: Record<string, unknown>) => void,
     private atomic = false,
     private observeQueueCompletion?: (completion: Promise<void>) => void,
+    displayBudgetBytes = DISPLAY_TEXTURE_BUDGET,
   ) {
-    this.payload = new PresenterPayloadLedger(() => device.queue.onSubmittedWorkDone(), DISPLAY_TEXTURE_BUDGET, () => this.overlay?.residentBytes || 0)
+    this.payload = new PresenterPayloadLedger(() => device.queue.onSubmittedWorkDone(), displayBudgetBytes, () => this.overlay?.residentBytes || 0)
     const diagnosticIdentity = registerDeviceDiagnosticOwner(this, device, 2)
     const payload = this.payload
     // A healthy parked driver is disposed but deliberately retains this
@@ -1801,6 +1802,33 @@ export class ResidentPresenter {
     try { this.context.unconfigure() } catch {}
     this.payload.close('lost')
     this.report({ ...this.diagnosticFields(), error: `GPU display device lost: ${message}` })
+  }
+  /** Release idle/transient presentation surfaces (zoom basis, navigation backing,
+   * linear/backbuffer targets) without tearing down the presenter or swapchain. */
+  reclaimIdle() {
+    if (this.disposed) return
+    this.clearBitmapPresentation()
+    if (this.navigationBacking) {
+      this.payload.retire(this.navigationBacking)
+      this.navigationBacking = undefined
+    }
+    if (this.navigationTransfer) this.releaseNavigationTransfer(this.navigationTransfer.token)
+    if (this.linearTarget) {
+      this.payload.retire(this.linearTarget.payload)
+      this.linearTarget.texture.destroy()
+      this.linearTarget = undefined
+    }
+    if (this.zoomBasis) {
+      this.payload.retire(this.zoomBasis.payload)
+      this.zoomBasis.texture.destroy()
+      this.zoomBasis = undefined
+    }
+    if (this.backbuffer) {
+      this.payload.retire(this.backbuffer.payload)
+      this.backbuffer.texture.destroy()
+      this.backbuffer = undefined
+      this.drawn = undefined
+    }
   }
   dispose() {
     if (this.disposed) return

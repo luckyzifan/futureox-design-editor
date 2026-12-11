@@ -9,6 +9,20 @@ type Template = { attributes: Map<string, string>; stops: Element[]; parsedStops
 const attributes = ['gradientUnits', 'gradientTransform', 'spreadMethod', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'fx', 'fy', 'fr']
 const isGradient = (element: Element) => ['linearGradient', 'radialGradient'].includes(element.localName)
 
+/** SVG interpolates straight sRGB channels and opacity independently. The
+ * editable kernel preserves that ordering only for an explicit RGB ramp;
+ * premultiplied stops would darken every interval where both the colour and
+ * alpha change. */
+function needsStraightRamp(stops: Paint['stops']) {
+  const alpha = (color: string) => {
+    const match = /\/([^)]*)\)$/.exec(color)
+    return match ? Number(match[1]) : 1
+  }
+  const channels = (color: string) => color.replace(/\s*\/[^)]*\)$/, ')')
+  return new Set(stops.map(stop => alpha(stop.color))).size > 1 &&
+    new Set(stops.map(stop => channels(stop.color))).size > 1
+}
+
 /** Resolve local template chains once per import, never external resources. */
 export function svgGradientParser(xml: Document, color: (value: string) => string, transform: (value: string) => Matrix) {
   const cache = new Map<Element, Template>()
@@ -119,6 +133,7 @@ export function svgGradientParser(xml: Document, color: (value: string) => strin
     if (!matrix.every(Number.isFinite) || !Number.isFinite(determinant) || Math.abs(determinant) < 1e-12)
       throw new Error('SVG 渐变变换无效或超出可编辑精度范围；原文件未修改')
     return { ...paint(stops[0].color, radial ? 'radial' : 'linear'), opacity, stops, transform: matrix,
-      ...(template.mode?{colorInterpolation:template.mode}:{}) }
+      ...(template.mode ? { colorInterpolation: template.mode }
+        : needsStraightRamp(stops) ? { colorInterpolation: 'rgb' as const } : {}) }
   }
 }

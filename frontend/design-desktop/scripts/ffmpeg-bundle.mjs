@@ -2,7 +2,7 @@
 // publishes dist/bin as an extraResource, which lands at Resources/bin outside
 // app.asar. Linux x64 is required; Mac and Windows stay stubs until a binary
 // is added under vendor/ffmpeg/<triple>/.
-import { chmod, copyFile, mkdir, readFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, readFile, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
@@ -83,6 +83,12 @@ export async function installBundledFfmpeg({
   if (!existsSync(source)) {
     if (requiresBundledFfmpeg(platform, arch, env)) {
       throw new Error(`Bundled FFmpeg is required at ${source}; run node frontend/design-desktop/scripts/ffmpeg-fetch.mjs --download`)
+    }
+    // A previous build (often another target or the vendored win32-x64 host)
+    // may have left an ffmpeg beside this target's binaries. The packager
+    // copies dist/bin wholesale, so remove it rather than ship the wrong one.
+    for (const name of [exe, ...FFMPEG_PACKAGE_NOTICES.map(([, packaged]) => packaged)]) {
+      await rm(path.join(destDir, name), { force: true })
     }
     return { installed: false, triple, source }
   }

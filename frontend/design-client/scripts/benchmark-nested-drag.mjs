@@ -10,7 +10,8 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import {
   DRAG_BENCHMARK_USAGE, UsageError, buildDragScenario, collectRoundGaps, evaluateDragGates, normalizeDisplayHz,
-  parseBenchmarkArgs, rafSummary, releaseSamples, renderVariantPlaybook, selectDisplayTier, summarizeDragRun,
+  parseBenchmarkArgs, rafSummary, releaseSamples, renderVariantPlaybook, selectDisplayTier, STRICT_EXIT, summarizeDragRun,
+  thresholdsExitCode,
 } from './drag-benchmark-gates.mjs'
 import { assertNativeZoomFrame, waitForNativeZoomFrame } from '../../design-desktop/scripts/lib/high-zoom-contract.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
@@ -277,7 +278,9 @@ try {
   const { tierHz, notes } = selectDisplayTier({ displayHz, forcedHz })
   const raf = rafSummary(collectRoundGaps(rows))
   const releases = releaseSamples(rows)
-  const gates = thresholdsMode === 'off' ? null : evaluateDragGates({ variant, count, tierHz, raf, releases })
+  const gates = thresholdsMode === 'off' ? null : evaluateDragGates({
+    variant, count, tierHz, raf, releases, firstReleaseMs: rows[0].releaseMs,
+  })
   const summary = summarizeDragRun({ variant, count, nodesTotal: plan.nodesTotal, displayHz, tierHz, thresholdsMode, rows, raf, releases, gates, notes })
   console.log(JSON.stringify({ count, host, observation, manifest: hash(manifest), fixture: hash(bytes), rows,
     variant, displayHz, tierHz, summary }))
@@ -291,12 +294,13 @@ try {
   for (const note of notes) console.error(`DRAG_GATE_NOTE ${note}`)
   if (gates) {
     console.error(`DRAG_GATE ${variant} count=${count} tier=${tierHz}Hz verdict=${gates.verdict} asserted=${gates.asserted} not_asserted=${gates.notAsserted}`)
-    if (thresholdsMode === 'strict' && gates.verdict === 'FAIL') {
+    const exitCode = thresholdsExitCode(thresholdsMode, gates)
+    if (exitCode === STRICT_EXIT.FAIL) {
       console.error(`DRAG_GATE_STRICT FAIL ${gates.checks.filter(check => check.result === 'FAIL')
         .map(check => `${check.metric} actual=${check.actual} target=${check.comparator} ${check.target}`).join('; ')}`)
-      process.exitCode = 1
-    } else if (thresholdsMode === 'strict' && gates.verdict === 'NOT_ASSERTED') {
-      console.error('DRAG_GATE_STRICT asserted no threshold for this run; NOT_ASSERTED is not a failure')
+    } else if (exitCode === STRICT_EXIT.NOT_ASSERTED) {
+      console.error(`DRAG_GATE_STRICT NOT_ASSERTED: this run checked no published threshold, so it cannot pass as a gate (${gates.notAsserted} checks without a target)`)
     }
+    if (exitCode) process.exitCode = exitCode
   }
 } finally { await closeTestElectron(scratch, app, child) }

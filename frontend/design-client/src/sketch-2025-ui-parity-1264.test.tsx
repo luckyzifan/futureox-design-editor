@@ -7,7 +7,10 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { CommandSearch } from './CommandSearch'
 import { Inspector } from './Inspector'
 import { PageList } from './PageList'
+import type { PropertiesTab } from './prototype-chrome'
+import { SketchInteractionPanel } from './SketchInteractionPanel'
 import { SketchRotateCopiesDialog } from './SketchRotateCopiesDialog'
+import { SketchPropertiesWorkspace } from './WorkspaceLayoutHosts'
 import { canvasContextItems, canvasMenuItems } from './canvas-menu-model'
 import { commandSearchEntries, filterCommandSearch, runCommandSearch } from './command-search'
 import { recordCommandSearchUse, resetCommandSearchRecent } from './command-recent'
@@ -146,18 +149,51 @@ describe('Issue #1264 Sketch 2025.1.3 UI, Inspector Interaction, Command Bar, Pa
     const editor = makeEditor(doc)
     editor.select([button.id])
 
+    let activeTab: PropertiesTab = 'design'
     const renderInspector = async () => {
       await act(async () => {
         root.render(
           <PendingEditContext.Provider value={editor}>
-            <Inspector editor={editor} />
+            <SketchPropertiesWorkspace
+              panelRef={null}
+              label="检查器"
+              resize={null}
+              agent={null}
+              titles={{ design: '设计', prototype: '原型' }}
+              documentView={false}
+              tab={activeTab}
+              onTab={next => { activeTab = next }}
+              prototype={
+                <div className="properties-content">
+                  <SketchInteractionPanel
+                    editor={editor}
+                    doc={editor.state.doc}
+                    selection={editor.state.selection}
+                    armed={false}
+                    inline
+                  />
+                </div>
+              }
+            >
+              <Inspector editor={editor} />
+            </SketchPropertiesWorkspace>
           </PendingEditContext.Provider>,
         )
       })
     }
     await renderInspector()
 
-    // Normal Design inspector shows compact INTERACTION section with + and Fix position when scrolling.
+    // Sketch Design tab keeps Design properties isolated from Prototype interactions; switching to Prototype tab mounts interaction controls.
+    expect(document.querySelector('.sketch-interaction-panel')).toBeNull()
+    const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+    expect(tabs.map(t => [t.textContent, t.getAttribute('aria-selected')])).toEqual([
+      ['设计', 'true'],
+      ['原型', 'false'],
+    ])
+    await act(async () => { tabs[1]!.click() })
+    await renderInspector()
+    expect(activeTab).toBe('prototype')
+
     const section = () => document.querySelector<HTMLElement>('.sketch-interaction-panel[data-inline="true"]')!
     expect(section()).not.toBeNull()
     expect(section().querySelector('h3')?.textContent).toBe('交互')
@@ -187,7 +223,7 @@ describe('Issue #1264 Sketch 2025.1.3 UI, Inspector Interaction, Command Bar, Pa
     expect(animOptions).toEqual([
       ['none', '无'],
       ['smart', '智能动画'],
-      ['dissolve', '溶解'],
+      ['dissolve', '叠化'],
       ['slide-right', '从右侧滑入'],
       ['slide-left', '从左侧滑入'],
       ['slide-bottom', '从底部滑入'],

@@ -29,13 +29,23 @@ function asar(files) {
   return Buffer.concat([head, pickle, Buffer.from(files['package.json'], 'utf8')])
 }
 
-async function packageTree(t) {
+function peImage(machine) {
+  const header = Buffer.alloc(0x100)
+  header.writeUInt16LE(0x5a4d, 0)
+  header.writeUInt32LE(0x80, 60)
+  header.writeUInt32LE(0x4550, 0x80)
+  header.writeUInt16LE(machine, 0x84)
+  return header
+}
+
+async function packageTree(t, arch = 'x64') {
+  const machine = arch === 'arm64' ? 0xaa64 : 0x8664
   const root = await mkdtemp(path.join(tmpdir(), 'fx-win-installer-'))
   t.after(() => rm(root, { recursive: true, force: true }))
-  const pkg = path.join(root, 'futureox-design-win32-x64')
+  const pkg = path.join(root, `futureox-design-win32-${arch}`)
   await mkdir(path.join(pkg, 'resources', 'sidecar'), { recursive: true })
-  await writeFile(path.join(pkg, 'futureox-design.exe'), 'executable')
-  await writeFile(path.join(pkg, 'resources', 'sidecar', 'futureox-design-desktop-backend.exe'), 'backend')
+  await writeFile(path.join(pkg, 'futureox-design.exe'), peImage(machine))
+  await writeFile(path.join(pkg, 'resources', 'sidecar', 'futureox-design-desktop-backend.exe'), peImage(machine))
   await writeFile(path.join(pkg, 'resources', 'app.asar'),
     asar({ 'package.json': JSON.stringify({ name: 'futureox-design', productName: 'futureox-design', version: '0.1.0', main: 'src/main.mjs' }) }))
   return pkg
@@ -108,7 +118,7 @@ test('the installer names its architecture and rejects one it cannot contain', a
   assert.match(arm, /OutFile "futureox-design-setup-\$\{PRODUCT_VERSION\}-\$\{PRODUCT_ARCH\}\.exe"/)
   assert.throws(() => installerScript({ packageDir: 'C:\build', version: '0.1.0', installBytes: 1, arch: 'ia32' }), /Unsupported installer architecture/)
 
-  const pkg = await packageTree(t)
+  const pkg = await packageTree(t, 'arm64')
   const outDir = path.join(path.dirname(pkg), 'installer-arm')
   const compiled = await buildWindowsInstaller({
     packageDir: pkg,
@@ -131,4 +141,19 @@ test('the installer names its architecture and rejects one it cannot contain', a
   assert.equal(report.installerPath, undefined)
   await assert.rejects(buildWindowsInstaller({ packageDir: pkg, outDir, arch: 'ia32', scriptOnly: true, env: {}, platform: 'win32' }),
     /Unsupported installer architecture/)
+})
+
+test('the installer rejects payloads whose PE machine differs from the requested arch', async t => {
+  const pkg = await packageTree(t, 'x64')
+  const outDir = path.join(path.dirname(pkg), 'installer-mismatch')
+  await assert.rejects(
+    buildWindowsInstaller({ packageDir: pkg, outDir, arch: 'arm64', scriptOnly: true, env: {}, platform: 'win32' }),
+    /is x64, but the arm64 installer requires arm64 payloads/,
+  )
+  const nonPe = await packageTree(t)
+  await writeFile(path.join(nonPe, 'futureox-design.exe'), 'not-a-pe')
+  await assert.rejects(
+    buildWindowsInstaller({ packageDir: nonPe, outDir: path.join(outDir, 'non-pe'), scriptOnly: true, env: {}, platform: 'win32' }),
+    /is a non-PE file/,
+  )
 })

@@ -61,6 +61,15 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           rustc --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: design-studio
+          key: windows-2025-contracts
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('frontend/design-desktop/bun.lock', 'frontend/design-client/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
       - name: Check repository architecture, hygiene, and link contracts
         run: node scripts/check-repo-contracts.mjs
       - name: Run repository contract and script hygiene tests
@@ -183,6 +192,15 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           rustup target add wasm32-unknown-unknown
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: design-studio
+          key: windows-2025-wasm
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('frontend/design-client/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
       - name: Install the pinned wasm-bindgen CLI
         shell: pwsh
         run: |
@@ -194,3 +212,34 @@ jobs:
       - name: Build the production kernel bindings
         working-directory: frontend/design-client
         run: npm exec --yes --package=bun@1.4.0 -- bun run build:kernel
+
+  repo-contracts-macos:
+    # macOS-specific host contracts, Swift outline compilation, and app-identity suites.
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('frontend/design-desktop/bun.lock', 'frontend/design-client/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - name: Install locked desktop and client dependencies
+        run: |
+          npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
+          npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-client --frozen-lockfile
+      - name: Check Electron host sources and Swift font outline helper
+        run: |
+          npm --prefix frontend/design-desktop run build:host
+          xcrun swiftc -O design-studio/crates/design-kernel/native/sketch_font_outline.swift -o "$RUNNER_TEMP/futureox-sketch-font-outlines"
+          rm -f "$RUNNER_TEMP/futureox-sketch-font-outlines"
+      - name: Run macOS-specific desktop host unit suites
+        working-directory: frontend/design-desktop
+        run: node --test test/build-inputs.test.mjs test/build-runner.test.mjs test/main.test.mjs test/preload.test.mjs test/resident-document-codec.test.mjs test/window-state.test.mjs test/settings-entry.test.mjs test/sketch-menubar-1264.test.mjs test/figma-menubar-1527.test.mjs test/app-identity.test.mjs test/memory-cleanup.test.mjs test/async-error-hardening.test.mjs

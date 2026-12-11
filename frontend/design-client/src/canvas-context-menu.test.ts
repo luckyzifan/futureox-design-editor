@@ -55,7 +55,7 @@ function maskCommandFixture() {
   return { doc, mask, selected, unselected }
 }
 
-test('Figma uses one selected layer as an in-place alpha mask', async () => {
+test('Figma wraps one selected layer in a Mask group and removes the wrapper as one undo step', async () => {
   const previous = interfacePreference.getSnapshot().uiMode
   interfacePreference.set({ uiMode: 'figma' })
   const { doc, mask } = maskCommandFixture()
@@ -67,10 +67,14 @@ test('Figma uses one selected layer as an in-place alpha mask', async () => {
     expect(item.disabled).toBe(false)
     await dispatchEditorCommand(editor, 'mask-selection')
     const after = editor.authoredDocument
+    const groupId = allParents(after).get(mask.id)!
+    const group = after.nodes[groupId]
+    expect(group).toMatchObject({ kind: 'group', children: [mask.id] })
+    expect(group.name).toMatch(/蒙版组|Mask group/)
     expect(after.nodes[mask.id]).toMatchObject({ mask: true, maskType: 'alpha', maskChain: 'start' })
-    expect(after.pages[0].children).toEqual(before.pages[0].children)
-    expect(Object.keys(after.nodes)).toEqual(Object.keys(before.nodes))
-    expect(canvasPixels(after, [[2, 2], [12, 8]])).toEqual([[255, 0, 0, 255], [0, 255, 0, 255]])
+    expect(after.pages[0].children).toEqual([before.pages[0].children[0], groupId, ...before.pages[0].children.slice(2)])
+    expect(Object.keys(after.nodes)).toHaveLength(Object.keys(before.nodes).length + 1)
+    expect(canvasPixels(after, [[2, 2], [12, 8]])).toEqual([[0, 255, 0, 255], [0, 255, 0, 255]])
     expect(editor.state.selection).toEqual([mask.id])
     expect(canvasMenuItems(editor).find(item => item.command === 'mask-selection')?.label).toMatch(/移除蒙版|Remove mask/)
     editor.undo()
@@ -78,8 +82,10 @@ test('Figma uses one selected layer as an in-place alpha mask', async () => {
     expect(editor.canUndo).toBe(false)
     editor.redo()
     await dispatchEditorCommand(editor, 'mask-selection')
+    expect(editor.authoredDocument.nodes[groupId]).toBeUndefined()
     expect(editor.authoredDocument.nodes[mask.id].mask).toBe(false)
     expect(editor.authoredDocument.nodes[mask.id].maskChain).toBeUndefined()
+    expect(editor.state.selection).toEqual([mask.id])
     expect(canvasPixels(editor.authoredDocument, [[2, 2], [12, 8]])).toEqual([[0, 255, 0, 255], [0, 255, 0, 255]])
   } finally {
     editor.dispose()
@@ -350,7 +356,7 @@ test('Paste here into a translated frame preserves animated world poses even wit
   } finally { kernel.free(); editor.dispose() }
 })
 
-test('ordinary Figma and Sketch Duplicate steps 10px; top-level frames move right at unchanged y', () => {
+test('ordinary Figma Duplicate steps 10px; Sketch top-level layers still step and nested ordinary layers stay in place', () => {
   interfacePreference.set({ uiMode: 'figma' })
   const { editor, a, parent } = rotatedFixture()
   editor.select([a.id]); const before = worldMatrix(editor.state.doc, a.id)
@@ -359,10 +365,17 @@ test('ordinary Figma and Sketch Duplicate steps 10px; top-level frames move righ
   expect(copied[5] - before[5]).toBeCloseTo(10, 8)
   editor.undo()
   interfacePreference.set({ uiMode: 'sketch' })
-  editor.select([a.id]); editor.duplicate()
+  editor.select([parent.id]); const parentBefore = worldMatrix(editor.state.doc, parent.id)
+  editor.duplicate()
+  expect(editor.state.doc.nodes[editor.state.selection[0]].name).toBe('画板备份')
   const stepped = worldMatrix(editor.state.doc, editor.state.selection[0])
-  expect(stepped[4] - before[4]).toBeCloseTo(10, 8)
-  expect(stepped[5] - before[5]).toBeCloseTo(10, 8)
+  expect(stepped[4] - parentBefore[4]).toBeCloseTo(10, 8)
+  expect(stepped[5] - parentBefore[5]).toBeCloseTo(10, 8)
+  editor.undo()
+  editor.select([a.id]); editor.duplicate()
+  const nested = worldMatrix(editor.state.doc, editor.state.selection[0])
+  expect(nested[4] - before[4]).toBeCloseTo(0, 8)
+  expect(nested[5] - before[5]).toBeCloseTo(0, 8)
   editor.undo()
   interfacePreference.set({ uiMode: 'figma' })
   editor.select([parent.id]); const box = editor.selectionBounds()!

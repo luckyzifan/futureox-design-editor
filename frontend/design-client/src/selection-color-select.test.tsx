@@ -100,6 +100,14 @@ function fixture() {
 async function render() {
   await act(async () => root.render(<PendingEditContext.Provider value={editor}><Layers editor={editor} /><Inspector editor={editor} /></PendingEditContext.Provider>))
 }
+// Sketch shows selection colors only in the multi-select inspector (Figma also
+// shows them for a single selection). Selecting a frame plus one of its children
+// reaches that surface without changing the color groups: selectionColors dedupes
+// descendants already visited through the frame.
+async function renderSketchColors(frameId: string, childId: string) {
+  await act(async () => { editor.select([frameId, childId]) })
+  await render()
+}
 function colorRow(color: string) {
   return [...mount.querySelectorAll<HTMLElement>('.selection-color-row')].find(row => row.dataset.selectionColor === color)
 }
@@ -115,10 +123,19 @@ function treeSelected() {
   return [...mount.querySelectorAll<HTMLElement>('[role="treeitem"]')].filter(row => row.getAttribute('aria-selected') === 'true').map(row => row.dataset.layerId)
 }
 
-test.each(['figma', 'sketch'] as const)('selection color accepts hex typing in the %s inspector', async uiMode => {
-  const { solid } = fixture()
-  editor.select([solid.id])
+test.each(['figma', 'sketch'] as const)('selection color accepts hex typing in the %s inspector/colors surface', async uiMode => {
+  const { solid, faded } = fixture()
   interfacePreference.set({ uiMode })
+  if (uiMode === 'sketch') {
+    // Single-select Sketch inspector no longer mounts selection colors.
+    await act(async () => { editor.select([solid.id]) })
+    await render()
+    expect(mount.querySelector('.selection-color-row')).toBeNull()
+    expect(mount.querySelector('input[aria-label="选区颜色 1"]')).toBeNull()
+    await act(async () => { editor.select([solid.id, faded.id]) })
+  } else {
+    await act(async () => { editor.select([solid.id]) })
+  }
   const original = editor.state.doc
   await render()
   const field = () => mount.querySelector<HTMLInputElement>('input[type="text"][aria-label="选区颜色 1"]')!
@@ -170,7 +187,7 @@ test('sketch color row selects referenced layers without rewriting color or hist
   expect(blue.uses).toHaveLength(7)
   const beforeColors = JSON.stringify(colorFacts(authored))
   const version = editor.state.version
-  await render()
+  await renderSketchColors(layers.frame.id, layers.solid.id)
 
   const row = colorRow(BLUE)
   expect(row, 'missing #2B74FF row').toBeTruthy()
@@ -178,7 +195,7 @@ test('sketch color row selects referenced layers without rewriting color or hist
   expect(row!.querySelector('input[type="color"]')).not.toBeNull()
   expect(row!.querySelector('button[title="从画布取样"]')).not.toBeNull()
   expect(mount.querySelector('aside.inspector')?.getAttribute('data-geometry-mode')).toBe('sketch')
-  expect(treeSelected()).toEqual([layers.frame.id])
+  expect(treeSelected()).toEqual([layers.frame.id, layers.solid.id])
 
   await click(selectButton(colorRow(importedBlue)!))
   expect(editor.state.selection).toEqual([layers.imported.id])
@@ -189,7 +206,7 @@ test('sketch color row selects referenced layers without rewriting color or hist
   expect(authored.nodes[layers.imported.id].fills[0].opacity).toBe(0.4)
   expect(treeSelected()).toEqual([layers.imported.id])
 
-  await act(async () => { editor.select([layers.frame.id]) })
+  await act(async () => { editor.select([layers.frame.id, layers.solid.id]) })
   await click(selectButton(colorRow(BLUE)!))
   expect(editor.state.selection).toEqual(expected)
   expect(editor.state.doc).toBe(authored)
@@ -230,15 +247,32 @@ test('sketch color row selects referenced layers without rewriting color or hist
   expect(editor.state.selection).toEqual(expected)
   await act(async () => { interfacePreference.set({ locale: 'zh-CN' }) })
 
+  // Sketch inspector treats a locked layer as read-only: a color edit whose
+  // selection includes the locked layer is blocked wholesale (current contract).
+  const blockedInput = colorRow(BLUE)!.querySelector<HTMLInputElement>('input[type="color"]')!
+  await act(async () => {
+    blockedInput.focus()
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(blockedInput, '#112233')
+    blockedInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+  expect(editor.state.version).toBe(version)
+  expect(editor.canUndo).toBe(false)
+
+  // Editing the unlocked blue layers replaces the color while preserving
+  // opacity, gradient stops, hidden/locked flags, and undo.
+  const editable = expected.filter(id => id !== layers.locked.id)
+  await act(async () => { editor.select(editable) })
   const input = colorRow(BLUE)!.querySelector<HTMLInputElement>('input[type="color"]')!
   await act(async () => {
     input.focus()
     Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(input, '#112233')
     input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+    await new Promise(resolve => setTimeout(resolve, 0))
   })
   expect(editor.state.version).toBe(version + 1)
   expect(editor.canUndo).toBe(true)
-  for (const id of expected) {
+  for (const id of editable) {
     const node = editor.state.doc.nodes[id]
     const colors = [
       ...node.fills.filter(p => p.kind === 'solid').map(p => p.color),
@@ -247,6 +281,7 @@ test('sketch color row selects referenced layers without rewriting color or hist
     ]
     expect(colors).toContain('#112233')
   }
+  expect(editor.state.doc.nodes[layers.locked.id].fills[0].color).toBe(BLUE)
   expect(editor.state.doc.nodes[layers.faded.id].fills[0].opacity).toBe(0.4)
   expect(editor.state.doc.nodes[layers.shadow.id].fills[0].color).toBe('#111111')
   expect(editor.state.doc.nodes[layers.shadow.id].effects[0].opacity).toBe(authored.nodes[layers.shadow.id].effects[0].opacity)
@@ -259,7 +294,7 @@ test('sketch color row selects referenced layers without rewriting color or hist
   await act(async () => { editor.undo() })
   expect(editor.state.doc).toBe(authored)
   expect(editor.canUndo).toBe(false)
-  expect(editor.state.selection).toEqual(expected)
+  expect(editor.state.selection).toEqual(editable)
   expect(JSON.stringify(colorFacts(editor.state.doc))).toBe(beforeColors)
 })
 
@@ -278,7 +313,7 @@ test('imported 117 artboard selects each #2B74FF entry without a history entry',
   editor = new Editor(opened)
   const artboard = Object.values(editor.state.doc.nodes).find(n => n.name === '117' && n.kind === 'frame')
   expect(artboard, 'artboard 117').toBeTruthy()
-  editor.select([artboard!.id])
+  editor.select([artboard!.id, artboard!.children[0]])
   const groups = selectionColors(editor.state.doc, [artboard!.id]).filter(group => displayColorHex(group.color) === '#2B74FF')
   expect(groups.length).toBeGreaterThan(1)
   const authored = editor.state.doc
@@ -318,13 +353,13 @@ test('imported 117 artboard selects each #2B74FF entry without a history entry',
       expect(inspector?.textContent).toContain(`${ids.length} 个图层`)
       expect(mount.querySelector('input[aria-label="X"]')?.getAttribute('placeholder')).toBe('混合')
     }
-    await act(async () => { editor.select([artboard!.id]) })
+    await act(async () => { editor.select([artboard!.id, artboard!.children[0]]) })
   }
 })
 
 test('Sketch colors rank by frequency, preview all matches, and leave selection and history unchanged', async () => {
   const { frame, solid, faded, outside } = fixture()
-  await render()
+  await renderSketchColors(frame.id, solid.id)
   const first = () => mount.querySelector<HTMLElement>('.selection-color-row')!
   expect(first().dataset.selectionColor).toBe(BLUE)
   const before = editor.state.doc, history = editor.canUndo
@@ -332,7 +367,7 @@ test('Sketch colors rank by frequency, preview all matches, and leave selection 
   expect(editor.state.sketchColorHover).toContain(solid.id)
   expect(editor.state.sketchColorHover).toContain(faded.id)
   expect(editor.state.sketchColorHover).not.toContain(outside.id)
-  expect(editor.state.selection).toEqual([frame.id])
+  expect(editor.state.selection).toEqual([frame.id, solid.id])
   const sort = mount.querySelector<HTMLSelectElement>('.sketch-selection-sort select')!
   await act(async () => { sort.value = 'hue'; sort.dispatchEvent(new Event('change', { bubbles: true })) })
   expect(first().dataset.selectionColor).not.toBe(BLUE)

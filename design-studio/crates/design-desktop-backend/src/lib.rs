@@ -20,8 +20,9 @@ pub(crate) fn digest_hex(bytes: &[u8]) -> String {
     out
 }
 
-pub mod protocol;
+mod large_document;
 pub mod plugin_storage;
+pub mod protocol;
 mod recovery;
 pub mod runtime;
 mod sketch_file;
@@ -33,7 +34,6 @@ mod storage;
 pub mod workspace;
 mod workspace_path;
 mod workspace_snapshot;
-mod large_document;
 
 use futureox_design_kernel::scene::Document;
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,7 @@ pub use recovery::{RecoveryEntry, RecoveryList, RecoveryRecord};
 pub use storage::{OpenedDocument, SavedDocument, TargetState};
 
 pub use futureox_design_kernel::capacity::document_byte_limit;
-pub(crate) mod document_transport;
+pub(crate) use futureox_design_runtime::document_transport;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_RECOVERIES: usize = 16;
 pub(crate) const MAX_PATH_BYTES: usize = 32 * 1024;
@@ -93,7 +93,9 @@ impl BackendError {
         if is_storage_full_io(&error) {
             return Self::new(
                 "WORKSPACE_STORAGE_FULL",
-                format!("{context}. This change was not written and the last committed revision is unchanged: {error}"),
+                format!(
+                    "{context}. This change was not written and the last committed revision is unchanged: {error}"
+                ),
             );
         }
         Self::new("IO_ERROR", format!("{context}: {error}"))
@@ -129,7 +131,9 @@ impl BackendError {
             | "PLUGIN_STORAGE_FAILED" => "io_error",
             "WORKSPACE_NOT_FOUND" | "NOT_FOUND" | "FONT_NOT_FOUND" => "not_found",
             "WORKSPACE_DELETED" => "deleted",
-            "DOCUMENT_TOO_LARGE" | "FRAME_TOO_LARGE" | "DOCUMENT_RESOURCE_LIMIT" => {
+            futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE
+            | futureox_design_foundation::error_codes::FRAME_TOO_LARGE
+            | futureox_design_foundation::error_codes::DOCUMENT_RESOURCE_LIMIT => {
                 "payload_too_large"
             }
             "INVALID_REQUEST"
@@ -173,7 +177,10 @@ impl BackendError {
 }
 
 impl Serialize for BackendError {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
         let mut state = serializer.serialize_struct("BackendError", 6)?;
         state.serialize_field("code", &self.code)?;
@@ -246,7 +253,9 @@ impl Backend {
     }
 
     pub(crate) fn plugin_storage(&self) -> Result<&plugin_storage::PluginStorage> {
-        self.plugin_storage.as_ref().ok_or_else(|| BackendError::new("PLUGIN_STORAGE_FAILED", "Plugin storage is unavailable"))
+        self.plugin_storage.as_ref().ok_or_else(|| {
+            BackendError::new("PLUGIN_STORAGE_FAILED", "Plugin storage is unavailable")
+        })
     }
 
     pub fn with_workspace_unavailable(mut self, reason: &'static str) -> Self {
@@ -372,7 +381,7 @@ impl Backend {
 }
 
 pub(crate) fn hash(bytes: &[u8]) -> String {
-    digest_hex((Sha256::digest(bytes)).as_slice())
+    digest_hex(&Sha256::digest(bytes)[..])
 }
 
 pub(crate) fn unique_id() -> String {
@@ -442,7 +451,11 @@ pub(crate) fn validate_document(value: &Value) -> Result<()> {
 /// Check the serialized byte budget while writing, rather than after allocating
 /// an unbounded output. Preserve authored JSON fields that the kernel ignores.
 pub(crate) fn document_bytes(value: &Value) -> Result<Vec<u8>> {
-    let bytes = bounded_json(value, document_byte_limit(), "DOCUMENT_TOO_LARGE")?;
+    let bytes = bounded_json(
+        value,
+        document_byte_limit(),
+        futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
+    )?;
     validate_document(value)?;
     Ok(bytes)
 }
@@ -450,11 +463,18 @@ pub(crate) fn document_bytes(value: &Value) -> Result<Vec<u8>> {
 /// Same canonical JSON digest as document_bytes without retaining a second
 /// copy of the serialized author snapshot.
 pub(crate) fn document_digest(value: &Value) -> Result<String> {
-    document_hash(value, "DOCUMENT_TOO_LARGE")
+    document_hash(
+        value,
+        futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
+    )
 }
 
 pub(crate) fn document_digest_and_bytes(value: &Value) -> Result<(usize, String)> {
-    let (bytes, digest) = bounded_json_hash(value, document_byte_limit(), "DOCUMENT_TOO_LARGE")?;
+    let (bytes, digest) = bounded_json_hash(
+        value,
+        document_byte_limit(),
+        futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
+    )?;
     validate_document(value)?;
     Ok((bytes, digest))
 }
@@ -561,7 +581,7 @@ pub(crate) fn bounded_json_hash(
             error.to_string(),
         ));
     }
-    Ok((writer.len, digest_hex(writer.hasher.finalize().as_slice())))
+    Ok((writer.len, digest_hex(&writer.hasher.finalize()[..])))
 }
 
 pub(crate) fn bounded_json(

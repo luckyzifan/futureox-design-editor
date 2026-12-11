@@ -1,9 +1,9 @@
 // Capture build provenance without claiming byte-reproducibility. Generated bindings,
 // WASM and renderer output are artifact hashes, not compiler source inputs.
-import { createHash } from 'node:crypto'
 import { lstat, mkdir, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { hashFiles } from '../../../scripts/fastscan.mjs'
 import { RENDERER_DOCUMENTS } from './package-source.mjs'
 import { expectedNativeInstallPaths } from './release-package-resources.mjs'
 
@@ -14,12 +14,22 @@ export const BUILD_DIRECTORIES = [
   'frontend/design-desktop/scripts',
   'frontend/design-client/src',
   'frontend/design-client/public',
+  'design-studio/crates/design-foundation/src',
+  'design-studio/crates/design-noise/src',
+  'design-studio/crates/design-geometry/src',
+  'design-studio/crates/design-color/src',
+  'design-studio/crates/design-raster/src',
+  'design-studio/crates/design-native-accel/src',
+  'design-studio/crates/design-native-accel/csrc',
+  'design-studio/crates/design-runtime/src',
+  'design-studio/crates/design-formats/src',
+  'design-studio/crates/design-gpu-packet/src',
   'design-studio/crates/design-kernel/src',
   'design-studio/crates/splash-glyph/src',
   'design-studio/crates/design-desktop-backend/src',
   'design-studio/crates/design-gpu/src',
   'design-studio/crates/design-agent/src',
-  'design-studio/crates/design-kernel/shaders',
+  'design-studio/crates/design-gpu-packet/shaders',
   'vendor/moxcms/src',
   'vendor/flo_curves/src',
   'vendor/ttf-parser/src',
@@ -37,6 +47,17 @@ export const BUILD_FILES = [
   'docs/ELECTRON_LOCAL_MCP.zh-CN.md',
   'design-studio/Cargo.toml',
   'design-studio/Cargo.lock',
+  'design-studio/crates/design-foundation/Cargo.toml',
+  'design-studio/crates/design-noise/Cargo.toml',
+  'design-studio/crates/design-noise/build.rs',
+  'design-studio/crates/design-geometry/Cargo.toml',
+  'design-studio/crates/design-color/Cargo.toml',
+  'design-studio/crates/design-raster/Cargo.toml',
+  'design-studio/crates/design-native-accel/Cargo.toml',
+  'design-studio/crates/design-native-accel/build.rs',
+  'design-studio/crates/design-runtime/Cargo.toml',
+  'design-studio/crates/design-formats/Cargo.toml',
+  'design-studio/crates/design-gpu-packet/Cargo.toml',
   'design-studio/crates/design-kernel/Cargo.toml',
   'design-studio/crates/design-kernel/build.rs',
   'design-studio/crates/design-kernel/native/sketch_font_outline.swift',
@@ -139,30 +160,35 @@ export async function buildOutput(desktop, args) {
   return output
 }
 
+function isExcludedBuildInput(name) {
+  return (
+    name === 'frontend/design-client/src/generated' ||
+    name === 'frontend/design-client/public/kernel' ||
+    name === 'frontend/design-client/public/fidelity' ||
+    /\.(?:test|spec)\.(?:[cm]?[jt]sx?)$/.test(name)
+  )
+}
+
 export async function buildInputs(core) {
-  const result = {}
+  const files = []
   async function visit(relative) {
-    if (
-      relative === 'frontend/design-client/src/generated' ||
-      relative === 'frontend/design-client/public/kernel'
-    )
-      return
+    if (isExcludedBuildInput(relative)) return
     const entries = await readdir(path.join(core, relative), { withFileTypes: true })
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       const name = `${relative}/${entry.name}`
       if (entry.isDirectory()) await visit(name)
-      else if (entry.isFile()) await add(name)
-      else throw new Error(`Unexpected build input: ${name}`)
+      else if (entry.isFile()) {
+        if (!isExcludedBuildInput(name)) files.push(name)
+      } else throw new Error(`Unexpected build input: ${name}`)
     }
   }
-  async function add(name) {
-    result[name] = createHash('sha256')
-      .update(await readFile(path.join(core, name)))
-      .digest('hex')
-  }
   for (const directory of BUILD_DIRECTORIES) await visit(directory)
-  for (const name of BUILD_FILES) await add(name)
-  return result
+  for (const name of BUILD_FILES) files.push(name)
+
+  // Hash with bounded concurrency, preserving deterministic key order. The Node
+  // path is the byte-identical default; FUTUREOX_FASTSCAN=1 delegates to the
+  // parallel Go scanner (scripts/fastscan.test.mjs proves digest equality).
+  return hashFiles(core, files)
 }
 
 // Read-only preflight for a local desktop build. This checks its compiler
@@ -182,7 +208,14 @@ export function desktopRuntimeFiles(platform = process.platform) {
 
 export async function assertCurrentDesktopBuild(
   desktop,
-  { core = path.resolve(desktop, '../..'), output = path.join(desktop, 'dist'), expectedProfile } = {},
+  {
+    core = path.resolve(desktop, '../..'),
+    output = path.join(desktop, 'dist'),
+    expectedProfile,
+    expectedTarget,
+    expectedNativeFeatures,
+    expectedInputs,
+  } = {},
 ) {
   const reject = reason => { throw new Error(`${reason} in ${output}. Rebuild the desktop app first.`) }
   const directories = new Set()
@@ -211,7 +244,21 @@ export async function assertCurrentDesktopBuild(
     reject('Desktop build platform or architecture mismatch')
   if (!['debug', 'desktop-dev', 'release'].includes(manifest.profile) ||
       (expectedProfile !== undefined && manifest.profile !== expectedProfile)) reject('Desktop build profile mismatch')
+  if (expectedTarget !== undefined && (manifest.target ?? null) !== expectedTarget)
+    reject('Desktop build target mismatch')
+  if (expectedNativeFeatures !== undefined && !isDeepStrictEqual(manifest.nativeFeatures ?? [], expectedNativeFeatures))
+    reject('Desktop build native feature mismatch')
   for (const file of desktopRuntimeFiles()) await check(file)
-  if (!isDeepStrictEqual(manifest.sources, await buildInputs(core))) reject('Desktop build is stale relative to source')
+  const inputs = expectedInputs ?? await buildInputs(core)
+  if (!isDeepStrictEqual(manifest.sources, inputs)) reject('Desktop build is stale relative to source')
   return manifest
+}
+
+export async function isCurrentDesktopBuild(desktop, options = {}) {
+  try {
+    const manifest = await assertCurrentDesktopBuild(desktop, options)
+    return { current: true, manifest }
+  } catch (error) {
+    return { current: false, reason: error instanceof Error ? error.message : String(error) }
+  }
 }

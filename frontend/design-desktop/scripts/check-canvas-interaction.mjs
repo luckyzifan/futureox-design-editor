@@ -1,5 +1,6 @@
 // Real packaged Electron input + its real Rust/SQLite backend. No renderer,
 // filesystem bridge, persistence or drawing mocks; no sandbox-relaxing retry.
+import { waitForWorkspaceSave } from './lib/workspace-save.mjs'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -180,7 +181,7 @@ try {
   }, name)
   const saveCount = async count => {
     await expect.poll(async () => Object.keys((await stored())?.document.nodes || {}).length, { timeout: 15000 }).toBe(count)
-    await expect(page.locator('.save-status')).toHaveText('已保存到本机', { timeout: 15000 })
+    await waitForWorkspaceSave(page, expect, 15000)
     await settle()
     return await stored()
   }
@@ -690,7 +691,7 @@ try {
     const waitSoftwareProfile = async rasterProfile => {
       await expect.poll(async () => (await stored(fixture.name))?.document.rasterProfile,
         { timeout: 30000 }).toBe(rasterProfile)
-      await expect(page.locator('.save-status')).toHaveText('已保存到本机', { timeout: 30000 })
+      await waitForWorkspaceSave(page, expect, 30000)
       return await stored(fixture.name)
     }
     const softwareFrame = async () => {

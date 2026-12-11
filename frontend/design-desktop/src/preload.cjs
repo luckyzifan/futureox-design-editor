@@ -184,6 +184,19 @@ contextBridge.exposeInMainWorld(
       search: value => invoke('design-knowledge-search', value),
     }),
     ...(documentMemoryBytes === undefined ? {} : { documentCapacity: Object.freeze({ memoryBytes: documentMemoryBytes }) }),
+    // Aggregate process-memory pressure from the trusted host governor. The
+    // payload carries a level only; no process identifiers or byte detail.
+    memory: Object.freeze({
+      onPressure: callback => {
+        if (typeof callback !== 'function') throw new TypeError('Expected a callback')
+        const listener = (_event, value) => {
+          if (value && typeof value === 'object' && (value.level === 'elevated' || value.level === 'over'))
+            callback(Object.freeze({ level: value.level }))
+        }
+        ipcRenderer.on('design-desktop:memory-pressure', listener)
+        return () => ipcRenderer.removeListener('design-desktop:memory-pressure', listener)
+      },
+    }),
     renderDiagnostics: process.argv.includes('--core-render-diagnostics'),
     renderDiagnosticsDetail: process.argv.includes('--core-render-diagnostics-detail'),
     plugins: Object.freeze({
@@ -241,6 +254,7 @@ contextBridge.exposeInMainWorld(
     setSketchViewOptions: value => invoke('set-sketch-view-options', value),
     setSketchSmartLayoutPause: value => invoke('set-sketch-smart-layout-pause', value),
     setFigmaKeyboardLayout: layout => invoke('set-figma-keyboard-layout', layout),
+    setFigmaPropertyLabels: visible => invoke('set-figma-property-labels', visible),
     rendererReady: () => invoke('renderer-ready'),
     performTextCommand: (value) => invoke('text-command', value),
     fonts: Object.freeze({ list: () => invoke('fonts-list'), read: (value) => invoke('fonts-read', value) }),
@@ -409,6 +423,7 @@ contextBridge.exposeInMainWorld(
     writeRecovery: (value) => invoke('recovery-write', value),
     writeRecoveryDeflate: (value) => invoke('recovery-write', value),
     clearRecovery: (value) => invoke('recovery-clear', value),
+    reclaimMemory: () => invoke('reclaim-memory'),
     setDirty: (value) => invoke('dirty', value),
     respondToClose: (value) => invoke('close-response', value),
     onCloseRequested: (callback) =>
@@ -435,14 +450,22 @@ contextBridge.exposeInMainWorld(
           'sketch-send-to', 'sketch-send-new-page', 'sketch-send-components',
           'sketch-choose-smart-layout', 'sketch-toggle-smart-layout-pause', 'sketch-toggle-template', 'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group',
           'sketch-copy-css','sketch-open-workspace','sketch-document-settings','sketch-replace-library','sketch-replace-selected-library','sketch-find-color','sketch-collapse-layers', 'sketch-show-canvas', 'sketch-show-assets', 'sketch-show-selection',
-          'sketch-show-comments', 'sketch-include-resolved', 'sketch-show-guides', 'sketch-show-highlight', 'sketch-select-next', 'sketch-select-previous', 'sketch-deselect',
+          'sketch-show-comments', 'sketch-include-resolved', 'sketch-show-prototyping', 'sketch-show-guides', 'sketch-show-highlight', 'sketch-select-next', 'sketch-select-previous', 'sketch-deselect',
+          'sketch-assets-symbols', 'sketch-assets-text', 'sketch-assets-layer', 'sketch-assets-color', 'sketch-assets-frames', 'sketch-assets-graphics',
+          'sketch-assets-view-grid', 'sketch-assets-view-list',
+          'sketch-insert-frame-template', 'sketch-insert-graphic-template',
+          'sketch-show-in-assets', 'reset-instance', 'sketch-unlink-from-library', 'sketch-view-external-components',
+          'sketch-toggle-agents', 'sketch-start-agent-session',
+          'sketch-add-glass', 'sketch-add-fade', 'sketch-add-layer-blur', 'sketch-add-background-blur', 'sketch-add-motion-zoom-blur',
+          'fill-rule-evenodd', 'fill-rule-nonzero',
           'select-all-force', 'select-all-top-level',
           'sketch-focus-layers', 'sketch-find-layer', 'sketch-reveal-layer', 'toggle-left-sidebar', 'toggle-right-inspector',
           'sketch-stack-horizontal', 'sketch-stack-vertical', 'sketch-stack-main-start', 'sketch-stack-main-center', 'sketch-stack-main-end',
           'sketch-stack-main-between', 'sketch-stack-main-evenly', 'sketch-stack-main-around', 'sketch-stack-cross-start', 'sketch-stack-cross-center', 'sketch-stack-cross-end', 'sketch-ignore-stack',
-          'auto-layout', 'remove-auto-layout', 'make-grid', 'toggle-pixel-grid', 'toggle-pixel-preview', 'toggle-layout-grids', 'toggle-rulers', 'toggle-outlines', 'toggle-ui', 'tidy-up',
+          'auto-layout', 'remove-auto-layout', 'make-grid', 'toggle-pixel-grid', 'toggle-pixel-preview', 'toggle-layout-grids', 'toggle-rulers', 'toggle-outlines', 'toggle-ui', 'toggle-property-labels', 'tidy-up',
           'text-bold', 'text-italic', 'text-underline', 'text-strikethrough', 'text-align-left', 'text-align-center', 'text-align-right',
-          'close-path', 'join-paths', 'set-tool-cut', 'reverse-order', 'rotate-copies', 'outline-stroke', 'convert-vector', 'boolean-add',
+          'close-path', 'join-paths', 'smooth-join', 'delete-and-heal', 'split-vector', 'simplify-vector', 'offset-vector',
+          'set-tool-cut', 'reverse-order', 'rotate-copies', 'outline-stroke', 'convert-vector', 'boolean-add',
           'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude', 'next-page', 'previous-page', 'command-search', 'shortcut-reference',
           'sketch-trigger-tap', 'sketch-trigger-toggle', 'sketch-trigger-hover', 'sketch-trigger-press', 'sketch-animation-instant',
           'sketch-animation-dissolve', 'sketch-animation-smart', 'sketch-slide-right', 'sketch-slide-bottom',
@@ -452,7 +475,7 @@ contextBridge.exposeInMainWorld(
           'sketch-viewport-frame', 'sketch-viewport-custom', 'sketch-scroll-fixed', 'sketch-visibility-show',
           'sketch-visibility-hide', 'sketch-visibility-toggle', 'sketch-visibility-hover', 'sketch-visibility-press',
           'sketch-visibility-both', 'sketch-remove-interaction',
-          'sketch-create-interaction', 'sketch-link-back', 'sketch-auto-link-right', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', 'preview-prototype'].includes(value),
+          'sketch-create-interaction', 'sketch-link-back', 'sketch-auto-link-right', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', 'preview-prototype', 'reclaim-memory'].includes(value),
       ),
   }),
 )

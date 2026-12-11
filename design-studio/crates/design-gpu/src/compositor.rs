@@ -383,6 +383,7 @@ pub(crate) fn render(
         gradient_grids: HashMap::new(),
         texture_math: None,
         texture_lookups: HashMap::new(),
+        blur_fixes: Vec::new(),
     };
     decoder.set_color_settings(scene.color_management);
     // Collect the unique (asset, level) entries the scene samples, then
@@ -522,6 +523,9 @@ pub(crate) fn render(
             scene.height,
         )
     };
+    if !c.blur_fixes.is_empty() && scene.coherent_samples && scene.resolve.is_some() {
+        c.resolve_blur_ties(output, &planes)?;
+    }
     c.frame.release(&planes);
     if scene.presentation.is_some() {
         let crop = Rect::new(0, 0, width, height);
@@ -606,6 +610,7 @@ struct Compositor<'a, 'b, 'c> {
     gradient_grids: HashMap<GradientGridKey, Surface>,
     texture_math: Option<Surface>,
     texture_lookups: HashMap<String, Surface>,
+    blur_fixes: Vec<futureox_design_kernel::fidelity::FalseHalfFix>,
 }
 /// Atlas pages carry a zero border per slot: an out-of-bounds neighbour fetch
 /// reads zero either way, so packed output is byte-identical to standalone
@@ -1149,6 +1154,78 @@ impl Compositor<'_, '_, '_> {
         }
         Ok((layer, under_shadows))
     }
+    // Validate only tiles with pending ties after all clips and siblings.
+    // Expected samples and replacements are opaque, so premultiplied and
+    // straight bytes agree on every candidate that passes the exact check.
+    fn resolve_blur_ties(&mut self, output: Surface, planes: &[Surface]) -> Result<(), String> {
+        use futureox_design_kernel::fidelity::apply_false_half_fixes;
+        const TILE: i32 = 128;
+        let mut fixes = std::mem::take(&mut self.blur_fixes);
+        let tile_key = |x: i32, y: i32| (x.div_euclid(2 * TILE), y.div_euclid(2 * TILE));
+        fixes.sort_by_key(|fix| tile_key(fix.x, fix.y));
+        for group in fixes.chunk_by(|a, b| tile_key(a.x, a.y) == tile_key(b.x, b.y)) {
+            let (x, y) = tile_key(group[0].x, group[0].y);
+            let tile = Rect::new(x * TILE, y * TILE, TILE as u32, TILE as u32).intersect(output.rect);
+            if tile.empty() {
+                continue;
+            }
+            let source = Rect::new(2 * tile.x, 2 * tile.y, 2 * tile.w, 2 * tile.h);
+            let mut samples = Vec::with_capacity(4);
+            for plane in planes {
+                let bytes = self.frame.read_surface_rect(*plane, source)?;
+                if bytes.len() != source.pixels() * 4 {
+                    return Err("Incomplete native layer-blur sample region".into());
+                }
+                samples.push(bytes);
+            }
+            if samples.len() != 4 {
+                return Err("Expected four native layer-blur sample planes".into());
+            }
+            let mut bytes = self.frame.read_surface_rect(output, tile)?;
+            apply_false_half_fixes(
+                &mut bytes,
+                [&samples[0], &samples[1], &samples[2], &samples[3]],
+                tile.w, tile.h, source.x, source.y, group,
+            );
+            let patch = self.frame.upload(tile, &bytes)?;
+            let u = parameters(output.rect, &[patch]);
+            self.frame.draw_region(output, u, &[patch], false, None, Some(tile))?;
+            self.frame.release(&[patch]);
+        }
+        Ok(())
+    }
+
+    // The device export contract has byte tie corrections and a folded
+    // dither that the ordinary display tent does not implement. As for
+    // gradient blur, bridge only the resolved layer, in absolute coordinates.
+    fn device_layer_blur(
+        &mut self,
+        input: Surface,
+        plan: futureox_design_kernel::effects::DeviceLayerBlur,
+        radius: f64,
+    ) -> Result<Surface, String> {
+        if radius <= 0. {
+            return Ok(input);
+        }
+        if !radius.is_finite() || radius > 512. {
+            return Err("Native blur radius exceeds 512 pixels".into());
+        }
+        let mut source = futureox_design_kernel::blend::Surface::new(input.rect)?;
+        let mut bytes = self.frame.read_surface_rect(input, input.rect)?;
+        if bytes.len() != source.pixels.len() * 4 {
+            return Err("Expected a byte layer for device export blur".into());
+        }
+        for (pixel, rgba) in source.pixels.iter_mut().zip(bytes.chunks_exact(4)) {
+            pixel.0 = std::array::from_fn(|i| f32::from(rgba[i]) / 255.);
+        }
+        let filtered = plan.apply(source, radius, &mut self.blur_fixes)?;
+        for (rgba, pixel) in bytes.chunks_exact_mut(4).zip(filtered.pixels.iter()) {
+            // Keep premultiplied byte samples until final composition.
+            rgba.copy_from_slice(&pixel.0.map(|v| (v.clamp(0., 1.) * 255.).round_ties_even() as u8));
+        }
+        self.frame.upload(input.rect, &bytes)
+    }
+
     fn gradient_blur(
         &mut self,
         sharp: Surface,
@@ -2217,7 +2294,9 @@ impl Compositor<'_, '_, '_> {
         let mut paint_before: Option<&String>=None;
         while at < ids.len() {
             if optical_prefix.as_ref().is_some_and(|(next,_)| *next!=ids[at]) {
-                self.frame.release(&optical_prefix.take().unwrap().1);
+                if let Some((_, surfaces)) = optical_prefix.take() {
+                    self.frame.release(&surfaces);
+                }
                 paint_before=None;
             }
             if let Some(prev)=paint_before.take() && let Some((_,base))=&mut optical_prefix {
@@ -2432,14 +2511,13 @@ impl Compositor<'_, '_, '_> {
                 && n.strokes.is_empty()
                 && n.effects.is_empty()
             {
-                let combined = if n.clip && clip.is_some() {
-                    Some(
+                let combined = match (n.clip, clip) {
+                    (true, Some(clip_surfaces)) => Some(
                         (0..4)
-                            .map(|i| self.combine(masks[i], clip.unwrap()[i], n.rect, false))
+                            .map(|i| self.combine(masks[i], clip_surfaces[i], n.rect, false))
                             .collect::<Result<Vec<_>, _>>()?,
-                    )
-                } else {
-                    None
+                    ),
+                    _ => None,
                 };
                 targets = self.draw_list(
                     &n.children,
@@ -2502,9 +2580,23 @@ impl Compositor<'_, '_, '_> {
                 };
                 // Fractional capture origins are shader coordinates, not texture
                 // dimensions. Preserve their phase exactly, as the browser does.
-                let mut background = self.frame.acquire(capture)?;
-                let inputs = if has_prior { &optical_prefix.as_ref().unwrap().1 } else { &targets };
-                let mut u = parameters(capture, inputs);
+                let inputs = match (has_prior, optical_prefix.as_ref()) {
+                    (true, Some((_, surfaces))) => surfaces,
+                    _ => &targets,
+                };
+                // The first sample past a fractional rectangle edge can still
+                // lie inside the backing data. A second column restores the
+                // ordinary clamp for every subsequent tap of the tent.
+                let right = b[0] + f64::from(capture.w);
+                let edge = right.floor();
+                let trailing = cropped && !fx.sketch_backdrop && fx.gradient_blur.is_none()
+                    && fx.backdrop_radius() > 0. && !scene.float_compositing
+                    && n.export_backdrop_right == Some(right)
+                    && edge > right - 0.5 && edge < right
+                    && edge > f64::from(inputs[0].rect.x) && edge < f64::from(inputs[0].rect.right());
+                let storage = if trailing { Rect { w: capture.w + 2, ..capture } } else { capture };
+                let mut background = self.frame.acquire(storage)?;
+                let mut u = parameters(storage, inputs);
                 u[16] = 26.;
                 if cropped {
                     u[0] = b[0] as f32;
@@ -2513,6 +2605,13 @@ impl Compositor<'_, '_, '_> {
                 if n.capture_replay.is_none() {
                     Self::backdrop_capture_uniforms(n, false, &mut u);
                     self.frame.draw(background, u, inputs, false, None)?;
+                    if trailing {
+                        for (i, origin) in [edge - 0.5 - f64::from(capture.w), b[0] - 2.].into_iter().enumerate() {
+                            let col = Rect::new(capture.right() + i as i32, capture.y, 1, capture.h);
+                            u[0] = origin as f32;
+                            self.frame.draw_region(background, u, inputs, false, None, Some(col))?;
+                        }
+                    }
                 }
                 // The integer Rect cannot carry a fractional origin; compensate
                 // all subsequent pass parameters using the dedicated phase path.
@@ -3209,6 +3308,9 @@ impl Compositor<'_, '_, '_> {
             u[16] = 27.;
             u[4] = b[0] as f32;
             u[5] = b[1] as f32;
+            // Guard columns are filter inputs only. Copy back exactly the
+            // original capture footprint, including the original edge clamp.
+            u[6] = b[2] as f32;
             self.frame.draw(expanded, u, &[background], false, None)?;
             self.frame.release(&[background]);
             background = expanded;
@@ -3359,7 +3461,7 @@ impl Compositor<'_, '_, '_> {
                 .count()
                 == 2;
         let mut shadow_basis = None;
-        for fx in &n.effects {
+        for (effect_index, fx) in n.effects.iter().enumerate() {
             if !fx.visible
                 || fx.kind == "background-blur"
                 || fx.kind == "glass"
@@ -3407,7 +3509,16 @@ impl Compositor<'_, '_, '_> {
                 }
             } else if fx.kind == "blur" {
                 let resolved = self.frame.run(23., n.rect, &planes, |_| {})?;
-                let full = self.blur(resolved, fx.blur_radius() * sc, false)?;
+                let radius = fx.blur_radius() * sc;
+                let device_blur = n.device_layer_blurs.iter().copied().find(|(index, _, _)| {
+                    *index == effect_index && radius > 0. && self.scene.resolve.is_some()
+                        && !self.scene.float_compositing && self.frame.byte_targets()
+                });
+                let full = if let Some((_, plan, authored)) = device_blur {
+                    self.device_layer_blur(resolved, plan, authored)?
+                } else {
+                    self.blur(resolved, radius, false)?
+                };
                 let blurred = self.gradient_blur(resolved, full, n, fx)?;
                 if blurred.id != full.id && full.id != resolved.id {
                     self.frame.release(&[full]);
@@ -3419,7 +3530,8 @@ impl Compositor<'_, '_, '_> {
                 planes = vec![blurred; 4];
                 if let Some(old) = coverage {
                     let mask = self.frame.run(23., n.rect, old, |_| {})?;
-                    let full_mask = self.blur(mask, fx.blur_radius() * sc, false)?;
+                    let mask_radius = device_blur.map_or(radius, |(_, plan, authored)| plan.radius(authored));
+                    let full_mask = self.blur(mask, mask_radius, false)?;
                     let filtered = self.gradient_blur(mask, full_mask, n, fx)?;
                     if filtered.id != full_mask.id && full_mask.id != mask.id {
                         self.frame.release(&[full_mask]);

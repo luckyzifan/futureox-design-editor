@@ -3,8 +3,9 @@
 // Adapted from Cookieboty/nomi-ai KnowledgePanel & KnowledgeService (MIT License,
 // Copyright (c) 2026 Cookieboty and contributors).
 import { randomUUID } from 'node:crypto'
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import path from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { writeFileAtomic } from './atomic-replace.mjs'
+import { tokenizeTextTerms } from './text-tokenize.mjs'
 
 const MAX_DOCS = 80
 const MAX_DOC_CHARS = 200_000
@@ -54,15 +55,7 @@ export function chunkMarkdown(title, content) {
   return chunks
 }
 
-function termsOf(text) {
-  const lower = String(text || '').toLowerCase()
-  const latin = lower.match(/[a-z0-9_#.-]{2,}/g) || []
-  const cjk = lower.match(/[\u4e00-\u9fff]/g) || []
-  const out = [...latin]
-  for (let i = 0; i + 1 < cjk.length; i += 1) out.push(cjk[i] + cjk[i + 1])
-  if (cjk.length === 1) out.push(cjk[0])
-  return out
-}
+const termsOf = text => tokenizeTextTerms(text)
 
 export function createDesignKnowledgeHost({ storePath } = {}) {
   const filePath = () => (typeof storePath === 'function' ? storePath() : storePath)
@@ -80,28 +73,23 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
       cache = { docs: [] }
       return cache
     }
+    let parsed
     try {
-      const parsed = JSON.parse(raw)
-      cache = { docs: Array.isArray(parsed?.docs) ? parsed.docs : [] }
+      parsed = JSON.parse(raw)
     } catch {
-      cache = { docs: [] }
+      throw Object.assign(new Error('本机知识库文件已损坏，未覆盖或清空现有文档。'), { code: 'KNOWLEDGE_STORE_CORRUPT' })
     }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw Object.assign(new Error('本机知识库文件格式无效，未覆盖现有文档。'), { code: 'KNOWLEDGE_STORE_CORRUPT' })
+    }
+    cache = { docs: Array.isArray(parsed.docs) ? parsed.docs : [] }
     return cache
   }
 
   async function persist(state) {
     const file = filePath()
     if (!file) return
-    await mkdir(path.dirname(file), { recursive: true })
-    const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`)
-    await writeFile(tmp, JSON.stringify(state, null, 2), { mode: 0o600 })
-    try {
-      await rename(tmp, file)
-      await chmod(file, 0o600).catch(() => {})
-    } catch (err) {
-      await rm(tmp, { force: true }).catch(() => {})
-      throw err
-    }
+    await writeFileAtomic(file, JSON.stringify(state, null, 2), { mode: 0o600 })
   }
 
   function statsOf(state) {

@@ -1,5 +1,10 @@
 use std::io::{self, Read};
 
+fn fail(message: impl std::fmt::Display, code: i32) -> ! {
+    eprintln!("{message}");
+    std::process::exit(code);
+}
+
 fn main() {
     let mut command = "serve".to_string();
     let mut bind = std::env::var("DESIGN_AGENT_BIND").unwrap_or_else(|_| "127.0.0.1:3927".into());
@@ -12,32 +17,37 @@ fn main() {
         match arg.as_str() {
             "serve" | "plan" => command = arg,
             "--bind" => {
-                if let Some(value) = args.next() {
-                    bind = value;
-                }
+                let Some(value) = args.next().filter(|v| !v.is_empty()) else {
+                    fail("--bind requires a host:port value", 2);
+                };
+                bind = value;
             }
             "--watch-stdin" => watch_stdin = true,
-            other => {
-                eprintln!("unknown argument {other}");
-                std::process::exit(2);
-            }
+            other => fail(format!("unknown argument {other}"), 2),
         }
     }
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
+    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(error) => fail(format!("failed to initialize tokio runtime: {error}"), 1),
+    };
     if command == "plan" {
         let mut raw = String::new();
-        io::stdin().read_to_string(&mut raw).expect("stdin");
-        let request: futureox_design_agent::TurnRequest = serde_json::from_str(&raw).expect("turn request json");
+        if let Err(error) = io::stdin().read_to_string(&mut raw) {
+            fail(format!("failed to read plan request from stdin: {error}"), 1);
+        }
+        let request: futureox_design_agent::TurnRequest = match serde_json::from_str(&raw) {
+            Ok(req) => req,
+            Err(error) => fail(format!("invalid turn request json: {error}"), 1),
+        };
         let core = futureox_design_agent::AgentCore::from_env();
-        let response = runtime.block_on(core.turn(request)).unwrap_or_else(|error| {
-            eprintln!("{error}");
-            std::process::exit(1);
-        });
-        println!("{}", serde_json::to_string(&response).expect("response json"));
+        let response = runtime.block_on(core.turn(request)).unwrap_or_else(|error| fail(error, 1));
+        match serde_json::to_string(&response) {
+            Ok(encoded) => println!("{encoded}"),
+            Err(error) => fail(format!("failed to serialize turn response: {error}"), 1),
+        }
         return;
     }
     if let Err(error) = runtime.block_on(futureox_design_agent::serve_with_stdin_watch(&bind, watch_stdin)) {
-        eprintln!("{error}");
-        std::process::exit(1);
+        fail(error, 1);
     }
 }

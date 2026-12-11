@@ -82,9 +82,13 @@ export function bindScenePlan(scene: GpuScene, plan: NativeScenePlan): SceneInde
   opaqueGroups.set(scene.nodes,groups)
   indices.set(scene.nodes,{roots:scene.roots,index}); return index
 }
+export function peekSceneIndex(scene: GpuScene): SceneIndex | undefined {
+  const known = indices.get(scene.nodes)
+  return known?.roots === scene.roots ? known.index : undefined
+}
 export function sceneIndex(scene: GpuScene): SceneIndex {
-  const known=indices.get(scene.nodes)
-  if(known?.roots===scene.roots)return known.index
+  const known = peekSceneIndex(scene)
+  if (known) return known
   // Synthetic or structurally changed adapter scenes use the same Rust planner.
   // Production packets arrive already bound and never round-trip through JSON.
   return bindScenePlan(scene,JSON.parse(compiled_scene_plan_json(JSON.stringify({ roots: scene.roots, nodes: scene.nodes }))))

@@ -43,7 +43,7 @@ pub fn open(path: &Path) -> Result<OpenedDocument> {
         serde_json::from_slice(&bytes)
             .map_err(|e| BackendError::new("INVALID_DOCUMENT", e.to_string()))?
     };
-    crate::count_bounded_json(&document, document_byte_limit(), "DOCUMENT_TOO_LARGE")?;
+    crate::count_bounded_json(&document, document_byte_limit(), futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE)?;
     crate::validate_document(&document)?;
     Ok(OpenedDocument {
         document,
@@ -73,13 +73,13 @@ pub(crate) fn save_guarded(
     validate_hash(expected_hash)?;
     authorize()?;
     let path = document_path(path)?;
-    crate::count_bounded_json(document, document_byte_limit(), "DOCUMENT_TOO_LARGE")?;
+    crate::count_bounded_json(document, document_byte_limit(), futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE)?;
     crate::validate_document(document)?;
     let bytes = futureox_design_kernel::binfmt::encode_value(document)
         .map_err(|error| BackendError::new("INVALID_DOCUMENT", error.to_string()))?;
     if bytes.len() > document_byte_limit() {
         return Err(BackendError::new(
-            "DOCUMENT_TOO_LARGE",
+            futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
             "Encoded document exceeds byte limit",
         ));
     }
@@ -158,7 +158,7 @@ pub(crate) fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
         .ok_or_else(|| BackendError::new("NOT_FOUND", "File does not exist"))?;
     if metadata.len() > limit as u64 {
         return Err(BackendError::new(
-            "DOCUMENT_TOO_LARGE",
+            futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
             "File exceeds the supported byte limit",
         ));
     }
@@ -178,7 +178,7 @@ pub(crate) fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
         .map_err(|e| BackendError::io("Cannot read file", e))?;
     if bytes.len() > limit {
         return Err(BackendError::new(
-            "DOCUMENT_TOO_LARGE",
+            futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
             "File grew beyond the supported byte limit",
         ));
     }
@@ -231,7 +231,7 @@ pub(crate) fn file_hash(path: &Path, limit: usize) -> Result<Option<String>> {
     }
     if metadata.len() > limit as u64 {
         return Err(BackendError::new(
-            "DOCUMENT_TOO_LARGE",
+            futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
             "File exceeds the available document working-memory allowance",
         ));
     }
@@ -249,14 +249,14 @@ pub(crate) fn file_hash(path: &Path, limit: usize) -> Result<Option<String>> {
         length = length.saturating_add(count);
         if length > limit {
             return Err(BackendError::new(
-                "DOCUMENT_TOO_LARGE",
+                futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
                 "File grew beyond the admitted allowance",
             ));
         }
         digest.update(&chunk[..count]);
     }
     checked_metadata(path)?;
-    Ok(Some(digest_hex((digest.finalize()).as_slice())))
+    Ok(Some(digest_hex(&digest.finalize()[..])))
 }
 
 fn check_expected(path: &Path, expected: Option<&str>, limit: usize) -> Result<()> {
@@ -413,7 +413,9 @@ static FORCED_LINK_FAILURE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::n
 /// Stands in for volumes (exFAT, FAT32, SMB shares) that cannot create links.
 #[cfg(test)]
 pub(crate) fn force_hard_link_failure_for_test(path: &Path, enabled: bool) {
-    let mut paths = FORCED_LINK_FAILURE.lock().expect("forced link set");
+    let mut paths = FORCED_LINK_FAILURE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if enabled {
         if !paths.iter().any(|forced| forced == path) {
             paths.push(path.to_path_buf());

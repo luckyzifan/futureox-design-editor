@@ -355,8 +355,16 @@ export function localWindowTitle(count: number, locale: InterfaceLocale) {
 export function followLabel(name: string, following: boolean, locale: InterfaceLocale) {
   return `${name} · ${translateProfessional(following ? '停止跟随' : '跟随视图', locale)}`
 }
+export function stripInternalErrorPrefix(message: string): string {
+  let clean = message.trim()
+  while (/^(?:Error:\s*|本机联动[：:]\s*|Local windows[：:]\s*)/i.test(clean)) {
+    clean = clean.replace(/^(?:Error:\s*|本机联动[：:]\s*|Local windows[：:]\s*)/i, '').trim()
+  }
+  return clean
+}
 export function localLinkStatus(message: string, locale: InterfaceLocale) {
-  return locale === 'en' ? `Local windows: ${translateProfessional(message, locale)}` : `本机联动：${message}`
+  const clean = stripInternalErrorPrefix(message)
+  return translateProfessional(clean, locale)
 }
 export function shapeRegionLabel(id: string, locale: InterfaceLocale) { return locale === 'en' ? `Region ${id}` : `区域 ${id}` }
 export function shapeSelectionSummary(selected: number, total: number, locale: InterfaceLocale) {

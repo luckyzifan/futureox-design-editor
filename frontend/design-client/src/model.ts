@@ -1847,6 +1847,102 @@ export function validateStructure(doc: DesignDocument) {
   if (seen.size !== count) throw new Error('存在未归属页面的图层；本次操作未应用')
 }
 
+/** Structure check for a document that differs from a valid one only by moving
+ * whole subtrees between `children` lists, as a drag preview does: `next`
+ * may differ from `base` in the list of `target` and in the lists the nodes
+ * in `moving` came from, and nowhere else. It re-establishes every rule of
+ * validateStructure from those lists instead of walking the whole document:
+ * each moved node is referenced exactly once, nothing else changed
+ * membership, every reference in a changed list resolves, and each moved
+ * subtree still hangs under a page at most 64 levels deep. `base` must
+ * already satisfy validateStructure; a caller that cannot promise that, or
+ * cannot name the changed lists, uses validateStructure. Same errors. */
+export function validateMovedStructure(
+  base: DesignDocument, next: DesignDocument, moving: readonly string[], target: string, parents: ReadonlyMap<string, string>,
+) {
+  const moved = new Set(moving)
+  if (!moved.size) return
+  // Typed declarations: a call that never returns lets the checks narrow.
+  const invalid: () => never = () => { throw new Error('图层结构包含无效或重复引用；本次操作未应用') }
+  const tooDeep: () => never = () => { throw new Error('图层嵌套最多支持 64 层；本次操作未应用') }
+  const orphan: () => never = () => { throw new Error('存在未归属页面的图层；本次操作未应用') }
+  const list = (doc: DesignDocument, container: string) =>
+    doc.nodes[container]?.children ?? doc.pages.find(page => page.id === container)?.children
+  const containers = new Set<string>([target])
+  for (const id of moved) {
+    const from = parents.get(id)
+    // A moved node was somewhere before, and still exists.
+    if (from === undefined || !next.nodes[id]) invalid()
+    containers.add(from)
+  }
+  // Where each moved node is now, and that in each of these lists nothing
+  // else changed membership: any other change is out of the contract and
+  // is rejected rather than checked.
+  const place = new Map<string, string>()
+  for (const container of containers) {
+    const before = list(base, container), after = list(next, container)
+    if (!before || !after) invalid()
+    const stays = new Map<string, number>()
+    for (const id of before) if (!moved.has(id)) stays.set(id, (stays.get(id) ?? 0) + 1)
+    for (const id of after) {
+      if (!next.nodes[id]) invalid()
+      if (moved.has(id)) {
+        if (place.has(id)) invalid()
+        place.set(id, container)
+      } else {
+        const left = (stays.get(id) ?? 0) - 1
+        if (left < 0) invalid()
+        stays.set(id, left)
+      }
+    }
+    // A reference that is no longer where it was left a node no page reaches.
+    for (const left of stays.values()) if (left > 0) orphan()
+  }
+  // A moved node that reached none of these lists is such a node too.
+  if (place.size !== moved.size) orphan()
+  const isPage = (id: string) => next.pages.some(page => page.id === id)
+  // Each node is referenced at most once here, so a walk that meets itself
+  // again is a cycle no page reaches.
+  /** Levels below its page of a node placed in `container`, through the
+   * structure of `next`. */
+  const depthBelow = (container: string) => {
+    let depth = 0, at = container
+    const seen = new Set<string>()
+    for (;;) {
+      if (seen.has(at)) orphan()
+      seen.add(at)
+      if (isPage(at)) return depth
+      if (!next.nodes[at]) invalid()
+      const up = place.get(at) ?? parents.get(at)
+      if (up === undefined) orphan()
+      depth++
+      at = up
+    }
+  }
+  for (const id of moved) {
+    // A moved node inside another moved node is covered by that outer node.
+    const from = parents.get(id)!
+    if (moved.has(from)) continue
+    const depth = depthBelow(place.get(id)!)
+    if (depth > 64) tooDeep()
+    let before = 0
+    for (let up = from; !isPage(up); up = parents.get(up)!) before++
+    // The subtree kept its shape, so it only needs walking where it now sits deeper.
+    if (depth <= before) continue
+    const stack: [string, number][] = [[id, depth]]
+    const seen = new Set<string>()
+    while (stack.length) {
+      const [node, level] = stack.pop()!
+      if (seen.has(node)) invalid()
+      seen.add(node)
+      if (level > 64) tooDeep()
+      const children = next.nodes[node]?.children
+      if (!children) invalid()
+      for (const child of children) stack.push([child, level + 1])
+    }
+  }
+}
+
 export function hasAnimatedLayoutSpacing(d: { animations?: { tracks?: { keyframes?: { value?: { layoutGap?: number } }[] }[] }[] }): boolean {
   return !!d.animations?.some(clip => clip.tracks?.some(track => track.keyframes?.some(key => key.value?.layoutGap !== undefined)))
 }

@@ -150,7 +150,8 @@ async function closePreview(){const b=document.querySelector<HTMLButtonElement>(
 async function command(k:string,options:KeyboardEventInit={}){canvas().focus();await key(k,options)}
 async function undo(){await command('z',{metaKey:true})}
 async function redo(){await command('z',{metaKey:true,shiftKey:true})}
-async function openPanel(){await menu('导出图像 · 1x / 2x / 3x');expect(document.querySelector('[role="dialog"][aria-label="导出图像"]')).not.toBeNull()}
+// The image panel loads on first open: its dialog shell is the loading placeholder, so wait for the panel's own controls.
+async function openPanel(){await menu('导出图像 · 1x / 2x / 3x');await settle(()=>!!button('生成 PNG'));expect(document.querySelector('[role="dialog"][aria-label="导出图像"]')).not.toBeNull()}
 async function generatePanel(){const b=button('生成 PNG');expect(b).toBeDefined();expect(b.disabled).toBe(false);await act(async()=>b.click())}
 async function escapePanel(){const panel=document.querySelector<HTMLElement>('[role="dialog"][aria-label="导出图像"]');expect(panel).not.toBeNull();await act(async()=>panel!.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})));expect(document.querySelector('[role="dialog"][aria-label="导出图像"]')).toBeNull()}
 

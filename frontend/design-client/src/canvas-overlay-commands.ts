@@ -2,6 +2,7 @@ import type { Bounds, DesignDocument, Matrix, Point } from './model'
 import { apply, type SceneEntry } from './geometry'
 import { DISTANCE_PILL_FONT_SIZE, DISTANCE_PILL_TEXT, spacingDiagram, type Measurement, type SpacingPill } from './canvas-measurements'
 import { selectionSizeLabel } from './selection-size-label'
+import { selectionMemberCorners } from './selection-outline'
 import { SELECTION_BLUE, SIZE_PILL_TEXT, SKETCH_SELECTION } from './selection-blue'
 import type { CanvasLabel } from './kernel/gpu/canvas-labels'
 import type { CanvasOverlay } from './kernel/gpu/canvas-overlay'
@@ -34,6 +35,7 @@ export type CanvasOverlayInputs = {
   directMeasurement?: { lines: Measurement[]; pills: SpacingPill[] } | null
   zoom?: number
   uiMode?: UiMode
+  alignmentReference?: string | null
 }
 
 /** One command producer for Canvas and capture-ownership tests. Geometry is
@@ -69,7 +71,9 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlay
   const single = showSelection && selected.length === 1 ? document.nodes[selected[0].id] : undefined
   const selectionChrome = uiMode !== 'sketch' && single?.componentSet ? 'component-set'
     : uiMode !== 'sketch' && single?.mask ? 'mask' : undefined
-  const selectionIdentity = showSelection ? [owners, input.canTransform, uiMode, selectionChrome ?? ''] : null
+  const selectionIdentity = showSelection
+    ? [owners, input.canTransform, uiMode, selectionChrome ?? '', ...(uiMode === 'sketch' && selected.length > 1 && input.alignmentReference ? [input.alignmentReference] : [])]
+    : null
   const selectionName = single?.name ?? ''
   const targetIdentity = measurementTarget ? [measurementTarget.id, measurementTarget.bounds.x, measurementTarget.bounds.y,
     measurementTarget.bounds.width, measurementTarget.bounds.height] : null
@@ -108,11 +112,19 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlay
     labels.push({ anchor: pill.anchor, offset: pill.offset, text: pill.text,
       size: DISTANCE_PILL_FONT_SIZE, color: DISTANCE_PILL_TEXT, centered: true, kind: 'measurement', frame: 'measure' })
   }
+  const members = showSelection && selected.length > 1
+    ? selected.flatMap(entry => {
+        const corners = selectionMemberCorners(document, entry.id, entry.matrix)
+        if (!corners?.length) return []
+        const reference = uiMode === 'sketch' && input.alignmentReference === entry.id
+        return [reference ? { corners, reference: true } : { corners }]
+      })
+    : undefined
   return {document,pageId:input.pageId,epoch:input.epoch,uiIdentity,chromeHoldIdentity,
     selectionIdentity:selectionIdentity ? JSON.stringify(selectionIdentity) : undefined,
     commands:{pixelGrid:input.pixelGrid,labels,measurements,...(crispMeasurements ? { crispMeasurements } : {}),
     transforms:Object.fromEntries(owners.map(id=>[id,document.nodes[id].transform])),
-    selection:showSelection?{corners:selectionCorners,handles:input.canTransform,owners,uiMode,...(selectionChrome?{chrome:selectionChrome}:{})}:undefined}}
+    selection:showSelection?{corners:selectionCorners,handles:input.canTransform,owners,uiMode,...(selectionChrome?{chrome:selectionChrome}:{}),...(members?.length?{members}:{})}:undefined}}
 }
 
 /** A late ACK for the same document must not hide a newer UI state. */

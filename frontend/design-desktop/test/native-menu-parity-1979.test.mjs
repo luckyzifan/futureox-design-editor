@@ -29,6 +29,11 @@ async function startDesktopHost(platform = 'darwin') {
   const loaded = new Promise(resolve => { ready = resolve })
   const app = new EventEmitter()
   Object.assign(app, {
+    commandLine: {
+      switches: [],
+      appendSwitch(name, value) { this.switches.push([name, value]) },
+      getSwitchValue() { return '' },
+    },
     setName(name) { state.names.push(name) },
     setPath(keyName, target) { state.paths.set(keyName, target) },
     enableSandbox() {},

@@ -1,9 +1,7 @@
 'use strict'
-// design-render serve-mode bridge for the Electron main process. This is the
-// .mjs port of frontend/design-client/src/kernel/electron/native-render-main.ts
-// — the desktop main process is plain ESM and cannot import the TS modules.
-// JSON lines remain the default. CORE_NATIVE_RENDER_PROTOCOL=frb1 explicitly
-// selects versioned binary replies; legacy TypeScript bridge clients stay JSON.
+// Electron main process bridge for design-render. Commands are JSON lines.
+// FRB1 replies carry correlated metadata and raw RGBA. The host can select
+// legacy JSON replies with CORE_NATIVE_RENDER_PROTOCOL=json.
 // CORE_FRAME_TRANSPORT=shm (opt-in, experimental, frb1 only) moves frame pixels
 // out of stdout into a host-owned slot file; see native-render-shm.mjs.
 import { spawn } from 'node:child_process'
@@ -22,6 +20,11 @@ export const NATIVE_RENDER_MAX_PENDING = 8
 export const NATIVE_RENDER_MAX_PENDING_BYTES = 96 * 1024 * 1024
 export const NATIVE_RENDER_MAX_COMPILE_TIMEOUT_MS = 1_800_000
 const NATIVE_PROGRESS_TOKEN = 'FUTUREOX_NATIVE_PROGRESS '
+// A JSON-mode frame inlines base64 pixels: the maximum RGBA payload (48 MiB)
+// encodes to exactly 64 MiB before the JSON wrapper, leaving no room under
+// MAX_FRAME_BYTES. Keep the request cap unchanged and allow bounded reply
+// metadata headroom instead of tearing the child down on a legal frame.
+export const NATIVE_RENDER_RESPONSE_BYTES = MAX_FRAME_BYTES + 2 * 1024 * 1024
 
 let warnedFrameTransport = false
 
@@ -33,7 +36,7 @@ export function nativeRenderPaths(resourcesRoot) {
 }
 
 export class NativeRenderProcess {
-  constructor(binaryPath, fontPath, backend, { timeoutMs = DEFAULT_NATIVE_RENDER_TIMEOUT_MS, maxTimeoutMs, spawnProcess = spawn, protocol = 'json', platform = process.platform, killTree = killProcessTree, frameTransport = process.env.CORE_FRAME_TRANSPORT, gpuPreference, gpuWorkingBudgetMiB, pipelineCacheDir } = {}) {
+  constructor(binaryPath, fontPath, backend, { timeoutMs = DEFAULT_NATIVE_RENDER_TIMEOUT_MS, maxTimeoutMs, spawnProcess = spawn, protocol = 'frb1', platform = process.platform, killTree = killProcessTree, frameTransport = process.env.CORE_FRAME_TRANSPORT, gpuPreference, gpuWorkingBudgetMiB, pipelineCacheDir } = {}) {
     if (protocol !== 'json' && protocol !== 'frb1') throw new Error('Unknown native render protocol')
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('Invalid native render request timeout')
     if (maxTimeoutMs !== undefined && (!Number.isSafeInteger(maxTimeoutMs) || maxTimeoutMs < timeoutMs))
@@ -83,8 +86,7 @@ export class NativeRenderProcess {
   }
 
   spawnProcess() {
-    const args = ['--serve', '--backend', this.backend]
-    if (this.protocol === 'frb1') args.push('--serve-protocol', 'frb1')
+    const args = ['--serve', '--backend', this.backend, '--serve-protocol', this.protocol]
     if (this.fontPath) args.push('--font', this.fontPath)
     // The slot is host-owned: created and preallocated here, removed on stop.
     // The renderer only opens an existing, correctly sized file.
@@ -94,6 +96,7 @@ export class NativeRenderProcess {
     }
     const fontFallbacks = platformFontFallbackSpec({ platform: this.platform })
     const hostPolicyEnv = {
+      ...(fontFallbacks ? { FUTUREOX_FONT_FALLBACKS: fontFallbacks } : {}),
       ...(this.gpuPreference ? { CORE_GPU_PREFERENCE: this.gpuPreference } : {}),
       ...(this.gpuWorkingBudgetMiB !== undefined ? { CORE_GPU_WORKING_BUDGET_MIB: String(this.gpuWorkingBudgetMiB) } : {}),
       ...(this.pipelineCacheDir ? { FUTUREOX_PIPELINE_CACHE_DIR: this.pipelineCacheDir } : {}),
@@ -109,7 +112,6 @@ export class NativeRenderProcess {
           windowsHide: true,
           env: {
             ...documentChildEnvironment(process.env),
-            ...(fontFallbacks ? { FUTUREOX_FONT_FALLBACKS: fontFallbacks } : {}),
             ...hostPolicyEnv,
           },
         } : hasHostPolicyEnv ? {
@@ -175,7 +177,7 @@ export class NativeRenderProcess {
       const newline = chunk.indexOf(10, offset)
       const end = newline < 0 ? chunk.length : newline
       const part = chunk.subarray(offset, end)
-      if (this.bufferBytes + part.length > MAX_FRAME_BYTES) {
+      if (this.bufferBytes + part.length > NATIVE_RENDER_RESPONSE_BYTES) {
         void this.stop(new Error('Native render response exceeded limit')); return
       }
       this.parts.push(part); this.bufferBytes += part.length
@@ -251,8 +253,16 @@ export class NativeRenderProcess {
     const command = this.protocol === 'frb1' ? { ...msg, session: this.sessionId, id } : msg
     const frame = JSON.stringify(command) + '\n'
     const bytes = Buffer.byteLength(frame)
-    if (bytes - 1 > MAX_FRAME_BYTES || this.pendingBytes + bytes > NATIVE_RENDER_MAX_PENDING_BYTES)
-      return Promise.reject(new Error('Native render request byte budget exceeded'))
+    if (bytes - 1 > MAX_FRAME_BYTES)
+      return Promise.reject(Object.assign(
+        new Error('Native render request exceeds the 64 MiB bridge limit; large documents stay on the WASM renderer'),
+        { code: 'NATIVE_RENDER_TOO_LARGE' },
+      ))
+    if (this.pendingBytes + bytes > NATIVE_RENDER_MAX_PENDING_BYTES)
+      return Promise.reject(Object.assign(
+        new Error('Native render request byte budget exceeded'),
+        { code: 'NATIVE_RENDER_BUSY' },
+      ))
     return new Promise((resolve, reject) => {
       const hardDeadline = Date.now() + this.maxTimeoutMs
       const timer = setTimeout(() => { void this.stop(new Error('Native render timed out')) }, this.timeoutMs)
@@ -338,7 +348,8 @@ export class NativeRenderProcess {
  * process.resourcesPath when packaged). A missing binary is not fatal: the
  * handlers report { ok: false } and the renderer keeps its WASM worker path.
  */
-export function registerNativeRender(ipcMain, { resourcesRoot, cpuOnly = false, timeoutMs, gpuPreference, gpuWorkingBudgetMiB, pipelineCacheDir, assertSender }) {
+export function registerNativeRender(ipcMain, options) {
+  const { resourcesRoot, cpuOnly = false, timeoutMs, gpuPreference, pipelineCacheDir, assertSender } = options
   const { binary, font } = nativeRenderPaths(resourcesRoot)
   const binaryPath = existsSync(binary) ? binary : undefined
   if (!binaryPath) console.warn(`原生渲染桥:design-render 未安装于 ${binary},native-render:* 调用将返回错误`)
@@ -377,8 +388,9 @@ export function registerNativeRender(ipcMain, { resourcesRoot, cpuOnly = false, 
   }
   const session = () => {
     if (!binaryPath) throw new Error(`design-render binary not installed at ${binary}`)
+    const { gpuWorkingBudgetMiB } = options
     if (!bridge) bridge = new NativeRenderProcess(binaryPath, fontPath, backend, {
-      protocol: process.env.CORE_NATIVE_RENDER_PROTOCOL ?? 'json',
+      protocol: process.env.CORE_NATIVE_RENDER_PROTOCOL,
       frameTransport: process.env.CORE_FRAME_TRANSPORT,
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
       ...(gpuPreference === undefined ? {} : { gpuPreference }),

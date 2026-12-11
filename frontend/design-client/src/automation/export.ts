@@ -18,6 +18,7 @@ import {
 } from './context'
 import { createScssColorSession } from './scss-export'
 import { cssLinearGradient, cssRadialGradient } from './css-gradient'
+import { bytesToBase64 } from '../shared/encoding'
 
 export type CodeExportOptions = Pick<ContextOptions, 'pageId' | 'nodeIds'> & { maxNodes?: number; syntax?: 'css' | 'scss' }
 export type CodeAsset = AssetReference & { path: string; emitted: boolean; dataUrl?: string }
@@ -50,11 +51,6 @@ export function exportNativeDocument(document: DesignDocument) {
   const bytes = new TextEncoder().encode(content).byteLength
   if (new TextEncoder().encode(JSON.stringify(content)).byteLength > EXPORT_LIMITS.nativeBytes) throw new AutomationError('invalid_params', 'Native document exceeds the 32 MiB automation transfer budget (64 KiB reserved); use the existing native file export')
   return { format: 'futureox.design-document.v1', nativeFormat: 'native-json', encoding: 'utf8', mimeType: 'application/json', filename: 'design.json', content, bytes, schemaVersion: document.schemaVersion, lossless: true }
-}
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = ''
-  for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768))
-  return btoa(binary)
 }
 export function exportBinaryDocument(document: DesignDocument) {
   const bytes = encodeDocumentBinary(document)

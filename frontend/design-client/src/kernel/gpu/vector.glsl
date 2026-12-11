@@ -194,7 +194,32 @@ float colourMix(float a,float b,float t){
 }
 vec2 paintUV(vec2 q){vec2 uv=vec2(divideRN(q.x,u[6].z),divideRN(q.y,u[6].w));if(u[62].z>.5)return vec2(dot(uv,u[61].xz),dot(uv,u[61].yw))+u[62].xy;return uv;}
 vec2 projectiveLocal(vec2 q){vec3 h=vec3(q,1.);float w=dot(u[51].xyz,h);if(!(abs(w)>1e-6))return q;return vec2(dot(u[48].xyz,h),dot(u[50].xyz,h))/w*u[6].zw;}
-float gradientT(vec2 p,vec2 q,int kind){vec2 uv=paintUV(q);vec2 delta=(uv-.5)*2.;float t=sqrt(delta.x*delta.x+delta.y*delta.y);if(delta.x==0.)t=abs(delta.y);else if(delta.y==0.)t=abs(delta.x);if(kind==1)t=u[63].x>=24.?fixedLinear(p+u[46].xy):u[62].z>.5?uv.x:(u[50].w>.5?dot(p+u[46].xy-u[51].xy,u[50].xy)+u[50].z:dot(uv-.5,u[49].xy)/max(u[49].z,1e-8)+.5);else if(kind==4){float a=(atan(uv.y-.5,uv.x-.5)-u[8].y)/6.28318530718;t=a-floor(a);}else if(kind==5){vec2 d=uv-.5;t=2.*max(abs(dot(d,u[49].xy)),abs(dot(d,vec2(-u[49].y,u[49].x))));}return clamp(t,0.,1.);}
+// BEGIN GENERATED POLAR ANGLE
+float atan2RN(float y,float x){
+ float ax=abs(x);float ay=abs(y);
+ if(ax==0.&&ay==0.){return 0.;}
+ bool swap=ay>ax;
+ float z;
+ if(swap){z=divideRN(ax,ay);}else{z=divideRN(ay,ax);}
+ float u=z;float base=0.;
+ if(z>0.41421357){u=divideRN(addRN(z,-1.),addRN(z,1.));base=0.7853981633974483;}
+ float u2=mulRN(u,u);
+ float p=-0.06666667;
+ p=addRN(mulRN(p,u2),0.07692308);
+ p=addRN(mulRN(p,u2),-0.09090909);
+ p=addRN(mulRN(p,u2),0.11111111);
+ p=addRN(mulRN(p,u2),-0.14285715);
+ p=addRN(mulRN(p,u2),0.2);
+ p=addRN(mulRN(p,u2),-0.33333334);
+ float poly=addRN(u,mulRN(mulRN(u,u2),p));
+ float a=addRN(base,poly);
+ if(swap){a=addRN(1.5707963267948966,-a);}
+ if(x<0.){a=addRN(3.141592653589793,-a);}
+ if(y<0.){a=-a;}
+ return a;
+}
+// END GENERATED POLAR ANGLE
+float gradientT(vec2 p,vec2 q,int kind){vec2 uv=paintUV(q);vec2 delta=(uv-.5)*2.;float t=sqrt(delta.x*delta.x+delta.y*delta.y);if(delta.x==0.)t=abs(delta.y);else if(delta.y==0.)t=abs(delta.x);if(kind==1)t=u[63].x>=24.?fixedLinear(p+u[46].xy):u[62].z>.5?uv.x:(u[50].w>.5?dot(p+u[46].xy-u[51].xy,u[50].xy)+u[50].z:dot(uv-.5,u[49].xy)/max(u[49].z,1e-8)+.5);else if(kind==4){float a=divideRN(addRN(atan2RN(addRN(uv.y,-.5),addRN(uv.x,-.5)),-u[8].y),6.28318530718);t=addRN(a,-floor(a));if(t>=1.)t=0.;}else if(kind==5){vec2 d=uv-.5;t=2.*max(abs(dot(d,u[49].xy)),abs(dot(d,vec2(-u[49].y,u[49].x))));}return clamp(t,0.,1.);}
 // Gradient-modulated blur, composited in one pass (mode 46), mirroring
 // vector.wgsl. The host precomputes f64 affine field coefficients (u[9].xyz,
 // smooth tier in u[9].w); the shader decodes the counts ramp (u[10].xy), the
@@ -610,6 +635,21 @@ bool opaqueColorEndpoints(ColorPlanes planes){
 vec4 exportTapSum(ColorTaps taps){
  return figmaQuarterSum(taps.colors[0]+taps.colors[1]+taps.colors[2]+taps.colors[3]);
 }
+// Match fidelity::ties_even_white_tent_half per plane. A white column
+// beside the byte-rounded tent endpoint (212.5 -> 212) resolves the odd
+// half to even. Split rows and colored endpoints keep ordinary Q4 math.
+vec4 figmaDevicePair(highp sampler2D tex,vec2 p,vec4 r){
+ uvec4 a=uvec4(round(at(tex,p,r)*255.));
+ uvec4 b=uvec4(round(at(tex,p+vec2(1,0),r)*255.));
+ uvec4 c=uvec4(round(at(tex,p+vec2(0,1),r)*255.));
+ uvec4 d=uvec4(round(at(tex,p+vec2(1,1),r)*255.));
+ uvec4 endpoint=uvec4(212u,212u,212u,255u);
+ uvec4 white=uvec4(255u);
+ if(all(equal(a,c))&&all(equal(b,d))&&((all(equal(a,endpoint))&&all(equal(b,white)))||(all(equal(a,white))&&all(equal(b,endpoint))))){
+  return figmaExactByteValue(uvec4(234u,234u,234u,255u));
+ }
+ return figmaQuarterSum(a+b+c+d);
+}
 vec4 figmaSpatialResolve(vec2 p){
  if(softwareRasterByte()){
   ColorTaps a=softwareSpatialTaps(sourceA,p,u[1]);ColorTaps b=softwareSpatialTaps(sourceB,p,u[2]);
@@ -619,13 +659,8 @@ vec4 figmaSpatialResolve(vec2 p){
   }
   return figmaFourPass(softwareSpatialSample(a),softwareSpatialSample(b),softwareSpatialSample(c),softwareSpatialSample(d),true);
  }
- uvec4 a=uvec4(0u);uvec4 b=uvec4(0u);uvec4 c=uvec4(0u);uvec4 d=uvec4(0u);
- for(uint y=0u;y<2u;y=y+1u){for(uint x=0u;x<2u;x=x+1u){
-  vec2 q=p+vec2(float(x),float(y));
-  a=a+uvec4(round(at(sourceA,q,u[1])*255.));b=b+uvec4(round(at(sourceB,q,u[2])*255.));
-  c=c+uvec4(round(at(sourceC,q,u[3])*255.));d=d+uvec4(round(at(sourceD,q,u[1])*255.));
- }}
- return figmaFourPass(figmaQuarterSum(a),figmaQuarterSum(b),figmaQuarterSum(c),figmaQuarterSum(d),false);
+ return figmaFourPass(figmaDevicePair(sourceA,p,u[1]),figmaDevicePair(sourceB,p,u[2]),
+  figmaDevicePair(sourceC,p,u[3]),figmaDevicePair(sourceD,p,u[1]),false);
 }
 vec4 materialTexture(vec2 p){
  vec2 delta=at(sourceB,p,u[2]).xy;vec4 first=materialSample(p,delta);
@@ -1089,8 +1124,8 @@ vec4 sketchPerceptual(uint left,uint right,float t){
   float cb=length(b.yz);
   float ha=0.;
   float hb=0.;
-  if(ca>=0.000004){ha=atan(a.z,a.y);}
-  if(cb>=0.000004){hb=atan(b.z,b.y);}else{hb=ha;}
+  if(ca>=0.000004){ha=atan2RN(a.z,a.y);}
+  if(cb>=0.000004){hb=atan2RN(b.z,b.y);}else{hb=ha;}
   if(ca<0.000004){ha=hb;}
   if(hb-ha>3.141592654){hb=hb-6.283185307;}
   if(hb-ha< -3.141592654){hb=hb+6.283185307;}

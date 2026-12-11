@@ -14,6 +14,8 @@ import { fitBounds } from './canvas-camera'
 import { commitExportEdits } from './export-ownership'
 import { figPresetOmissionMessage } from './file-menu-messages'
 import { desktopBridge } from './desktop'
+import { download } from './persistence'
+import { createSvgArtifact } from './svg-artifact'
 import { KernelClient } from './kernel/client'
 import {
   encodeDesktopFrames,
@@ -27,6 +29,47 @@ import {
 
 const AllAssetsExport = lazy(() => import('./AllAssetsExport').then(module => ({ default: module.AllAssetsExport })))
 type Asset = { name: string; url: string; width: number; height: number; scale: number; pdf: boolean; pdfVector: boolean }
+
+/** Everything that changes the bytes or range of the current preview. The
+ * panel clears its download links when this key differs from the request the
+ * links were generated for, instead of leaving last-run files downloadable. */
+export function exportRequestKey(input: {
+  kind: ExportTarget['kind'] | 'assets'
+  selection: readonly string[]
+  page: string
+  documentId: string
+  version: number
+  format: string
+  scales: readonly number[]
+  padding: string
+  region: { x: string; y: string; width: string; height: string }
+  gamut: string
+  jpegQuality: number
+  figmaTarget: string
+  svgScale?: string
+  svgPrecision?: string
+  svgCompression?: string
+  svgTextMode?: string
+  svgEmbedFonts?: boolean
+}): string {
+  return JSON.stringify({
+    kind: input.kind,
+    selection: input.kind === 'selection' ? [...input.selection] : [],
+    page: input.page,
+    documentId: input.documentId,
+    version: input.version,
+    format: input.format,
+    scales: [...input.scales].sort((a, b) => a - b),
+    padding: input.kind === 'page' ? input.padding : '',
+    region: input.kind === 'slice' ? input.region : '',
+    gamut: input.gamut,
+    jpegQuality: input.jpegQuality,
+    figmaTarget: input.figmaTarget,
+    svg: input.format === 'svg'
+      ? [input.svgScale, input.svgPrecision, input.svgCompression, input.svgTextMode, input.svgEmbedFonts]
+      : '',
+  })
+}
 
 function snapshotExportDocument(doc: DesignDocument): DesignDocument {
   return immutableDocument(doc) ? Object.freeze({ ...doc }) : structuredClone(doc)
@@ -84,6 +127,34 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     for (const url of urls.current) URL.revokeObjectURL(url)
     urls.current = []
   }, [])
+  const producedKey = useRef('')
+  const requestKey = exportRequestKey({
+    kind,
+    selection: s.selection,
+    page: s.page,
+    documentId: s.doc.id,
+    version: s.version,
+    format,
+    scales,
+    padding,
+    region,
+    gamut,
+    jpegQuality,
+    figmaTarget,
+    svgScale,
+    svgPrecision: precision,
+    svgCompression: compression,
+    svgTextMode: textMode,
+    svgEmbedFonts: embedFonts,
+  })
+  useEffect(() => {
+    if (!assets.length || producedKey.current === requestKey) return
+    // Target, scale, range, color and document edits all invalidate old
+    // downloads. A link must describe the settings currently on screen.
+    release()
+    setAssets([])
+    setStatus('')
+  }, [assets.length, release, requestKey])
   // The vector option is gated on what the true-vector writer can preserve
   // for the currently chosen target; blocked targets fall back to bitmap PDF.
   const vectorIssues = useMemo(() => {
@@ -156,14 +227,33 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     const committed = editor.state
     const controller = new AbortController()
     request.current = controller
+    producedKey.current = exportRequestKey({
+      kind,
+      selection: committed.selection,
+      page: committed.page,
+      documentId: committed.doc.id,
+      version: committed.version,
+      format,
+      scales,
+      padding,
+      region,
+      gamut,
+      jpegQuality,
+      figmaTarget,
+      svgScale,
+      svgPrecision: precision,
+      svgCompression: compression,
+      svgTextMode: textMode,
+      svgEmbedFonts: embedFonts,
+    })
     setBusy(true)
     setStatus(tx(`正在生成 ${format.toUpperCase()}…`, `Generating ${format.toUpperCase()}…`))
     release()
     setAssets([])
     try {
       if(format==='fig'){
-        const [{selectedSketchDocument},{exportFigInWorker},{download},{filename}]=await Promise.all([
-          import('./sketch-selection-export'),import('./import-file-worker'),import('./persistence'),import('./export')
+        const [{selectedSketchDocument},{exportFigInWorker},{filename}]=await Promise.all([
+          import('./sketch-selection-export'),import('./import-file-worker'),import('./export')
         ])
         let exportDoc: DesignDocument
         let label: string
@@ -196,8 +286,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         if(exportSelectedSketch){
           name=await exportSelectedSketch()
         }else{
-          const [{selectedSketchDocument},{exportSketchInWorker},{download},{filename}]=await Promise.all([
-            import('./sketch-selection-export'),import('./import-file-worker'),import('./persistence'),import('./export')
+          const [{selectedSketchDocument},{exportSketchInWorker},{filename}]=await Promise.all([
+            import('./sketch-selection-export'),import('./import-file-worker'),import('./export')
           ])
           const label=selection.length===1?committed.doc.nodes[selection[0]].name:tx('选区','Selection')
           const document=selectedSketchDocument(committed.doc,selection,label)
@@ -238,7 +328,6 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         if ('bindExportSource' in exportModule) exportModule.bindExportSource?.(document, committed.doc)
         const { svgSource, filename } = exportModule
         if (options.fontMode === 'embed') {
-          const { createSvgArtifact } = await import('./svg-artifact')
           const artifact = await createSvgArtifact(document, page, target, options, controller.signal)
           if (controller.signal.aborted || request.current !== controller) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
           const url=URL.createObjectURL(artifact.blob); urls.current.push(url)
@@ -384,6 +473,25 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       if (controller.signal.aborted || request.current !== controller) return
       const url = URL.createObjectURL(new Blob([encoded.bytes], { type: encoded.mime }))
       urls.current.push(url)
+      producedKey.current = exportRequestKey({
+        kind,
+        selection: editor.state.selection,
+        page: editor.state.page,
+        documentId: editor.state.doc.id,
+        version: editor.state.version,
+        format,
+        scales,
+        padding,
+        region,
+        gamut,
+        jpegQuality,
+        figmaTarget,
+        svgScale,
+        svgPrecision: precision,
+        svgCompression: compression,
+        svgTextMode: textMode,
+        svgEmbedFonts: embedFonts,
+      })
       setAssets([{
         name: motionFileName(clip.name, format),
         url,

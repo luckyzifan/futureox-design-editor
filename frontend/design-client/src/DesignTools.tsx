@@ -4,7 +4,8 @@ import { hasLogic } from './prototype-logic'
 import { normalizePrototypeKey, type PrototypeTrigger } from './prototype-triggers'
 import { validatePrototype } from './automation/interactions'
 import { modalKeyDown } from './modal-keyboard'
-import { VariablesPanel } from './VariablesPanel'
+import { DeferredPanel } from './deferred-panel'
+import { loadPrototypePlayer, loadVariablesPanel } from './design-tools-loaders'
 import { commitPendingEdits } from './pending-edits'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
@@ -12,8 +13,10 @@ import { uid, defaultTextStyle, type DesignDocument } from './model'
 import {
   emptySystem,
   installLibrary,
+  librarySourceId,
   publishLibrary,
   verifyLibrary,
+  prepareDesignLibrary,
   prepareSketchLibrary,
   variableValue,
 } from './design-system'
@@ -21,7 +24,6 @@ import { importFileInWorker } from './import-file-worker'
 import { download } from './persistence'
 import type { Interaction, PrototypeAction, PrototypeOverflow, PrototypeScrollBehavior } from './prototype'
 import { assignPrototypeScrollBehavior, hasSchemaExtras, readPrototypeScrollBehavior } from './prototype'
-import { PrototypePlayer } from './PrototypePlayer'
 import { PrototypeFlowsPanel } from './PrototypeFlowsPanel'
 import { addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { jumpToNode } from './canvas-navigation'
@@ -30,6 +32,7 @@ import { SketchLibraryReplacement } from './SketchLibraryReplacement'
 
 export type DesignToolsTab = 'variables' | 'styles' | 'libraries' | 'prototype'
 import { registerLibrarySource, librarySource, editLibrary } from './sketch-library-links'
+
 import { interfacePreference as sketchPreferences } from './interface-preference'
 
 export function DesignTools({ editor, onClose, initialTab = 'variables', embedded = false, allowPrototype = true, onPresent }: { editor: Editor; onClose: () => void; initialTab?: DesignToolsTab; embedded?: boolean; allowPrototype?: boolean; onPresent?: (startNode?: string) => void }) {
@@ -124,7 +127,9 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
             ))}
           </nav>}
           {error && <p role="alert">{tr(error)}</p>}
-          {tab === 'variables' && <VariablesPanel key={`${doc.id}:${editor.sessionGeneration}`} editor={editor} />}
+          {tab === 'variables' && <DeferredPanel key={`${doc.id}:${editor.sessionGeneration}`} load={loadVariablesPanel} locale={locale}
+            component="variables-panel" panelProps={{ editor }}
+            fallback={<p className="dialog-status-note" role="status">{locale === 'en' ? 'Loading panel…' : '正在加载面板…'}</p>} />}
           {tab === 'styles' && (
             <section className="design-tools-section">
               <div className="dialog-toolbar">
@@ -230,7 +235,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
             <section className="design-tools-section">
               <div className="dialog-card">
                 <p className="dialog-status-note">
-                  {tr('发布当前文档的组件为带版本与摘要的组件库；在其他文件导入，同一组件库的更新保留实例覆盖。')}
+                  {tr('发布当前文档的组件为带版本与摘要的组件库；本地 .fig / .fd / .sketch 设计也能直接挂载为库快照；再次选择同名文件即更新版本并保留实例覆盖。')}
                 </p>
                 <div className="dialog-toolbar">
                   <input
@@ -268,7 +273,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                 ref={file}
                 hidden
                 type="file"
-                accept=".fdlib,.sketch"
+                accept=".fdlib,.sketch,.fig,.fd"
                 onChange={async (e) => {
                   const f = e.target.files?.[0]
                   e.target.value = ''
@@ -278,18 +283,32 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                     if (f.size > 32 * 1024 * 1024) throw new Error('组件库超过 32 MB')
                     const target = editor.state.doc
                     let warnings: string[] = []
+                    const sourceFormat = /\.(fig|fd)$/i.exec(f.name)?.[1]?.toLowerCase()
                     const p = f.name.toLowerCase().endsWith('.sketch')
                       ? await importStep(request, async () => {
                           const imported = await importFileInWorker(f, f.name.replace(/\.sketch$/i,''), 'sketch-library', request.signal)
                           warnings = imported.warnings
                           return prepareSketchLibrary(imported.document, target)
                         })
-                      : await (async () => {
-                          const source = await importStep(request, () => f.text())
-                          return importStep(request, () => verifyLibrary(JSON.parse(source)))
-                        })()
+                      : sourceFormat === 'fig' || sourceFormat === 'fd'
+                        ? await importStep(request, async () => {
+                            const bytes = await f.arrayBuffer()
+                            const id = await librarySourceId(f.name)
+                            const imported = await importFileInWorker(
+                              bytes,
+                              f.name.replace(/\.(fig|fd)$/i, ''),
+                              sourceFormat,
+                              request.signal,
+                            )
+                            warnings = imported.warnings
+                            return prepareDesignLibrary({ ...imported.document, id }, target)
+                          })
+                        : await (async () => {
+                            const source = await importStep(request, () => f.text())
+                            return importStep(request, () => verifyLibrary(JSON.parse(source)))
+                          })()
                     request.assertCurrent()
-                    const result=editor.change('安装组件库', (d) => installLibrary(d, p))
+                    const result=editor.change('安装组件库', (d) => installLibrary(d, p, sourceFormat === 'fig' || sourceFormat === 'fd'))
                     if(f.name.toLowerCase().endsWith('.sketch') && result.status!=='rejected' &&
                       request.isCurrent() && editor.state.doc.designSystem?.libraries[p.id]?.digest===p.digest){
                       registerLibrarySource(editor,p.id,f)
@@ -297,7 +316,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                     }
                     setError(editor.state.doc === target && editor.state.message !== '安装组件库' ? editor.state.message : warnings.join('；'))
                   } catch (e) {
-                    if (request.isCurrent()) setError(String(e))
+                    if (request.isCurrent()) setError(e instanceof Error ? e.message : String(e))
                   }
                 }}
               />
@@ -1040,7 +1059,8 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
           )}
         </div>
       </div>
-      {allowPrototype && !onPresent && preview && <PrototypePlayer document={doc} presentation startNode={preview.startNode} pageId={page} onClose={() => setPreview(null)} />}
+      {allowPrototype && !onPresent && preview && <DeferredPanel load={loadPrototypePlayer} locale={locale} component="prototype-player"
+        panelProps={{ document: doc, presentation: true, startNode: preview.startNode, pageId: page, onClose: () => setPreview(null) }} fallback={null} />}
     </>
   )
 }

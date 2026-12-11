@@ -25,7 +25,47 @@ test('windows declares trusted font directories and family order', () => {
   ])
 })
 
-test('non-windows and missing roots produce no host policy', () => {
+test('linux declares trusted font directories and family order', () => {
+  const withHome = JSON.parse(platformFontFallbackSpec({
+    platform: 'linux',
+    env: { HOME: '/home/tester/' },
+  }))
+  assert.deepEqual(withHome.dirs, [
+    '/usr/share/fonts',
+    '/usr/local/share/fonts',
+    '/home/tester/.local/share/fonts',
+  ])
+  assert.deepEqual(withHome.families, [
+    'Noto Sans CJK SC',
+    'Noto Sans CJK TC',
+    'Noto Sans CJK JP',
+    'Noto Sans CJK KR',
+    'Noto Color Emoji',
+    'DejaVu Sans',
+  ])
+
+  const systemOnly = JSON.parse(platformFontFallbackSpec({
+    platform: 'linux',
+    env: {},
+  }))
+  assert.deepEqual(systemOnly.dirs, [
+    '/usr/share/fonts',
+    '/usr/local/share/fonts',
+  ])
+  assert.deepEqual(systemOnly.families, withHome.families)
+
+  // Non-absolute HOME is ignored rather than emitting a relative directory.
+  const relativeHome = JSON.parse(platformFontFallbackSpec({
+    platform: 'linux',
+    env: { HOME: 'relative/home' },
+  }))
+  assert.deepEqual(relativeHome.dirs, [
+    '/usr/share/fonts',
+    '/usr/local/share/fonts',
+  ])
+})
+
+test('darwin and missing windows roots produce no host policy', () => {
   assert.equal(platformFontFallbackSpec({ platform: 'darwin', env: {} }), undefined)
   assert.equal(platformFontFallbackSpec({ platform: 'win32', env: {} }), undefined)
 })

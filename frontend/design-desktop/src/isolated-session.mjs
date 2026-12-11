@@ -1,0 +1,159 @@
+// Isolated Electron session security, download bounds, and design-app:// protocol handler.
+import { createReadStream } from 'node:fs'
+import { readFile, stat } from 'node:fs/promises'
+import path from 'node:path'
+import { Readable } from 'node:stream'
+
+const ALLOWED_DOWNLOAD_EXTENSIONS = new Set([
+  '.png', '.svg', '.svgz', '.jpg', '.jpeg', '.webp', '.tiff', '.tif', '.heic', '.pdf', '.json', '.fdlib', '.sketch', '.fig',
+])
+const MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
+const IMMUTABLE_ASSET_RE = /^\/assets\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|woff2?|ttf)$/
+const HASHED_FONT_OR_KERNEL_RE = /^\/fonts\/[A-Za-z0-9_./-]+\.ttf$/
+const SHA256_RE = /^[0-9a-f]{64}$/
+// Assets at or above this size are streamed from disk rather than buffered whole
+// in the main-process heap (the WASM kernel and CJK fonts are tens of MiB).
+const STREAM_THRESHOLD_BYTES = 1024 * 1024
+
+function sanitizeDownloadFilename(raw) {
+  return Array.from(path.basename(raw))
+    .map(character => (character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127 || '/\\'.includes(character) ? '_' : character))
+    .join('')
+    .slice(0, 200)
+}
+
+export async function configureIsolatedSession({
+  isolated,
+  appUrl,
+  csp,
+  mimeTypes,
+  rendererRoot,
+  sharedFontsRoot,
+  isAppResource,
+  resourcePath,
+  getWindow,
+  getLocale,
+  desktopText,
+  dialog,
+  renderCheck,
+  serveRenderCheck,
+  serveSourceBitmap,
+  bitmapOwner,
+  recoveryDir,
+  onProtocolFailure,
+}) {
+  isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+  isolated.setPermissionCheckHandler(() => false)
+  isolated.setDevicePermissionHandler(() => false)
+
+  isolated.on('will-download', (event, item, contents) => {
+    const name = sanitizeDownloadFilename(item.getFilename())
+    const extension = path.extname(name).toLowerCase()
+    const currentWindow = getWindow()
+    const text = desktopText[getLocale()]
+    if (
+      !currentWindow ||
+      contents !== currentWindow.webContents ||
+      contents.mainFrame.url !== appUrl ||
+      item.getInitiatorOrigin() !== 'design-app://app' ||
+      !/^blob:design-app:\/\/app\/[0-9a-f-]+$/.test(item.getURL())
+    ) {
+      event.preventDefault()
+      return
+    }
+    // FD and ZIP panel exports use export-product-file.
+    if (!ALLOWED_DOWNLOAD_EXTENSIONS.has(extension)) {
+      event.preventDefault()
+      void dialog.showMessageBox(currentWindow, { type: 'error', message: text.rejectedDownload(extension) })
+      return
+    }
+    const total = item.getTotalBytes()
+    if (!Number.isSafeInteger(total) || total <= 0 || total > MAX_DOWNLOAD_BYTES) {
+      event.preventDefault()
+      void dialog.showMessageBox(currentWindow, { type: 'error', message: text.exportUnknownSize })
+      return
+    }
+    // Existing React export buttons use Blob downloads. Retain them behind a native Save
+    // dialog, without exposing paths, arbitrary MIME writes, network downloads or shell APIs.
+    item.setSaveDialogOptions({
+      title: text.exportDesign,
+      defaultPath: name,
+      filters: [{ name: text.exportFileFilter, extensions: [path.extname(name).slice(1)] }],
+      properties: ['showOverwriteConfirmation'],
+    })
+    let sizeFailed = false
+    const sketchURL = extension === '.sketch' ? item.getURL() : null
+    item.once('done', (_event, state) => {
+      if (sketchURL && !contents.isDestroyed() && contents.mainFrame.url === appUrl) {
+        contents.send('design-desktop:sketch-download', {
+          url: sketchURL, completed: state === 'completed' && !sizeFailed,
+        })
+      }
+      const liveWindow = getWindow()
+      if (state === 'interrupted' && liveWindow && !liveWindow.isDestroyed()) {
+        void dialog.showMessageBox(liveWindow, { type: 'error', message: desktopText[getLocale()].exportInterrupted })
+      }
+    })
+    item.on('updated', () => {
+      if (!sizeFailed && (item.getReceivedBytes() > MAX_DOWNLOAD_BYTES || item.getTotalBytes() > MAX_DOWNLOAD_BYTES)) {
+        sizeFailed = true
+        item.cancel()
+        void dialog.showMessageBox(getWindow(), { type: 'error', message: desktopText[getLocale()].exportTooLarge })
+      }
+    })
+  })
+
+  isolated.webRequest.onBeforeRequest((details, callback) => {
+    callback({
+      cancel:
+        !isAppResource(details.url) &&
+        !details.url.startsWith('blob:design-app://app/') &&
+        !details.url.startsWith('data:'),
+    })
+  })
+
+  await isolated.protocol.handle('design-app', async request => {
+    try {
+      if (isAppResource(request.url) && new URL(request.url).pathname.startsWith('/source-image/')) {
+        return await serveSourceBitmap(request, bitmapOwner, recoveryDir())
+      }
+      if (renderCheck && isAppResource(request.url)) {
+        const response = await serveRenderCheck(request)
+        if (response) return response
+      }
+      if (request.method !== 'GET' || !isAppResource(request.url)) {
+        onProtocolFailure()
+        return new Response('Forbidden', { status: 403 })
+      }
+      const asset = new URL(request.url)
+      // Packaged Electron apps ship NotoSansSC.ttf once in Resources/fonts/ rather than
+      // duplicating the 17.77 MiB font inside app.asar/renderer/fonts/.
+      const resource = asset.pathname === '/fonts/NotoSansSC.ttf'
+        ? await resourcePath(sharedFontsRoot, request.url).catch(() => resourcePath(rendererRoot, request.url))
+        : await resourcePath(rendererRoot, request.url)
+      const mime = mimeTypes[path.extname(resource)]
+      if (!mime) {
+        onProtocolFailure()
+        return new Response('Not found', { status: 404 })
+      }
+      const info = await stat(resource)
+      const immutable = IMMUTABLE_ASSET_RE.test(asset.pathname) ||
+        (asset.pathname === '/kernel/design_kernel_bg.wasm' || HASHED_FONT_OR_KERNEL_RE.test(asset.pathname)) &&
+          SHA256_RE.test(asset.searchParams.get('v') ?? '')
+      const headers = {
+        'Content-Type': mime,
+        'Content-Length': String(info.size),
+        'Content-Security-Policy': csp,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-store',
+      }
+      if (info.size >= STREAM_THRESHOLD_BYTES) {
+        return new Response(Readable.toWeb(createReadStream(resource)), { headers })
+      }
+      return new Response(await readFile(resource), { headers })
+    } catch {
+      onProtocolFailure()
+      return new Response('Not found', { status: 404 })
+    }
+  })
+}

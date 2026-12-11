@@ -48,11 +48,11 @@ const WHITE: [u32; 4] = [0x3f80_0000, 0x3f80_0000, 0x3f80_0000, 0x3f80_0000];
 const GREEN: [u32; 4] = [0x0000_0000, 0x3f80_0000, 0x0000_0000, 0x3f80_0000];
 
 fn variant(source: &str, fast: bool, instrument: i32) -> String {
-    assert!(source.contains("const SMP_POINT_FAST:bool=true;"));
+    assert!(source.contains("const SMP_POINT_FAST:bool=false;"));
     assert!(source.contains("const SMP_POINT_INSTRUMENT:i32=0;"));
     source
         .replace(
-            "const SMP_POINT_FAST:bool=true;",
+            "const SMP_POINT_FAST:bool=false;",
             &format!("const SMP_POINT_FAST:bool={fast};"),
         )
         .replace(

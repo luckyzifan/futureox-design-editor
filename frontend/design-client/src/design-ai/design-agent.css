@@ -290,6 +290,13 @@
   cursor: pointer;
 }
 .nomi-node-chip:hover, .nomi-undo-chip:hover { filter: brightness(0.95); }
+.nomi-layer-pill { font-family: inherit; font-weight: 500; }
+.nomi-layer-pill.is-missing { opacity: 0.65; border-style: dashed; color: var(--cd-color-text-muted); background: var(--cd-color-surface-sunken); }
+.nomi-layer-pill-bar { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 8px 0; }
+.nomi-layer-pill-wrap { display: inline-flex; align-items: center; gap: 2px; }
+.nomi-layer-pill-remove { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--cd-color-text-muted); cursor: pointer; }
+.nomi-layer-pill-remove:hover { background: var(--cd-color-hover); color: var(--cd-color-text); }
+.design-agent-layer-notice { margin: 4px 0 0; font-size: 11px; color: var(--cd-color-warning, #b45309); }
 .nomi-md-codeblock {
   margin: 6px 0 8px;
   border: 1px solid var(--cd-color-border);

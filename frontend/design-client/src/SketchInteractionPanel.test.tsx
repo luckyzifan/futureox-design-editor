@@ -5,6 +5,7 @@ import React, { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { SketchInteractionPanel } from './SketchInteractionPanel'
+import { sketchPrototypeMenuRows } from './sketch-prototype-menu'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { blank, node } from './model'
@@ -198,4 +199,23 @@ test('the Interaction inspector exposes the native maintain-scroll flag on navig
   })
   await act(async () => { editor.undo() })
   expect(editor.state.doc.prototype?.interactions[rectangle.id][0].actions[0].transitionPreserveScroll).toBeUndefined()
+})
+
+test('floating inspector labels reuse the native prototype menu terms', async () => {
+  const rows = new Map(sketchPrototypeMenuRows.map(row => [row.command, row]))
+  expect(rows.get('sketch-animation-dissolve')?.zh).toBe('叠化')
+  expect(rows.get('sketch-trigger-hover')?.zh).toBe('悬停时')
+  expect(rows.get('sketch-trigger-press')?.zh).toBe('按下时')
+
+  await render()
+  await setSelect('链接到', frame.id)
+  await act(async () => {
+    root.render(<SketchInteractionPanel editor={editor} doc={editor.state.doc} selection={editor.state.selection} armed={false} floating />)
+  })
+  const labels = (label: string) => [...document.querySelector<HTMLSelectElement>(`[aria-label="${label}"]`)!.options].map(option => option.textContent)
+  expect(labels('触发方式')).toContain('悬停时')
+  expect(labels('触发方式')).toContain('按下时')
+  expect(labels('动画类型')).toContain('叠化')
+  expect(labels('触发方式')).not.toContain('悬停')
+  expect(labels('触发方式')).not.toContain('按下')
 })

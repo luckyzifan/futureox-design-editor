@@ -71,7 +71,7 @@ body[data-ui-mode="figma"] :is(
   --workspace-shadow: 0 14px 36px rgba(15, 23, 42, 0.16), 0 1px 3px rgba(15, 23, 42, 0.08);
 }
 
-:root[data-sketch-appearance=dark] body:has(.editor-shell[data-ui-mode="sketch"]) :is(
+:root[data-sketch-appearance=dark] body[data-ui-mode="sketch"] :is(
   .modal-backdrop,
   .settings-backdrop,
   .feature-backdrop,

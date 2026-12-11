@@ -1,5 +1,6 @@
-import { mkdir, open, rename, stat } from 'node:fs/promises'
+import { mkdir, open, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { renameWithRetry } from './atomic-replace.mjs'
 import { DIAGNOSTIC_BYTES, parseDiagnostics } from './diagnostic-store.mjs'
 /** Fixed app-owned path, never a renderer-provided filesystem path. */
 export function diagnosticFileAdapter(directory) {
@@ -17,7 +18,7 @@ export function diagnosticFileAdapter(directory) {
       await mkdir(directory, {recursive:true})
       const file = await open(`${filename}.tmp`, 'w', 0o600)
       try { await file.writeFile(safe); await file.sync() } finally { await file.close() }
-      await rename(`${filename}.tmp`, filename)
+      await renameWithRetry(`${filename}.tmp`, filename)
     },
   }
 }

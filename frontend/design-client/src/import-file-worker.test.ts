@@ -21,7 +21,7 @@ function installWorker() {
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
-test.each(['fig', 'sketch', 'pdf'] as const)('imports %s through the same bounded worker and document contract', async (format) => {
+test.each(['fig', 'sketch', 'pdf', 'fd'] as const)('imports %s through the same bounded worker and document contract', async (format) => {
   installWorker()
   const bytes = new ArrayBuffer(4), document = blank('shared editor')
   const result = importFileInWorker(bytes, 'shared editor', format)

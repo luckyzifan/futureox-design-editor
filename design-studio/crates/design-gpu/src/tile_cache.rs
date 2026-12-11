@@ -371,10 +371,10 @@ fn curve_slice(scene: &GpuScene, first: u32, count: u32) -> &[f32] {
         .unwrap_or(&[])
 }
 
-fn write_curve_bits(out: &mut Vec<u8>, scene: &GpuScene, node: &GpuNode) {
+fn feed_curve_bits(scene: &GpuScene, node: &GpuNode, mut emit: impl FnMut(&[u8])) {
     let mut push = |first: u32, count: u32| {
         for value in curve_slice(scene, first, count) {
-            out.extend_from_slice(&value.to_bits().to_le_bytes());
+            emit(&value.to_bits().to_le_bytes());
         }
     };
     if let Some(area) = &node.fill.area {
@@ -392,6 +392,7 @@ fn write_curve_bits(out: &mut Vec<u8>, scene: &GpuScene, node: &GpuNode) {
             push(analytic.first, analytic.count.saturating_mul(4));
         }
     }
+    let mut spread_rects: Vec<[i32; 4]> = Vec::new();
     for fx in &node.effects {
         if fx.visible {
             let key = futureox_design_kernel::sketch_shadow_optics::spread_path_key(&node.id, fx);
@@ -399,25 +400,42 @@ fn write_curve_bits(out: &mut Vec<u8>, scene: &GpuScene, node: &GpuNode) {
                 if let Some(area) = &path.area {
                     push(area.first, area.count);
                 }
+                spread_rects.push([path.rect.x, path.rect.y, path.rect.w as i32, path.rect.h as i32]);
             }
         }
     }
-    for fx in &node.effects {
-        if fx.visible {
-            let key = futureox_design_kernel::sketch_shadow_optics::spread_path_key(&node.id, fx);
-            if let Some(path) = scene.shadow_spread_paths.get(&key) {
-                for word in [path.rect.x, path.rect.y, path.rect.w as i32, path.rect.h as i32] {
-                    out.extend_from_slice(&word.to_le_bytes());
-                }
-            }
+    for words in spread_rects {
+        for word in words {
+            emit(&word.to_le_bytes());
         }
     }
 }
 
+fn write_curve_bits(out: &mut Vec<u8>, scene: &GpuScene, node: &GpuNode) {
+    feed_curve_bits(scene, node, |bytes| out.extend_from_slice(bytes));
+}
+
+#[cfg(test)]
 fn curves_bits(scene: &GpuScene, node: &GpuNode) -> Vec<u8> {
     let mut bits = Vec::new();
     write_curve_bits(&mut bits, scene, node);
     bits
+}
+
+struct Sha256Writer<'a>(&'a mut Sha256);
+
+impl std::io::Write for Sha256Writer<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn hash_curve_bits(hasher: &mut Sha256, scene: &GpuScene, node: &GpuNode) {
+    feed_curve_bits(scene, node, |bytes| hasher.update(bytes));
 }
 
 /// Exact preimage witness for [`node_key`]: every JSON serializer event, then
@@ -441,11 +459,13 @@ fn write_exact_witness(out: &mut Vec<u8>, scene: &GpuScene, node: &GpuNode) -> R
 }
 
 /// Per-node content fingerprint: the serialized GPU command node plus the
-/// exact analytic curve segments it references.
+/// exact analytic curve segments it references, streamed directly into SHA-256
+/// without allocating intermediate JSON strings or curve byte buffers.
 fn node_key(scene: &GpuScene, n: &GpuNode) -> Result<Key, String> {
-    let json = serde_json::to_string(n).map_err(|e| e.to_string())?;
-    let curves = curves_bits(scene, n);
-    Ok(digest(&[json.as_bytes(), &curves]))
+    let mut hasher = Sha256::new();
+    serde_json::to_writer(Sha256Writer(&mut hasher), n).map_err(|e| e.to_string())?;
+    hash_curve_bits(&mut hasher, scene, n);
+    Ok(hasher.finalize().into())
 }
 
 /// Influence rectangle per node: where edits to this node can change pixels.
@@ -1317,11 +1337,10 @@ impl TileCache {
             return Ok(None);
         }
         let started = Instant::now();
-        let saved_rgba = saved.rgba.clone();
-        let saved_linear = saved.linear.clone();
-        let mut rgba = shift_viewport_bytes(&saved_rgba, options.width, options.height, dx_i, dy_i);
-        let mut linear = saved_linear
-            .as_ref()
+        let mut rgba = shift_viewport_bytes(&saved.rgba, options.width, options.height, dx_i, dy_i);
+        let mut linear = saved
+            .linear
+            .as_deref()
             .map(|values| shift_linear_frame(values, options.width, options.height, dx_i, dy_i));
         let chunks = chunk_pan_rects(&rects);
         if chunks.is_empty() {

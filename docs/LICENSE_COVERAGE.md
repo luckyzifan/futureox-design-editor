@@ -9,10 +9,19 @@ files themselves show.
 
 - `design-studio/Cargo.toml` sets `license = "MIT"` for the workspace.
 - These crates inherit it with `license.workspace = true` and do not set a second license:
+  - `crates/design-foundation`
+  - `crates/design-native-accel`
+  - `crates/design-noise`
+  - `crates/design-geometry`
+  - `crates/design-color`
+  - `crates/design-raster`
+  - `crates/design-runtime`
+  - `crates/design-formats`
   - `crates/design-kernel`
   - `crates/design-gpu`
   - `crates/design-desktop-backend`
   - `crates/design-agent`
+  - `crates/splash-glyph`
 - `frontend/design-client`, `frontend/design-desktop`, and `frontend/design-mcp` set `"license": "MIT"`.
 
 ## Not covered by that MIT text
@@ -23,6 +32,7 @@ These keep the license written in their own files:
 | --- | --- |
 | `vendor/moxcms/Cargo.toml` | `BSD-3-Clause OR Apache-2.0` |
 | `vendor/flo_curves/Cargo.toml` | `Apache-2.0` |
+| `vendor/ttf-parser/Cargo.toml` | `MIT OR Apache-2.0` |
 
 Fonts, the Linux FFmpeg executable, fidelity references, and fixture images are
 outside this MIT metadata. Their notices stay in

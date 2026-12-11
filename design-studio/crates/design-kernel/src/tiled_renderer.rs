@@ -3,13 +3,13 @@
 //! with the renderer; host code supplies scheduling and frame deadlines.
 
 use crate::raster_surface::RasterSurfacePool;
-use crate::render_instruction::{render_trait, RenderInstruction, WorldRect};
+use crate::render_instruction::{RenderInstruction, WorldRect, render_trait};
 use crate::render_telemetry::RenderingTelemetry;
 use crate::renderer::{RenderOptions, View};
-use crate::tile_level::{TileMipLevel, LEVEL_TILE_LIMIT};
+use crate::tile_level::{LEVEL_TILE_LIMIT, TileMipLevel};
 use crate::tile_stack::TILE_SIZE;
-use std::sync::Arc;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 /// One finished tile. `clip` is the device rectangle inside the tile when
 /// `bytes` replace only that rectangle of a resident surface.
 struct RasterisedTile {
@@ -88,11 +88,7 @@ pub struct TileRequest {
 /// be rasterised whole. The rectangle is expanded to every device pixel the
 /// world damage can touch. A non-finite rect cannot be bounded and forces a
 /// full tile.
-fn damage_clip(
-    world: [f64; 4],
-    scale: f64,
-    damage: &[WorldRect],
-) -> Option<(u32, u32, u32, u32)> {
+fn damage_clip(world: [f64; 4], scale: f64, damage: &[WorldRect]) -> Option<(u32, u32, u32, u32)> {
     if !scale.is_finite() || scale <= 0. {
         return None;
     }
@@ -262,7 +258,15 @@ pub fn assemble_tiles<'a>(
             if x0 >= x1 || y0 >= y1 {
                 continue;
             }
-            spans.push(SnappedSpan { dx, dy, x0, x1, y0, y1, bytes });
+            spans.push(SnappedSpan {
+                dx,
+                dy,
+                x0,
+                x1,
+                y0,
+                y1,
+                bytes,
+            });
         }
         if spans_overlap(&spans) {
             // An address rendered twice must keep the later paint on top, so
@@ -298,7 +302,11 @@ pub fn assemble_tiles<'a>(
             .map(|px| {
                 let lx = (px as f64 + 0.5 - options.view.x) * ratio - origin_x;
                 let cx = (lx - 0.5).clamp(0., side as f64 - 1.);
-                (cx as usize, (cx as usize + 1).min(side - 1), (cx - cx.floor()) as f32)
+                (
+                    cx as usize,
+                    (cx as usize + 1).min(side - 1),
+                    (cx - cx.floor()) as f32,
+                )
             })
             .collect();
         for py in y0..y1 {
@@ -535,7 +543,10 @@ impl CacheManager {
         }
         // Coverage was checked for the viewport. Offscreen tiles in the
         // same level may still have pixels from before the last edit.
-        for entry in level.tiles().filter(|entry| entry.content_revision == revision) {
+        for entry in level
+            .tiles()
+            .filter(|entry| entry.content_revision == revision)
+        {
             let key = (entry.address, revision);
             let bytes = entry.surface.stored_bytes();
             if !self.zoom_independent.contains_key(&key) {
@@ -550,12 +561,7 @@ impl CacheManager {
 
     /// Lookup a cached tile; hits are only valid at the shared zoom level
     /// and the exact content revision.
-    pub fn lookup(
-        &self,
-        address: [i32; 2],
-        revision: u64,
-        scale: f64,
-    ) -> Option<Arc<Vec<u8>>> {
+    pub fn lookup(&self, address: [i32; 2], revision: u64, scale: f64) -> Option<Arc<Vec<u8>>> {
         if self.zoom_level_for_shared_cache != Some(scale) {
             return None;
         }
@@ -576,7 +582,8 @@ impl CacheManager {
                 self.stored_bytes -= bytes.len();
             }
         }
-        self.insertion_order.retain(|(_, cached)| *cached >= revision);
+        self.insertion_order
+            .retain(|(_, cached)| *cached >= revision);
     }
 
     pub fn clear(&mut self) {
@@ -754,7 +761,11 @@ impl TiledRenderer {
 
     /// `tileLevelWithScale:` — the level owning `scale`, created on first
     /// use. Returns its index in the ladder.
-    fn ensure_level(&mut self, scale: f64, color_space: &crate::render_instruction::ColorSpaceId) -> Result<usize, String> {
+    fn ensure_level(
+        &mut self,
+        scale: f64,
+        color_space: &crate::render_instruction::ColorSpaceId,
+    ) -> Result<usize, String> {
         let index = level_index_for_scale(scale);
         if self.levels.len() <= index {
             self.levels.resize_with(index + 1, || None);
@@ -806,7 +817,11 @@ impl TiledRenderer {
             ));
         }
         crate::render_cancellation::checkpoint()?;
-        if !self.tile_domain.as_ref().is_some_and(|domain| domain.shares_tile_domain(instruction)) {
+        if !self
+            .tile_domain
+            .as_ref()
+            .is_some_and(|domain| domain.shares_tile_domain(instruction))
+        {
             // Revision/damage can authorize reuse within one domain only.
             // A page or raster option change can alter every byte at a fixed
             // revision, including tiles left by a cancelled update.
@@ -868,7 +883,13 @@ impl TiledRenderer {
         let visible_set: HashSet<[i32; 2]> = visible_addresses.into_iter().collect();
         let mut addresses = Vec::with_capacity(queued.len());
         for address in queued {
-            self.take_cached_or_queue(index, address, instruction.content_revision, scale, &mut addresses)?;
+            self.take_cached_or_queue(
+                index,
+                address,
+                instruction.content_revision,
+                scale,
+                &mut addresses,
+            )?;
         }
         // Once the visible set is mostly resident, raster the next column in
         // the pan direction. The frame that reveals it then finds those tiles
@@ -883,20 +904,32 @@ impl TiledRenderer {
                 .map(|level| level.dirty_tile_addresses())
                 .unwrap_or_default();
             for address in extra {
-                let resident = self.level(index).and_then(|level| level.tile(&address)).is_some_and(|entry| {
-                    entry.content_revision >= instruction.content_revision && !dirty.contains(&address)
-                });
+                let resident = self
+                    .level(index)
+                    .and_then(|level| level.tile(&address))
+                    .is_some_and(|entry| {
+                        entry.content_revision >= instruction.content_revision
+                            && !dirty.contains(&address)
+                    });
                 if resident {
                     continue;
                 }
-                self.take_cached_or_queue(index, address, instruction.content_revision, scale, &mut addresses)?;
+                self.take_cached_or_queue(
+                    index,
+                    address,
+                    instruction.content_revision,
+                    scale,
+                    &mut addresses,
+                )?;
             }
         }
         if !addresses.is_empty() {
             source.prepare(options)?;
-            let requests = self.tile_requests(index, scale, addresses, options, damage, &previously_dirty);
+            let requests =
+                self.tile_requests(index, scale, addresses, options, damage, &previously_dirty);
             self.rasterisation_in_progress = true;
-            let outcome = self.rasterise_requests(source, index, instruction.content_revision, requests);
+            let outcome =
+                self.rasterise_requests(source, index, instruction.content_revision, requests);
             self.rasterisation_in_progress = false;
             outcome?;
         }
@@ -906,7 +939,9 @@ impl TiledRenderer {
             // the old instruction and reuse its already presented tiles.
             if self.clear_other_levels {
                 for (other, slot) in self.levels.iter_mut().enumerate() {
-                    if other != index && let Some(level) = slot.as_mut() {
+                    if other != index
+                        && let Some(level) = slot.as_mut()
+                    {
                         level.remove_all_tiles_and_clear_dirty_region();
                     }
                 }
@@ -927,7 +962,8 @@ impl TiledRenderer {
                 instruction.content_revision,
             )?;
             if total > 0 && covered == total {
-                self.caches.promote_level(level, instruction.content_revision);
+                self.caches
+                    .promote_level(level, instruction.content_revision);
             }
         }
         Ok(UpdateStatus::Completed)
@@ -972,7 +1008,10 @@ impl TiledRenderer {
         visible: &HashSet<[i32; 2]>,
     ) -> Option<Vec<[i32; 2]>> {
         let previous = self.rendered_instruction.as_ref()?;
-        if previous.level_scale != instruction.level_scale {
+        if previous.level_scale != instruction.level_scale
+            || previous.zoom != instruction.zoom
+            || previous.backing_scale != instruction.backing_scale
+        {
             return None;
         }
         let tile = f64::from(TILE_SIZE) / scale;
@@ -981,6 +1020,12 @@ impl TiledRenderer {
         }
         let prev = previous.viewport;
         let next = instruction.viewport;
+        // Viewport resize is not a pan; only prefetch along a constant-size camera translation.
+        if (next[2] - prev[2]).abs() > prev[2].abs().max(1.) * 1e-6
+            || (next[3] - prev[3]).abs() > prev[3].abs().max(1.) * 1e-6
+        {
+            return None;
+        }
         let dx = next[0] - prev[0];
         let dy = next[1] - prev[1];
         if !dx.is_finite() || !dy.is_finite() || (dx == 0. && dy == 0.) {
@@ -1262,6 +1307,10 @@ impl TiledRenderer {
         let mut handled = vec![false; requests.len()];
         let mut real_error: Option<String> = None;
         let mut stopped = false;
+        // Host-only experiment. When the outer tile batch already fans out,
+        // prevent each worker from spawning another set of scanline threads.
+        let serial_bands =
+            worker_count > 1 && std::env::var("CORE_TILE_SERIAL_SCANLINES").as_deref() == Ok("1");
         std::thread::scope(|scope| {
             for mut worker in workers {
                 let next = &next;
@@ -1271,6 +1320,7 @@ impl TiledRenderer {
                 let arrived = Arc::clone(&arrived);
                 scope.spawn(move || {
                     let _arrived = Arrival(&arrived);
+                    let _bands = serial_bands.then(crate::scanline_parallel::ForceSerial::new);
                     let _guard =
                         crate::render_cancellation::SharedCancelGuard::bind(Arc::clone(&cancel));
                     loop {
@@ -1385,9 +1435,10 @@ impl TiledRenderer {
             .and_then(|slot| slot.as_mut())
             .expect("level ensured above");
         for tile in tiles {
-            let expected = tile.clip.map_or(TILE_SIZE as usize * TILE_SIZE as usize * 4, |(_, _, w, h)| {
-                w as usize * h as usize * 4
-            });
+            let expected = tile.clip.map_or(
+                TILE_SIZE as usize * TILE_SIZE as usize * 4,
+                |(_, _, w, h)| w as usize * h as usize * 4,
+            );
             if tile.bytes.len() != expected {
                 return Err(format!(
                     "Tile {:?} rasterised {} bytes, expected {}",
@@ -1404,7 +1455,11 @@ impl TiledRenderer {
                             tile.address
                         ));
                     };
-                    surface.replace_region((x as i32, y as i32, w, h), &tile.bytes, w as usize * 4)?;
+                    surface.replace_region(
+                        (x as i32, y as i32, w, h),
+                        &tile.bytes,
+                        w as usize * 4,
+                    )?;
                     surface
                 }
                 None => match level.find_writable_tile_at(tile.address) {
@@ -1440,7 +1495,8 @@ impl TiledRenderer {
         instruction: &RenderInstruction,
         damage: Option<&[WorldRect]>,
     ) -> Result<(), String> {
-        self.caches.invalidate_for_revision(instruction.content_revision);
+        self.caches
+            .invalidate_for_revision(instruction.content_revision);
         let index = level_index_for_scale(instruction.level_scale);
         for (other, slot) in self.levels.iter_mut().enumerate() {
             let Some(level) = slot.as_mut() else {
@@ -1596,7 +1652,10 @@ mod damage_clip_tests {
     #[test]
     fn clip_is_the_device_intersection_or_absent_when_unbounded() {
         let tile = [0., 0., 512., 512.];
-        assert_eq!(damage_clip(tile, 1., &[[10., 20., 30., 40.]]), Some((10, 20, 30, 40)));
+        assert_eq!(
+            damage_clip(tile, 1., &[[10., 20., 30., 40.]]),
+            Some((10, 20, 30, 40))
+        );
         assert_eq!(damage_clip(tile, 1., &[[0., 0., 512., 512.]]), None);
         assert_eq!(damage_clip(tile, 1., &[[0., 0., f64::NAN, 4.]]), None);
         let next = [512., 0., 512., 512.];
@@ -1613,9 +1672,11 @@ mod damage_clip_tests {
 
 #[cfg(test)]
 mod assemble_tiles_tests {
-    use super::{assemble_tiles, blit_snapped, fill_snapped, spans_overlap, SnappedSpan, TILE_SIZE};
-    use crate::renderer::{RenderOptions, View};
+    use super::{
+        SnappedSpan, TILE_SIZE, assemble_tiles, blit_snapped, fill_snapped, spans_overlap,
+    };
     use crate::fidelity::RasterProfile;
+    use crate::renderer::{RenderOptions, View};
 
     fn options(width: u32, height: u32, view: View) -> RenderOptions {
         RenderOptions {
@@ -1652,7 +1713,12 @@ mod assemble_tiles_tests {
 
     fn world(address: [i32; 2], scale: f64) -> [f64; 4] {
         let side = f64::from(TILE_SIZE) / scale;
-        [address[0] as f64 * side, address[1] as f64 * side, side, side]
+        [
+            address[0] as f64 * side,
+            address[1] as f64 * side,
+            side,
+            side,
+        ]
     }
 
     /// The one-pass fill must equal the in-order blit byte for byte whenever
@@ -1669,7 +1735,15 @@ mod assemble_tiles_tests {
             (700, 300, -48., -20.),
             (1300, 900, -24., -12.),
         ] {
-            let options = options(width, height, View { x: view_x, y: view_y, zoom: 1. });
+            let options = options(
+                width,
+                height,
+                View {
+                    x: view_x,
+                    y: view_y,
+                    zoom: 1.,
+                },
+            );
             let tiles = owned
                 .iter()
                 .map(|(address, bytes)| (world(*address, 1.), bytes.as_slice()));
@@ -1697,10 +1771,20 @@ mod assemble_tiles_tests {
                     })
                 })
                 .collect();
-            assert!(!spans_overlap(&spans), "{width}x{height} spans must be disjoint");
+            assert!(
+                !spans_overlap(&spans),
+                "{width}x{height} spans must be disjoint"
+            );
             let reference = blit_snapped(&spans, i64::from(width), i64::from(height));
-            assert_eq!(produced.len(), reference.len(), "{width}x{height} frame size");
-            assert!(produced == reference, "{width}x{height} must match the blit bytes");
+            assert_eq!(
+                produced.len(),
+                reference.len(),
+                "{width}x{height} frame size"
+            );
+            assert!(
+                produced == reference,
+                "{width}x{height} must match the blit bytes"
+            );
             assert!(produced == fill_snapped(&spans, i64::from(width), i64::from(height)));
         }
     }
@@ -1709,8 +1793,20 @@ mod assemble_tiles_tests {
     #[test]
     fn uncovered_columns_stay_zero() {
         let bytes = tile_bytes([0, 0]);
-        let options = options(600, 600, View { x: 0., y: 0., zoom: 1. });
-        let produced = assemble_tiles(std::iter::once(([0., 0., 512., 512.], bytes.as_slice())), 1., &options);
+        let options = options(
+            600,
+            600,
+            View {
+                x: 0.,
+                y: 0.,
+                zoom: 1.,
+            },
+        );
+        let produced = assemble_tiles(
+            std::iter::once(([0., 0., 512., 512.], bytes.as_slice())),
+            1.,
+            &options,
+        );
         assert_eq!(produced.len(), 600 * 600 * 4);
         // Columns 512..600 of every row are outside the tile.
         for row in 0..600usize {
@@ -1719,7 +1815,10 @@ mod assemble_tiles_tests {
         }
         // The tile's own span is intact.
         assert_eq!(&produced[0..4], &[0u8, 0, 0, 0]);
-        assert_eq!(&produced[(511 * 600 + 511) * 4..][..4], &[0, 0, 255u8, 255u8]);
+        assert_eq!(
+            &produced[(511 * 600 + 511) * 4..][..4],
+            &[0, 0, 255u8, 255u8]
+        );
     }
 
     /// Overlapping inputs keep the later tile on top, as the in-order blit
@@ -1728,7 +1827,15 @@ mod assemble_tiles_tests {
     fn overlapping_spans_keep_the_later_paint() {
         let first = tile_bytes([1, 1]);
         let second = tile_bytes([2, 2]);
-        let options = options(512, 512, View { x: 0., y: 0., zoom: 1. });
+        let options = options(
+            512,
+            512,
+            View {
+                x: 0.,
+                y: 0.,
+                zoom: 1.,
+            },
+        );
         let produced = assemble_tiles(
             [
                 ([0., 0., 512., 512.], first.as_slice()),
@@ -1738,7 +1845,11 @@ mod assemble_tiles_tests {
             1.,
             &options,
         );
-        assert_eq!(&produced[0..4], &[1u8, 1, 0, 0], "the first tile still paints");
+        assert_eq!(
+            &produced[0..4],
+            &[1u8, 1, 0, 0],
+            "the first tile still paints"
+        );
         let at = (300 * 512 + 300) * 4;
         assert_eq!(
             &produced[at..at + 4],

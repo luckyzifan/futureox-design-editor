@@ -26,8 +26,8 @@ for (const name of [
 ])
   await cp(join(project, name), join(root, name), { recursive: true })
 await cp(
-  join(project, '../../design-studio/crates/design-kernel/shaders'),
-  join(output, 'snapshot/design-studio/crates/design-kernel/shaders'),
+  join(project, '../../design-studio/crates/design-gpu-packet/shaders'),
+  join(output, 'snapshot/design-studio/crates/design-gpu-packet/shaders'),
   { recursive: true },
 )
 await cp(
@@ -62,7 +62,7 @@ for (const file of [
     .update(await readFile(join(root, file)))
     .digest('hex')
 for (const file of ['vector.wgsl', 'sampling.wgsl', 'byte-sampling.wgsl', 'area.wgsl', 'coverage64.wgsl', 'rational-filter.wgsl', 'certified-rational.wgsl'])
-  hashes[`shaders/${file}`] = createHash('sha256').update(await readFile(join(output, 'snapshot/design-studio/crates/design-kernel/shaders', file))).digest('hex')
+  hashes[`shaders/${file}`] = createHash('sha256').update(await readFile(join(output, 'snapshot/design-studio/crates/design-gpu-packet/shaders', file))).digest('hex')
 await writeFile(join(output, 'source-hashes.json'), JSON.stringify(hashes, null, 2))
 const input = process.env.DESIGN_BENCH_FIXTURE
   ? JSON.parse(await readFile(process.env.DESIGN_BENCH_FIXTURE, 'utf8'))

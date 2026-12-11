@@ -1,0 +1,12 @@
+[package]
+name = "futureox-design-geometry"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Pure 2D vector paths, rational curves, boolean geometry, snapping, spatial guides, tile/zoom planning, and sampling primitives for Futureox Design."
+
+[dependencies]
+futureox-design-foundation = { path = "../design-foundation" }
+serde.workspace = true
+serde_json.workspace = true

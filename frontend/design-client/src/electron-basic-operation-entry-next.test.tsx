@@ -129,7 +129,9 @@ test('outline-stroke: dispatcher uses real native geometry and retains paint in 
   vi.stubGlobal('Worker', class {
     onmessage: ((event: { data: unknown }) => void) | null = null
     onerror: ((event: { message: string }) => void) | null = null
-    postMessage(payload: unknown) {
+    postMessage(message: unknown) {
+      const payload = message && typeof message === 'object' && 'wasmModule' in message && 'payload' in message
+        ? message.payload : message
       queueMicrotask(() => {
         try { this.onmessage?.({ data: { results: JSON.parse(geometry_json(JSON.stringify(payload))) } }) }
         catch (error) { this.onmessage?.({ data: { error: String(error) } }) }

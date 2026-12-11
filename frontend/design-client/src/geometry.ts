@@ -392,7 +392,7 @@ function sceneVisitor(d: DesignDocument, result: SceneEntry[], includeHidden: bo
       visit(c, id, wm, childLineage, locked || n.locked, hidden)
       if (result.length > start) childBounds.push(result[start].bounds)
     })
-    if (n.kind === 'group' && !hasSketchSmartLayout(d, n)) {
+    if (n.kind === 'group' && !n.booleanOperation && !hasSketchSmartLayout(d, n)) {
       if (childBounds.length) entry.bounds = unionBounds(childBounds)
     }
   }
@@ -681,20 +681,24 @@ export class SpatialIndex<T extends Pick<SceneEntry, 'id'|'bounds'|'hitBounds'> 
     })
   }
   query(b: Bounds): T[] {
-    const found = new Map<string, T>()
     const range = boundedCellRange(b, 4096)
     if (!range)
       return this.entries.filter((e) => intersects(e.hitBounds || e.bounds, b))
+    const found = new Map<string, T>()
     for (let x = 0; x < range.width; x++) {
       const cx = range.x + x
       for (let y = 0; y < range.height; y++) {
         const cell = this.lookupCell(spatialCellKey(cx, range.y + y))
         if (!cell) continue
-        for (const e of cell)
-          if (intersects(e.hitBounds || e.bounds, b)) found.set(e.id, e)
+        for (const e of cell) {
+          if (!found.has(e.id) && intersects(e.hitBounds || e.bounds, b)) found.set(e.id, e)
+        }
       }
     }
-    for (const e of this.large) if (intersects(e.hitBounds || e.bounds, b)) found.set(e.id, e)
+    for (const e of this.large) {
+      if (!found.has(e.id) && intersects(e.hitBounds || e.bounds, b)) found.set(e.id, e)
+    }
+    if (found.size <= 1) return found.size === 0 ? [] : [found.values().next().value!]
     return [...found.values()].sort((a, b) => this.ranks.get(a.id)! - this.ranks.get(b.id)!)
   }
 }

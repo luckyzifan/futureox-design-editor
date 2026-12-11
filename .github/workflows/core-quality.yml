@@ -1,0 +1,176 @@
+name: Core quality gates
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Build the bundled FreeType like the Windows host gate instead of relying on
+  # distro pkg-config, so the splash crate is checked identically on every runner.
+  FREETYPE2_NO_PKG_CONFIG: '1'
+
+jobs:
+  rust-format:
+    # The historical tree predates the pinned rustfmt and is not reformatted in
+    # one sweep here. Held to the gate are the Rust files this change actually
+    # touches, so new code cannot drift while existing formatting debt stays a
+    # separate cleanup.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # The PR merge commit and both parents, including the exact base.
+          fetch-depth: 2
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          components: rustfmt
+      - name: Check formatting of changed Rust files
+        run: |
+          # Each changed source is checked once. Traversing mod declarations
+          # from lib.rs would also format untouched descendants.
+          git diff --diff-filter=ACMR --name-only -z "${{ github.event.pull_request.base.sha }}" HEAD -- '*.rs' |
+            xargs -0 -r rustfmt --edition 2024 --config skip_children=true --check
+
+  rust-clippy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: design-studio
+      - name: Lint every native crate
+        run: cargo clippy --locked --manifest-path design-studio/Cargo.toml --workspace --all-targets
+
+  rust-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch native FIG and Sketch regression documents
+        run: git lfs pull --include="testing/fixtures/user-regression-20261109/*.fig,testing/fixtures/user-regression-20261109/117.sketch"
+      - name: Install font and image oracles for the kernel tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-croscore fonts-dejavu-core fonts-noto-core fonts-wqy-microhei libde265-examples libheif-examples libheif-plugin-libde265
+          # Some distributions install the libde265 decoder as dec265.
+          if ! command -v libde265-dec265 >/dev/null; then
+            decoder=$(command -v dec265)
+            mkdir -p "$RUNNER_TEMP/codec-bin"
+            ln -s "$decoder" "$RUNNER_TEMP/codec-bin/libde265-dec265"
+            echo "$RUNNER_TEMP/codec-bin" >> "$GITHUB_PATH"
+          fi
+          command -v heif-convert
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: design-studio
+      # Hardware-backed GPU suites stay opt-in (`--features hardware-tests`);
+      # the default workspace tests are portable CPU/oracle coverage.
+      - name: Run the native workspace test suites
+        run: cargo test --locked --manifest-path design-studio/Cargo.toml --workspace --no-fail-fast
+
+  frontend-typecheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: design-studio
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
+      - name: Install the locked client dependencies
+        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-client --frozen-lockfile
+      - name: Build the production kernel bindings
+        run: npm exec --yes --package=bun@1.4.0 -- bun run --cwd frontend/design-client build:kernel
+      - name: Type-check the renderer
+        run: npm exec --yes --package=bun@1.4.0 -- bun run --cwd frontend/design-client typecheck
+
+  frontend-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch native FIG and Sketch regression documents
+        run: git lfs pull --include="testing/fixtures/user-regression-20261109/*.fig,testing/fixtures/user-regression-20261109/117.sketch"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the font fixture generator and PNG reference decoder
+        run: python -m pip install -r testing/font-fixtures-requirements.txt Pillow==12.3.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: design-studio
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
+      - name: Install the locked client dependencies
+        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-client --frozen-lockfile
+      - name: Build the production kernel bindings
+        run: npm exec --yes --package=bun@1.4.0 -- bun run --cwd frontend/design-client build:kernel
+      - name: Run the renderer suites (shard ${{ matrix.shard }} of 2)
+        working-directory: frontend/design-client
+        run: npm exec --yes --package=bun@1.4.0 -- bunx vitest run --shard=${{ matrix.shard }}/2
+
+  desktop-macos:
+    # The macOS menu-bar, plugin host, and window integration paths had no
+    # automated PR coverage; these suites run without a packaged Electron app.
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install the locked desktop dependencies
+        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
+      - name: Check the Electron host sources
+        working-directory: frontend/design-desktop
+        run: npm run build:host
+      - name: Run the macOS menu-bar and plugin host suites
+        working-directory: frontend/design-desktop
+        run: node --test test/sketch-menubar-1264.test.mjs test/plugin-host.test.mjs

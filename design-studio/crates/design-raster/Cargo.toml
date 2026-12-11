@@ -1,0 +1,12 @@
+[package]
+name = "futureox-design-raster"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "CPU scanline coverage, analytic interval programs, raster masks, and drag-stage profiling for Futureox Design."
+
+[dependencies]
+futureox-design-foundation = { path = "../design-foundation" }
+futureox-design-geometry = { path = "../design-geometry" }
+serde_json.workspace = true

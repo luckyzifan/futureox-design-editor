@@ -60,6 +60,19 @@ test('tail stalls and absent moving frames fail even when release medians match'
   ])
 })
 
+test('tightened latency and frame-count budgets catch single-frame drift and 2-frame drops', () => {
+  const base = run([5, 5, 6], [11, 11, 12])
+  // +11ms release latency (blowing a 16.7ms frame) and -2 moving frames must fail
+  const regressed = run([15, 16, 16], [9, 9, 10])
+  assert.deepEqual(compareRuns([base], [regressed]).failures, [
+    { code: 'PERFORMANCE_REGRESSION', name: 'release' },
+    { code: 'PERFORMANCE_REGRESSION', name: 'moves' },
+  ])
+  // Minor jitter within 6ms / 1 frame passes cleanly
+  const withinNoise = run([8, 9, 10], [10, 10, 11])
+  assert.deepEqual(compareRuns([base], [withinNoise]).failures, [])
+})
+
 test('same-build calibration records timing variance while retaining the pixel gate', () => {
   const base = run([30], [10])
   const noisy = run([300], [0], 'different')

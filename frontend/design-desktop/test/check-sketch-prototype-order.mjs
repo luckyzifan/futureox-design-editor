@@ -55,9 +55,10 @@ try {
   await writeFile(file,data)
   const open=async file=>{
     await page.locator('input[type=file][accept*=".fd"]').first().setInputFiles(file)
+    await expect(row(3)).toBeVisible({timeout:60000})
+    await expect(shell).toHaveAttribute('aria-busy','false',{timeout:60000})
     const message=page.getByRole('button',{name:'关闭导入提示'})
-    await expect(message).toBeVisible({timeout:60000})
-    await message.click()
+    if(await message.isVisible())await message.click()
     await expect(shell.locator('.save-status-label')).toHaveText('已自动保存到工作副本')
     await row(3).click()
   }

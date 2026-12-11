@@ -111,7 +111,9 @@ test.each([[3000,'sparse'],[10000,'sparse'],[3000,'dense'],[10000,'dense'],[3000
     const started=performance.now()
     await act(async()=>{expect(editor.preview({[id(1001)]:{transform:[1,0,0,1,i+.125,i-.375]}})).toBe(true)})
     durationMs+=performance.now()-started
-    for(const index of observed.indexes){const storage=index as unknown as {cells:Map<string,unknown[]>;large:unknown[]};cells+=storage.cells.size;for(const values of storage.cells.values())cellReferences+=values.length;largeEntries+=storage.large.length}
+    for(const index of observed.indexes){const storage=index as unknown as {materializeCells(): Map<number|string,unknown[]>;large:unknown[]}
+      const entries=storage.materializeCells()
+      cells+=entries.size;for(const values of entries.values())cellReferences+=values.length;largeEntries+=storage.large.length}
     scenes+=observed.scenes.length;indexes+=observed.indexes.length;nodeVisits+=observed.scenes.reduce((n,v)=>n+v.entries.length,0)
     oldBuilds+=observed.scenes.filter(v=>v.document===before).length;first??=observed.scenes[0]
     firstIndex??=observed.indexes[0]

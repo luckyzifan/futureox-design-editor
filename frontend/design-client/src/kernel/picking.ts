@@ -1,4 +1,5 @@
 import { CpuStage, measureCpuStage } from '../cpu-stage-diagnostics'
+import { isKernelErrorCode, KERNEL_ERROR_CODES } from './error-codes'
 import { documentPatch, documentTransition, documentTransitionNodeIds, equalValue, peekChangedNodes, rememberDocumentTransition } from '../document-patch'
 import {
   noise_fill_preset_json,
@@ -453,6 +454,24 @@ export function kernelSvgPaths(n: DesignNode) {
   }
   return paths
 }
+/** The export entry points install their document for one call. Put the resident
+ * scene back so an export copy does not stay in the main-thread engine, with the
+ * fonts the module tracked before it: install_document rebuilds named fonts from
+ * its document, so the engine and loadedFonts have to move together. */
+function restoreResidentLayoutScene(fonts: DesignDocument['fonts']) {
+  const resident = componentBase && componentBase.engine === layoutEngine ? componentBase.document : undefined
+  try {
+    layoutEngine?.load_document(resident ? layoutWire.get(resident) ?? JSON.stringify(resident) : RELEASED_LAYOUT_DOCUMENT)
+    if (resident?.fonts !== fonts && fonts) layoutEngine?.load_document_fonts(JSON.stringify(fonts))
+    loadedFonts = fonts
+  } catch {
+    // Nothing may patch a scene that is no longer installed. The export result
+    // is already computed; the next layout call installs its own document and fonts.
+    componentBase = undefined
+    loadedFonts = undefined
+  }
+  geometryEpoch = {}
+}
 /** True-vector single-page PDF through the shared layout engine, whose
  * resident fonts also shape the exported text outlines. The caller prepares
  * the document exactly like the PNG path (kernelLayout, selection
@@ -470,6 +489,7 @@ export function kernelPdfVector(
   // the export document just installs its scene/fonts for this one call.
   // install_document rebuilds named fonts from the document, so keep the
   // module's loadedFonts tracking in step for later kernelLayout calls.
+  const trackedFonts = loadedFonts
   if (loadedFonts !== document.fonts) {
     layoutEngine.load_document_fonts(JSON.stringify(document.fonts || {}))
     geometryEpoch = {}
@@ -477,11 +497,13 @@ export function kernelPdfVector(
   }
   layoutEngine.load_document(JSON.stringify(document))
   geometryEpoch = {}
-  return new Uint8Array(
-    layoutEngine.export_pdf_vector(
-      JSON.stringify({ pageId, width, height, view: { x: 0, y: 0, zoom: 1 }, transparent, grid: false }),
-    ),
-  )
+  try {
+    return new Uint8Array(
+      layoutEngine.export_pdf_vector(
+        JSON.stringify({ pageId, width, height, view: { x: 0, y: 0, zoom: 1 }, transparent, grid: false }),
+      ),
+    )
+  } finally { restoreResidentLayoutScene(trackedFonts) }
 }
 export interface KernelPdfBookPageSpec {
   pageId: string
@@ -498,6 +520,7 @@ export function kernelPdfVectorPages(
   pages: readonly KernelPdfBookPageSpec[],
 ): Uint8Array {
   if (!ready || !layoutEngine) throw new Error('导出内核尚未就绪')
+  const trackedFonts = loadedFonts
   if (loadedFonts !== document.fonts) {
     layoutEngine.load_document_fonts(JSON.stringify(document.fonts || {}))
     geometryEpoch = {}
@@ -505,7 +528,9 @@ export function kernelPdfVectorPages(
   }
   layoutEngine.load_document(JSON.stringify(document))
   geometryEpoch = {}
-  return new Uint8Array(layoutEngine.export_pdf_vector_pages(JSON.stringify(pages)))
+  try {
+    return new Uint8Array(layoutEngine.export_pdf_vector_pages(JSON.stringify(pages)))
+  } finally { restoreResidentLayoutScene(trackedFonts) }
 }
 export function kernelTranscodeExportPngWithQuality(
   png: Uint8Array,
@@ -993,7 +1018,10 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
       const ids=Object.keys(changed)
       const sameBody=(id:string)=>{
         const before=base.document.nodes[id],next=changed[id]
-        return !!before&&!!next&&Object.keys(before).length===Object.keys(next).length&&
+        // JSON pose receipts cannot preserve signed zero. Let canonical
+        // layout resolve it just as it would for a cold document load.
+        return !!before && !!next && Array.isArray(next.transform) && !next.transform.some(value => Object.is(value, -0)) &&
+          Object.keys(before).length === Object.keys(next).length &&
           Object.keys(next).every(key=>key==='transform'||Object.is(next[key as keyof DesignNode],before[key as keyof DesignNode]))
       }
       const fields=Object.keys(input) as (keyof DesignDocument)[]
@@ -1011,7 +1039,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
             componentBase={document:input,head:input,engine:layoutEngine,receipt:result.receipt}
             return input
           }
-        }catch(error){if(String(error)!=='DERIVED_STATE_STALE')throw error;componentBase=undefined}
+        }catch(error){if(!isKernelErrorCode(error, KERNEL_ERROR_CODES.DERIVED_STATE_STALE))throw error;componentBase=undefined}
       }
     }
   }
@@ -1265,7 +1293,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
       // No document ID or caller node list is accepted as an equality proof.
       const patch=measureCpuStage(CpuStage.serialize,()=>JSON.stringify(documentPatch(base.document,document)))
       try{encoded=measureCpuStage(CpuStage.resolveComponents,()=>layoutEngine!.resolve_components_patch(patch,base.receipt))}
-      catch(error){if(String(error)!=='DERIVED_STATE_STALE')throw error;componentBase=undefined;encoded=full()}
+      catch(error){if(!isKernelErrorCode(error, KERNEL_ERROR_CODES.DERIVED_STATE_STALE))throw error;componentBase=undefined;encoded=full()}
     }else encoded=full()
     const changes = measureCpuStage(CpuStage.parse, () => JSON.parse(encoded)) as {
       nodes: Record<string, DesignNode>;removed:string[];receipt:number
@@ -1431,6 +1459,10 @@ export function kernelBounds(n: DesignNode, matrix: Matrix = [1, 0, 0, 1, 0, 0])
       network: n.network,
       vectorGeometry: n.vectorGeometry,
       vectorBrush: n.vectorBrush,
+      dynamicStroke: n.dynamicStroke,
+      ...(n.dynamicStroke && n.strokes.length ? {
+        strokes: n.strokes.map(s => ({ ...s, paint: { ...s.paint, image: undefined, stops: [] } })),
+      } : {}),
       radii: n.radii,
       cornerStyle: n.cornerStyle,
       cornerStyles: n.cornerStyles,

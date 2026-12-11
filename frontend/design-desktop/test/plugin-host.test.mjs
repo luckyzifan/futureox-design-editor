@@ -358,3 +358,52 @@ test('plugin catalog watcher closes self-renamed Windows extended-length paths a
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('plugin catalog watcher rescans once after adding watches so a removal in that gap is not lost', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-watch-'))
+  const pluginsDir = path.join(root, 'plugins')
+  const late = path.join(pluginsDir, 'late')
+  await mkdir(path.join(late, 'dist'), { recursive: true })
+  await writeFile(path.join(late, 'manifest.json'), JSON.stringify({ name: 'Late', id: 'local.late', api: '1.0.0', main: 'dist/code.js' }))
+  await writeFile(path.join(late, 'dist', 'code.js'), 'figma.closePlugin()')
+
+  // Model the startup gap deterministically. An OS notification would make
+  // this test pass without reconciliation, or cause a second real refresh.
+  // The preceding test exercises actual directory notifications.
+  const active = new Set()
+  const silentWatch = folder => {
+    assert.ok(!active.has(folder))
+    active.add(folder)
+    return Object.assign(new EventEmitter(), { close() { active.delete(folder) } })
+  }
+  let refreshes = 0
+  let latest = []
+  let watcher
+  watcher = createPluginCatalogWatcher(root, async () => {
+    refreshes += 1
+    const watchFolders = new Set()
+    latest = (await scanDeclaredPlugins(pluginsDir, { watchFolders })).plugins
+    watcher.update(watchFolders)
+  }, silentWatch)
+  try {
+    const initialFolders = new Set()
+    latest = (await scanDeclaredPlugins(pluginsDir, { watchFolders: initialFolders })).plugins
+    assert.equal(latest.length, 1)
+    watcher.update(initialFolders)
+    // Removed while the watches just created may not be delivering events yet.
+    await rm(late, { recursive: true })
+    const deadline = Date.now() + 3000
+    while (latest.length !== 0 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25))
+    assert.deepEqual(latest, [], 'a removal that no watch reported must still leave the catalog')
+    // An unchanged catalog adds no watch, so the reconciliation settles instead of rescanning forever.
+    const settled = refreshes
+    await new Promise(resolve => setTimeout(resolve, 750))
+    assert.equal(refreshes, settled)
+    assert.equal(settled, 1)
+    assert.ok(!active.has(late))
+  } finally {
+    watcher.close()
+    assert.equal(active.size, 0)
+    await rm(root, { recursive: true, force: true })
+  }
+})

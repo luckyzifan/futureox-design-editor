@@ -1,13 +1,14 @@
 /** Headed layout measurement for the Figma hand/zoom group above the bottom pill.
- *  DOM presence is not a pass: the control center must hit itself at 1440×960 and 1440×600. */
+ *  DOM presence is not a pass: the control center must hit itself at 1440×960, 1440×600 and 1000×640. */
 import { chromium, expect, type Browser, type Page } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
 import { mkdir, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-const output = join('/tmp', 'figma-view-tools')
+const output = resolve(process.env.DESIGN_TEST_OUTPUT || join(tmpdir(), 'figma-view-tools'))
 await mkdir(output, { recursive: true })
 
 type Box = { x: number; y: number; w: number; h: number }
@@ -93,7 +94,7 @@ try {
       },
     })
   })
-  await page.goto(base)
+  await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 90_000 })
   await expect(page.locator('.editor-shell')).toBeVisible({ timeout: 90_000 })
   const create = page.getByRole('button', { name: '新建设计', exact: true })
   await expect(create).toBeEnabled({ timeout: 90_000 })
@@ -150,7 +151,7 @@ try {
     }
   })
 
-  for (const size of [{ width: 1440, height: 960 }, { width: 1440, height: 600 }] as const) {
+  for (const size of [{ width: 1440, height: 960 }, { width: 1440, height: 600 }, { width: 1000, height: 640 }] as const) {
     await page.setViewportSize({ width: size.width, height: size.height })
     const session = await page.context().newCDPSession(page)
     await session.send('Emulation.setDeviceMetricsOverride', { width: size.width, height: size.height, deviceScaleFactor: 1, mobile: false })
@@ -241,19 +242,29 @@ try {
     const sketch = await page.evaluate(() => {
       const bar = document.querySelector<HTMLElement>('.floating-toolbar')
       const rect = bar?.getBoundingClientRect()
-      const button = bar?.querySelector<HTMLElement>('button')
-      const buttonRect = button?.getBoundingClientRect()
-      const hit = buttonRect ? document.elementFromPoint(buttonRect.x + buttonRect.width / 2, buttonRect.y + buttonRect.height / 2) : null
+      // Compact Sketch toolbars keep hidden secondary actions in the DOM.
+      // Require an enabled insertion entry and sample every visible control.
+      const buttons = Array.from(bar?.querySelectorAll('button') ?? []).filter(button => {
+        const box = button.getBoundingClientRect()
+        return button.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && box.width >= 2 && box.height >= 2
+      })
+      const covered = buttons.filter(button => {
+        const box = button.getBoundingClientRect()
+        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+        return !hit || !button.contains(hit)
+      }).map(button => button.getAttribute('aria-label') || button.textContent?.trim())
       return {
         tools: document.querySelectorAll('[data-testid="figma-view-tools"]').length,
         position: bar ? getComputedStyle(bar).position : null,
         top: rect ? +rect.top.toFixed(2) : null,
-        buttonOk: !!button && !!hit && (hit === button || button.contains(hit)),
+        buttonOk: buttons.some(b => !b.disabled && ['置入', 'Insert'].includes(b.getAttribute('aria-label') ?? '')) && !covered.length,
+        visibleButtons: buttons.length,
+        covered,
       }
     })
     if (sketch.tools !== 0) problems.push('sketch still has the figma hand/zoom group')
     if (sketch.position !== 'relative' || sketch.top === null || sketch.top > 180) problems.push(`sketch toolbar moved ${sketch.position} top=${sketch.top}`)
-    if (!sketch.buttonOk) problems.push('sketch toolbar button center is covered')
+    if (!sketch.buttonOk) problems.push(`sketch toolbar hit check failed ${JSON.stringify(sketch)}`)
     if (problems.length) failures.push(`${size.width}x${size.height} ${problems.join('; ')}`)
     ;(report.cases as unknown[]).push({ size, hit, menu, clicks, sketch, screenshot: shot, problems })
     console.log(JSON.stringify({ size, pill: hit.pill, hand: hit.hand, zoom: hit.zoom, group: hit.group, zoomText: hit.zoomText, handOk: hit.handOk, zoomOk: hit.zoomOk, aboveCount: hit.aboveCount, menu, problems }))

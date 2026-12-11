@@ -1,3 +1,4 @@
+import { displayTextureBudget } from './display-budget'
 import {DENSE_PAINT_MODE,densePaintWgsl} from './dense-paint-shader'
 import {sourceLayerWgsl,sourceImageLayerWgsl} from './source-layer-shader'
 import {SOURCE_LAYER_MODE,SOURCE_IMAGE_LAYER_MODE,noteHostedSourceImageLayer} from './source-layer'
@@ -17,10 +18,10 @@ import { QueueWaitStats, queueWaitReasons, type QueueWaitReason } from './queue-
 import { validateLinearImageDimensions, writeLinearImageRows } from './linear-image-rows'
 import { textureByteLength } from './texture-byte-length'
 /// <reference types="@webgpu/types" />
-import vectorShader from '../../../../../design-studio/crates/design-kernel/shaders/vector.wgsl?raw'
+import defaultVectorShader from '../../../../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl?raw'
 import { analyticSolidBatchWgsl, sampledSolidBatchWgsl } from './compositor-solid-shaders'
-import { minifiedPreviewRgba8, unorm8ToFloat32 } from './rgba8'
-import samplingShader from '../../../../../design-studio/crates/design-kernel/shaders/sampling.wgsl?raw'
+import { minifiedPreviewRgba8, packReadbackRows, unorm8ToFloat32 } from './rgba8'
+import samplingShader from '../../../../../design-studio/crates/design-gpu-packet/shaders/sampling.wgsl?raw'
 import { exactFilterWgsl, rationalStubWgsl } from './exact-filter'
 import { canvasBlurPassEligible, canvasBlurSceneEligible, canvasBlurGeometry } from './canvas-blur-filter'
 import { canvasTextureWgsl } from './canvas-texture-filter'
@@ -61,7 +62,7 @@ import { RasterQueuePacer, RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
 import { gradientWindowSource } from './gradient-window-source'
 import { gradientPhaseFieldLayout, gradientPhaseSource } from './gradient-phase-field'
 import { isDisplayBudgetError } from './display-budget'
-import byteSamplingShader from '../../../../../design-studio/crates/design-kernel/shaders/byte-sampling.wgsl?raw'
+import byteSamplingShader from '../../../../../design-studio/crates/design-gpu-packet/shaders/byte-sampling.wgsl?raw'
 import { areaShaderWgsl } from './area-shader'
 import { sampleOnlyAreaShaderWgsl } from './sample-only-area-shader'
 import { SampleOnlyAreaPrograms } from './sample-only-area-programs'
@@ -77,6 +78,10 @@ import { ResidentGeometry } from './resident-geometry'
 import { ResidentPrograms, type ProgramPlan } from './resident-programs'
 import { PipelineRegistry } from './pipeline-registry'
 import { encodeSolidBinScene, SolidBinPipeline, SOLID_BIN_MAX_SIDE, SOLID_BIN_SIDE, type SolidBinScene } from './solid-bins'
+const vectorShader = import.meta.env?.VITE_DESIGN_ZERO_PHASE_SAMPLING === '1'
+  ? defaultVectorShader.replace('const SMP_POINT_FAST:bool=false;', 'const SMP_POINT_FAST:bool=true;')
+  : defaultVectorShader
+
 const maskShader = `struct Params{values:array<vec4<f32>,64>} @group(0) @binding(0) var<uniform> p:Params;
 @vertex fn mesh(@location(0) point:vec2<f32>)->@builtin(position) vec4<f32>{return vec4<f32>((point.x-p.values[1].x)/p.values[0].z*2.-1.,1.-(point.y-p.values[1].y)/p.values[0].w*2.-1.,0.,1.);}
 @vertex fn quad(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32>{return vec4<f32>(f32((i<<1u)&2u)*2.-1.,1.-f32(i&2u)*2.,0.,1.);}
@@ -265,6 +270,7 @@ export class WebGpuDriver implements Driver {
   private readonly emptySceneComposeEnabled = import.meta.env.VITE_DESIGN_EMPTY_SCENE_COMPOSE === '1'
   private curveMirror = new ResidentGeometry()
   private vertexMirror = new ResidentGeometry()
+  private sparseVertexUpload = false
   private geometryUploadBytes = 0
   private rasterReadbackBytes = 0
   private crossDeviceBitmaps = 0
@@ -320,7 +326,7 @@ export class WebGpuDriver implements Driver {
   attachPresenter(canvas: OffscreenCanvas, report: (stats: Record<string, unknown>) => void, atomic=false) {
     if(this.presenter)this.presenter.attachCanvas(canvas,atomic)
     else this.presenter=new ResidentPresenter(this.presentationDevice||this.device, canvas, this.format, report,atomic,
-      this.presentationDevice ? undefined : completion=>this.observeResidentRasterCompletion(completion))
+      this.presentationDevice ? undefined : completion=>this.observeResidentRasterCompletion(completion), this.displayBudgetBytes)
   }
   private observeResidentRasterCompletion(completion: Promise<void>) {
     // Snapshot the last fully validated raster before awaiting the compositor
@@ -776,19 +782,21 @@ private queuedNativeInteractionPresentation = false
     readonly linearLight = managed,
     readonly certifiedFilter = managed,
     readonly displayMath = false,
+    readonly displayBudgetBytes = displayTextureBudget(),
   ) {}
   private get layerFormat(): ManagedLayerFormat {
     return selectManagedLayerFormat(this.managed, this.hdr, this.displayMath, this.displayHalfFloatEnabled)
   }
-  static async create(managed = false, hdr = false, linearLight = managed, certified = true, displayMath = false) {
+  static async create(managed = false, hdr = false, linearLight = managed, certified = true, displayMath = false, gpuWorkingBudgetMiB?: number) {
     displayMath = displayMath && managed && !hdr
-    const poolKey = JSON.stringify([managed, hdr, linearLight, certified, displayMath])
+    const displayBudgetBytes = displayTextureBudget(gpuWorkingBudgetMiB)
+    const poolKey = JSON.stringify([managed, hdr, linearLight, certified, displayMath, displayBudgetBytes])
     const revived = await WebGpuDriver.reviveParked(poolKey)
     if (revived) {
       revived.prefixEnabled = managed && certified && import.meta.env.VITE_DESIGN_EXACT_PREFIX !== '0'
       return revived
     }
-    const driver = new WebGpuDriver(managed, hdr, linearLight, managed && certified && import.meta.env.VITE_DESIGN_CERTIFIED_FILTER !== '0', displayMath)
+    const driver = new WebGpuDriver(managed, hdr, linearLight, managed && certified && import.meta.env.VITE_DESIGN_CERTIFIED_FILTER !== '0', displayMath, displayBudgetBytes)
     try {
       await driver.initialize()
       if (driver.terminal) throw new Error('WebGPU 设备已丢失')
@@ -856,14 +864,15 @@ private queuedNativeInteractionPresentation = false
     const al = adapter.limits
     const requiredLimits: Record<string, number> = {}
     if (al) {
+      // Request full hardware adapter limits without artificial static caps.
       if (typeof al.maxTextureDimension2D === 'number' && al.maxTextureDimension2D > 8192)
-        requiredLimits.maxTextureDimension2D = Math.min(al.maxTextureDimension2D, 16384)
+        requiredLimits.maxTextureDimension2D = al.maxTextureDimension2D
       if (typeof al.maxBufferSize === 'number' && al.maxBufferSize > 256 * 1024 * 1024)
-        requiredLimits.maxBufferSize = Math.min(al.maxBufferSize, 512 * 1024 * 1024)
+        requiredLimits.maxBufferSize = al.maxBufferSize
       if (typeof al.maxStorageBufferBindingSize === 'number' && al.maxStorageBufferBindingSize > 128 * 1024 * 1024)
-        requiredLimits.maxStorageBufferBindingSize = Math.min(al.maxStorageBufferBindingSize, 256 * 1024 * 1024)
+        requiredLimits.maxStorageBufferBindingSize = al.maxStorageBufferBindingSize
       if (typeof al.maxColorAttachmentBytesPerSample === 'number' && al.maxColorAttachmentBytesPerSample > 32)
-        requiredLimits.maxColorAttachmentBytesPerSample = Math.min(al.maxColorAttachmentBytesPerSample, 64)
+        requiredLimits.maxColorAttachmentBytesPerSample = al.maxColorAttachmentBytesPerSample
     }
     const deviceDescriptor: GPUDeviceDescriptor = Object.keys(requiredLimits).length
       ? { requiredFeatures, requiredLimits }
@@ -1419,6 +1428,7 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     })
   }
   async prepareScene(scene: GpuScene, displayOnly = false, gradientFusion?: boolean) {
+    this.sparseVertexUpload = false
     this.encodedP3 = scene.colorManagement?.compositingSpace === 'display-p3'
     this.solidBinScene = undefined
     if (this.solidBinBases && displayOnly && this.managed && !this.hdr && !this.displayMath && !this.encodedP3 &&
@@ -1674,6 +1684,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       }
     })() : undefined
     await Promise.all([modesPrepared, blurTail])
+    this.sparseVertexUpload = import.meta.env.VITE_DESIGN_SPARSE_VERTEX_UPLOAD === '1' &&
+      displayOnly && !this.hdr && !scene.softwareRaster && !scene.resolve && !scene.presentation
   }
   async prepareSourceDisplay(){
     if(!this.managed||this.hdr||this.displayMath)return
@@ -2388,6 +2400,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.collectRetiredImageTables(tables)
   }
   begin(vertices: Float32Array, curves = new Float32Array(0)) {
+    const sparseVertices = this.sparseVertexUpload
+    this.sparseVertexUpload = false
     this.admissionCompletion = undefined
     if (this.releaseFence) throw Error('GPU pose completion is pending')
     this.drawWork?.reset(gpuDiagnosticsEnabled())
@@ -2508,8 +2522,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
       })
     }
-    const vertexUpdate=this.vertexMirror.update(vertices)
-    if(vertexUpdate){this.device.queue.writeBuffer(this.vertices,vertexUpdate.offset,vertexUpdate.data);this.geometryUploadBytes+=vertexUpdate.data.byteLength}
+    this.geometryUploadBytes += this.vertexMirror.upload(vertices, sparseVertices, (offset, data) =>
+      this.device.queue.writeBuffer(this.vertices!, offset, data))
     this.device.pushErrorScope('validation')
     this.frameScopeOpen = true
   }
@@ -3020,8 +3034,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       encoder.copyTextureToBuffer({texture:source.resource as GPUTexture},{buffer,bytesPerRow:stride},[width,height])
       this.submitQueue(encoder.finish());this.commandSubmissions++
       await buffer.mapAsync(GPUMapMode.READ)
-      const raw=new Uint8Array(buffer.getMappedRange()),packed=new Uint8Array(width*height*bpp)
-      for(let y=0;y<height;y++)packed.set(raw.subarray(y*stride,y*stride+width*bpp),y*width*bpp)
+      const raw=new Uint8Array(buffer.getMappedRange()),packed=packReadbackRows(raw,stride,width*bpp,height)
       if(source.scalarCoverage){const values=new Float32Array(packed.buffer);return Float32Array.from({length:values.length*4},(_,i)=>values[Math.floor(i/4)])}
       if(bpp===16)return new Float32Array(packed.buffer)
       if(bpp===8)return decodeFloat16ToFloat32(new Uint16Array(packed.buffer))
@@ -4538,6 +4551,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       await coveredCompletion
       if (!this.parkedForReuse || this.lost) return
       await this.retireByteTentSnapshot(byteTentSnapshot, coveredCompletion)
+      this.boxPrefix?.release(); this.boxPrefix = undefined
+      this.presenter?.reclaimIdle()
       this.releaseFrameResources()
       // A failed frame can leave its validation scope open. Its error was
       // already thrown to the caller; pop the scope so a revived driver's
@@ -4554,6 +4569,13 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       }
       this.errors = []
     })()
+  }
+  /** Actively release idle GPU scratch and transient presentation surfaces when
+   * the host window is minimized/hidden or explicit memory cleanup is requested. */
+  reclaimIdle() {
+    if (this.disposed || this.lost) return
+    this.boxPrefix?.release(); this.boxPrefix = undefined
+    this.presenter?.reclaimIdle()
   }
   /** Restore a parked driver to its post-initialize state; only valid after
    * the park cleanup settled. */

@@ -1,11 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import {
   DRAG_BENCHMARK_USAGE, DRAG_RAF_P95_MS, RAF_SPIKE_MS, THRESHOLD_SOURCE, VARIANT_NAMES, buildDragScenario,
   collectRoundGaps, evaluateDragGates, normalizeDisplayHz, parseBenchmarkArgs, quantile, rafSummary,
-  releaseSamples, renderVariantPlaybook, selectDisplayTier, summarizeDragRun, UsageError, variantPlaybook,
+  releaseSamples, renderVariantPlaybook, selectDisplayTier, STRICT_EXIT, summarizeDragRun, thresholdsExitCode, UsageError,
+  variantPlaybook,
 } from './drag-benchmark-gates.mjs'
 
 const BENCHMARK = fileURLToPath(new URL('./benchmark-nested-drag.mjs', import.meta.url))
@@ -147,6 +149,49 @@ test('release gates follow node count; rAF gates without §8 basis print NOT_ASS
   assert.equal(missing.verdict, 'NOT_ASSERTED')
 })
 
+test('the first large pan can fail even with fast warm releases', () => {
+  const input = { variant: 'hand-pan', count: 20000, tierHz: 120, raf: rafSummary([8]), releases: [87, 139] }
+  const slow = evaluateDragGates({ ...input, firstReleaseMs: 19976 })
+  assert.equal(slow.checks[2].result, 'PASS')
+  assert.equal(slow.checks[3].metric, 'firstReleaseMs')
+  assert.equal(slow.checks[3].result, 'FAIL')
+  assert.equal(thresholdsExitCode('strict', slow), STRICT_EXIT.FAIL)
+  assert.equal(evaluateDragGates({ ...input, firstReleaseMs: 400 }).verdict, 'PASS')
+  assert.equal(evaluateDragGates({ ...input, variant: 'single', firstReleaseMs: 500 }).verdict, 'PASS')
+})
+
+test('strict exits with a distinct code when nothing was asserted; report and off never fail', () => {
+  const nothing = gates('single', 300, 60)
+  assert.equal(nothing.verdict, 'NOT_ASSERTED')
+  assert.equal(nothing.asserted, 0)
+  assert.equal(thresholdsExitCode('strict', nothing), 3)
+  assert.equal(thresholdsExitCode('strict', nothing), STRICT_EXIT.NOT_ASSERTED)
+  assert.notEqual(STRICT_EXIT.NOT_ASSERTED, STRICT_EXIT.FAIL)
+  // A run without any asserted check is not a gate pass in strict mode only.
+  assert.equal(thresholdsExitCode('report', nothing), 0)
+  assert.equal(thresholdsExitCode('off', null), 0)
+  assert.equal(thresholdsExitCode('strict', gates('single', 3000, 60)), 0)
+  assert.equal(thresholdsExitCode('strict', gates('single', 3000, 60, { p95Ms: 20 })), 1)
+  assert.equal(thresholdsExitCode('report', gates('single', 3000, 60, { p95Ms: 20 })), 0)
+  // One asserted check is enough to be a gate run, and an unknown verdict never passes.
+  const releaseOnly = gates('multi-500', 3000, 60)
+  assert.equal(releaseOnly.asserted, 1)
+  assert.equal(thresholdsExitCode('strict', releaseOnly), 0)
+  for (const verdict of ['UNKNOWN', 'constructor', 'toString', '__proto__', ['PASS']]) {
+    assert.equal(thresholdsExitCode('strict', { verdict }), STRICT_EXIT.FAIL)
+  }
+  assert.equal(thresholdsExitCode('strict', null), STRICT_EXIT.NOT_ASSERTED)
+})
+
+test('the benchmark driver takes its gate exit status from thresholdsExitCode only', () => {
+  const driver = readFileSync(BENCHMARK, 'utf8')
+  assert.match(driver, /const exitCode = thresholdsExitCode\(thresholdsMode, gates\)/)
+  assert.deepEqual([...driver.matchAll(/process\.exitCode\s*=\s*(\S+)/g)].map(match => match[1]), ['exitCode'])
+  assert.doesNotMatch(driver, /NOT_ASSERTED is not a failure/)
+  assert.match(driver, /DRAG_GATE_STRICT NOT_ASSERTED/)
+  assert.match(DRAG_BENCHMARK_USAGE, /code 3 when nothing was asserted/)
+})
+
 test('argument parsing keeps the legacy positional form and validates every flag', () => {
   assert.deepEqual(
     { ...parseBenchmarkArgs(['/repo', '3000']), checkout: '/repo' },
@@ -262,6 +307,7 @@ test('the run summary carries node count, refresh rate, percentiles and gate ver
   assert.equal(summary.sampling.warmupRoundsDropped, 1)
   assert.equal(summary.sampling.gapsSampled, 6)
   assert.equal(summary.raf.over25ms, 1)
+  assert.equal(summary.firstReleaseMs, 999)
   assert.equal(summary.releaseMs.maxMs, 151)
   assert.equal(summary.pixels, 'abc')
   assert.equal(summary.gates.checks[2].result, 'FAIL')

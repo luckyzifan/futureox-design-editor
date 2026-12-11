@@ -14,9 +14,14 @@ export type DesktopOpenDialogResult =
 export type DesktopFont = { id: string; family: string; style: string; postscript: string; index: number; sourceIndex?: number; weight?: number; italic?: boolean; variable?: boolean; axes?: ReadonlyArray<{ tag: string; min: number; max: number; default: number }> }
 export type DesktopFontData = { font: DesktopFont; data: string; index: number; sourceIndex: number; extracted: boolean }
 export type SketchLayerAction = 'sketch-collapse-layers' | 'sketch-focus-layers' | 'sketch-find-layer' | 'sketch-reveal-layer'
-export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' | 'sketch-replace-selected-library' | 'sketch-show-comments' | 'sketch-include-resolved' | 'sketch-open-workspace' | 'sketch-document-settings' | 'sketch-show-selection' | 'sketch-show-highlight' | 'sketch-show-guides' |
-  'sketch-select-next' | 'sketch-select-previous' | 'sketch-deselect' | 'sketch-show-canvas' | 'sketch-show-assets'
-export type DesktopCommand = SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'shortcut-reference' | 'settings' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'new' | 'recover' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection'
+export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' | 'sketch-replace-selected-library' | 'sketch-show-comments' | 'sketch-include-resolved' | 'sketch-show-prototyping' | 'sketch-open-workspace' | 'sketch-document-settings' | 'sketch-show-selection' | 'sketch-show-highlight' | 'sketch-show-guides' |
+  'sketch-select-next' | 'sketch-select-previous' | 'sketch-deselect' | 'sketch-show-canvas' | 'sketch-show-assets' |
+  'sketch-assets-symbols' | 'sketch-assets-text' | 'sketch-assets-layer' | 'sketch-assets-color' | 'sketch-assets-frames' | 'sketch-assets-graphics' |
+  'sketch-assets-view-grid' | 'sketch-assets-view-list' |
+  'sketch-insert-frame-template' | 'sketch-insert-graphic-template' |
+  'sketch-show-in-assets' | 'sketch-unlink-from-library' | 'sketch-view-external-components' |
+  'sketch-toggle-agents' | 'sketch-start-agent-session'
+export type DesktopCommand = SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'new' | 'recover' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
 export type PluginDirectoryGrant = { grant: string; manifestText: string; displayName: string }
 export type PluginStorageOrigin = { folderGrant: string } | { archiveDigest: string } | { sample: true }
 export interface PluginBridge {
@@ -130,7 +135,7 @@ export type LargeDocumentPageRange = {offset:number;end:number;totalRoots:number
 export type SourceCanvasBox={x:number;y:number;width:number;height:number}
 export type SourceCanvasItem={key:string;id:string;name:string;kind:string;pageId:string;pageName:string;source:SourceCanvasBox;placed:SourceCanvasBox;bytes:number}
 export type SourceCanvasCatalogue={items:SourceCanvasItem[];bounds:SourceCanvasBox;total:number;offset:number;hasMore:boolean;boundsAreLayoutHints:true}
-export type SourceCanvasSnapshot={viewportSubset?:boolean;openingMaterial?:number;materialKeys?:readonly string[];owner:LargeDocumentOwner;revision:number;token:string;bytes:number;nodes:number;roots:number;pageId:string;stageId:string;bounds:SourceCanvasBox;warnings:string[];rasterProfile:'analytic'|'figma'|'figmaSubpixel'|'figmaSoftware';colorManaged:boolean}
+export type SourceCanvasSnapshot={viewportSubset?:boolean;openingMaterial?:number;materialKeys?:readonly string[];owner:LargeDocumentOwner;revision:number;token:string;bytes:number;nodes:number;roots:number;pageId:string;stageId:string;bounds:SourceCanvasBox;warnings:string[];rasterProfile:'analytic'|'figma'|'figmaBrowser'|'figmaSubpixel'|'figmaSoftware'|'figmaMcp';colorManaged:boolean}
 export type OpeningPage = [id:string,name:string,materials:number]
 export type SourceOpeningResult = {phase:'pending'|'unavailable'} | {
   phase:'available';indexing?:boolean;moreDetails?:boolean;detailPending?:boolean;detailBase?:number;nextDetailCursor?:number;detail?:{index:number;png:string}|null;materialDisplay?:SourceCanvasSnapshot;cacheHit:boolean;rendered:number;owner:LargeDocumentOwner;revision:0;bounds:SourceCanvasBox;total:number;pages:OpeningPage[]|null;
@@ -437,9 +442,10 @@ export interface DesktopBridge {
   }
   setInterfaceLocale?(locale: 'zh-CN' | 'en'): Promise<DesktopResult>
   setInterfaceMode?(mode: 'figma' | 'sketch'): Promise<DesktopResult>
-  setSketchViewOptions?(options: { frameOrder?: 'ltr'|'rtl'; libraryEdit?: 'none' | 'available' | 'unavailable'; librarySwap?: 'none' | 'all' | 'selection'; commandBar: string; selection: boolean; highlight: boolean; guides: boolean; comments: boolean; resolved: boolean }): Promise<DesktopResult>
+  setSketchViewOptions?(options: { frameOrder?: 'ltr'|'rtl'; libraryEdit?: 'none' | 'available' | 'unavailable'; librarySwap?: 'none' | 'all' | 'selection'; commandBar: string; selection: boolean; highlight: boolean; guides: boolean; comments: boolean; resolved: boolean; prototyping?: boolean }): Promise<DesktopResult>
   setSketchSmartLayoutPause?(paused: boolean | null): Promise<DesktopResult>
   setFigmaKeyboardLayout?(layout: import('./interface-preference').FigmaKeyboardLayout): Promise<DesktopResult>
+  setFigmaPropertyLabels?(visible: boolean): Promise<DesktopResult>
   rendererReady?(): Promise<DesktopResult>
   performTextCommand?(command: 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'delete' | 'selectAll'): Promise<DesktopResult>
   readonly fonts?: {
@@ -482,10 +488,16 @@ export interface DesktopBridge {
   readonly gpuColdStartReference?: boolean
   /** Opt-in Windows host launch bit enabling deferred secondary GPU program builds. */
   readonly gpuColdStartPrograms?: boolean
+  /** Host-owned aggregate renderer-memory pressure. Levels only, never byte
+   * detail or process identifiers. Absent on the web and in tests. */
+  readonly memory?: {
+    onPressure(callback: (value: { level: 'elevated' | 'over' }) => void): () => void
+  }
   readonly nativeRender?: NativeRenderBridgeApi
   /** Desktop motion encode. Absent on the web. Never includes a filesystem path. */
   readonly videoEncode?: VideoEncodeBridge
   nativeRenderStats?(): Promise<string | null>
+  reclaimMemory?(): Promise<{ status: 'ok' | 'skipped'; reason?: string; clearedAt?: number }>
   listCatalog(): Promise<DesktopResult<{ projects: CatalogProject[]; directories: CatalogDirectory[]; files: CatalogFile[] }>>
   selectCatalogDirectory(): Promise<DesktopResult<{ project: CatalogProject; directory: CatalogDirectory }>>
   scanCatalogDirectory(request: { directoryHandle: string }): Promise<DesktopResult<{ directoryId: string; files: CatalogFile[]; truncated: boolean }>>

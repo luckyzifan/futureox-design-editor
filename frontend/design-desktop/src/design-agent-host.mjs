@@ -6,8 +6,9 @@
 // event with no listener becomes an uncaught exception, so the listener is
 // attached synchronously before the first await.
 import { spawn } from 'node:child_process'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
+import { writeFileAtomic } from './atomic-replace.mjs'
 import { windowsDocumentChildEnvironment } from './document-capacity.mjs'
 import { killProcessTree } from './process-tree.mjs'
 
@@ -245,7 +246,12 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
 
   async function ensure() {
     if (base) return base
-    if (!starting) starting = start().finally(() => { starting = null })
+    if (!starting) {
+      const pending = start()
+      starting = pending
+      const clear = () => { if (starting === pending) starting = null }
+      pending.then(clear, clear)
+    }
     return starting
   }
 
@@ -267,8 +273,9 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
     if (file && base) {
       const raw = await readFile(file, 'utf8').catch(() => '')
       if (raw) {
-        const saved = JSON.parse(raw)
-        if (Array.isArray(saved.providers)) {
+        let saved
+        try { saved = JSON.parse(raw) } catch { saved = null }
+        if (saved && Array.isArray(saved.providers)) {
           await Promise.all(saved.providers.map(provider => postDirect('/v1/providers', provider).catch(() => {})))
           if (saved.active) {
             const row = saved.providers.find(item => item?.id === saved.active)
@@ -302,14 +309,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
 
   async function writeJsonAtomic(file, data) {
     if (!file) return
-    await mkdir(path.dirname(file), { recursive: true })
-    const temporary = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`)
-    await writeFile(temporary, JSON.stringify(data))
-    try { await rename(temporary, file) }
-    catch (error) {
-      await rm(temporary, { force: true }).catch(() => {})
-      throw error
-    }
+    await writeFileAtomic(file, JSON.stringify(data))
   }
 
   async function persistUsageSnapshot() {
@@ -342,14 +342,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
   }
 
   async function writeSaved(file, saved) {
-    await mkdir(path.dirname(file), { recursive: true })
-    const temporary = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`)
-    await writeFile(temporary, JSON.stringify({ providers: saved.providers, active: saved.active }))
-    try { await rename(temporary, file) }
-    catch (error) {
-      await rm(temporary, { force: true }).catch(() => {})
-      throw error
-    }
+    await writeFileAtomic(file, JSON.stringify({ providers: saved.providers, active: saved.active }))
   }
 
   async function replay(saved) {

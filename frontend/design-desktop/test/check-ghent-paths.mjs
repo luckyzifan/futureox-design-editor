@@ -14,10 +14,10 @@ await withGhentWindow(async ({expect,page,canvas,inspector,row,sel,camera,press,
     await row(3).click({modifiers:['Shift']})
     await sel(3); await sel(4)
     await press('Meta+Alt+'+letter)
-    await expect(inspector.getByLabel('布尔运算')).toHaveValue(operation)
+    await expect(inspector.getByRole('combobox', { name: '布尔运算', exact: true })).toHaveValue(operation)
     await camera()
     await press('Meta+z')
-    await expect(inspector.getByLabel('布尔运算')).toHaveCount(0)
+    await expect(inspector.getByRole('combobox', { name: '布尔运算', exact: true })).toHaveCount(0)
     console.log('PASS boolean',operation)
   }
   await row(4).click()

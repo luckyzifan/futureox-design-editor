@@ -21,17 +21,22 @@ function readRange(parts,start,length){
  copyRange(parts,start,bytes)
  return bytes
 }
+export const PREPARATION_METADATA_BYTES = 2 * 1024 * 1024
+export const PREPARATION_BINARY_BYTES = 128 * 1024 * 1024
+// Header (12) + the two field caps. The previous 130 MiB literal was 12 bytes
+// short, making the per-field maxima unreachable.
+export const PREPARATION_TOTAL_BYTES = 12 + PREPARATION_METADATA_BYTES + PREPARATION_BINARY_BYTES
 export class NativePreparationFrame {
  constructor(){this.parts=[];this.received=0;this.expected=undefined}
  append(part){
   this.received+=part.length
-  if(this.received>130*1024*1024)throw Error('Native preparation frame exceeds limit')
+  if(this.received>PREPARATION_TOTAL_BYTES)throw Error('Native preparation frame exceeds limit')
   this.parts.push(part)
   if(!this.expected&&this.received>=12){
    const header=readRange(this.parts,0,12)
    if(header.toString('ascii',0,4)!=='FPR1')throw Error('Invalid native preparation protocol')
    const metadata=header.readUInt32LE(4),binary=header.readUInt32LE(8)
-   if(metadata>2*1024*1024||binary>128*1024*1024)throw Error('Native preparation payload exceeds limit')
+   if(metadata>PREPARATION_METADATA_BYTES||binary>PREPARATION_BINARY_BYTES)throw Error('Native preparation payload exceeds limit')
    this.expected={metadata,binary,total:12+metadata+binary}
   }
   if(!this.expected||this.received<this.expected.total)return false

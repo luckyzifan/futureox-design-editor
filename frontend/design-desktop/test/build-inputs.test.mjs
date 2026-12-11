@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promis
 import os from 'node:os'
 import path from 'node:path'
 import { writeDesktopFixture } from './desktop-build-fixture.mjs'
-import { assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, BUILD_DIRECTORIES, BUILD_FILES } from '../scripts/build-inputs.mjs'
+import { assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, isCurrentDesktopBuild, BUILD_DIRECTORIES, BUILD_FILES } from '../scripts/build-inputs.mjs'
 
 test('isolated desktop output is explicit and cannot erase an existing directory or symlink', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'forma-build-output-'))
@@ -27,6 +27,8 @@ test('local desktop defaults to optimized native products and records GPU source
   assert.equal(buildProfile(['--release']), 'release')
   assert.equal(buildProfile(['--debug']), 'debug')
   assert.throws(() => buildProfile(['--debug', '--release']), /Choose/)
+  assert.ok(BUILD_DIRECTORIES.includes('design-studio/crates/design-formats/src'))
+  assert.ok(BUILD_FILES.includes('design-studio/crates/design-formats/Cargo.toml'))
   assert.ok(BUILD_DIRECTORIES.includes('design-studio/crates/design-gpu/src'))
   assert.ok(BUILD_FILES.includes('design-studio/crates/design-gpu/Cargo.toml'))
   assert.ok(BUILD_DIRECTORIES.includes('design-studio/crates/design-agent/src'))
@@ -135,6 +137,50 @@ test('desktop preflight requires a current manifest, both renderer entries and n
       await symlink(prototype, target)
       await assert.rejects(check(), /regular file/)
     }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('isCurrentDesktopBuild enables --if-stale reuse and rejects profile, target, or feature drift', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'forma-stale-check-'))
+  try {
+    const { desktop, manifest } = await writeDesktopFixture(root)
+    const inputs = await buildInputs(root)
+    const ok = await isCurrentDesktopBuild(desktop, {
+      core: root,
+      expectedProfile: manifest.profile,
+      expectedTarget: null,
+      expectedNativeFeatures: [],
+      expectedInputs: inputs,
+    })
+    assert.equal(ok.current, true)
+    assert.deepEqual(ok.manifest, manifest)
+
+    const wrongProfile = await isCurrentDesktopBuild(desktop, {
+      core: root,
+      expectedProfile: 'release',
+      expectedInputs: inputs,
+    })
+    assert.equal(wrongProfile.current, false)
+    assert.match(wrongProfile.reason, /profile/)
+
+    const wrongFeatures = await isCurrentDesktopBuild(desktop, {
+      core: root,
+      expectedProfile: manifest.profile,
+      expectedNativeFeatures: ['futureox-design-kernel/mapped-source-snapshot'],
+      expectedInputs: inputs,
+    })
+    assert.equal(wrongFeatures.current, false)
+    assert.match(wrongFeatures.reason, /feature/)
+
+    const stale = await isCurrentDesktopBuild(desktop, {
+      core: root,
+      expectedProfile: manifest.profile,
+      expectedInputs: { ...inputs, 'frontend/design-client/prototype.html': '0'.repeat(64) },
+    })
+    assert.equal(stale.current, false)
+    assert.match(stale.reason, /stale/)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

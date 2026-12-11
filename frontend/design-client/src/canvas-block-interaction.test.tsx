@@ -56,7 +56,7 @@ beforeEach(() => {
 })
 afterEach(async () => {
   await act(async () => root.unmount()); editor.dispose(); interfacePreference.reset(); dom.window.close()
-  vi.unstubAllGlobals(); vi.restoreAllMocks(); expect(errors).toEqual([])
+  vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); expect(errors).toEqual([])
 })
 const host = () => mount.querySelector<HTMLElement>('[data-testid="canvas"]')!
 async function render(nodes: DesignNode[], roots = nodes.map(n => n.id), otherRoots: string[] = [], rasterProfile?: DesignDocument['rasterProfile']) {
@@ -445,6 +445,7 @@ test('retained child movement yields to a live tree change when crossing frames 
 })
 
 test('a rectangle corner drag sets every radius, and alt keeps the other corners', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const rect = node('rectangle', 100, 100, 80, 60)
   await render([rect])
   await act(async () => editor.select([rect.id]))
@@ -459,9 +460,12 @@ test('a rectangle corner drag sets every radius, and alt keeps the other corners
   const x = Number(first.getAttribute('cx')), y = Number(first.getAttribute('cy'))
   await act(async () => pointer('pointerdown', x, y, {}, first))
   await act(async () => pointer('pointermove', x + 20, y, {}, first))
+  await act(async () => { await vi.advanceTimersByTimeAsync(32) })
+  expect(handle()).toBe(first)
   await act(async () => pointer('pointerup', x + 20, y, {}, first))
   expect(editor.state.doc.nodes[rect.id].radii).toEqual([20, 20, 20, 20])
   const next = handle()
+  expect(next).not.toBeNull()
   const nx = Number(next.getAttribute('cx')), ny = Number(next.getAttribute('cy'))
   await act(async () => pointer('pointerdown', nx, ny, { altKey: true }, next))
   await act(async () => pointer('pointermove', nx + 10, ny, { altKey: true }, next))

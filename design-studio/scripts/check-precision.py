@@ -31,6 +31,7 @@ for name in ['DESIGN_PARITY_INPUT', 'DESIGN_PARITY_CASES']:
 expected = {'oracle', 'sampling-oracle', 'filter-oracle', 'coverage-oracle', 'texture-copyback-oracle', 'icc-patch', 'generated-shaders'} | set(stages) | ({'build'} if {'frontend', 'browser'} & set(stages) else set()) | ({'arithmetic'} if 'native' in stages else set())
 if {'native', 'browser'} <= set(stages):
     expected.add('cross')
+environment['DESIGN_PARITY_STRICT'] = '1'
 environment['DESIGN_PARITY_PROFILES'] = ','.join(profiles)
 environment['DESIGN_TEST_OUTPUT'] = str(output / 'browser')
 environment['DESIGN_GPU_TEST_ARTIFACTS'] = str(output / 'native')

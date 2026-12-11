@@ -88,21 +88,25 @@ impl Catalog {
         SwitchSnapshot {
             database: self.database.clone(),
             present: self.detail.is_empty() || !self.profiles.is_empty(),
-            providers: self.profiles.iter().map(|profile| SwitchView {
-                id: profile.id.clone(),
-                app_type: profile.app_type.clone(),
-                name: profile.name.clone(),
-                current: profile.current,
-                kind: match profile.kind {
-                    ProviderKind::TokenPlan => "token_plan".into(),
-                    ProviderKind::Api => "api".into(),
-                    ProviderKind::CcSwitch => "ccswitch".into(),
-                    ProviderKind::Local => "local".into(),
-                },
-                model: profile.model.clone(),
-                base_url: profile.base_url.clone(),
-                has_secret: !profile.secret.is_empty(),
-            }).collect(),
+            providers: self
+                .profiles
+                .iter()
+                .map(|profile| SwitchView {
+                    id: profile.id.clone(),
+                    app_type: profile.app_type.clone(),
+                    name: profile.name.clone(),
+                    current: profile.current,
+                    kind: match profile.kind {
+                        ProviderKind::TokenPlan => "token_plan".into(),
+                        ProviderKind::Api => "api".into(),
+                        ProviderKind::CcSwitch => "ccswitch".into(),
+                        ProviderKind::Local => "local".into(),
+                    },
+                    model: profile.model.clone(),
+                    base_url: profile.base_url.clone(),
+                    has_secret: !profile.secret.is_empty(),
+                })
+                .collect(),
             detail: self.detail.clone(),
         }
     }
@@ -136,26 +140,48 @@ pub fn default_db() -> PathBuf {
                 .join("cc-switch.db"),
         );
     }
-    candidates.iter().find(|path| path.exists()).cloned().unwrap_or(legacy)
+    candidates
+        .iter()
+        .find(|path| path.exists())
+        .cloned()
+        .unwrap_or(legacy)
 }
 
 pub async fn load_catalog(db: &Path) -> Catalog {
     let database = db.display().to_string();
     if !db.exists() {
-        return Catalog { database, detail: format!("CC Switch database is not at {}", db.display()), ..Catalog::default() };
+        return Catalog {
+            database,
+            detail: format!("CC Switch database is not at {}", db.display()),
+            ..Catalog::default()
+        };
     }
     match read_rows(db).await {
-        Ok(profiles) => Catalog { database, profiles, detail: String::new() },
-        Err(detail) => Catalog { database, detail, ..Catalog::default() },
+        Ok(profiles) => Catalog {
+            database,
+            profiles,
+            detail: String::new(),
+        },
+        Err(detail) => Catalog {
+            database,
+            detail,
+            ..Catalog::default()
+        },
     }
 }
 
 /// One endpoint. A named profile wins. Otherwise the current row that has an address and a key.
 pub fn select_profile<'a>(catalog: &'a Catalog, profile_id: &str) -> Option<&'a Profile> {
     if !profile_id.is_empty() {
-        return catalog.profiles.iter().find(|profile| profile.key() == profile_id && profile.routed());
+        return catalog
+            .profiles
+            .iter()
+            .find(|profile| profile.key() == profile_id && profile.routed());
     }
-    catalog.profiles.iter().find(|profile| profile.current && profile.routed())
+    catalog
+        .profiles
+        .iter()
+        .find(|profile| profile.current && profile.routed())
 }
 
 pub async fn candidate_providers(active: &Provider, db: &Path) -> Vec<Provider> {
@@ -164,24 +190,57 @@ pub async fn candidate_providers(active: &Provider, db: &Path) -> Vec<Provider> 
         return vec![profile.as_provider()];
     }
     if active.profile_id.is_empty() && !active.base_url.is_empty() && !active.secret.is_empty() {
-        return vec![Provider { kind: ProviderKind::Api, ..active.clone() }];
+        return vec![Provider {
+            kind: ProviderKind::Api,
+            ..active.clone()
+        }];
     }
     Vec::new()
 }
 
 async fn read_rows(db: &Path) -> Result<Vec<Profile>, String> {
-    let columns = table_columns(db, "providers").await?;
+    // Inspect and query the same read-only snapshot, even if CC Switch updates
+    // the schema or replaces the database while a catalog is loading.
+    let mut connection = open(db).await?;
+    let mut snapshot = connection
+        .begin()
+        .await
+        .map_err(|error| error.to_string())?;
+    let columns =
+        sqlx::query_scalar::<Sqlite, String>("SELECT name FROM pragma_table_info('providers')")
+            .fetch_all(&mut *snapshot)
+            .await
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
     if !columns.contains("id") || !columns.contains("name") {
         return Err("providers table is missing id and name".into());
     }
-    let settings = if columns.contains("settings_config") { "settings_config" } else { "''" };
-    let meta = if columns.contains("meta") { "meta" } else { "''" };
-    let app = if columns.contains("app_type") { "app_type" } else { "''" };
-    let current = if columns.contains("is_current") { "is_current" } else { "0" };
+    let settings = if columns.contains("settings_config") {
+        "settings_config"
+    } else {
+        "''"
+    };
+    let meta = if columns.contains("meta") {
+        "meta"
+    } else {
+        "''"
+    };
+    let app = if columns.contains("app_type") {
+        "app_type"
+    } else {
+        "''"
+    };
+    let current = if columns.contains("is_current") {
+        "is_current"
+    } else {
+        "0"
+    };
     let sql = format!(
         "SELECT id, {app} AS app_type, name, {settings} AS settings_config, {meta} AS meta, {current} AS is_current FROM providers ORDER BY app_type, name LIMIT 80"
     );
-    let rows = sqlite_json(db, &sql).await?;
+    let rows = sqlite_json(&mut snapshot, &sql).await?;
+    snapshot.commit().await.map_err(|error| error.to_string())?;
     let mut profiles = Vec::new();
     for row in rows {
         let settings = parse_json_cell(row.get("settings_config"));
@@ -214,53 +273,108 @@ fn resolve_route(settings: &Value, meta: &Value) -> Resolved {
     let env = settings.get("env");
     let pick = |keys: &[&str]| -> String {
         for key in keys {
-            if let Some(value) = env.and_then(|env| env.get(*key)).and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty()) {
+            if let Some(value) = env
+                .and_then(|env| env.get(*key))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
                 return value.to_string();
             }
-            if let Some(value) = settings.get(*key).and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty()) {
+            if let Some(value) = settings
+                .get(*key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
                 return value.to_string();
             }
         }
         String::new()
     };
-    let mut base_url = pick(&["ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "base_url", "baseUrl"]);
-    let mut secret = pick(&["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "api_key", "apiKey"]);
+    let mut base_url = pick(&[
+        "ANTHROPIC_BASE_URL",
+        "OPENAI_BASE_URL",
+        "base_url",
+        "baseUrl",
+    ]);
+    let mut secret = pick(&[
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "api_key",
+        "apiKey",
+    ]);
     if base_url.is_empty() {
-        base_url = settings.pointer("/options/baseURL").and_then(Value::as_str).unwrap_or("").trim().trim_end_matches('/').to_string();
+        base_url = settings
+            .pointer("/options/baseURL")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
     }
     if secret.is_empty() {
-        secret = settings.pointer("/options/apiKey").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        secret = settings
+            .pointer("/options/apiKey")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
     }
     base_url = base_url.trim_end_matches('/').to_string();
-    let model = ["model", "ANTHROPIC_MODEL", "OPENAI_MODEL"].iter().find_map(|key| {
-        settings.get(*key).or_else(|| env.and_then(|env| env.get(*key))).and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty()).map(str::to_string)
-    }).unwrap_or_else(|| "design".into());
-    let anthropic = secret_from_anthropic(settings) || base_url.to_ascii_lowercase().contains("anthropic");
-    let token_plan = meta.pointer("/usageScript/templateType").and_then(Value::as_str) == Some("token_plan")
+    let model = ["model", "ANTHROPIC_MODEL", "OPENAI_MODEL"]
+        .iter()
+        .find_map(|key| {
+            settings
+                .get(*key)
+                .or_else(|| env.and_then(|env| env.get(*key)))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "design".into());
+    let anthropic =
+        secret_from_anthropic(settings) || base_url.to_ascii_lowercase().contains("anthropic");
+    let token_plan = meta
+        .pointer("/usageScript/templateType")
+        .and_then(Value::as_str)
+        == Some("token_plan")
         || meta.get("templateType").and_then(Value::as_str) == Some("token_plan")
         || meta.get("category").and_then(Value::as_str) == Some("token_plan");
     Resolved {
         base_url,
         secret,
         model,
-        wire: if anthropic { Wire::Anthropic } else { Wire::OpenaiChat },
-        kind: if token_plan { ProviderKind::TokenPlan } else { ProviderKind::Api },
+        wire: if anthropic {
+            Wire::Anthropic
+        } else {
+            Wire::OpenaiChat
+        },
+        kind: if token_plan {
+            ProviderKind::TokenPlan
+        } else {
+            ProviderKind::Api
+        },
     }
 }
 
 fn secret_from_anthropic(settings: &Value) -> bool {
-    settings.pointer("/env/ANTHROPIC_AUTH_TOKEN").and_then(Value::as_str).is_some_and(|value| !value.trim().is_empty())
-        || settings.pointer("/env/ANTHROPIC_API_KEY").and_then(Value::as_str).is_some_and(|value| !value.trim().is_empty())
-}
-
-async fn table_columns(db: &Path, table: &str) -> Result<std::collections::BTreeSet<String>, String> {
-    if !table.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') { return Err("invalid table".into()); }
-    let rows = sqlite_json(db, &format!("PRAGMA table_info({table})")).await?;
-    Ok(rows.into_iter().filter_map(|row| row.get("name").and_then(Value::as_str).map(str::to_string)).collect())
+    settings
+        .pointer("/env/ANTHROPIC_AUTH_TOKEN")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+        || settings
+            .pointer("/env/ANTHROPIC_API_KEY")
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
 }
 
 fn parse_json_cell(value: Option<&Value>) -> Value {
-    let Some(value) = value else { return Value::Null };
+    let Some(value) = value else {
+        return Value::Null;
+    };
     if let Some(text) = value.as_str() {
         return serde_json::from_str(text).unwrap_or(Value::Null);
     }
@@ -268,26 +382,37 @@ fn parse_json_cell(value: Option<&Value>) -> Value {
 }
 
 fn text(row: &Value, key: &str) -> String {
-    row.get(key).and_then(Value::as_str).unwrap_or("").to_string()
+    row.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
 }
 
 fn flag(row: &Value, key: &str) -> bool {
-    row.get(key).and_then(Value::as_i64).unwrap_or(0) == 1 || row.get(key).and_then(Value::as_bool).unwrap_or(false)
+    row.get(key).and_then(Value::as_i64).unwrap_or(0) == 1
+        || row.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
 /// Rows as JSON objects, matching what `sqlite3 -json` printed: an empty
 /// result is an empty list, and a SQL failure is the readable error text.
-async fn sqlite_json(db: &Path, sql: &str) -> Result<Vec<Value>, String> {
-    let mut connection = open(db).await?;
+async fn sqlite_json(connection: &mut SqliteConnection, sql: &str) -> Result<Vec<Value>, String> {
     // The statement is built only from fixed column names, never from caller input.
-    let rows = sqlx::query::<Sqlite>(AssertSqlSafe(sql)).fetch_all(&mut connection).await.map_err(|error| error.to_string())?;
+    let rows = sqlx::query::<Sqlite>(AssertSqlSafe(sql))
+        .fetch_all(connection)
+        .await
+        .map_err(|error| error.to_string())?;
     Ok(rows.iter().map(row_json).collect())
 }
 
 /// Read the existing catalog without creating or changing its database.
 async fn open(db: &Path) -> Result<SqliteConnection, String> {
-    let options = SqliteConnectOptions::new().filename(db).read_only(true).create_if_missing(false);
-    SqliteConnection::connect_with(&options).await.map_err(|error| format!("sqlite: {error}"))
+    let options = SqliteConnectOptions::new()
+        .filename(db)
+        .read_only(true)
+        .create_if_missing(false);
+    SqliteConnection::connect_with(&options)
+        .await
+        .map_err(|error| format!("sqlite: {error}"))
 }
 
 fn row_json(row: &SqliteRow) -> Value {
@@ -299,21 +424,39 @@ fn row_json(row: &SqliteRow) -> Value {
 }
 
 fn cell(row: &SqliteRow, index: usize) -> Value {
-    let Ok(value) = row.try_get_raw(index) else { return Value::Null };
-    if value.is_null() { return Value::Null; }
+    let Ok(value) = row.try_get_raw(index) else {
+        return Value::Null;
+    };
+    if value.is_null() {
+        return Value::Null;
+    }
     match value.type_info().name() {
-        "INTEGER" | "BOOLEAN" => row.try_get::<i64, _>(index).map(Value::from).unwrap_or(Value::Null),
-        "REAL" => row.try_get::<f64, _>(index).map(Value::from).unwrap_or(Value::Null),
-        _ => row.try_get::<String, _>(index).map(Value::String).unwrap_or(Value::Null),
+        "INTEGER" | "BOOLEAN" => row
+            .try_get::<i64, _>(index)
+            .map(Value::from)
+            .unwrap_or(Value::Null),
+        "REAL" => row
+            .try_get::<f64, _>(index)
+            .map(Value::from)
+            .unwrap_or(Value::Null),
+        _ => row
+            .try_get::<String, _>(index)
+            .map(Value::String)
+            .unwrap_or(Value::Null),
     }
 }
 
 /// Test-only: build a fixture database with the same bundled SQLite.
 #[cfg(test)]
 pub(crate) async fn write_test_db(db: &Path, sql: &str) {
-    let options = SqliteConnectOptions::new().filename(db).create_if_missing(true);
+    let options = SqliteConnectOptions::new()
+        .filename(db)
+        .create_if_missing(true);
     let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
-    sqlx::raw_sql(AssertSqlSafe(sql)).execute(&mut connection).await.unwrap();
+    sqlx::raw_sql(AssertSqlSafe(sql))
+        .execute(&mut connection)
+        .await
+        .unwrap();
 }
 
 #[cfg(test)]
@@ -342,9 +485,32 @@ mod tests {
 
     #[test]
     fn switching_selects_only_the_named_endpoint() {
-        let plan = Profile { id: "plan".into(), app_type: "codex".into(), name: "Plan".into(), current: false, base_url: "https://plan".into(), secret: "p".into(), model: "m".into(), wire: Wire::OpenaiChat, kind: ProviderKind::TokenPlan };
-        let api = Profile { id: "api".into(), app_type: "codex".into(), name: "API".into(), current: true, base_url: "https://api".into(), secret: "a".into(), model: "m".into(), wire: Wire::OpenaiChat, kind: ProviderKind::Api };
-        let catalog = Catalog { profiles: vec![plan, api], ..Catalog::default() };
+        let plan = Profile {
+            id: "plan".into(),
+            app_type: "codex".into(),
+            name: "Plan".into(),
+            current: false,
+            base_url: "https://plan".into(),
+            secret: "p".into(),
+            model: "m".into(),
+            wire: Wire::OpenaiChat,
+            kind: ProviderKind::TokenPlan,
+        };
+        let api = Profile {
+            id: "api".into(),
+            app_type: "codex".into(),
+            name: "API".into(),
+            current: true,
+            base_url: "https://api".into(),
+            secret: "a".into(),
+            model: "m".into(),
+            wire: Wire::OpenaiChat,
+            kind: ProviderKind::Api,
+        };
+        let catalog = Catalog {
+            profiles: vec![plan, api],
+            ..Catalog::default()
+        };
         assert_eq!(select_profile(&catalog, "codex:plan").unwrap().id, "plan");
         assert_eq!(select_profile(&catalog, "").unwrap().id, "api");
         let view = serde_json::to_string(&catalog.snapshot()).unwrap();
@@ -369,11 +535,51 @@ mod tests {
         let dumped = serde_json::to_string(&snapshot).unwrap();
         assert!(!dumped.contains("do-not-leak"));
         assert!(!dumped.contains("plan-secret"));
-        assert_eq!(snapshot.providers.iter().find(|item| item.id == "plan").unwrap().kind, "token_plan");
-        assert_eq!(select_profile(&catalog, "codex:plan").unwrap().name, "Shop plan");
+        assert_eq!(
+            snapshot
+                .providers
+                .iter()
+                .find(|item| item.id == "plan")
+                .unwrap()
+                .kind,
+            "token_plan"
+        );
+        assert_eq!(
+            select_profile(&catalog, "codex:plan").unwrap().name,
+            "Shop plan"
+        );
         assert_eq!(select_profile(&catalog, "").unwrap().name, "Shop API");
         assert!(snapshot.providers.iter().all(|item| item.has_secret));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn catalog_opens_read_only_and_supports_legacy_columns() {
+        let dir = std::env::temp_dir().join(format!("ccswitch-legacy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("cc-switch.db");
+        assert!(open(&db).await.is_err());
+        assert!(!db.exists());
+        write_test_db(
+            &db,
+            "CREATE TABLE providers (id TEXT, name TEXT);
+            INSERT INTO providers VALUES ('p', 'Legacy');",
+        )
+        .await;
+        let mut connection = open(&db).await.unwrap();
+        assert!(
+            sqlx::query("DELETE FROM providers")
+                .execute(&mut connection)
+                .await
+                .is_err()
+        );
+        connection.close().await.unwrap();
+        let profiles = read_rows(&db).await.unwrap();
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].name, "Legacy");
+        assert!(!profiles[0].current);
+        assert!(!profiles[0].routed());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
@@ -381,11 +587,29 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ccswitch-empty-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("cc-switch.db");
-        write_test_db(&db, "CREATE TABLE providers (id TEXT NOT NULL, name TEXT NOT NULL);").await;
-        assert!(sqlite_json(&db, "SELECT id, name FROM providers").await.unwrap().is_empty());
-        assert!(sqlite_json(&db, "PRAGMA table_info(absent)").await.unwrap().is_empty());
-        let error = sqlite_json(&db, "SELECT id FROM absent").await.unwrap_err();
+        write_test_db(
+            &db,
+            "CREATE TABLE providers (id TEXT NOT NULL, name TEXT NOT NULL);",
+        )
+        .await;
+        let mut connection = open(&db).await.unwrap();
+        assert!(
+            sqlite_json(&mut connection, "SELECT id, name FROM providers")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            sqlite_json(&mut connection, "PRAGMA table_info(absent)")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let error = sqlite_json(&mut connection, "SELECT id FROM absent")
+            .await
+            .unwrap_err();
         assert!(error.contains("no such table"), "{error}");
+        connection.close().await.unwrap();
         std::fs::remove_dir_all(dir).ok();
     }
 }

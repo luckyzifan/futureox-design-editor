@@ -71,6 +71,11 @@ export function fitSelectedBounds(bounds: Bounds, size: CanvasSize, mode: 'figma
   return mode === 'sketch' ? fitBounds(bounds, size, { padding: 0, worldPadding: 25 }) : fitBounds(bounds, size)
 }
 
+/** Sketch's ⌘4 preserves a wider 75pt context around the selected top-level frame. */
+export function fitSketchTopLevelFrameBounds(bounds: Bounds, size: CanvasSize): CanvasCamera {
+  return fitBounds(bounds, size, { padding: 0, worldPadding: 75 })
+}
+
 /** Minimal camera pan bringing `bounds` fully into the viewport with a
  * CSS-pixel margin, keeping the zoom untouched — the layer-list reveal
  * behaviour: selecting from a panel scrolls, it never re-scales. Returns null

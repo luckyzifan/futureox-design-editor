@@ -6,13 +6,14 @@ import { pixelGridVisible } from './pixel-grid'
 export { zoomAt } from './canvas-camera'
 
 export function localBounds(n: DesignNode): Bounds {
-  return ((n.network || n.vectorGeometry || n.textPath || n.pathOffset) ? kernelBounds(n) : null) || { x: 0, y: 0, width: n.width, height: n.height }
+  return ((n.network || n.vectorGeometry || n.textPath || n.pathOffset || n.dynamicStroke) ? kernelBounds(n) : null) || { x: 0, y: 0, width: n.width, height: n.height }
 }
 /** A group's authored width can be stale after editing its descendants. Measure
- * children in the group's own axes instead of rotating a world AABB twice. */
+ * children in the group's own axes instead of rotating a world AABB twice.
+ * Boolean groups resolve their own `vectorGeometry`, not the unclipped operand union. */
 export function selectionLocalBounds(doc: DesignDocument, id: string): Bounds {
   const n=doc.nodes[id]
-  if(n.kind!=='group' || hasSketchSmartLayout(doc, n))return localBounds(n)
+  if(n.kind!=='group' || n.booleanOperation || hasSketchSmartLayout(doc, n))return localBounds(n)
   const points=n.children.filter(id=>doc.nodes[id]?.visible).flatMap(id=>{
     const child=doc.nodes[id]
     return boxPoints(selectionLocalBounds(doc,id)).map(p=>apply(child.transform,p))

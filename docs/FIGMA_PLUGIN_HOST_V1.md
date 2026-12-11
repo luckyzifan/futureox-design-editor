@@ -68,7 +68,7 @@ Behavior follows the [Figma Plugin API](https://www.figma.com/plugin-docs/api/ap
 
 ## Still blocked
 
-The members that exist but cannot complete here report a named error instead of `unsupported_api`: `figma.importStyleByKeyAsync` and `figma.importComponentByKeyAsync` reject with `library_unavailable`; `figma.createGridStyle` throws `grid_style_unavailable` because frames carry layout grids but the local shared-style model has no GRID style kind. `figma.teamLibrary` reads an empty catalog only when the manifest declares the `teamlibrary` permission, and otherwise rejects with `permission_denied`. `figma.parameters` parses and validates manifest parameters and registers input handlers, but no parameter prompt is opened, so `input` never fires; a launcher that supplies values makes `run.parameters` available. `figma.annotations` reads an empty category list and rejects a new category with `annotations_unavailable`. `figma.currentUser` is a frozen local identity, never a Figma account. `SceneNode.setRelaunchData` stores descriptions in the plugin-data extension and `getRelaunchData` reads them, but no property-panel button is rendered. Styled text range writes and `strokeStyleId` are still absent. `loadFontAsync` embeds desktop system-catalog families through `font.import` admission; it never downloads a font. Viewport center is the camera origin, not the visual center, and `scrollAndZoomIntoView` does not change zoom. Plugin data lives in FD extension metadata, so a document that has it cannot be appended into another file. `createImage` accepts 256 KiB of PNG, JPEG, or WebP. GIF bytes are refused. There is no collaboration server. This is not Figma and not a published-plugin catalog.
+The members that exist but cannot complete here report a named error instead of `unsupported_api`: `figma.importStyleByKeyAsync` and `figma.importComponentByKeyAsync` reject with `library_unavailable`; `figma.createGridStyle` throws `grid_style_unavailable` because frames carry layout grids but the local shared-style model has no GRID style kind. `figma.teamLibrary` reads an empty catalog only when the manifest declares the `teamlibrary` permission, and otherwise rejects with `permission_denied`. `figma.parameters` parses and validates manifest parameters and registers input handlers, but no parameter prompt is opened, so `input` never fires; a launcher that supplies values makes `run.parameters` available. `figma.annotations` reads an empty category list and rejects a new category with `annotations_unavailable`. `figma.currentUser` is a frozen local identity, never a Figma account. `SceneNode.setRelaunchData` stores descriptions in the plugin-data extension and `getRelaunchData` reads them, but no property-panel button is rendered. `strokeStyleId` is still absent; per-range text writes follow the rows below. `loadFontAsync` embeds desktop system-catalog families through `font.import` admission; it never downloads a font. Viewport center is the camera origin, not the visual center, and `scrollAndZoomIntoView` does not change zoom. Plugin data lives in FD extension metadata, so a document that has it cannot be appended into another file. `createImage` accepts 256 KiB of PNG, JPEG, or WebP. GIF bytes are refused. There is no collaboration server. This is not Figma and not a published-plugin catalog.
 
 ## Loading unbuilt Figma samples
 
@@ -80,7 +80,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 
 ## API coverage
 
-`supported` runs with the behavior below. `partial` runs, with the difference in the note. `unsupported` throws `unsupported_api` or is absent. The same list is in `frontend/design-client/src/plugins/coverage.ts` and in the Plugins panel.
+`supported` runs with the behavior below. `partial` runs, with the difference in the note. `unsupported` throws `unsupported_api` or is absent. The same list is in `frontend/design-client/src/plugins/rich-host/coverage.ts` and in the Plugins panel.
 
 | API | Status | Notes |
 | --- | --- | --- |
@@ -195,7 +195,6 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `figma.createImage` | partial | Accepts PNG, JPEG, or WebP bytes up to 256 KiB. GIF is refused because the document does not admit a GIF data URL. The hash is the SHA-1 of those bytes, the same content id a .fig archive uses for images/<hash>. |
 | `figma.getImageByHash` | partial | Resolves a SHA-1 hash from this session or from an image paint already stored on a fill or stroke. getBytesAsync reads those bytes. getSizeAsync supports PNG and JPEG. |
 | `figma.createImageAsync` | partial | Fetches through the declared-domain main-script bridge and applies the same image format and 256 KiB limit as createImage. |
-| `figma.createNodeFromSvg` | partial | Imports the SVG through the editor SVG importer and returns the created root. Scripts, external URLs, and animation are rejected. |
 | `figma.createVector` | supported | Creates an actual empty editable vector on the current page. |
 | `VectorNode.vectorNetwork` | partial | Reads a local editable graph with vertex coordinates, cubic tangents and representable ordered fill loops. Use the async setter to replace the graph. |
 | `VectorNode.setVectorNetworkAsync` | partial | Replaces the editable graph with up to 2048 vertices and 2048 segments and uses editor Undo. Coordinates are local and the editor refits the layer to the actual curves. Supports straight or cubic segments, acyclic graphs and one explicit, branch-free closed fill loop with the node's paints. Multiple fill loops, implicit closed fill, per-region paints, style IDs and per-vertex decorations are rejected. |
@@ -205,12 +204,12 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `figma.clientStorage` | supported | getAsync, setAsync, keysAsync, and deleteAsync. JSON values, undefined, and Uint8Array. 5 MB per plugin by the official size rule, with a host ceiling of 10000 keys. Stored in this client and not undone with the canvas. |
 | `figma.variables` | partial | Local collections and COLOR, FLOAT, STRING, and BOOLEAN variables, synchronous and asynchronous lookups, and typed local aliases. Mode ids are mode names. setBoundVariable supports width, height, opacity, characters, visible, fontSize, and itemSpacing. Remote libraries are unavailable. |
 | `figma.variables.getVariableByIdAsync` | partial | Looks up authored variables in the open document. Invalid or absent local IDs resolve to `null`. |
-| `figma.teamLibrary` | partial | Both calls reject with `permission_denied`. This host never grants the `teamlibrary` permission and has no cloud library. |
+| `figma.teamLibrary` | partial | A manifest that declares the `teamlibrary` permission reads an empty local catalog; without that declaration both calls reject with `permission_denied`. There is no cloud library. |
 | `figma.payments` | partial | Read-only status is NOT_SUPPORTED. Commerce is unavailable. |
 | `figma.parameters` | partial | on, once, and off register input handlers. No parameter UI is opened, so `input` never fires; the `run` event carries no `parameters` property. |
 | `figma.codegen` | partial | A Dev codegen launch delivers `generate` for the selected node with the first manifest `codegenLanguages` value and PIXEL preferences. `refresh` re-runs generate; `preferenceschange` is not delivered. |
 | `figma.annotations` | partial | `getAnnotationCategoriesAsync` resolves an empty list and `getAnnotationCategoryByIdAsync` resolves null. `addAnnotationCategoryAsync` rejects with `annotations_unavailable`. |
-| `figma.currentUser` | partial | Always null. There is no account user. Optional chaining works; reading an id does not. |
+| `figma.currentUser` | partial | A frozen local identity `{ id: 'local', name: 'Local user', color, photoUrl: null }`. There is no account or collaboration session, so the id is not a Figma user id. |
 | `figma.util.rgb` | supported | Returns {r, g, b} with channels from 0 to 1. |
 | `figma.util.solidPaint` | supported | SOLID paint from #RGB, #RRGGBB, #RRGGBBAA, or an {r, g, b} object. |
 | `figma.on` | partial | The Plugins panel forwards selectionchange, currentpagechange, and local documentchange. Document events include created/removed subtree roots and changed properties for supported authored-node fields, up to 256 changes. The plugin’s own edits do not emit these events. |
@@ -228,16 +227,13 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `figma.createSlice` | supported | Creates a slice node on the current page. |
 | `figma.importComponentByKeyAsync` | unsupported | Throws `library_unavailable`. Remote component keys need a published Figma library and this host has no cloud library. |
 | `figma.importStyleByKeyAsync` | unsupported | Throws `library_unavailable`. Remote style keys need a published Figma library and this host has no cloud library. |
-| `figma.createPaintStyle` | partial | Creates a local paint style. name and paints can be set. No cloud library or style key. |
-| `figma.createTextStyle` | partial | Creates a local text style. fontName, lineHeight, letterSpacing, textCase, and paragraph spacing can be set. fontSize and textDecoration are kept on the node, not the style. |
-| `figma.createEffectStyle` | partial | Creates a local effect style. name and effects can be set. No cloud library. |
 | `figma.createGridStyle` | unsupported | Throws `grid_style_unavailable`. The local document has no layout-grid style kind. |
 | `SceneNode.exportAsync` | partial | SVG markup bytes resolve inline. PNG, JPG, and bitmap PDF use the product CPU renderer at scales 0.1–4, with a 500,000-character base64 transport cap. |
 | `SceneNode.getPluginData` | supported | String values for this manifest id. A missing key returns "". Pages and the document root use the same methods. Stored in the fdCompatibility extension design.futureox/plugin-data and undone with the edit. |
 | `SceneNode.setPluginData` | supported | Up to 50 keys and 10000 characters. An empty string deletes the key. The same limits apply to pages and figma.root. |
 | `SceneNode.getSharedPluginData` | supported | Reads a namespace another plugin on this file could also read. Missing keys return "". |
 | `SceneNode.setSharedPluginData` | supported | Writes a namespaced string on the node, page, or root. An empty string deletes the key. |
-| `SceneNode.setRelaunchData` | unsupported | Throws `relaunch_unavailable`. Relaunch buttons have no local surface. |
+| `SceneNode.setRelaunchData` | partial | Stores up to 20 command descriptions with the document plugin data, so it survives save and undo. No property-panel relaunch button is rendered. An empty object clears the data. |
 | `SceneNode.reactions` | partial | Reads complete authored navigation reactions with supported transitions. Conditions, other actions, imported inert receipts, and writes are outside this projection. |
 | `SceneNode.getRelaunchData` | partial | Reads descriptions written by `setRelaunchData`. Nodes with none return an empty object; no property-panel button is rendered. |
 | `SceneNode.boundVariables` | partial | Reads bindings written by setBoundVariable. Fields are width, height, opacity, characters, visible, fontSize, and itemSpacing. |

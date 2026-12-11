@@ -56,6 +56,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'setSketchViewOptions',
       'setSketchSmartLayoutPause',
       'setFigmaKeyboardLayout',
+      'setFigmaPropertyLabels',
       'rendererReady',
       'workspace',
       'workspaceRoot',
@@ -86,12 +87,14 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'inspectSketch',
       'sketchSession',
       'largeDocument',
+      'memory',
       'openPendingDocument',
       'acceptDocument',
       'saveDocument',
       'saveDocumentDeflate',
       'exportProductFile',
       'readRecovery',
+      'reclaimMemory',
       'acceptRecovery',
       'writeRecovery',
       'writeRecoveryDeflate',
@@ -123,6 +126,8 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
   ])
   assert.equal(Object.isFrozen(api.designAi),true)
   assert.deepEqual(Object.keys(api.designAi).sort(),['cancel','configure','run','status'])
+  assert.equal(Object.isFrozen(api.memory), true)
+  assert.deepEqual(Object.keys(api.memory).sort(), ['onPressure'])
   assert.equal(api.version, 1)
   for (const key of [
     'require',
@@ -147,6 +152,17 @@ test('Figma keyboard layout updates use the fixed desktop IPC channel', async ()
   assert.deepEqual(calls, [
     ['design-desktop:set-figma-keyboard-layout', 'de-qwertz'],
     ['design-desktop:set-figma-keyboard-layout', 'us-qwerty'],
+  ])
+})
+
+test('Figma property label updates use the fixed desktop IPC channel', async () => {
+  const { api, calls } = load()
+  for (const visible of [true, false]) {
+    assert.deepEqual(await api.setFigmaPropertyLabels(visible), { status: 'ok' })
+  }
+  assert.deepEqual(calls, [
+    ['design-desktop:set-figma-property-labels', true],
+    ['design-desktop:set-figma-property-labels', false],
   ])
 })
 
@@ -435,6 +451,22 @@ test('local window API stays frozen and uses only three fixed IPC methods',async
  const {api,calls}=load();assert.equal(Object.isFrozen(api.live),true);assert.deepEqual(Object.keys(api.live).sort(),['initial','observe','openWindow'].sort());
  await api.live.initial();await api.live.observe({documentId:'d',viewHash:''});await api.live.openWindow({id:'d'});
  assert.deepEqual(calls.map(c=>c[0]),['design-desktop:live-initial','design-desktop:live-observe','design-desktop:live-new-window']);
+})
+
+test('memory pressure listener only forwards validated bounded host payloads and unsubscribes cleanly', () => {
+  const { api, events } = load()
+  const received = []
+  const dispose = api.memory.onPressure(payload => received.push(payload))
+  events.emit('design-desktop:memory-pressure', {}, { level: 'elevated', workingSetKiB: 900_000, documentId: 'secret' })
+  events.emit('design-desktop:memory-pressure', {}, { level: 'unknown' })
+  events.emit('design-desktop:memory-pressure', {}, null)
+  assert.equal(received.length, 1)
+  assert.deepEqual(Object.keys(received[0]), ['level'])
+  assert.equal(received[0].level, 'elevated')
+  assert.equal(Object.isFrozen(received[0]), true)
+  dispose()
+  events.emit('design-desktop:memory-pressure', {}, { level: 'over' })
+  assert.equal(received.length, 1)
 })
 
 test('native render API is frozen, maps the fixed native-render channels, and stats fail safe to null', async () => {

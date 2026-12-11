@@ -7,6 +7,7 @@
 //! RGB, straight alpha in an auxiliary image, and that same ICC profile.
 //! JPEG, WebP, PDF, TIFF and HEIC tag those samples. They do not leave
 //! DeviceRGB or an untagged bitmap for a viewer to assign another profile.
+#[cfg(feature = "extra-raster-formats")]
 use image::ImageEncoder;
 
 const MAX_PIXELS: u64 = 16_777_216;
@@ -54,7 +55,13 @@ pub fn transcode_with_quality(
             crate::color::ColorSpace::Srgb => 1,
             _ => return Err(COLOR_TAG_ERROR.into()),
         };
+        #[cfg(feature = "heic-export")]
         return crate::heic_export::encode(&rgba, w, h, &profile, primaries);
+        #[cfg(not(feature = "heic-export"))]
+        {
+            let _ = (&rgba, w, h, &profile, primaries);
+            return Err("HEIC export is disabled in this kernel build".into());
+        }
     }
     let reader =
         image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png);
@@ -70,16 +77,24 @@ pub fn transcode_with_quality(
     let mut bytes = Vec::new();
     match format {
         "webp" => {
-            image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
-                .write_image(&rgba, w, h, image::ExtendedColorType::Rgba8)
-                .map_err(|e| e.to_string())?;
-            bytes = tag_webp_srgb(
-                &bytes,
-                w,
-                h,
-                &profile,
-                rgba.chunks_exact(4).any(|p| p[3] != 255),
-            )?;
+            #[cfg(feature = "extra-raster-formats")]
+            {
+                image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
+                    .write_image(&rgba, w, h, image::ExtendedColorType::Rgba8)
+                    .map_err(|e| e.to_string())?;
+                bytes = tag_webp_srgb(
+                    &bytes,
+                    w,
+                    h,
+                    &profile,
+                    rgba.chunks_exact(4).any(|p| p[3] != 255),
+                )?;
+            }
+            #[cfg(not(feature = "extra-raster-formats"))]
+            {
+                let _ = (&rgba, w, h, &profile);
+                return Err("WebP export is disabled in this kernel build".into());
+            }
         }
         "jpeg" => {
             let rgb: Vec<u8> = rgba
@@ -151,6 +166,7 @@ fn tag_jpeg_srgb(jpeg: &[u8], icc: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+#[cfg(feature = "extra-raster-formats")]
 fn riff_chunk(tag: &[u8; 4], data: &[u8]) -> Vec<u8> {
     let mut chunk = Vec::with_capacity(8 + data.len() + data.len() % 2);
     chunk.extend_from_slice(tag);
@@ -164,6 +180,7 @@ fn riff_chunk(tag: &[u8; 4], data: &[u8]) -> Vec<u8> {
 
 /// Wrap a simple VP8/VP8L file as VP8X + ICCP, or set the ICC flag on an
 /// existing VP8X chunk. Canvas size is the encoded image size.
+#[cfg(feature = "extra-raster-formats")]
 fn tag_webp_srgb(
     webp: &[u8],
     width: u32,

@@ -17,7 +17,7 @@ import { commitVectorBranch, isVectorBranchArmed, isVectorEditableNode, vectorVe
 import { buildTextPathPolyline, projectPointOntoTextPathPolyline, sampleTextPathAtDistance, type TextPathPolyline } from './typography-advanced'
 import { canUseSketchFade } from './SketchFadeSection'
 import { useSketchAppearance, authoredPageDocument, paperDocument } from './sketch-appearance'
-import { HOVER_BLUE, HOVER_STROKE_PX, MARQUEE_FILL, SELECTION_BLUE, SELECTION_HANDLE_PX, selectionStroke, SKETCH_HANDLE_BORDER, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
+import { HOVER_BLUE, HOVER_STROKE_PX, KEYBOARD_CURSOR_SIZE_PX, KEYBOARD_CURSOR_STROKE_PX, KEYBOARD_MARQUEE_DASH_PX, KEYBOARD_MARQUEE_FILL, KEYBOARD_SELECTION_PINK, MARQUEE_FILL, SELECTION_BLUE, SELECTION_HANDLE_PX, selectionStroke, SKETCH_HANDLE_BORDER, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
 import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
 import { SpatialCanvasControls, spatialPivotPoint, spatialPoseAfterDrag, type SpatialHandle } from './spatial-canvas-controls'
 import { kernelSpatialPivotPlane, kernelSpatialSelectionCorners, type SpatialPivotPlane } from './kernel/picking'
@@ -25,7 +25,7 @@ import { rotationChromeHeldToTexture, rotationDocumentChromeSuppressed, rotation
 import { selectionMemberCorners, sharedRotationFrame } from './selection-outline'
 import { referenceOverlayCamera } from './kernel/reference-zoom-frame'
 import { canvasOverlayCommands, canvasGpuOverlayOwnsUi, selectionChromeChipWidth } from './canvas-overlay-commands'
-import { ALIGNMENT_GUIDE, crispOutlinePath, crispSegmentPath } from './kernel/gpu/canvas-overlay'
+import { ALIGNMENT_GUIDE, clipSegmentToViewport, clippedScreenEdgesPath, crispOutlinePath, crispScreenOutlinePath, crispSegmentPath } from './kernel/gpu/canvas-overlay'
 import { anchorPlacementBox, diagramFromLines, guidePositionReadout, guideSpacingAvailable, measureAnchors, measureGuideSpacing, readoutAtPoint, spacingInteraction, DISTANCE_PILL_BASELINE_LEAD, DISTANCE_PILL_EXTRA_HEIGHT, DISTANCE_PILL_PAD_X, DISTANCE_PILL_RADIUS, measurementTicks, SPACING_RED, textMeasurementBounds, type Measurement, type SpacingPill } from './canvas-measurements'
 import { canvasText } from './canvas-interface-messages'
 import { sketchSectionCoversViewport } from './sketch-sections'
@@ -100,14 +100,17 @@ import {
   kernelSnapPoint,
   kernelHitWorld,
   kernelFillWorld,
+  kernelTextLayout,
   kernelTextVerticalMeasurement,
   pickingGeometryEpoch,
   type StrokeHandle,
 } from './kernel/picking'
 import { profileTopology } from './stroke-profile'
 import React, { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { Editor, Tool } from './engine'
+import type { Editor, EditorState, Tool, View } from './engine'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
+import { PAN_RERENDER_MARGIN_PX, PanStableFrames, pannedGroupTransform, panSample } from './canvas-camera-free'
+import { isOptInFlagEnabled } from './kernel/render-flag-policy'
 import { NativeSourceSurface, type NativeSourceStatus } from './kernel/NativeSourceSurface'
 import type { SourceCanvasSnapshot } from './desktop'
 import type { GpuMoveControl, InteractionProps } from './kernel/interaction-layers'
@@ -389,6 +392,38 @@ class PresentedSignal {
     this.listeners.forEach((listener) => listener())
   }
 }
+/** A camera-following canvas child. It subscribes to the committed camera
+ * itself, so under VITE_DESIGN_CANVAS_CAMERA_FREE the Canvas shell can stay
+ * unrendered while this child still receives every view write. */
+function CanvasCameraLeaf({ editor, display, children }: {
+  editor: Editor
+  display: (live: View) => CanvasCamera
+  children: (view: View, displayView: CanvasCamera) => React.ReactNode
+}) {
+  const view = useSyncExternalStore(editor.subscribe, editor.viewSnapshot)
+  return <>{children(view, display(view))}</>
+}
+/** Tools the camera-free shell serves: plain navigation and selection. Every
+ * other tool keeps the per-frame render, and so does any chrome that positions
+ * itself from the camera (see cameraFreeActive), so nothing goes stale between
+ * two renders. A tool missing from this list fails closed to the legacy path. */
+const CAMERA_FREE_TOOLS: readonly Tool[] = ['select', 'multiselect', 'scale', 'hand', 'zoom']
+type ShellSnapshot = { state: EditorState | Omit<EditorState, 'view'>; zoom: number }
+/** Canvas shell subscription. It is inert unless the camera-free shell is
+ * active: the published pair then changes only when the view-free snapshot or
+ * the committed zoom changes, never for a same-zoom pan. Inactive, it is the
+ * editor snapshot itself. */
+function createShellSnapshotStore(editor: Editor) {
+  const active = { current: false }
+  let published: ShellSnapshot | undefined
+  const getSnapshot = (): ShellSnapshot => {
+    const state = active.current ? editor.canvasSnapshot() : editor.snapshot()
+    const zoom = editor.state.view.zoom
+    if (!published || published.state !== state || published.zoom !== zoom) published = { state, zoom }
+    return published
+  }
+  return { active, getSnapshot }
+}
 function SelectionChromeChip({ testId, x, y, text, size, zoom, fill, opacity, centered = false, tone = 'paper', chipFill }: {
   testId: string; x: number; y: number; text: string; size: number; zoom: number; fill: string; opacity: number; centered?: boolean
   tone?: 'paper' | 'accent' | 'measure'
@@ -571,7 +606,22 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   onCapturePreview?: (document: import('./model').DesignDocument, version: number, pixels: PreviewPixels) => Promise<void>
 }) {
   const canvasChromeSelector = 'button,input,select,textarea,[contenteditable="true"],.canvas-controls,.canvas-scrollbars,.canvas-overview,.pencil-controls,.rich-text-editor'
-  const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
+  // Camera-free shell (strict opt-in VITE_DESIGN_CANVAS_CAMERA_FREE). While it
+  // is active the subscription excludes the camera: a same-zoom pan moves the
+  // stage imperatively (syncCamera) and never renders this component, while a
+  // zoom change still publishes through the committed zoom.
+  const cameraFreeFlag = isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_CANVAS_CAMERA_FREE')
+  // Decided at the end of each render; the subscription selectors read it.
+  const cameraFreeActiveRef = useRef(false)
+  // Stage groups opt in to the imperative pan only while the flag is on, so the
+  // default DOM carries no extra attribute.
+  const panMarker = cameraFreeFlag ? 'world' : undefined
+  const shellStore = useMemo(() => createShellSnapshotStore(editor), [editor])
+  const shell = useSyncExternalStore(editor.subscribe, shellStore.getSnapshot)
+  // With the flag on the committed camera is read live, so a render from any
+  // other cause lays out for the real view. `state.view` is then this view.
+  const view = cameraFreeFlag ? editor.state.view : (shell.state as EditorState).view
+  const state = cameraFreeFlag ? { ...shell.state, view } as EditorState : shell.state
   const { locale, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchFrameOrder } = useInterfacePreferences()
   const { paper } = useSketchAppearance()
   const hideSelection = uiMode === 'sketch' && !sketchOutlines
@@ -701,13 +751,21 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     syncHeldGpuRelease(frame)
     gestureFollow.current?.releaseIfPresented(frame)
   }, [editor, presentedSignal])
-  const presented = useSyncExternalStore(presentedSignal.subscribe, presentedSignal.getSnapshot).frame
+  // While the camera-free shell is active, a presented frame that differs from
+  // the published one only by a same-zoom pan keeps the published identity; the
+  // shell then moves the stage itself. Inactive it publishes every frame,
+  // because the legacy shell needs the pan frame. The default path reads the
+  // signal itself, unchanged.
+  const panStableFrames = useMemo(() => cameraFreeFlag
+    ? new PanStableFrames(presentedSignal, () => cameraFreeActiveRef.current) : null, [cameraFreeFlag, presentedSignal])
+  const presentedSource = panStableFrames ?? presentedSignal
+  const presented = useSyncExternalStore(presentedSource.subscribe, presentedSource.getSnapshot).frame
   const presentationScopeMatches = presented?.epoch === editor.sessionGeneration &&
     presented.pageId === state.page && presented.document.id === state.doc.id
   const focusEffect = blurEffectIndex !== undefined && state.selection.length === 1
     ? state.doc.nodes[state.selection[0]]?.effects[blurEffectIndex]
     : undefined
-  const zoomFocusCanvas = state.view.zoom >= 32 && state.doc.rasterProfile === 'analytic' &&
+  const zoomFocusCanvas = view.zoom >= 32 && state.doc.rasterProfile === 'analytic' &&
     !state.doc.colorManagement && !!focusEffect?.visible && (focusEffect.zoomBlur?.amount || 0) > 0
   const residentWebgpuEditSync = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
     renderExecutionPolicy.desktopDisplay && !renderExecutionPolicy.hdrCompositing &&
@@ -721,14 +779,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     (uiMode === 'sketch' && (!!state.sketchFadeEdit || state.tool === 'vector'))
   // Filter parameters change paint. The canvas planner supplies their native
   // footprint and avoids a concurrent transform capture of the same page.
-  const gpuPreviewAvailable = !canvasFilterEdit && !!gpuMove.current?.covers(interactionDocument, state.selection, state.view)
+  const gpuPreviewAvailable = !canvasFilterEdit && !!gpuMove.current?.covers(interactionDocument, state.selection, view)
   const exactRotation = drag.current?.kind === 'rotate' && !!drag.current.renderRotationRaster
   const vectorPreviewSupport = useMemo(() => ({ document: state.doc, pageId: state.page,
     supported: !canvasFilterEdit && !screenPaper && !residentWebgpuEditSync && !gpuPreviewAvailable && !exactRotation && supportsEditPreview(state.doc, state.page) }),
     [state.doc, state.page, residentWebgpuEditSync, gpuPreviewAvailable, canvasFilterEdit, screenPaper, exactRotation])
   const vectorPreviewSupported = vectorPreviewSupport.supported
   const domEditPreviewSupported = !canvasFilterEdit && !screenPaper && !residentWebgpuEditSync && !gpuPreviewAvailable &&
-    (vectorPreviewSupported || !exactRotation && !!retainedMove.current?.covers(state.doc, state.selection, state.view))
+    (vectorPreviewSupported || !exactRotation && !!retainedMove.current?.covers(state.doc, state.selection, view))
   const editPreviewSupported = !canvasFilterEdit && (gpuPreviewAvailable || domEditPreviewSupported)
   const editPreviewVisible = presentationScopeMatches &&
     (gpuPreviewAvailable && !!gpuMove.current?.isActive() || domEditPreviewSupported && presented.document !== state.doc)
@@ -736,16 +794,82 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const [size, setSize] = useState({ width: 1000, height: 800 })
   const sizeRef = useRef(size)
   sizeRef.current = size
-  const displayView = referenceOverlayCamera({
+  // One derivation for the render and for the camera-free pan sync, so both
+  // always agree on the overlay camera. referenceOverlayCamera is unchanged.
+  const overlayInputs = useRef({ cpu: false, scopeMatches: false, editPreview: false })
+  overlayInputs.current = {
     cpu: presented?.computeBackend === 'cpu',
-    live: state.view,
-    presented: presented?.view ?? null,
     scopeMatches: presentationScopeMatches,
     editPreview: editPreviewVisible && !gpuPreviewAvailable,
-    viewport: size,
+  }
+  const displayCameraFor = (live: View, presentedView: CanvasCamera | null) => referenceOverlayCamera({
+    ...overlayInputs.current, live, presented: presentedView, viewport: sizeRef.current,
   })
+  const overlayCamera = (live: View) => displayCameraFor(live,
+    cameraFreeFlag ? presentedSignal.getSnapshot().frame?.view ?? null : presented?.view ?? null)
+  const displayView = overlayCamera(view)
   const displayViewRef = useRef(displayView)
   displayViewRef.current = displayView
+  // Camera-free pan. Stage groups marked data-canvas-camera-pan carry the
+  // camera they were rendered with; between renders a same-zoom pan is added
+  // to that camera directly, exactly like the compositor reprojection that
+  // moves the whole stage, so the shell does not render (syncCamera below).
+  const stage = useRef<SVGSVGElement>(null)
+  const renderedDisplay = useRef(displayView)
+  renderedDisplay.current = displayView
+  const appliedPan = useRef({ dx: 0, dy: 0 })
+  const [, renderForPan] = useState(0)
+  const panSettleFrame = useRef<number | null>(null)
+  const panSettlePending = useRef(false)
+  const panPublications = useRef(0)
+  const panSettleArmedAt = useRef(0)
+  const applyStagePan = (dx: number, dy: number) => {
+    appliedPan.current = { dx, dy }
+    for (const group of stage.current?.querySelectorAll<SVGGElement>('[data-canvas-camera-pan]') ?? [])
+      group.setAttribute('transform', pannedGroupTransform(group.dataset.canvasCameraPan === 'screen' ? 'screen' : 'world', renderedDisplay.current, dx, dy))
+  }
+  const syncCamera = () => {
+    panPublications.current++
+    const shown = displayCameraFor(editor.state.view, presentedSignal.getSnapshot().frame?.view ?? null)
+    // Pointer handlers read the live overlay camera between renders.
+    displayViewRef.current = shown
+    const sample = panSample(renderedDisplay.current, shown)
+    if (sample.kind === 'render') { renderForPan(value => value + 1); return }
+    if (sample.dx === appliedPan.current.dx && sample.dy === appliedPan.current.dy) return
+    if (sample.dx !== 0 || sample.dy !== 0) panSettlePending.current = true
+    applyStagePan(sample.dx, sample.dy)
+  }
+  /** Render once more when the camera goes idle, so the settled stage is the
+   * exact React render for the final view (culling, crisp chrome, closures)
+   * and effects that compare the view run once with it unchanged. Only this
+   * render clears the pending settle: an intermediate render must not. */
+  const schedulePanSettle = () => {
+    if (panSettleFrame.current !== null) return
+    panSettleArmedAt.current = panPublications.current
+    panSettleFrame.current = requestAnimationFrame(() => {
+      panSettleFrame.current = null
+      if (panSettleArmedAt.current !== panPublications.current) schedulePanSettle()
+      else if (panSettlePending.current) { panSettlePending.current = false; renderForPan(value => value + 1) }
+    })
+  }
+  useLayoutEffect(() => {
+    if (!cameraFreeActiveRef.current) {
+      // A React render already restored the world groups; the screen group has
+      // no transform of its own to restore.
+      if (appliedPan.current.dx !== 0 || appliedPan.current.dy !== 0) applyStagePan(0, 0)
+      panSettlePending.current = false
+      return
+    }
+    syncCamera()
+    // This effect re-ran, so its cleanup cancelled an armed settle frame.
+    if (panSettlePending.current) schedulePanSettle()
+    const unsubscribeCamera = editor.subscribeCamera(() => { syncCamera(); schedulePanSettle() })
+    const unsubscribeFrames = presentedSignal.subscribe(syncCamera)
+    return () => {
+      unsubscribeCamera(); unsubscribeFrames()
+      if (panSettleFrame.current !== null) { cancelAnimationFrame(panSettleFrame.current); panSettleFrame.current = null }
+    }
+  })
   const vectorPlacementPoint = (point: Point) => uiMode === 'figma' && editor.state.snapPixels ? kernelSnapPoint(point) : point
   // Coalesced camera writes live on the editor (see Editor.setViewCoalesced)
   // so every entry point — wheel, zoom buttons, commands — observes
@@ -756,8 +880,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const discardPendingView = () => {
     editor.discardPendingView()
   }
-  const scheduleView = (next: typeof state.view) => {
-    scheduleCanvasView(editor, next, flushSync, import.meta.env.VITE_DESIGN_LEADING_PAN_INPUT !== '0')
+  const scheduleView = (next: View) => {
+    // A same-zoom pan commit renders nothing in the camera-free shell, so it
+    // needs no synchronous React flush; the parked zoom before it still does.
+    scheduleCanvasView(editor, next, flushSync, import.meta.env.VITE_DESIGN_LEADING_PAN_INPUT !== '0',
+      cameraFreeActiveRef.current ? run => run() : flushSync)
   }
   /** Base camera for incremental wheel math: the pending write when one is
    * coalesced, otherwise the committed editor view. */
@@ -905,7 +1032,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if (onOpeningStatus && thumbnailCoverage.current?.(editor.effectiveView(), sizeRef.current.width, sizeRef.current.height, 'any'))
       onOpeningStatus('ready')
   }, [editor, onOpeningStatus])
-  const openingPreviewView = openingSource && onOpeningStatus ? state.view : undefined
+  const openingPreviewView = openingSource && onOpeningStatus ? view : undefined
   useEffect(() => {
     if (openingPreviewView) openingThumbnailReady()
   }, [openingPreviewView, openingThumbnailReady])
@@ -958,7 +1085,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       if (!canvas || !canvas.width || !canvas.height || editor.state.doc !== snapshot || editor.interactionActive) return
       let captured:Awaited<ReturnType<typeof captureContentPlane>>
       try{captured=await captureContentPlane(canvas)}catch(error){console.debug('[startup-preview] content capture unavailable',error);return}
-      if(cancelled||editor.state.doc!==snapshot||captured.frame&&(captured.frame.document!==snapshot||captured.frame.view.x!==state.view.x||captured.frame.view.y!==state.view.y||captured.frame.view.zoom!==state.view.zoom)){captured.bitmap.close();return}
+      if(cancelled||editor.state.doc!==snapshot||captured.frame&&(captured.frame.document!==snapshot||captured.frame.view.x!==view.x||captured.frame.view.y!==view.y||captured.frame.view.zoom!==view.zoom)){captured.bitmap.close();return}
       // Idle complete frames only: camera motion never performs a readback.
       const scratch = window.document.createElement('canvas')
       const scale = Math.min(1, 1024 / Math.max(canvas.width, canvas.height))
@@ -971,12 +1098,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       scratch.toBlob(image => {
         if (cancelled || !image || image.size > 1_048_576 || editor.state.doc !== snapshot) return
         lastCapturedPreviewRef.current = { docId: snapshot.id, version, pageId }
-        void onCapturePreview(snapshot, version, { image, pageId, view: { ...state.view },
+        void onCapturePreview(snapshot, version, { image, pageId, view: { ...view },
           width: size.width, height: size.height, background }).catch(error => console.warn('[startup-preview] 保存预览失败', error))
       }, 'image/webp', .85)
     }, 600)
     return () => { cancelled = true; clearTimeout(timer) }
-  }, [screenPaper, loading, onCapturePreview, exactCurrent, state.doc, state.version, state.page, state.view, state.grid, state.checkerboard, state.pixelPreview, size.width, size.height, editor])
+  }, [screenPaper, loading, onCapturePreview, exactCurrent, state.doc, state.version, state.page, view, state.grid, state.checkerboard, state.pixelPreview, size.width, size.height, editor])
   const [textEntry, setTextEntry] = useState<TextEditEntry | null>(null)
   const textEntryOwner = useRef<TextEditEntry | null>(null), textEntrySequence = useRef(0)
   const ownsTextEntry = useCallback((entry: TextEditEntry | null) => {
@@ -1526,7 +1653,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     navigationUntil.current = performance.now() + 150
     editor.hoverLayer(null, 'canvas')
     if (hoverTimer.current !== null) clearTimeout(hoverTimer.current)
-    hoverTimer.current = setTimeout(() => { hoverTimer.current = null; navigationUntil.current = 0; refreshHover.current() }, 150)
+    hoverTimer.current = setTimeout(() => {
+      hoverTimer.current = null
+      navigationUntil.current = 0
+      // Another owner may have published a newer hit during the settle delay.
+      if (editor.state.hover === null) refreshHover.current()
+    }, 150)
   }
   useEffect(() => () => { if (hoverTimer.current !== null) clearTimeout(hoverTimer.current) }, [])
   const [contextMenu, setContextMenu] = useState<Pick<CanvasContextMenuProps, 'x' | 'y' | 'worldPoint' | 'origin' | 'candidates' | 'layerPickerOnly'> | null>(null)
@@ -1625,8 +1757,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     [state.doc, gridFrameId])
   const solvedGridRectangles = useMemo(() => {
     const { x, y, zoom } = displayView
-    return gridOverlayCells(solvedGrid, { x: (-x - 1) / zoom, y: (-y - 1) / zoom,
-      width: (size.width + 2) / zoom, height: (size.height + 2) / zoom })
+    // Cells outside the viewport are clipped, so the margin that keeps them
+    // covering it between two camera-free renders is invisible.
+    const margin = cameraFreeFlag ? PAN_RERENDER_MARGIN_PX : 0
+    return gridOverlayCells(solvedGrid, { x: (-x - 1 - margin) / zoom, y: (-y - 1 - margin) / zoom,
+      width: (size.width + 2 + margin * 2) / zoom, height: (size.height + 2 + margin * 2) / zoom })
   }, [solvedGrid, displayView.x, displayView.y, displayView.zoom, size.width, size.height])
   const interactionScene = useMemo(() => snapshots.borrowCurrentScene(state.doc, state.page, editor.sessionGeneration),
     [snapshots, currentScene, state.doc, state.page, editor, editor.sessionGeneration, geometryReady])
@@ -1784,6 +1919,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     // Camera publications can refresh hover throughout wheel momentum.
     // Skip the canvas layout read while Figma hover is suspended.
     const client = hoverPoint.current
+    // A captured corner owns its handle through the release. Re-picking
+    // during a preview can remove the very control receiving the gesture.
+    if (drag.current?.kind === 'parameter' && drag.current.parameter === 'rectangleCorner') return
     if (!client || !displayedSnapshot || drag.current || pencil.current || textEdit ||
         performance.now() < navigationUntil.current || uiMode === 'figma' && space.current) {
       editor.hoverLayer(null, 'canvas')
@@ -1809,17 +1947,38 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   // Navigation changes the content below a stationary pointer. Suppress hover
   // through wheel momentum, then pick once; do not churn between leaf/frame
   // targets or refresh the Layers panel on every presented camera sample.
-  const hoverView = useRef(state.view)
+  const hoverView = useRef(view)
   const figmaHandHoverSuspended = uiMode === 'figma' && spaceHeld
   useLayoutEffect(() => {
-    const previous = hoverView.current; hoverView.current = state.view
-    if (previous.x !== state.view.x || previous.y !== state.view.y || previous.zoom !== state.view.zoom) suspendNavigationHover()
+    const previous = hoverView.current; hoverView.current = view
+    // Mid-pan renders of the camera-free shell are navigation too.
+    if (cameraFreeActiveRef.current && panSettlePending.current ||
+      previous.x !== view.x || previous.y !== view.y || previous.zoom !== view.zoom) suspendNavigationHover()
     else if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && presentationScopeMatches && presented) {
       if (presented.document !== state.doc) return
-      const timer = setTimeout(() => refreshHover.current(), 32)
+      // A delayed presentation must not clear a later explicit hover or
+      // re-run a hit test for a pointer that has since moved.
+      const pointer = hoverPoint.current
+      const { hover, hoverSource } = editor.state
+      const timer = setTimeout(() => {
+        if (pointer === hoverPoint.current && hover === editor.state.hover && hoverSource === editor.state.hoverSource)
+          refreshHover.current()
+      }, 32)
       return () => clearTimeout(timer)
     } else refreshHover.current()
-  }, [editor, state.view, presented, eagerDisplayedIndex, displayedSnapshot?.document, textEdit, state.tool, measureKeys.deep, figmaHandHoverSuspended, devInspect])
+  }, [editor, view, presented, eagerDisplayedIndex, displayedSnapshot?.document, textEdit, state.tool, measureKeys.deep, figmaHandHoverSuspended, devInspect])
+  // A camera-free pan commit does not render, so it suspends navigation hover
+  // from the camera publication itself and keeps the view the layout effect
+  // compares against current. That effect picks the pointer again once the
+  // settle render clears the pending pan.
+  useLayoutEffect(() => {
+    if (!cameraFreeActiveRef.current) return
+    return editor.subscribeCamera(() => {
+      const live = editor.state.view, previous = hoverView.current
+      hoverView.current = live
+      if (previous.x !== live.x || previous.y !== live.y || previous.zoom !== live.zoom) suspendNavigationHover()
+    })
+  })
   const selection = useMemo(() => new Set(state.selection), [state.selection])
   const selectionFeedback = useMemo(() => canvasLayerFeedback(state.doc, state.page, state.selection, editor.parentMap(state.doc)),
     [editor, state.doc, state.version, state.page, state.selection])
@@ -1916,7 +2075,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   shownPixelDocumentRef.current = shownPixelDocument
   const domEditPreviewActive =
     editPreviewVisible && !gpuPreviewAvailable &&
-    (vectorPreviewSupported || (!exactRotation && !!retainedMove.current?.covers(state.doc, state.selection, state.view)))
+    (vectorPreviewSupported || (!exactRotation && !!retainedMove.current?.covers(state.doc, state.selection, view)))
   const domPreviewShowsLiveDoc =
     domEditPreviewActive ||
     (!!gestureFollow.current && !gestureFollow.current.holding)
@@ -2011,7 +2170,6 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     (ownedDrag?.kind === 'pan' || !ownedDrag && !editor.interactionActive)
   const showSelectionChrome = !hideSelection && !hidePanChrome && (uiMode !== 'figma' || !editingBlur)
   const canRotateSelection = uiMode !== 'sketch' || !state.selection.some(id => state.doc.nodes[id]?.kind === 'section')
-  const showTransformHandles = !hideSelection && !hidePanChrome && canTransform && !editingBlur && !editingFade
   const spatialId = state.selection.length === 1 ? state.selection[0] : undefined
   const shownSpatialDocument = displayedSnapshot?.document
   const shownPose = spatialId && shownSpatialDocument?.nodes[spatialId]?.spatial?.pose
@@ -2022,6 +2180,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     spatialId && shownSpatialDocument && shownPose && shownPose.visible && state.doc.nodes[spatialId]?.visible
     ? kernelSpatialPivotPlane(shownSpatialDocument, spatialId) : undefined
   const spatialPivot = spatialPlane && shownPose ? spatialPivotPoint(spatialPlane, shownPose.origin) : null
+  const showTransformHandles = !hideSelection && !hidePanChrome && canTransform && !editingBlur && !editingFade && !spatialPivot
   const showPixelGrid = !hidePanChrome && state.pixelGrid
   const frameTitles = useMemo(() => entries.filter(e => {
     const n = state.doc.nodes[e.id]
@@ -2033,9 +2192,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     canTransform:showTransformHandles,selected:showSelectionChrome ? selected : [],owners:selectionFeedback.ids,frameTitles,localSelection,
     selectionCorners:spatialOutline ?? selectionCorners,selectionBox,
     orientedFrame:sharedOutline,measurementTarget:measurementTarget&&measurementBounds?{id:measurementTarget,bounds:measurementBounds}:null,
-    directMeasurement, zoom, uiMode, activeGesture,
+    directMeasurement, zoom, uiMode, activeGesture, alignmentReference: state.alignmentReference,
   }), [interactionDocument,state.page,state.tool,showPixelGrid,editor.sessionGeneration,frameTitles,showSelectionChrome,showTransformHandles,selected,
-    measurementTarget,measurementBounds,directMeasurement,spatialOutline,selectionCorners,selectionBox,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeGesture])
+    measurementTarget,measurementBounds,directMeasurement,spatialOutline,selectionCorners,selectionBox,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeGesture,state.alignmentReference])
   const frameTitleLabels = useMemo(() => new Map(overlay.commands.labels.filter(label =>
     label.kind === 'frame-title' || label.kind === 'section-title').map(label => [label.owners?.at(-1), label])), [overlay])
   const measurements = overlay.commands.measurements || []
@@ -2100,13 +2259,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if (!actionTrace.enabled) return
     // Count already-rendered overlays; never re-run layout or log their geometry.
     recordCanvasGrid(editor, {gridKind: 2, gridVisible: Number(!!pixelGridPath && (!gpuOverlay||presented?.gpuPixelGrid===false)), gridSpacingClass: displayView.zoom >= 4 ? 2 : 1,
-      gridStale: Number(displayView.x !== state.view.x || displayView.y !== state.view.y || displayView.zoom !== state.view.zoom), gridRedrawReason: 0})
+      gridStale: Number(displayView.x !== view.x || displayView.y !== view.y || displayView.zoom !== view.zoom), gridRedrawReason: 0})
     if (editor.interactionActive) return
     const cells = host.current?.querySelectorAll('[data-testid="layout-grid-cell"]').length || 0
     const bands = host.current?.querySelectorAll('[data-testid="authored-layout-grid-band"]').length || 0
     recordCanvasGrid(editor, {gridKind: 3, gridVisible: Number(cells > 0), gridCount: cells, gridRedrawReason: 0})
     recordCanvasGrid(editor, {gridKind: 4, gridVisible: Number(bands > 0), gridCount: bands, gridRedrawReason: 0})
-  }, [editor, actionTrace.enabled, pixelGridPath, gpuOverlay, displayView, state.view, state.doc, state.selection])
+  }, [editor, actionTrace.enabled, pixelGridPath, gpuOverlay, displayView, view, state.doc, state.selection])
   const hostRect = useRef<DOMRect | null>(null)
   useEffect(() => {
     const invalidateRect = () => { hostRect.current = null }
@@ -2691,6 +2850,15 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             const point = keyboardPlacementPoint(displayViewRef.current, { width, height },
               geometryReadyRef.current && (editor.state.snapPixels || placeTool === 'frame' || placeTool === 'section'))
             const placed = keyboardPlacedNode(placeTool, point, false, seedForTool(placeTool))
+            if (placed.kind === 'text' && geometryReadyRef.current) {
+              // Point text hugs its glyphs. Center the resolved box before
+              // hit-testing the destination frame and publishing one edit.
+              const metrics = kernelTextLayout(placed)
+              placed.width = Math.max(0.01, metrics.width)
+              placed.height = Math.max(0.01, metrics.height)
+              placed.transform[4] = point.x - placed.width / 2
+              placed.transform[5] = point.y - placed.height / 2
+            }
             const pageId = editor.state.page
             const result = editor.change(`创建${placed.name}`, document => {
               insertKeyboardPlacedNode(document, pageId, placed)
@@ -2771,6 +2939,16 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         return
       }
       if (penRef.current && !['Shift', 'Alt', 'Control', 'Meta'].includes(e.key) && e.code !== 'Space') finishPen()
+      if (!editor.state.selection.length && !mod && !e.altKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+        e.preventDefault()
+        if (editor.state.busy || editor.interactionActive) return
+        const amount = mode === 'figma' && e.shiftKey ? 100 : 10, direction = mode === 'figma' ? -1 : 1
+        const view = editor.flushPendingView()
+        const dx = (e.key === 'ArrowLeft' ? -amount : e.key === 'ArrowRight' ? amount : 0) * direction
+        const dy = (e.key === 'ArrowUp' ? -amount : e.key === 'ArrowDown' ? amount : 0) * direction
+        editor.setViewFromCommand({ ...view, x: view.x + dx, y: view.y + dy })
+        return
+      }
       if (shortcut && isDimensionNudgeCommand(shortcut.command)) {
         const preserveFrameContents = !!shortcut.preserveFrameContents
         if (preserveFrameContents && !editableFrameCrop(editor)) return
@@ -2809,7 +2987,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             '删除矢量节点',
           )
           editor.set({ editingVertex: null, editingVertices:[] })
-        } else editor.remove()
+        } else void dispatchEditorCommand(editor, 'delete')
       } else if (!mod && !e.altKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
         e.preventDefault()
         if (editor.state.busy || (editor.interactionActive && !nudge.active)) return
@@ -2839,8 +3017,6 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               Object.assign(n, pointNetworkPatch(n, network))
             }
           }, '微移矢量节点'))
-        } else if (!editor.state.selection.length) {
-          // Mac Figma: Arrow and Shift+Arrow with nothing selected do not pan.
         } else if (editor.selectionSplitsLocked()) {
           // A mixed locked selection stays put so unlocked layers do not leave the locked ones behind.
         } else if (editor.topSelection().length) {
@@ -3303,6 +3479,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     }
     if (s.tool === 'pen' && !space.current && e.button === 0 && !kind) {
       let draft = penRef.current
+      if (draft?.closed) {
+        finishPen('select')
+        return
+      }
       const continuingDraft = !!draft
       const selectedNode = s.selection.length === 1 ? s.doc.nodes[s.selection[0]] : null
       const penEditable = !!selectedNode && ['line', 'vector', 'rectangle', 'ellipse', 'polygon', 'star'].includes(selectedNode.kind)
@@ -3350,7 +3530,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       setPen(next)
       penRef.current = next
       pendingEditsChanged(editor)
-      if (!placed.dragVertex) return
+      if (!placed.dragVertex) {
+        if (next.closed) finishPen('select')
+        return
+      }
       drag.current = {
         pointerId: e.pointerId,
         session: editor.sessionGeneration, page: s.page,
@@ -3867,7 +4050,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   function placeGroupDrag(d: Drag, matrix: Matrix, _screen: Point) {
     if (!host.current || d.groupFollow === null || d.followPlan) return false
     if (gestureFollow.current && !isGroupDragLayer(gestureFollow.current)) { d.groupFollow = null; return false }
-    const dpr = window.devicePixelRatio || 1
+    const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1
     if (!groupDragDeviceOffset(matrix, d.view.zoom, dpr)) {
       dropGestureFollow()
       d.groupFollow = null
@@ -4395,7 +4578,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         x: d.layoutPointerOrigin.x + p.x - d.start.x,
         y: d.layoutPointerOrigin.y + p.y - d.start.y,
       } : placementPoint
-      const free = d.ids.some(id => !insideParentFrame(d.sourceDocument || editor.state.doc, id, placementPoint, d.sourceParents))
+      const free = !insideParentFrame(d.sourceDocument || editor.state.doc, d.ids, placementPoint, d.sourceParents)
       if (!d.duplicating) editor.previewFreeMove(d.ids, free, uiMode === 'figma')
       if (!free && !d.duplicating && d.ids.length === 1 && editor.previewLayoutOrder(d.ids[0], layoutPointer)) {
         dropGestureFollow()
@@ -4671,6 +4854,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       host.current.releasePointerCapture(e.pointerId)
     if (penRef.current && d.kind === 'vertex' && !d.node) {
       finishDragTrace(d, ActionOutcome.observed, ActionReason.unobserved)
+      if (penRef.current.closed) finishPen('select')
       return
     }
     if (d.kind === 'create') {
@@ -5071,6 +5255,27 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     node: id => editor.state.doc.nodes[id],
     matrix: id => currentScene.entry(id)?.matrix ?? null,
   }
+  // The camera-free shell serves navigation tools only. Anything that places
+  // itself from the camera in render scope — text and title editing, placing,
+  // comments, keyboard placement, crop, prototype badges, source reading, the
+  // startup preview, a rotation readout, the Sketch variant button — keeps the
+  // legacy render on every camera frame.
+  const sketchVariantNode = uiMode === 'sketch' && state.selection.length === 1 ? state.doc.nodes[state.selection[0]] : undefined
+  const cameraFreeActive = cameraFreeFlag && CAMERA_FREE_TOOLS.includes(state.tool) &&
+    !openingSource && !nativeSource && !prepareSourceDisplay && !showStartup &&
+    !textEdit && !frameTitleEdit && !state.commentDraft && !isPlaceQueueCurrent(editor, placeImageState) &&
+    !keyboardTarget && !keyboardMark && !editPreviewVisible && !activeCropNode && drag.current?.kind !== 'rotate' &&
+    !figmaPrototype && !sketchInteraction && !selectedMaterialBox && !pickSourceMaterial &&
+    !(sketchVariantNode && (sketchVariantNode.component || sketchVariantNode.componentSet))
+  cameraFreeActiveRef.current = cameraFreeActive
+  shellStore.active.current = cameraFreeActive
+  // Camera-following leaves. With the flag off a leaf is an ordinary element of this
+  // render, exactly as before the flag existed; with it on the leaf owns a camera
+  // subscription (CanvasCameraLeaf) and follows the camera without a shell render.
+  const cameraLeaf = cameraFreeFlag
+    ? (children: (camera: View, display: CanvasCamera) => React.ReactNode) =>
+        <CanvasCameraLeaf editor={editor} display={overlayCamera}>{children}</CanvasCameraLeaf>
+    : (children: (camera: View, display: CanvasCamera) => React.ReactNode) => children(view, displayView)
   return (
     <div
       ref={host}
@@ -5149,6 +5354,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         drag.current = null
         setPanning(false)
         setRubber(null)
+        if (cancelledDraft?.kind === 'vertex' && !cancelledDraft.node && penRef.current?.closed) finishPen('select')
         restoreCancelledMarqueeSelection(cancelledDraft)
       }}
       onLostPointerCapture={(e) => {
@@ -5460,20 +5666,26 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         const screen = worldToScreen(displayView, keyboardMark.point)
         const box = keyboardMark.area
         const corner = box && worldToScreen(displayView, { x: box.x, y: box.y })
+        const half = KEYBOARD_CURSOR_SIZE_PX / 2
         return <>
-          <svg className="keyboard-box-selection-overlay" aria-hidden="true">
+          <svg className="keyboard-box-selection-overlay" aria-hidden="true" data-selection-input="keyboard">
             {box && corner && <rect data-testid="keyboard-selection-box" x={corner.x} y={corner.y}
               width={box.width * displayView.zoom} height={box.height * displayView.zoom}
-              fill={MARQUEE_FILL} stroke={SELECTION_BLUE} strokeWidth={SELECTION_UNION_STROKE_PX} shapeRendering="crispEdges" />}
-            <circle data-testid="keyboard-selection-cursor" cx={screen.x} cy={screen.y} r={5}
-              fill={SELECTION_BLUE} stroke="#fff" strokeWidth={1.5} />
+              fill={KEYBOARD_MARQUEE_FILL} stroke={KEYBOARD_SELECTION_PINK} strokeWidth={SELECTION_UNION_STROKE_PX}
+              strokeDasharray={`${KEYBOARD_MARQUEE_DASH_PX} ${KEYBOARD_MARQUEE_DASH_PX}`} shapeRendering="crispEdges" />}
+            {/* Figma's accessibility cursor is a hollow pink square, never the
+                pointer's blue filled dot. Keep the existing test id so keyboard
+                focus and screen-reader tests share one stable hook. */}
+            <rect data-testid="keyboard-selection-cursor" data-cursor-shape="square"
+              x={screen.x - half} y={screen.y - half} width={KEYBOARD_CURSOR_SIZE_PX} height={KEYBOARD_CURSOR_SIZE_PX}
+              fill="none" stroke={KEYBOARD_SELECTION_PINK} strokeWidth={KEYBOARD_CURSOR_STROKE_PX} />
             {keyboardMark.pick && (() => {
               const entry = currentScene.entry(keyboardMark.pick)
               const corners = entry && selectionMemberCorners(state.doc, entry.id, entry.matrix)
               if (!corners) return null
               const points = corners.map(point => worldToScreen(displayView, point))
               return <polygon data-testid="keyboard-pick-outline" points={points.map(point => `${point.x},${point.y}`).join(' ')}
-                fill="none" stroke={HOVER_BLUE} strokeWidth={HOVER_STROKE_PX} shapeRendering="crispEdges" />
+                fill="none" stroke={KEYBOARD_SELECTION_PINK} strokeWidth={HOVER_STROKE_PX} shapeRendering="crispEdges" />
             })()}
           </svg>
           <span className="sr-only" role="status">{keyboardMark.pick ? (locale === 'en' ? 'Keyboard pick selection' : '键盘点选') : (locale === 'en' ? 'Keyboard box selection' : '键盘框选')}</span>
@@ -5497,12 +5709,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               }
             }}>＋</button>
         })}
-      <CanvasLayoutHandles editor={editor} view={displayView} size={size} visible={exactOverlayMatches && !hidePanChrome && !hideSelection} uiMode={uiMode}/>
-      <CanvasSmartSelection editor={editor} view={displayView} size={size} entries={entries} visible={exactOverlayMatches && !hidePanChrome && !hideSelection}/>
+      {cameraLeaf((camera, display) => <>
+      <CanvasLayoutHandles editor={editor} view={display} size={size} visible={exactOverlayMatches && !hidePanChrome && !hideSelection} uiMode={uiMode}/>
+      <CanvasSmartSelection editor={editor} view={display} size={size} entries={entries} visible={exactOverlayMatches && !hidePanChrome && !hideSelection}/>
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="measurement-announcement">
         <span key={announceNonce}>{measureAnnounce}</span>
       </div>
-      <CanvasGuides editor={editor} view={displayView} size={size} entries={entries} guidesHidden={hidePanChrome || (uiMode === 'sketch' && !sketchGuides)} onGuideMeasure={onGuideMeasure} intercept={(() => {
+      <CanvasGuides editor={editor} view={display} size={size} entries={entries} guidesHidden={hidePanChrome || (uiMode === 'sketch' && !sketchGuides)} onGuideMeasure={onGuideMeasure} intercept={(() => {
         interceptGuideRef.current = e => {
           if(!showTransformHandles||e.button!==0)return false
           const p=world(e)
@@ -5515,10 +5728,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         }
         return interceptGuide
       })()}/>
-      {openingSource&&<SourceOpeningSurface coverage={thumbnailCoverage} onImageReady={onOpeningStatus ? openingThumbnailReady : undefined} nativeRegions={visibleSourceNativeRegions(sourceNativeCoverage,nativeSource,state.view,!!hideNative&&!renderExecutionPolicy.cpuOnly)} pageId={openingPage} focused={focusedMaterial} onDetail={onSourceDetail} onViewport={(box,density)=>onSourceViewport?.(box,overviewAnchor.current,density)} source={openingSource} view={state.view} width={size.width} height={size.height}/>}
+      </>)}
+      {openingSource&&<SourceOpeningSurface coverage={thumbnailCoverage} onImageReady={onOpeningStatus ? openingThumbnailReady : undefined} nativeRegions={visibleSourceNativeRegions(sourceNativeCoverage,nativeSource,view,!!hideNative&&!renderExecutionPolicy.cpuOnly)} pageId={openingPage} focused={focusedMaterial} onDetail={onSourceDetail} onViewport={(box,density)=>onSourceViewport?.(box,overviewAnchor.current,density)} source={openingSource} view={view} width={size.width} height={size.height}/>}
       {openingSource&&focusedMaterial===undefined&&nativeSource?.materialKeys&&sourcePageBoxes&&
-        <SourceOverviewImage source={nativeSource} materials={sourcePageBoxes} view={state.view} width={size.width} height={size.height}/>}
-      {nativeSource||openingSource||prepareSourceDisplay?<NativeSourceSurface suppressStatusBadge={suppressLoadingPlaceholder} hover={pickSourceMaterial?sourceHover:undefined} overviewBoxes={openingSource&&focusedMaterial===undefined&&nativeSource?.materialKeys?sourcePageBoxes:undefined} contentFrames={openingSource?.items?.map(item=>item.placed)} panGestureActive={panning} parked={parkNative} underlay={openingSource&&nativeSource?.revision===0&&openingSource.owner.documentId===nativeSource.owner.documentId&&openingSource.owner.sessionEpoch===nativeSource.owner.sessionEpoch?thumbnailCoverage:undefined} wheelView={sourceWheel.current?.token===nativeSource?.token?sourceWheel.current?.view:undefined} warm={!!openingSource||prepareSourceDisplay} hidden={hideNative&&!renderExecutionPolicy.cpuOnly} clipPath={sourcePageClip(sourcePageBoxes,state.view,size.width,size.height)} source={nativeSource} view={state.view} width={size.width} height={size.height} onStatus={onNativeSourceStatus} onPresented={(frame,complete,regions)=>{
+        <SourceOverviewImage source={nativeSource} materials={sourcePageBoxes} view={view} width={size.width} height={size.height}/>}
+      {nativeSource||openingSource||prepareSourceDisplay?<NativeSourceSurface suppressStatusBadge={suppressLoadingPlaceholder} hover={pickSourceMaterial?sourceHover:undefined} overviewBoxes={openingSource&&focusedMaterial===undefined&&nativeSource?.materialKeys?sourcePageBoxes:undefined} contentFrames={openingSource?.items?.map(item=>item.placed)} panGestureActive={panning} parked={parkNative} underlay={openingSource&&nativeSource?.revision===0&&openingSource.owner.documentId===nativeSource.owner.documentId&&openingSource.owner.sessionEpoch===nativeSource.owner.sessionEpoch?thumbnailCoverage:undefined} wheelView={sourceWheel.current?.token===nativeSource?.token?sourceWheel.current?.view:undefined} warm={!!openingSource||prepareSourceDisplay} hidden={hideNative&&!renderExecutionPolicy.cpuOnly} clipPath={sourcePageClip(sourcePageBoxes,view,size.width,size.height)} source={nativeSource} view={view} width={size.width} height={size.height} onStatus={onNativeSourceStatus} onPresented={(frame,complete,regions)=>{
         if(nativeSource&&(complete||regions?.length)){
           const accepted=acceptedSourceNativeRegions(nativeSource,regions,openingSource?.items??[],openingPage,sourcePageBoxes)
           setSourceNativeCoverage({source:nativeSource,frame,regions:accepted.map(b=>({x:b.x-MATERIAL_MARGIN,y:b.y-MATERIAL_MARGIN,width:b.width+2*MATERIAL_MARGIN,height:b.height+2*MATERIAL_MARGIN}))})
@@ -5530,14 +5744,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             if (view.x === frame.view.x && view.y === frame.view.y && view.zoom === frame.view.zoom) onOpeningStatus('ready')
           }
         }
-      }}/>:<KernelSurface
+      }}/>:cameraLeaf((camera) => <KernelSurface
         suppressLoadingPlaceholder={Boolean(suppressLoadingPlaceholder || showStartup)}
         paused={renderPaused}
         releaseRetainedSource={releaseRetainedSource}
         navigationInputOwner={editor}
         subscribeHistoryChanges={subscribeHistoryChanges}
         subscribeDocumentCommits={import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' ? subscribeDocumentCommits : undefined}
-        commandCamera={editor.isCommandView(state.view)}
+        commandCamera={editor.isCommandView(camera)}
         panGestureActive={panning}
         livePanCamera={import.meta.env.VITE_DESIGN_LIVE_RESIDENT_PAN === '1' ? editor : undefined}
         overlay={overlay}
@@ -5556,26 +5770,28 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         pageId={state.page}
         width={size.width}
         height={size.height}
-        view={state.view}
+        view={camera}
         grid={state.grid && !hidePanChrome}
         checkerboard={state.checkerboard}
         pixelPreview={state.pixelPreview}
-      />}
+      />)}
       {selectedMaterialBox && (openingSource||nativeSource) && <div aria-hidden="true" className="source-selected-material" style={{
         position:'absolute',pointerEvents:'none',boxSizing:'border-box',zIndex:3,outline:'1px solid #4597f7',
-        left:state.view.x+selectedMaterialBox.x*state.view.zoom,top:state.view.y+selectedMaterialBox.y*state.view.zoom,
-        width:selectedMaterialBox.width*state.view.zoom,height:selectedMaterialBox.height*state.view.zoom
+        left:view.x+selectedMaterialBox.x*view.zoom,top:view.y+selectedMaterialBox.y*view.zoom,
+        width:selectedMaterialBox.width*view.zoom,height:selectedMaterialBox.height*view.zoom
       }}/>}
-      {pickSourceMaterial&&(openingSource||nativeSource)&&<SourceMaterialHover detail={sourceHover} host={host} view={state.view} panning={panning} chromeSelector={canvasChromeSelector} pick={pickSourceMaterial}/>}
-      {!nativeSource&&!openingSource&&showStartup && <StartupPreview preview={startupPreview!} view={state.view} loading={loading} width={size.width} height={size.height}/>}
-      {geometryReady && !gpuPreviewAvailable && <CanvasEditPreview document={renderedDocument} baseDocument={editBaseDocument.current} selection={state.selection} pageId={state.page}
+      {pickSourceMaterial&&(openingSource||nativeSource)&&<SourceMaterialHover detail={sourceHover} host={host} view={view} panning={panning} chromeSelector={canvasChromeSelector} pick={pickSourceMaterial}/>}
+      {!nativeSource&&!openingSource&&showStartup && <StartupPreview preview={startupPreview!} view={view} loading={loading} width={size.width} height={size.height}/>}
+      {geometryReady && !gpuPreviewAvailable && cameraLeaf((camera, display) => <CanvasEditPreview document={renderedDocument} baseDocument={editBaseDocument.current} selection={state.selection} pageId={state.page}
         vectorSupport={vectorPreviewSupport} captureFrame={presented} epoch={editor.sessionGeneration} scene={interactionScene}
         vectorSupported={vectorPreviewSupported} sourceHost={host} control={retainedMove} canCapture={!residentWebgpuEditSync && !state.grid && !state.checkerboard && !!presentationScopeMatches && presented.document === state.doc && !presented.preview}
-        view={displayView} requestedView={state.view} size={size} visible={!!editPreviewVisible} inputAt={editInputAt.current}/>}
+        view={display} requestedView={camera} size={size} visible={!!editPreviewVisible} inputAt={editInputAt.current}/>)}
       {domEditPreviewSupported && editPreviewVisible && <span className="canvas-edit-status" role="status">{chromeCopy.editPreviewRefining}</span>}
-      {outlineScene && <CanvasOutlines source={outlineScene} view={displayView} size={size} selected={selection} />}
+      {outlineScene && cameraLeaf((_, display) =>
+        <CanvasOutlines source={outlineScene} view={display} size={size} selected={selection} />)}
       {state.tool === 'shape-builder' && !nativeSource && !openingSource && (
-        <ShapeBuilderCanvasOverlay editor={editor} view={displayView} size={size} spaceHeld={panning} />
+        cameraLeaf((_, display) =>
+          <ShapeBuilderCanvasOverlay editor={editor} view={display} size={size} spaceHeld={panning} />)
       )}
       {['pencil', 'brush', 'marker', 'washi-tape'].includes(state.tool) && (
         <div
@@ -5667,6 +5883,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         </div>
       )}
       <svg
+        ref={stage}
         className="stage"
         width={size.width}
         height={size.height}
@@ -5681,7 +5898,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         } as React.CSSProperties}
       >
         {pixelGridPath && (!gpuOverlay||presented?.gpuPixelGrid===false) && (
-          <g transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
+          <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
             {/* Camera chrome, not presented-pixel content: the pixel grid
                 stays visible while the rendered frame catches up with a
                 zoom or pan, which is exactly when Figma's grid shows. */}
@@ -5697,7 +5914,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             />
           </g>
         )}
-        <g transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}
+        <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}
           visibility={presentationScopeMatches ? 'visible' : 'hidden'}>
           {(size.width > 0 && size.height > 0 && sliceEntries.length > 64
             ? sliceEntries.filter(e => {
@@ -5787,7 +6004,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             )
           })}
         </g>
-        <g transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}
+        <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}
           visibility={exactOverlayMatches || ownedDrag?.kind === 'width' ? 'visible' : 'hidden'}>
           {utility.overlay}
           {state.tool === 'eraser' && cursor && !utility.overlay && (
@@ -5889,7 +6106,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               ))
             })
           })()}
-          {!hidePanChrome && hover &&
+          {zoom <= 16 && !hidePanChrome && hover &&
             (!selection.has(hover) || contextMenu?.layerPickerOnly) &&
             hover !== measurementTarget &&
             !drag.current &&
@@ -5904,9 +6121,24 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 fill={uiMode === 'sketch' ? selectionColor : HOVER_BLUE} stroke="none" shapeRendering="crispEdges" pointerEvents="none" />
             })()}
         </g>
+        {zoom > 16 && !hidePanChrome && hover &&
+          (!selection.has(hover) || contextMenu?.layerPickerOnly) &&
+          hover !== measurementTarget &&
+          !drag.current &&
+          (exactOverlayMatches || ownedDrag?.kind === 'width') &&
+          (() => {
+            const e = currentScene.entry(hover)
+            if (!e || !state.doc.nodes[hover]) return null
+            const points = selectionMemberCorners(state.doc, hover, e.matrix)
+            if (!points) return null
+            const d = crispScreenOutlinePath(points, displayView, size.width, size.height, HOVER_STROKE_PX)
+            if (!d) return null
+            return <path data-testid="canvas-hover-outline" data-chrome="hover" data-node-id={hover} d={d}
+              fill={uiMode === 'sketch' ? selectionColor : HOVER_BLUE} stroke="none" shapeRendering="crispEdges" pointerEvents="none" />
+          })()}
         {/* Selection is document feedback, not part of the raster result.
             Keep it above tiles and responsive while that result refines. */}
-        <g transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
+        <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
           <ArrangementPreview editor={editor} entries={entries} zoom={zoom} enabled={uiMode === 'sketch' && !hidePanChrome && !ownedDrag} />
           {selectionChromeOn && (
             <g className="selection" data-selection-readonly={selectionFeedback.readOnly} data-selection-locked={selectionFeedback.locked || undefined} data-selection-count={chromeSelected.length}>
@@ -6299,36 +6531,61 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         </g>
         {zoom > 16 && selectionChromeOn && (() => {
           const toScreen = (p: Point): Point => ({ x: p.x * zoom + displayView.x, y: p.y * zoom + displayView.y })
+          const outlineCorners = spatialOutline ?? drawnCorners
+          const dashedOutline = selectionDash ?? (cropFrame ? '5 3' : undefined)
           return (
-            <g className="selection selection-screen-chrome" data-selection-readonly={selectionFeedback.readOnly} data-selection-locked={selectionFeedback.locked || undefined} data-selection-count={chromeSelected.length}>
+            <g
+              data-canvas-camera-pan={cameraFreeFlag ? 'screen' : undefined}
+              className="selection selection-screen-chrome"
+              data-screen-zoom={zoom}
+              data-screen-vx={displayView.x}
+              data-screen-vy={displayView.y}
+              data-selection-readonly={selectionFeedback.readOnly}
+              data-selection-locked={selectionFeedback.locked || undefined}
+              data-selection-count={chromeSelected.length}>
               {chromeSelected.length > 1 && chromeSelected.map((entry, index) => {
                 const geometric = heldRotationMembers?.[index] ?? selectionMemberCorners(chromeDocument, entry.id, entry.matrix)
                 if (!geometric?.length) return null
                 const reference = uiMode === 'sketch' && state.alignmentReference === entry.id
-                const points = geometric.map(point => { const s = toScreen(point); return `${s.x},${s.y}` }).join(' ')
-                return <polygon key={entry.id} data-testid="canvas-selection-member" data-node-id={entry.id} points={points}
+                const strokePx = reference ? 2 * SELECTION_MEMBER_STROKE_PX : SELECTION_MEMBER_STROKE_PX
+                const d = crispScreenOutlinePath(geometric, displayView, size.width, size.height, strokePx)
+                return <path key={entry.id} data-testid="canvas-selection-member" data-node-id={entry.id} d={d}
                   opacity={documentChromeOpacity}
-                  data-alignment-reference={reference || undefined} fill="none" stroke={selectionColor}
-                  strokeWidth={reference ? 2 * SELECTION_MEMBER_STROKE_PX : SELECTION_MEMBER_STROKE_PX}
+                  data-alignment-reference={reference || undefined} fill={selectionColor} stroke="none"
                   shapeRendering={uiMode === 'figma' ? 'crispEdges' : undefined} pointerEvents="none" />
               })}
-              {showSelectionChrome && <polygon
-                data-testid="canvas-selection-outline"
-                data-selection-role={chromeSelected.length > 1 ? 'union' : 'object'}
-                data-selection-chrome={selectionChromeKind}
-                data-selection-held={heldRotationMembers ? 'texture' : undefined}
-                opacity={cropFrame ? 1 : documentChromeOpacity}
-                points={(spatialOutline ?? drawnCorners).map(p => { const s = toScreen(p); return `${s.x},${s.y}` }).join(' ')}
-                fill="none"
-                stroke={selectionAccent}
-                strokeWidth={SELECTION_UNION_STROKE_PX}
-                strokeDasharray={selectionDash ?? (cropFrame ? '5 3' : undefined)}
-                strokeLinejoin="miter"
-                shapeRendering="crispEdges"
-                pointerEvents="none"
-              />}
+              {showSelectionChrome && (dashedOutline ? (
+                <path
+                  data-testid="canvas-selection-outline"
+                  data-selection-role={chromeSelected.length > 1 ? 'union' : 'object'}
+                  data-selection-chrome={selectionChromeKind}
+                  data-selection-held={heldRotationMembers ? 'texture' : undefined}
+                  opacity={cropFrame ? 1 : documentChromeOpacity}
+                  d={clippedScreenEdgesPath(outlineCorners, displayView, size.width, size.height)}
+                  fill="none"
+                  stroke={selectionAccent}
+                  strokeWidth={SELECTION_UNION_STROKE_PX}
+                  strokeDasharray={dashedOutline}
+                  strokeLinejoin="miter"
+                  shapeRendering="crispEdges"
+                  pointerEvents="none"
+                />
+              ) : (
+                <path
+                  data-testid="canvas-selection-outline"
+                  data-selection-role={chromeSelected.length > 1 ? 'union' : 'object'}
+                  data-selection-chrome={selectionChromeKind}
+                  data-selection-held={heldRotationMembers ? 'texture' : undefined}
+                  opacity={cropFrame ? 1 : documentChromeOpacity}
+                  d={crispScreenOutlinePath(outlineCorners, displayView, size.width, size.height, SELECTION_UNION_STROKE_PX)}
+                  fill={selectionAccent}
+                  stroke="none"
+                  shapeRendering="crispEdges"
+                  pointerEvents="none"
+                />
+              ))}
               {showSelectionChrome && selectionFeedback.locked && <LockedSelectionChrome mode={uiMode}
-                corners={spatialOutline ?? drawnCorners} zoom={zoom} project={toScreen}
+                corners={outlineCorners} zoom={zoom} project={toScreen}
                 label={locale === 'en' ? 'Unlock' : '解锁图层'}
                 onUnlock={() => {
                   if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
@@ -6336,8 +6593,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 }} />}
               {showTransformHandles && drawnHandles.map(h => {
                 const a = toScreen(h.point), b = toScreen(h.next)
+                const clipped = clipSegmentToViewport(a, b, size.width, size.height, 24)
+                if (!clipped) return null
                 return <line key={`edge-${h.index}`} data-testid={`resize-edge-${h.index}`}
-                  x1={a.x} y1={a.y} x2={b.x} y2={b.y}
+                  x1={clipped.a.x} y1={clipped.a.y} x2={clipped.b.x} y2={clipped.b.y}
                   stroke="transparent" strokeWidth={8} pointerEvents="stroke" style={{cursor:h.edgeCursor}}
                   onPointerDown={e=>{e.stopPropagation();start(e,'resize',h.index+4)}} />
               })}
@@ -6353,17 +6612,22 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                   start(event, 'resize', index)
                 }} />}
               {showTransformHandles&&origin.current.visible&&(()=>{const p=toScreen(drag.current?.kind==='rotate'?drag.current.rotationCenter!:originWorld());return <g
-                data-testid="rotation-origin" transform={`translate(${p.x} ${p.y})`} style={{cursor:'move'}}
+                data-testid="rotation-origin" style={{cursor:'move'}}
                 onPointerDown={e=>{e.stopPropagation();start(e,'pivot')}} onDoubleClick={e=>{e.stopPropagation();setOrigin({x:.5,y:.5},true)}}>
-                <circle r={10} fill="transparent" pointerEvents="all"/><circle r={5} fill="white" stroke={SELECTION_BLUE} strokeWidth={1}/>
-                <path d="M-9 0H9 M0 -9V9" fill="none" stroke={SELECTION_BLUE} strokeWidth={1}/><title>{chromeCopy.rotateOrigin}</title>
+                <g transform={`translate(${p.x} ${p.y})`}>
+                  <circle r={10} fill="transparent" pointerEvents="all"/><circle r={5} fill="white" stroke={SELECTION_BLUE} strokeWidth={1}/>
+                  <path d="M-9 0H9 M0 -9V9" fill="none" stroke={SELECTION_BLUE} strokeWidth={1}/><title>{chromeCopy.rotateOrigin}</title>
+                </g>
               </g>})()}
             </g>
           )
         })()}
-        {spatialPivot && <SpatialCanvasControls pivot={spatialPivot} screen={worldToScreen(displayView, spatialPivot)}
-          zoom={zoom} locale={locale} onStart={startSpatialGesture} />}
-        <g transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}
+        {spatialPivot && (cameraFreeFlag
+          ? <g data-canvas-camera-pan="screen"><SpatialCanvasControls pivot={spatialPivot} screen={worldToScreen(displayView, spatialPivot)}
+              zoom={zoom} locale={locale} onStart={startSpatialGesture} /></g>
+          : <SpatialCanvasControls pivot={spatialPivot} screen={worldToScreen(displayView, spatialPivot)}
+              zoom={zoom} locale={locale} onStart={startSpatialGesture} />)}
+        <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}
           visibility={exactOverlayMatches || !!ownedDrag ? 'visible' : 'hidden'}>
           {!hidePanChrome && vectorNode?.network && (
             <g transform={matrixString(worldMatrix(state.doc, vectorNode.id))}>
@@ -6680,12 +6944,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             </g>
           ))}
         </g>
-        <g transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
+        <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
           <VectorPathHover editor={editor} hostRef={host} probeRef={hoverProbe} zoom={zoom} />
           <RotateCopiesCanvasPreview editor={editor} zoom={zoom} locale={locale}
             worldFromEvent={event => screenToWorld(displayViewRef.current, screenPoint(event))} />
         </g>
-        {creationGhost && <g transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`} pointerEvents="none">
+        {creationGhost && <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`} pointerEvents="none">
           <g data-testid="creation-fill" data-fill={creationVisiblePaint(creationGhost)} transform={matrixString(creationGhostTransform!)}>
             {creationGhost.kind === 'ellipse' ? <ellipse cx={creationGhost.width / 2} cy={creationGhost.height / 2} rx={Math.max(creationGhost.width, 0.01) / 2} ry={Math.max(creationGhost.height, 0.01) / 2} fill={creationVisiblePaint(creationGhost)} stroke="#0d99ff" strokeWidth={1 / zoom} />
               : creationGhost.kind === 'line' && creationGhost.network?.vertices.length === 2 ? <line x1={creationGhost.network.vertices[0].x} y1={creationGhost.network.vertices[0].y} x2={creationGhost.network.vertices[1].x} y2={creationGhost.network.vertices[1].y} stroke={creationVisiblePaint(creationGhost)} strokeWidth={Math.max(creationGhost.strokes[0]?.width || 1, 1)} strokeLinecap="round" />
@@ -6728,9 +6992,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           </button>
         </div>
       )}
-      {uiMode === 'sketch' && state.showOverview && <CanvasOverview editor={editor} entries={entries} view={state.view}
+      {cameraLeaf((camera) => <>
+      {uiMode === 'sketch' && state.showOverview && <CanvasOverview editor={editor} entries={entries} view={camera}
         size={size} contentBounds={openingSource?.bounds ?? nativeSource?.bounds} label={locale === 'en' ? 'Canvas minimap' : '画布迷你地图'} />}
-      <CanvasScrollbars editor={editor} entries={entries} view={state.view} size={size} onPanGestureChange={setPanning} contentBounds={openingSource?.bounds??nativeSource?.bounds}/>
+      <CanvasScrollbars editor={editor} entries={entries} view={camera} size={size} onPanGestureChange={setPanning} contentBounds={openingSource?.bounds??nativeSource?.bounds}/>
+      </>)}
       {zoomControlsTarget ? createPortal(<MemoizedViewControls editor={editor} size={size} fit={fitView} compact outlineAvailable={outlineAvailable} />, zoomControlsTarget) :
         <MemoizedViewControls editor={editor} size={size} fit={fitView} compact={compactChrome} outlineAvailable={outlineAvailable} />}
     </div>

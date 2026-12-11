@@ -38,6 +38,7 @@ export function ViewControls({
   const pixelGridKey = shortcutLabel('toggle-pixel-grid', shortcut)
   const pixelPreviewKey = shortcutLabel('toggle-pixel-preview', shortcut)
   const pixelSnapKey = shortcutLabel('toggle-pixel-snapping', shortcut)
+  const prototypingKey = shortcutLabel('sketch-show-prototyping', shortcut)
   const shortcutReferenceKey = shortcutLabel('open-shortcut-reference', shortcut)
   const liveZoom = useSyncExternalStore(editor.subscribeCamera, () => editor.effectiveView().zoom, () => editor.state.view.zoom)
   const zoomPercentage = sketch ? Math.floor(liveZoom * 100 + 1e-9) : Number((liveZoom * 100).toFixed(1))
@@ -190,6 +191,8 @@ export function ViewControls({
               ['sketchGuides','显示所有参考线','Show All Guides']] as const).map(([setting,zh,en]) =>
               <label key={setting}><input type="checkbox" checked={preferences[setting]}
                 onChange={event => interfacePreference.set({ [setting]: event.target.checked })}/>{label(zh,en)}</label>)}
+            <label><input type="checkbox" checked={preferences.sketchPrototyping}
+              onChange={event => interfacePreference.set({ sketchPrototyping: event.target.checked })}/>{label('显示原型', 'Show Prototyping')}{prototypingKey && <kbd>{prototypingKey}</kbd>}</label>
             <label><input type="checkbox" checked={!!s.showOverview}
               onChange={e => editor.set({ showOverview: e.target.checked })} />{label('显示迷你地图', 'Show minimap')}{profile === 'sketch-like' && shortcut.platform === 'mac' && <kbd>⌃ M</kbd>}</label>
             <button type="button" disabled={!s.selection.length || s.doc.nodes[s.selection[0]]?.kind !== 'frame'}

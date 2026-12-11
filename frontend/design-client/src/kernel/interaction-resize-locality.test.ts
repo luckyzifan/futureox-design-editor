@@ -65,6 +65,7 @@ test('live resize localizes capture bounds to subtree footprint + halo and block
     document: doc,
     selection: [card.id],
     active: true,
+    gestureKind: 'resize',
     epoch: 1,
     control: { current: null },
     onReady: vi.fn(),
@@ -77,6 +78,7 @@ test('live resize localizes capture bounds to subtree footprint + halo and block
     worker.jobs[i].resolve({ gpuTile: 100 + i, residentInteraction: true, bytes: new Uint8Array() })
   }
   await vi.waitFor(() => expect(owner.ready).toBe(true))
+  expect(owner.mode).toBe('live-kernel')
   expect(owner.displayedDocument).toBe(doc)
 
   // Resize card from 160x100 -> 240x150 while active

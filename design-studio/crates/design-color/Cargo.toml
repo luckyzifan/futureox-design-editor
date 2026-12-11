@@ -1,0 +1,25 @@
+[package]
+name = "futureox-design-color"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Extended-range linear/Display-P3/HDR color spaces, ICC/cICP decoding, premultiplied blend modes, gradients, mipmaps, and certified filters"
+
+[features]
+default = []
+# Validated release experiment on Apple silicon. Other targets keep the scalar row.
+fast-rgba8 = []
+extra-raster-formats = ["image/webp", "image/gif", "image/tiff"]
+# Exposes the ICC-preparation test counter to dependent crates' test builds.
+# Off by default; production builds never compile the counter or its increment.
+test-support = []
+
+[dependencies]
+futureox-design-foundation = { path = "../design-foundation" }
+futureox-design-geometry = { path = "../design-geometry" }
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+png.workspace = true
+moxcms.workspace = true

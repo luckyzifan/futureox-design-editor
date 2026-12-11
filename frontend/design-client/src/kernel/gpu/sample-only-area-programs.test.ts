@@ -2,8 +2,8 @@ import { expect, test } from 'vitest'
 import { SampleOnlyAreaPrograms } from './sample-only-area-programs'
 import { ResidentPrograms } from './resident-programs'
 import { sampleOnlyAreaShaderWgsl } from './sample-only-area-shader'
-import original from '../../../../../design-studio/crates/design-kernel/shaders/sample-coverage.wgsl?raw'
-import analyticArea from '../../../../../design-studio/crates/design-kernel/shaders/area.wgsl?raw'
+import original from '../../../../../design-studio/crates/design-gpu-packet/shaders/sample-coverage.wgsl?raw'
+import analyticArea from '../../../../../design-studio/crates/design-gpu-packet/shaders/area.wgsl?raw'
 import type { PathMesh } from './types'
 
 function program(kind: 3 | 4 = 3, width = 8, height = 2, first = 5) {
