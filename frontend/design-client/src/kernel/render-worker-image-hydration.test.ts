@@ -110,7 +110,18 @@ async function worker(desktopFullMath = false, withPreparation = false, desktopD
     const pair = new NativeMessageChannel(); channels.push(pair)
     preparationScope.onmessage({ data: { port: pair.port2 } }); preparationPort = pair.port1
   }
-  const messages: any[] = [], scope: any = { postMessage(value: unknown, transfer: unknown) { messages.push(value); state.transfers.push(transfer); state.onPost?.(value) } }
+  const messages: any[] = []
+  const terminal = new Map<number, ((message: any) => void)[]>()
+  const scope: any = { postMessage(value: any, transfer: unknown) {
+    messages.push(value)
+    state.transfers.push(transfer)
+    state.onPost?.(value)
+    if (value.backend || value.error) {
+      const callbacks = terminal.get(value.id)
+      terminal.delete(value.id)
+      callbacks?.forEach(resolve => resolve(value))
+    }
+  } }
   vi.stubGlobal('self', scope)
   vi.stubGlobal('MessageChannel', class {
     constructor() { const channel = new NativeMessageChannel(); channels.push(channel); return channel }
@@ -119,10 +130,16 @@ async function worker(desktopFullMath = false, withPreparation = false, desktopD
   if (preparationPort) scope.onmessage({ data: { command: 'prepare-port', port: preparationPort } })
   const executionPolicy = createRenderPolicy(false, false, false, false, desktopFullMath, desktopDisplay)
   const send = (request: any) => scope.onmessage({ data: { executionPolicy, backend: 'auto', ...request } })
+  // Synchronize on the actual response. The test runner still enforces its
+  // finite timeout, without a second polling deadline during WASM startup.
   const finish = async (id: number) => {
-    // Asset reuse waits for worker completion; GUI acceptance measures latency.
-    await vi.waitFor(() => expect(messages.some(value => value.id === id && (value.backend || value.error))).toBe(true), { timeout: 10_000 })
-    return messages.find(value => value.id === id && (value.backend || value.error))
+    const done = messages.find(value => value.id === id && (value.backend || value.error))
+    if (done) return done
+    return new Promise<any>(resolve => {
+      const callbacks = terminal.get(id) ?? []
+      callbacks.push(resolve)
+      terminal.set(id, callbacks)
+    })
   }
   return { send, finish, messages, kernel }
 }
@@ -496,6 +513,8 @@ function holdFirstCompilation(w: Awaited<ReturnType<typeof worker>>) {
   channels.push(pair)
   const prepared = new VectorEngine(), methods: string[] = []
   let release!: () => void, held = false
+  let markHeld!: () => void
+  const ready = new Promise<void>(resolve => { markHeld = resolve })
   let cancelFlag: Int32Array<SharedArrayBuffer> | undefined
   pair.port2.onmessage = event => {
     const { id, method, args } = event.data
@@ -509,11 +528,12 @@ function holdFirstCompilation(w: Awaited<ReturnType<typeof worker>>) {
     if (method === 'compile_gpu_packet' && !held) {
       held = true
       release = reply
+      markHeld()
       if (event.data.cancellation) cancelFlag = new Int32Array(event.data.cancellation as SharedArrayBuffer)
     } else reply()
   }
   w.send({ command: 'prepare-port', port: pair.port1 })
-  return { methods, get release() { return release }, get cancelFlag() { return cancelFlag }, free: () => prepared.free() }
+  return { methods, ready, get release() { return release }, get cancelFlag() { return cancelFlag }, free: () => prepared.free() }
 }
 
 test.each(['preview', 'reverse zoom'] as const)('real render worker retires obsolete %s packets without flooding preparation or cancelling exact readback', async mode => {
@@ -538,12 +558,14 @@ test.each(['preview', 'reverse zoom'] as const)('real render worker retires obso
   }
   try {
     w.send({ id: 701, document: JSON.stringify(f.doc), documentRevision: 1, options })
-    await vi.waitFor(() => expect(preparation.release).toBeTypeOf('function'))
+    await preparation.ready
     if (reverse) {
       camera(4)                      // same-density pan
       camera(1, cameraSequence - 1)  // stale frame
-      camera(3)                      // small reversal
+      camera(3.5)                    // 4 <= 3.5 * 1.15, still in the live preparation band
       expect(preparation.cancelFlag && Atomics.load(preparation.cancelFlag, 0)).toBe(0)
+      camera(3)                      // 4 > 3 * 1.15, abandon the over-dense CPU packet
+      expect(preparation.cancelFlag && Atomics.load(preparation.cancelFlag, 0)).toBe(1)
     }
     cancel()
     expect((await w.finish(701)).error).toContain('PREVIEW_CANCELLED')
@@ -569,8 +591,13 @@ test.each(['preview', 'reverse zoom'] as const)('real render worker retires obso
 })
 
 test.each([
-  'same camera', 'fractional camera change', 'document edit', 'expired packet', 'memory limit',
+  'same camera', 'fractional camera change', 'document edit', 'expired packet', 'memory limit', 'Gaussian streaming',
 ] as const)('return to low zoom only uses a matching unused packet (%s)', async condition => {
+  // Analytic tiles are now eligible for regional Gaussian retry by default.
+  // Exercise the ordinary packet cache separately from its streaming exclusion.
+  vi.stubEnv('VITE_DESIGN_GAUSSIAN_AUTO', condition === 'Gaussian streaming' ? '1' : '0')
+  vi.stubEnv('VITE_DESIGN_GAUSSIAN_PREFIX', '1')
+  vi.stubEnv('VITE_DESIGN_GAUSSIAN_REGIONS', '1')
   const f = fixture(4), w = await worker(true, false, true)
   const preparation = holdFirstCompilation(w)
   if (condition === 'memory limit') {
@@ -585,7 +612,7 @@ test.each([
   state.poseTiles = true
   try {
     w.send({ id: 711, document: JSON.stringify(f.doc), documentRevision: 1, options })
-    await vi.waitFor(() => expect(preparation.release).toBeTypeOf('function'))
+    await preparation.ready
     w.send({ command: 'cancel-tile-fill' })
     preparation.release()
     expect((await w.finish(711)).error).toContain('PREVIEW_CANCELLED')
@@ -618,7 +645,7 @@ test('pan fill cancellation keeps publishing tiles that still cover the uncovere
   state.poseTiles = true
   try {
     w.send({ id: 721, document: JSON.stringify(f.doc), documentRevision: 1, options })
-    await vi.waitFor(() => expect(preparation.release).toBeTypeOf('function'))
+    await preparation.ready
     // The fill key changed while the left half was still compiling. The right
     // half is the same uncovered camera; the tile past the viewport is not.
     w.send({ command: 'cancel-tile-fill' })
