@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { buildInputs, buildOutput, buildProfile, buildTarget, cargoArtifactDirectory, isCurrentDesktopBuild, targetDetails } from './build-inputs.mjs'
+import { buildInputs, buildOutput, buildProfile, buildTarget, cargoArtifactDirectory, isCurrentDesktopBuild, renderExperiments, targetDetails } from './build-inputs.mjs'
 import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar } from './install-sidecar.mjs'
 import { stageRendererBuild } from './renderer-staging.mjs'
@@ -22,6 +22,8 @@ const profile = buildProfile(process.argv.slice(2))
 // build; the source wire format remains behind its runtime publication switch.
 const nativeFeatures = process.argv.includes('--mapped-source-snapshot')
   ? ['futureox-design-kernel/mapped-source-snapshot', 'futureox-design-desktop-backend/mapped-source-snapshot'] : []
+const experiments = renderExperiments(process.argv.slice(2))
+nativeFeatures.push(...experiments.native)
 const ifStale = process.argv.includes('--if-stale')
 const hasExplicitOutDir = process.argv.some(arg => arg.startsWith('--out-dir='))
 const bun = process.env.BUN_EXECUTABLE || 'bun'
@@ -33,6 +35,7 @@ if (ifStale && !triple && !hasExplicitOutDir) {
     expectedProfile: profile,
     expectedTarget: null,
     expectedNativeFeatures: nativeFeatures,
+    expectedRenderExperiments: experiments.enabled,
     expectedInputs: inputs,
   })
   if (reusable.current) {
@@ -61,6 +64,7 @@ function run(command, args, cwd) {
 // iterations avoid full Thin LTO / single-CGU release WASM compilation.
 const wasmProfile = profile === 'debug' ? 'dev' : profile
 const kernelBuildFlags = [
+  ...experiments.wasm,
   ...(wasmProfile === 'release' ? [] : ['--profile', wasmProfile]),
   ...(ifStale ? ['--if-stale'] : []),
 ]
@@ -105,7 +109,8 @@ await Promise.all([
           '--emptyOutDir',
         ],
         path.join(core, 'frontend/design-client'),
-        profile === 'release' ? undefined : { env: { ...process.env, VITE_SOURCEMAP: '0' } },
+        { env: { ...process.env, ...Object.fromEntries(experiments.enabled.map(key => [key, '1'])),
+          ...(profile === 'release' ? {} : { VITE_SOURCEMAP: '0' }) } },
       )
     })
   })(),
@@ -202,6 +207,7 @@ await writeFile(
       target: triple,
       profile,
       nativeFeatures,
+      renderExperiments: experiments.enabled,
       sources: inputs,
     },
     null,

@@ -68,20 +68,57 @@ async function compare() {
     reference = current
   }
   if (upload[0] !== values.byteLength || upload[1] !== 8) throw Error('Unexpected upload')
+  // Read the actual device buffer after editing two widely separated slots.
+  // Use both build-time polarities and check all untouched bytes as well.
+  const transformWrites = []
+  for (const enabled of [0, 1]) {
+    const { ResidentUniforms } = await import('./uniforms-' + enabled + '.mjs')
+    const mirror = new ResidentUniforms(512)
+    const size = mirror.data.byteLength
+    const dst = device.createBuffer({ size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
+    const copy = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    const write = (offset, data) => device.queue.writeBuffer(dst, offset, data)
+    const slot = (i, x) => [x, i + .25, 16, 24, 0, 0, 1, 1, 800, 600, 0, 0]
+    mirror.begin()
+    for (let i = 0; i < 512; i++) mirror.set(i, slot(i, i))
+    mirror.upload(write)
+    mirror.begin()
+    mirror.set(0, slot(0, -0))
+    mirror.set(511, slot(511, .125))
+    const bytes = mirror.upload(write)
+    if (bytes !== (enabled ? 512 : size)) throw Error('Unexpected transform traffic')
+    transformWrites.push(bytes)
+    const encoder = device.createCommandEncoder()
+    encoder.copyBufferToBuffer(dst, 0, copy, 0, size)
+    device.queue.submit([encoder.finish()])
+    await copy.mapAsync(GPUMapMode.READ)
+    const expected = new Uint8Array(mirror.data.buffer)
+    const actual = new Uint8Array(copy.getMappedRange())
+    if (!actual.every((v, i) => v === expected[i])) throw Error('Transform buffer mismatch')
+    copy.unmap()
+    copy.destroy()
+    dst.destroy()
+  }
   if (await device.popErrorScope()) throw Error('WebGPU validation failed')
   device.destroy()
-  return { upload, pixels: Array.from(reference), fallback: adapter.info?.isFallbackAdapter }
+  return { upload, transformWrites, pixels: Array.from(reference), fallback: adapter.info?.isFallbackAdapter }
 }
 
 app.whenReady().then(async () => {
   const source = readFileSync(path.join(root, 'frontend/design-client/src/kernel/gpu/resident-geometry.ts'), 'utf8')
   writeFileSync(path.join(dir, 'mirror.mjs'), stripTypeScriptTypes(source))
+  const uniformSource = readFileSync(path.join(root, 'frontend/design-client/src/kernel/gpu/resident-uniforms.ts'), 'utf8')
+  for (const enabled of [0, 1]) {
+    const env = { VITE_DESIGN_SPARSE_TRANSFORM_UPLOAD: String(enabled) }
+    writeFileSync(path.join(dir, 'uniforms-' + enabled + '.mjs'),
+      'import.meta.env=' + JSON.stringify(env) + '\n' + stripTypeScriptTypes(uniformSource, { mode: 'transform' }))
+  }
   writeFileSync(path.join(dir, 'index.html'), '<!doctype html><meta charset="utf-8"><title>Geometry check</title>')
   const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, nodeIntegration: false, contextIsolation: true } })
   await win.loadFile(path.join(dir, 'index.html'))
   const result = await win.webContents.executeJavaScript('(' + compare.toString() + ')()')
   console.log(JSON.stringify({ electron: process.versions.electron, webgpu: app.getGPUFeatureStatus().webgpu,
-    fallback: result.fallback, upload: result.upload, rgbaBytes: result.pixels.length,
+    fallback: result.fallback, upload: result.upload, transformWrites: result.transformWrites, rgbaBytes: result.pixels.length,
     sha256: createHash('sha256').update(Buffer.from(result.pixels)).digest('hex') }))
   clearTimeout(deadline)
   win.destroy()

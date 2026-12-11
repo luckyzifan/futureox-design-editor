@@ -6,5 +6,8 @@ publish.workspace = true
 license.workspace = true
 description = "Hardware SIMD byte scanners (C11 NEON/SSE2) and in-process macOS CoreText C ABI glyph outline bridge"
 
+[features]
+rgba8 = []
+
 [build-dependencies]
 cc = "1.11.0"

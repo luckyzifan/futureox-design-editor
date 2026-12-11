@@ -629,8 +629,7 @@ export class ResidentPresenter {
       return this.clippedCopy(width, height, (dst, commands) => {
         this.transformData.begin()
         this.transformData.set(0, [hole.x, hole.y, hole.w, hole.h, .5, .5, 0, 0, width, height, 0, 0])
-        const update = this.transformData.changed()
-        if (update) this.device.queue.writeBuffer(this.uniforms, update.offset, update.data)
+        this.transformData.upload((offset, data) => this.device.queue.writeBuffer(this.uniforms, offset, data))
         const pass = commands.beginRenderPass({
           colorAttachments: [{ view: dst.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
         })
@@ -808,8 +807,7 @@ export class ResidentPresenter {
         const [u,v]=background.background!.pixel!
         this.transformData.begin()
         this.transformData.set(0,[0,0,width,height,u,v,0,0,width,height,0,0])
-        const update=this.transformData.changed()
-        if(update)this.device.queue.writeBuffer(this.uniforms,update.offset,update.data)
+        this.transformData.upload((offset, data) => this.device.queue.writeBuffer(this.uniforms, offset, data))
         const pass=encoder.beginRenderPass({colorAttachments:[{view:target.texture.createView(),loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0]}]})
         pass.setPipeline(this.pipeline);pass.setBindGroup(0,background.bind,[0]);pass.draw(6);pass.end()
       }
@@ -1622,12 +1620,11 @@ export class ResidentPresenter {
         0, 0, 0, 0, ...byteClear, width, height, 0, 0,
       ]))
       if(linear)this.transformData.set(drawCount,[0,0,width,height,0,0,1,1,width,height,0,0])
-      const update=this.transformData.changed()
       const uniformSlots = shadeDirty ? rows.length + dirty!.length : drawCount + (linear ? 1 : 0)
-      const upload=import.meta.env.VITE_DESIGN_RESIDENT_TRANSFORMS==='0'
-        ?{offset:0,data:this.transformData.data.subarray(0,uniformSlots*64)}:update
-      if(upload?.data.length)this.device.queue.writeBuffer(this.uniforms,upload.offset,upload.data)
-      uploadBytes = upload?.data.byteLength || 0
+      uploadBytes = this.transformData.upload(
+        (offset, data) => this.device.queue.writeBuffer(this.uniforms, offset, data),
+        import.meta.env.VITE_DESIGN_RESIDENT_TRANSFORMS === '0' ? uniformSlots : undefined,
+      )
     }
     // Motion-preview affine rows carry their own 80-byte uniforms (box/uv plus
     // the 2x3 content matrix). They are written to a dedicated buffer so the

@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promis
 import os from 'node:os'
 import path from 'node:path'
 import { writeDesktopFixture } from './desktop-build-fixture.mjs'
-import { assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, isCurrentDesktopBuild, BUILD_DIRECTORIES, BUILD_FILES } from '../scripts/build-inputs.mjs'
+import { assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, isCurrentDesktopBuild, renderExperiments, BUILD_DIRECTORIES, BUILD_FILES } from '../scripts/build-inputs.mjs'
 
 test('isolated desktop output is explicit and cannot erase an existing directory or symlink', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'forma-build-output-'))
@@ -165,6 +165,12 @@ test('isCurrentDesktopBuild enables --if-stale reuse and rejects profile, target
     assert.equal(wrongProfile.current, false)
     assert.match(wrongProfile.reason, /profile/)
 
+    const wrongExperiments = await isCurrentDesktopBuild(desktop, {
+      core: root, expectedInputs: inputs, expectedRenderExperiments: renderExperiments(['--render-accel'], {}).enabled,
+    })
+    assert.equal(wrongExperiments.current, false)
+    assert.match(wrongExperiments.reason, /render experiment/)
+
     const wrongFeatures = await isCurrentDesktopBuild(desktop, {
       core: root,
       expectedProfile: manifest.profile,
@@ -184,4 +190,17 @@ test('isCurrentDesktopBuild enables --if-stale reuse and rejects profile, target
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('render acceleration only comes from explicit build flags and honors individual controls', () => {
+  const flag = 'VITE_DESIGN_SPATIAL_SOLID_BATCH'
+  for (const bad of [undefined, 'true', '0', 'yes', 1])
+    assert.deepEqual(renderExperiments([], { [flag]: bad }), { enabled: [], native: [], wasm: [] })
+  assert.deepEqual(renderExperiments([], { [flag]: '1' }).enabled, [flag])
+  const all = renderExperiments(['--render-accel'], {})
+  assert.equal(all.enabled.length, 6)
+  assert.deepEqual(all.wasm, ['--fast-rgba8', '--incremental-frame-plan'])
+  assert.deepEqual(all.native, ['futureox-design-kernel/native-rgba8','futureox-design-kernel/incremental-frame-plan'])
+  assert.equal(renderExperiments(['--render-accel'], { [flag]: '0' }).enabled.includes(flag), false)
+  assert.deepEqual(renderExperiments(['--fast-rgba8'], {}).native, ['futureox-design-kernel/fast-rgba8'])
 })

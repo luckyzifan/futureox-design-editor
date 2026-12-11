@@ -3,6 +3,25 @@
 //! this crate and verified against pure-Rust scalar reference implementations.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+/// Convert complete SIMD groups only. The caller handles the remainder with
+/// the exact portable encoder, including on unsupported architectures.
+#[cfg(all(feature = "rgba8", not(target_arch = "wasm32")))]
+pub fn straight_rgba8_blocks(pixels: &[[f32; 4]], dest: &mut [u8]) -> usize {
+    unsafe extern "C" {
+        fn futureox_rgba8_blocks(src: *const f32, dest: *mut u8, count: usize) -> usize;
+    }
+    assert_eq!(dest.len(), std::mem::size_of_val(pixels) / size_of::<f32>());
+    let count = pixels.len() & !3;
+    if count == 0 {
+        return 0;
+    }
+    // SAFETY: the non-aliasing slices contain four consecutive floats and
+    // four writable bytes per pixel. C consumes neither pointer after return.
+    let used = unsafe { futureox_rgba8_blocks(pixels.as_ptr().cast(), dest.as_mut_ptr(), count) };
+    assert!(used == 0 || used == count);
+    used
+}
+
 /// Scalar reference scanner for plain unescaped JSON ASCII bytes (`0x20..0x80`
 /// excluding `"` and `\`). Used on `wasm32` and as the differential oracle in tests.
 #[inline]
@@ -64,7 +83,8 @@ pub fn json_plain_ascii_prefix(bytes: &[u8]) -> usize {
         if bytes.len() >= 16 {
             // SAFETY: `bytes.as_ptr()` is valid for `bytes.len()` reads and the C
             // function does not retain the pointer or read past `len`.
-            let count = unsafe { futureox_simd_json_plain_ascii_prefix(bytes.as_ptr(), bytes.len()) };
+            let count =
+                unsafe { futureox_simd_json_plain_ascii_prefix(bytes.as_ptr(), bytes.len()) };
             return count.min(bytes.len());
         }
     }
@@ -253,8 +273,8 @@ mod tests {
         let invalid_cases: &[&[u8]] = &[
             b"",
             b"ABC",
-            b"AAB=", // non-zero trailing 2 bits in pad=1
-            b"AB==", // non-zero trailing 4 bits in pad=2
+            b"AAB=",                             // non-zero trailing 2 bits in pad=1
+            b"AB==",                             // non-zero trailing 4 bits in pad=2
             b"TWFuTWFuTWFuTWFuTWFuTWFuTWFuTWF=", // non-zero pad bit after 16-byte SIMD loop
             b"TWFuTWFuTWFuTWFuTWFu\nWFuTWFuTWFu",
             b"TWFuTWFuTWFuTWFuTWFu-WFuTWFuTWFu",
@@ -275,10 +295,12 @@ mod tests {
             return;
         }
         // PingFang UI Text SC has 1028 upem on macOS; glyph 217 ("系") has a multi-contour outline.
-        let found = [1028, 1000, 2048]
-            .into_iter()
-            .find_map(|upem| (1_u16..512).find_map(|gid| macos_pingfang_outline(false, gid, upem).map(|res| (upem, res))));
-        let (upem, (segments, advance)) = found.expect("PingFang UI Text should yield a valid glyph outline");
+        let found = [1028, 1000, 2048].into_iter().find_map(|upem| {
+            (1_u16..512)
+                .find_map(|gid| macos_pingfang_outline(false, gid, upem).map(|res| (upem, res)))
+        });
+        let (upem, (segments, advance)) =
+            found.expect("PingFang UI Text should yield a valid glyph outline");
         assert!(!segments.is_empty());
         assert!(advance > 0.0 && advance < 4096.0);
         // Wrong units must fail closed.

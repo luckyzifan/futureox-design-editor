@@ -11,8 +11,8 @@ export class UsageError extends Error {}
 
 export const LEAF_COUNTS = Object.freeze([300, 3000, 20000])
 export const VARIANT_NAMES = Object.freeze([
-  'single', 'multi-10', 'multi-100', 'multi-500',
-  'flow-dragout', 'alt-copy', 'cross-parent', 'resize', 'hand-pan',
+  'single', 'multi-10', 'multi-16', 'multi-17', 'multi-100', 'multi-500',
+  'flow-dragout', 'alt-copy', 'cross-parent', 'resize', 'hand-pan', 'hand-pan-forward',
 ])
 
 // §8 targets. The rAF rows publish targets only for the single-node drag at
@@ -30,7 +30,7 @@ export const SAMPLING_METHOD = 'Each of 3 rounds records requestAnimationFrame t
 
 export const DRAG_BENCHMARK_USAGE = [
   'Usage: bun frontend/design-client/scripts/benchmark-nested-drag.mjs <checkout> {300|3000|20000}',
-  '  [--variant=single|multi-10|multi-100|multi-500|flow-dragout|alt-copy|cross-parent|resize|hand-pan]',
+  '  [--variant=single|multi-10|multi-16|multi-17|multi-100|multi-500|flow-dragout|alt-copy|cross-parent|resize|hand-pan|hand-pan-forward]',
   '  [--thresholds=off|report|strict] [--display-hz=60|120] [--json-out=/abs/report.json] [--trace-json]',
   '',
   'Real Electron + WebGPU drag benchmark against a prebuilt desktop dist. Defaults:',
@@ -163,8 +163,8 @@ export function evaluateDragGates({ variant, count, tierHz, raf, releases, first
       rafInScope && SPIKE_ASSERTED_TIER_HZ.includes(tierHz) ? 0 : null, '=', raf.over25ms),
     gateCheck('releaseMs', `${variant} @ ${count} nodes, worst non-warmup round`, DRAG_RELEASE_MS[count] ?? null, '<=', worstRelease),
   ]
-  if (variant === 'hand-pan' && count === 20000) {
-    checks.push(gateCheck('firstReleaseMs', 'hand-pan @ 20000 nodes, first pan after fit',
+  if ((variant === 'hand-pan' || variant === 'hand-pan-forward') && count === 20000) {
+    checks.push(gateCheck('firstReleaseMs', `${variant} @ 20000 nodes, first pan after fit`,
       DRAG_RELEASE_MS[count], '<=', firstReleaseMs ?? null))
   }
   return {
@@ -193,7 +193,8 @@ export function buildDragScenario({ variant, count }) {
   if (!LEAF_COUNTS.includes(count)) throw new UsageError('Expected 300, 3000 or 20000 leaves')
   if (!VARIANT_NAMES.includes(variant)) throw new UsageError(`unknown variant "${variant}" (expected ${VARIANT_NAMES.join(', ')})`)
   const multi = /^multi-(\d+)$/.exec(variant)
-  const selectionCount = multi ? Number(multi[1]) : variant === 'hand-pan' ? 0 : 1
+  const pan = variant === 'hand-pan' || variant === 'hand-pan-forward'
+  const selectionCount = multi ? Number(multi[1]) : pan ? 0 : 1
   if (multi && count / 10 < selectionCount)
     throw new UsageError(`--variant=${variant} needs ${selectionCount} leaves in one group; a ${count}-node document has ${count / 10} per group`)
   // Auto Layout drag-out frame sits left of frame 0 so the interaction viewport
@@ -211,11 +212,12 @@ export function buildDragScenario({ variant, count }) {
   const screen = (dx, dy = 0) => ({ dxScreen: dx, dyScreen: dy, dxDoc: 0, dyDoc: 0 })
   const doc = (dx, dy = 0) => ({ dxDoc: dx, dyDoc: dy, dxScreen: 0, dyScreen: 0 })
   const rounds = variant === 'resize' ? [screen(40, 40), screen(-40, -40), screen(40, 40)]
+    : variant === 'hand-pan-forward' ? [screen(64), screen(64), screen(64)]
     : variant === 'hand-pan' ? [screen(64), screen(-64), screen(64)]
     : variant === 'cross-parent' ? [doc(crossDx, crossDy), doc(-crossDx, -crossDy), doc(crossDx, crossDy)]
     : variant === 'flow-dragout' ? [doc(flowExitDx), doc(-flowExitDx / 2), doc(flowExitDx)]
     : [screen(40), screen(-40), screen(40)]
-  const fitAll = variant === 'hand-pan'
+  const fitAll = pan
   return Object.freeze({
     variant, count,
     frames: 10,
@@ -225,6 +227,7 @@ export function buildDragScenario({ variant, count }) {
     mark: Object.freeze(MARK),
     leavesPerFrame: count / 10,
     selectionCount,
+    fixedFitCount: variant === 'multi-16' || variant === 'multi-17' ? Math.min(count / 10, 100) : undefined,
     layout,
     dragChildIndexOfLayout: layout ? layout.children - 1 : -1,
     // Which view-fit button to press after the programmatic selection. The
@@ -235,10 +238,10 @@ export function buildDragScenario({ variant, count }) {
     fitAll,
     focusCanvas: variant === 'hand-pan',
     modifierKey: variant === 'alt-copy' ? 'Alt' : null,
-    holdKey: variant === 'hand-pan' ? 'Space' : null,
+    holdKey: pan ? 'Space' : null,
     grab: variant.startsWith('multi-') ? 'selection-member' : variant === 'resize' ? 'resize-handle-2'
-      : variant === 'hand-pan' ? 'canvas-center' : 'selection-outline',
-    minGrabPx: variant === 'hand-pan' ? 150 : variant === 'cross-parent' ? 20 : variant === 'resize' ? 4 : 40,
+      : pan ? 'canvas-center' : 'selection-outline',
+    minGrabPx: pan ? 150 : variant === 'cross-parent' ? 20 : variant === 'resize' ? 4 : 40,
     postcondition: variant === 'single' || variant.startsWith('multi-') ? 'move-delta'
       : variant === 'alt-copy' ? 'duplicate-count' : variant === 'cross-parent' ? 'reparent-chain'
       : variant === 'flow-dragout' ? 'layout-exit' : variant === 'resize' ? 'resize-axes' : 'view-pan',
@@ -261,6 +264,12 @@ const PLAYBOOK = Object.freeze({
     interaction: '3 rounds × 24 pointer steps dragging the selection from the mark',
     postcondition: 'whole selection moved along dx; selection preserved',
   }),
+  ...Object.fromEntries([16, 17].map(n => ['multi-' + n, Object.freeze({
+    document: 'same generator and camera fit for both boundary counts',
+    selection: 'first ' + n + ' leaves of the first group',
+    interaction: 'fit up to 100 leaves, then drag the selected siblings together',
+    postcondition: 'all selected siblings move and the selection is preserved',
+  })])),
   'multi-100': Object.freeze({
     document: 'same generator as single',
     selection: 'the first mark plus 99 fillers of frame 0 group (programmatic)',
@@ -296,6 +305,12 @@ const PLAYBOOK = Object.freeze({
     selection: 'the first mark; view fits its enclosing frame',
     interaction: '3 rounds × 24 pointer steps on the bottom-right resize handle, diagonal [40, -40, 40] screen px',
     postcondition: 'node width and height follow the drag sign each round',
+  }),
+  'hand-pan-forward': Object.freeze({
+    document: 'same generator as hand-pan',
+    selection: 'none, canvas focused',
+    interaction: 'three consecutive 64 px pans into new positions',
+    postcondition: 'camera moves forward each round, all precise frame hashes recorded',
   }),
   'hand-pan': Object.freeze({
     document: 'same generator as single (run 20000 for the large-file case)',
@@ -336,6 +351,7 @@ export function summarizeDragRun({ variant, count, nodesTotal, displayHz, tierHz
     firstReleaseMs: rows[0]?.releaseMs ?? null,
     releaseMs: { samples: releases, maxMs: releases.length ? Math.max(...releases) : null },
     pixels: rows.at(-1)?.pixels ?? null,
+    frameHashes: rows.map(row => row.pixels),
     gates,
     notes,
   }

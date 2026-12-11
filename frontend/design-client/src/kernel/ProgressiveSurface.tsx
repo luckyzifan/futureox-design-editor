@@ -1,3 +1,4 @@
+import { AdaptivePanTiles } from './adaptive-pan-tiles'
 import { navigationOverview, overviewWarmBatch } from './navigation-overview'
 import { isKernelErrorCode, KERNEL_ERROR_CODES } from './error-codes'
 import { NavigationIntentOwner } from './navigation-intent-owner'
@@ -479,6 +480,7 @@ export function ProgressiveSurfaceImpl(
   const boardTileFill = useRef<{token:number;state:'running'|'resident'|'rejected';keys:string[];coversBoard:boolean;target?:{x:number;y:number;width:number;height:number}} | undefined>(undefined)
   const translationRequest = useRef<TranslationFill | undefined>(undefined)
   const rasterOwner = useRef<object | null>(null)
+  const adaptivePan = useMemo(() => new AdaptivePanTiles(), [])
   const fillOwner = useRef<{ contract: object; key: string } | null>(null)
   const previousFillView = useRef<SurfaceProps['view'] | undefined>(undefined)
   const coverageDirection = useRef<{ contract?: object; zoomOut: boolean; panActive?: boolean }>({ zoomOut: false })
@@ -1961,7 +1963,15 @@ export function ProgressiveSurfaceImpl(
     // cells. Filtered and color-managed pages keep their shared effect halo.
     const unfilteredDesktop = renderExecutionPolicy.desktopDisplay && rasterProfile === 'analytic' &&
       !doc.colorManagement && !filteredContent
-    const reuseOverviewTiles = unfilteredDesktop && detailLevel <= 1 / 8
+    const adaptPan = import.meta.env.VITE_DESIGN_ADAPTIVE_PAN_TILES === '1' && unfilteredDesktop &&
+      residentDisplay && backend === 'webgpu' && !hdrCompositing && !cameraDependent && !props.interaction?.active
+    const sameDevice = adaptPan && displayed && !displayed.preview && displayed.document === doc &&
+      displayed.revision === contract.revision && displayed.pageId === pageId && displayed.residents.size > 0 &&
+      previewDevice.current.client === c && !!previewDevice.current.key &&
+      [...displayed.residents.values()].every(t => t.residentDevice?.client === c &&
+        t.residentDevice.key === previewDevice.current.key && ready.current.has(t.key))
+    const reuseOverviewTiles = unfilteredDesktop && (detailLevel <= 1 / 8 ||
+      sameDevice && adaptivePan.prefer(contract, { view, dpr, width, height }, displayed, renderScale))
     // Large selections can invalidate the full visible tile cohort. After
     // synchronization, allow the existing 75% miss test to choose one exact
     // capture, even when the previous edit frame still covers the viewport.
@@ -2109,6 +2119,7 @@ export function ProgressiveSurfaceImpl(
             !!tile && tile.document === doc && tile.revision === contract.revision && tile.zoom >= detailLevel * .999)
           if (committed.length === committedKeys.size && committed.length && tilesCoverBounds(committed, viewport) &&
               activePlan.current?.key === frameKey) {
+            if (adaptPan) adaptivePan.committed(contract, { view, dpr, width, height }, wholeResult.milliseconds)
             syncedDoc.current = doc
             desired.current = committed.map(tile => tile.key)
             activePlan.current.ids = new Set(desired.current)
@@ -3480,6 +3491,8 @@ export function ProgressiveSurfaceImpl(
               desired.current = committed.map(tile => tile.key)
               activePlan.current.ids = new Set(desired.current)
               protectedKeys.current = new Set(desired.current)
+              if (adaptPan && syncWholeViewport)
+                adaptivePan.committed(contract, { view, dpr, width, height }, synchronized.milliseconds)
               if (incomingSyncTiles.length) publishTileDeliveries()
               setStats(s => ({ ...s, ms: synchronized.milliseconds, compileMs: synchronized.compileMs || 0,
                 graphMs: synchronized.graphMs || 0, finishMs: synchronized.finishMs || 0, completeKey: frameKey, complete: true }))

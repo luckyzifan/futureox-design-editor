@@ -609,8 +609,10 @@ dependencies = [
 name = "futureox-design-color"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "futureox-design-foundation",
  "futureox-design-geometry",
+ "futureox-design-native-accel",
  "image",
  "moxcms",
  "png",

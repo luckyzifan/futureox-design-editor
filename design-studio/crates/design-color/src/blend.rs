@@ -27,30 +27,51 @@ pub fn valid_mode(mode: &str) -> bool {
 /// Parsed once per paint/composite, outside pixel loops. Unknown names keep
 /// the legacy source-channel fallback used by the public string API.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BlendMode { Normal, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight, SoftLight, Difference, Exclusion, Hue, Saturation, Color, Luminosity, LinearBurn, LinearDodge, PlusLighter, Other }
+pub enum BlendMode {
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+    LinearBurn,
+    LinearDodge,
+    PlusLighter,
+    Other,
+}
 impl BlendMode {
-    pub fn from_name(name:&str)->Self {
+    pub fn from_name(name: &str) -> Self {
         match name {
-            "normal"=>Self::Normal,
-            "multiply"=>Self::Multiply,
-            "screen"=>Self::Screen,
-            "overlay"=>Self::Overlay,
-            "darken"=>Self::Darken,
-            "lighten"=>Self::Lighten,
-            "color-dodge"=>Self::ColorDodge,
-            "color-burn"=>Self::ColorBurn,
-            "hard-light"=>Self::HardLight,
-            "soft-light"=>Self::SoftLight,
-            "difference"=>Self::Difference,
-            "exclusion"=>Self::Exclusion,
-            "hue"=>Self::Hue,
-            "saturation"=>Self::Saturation,
-            "color"=>Self::Color,
-            "luminosity"=>Self::Luminosity,
-            "linear-burn"=>Self::LinearBurn,
-            "linear-dodge"=>Self::LinearDodge,
-            "plus-lighter"=>Self::PlusLighter,
-            _=>Self::Other,
+            "normal" => Self::Normal,
+            "multiply" => Self::Multiply,
+            "screen" => Self::Screen,
+            "overlay" => Self::Overlay,
+            "darken" => Self::Darken,
+            "lighten" => Self::Lighten,
+            "color-dodge" => Self::ColorDodge,
+            "color-burn" => Self::ColorBurn,
+            "hard-light" => Self::HardLight,
+            "soft-light" => Self::SoftLight,
+            "difference" => Self::Difference,
+            "exclusion" => Self::Exclusion,
+            "hue" => Self::Hue,
+            "saturation" => Self::Saturation,
+            "color" => Self::Color,
+            "luminosity" => Self::Luminosity,
+            "linear-burn" => Self::LinearBurn,
+            "linear-dodge" => Self::LinearDodge,
+            "plus-lighter" => Self::PlusLighter,
+            _ => Self::Other,
         }
     }
 }
@@ -94,6 +115,11 @@ mod surface_storage_tests {
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(transparent)]
+#[cfg_attr(
+    all(feature = "native-rgba8", not(target_arch = "wasm32")),
+    derive(bytemuck::NoUninit)
+)]
 pub struct Pixel(pub [f32; 4]);
 impl Pixel {
     pub fn straight_rgba8(self) -> [u8; 4] {
@@ -130,7 +156,7 @@ impl Pixel {
         self.over_rgba8_mode(source, opacity, BlendMode::Normal)
     }
     pub fn over_rgba8_blend(self, source: Self, opacity: f32, mode: &str) -> Self {
-        self.over_rgba8_mode(source,opacity,BlendMode::from_name(mode))
+        self.over_rgba8_mode(source, opacity, BlendMode::from_name(mode))
     }
     pub fn over_rgba8_mode(self, source: Self, opacity: f32, mode: BlendMode) -> Self {
         let dst = self.0.map(|v| (v * 255.).round_ties_even() as u32);
@@ -244,7 +270,11 @@ impl Pixel {
 #[inline(always)]
 fn quantize_unit(v: f32) -> u8 {
     let scaled = v.clamp(0., 1.) * 255.;
-    if scaled >= 0.5 { (scaled + 0.5) as u8 } else { 0 }
+    if scaled >= 0.5 {
+        (scaled + 0.5) as u8
+    } else {
+        0
+    }
 }
 
 fn lum(c: [f32; 3]) -> f32 {
@@ -362,7 +392,7 @@ fn blend_rgb(b: [f32; 3], s: [f32; 3], mode: BlendMode) -> [f32; 3] {
 // W3C Compositing and Blending Level 1, source-over with premultiplied storage.
 // https://www.w3.org/TR/compositing-1/#blending
 pub fn over(dst: Pixel, src: Pixel, mode: &str) -> Pixel {
-    over_mode(dst,src,BlendMode::from_name(mode))
+    over_mode(dst, src, BlendMode::from_name(mode))
 }
 pub fn over_mode(dst: Pixel, src: Pixel, mode: BlendMode) -> Pixel {
     if src.0[3] <= 0. {
@@ -398,55 +428,60 @@ pub struct Surface {
     /// rounds only the pixels it wrote.
     byte_rounded: bool,
 }
-pub fn sample_rgba8_index_from(x: f32, y: f32, opacity: f32, at:impl Fn(i32,i32)->Pixel) -> Pixel {
-        let (ix, iy) = (x.floor() as i32, y.floor() as i32);
-        let (u, v) = (x - x.floor(), y - y.floor());
-        let byte = |x, y| at(x, y).0.map(|c| (c * 255.).round_ties_even());
-        let (a, b, c, d) = (
-            byte(ix, iy),
-            byte(ix + 1, iy),
-            byte(ix, iy + 1),
-            byte(ix + 1, iy + 1),
-        );
-        Pixel(std::array::from_fn(|i| {
-            let top = a[i] * (1. - u) + b[i] * u;
-            let bottom = c[i] * (1. - u) + d[i] * u;
-            ((top * (1. - v) + bottom * v) * opacity).round_ties_even() / 255.
-        }))
+pub fn sample_rgba8_index_from(
+    x: f32,
+    y: f32,
+    opacity: f32,
+    at: impl Fn(i32, i32) -> Pixel,
+) -> Pixel {
+    let (ix, iy) = (x.floor() as i32, y.floor() as i32);
+    let (u, v) = (x - x.floor(), y - y.floor());
+    let byte = |x, y| at(x, y).0.map(|c| (c * 255.).round_ties_even());
+    let (a, b, c, d) = (
+        byte(ix, iy),
+        byte(ix + 1, iy),
+        byte(ix, iy + 1),
+        byte(ix + 1, iy + 1),
+    );
+    Pixel(std::array::from_fn(|i| {
+        let top = a[i] * (1. - u) + b[i] * u;
+        let bottom = c[i] * (1. - u) + d[i] * u;
+        ((top * (1. - v) + bottom * v) * opacity).round_ties_even() / 255.
+    }))
 }
-pub fn sample_from(x: f64, y: f64, at:impl Fn(i32,i32)->Pixel) -> Pixel {
-        let x = x - 0.5;
-        let y = y - 0.5;
-        let (ix, iy) = (x.floor() as i32, y.floor() as i32);
-        let (u, v) = ((x - x.floor()) as f32, (y - y.floor()) as f32);
-        let ps = [
-            at(ix, iy),
-            at(ix + 1, iy),
-            at(ix, iy + 1),
-            at(ix + 1, iy + 1),
-        ];
-        let ws = [(1. - u) * (1. - v), u * (1. - v), (1. - u) * v, u * v];
-        let mut out = [0.; 4];
-        for (p, w) in ps.into_iter().zip(ws) {
-            for (i, c) in out.iter_mut().enumerate() {
-                *c += p.0[i] * w;
-            }
+pub fn sample_from(x: f64, y: f64, at: impl Fn(i32, i32) -> Pixel) -> Pixel {
+    let x = x - 0.5;
+    let y = y - 0.5;
+    let (ix, iy) = (x.floor() as i32, y.floor() as i32);
+    let (u, v) = ((x - x.floor()) as f32, (y - y.floor()) as f32);
+    let ps = [
+        at(ix, iy),
+        at(ix + 1, iy),
+        at(ix, iy + 1),
+        at(ix + 1, iy + 1),
+    ];
+    let ws = [(1. - u) * (1. - v), u * (1. - v), (1. - u) * v, u * v];
+    let mut out = [0.; 4];
+    for (p, w) in ps.into_iter().zip(ws) {
+        for (i, c) in out.iter_mut().enumerate() {
+            *c += p.0[i] * w;
         }
-        Pixel(out)
+    }
+    Pixel(out)
 }
-pub fn sample_linear_from(x: f64, y: f64, at:impl Fn(i32,i32)->Pixel) -> Pixel {
-        let (x, y) = (x - 0.5, y - 0.5);
-        let (ix, iy) = (x.floor() as i32, y.floor() as i32);
-        let (u, v) = ((x - x.floor()) as f32, (y - y.floor()) as f32);
-        let p = [
-            at(ix, iy),
-            at(ix + 1, iy),
-            at(ix, iy + 1),
-            at(ix + 1, iy + 1),
-        ];
-        Pixel(std::array::from_fn(|c| {
-            crate::sampling::bilinear(p.map(|p| p.0[c]), u, v)
-        }))
+pub fn sample_linear_from(x: f64, y: f64, at: impl Fn(i32, i32) -> Pixel) -> Pixel {
+    let (x, y) = (x - 0.5, y - 0.5);
+    let (ix, iy) = (x.floor() as i32, y.floor() as i32);
+    let (u, v) = ((x - x.floor()) as f32, (y - y.floor()) as f32);
+    let p = [
+        at(ix, iy),
+        at(ix + 1, iy),
+        at(ix, iy + 1),
+        at(ix + 1, iy + 1),
+    ];
+    Pixel(std::array::from_fn(|c| {
+        crate::sampling::bilinear(p.map(|p| p.0[c]), u, v)
+    }))
 }
 impl Surface {
     pub fn quantize_rgba8(&mut self) {
@@ -508,7 +543,11 @@ impl Surface {
     ) -> Result<Self, String> {
         Self::new_accounted(rect, Some(budget), background)
     }
-    fn new_accounted(rect: Rect, budget: Option<&crate::memory::Budget>, fill: Pixel) -> Result<Self, String> {
+    fn new_accounted(
+        rect: Rect,
+        budget: Option<&crate::memory::Budget>,
+        fill: Pixel,
+    ) -> Result<Self, String> {
         if rect.pixels() > 16_777_216 {
             return Err("Layer surface exceeds 16 million pixels".into());
         }
@@ -528,7 +567,11 @@ impl Surface {
         })
     }
     pub fn new_like(&self, rect: Rect) -> Result<Self, String> {
-        Self::new_accounted(rect, self.allocation.as_ref().map(|a| &a.budget), Pixel::default())
+        Self::new_accounted(
+            rect,
+            self.allocation.as_ref().map(|a| &a.budget),
+            Pixel::default(),
+        )
     }
     pub fn try_clone(&self) -> Result<Self, String> {
         let mut out = self.new_like(self.rect)?;
@@ -573,7 +616,7 @@ impl Surface {
             .transpose()
     }
     pub fn sample_rgba8_index(&self, x: f32, y: f32, opacity: f32) -> Pixel {
-        sample_rgba8_index_from(x,y,opacity,|x,y|self.at(x,y))
+        sample_rgba8_index_from(x, y, opacity, |x, y| self.at(x, y))
     }
     pub fn at(&self, x: i32, y: i32) -> Pixel {
         self.rect
@@ -581,12 +624,12 @@ impl Surface {
             .map_or(Pixel::default(), |i| self.pixels[i])
     }
     pub fn sample(&self, x: f64, y: f64) -> Pixel {
-        sample_from(x,y,|x,y|self.at(x,y))
+        sample_from(x, y, |x, y| self.at(x, y))
     }
     /// Managed linear-light sampling: exact bilinear expression, one f32 RNE.
     /// Geometry selects the texel cell in f64; interpolation fractions are f32.
     pub fn sample_linear(&self, x: f64, y: f64) -> Pixel {
-        sample_linear_from(x,y,|x,y|self.at(x,y))
+        sample_linear_from(x, y, |x, y| self.at(x, y))
     }
     /// Bilinear resampling at an RGBA8 filter boundary. Interpolate byte values
     /// before normalizing so binary UNORM representations cannot move exact
@@ -596,7 +639,11 @@ impl Surface {
         let (ix, iy) = (x.floor() as i32, y.floor() as i32);
         let (u, v) = (x - x.floor(), y - y.floor());
         if u == 0. && v == 0. {
-            return Pixel(self.at(ix, iy).0.map(|channel| (channel * 255.).round_ties_even() / 255.));
+            return Pixel(
+                self.at(ix, iy)
+                    .0
+                    .map(|channel| (channel * 255.).round_ties_even() / 255.),
+            );
         }
         let byte = |x, y| {
             self.at(x, y)
@@ -621,7 +668,10 @@ impl Surface {
     {
         if region.w == 0
             || region.h == 0
-            || !crate::scanline_parallel::worth(u64::from(region.w).saturating_mul(u64::from(region.h)), region.h)
+            || !crate::scanline_parallel::worth(
+                u64::from(region.w).saturating_mul(u64::from(region.h)),
+                region.h,
+            )
         {
             return false;
         }
@@ -633,8 +683,12 @@ impl Surface {
         let src_x = (region.x - source.rect.x) as usize;
         let width = region.w as usize;
         let height = region.h as usize;
-        let end = y0.saturating_mul(stride).saturating_add(height.saturating_mul(stride));
-        let src_end = src_y0.saturating_mul(src_stride).saturating_add(height.saturating_mul(src_stride));
+        let end = y0
+            .saturating_mul(stride)
+            .saturating_add(height.saturating_mul(stride));
+        let src_end = src_y0
+            .saturating_mul(src_stride)
+            .saturating_add(height.saturating_mul(src_stride));
         if stride == 0
             || src_stride == 0
             || x_off + width > stride
@@ -648,7 +702,8 @@ impl Surface {
         let rows = &mut self.pixels[y0 * stride..end];
         crate::scanline_parallel::map_rows(rows, stride, |local, dest| {
             let y = region.y + local as i32;
-            let src = &src_pixels[(src_y0 + local) * src_stride + src_x..(src_y0 + local) * src_stride + src_x + width];
+            let src = &src_pixels[(src_y0 + local) * src_stride + src_x
+                ..(src_y0 + local) * src_stride + src_x + width];
             row(y, &mut dest[x_off..x_off + width], src);
             Ok::<(), String>(())
         })
@@ -662,13 +717,20 @@ impl Surface {
         mask: impl Fn(i32, i32) -> f32,
     ) {
         let r = self.rect.intersect(source.rect);
-        if r.empty() {return;}
-        let mode=BlendMode::from_name(mode);
+        if r.empty() {
+            return;
+        }
+        let mode = BlendMode::from_name(mode);
         for y in r.y..r.bottom() {
-            let dst=self.rect.index(r.x,y).expect("intersection");
-            let src=source.rect.index(r.x,y).expect("intersection");
-            for (x,(dst,src)) in (r.x..r.right()).zip(self.pixels[dst..dst+r.w as usize].iter_mut().zip(&source.pixels[src..src+r.w as usize])) {
-                let s=src.opacity(opacity*mask(x,y));*dst=over_mode(*dst,s,mode);
+            let dst = self.rect.index(r.x, y).expect("intersection");
+            let src = source.rect.index(r.x, y).expect("intersection");
+            for (x, (dst, src)) in (r.x..r.right()).zip(
+                self.pixels[dst..dst + r.w as usize]
+                    .iter_mut()
+                    .zip(&source.pixels[src..src + r.w as usize]),
+            ) {
+                let s = src.opacity(opacity * mask(x, y));
+                *dst = over_mode(*dst, s, mode);
             }
         }
     }
@@ -746,24 +808,36 @@ impl Surface {
         }
     }
     pub fn composite_rgba8(&mut self, source: &Self, opacity: f32, mask: impl Fn(i32, i32) -> f32) {
-        let r=self.rect.intersect(source.rect);
-        if r.empty(){return;}
-        for y in r.y..r.bottom(){
-            let dst=self.rect.index(r.x,y).expect("intersection");
-            let src=source.rect.index(r.x,y).expect("intersection");
-            for (x,(dst,src)) in (r.x..r.right()).zip(self.pixels[dst..dst+r.w as usize].iter_mut().zip(&source.pixels[src..src+r.w as usize])) {
-                *dst=dst.over_rgba8(*src,opacity*mask(x,y));
+        let r = self.rect.intersect(source.rect);
+        if r.empty() {
+            return;
+        }
+        for y in r.y..r.bottom() {
+            let dst = self.rect.index(r.x, y).expect("intersection");
+            let src = source.rect.index(r.x, y).expect("intersection");
+            for (x, (dst, src)) in (r.x..r.right()).zip(
+                self.pixels[dst..dst + r.w as usize]
+                    .iter_mut()
+                    .zip(&source.pixels[src..src + r.w as usize]),
+            ) {
+                *dst = dst.over_rgba8(*src, opacity * mask(x, y));
             }
         }
     }
     pub fn interpolate(&mut self, source: &Self, amount: impl Fn(i32, i32) -> f32, rgba8: bool) {
-        let r=self.rect.intersect(source.rect);
-        if r.empty(){return;}
-        for y in r.y..r.bottom(){
-            let dst=self.rect.index(r.x,y).expect("intersection");
-            let src=source.rect.index(r.x,y).expect("intersection");
-            for (x,(dst,src)) in (r.x..r.right()).zip(self.pixels[dst..dst+r.w as usize].iter_mut().zip(&source.pixels[src..src+r.w as usize])) {
-                *dst=dst.interpolate(*src,amount(x,y),rgba8);
+        let r = self.rect.intersect(source.rect);
+        if r.empty() {
+            return;
+        }
+        for y in r.y..r.bottom() {
+            let dst = self.rect.index(r.x, y).expect("intersection");
+            let src = source.rect.index(r.x, y).expect("intersection");
+            for (x, (dst, src)) in (r.x..r.right()).zip(
+                self.pixels[dst..dst + r.w as usize]
+                    .iter_mut()
+                    .zip(&source.pixels[src..src + r.w as usize]),
+            ) {
+                *dst = dst.interpolate(*src, amount(x, y), rgba8);
             }
         }
     }
@@ -811,7 +885,10 @@ impl Surface {
                 // The checked last-row endpoint above bounds every row here.
                 let offset = start + row * stride;
                 let dest = base + row * width * 4;
-                encode_straight_row(&self.pixels[offset..offset + width], &mut out[dest..dest + width * 4]);
+                encode_straight_row(
+                    &self.pixels[offset..offset + width],
+                    &mut out[dest..dest + width * 4],
+                );
             }
             return out;
         }
@@ -825,6 +902,14 @@ impl Surface {
     }
 }
 
+#[cfg(any(test, feature = "fast-rgba8"))]
+#[path = "rgba8_rows.rs"]
+mod rgba8_rows;
+
+#[cfg(feature = "fast-rgba8")]
+use rgba8_rows::encode_straight_row;
+
+#[cfg(not(feature = "fast-rgba8"))]
 #[inline(always)]
 fn encode_straight_row(pixels: &[Pixel], dest: &mut [u8]) {
     for (pixel, slot) in pixels.iter().zip(dest.chunks_exact_mut(4)) {
@@ -833,5 +918,5 @@ fn encode_straight_row(pixels: &[Pixel], dest: &mut [u8]) {
 }
 
 #[cfg(test)]
-#[path="blend_prepared_tests.rs"]
+#[path = "blend_prepared_tests.rs"]
 mod prepared_blend_tests;
