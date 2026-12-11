@@ -196,9 +196,10 @@ export function isWatchedFolderSelfRename(folder, name, platform = process.platf
 /** Reconcile live directory watches from the same bounded catalog scan. */
 export function createPluginCatalogWatcher(profile, refresh, watchDirectory = watch) {
   const watchers = new Map()
-  // Folders whose watch failed, and when. They stay listed, so the
-  // reconciliation rescans must not retry them at once: a folder that cannot
-  // be watched would rescan without end. A later scan tries again.
+  // A watch that survived reconciliation can be replaced once immediately.
+  // Repeated failures, including errors emitted just after fs.watch returns,
+  // wait for a later catalog scan after the cooldown.
+  const confirmed = new WeakSet()
   const failed = new Map()
   let timer
   let closed = false
@@ -215,15 +216,19 @@ export function createPluginCatalogWatcher(profile, refresh, watchDirectory = wa
       const ordered = [...folders].sort((left, right) => left.split(path.sep).length - right.split(path.sep).length)
       const next = new Set([profile, ...ordered.slice(0, LOCAL_PLUGIN_WATCH_LIMIT)])
       for (const [folder, watcher] of watchers) {
-        if (!next.has(folder)) { watcher.close(); watchers.delete(folder) }
+        if (next.has(folder)) confirmed.add(watcher)
+        else { watchers.delete(folder); watcher.close() }
       }
       const now = Date.now()
-      for (const [folder, at] of failed) {
-        if (!next.has(folder) || now - at >= LOCAL_PLUGIN_WATCH_RETRY_MS) failed.delete(folder)
+      for (const [folder, failure] of failed) {
+        if (!next.has(folder) || now >= failure.retryAt) failed.delete(folder)
       }
       let added = false
       for (const folder of next) {
-        if (watchers.has(folder) || failed.has(folder)) continue
+        if (watchers.has(folder)) continue
+        const failure = failed.get(folder)
+        if (failure && !failure.retryOnce) continue
+        if (failure) failure.retryOnce = false
         try {
           const watcher = watchDirectory(folder, { persistent: false }, (event, name) => {
             if (closed || watchers.get(folder) !== watcher) return
@@ -242,11 +247,14 @@ export function createPluginCatalogWatcher(profile, refresh, watchDirectory = wa
             if (watchers.get(folder) !== watcher) return
             watchers.delete(folder)
             watcher.close()
-            failed.set(folder, Date.now())
-            // Only another scan can tell whether the folder is gone or still listed.
-            if (folder !== profile) changed()
+            const now = Date.now()
+            const cooled = now >= (failed.get(folder)?.retryAt ?? 0)
+            failed.set(folder, { retryAt: now + LOCAL_PLUGIN_WATCH_RETRY_MS, retryOnce: confirmed.has(watcher) && cooled })
+            changed()
           })
-        } catch { /* The catalog can still refresh when the panel opens. */ }
+        } catch {
+          failed.set(folder, { retryAt: now + LOCAL_PLUGIN_WATCH_RETRY_MS, retryOnce: false })
+        }
       }
       // fs.watch delivers nothing until the event loop has started the watch, so a
       // change made right after this call reports nowhere by itself. One debounced
