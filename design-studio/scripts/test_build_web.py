@@ -62,6 +62,18 @@ class BuildWebTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build_web.strip_names(source)
 
+    def test_render_features_are_opt_in_and_part_of_the_cache_identity(self):
+        parser = build_web.argument_parser()
+        self.assertEqual(build_web.render_features(parser.parse_args([])), [])
+        with tempfile.TemporaryDirectory() as root:
+            keys = set()
+            for switches in ([], ['--fast-rgba8'], ['--incremental-frame-plan'],
+                             ['--incremental-frame-plan', '--fast-rgba8']):
+                args = parser.parse_args(switches)
+                self.assertEqual(build_web.render_features(args), sorted(s[2:] for s in switches))
+                keys.add(build_web.kernel_input_fingerprint(args, Path(root)))
+            self.assertEqual(len(keys), 4)
+
     def test_simd_keeps_existing_flags_and_never_enables_relaxed_math(self):
         source = {'RUSTFLAGS': '-C opt-level=3 --cfg \'name="a b"\''}
         env = build_web.build_environment(True, source)

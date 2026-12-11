@@ -158,6 +158,13 @@ def _sha256_file(path):
     return digest.hexdigest()
 
 
+def render_features(args):
+    # Only build-time flags can select kernel experiments. No document or
+    # runtime request can toggle arithmetic or cache policy.
+    return [key for key in ('fast-rgba8', 'incremental-frame-plan')
+            if getattr(args, key.replace('-', '_'), False)]
+
+
 def kernel_input_fingerprint(args, root=ROOT):
     """Hash all Rust/vendor/config inputs and build options affecting the WASM kernel."""
     digest = hashlib.sha256()
@@ -166,6 +173,7 @@ def kernel_input_fingerprint(args, root=ROOT):
         'simd': bool(args.simd),
         'wasmOpt': bool(args.wasm_opt),
         'keepNames': bool(args.keep_names),
+        'renderFeatures': render_features(args),
     }
     digest.update(json.dumps(options, sort_keys=True).encode('utf-8'))
     digest.update(b'\0')
@@ -296,8 +304,10 @@ def build(args):
     # Preserve the WASM `target_features` custom section so wasm-bindgen keeps
     # `+simd128` metadata; strip_names() below removes only the optional `name` section.
     # Emit `cdylib` only for wasm32 so native builds never link an unused ~45 MiB dylib/dll.
+    features = render_features(args)
     subprocess.run(['cargo', 'rustc', '--locked', '--profile', args.profile,
                     '--config', f'profile.{args.profile}.strip="none"',
+                    *(['--features', ','.join(features)] if features else []),
                     '--crate-type=cdylib',
                     '--manifest-path', str(ROOT / 'design-studio/Cargo.toml'),
                     '-p', 'futureox-design-kernel', '--lib', '--target', 'wasm32-unknown-unknown'], check=True, env=env)
@@ -345,6 +355,8 @@ def argument_parser():
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--simd', action=argparse.BooleanOptionalAction, default=True,
                         help='Standard simd128 (default). --no-simd keeps the portable scalar module. Never enables relaxed-simd.')
+    parser.add_argument('--fast-rgba8', action='store_true')
+    parser.add_argument('--incremental-frame-plan', action='store_true')
     parser.add_argument('--wasm-opt', action='store_true', help='Run installed wasm-opt -O2; isolated output required')
     parser.add_argument('--keep-names', action='store_true', help='Retain function names for profiling')
     parser.add_argument('--if-stale', action='store_true',
