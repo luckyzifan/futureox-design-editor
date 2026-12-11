@@ -1,4 +1,4 @@
-import { detachSketchSymbols } from './sketch-detach'
+import { deleteSketchSelection, detachSketchSymbols } from './sketch-detach'
 import { autoLinkLabel } from './sketch-auto-link'
 import { ownedPropertyPreviewTarget } from './property-preview'
 import { beginEditorAction } from './editor-action-route'
@@ -640,7 +640,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         break
       case 'undo': editor.undo(); break
       case 'redo': editor.redo(); break
-      case 'delete': editor.remove(); break
+      case 'delete': deleteSketchSelection(editor); break
       case 'duplicate': editor.duplicate(); break
       case 'go-to-main-component':
         if (interfacePreference.getSnapshot().uiMode === 'figma' && editor.state.selection.length === 1)

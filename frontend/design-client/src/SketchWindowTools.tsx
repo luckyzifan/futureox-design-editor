@@ -64,11 +64,20 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   const commands = canvasMenuItems(editor)
   const { canBringForward, canSendBackward, canGroup, canUngroup, canCombine } = sketchSelectionCommands(editor)
   const label = (zh: string, en: string) => locale === 'en' ? en : zh
+  // canvasMenuItems only lists zoom-fit without a selection and never lists
+  // zoom-100, so it cannot decide whether these global view commands are
+  // available. Their shortcut commands work with or without a selection;
+  // only Zoom to Selection depends on a valid selection.
+  const pageHasLayers = !!s.doc.pages.find(page => page.id === s.page)?.children.length
+  const zoomAvailability: Partial<Record<EditorCommand, boolean>> = {
+    'zoom-fit': pageHasLayers, 'zoom-100': true, 'zoom-selection': selected.length > 0,
+  }
   const available: Partial<Record<EditorCommand, boolean>> = {
     'bring-forward': canBringForward, 'send-backward': canSendBackward,
     group: canGroup, 'frame-selection': canGroup, 'graphic-selection': canGroup, ungroup: canUngroup,
   }
-  const allowed = (id: EditorCommand) => available[id] ?? commands.some(command => command.command === id && !command.disabled)
+  const allowed = (id: EditorCommand) => available[id] ?? zoomAvailability[id] ??
+    commands.some(command => command.command === id && !command.disabled)
   const focusCanvas = () => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
   const invoke = (id: EditorCommand) => { setOpen(null); focusCanvas(); void dispatchEditorCommand(editor, id) }
   const tool = (id: Tool) => { setOpen(null); void activateTool(editor, id); focusCanvas() }

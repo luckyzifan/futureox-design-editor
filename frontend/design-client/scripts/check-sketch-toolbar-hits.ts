@@ -1,4 +1,5 @@
-/** Toolbar placement and live clicks against the real Electron host (--electron) or shared Chromium renderer. */
+/** Toolbar placement and live clicks against the real Electron host (--electron) or shared Chromium renderer.
+ *  --rulers-only keeps the Sketch ruler hit/context-menu checks without the unrelated toolbar-layout assertions. */
 import { _electron as electron, chromium, expect, type Browser, type ElectronApplication, type Page } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
 import { mkdir, writeFile } from 'node:fs/promises'
@@ -11,6 +12,7 @@ import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-
 const root = fileURLToPath(new URL('..', import.meta.url))
 const desktopRoot = resolve(root, '../design-desktop')
 const useElectron = process.argv.includes('--electron')
+const rulersOnly = process.argv.includes('--rulers-only')
 const temp = await createTestScratch('futureox-toolbar-')
 const output = resolve(process.env.DESIGN_TEST_OUTPUT || temp.root)
 await mkdir(output, { recursive: true })
@@ -182,6 +184,33 @@ try {
     const overlaps = toolbarHits.flatMap(button => headerHits.filter(control => intersects(button.box, control.box)).map(control => ({
       button: button.label, control: control.label,
     })))
+    const areaHit = (element: HTMLElement, also?: HTMLElement | null) => {
+      const box = boxOf(element)
+      let hits = 0, total = 0
+      const misses: string[] = []
+      const describePoint = (hit: Element | null) => hit ? `${hit.tagName.toLowerCase()}[${hit.getAttribute('data-testid') || hit.getAttribute('aria-label') || hit.className}]` : 'null'
+      for (let y = Math.ceil(box.y); y < Math.floor(box.y + box.h); y++) {
+        for (let x = Math.ceil(box.x); x < Math.floor(box.x + box.w); x++) {
+          if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) continue
+          total++
+          const hit = document.elementFromPoint(x, y)
+          if (hit && (hit === element || element.contains(hit) || !!also && (hit === also || also.contains(hit)))) hits++
+          else if (misses.length < 8) misses.push(`${x},${y}:${describePoint(hit)}`)
+        }
+      }
+      return { ...box, hits, total, misses }
+    }
+    const horizontalRuler = document.querySelector<HTMLElement>('[data-testid="horizontal-ruler"]')
+    const rulerOrigin = document.querySelector<HTMLElement>('[data-testid="ruler-origin"]')
+    const centerHit = (element: HTMLElement) => {
+      const box = boxOf(element)
+      const hit = document.elementFromPoint(Math.floor(box.x + box.w / 2), Math.floor(box.y + box.h / 2))
+      return !!hit && (hit === element || element.contains(hit))
+    }
+    const ruler = horizontalRuler ? {
+      horizontal: { ...areaHit(horizontalRuler, rulerOrigin), center: centerHit(horizontalRuler) },
+      origin: rulerOrigin ? { ...areaHit(rulerOrigin), center: centerHit(rulerOrigin) } : null,
+    } : null
     const shell = document.querySelector<HTMLElement>('.editor-shell')
     const bar = document.querySelector<HTMLElement>('.floating-toolbar')
     const style = bar ? getComputedStyle(bar) : null
@@ -222,6 +251,7 @@ try {
         right: inspector?.getBoundingClientRect().width || 0,
       },
       toolbarHits, headerHits, overlaps,
+      ruler,
     }
   })
 
@@ -243,9 +273,17 @@ try {
       if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
     }
     for (const mode of ['sketch', 'figma'] as const) {
-      if (mode === 'figma' && process.argv.includes('--sketch-only')) continue
+      if (mode === 'figma' && (process.argv.includes('--sketch-only') || rulersOnly)) continue
       await page.getByRole('button', { name: mode === 'sketch' ? 'Sketch' : 'Figma', exact: true }).click()
       await expect.poll(async () => page!.locator('.editor-shell').getAttribute('data-ui-mode')).toBe(mode)
+      if (mode === 'sketch') {
+        const canvas = page.locator('[data-testid="canvas"]')
+        await canvas.click({ position: { x: 400, y: 320 } }).catch(() => undefined)
+        if (!(await page.locator('[data-testid="horizontal-ruler"]').count())) {
+          await page.keyboard.press('Control+R')
+          await expect(page.locator('[data-testid="horizontal-ruler"]')).toBeVisible({ timeout: 10_000 })
+        }
+      }
       for (const locale of locales) {
         await page.locator('.locale-switch select').selectOption(locale.id)
         await expect(page.locator('.locale-switch select')).toHaveValue(locale.id)
@@ -268,38 +306,55 @@ try {
         const insideBar = (box: { x: number; y: number; w: number; h: number } | null, bar: { x: number; y: number; w: number; h: number } | null) =>
           !!box && !!bar && box.y >= bar.y - 0.75 && box.y + box.h <= bar.y + bar.h + 0.75 && box.x >= bar.x - 0.75 && box.x + box.w <= bar.x + bar.w + 0.75
         if (mode === 'sketch') {
-          const bar = hit.geometry.header
-          const tools = hit.geometry.toolbar
-          if (!hit.toolbarInHeader || hit.position !== 'relative' || hit.inlineLeft !== '')
-            failures.push(`${size.width} sketch tools left the window toolbar position=${hit.position} inlineLeft=${hit.inlineLeft} inHeader=${hit.toolbarInHeader}`)
-          if (!bar || !near(bar.h, 52) || !near(bar.y, 0) || !near(bar.x, 0))
-            failures.push(`${size.width} sketch window toolbar ${JSON.stringify(bar)}`)
-          if (!tools || tools.y < -0.75 || tools.y + tools.h > 52.75)
-            failures.push(`${size.width} sketch tool cluster is a second bar ${JSON.stringify(tools)}`)
-          if (!hit.geometry.canvas || !near(hit.geometry.canvas.y, 0) || canvasRow !== '1/4')
-            failures.push(`${size.width} sketch content ${JSON.stringify(hit.geometry.canvas)} row=${hit.canvasRow}`)
-          if (hit.geometry.layers && !near(hit.geometry.layers.y, 52))
-            failures.push(`${size.width} sketch layers ${JSON.stringify(hit.geometry.layers)}`)
-          if (hit.geometry.inspector && !near(hit.geometry.inspector.y, 52))
-            failures.push(`${size.width} sketch inspector ${JSON.stringify(hit.geometry.inspector)}`)
-          if (!hit.zoomInHeader || !insideBar(hit.geometry.zoom, bar))
-            failures.push(`${size.width} sketch zoom ${JSON.stringify(hit.geometry.zoom)}`)
-          if (!hit.exportInHeader || !insideBar(hit.geometry.export, bar))
-            failures.push(`${size.width} sketch export ${JSON.stringify(hit.geometry.export)}`)
+          if (!rulersOnly) {
+            const bar = hit.geometry.header
+            const tools = hit.geometry.toolbar
+            if (!hit.toolbarInHeader || hit.position !== 'relative' || hit.inlineLeft !== '')
+              failures.push(`${size.width} sketch tools left the window toolbar position=${hit.position} inlineLeft=${hit.inlineLeft} inHeader=${hit.toolbarInHeader}`)
+            if (!bar || !near(bar.h, 52) || !near(bar.y, 0) || !near(bar.x, 0))
+              failures.push(`${size.width} sketch window toolbar ${JSON.stringify(bar)}`)
+            if (!tools || tools.y < -0.75 || tools.y + tools.h > 52.75)
+              failures.push(`${size.width} sketch tool cluster is a second bar ${JSON.stringify(tools)}`)
+            if (!hit.geometry.canvas || !near(hit.geometry.canvas.y, 0) || canvasRow !== '1/4')
+              failures.push(`${size.width} sketch content ${JSON.stringify(hit.geometry.canvas)} row=${hit.canvasRow}`)
+            if (hit.geometry.layers && !near(hit.geometry.layers.y, 52))
+              failures.push(`${size.width} sketch layers ${JSON.stringify(hit.geometry.layers)}`)
+            if (hit.geometry.inspector && !near(hit.geometry.inspector.y, 52))
+              failures.push(`${size.width} sketch inspector ${JSON.stringify(hit.geometry.inspector)}`)
+            if (!hit.zoomInHeader || !insideBar(hit.geometry.zoom, bar))
+              failures.push(`${size.width} sketch zoom ${JSON.stringify(hit.geometry.zoom)}`)
+            if (!hit.exportInHeader || !insideBar(hit.geometry.export, bar))
+              failures.push(`${size.width} sketch export ${JSON.stringify(hit.geometry.export)}`)
+          }
+          if (!hit.ruler?.horizontal) { if (rulersOnly) failures.push(`${size.width} sketch rulers are not visible`) }
+          else {
+            if (hit.ruler.horizontal.y < 52)
+              failures.push(`${size.width} sketch horizontal ruler is under the toolbar ${JSON.stringify(hit.ruler.horizontal)}`)
+            // The panel resize handle and the vertical scrollbar stay above
+            // the outermost few pixels; an unobstructed interior is required.
+            if (hit.ruler.horizontal.hits / Math.max(1, hit.ruler.horizontal.total) < 0.95 || !hit.ruler.horizontal.center)
+              failures.push(`${size.width} sketch horizontal ruler hit ${hit.ruler.horizontal.hits}/${hit.ruler.horizontal.total} center=${hit.ruler.horizontal.center}`)
+            if (!hit.ruler.origin)
+              failures.push(`${size.width} sketch ruler origin is missing`)
+            else if (hit.ruler.origin.hits / Math.max(1, hit.ruler.origin.total) < 0.75 || !hit.ruler.origin.center)
+              failures.push(`${size.width} sketch ruler origin hit ${hit.ruler.origin.hits}/${hit.ruler.origin.total} center=${hit.ruler.origin.center}`)
+          }
         }
         if (mode === 'figma') {
           const tools = hit.geometry.toolbar
           if (hit.toolbarInHeader || !tools || tools.y + tools.h < size.height - 40)
             failures.push(`${size.width} figma bottom pill moved ${JSON.stringify(tools)} inHeader=${hit.toolbarInHeader}`)
         }
-        if (hit.panels.left < 180 || hit.panels.right < 180)
-          failures.push(`${size.width} ${mode} panels closed left=${hit.panels.left} right=${hit.panels.right}`)
-        if (missing.length) failures.push(`${size.width} ${mode} ${locale.id} missing ${missing.join(',')}`)
-        if (covered.length) failures.push(`${size.width} ${mode} ${locale.id} covered ${covered.map(button => `${button.label}->${button.hit}`).join('; ')}`)
-        if (!language?.ok) failures.push(`${size.width} ${mode} ${locale.id} language select ${language?.hit || 'missing'}`)
-        if (headerMisses.length) failures.push(`${size.width} ${mode} ${locale.id} header ${headerMisses.map(control => `${control.label}->${control.hit}`).join('; ')}`)
-        if (hit.overlaps.length) failures.push(`${size.width} ${mode} ${locale.id} overlap ${JSON.stringify(hit.overlaps)}`)
-        if (!covered.length && !missing.length) {
+        if (!rulersOnly) {
+          if (hit.panels.left < 180 || hit.panels.right < 180)
+            failures.push(`${size.width} ${mode} panels closed left=${hit.panels.left} right=${hit.panels.right}`)
+          if (missing.length) failures.push(`${size.width} ${mode} ${locale.id} missing ${missing.join(',')}`)
+          if (covered.length) failures.push(`${size.width} ${mode} ${locale.id} covered ${covered.map(button => `${button.label}->${button.hit}`).join('; ')}`)
+          if (!language?.ok) failures.push(`${size.width} ${mode} ${locale.id} language select ${language?.hit || 'missing'}`)
+          if (headerMisses.length) failures.push(`${size.width} ${mode} ${locale.id} header ${headerMisses.map(control => `${control.label}->${control.hit}`).join('; ')}`)
+          if (hit.overlaps.length) failures.push(`${size.width} ${mode} ${locale.id} overlap ${JSON.stringify(hit.overlaps)}`)
+        }
+        if (!rulersOnly && !covered.length && !missing.length) {
           const clicks: Record<string, string> = {}
           for (const label of mode === 'sketch' ? [locale.insert, locale.shapes, locale.sketchText] : [locale.arrange]) {
             try {
@@ -320,6 +375,53 @@ try {
             }
           }
           entry.clicks = clicks
+        }
+        if (mode === 'sketch' && locale.id === 'zh-CN' && hit.ruler) {
+          try {
+            const { x, y, w, h } = hit.ruler.horizontal
+            const firstTick = () => page!.locator('[data-testid="horizontal-ruler"] span').first().textContent()
+            const initialTick = await firstTick()
+            if (rulersOnly) {
+              // Drag from the middle of the horizontal ruler to create a guide.
+              const guides = page!.locator('[data-testid="ruler-guide"]')
+              const before = await guides.count()
+              await page!.mouse.move(x + w / 2, y + h / 2)
+              await page!.mouse.down()
+              await page!.mouse.move(x + w / 2, y + 160, { steps: 6 })
+              await page!.mouse.up()
+              await expect.poll(() => guides.count()).toBe(before + 1)
+              entry.rulerDrag = 'created'
+              // Selecting a guide opens its properties strip over the ruler;
+              // dismiss it before checking the ruler context menu.
+              await page!.keyboard.press('Escape')
+              // Drag the origin, then reset it from the ruler context menu.
+              const origin = hit.ruler.origin!
+              await page!.mouse.move(origin.x + origin.w / 2, origin.y + origin.h / 2)
+              await page!.mouse.down()
+              await page!.mouse.move(origin.x + origin.w / 2 + 40, origin.y + origin.h / 2 + 30, { steps: 5 })
+              await page!.mouse.up()
+              await expect.poll(firstTick).not.toBe(initialTick)
+              entry.rulerOrigin = 'moved'
+            }
+            await page!.mouse.click(x + w / 2, y + h / 2, { button: 'right' })
+            await expect(page!.locator('.guide-ruler-menu')).toBeVisible({ timeout: 5_000 })
+            const reset = page!.getByRole('menuitem', { name: /重置标尺原点/ })
+            await expect(reset).toBeVisible()
+            if (rulersOnly) {
+              await expect(reset).toBeEnabled()
+              await reset.click()
+              await expect.poll(firstTick).toBe(initialTick)
+              entry.rulerOrigin = 'reset'
+            } else {
+              await page!.keyboard.press('Escape')
+            }
+            await expect(page!.locator('.guide-ruler-menu')).toHaveCount(0)
+            entry.rulerMenu = 'opened'
+          } catch (error) {
+            entry.rulerMenu = String(error).split('\n')[0]
+            failures.push(`${size.width} sketch horizontal ruler context menu: ${entry.rulerMenu}`)
+            await page!.keyboard.press('Escape').catch(() => undefined)
+          }
         }
         ;(report.cases as unknown[]).push(entry)
         console.log(JSON.stringify({ size, mode, locale: locale.id, covered: covered.map(button => button.hit), overlaps: hit.overlaps.length, missing }))
