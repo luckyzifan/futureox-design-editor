@@ -4634,7 +4634,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         return
       }
       const offset = gpuMove.current?.apply(paperDocument(editor.state.doc, editor.state.page, paper), movePreview?.patches||patches, d.actionToken ? actionTrace.token(d.actionToken) : undefined,
-        [moveGuides.x,moveGuides.y].filter((guide):guide is SmartGuideSegment=>!!guide), d.kind === 'rotate' ? transform : undefined)
+        [moveGuides.x,moveGuides.y].filter((guide):guide is SmartGuideSegment=>!!guide), d.kind === 'rotate' ? transform : undefined,
+        d.kind === 'move' && d.sourceDocument === editor.state.doc ? transform : undefined)
       if (offset) {
         clearFallbackMove(); retainedMove.current?.restore()
         moveGuides = { ...moveGuides, surface:gpuMove.current?.guidesInSurface?.() === true }

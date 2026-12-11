@@ -405,14 +405,16 @@ export class InteractionRenderer {
           r.tiles.length===r.plan.layers.length&&r.tiles.length>0&&r.tiles.every(tile=>!!tile.gpuTile&&tile.zoom>=view.zoom*v.dpr)&&
           this.sameIds(ids)&&!!this.baseOffsets(r.plan,document)
       },
-      apply: (document, patches, trace, guides, rotationFromStart) => {
+      apply: (document, patches, trace, guides, rotationFromStart, translationFromStart) => {
         const inputStarted=performance.now()
         const committedHandoff=!!this.endedDocument||!!this.handoff
         this.endedDocument = undefined
         const r = this.resident
         if (!r || this.error && (!r.tiles.length || r.live && !r.retainedFallback) || Object.keys(patches).some(id => !r.plan.ids.includes(id))) { this.poseEvent(7,!r?11:this.error?5:13,0,0,trace);return null }
         const fast=import.meta.env.VITE_DESIGN_POSE_PATCHES!=='0'
-        const offsets = interactionPatchedOffsets(r.plan, document, patches,fast?this.baseOffsets(r.plan,document):undefined)
+        const offsets = interactionPatchedOffsets(r.plan, document, patches,fast?this.baseOffsets(r.plan,document):undefined,translationFromStart)
+        if (r.plan.rigidSelection && (!offsets || !this.ready || this.props?.gestureKind !== 'move' ||
+            r.live || r.tiles.length !== r.plan.layers.length || !r.tiles.every(tile => !!tile.gpuTile))) return null
         const affineBase = document === r.plan.document || this.affineBase?.plan === r.plan && this.affineBase.document === document
           ? document === r.plan.document || this.affineBase!.valid : interactionTransformsOnly(r.plan, document)
         this.affineBase = { plan: r.plan, document, valid: affineBase }
@@ -1234,6 +1236,15 @@ export class InteractionRenderer {
     const needsViewport = !!capture && !!viewport && (viewport.x < capture.x || viewport.y < capture.y ||
       viewport.x + viewport.width > capture.x + capture.width || viewport.y + viewport.height > capture.y + capture.height)
     if (r && samePolicy && r.plan.pageId === pageId && this.sameIds(props.selection)) {
+      if (r.plan.rigidSelection && (!this.baseOffsets(r.plan, props.document) ||
+          props.active && props.gestureKind !== 'move')) {
+        this.nextGeneration()
+        this.closeResidents()
+        this.pending = undefined
+        this.warming = false
+        this.changed()
+        return
+      }
       if(props.active&&props.document.id===r.plan.document.id&&!this.samePoseTopology(r.plan,props.document)){
         // A structural pointer preview needs a fresh pose owner immediately.
         // A full-scene capture stays at its old placement: those pixels include
@@ -1286,6 +1297,10 @@ export class InteractionRenderer {
         if (props.active && (this.liveAuthored !== props.document || cameraChanged)) { this.liveAuthored = props.document; this.renderLive(cameraChanged?(this.candidateDocument()||props.document):props.document) }
         return
       }
+      // The shared interval already holds the latest absolute offsets. A React
+      // layout pass must not materialize a full document for that same input.
+      if (r.plan.rigidSelection && r.active && props.active && this.latestPatch?.document === props.document &&
+          !needsDensity && !needsViewport && !cameraChanged) return
       const candidate = r.active && this.latestPatch?.document === props.document ? this.candidateDocument() : undefined
       const offsets = this.baseOffsets(r.plan, candidate || props.document)
       if (this.sharedClient && size && !r.live && r.tiles.length && !props.active &&
@@ -1356,7 +1371,10 @@ export class InteractionRenderer {
     const pad = 128 / view.zoom
     const captureViewport = viewport ? { x: viewport.x - pad, y: viewport.y - pad,
       width: viewport.width + 2 * pad, height: viewport.height + 2 * pad } : undefined
-const layerOptions = {scene:props.scene,epoch:props.epoch,
+    const layerOptions = {scene:props.scene,epoch:props.epoch,
+      rigidSelection:import.meta.env.VITE_DESIGN_RIGID_SIBLING_SELECTION === '1' &&
+        !!this.sharedClient && !!size && profile === 'analytic' && backend === 'webgpu' &&
+        (!props.active || props.gestureKind === 'move'),
       neutralPageGroup:import.meta.env.VITE_DESIGN_NEUTRAL_PAGE_GROUP==='1'&&this.allowIdleWarm&&!!this.sharedClient&&
       profile==='figmaSubpixel'&&(backend==='webgpu'||backend==='auto')}
     const managedBytes = props.document.colorManagement && !this.sharedClient

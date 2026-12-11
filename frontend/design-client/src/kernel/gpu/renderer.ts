@@ -87,7 +87,7 @@ import type {
 } from './types'
 import { parameters, blends, rect, intersect } from './types'
 import {opaquePainterStart,sourcePainterOrder} from './opaque-painter-prefix'
-import {ANALYTIC_GRADIENT_FIELD_TEXELS,ANALYTIC_SOLID_FLOATS,ANALYTIC_SOLID_LIMIT,ANALYTIC_SOLID_TARGET_PIXELS,analyticGradientFieldFromSamples,analyticGradientFloats,analyticGradientLeaf,analyticSolidBrushes,analyticSolidLeaf,packAnalyticGradients,packAnalyticSolids,planAnalyticSolidBatches,type AnalyticSolid} from './analytic-solid-batch'
+import {ANALYTIC_GRADIENT_FIELD_TEXELS,ANALYTIC_SOLID_FLOATS,ANALYTIC_SOLID_LIMIT,ANALYTIC_SOLID_TARGET_PIXELS,analyticGradientFieldFromSamples,analyticGradientFloats,analyticGradientLeaf,analyticSolidBrushes,analyticSolidLeaf,packAnalyticGradients,packAnalyticSolids,planAnalyticSolidBatches,planSpatialSolidBatches,type AnalyticSolid} from './analytic-solid-batch'
 import type { Paint, Effect, ImageAdjust } from '../../model'
 import { CoverageCache } from './coverage-cache'
 import { ImmutableKernelCache, immutableKernelKey } from './immutable-kernel-cache'
@@ -4286,7 +4286,10 @@ export class GpuRenderer {
       break
     }
     if(!items.length||!kind)return
-    const planned=planAnalyticSolidBatches(items,target.rect.w*target.rect.h)
+    const planner = import.meta.env.VITE_DESIGN_SPATIAL_SOLID_BATCH === '1' && kind === 'solid' &&
+      !clip && !this.scene.colorManagement && !this.scene.grid && !this.scene.checkerboard
+      ? planSpatialSolidBatches : planAnalyticSolidBatches
+    const planned=planner(items,target.rect.w*target.rect.h)
     let surface=target
     for(const batch of planned){
       const data=kind==='gradient'?packAnalyticGradients(batch.items):packAnalyticSolids(batch.items)

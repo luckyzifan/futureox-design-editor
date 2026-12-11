@@ -377,3 +377,31 @@ export function acceptAnalyticGradientBatch(data: Float32Array, count: number) {
   }
   return cursor === words
 }
+
+/** Move a solid into an earlier batch only across disjoint expanded footprints.
+ * A full pass and the first conflict are hard barriers. Looking back at most
+ * four passes bounds planning work independently of the number of leaves. */
+export function planSpatialSolidBatches(items: readonly AnalyticSolid[], targetArea: number) {
+  if (items.some(item => item.group || item.gradient || item.clip || item.role))
+    return planAnalyticSolidBatches(items, targetArea)
+  const batches: { items: AnalyticSolid[]; fullPass: boolean }[] = []
+  const footprints: Rect[][] = []
+  for (const item of items) {
+    const fullPass = item.write.w * item.write.h * 2 >= targetArea
+    const box = expandAnalyticSolid(item.write)
+    let destination = batches.length
+    if (!fullPass) {
+      for (let i = batches.length - 1; i >= Math.max(0, batches.length - 4); i--) {
+        if (batches[i].fullPass || footprints[i].some(other => analyticSolidsOverlap(other, box))) break
+        if (batches[i].items.length < ANALYTIC_SOLID_LIMIT) destination = i
+      }
+    }
+    if (destination === batches.length) {
+      batches.push({ items: [], fullPass })
+      footprints.push([])
+    }
+    batches[destination].items.push(item)
+    footprints[destination].push(box)
+  }
+  return batches
+}

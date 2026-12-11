@@ -1,3 +1,4 @@
+import { commonTranslation, rigidSiblingSlice, verifiedWorldTranslation } from './rigid-sibling-selection'
 import { relatedPoseNodeIds } from './interaction-document-source'
 import type { PoseActionToken } from './pose-action-correlation'
 import type { InteractionPreviewFailure } from './interaction-preview-recovery'
@@ -29,7 +30,7 @@ export type InteractionLayer = {
   clip?: Bounds
   interval?: SiblingInterval
 }
-export type InteractionPlan = { document: DesignDocument; pageId: string; ids: string[]; layers: InteractionLayer[]; viewport?: Bounds; parentLinear?: Map<string, number[]> }
+export type InteractionPlan = { rigidSelection?: readonly number[]; document: DesignDocument; pageId: string; ids: string[]; layers: InteractionLayer[]; viewport?: Bounds; parentLinear?: Map<string, number[]> }
 export type InteractionPoseFeedback = { x: number; y: number; matrix?: Matrix; rotationFromStart?: Matrix }
 export type InteractionInput = { sequence:number; at:number; guides?:readonly import('./gpu/canvas-overlay').CanvasGuide[] }
 export type GpuMoveControl = {
@@ -44,7 +45,7 @@ export type GpuMoveControl = {
    * enough to suspend an ordinary viewport repair. */
   blocksCanvasRefinement?(document:DesignDocument,ids:string[],view:CanvasCamera):boolean
   apply(document: DesignDocument, patches: Record<string, Partial<DesignDocument['nodes'][string]>>, trace?: PoseActionToken,
-    guides?: InteractionInput['guides'], rotationFromStart?: Matrix): InteractionPoseFeedback | null
+    guides?: InteractionInput['guides'], rotationFromStart?: Matrix, translationFromStart?: Matrix): InteractionPoseFeedback | null
   /** Guides are drawn with the sampled pixels, outside the content backbuffer. */
   guidesInSurface?(): boolean
   covers(document: DesignDocument, ids: string[], view: CanvasCamera): boolean
@@ -90,14 +91,14 @@ export function pageBackdropPadding(document:DesignDocument,entries:readonly Ret
   },0)
 }
 
-type InteractionPlanOptions = { neutralPageGroup?: boolean; scene?: CanvasSceneBorrow; epoch?: number }
+type InteractionPlanOptions = { rigidSelection?: boolean; neutralPageGroup?: boolean; scene?: CanvasSceneBorrow; epoch?: number }
 
 /** One derived structure per renderer, valid only while Canvas still lends the
  * exact immutable publication. Do not retain scene entries or cache mutable
  * standalone callers. Camera changes only clip the stationary intervals. */
 export class InteractionLayerPlanner {
   private cached?: { document: DesignDocument; pageId: string; ids: string[];
-    borrow: CanvasSceneBorrow; epoch: number; neutral: boolean; plan: InteractionPlan | null }
+    borrow: CanvasSceneBorrow; epoch: number; neutral: boolean; rigid: boolean; plan: InteractionPlan | null }
 
   clear() { this.cached = undefined }
 
@@ -107,11 +108,11 @@ export class InteractionLayerPlanner {
       this.clear()
       return planInteractionLayers(document, pageId, ids, viewport, options)
     }
-    const cached = this.cached, neutral = !!options?.neutralPageGroup
+    const cached = this.cached, neutral = !!options?.neutralPageGroup, rigid = !!options?.rigidSelection
     if (!cached || cached.document !== document || cached.pageId !== pageId || cached.borrow !== options!.scene ||
-        cached.epoch !== options!.epoch || cached.neutral !== neutral || cached.ids.length !== ids.length ||
+        cached.epoch !== options!.epoch || cached.neutral !== neutral || cached.rigid !== rigid || cached.ids.length !== ids.length ||
         cached.ids.some((id, index) => id !== ids[index])) {
-      this.cached = { document, pageId, ids: [...ids], borrow: options!.scene!, epoch: options!.epoch!, neutral,
+      this.cached = { document, pageId, ids: [...ids], borrow: options!.scene!, epoch: options!.epoch!, neutral, rigid,
         plan: interactionLayers(document, pageId, ids, options, entries) }
     }
     return clipInteractionLayers(this.cached!.plan, viewport)
@@ -150,7 +151,7 @@ export function planInteractionLayers(document: DesignDocument, pageId: string, 
 function interactionLayers(document: DesignDocument, pageId: string, ids: readonly string[],
   options: InteractionPlanOptions | undefined, entries: readonly SceneEntry[] | undefined) {
   return buildInteractionLayers(document, pageId, ids, options, entries)
-    ?? buildSiblingIntervalLayers(document, pageId, ids, entries)
+    ?? buildSiblingIntervalLayers(document, pageId, ids, entries, options?.rigidSelection)
 }
 
 function buildInteractionLayers(document: DesignDocument, pageId: string, ids: readonly string[],
@@ -318,14 +319,16 @@ function hasVisibleParentStroke(node: DesignDocument['nodes'][string]): boolean 
  * bitmaps. Pointer samples then translate only the moving bitmap, so siblings
  * above and below keep their stacking on every move. */
 function buildSiblingIntervalLayers(document: DesignDocument, pageId: string, ids: readonly string[],
-  publishedEntries?: readonly SceneEntry[]): InteractionPlan | null {
+  publishedEntries?: readonly SceneEntry[], rigidSelection = false): InteractionPlan | null {
   const page = document.pages.find(item => item.id === pageId)
-  const id = ids.length === 1 ? ids[0] : undefined
+  if (!page || (ids.length !== 1 && (!rigidSelection || ids.length <= 16 || ids.length > 128))) return null
+  const batch = ids.length === 1 ? undefined : rigidSiblingSlice(document, pageId, ids, publishedEntries ?? scene(document, pageId))
+  const id = ids.length === 1 || batch ? ids[0] : undefined
   const node = id ? document.nodes[id] : undefined
   if (!page || !id || !node?.visible || page.children.includes(id) || page.children.length > 16) return null
-  const parentId = publishedEntries?.find(item => item.id === id)?.parent
+  const parentId = batch?.parent.id ?? publishedEntries?.find(item => item.id === id)?.parent
     ?? Object.values(document.nodes).find(candidate => candidate.children.includes(id))?.id
-  const parent = parentId ? document.nodes[parentId] : undefined
+  const parent = batch?.parent ?? (parentId ? document.nodes[parentId] : undefined)
   if (!parentId || !parent || parentId === pageId || !page.children.includes(parentId) ||
       (parent.kind !== 'frame' && parent.kind !== 'group') || parent.opacity !== 1 || parent.blend !== 'normal' ||
       parent.mask || parent.maskType || parent.maskChain || parent.booleanOperation || parent.instance ||
@@ -335,15 +338,15 @@ function buildSiblingIntervalLayers(document: DesignDocument, pageId: string, id
       (parent.clip && parent.radii?.some(radius => radius > 0)) ||
       parent.effects.some(effect => effect.visible) || hasVisibleParentStroke(parent) ||
       Object.keys(parent.bindings || {}).length || Object.keys(parent.variableModes || {}).length) return null
-  const index = parent.children.indexOf(id)
-  if (index < 0 || parent.children.indexOf(id, index + 1) !== -1) return null
+  const index = batch?.index ?? parent.children.indexOf(id)
+  if (index < 0 || (!batch && parent.children.indexOf(id, index + 1) !== -1)) return null
   const redundantMaskId = redundantFullFrameRectMask(document, parent)
   if (id === redundantMaskId) return null
   if (parent.children.filter(child => child !== redundantMaskId && document.nodes[child]?.visible).length < 2) return null
   const entries = publishedEntries ?? scene(document, pageId)
   const entry = entries.find(item => item.id === id)
   const parentEntry = parentId ? entries.find(item => item.id === parentId) : undefined
-  if (!entry || !parentEntry || entry.parent !== parentId) return null
+  if (!entry || !parentEntry || (!batch && entry.parent !== parentId)) return null
   const frame = axisAlignedParent(parentEntry.matrix, parent.width, parent.height)
   if (!frame) return null
   if (parent.children.some(child => child !== redundantMaskId && (document.nodes[child]?.mask || document.nodes[child]?.maskChain || document.nodes[child]?.maskType)) ||
@@ -365,15 +368,15 @@ function buildSiblingIntervalLayers(document: DesignDocument, pageId: string, id
     const bounds = boundsFor(roots, paintParent)
     if (!bounds || bounds.width <= 0 || bounds.height <= 0) return null
     return {
-      document, roots: roots.length ? roots : [parentId], bounds, ...(moving ? { moving } : {}), ...(clip ? { clip } : {}),
+      document: batch?.capture ?? document, roots: roots.length ? roots : [parentId], bounds, ...(moving ? { moving } : {}), ...(clip ? { clip } : {}),
       interval: { parent: parentId, start, end, paintParent, clipChildren },
     }
   }
   const layers: InteractionLayer[] = []
-  const moving = interval(index, index + 1, false, false, id, parent.clip ? frame : undefined)
+  const moving = interval(index, index + ids.length, false, false, id, parent.clip ? frame : undefined)
   if (!moving) return null
   const below = interval(0, index, parent.fills.some(paint => paint.visible && paint.opacity > 0), true)
-  const above = interval(index + 1, parent.children.length, false, true)
+  const above = interval(index + ids.length, parent.children.length, false, true)
   for (const root of page.children) {
     if (!document.nodes[root]?.visible) continue
     if (root === parentId) {
@@ -390,8 +393,8 @@ function buildSiblingIntervalLayers(document: DesignDocument, pageId: string, id
   }
   if (!layers.some(layer => layer.moving === id)) return null
   return {
-    document, pageId, ids: [id], layers,
-    parentLinear: new Map([[id, parentEntry.matrix.slice(0, 4)]]),
+    document, pageId, ids: [...ids], layers, ...(batch ? { rigidSelection: batch.origin } : {}),
+    parentLinear: new Map(ids.map(key => [key, parentEntry.matrix.slice(0, 4)])),
   }
 }
 
@@ -477,7 +480,7 @@ export function interactionOffsets(plan: InteractionPlan, current: DesignDocumen
       node.transform.slice(0, 4).some((v, i) => v !== old.transform[i]))) return null
     if (moved.has(id)) offsets.set(id, { x: node.transform[4] - old.transform[4], y: node.transform[5] - old.transform[5] })
   }
-  return offsets
+  return plan.rigidSelection && !commonTranslation(plan.ids, offsets) ? null : offsets
 }
 
 export { interactionPatchedDocument } from './interaction-document-source'
@@ -506,8 +509,9 @@ export function interactionTransformsOnly(plan: InteractionPlan, current: Design
 /** Pointer translation validates selected transforms instead of enumerating
  * the whole unchanged document for every input event. */
 export function interactionPatchedOffsets(plan: InteractionPlan, document: DesignDocument,
-  patches: Record<string, Partial<DesignDocument['nodes'][string]>>, validated?: Map<string,{x:number;y:number}> | null) {
+  patches: Record<string, Partial<DesignDocument['nodes'][string]>>, validated?: Map<string,{x:number;y:number}> | null, translationFromStart?: Matrix) {
   const base = validated === undefined ? document === plan.document ? new Map(plan.ids.map(id => [id, { x: 0, y: 0 }])) : interactionOffsets(plan, document) : validated
+  if (plan.rigidSelection && Object.keys(patches).length !== plan.ids.length) return null
   const offsets = base ? new Map(base) : null
   if (!offsets || Object.keys(patches).some(id => !plan.ids.includes(id))) return null
   for (const id of plan.ids) {
@@ -516,7 +520,13 @@ export function interactionPatchedOffsets(plan: InteractionPlan, document: Desig
         !after.every(Number.isFinite) || after.slice(0, 4).some((value, i) => value !== before[i])) return null
     offsets.set(id, { x: after[4] - before[4], y: after[5] - before[5] })
   }
-  return offsets
+  if (plan.rigidSelection && translationFromStart && document === plan.document) {
+    if (!verifiedWorldTranslation(document, plan.ids, plan.rigidSelection, patches, translationFromStart)) return null
+    const shift = { x: translationFromStart[4], y: translationFromStart[5] }
+    for (const id of plan.ids) offsets.set(id, shift)
+    return offsets
+  }
+  return plan.rigidSelection && !commonTranslation(plan.ids, offsets) ? null : offsets
 }
 
 /** Validate absolute selected poses without weakening the retained-bitmap
