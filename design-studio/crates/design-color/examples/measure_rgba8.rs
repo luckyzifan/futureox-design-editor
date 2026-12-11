@@ -39,6 +39,17 @@ fn surface(kind: &str) -> Surface {
         let x = i as u32 % w;
         let y = i as u32 / w;
         let (a, rgb) = match kind {
+            "sparse-left" | "sparse-right" | "subbyte" => {
+                let edge = if kind == "sparse-left" { 0 } else { w - 2 };
+                let a = if x == edge {
+                    0.5
+                } else if kind == "subbyte" {
+                    0.0002
+                } else {
+                    0.
+                };
+                (a, [0.2, 0.6, 0.85])
+            }
             "opaque" => (1., [next(), next(), next()]),
             "clear" => (0., [next(), next(), next()]),
             "asset" => {
@@ -83,6 +94,9 @@ fn main() {
         ("opaque", "opaque", false),
         ("mixed", "mixed", false),
         ("clear", "clear", false),
+        ("sparse-left", "sparse-left", false),
+        ("sparse-right", "sparse-right", false),
+        ("subbyte", "subbyte", false),
         ("stride", "mixed", false),
         ("outside", "mixed", false),
         ("tail", "tail", false),

@@ -10,16 +10,25 @@ fn channel(v: f32) -> u8 {
 #[inline(always)]
 pub(super) fn encode_straight_row(pixels: &[Pixel], dest: &mut [u8]) {
     debug_assert_eq!(dest.len(), pixels.len() * 4);
-    // Transparent strips are common outside artwork. Inspect only alpha
-    // and skip all three divisions and conversions when the whole row clears.
-    if pixels.len() >= 16
-        && pixels[0].0[3] == 0.
-        && pixels[pixels.len() - 1].0[3] == 0.
-        && pixels.iter().all(|p| p.0[3] == 0.)
-    {
-        dest.fill(0);
-        return;
+    // At alpha <= 1/512, even the largest positive value in the block
+    // scales below 0.5. NaN also quantizes to zero. A single visible pixel
+    // only disqualifies its own block, including at a clipped edge.
+    const BLOCK: usize = 16;
+    const CLEAR_ALPHA: f32 = 1.0 / 512.0;
+    let mut blocks = pixels.chunks_exact(BLOCK);
+    let mut bytes = dest.chunks_exact_mut(4 * BLOCK);
+    for (block, out) in blocks.by_ref().zip(bytes.by_ref()) {
+        if block.iter().any(|pixel| pixel.0[3] > CLEAR_ALPHA) {
+            encode_dense(block, out);
+        } else {
+            out.fill(0);
+        }
     }
+    encode_dense(blocks.remainder(), bytes.into_remainder());
+}
+
+#[inline(always)]
+fn encode_dense(pixels: &[Pixel], dest: &mut [u8]) {
     for (pixel, slot) in pixels.iter().zip(dest.chunks_exact_mut(4)) {
         let [r, g, b, a] = pixel.0;
         let alpha = channel(a);
@@ -95,6 +104,20 @@ mod tests {
         check(&transparent);
         transparent[16] = Pixel([0.25, 0.125, 0.5, 0.5]);
         check(&transparent);
+    }
+
+    #[test]
+    fn transparent_blocks_preserve_a_single_visible_pixel_at_every_offset() {
+        for clear in [0., -0., -1., 1.0 / 512.0, f32::NAN, f32::NEG_INFINITY] {
+            let empty = Pixel([f32::INFINITY, 1., f32::NAN, clear]);
+            let mut pixels = vec![empty; 65];
+            check(&pixels);
+            for offset in 0..pixels.len() {
+                pixels[offset] = Pixel([0.5, 0.25, 0., 0.5]);
+                check(&pixels);
+                pixels[offset] = empty;
+            }
+        }
     }
 
     #[test]
