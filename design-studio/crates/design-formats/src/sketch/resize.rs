@@ -114,7 +114,7 @@ impl Layer {
     }
 }
 
-pub(crate) fn axis(start: f64, size: f64, old: f64, new: f64, bits: u8) -> Result<(f64, f64)> {
+pub fn axis(start: f64, size: f64, old: f64, new: f64, bits: u8) -> Result<(f64, f64)> {
     if [start, size, old, new]
         .iter()
         .any(|v| !v.is_finite() || v.abs() > 1e9)
@@ -137,7 +137,7 @@ pub(crate) fn axis(start: f64, size: f64, old: f64, new: f64, bits: u8) -> Resul
         1 => (start, size),                   // leading edge + fixed size
         2 => (start, new - start - trailing), // both edges
         3 => (start, size * new / old),       // leading edge + proportional size
-        4 => (new - trailing - size, size), // trailing edge + fixed size
+        4 => (new - trailing - size, size),   // trailing edge + fixed size
         5 => ((start + size / 2.0) * new / old - size / 2.0, size),
         6 => {
             // trailing edge + proportional size
@@ -163,7 +163,7 @@ pub(crate) fn axis(start: f64, size: f64, old: f64, new: f64, bits: u8) -> Resul
 /// Bits 3 and 6 pin one edge and scale the size with the parent. Bit 5 keeps
 /// the size and scales the center. The result may leave the parent; callers
 /// must not replace that with whole-axis scaling.
-pub(crate) fn pin_axis(start: f64, size: f64, old: f64, new: f64, bits: u8) -> Result<(f64, f64)> {
+pub fn pin_axis(start: f64, size: f64, old: f64, new: f64, bits: u8) -> Result<(f64, f64)> {
     if ![start, size, old, new]
         .iter()
         .all(|value| value.is_finite())
@@ -194,10 +194,19 @@ pub(crate) fn pin_axis(start: f64, size: f64, old: f64, new: f64, bits: u8) -> R
 /// Bits 3 and 6 with an already-resolved flexible extent. Relative sizing
 /// supplies that extent; the pinned edge still stays put instead of scaling
 /// with the whole axis.
-pub(crate) fn pin_flexible_edge(
-    start: f64, size: f64, old: f64, new: f64, extent: f64, bits: u8,
+pub fn pin_flexible_edge(
+    start: f64,
+    size: f64,
+    old: f64,
+    new: f64,
+    extent: f64,
+    bits: u8,
 ) -> Result<(f64, f64)> {
-    if ![start, size, old, new, extent].iter().all(|value| value.is_finite()) || old == 0. {
+    if ![start, size, old, new, extent]
+        .iter()
+        .all(|value| value.is_finite())
+        || old == 0.
+    {
         return Err(Error::Invalid("nonfinite or zero resize geometry".into()));
     }
     let extent = extent.max(0.01);

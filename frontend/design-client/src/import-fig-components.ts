@@ -170,10 +170,21 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
       if (defKey && parentKey && variantDefIds.has(parentKey)) variantDefIds.add(defKey)
     }
   }
+  // A swap can refer to a master and an instance defined later in the FIG
+  // stream. Index their identities before resolving any property bindings.
+  for (const [sourceId, record] of records) {
+    const node = doc.nodes[ids.get(sourceId)!]
+    if (!node) continue
+    if (record.type === 'SYMBOL') node.component = { variants: {}, properties: {} }
+    if (record.type === 'INSTANCE') {
+      const componentId = ids.get(guid(record.symbolData?.symbolID)) ?? ''
+      node.instance = { componentId, overrides: {}, propertyValues: {} }
+    }
+  }
   const addressesByComponent = new Map<string, Map<string, string>>()
   for (const [sourceId, r] of records) {
     const n=doc.nodes[ids.get(sourceId)!]
-    if (!n || r.type!=='SYMBOL') continue
+    if (!n?.component || r.type!=='SYMBOL') continue
     const pending=[...n.children],descendants=new Set<string>()
     while(pending.length) {
       const id=pending.pop()!
@@ -182,7 +193,6 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
       if(!doc.nodes[id]?.instance)pending.push(...(doc.nodes[id]?.children||[]))
     }
     addressesByComponent.set(n.id, symbolAddresses(records, reverse, descendants))
-    n.component={variants:{},properties:{}}
     const parentRecord = records.get(guid(r.parentIndex?.guid))
     const parentDefs = (parentRecord?.type === 'COMPONENT_SET' || parentRecord?.isStateGroup === true) && Array.isArray(parentRecord.componentPropDefs)
       ? parentRecord.componentPropDefs
@@ -361,14 +371,13 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
   const variables = variableCatalog(records)
   for(const [sourceId,r] of records) {
     const n=doc.nodes[ids.get(sourceId)!]
-    if(!n || r.type!=='INSTANCE')continue
-    const componentId=ids.get(guid(r.symbolData?.symbolID)),component=componentId && doc.nodes[componentId]?.component
+    if (!n?.instance || r.type !== 'INSTANCE') continue
+    const { componentId } = n.instance
+    const component = componentId && doc.nodes[componentId]?.component
     if(!componentId || !component){
       warnings?.add('FIG 实例缺少嵌入的主组件，已按普通画板保留')
-      n.instance={componentId:componentId||'',overrides:{},propertyValues:{}}
       continue
     }
-    n.instance={componentId,overrides:{},propertyValues:{}}
     for(const assignment of r.componentPropAssignments||r.symbolData?.componentPropAssignments||[]) {
       const key=guid(assignment.defID),property=component.properties[key]
       if(!property){if(!variantDefIds.has(key))warnings?.add(`FIG 组件属性赋值 ${key} 缺少定义，已跳过`);continue}

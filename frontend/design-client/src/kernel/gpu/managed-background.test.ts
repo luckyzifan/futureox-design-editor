@@ -91,5 +91,6 @@ test('driver appends only under the same entry gate and changes only paint regis
   expect(driverSource.match(/entryPoint: paintEntryPoint/g)).toHaveLength(1)
   expect(driverSource).toContain("fragment: { module, entryPoint: paintEntryPoint, ...(this.managed ? { constants: { COMPOSITOR_MODE: 12 } } : {}), targets: [{ format: this.layerFormat }] }")
   expect(driverSource).toContain('if (this.managed) this.modePipelines.set(12, this.paintPipeline)')
-  expect(driverSource).toContain("fragment:{module,entryPoint:'fragment',constants:{COMPOSITOR_MODE:mode},targets:[{format:'r32float'}]}")
+  expect(driverSource).toContain("entryPoint:mode===5?'maskExtrema':'fragment'")
+  expect(driverSource).toContain("constants:mode===5?{}:{COMPOSITOR_MODE:mode},targets:[{format:'r32float'}]")
 })

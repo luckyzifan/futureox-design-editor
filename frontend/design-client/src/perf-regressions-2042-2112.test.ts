@@ -207,5 +207,6 @@ test('#2112: strict opt-in compute-alpha flag, lossless rgba32float compression,
   expect(prefix).not.toContain("import.meta.env.VITE_DESIGN_PREFIX_COMPUTE_ALPHA !== '0'")
 
   const progressive = fs.readFileSync(path.join(srcDir, 'kernel/ProgressiveSurface.tsx'), 'utf8')
-  expect(progressive).toContain('if (!coldDesktopExactStartup && displayed && allowsReducedSampling(view.zoom)')
+  expect(progressive).toContain('const canFillCoarse = !directDesktopExactStartup || (reusableFrame && displayed && !displayed.preview)')
+  expect(progressive).toContain('if (canFillCoarse && displayed && allowsReducedSampling(view.zoom)')
 })

@@ -429,16 +429,9 @@ export function recordSketchCommandBar(event: ShortcutKey): string | undefined {
   if (!bindings.some(b => b.command !== 'open-command-search' && matches(physical, b, 'mac'))) return combo
 }
 
-export function resolveShortcut(event: ShortcutKey, context: ShortcutContext, preferFrameCrop = false): ShortcutBinding | null {
+export function resolveShortcut(event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key === 'Process' || event.getModifierState?.('AltGraph')) return null
-  const bindings = shortcutBindings(context)
-  const match = (binding: ShortcutBinding) => (event.key !== 'Dead' || binding.physicalCode) && matches(event, binding, context.platform, context.desktop)
-  // Vertical Option-Command arrows also have Arrange bindings in Sketch.
-  if (preferFrameCrop && context.uiMode === 'sketch' && context.platform === 'mac') {
-    const crop = bindings.find(binding => binding.preserveFrameContents && match(binding))
-    if (crop) return crop
-  }
-  return bindings.find(match) || null
+  return shortcutBindings(context).find(binding => (event.key !== 'Dead' || binding.physicalCode) && matches(event, binding, context.platform, context.desktop)) || null
 }
 function normalizedShortcutCommand(command: ShortcutAction): ShortcutAction {
   return command === 'lock-selection' || command === 'unlock-selection' ? 'toggle-lock' : command === 'hide-selection' || command === 'show-selection' ? 'toggle-visibility' : command

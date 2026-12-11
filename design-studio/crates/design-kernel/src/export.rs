@@ -1,5 +1,7 @@
 //! Lossless sRGB PNG export with bounded raster working surfaces.
-use crate::{fidelity::RasterProfile, math::Rect, measurement, renderer::Stats, Engine, RenderOptions};
+use crate::{
+    Engine, RenderOptions, fidelity::RasterProfile, math::Rect, measurement, renderer::Stats,
+};
 use std::io::Write;
 mod backdrop_demand;
 mod trim;
@@ -157,7 +159,9 @@ impl Engine {
     /// Shared wire entry point for the browser and native preparation worker.
     pub(crate) fn render_region_png_json(&mut self, request: &str) -> Result<Vec<u8>, String> {
         let request: ImageRegion = serde_json::from_str(request).map_err(|e| e.to_string())?;
-        if request.trim_transparent_pixels && let Some(fit) = request.fit_trimmed {
+        if request.trim_transparent_pixels
+            && let Some(fit) = request.fit_trimmed
+        {
             return trim::fit(self, request.region, fit);
         }
         let bytes = self.render_region_png(&request.region)?;
@@ -227,7 +231,11 @@ impl Engine {
                 .collect();
             let mut mask_groups = std::collections::HashSet::new();
             if let Some(source) = self.authored_document() {
-                for node in source.nodes.values().filter(|n| crate::sketch_masks::starts(n)) {
+                for node in source
+                    .nodes
+                    .values()
+                    .filter(|n| crate::sketch_masks::starts(n))
+                {
                     let id = node.id.as_str();
                     let faded_shape = node.mask_type.as_deref() == Some("shape")
                         && crate::sketch_fade::active(node);
@@ -235,7 +243,9 @@ impl Engine {
                     // even on the page. Only a selected shape contributes
                     // the shared opacity ramp over the selected paint.
                     if !page_roots.contains(id) || faded_shape {
-                        mask_groups.insert(crate::repeat::derived_id(&format!("sketch-mask-chain/{id}")));
+                        mask_groups.insert(crate::repeat::derived_id(&format!(
+                            "sketch-mask-chain/{id}"
+                        )));
                     }
                     if faded_shape && selected.contains(id) {
                         mask_groups.insert(crate::sketch_fade::interval_id(id));
@@ -256,7 +266,9 @@ impl Engine {
                 selection.visit(id, crate::math::Transform::default(), false, &mut roots);
             }
             if selection.found.len() != selection.selected.len() {
-                return Err("Export selection contains hidden nodes or nodes outside this page".into());
+                return Err(
+                    "Export selection contains hidden nodes or nodes outside this page".into(),
+                );
             }
             Some((roots, selection.group_children, selection.local_transforms))
         } else {
@@ -269,16 +281,21 @@ impl Engine {
                 &mut doc.pages[page_index].children,
                 roots.iter().map(|(id, _)| id.clone()).collect(),
             );
-            let transforms: Vec<_> = roots.into_iter().chain(local_transforms)
+            let transforms: Vec<_> = roots
+                .into_iter()
+                .chain(local_transforms)
                 .map(|(id, matrix)| {
                     let node = doc.nodes.get_mut(&id).expect("selected node checked");
                     (id, std::mem::replace(&mut node.transform, matrix))
                 })
                 .collect();
-            let groups: Vec<_> = groups.into_iter().map(|(id, children)| {
-                let node = doc.nodes.get_mut(&id).expect("mask wrapper checked");
-                (id, std::mem::replace(&mut node.children, children))
-            }).collect();
+            let groups: Vec<_> = groups
+                .into_iter()
+                .map(|(id, children)| {
+                    let node = doc.nodes.get_mut(&id).expect("mask wrapper checked");
+                    (id, std::mem::replace(&mut node.children, children))
+                })
+                .collect();
             restore = Some((children, transforms, groups));
         }
         let omitted_fills = {
@@ -288,12 +305,19 @@ impl Engine {
                 .iter()
                 .filter_map(|id| {
                     let root = &doc.nodes[id];
-                    let node = if root.kind == "group" && root.children.len() == 2
+                    let node = if root.kind == "group"
+                        && root.children.len() == 2
                         && root.children[1] == crate::sketch_fade::content_id(id)
-                    { &doc.nodes[&root.children[1]] } else { root };
-                    (node.kind == "frame" && !node.fills.is_empty()
+                    {
+                        &doc.nodes[&root.children[1]]
+                    } else {
+                        root
+                    };
+                    (node.kind == "frame"
+                        && !node.fills.is_empty()
                         && crate::interop::sketch_binding(doc, node, "sketchOmitFrameFillInExport")
-                            == Some("true")).then(||node.id.clone())
+                            == Some("true"))
+                    .then(|| node.id.clone())
                 })
                 .collect::<Vec<_>>();
             ids.into_iter()
@@ -303,6 +327,10 @@ impl Engine {
                 })
                 .collect::<Vec<_>>()
         };
+        let projected = restore.is_some() || !omitted_fills.is_empty();
+        if projected {
+            self.invalidate_page_projection();
+        }
         let result = if managed {
             self.render_color_png(&options, request.color_output.unwrap_or_default())
         } else {
@@ -315,17 +343,33 @@ impl Engine {
                 Ok(space) => {
                     let doc = self.doc.as_ref().expect("document checked");
                     let coherent = options.raster_profile != RasterProfile::Analytic
-                        && region_correlated_samples(doc, page_index, options.raster_profile, request.bounds, plan.view.zoom);
+                        && region_correlated_samples(
+                            doc,
+                            page_index,
+                            options.raster_profile,
+                            request.bounds,
+                            plan.view.zoom,
+                        );
                     let (tile_width, rows) = if options.raster_profile == RasterProfile::Analytic {
                         analytic_png_tile_shape(options.width)
                     } else if options.raster_profile.is_device_export()
-                        && options.width <= 1024 && options.height <= 1024
-                        && crate::renderer::clipped_opaque_frame(doc, &doc.pages[page_index].children)
-                            .is_some_and(|frame| {
-                                frame.children.iter().any(|id| doc.nodes[id].effects.iter()
-                                    .any(|effect| effect.visible && effect.gradient_blur.is_some()))
-                                && frame.children.iter().any(|id| doc.nodes[id].backdrop_effect().is_some())
-                            })
+                        && options.width <= 1024
+                        && options.height <= 1024
+                        && crate::renderer::clipped_opaque_frame(
+                            doc,
+                            &doc.pages[page_index].children,
+                        )
+                        .is_some_and(|frame| {
+                            frame.children.iter().any(|id| {
+                                doc.nodes[id]
+                                    .effects
+                                    .iter()
+                                    .any(|effect| effect.visible && effect.gradient_blur.is_some())
+                            }) && frame
+                                .children
+                                .iter()
+                                .any(|id| doc.nodes[id].backdrop_effect().is_some())
+                        })
                     {
                         // The root clip bounds all target planes. Render a
                         // small board once instead of filtering it per band.
@@ -339,7 +383,11 @@ impl Engine {
                         && space == crate::color::ColorSpace::Srgb;
                     // Shadow source bounds, tile viewports and this frame all
                     // meet in the painter's device-sample coordinates.
-                    let density = if options.raster_profile.is_export() { 2 } else { 1 };
+                    let density = if options.raster_profile.is_export() {
+                        2
+                    } else {
+                        1
+                    };
                     let frame = Rect::new(0, 0, options.width * density, options.height * density);
                     self.with_png_region(reduced, frame, |engine| {
                         render_tiles(engine, &options, tile_width, rows, coherent, space)
@@ -348,17 +396,27 @@ impl Engine {
                 Err(error) => Err(error),
             }
         };
+        // Restore the authored page and its cache boundary on errors too.
+        if projected {
+            self.invalidate_page_projection();
+        }
         if !omitted_fills.is_empty() {
             let doc = self.doc.as_mut().expect("render preserves document");
             for (id, fills) in omitted_fills {
-                doc.nodes.get_mut(&id).expect("render preserves nodes").fills = fills;
+                doc.nodes
+                    .get_mut(&id)
+                    .expect("render preserves nodes")
+                    .fills = fills;
             }
         }
         if let Some((children, transforms, groups)) = restore {
             let doc = self.doc.as_mut().expect("render preserves document");
             doc.pages[page_index].children = children;
             for (id, children) in groups {
-                doc.nodes.get_mut(&id).expect("render preserves nodes").children = children;
+                doc.nodes
+                    .get_mut(&id)
+                    .expect("render preserves nodes")
+                    .children = children;
             }
             for (id, transform) in transforms {
                 doc.nodes
@@ -390,36 +448,61 @@ impl<'a> RegionSelection<'a, '_> {
         }
         let doc = self.doc;
         let node = &doc.nodes[id];
-        let contains = self.selected.contains(node.repeat_origin.as_deref().unwrap_or(id))
-            || node.children.iter().any(|child| self.contains_selected(child));
+        let contains = self
+            .selected
+            .contains(node.repeat_origin.as_deref().unwrap_or(id))
+            || node
+                .children
+                .iter()
+                .any(|child| self.contains_selected(child));
         self.selected_subtrees.insert(id, contains);
         contains
     }
 
-    fn visit(&mut self, id: &str, parent: crate::math::Transform, inside: bool, roots: &mut Vec<ExportPlacement>) {
+    fn visit(
+        &mut self,
+        id: &str,
+        parent: crate::math::Transform,
+        inside: bool,
+        roots: &mut Vec<ExportPlacement>,
+    ) {
         let doc = self.doc;
         let node = &doc.nodes[id];
-        if !node.visible { return; }
+        if !node.visible {
+            return;
+        }
         let matrix = parent.concat(node.transform);
         let source_id = node.repeat_origin.as_deref().unwrap_or(id);
         let chosen = self.selected.contains(source_id);
         if chosen {
             self.found.insert(source_id.to_owned());
-            if !inside { roots.push((id.to_owned(), matrix)); }
+            if !inside {
+                roots.push((id.to_owned(), matrix));
+            }
         }
-        if !inside && !chosen && self.mask_groups.contains(id)
+        if !inside
+            && !chosen
+            && self.mask_groups.contains(id)
             && let Some((mask, children)) = node.children.split_first()
-            && doc.nodes[mask].mask && !self.contains_selected(mask)
+            && doc.nodes[mask].mask
+            && !self.contains_selected(mask)
         {
             // The resolved Sketch group supplies coverage without displaying
             // the mask as paint. Keep only selected branches in that group.
             // Descendant placement stays relative to its original mask scope.
             let mut clipped = Vec::new();
             for child in children {
-                self.visit(child, crate::math::Transform::default(), false, &mut clipped);
+                self.visit(
+                    child,
+                    crate::math::Transform::default(),
+                    false,
+                    &mut clipped,
+                );
             }
             if !clipped.is_empty() {
-                let children = std::iter::once(mask.clone()).chain(clipped.iter().map(|(id, _)| id.clone())).collect();
+                let children = std::iter::once(mask.clone())
+                    .chain(clipped.iter().map(|(id, _)| id.clone()))
+                    .collect();
                 self.group_children.push((id.to_owned(), children));
                 self.local_transforms.extend(clipped);
                 roots.push((id.to_owned(), matrix));
@@ -434,47 +517,114 @@ impl<'a> RegionSelection<'a, '_> {
 
 /// An effect with no primitive hull stays inclusive. Unknown geometry must
 /// not enable a sample graph that filter has not been admitted on.
-fn effect_can_change_export(doc: &crate::scene::Document, id: &str, matrix: crate::math::Transform, export: ExportBounds, camera_scale: f64) -> bool {
+fn effect_can_change_export(
+    doc: &crate::scene::Document,
+    id: &str,
+    matrix: crate::math::Transform,
+    export: ExportBounds,
+    camera_scale: f64,
+) -> bool {
     let node = &doc.nodes[id];
-    if !camera_scale.is_finite() || camera_scale <= 0. { return true; }
-    let Some(bounds) = painted_bounds(doc, id, matrix) else { return true; };
+    if !camera_scale.is_finite() || camera_scale <= 0. {
+        return true;
+    }
+    let Some(bounds) = painted_bounds(doc, id, matrix) else {
+        return true;
+    };
     let halo = node.effect_outset(matrix.max_scale() * camera_scale);
-    let stroke = node.strokes.iter().filter(|stroke| stroke.visible).map(|stroke| crate::individual_stroke::node_max_stroke_width(node, stroke)).fold(0., f64::max) * matrix.max_scale();
-    if !halo.is_finite() || !stroke.is_finite() { return true; }
+    let stroke = node
+        .strokes
+        .iter()
+        .filter(|stroke| stroke.visible)
+        .map(|stroke| crate::individual_stroke::node_max_stroke_width(node, stroke))
+        .fold(0., f64::max)
+        * matrix.max_scale();
+    if !halo.is_finite() || !stroke.is_finite() {
+        return true;
+    }
     let margin = halo / camera_scale + stroke;
-    if !margin.is_finite() || margin < 0. || margin > i32::MAX as f64 { return true; }
+    if !margin.is_finite() || margin < 0. || margin > i32::MAX as f64 {
+        return true;
+    }
     let pad = margin.ceil() as i32;
-    let Some(x0) = bounds.x.checked_sub(pad) else { return true };
-    let Some(y0) = bounds.y.checked_sub(pad) else { return true };
-    let Some(x1) = bounds.checked_right().and_then(|edge| edge.checked_add(pad)) else { return true };
-    let Some(y1) = bounds.checked_bottom().and_then(|edge| edge.checked_add(pad)) else { return true };
+    let Some(x0) = bounds.x.checked_sub(pad) else {
+        return true;
+    };
+    let Some(y0) = bounds.y.checked_sub(pad) else {
+        return true;
+    };
+    let Some(x1) = bounds
+        .checked_right()
+        .and_then(|edge| edge.checked_add(pad))
+    else {
+        return true;
+    };
+    let Some(y1) = bounds
+        .checked_bottom()
+        .and_then(|edge| edge.checked_add(pad))
+    else {
+        return true;
+    };
     let (ex0, ey0) = (export.x.floor(), export.y.floor());
-    let (ex1, ey1) = ((export.x + export.width).ceil(), (export.y + export.height).ceil());
-    if ![ex0, ey0, ex1, ey1].into_iter().all(f64::is_finite) { return true; }
+    let (ex1, ey1) = (
+        (export.x + export.width).ceil(),
+        (export.y + export.height).ceil(),
+    );
+    if ![ex0, ey0, ex1, ey1].into_iter().all(f64::is_finite) {
+        return true;
+    }
     f64::from(x1) >= ex0 && f64::from(y1) >= ey0 && ex1 >= f64::from(x0) && ey1 >= f64::from(y0)
 }
 
-fn painted_bounds(doc: &crate::scene::Document, id: &str, matrix: crate::math::Transform) -> Option<crate::math::Rect> {
+fn painted_bounds(
+    doc: &crate::scene::Document,
+    id: &str,
+    matrix: crate::math::Transform,
+) -> Option<crate::math::Rect> {
     let node = &doc.nodes[id];
-    if !node.visible || node.opacity <= 0. { return Some(crate::math::Rect::default()); }
+    if !node.visible || node.opacity <= 0. {
+        return Some(crate::math::Rect::default());
+    }
     let own = crate::geometry_support::leaf_control_bounds(node, matrix);
-    if node.children.is_empty() { return own; }
-    if own.is_none() && (node.fills.iter().any(|paint| paint.visible && paint.opacity > 0.)
-        || crate::individual_stroke::node_has_visible_stroke(node))
+    if node.children.is_empty() {
+        return own;
+    }
+    if own.is_none()
+        && (node
+            .fills
+            .iter()
+            .any(|paint| paint.visible && paint.opacity > 0.)
+            || crate::individual_stroke::node_has_visible_stroke(node))
     {
         return None;
     }
     let mut bounds = own.unwrap_or_default();
     for child in &node.children {
-        bounds = bounds.union(painted_bounds(doc, child, matrix.concat(doc.nodes[child].transform))?);
+        bounds = bounds.union(painted_bounds(
+            doc,
+            child,
+            matrix.concat(doc.nodes[child].transform),
+        )?);
     }
     Some(bounds)
 }
 
-fn region_correlated_samples(doc: &crate::scene::Document, page_index: usize, profile: RasterProfile, export: ExportBounds, scale: f64) -> bool {
+fn region_correlated_samples(
+    doc: &crate::scene::Document,
+    page_index: usize,
+    profile: RasterProfile,
+    export: ExportBounds,
+    scale: f64,
+) -> bool {
     fn visit(
-        doc: &crate::scene::Document, id: &str, count: &mut usize, backdrop: &mut bool, progressive_backdrop: &mut bool,
-        parent: crate::math::Transform, export: ExportBounds, scale: f64,
+        doc: &crate::scene::Document,
+        id: &str,
+        count: &mut usize,
+        backdrop: &mut bool,
+        progressive_backdrop: &mut bool,
+        parent: crate::math::Transform,
+        export: ExportBounds,
+        scale: f64,
     ) -> bool {
         let node = &doc.nodes[id];
         if !node.visible || node.opacity <= 0. {
@@ -513,17 +663,33 @@ fn region_correlated_samples(doc: &crate::scene::Document, page_index: usize, pr
         }) && effect_can_change_export(doc, id, matrix, export, scale);
         let mut supported = !blocks;
         for child in &node.children {
-            supported &= visit(doc, child, count, backdrop, progressive_backdrop, matrix, export, scale);
+            supported &= visit(
+                doc,
+                child,
+                count,
+                backdrop,
+                progressive_backdrop,
+                matrix,
+                export,
+                scale,
+            );
         }
         supported
     }
     let (mut count, mut backdrop, mut progressive_backdrop) = (0, false, false);
     let roots = &doc.pages[page_index].children;
-    let supported = roots
-        .iter()
-        .fold(true, |supported, id| {
-            visit(doc, id, &mut count, &mut backdrop, &mut progressive_backdrop, crate::math::Transform::default(), export, scale) && supported
-        });
+    let supported = roots.iter().fold(true, |supported, id| {
+        visit(
+            doc,
+            id,
+            &mut count,
+            &mut backdrop,
+            &mut progressive_backdrop,
+            crate::math::Transform::default(),
+            export,
+            scale,
+        ) && supported
+    });
     // A transparent circular corner uses the same ordered byte accumulation
     // in the software region renderer as in a full PNG. Other software
     // single-paint exports keep their existing resolve.
@@ -564,8 +730,14 @@ fn single_opaque_rounded_rectangle(doc: &crate::scene::Document, ids: &[String])
         && node.opacity == 1.
         && matches!(node.blend.as_str(), "normal" | "pass-through")
         && node.effects.iter().all(|effect| !effect.visible)
-        && node.fills.iter().all(|fill| !fill.visible || fill.opacity <= 0.)
-        && node.strokes.iter().all(|stroke| !stroke.visible || stroke.width <= 0.)
+        && node
+            .fills
+            .iter()
+            .all(|fill| !fill.visible || fill.opacity <= 0.)
+        && node
+            .strokes
+            .iter()
+            .all(|stroke| !stroke.visible || stroke.width <= 0.)
         && single_opaque_rounded_rectangle(doc, &node.children)
 }
 
@@ -738,23 +910,32 @@ pub(crate) fn visit_backdrops(
     mut emit: impl FnMut(crate::math::Rect, f64),
 ) -> Result<(), String> {
     fn visit(
-        doc: &crate::scene::Document, id: &str, parent: crate::math::Transform,
+        doc: &crate::scene::Document,
+        id: &str,
+        parent: crate::math::Transform,
         projected_color_capture: bool,
         emit: &mut impl FnMut(crate::math::Rect, f64),
     ) -> Result<(), String> {
         let n = &doc.nodes[id];
-        if !n.visible || n.opacity <= 0. { return Ok(()); }
+        if !n.visible || n.opacity <= 0. {
+            return Ok(());
+        }
         let matrix = parent.concat(n.transform);
         if let Some(fx) = n.backdrop_effect() {
             let (path, _) = n.paths()?;
             let mut support = fx.backdrop_outset(matrix.max_scale());
             if let Some(rotated) = projected_color_capture
-                .then(|| crate::sketch_progressive_blur::RotatedBackdrop::for_node(doc, n, fx, matrix))
+                .then(|| {
+                    crate::sketch_progressive_blur::RotatedBackdrop::for_node(doc, n, fx, matrix)
+                })
                 .flatten()
             {
                 support = support.max(rotated.world_outset(fx));
             } else if projected_color_capture
-                && crate::sketch_progressive_blur::RotatedBackdrop::for_color_only(doc, n, fx, matrix).is_some()
+                && crate::sketch_progressive_blur::RotatedBackdrop::for_color_only(
+                    doc, n, fx, matrix,
+                )
+                .is_some()
             {
                 // Bound the capture and output bilinear samples in device pixels,
                 // including rotation and raster coverage across the lens edge.
@@ -763,11 +944,15 @@ pub(crate) fn visit_backdrops(
             emit(path.control_bounds(matrix), support);
         }
         // Boolean operands contribute geometry to their parent, not separate paints.
-        for child in n.render_children() { visit(doc, child, matrix, projected_color_capture, emit)?; }
+        for child in n.render_children() {
+            visit(doc, child, matrix, projected_color_capture, emit)?;
+        }
         Ok(())
     }
-    for (i,id) in roots.iter().enumerate() {
-        if i % 64 == 0 { crate::render_cancellation::checkpoint()?; }
+    for (i, id) in roots.iter().enumerate() {
+        if i % 64 == 0 {
+            crate::render_cancellation::checkpoint()?;
+        }
         visit(doc, id, camera, projected_color_capture, &mut emit)?;
     }
     Ok(())
@@ -803,11 +988,19 @@ pub(crate) fn backdrop_padding(
         // accounting keeps that window so a page of separated readers is still
         // rejected instead of being cropped.
         let region = tile.expand((2048. / density) as i32);
-        let projected_color_capture = options.raster_profile == RasterProfile::Analytic
-            && doc.color_management.is_none();
-        visit_backdrops(doc, &page.children, camera, projected_color_capture, |bounds, support| {
-            if !bounds.intersect(region).empty() { total += support; }
-        })?;
+        let projected_color_capture =
+            options.raster_profile == RasterProfile::Analytic && doc.color_management.is_none();
+        visit_backdrops(
+            doc,
+            &page.children,
+            camera,
+            projected_color_capture,
+            |bounds, support| {
+                if !bounds.intersect(region).empty() {
+                    total += support;
+                }
+            },
+        )?;
     }
     checked_backdrop_padding(total, density)
 }
@@ -820,7 +1013,10 @@ pub(crate) fn sketch_viewport_backdrop_extent(
     options: &RenderOptions,
     viewport: crate::math::Rect,
 ) -> Result<crate::math::Rect, String> {
-    use crate::{math::{Rect, Transform}, scene::Document};
+    use crate::{
+        math::{Rect, Transform},
+        scene::Document,
+    };
 
     fn collect(
         doc: &Document,
@@ -829,20 +1025,30 @@ pub(crate) fn sketch_viewport_backdrop_extent(
         captures: &mut Vec<Rect>,
     ) -> Result<i32, String> {
         let node = &doc.nodes[id];
-        if !node.visible || node.opacity <= 0. { return Ok(0); }
+        if !node.visible || node.opacity <= 0. {
+            return Ok(0);
+        }
         let matrix = parent.concat(node.transform);
-        if node.effects.iter().any(|effect| effect.visible && effect.kind == "zoom-blur") {
+        if node
+            .effects
+            .iter()
+            .any(|effect| effect.visible && effect.kind == "zoom-blur")
+        {
             return Err(BACKDROP_PADDING_BUDGET_ERROR.into());
         }
         if let Some(effect) = node.backdrop_effect() {
-            if !effect.sketch_backdrop || effect.gradient_blur.is_some()
+            if !effect.sketch_backdrop
+                || effect.gradient_blur.is_some()
                 || !matches!(node.kind.as_str(), "rectangle" | "ellipse" | "vector")
             {
                 return Err(BACKDROP_PADDING_BUDGET_ERROR.into());
             }
             let (path, _) = node.paths()?;
             let bounds = path.control_bounds(matrix);
-            if bounds.empty() || bounds.checked_right().is_none() || bounds.checked_bottom().is_none() {
+            if bounds.empty()
+                || bounds.checked_right().is_none()
+                || bounds.checked_bottom().is_none()
+            {
                 return Err(BACKDROP_PADDING_BUDGET_ERROR.into());
             }
             captures.push(bounds);
@@ -856,17 +1062,28 @@ pub(crate) fn sketch_viewport_backdrop_extent(
         Ok(crate::geometry_snapshot::effect_halo(node, matrix).saturating_add(children_halo))
     }
 
-    let doc = engine.doc.as_ref().ok_or("Load a document before rendering")?;
-    let page = doc.pages.iter().find(|page| page.id == options.page_id).ok_or("Page not found")?;
+    let doc = engine
+        .doc
+        .as_ref()
+        .ok_or("Load a document before rendering")?;
+    let page = doc
+        .pages
+        .iter()
+        .find(|page| page.id == options.page_id)
+        .ok_or("Page not found")?;
     let v = options.view;
     let camera = Transform([v.zoom * 2., 0., 0., v.zoom * 2., v.x * 2., v.y * 2.]);
     let mut captures = Vec::new();
     let mut halo = 0;
     for (i, id) in page.children.iter().enumerate() {
-        if i % 64 == 0 { crate::render_cancellation::checkpoint()?; }
+        if i % 64 == 0 {
+            crate::render_cancellation::checkpoint()?;
+        }
         halo = halo.max(collect(doc, id, camera, &mut captures)?);
     }
-    if captures.is_empty() { return Err(BACKDROP_PADDING_BUDGET_ERROR.into()); }
+    if captures.is_empty() {
+        return Err(BACKDROP_PADDING_BUDGET_ERROR.into());
+    }
     checked_backdrop_padding(f64::from(halo), 1.)?;
     let mut required = viewport.expand(halo);
     loop {
@@ -874,17 +1091,24 @@ pub(crate) fn sketch_viewport_backdrop_extent(
         let before = required;
         for &capture in &captures {
             // Include the capture's rounded edge and bilinear neighbours.
-            if capture.intersect(required.expand(2)).empty() { continue; }
+            if capture.intersect(required.expand(2)).empty() {
+                continue;
+            }
             let margin = [
                 i64::from(viewport.x) - i64::from(capture.x),
                 i64::from(viewport.y) - i64::from(capture.y),
                 i64::from(capture.right()) - i64::from(viewport.right()),
                 i64::from(capture.bottom()) - i64::from(viewport.bottom()),
-            ].into_iter().max().unwrap_or_default();
+            ]
+            .into_iter()
+            .max()
+            .unwrap_or_default();
             checked_backdrop_padding((margin + i64::from(halo) + 2) as f64, 1.)?;
             required = required.union(capture.expand(halo + 2));
         }
-        if before == required { return Ok(required); }
+        if before == required {
+            return Ok(required);
+        }
     }
 }
 
@@ -899,7 +1123,11 @@ pub(crate) fn tile_backdrop_padding(
     use crate::math::Transform;
 
     let Some(doc) = &engine.doc else { return Ok(0) };
-    let page = doc.pages.iter().find(|p| p.id == options.page_id).ok_or("Page not found")?;
+    let page = doc
+        .pages
+        .iter()
+        .find(|p| p.id == options.page_id)
+        .ok_or("Page not found")?;
     let v = options.view;
     let camera = Transform([v.zoom, 0., 0., v.zoom, v.x, v.y]);
     if single_backdrop_covered_by_root_halo(doc, page, camera, tile) {
@@ -918,22 +1146,31 @@ pub(crate) fn tile_backdrop_padding(
         }
     })?;
     let original_padding = checked_backdrop_padding(original_total, 1.)?;
-    if original_padding == 0 || unknown_bounds || doc.nodes.values().any(|node| {
-        node.visible && node.effects.iter().any(|effect| {
-            effect.visible && matches!(effect.kind.as_str(), "glass" | "zoom-blur")
+    if original_padding == 0
+        || unknown_bounds
+        || doc.nodes.values().any(|node| {
+            node.visible
+                && node.effects.iter().any(|effect| {
+                    effect.visible && matches!(effect.kind.as_str(), "glass" | "zoom-blur")
+                })
         })
-    }) {
+    {
         return Ok(original_padding);
     }
 
     // Ancestor filters can make a backdrop outside the tile visible. The
     // existing page halo bounds that reach. Growing it in reverse paint
     // order also keeps chains of earlier sibling reads.
-    let page_halo = crate::cpu_frame_plan::PageHalo::build(doc, &page.children, camera, false)?.pixels;
+    let page_halo =
+        crate::cpu_frame_plan::PageHalo::build(doc, &page.children, camera, false)?.pixels;
     let mut needed = tile.expand(page_halo);
     let mut total: f64 = 0.;
     for (bounds, support) in backdrops.into_iter().rev() {
-        if !bounds.expand(support.ceil() as i32 + 2).intersect(needed).empty() {
+        if !bounds
+            .expand(support.ceil() as i32 + 2)
+            .intersect(needed)
+            .empty()
+        {
             total += support;
             needed = tile.expand(page_halo + total.ceil() as i32);
         }
@@ -941,7 +1178,8 @@ pub(crate) fn tile_backdrop_padding(
     Ok(original_padding.min(total.ceil() as i32))
 }
 
-pub(crate) const BACKDROP_PADDING_BUDGET_ERROR: &str = "PNG backdrop dependency padding exceeds its 1024-pixel budget";
+pub(crate) const BACKDROP_PADDING_BUDGET_ERROR: &str =
+    "PNG backdrop dependency padding exceeds its 1024-pixel budget";
 
 pub(crate) fn checked_backdrop_padding(total: f64, density: f64) -> Result<i32, String> {
     // Backdrop reads depend on earlier siblings' filter inputs as well as
@@ -967,7 +1205,7 @@ pub fn validate_size(width: u32, height: u32) -> Result<(), String> {
 #[cfg(test)]
 mod backdrop_budget_tests {
     use super::*;
-    use crate::{math::Rect, View};
+    use crate::{View, math::Rect};
     use serde_json::json;
     fn document(far: bool) -> String {
         let mut nodes = serde_json::Map::new();
@@ -1029,7 +1267,10 @@ mod backdrop_budget_tests {
             }
         }
         engine.load_document(&far.to_string()).unwrap();
-        let analytic = RenderOptions { raster_profile: RasterProfile::Analytic, ..options() };
+        let analytic = RenderOptions {
+            raster_profile: RasterProfile::Analytic,
+            ..options()
+        };
         let tile = Rect::new(0, 0, 64, 64);
         assert_eq!(backdrop_padding(&engine, &analytic, tile).unwrap(), 400);
         assert_eq!(tile_backdrop_padding(&engine, &analytic, tile).unwrap(), 0);
@@ -1049,10 +1290,13 @@ mod backdrop_budget_tests {
         let mut nodes = serde_json::Map::new();
         for (i, x) in (256..600).step_by(16).enumerate() {
             let id = format!("ink{i}");
-            nodes.insert(id.clone(), json!({
-                "id":id,"kind":"rectangle","width":16,"height":80,"transform":[1,0,0,1,x,0],
-                "fills":[{"kind":"solid","color":if i % 2 == 0 {"#f84260"} else {"#3268cc"}}]
-            }));
+            nodes.insert(
+                id.clone(),
+                json!({
+                    "id":id,"kind":"rectangle","width":16,"height":80,"transform":[1,0,0,1,x,0],
+                    "fills":[{"kind":"solid","color":if i % 2 == 0 {"#f84260"} else {"#3268cc"}}]
+                }),
+            );
             roots.push(id);
         }
         for (i, x) in [280, 332, 384, 436, 488].into_iter().enumerate() {
@@ -1067,11 +1311,17 @@ mod backdrop_budget_tests {
             "pages":[{"id":"p","name":"page","children":roots,"background":"#ffffff"}],"nodes":nodes});
         let mut engine = Engine::new();
         engine.load_document(&doc.to_string()).unwrap();
-        let options = RenderOptions { width: 672, height: 80, raster_profile: RasterProfile::Analytic, ..options() };
+        let options = RenderOptions {
+            width: 672,
+            height: 80,
+            raster_profile: RasterProfile::Analytic,
+            ..options()
+        };
         let tile = Rect::new(512, 0, 64, 80);
         assert_eq!(tile_backdrop_padding(&engine, &options, tile).unwrap(), 240);
         let full = engine.render(&options).unwrap();
-        let expected: Vec<_> = full.chunks_exact(options.width as usize * 4)
+        let expected: Vec<_> = full
+            .chunks_exact(options.width as usize * 4)
             .flat_map(|row| &row[tile.x as usize * 4..tile.right() as usize * 4])
             .copied()
             .collect();
@@ -1083,13 +1333,22 @@ mod backdrop_budget_tests {
     fn world_tile_update_rejects_over_budget_backdrops_before_residency() {
         let mut engine = Engine::new();
         engine.load_document(&document(false)).unwrap();
-        let analytic = RenderOptions { raster_profile: RasterProfile::Analytic, ..options() };
+        let analytic = RenderOptions {
+            raster_profile: RasterProfile::Analytic,
+            ..options()
+        };
         let error = match engine.update_tiled_frame(&analytic, None) {
             Err(error) => error,
             Ok(_) => panic!("over-budget backdrop tiles must be rejected"),
         };
         assert!(error.contains("1024"), "{error}");
-        assert_eq!(engine.tiled_renderer().map(|renderer| renderer.resident_tile_count()).unwrap_or(1), 0);
+        assert_eq!(
+            engine
+                .tiled_renderer()
+                .map(|renderer| renderer.resident_tile_count())
+                .unwrap_or(1),
+            0
+        );
     }
 
     #[test]
@@ -1113,34 +1372,68 @@ mod backdrop_budget_tests {
             let first = format!("first{i}");
             let last = format!("last{i}");
             roots.push(group.clone());
-            nodes.insert(group.clone(), json!({"id":group,"kind":"frame","width":56,"height":54,
+            nodes.insert(
+                group.clone(),
+                json!({"id":group,"kind":"frame","width":56,"height":54,
                 "transform":[1,0,0,1,(i%4)*64,(i/4)*61],"clip":true,"children":[ink,first,last],
-                "fills":[{"kind":"solid","color":"#d1dfeb"}]}));
-            nodes.insert(ink.clone(), json!({"id":ink,"kind":"rectangle","width":25,"height":28,
+                "fills":[{"kind":"solid","color":"#d1dfeb"}]}),
+            );
+            nodes.insert(
+                ink.clone(),
+                json!({"id":ink,"kind":"rectangle","width":25,"height":28,
                 "transform":[1,0,0,1,4,4],"fills":[{"kind":"solid","color":"#1256aa"}],
-                "effects":[{"kind":"shadow","radius":4,"x":3,"y":2,"color":"#573731"}]}));
+                "effects":[{"kind":"shadow","radius":4,"x":3,"y":2,"color":"#573731"}]}),
+            );
             for (name, x, y) in [(first, 8, 9), (last, 13, 19)] {
-                nodes.insert(name.clone(), json!({"id":name,"kind":"ellipse","width":35,"height":33,
+                nodes.insert(
+                    name.clone(),
+                    json!({"id":name,"kind":"ellipse","width":35,"height":33,
                     "transform":[1,0,0,1,x,y],"opacity":0.8,
-                    "effects":[{"kind":"background-blur","radius":12,"color":"#000000"}]}));
+                    "effects":[{"kind":"background-blur","radius":12,"color":"#000000"}]}),
+                );
             }
         }
-        nodes.insert("board".into(), json!({"id":"board","kind":"frame","width":256,"height":428,
-            "clip":true,"children":roots}));
+        nodes.insert(
+            "board".into(),
+            json!({"id":"board","kind":"frame","width":256,"height":428,
+            "clip":true,"children":roots}),
+        );
         let doc = json!({"schemaVersion":20,"id":"isolated","name":"Isolated backdrops",
             "pages":[{"id":"p","name":"page","children":["board"],"background":"#ffffff"}],"nodes":nodes});
         let mut engine = Engine::new();
         engine.load_document(&doc.to_string()).unwrap();
-        let options = RenderOptions { width: 256, height: 428, transparent: true,
-            raster_profile: RasterProfile::Analytic, ..options() };
+        let options = RenderOptions {
+            width: 256,
+            height: 428,
+            transparent: true,
+            raster_profile: RasterProfile::Analytic,
+            ..options()
+        };
         let tile = Rect::new(0, 0, 256, 256);
-        assert!(backdrop_padding(&engine, &options, tile).unwrap_err().contains("1024"));
+        assert!(
+            backdrop_padding(&engine, &options, tile)
+                .unwrap_err()
+                .contains("1024")
+        );
         let whole = engine.render(&options).unwrap();
-        let request = RegionRequest { page_id: options.page_id.clone(),
-            bounds: ExportBounds { x: 0., y: 0., width: 256., height: 428. }, scale: 1.,
-            raster_profile: Some(RasterProfile::Analytic), node_ids: None, color_output: None };
+        let request = RegionRequest {
+            page_id: options.page_id.clone(),
+            bounds: ExportBounds {
+                x: 0.,
+                y: 0.,
+                width: 256.,
+                height: 428.,
+            },
+            scale: 1.,
+            raster_profile: Some(RasterProfile::Analytic),
+            node_ids: None,
+            color_output: None,
+        };
         let png = engine.render_region_png(&request).unwrap();
-        assert_eq!(image::load_from_memory(&png).unwrap().into_rgba8().as_raw(), &whole);
+        assert_eq!(
+            image::load_from_memory(&png).unwrap().into_rgba8().as_raw(),
+            &whole
+        );
     }
 
     #[test]
@@ -1148,24 +1441,45 @@ mod backdrop_budget_tests {
         let backdrop = json!({"kind":"background-blur","radius":18.4,
             "sketchBackdrop":true,"color":"#000000"});
         let mut nodes = serde_json::Map::from_iter([
-            ("ink".into(), json!({"id":"ink","kind":"rectangle","width":30,"height":64,
-                "fills":[{"kind":"solid","color":"#4488cc"}]})),
-            ("lens".into(), json!({"id":"lens","kind":"vector","width":64,"height":64,
-                "booleanOperation":"union","effects":[backdrop.clone()],"children":[]})),
+            (
+                "ink".into(),
+                json!({"id":"ink","kind":"rectangle","width":30,"height":64,
+                "fills":[{"kind":"solid","color":"#4488cc"}]}),
+            ),
+            (
+                "lens".into(),
+                json!({"id":"lens","kind":"vector","width":64,"height":64,
+                "booleanOperation":"union","effects":[backdrop.clone()],"children":[]}),
+            ),
         ]);
-        let operands = (0..6).map(|index| {
-            let id = format!("operand{index}");
-            nodes.insert(id.clone(), json!({"id":id,"kind":"rectangle","width":48,"height":48,
-                "transform":[1,0,0,1,index,8],"effects":[backdrop.clone()]}));
-            id
-        }).collect::<Vec<_>>();
+        let operands = (0..6)
+            .map(|index| {
+                let id = format!("operand{index}");
+                nodes.insert(
+                    id.clone(),
+                    json!({"id":id,"kind":"rectangle","width":48,"height":48,
+                "transform":[1,0,0,1,index,8],"effects":[backdrop.clone()]}),
+                );
+                id
+            })
+            .collect::<Vec<_>>();
         nodes.get_mut("lens").unwrap()["children"] = json!(operands);
         let mut doc = json!({"schemaVersion":20,"id":"d","name":"Boolean lens",
             "pages":[{"id":"p","name":"page","children":["ink","lens"],"background":"#ffffff"}],
             "nodes":nodes});
-        let request = RegionRequest { page_id: "p".into(),
-            bounds: ExportBounds { x: 0., y: 0., width: 64., height: 64. }, scale: 2.,
-            raster_profile: Some(RasterProfile::Analytic), node_ids: None, color_output: None };
+        let request = RegionRequest {
+            page_id: "p".into(),
+            bounds: ExportBounds {
+                x: 0.,
+                y: 0.,
+                width: 64.,
+                height: 64.,
+            },
+            scale: 2.,
+            raster_profile: Some(RasterProfile::Analytic),
+            node_ids: None,
+            color_output: None,
+        };
         let mut engine = Engine::new();
         let render = |engine: &mut Engine, doc: &serde_json::Value| {
             engine.load_document(&doc.to_string()).unwrap();
@@ -1178,7 +1492,11 @@ mod backdrop_budget_tests {
         let reference = render(&mut engine, &doc);
         assert_eq!(actual, reference);
         doc["nodes"]["lens"]["effects"] = json!([]);
-        assert_ne!(actual, render(&mut engine, &doc), "the boolean result must still sample its backdrop");
+        assert_ne!(
+            actual,
+            render(&mut engine, &doc),
+            "the boolean result must still sample its backdrop"
+        );
     }
 
     #[test]
@@ -1188,16 +1506,34 @@ mod backdrop_budget_tests {
         for i in 0..5 {
             let id = format!("blur{i}");
             roots.push(id.clone());
-            nodes.insert(id.clone(), json!({"id":id,"kind":"rectangle","width":5000,"height":5000,
-                "effects":[{"kind":"background-blur","radius":250,"color":"#000000"}]}));
+            nodes.insert(
+                id.clone(),
+                json!({"id":id,"kind":"rectangle","width":5000,"height":5000,
+                "effects":[{"kind":"background-blur","radius":250,"color":"#000000"}]}),
+            );
         }
         let mut engine = Engine::new();
         engine.load_document(&json!({"schemaVersion":20,"id":"chain","name":"Chain",
             "pages":[{"id":"p","name":"page","children":roots,"background":"#ffffff"}],"nodes":nodes}).to_string()).unwrap();
-        let request = RegionRequest { page_id: "p".into(),
-            bounds: ExportBounds { x: 2000., y: 2000., width: 64., height: 64. }, scale: 1.,
-            raster_profile: Some(RasterProfile::Analytic), node_ids: None, color_output: None };
-        assert!(engine.render_region_png(&request).unwrap_err().contains("1024"));
+        let request = RegionRequest {
+            page_id: "p".into(),
+            bounds: ExportBounds {
+                x: 2000.,
+                y: 2000.,
+                width: 64.,
+                height: 64.,
+            },
+            scale: 1.,
+            raster_profile: Some(RasterProfile::Analytic),
+            node_ids: None,
+            color_output: None,
+        };
+        assert!(
+            engine
+                .render_region_png(&request)
+                .unwrap_err()
+                .contains("1024")
+        );
     }
 }
 fn begin_tagged_png<'a>(
@@ -1408,7 +1744,11 @@ pub fn encode_color_png(
     let transform = settings.prepare_output(output);
     for pixel in pixels {
         let mut rgba = [0u8; 8];
-        for (channel, pair) in transform.apply(*pixel).into_iter().zip(rgba.chunks_exact_mut(2)) {
+        for (channel, pair) in transform
+            .apply(*pixel)
+            .into_iter()
+            .zip(rgba.chunks_exact_mut(2))
+        {
             let value = (channel.clamp(0., 1.) * 65535.).round_ties_even() as u16;
             pair.copy_from_slice(&value.to_be_bytes());
         }
@@ -1422,9 +1762,7 @@ pub fn encode_color_png(
     // HDR is described by cICP; a relative SDR ICC would misstate luminance.
     let profile = match output.space {
         ColorSpace::Srgb | ColorSpace::LinearSrgb => Some(moxcms::ColorProfile::new_srgb()),
-        ColorSpace::DisplayP3 | ColorSpace::LinearP3 => {
-            Some(display_p3_profile())
-        }
+        ColorSpace::DisplayP3 | ColorSpace::LinearP3 => Some(display_p3_profile()),
         ColorSpace::Rec2020 | ColorSpace::LinearRec2020 => Some(moxcms::ColorProfile::new_bt2020()),
         ColorSpace::A98 => Some(moxcms::ColorProfile::new_adobe_rgb()),
         ColorSpace::ProPhoto => Some(moxcms::ColorProfile::new_pro_photo_rgb()),
@@ -1529,12 +1867,25 @@ fn render_tiles(
     let mut padding = backdrop_demand::BackdropDemand::new(engine, options)?;
     // The dependency plan bounds each tile independently. A wider large-page
     // strip avoids re-rasterizing the same layer halos at each horizontal edge.
-    let tile_width = if padding.is_some() && options.width > 4096 { 2048 } else { tile_width };
+    let tile_width = if padding.is_some() && options.width > 4096 {
+        2048
+    } else {
+        tile_width
+    };
     let mut output = Vec::new();
     let compact_backdrop = options.raster_profile.is_device_export()
         && space == crate::color::ColorSpace::Srgb
-        && engine.doc.as_ref().is_some_and(|doc| crate::fidelity::has_full_frame_vector_backdrop(doc, options));
-    let mut writer = begin_tagged_png(&mut output, options.width, options.height, space, compact_backdrop)?;
+        && engine
+            .doc
+            .as_ref()
+            .is_some_and(|doc| crate::fidelity::has_full_frame_vector_backdrop(doc, options));
+    let mut writer = begin_tagged_png(
+        &mut output,
+        options.width,
+        options.height,
+        space,
+        compact_backdrop,
+    )?;
     let mut stats = Stats::default();
     {
         let mut stream = writer
@@ -1547,8 +1898,16 @@ fn render_tiles(
             let mut band = vec![0; options.width as usize * h as usize * 4];
             for x in (0..options.width).step_by(tile_width as usize) {
                 let w = tile_width.min(options.width - x);
-                write_export_tile(engine, options, coherent, Rect::new(x as i32, y as i32, w, h),
-                    y, &mut band, &mut stats, &mut padding)?;
+                write_export_tile(
+                    engine,
+                    options,
+                    coherent,
+                    Rect::new(x as i32, y as i32, w, h),
+                    y,
+                    &mut band,
+                    &mut stats,
+                    &mut padding,
+                )?;
             }
             if space == crate::color::ColorSpace::DisplayP3 {
                 convert_srgb_straight_to_display_p3(&mut band);
@@ -1563,15 +1922,28 @@ fn render_tiles(
 }
 
 fn write_export_tile(
-    engine: &mut Engine, options: &RenderOptions, coherent: bool, tile: Rect,
-    band_y: u32, band: &mut [u8], stats: &mut Stats,
+    engine: &mut Engine,
+    options: &RenderOptions,
+    coherent: bool,
+    tile: Rect,
+    band_y: u32,
+    band: &mut [u8],
+    stats: &mut Stats,
     padding: &mut Option<backdrop_demand::BackdropDemand>,
 ) -> Result<(), String> {
     crate::render_cancellation::checkpoint()?;
     let result = match padding.as_mut() {
-        Some(plan) => plan.padding(engine, options, tile)
+        Some(plan) => plan
+            .padding(engine, options, tile)
             .and_then(|halo| engine.export_tile_with_padding(options, coherent, tile, halo)),
-        None => engine.export_tile(options, coherent, tile.x as u32, tile.y as u32, tile.w, tile.h),
+        None => engine.export_tile(
+            options,
+            coherent,
+            tile.x as u32,
+            tile.y as u32,
+            tile.w,
+            tile.h,
+        ),
     };
     stats.accumulate(engine.stats());
     if stats.allocated_layer_pixels > 2_000_000_000 {
@@ -1580,7 +1952,9 @@ fn write_export_tile(
     match result {
         Ok(pixels) => {
             for (row, source) in pixels.chunks_exact(tile.w as usize * 4).enumerate() {
-                let offset = ((tile.y as usize - band_y as usize + row) * options.width as usize + tile.x as usize) * 4;
+                let offset = ((tile.y as usize - band_y as usize + row) * options.width as usize
+                    + tile.x as usize)
+                    * 4;
                 band[offset..offset + source.len()].copy_from_slice(source);
             }
         }
@@ -1589,10 +1963,16 @@ fn write_export_tile(
             // filter support, and per-attempt compositor budget still apply.
             let [a, b] = if tile.w >= tile.h {
                 let w = tile.w / 2;
-                [Rect::new(tile.x, tile.y, w, tile.h), Rect::new(tile.x + w as i32, tile.y, tile.w - w, tile.h)]
+                [
+                    Rect::new(tile.x, tile.y, w, tile.h),
+                    Rect::new(tile.x + w as i32, tile.y, tile.w - w, tile.h),
+                ]
             } else {
                 let h = tile.h / 2;
-                [Rect::new(tile.x, tile.y, tile.w, h), Rect::new(tile.x, tile.y + h as i32, tile.w, tile.h - h)]
+                [
+                    Rect::new(tile.x, tile.y, tile.w, h),
+                    Rect::new(tile.x, tile.y + h as i32, tile.w, tile.h - h),
+                ]
             };
             write_export_tile(engine, options, coherent, a, band_y, band, stats, padding)?;
             write_export_tile(engine, options, coherent, b, band_y, band, stats, padding)?;
@@ -1624,18 +2004,31 @@ mod tests {
         let mut engine = Engine::new();
         engine.load_document(&doc.to_string()).unwrap();
         let png = |engine: &mut Engine, x, width| {
-            let bytes = engine.render_region_png(&RegionRequest {
-                page_id: "p".into(), scale: 0.2, node_ids: Some(vec!["group".into()]),
-                bounds: ExportBounds { x, y: 0., width, height: 60. },
-                color_output: None, raster_profile: Some(RasterProfile::Analytic),
-            }).unwrap();
+            let bytes = engine
+                .render_region_png(&RegionRequest {
+                    page_id: "p".into(),
+                    scale: 0.2,
+                    node_ids: Some(vec!["group".into()]),
+                    bounds: ExportBounds {
+                        x,
+                        y: 0.,
+                        width,
+                        height: 60.,
+                    },
+                    color_output: None,
+                    raster_profile: Some(RasterProfile::Analytic),
+                })
+                .unwrap();
             image::load_from_memory(&bytes).unwrap().into_rgba8()
         };
         let full = png(&mut engine, 0., 325.);
         assert_eq!(full.get_pixel(63, 5)[3], 255);
         // The last column covers one fifth of a destination pixel at 0.2×.
         assert_eq!(full.get_pixel(64, 5)[3], 20);
-        assert_eq!(png(&mut engine, 320., 5.), image::imageops::crop_imm(&full, 64, 0, 1, 12).to_image());
+        assert_eq!(
+            png(&mut engine, 320., 5.),
+            image::imageops::crop_imm(&full, 64, 0, 1, 12).to_image()
+        );
 
         doc["designSystem"]["sketchContainers"]["nodeMetadata"] = json!({});
         engine.load_document(&doc.to_string()).unwrap();
@@ -1659,12 +2052,25 @@ mod tests {
             let mut e = Engine::new();
             e.load_document(&document.to_string()).unwrap();
             e.render_region_png(&RegionRequest {
-                page_id: "p".into(), scale, node_ids: None, color_output: None,
+                page_id: "p".into(),
+                scale,
+                node_ids: None,
+                color_output: None,
                 raster_profile: Some(profile),
-                bounds: ExportBounds { x: 0., y: 0., width: 16., height: 16. },
-            }).unwrap()
+                bounds: ExportBounds {
+                    x: 0.,
+                    y: 0.,
+                    width: 16.,
+                    height: 16.,
+                },
+            })
+            .unwrap()
         };
-        for (scale, profile) in [(1., RasterProfile::Analytic), (4., RasterProfile::Analytic), (2., RasterProfile::Figma)] {
+        for (scale, profile) in [
+            (1., RasterProfile::Analytic),
+            (4., RasterProfile::Analytic),
+            (2., RasterProfile::Figma),
+        ] {
             source["nodes"]["ink"]["effects"][0]["radius"] = json!(0.);
             let sharp = png(&source, scale, profile);
             source["nodes"]["ink"]["effects"][0]["radius"] = json!(0.4999999);
@@ -1703,11 +2109,21 @@ mod tests {
             let mut engine = Engine::new();
             engine.load_document(&doc.to_string()).unwrap();
             let export = |engine: &mut Engine, x, y, width, height, scale| {
-                let data = engine.render_region_png(&RegionRequest {
-                    page_id: "p".into(), scale, node_ids: None, color_output: None,
-                    bounds: ExportBounds { x, y, width, height },
-                    raster_profile: Some(RasterProfile::Figma),
-                }).unwrap();
+                let data = engine
+                    .render_region_png(&RegionRequest {
+                        page_id: "p".into(),
+                        scale,
+                        node_ids: None,
+                        color_output: None,
+                        bounds: ExportBounds {
+                            x,
+                            y,
+                            width,
+                            height,
+                        },
+                        raster_profile: Some(RasterProfile::Figma),
+                    })
+                    .unwrap();
                 image::load_from_memory(&data).unwrap().into_rgba8()
             };
             for scale in [1, 2] {
@@ -1717,10 +2133,25 @@ mod tests {
                 assert!(right_alpha < if scale == 1 { 253 } else { 255 });
                 assert!(frame.get_pixel(32 * scale, 48 * scale - 1)[3] < 255);
                 for (x, y, w, h) in [(48, 0, 16, 48), (25, 28, 39, 20)] {
-                    let crop = export(&mut engine, f64::from(x), f64::from(y), f64::from(w),
-                        f64::from(h), f64::from(scale));
-                    assert_eq!(crop, image::imageops::crop_imm(&frame,
-                        x * scale, y * scale, w * scale, h * scale).to_image());
+                    let crop = export(
+                        &mut engine,
+                        f64::from(x),
+                        f64::from(y),
+                        f64::from(w),
+                        f64::from(h),
+                        f64::from(scale),
+                    );
+                    assert_eq!(
+                        crop,
+                        image::imageops::crop_imm(
+                            &frame,
+                            x * scale,
+                            y * scale,
+                            w * scale,
+                            h * scale
+                        )
+                        .to_image()
+                    );
                 }
             }
             // An extended frame provides opaque backing beyond both lens edges.
@@ -1739,7 +2170,12 @@ mod tests {
         // quantization stays at 255. Counting those taps as transparent drops
         // the edge far below the official 242/249. Neither is this sample.
         let mut field = crate::blend::Surface::new(crate::math::Rect::new(0, 0, 16, 1)).unwrap();
-        field.pixels.fill(crate::blend::Pixel::rgba(36. / 255., 36. / 255., 36. / 255., 1.));
+        field.pixels.fill(crate::blend::Pixel::rgba(
+            36. / 255.,
+            36. / 255.,
+            36. / 255.,
+            1.,
+        ));
         let edge_alpha = |radius, clamp| {
             let blurred = crate::effects::portable_tent_blur_edge(&field, radius, clamp).unwrap();
             (blurred.pixels[15].0[3] * 255.).round() as u8
@@ -1779,19 +2215,49 @@ mod tests {
             });
             let mut engine = Engine::new();
             engine.load_document(&doc.to_string()).unwrap();
-            let options = engine.parse_options(json!({"pageId":"p","width":548,"height":409,
-                "view":{"x":0,"y":0,"zoom":1},"transparent":true,"rasterProfile":"figma"})).unwrap();
+            let options = engine
+                .parse_options(json!({"pageId":"p","width":548,"height":409,
+                "view":{"x":0,"y":0,"zoom":1},"transparent":true,"rasterProfile":"figma"}))
+                .unwrap();
             let rendered = engine.render(&options).unwrap();
-            let png = image::load_from_memory(&engine.render_region_png(&RegionRequest {
-                page_id: "p".into(), scale: 1., node_ids: None, color_output: None,
-                bounds: ExportBounds { x: 0., y: 0., width: 548., height: 409. },
-                raster_profile: Some(RasterProfile::Figma),
-            }).unwrap()).unwrap().into_rgba8();
-            assert_eq!(png.as_raw(), &rendered, "radius {blur} profile render matches its PNG");
-            assert!(png.pixels().all(|pixel| pixel[3] >= alpha), "radius {blur} alpha floor {alpha}");
+            let png = image::load_from_memory(
+                &engine
+                    .render_region_png(&RegionRequest {
+                        page_id: "p".into(),
+                        scale: 1.,
+                        node_ids: None,
+                        color_output: None,
+                        bounds: ExportBounds {
+                            x: 0.,
+                            y: 0.,
+                            width: 548.,
+                            height: 409.,
+                        },
+                        raster_profile: Some(RasterProfile::Figma),
+                    })
+                    .unwrap(),
+            )
+            .unwrap()
+            .into_rgba8();
+            assert_eq!(
+                png.as_raw(),
+                &rendered,
+                "radius {blur} profile render matches its PNG"
+            );
+            assert!(
+                png.pixels().all(|pixel| pixel[3] >= alpha),
+                "radius {blur} alpha floor {alpha}"
+            );
             assert_eq!(png.get_pixel(547, 62)[3], alpha, "radius {blur}");
-            assert_eq!(png.get_pixel(80, 62)[3], 255, "radius {blur} interior of the brightness row");
-            assert!(png.get_pixel(30, 62)[0] > png.get_pixel(80, 62)[0], "radius {blur} light bar");
+            assert_eq!(
+                png.get_pixel(80, 62)[3],
+                255,
+                "radius {blur} interior of the brightness row"
+            );
+            assert!(
+                png.get_pixel(30, 62)[0] > png.get_pixel(80, 62)[0],
+                "radius {blur} light bar"
+            );
         }
     }
 
@@ -1820,18 +2286,43 @@ mod tests {
         engine.load_document(&doc.to_string()).unwrap();
         for scale in [1, 2] {
             let mut render = |x, width, height| {
-                let png = engine.render_region_png(&RegionRequest {
-                    page_id: "p".into(), bounds: ExportBounds { x, y: 0., width, height },
-                    scale: scale as f64, node_ids: None, raster_profile: Some(RasterProfile::Analytic), color_output: None,
-                }).unwrap();
+                let png = engine
+                    .render_region_png(&RegionRequest {
+                        page_id: "p".into(),
+                        bounds: ExportBounds {
+                            x,
+                            y: 0.,
+                            width,
+                            height,
+                        },
+                        scale: scale as f64,
+                        node_ids: None,
+                        raster_profile: Some(RasterProfile::Analytic),
+                        color_output: None,
+                    })
+                    .unwrap();
                 image::load_from_memory(&png).unwrap().into_rgba8()
             };
             let full = render(0., 192., 144.);
-            assert_eq!(full.get_pixel(113 * scale, 12 * scale)[3], 255, "no artificial alpha on the rotated side");
-            assert!(full.get_pixel(161 * scale, 0)[3] < 230, "the lens samples past the artboard");
-            assert_eq!(full.get_pixel(170 * scale, 0).0, [41, 133, 219, 255], "untouched backdrop outside the lens");
+            assert_eq!(
+                full.get_pixel(113 * scale, 12 * scale)[3],
+                255,
+                "no artificial alpha on the rotated side"
+            );
+            assert!(
+                full.get_pixel(161 * scale, 0)[3] < 230,
+                "the lens samples past the artboard"
+            );
+            assert_eq!(
+                full.get_pixel(170 * scale, 0).0,
+                [41, 133, 219, 255],
+                "untouched backdrop outside the lens"
+            );
             let crop = render(144., 48., 32.);
-            assert_eq!(crop, image::imageops::crop_imm(&full, 144 * scale, 0, 48 * scale, 32 * scale).to_image());
+            assert_eq!(
+                crop,
+                image::imageops::crop_imm(&full, 144 * scale, 0, 48 * scale, 32 * scale).to_image()
+            );
         }
 
         // Sketch 2026.3.1 preserves the board's own color under the optical
@@ -1843,18 +2334,38 @@ mod tests {
             colored.load_document(&filled.to_string()).unwrap();
             for scale in [1u32, 2] {
                 let request = RegionRequest {
-                    page_id:"p".into(), bounds: ExportBounds {x:0.,y:0.,width:192.,height:144.},
-                    scale:f64::from(scale), node_ids:None, raster_profile:Some(RasterProfile::Analytic), color_output:None,
+                    page_id: "p".into(),
+                    bounds: ExportBounds {
+                        x: 0.,
+                        y: 0.,
+                        width: 192.,
+                        height: 144.,
+                    },
+                    scale: f64::from(scale),
+                    node_ids: None,
+                    raster_profile: Some(RasterProfile::Analytic),
+                    color_output: None,
                 };
-                let original = image::load_from_memory(&engine.render_region_png(&request).unwrap()).unwrap().into_rgba8();
-                let result = image::load_from_memory(&colored.render_region_png(&request).unwrap()).unwrap().into_rgba8();
+                let original =
+                    image::load_from_memory(&engine.render_region_png(&request).unwrap())
+                        .unwrap()
+                        .into_rgba8();
+                let result = image::load_from_memory(&colored.render_region_png(&request).unwrap())
+                    .unwrap()
+                    .into_rgba8();
                 let point = original.get_pixel(161 * scale, 0).0;
                 let actual = result.get_pixel(161 * scale, 0).0;
                 assert_eq!(actual[3], 255);
                 for c in 0..3 {
                     let base = if color == "#ffffff" || c == 0 { 255 } else { 0 };
-                    let expected = (u32::from(point[c]) * u32::from(point[3]) + base * (255-u32::from(point[3])) + 127) / 255;
-                    assert!(actual[c].abs_diff(expected as u8) <= 2, "{color} {scale}x: {point:?} -> {actual:?}");
+                    let expected = (u32::from(point[c]) * u32::from(point[3])
+                        + base * (255 - u32::from(point[3]))
+                        + 127)
+                        / 255;
+                    assert!(
+                        actual[c].abs_diff(expected as u8) <= 2,
+                        "{color} {scale}x: {point:?} -> {actual:?}"
+                    );
                 }
             }
         }
@@ -1868,19 +2379,32 @@ mod tests {
         engine.load_document(&doc.to_string()).unwrap();
         for scale in [1, 2] {
             let mut render = |x, y, width, height| {
-                let png = engine.render_region_png(&RegionRequest {
-                    page_id: "p".into(), bounds: ExportBounds { x, y, width, height },
-                    scale: f64::from(scale), node_ids: None, raster_profile: Some(RasterProfile::Analytic),
-                    color_output: None,
-                }).unwrap();
+                let png = engine
+                    .render_region_png(&RegionRequest {
+                        page_id: "p".into(),
+                        bounds: ExportBounds {
+                            x,
+                            y,
+                            width,
+                            height,
+                        },
+                        scale: f64::from(scale),
+                        node_ids: None,
+                        raster_profile: Some(RasterProfile::Analytic),
+                        color_output: None,
+                    })
+                    .unwrap();
                 image::load_from_memory(&png).unwrap().into_rgba8()
             };
             let full = render(0., 0., 192., 144.);
             assert!(full.get_pixel(32 * scale, 144 * scale - 1)[3] < 255);
             let crop = render(17., 120., 150., 24.);
             // At 2x the crop crosses the full export's 256-row tile boundary.
-            assert_eq!(crop, image::imageops::crop_imm(&full, 17 * scale, 120 * scale,
-                150 * scale, 24 * scale).to_image());
+            assert_eq!(
+                crop,
+                image::imageops::crop_imm(&full, 17 * scale, 120 * scale, 150 * scale, 24 * scale)
+                    .to_image()
+            );
         }
     }
 
@@ -1903,7 +2427,12 @@ mod tests {
         });
         let request = RegionRequest {
             page_id: "p".into(),
-            bounds: ExportBounds { x: 0., y: 0., width: 96., height: 64. },
+            bounds: ExportBounds {
+                x: 0.,
+                y: 0.,
+                width: 96.,
+                height: 64.,
+            },
             scale: 1.,
             node_ids: None,
             raster_profile: None,
@@ -1914,7 +2443,9 @@ mod tests {
         let render = |document: &serde_json::Value| {
             let mut engine = Engine::new();
             engine.load_document(&document.to_string()).unwrap();
-            image::load_from_memory(&engine.render_region_png(&request).unwrap()).unwrap().into_rgba8()
+            image::load_from_memory(&engine.render_region_png(&request).unwrap())
+                .unwrap()
+                .into_rgba8()
         };
         let actual = render(&scene);
         let mut plain = scene.clone();
@@ -1930,15 +2461,31 @@ mod tests {
         let actual_mixed = render(&mixed);
         let mut engine = Engine::new();
         engine.load_document(&mixed.to_string()).unwrap();
-        let options = engine.parse_options(json!({"pageId":"p","width":96,"height":64,
-            "view":{"x":0,"y":0,"zoom":1},"transparent":true})).unwrap();
-        let reference = render_tiles(&mut engine, &options, 96, 64, true, crate::color::ColorSpace::Srgb).unwrap();
-        assert_eq!(actual_mixed, image::load_from_memory(&reference).unwrap().into_rgba8());
+        let options = engine
+            .parse_options(json!({"pageId":"p","width":96,"height":64,
+            "view":{"x":0,"y":0,"zoom":1},"transparent":true}))
+            .unwrap();
+        let reference = render_tiles(
+            &mut engine,
+            &options,
+            96,
+            64,
+            true,
+            crate::color::ColorSpace::Srgb,
+        )
+        .unwrap();
+        assert_eq!(
+            actual_mixed,
+            image::load_from_memory(&reference).unwrap().into_rgba8()
+        );
         let mut desaturated = scene;
         desaturated["nodes"]["lens"]["effects"][0]["colorControls"] = json!({
             "space":"srgb","brightness":0,"contrast":1,"saturation":0,"hue":0
         });
-        assert_ne!(render(&desaturated).get_pixel(54, 32), actual.get_pixel(54, 32));
+        assert_ne!(
+            render(&desaturated).get_pixel(54, 32),
+            actual.get_pixel(54, 32)
+        );
     }
 
     #[test]
@@ -1967,10 +2514,13 @@ mod tests {
             "effects":[{"kind":"background-blur","radius":1,"color":"#000000",
                 "gradientBlur":{"start":[0,16],"end":[64,16],"startCount":0,"endCount":8,"smooth":true}}]
         }));
-        nodes.insert("ink".into(), json!({
-            "id":"ink","kind":"rectangle","width":6,"height":8,"transform":[1,0,0,1,70,36],
-            "fills":[{"kind":"solid","color":"#00aa00"}]
-        }));
+        nodes.insert(
+            "ink".into(),
+            json!({
+                "id":"ink","kind":"rectangle","width":6,"height":8,"transform":[1,0,0,1,70,36],
+                "fills":[{"kind":"solid","color":"#00aa00"}]
+            }),
+        );
         let scene = json!({
             "schemaVersion":19,"id":"d","name":"Progressive backdrop edges","rasterProfile":"figma",
             "pages":[{"id":"p","name":"Page","children":children,"background":"#ffffff"}],
@@ -1978,7 +2528,12 @@ mod tests {
         });
         let request = RegionRequest {
             page_id: "p".into(),
-            bounds: ExportBounds { x: 0., y: 0., width: 96., height: 64. },
+            bounds: ExportBounds {
+                x: 0.,
+                y: 0.,
+                width: 96.,
+                height: 64.,
+            },
             scale: 1.,
             node_ids: None,
             raster_profile: None,
@@ -1986,29 +2541,66 @@ mod tests {
         };
         let mut engine = Engine::new();
         engine.load_document(&scene.to_string()).unwrap();
-        let png = image::load_from_memory(&engine.render_region_png(&request).unwrap()).unwrap().into_rgba8();
-        let options = engine.parse_options(json!({"pageId":"p","width":96,"height":64,
-            "view":{"x":0,"y":0,"zoom":1},"transparent":true})).unwrap();
-        let tiled = image::load_from_memory(&render_tiles(&mut engine, &options, 96, 64, true, crate::color::ColorSpace::Srgb).unwrap()).unwrap().into_rgba8();
+        let png = image::load_from_memory(&engine.render_region_png(&request).unwrap())
+            .unwrap()
+            .into_rgba8();
+        let options = engine
+            .parse_options(json!({"pageId":"p","width":96,"height":64,
+            "view":{"x":0,"y":0,"zoom":1},"transparent":true}))
+            .unwrap();
+        let tiled = image::load_from_memory(
+            &render_tiles(
+                &mut engine,
+                &options,
+                96,
+                64,
+                true,
+                crate::color::ColorSpace::Srgb,
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .into_rgba8();
         assert_eq!(png, tiled);
-        let again = image::load_from_memory(&engine.render_region_png(&request).unwrap()).unwrap().into_rgba8();
+        let again = image::load_from_memory(&engine.render_region_png(&request).unwrap())
+            .unwrap()
+            .into_rgba8();
         assert_eq!(png, again);
-        let contrast = |x: u32| (png.get_pixel(x, 32)[0] as i16 - png.get_pixel(x + 4, 32)[0] as i16).abs();
-        assert!(contrast(20) > contrast(60), "start {} end {}", contrast(20), contrast(60));
+        let contrast =
+            |x: u32| (png.get_pixel(x, 32)[0] as i16 - png.get_pixel(x + 4, 32)[0] as i16).abs();
+        assert!(
+            contrast(20) > contrast(60),
+            "start {} end {}",
+            contrast(20),
+            contrast(60)
+        );
         assert_eq!(png.get_pixel(72, 40)[1], 170);
         let mut sharp = scene.clone();
         sharp["nodes"]["lens"]["effects"] = json!([]);
         let mut sharp_engine = Engine::new();
         sharp_engine.load_document(&sharp.to_string()).unwrap();
-        let sharp = image::load_from_memory(&sharp_engine.render_region_png(&request).unwrap()).unwrap().into_rgba8();
-        assert_eq!(png.get_pixel(72, 40), sharp.get_pixel(72, 40), "opaque foreground stacks above the blur");
-        assert_eq!(png.get_pixel(4, 32), sharp.get_pixel(4, 32), "clipped progressive blur does not paint outside the frame");
+        let sharp = image::load_from_memory(&sharp_engine.render_region_png(&request).unwrap())
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(
+            png.get_pixel(72, 40),
+            sharp.get_pixel(72, 40),
+            "opaque foreground stacks above the blur"
+        );
+        assert_eq!(
+            png.get_pixel(4, 32),
+            sharp.get_pixel(4, 32),
+            "clipped progressive blur does not paint outside the frame"
+        );
         assert_ne!(png.get_pixel(24, 32), sharp.get_pixel(24, 32));
 
         let angle = 40_f64.to_radians();
         let (cos, sin) = (angle.cos(), angle.sin());
         let (w, h) = (40_f64, 24_f64);
-        let (tx, ty) = (32. - cos * w / 2. + sin * h / 2., 32. - sin * w / 2. - cos * h / 2.);
+        let (tx, ty) = (
+            32. - cos * w / 2. + sin * h / 2.,
+            32. - sin * w / 2. - cos * h / 2.,
+        );
         let mut turned = json!({
             "schemaVersion":19,"id":"d","name":"Rotated progressive lens","rasterProfile":"figma",
             "pages":[{"id":"p","name":"Page","children":["stripe","lens"],"background":"#ffffff"}],
@@ -2026,13 +2618,23 @@ mod tests {
         mask["nodes"]["lens"]["fills"] = json!([{"kind":"solid","color":"#ffffff","opacity":1}]);
         let small = RegionRequest {
             page_id: "p".into(),
-            bounds: ExportBounds { x: 0., y: 0., width: 64., height: 64. },
-            scale: 1., node_ids: None, raster_profile: None, color_output: None,
+            bounds: ExportBounds {
+                x: 0.,
+                y: 0.,
+                width: 64.,
+                height: 64.,
+            },
+            scale: 1.,
+            node_ids: None,
+            raster_profile: None,
+            color_output: None,
         };
         let decode = |document: &serde_json::Value| {
             let mut engine = Engine::new();
             engine.load_document(&document.to_string()).unwrap();
-            image::load_from_memory(&engine.render_region_png(&small).unwrap()).unwrap().into_rgba8()
+            image::load_from_memory(&engine.render_region_png(&small).unwrap())
+                .unwrap()
+                .into_rgba8()
         };
         let blurred = decode(&turned);
         let covered = decode(&mask);
@@ -2052,19 +2654,27 @@ mod tests {
                 }
             }
         }
-        assert!(saw_outside && inside, "the rotated rounded lens has pixels both inside and outside its shape");
-        assert!(!leaked, "the rotated lens does not filter pixels outside its rounded shape");
+        assert!(
+            saw_outside && inside,
+            "the rotated rounded lens has pixels both inside and outside its shape"
+        );
+        assert!(
+            !leaked,
+            "the rotated lens does not filter pixels outside its rounded shape"
+        );
     }
 
     #[test]
     fn overlapping_blur_support_exports_with_bounded_surfaces() {
-        let lens = |id, y, radius| json!({
-            "id": id, "kind": "rectangle", "width": 192, "height": 104,
-            "transform": [1,0,0,1,257,y], "radii": [16,16,16,16],
-            "fills": [{"kind":"solid", "color":"#ffffff", "opacity":0.1}],
-            "effects": [{"kind":"glass", "radius":radius, "color":"#172033", "opacity":0.5, "amount":14,
-                "glass":{"depth":8, "refraction":0.5, "dispersion":0.3, "lightAngle":45, "lightIntensity":0.5}}]
-        });
+        let lens = |id, y, radius| {
+            json!({
+                "id": id, "kind": "rectangle", "width": 192, "height": 104,
+                "transform": [1,0,0,1,257,y], "radii": [16,16,16,16],
+                "fills": [{"kind":"solid", "color":"#ffffff", "opacity":0.1}],
+                "effects": [{"kind":"glass", "radius":radius, "color":"#172033", "opacity":0.5, "amount":14,
+                    "glass":{"depth":8, "refraction":0.5, "dispersion":0.3, "lightAngle":45, "lightIntensity":0.5}}]
+            })
+        };
         let document = json!({
             "schemaVersion":19, "id":"d", "name":"Effect overlap", "rasterProfile":"figma",
             "pages":[{"id":"p","name":"Page","children":["frame"],"background":"#ffffff"}],
@@ -2083,7 +2693,12 @@ mod tests {
         engine.load_document(&document.to_string()).unwrap();
         let request = RegionRequest {
             page_id: "p".into(),
-            bounds: ExportBounds { x: 0., y: 0., width: 480., height: 320. },
+            bounds: ExportBounds {
+                x: 0.,
+                y: 0.,
+                width: 480.,
+                height: 320.,
+            },
             scale: 1.,
             node_ids: Some(vec!["frame".into()]),
             raster_profile: None,
@@ -2091,9 +2706,19 @@ mod tests {
         };
         let png = engine.render_region_png(&request).unwrap();
         assert!(engine.compositing_ledger().scene_peak_bytes <= crate::memory::COMPOSITING_BYTES);
-        let options = engine.parse_options(json!({"pageId":"p","width":480,"height":320,
-            "view":{"x":0,"y":0,"zoom":1},"transparent":true})).unwrap();
-        let reference = render_tiles(&mut engine, &options, 120, 80, true, crate::color::ColorSpace::Srgb).unwrap();
+        let options = engine
+            .parse_options(json!({"pageId":"p","width":480,"height":320,
+            "view":{"x":0,"y":0,"zoom":1},"transparent":true}))
+            .unwrap();
+        let reference = render_tiles(
+            &mut engine,
+            &options,
+            120,
+            80,
+            true,
+            crate::color::ColorSpace::Srgb,
+        )
+        .unwrap();
         let decode = |bytes: &[u8]| image::load_from_memory(bytes).unwrap().into_rgba8();
         let actual = decode(&png);
         assert_eq!(actual.dimensions(), (480, 320));
@@ -2130,9 +2755,11 @@ mod tests {
         let bytes = encode_rgba(256, 1, &rgba).unwrap();
         assert!(bytes.windows(4).any(|s| s == b"sRGB"));
         assert!(bytes.windows(4).any(|s| s == b"iCCP"));
-        assert!(bytes
-            .windows(8)
-            .any(|s| s == [0, 0, 0, 1, b's', b'R', b'G', b'B']));
+        assert!(
+            bytes
+                .windows(8)
+                .any(|s| s == [0, 0, 0, 1, b's', b'R', b'G', b'B'])
+        );
         assert_eq!(
             image::load_from_memory(&bytes)
                 .unwrap()
@@ -2150,9 +2777,11 @@ mod tests {
         )
         .unwrap();
         assert!(managed.windows(4).any(|s| s == b"cICP"));
-        assert!(managed
-            .windows(8)
-            .any(|s| s == [0, 0, 0, 1, b's', b'R', b'G', b'B']));
+        assert!(
+            managed
+                .windows(8)
+                .any(|s| s == [0, 0, 0, 1, b's', b'R', b'G', b'B'])
+        );
         let wide = encode_color_png(
             1,
             1,
@@ -2165,9 +2794,11 @@ mod tests {
         )
         .unwrap();
         assert!(wide.windows(4).any(|s| s == b"cICP"));
-        assert!(!wide
-            .windows(8)
-            .any(|s| s == [0, 0, 0, 1, b's', b'R', b'G', b'B']));
+        assert!(
+            !wide
+                .windows(8)
+                .any(|s| s == [0, 0, 0, 1, b's', b'R', b'G', b'B'])
+        );
         assert!(validate_size(16385, 1).is_err());
         assert!(validate_size(8192, 8192).is_err());
     }
@@ -2215,7 +2846,12 @@ mod tests {
         }});
         let mut engine = Engine::new();
         engine.load_document(&doc.to_string()).unwrap();
-        let bounds = ExportBounds { x: 0., y: 0., width: 2., height: 2. };
+        let bounds = ExportBounds {
+            x: 0.,
+            y: 0.,
+            width: 2.,
+            height: 2.,
+        };
         let srgb = engine
             .render_region_png(&RegionRequest {
                 page_id: "p".into(),
@@ -2243,7 +2879,10 @@ mod tests {
         assert!(srgb.windows(4).any(|window| window == b"iCCP"));
         assert!(p3.windows(4).any(|window| window == b"cICP"));
         assert!(p3.windows(4).any(|window| window == b"iCCP"));
-        assert!(!p3.windows(8).any(|window| window == [0, 0, 0, 1, b's', b'R', b'G', b'B']));
+        assert!(
+            !p3.windows(8)
+                .any(|window| window == [0, 0, 0, 1, b's', b'R', b'G', b'B'])
+        );
         let decode = |png: &[u8]| {
             let decoder = png::Decoder::new(std::io::Cursor::new(png));
             let mut reader = decoder.read_info().unwrap();
@@ -2260,29 +2899,45 @@ mod tests {
         assert!(p3_px[0] < 255 && p3_px[1] > 0 && p3_px[2] > 0, "{p3_px:?}");
         let jpeg = crate::export_formats::transcode(&p3, "jpeg", 1.).unwrap();
         let profile = display_p3_icc_profile().unwrap();
-        let tag = moxcms::ColorProfile::new_from_slice(&profile).unwrap().cicp.unwrap();
-        let codes = [tag.color_primaries as u8, tag.transfer_characteristics as u8,
-            tag.matrix_coefficients as u8, u8::from(tag.full_range)];
+        let tag = moxcms::ColorProfile::new_from_slice(&profile)
+            .unwrap()
+            .cicp
+            .unwrap();
+        let codes = [
+            tag.color_primaries as u8,
+            tag.transfer_characteristics as u8,
+            tag.matrix_coefficients as u8,
+            u8::from(tag.full_range),
+        ];
         assert_eq!(codes, [12, 13, 0, 1]);
         assert!(p3.windows(8).any(|w| &w[..4] == b"cICP" && w[4..] == codes));
-        assert!(jpeg.windows(profile.len()).any(|window| window == profile.as_slice()));
+        assert!(
+            jpeg.windows(profile.len())
+                .any(|window| window == profile.as_slice())
+        );
         let srgb_jpeg = crate::export_formats::transcode(&srgb, "jpeg", 1.).unwrap();
         let srgb_profile = srgb_icc_profile().unwrap();
-        assert!(srgb_jpeg.windows(srgb_profile.len()).any(|window| window == srgb_profile.as_slice()));
-        assert!(engine
-            .render_region_png(&RegionRequest {
-                page_id: "p".into(),
-                bounds,
-                scale: 1.,
-                node_ids: None,
-                raster_profile: Some(RasterProfile::Analytic),
-                color_output: Some(crate::color::ColorOutput {
-                    space: crate::color::ColorSpace::Rec2020,
-                    tone_map: crate::color::ToneMap::Clip,
-                }),
-            })
-            .unwrap_err()
-            .contains("Display P3"));
+        assert!(
+            srgb_jpeg
+                .windows(srgb_profile.len())
+                .any(|window| window == srgb_profile.as_slice())
+        );
+        assert!(
+            engine
+                .render_region_png(&RegionRequest {
+                    page_id: "p".into(),
+                    bounds,
+                    scale: 1.,
+                    node_ids: None,
+                    raster_profile: Some(RasterProfile::Analytic),
+                    color_output: Some(crate::color::ColorOutput {
+                        space: crate::color::ColorSpace::Rec2020,
+                        tone_map: crate::color::ToneMap::Clip,
+                    }),
+                })
+                .unwrap_err()
+                .contains("Display P3")
+        );
         let neutral = crate::color::encoded_srgb_to_display_p3([0., 0., 0.]);
         assert!(neutral.iter().all(|v| v.abs() < 1e-9));
         let white = crate::color::encoded_srgb_to_display_p3([1., 1., 1.]);
@@ -2372,7 +3027,12 @@ mod tests {
         for scale in [1., 2.] {
             let request = RegionRequest {
                 page_id: "p".into(),
-                bounds: ExportBounds { x: 0., y: 0., width: 120., height: 90. },
+                bounds: ExportBounds {
+                    x: 0.,
+                    y: 0.,
+                    width: 120.,
+                    height: 90.,
+                },
                 scale,
                 node_ids: Some(vec!["frame".into()]),
                 raster_profile: Some(RasterProfile::Analytic),
@@ -2383,8 +3043,16 @@ mod tests {
             assert!(png.windows(4).any(|window| window == b"sRGB"));
             assert!(png.windows(4).any(|window| window == b"iCCP"));
             let png_pixels = decode(&png);
-            assert_ne!(png_pixels, decode(&without_clip), "clip changes the CPU export");
-            assert!(png_pixels.chunks_exact(4).any(|pixel| (1..255).contains(&pixel[3])));
+            assert_ne!(
+                png_pixels,
+                decode(&without_clip),
+                "clip changes the CPU export"
+            );
+            assert!(
+                png_pixels
+                    .chunks_exact(4)
+                    .any(|pixel| (1..255).contains(&pixel[3]))
+            );
             let tiff = crate::export_formats::transcode(&png, "tiff", scale).unwrap();
             assert_eq!(&tiff[..4], b"MM\x00\x2A");
             assert!(!tiff.starts_with(b"\x89PNG"));
@@ -2400,7 +3068,10 @@ mod tests {
             };
             assert_eq!(samples, png_pixels);
             let profile = srgb_icc_profile().unwrap();
-            assert!(tiff.windows(profile.len()).any(|window| window == profile.as_slice()));
+            assert!(
+                tiff.windows(profile.len())
+                    .any(|window| window == profile.as_slice())
+            );
             #[cfg(feature = "heic-export")]
             {
                 let heic = crate::export_formats::transcode(&png, "heic", scale).unwrap();
@@ -2424,7 +3095,10 @@ mod tests {
             image::load_from_memory(png).unwrap().into_rgba8()
         }
         fn digest(bytes: &[u8]) -> String {
-            Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+            Sha256::digest(bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
         }
         fn rounded(width: f64, height: f64, radius: f64) -> serde_json::Value {
             json!({
@@ -2440,15 +3114,30 @@ mod tests {
                 }
             })
         }
-        fn region(engine: &mut Engine, scale: f64, width: f64, height: f64, profile: RasterProfile) -> image::RgbaImage {
-            decode(&engine.render_region_png(&RegionRequest {
-                page_id: "p".into(),
-                scale,
-                node_ids: Some(vec!["r".into()]),
-                color_output: None,
-                raster_profile: Some(profile),
-                bounds: ExportBounds { x: 100., y: 80., width, height },
-            }).unwrap())
+        fn region(
+            engine: &mut Engine,
+            scale: f64,
+            width: f64,
+            height: f64,
+            profile: RasterProfile,
+        ) -> image::RgbaImage {
+            decode(
+                &engine
+                    .render_region_png(&RegionRequest {
+                        page_id: "p".into(),
+                        scale,
+                        node_ids: Some(vec!["r".into()]),
+                        color_output: None,
+                        raster_profile: Some(profile),
+                        bounds: ExportBounds {
+                            x: 100.,
+                            y: 80.,
+                            width,
+                            height,
+                        },
+                    })
+                    .unwrap(),
+            )
         }
 
         // Issue #1331: the layer inspector's software sampling of this
@@ -2456,28 +3145,52 @@ mod tests {
         // sum on 39 pixels at 1× (37 on white, max alpha 1) and 89 at 2×
         // (85 on white, max alpha 1). The old 1× digest was 5df57cd3….
         let mut engine = Engine::new();
-        engine.load_document(&rounded(184., 96., 12.).to_string()).unwrap();
+        engine
+            .load_document(&rounded(184., 96., 12.).to_string())
+            .unwrap();
         for (scale, hash) in [
-            (1., "8305cbc36227c585200d899cde37a155123968b85c4540bdbda76fa31009f8d6"),
-            (2., "ebee5dd6bc1468317a66182d1260ba00b7e123e21af736335dfd59b8d04a49d1"),
+            (
+                1.,
+                "8305cbc36227c585200d899cde37a155123968b85c4540bdbda76fa31009f8d6",
+            ),
+            (
+                2.,
+                "ebee5dd6bc1468317a66182d1260ba00b7e123e21af736335dfd59b8d04a49d1",
+            ),
         ] {
             let figma = region(&mut engine, scale, 184., 96., RasterProfile::Figma);
             let software = region(&mut engine, scale, 184., 96., RasterProfile::FigmaSoftware);
-            assert_eq!(figma.dimensions(), ((184. * scale) as u32, (96. * scale) as u32));
+            assert_eq!(
+                figma.dimensions(),
+                ((184. * scale) as u32, (96. * scale) as u32)
+            );
             assert_eq!(software.as_raw(), figma.as_raw(), "scale {scale}");
             assert_eq!(digest(software.as_raw()), hash, "scale {scale}");
             let width = figma.width() as usize;
             let mid = figma.height() as usize / 2;
-            assert_eq!(&software.as_raw()[(width / 2 + width * mid) * 4..][..4], &[217, 217, 217, 255]);
+            assert_eq!(
+                &software.as_raw()[(width / 2 + width * mid) * 4..][..4],
+                &[217, 217, 217, 255]
+            );
         }
-        assert_eq!(&region(&mut engine, 1., 184., 96., RasterProfile::FigmaSoftware).as_raw()[(184 + 6) * 4..][..4], &[218, 218, 218, 191]);
+        assert_eq!(
+            &region(&mut engine, 1., 184., 96., RasterProfile::FigmaSoftware).as_raw()
+                [(184 + 6) * 4..][..4],
+            &[218, 218, 218, 191]
+        );
         let doubled = {
             let mut engine = Engine::new();
-            engine.load_document(&rounded(368., 192., 24.).to_string()).unwrap();
+            engine
+                .load_document(&rounded(368., 192., 24.).to_string())
+                .unwrap();
             region(&mut engine, 1., 368., 192., RasterProfile::Figma)
         };
         let scaled = region(&mut engine, 2., 184., 96., RasterProfile::Figma);
-        assert_eq!(scaled.as_raw(), doubled.as_raw(), "2x export must match the doubled 1x shape");
+        assert_eq!(
+            scaled.as_raw(),
+            doubled.as_raw(),
+            "2x export must match the doubled 1x shape"
+        );
     }
 
     #[test]
@@ -2587,11 +3300,17 @@ mod tests {
             .unwrap();
         let before_page = engine.render(&page_options).unwrap();
 
-        for (scale, expected_w, expected_h) in [(1., 240_u32, 32_u32), (2., 480, 64), (3., 720, 96)] {
+        for (scale, expected_w, expected_h) in [(1., 240_u32, 32_u32), (2., 480, 64), (3., 720, 96)]
+        {
             let bytes = engine
                 .render_region_png(&RegionRequest {
                     page_id: "p".into(),
-                    bounds: ExportBounds { x: 10., y: 10., width: 240., height: 32. },
+                    bounds: ExportBounds {
+                        x: 10.,
+                        y: 10.,
+                        width: 240.,
+                        height: 32.,
+                    },
                     scale,
                     node_ids: Some(vec!["cjk-text".into()]),
                     raster_profile: Some(RasterProfile::Analytic),
@@ -2602,7 +3321,8 @@ mod tests {
             assert_eq!(png.dimensions(), (expected_w, expected_h));
 
             let split_x = (78. * scale) as u32;
-            let (mut total_ink, mut latin_ink, mut cjk_ink, mut exact_fill) = (0usize, 0usize, 0usize, 0usize);
+            let (mut total_ink, mut latin_ink, mut cjk_ink, mut exact_fill) =
+                (0usize, 0usize, 0usize, 0usize);
             for (x, _y, px) in png.enumerate_pixels() {
                 if px[3] > 0 {
                     total_ink += 1;
@@ -2616,10 +3336,22 @@ mod tests {
                     }
                 }
             }
-            assert!(total_ink > 0, "scale {scale}x exported an all-transparent PNG");
-            assert!(latin_ink > 0, "scale {scale}x missing Latin 'Hello' glyph pixels");
-            assert!(cjk_ink > 0, "scale {scale}x missing CJK '中文' glyph pixels");
-            assert!(exact_fill > 0, "scale {scale}x missing #818cf8 interior glyph fill");
+            assert!(
+                total_ink > 0,
+                "scale {scale}x exported an all-transparent PNG"
+            );
+            assert!(
+                latin_ink > 0,
+                "scale {scale}x missing Latin 'Hello' glyph pixels"
+            );
+            assert!(
+                cjk_ink > 0,
+                "scale {scale}x missing CJK '中文' glyph pixels"
+            );
+            assert!(
+                exact_fill > 0,
+                "scale {scale}x missing #818cf8 interior glyph fill"
+            );
         }
 
         // Whole-page rendering (including the active page-root mask on `masked-ellipse`) and node state stay intact.
@@ -2695,7 +3427,12 @@ mod tests {
                 &engine
                     .render_region_png(&RegionRequest {
                         page_id: "p".into(),
-                        bounds: ExportBounds { x: 0., y: 0., width: 128., height: 128. },
+                        bounds: ExportBounds {
+                            x: 0.,
+                            y: 0.,
+                            width: 128.,
+                            height: 128.,
+                        },
                         scale,
                         node_ids: Some(vec!["frame".into()]),
                         raster_profile: None,
@@ -2705,7 +3442,11 @@ mod tests {
             )
             .unwrap()
             .into_rgba8();
-            assert_eq!(region.as_raw(), &expected, "texture 44:50 region PNG scale {scale}x");
+            assert_eq!(
+                region.as_raw(),
+                &expected,
+                "texture 44:50 region PNG scale {scale}x"
+            );
         }
 
         let mut noise_doc = texture_doc;
@@ -2737,7 +3478,12 @@ mod tests {
             &engine
                 .render_region_png(&RegionRequest {
                     page_id: "p".into(),
-                    bounds: ExportBounds { x: 0., y: 0., width: 128., height: 128. },
+                    bounds: ExportBounds {
+                        x: 0.,
+                        y: 0.,
+                        width: 128.,
+                        height: 128.,
+                    },
                     scale: 1.,
                     node_ids: Some(vec!["frame".into()]),
                     raster_profile: None,
@@ -2747,6 +3493,10 @@ mod tests {
         )
         .unwrap()
         .into_rgba8();
-        assert_eq!(region_noise.as_raw(), &expected_noise, "noise region PNG 1x");
+        assert_eq!(
+            region_noise.as_raw(),
+            &expected_noise,
+            "noise region PNG 1x"
+        );
     }
 }

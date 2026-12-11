@@ -3,7 +3,7 @@
 use futureox_design_kernel::fidelity::RasterProfile;
 use futureox_design_kernel::interop::{export_sketch, import_sketch_report, read_zip_public};
 use futureox_design_kernel::{Engine, RenderOptions, View};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::Write;
 
 fn png(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
@@ -154,9 +154,11 @@ fn sketch_srgb_tag_blends_encoded_and_keeps_the_archive_tag() {
     let files = read_zip_public(&export_sketch(&report.document).unwrap()).unwrap();
     let document: Value = serde_json::from_slice(&files["document.json"]).unwrap();
     assert_eq!(document["colorSpace"], 1);
-    assert!(document
-        .pointer("/userInfo/com.futureox.design-kernel/linearSrgbComposite")
-        .is_none());
+    assert!(
+        document
+            .pointer("/userInfo/com.futureox.design-kernel/linearSrgbComposite")
+            .is_none()
+    );
     let reopened = import_sketch_report(&export_sketch(&report.document).unwrap()).unwrap();
     assert!(reopened.document.color_management.is_none());
     assert_eq!(center(&render(&reopened.document, 16, 16, 1.), 16), rgb);
@@ -234,12 +236,8 @@ fn half_scale_bitmap_stays_in_encoded_srgb_and_full_size_is_exact() {
     .unwrap();
     let scaled = render(&half.document, 4, 2, 1.);
     assert_eq!(scaled.len(), 4 * 2 * 4);
-    let interior = [
-        scaled[(0 * 4 + 1) * 4],
-        scaled[(0 * 4 + 2) * 4],
-        scaled[(1 * 4 + 1) * 4],
-        scaled[(1 * 4 + 2) * 4],
-    ];
+    // The red channel of the two middle pixels in each four-pixel row.
+    let interior = scaled.chunks_exact(4 * 4).flat_map(|row| [row[4], row[8]]);
     for value in interior {
         assert!(
             (120..=136).contains(&value),

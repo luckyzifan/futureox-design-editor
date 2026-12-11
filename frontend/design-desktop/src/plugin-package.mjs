@@ -194,7 +194,6 @@ export function isWatchedFolderSelfRename(folder, name, platform = process.platf
 /** Reconcile live directory watches from the same bounded catalog scan. */
 export function createPluginCatalogWatcher(profile, refresh, watchDirectory = watch) {
   const watchers = new Map()
-  let requested = new Set()
   let timer
   let closed = false
   function changed() {
@@ -209,18 +208,15 @@ export function createPluginCatalogWatcher(profile, refresh, watchDirectory = wa
       // The profile watch sees creation/removal of the plugins directory itself.
       const ordered = [...folders].sort((left, right) => left.split(path.sep).length - right.split(path.sep).length)
       const next = new Set([profile, ...ordered.slice(0, LOCAL_PLUGIN_WATCH_LIMIT)])
-      // Reconcile once after expanding the watch set. A folder may disappear
-      // between the scan and fs.watch, without delivering a single event.
-      const expanded = [...next].some(folder => !requested.has(folder))
-      requested = next
       for (const [folder, watcher] of watchers) {
         if (!next.has(folder)) { watcher.close(); watchers.delete(folder) }
       }
+      let added = false
       for (const folder of next) {
         if (watchers.has(folder)) continue
         try {
           const watcher = watchDirectory(folder, { persistent: false }, (event, name) => {
-            if (watchers.get(folder) !== watcher) return
+            if (closed || watchers.get(folder) !== watcher) return
             if (folder !== profile && event === 'rename' && isWatchedFolderSelfRename(folder, name)) {
               watchers.delete(folder)
               watcher.close()
@@ -231,22 +227,27 @@ export function createPluginCatalogWatcher(profile, refresh, watchDirectory = wa
             if (folder !== profile || isPluginsDir) changed()
           })
           watchers.set(folder, watcher)
+          added = true
           watcher.on('error', () => {
             if (watchers.get(folder) !== watcher) return
             watchers.delete(folder)
             watcher.close()
-            changed()
+            // Only another scan can tell whether the folder is gone or still listed.
+            if (folder !== profile) changed()
           })
-        } catch { /* The reconciliation scan below also covers failed registrations. */ }
+        } catch { /* The catalog can still refresh when the panel opens. */ }
       }
-      if (expanded) changed()
+      // fs.watch delivers nothing until the event loop has started the watch, so a
+      // change made right after this call reports nowhere by itself. One debounced
+      // rescan closes that gap and settles on its own: an unchanged catalog adds no
+      // watch and therefore schedules nothing further.
+      if (added) changed()
     },
     close() {
       closed = true
       clearTimeout(timer)
       for (const watcher of watchers.values()) watcher.close()
       watchers.clear()
-      requested.clear()
     },
   }
 }

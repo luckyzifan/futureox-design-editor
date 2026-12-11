@@ -197,7 +197,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
 }) {
   const text = useInterfaceText()
   const { uiMode, locale } = useInterfacePreferences()
-  const windowFocused = useSyncExternalStore(subscribeWindowFocus, () => (typeof document !== 'undefined' ? document.hasFocus() : true), () => true)
+  const windowFocused = useSyncExternalStore(subscribeWindowFocus, () => (typeof document === 'undefined' || (document.hasFocus?.() ?? true)), () => true)
   const devMode = useFigmaDevMode() && uiMode === 'figma'
   const s = usePanelSnapshot(editor)
   rememberDocumentEditor(editor)
