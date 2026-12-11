@@ -4,7 +4,7 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use futureox_design_kernel::preparation::Preparation;
-mod transport;
+use futureox_design_runtime::document_transport as transport;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};

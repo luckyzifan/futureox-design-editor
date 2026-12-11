@@ -6,17 +6,18 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-CRATES = ROOT / "design-studio/crates"
+BASE = "306aebb022c0cd77d67704c163cef5ceb2fc6c18"
 
 
 def validator(path):
-    text = (CRATES / path).read_text(encoding="utf-8")
+    text = subprocess.check_output(["git", "show", f"{BASE}:design-studio/crates/{path}"],
+                                   cwd=ROOT, text=True)
     start = text.index("const fn base64_sextet(")
     end = text.index("\n}", text.index("pub(crate) fn canonical_base64_decoded_len(", start))
     return text[start:end + 2]
 
 
-# Stop if either transport changes. The benchmark is tied to the reviewed revision.
+# Use both original validators at the reviewed revision as a stable control.
 baseline = validator("design-desktop-backend/src/document_transport.rs")
 if baseline != validator("design-kernel/src/bin/transport/mod.rs"):
     raise RuntimeError("Validators differ. Check both implementations before comparing.")

@@ -749,6 +749,7 @@ dependencies = [
 name = "futureox-design-runtime"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "futureox-design-foundation",
  "futureox-design-native-accel",
  "png",

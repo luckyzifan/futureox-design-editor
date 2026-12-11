@@ -45,7 +45,7 @@ pub use recovery::{RecoveryEntry, RecoveryList, RecoveryRecord};
 pub use storage::{OpenedDocument, SavedDocument, TargetState};
 
 pub use futureox_design_kernel::capacity::document_byte_limit;
-pub(crate) mod document_transport;
+pub(crate) use futureox_design_runtime::document_transport;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_RECOVERIES: usize = 16;
 pub(crate) const MAX_PATH_BYTES: usize = 32 * 1024;
