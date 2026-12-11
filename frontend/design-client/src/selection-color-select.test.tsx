@@ -89,21 +89,26 @@ function fixture() {
   const imported = node('rectangle', 210, 50, 40, 20); imported.name = '导入不透明度'
   imported.fills = [paint('#000000')]; imported.fills[0].color = importedBlue; imported.fills[0].opacity = 0.4
   const outside = node('rectangle', 500, 10, 40, 20); outside.name = '画框外'; outside.fills = [paint(BLUE)]
+  // A container that paints its own fill but holds no colored layer.
+  const bareBox = node('frame', 0, 400, 100, 50); bareBox.name = '无色内容'
+  const bareGroup = node('group', 0, 0, 20, 20); bareGroup.name = '空编组'
+  bareBox.children = [bareGroup.id]
   frame.children = [solid.id, faded.id, other.id, gradient.id, otherGradient.id, hidden.id, locked.id, hiddenGroup.id, shadow.id, imported.id]
-  put(doc, frame, solid, faded, other, gradient, otherGradient, hidden, locked, hiddenGroup, hiddenChild, shadow, imported, outside)
-  doc.pages[0].children = [frame.id, outside.id]
+  put(doc, frame, solid, faded, other, gradient, otherGradient, hidden, locked, hiddenGroup, hiddenChild, shadow, imported, outside, bareBox, bareGroup)
+  doc.pages[0].children = [frame.id, outside.id, bareBox.id]
   editor = new Editor(doc)
   editor.select([frame.id])
-  return { frame, solid, faded, other, gradient, otherGradient, hidden, locked, hiddenGroup, hiddenChild, shadow, imported, outside }
+  return { frame, solid, faded, other, gradient, otherGradient, hidden, locked, hiddenGroup, hiddenChild, shadow, imported, outside, bareBox, bareGroup }
 }
 
 async function render() {
   await act(async () => root.render(<PendingEditContext.Provider value={editor}><Layers editor={editor} /><Inspector editor={editor} /></PendingEditContext.Provider>))
 }
-// Sketch shows selection colors only in the multi-select inspector (Figma also
-// shows them for a single selection). Selecting a frame plus one of its children
-// reaches that surface without changing the color groups: selectionColors dedupes
-// descendants already visited through the frame.
+// Sketch shows selection colors for one container with colors inside it or for
+// several layers; one plain layer has none. Figma lists them for any selection.
+// Selecting a frame plus one of its children reaches the same color groups as
+// the frame alone: selectionColors dedupes descendants already visited through
+// the frame.
 async function renderSketchColors(frameId: string, childId: string) {
   await act(async () => { editor.select([frameId, childId]) })
   await render()
@@ -127,7 +132,7 @@ test.each(['figma', 'sketch'] as const)('selection color accepts hex typing in t
   const { solid, faded } = fixture()
   interfacePreference.set({ uiMode })
   if (uiMode === 'sketch') {
-    // Single-select Sketch inspector no longer mounts selection colors.
+    // One plain Sketch layer has no selection colors.
     await act(async () => { editor.select([solid.id]) })
     await render()
     expect(mount.querySelector('.selection-color-row')).toBeNull()
@@ -406,4 +411,34 @@ test('clicking a selection color swatch opens the viewport-clamped custom color 
   await act(async () => { hexField.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
   expect(document.querySelector('.property-color-popover')).toBeNull()
   expect(editor.state.doc.nodes[solid.id].fills[0].color).toBe('#12ab34')
+})
+
+test('Sketch lists selection colors for one container with colors inside it, not for one plain layer', async () => {
+  const { frame, solid, bareBox } = fixture()
+  const section = () => mount.querySelector<HTMLElement>('section[aria-label="选区颜色"]')
+  const rows = () => [...mount.querySelectorAll<HTMLElement>('.selection-color-row')].map(row => row.dataset.selectionColor)
+  // The fixture selects the frame alone: the layers inside it supply the colors.
+  await render()
+  expect(editor.state.selection).toEqual([frame.id])
+  expect(section()).not.toBeNull()
+  expect(rows().length).toBeGreaterThan(1)
+  expect(colorRow(BLUE)).toBeTruthy()
+  expect(mount.querySelector('.sketch-selection-sort')).not.toBeNull()
+
+  // One plain layer edits its own fill in its style list instead.
+  await act(async () => { editor.select([solid.id]) })
+  await render()
+  expect(section()).toBeNull()
+  expect(rows()).toEqual([])
+
+  // A container paints its own fill but has nothing to list until a layer
+  // inside it carries a color.
+  await act(async () => { editor.select([bareBox.id]) })
+  await render()
+  expect(section()).toBeNull()
+
+  // Figma lists the colors of any selection, one plain layer included.
+  await act(async () => { interfacePreference.set({ uiMode: 'figma' }); editor.select([solid.id]) })
+  await render()
+  expect(rows()).toEqual([BLUE])
 })

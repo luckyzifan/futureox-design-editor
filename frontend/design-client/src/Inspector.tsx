@@ -1422,7 +1422,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               onOpen={open => setSpatialOpen(open ? kind : null)} />)}
           {n.kind === 'frame' && !n.graphic && <PreserveDepthControl editor={editor} layer={n} />}
         </section>}
-        {uiMode === 'figma' && <SelectionColorsPanel editor={editor} />}
+        {/* Sketch shows Selection colors for one container with colors inside
+            it and for several layers; the panel applies that rule itself. */}
+        <SelectionColorsPanel editor={editor} />
         {uiMode === 'figma' && n.kind === 'frame' &&
           <LayoutGuidePanel key={`${editor.sessionGeneration}:${n.id}`} editor={editor} frame={n} ids={ids} compact />}
         </>}

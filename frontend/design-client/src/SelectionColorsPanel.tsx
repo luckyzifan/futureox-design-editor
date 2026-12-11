@@ -32,6 +32,12 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
   const groups = useMemo(() => {
     const colors = selectionColors(doc, selection, sketch)
     if (!sketch) return colors
+    // Sketch shows the section for one container with colors inside it, or
+    // for several layers. One plain layer edits its own colors in its style list.
+    if (selection.length === 1) {
+      const only = doc.nodes[selection[0]]
+      if (!only?.children.length || !colors.some(group => group.uses.some(use => use.id !== only.id))) return []
+    }
     const hue = (value: string) => {
       const rgb = parseHex(displayColorHex(value) || '')
       return rgb ? rgbToHsl(...rgb).h : -1
