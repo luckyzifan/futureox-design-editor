@@ -6,8 +6,10 @@ import type { DesignDocument } from './model'
  * Assign a profile only for explicit colors on actually admitted layers. */
 export function assignSvgProfile(doc:DesignDocument) {
   const paints=Object.values(doc.nodes).flatMap(n=>[...n.fills,...n.strokes.map(s=>s.paint)])
+  // Explicit interpolation, including the straight RGB marker that keeps SVG
+  // stop alpha independent, is a schema-38 paint feature.
+  if(paints.some(p=>p.colorInterpolation != null)&&doc.schemaVersion<38) doc.schemaVersion=38
   if(paints.some(p=>p.colorInterpolation==='oklab'||p.colorInterpolation==='oklch')) {
-    doc.schemaVersion=38
     const system=doc.designSystem ??= emptySystem()
     const metadata=system.sketchContainers ??= {}
     metadata.sketchDocumentColorSpace=1

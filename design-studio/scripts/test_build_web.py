@@ -30,12 +30,15 @@ def custom(name, payload):
 
 
 class BuildWebTests(unittest.TestCase):
-    def test_external_kernel_inputs_invalidate_the_real_reuse_key(self):
+    def test_external_and_gpu_packet_inputs_invalidate_the_reuse_key(self):
         args = build_web.argument_parser().parse_args([])
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for relative in ('frontend/design-desktop/src/preparation-methods-v1.ts',
-                             'frontend/design-desktop/assets/branding/futureox-desgin-32.png'):
+                             'frontend/design-desktop/assets/branding/futureox-desgin-32.png',
+                             'design-studio/crates/design-gpu-packet/Cargo.toml',
+                             'design-studio/crates/design-gpu-packet/src/frame_wire.rs',
+                             'design-studio/crates/design-gpu-packet/shaders/vector.wgsl'):
                 with self.subTest(relative=relative):
                     path = root / relative
                     path.parent.mkdir(parents=True, exist_ok=True)

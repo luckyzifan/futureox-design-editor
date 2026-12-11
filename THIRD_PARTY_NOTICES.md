@@ -27,10 +27,10 @@ versions and notice hashes. Keep these texts with distributed copies.
 - scheduler 0.28.0: MIT; `licenses/scheduler-LICENSE.txt`.
 - svg-pathdata 9.0.0: MIT; `licenses/svg-pathdata-LICENSE.txt`.
 - `@xmldom/xmldom` 0.9.12: MIT; `licenses/xmldom-LICENSE.txt`.
-- quickjs-emscripten 0.32.0, quickjs-emscripten-core 0.32.0, and `@jitl/quickjs-ffi-types` 0.32.0: MIT; `licenses/quickjs-emscripten-LICENSE.txt`.
-- `@jitl/quickjs-wasmfile-debug-asyncify`, `@jitl/quickjs-wasmfile-debug-sync`, `@jitl/quickjs-wasmfile-release-asyncify`, and `@jitl/quickjs-wasmfile-release-sync`, all 0.32.0: MIT, including the QuickJS terms in the npm `LICENSE`; `licenses/quickjs-wasmfile-LICENSE.txt`.
+- `quickjs-emscripten-core` and `@jitl/quickjs-ffi-types` 0.32.0 use the MIT license in `licenses/quickjs-emscripten-LICENSE.txt`.
+- `@jitl/quickjs-wasmfile-release-sync` 0.32.0 includes the QuickJS license terms in `licenses/quickjs-wasmfile-LICENSE.txt`.
 
-The renderer imports `quickjs-emscripten`, whose package entry re-exports all four WASM variants. Packaged production builds retain those four `.wasm` modules, and `release-component-inventory.mjs` verifies each packaged `.wasm` byte digest against the locked npm tarball integrity in `public/licenses/inventory.json`.
+The renderer loads the synchronous release WASM module. The package inventory checks its byte digest against the locked npm artifact recorded in `public/licenses/inventory.json`.
 
 Lucide's complete notice includes ISC and Feather-derived MIT terms and both
 copyright attributions. The generic ISC package field does not replace that text.

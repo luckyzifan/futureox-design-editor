@@ -30,6 +30,63 @@ test('the top export offers TIFF and explains bit depth and transparency', async
     expect(document.body.textContent).toContain('直线透明度')
   } finally { await act(async () => root.unmount()); editor.dispose(); vi.restoreAllMocks(); vi.unstubAllGlobals(); dom.window.close() }
 })
+test('changing export target, scale or range drops the previous download links (#2433)', async () => {
+  const dom = new JSDOM('<html><body><div id="root"></div></body></html>', { url: 'https://design.invalid' })
+  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'KeyboardEvent']) vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1 })
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  let blob = 0
+  vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:stale-${blob++}`)
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  const editor = new Editor(blank('Export'))
+  const ellipse = editor.add('ellipse', { x: 0, y: 0, width: 96, height: 72 })
+  editor.select([ellipse])
+  exporter.run.mockImplementation(async (_doc: unknown, _page: unknown, scales: number[], target: { kind: string }) =>
+    scales.map(scale => ({
+      name: `${target.kind}@${scale}x.png`,
+      blob: new Blob([`${target.kind}:${scale}`]),
+      width: 96 * scale,
+      height: 72 * scale,
+      scale,
+      backend: 'cpu',
+    })))
+  const root = createRoot(document.getElementById('root')!)
+  try {
+    await act(async () => root.render(<ExportPanel editor={editor} onClose={() => {}} />))
+    const generate = () => [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '生成 PNG')!
+    await act(async () => { generate().click() })
+    await vi.waitFor(() => expect(document.querySelectorAll('.export-assets a')).toHaveLength(3))
+    expect(document.body.textContent).toContain('已生成 3 个 PNG 文件')
+
+    const scaleInput = (label: string) => [...document.querySelectorAll<HTMLElement>('.dialog-pill-check')]
+      .find(node => node.textContent?.trim() === label)!.querySelector('input')!
+    await act(async () => { scaleInput('1x').click() })
+    await act(async () => { scaleInput('3x').click() })
+    expect(document.querySelectorAll('.export-assets a')).toHaveLength(0)
+    expect(document.body.textContent).not.toContain('已生成 3 个 PNG 文件')
+
+    await act(async () => { generate().click() })
+    await vi.waitFor(() => expect(document.querySelectorAll('.export-assets a')).toHaveLength(1))
+    expect(exporter.run.mock.calls.at(-1)![2]).toEqual([2])
+
+    const pageRadio = [...document.querySelectorAll<HTMLInputElement>('input[name="export-target"]')]
+      .find(input => input.parentElement?.textContent?.includes('整页'))!
+    await act(async () => { pageRadio.click() })
+    expect(document.querySelectorAll('.export-assets a')).toHaveLength(0)
+    expect(document.body.textContent).not.toContain('已生成 1 个 PNG 文件')
+
+    await act(async () => { generate().click() })
+    await vi.waitFor(() => expect(document.querySelectorAll('.export-assets a')).toHaveLength(1))
+    expect(exporter.run.mock.calls.at(-1)![3]).toMatchObject({ kind: 'page' })
+  } finally {
+    await act(async () => root.unmount())
+    editor.dispose()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    dom.window.close()
+  }
+})
 test('an awaited export reports generation, not an unrelated concurrent document commit', async () => {
   const dom = new JSDOM('<html><body><div id="root"></div></body></html>', { url: 'https://design.invalid' })
   for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'KeyboardEvent']) vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])

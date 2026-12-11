@@ -1,6 +1,6 @@
-import vectorWgsl from '../../../../../design-studio/crates/design-kernel/shaders/vector.wgsl?raw'
+import vectorWgsl from '../../../../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl?raw'
 import vectorGlsl from './vector.glsl?raw'
-import coverageWgsl from '../../../../../design-studio/crates/design-kernel/shaders/coverage64.wgsl?raw'
+import coverageWgsl from '../../../../../design-studio/crates/design-gpu-packet/shaders/coverage64.wgsl?raw'
 import coverageGlsl from './coverage64.glsl?raw'
 import corpus from '../../../../../testing/fixtures/design/coverage-vectors.json'
 type Failure = { index: number; input: (typeof corpus.cases)[number]; actual: number }

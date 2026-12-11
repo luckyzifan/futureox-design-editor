@@ -330,6 +330,37 @@ test.each([
   )
 })
 
+test('float32 0.01 parent geometry and its constraint reference survive a FIG self-round-trip', () => {
+  const { document, frame, child } = imported(
+    { size: { x: 0.01, y: 0.01 } },
+    { horizontalConstraint: 'MIN', verticalConstraint: 'MIN' },
+  )
+  expect(frame.width).toBe(0.01)
+  expect(frame.height).toBe(0.01)
+  expect(child.constraints).toEqual({
+    horizontal: 'start',
+    vertical: 'start',
+    referenceWidth: 0.01,
+    referenceHeight: 0.01,
+  })
+  expect(() => validateDocument(JSON.parse(JSON.stringify(document)))).not.toThrow()
+
+  // This is the same binary32 write/read boundary as exporting the imported
+  // document from the file menu and opening that fresh .fig again.
+  const reopened = importFig(export_fig_json(JSON.stringify(document)))
+  validateDocument(JSON.parse(JSON.stringify(reopened.document)))
+  const again = required(
+    Object.values(reopened.document.nodes).find((n) => n.name === 'Child'),
+    'Child',
+  )
+  expect(again.constraints).toEqual({
+    horizontal: 'start',
+    vertical: 'start',
+    referenceWidth: 0.01,
+    referenceHeight: 0.01,
+  })
+})
+
 test('all parser containers use the layout mapper and merged node changes retain source semantics', () => {
   for (const compression of ['deflate', 'zstd'] as const) {
     const raw = fixture(

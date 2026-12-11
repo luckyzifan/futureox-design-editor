@@ -3128,7 +3128,7 @@ fn nested_sketch_artboards_keep_the_native_white_backdrop() {
 }
 
 #[test]
-fn sketches_saved_before_frames_keep_disabled_nested_backgrounds_transparent() {
+fn sketches_saved_before_frames_keep_the_default_nested_white_backdrop() {
     let page = json!([{
         "_class": "artboard", "do_objectID": "outer", "name": "Outer",
         "frame": {"x": 0, "y": 0, "width": 100, "height": 100},
@@ -3144,6 +3144,12 @@ fn sketches_saved_before_frames_keep_disabled_nested_backgrounds_transparent() {
                 "layers": [{"_class": "rectangle", "do_objectID": "child", "name": "Clipped child",
                     "frame": {"x": 0, "y": 0, "width": 24, "height": 20}}]
             }, {
+                "_class": "artboard", "do_objectID": "uncoloured", "name": "No archived colour",
+                "frame": {"x": 0, "y": 30, "width": 20, "height": 20},
+                "hasBackgroundColor": false,
+                "includeBackgroundColorInExport": false,
+                "layers": []
+            }, {
                 "_class": "artboard", "do_objectID": "explicit", "name": "Authored background",
                 "frame": {"x": 30, "y": 0, "width": 20, "height": 20},
                 "hasBackgroundColor": true,
@@ -3155,12 +3161,15 @@ fn sketches_saved_before_frames_keep_disabled_nested_backgrounds_transparent() {
     }]);
     let base = gap_test_files(page, json!({"_class": "document"}));
     let base = crate::sketch::archive::read(&base).unwrap();
-    for (version, format, transparent) in [
-        (Some("93"), 144, true),
-        (Some("101.9"), 160, true),
-        (Some("2025.1"), 168, false),
-        (Some("101.9-beta"), 160, false),
-        (None, 144, false),
+    // Native Sketch 2025.1.3 exports the legacy 74.1 regression document with
+// the inner artboard's off switch on its default white backing, even when the
+// archive stores no colour at all.
+    for (version, format) in [
+        (Some("93"), 144),
+        (Some("101.9"), 160),
+        (Some("2025.1"), 168),
+        (Some("101.9-beta"), 160),
+        (None, 144),
     ] {
         let mut files = base.clone();
         files.insert(
@@ -3178,26 +3187,28 @@ fn sketches_saved_before_frames_keep_disabled_nested_backgrounds_transparent() {
         let check = |document: &Document| {
             let board = &document.nodes["inner"];
             assert!(board.clip && board.children == ["child"]);
-            assert_eq!(board.fills.is_empty(), transparent, "saved by {version:?}");
+            let on_white = |id: &str| {
+                let fills = &document.nodes[id].fills;
+                assert_eq!(fills.len(), 1, "{id} saved by {version:?}");
+                let color = &fills[0].color;
+                assert!(
+                    color.starts_with("#ffffff") || color.contains("1 1 1"),
+                    "{id}: {color}"
+                );
+            };
+            on_white("inner");
+            on_white("uncoloured");
             assert_eq!(document.nodes["explicit"].fills.len(), 1);
+            assert!(document.nodes["explicit"].fills[0].color.contains("0 1 0")
+                || document.nodes["explicit"].fills[0].color.starts_with("#00ff00"));
         };
         check(&imported);
         check(&preview.document);
         #[cfg(not(target_arch = "wasm32"))]
         check(&import_sketch_source_window(&files).unwrap().document);
-        if transparent {
-            let exported = export_sketch(&imported).unwrap();
-            let roundtrip = import_sketch_report(&exported).unwrap().document;
-            check(&roundtrip);
-            assert_eq!(
-                sketch_binding(
-                    &roundtrip,
-                    &roundtrip.nodes["inner"],
-                    "sketchOmitFrameFillInExport"
-                ),
-                Some("true")
-            );
-        }
+        let exported = export_sketch(&imported).unwrap();
+        let roundtrip = import_sketch_report(&exported).unwrap().document;
+        check(&roundtrip);
     }
 }
 

@@ -391,7 +391,7 @@ function importedPackages(root) {
   }
 }
 
-function parseBunLock(file) {
+export function parseBunLock(file) {
   return parseJsonLoose(readFileSync(file, 'utf8'))
 }
 

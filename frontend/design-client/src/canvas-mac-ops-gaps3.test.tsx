@@ -231,16 +231,20 @@ test('Enter selects both children of a group and Shift+Enter returns to the grou
   expect(editor.canUndo).toBe(false)
 })
 
-test('empty-selection Arrow and Shift+Arrow leave the camera where it is', async () => {
-  await render([])
+test.each([
+  { mode: 'figma' as const, direction: -1, accelerated: 100 },
+  { mode: 'sketch' as const, direction: 1, accelerated: 10 },
+])('empty-selection arrows pan $mode in every direction without writing history', async ({ mode, direction, accelerated }) => {
+  interfacePreference.set({ uiMode: mode })
+  const before = await render([])
   await act(async () => editor.set({ selection: [], view: { x: 12, y: -4, zoom: 2 } }))
-  const view = { ...editor.state.view }
   await act(async () => {
     key('ArrowRight'); key('ArrowLeft'); key('ArrowUp'); key('ArrowDown', { shiftKey: true })
     key('ArrowRight', { shiftKey: true }); key('ArrowDown', { shiftKey: true })
   })
-  expect(editor.state.view).toEqual(view)
+  expect(editor.state.view).toEqual({ x: 12 + accelerated * direction, y: -4 - 10 * direction + 2 * accelerated * direction, zoom: 2 })
   expect(editor.state.selection).toEqual([])
+  expect(editor.state.doc).toBe(before)
   expect(editor.canUndo).toBe(false)
 })
 

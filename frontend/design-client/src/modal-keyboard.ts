@@ -49,20 +49,38 @@ export function useModalOwnership(container: RefObject<HTMLElement | null>, focu
       const control = focus.current
       // Buttons and inputs share this ownership path. A disabled control must not take focus.
       if (control && !('disabled' in control && (control as HTMLButtonElement).disabled)) return control
-      return root
+      return modalTabStops(root)[0] ?? root
+    }
+    const home = () => {
+      if (!root.isConnected) return
+      const next = focusable()
+      if (!next.isConnected || ('disabled' in next && (next as HTMLButtonElement).disabled)) return
+      retaining = true
+      next.focus({ preventScroll: true })
+      retaining = false
     }
     focusable().focus({ preventScroll: true })
     let retaining = false
     const retain = (event: FocusEvent) => {
       if (retaining || !(event.target instanceof Node) || root.contains(event.target)) return
-      const next = focusable()
-      retaining = true
-      next.focus({ preventScroll: true })
-      retaining = false
+      home()
+    }
+    // Disabling the focused control moves focus to BODY without a focusin
+    // target, so Escape would stop reaching the dialog. Re-home focus after
+    // the browser has applied the disabled state.
+    const retainAfterBlur = (event: FocusEvent) => {
+      if (retaining || !(event.target instanceof Node) || !root.contains(event.target)) return
+      queueMicrotask(() => {
+        const active = document.activeElement
+        if (!root.isConnected || (active && active !== document.body && root.contains(active))) return
+        home()
+      })
     }
     document.addEventListener('focusin', retain)
+    document.addEventListener('focusout', retainAfterBlur)
     return () => {
       document.removeEventListener('focusin', retain)
+      document.removeEventListener('focusout', retainAfterBlur)
       for (const { element, inert } of saved) {
         if (inert === null) element.removeAttribute('inert')
         else element.setAttribute('inert', inert)
