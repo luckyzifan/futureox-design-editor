@@ -192,7 +192,7 @@ export function isWatchedFolderSelfRename(folder, name, platform = process.platf
 }
 
 /** Reconcile live directory watches from the same bounded catalog scan. */
-export function createPluginCatalogWatcher(profile, refresh) {
+export function createPluginCatalogWatcher(profile, refresh, watchDirectory = watch) {
   const watchers = new Map()
   let timer
   let closed = false
@@ -215,9 +215,10 @@ export function createPluginCatalogWatcher(profile, refresh) {
       for (const folder of next) {
         if (watchers.has(folder)) continue
         try {
-          const watcher = watch(folder, { persistent: false }, (event, name) => {
+          const watcher = watchDirectory(folder, { persistent: false }, (event, name) => {
+            if (closed || watchers.get(folder) !== watcher) return
             if (folder !== profile && event === 'rename' && isWatchedFolderSelfRename(folder, name)) {
-              if (process.platform !== 'win32' || watchers.get(folder) === watcher) watchers.delete(folder)
+              watchers.delete(folder)
               watcher.close()
             }
             const isPluginsDir = name == null || (process.platform === 'win32'

@@ -367,6 +367,15 @@ test('plugin catalog watcher rescans once after adding watches so a removal in t
   await writeFile(path.join(late, 'manifest.json'), JSON.stringify({ name: 'Late', id: 'local.late', api: '1.0.0', main: 'dist/code.js' }))
   await writeFile(path.join(late, 'dist', 'code.js'), 'figma.closePlugin()')
 
+  // Model the startup gap deterministically. An OS notification would make
+  // this test pass without reconciliation, or cause a second real refresh.
+  // The preceding test exercises actual directory notifications.
+  const active = new Set()
+  const silentWatch = folder => {
+    assert.ok(!active.has(folder))
+    active.add(folder)
+    return Object.assign(new EventEmitter(), { close() { active.delete(folder) } })
+  }
   let refreshes = 0
   let latest = []
   let watcher
@@ -375,7 +384,7 @@ test('plugin catalog watcher rescans once after adding watches so a removal in t
     const watchFolders = new Set()
     latest = (await scanDeclaredPlugins(pluginsDir, { watchFolders })).plugins
     watcher.update(watchFolders)
-  })
+  }, silentWatch)
   try {
     const initialFolders = new Set()
     latest = (await scanDeclaredPlugins(pluginsDir, { watchFolders: initialFolders })).plugins
@@ -390,9 +399,11 @@ test('plugin catalog watcher rescans once after adding watches so a removal in t
     const settled = refreshes
     await new Promise(resolve => setTimeout(resolve, 750))
     assert.equal(refreshes, settled)
-    assert.ok(settled >= 1)
+    assert.equal(settled, 1)
+    assert.ok(!active.has(late))
   } finally {
     watcher.close()
+    assert.equal(active.size, 0)
     await rm(root, { recursive: true, force: true })
   }
 })
