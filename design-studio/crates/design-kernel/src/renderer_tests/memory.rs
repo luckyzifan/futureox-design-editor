@@ -272,39 +272,71 @@ fn render_failure_releases_all_planes_masks_and_effects_and_next_frame_is_unchan
 #[test]
 fn bounded_backdrop_matches_full_domain_bits() {
     let mut engine = Engine::new();
-    for (glass, fallback) in [(false,false), (true,false), (true,true)] {
+    for (glass, fallback) in [(false, false), (true, false), (true, true)] {
         for nested in [0, 1, 2] {
-        for rotation in [0_f64, 0.23] {
-            let (sin, cos) = rotation.sin_cos();
-            let effect = if glass { json!({"kind":"glass","radius":3.7,"color":"#ffffff","glass":{"depth":8,"bevelSize":2,"refraction":0.7,"dispersion":0.8,"lightAngle":37,"lightIntensity":0.6}}) }
-                else { json!({"kind":"background-blur","radius":3.7,"color":"#ffffff"}) };
-            let mut document = json!({"schemaVersion":5,"id":"d","name":"regions",
+            for rotation in [0_f64, 0.23] {
+                let (sin, cos) = rotation.sin_cos();
+                let effect = if glass {
+                    json!({"kind":"glass","radius":3.7,"color":"#ffffff","glass":{"depth":8,"bevelSize":2,"refraction":0.7,"dispersion":0.8,"lightAngle":37,"lightIntensity":0.6}})
+                } else {
+                    json!({"kind":"background-blur","radius":3.7,"color":"#ffffff"})
+                };
+                let mut document = json!({"schemaVersion":5,"id":"d","name":"regions",
                 "pages":[{"id":"p","name":"p","children":["a","b","c"],"background":"#234567"}],
                 "nodes":{
                     "a":{"id":"a","kind":"rectangle","transform":[1,0,0,1,-15.3,-7.7],"width":39,"height":58,"fills":[{"kind":"solid","color":"#8765ab","opacity":0.5}]},
                     "b":{"id":"b","kind":"rectangle","transform":[cos,sin,-sin,cos,3.25,5.75],"width":49,"height":37,"opacity":0.7,"fills":[{"kind":"solid","color":"#b34789","opacity":0.125}],"effects":[effect.clone()]},
                     "c":{"id":"c","kind":if fallback {"ellipse"} else {"rectangle"},"radii":[3,3,3,3],"transform":[1,0,0,1,19.5,13.25],"width":43,"height":31,"effects":[effect]}
                 }});
-            if nested > 0 {
-                document["pages"][0]["children"] = json!(["g"]);
-                document["nodes"]["g"] = json!({"id":"g","kind":"frame","width":60,"height":44,"transform":[1,0,0,1,-2.25,1.75],"clip":true,"opacity":0.8,"blend":if nested == 1 {"pass-through"} else {"normal"},"children":["a","b","c"],"fills":[{"kind":"solid","color":"#13579b","opacity":0.25}]});
+                if nested > 0 {
+                    document["pages"][0]["children"] = json!(["g"]);
+                    document["nodes"]["g"] = json!({"id":"g","kind":"frame","width":60,"height":44,"transform":[1,0,0,1,-2.25,1.75],"clip":true,"opacity":0.8,"blend":if nested == 1 {"pass-through"} else {"normal"},"children":["a","b","c"],"fills":[{"kind":"solid","color":"#13579b","opacity":0.25}]});
+                }
+                engine.load_document(&document.to_string()).unwrap();
+                let options: RenderOptions = serde_json::from_value(json!({"pageId":"p","width":64,"height":48,"transparent":true,"rasterProfile":"analytic","view":{"zoom":1.3,"x":-3.25,"y":-7.75}})).unwrap();
+                let viewport = Rect::new(0, 0, 64, 48);
+                let full_budget = Budget::new(COMPOSITING_BYTES);
+                let roi_budget = Budget::new(COMPOSITING_BYTES);
+                let reference = engine
+                    .render_surfaces_regions(
+                        &options,
+                        false,
+                        viewport,
+                        0,
+                        full_budget.clone(),
+                        false,
+                    )
+                    .unwrap();
+                let actual = engine
+                    .render_surfaces_regions(&options, false, viewport, 0, roi_budget.clone(), true)
+                    .unwrap();
+                if !fallback {
+                    assert!(
+                        roi_budget.usage().allocated_surface_pixels
+                            < full_budget.usage().allocated_surface_pixels,
+                        "ROI branch must reduce surface work: glass={glass} nested={nested} rotation={rotation} full={} roi={}",
+                        full_budget.usage().allocated_surface_pixels,
+                        roi_budget.usage().allocated_surface_pixels
+                    );
+                }
+                save_bounded_oracle_fixture(
+                    &format!(
+                        "glass-{glass}-fallback-{fallback}-nested-{nested}-rotation-{rotation}"
+                    ),
+                    &document,
+                    &options,
+                    &actual[0].rgba8(viewport),
+                );
+                for y in 0..48 {
+                    for x in 0..64 {
+                        assert_eq!(
+                            actual[0].at(x, y).0.map(f32::to_bits),
+                            reference[0].at(x, y).0.map(f32::to_bits),
+                            "glass={glass} fallback={fallback} nested={nested} rotation={rotation} ({x},{y})"
+                        );
+                    }
+                }
             }
-            engine.load_document(&document.to_string()).unwrap();
-            let options: RenderOptions = serde_json::from_value(json!({"pageId":"p","width":64,"height":48,"transparent":true,"rasterProfile":"analytic","view":{"zoom":1.3,"x":-3.25,"y":-7.75}})).unwrap();
-            let viewport = Rect::new(0,0,64,48);
-            let full_budget = Budget::new(COMPOSITING_BYTES);
-            let roi_budget = Budget::new(COMPOSITING_BYTES);
-            let reference = engine.render_surfaces_regions(&options,false,viewport,0,full_budget.clone(),false).unwrap();
-            let actual = engine.render_surfaces_regions(&options,false,viewport,0,roi_budget.clone(),true).unwrap();
-            if !fallback {
-                assert!(roi_budget.usage().allocated_surface_pixels < full_budget.usage().allocated_surface_pixels,
-                    "ROI branch must reduce surface work: glass={glass} nested={nested} rotation={rotation} full={} roi={}",full_budget.usage().allocated_surface_pixels,roi_budget.usage().allocated_surface_pixels);
-            }
-            save_bounded_oracle_fixture(&format!("glass-{glass}-fallback-{fallback}-nested-{nested}-rotation-{rotation}"), &document, &options, &actual[0].rgba8(viewport));
-            for y in 0..48 { for x in 0..64 {
-                assert_eq!(actual[0].at(x,y).0.map(f32::to_bits),reference[0].at(x,y).0.map(f32::to_bits),"glass={glass} fallback={fallback} nested={nested} rotation={rotation} ({x},{y})");
-            }}
-        }
         }
     }
 }
@@ -380,13 +412,39 @@ fn bounded_planner_uses_boolean_render_children_and_skips_hidden_nodes() {
             "hidden":{"id":"hidden","kind":"rectangle","width":80,"height":80,"visible":false,"effects":[{"kind":"background-blur","radius":12,"color":"#ffffff"}]},
             "zero":{"id":"zero","kind":"rectangle","width":80,"height":80,"opacity":0,"effects":[{"kind":"background-blur","radius":12,"color":"#ffffff"}]}
         }}).to_string()).unwrap();
-    assert!(!engine.doc.as_ref().unwrap().nodes["boolean"].children.is_empty());
-    assert!(engine.doc.as_ref().unwrap().nodes["boolean"].render_children().is_empty());
+    assert!(
+        !engine.doc.as_ref().unwrap().nodes["boolean"]
+            .children
+            .is_empty()
+    );
+    assert!(
+        engine.doc.as_ref().unwrap().nodes["boolean"]
+            .render_children()
+            .is_empty()
+    );
     let options: RenderOptions = serde_json::from_value(json!({"pageId":"p","width":48,"height":40,"rasterProfile":"analytic","view":{"zoom":1,"x":0,"y":0}})).unwrap();
-    let viewport = Rect::new(0,0,48,40);
-    let full = engine.render_surfaces_regions(&options,false,viewport,0,Budget::new(COMPOSITING_BYTES),false).unwrap();
-    let roi = engine.render_surfaces_regions(&options,false,viewport,0,Budget::new(COMPOSITING_BYTES),true).unwrap();
-    assert_eq!(full[0].rgba8(viewport),roi[0].rgba8(viewport));
+    let viewport = Rect::new(0, 0, 48, 40);
+    let full = engine
+        .render_surfaces_regions(
+            &options,
+            false,
+            viewport,
+            0,
+            Budget::new(COMPOSITING_BYTES),
+            false,
+        )
+        .unwrap();
+    let roi = engine
+        .render_surfaces_regions(
+            &options,
+            false,
+            viewport,
+            0,
+            Budget::new(COMPOSITING_BYTES),
+            true,
+        )
+        .unwrap();
+    assert_eq!(full[0].rgba8(viewport), roi[0].rgba8(viewport));
 }
 
 #[test]
@@ -394,18 +452,33 @@ fn bounded_glass_preserves_image_mip_and_gradient_coordinate_domains() {
     use base64::Engine as _;
     let mut png = Vec::new();
     {
-        let mut encoder = png::Encoder::new(&mut png,64,64);
+        let mut encoder = png::Encoder::new(&mut png, 64, 64);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header().unwrap();
-        let pixels: Vec<u8> = (0..64*64).flat_map(|i| [(i*37%256) as u8,(i*71%256) as u8,(i*13%256) as u8,((i*19%192)+63) as u8]).collect();
+        let pixels: Vec<u8> = (0..64 * 64)
+            .flat_map(|i| {
+                [
+                    (i * 37 % 256) as u8,
+                    (i * 71 % 256) as u8,
+                    (i * 13 % 256) as u8,
+                    ((i * 19 % 192) + 63) as u8,
+                ]
+            })
+            .collect();
         writer.write_image_data(&pixels).unwrap();
     }
-    let uri = format!("data:image/png;base64,{}",base64::engine::general_purpose::STANDARD.encode(png));
-    for kind in ["image","linear"] {
+    let uri = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png)
+    );
+    for kind in ["image", "linear"] {
         let mut engine = Engine::new();
-        let paint = if kind == "image" {json!({"kind":"image","color":"#ffffff","image":uri})}
-            else {json!({"kind":"linear","color":"#ffffff","angle":37,"stops":[{"offset":0,"color":"#7132ef"},{"offset":1,"color":"#13dc95"}]})};
+        let paint = if kind == "image" {
+            json!({"kind":"image","color":"#ffffff","image":uri})
+        } else {
+            json!({"kind":"linear","color":"#ffffff","angle":37,"stops":[{"offset":0,"color":"#7132ef"},{"offset":1,"color":"#13dc95"}]})
+        };
         engine.load_document(&json!({"schemaVersion":5,"id":"d","name":"Paint basis",
             "pages":[{"id":"p","name":"p","children":["background","lens"],"background":"#ffffff"}],
             "nodes":{
@@ -413,47 +486,79 @@ fn bounded_glass_preserves_image_mip_and_gradient_coordinate_domains() {
                 "lens":{"id":"lens","kind":"rectangle","width":52,"height":39,"radii":[3,3,3,3],"transform":[1,0,0,1,-2.25,3.5],"effects":[{"kind":"glass","radius":4,"color":"#ffffff","glass":{"depth":7,"refraction":0.8,"dispersion":0.7,"lightAngle":37,"lightIntensity":0.3}}]}
             }}).to_string()).unwrap();
         let options: RenderOptions = serde_json::from_value(json!({"pageId":"p","width":48,"height":40,"transparent":true,"rasterProfile":"analytic","view":{"zoom":0.51,"x":3.25,"y":-1.75}})).unwrap();
-        let viewport = Rect::new(0,0,48,40);
+        let viewport = Rect::new(0, 0, 48, 40);
         let full_budget = Budget::new(COMPOSITING_BYTES);
         let roi_budget = Budget::new(COMPOSITING_BYTES);
-        let full = engine.render_surfaces_regions(&options,false,viewport,0,full_budget.clone(),false).unwrap();
-        let roi = engine.render_surfaces_regions(&options,false,viewport,0,roi_budget.clone(),true).unwrap();
-        assert!(roi_budget.usage().allocated_surface_pixels < full_budget.usage().allocated_surface_pixels);
-        save_bounded_oracle_fixture(&format!("paint-{kind}"), &serde_json::to_value(engine.doc.as_ref().unwrap()).unwrap(), &options, &roi[0].rgba8(viewport));
-        for y in 0..40 { for x in 0..48 {
-            assert_eq!(full[0].at(x,y).0.map(f32::to_bits),roi[0].at(x,y).0.map(f32::to_bits),"{kind} ({x},{y})");
-        }}
+        let full = engine
+            .render_surfaces_regions(&options, false, viewport, 0, full_budget.clone(), false)
+            .unwrap();
+        let roi = engine
+            .render_surfaces_regions(&options, false, viewport, 0, roi_budget.clone(), true)
+            .unwrap();
+        assert!(
+            roi_budget.usage().allocated_surface_pixels
+                < full_budget.usage().allocated_surface_pixels
+        );
+        save_bounded_oracle_fixture(
+            &format!("paint-{kind}"),
+            &serde_json::to_value(engine.doc.as_ref().unwrap()).unwrap(),
+            &options,
+            &roi[0].rgba8(viewport),
+        );
+        for y in 0..40 {
+            for x in 0..48 {
+                assert_eq!(
+                    full[0].at(x, y).0.map(f32::to_bits),
+                    roi[0].at(x, y).0.map(f32::to_bits),
+                    "{kind} ({x},{y})"
+                );
+            }
+        }
     }
 }
 
-fn save_bounded_oracle_fixture(name: &str, document: &serde_json::Value, options: &RenderOptions, rgba: &[u8]) {
-    let Some(directory) = std::env::var_os("DESIGN_ROI_ORACLE_DIR") else { return; };
+fn save_bounded_oracle_fixture(
+    name: &str,
+    document: &serde_json::Value,
+    options: &RenderOptions,
+    rgba: &[u8],
+) {
+    let Some(directory) = std::env::var_os("DESIGN_ROI_ORACLE_DIR") else {
+        return;
+    };
     let directory = std::path::PathBuf::from(directory);
     std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(directory.join(format!("{name}.json")), serde_json::to_vec(&json!({"document":document,"options":options})).unwrap()).unwrap();
+    std::fs::write(
+        directory.join(format!("{name}.json")),
+        serde_json::to_vec(&json!({"document":document,"options":options})).unwrap(),
+    )
+    .unwrap();
     std::fs::write(directory.join(format!("{name}.rgba")), rgba).unwrap();
 }
 
 #[test]
 fn bounded_single_backdrop_tiles_match_direct_at_clipped_edges() {
-    for nested in [false,true] {
+    for nested in [false, true] {
         let mut engine = Engine::new();
         let mut document = json!({"schemaVersion":5,"id":"d","name":"Single consumer tile certificate",
-            "pages":[{"id":"p","name":"p","background":"#334455","children":["background","lens"]}],
-            "nodes":{
-                "background":{"id":"background","kind":"rectangle","width":73,"height":67,"transform":[1,0,0,1,-9.25,-7.5],"fills":[{"kind":"solid","color":"#ce6589","opacity":0.6}]},
-                "lens":{"id":"lens","kind":"rectangle","width":47,"height":39,"radii":[4,4,4,4],"transform":[0.98,0.13,-0.13,0.98,1.25,2.75],"effects":[{"kind":"glass","radius":3.7,"color":"#ffffff","glass":{"depth":8,"refraction":0.7,"dispersion":0.8,"lightAngle":37,"lightIntensity":0.6}}]}
-            }});
+        "pages":[{"id":"p","name":"p","background":"#334455","children":["background","lens"]}],
+        "nodes":{
+            "background":{"id":"background","kind":"rectangle","width":73,"height":67,"transform":[1,0,0,1,-9.25,-7.5],"fills":[{"kind":"solid","color":"#ce6589","opacity":0.6}]},
+            "lens":{"id":"lens","kind":"rectangle","width":47,"height":39,"radii":[4,4,4,4],"transform":[0.98,0.13,-0.13,0.98,1.25,2.75],"effects":[{"kind":"glass","radius":3.7,"color":"#ffffff","glass":{"depth":8,"refraction":0.7,"dispersion":0.8,"lightAngle":37,"lightIntensity":0.6}}]}
+        }});
         if nested {
             document["pages"][0]["children"] = json!(["parent"]);
             document["nodes"]["parent"] = json!({"id":"parent","kind":"frame","width":39,"height":33,"transform":[1,0,0,1,-2.25,1.75],"clip":true,"opacity":0.7,"blend":"pass-through","children":["background","lens"]});
         }
         engine.load_document(&document.to_string()).unwrap();
         let options: RenderOptions = serde_json::from_value(json!({"pageId":"p","width":64,"height":48,"transparent":true,"rasterProfile":"analytic","view":{"zoom":2,"x":-19,"y":-11}})).unwrap();
-        assert_eq!(crate::export::backdrop_padding(&engine,&options,Rect::new(0,0,64,48)).unwrap(),0);
+        assert_eq!(
+            crate::export::backdrop_padding(&engine, &options, Rect::new(0, 0, 64, 48)).unwrap(),
+            0
+        );
         let direct = engine.render(&options).unwrap();
-        let frame = engine.render_tiled_frame(&options,None).unwrap();
-        assert_eq!(direct,frame.rgba,"nested={nested}");
+        let frame = engine.render_tiled_frame(&options, None).unwrap();
+        assert_eq!(direct, frame.rgba, "nested={nested}");
     }
 }
 
@@ -513,10 +618,28 @@ fn bounded_planner_skips_descendants_of_geometry_culled_frames() {
             "unprepared":{"id":"unprepared","kind":"rectangle","width":24,"height":24,"fills":[{"kind":"solid","color":"#ff0000"}]}
         }}).to_string()).unwrap();
     let options: RenderOptions = serde_json::from_value(json!({"pageId":"p","width":64,"height":48,"rasterProfile":"analytic","view":{"zoom":1,"x":0,"y":0}})).unwrap();
-    let viewport = Rect::new(0,0,64,48);
-    let full = engine.render_surfaces_regions(&options,false,viewport,0,Budget::new(COMPOSITING_BYTES),false).unwrap();
-    let roi = engine.render_surfaces_regions(&options,false,viewport,0,Budget::new(COMPOSITING_BYTES),true).unwrap();
-    assert_eq!(full[0].rgba8(viewport),roi[0].rgba8(viewport));
+    let viewport = Rect::new(0, 0, 64, 48);
+    let full = engine
+        .render_surfaces_regions(
+            &options,
+            false,
+            viewport,
+            0,
+            Budget::new(COMPOSITING_BYTES),
+            false,
+        )
+        .unwrap();
+    let roi = engine
+        .render_surfaces_regions(
+            &options,
+            false,
+            viewport,
+            0,
+            Budget::new(COMPOSITING_BYTES),
+            true,
+        )
+        .unwrap();
+    assert_eq!(full[0].rgba8(viewport), roi[0].rgba8(viewport));
 }
 
 #[test]
@@ -530,10 +653,25 @@ fn extreme_zoom_halo_keeps_layer_content_instead_of_failing_the_frame() {
             "effects":[{"kind":"blur","radius":80,"color":"#000000"}]}}
     }).to_string()).unwrap();
     let options: RenderOptions = serde_json::from_value(json!({"pageId":"p","width":64,"height":48,"transparent":false,"rasterProfile":"analytic","view":{"zoom":32,"x":0,"y":0}})).unwrap();
-    let exact = engine.render_surfaces_regions(&options, false, Rect::new(0, 0, 64, 48), 0, Budget::new(COMPOSITING_BYTES), true);
-    assert_eq!(exact.err().as_deref(), Some("Combined filter dependency halo exceeds 2048 device pixels"));
-    assert!(engine.render_png(&options).is_err(), "an exact PNG must never contain the pressure preview");
-    let bytes = engine.render(&options).expect("degraded display keeps the frame");
+    let exact = engine.render_surfaces_regions(
+        &options,
+        false,
+        Rect::new(0, 0, 64, 48),
+        0,
+        Budget::new(COMPOSITING_BYTES),
+        true,
+    );
+    assert_eq!(
+        exact.err().as_deref(),
+        Some("Combined filter dependency halo exceeds 2048 device pixels")
+    );
+    assert!(
+        engine.render_png(&options).is_err(),
+        "an exact PNG must never contain the pressure preview"
+    );
+    let bytes = engine
+        .render(&options)
+        .expect("degraded display keeps the frame");
     assert_eq!(bytes.len(), 64 * 48 * 4);
     // World (0.25, 0.25) at 32x is device pixel 8. The fill must survive
     // even though the blur halo cannot be admitted.
@@ -542,7 +680,10 @@ fn extreme_zoom_halo_keeps_layer_content_instead_of_failing_the_frame() {
         [bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]
     };
     let inside = pixel(16, 16);
-    assert!(inside[0] > 140 && inside[1] < 80 && inside[2] < 120, "fill retained, got {inside:?}");
+    assert!(
+        inside[0] > 140 && inside[1] < 80 && inside[2] < 120,
+        "fill retained, got {inside:?}"
+    );
     let outside = pixel(1, 1);
     assert_eq!(outside, [255, 255, 255, 255]);
 }
@@ -557,18 +698,33 @@ fn device_rect_halo_keeps_the_fill_instead_of_failing_the_tile() {
             "effects":[{"kind":"blur","radius":80,"color":"#000000"}]}}
     }).to_string()).unwrap();
     let mut options: RenderOptions = serde_json::from_value(json!({"pageId":"p","width":64,"height":48,"transparent":false,"rasterProfile":"analytic","view":{"zoom":32,"x":0,"y":0}})).unwrap();
-    let exact = engine.render_surfaces_regions(&options, false, Rect::new(0, 0, 64, 48), 0, Budget::new(COMPOSITING_BYTES), true);
-    assert_eq!(exact.err().as_deref(), Some("Combined filter dependency halo exceeds 2048 device pixels"));
+    let exact = engine.render_surfaces_regions(
+        &options,
+        false,
+        Rect::new(0, 0, 64, 48),
+        0,
+        Budget::new(COMPOSITING_BYTES),
+        true,
+    );
+    assert_eq!(
+        exact.err().as_deref(),
+        Some("Combined filter dependency halo exceeds 2048 device pixels")
+    );
     assert!(engine.render_device_rect(&options, 0, 0, 64, 48).is_err());
     options.interactive_effects = true;
-    let bytes = engine.render_device_rect(&options, 0, 0, 64, 48).expect("tile degrade keeps the fill");
+    let bytes = engine
+        .render_device_rect(&options, 0, 0, 64, 48)
+        .expect("tile degrade keeps the fill");
     assert_eq!(bytes.len(), 64 * 48 * 4);
     let pixel = |x: usize, y: usize| {
         let i = (y * 64 + x) * 4;
         [bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]
     };
     let inside = pixel(16, 16);
-    assert!(inside[0] > 140 && inside[1] < 80 && inside[2] < 120, "fill retained, got {inside:?}");
+    assert!(
+        inside[0] > 140 && inside[1] < 80 && inside[2] < 120,
+        "fill retained, got {inside:?}"
+    );
     let outside = pixel(1, 1);
     assert_eq!(outside, [255, 255, 255, 255]);
 }
@@ -576,13 +732,27 @@ fn device_rect_halo_keeps_the_fill_instead_of_failing_the_tile() {
 #[test]
 fn small_analytic_frame_matches_exact_surfaces() {
     let mut engine = Engine::new();
-    engine.load_document(&json!({"schemaVersion":5,"id":"d","name":"Small",
-        "pages":[{"id":"p","name":"p","background":"#ffffff","children":["a"]}],
-        "nodes":{"a":{"id":"a","kind":"rectangle","width":8,"height":8,
-            "fills":[{"kind":"solid","color":"#2244cc"}]}}
-    }).to_string()).unwrap();
+    engine
+        .load_document(
+            &json!({"schemaVersion":5,"id":"d","name":"Small",
+                "pages":[{"id":"p","name":"p","background":"#ffffff","children":["a"]}],
+                "nodes":{"a":{"id":"a","kind":"rectangle","width":8,"height":8,
+                    "fills":[{"kind":"solid","color":"#2244cc"}]}}
+            })
+            .to_string(),
+        )
+        .unwrap();
     let options: RenderOptions = serde_json::from_value(json!({"pageId":"p","width":16,"height":16,"transparent":false,"rasterProfile":"analytic","view":{"zoom":1,"x":0,"y":0}})).unwrap();
-    let exact = engine.render_surfaces_regions(&options, false, Rect::new(0, 0, 16, 16), 0, Budget::new(COMPOSITING_BYTES), true).unwrap();
+    let exact = engine
+        .render_surfaces_regions(
+            &options,
+            false,
+            Rect::new(0, 0, 16, 16),
+            0,
+            Budget::new(COMPOSITING_BYTES),
+            true,
+        )
+        .unwrap();
     let bytes = engine.render(&options).unwrap();
     assert_eq!(bytes, exact[0].rgba8(Rect::new(0, 0, 16, 16)));
 }
@@ -601,7 +771,14 @@ fn oversized_analytic_blur_keeps_fill_when_the_frame_cannot_fit() {
             "effects":[{"kind":"blur","radius":800,"color":"#000000"}]}}
     }).to_string()).unwrap();
     let options: RenderOptions = serde_json::from_value(json!({"pageId":"p","width":256,"height":256,"transparent":false,"rasterProfile":"analytic","view":{"zoom":2,"x":0,"y":0}})).unwrap();
-    let exact = engine.render_surfaces_regions(&options, false, Rect::new(0, 0, 256, 256), 0, Budget::new(COMPOSITING_BYTES), true);
+    let exact = engine.render_surfaces_regions(
+        &options,
+        false,
+        Rect::new(0, 0, 256, 256),
+        0,
+        Budget::new(COMPOSITING_BYTES),
+        true,
+    );
     let error = match exact {
         Err(error) => error,
         Ok(_) => panic!("full frame must not admit this blur stack"),
@@ -613,14 +790,19 @@ fn oversized_analytic_blur_keeps_fill_when_the_frame_cannot_fit() {
             || error == "Frame compositing work budget exceeded",
         "{error}"
     );
-    let bytes = engine.render(&options).expect("degraded display keeps the frame");
+    let bytes = engine
+        .render(&options)
+        .expect("degraded display keeps the frame");
     assert_eq!(bytes.len(), 256 * 256 * 4);
     let pixel = |x: usize, y: usize| {
         let i = (y * 256 + x) * 4;
         [bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]
     };
     let inside = pixel(64, 64);
-    assert!(inside[0] > 140 && inside[1] < 120 && inside[2] < 140, "fill retained, got {inside:?}");
+    assert!(
+        inside[0] > 140 && inside[1] < 120 && inside[2] < 140,
+        "fill retained, got {inside:?}"
+    );
     let outside = pixel(4, 4);
     assert_eq!(outside, [255, 255, 255, 255]);
 }
@@ -649,14 +831,26 @@ fn shadow_effect(kind: &str, radius: f64) -> serde_json::Value {
 }
 fn export_view(scale: f64) -> RenderOptions {
     let side = (256. * scale).round() as u32;
-    serde_json::from_value(json!({"pageId":"p","width":side,"height":side,"transparent":false,
-        "rasterProfile":"figma","view":{"x":0,"y":0,"zoom":scale}})).unwrap()
+    serde_json::from_value(
+        json!({"pageId":"p","width":side,"height":side,"transparent":false,
+        "rasterProfile":"figma","view":{"x":0,"y":0,"zoom":scale}}),
+    )
+    .unwrap()
 }
 fn render_shadow(effects: serde_json::Value, scale: f64) -> (Vec<crate::blend::Pixel>, usize) {
     let mut engine = Engine::new();
-    engine.load_document(&shadow_fixture(effects.clone())).unwrap();
-    if let Some(radius) = effects.get(0).and_then(|effect| effect.get("radius")).and_then(|value| value.as_f64()) {
-        assert_eq!(engine.source_doc.as_ref().unwrap().nodes["rect"].effects[0].radius, radius);
+    engine
+        .load_document(&shadow_fixture(effects.clone()))
+        .unwrap();
+    if let Some(radius) = effects
+        .get(0)
+        .and_then(|effect| effect.get("radius"))
+        .and_then(|value| value.as_f64())
+    {
+        assert_eq!(
+            engine.source_doc.as_ref().unwrap().nodes["rect"].effects[0].radius,
+            radius
+        );
     }
     let pixels = engine.render_linear(&export_view(scale)).unwrap();
     let peak = engine.stats().peak_compositing_bytes;
@@ -675,25 +869,55 @@ fn wide_drop_shadow_exports_inside_the_existing_compositing_budget() {
     let (wide, _) = render_shadow(json!([shadow_effect("shadow", 64.)]), 2.);
     let side = 512u32;
     let center = sample(&wide, side, 256, 240);
-    assert_eq!(center, sample(&plain, side, 256, 240), "opaque fill must cover the shadow");
+    assert_eq!(
+        center,
+        sample(&plain, side, 256, 240),
+        "opaque fill must cover the shadow"
+    );
     let near = sample(&wide, side, 112, 240);
-    assert_ne!(near, sample(&plain, side, 112, 240), "radius 64 must remain visible");
-    assert_ne!(near, sample(&narrow, side, 112, 240), "radius 64 must reach farther than radius 4");
+    assert_ne!(
+        near,
+        sample(&plain, side, 112, 240),
+        "radius 64 must remain visible"
+    );
+    assert_ne!(
+        near,
+        sample(&narrow, side, 112, 240),
+        "radius 64 must reach farther than radius 4"
+    );
     for scale in [1., 3.] {
         let _ = render_shadow(json!([shadow_effect("shadow", 64.)]), scale);
     }
     let _ = render_shadow(json!([shadow_effect("inner-shadow", 64.)]), 2.);
-    let _ = render_shadow(json!([shadow_effect("shadow", 64.), shadow_effect("inner-shadow", 8.)]), 2.);
+    let _ = render_shadow(
+        json!([
+            shadow_effect("shadow", 64.),
+            shadow_effect("inner-shadow", 8.)
+        ]),
+        2.,
+    );
     let mut engine = Engine::new();
-    engine.load_document(&shadow_fixture(json!([shadow_effect("shadow", 64.)]))).unwrap();
+    engine
+        .load_document(&shadow_fixture(json!([shadow_effect("shadow", 64.)])))
+        .unwrap();
     let opts = export_view(2.);
-    let png = engine.render_color_png(&opts, crate::color::ColorOutput::default()).unwrap();
+    let png = engine
+        .render_color_png(&opts, crate::color::ColorOutput::default())
+        .unwrap();
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     let mut other = Engine::new();
-    other.load_document(&shadow_fixture(json!([shadow_effect("shadow", 64.)]))).unwrap();
-    let explicit = crate::color::ColorOutput { space: crate::color::ColorSpace::Srgb, tone_map: crate::color::ToneMap::Clip };
+    other
+        .load_document(&shadow_fixture(json!([shadow_effect("shadow", 64.)])))
+        .unwrap();
+    let explicit = crate::color::ColorOutput {
+        space: crate::color::ColorSpace::Srgb,
+        tone_map: crate::color::ToneMap::Clip,
+    };
     assert_eq!(png, other.render_color_png(&opts, explicit).unwrap());
-    assert_eq!(engine.source_doc.as_ref().unwrap().nodes["rect"].effects[0].radius, 64.);
+    assert_eq!(
+        engine.source_doc.as_ref().unwrap().nodes["rect"].effects[0].radius,
+        64.
+    );
 }
 
 #[test]
@@ -702,10 +926,17 @@ fn selected_frame_radius_64_exports_512_png_inside_the_worker_deadline() {
     // the product entry: the selected 256 frame, explicit sRGB, scale 2.
     let started = std::time::Instant::now();
     let mut engine = Engine::new();
-    engine.load_document(&shadow_fixture(json!([shadow_effect("shadow", 64.)]))).unwrap();
+    engine
+        .load_document(&shadow_fixture(json!([shadow_effect("shadow", 64.)])))
+        .unwrap();
     let request = crate::export::RegionRequest {
         page_id: "p".into(),
-        bounds: crate::export::ExportBounds { x: 0., y: 0., width: 256., height: 256. },
+        bounds: crate::export::ExportBounds {
+            x: 0.,
+            y: 0.,
+            width: 256.,
+            height: 256.,
+        },
         scale: 2.,
         node_ids: Some(vec!["frame".into()]),
         raster_profile: Some(crate::fidelity::RasterProfile::Figma),
@@ -716,21 +947,36 @@ fn selected_frame_radius_64_exports_512_png_inside_the_worker_deadline() {
     };
     let png = engine.render_region_png(&request).unwrap();
     let elapsed = started.elapsed();
-    assert!(elapsed.as_millis() < 20_000, "selected 512 export took {elapsed:?}");
+    assert!(
+        elapsed.as_millis() < 20_000,
+        "selected 512 export took {elapsed:?}"
+    );
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     let ledger = engine.compositing_ledger();
     assert_eq!(ledger.budget_rejections, 0, "{ledger:?}");
-    assert!(ledger.scene_peak_bytes <= COMPOSITING_BYTES && ledger.scene_peak_bytes > 0, "peak {}", ledger.scene_peak_bytes);
-    assert_eq!(engine.source_doc.as_ref().unwrap().nodes["rect"].effects[0].radius, 64.);
+    assert!(
+        ledger.scene_peak_bytes <= COMPOSITING_BYTES && ledger.scene_peak_bytes > 0,
+        "peak {}",
+        ledger.scene_peak_bytes
+    );
+    assert_eq!(
+        engine.source_doc.as_ref().unwrap().nodes["rect"].effects[0].radius,
+        64.
+    );
     let image = image::load_from_memory(&png).unwrap().into_rgba8();
     assert_eq!(image.dimensions(), (512, 512));
     let mut bare = Engine::new();
     bare.load_document(&shadow_fixture(json!([]))).unwrap();
-    let plain = image::load_from_memory(&bare.render_region_png(&request).unwrap()).unwrap().into_rgba8();
+    let plain = image::load_from_memory(&bare.render_region_png(&request).unwrap())
+        .unwrap()
+        .into_rgba8();
     let shadow = image.get_pixel(112, 240).0;
     let background = plain.get_pixel(112, 240).0;
     assert_ne!(shadow, background, "radius 64 did not change the frame");
-    assert!(shadow[0] < background[0], "shadow {shadow:?} background {background:?}");
+    assert!(
+        shadow[0] < background[0],
+        "shadow {shadow:?} background {background:?}"
+    );
     let fill = image.get_pixel(256, 240).0;
     assert!(fill[2] > fill[0] && fill[3] == 255, "fill {fill:?}");
 }
@@ -751,15 +997,27 @@ fn degraded_display_budget_does_not_double_expand_already_padded_shadow_surface(
     .unwrap();
     // On a 128x128 degraded tile at 32x, the 384px shadow halo is already
     // included in `layer` (896x896 = 802,816 px <= 2,097,152 cap).
-    assert!(!effect_exceeds_display_budget(&shadow, 32.0, Rect::new(0, 0, 896, 896)));
+    assert!(!effect_exceeds_display_budget(
+        &shadow,
+        32.0,
+        Rect::new(0, 0, 896, 896)
+    ));
     // At 64x, `fitted_display_halo` keeps 660px (1448x1448 = 2,096,704 px <= cap).
     let halo_64 = fitted_display_halo(Rect::new(0, 0, 128, 128), 768);
     assert_eq!(halo_64, 660);
     let tile_extent = Rect::new(0, 0, 128, 128).expand(halo_64);
     assert!(!effect_exceeds_display_budget(&shadow, 64.0, tile_extent));
     // Negative controls still fail closed on oversized surfaces or halos.
-    assert!(effect_exceeds_display_budget(&shadow, 32.0, Rect::new(0, 0, 1600, 1600)));
-    assert!(effect_exceeds_display_budget(&shadow, 256.0, Rect::new(0, 0, 128, 128)));
+    assert!(effect_exceeds_display_budget(
+        &shadow,
+        32.0,
+        Rect::new(0, 0, 1600, 1600)
+    ));
+    assert!(effect_exceeds_display_budget(
+        &shadow,
+        256.0,
+        Rect::new(0, 0, 128, 128)
+    ));
     assert_eq!(fitted_display_halo(Rect::new(0, 0, 2000, 2000), 128), 0);
 }
 
