@@ -260,27 +260,27 @@ export function LayoutPanel({
           <span>{tr("最小 / 最大尺寸")}</span>
         </summary> : <summary>{tr("最小 / 最大尺寸")}</summary>}
         <div className="field-grid">
-          <UnitNumberField historyLabel="最小宽度" diagnosticFamily={2} unit="length" unitScale={units.x}
-            label={tr("最小宽度")}
-            caption={uiMode === 'figma' ? (locale === 'en' ? 'Min W' : '最小宽') : undefined}
-            value={sizing.minWidth}
-            min={0.01}
-            max={sizing.maxWidth}
-            onChange={(minWidth) => updateSize({ minWidth })}
-          />
-          <UnitNumberField historyLabel="最小高度" diagnosticFamily={2} unit="length" unitScale={units.y}
-            label={tr("最小高度")}
-            caption={uiMode === 'figma' ? (locale === 'en' ? 'Min H' : '最小高') : undefined}
-            value={sizing.minHeight}
-            min={0.01}
-            max={sizing.maxHeight}
-            onChange={(minHeight) => updateSize({ minHeight })}
-          />
+          {(['minWidth', 'minHeight'] as const).map((key, i) => {
+            const scale = i ? units.y : units.x
+            const maxVal = i ? sizing.maxHeight : sizing.maxWidth
+            const labelText = tr(i ? '最小高度' : '最小宽度')
+            return (
+              <label className="number-field" key={key}>
+                <span title={labelText}>{uiMode === 'figma' ? (locale === 'en' ? (i ? 'Min H' : 'Min W') : (i ? '最小高' : '最小宽')) : labelText}</span>
+                <DraftInput aria-label={labelText} type="number"
+                  value={sizing[key] <= 0.01 ? '' : String(Number((sizing[key] * scale).toFixed(2)))}
+                  placeholder="—"
+                  min={0.01 * scale} max={maxVal * scale}
+                  validate={(text) => text === '' || (Number.isFinite(Number(text)) && Number(text) / scale >= 0.01 && Number(text) / scale <= maxVal)}
+                  onCommit={(text) => updateSize({ [key]: text === '' ? 0.01 : Number(text) / scale })} />
+              </label>
+            )
+          })}
           {(['maxWidth', 'maxHeight'] as const).map((key, i) => (
             <label className="number-field" key={key}>
               <span title={tr(i ? '最大高度' : '最大宽度')}>{uiMode === 'figma' ? (locale === 'en' ? (i ? 'Max H' : 'Max W') : (i ? '最大高' : '最大宽')) : tr(i ? '最大高度' : '最大宽度')}</span>
               <DraftInput aria-label={tr(i ? '最大高度' : '最大宽度')} type="number"
-                value={sizing[key] >= 1e7 ? '' : String(sizing[key] * (i ? units.y : units.x))} placeholder={tr("不限")}
+                value={sizing[key] >= 1e7 ? '' : String(sizing[key] * (i ? units.y : units.x))} placeholder="—"
                 min={(i ? sizing.minHeight : sizing.minWidth) * (i ? units.y : units.x)} max={1e7 * (i ? units.y : units.x)}
                 validate={(text) => text === '' || (Number.isFinite(Number(text)) && Number(text) / (i ? units.y : units.x) >= (i ? sizing.minHeight : sizing.minWidth) && Number(text) / (i ? units.y : units.x) <= 1e7)}
                 onCommit={(text) => updateSize({ [key]: text === '' ? 1e7 : Number(text) / (i ? units.y : units.x) })} />
@@ -355,15 +355,6 @@ export function LayoutPanel({
                 clampMinimum={gapMin === 0}
                 onChange={(gap) => updateLayout({ gap })}
               />
-              {uiMode === 'figma' && layout.mode !== 'grid' && layout.wrap && (
-                <label className="labeled-select">{tr('换行间距模式')}
-                  <select aria-label={tr('换行间距模式')} value={layout.alignContent ?? 'fixed'}
-                    onChange={e => updateLayout({ alignContent: e.currentTarget.value === 'space-between' ? 'space-between' : undefined })}>
-                    <option value="fixed">{tr('固定')}</option>
-                    <option value="space-between">{tr('自动')}</option>
-                  </select>
-                </label>
-              )}
               {(uiMode !== 'figma' || layout.mode === 'grid' || (layout.wrap && !layout.alignContent)) && (
                 <UnitNumberField historyLabel={layout.mode === 'grid' ? '行间距' : '换行间距'} unit="length" diagnosticFamily={2} unitScale={layout.mode === 'vertical' ? units.x : units.y}
                   label={tr(layout.mode === 'grid' ? '行间距' : '换行间距')}
@@ -377,6 +368,15 @@ export function LayoutPanel({
               )}
             </div>
           </div>
+          {uiMode === 'figma' && layout.mode !== 'grid' && layout.wrap && (
+            <label className="labeled-select figma-wrap-gap-mode">{tr('换行间距模式')}
+              <select aria-label={tr('换行间距模式')} value={layout.alignContent ?? 'fixed'}
+                onChange={e => updateLayout({ alignContent: e.currentTarget.value === 'space-between' ? 'space-between' : undefined })}>
+                <option value="fixed">{tr('固定')}</option>
+                <option value="space-between">{tr('自动')}</option>
+              </select>
+            </label>
+          )}
           {layout.mode === 'grid' ? (
             <>
               <NumberField historyLabel="列数" diagnosticFamily={2} unit="number"

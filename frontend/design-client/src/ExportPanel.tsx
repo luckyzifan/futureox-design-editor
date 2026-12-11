@@ -9,6 +9,7 @@ import type { Editor } from './engine'
 import { immutableDocument } from './immutable-document'
 import type { DesignDocument } from './model'
 import { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
+import { translateProperty } from './property-interface-messages'
 import { scene, unionBounds } from './geometry'
 import { fitBounds } from './canvas-camera'
 import { commitExportEdits } from './export-ownership'
@@ -716,7 +717,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                   <span style={{ fontSize: 11, color: 'var(--workspace-muted)' }}>%</span>
                 </div>
               )}
-              {vectorIssues.length>0 && <p className="dialog-status-note" role="note">{tx(`当前导出内容包含${vectorIssues.join('、')}，矢量 PDF 暂不支持，该项已禁用；可导出 PDF（精确位图）。`, `This export includes ${vectorIssues.join(', ')}. Vector PDF cannot keep that yet, so the option is disabled. Exact bitmap PDF is available.`)}</p>}
+              {vectorIssues.length>0 && <p className="dialog-status-note" role="note">{tx(`当前导出内容包含${vectorIssues.join('、')}，矢量 PDF 暂不支持，该项已禁用；可导出 PDF（精确位图）。`, `This export includes ${vectorIssues.map(issue => translateProperty(issue, 'en')).join(', ')}. Vector PDF cannot keep that yet, so the option is disabled. Exact bitmap PDF is available.`)}</p>}
             </div>
           )}
 

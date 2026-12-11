@@ -337,8 +337,6 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
           )}
           {tab === 'prototype' && (
             <section>
-              <PrototypeFlowsPanel editor={editor} doc={doc} pageId={page} selection={selection}
-                onPreview={startNode => onPresent ? onPresent(startNode) : setPreview({ startNode })} />
               {n && (
                 <>
                   {selection.length === 1 && n.kind === 'frame' && <label className="labeled-select">
@@ -657,36 +655,42 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           {['navigate','back'].includes(a.kind) && <select aria-label={tr('过渡方式')} value={a.transitionStyle ?? ''} onChange={ev=>action(i,j,x=>{x.transitionStyle=(ev.target.value || undefined) as PrototypeAction['transitionStyle']})}>
                             <option value="">{tr('智能动画')}</option><option value="dissolve">{tr('溶解（透明度）')}</option><option value="none">{locale === 'en' ? 'Instant' : '即时'}</option><option value="slide-left">{tr('从左滑入')}</option><option value="slide-right">{tr('从右滑入')}</option><option value="slide-top">{tr('从上滑入')}</option><option value="slide-bottom">{tr('从下滑入')}</option>
                           </select>}
-                          <input
-                            aria-label={tr('过渡毫秒')}
-                            type="number"
-                            min={0}
-                            max={10000}
-                            value={a.durationMs || 0}
-                            disabled={a.transitionStyle === 'none' || !!a.transitionDurationVar}
-                            onChange={(ev) =>
-                              interaction(i, (e) => {
-                                e.actions[j].durationMs = Number(ev.target.value)
-                              })
-                            }
-                          />
-                          <select
-                            aria-label={tr('过渡曲线')}
-                            value={a.easingCurve || ''}
-                            disabled={a.transitionStyle === 'none' || !!a.transitionEasingVar}
-                            onChange={(ev) =>
-                              interaction(i, (e) => {
-                                e.actions[j].easingCurve =
-                                  (ev.target.value || undefined) as PrototypeAction['easingCurve']
-                              })
-                            }
-                          >
-                            <option value="">{tr('线性')}</option>
-                            <option value="ease-in">{tr('缓入')}</option>
-                            <option value="ease-out">{tr('缓出')}</option>
-                            <option value="ease-in-out">{tr('缓入缓出')}</option>
-                            <option value="spring">{tr('弹簧')}</option>
-                          </select>
+                          <label className="prototype-inline-field">
+                            <span>{locale === 'en' ? 'Duration (ms)' : '时长 (ms)'}</span>
+                            <input
+                              aria-label={tr('过渡毫秒')}
+                              type="number"
+                              min={0}
+                              max={10000}
+                              value={a.durationMs || 0}
+                              disabled={a.transitionStyle === 'none' || !!a.transitionDurationVar}
+                              onChange={(ev) =>
+                                interaction(i, (e) => {
+                                  e.actions[j].durationMs = Number(ev.target.value)
+                                })
+                              }
+                            />
+                          </label>
+                          <label className="prototype-inline-field">
+                            <span>{locale === 'en' ? 'Easing' : '缓动'}</span>
+                            <select
+                              aria-label={tr('过渡曲线')}
+                              value={a.easingCurve || ''}
+                              disabled={a.transitionStyle === 'none' || !!a.transitionEasingVar}
+                              onChange={(ev) =>
+                                interaction(i, (e) => {
+                                  e.actions[j].easingCurve =
+                                    (ev.target.value || undefined) as PrototypeAction['easingCurve']
+                                })
+                              }
+                            >
+                              <option value="">{tr('线性')}</option>
+                              <option value="ease-in">{tr('缓入')}</option>
+                              <option value="ease-out">{tr('缓出')}</option>
+                              <option value="ease-in-out">{tr('缓入缓出')}</option>
+                              <option value="spring">{tr('弹簧')}</option>
+                            </select>
+                          </label>
                           {a.transitionStyle !== 'none' && ['navigate', 'back', 'overlay', 'scroll-to'].includes(a.kind) &&
                             ([
                               ['timing', 'transitionDurationVar', locale === 'en' ? 'Timing variable' : '时长变量'],
@@ -702,43 +706,46 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             })}
                           {a.kind === 'overlay' && (
                             <div className="overlay-position-editor">
-                              <select
-                                aria-label={tr('浮层位置')}
-                                value={a.overlayPosition?.origin || 'center'}
-                                onChange={(ev) =>
-                                  interaction(i, (e) => {
-                                    const origin = ev.target.value as NonNullable<
-                                      NonNullable<PrototypeAction['overlayPosition']>['origin']
-                                    >
-                                    const previous = a.overlayPosition
-                                    e.actions[j].overlayPosition = {
-                                      ...previous,
-                                      origin,
-                                      x: origin === 'manual' ? (previous?.x ?? 0) : undefined,
-                                      y: origin === 'manual' ? (previous?.y ?? 0) : undefined,
-                                      padding: previous?.padding ?? 24,
-                                      background: previous?.background ?? true,
-                                    }
-                                  })
-                                }
-                              >
-                                {[
-                                  ['center', '居中'],
-                                  ['top-left', '左上'],
-                                  ['top-center', '上中'],
-                                  ['top-right', '右上'],
-                                  ['middle-left', '左中'],
-                                  ['middle-right', '右中'],
-                                  ['bottom-left', '左下'],
-                                  ['bottom-center', '下中'],
-                                  ['bottom-right', '右下'],
-                                  ['manual', '手动'],
-                                ].map(([value, label]) => (
-                                  <option key={value} value={value}>
-                                    {tr(label)}
-                                  </option>
-                                ))}
-                              </select>
+                              <label className="prototype-inline-field">
+                                <span>{locale === 'en' ? 'Position' : '浮层位置'}</span>
+                                <select
+                                  aria-label={tr('浮层位置')}
+                                  value={a.overlayPosition?.origin || 'center'}
+                                  onChange={(ev) =>
+                                    interaction(i, (e) => {
+                                      const origin = ev.target.value as NonNullable<
+                                        NonNullable<PrototypeAction['overlayPosition']>['origin']
+                                      >
+                                      const previous = a.overlayPosition
+                                      e.actions[j].overlayPosition = {
+                                        ...previous,
+                                        origin,
+                                        x: origin === 'manual' ? (previous?.x ?? 0) : undefined,
+                                        y: origin === 'manual' ? (previous?.y ?? 0) : undefined,
+                                        padding: previous?.padding ?? 24,
+                                        background: previous?.background ?? true,
+                                      }
+                                    })
+                                  }
+                                >
+                                  {[
+                                    ['center', '居中'],
+                                    ['top-left', '左上'],
+                                    ['top-center', '上中'],
+                                    ['top-right', '右上'],
+                                    ['middle-left', '左中'],
+                                    ['middle-right', '右中'],
+                                    ['bottom-left', '左下'],
+                                    ['bottom-center', '下中'],
+                                    ['bottom-right', '右下'],
+                                    ['manual', '手动'],
+                                  ].map(([value, label]) => (
+                                    <option key={value} value={value}>
+                                      {tr(label)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
                               {a.overlayPosition?.origin === 'manual' && (
                                 <>
                                   <input
@@ -1055,6 +1062,8 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                   ))}
                 </>
               )}
+              <PrototypeFlowsPanel editor={editor} doc={doc} pageId={page} selection={selection}
+                onPreview={startNode => onPresent ? onPresent(startNode) : setPreview({ startNode })} />
             </section>
           )}
         </div>

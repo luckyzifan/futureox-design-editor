@@ -26,7 +26,24 @@ const NATIVE_PROGRESS_TOKEN = 'FUTUREOX_NATIVE_PROGRESS '
 // metadata headroom instead of tearing the child down on a legal frame.
 export const NATIVE_RENDER_RESPONSE_BYTES = MAX_FRAME_BYTES + 2 * 1024 * 1024
 
+// Host-owned admission. 'reject' is the unchanged FIFO contract: the newest
+// request is refused once the queue is full. 'coalesce' may drop queued
+// interactive previews (never export/exact/control requests) so stale frames
+// cannot occupy the bridge or turn into an error surface.
+export const NATIVE_RENDER_ADMISSION_MODES = Object.freeze(['reject', 'coalesce'])
+
 let warnedFrameTransport = false
+
+/** Structured bridge failure. Codes stay stable across the IPC boundary:
+ * QUEUE_FULL and SUPERSEDED are admission signals, not render failures. */
+export class NativeRenderBridgeError extends Error {
+  constructor(code, message) {
+    super(message)
+    this.code = code
+  }
+}
+
+const admissionError = (code, message) => new NativeRenderBridgeError(code, message)
 
 export function nativeRenderPaths(resourcesRoot) {
   return {
@@ -36,11 +53,13 @@ export function nativeRenderPaths(resourcesRoot) {
 }
 
 export class NativeRenderProcess {
-  constructor(binaryPath, fontPath, backend, { timeoutMs = DEFAULT_NATIVE_RENDER_TIMEOUT_MS, maxTimeoutMs, spawnProcess = spawn, protocol = 'frb1', platform = process.platform, killTree = killProcessTree, frameTransport = process.env.CORE_FRAME_TRANSPORT, gpuPreference, gpuWorkingBudgetMiB, pipelineCacheDir } = {}) {
+  constructor(binaryPath, fontPath, backend, { timeoutMs = DEFAULT_NATIVE_RENDER_TIMEOUT_MS, maxTimeoutMs, spawnProcess = spawn, protocol = 'frb1', platform = process.platform, killTree = killProcessTree, frameTransport = process.env.CORE_FRAME_TRANSPORT, gpuPreference, gpuWorkingBudgetMiB, pipelineCacheDir, admission = 'reject' } = {}) {
     if (protocol !== 'json' && protocol !== 'frb1') throw new Error('Unknown native render protocol')
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('Invalid native render request timeout')
     if (maxTimeoutMs !== undefined && (!Number.isSafeInteger(maxTimeoutMs) || maxTimeoutMs < timeoutMs))
       throw new Error('Invalid native render max timeout')
+    if (!NATIVE_RENDER_ADMISSION_MODES.includes(admission)) throw new Error('Unknown native render admission policy')
+    this.admission = admission
     this.protocol = protocol
     // Host-owned policy: the slot exists only for the correlated frb1 protocol.
     // Any other value, and the json protocol, keep the unchanged stdout path.
@@ -83,6 +102,11 @@ export class NativeRenderProcess {
 
   get available() {
     return !this.closed && this.proc !== undefined && this.proc.exitCode === null && this.proc.signalCode === null
+  }
+
+  /** Requests admitted by the child bridge, including the active one. */
+  get queueDepth() {
+    return this.queue.length + Number(!!this.pending)
   }
 
   spawnProcess() {
@@ -244,12 +268,18 @@ export class NativeRenderProcess {
     this.flush()
   }
 
-  request(kind, msg) {
+  request(kind, msg, { supersedable = false } = {}) {
     if (!this.available) throw new Error('Native render process is not running')
-    if (this.queue.length + Number(!!this.pending) >= NATIVE_RENDER_MAX_PENDING)
-      return Promise.reject(new Error('Native render queue full'))
+    const full = this.queueDepth >= NATIVE_RENDER_MAX_PENDING
+    let displaced
+    if (this.admission === 'coalesce' && (supersedable || full)) {
+      displaced = this.queue.filter(queued => queued.supersedable)
+      if (!supersedable && displaced.length > 1) displaced.length = 1
+    }
+    if (full && !displaced?.length)
+      return Promise.reject(admissionError('QUEUE_FULL', 'Native render queue full'))
     if (!Number.isSafeInteger(this.nextId)) return Promise.reject(new Error('Native render sequence exhausted'))
-    const id = this.nextId++
+    const id = this.nextId
     const command = this.protocol === 'frb1' ? { ...msg, session: this.sessionId, id } : msg
     const frame = JSON.stringify(command) + '\n'
     const bytes = Buffer.byteLength(frame)
@@ -258,17 +288,26 @@ export class NativeRenderProcess {
         new Error('Native render request exceeds the 64 MiB bridge limit; large documents stay on the WASM renderer'),
         { code: 'NATIVE_RENDER_TOO_LARGE' },
       ))
-    if (this.pendingBytes + bytes > NATIVE_RENDER_MAX_PENDING_BYTES)
+    const releasedBytes = displaced?.reduce((total, queued) => total + queued.bytes, 0) ?? 0
+    if (this.pendingBytes - releasedBytes + bytes > NATIVE_RENDER_MAX_PENDING_BYTES)
       return Promise.reject(Object.assign(
         new Error('Native render request byte budget exceeded'),
         { code: 'NATIVE_RENDER_BUSY' },
       ))
+    // Commit the queue change only after the new request passes every budget.
+    this.nextId++
+    if (displaced?.length) {
+      for (const queued of displaced) {
+        this.queue.splice(this.queue.indexOf(queued), 1)
+        this.settle(queued, admissionError('SUPERSEDED', 'Native render request superseded'))
+      }
+    }
     return new Promise((resolve, reject) => {
       const hardDeadline = Date.now() + this.maxTimeoutMs
       const timer = setTimeout(() => { void this.stop(new Error('Native render timed out')) }, this.timeoutMs)
       const hardTimer = setTimeout(() => { void this.stop(new Error('Native render timed out')) }, this.maxTimeoutMs)
       this.pendingBytes += bytes
-      this.queue.push({ resolve, reject, kind, frame, bytes, timer, hardTimer, hardDeadline, id })
+      this.queue.push({ resolve, reject, kind, frame, bytes, timer, hardTimer, hardDeadline, id, supersedable })
       this.flush()
     })
   }
@@ -283,8 +322,11 @@ export class NativeRenderProcess {
     await this.request('loaded', { cmd: 'load', document: documentJson })
   }
 
-  async frame(options, pan = 0) {
-    const msg = await this.request('frame', { cmd: 'frame', options, pan })
+  async frame(options, pan = 0, intent = 'exact') {
+    // Only an explicit interactive preview is supersedable. Anything else,
+    // including an unknown intent, keeps its queued position.
+    if (intent !== 'preview' && intent !== 'exact') throw new Error('Invalid native render frame intent')
+    const msg = await this.request('frame', { cmd: 'frame', options, pan }, { supersedable: intent === 'preview' })
     return { width: msg.width, height: msg.height, rgba: msg.rgba, stats: msg.stats, ...(this.protocol === 'frb1' ? { encoding: 'rgba8' } : {}) }
   }
 
@@ -392,6 +434,8 @@ export function registerNativeRender(ipcMain, options) {
     if (!bridge) bridge = new NativeRenderProcess(binaryPath, fontPath, backend, {
       protocol: process.env.CORE_NATIVE_RENDER_PROTOCOL,
       frameTransport: process.env.CORE_FRAME_TRANSPORT,
+      spawnProcess: options.spawnProcess,
+      admission: process.env.CORE_NATIVE_RENDER_ADMISSION ?? 'reject',
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
       ...(gpuPreference === undefined ? {} : { gpuPreference }),
       ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),
@@ -407,7 +451,8 @@ export function registerNativeRender(ipcMain, options) {
         observeOwner(event)
         return { ok: true, ...(await action(...args)) }
       } catch (error) {
-        return { ok: false, error: String(error) }
+        const code = typeof error?.code === 'string' ? { code: error.code } : {}
+        return { ok: false, error: String(error), ...code }
       }
     })
   }
@@ -416,9 +461,13 @@ export function registerNativeRender(ipcMain, options) {
     await session().load(documentJson)
     return {}
   })
-  handle('frame', async (options, pan) => {
-    const result = await session().frame(options, typeof pan === 'number' ? pan : 0)
-    return result
+  handle('frame', async (options, pan, intent) => {
+    const active = session()
+    const result = await active.frame(options, typeof pan === 'number' ? pan : 0,
+      intent === undefined ? 'exact' : intent)
+    // The measured bridge depth lets an interactive caller close its own
+    // admission loop without another round trip.
+    return { ...result, queueDepth: active.queueDepth }
   })
   handle('stats', async () => ({ stats: await session().stats() }))
   handle('stop', async () => { await retire(); return {} })

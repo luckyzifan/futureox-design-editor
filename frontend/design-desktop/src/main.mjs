@@ -80,7 +80,8 @@ import {
   selectGpuPreference,
   selectNativeRenderTimeoutMs,
 } from './gpu-preference.mjs'
-import { displayCapabilityArguments, selectDisplayDither, selectHdrDisplay } from './display-policy.mjs'
+import { displayCapabilityArguments, displayFrequencyArgument, selectDisplayDither, selectDisplayFrequencyHz, selectHdrDisplay } from './display-policy.mjs'
+import { selectTileFrameBudgetMs } from './tile-frame-budget.mjs'
 import { createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
@@ -99,6 +100,9 @@ let figmaReview = { comments: true, annotations: true }
 let figmaKeyboardLayout = 'us-qwerty'
 let figmaPropertyLabels = false
 let rebuildApplicationMenu = () => {}
+// Assigned by createWindow; the display-metrics listener in whenReady calls it
+// so a same-display refresh-rate change also re-reports the window's budget.
+let pushEditorDisplayFrequency = () => {}
 
 const renderDiagnosticsEnabled = !app.isPackaged && ['1','detail'].includes(process.env.CORE_RENDER_DIAGNOSTICS)
 const terminalDiagnostics=createRenderDiagnostics({enabled:renderDiagnosticsEnabled,source:'host',session:Math.floor(Math.random()*1e12),sink:record=>console.log(PREFIX+JSON.stringify(record))})
@@ -126,6 +130,10 @@ const isolatedProfile = process.argv.includes('--desktop-isolated-profile')
 const renderCheck = renderCheckConfig(process.argv, app.isPackaged)
 const gpuPreference = selectGpuPreference(process.env.CORE_GPU_PREFERENCE)
 const gpuColdStartFallbackMs = selectGpuColdStartFallbackMs(process.env.CORE_GPU_COLD_START_FALLBACK_MS, { platform: process.platform })
+// Trusted host pin for the tile scheduler's frame time budget (A/B only).
+// Without it the budget derives from the window display's refresh rate that
+// the host forwards below; renderer storage is never a budget source.
+const tileFrameBudgetMs = selectTileFrameBudgetMs(process.env.CORE_TILE_FRAME_BUDGET_MS)
 const gpuColdStartReference = selectGpuColdStartReference(process.env.CORE_GPU_COLD_START_REFERENCE, { platform: process.platform, cpuOnly })
 const gpuColdStartPrograms = selectGpuColdStartPrograms(process.env.CORE_GPU_COLD_START_PROGRAMS, { platform: process.platform, cpuOnly })
 // Host-owned HDR display launch policy, default off. A strict CPU launch has no
@@ -1373,47 +1381,58 @@ register('save', async (value) => {
 })
 // Panel FD and ZIP exports. This does not adopt the file, grant a path, or
 // widen the blob allowlist. The native dialog is the only destination.
+// Run outside the document exclusive lock so an open export save dialog never
+// blocks background recovery writes or workspace saves with BUSY.
+let productExportActive = false
 register('export-product-file', async value => {
-  const params = record(value, ['kind', 'filename', 'bytes'])
-  const kind = params.kind
-  const text = desktopText[interfaceLocale]
-  if (kind !== 'fd' && kind !== 'html-zip' && kind !== 'assets-zip') {
-    return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message: text.productExportRejected(kind) }
+  if (productExportActive) {
+    return { status: 'error', code: 'BUSY', message: desktopText[interfaceLocale].busy || '另一个文件操作仍在进行中' }
   }
-  const expected = kind === 'fd' ? '.fd' : '.zip'
-  const limit = kind === 'fd' ? Math.min(FD_EXPORT_BYTE_LIMIT, DOCUMENT_BYTE_LIMIT)
-    : kind === 'assets-zip' ? ASSET_ZIP_BYTE_LIMIT : HTML_ZIP_BYTE_LIMIT
-  let admitted
-  try { admitted = validateProductExport(kind, params.bytes, limit) }
-  catch (error) {
-    if (error?.code === 'PRODUCT_EXPORT_REJECTED') {
+  productExportActive = true
+  try {
+    const params = record(value, ['kind', 'filename', 'bytes'])
+    const kind = params.kind
+    const text = desktopText[interfaceLocale]
+    if (kind !== 'fd' && kind !== 'html-zip' && kind !== 'assets-zip') {
       return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message: text.productExportRejected(kind) }
     }
-    throw error
-  }
-  const selection = await dialog.showSaveDialog(window, {
-    title: text.exportDesign,
-    defaultPath: exportDialogName(kind, params.filename),
-    filters: [{ name: text.exportFileFilter, extensions: [expected.slice(1)] }],
-    properties: ['showOverwriteConfirmation', 'createDirectory'],
-  })
-  if (selection.canceled || !selection.filePath) return cancelled()
-  let choice
-  try { choice = normalizeExportChoice(kind, selection.filePath) }
-  catch (error) {
-    const actual = typeof error?.actual === 'string' ? error.actual : ''
-    return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message: text.productExportExtension(actual, expected) }
-  }
-  try { await publishProductExport(choice, admitted) }
-  catch (error) {
-    if (error?.code === 'PRODUCT_EXPORT_REJECTED') {
-      const message = error.reason === 'exists' ? text.exportAppendedExists(expected) : text.productExportRejected(kind)
-      return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message }
+    const expected = kind === 'fd' ? '.fd' : '.zip'
+    const limit = kind === 'fd' ? Math.min(FD_EXPORT_BYTE_LIMIT, DOCUMENT_BYTE_LIMIT)
+      : kind === 'assets-zip' ? ASSET_ZIP_BYTE_LIMIT : HTML_ZIP_BYTE_LIMIT
+    let admitted
+    try { admitted = validateProductExport(kind, params.bytes, limit) }
+    catch (error) {
+      if (error?.code === 'PRODUCT_EXPORT_REJECTED') {
+        return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message: text.productExportRejected(kind) }
+      }
+      throw error
     }
-    throw error
+    const selection = await dialog.showSaveDialog(window, {
+      title: text.exportDesign,
+      defaultPath: exportDialogName(kind, params.filename),
+      filters: [{ name: text.exportFileFilter, extensions: [expected.slice(1)] }],
+      properties: ['showOverwriteConfirmation', 'createDirectory'],
+    })
+    if (selection.canceled || !selection.filePath) return cancelled()
+    let choice
+    try { choice = normalizeExportChoice(kind, selection.filePath) }
+    catch (error) {
+      const actual = typeof error?.actual === 'string' ? error.actual : ''
+      return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message: text.productExportExtension(actual, expected) }
+    }
+    try { await publishProductExport(choice, admitted) }
+    catch (error) {
+      if (error?.code === 'PRODUCT_EXPORT_REJECTED') {
+        const message = error.reason === 'exists' ? text.exportAppendedExists(expected) : text.productExportRejected(kind)
+        return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message }
+      }
+      throw error
+    }
+    return { status: 'ok', displayName: choice.basename }
+  } finally {
+    productExportActive = false
   }
-  return { status: 'ok', displayName: choice.basename }
-})
+}, false)
 register('recovery-write', async (value) => {
   const params = record(value, ['handle', 'documentJson', 'documentDeflate', 'displayName'])
   if (
@@ -1696,6 +1715,8 @@ async function buildWindow() {
         ...(hdrDisplay ? ['--desktop-hdr-display'] : []),
         ...(displayDither ? ['--desktop-display-dither'] : []),
         ...displayCapabilityArguments(screen.getPrimaryDisplay()),
+        ...displayFrequencyArgument(screen.getPrimaryDisplay()),
+        ...(tileFrameBudgetMs === undefined ? [] : [`--core-tile-frame-budget-ms=${tileFrameBudgetMs}`]),
         ...(gpuWorkingBudgetMiB === undefined ? [] : [`--core-gpu-working-budget-mib=${gpuWorkingBudgetMiB}`]),
         ...(gpuColdStartFallbackMs === undefined || cpuOnly ? [] : [`--core-gpu-cold-start-fallback-ms=${gpuColdStartFallbackMs}`]),
         ...(gpuColdStartReference && !cpuOnly ? ['--core-gpu-cold-start-reference'] : []),
@@ -1723,6 +1744,26 @@ async function buildWindow() {
   ownedWindow.on('move', () => constrainEditorWindow(ownedWindow, { fitBounds: false }))
   for (const event of ['unmaximize', 'leave-full-screen'])
     ownedWindow.on(event, () => constrainEditorWindow(ownedWindow))
+  // Refresh-rate-aware tile budgets re-derive when the window's display
+  // changes: report the owning display's Hz on layout changes and once after
+  // each load (correcting a launch on a non-primary display). Only preload-
+  // validated integers reach the renderer; nothing is sent while unchanged.
+  let sentDisplayFrequency
+  const pushDisplayFrequency = () => {
+    if (ownedWindow.isDestroyed()) return
+    const hz = selectDisplayFrequencyHz(screen.getDisplayMatching(ownedWindow.getBounds()))
+    if (hz === sentDisplayFrequency) return
+    sentDisplayFrequency = hz
+    ownedWindow.webContents.send('design-desktop:display-frequency', hz)
+  }
+  for (const event of ['move', 'resize', 'maximize', 'enter-full-screen', 'leave-full-screen'])
+    ownedWindow.on(event, pushDisplayFrequency)
+  ownedWindow.webContents.on('did-finish-load', () => {
+    // Each renderer starts from its launch arguments, even on the same display.
+    sentDisplayFrequency = null
+    pushDisplayFrequency()
+  })
+  pushEditorDisplayFrequency = pushDisplayFrequency
   petHost?.attachEditor(ownedWindow)
   detachMemoryWindow()
   detachMemoryWindow = memoryCleaner.attachWindow(ownedWindow)
@@ -2106,6 +2147,7 @@ else {
         if (window && !window.isDestroyed()) window.setBackgroundColor?.(windowBackgroundColor(nativeTheme))
       })
       refreshWindowsJumpList()
+      screen.on('display-metrics-changed', () => pushEditorDisplayFrequency())
       await createWindow()
       if (!quitRequested) void loadDeclaredPlugins().catch(() => console.warn('Local plugin scan skipped'))
       if (process.platform === 'linux' && !quitRequested && !smoke && !renderCheck) {

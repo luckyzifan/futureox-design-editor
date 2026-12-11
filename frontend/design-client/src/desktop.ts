@@ -165,7 +165,8 @@ export interface LargeDocumentBridge {
   close(request:LargeDocumentRequest):Promise<DesktopResult>
 }
 export type LocalPeer={id:string;name:string;documentId:string;pageId:string;view:[number,number,number];cursor:[number,number]|null;selection:string[]}
-export type NativeRenderReply<T = Record<never, never>> = ({ ok: true } & T) | { ok: false; error: string }
+/** Admission signals are structured: QUEUE_FULL or SUPERSEDED. */
+export type NativeRenderReply<T = Record<never, never>> = ({ ok: true } & T) | { ok: false; error: string; code?: string }
 /** design-kernel `GpuMemoryBreakdown` serde camelCase 导出(E6 四桶台账)。 */
 export type NativeGpuMemoryBreakdown = {
   textureBytes: number; bufferBytes: number; fixedArrayBytes: number; blobBytes: number
@@ -189,7 +190,7 @@ export type NativeRenderFramePayload =
   | { rgba: Uint8Array; encoding: 'rgba8' }
 export interface NativeRenderBridgeApi {
   load(documentJson: string): Promise<NativeRenderReply>
-  frame(options: NativeRenderFrameOptions, pan?: number): Promise<NativeRenderReply<{ width: number; height: number; stats: NativeRenderFrameStats } & NativeRenderFramePayload>>
+  frame(options: NativeRenderFrameOptions, pan?: number, intent?: 'preview' | 'exact'): Promise<NativeRenderReply<{ width: number; height: number; stats: NativeRenderFrameStats; queueDepth?: number } & NativeRenderFramePayload>>
   stop(): Promise<NativeRenderReply>
   stats(): Promise<NativeRenderReply<{ stats: { gpu_memory?: NativeGpuMemoryBreakdown } }>>
 }
@@ -482,6 +483,16 @@ export interface DesktopBridge {
     }>
     gpuWorkingBudgetMiB?: number
   }>
+  /** Host launch pin fixing the tile scheduler's derived frame time budget
+   * (A/B measurement only, 1..34 ms). Absent keeps the product derivation;
+   * renderer storage and documents never supply this value. */
+  readonly tileFrameBudgetMs?: number
+  /** Integer refresh rate (Hz) of the display owning the editor window, from
+   * trusted host configuration. Absent keeps the 16 ms product default. */
+  readonly displayFrequencyHz?: number
+  /** Host push when the window moves to another display or a display's
+   * metrics change; the preload forwards only integers 1..1000 or undefined. */
+  onDisplayFrequency?(callback: (hz?: number) => void): () => void
   /** Launch budget for the first GPU program set of a canvas. Absent keeps the
    * ordinary preview silence bound. It is not part of the execution policy. */
   readonly gpuColdStartFallbackMs?: number

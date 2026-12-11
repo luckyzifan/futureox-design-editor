@@ -209,6 +209,7 @@ import { PrototypeFlowBadges, PrototypeWire } from './PrototypeWire'
 import { usePrototypeTab } from './prototype-chrome'
 import { authorSketchHotspot, isSketchHotspot } from './sketch-hotspot'
 import { canvasLayerFeedback } from './canvas-layer-feedback'
+import { applyWholeTextStyle } from './text'
 import { presentChrome } from './english-chrome'
 import { CanvasOutlines, createOutlineScene, outlineHits } from './CanvasOutlines'
 import { ShapeBuilderCanvasOverlay } from './ShapeBuilderCanvasOverlay'
@@ -580,7 +581,7 @@ function MoveGapGuides({ gaps, zoom, crisp }: { gaps: NonNullable<SmartSnapResul
     testId="canvas-gap-snap" pillPrefix="canvas-gap-pill" />
 }
 
-export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onToggleUi, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false }: {
+export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onToggleUi, interfaceVisible, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false }: {
   sketchPrototype?: boolean
   renderPaused?: boolean
   releaseRetainedSource?: boolean
@@ -588,6 +589,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
   blurEffectIndex?: number; blurStopIndex?: number; onSelectBlurStop?: (index: number) => void; onExitBlurEdit?: () => void
   editTextRef?: React.Ref<(id: string) => void>
   onToggleUi?: () => void
+  interfaceVisible?: boolean
   onPreviewFlow?: (startNode: string) => void
   startupPreview?: StartupPixels; loading?: boolean; suppressLoadingPlaceholder?: boolean
   onOpeningStatus?: (status: 'ready' | 'failed') => void
@@ -4880,6 +4882,10 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       const source = editor.state.doc
       const wrapEnclosed = uiMode === 'sketch' && (d.creationTool === 'frame' || d.creationTool === 'section') && !d.creationClick && !space.current
       const created = editor.change(`创建${n.name}`, document => {
+        if (d.creationTool === 'text' && d.creationClick) {
+          n.sizing = { ...defaultSizing(), ...n.sizing, width: 'hug', height: 'hug' }
+          applyWholeTextStyle(n, { wrap: false })
+        }
         if (d.creationTool === 'hotspot') authorSketchHotspot(document, n)
         if (n.graphic && document.schemaVersion < 23) document.schemaVersion = 23
         document.nodes[n.id] = n
@@ -5380,6 +5386,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
         if (!displayedIndex) {
           const point = world(e)
           if (uiMode === 'sketch' && editor.state.selection.length) editor.select([])
+          host.current?.focus({ preventScroll: true })
           setContextMenu({ x: e.clientX, y: e.clientY, worldPoint: point, candidates: [], origin: 'empty-canvas' })
           return
         }
@@ -5636,7 +5643,8 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       </div>}
       {contextMenu && <CanvasContextMenu key={`${contextMenu.origin ?? ''}:${contextMenu.layerPickerOnly ? 1 : 0}:${contextMenu.x}:${contextMenu.y}`} editor={editor} {...contextMenu} onEditText={editSelectedText}
         onLayerPreview={uiMode === 'sketch' ? setLayerMenuPreview : undefined}
-        onToggleUi={onToggleUi} onClose={() => { setContextMenu(null); setLayerMenuPreview(null) }} />}
+        onToggleUi={onToggleUi} interfaceVisible={interfaceVisible}
+        onClose={() => { setContextMenu(null); setLayerMenuPreview(null) }} />}
       {textEdit && state.doc.nodes[textEdit] && (
         <CanvasTextEditor
           viewport={size}
@@ -5789,6 +5797,22 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       {domEditPreviewSupported && editPreviewVisible && <span className="canvas-edit-status" role="status">{chromeCopy.editPreviewRefining}</span>}
       {outlineScene && cameraLeaf((_, display) =>
         <CanvasOutlines source={outlineScene} view={display} size={size} selected={selection} />)}
+      {outlines && (
+        <div
+          className="canvas-outlines-banner"
+          data-testid="canvas-outlines-banner"
+          role="status"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <span>{locale === 'en' ? 'Outline mode' : '轮廓模式'}</span>
+          <button
+            type="button"
+            onClick={() => editor.set({ outlines: false })}
+          >
+            {locale === 'en' ? 'Exit (Shift+O)' : '退出 (Shift+O)'}
+          </button>
+        </div>
+      )}
       {state.tool === 'shape-builder' && !nativeSource && !openingSource && (
         cameraLeaf((_, display) =>
           <ShapeBuilderCanvasOverlay editor={editor} view={display} size={size} spaceHeld={panning} />)

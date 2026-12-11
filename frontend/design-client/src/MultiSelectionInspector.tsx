@@ -1,4 +1,5 @@
 import { usePropertyText, propertyLayerCount, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
+import { lockedInHierarchy } from './geometry'
 import { FontManagementPanel } from './FontManagementPanel'
 import { MultiStylePanel } from './MultiStylePanel'
 import {smartSelection,smartSpacing} from './smart-selection'
@@ -108,7 +109,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
     {(['x', 'y'] as const).filter(axis => smart[axis].length > 1).map(axis => {
       const label = axis === 'x' ? '水平间距' : '垂直间距'
       return <MixedNumberField key={axis} historyLabel={label} unit="length" diagnosticFamily={2}
-        label={tr(label)} value={smart.unevenAxis === axis ? undefined : axis === 'x' ? smart.gapX : smart.gapY}
+        label={tr(label)} caption={axis === 'x' ? '↔' : '↕'} value={smart.unevenAxis === axis ? undefined : axis === 'x' ? smart.gapX : smart.gapY}
         onChange={value => {
           const doc = editor.state.doc
           const map = editor.parentMap(doc)
@@ -124,6 +125,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   </div>
   const blend = commonValue(nodes.map((node) => node.blend))
   const visible = commonValue(nodes.map((node) => node.visible)), locked = commonValue(nodes.map((node) => node.locked))
+  const sketchLocked = sketch && nodes.some(node => lockedInHierarchy(editor.state.doc, node.id, editor.parentMap()))
   const metricField = (field: SelectionMetric, label: string) => {
     const rotation = field === 'rotation', opacity = field === 'opacity'
     const dimension = field === 'width' || field === 'height'
@@ -273,6 +275,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       </>}
     </div>
     <div className="inspector-scroll">
+      <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}>
       {styleDescription && <p role="note" className="property-unit-notice">{tr('＊ 最大缩放系数换算。')}{tr(styleDescription)}</p>}
       <fieldset className="inspector-edit-scope" disabled={!sketch && anyLocked}>
       <section className="geometry-position-section" data-property-section="position">
@@ -294,7 +297,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         {uiMode === 'figma' && <LayerVariableModes editor={editor} ids={ids} />}
         <div className={sketch ? undefined : 'multi-appearance-row'}>
           {metricField('opacity', '透明度 %')}
-          {roundedLayers && <MixedNumberField label={tr('圆角')} historyLabel="圆角" unit="length" diagnosticFamily={2}
+          {roundedLayers && <MixedNumberField label={tr('圆角')} caption="⌜" historyLabel="圆角" unit="length" diagnosticFamily={2}
             value={cornerRadius} min={0} onChange={radius => update('修改所选图层圆角', (node, units) => {
               const value = radius / units(node.id).style
               node.radii = [value, value, value, value]
@@ -330,7 +333,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       <SelectionColorsPanel editor={editor} />
       {!!textNodes.length && <FontManagementPanel editor={editor} ids={textIds} />}
       {!!textNodes.length && <section aria-label={tr("多选文字")}><h3>{tr(sketch ? '字符' : '排版')}</h3>
-        <MixedNumberField unitDescription={styleUnitDescription(editor.state.doc, textIds, editor.parentMap())} historyLabel="字号" diagnosticFamily={2} unit="length" label={tr("字号")} min={1} max={4096}
+        <MixedNumberField unitDescription={styleUnitDescription(editor.state.doc, textIds, editor.parentMap())} historyLabel="字号" diagnosticFamily={2} unit="length" label={tr("字号")} caption={locale === 'en' ? 'Sz' : '字号'} min={1} max={4096}
           value={commonValue(textNodes.map(n => n.fontSize * readUnits(n.id).style))}
           onChange={v => update('批量修改字号', (n, units) => setWholeTextFontSize(n, v / units(n.id).style), textIds)}/>
         <MixedNumberField historyLabel="字重" diagnosticFamily={2} unit="number" label={tr("字重")} min={1} max={1000} value={commonValue(textNodes.map(n => n.textStyle?.weight ?? 400))}
@@ -404,6 +407,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           >＋</button>
         </div>
       </section>
+      </fieldset>
     </div>
     </fieldset>
   </aside>

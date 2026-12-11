@@ -245,6 +245,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const parents = editor.parentMap(s.doc)
   const layerLocked = isEffectivelyLocked(s.doc, n.id, parents)
   const sketchPropertyLock = uiMode === 'sketch' && layerLocked
+  const sketchLocked = sketchPropertyLock
   const presetGate = frameSizePresetGate(s.doc, s.page, ids, parents)
   const showFramePreset = presetGate === 'ready' || presetGate === 'locked' || presetGate === 'instance'
   const framePresetButton = showFramePreset ? <button type="button" className="frame-size-preset"
@@ -537,7 +538,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         </div> : (n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') &&
           !n.component && !n.componentSet && !n.instance && !n.booleanOperation && !dormant ? (
           <select className="sketch-container-type" aria-label={locale === 'en' ? 'Layer type' : '图层类型'}
-            disabled={s.busy || editor.interactionActive || !editor.topSelection().length}
+            disabled={s.busy || editor.interactionActive || sketchLocked || !editor.topSelection().length}
             value={n.graphic ? 'graphic' : n.kind}
             onChange={event => {
               const next = event.currentTarget.value
@@ -588,6 +589,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       <fieldset className="inspector-edit-scope" disabled={sketchPropertyLock} data-testid="inspector-edit-scope">
       {sketchStyles && !sketchPoints && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
       <div className="inspector-scroll">
+        <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}>
         {activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
         {insideBooleanParent && (
           <div className="boolean-parent-banner" data-testid="boolean-parent-banner" data-parent-id={insideBooleanParent.id}>
@@ -1289,9 +1291,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                         radius: locale === 'en' ? 'Blur' : '模糊',
                         x: 'X',
                         y: 'Y',
-                        spread: locale === 'en' ? 'Sprd' : '扩展',
+                        spread: locale === 'en' ? 'Spread' : '扩展',
                         opacity: '◐',
-                        amount: locale === 'en' ? 'Amt' : '强度',
+                        amount: locale === 'en' ? 'Amount' : '强度',
                       }[key]) : undefined}
                       value={key === 'opacity' ? fx[key] * 100 : fx[key]}
                       min={key === 'x' || key === 'y' || key === 'spread' ? -1000 : 0}
@@ -1443,6 +1445,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         </>}
         <NodeExportPanel key={n.id} editor={editor} node={n} figmaMode={uiMode === 'figma'} />
         {n.kind !== 'slice' && extraLayerControls}
+        </fieldset>
       </div>
       </fieldset>
       {context && <CanvasContextMenu editor={editor} x={context.x} y={context.y} origin="inspector" worldPoint={editor.selectionBounds()} onClose={() => setContext(null)} />}

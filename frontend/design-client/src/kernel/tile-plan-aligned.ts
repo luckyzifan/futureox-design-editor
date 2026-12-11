@@ -1,7 +1,11 @@
 import { raster_tile_addresses_json } from '../generated/design-kernel/design_kernel'
 import { TILE_SIDE, type RasterTile } from './tile-cache'
-import { tileViewportDistance } from './tile-scheduler'
+import { MAX_TILE_PREFETCH_RINGS, tileViewportDistance, type TileSchedulePolicy } from './tile-scheduler'
 import type { Rect } from './gpu/types'
+
+// The rim-width bound is shared tile-schedule policy; the plan keeps exporting
+// it so existing import paths stay stable.
+export { MAX_TILE_PREFETCH_RINGS }
 /** The Rust tile stack owns production addressing, including exact fractional
  * camera phase. Rendering retains the existing one-pixel gutters and order. */
 export function planTilesAligned(bounds: {x:number;y:number;width:number;height:number}, zoom:number, limit=256, phase={x:0,y:0}): RasterTile[] {
@@ -25,10 +29,6 @@ export function clipAlignedTile(tile: RasterTile, viewport: Rect): RasterTile {
 }
 
 export const DEFAULT_TILE_PREFETCH_RINGS = 1
-/** Upper clamp for the host override: the plan limit (<= 256 tiles) already
- * bounds how much of a wider rim can ever be scheduled; the clamp only keeps
- * address enumeration bounded. */
-export const MAX_TILE_PREFETCH_RINGS = 4
 
 export type TilePrefetchRimPlan = {
   /** Exactly the planTilesAligned result for these arguments (same objects,
@@ -101,24 +101,13 @@ export function planTilesWithPrefetchRim(
   }
 }
 
-/** Host override for the prefetch rim width (whole tile rings). localStorage
- * is optional and absent in non-browser hosts; missing or invalid values keep
- * the default (`Number(null)` is 0, so the raw string is checked first — an
- * absent key must never read as "rings 0"). 0 restores the pre-rim behaviour
- * exactly. */
-export function tilePrefetchRingsFromHost(): number | undefined {
-  try {
-    const raw = localStorage.getItem('forma.render.tilePrefetchRings')
-    if (raw !== null && raw.trim() !== '') {
-      const rings = Number(raw)
-      if (Number.isSafeInteger(rings) && rings >= 0)
-        return Math.min(rings, MAX_TILE_PREFETCH_RINGS)
-    }
-  } catch {
-    /* Storage is optional; the product default applies. */
-  }
-  // No override: Figma drawOnScreenTiles expands every edge by viewport.height().
-  return undefined
+/** Prefetch rim width from the host policy alone (whole tile rings). Storage,
+ * documents and callers are no longer a policy source (host-owned budgets):
+ * an absent value keeps the default, and 0 restores the pre-rim behaviour
+ * exactly. Bounds are enforced when the policy is constructed. */
+export function tilePrefetchRings(policy?: TileSchedulePolicy): number | undefined {
+  // No host value: Figma drawOnScreenTiles expands every edge by viewport.height().
+  return policy?.tilePrefetchRings
 }
 
 /** Exact viewer prefetch extent, with bounded enumeration. A nearest-first

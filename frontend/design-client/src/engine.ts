@@ -104,6 +104,7 @@ import {
 } from './model'
 import {
   allParents,
+  lockedInHierarchy,
   worldMatrix,
   multiply,
   inverse,
@@ -2194,7 +2195,13 @@ export class Editor {
     try {
     // Sketch treats a locked layer, including one under a locked parent, as
     // read-only in the inspector. Figma still edits that layer from the sidebar.
-    if (sketchProperties && !exempt && ids.some(id => this.state.doc.nodes[id] && isEffectivelyLocked(this.state.doc, id, parents))) return
+    if (sketchProperties && !exempt && ids.some(id => this.state.doc.nodes[id] && isEffectivelyLocked(this.state.doc, id, parents))) {
+      this.notify(interfacePreference.getSnapshot().locale === 'en'
+        ? 'Unlock selected layers and their parents before editing'
+        : '请先解锁选中的图层及其父级')
+      action?.result(ActionOutcome.blocked, ActionReason.locked)
+      return
+    }
     const result = this.change(
       label,
       (d) => {

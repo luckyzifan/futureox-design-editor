@@ -6,6 +6,7 @@ import { PendingEditContext } from './pending-edit-context'
 import { hasCanvasColorPicker, requestCanvasColor } from './canvas-color-picker'
 import type { PaintColorTarget } from './property-preview'
 import { MAX_GRADIENT_STOPS, paint, type Blend, type Paint } from './model'
+import { defaultMeshGradient, meshCssPreviewBackground } from './mesh-gradient'
 import { validColor } from './color'
 import {
   aaBoundary, collectFileColors, colorWithNotation, colorWithRgbChannel, contrastAgainst, documentPickerColor, formatCssColor, formatPickerColor,
@@ -115,9 +116,31 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   </span>
 }
 
+export function paintSummarySwatch(paintValue: Paint | undefined, color: string, documentSpace?: string): string {
+  const kind = paintValue?.kind
+  if (!kind || kind === 'solid') return swatchPaint(color, documentSpace) ?? color
+  if (kind === 'image') {
+    if (paintValue?.image) return `url("${paintValue.image}") center / cover no-repeat`
+    return 'repeating-conic-gradient(#d1d5db 0% 25%, #ffffff 0% 50%) 0 / 8px 8px'
+  }
+  if (kind === 'mesh') return meshCssPreviewBackground(paintValue?.mesh ?? defaultMeshGradient())
+  const stops = paintValue?.stops?.length
+    ? paintValue.stops.map(s => `${s.color} ${Math.round(s.offset * 1000) / 10}%`).join(', ')
+    : `${color} 0%, #ffffff 100%`
+  if (kind === 'radial' || kind === 'diamond') return `radial-gradient(circle, ${stops})`
+  if (kind === 'angular') return `conic-gradient(from ${paintValue?.angle ?? 0}deg, ${stops})`
+  return `linear-gradient(${paintValue?.angle ?? 90}deg, ${stops})`
+}
+
+export function paintSummaryLabel(kind: Paint['kind'] | undefined, isVideo: boolean | undefined, hex: string, tr: (source: string) => string): string {
+  if (isVideo) return tr('视频')
+  if (!kind || kind === 'solid') return hex
+  return tr(kindLabel[kind])
+}
+
 /** Stroke and other paints have no preview lease. The same popover commits once. */
-export function LoosePaintColor({ label, color, opacity, hex, kind, onChange, onKind, onVideo, isVideo, imageControls, channel = 'stroke', blend, onBlend }: {
-  label: string; color: string; opacity: number; hex: string; kind?: Paint['kind']
+export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paintValue, onChange, onKind, onVideo, isVideo, imageControls, channel = 'stroke', blend, onBlend }: {
+  label: string; color: string; opacity: number; hex: string; kind?: Paint['kind']; paint?: Paint
   onChange: (patch: { color: string; opacity: number }) => void
   onKind?: (kind: KindChoice, patch?: KindPatch) => void; channel?: PaintChannel
   onVideo?: () => void; isVideo?: boolean
@@ -141,11 +164,15 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, onChange, on
   const managed = !!editor?.state.doc.colorManagement
   const opacityOk = (value: string) => /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim()) && Number(value) >= 0 && Number(value) <= 100
   const valid = validColor(draft.color, managed) && opacityOk(draft.opacity)
+  const isSolid = !kind || kind === 'solid'
+  const summarySwatch = paintSummarySwatch(paintValue, color, editor?.state.doc.colorManagement?.documentSpace)
+  const summaryText = paintSummaryLabel(kind, isVideo, hex, tr)
   return <>
     <button ref={swatch} type="button" className="color-swatch-trigger" aria-label={label} aria-haspopup="dialog" aria-expanded={!!open && !open.focusOpacity}
-      style={{ background: swatchPaint(color, editor?.state.doc.colorManagement?.documentSpace) ?? color }} onClick={() => show(false)}><span className="sr-only">{label}</span></button>
-    <GamutBadge color={color} />
-    <span className="paint-hex">{hex}</span>
+      data-paint-kind={isVideo ? 'video' : (kind ?? 'solid')}
+      style={{ background: summarySwatch }} onClick={() => show(false)}><span className="sr-only">{label}</span></button>
+    {isSolid && <GamutBadge color={color} />}
+    <span className="paint-hex" title={isSolid ? color : summaryText}>{summaryText}</span>
     <button ref={alpha} type="button" className="paint-opacity-trigger" aria-label={tr('填充不透明度')} aria-haspopup="dialog" aria-expanded={!!open?.focusOpacity}
       onClick={() => show(true)}>{Math.round(opacity * 100)}%</button>
     {open && <MacColorDialog trigger={open.focusOpacity ? alpha : swatch} focusOpacity={open.focusOpacity} preview={false}
@@ -450,7 +477,8 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   const colorSpace = editable ? parsed?.space : undefined
   const boundary = useMemo(() => colorSpace && backgroundRgb ? aaBoundary(hue, colorSpace, backgroundRgb) : '',
     [hue, colorSpace, backgroundRgb])
-  const eightBitSrgb = !!parsed && parsed.space === 'srgb' && depth === 8 && parsed.alpha === undefined
+  const eightBitSrgb = !!parsed && parsed.space === 'srgb' && depth === 8 && (parsed.alpha === undefined || Math.abs(parsed.alpha - 1) <= 1e-6)
+  const isMedia = kind === 'image' || !!isVideo
   const platform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? 'mac' : 'other'
   const chooseNotation = (next: ColorNotation) => { setCssDraft(null); setNotation(next); setMenu(false) }
   return createPortal(<div ref={panel} role="dialog" aria-label={tr('填充颜色和不透明度')} aria-modal="false"
@@ -531,7 +559,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
       </label>}
       {kind === 'image' && imageControls}
       {leading}
-      {canBindVariable && variablesOpen && (colorVariables.length ?
+      {!isMedia && canBindVariable && variablesOpen && (colorVariables.length ?
         <VariablePicker variables={colorVariables.map(([id, variable]) => ({
           id, name: variable.name, keywords: uiMode === 'sketch' ? variable.description : undefined, collectionId: variable.collection,
           collectionName: system?.collections[variable.collection]?.name || variable.collection,
@@ -539,7 +567,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
           listLabel={tr('本地颜色变量')} emptyLabel={tr('没有匹配的颜色变量')}
           onSelect={id => onBindVariable?.(id)} onCancel={() => { setVariablesOpen(false); variableTrigger.current?.focus({ preventScroll: true }) }} />
         : <p className="muted">{tr('此文件还没有颜色变量')}</p>)}
-      {editable && parsed && <div className="property-color-area" data-color-area role="application" aria-label={tr('饱和度与亮度')}
+      {!isMedia && editable && parsed && <div className="property-color-area" data-color-area role="application" aria-label={tr('饱和度与亮度')}
         style={{ backgroundColor: hueCss(parsed.space, hue), backgroundImage: 'linear-gradient(to top,#000,transparent),linear-gradient(to right,#fff,transparent)' }}
         onPointerDown={event => { rangeEvents.onPointerDown(event); pickArea(event) }}
         onPointerMove={event => { if (drag.current) pickArea(event) }}
@@ -548,9 +576,9 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
         {hsb && <i style={{ left: `${hsb.s * 100}%`, top: `${(1 - hsb.b) * 100}%`, background: pickerCss(parsed) }} />}
       </div>}
       <div className="property-color-sliders">
-        <button type="button" className="property-color-dropper" aria-label={tr('从画布取色')} onClick={() => onSample()}>{dropperIcon()}</button>
+        {!isMedia && <button type="button" className="property-color-dropper" aria-label={tr('从画布取色')} onClick={() => onSample()}>{dropperIcon()}</button>}
         <div>
-          {editable && parsed && <input type="range" className="property-color-hue" aria-label={tr('色相滑块')} min={0} max={360} step={1} value={Math.round(hue)}
+          {!isMedia && editable && parsed && <input type="range" className="property-color-hue" aria-label={tr('色相滑块')} min={0} max={360} step={1} value={Math.round(hue)}
             {...rangeEvents} onChange={event => {
               const nextHue = Number(event.target.value); setHeldHue(nextHue)
               if (!hsb || hsb.s <= 0.001) return
@@ -558,12 +586,12 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
               update({ color: formatPickerColor(parsed.space, [encoded[0] / 255, encoded[1] / 255, encoded[2] / 255], depth, parsed.alpha, documentSpace) })
             }} />}
           <input type="range" className="property-color-opacity" aria-label={tr('填充不透明度滑块')} min={0} max={100} step={0.1}
-            style={{ ['--picker-swatch' as string]: editable && parsed ? pickerCss(parsed) : '#000000' }}
+            style={{ ['--picker-swatch' as string]: !isMedia && editable && parsed ? pickerCss(parsed) : '#000000' }}
             value={/^\d*(?:\.\d*)?$/.test(draft.opacity) && Number(draft.opacity) <= 100 ? Number(draft.opacity) : 100}
             {...rangeEvents} onChange={event => update({ opacity: event.target.value })} />
         </div>
       </div>
-      {editable && parsed && <div className="property-color-tools">
+      {!isMedia && editable && parsed && <div className="property-color-tools">
         {parsed.space === 'display-p3' ? <GamutBadge color={draft.color} /> : <span className="color-gamut-badge" data-gamut="srgb">sRGB</span>}
         {clipped && parsed.space === 'srgb' && <span className="color-gamut-badge" data-out-of-srgb="">{tr('超 sRGB')}</span>}
         <label>{tr('色域')}<select aria-label={tr('色域')} value={parsed.space} onChange={event => {
@@ -586,6 +614,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
         </select></label>
       </div>}
       <div className="property-color-mode">
+        {!isMedia && <>
         <button ref={notationTrigger} type="button" aria-label={tr('颜色模型')} aria-haspopup="listbox" aria-expanded={menu} onClick={() => setMenu(value => !value)}>{notationLabel[notation]}</button>
         {menu && <div ref={notationMenu} className="property-color-menu" role="listbox" onKeyDown={event => {
           if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
@@ -632,17 +661,18 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
           aria-invalid={!valid} onChange={event => updateColorText(event.target.value)}
           onCompositionStart={() => { composing.current = true; onComposition(true) }}
           onCompositionEnd={() => { composing.current = false; onComposition(false) }} />}
+        </>}
         <label className="property-color-alpha">{tr('填充不透明度 %')}<input ref={opacity} aria-label={tr('填充不透明度 %')} inputMode="decimal" value={draft.opacity}
           aria-invalid={!valid} onChange={event => update({ opacity: event.target.value })}
           onCompositionStart={() => { composing.current = true; onComposition(true) }}
           onCompositionEnd={() => { composing.current = false; onComposition(false) }} /></label>
         <span aria-hidden="true">%</span>
       </div>
-      {contrast && <p className="property-color-contrast" data-grade={contrast.grade}>{tr('对比度')} {contrast.ratio.toFixed(2)} · {tr(contrast.grade)} · {tr('相对页面背景')}</p>}
-      {!editable && <label>{tr('显示方式')}<select aria-label={tr('颜色显示方式')} value={displayMode} onChange={event => setDisplayMode(event.target.value as 'native' | 'hex')}>
+      {!isMedia && contrast && <p className="property-color-contrast" data-grade={contrast.grade}>{tr('对比度')} {contrast.ratio.toFixed(2)} · {tr(contrast.grade)} · {tr('相对页面背景')}</p>}
+      {!isMedia && !editable && <label>{tr('显示方式')}<select aria-label={tr('颜色显示方式')} value={displayMode} onChange={event => setDisplayMode(event.target.value as 'native' | 'hex')}>
         <option value="native">{tr('原始颜色 / CSS')}</option><option value="hex">{tr('HEX 预览')}</option>
       </select></label>}
-      {((!editable && displayMode === 'hex') || (editable && notation === 'HEX' && !eightBitSrgb)) && <p className="muted">{tr('宽色域 / HDR 保留原始值，不转换为 8 位 HEX。')}</p>}
+      {!isMedia && ((!editable && displayMode === 'hex') || (editable && notation === 'HEX' && !eightBitSrgb)) && <p className="muted">{tr('宽色域 / HDR 保留原始值，不转换为 8 位 HEX。')}</p>}
     </>}
     {error && <p role="alert">{tr(error)}</p>}
     {!liveColor && <div className="property-color-actions">

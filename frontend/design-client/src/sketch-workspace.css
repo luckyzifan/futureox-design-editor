@@ -298,6 +298,24 @@
   .sketch-appearance-opacity:is(:hover,:focus-within) input[type=range] { opacity: 1; pointer-events: auto; }
   .sketch-appearance-opacity .number-field { width: 100%; }
   .sketch-style-row .sketch-style-header { padding-left: 2px; }
+  .inspector .paint-options .field-grid,
+  .inspector details .field-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .inspector .paint-options .labeled-select {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .inspector .paint-options .labeled-select select {
+    width: auto;
+    flex: 1;
+    min-width: 0;
+  }
+  .inspector .paint-options .number-field {
+    min-width: 0;
+  }
 }
 /* The available column changes independently of the window when either
    side panel is resized. Secondary commands are also in the popover menus. */

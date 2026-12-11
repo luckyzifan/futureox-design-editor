@@ -472,6 +472,17 @@
   color: var(--workspace-muted);
   font-size: 10px;
 }
+.editor-shell[data-ui-mode="figma"] .inspector .paint-options .field-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+.editor-shell[data-ui-mode="figma"] .inspector .paint-options .labeled-select {
+  justify-content: space-between;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .paint-options .labeled-select select {
+  min-width: 96px;
+  flex: 1;
+  width: auto;
+}
 .editor-shell[data-ui-mode="figma"] .inspector [data-property-section] .property-card {
   padding: 5px 6px;
   margin: 4px 0;
@@ -1064,6 +1075,16 @@
 }
 .editor-shell[data-ui-mode="figma"] .inspector .selection-spacing-fields.field-grid {
   grid-template-columns: minmax(0, 1fr);
+}
+.editor-shell[data-ui-mode="figma"] .inspector .paint-editor .number-field > span {
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .effect-fields .number-field > span {
+  max-width: 56px;
+  overflow: visible;
+  text-overflow: clip;
 }
 .figma-constraints-disclosure {
   margin-top: 5px;
