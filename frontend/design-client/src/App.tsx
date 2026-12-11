@@ -1,6 +1,7 @@
 import { webPath } from './web-path'
 import { isDocumentCapacityError } from './kernel/error-codes'
 import { importInputStatus } from './import-input-policy'
+import { importFailureText } from './import-failure-text'
 import { beginImportDiagnostic, ImportStage, ImportFailure, type ImportDiagnostic } from './import-diagnostics'
 import { operationStatusText } from './operation-status-messages'
 import { translateProfessional } from './professional-dialog-messages'
@@ -692,8 +693,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           setLargeDocument({ file: f, openingToken });return
         }
         desktopPet.event('error')
-        const reason = error instanceof Error ? error.message : String(error)
-        if (mode === 'open' && /\.sketch$/i.test(f.name) && sketchOpenBlock(reason)) setLibraryGap({ file: f, error: reason })
+        const raw = error instanceof Error ? error.message : String(error)
+        // Archive parser internals stay diagnostic-only. The localized notice
+        // preserves the existing atomic rejection and, on a canvas, says the
+        // current edits are retained.
+        const reason = importFailureText(error, locale, !showHome) ?? raw
+        if (mode === 'open' && /\.sketch$/i.test(f.name) && sketchOpenBlock(raw)) setLibraryGap({ file: f, error: raw })
         editor.notify(reason, importInputStatus(error))
         if (showHome) setHomeImportError(reason)
       }
@@ -2686,8 +2691,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         } catch (error) {
           settleOpening(openingToken, 'failed')
           if (request.signal.aborted || !request.isCurrent()) return
-          const reason = error instanceof Error ? error.message : String(error)
-          setLibraryGap({ file: libraryGap.file, error: reason })
+          const raw = error instanceof Error ? error.message : String(error)
+          const reason = importFailureText(error, locale, !showHome) ?? raw
+          setLibraryGap({ file: libraryGap.file, error: raw })
           if (showHome) setHomeImportError(reason)
           editor.notify(reason, importInputStatus(error))
         } finally { request.finish(); cancelOpeningRead(openingToken); setImporting(false) }
