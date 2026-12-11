@@ -10,6 +10,7 @@ import { SketchDetachDialog } from './SketchDetachDialog'
 import { SketchSymbolDialog, type SketchSymbolTarget } from './SketchSymbolDialog'
 import { SketchMakeGridDialog } from './SketchMakeGridDialog'
 import { SketchRotateCopiesDialog } from './SketchRotateCopiesDialog'
+import { FigmaVectorOperationDialog } from './FigmaVectorOperationDialog'
 import { SketchSmartLayoutDialog } from './SketchSmartLayoutDialog'
 import { SketchSendControls } from './SketchSendControls'
 import { SketchDistributionDialog } from './SketchDistributionDialog'
@@ -74,6 +75,7 @@ import { getPrototypeTab, setPrototypeTab, subscribePrototypeTab } from './proto
 import { inlinePrototypePreviewChord, pageHasFrame, presentPrototypeChord, prototypePlaybackReady } from './prototype-playback-shortcut'
 import { prototypeFlowsOnPage } from './prototype-flows'
 import { resolveInitialFigmaStartNode } from './prototype-preview-layout'
+import { allParents } from './geometry'
 import { shortcutPlatform, toolShortcutLabel, shortcutLabel, shortcutLabels, formatShortcutCombo, resolveShortcut } from './shortcut-profiles'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { NativeAutomationDialog } from './AutomationPanelLauncher'
@@ -3052,6 +3054,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         load={loadPrototypePlayer} locale={locale} component="prototype-player" fallback={null}
         panelProps={{ inline: showPrototype.kind === 'inline', presentation: showPrototype.kind !== 'inline', document: s.doc, pageId: s.page,
           startNode: resolveInitialFigmaStartNode(s.doc, s.page, s.selection, showPrototype.startNode, showPrototype.kind === 'inline'),
+          onFollowFrame: showPrototype.kind === 'inline' ? (id: string) => {
+            const doc = editor.state.doc, node = doc.nodes[id]
+            if (!node) return
+            const parents = allParents(doc)
+            let page = id
+            while (parents.has(page)) page = parents.get(page)!
+            if (page !== editor.state.page && doc.pages.some(item => item.id === page) && !editor.switchPage(page)) return
+            editor.select([id])
+            editor.requestReveal([id])
+          } : undefined,
           onTogglePresent: () => setShowPrototype(prev => prev ? { ...prev, kind: prev.kind === 'inline' ? 'present' : 'inline' } : false),
           onClose: () => setShowPrototype(false) }} />
       </ErrorBoundary>}
@@ -3223,6 +3235,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       <BatchRenameDialog editor={editor} />
       <SketchMakeGridDialog editor={editor} />
       {uiMode === 'sketch' && <SketchRotateCopiesDialog editor={editor} />}
+      {uiMode === 'figma' && <FigmaVectorOperationDialog editor={editor} />}
       {uiMode === 'sketch' && <SketchSmartLayoutDialog editor={editor} />}
       {uiMode === 'sketch' && <SketchDetachDialog editor={editor} />}
       {uiMode === 'sketch' && !showHome && !source && !sketchComponentsVisible &&

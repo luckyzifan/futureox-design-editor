@@ -16,7 +16,7 @@ import { interfacePreference } from './interface-preference'
 import { crispOutlinePath } from './kernel/gpu/canvas-overlay'
 import { boxPoints, multiply, rotate, scene, translate, unionBounds } from './geometry'
 import { selectionMemberCorners, sharedRotationFrame } from './selection-outline'
-import { HOVER_BLUE, HOVER_STROKE_PX, MARQUEE_FILL, SELECTION_BLUE, SELECTION_UNION_STROKE_PX, SKETCH_SELECTION } from './selection-blue'
+import { HOVER_BLUE, HOVER_STROKE_PX, KEYBOARD_SELECTION_PINK, MARQUEE_FILL, SELECTION_BLUE, SELECTION_UNION_STROKE_PX, SKETCH_SELECTION } from './selection-blue'
 import { SPACING_RED } from './canvas-measurements'
 import { resetFigmaDevMode } from './figma-dev-mode'
 import { kernelTextLayout } from './kernel/picking'
@@ -672,7 +672,7 @@ test('keyboard pick keeps the original selection and Option measures to the high
   await act(async () => key('Tab'))
   await act(async () => key('Tab'))
   expect(editor.state.selection).toEqual([first.id])
-  expect(mount.querySelector('[data-testid="keyboard-pick-outline"]')?.getAttribute('stroke')).toBe('#4597f7')
+  expect(mount.querySelector('[data-testid="keyboard-pick-outline"]')?.getAttribute('stroke')).toBe(KEYBOARD_SELECTION_PINK)
   await act(async () => key('Alt', { altKey: true }))
   expect(measurePills()).toEqual(['50'])
   expect(mount.querySelector('[data-testid="canvas-measurement"] [data-measure="gap"]')?.getAttribute('shape-rendering')).toBe('crispEdges')

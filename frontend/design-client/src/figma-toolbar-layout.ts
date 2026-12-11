@@ -17,8 +17,8 @@ export function editorBottomChrome(heightPx: number): number {
 export type LayoutBox = { left: number; top: number; right: number; bottom: number; width: number; height: number }
 
 /** CSS `right`/`bottom` for the floating zoom capsule, relative to the
- * bottom-center tool pill. Prefer the canvas corner; lift or slide only when
- * that corner would meet the pill. */
+ * bottom-center tool pill. Floating view tools can attach above the pill;
+ * keep the corner available for other chrome or when space is constrained. */
 export function figmaViewCapsuleOffset(
   canvas: LayoutBox,
   toolbar: LayoutBox,
@@ -26,6 +26,7 @@ export function figmaViewCapsuleOffset(
   margin = 16,
   gap = 16,
   rightReserve = 0,
+  placement: 'corner' | 'above' = 'corner',
 ): { right: number; bottom: number } | null {
   const values = [canvas.left, canvas.top, canvas.right, canvas.bottom, canvas.width, canvas.height,
     toolbar.left, toolbar.top, toolbar.right, toolbar.bottom, toolbar.width, toolbar.height,
@@ -44,6 +45,13 @@ export function figmaViewCapsuleOffset(
     const left = right - capsule.width
     const top = bottom - capsule.height
     return left < toolRight + gap && right > toolLeft - gap && top < toolBottom + gap && bottom > toolTop - gap
+  }
+  if (placement === 'above' && toolTop - gap >= capsule.height + margin) {
+    const right = Math.min(toolRight, rightEdge)
+    if (right >= margin + capsule.width && right > toolLeft) {
+      capsuleRight = right
+      capsuleBottom = toolTop - gap
+    }
   }
   if (overlaps(capsuleRight, capsuleBottom)) {
     const lifted = toolTop - gap

@@ -1,5 +1,6 @@
 // Real packaged Electron input + its real Rust/SQLite backend. No renderer,
 // filesystem bridge, persistence or drawing mocks; no sandbox-relaxing retry.
+import { waitForWorkspaceSave } from './lib/workspace-save.mjs'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -196,7 +197,7 @@ try {
   }, name)
   const saveCount = async count => {
     await expect.poll(async () => Object.keys((await stored())?.document.nodes || {}).length, { timeout: 15000 }).toBe(count)
-    await expect(page.locator('.save-status')).toHaveText('已保存到本机', { timeout: 15000 })
+    await waitForWorkspaceSave(page, expect, 15000)
     await settle()
     return await stored()
   }
@@ -388,7 +389,7 @@ try {
   const peerPage=await peerApp.firstWindow();peerPage.on('pageerror',e=>errors.push(String(e)));await expect(peerPage.locator('.app-shell')).toHaveAttribute('data-desktop-ready','true',{timeout:45000});await expect(peerPage.getByLabel('文档名称',{exact:true})).toHaveValue(authoredName)
   const peerHost=await peerApp.evaluate(({app,BrowserWindow})=>({profile:app.getPath('userData'),preferences:BrowserWindow.getAllWindows()[0].webContents.getLastWebPreferences()}));assert.ok(path.relative(profile,await realpath(peerHost.profile)).startsWith('local-window-'));for(const k of ['sandbox','contextIsolation','webSecurity'])assert.equal(peerHost.preferences[k],true)
   await expect(page.locator('[data-local-peers]')).toHaveAttribute('data-local-peers','1',{timeout:15000});await expect(peerPage.locator('[data-local-peers]')).toHaveAttribute('data-local-peers','1',{timeout:15000})
-  await peerPage.getByTestId('layer-'+b.id).click();await peerPage.keyboard.press('Shift+ArrowRight');await expect(peerPage.locator('.save-status')).toHaveText('已保存到本机',{timeout:15000})
+  await peerPage.getByTestId('layer-'+b.id).click();await peerPage.keyboard.press('Shift+ArrowRight');await waitForWorkspaceSave(peerPage, expect, 15000)
   const remoteX=beforePeer.nodes[b.id].transform[4]+10;await savedWhen(d=>d?.nodes[b.id]?.transform[4]===remoteX)
   await expect.poll(async()=>Number(await page.getByLabel('X',{exact:true}).inputValue()),{timeout:15000}).toBe(remoteX);await settle();assert.deepEqual(await page.locator('.kernel-presentation').evaluate(e=>({x:e.dataset.cameraX,y:e.dataset.cameraY,zoom:e.dataset.cameraZoom})),cameraBefore)
   const peerBox=await peerPage.getByTestId('canvas').boundingBox();await peerPage.mouse.move(peerBox.x+100,peerBox.y+100);await expect(page.locator('[data-peer-id]')).toHaveCount(1,{timeout:15000});await expect(page.locator(`[data-peer-selection="${b.id}"]`)).toHaveCount(1,{timeout:15000});await page.screenshot({path:path.join(output,'04-local-windows.png')});checked('two real sandboxed windows share Rust SQLite, refresh a clean edit and retain the camera; peer cursor and selection are visible')

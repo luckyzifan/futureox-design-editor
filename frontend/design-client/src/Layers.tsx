@@ -348,8 +348,19 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       if (uiMode !== 'sketch' || editor.state.version !== payload.revision) { cancelPointerDrag(); return }
       active.moved = true
       const target = underPointer?.closest<HTMLElement>('[data-layer-id]')
-      const id = target?.dataset.layerId
-      if (id && list.current?.contains(target) && active.range.rows.includes(id)) {
+      const host = list.current
+      let id = target && host?.contains(target) ? target.dataset.layerId : undefined
+      // Pointer capture can leave the pointer over the virtual list spacer
+      // while a row remounts. Resolve only an in-bounds row in this same list.
+      if (!id && host && innerList.current && (!underPointer || host.contains(underPointer))) {
+        const bounds = host.getBoundingClientRect()
+        if (event.clientX >= bounds.left && event.clientX < bounds.right &&
+            event.clientY >= bounds.top && event.clientY < bounds.bottom) {
+          const index = Math.floor((event.clientY - innerList.current.getBoundingClientRect().top) / rowHeight)
+          id = rowsRef.current[index]?.id
+        }
+      }
+      if (id && active.range.rows.includes(id)) {
         const selection = layerSelection(active.range.rows, [], id, active.id, { range:true, toggle:false })
         const current = editor.state.selection
         if (selection.length !== current.length || selection.some((node,index)=>node !== current[index]))
@@ -958,7 +969,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 }}
                 onClick={(e) => { if (suppressClick.current) { e.preventDefault(); e.stopPropagation(); return }; choose(id, e.shiftKey, e.metaKey || e.ctrlKey) }}
                 onDoubleClick={event => {
-                  if (uiMode !== 'sketch' || editor.interactionActive || editor.state.busy) return
+                  if (suppressClick.current || uiMode !== 'sketch' || editor.interactionActive || editor.state.busy) return
                   // Pointer capture retargets clicks to the row after release.
                   // Recover the actual icon or name under the pointer.
                   const hitArea = '[data-layer-type-icon], .layer-name:not(.layer-rename)'

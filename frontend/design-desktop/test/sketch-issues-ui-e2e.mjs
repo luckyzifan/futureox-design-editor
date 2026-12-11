@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assertCurrentDesktopBuild } from '../scripts/build-inputs.mjs'
+import { closeTestElectron } from '../../../scripts/lib/test-scratch.mjs'
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const repoRoot = path.resolve(desktopDir, '../..')
 const requireClient = createRequire(path.join(repoRoot, 'frontend/design-client/package.json'))
@@ -239,22 +240,17 @@ function findLayerById(layers, id) {
   return null
 }
 
-async function closeOwned() {
-  if (!app) return
-  const child = app.process()
-  let timer
-  try {
-    await Promise.race([
-      app.close(),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Electron close timeout')), 20_000) }),
-    ])
-  } catch {
-    if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
-  } finally {
-    clearTimeout(timer)
-  }
+// Only our own profile and temporary files belong to this run.
+const scratch = {
+  async remove() {
+    if (passed && process.env.KEEP_E2E_ARTIFACTS !== '1') {
+      await rm(runRoot, { recursive: true, force: true })
+    } else if (!passed) {
+      console.error(`Preserved failed E2E artifacts at: ${runRoot}`)
+    }
+  },
 }
-
+let failure
 try {
   assert.ok(existsSync(bootstrapFixture), `Missing Bootstrap fixture: ${bootstrapFixture}`)
   const fixtureBeforeSha256 = createHash('sha256').update(readFileSync(bootstrapFixture)).digest('hex')
@@ -432,8 +428,10 @@ try {
     await expect(input).toBeVisible({ timeout: 10_000 })
     await input.click({ clickCount: 3 })
     await input.fill(String(newValue))
-    await input.press('Enter')
-    await page.waitForTimeout(150)
+    // Committing this 12-page archive re-resolves the instance tree.
+    // Wait for the authored field and then the caller's exact frame check.
+    await input.press('Enter', { timeout: 90_000 })
+    await expect.poll(() => readInspectorField(labelText), { timeout: 45_000 }).toBe(newValue)
   }
 
   await ensureSketchMode()
@@ -722,11 +720,11 @@ try {
     checksCount: checks.length,
   }))
   passed = true
+} catch (error) {
+  failure = error
+  throw error
 } finally {
-  await closeOwned()
-  if (passed && process.env.KEEP_E2E_ARTIFACTS !== '1') {
-    await rm(runRoot, { recursive: true, force: true })
-  } else if (!passed) {
-    console.error(`Preserved failed E2E artifacts at: ${runRoot}`)
-  }
+  // A dirty document can veto Electron's normal close. Reap the entire
+  // owned tree before touching scratch, keeping the original failure.
+  await closeTestElectron(scratch, app, undefined, { closeTimeoutMs: 20_000, priorError: failure })
 }

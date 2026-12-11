@@ -87,42 +87,39 @@
 .editor-shell[data-ui-mode="figma"] :is(.adaptive-layers-shell, .properties-workspace) {
   background: var(--workspace-panel);
 }
-@media (min-width: 901px) {
-  .editor-shell[data-ui-mode="figma"]:not(.chrome-hide-layers, .chrome-hidden, .chrome-minimized) {
-    grid-template-columns: 54px max-content minmax(0, 1fr) var(--workspace-inspector-width);
-  }
-  .editor-shell[data-ui-mode="figma"].chrome-hide-inspector:not(.chrome-hide-layers, .chrome-hidden, .chrome-minimized) {
-    grid-template-columns: 54px max-content minmax(0, 1fr) 0;
-  }
-  .editor-shell[data-ui-mode="figma"]:not(.chrome-hide-layers, .chrome-hidden, .chrome-minimized) .workspace-rail {
-    width: 54px;
-    padding: 8px 2px;
-    background: #f5f5f5;
-    border-color: var(--workspace-border);
-  }
+/* Keep the navigation commands inside the layer panel. No extra canvas
+   column is reserved when the inspector or the agent dock is toggled. */
+.editor-shell[data-ui-mode="figma"] .adaptive-layers-shell {
+  flex-direction: column;
 }
-.editor-shell[data-ui-mode="figma"] .workspace-rail {
-  background: #f5f5f5;
-  border-color: var(--workspace-border);
+.editor-shell[data-ui-mode="figma"] .adaptive-layers-shell > .layers-panel {
+  flex: 1;
+  min-height: 0;
+}
+.editor-shell[data-ui-mode="figma"] .adaptive-layers-shell > .workspace-rail {
+  display: flex;
+  flex-flow: row wrap;
+  gap: 2px;
+  width: 100%;
+  padding: 4px 6px;
+  background: var(--workspace-panel);
+  border-bottom: 1px solid var(--workspace-border);
 }
 .editor-shell[data-ui-mode="figma"] .workspace-rail button {
-  border-radius: 8px;
-  min-height: 38px;
-  padding: 4px 1px;
-  font-size: 9px;
-  letter-spacing: -0.01em;
-  line-height: 1.15;
+  flex: 1 0 28px;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px;
+  border-radius: 6px;
 }
-.editor-shell[data-ui-mode="figma"] .workspace-rail button span,
-.editor-shell[data-ui-mode="figma"] .workspace-rail .design-agent-toggle span {
-  white-space: nowrap;
+.editor-shell[data-ui-mode="figma"] .workspace-rail button span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
   overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 100%;
-  font-size: 9px;
-  letter-spacing: -0.01em;
-  line-height: 1.15;
+  clip-path: inset(50%);
 }
+.editor-shell[data-ui-mode="figma"] .workspace-rail-divider { display: none; }
 .editor-shell[data-ui-mode="figma"] .workspace-rail button[aria-pressed="true"] {
   color: var(--workspace-selected-ink);
   background: var(--workspace-selected);

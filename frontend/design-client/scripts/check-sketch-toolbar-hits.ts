@@ -17,6 +17,7 @@ await mkdir(output, { recursive: true })
 
 const sizes = [
   { width: 1440, height: 960 },
+  { width: 1440, height: 940 },
   { width: 1180, height: 800 },
   { width: 1000, height: 640 },
 ] as const
@@ -141,7 +142,7 @@ try {
       }) })
     })
     page.on('pageerror', error => errors.push(String(error)))
-    await page.goto(base)
+    await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 90_000 })
   }
   const create = page.getByRole('button', { name: '新建设计', exact: true })
   await expect(create).toBeEnabled({ timeout: 90_000 })
@@ -196,8 +197,11 @@ try {
     const exportButton = document.querySelector<HTMLElement>('.header-right > .primary')
     const layers = document.querySelector<HTMLElement>('.adaptive-layers-shell')
     const inspector = document.querySelector<HTMLElement>('.properties-workspace')
+    const search = document.querySelector<HTMLElement>('.sketch-layer-search .layer-search')
+    const searchField = search?.querySelector('input')
     return {
       mode: shell?.getAttribute('data-ui-mode'),
+      windowControls: shell?.getAttribute('data-window-controls'),
       density: shell?.getAttribute('data-density'),
       dpr: window.devicePixelRatio,
       viewport: { w: window.innerWidth, h: window.innerHeight },
@@ -215,6 +219,9 @@ try {
         zoom: rectOf(zoom),
         export: rectOf(exportButton),
         layers: rectOf(layers),
+        search: rectOf(search),
+        searchFont: searchField ? getComputedStyle(searchField).fontSize : undefined,
+        related: rectOf(document.querySelector('.sketch-layer-search > button')),
         inspector: rectOf(inspector),
       },
       panels: {
@@ -246,6 +253,16 @@ try {
       if (mode === 'figma' && process.argv.includes('--sketch-only')) continue
       await page.getByRole('button', { name: mode === 'sketch' ? 'Sketch' : 'Figma', exact: true }).click()
       await expect.poll(async () => page!.locator('.editor-shell').getAttribute('data-ui-mode')).toBe(mode)
+      // Switching layouts restores the saved window width. Reapply the
+      // requested viewport after the switch, then verify the actual sample.
+      if (app) {
+        await app.evaluate(({ BrowserWindow }, size) => {
+          const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('design-app:'))
+          if (!win) throw new Error('Missing desktop window')
+          win.setContentSize(size.width, size.height)
+        }, size)
+        await expect.poll(() => page!.evaluate(() => [innerWidth, innerHeight])).toEqual([size.width, size.height])
+      }
       for (const locale of locales) {
         await page.locator('.locale-switch select').selectOption(locale.id)
         await expect(page.locator('.locale-switch select')).toHaveValue(locale.id)
@@ -253,7 +270,13 @@ try {
           : [locale.arrange, locale.region, locale.text, locale.utility]
         await expect(page.getByRole('button', { name: required[0], exact: true })).toBeVisible()
         await page.mouse.move(2, 2)
+        // Let both the layout switch and ResizeObserver placement reach paint.
+        await page.evaluate(() => new Promise<void>(resolve =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
         const hit = await probe()
+        expect(hit.viewport).toEqual({ w: size.width, h: size.height })
+        if (app && process.platform === 'darwin' && size.height === 940)
+          expect(hit.windowControls).toBe('inset')
         const missing = required.filter(label => !hit.toolbarHits.some(button => button.label === label))
         const covered = hit.toolbarHits.filter(button => !button.ok)
         const headerMisses = hit.headerHits.filter(control => !control.ok)
@@ -267,7 +290,14 @@ try {
         const near = (value: number, target: number) => Math.abs(value - target) <= 0.75
         const insideBar = (box: { x: number; y: number; w: number; h: number } | null, bar: { x: number; y: number; w: number; h: number } | null) =>
           !!box && !!bar && box.y >= bar.y - 0.75 && box.y + box.h <= bar.y + bar.h + 0.75 && box.x >= bar.x - 0.75 && box.x + box.w <= bar.x + bar.w + 0.75
+        const { layers, canvas } = hit.geometry
+        if (!layers || !canvas || !near(layers.x, 0) || !near(canvas.x, layers.w))
+          failures.push(`${size.width} ${mode} layer panel offset ${JSON.stringify({ layers, canvas })}`)
         if (mode === 'sketch') {
+          const { search, searchFont, related } = hit.geometry
+          if (!search || !near(search.h, 29) || searchFont !== '11px' || !related ||
+              !near(search.y + search.h / 2, related.y + related.h / 2) || search.x + search.w > related.x)
+            failures.push(`${size.width} Sketch search geometry ${JSON.stringify({ search, searchFont, related })}`)
           const bar = hit.geometry.header
           const tools = hit.geometry.toolbar
           if (!hit.toolbarInHeader || hit.position !== 'relative' || hit.inlineLeft !== '')
@@ -289,6 +319,9 @@ try {
         }
         if (mode === 'figma') {
           const tools = hit.geometry.toolbar
+          const centers = hit.toolbarHits.map(button => button.y)
+          if (!centers.length || Math.max(...centers) - Math.min(...centers) > 8)
+            failures.push(`${size.width} Figma toolbar spans multiple rows`)
           if (hit.toolbarInHeader || !tools || tools.y + tools.h < size.height - 40)
             failures.push(`${size.width} figma bottom pill moved ${JSON.stringify(tools)} inHeader=${hit.toolbarInHeader}`)
         }
@@ -301,7 +334,7 @@ try {
         if (hit.overlaps.length) failures.push(`${size.width} ${mode} ${locale.id} overlap ${JSON.stringify(hit.overlaps)}`)
         if (!covered.length && !missing.length) {
           const clicks: Record<string, string> = {}
-          for (const label of mode === 'sketch' ? [locale.insert, locale.shapes, locale.sketchText] : [locale.arrange]) {
+          for (const label of mode === 'sketch' ? [locale.insert, locale.shapes, locale.sketchTools, locale.sketchText] : [locale.arrange]) {
             try {
               await page.getByRole('button', { name: label, exact: true }).click({ timeout: 5_000 })
               if (mode === 'sketch' && label === locale.sketchText) {
@@ -318,6 +351,14 @@ try {
               failures.push(`${size.width} ${mode} ${locale.id} click ${label}: ${clicks[label]}`)
               await page.keyboard.press('Escape').catch(() => undefined)
             }
+          }
+          if (mode === 'figma') {
+            const zoom = page.getByTestId('figma-docked-zoom').getByTestId('zoom-readout')
+            await zoom.click({ timeout: 15_000 })
+            await expect(page.getByTestId('figma-docked-zoom').locator('details[open] input[role="spinbutton"]')).toBeVisible()
+            await page.keyboard.press('Escape')
+            await expect(page.getByTestId('figma-docked-zoom').locator('details[open]')).toHaveCount(0)
+            clicks.zoom = 'menu'
           }
           entry.clicks = clicks
         }
