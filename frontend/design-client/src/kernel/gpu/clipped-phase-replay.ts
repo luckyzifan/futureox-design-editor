@@ -6,7 +6,7 @@ import type { Driver, GpuScene, Rect } from './types'
 type Point = { x: number; y: number }
 type Anchor = { id: number; origin: Point; support: Rect; captured: Rect; bytes: number }
 type Replay = { anchor: Anchor; from: Rect; to: Point }
-type Device = Required<Pick<Driver, 'saveClippedBackground' | 'saveClippedRegion' | 'copyClippedPose' | 'releasePresented'>>
+type Device = Pick<Driver, 'displayBudgetBytes'> & Required<Pick<Driver, 'saveClippedBackground' | 'saveClippedRegion' | 'copyClippedPose' | 'releasePresented'>>
 
 function contains(outer: Rect, inner: Rect) {
   return inner.x >= outer.x && inner.y >= outer.y &&
@@ -172,7 +172,7 @@ export class ClippedPhaseReplay {
       this.bytes = w * h * 4
     }
     const bytes = pose.captured.w * pose.captured.h * 4
-    while (this.anchors.length && (this.anchors.length >= 25 || this.bytes + bytes > DISPLAY_TEXTURE_BUDGET / 2)) {
+    while (this.anchors.length && (this.anchors.length >= 25 || this.bytes + bytes > (this.device.displayBudgetBytes ?? DISPLAY_TEXTURE_BUDGET) / 2)) {
       const oldest = this.anchors.shift()!
       this.bytes -= oldest.bytes
       this.device.releasePresented([oldest.id])

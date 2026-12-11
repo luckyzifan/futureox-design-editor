@@ -372,6 +372,7 @@ export interface Driver {
   rasterPacing?: boolean
   readonly pendingDrawCalls?: number
   readonly rasterUniformSliceReady?: boolean
+  readonly displayBudgetBytes?: number
   captureDisplay?: boolean
   retainedSampleCapture?(): boolean
   attachPresenter?(canvas: OffscreenCanvas, report: (stats: Record<string, unknown>) => void, atomic?:boolean): void
