@@ -6,7 +6,7 @@ import type { Tool } from './engine'
 
 export const sketchInsertTools = ['frame', 'graphic', 'section', 'slice', 'hotspot', 'rectangle', 'ellipse', 'line',
   'arrow', 'polygon', 'star', 'pen', 'pencil', 'text'] as const
-export const sketchToolMenu = ['select', 'hand', 'scale', 'zoom', 'pencil', 'brush', 'eraser', 'comments', 'eyedropper', 'cut', 'offset-path', 'text-path'] as const
+export const sketchToolMenu = ['select', 'marquee', 'hand', 'scale', 'zoom', 'pencil', 'brush', 'eraser', 'comments', 'eyedropper', 'cut', 'offset-path', 'text-path'] as const
 const sketchToolbarTools = new Set<Tool>([...sketchInsertTools, ...sketchToolMenu, 'vector'])
 export function sketchToolbarSupportsTool(tool: Tool) { return sketchToolbarTools.has(tool) }
 
