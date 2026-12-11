@@ -19,6 +19,8 @@ use std::{
 };
 
 mod linear_shadow;
+#[cfg(not(target_arch = "wasm32"))]
+mod source_bands;
 
 /// Device-pixel camera scale for 2%–25600% navigation, including DPR.
 /// Pixel, path, coordinate, effect and allocation guards remain independent.
@@ -5859,7 +5861,11 @@ impl Engine {
                     root,
                     &mut target,
                     None,
-                    regional.then_some(output),
+                    if regional {
+                        NodeWindow::Regional(output)
+                    } else {
+                        NodeWindow::Full
+                    },
                     extent,
                     false,
                 )?;
@@ -7358,6 +7364,23 @@ impl std::ops::Deref for AccountedMask {
         &self.mask
     }
 }
+// A backdrop dependency region and a pointwise storage band have different
+// sampling contracts. A band never changes the enclosing paint domain.
+#[derive(Clone, Copy)]
+enum NodeWindow {
+    Full,
+    Regional(Rect),
+    Band(Rect),
+}
+
+impl NodeWindow {
+    // Count a logical layer once, when its first row is visited. The surface
+    // ledger still accounts for the actual allocations of every band.
+    fn first_visit(self, bounds: Rect) -> bool {
+        !matches!(self, Self::Band(part) if part.y > bounds.y)
+    }
+}
+
 struct Painter<'a> {
     concealed_glass: &'a HashSet<String>,
     parents: Option<&'a crate::render_index::Parents>,
@@ -10567,14 +10590,21 @@ impl Painter<'_> {
         inherited_outline: bool,
     ) -> Result<(), String> {
         let original_target = target.rect;
-        self.node_region(id, target, clip, None, original_target, inherited_outline)
+        self.node_region(
+            id,
+            target,
+            clip,
+            NodeWindow::Full,
+            original_target,
+            inherited_outline,
+        )
     }
     fn node_region(
         &mut self,
         id: &str,
         target: &mut Surface,
         clip: Option<&Mask>,
-        output: Option<Rect>,
+        window: NodeWindow,
         original_target: Rect,
         inherited_outline: bool,
     ) -> Result<(), String> {
@@ -10597,11 +10627,40 @@ impl Painter<'_> {
                 edges,
             )
         {
-            self.stats.nodes += 1;
+            self.stats.nodes += usize::from(window.first_visit(original_target));
+            let output = match window {
+                NodeWindow::Full => None,
+                NodeWindow::Regional(rect) | NodeWindow::Band(rect) => Some(rect),
+            };
             return gradient.composite(target, output, clip);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(window, NodeWindow::Full)
+            && !geometric
+            && let Some((domain, rows)) = self.source_group_bands(n, original_target)?
+        {
+            // The destination stays private until the entire frame succeeds.
+            for offset in (0..domain.h).step_by(rows as usize) {
+                crate::render_cancellation::checkpoint()?;
+                let part = Rect::new(
+                    domain.x,
+                    domain.y + offset as i32,
+                    domain.w,
+                    rows.min(domain.h - offset),
+                );
+                self.node_region(
+                    id,
+                    target,
+                    clip,
+                    NodeWindow::Band(part),
+                    original_target,
+                    geometric,
+                )?;
+            }
+            return Ok(());
+        }
         let Some((layer, backdrop_coverage, under_shadows)) =
-            self.node_layer(id, target, true, output, original_target, geometric)?
+            self.node_layer(id, target, true, window, original_target, geometric)?
         else {
             return Ok(());
         };
@@ -10681,7 +10740,7 @@ impl Painter<'_> {
         id: &str,
         target: &Surface,
         apply_effects: bool,
-        output: Option<Rect>,
+        window: NodeWindow,
         original_target: Rect,
         inherited_outline: bool,
     ) -> Result<Option<(Surface, Option<AccountedMask>, Vec<(Surface, String)>)>, String> {
@@ -10732,11 +10791,18 @@ impl Painter<'_> {
         // Preparation can reject a clipped frame without preparing descendants.
         // Do not run dependency planning inside that already-culled subtree.
         if basis.empty() {
-            self.stats.culled += 1;
+            self.stats.culled += usize::from(window.first_visit(original_target));
             return Ok(None);
         }
+        let (output, band) = match window {
+            NodeWindow::Full => (None, None),
+            NodeWindow::Regional(rect) => (Some(rect), None),
+            NodeWindow::Band(rect) => (None, Some(rect)),
+        };
         let bounded = output.is_some() && self.bounded_node(id);
-        let mut r = if bounded {
+        let mut r = if let Some(part) = band {
+            basis.intersect(part)
+        } else if bounded {
             self.regional_children(n.render_children(), basis.intersect(output.unwrap()))?
                 .0
                 .intersect(basis)
@@ -10773,10 +10839,10 @@ impl Painter<'_> {
             }
         }
         if r.empty() {
-            self.stats.culled += 1;
+            self.stats.culled += usize::from(band.is_none());
             return Ok(None);
         }
-        self.stats.nodes += 1;
+        self.stats.nodes += usize::from(window.first_visit(basis));
         let mut layer = self.allocate(r)?;
         let passthrough = n.passes_backdrop();
         if passthrough {
@@ -11034,26 +11100,41 @@ impl Painter<'_> {
             }
         }
         for paint in n.background_fills() {
-            if bounded {
-                self.paint_region(
-                    n,
-                    paint,
-                    m,
-                    &fill,
-                    &mut layer,
-                    basis.intersect(prepared.fill_program_bounds),
-                    true,
-                    |_, _| 1.,
-                )?;
+            if bounded || band.is_some() {
+                // Mip choice and inverse validation use the same sample domain
+                // as the unsplit mask, even on the last partial band.
+                let samples = if band.is_some() {
+                    crate::raster::clipped_rect(&prepared.fill, basis)?
+                } else {
+                    basis.intersect(prepared.fill_program_bounds)
+                };
+                self.paint_region(n, paint, m, &fill, &mut layer, samples, true, |_, _| 1.)?;
             } else {
                 self.paint(n, paint, m, &fill, &mut layer, true, |_, _| 1.)?;
             }
         }
+        // Descendants inherit the original bounds separately from the storage
+        // band. Masks and pass-through groups read only their own output pixel.
+        let render_child =
+            |painter: &mut Self, child: &str, surface: &mut Surface, clip: Option<&Mask>| {
+                if let Some(part) = band {
+                    painter.node_region(
+                        child,
+                        surface,
+                        clip,
+                        NodeWindow::Band(part),
+                        basis,
+                        geometric,
+                    )
+                } else {
+                    painter.node_with_outline(child, surface, clip, geometric)
+                }
+            };
         let mask_id = self.doc.mask_child(n).map(|m| &m.id);
         let mut mask_surface = None;
         if let Some(id) = mask_id {
             let mut mask = self.allocate(r)?;
-            self.node_with_outline(id, &mut mask, None, geometric)?;
+            render_child(self, id, &mut mask, None)?;
             mask_surface = Some(mask);
         }
         let child_mask = if n.clip { Some(&*fill) } else { None };
@@ -11064,7 +11145,7 @@ impl Painter<'_> {
             }
             for child in n.render_children() {
                 if Some(child) != mask_id {
-                    self.node_with_outline(child, &mut content, child_mask, geometric)?;
+                    render_child(self, child, &mut content, child_mask)?;
                 }
             }
             if passthrough {
@@ -11118,14 +11199,14 @@ impl Painter<'_> {
                     child,
                     &mut layer,
                     child_mask,
-                    Some(region),
+                    NodeWindow::Regional(region),
                     basis,
                     geometric,
                 )?;
             }
         } else {
             let children = n.render_children().to_vec();
-            let mark = if geometric {
+            let mark = if geometric || band.is_some() {
                 None
             } else {
                 settled_cut_index(children.len())
@@ -11134,7 +11215,7 @@ impl Painter<'_> {
                 if mark == Some(ordinal) {
                     self.publish_settled_cut(id, ordinal, &layer);
                 }
-                self.node_with_outline(child, &mut layer, child_mask, geometric)?;
+                render_child(self, child, &mut layer, child_mask)?;
             }
         }
         for (i, s) in n.strokes.iter().enumerate() {
@@ -11143,7 +11224,9 @@ impl Painter<'_> {
                 continue;
             }
             let mask = self.rasterize(&prepared.strokes[i], r, false)?;
-            let paint_basis = if bounded {
+            let paint_basis = if band.is_some() {
+                crate::raster::clipped_rect(&prepared.strokes[i], basis)?
+            } else if bounded {
                 basis.intersect(prepared.stroke_program_bounds[i])
             } else {
                 layer.rect.intersect(mask.rect)
