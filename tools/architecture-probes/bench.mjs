@@ -32,7 +32,7 @@ async function pose() {
     }
     validateDocument(base)
     assert(freezeOwnedDocument(base))
-    const publish = [], patch = [], copyFreeze = []
+    const publish = [], patch = [], copyFreeze = [], repeat = []
     for (let i = 1; i <= 40; i++) {
       const change = { [first]: { transform: [1, 0, 0, 1, i, i] } }
       const start = performance.now()
@@ -40,6 +40,9 @@ async function pose() {
       const end = performance.now()
       const delta = documentPatch(base, next)
       const done = performance.now()
+      const repeated = producePoseDocument(base, change, true, next)
+      const repeatedEnd = performance.now()
+      assert.equal(repeated.nodes[first].transform[4], i)
       assert.deepEqual(Object.keys(delta.nodes), [first])
       assert.equal(next.nodes[second], base.nodes[second])
       assert.equal(next.nodes[first].transform[4], i)
@@ -51,11 +54,12 @@ async function pose() {
       if (i > 8) {
         publish.push(end - start)
         patch.push(done - end)
+        repeat.push(repeatedEnd - done)
         copyFreeze.push(endCopy - beginCopy)
       }
     }
     console.log({ count, samples: publish.length, publishMs: median(publish),
-      witnessedPatchMs: median(patch), copyFreezeControlMs: median(copyFreeze) })
+      repeatMs: median(repeat), witnessedPatchMs: median(patch), copyFreezeControlMs: median(copyFreeze) })
   }
 }
 
@@ -141,16 +145,21 @@ async function transport() {
 
 async function geometry() {
   const { ResidentGeometry } = await import('../../frontend/design-client/src/kernel/gpu/resident-geometry.ts')
-  const mirror = new ResidentGeometry()
-  const vertices = new Float32Array(2 ** 20)
-  const device = new Uint32Array(vertices.length)
-  const bits = new Uint32Array(vertices.buffer)
-  for (const indices of [[], [], [0], [0, 1], [0, vertices.length - 1]]) {
-    for (const index of indices) vertices[index] += 1
-    const update = mirror.update(vertices)
-    if (update) device.set(update.data, update.offset / 4)
-    assert(device.every((word, index) => word === bits[index]))
-    console.log({ changedWords: indices.length, uploadBytes: update?.data.byteLength ?? 0 })
+  for (const sparse of [false, true]) {
+    const mirror = new ResidentGeometry()
+    const vertices = new Float32Array(2 ** 20)
+    const device = new Uint32Array(vertices.length)
+    const bits = new Uint32Array(vertices.buffer)
+    for (const indices of [[], [], [0], [0, 1], [0, vertices.length - 1]]) {
+      for (const index of indices) vertices[index] += 1
+      let calls = 0
+      const uploadBytes = mirror.upload(vertices, sparse, (offset, data) => {
+        device.set(data, offset / 4)
+        calls++
+      })
+      assert(device.every((word, index) => word === bits[index]))
+      console.log({ sparse, changedWords: indices.length, calls, uploadBytes })
+    }
   }
 }
 

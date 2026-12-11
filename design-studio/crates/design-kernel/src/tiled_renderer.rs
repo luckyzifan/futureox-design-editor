@@ -1271,6 +1271,10 @@ impl TiledRenderer {
         let mut handled = vec![false; requests.len()];
         let mut real_error: Option<String> = None;
         let mut stopped = false;
+        // Host-only experiment. When the outer tile batch already fans out,
+        // prevent each worker from spawning another set of scanline threads.
+        let serial_bands = worker_count > 1 &&
+            std::env::var("CORE_TILE_SERIAL_SCANLINES").as_deref() == Ok("1");
         std::thread::scope(|scope| {
             for mut worker in workers {
                 let next = &next;
@@ -1280,6 +1284,7 @@ impl TiledRenderer {
                 let arrived = Arc::clone(&arrived);
                 scope.spawn(move || {
                     let _arrived = Arrival(&arrived);
+                    let _bands = serial_bands.then(crate::scanline_parallel::ForceSerial::new);
                     let _guard =
                         crate::render_cancellation::SharedCancelGuard::bind(Arc::clone(&cancel));
                     loop {
