@@ -35,6 +35,7 @@ export function useAdaptivePanels(macDesktop = false) {
   const preferences = useInterfacePreferences()
   const { dark } = useSketchAppearance()
   useLayoutEffect(() => {
+    if (typeof document === 'undefined') return
     const root = document.documentElement
     if (dark) root.setAttribute('data-sketch-appearance', 'dark')
     return () => { root.removeAttribute('data-sketch-appearance') }
@@ -58,11 +59,13 @@ export function useAdaptivePanels(macDesktop = false) {
     }
   }, [])
   useEffect(() => {
+    if (typeof document === 'undefined') return
     const root = document.documentElement, previous = root.getAttribute('data-reduced-motion')
     root.setAttribute('data-reduced-motion', String(preferences.reducedMotion))
     return () => { if (previous === null) root.removeAttribute('data-reduced-motion'); else root.setAttribute('data-reduced-motion', previous) }
   }, [preferences.reducedMotion])
   useEffect(() => {
+    if (typeof document === 'undefined') return
     const root = document.documentElement, previous = root.getAttribute('lang')
     root.setAttribute('lang', preferences.locale)
     return () => { if (previous === null) root.removeAttribute('lang'); else root.setAttribute('lang', previous) }

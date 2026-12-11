@@ -562,9 +562,9 @@ test.each(['preview', 'reverse zoom'] as const)('real render worker retires obso
     if (reverse) {
       camera(4)                      // same-density pan
       camera(1, cameraSequence - 1)  // stale frame
-      camera(3.5)                    // 4 <= 3.5 * 1.15, still in the live preparation band
+      camera(3.75)                   // small reversal within the 15% density band
       expect(preparation.cancelFlag && Atomics.load(preparation.cancelFlag, 0)).toBe(0)
-      camera(3)                      // 4 > 3 * 1.15, abandon the over-dense CPU packet
+      camera(3)                      // 4x now exceeds the active density by over 15%
       expect(preparation.cancelFlag && Atomics.load(preparation.cancelFlag, 0)).toBe(1)
     }
     cancel()
@@ -591,11 +591,10 @@ test.each(['preview', 'reverse zoom'] as const)('real render worker retires obso
 })
 
 test.each([
-  'same camera', 'fractional camera change', 'document edit', 'expired packet', 'memory limit', 'Gaussian streaming',
+  'same camera', 'fractional camera change', 'document edit', 'expired packet', 'memory limit', 'without Gaussian retry',
 ] as const)('return to low zoom only uses a matching unused packet (%s)', async condition => {
-  // Analytic tiles are now eligible for regional Gaussian retry by default.
-  // Exercise the ordinary packet cache separately from its streaming exclusion.
-  vi.stubEnv('VITE_DESIGN_GAUSSIAN_AUTO', condition === 'Gaussian streaming' ? '1' : '0')
+  // An ordinary packet remains reusable whether a regional retry is available or not.
+  vi.stubEnv('VITE_DESIGN_GAUSSIAN_AUTO', condition === 'without Gaussian retry' ? '0' : '1')
   vi.stubEnv('VITE_DESIGN_GAUSSIAN_PREFIX', '1')
   vi.stubEnv('VITE_DESIGN_GAUSSIAN_REGIONS', '1')
   const f = fixture(4), w = await worker(true, false, true)
@@ -624,7 +623,7 @@ test.each([
       ...(condition === 'document edit' ? { document: JSON.stringify(changed) } : {}),
       options: condition === 'fractional camera change' ? { ...options, view: { ...options.view, x: .125 } } : options })
     expect((await w.finish(712)).error).toBeUndefined()
-    expect(preparation.methods.filter(x => x === 'compile_gpu_packet')).toHaveLength(condition === 'same camera' ? 1 : 2)
+    expect(preparation.methods.filter(x => x === 'compile_gpu_packet')).toHaveLength(condition === 'same camera' || condition === 'without Gaussian retry' ? 1 : 2)
     expect(state.renders).toHaveLength(1)
     expect(w.messages.some(m => m.id === 712 && m.tile?.gpuTile === 77)).toBe(true)
   } finally { preparation.free() }

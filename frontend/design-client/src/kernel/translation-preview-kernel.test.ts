@@ -10,15 +10,16 @@ import { translationOnlyChanges } from './translation-preview'
 
 afterEach(() => vi.restoreAllMocks())
 
-// Observe both current authoritative entry points. The old resolve_components
-// export is retained for other callers but is no longer the Editor bridge.
-function observeResolution() {
+// Fast-path tests count general layout work. Fallback parity also observes
+// successful pose receipts, which can independently certify an exact edit.
+function observeResolution(includePose = false) {
   const calls = vi.fn()
-  for (const name of ['resolve_components_full', 'resolve_components_patch'] as const) {
+  for (const name of ['resolve_components_full', 'resolve_components_patch', 'resolve_components_pose_patch'] as const) {
     const original = VectorEngine.prototype[name]
     vi.spyOn(VectorEngine.prototype, name).mockImplementation(function(this: VectorEngine, ...args: any[]) {
-      calls(name)
-      return (original as (...values: any[]) => string).apply(this, args)
+      const encoded = (original as (...values: any[]) => string).apply(this, args)
+      if (name !== 'resolve_components_pose_patch' || (includePose && encoded)) calls(name)
+      return encoded
     })
   }
   return calls
@@ -162,7 +163,7 @@ test.each(['parent-resize', 'reference-mismatch', 'end-rounding', 'negative-zero
       let candidate = translate(before, f.moving.id, variant === 'end-rounding' ? 0.1 : variant === 'negative-zero' ? -0 : 99.86, 0)
       if (variant === 'parent-resize') candidate = { ...candidate, nodes: { ...candidate.nodes,
         [f.frame.id]: { ...candidate.nodes[f.frame.id], width: 600 } } }
-      const resolve = observeResolution()
+      const resolve = observeResolution(true)
       expect(translationOnlyChanges(before, candidate)).toBeNull()
       const guarded = kernelLayout(candidate, before)
       expect(resolve).toHaveBeenCalledOnce()

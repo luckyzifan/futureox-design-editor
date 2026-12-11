@@ -498,23 +498,23 @@ function recordDamage(damage: TileDamage) {
 // nativeSerializer for small payloads and serialize large documents/patches
 // directly with the exact same JSON.stringify codec.
 const NATIVE_SERIALIZER_MAX_NODES = 2048
-async function serializeDocumentForWorker(
+function serializeDocumentForWorker(
   document: DesignDocument,
   serializer?: (value: unknown) => Promise<string>,
-): Promise<string> {
+): string | Promise<string> {
   const prepared = currentPreparedDocumentJson(document)
   if (prepared !== undefined) return prepared
   if (serializer && Object.keys(document.nodes).length < NATIVE_SERIALIZER_MAX_NODES) {
-    return await serializer(document)
+    return serializer(document)
   }
   return JSON.stringify(document)
 }
-async function serializePatchForWorker(
+function serializePatchForWorker(
   patch: ReturnType<typeof documentPatch>,
   serializer?: (value: unknown) => Promise<string>,
-): Promise<string> {
+): string | Promise<string> {
   if (serializer && Object.keys(patch.nodes).length < NATIVE_SERIALIZER_MAX_NODES) {
-    return await serializer(patch)
+    return serializer(patch)
   }
   return JSON.stringify(patch)
 }
@@ -1125,6 +1125,9 @@ export class KernelClient {
               if(deriveFrom)derivedTransforms=source.transforms
             }
           }
+          // Preserve synchronous submission for the local JSON codec. In
+          // particular the next camera call must see the published revision.
+          const encode = () => serializeDocumentForWorker(document, nativeSerializer)
           if (deriveFrom) { /* Empty derivation carries no authored JSON or patch. */ }
           else if (snapshot?.id === document.id) {
             const transition = beforeReceipt ? prepareAuthoredPatchTransition(snapshot, document) : { patch: documentPatch(snapshot, document), canAcknowledge: false }
@@ -1137,7 +1140,10 @@ export class KernelClient {
               Object.keys(document.nodes).length > 0 &&
               Object.keys(snapshot.nodes).every(id => Object.hasOwn(transition.patch.nodes, id)) &&
               Object.keys(document.nodes).every(id => !!transition.patch.nodes[id])
-            if (completeNativeWorkset) serialized = await serializeDocumentForWorker(document, nativeSerializer)
+            if (completeNativeWorkset) {
+              const encoded = encode()
+              serialized = typeof encoded === 'string' ? encoded : await encoded
+            }
             else {
               const bitmap = !interaction && options.renderIntent==='canvas' && options.tileViewport?.length===0 &&
                 !png && !readback && bitmapRotationPatch(snapshot, transition.patch)
@@ -1167,13 +1173,17 @@ export class KernelClient {
                     (!n.vectorGeometry.stroke || n.vectorGeometry.stroke.length <= 256))))
               const inline = !compact && !interaction && !!nativeSerializer && smallInlineNodes &&
                 (inlineHistory || inlineRelease) ? JSON.stringify(transition.patch) : undefined
-              patch = bitmap ? JSON.stringify(bitmap)
+              const encodedPatch = bitmap ? JSON.stringify(bitmap)
                 : compact ? JSON.stringify(compact)
                 : inline && boundedPatchWire(inline) ? inline
-                : await serializePatchForWorker(transition.patch, nativeSerializer)
+                : serializePatchForWorker(transition.patch, nativeSerializer)
+              patch = typeof encodedPatch === 'string' ? encodedPatch : await encodedPatch
               if (beforeReceipt && transition.canAcknowledge && boundedPatchWire(patch)) patchBaseReceipt = beforeReceipt
             }
-          } else serialized = await serializeDocumentForWorker(document, nativeSerializer)
+          } else {
+            const encoded = encode()
+            serialized = typeof encoded === 'string' ? encoded : await encoded
+          }
           if (serialized !== undefined && this.hostFonts)
             localFonts = await resolveHostFontPayload(serialized, this.hostFonts, document)
           if (this.disposed || this.worker !== worker) throw new Error('渲染器已关闭')

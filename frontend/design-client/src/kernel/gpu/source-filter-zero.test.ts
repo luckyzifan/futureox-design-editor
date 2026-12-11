@@ -9,7 +9,7 @@ async function evaluate(plan:SourceFilterField,effects=[shadow],current=true){
   // Stop at the first real raster operation. A source plan which needs its
   // group/prefix/coverage must reach it, even when its own mask array is empty.
   const sentinel=Error('ordinary raster'),zero={texture:{transparentZero:true,width:1,height:1},rect}
-  const owner={driver:{zeroTextureSampling:true,sourceImageLimit:8192},sourceTileOcclusion:true,allowSolidBatch:false,
+  const owner={scene:{coherentSamples:true},driver:{zeroTextureSampling:true,sourceImageLimit:8192},sourceTileOcclusion:true,allowSolidBatch:false,
     checkFrameCurrent:()=>{if(!current)throw Error('PREVIEW_CANCELLED')},
     empty:vi.fn(()=>zero),release(){},drawBundle:()=>{throw sentinel},run:()=>{throw sentinel},
     applySampleEffects:()=>{throw sentinel},reclaimForSurface:()=>{throw sentinel}}

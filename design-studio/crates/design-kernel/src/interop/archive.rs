@@ -1,5 +1,6 @@
-//! ZIP32 admission, filtered extraction and bounded writing shared by FIG and Sketch.
+//! ZIP32 admission and member reads for converted documents and local libraries.
 use super::{Error, Result};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 
@@ -268,4 +269,11 @@ pub(super) fn write_zip(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
         zip.finish().map_err(|e| Error::Io(e.to_string()))?;
     }
     Ok(sink.into_inner())
+}
+
+pub(super) fn json_part(files: &BTreeMap<String, Vec<u8>>, name: &str) -> Result<Value> {
+    let data = files
+        .get(name)
+        .ok_or_else(|| Error::MissingPart(name.to_string()))?;
+    serde_json::from_slice(data).map_err(|e| Error::MalformedJson(format!("{name}: {e}")))
 }
