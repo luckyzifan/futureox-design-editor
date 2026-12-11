@@ -87,7 +87,8 @@ type FileMenuProps = { anchor: HTMLElement | null; close: () => void; children: 
 function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & { className: string }) {
   return createPortal(<>
     <div className="menu-scrim" onClick={close} />
-    <AnchoredMenu anchor={anchor} className={`file-menu ${className}`} prefer="below">{children}</AnchoredMenu>
+    <AnchoredMenu anchor={anchor} className={`file-menu ${className}`} role="menu"
+      label={anchor?.getAttribute('aria-label') ?? undefined} onDismiss={close} prefer="below">{children}</AnchoredMenu>
   </>, document.body)
 }
 

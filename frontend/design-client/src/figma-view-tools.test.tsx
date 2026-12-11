@@ -178,3 +178,41 @@ test('review pin visibility is independent, keeps numbering and creates no histo
     expect(current.state.selection).toEqual(selection)
   }
 })
+
+test.each(['figma', 'sketch'] as const)('%s file menu owns keyboard navigation and protects the canvas', async uiMode => {
+  await openEditor()
+  const current = editor!
+  await act(async () => { interfacePreference.set({ uiMode }) })
+  const frame = node('frame', 0, 0, 200, 200), a = node('rectangle', 16, 22), b = node('rectangle', 68, 80)
+  frame.children = [a.id, b.id]
+  await act(async () => {
+    current.change('Menu fixture', doc => {
+      for (const n of [frame, a, b]) doc.nodes[n.id] = n
+      doc.pages[0].children.push(frame.id)
+    })
+  })
+  const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="文件菜单"]')!
+  for (const selection of [[], [frame.id], [a.id], [a.id, b.id]]) {
+    await act(async () => { current.select(selection); trigger.focus(); trigger.click() })
+    const menu = document.querySelector('.file-menu')!
+    const first = document.activeElement
+    expect(menu.contains(first)).toBe(true)
+    const { doc, tool, version } = current.state
+    const key = async (key: string) => act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, cancelable: true, bubbles: true }))
+    })
+    await key('ArrowRight')
+    expect(document.activeElement).not.toBe(first)
+    await key('Tab')
+    expect(menu.contains(document.activeElement)).toBe(true)
+    await key('Backspace')
+    await key('r')
+    await key('Escape')
+    expect(document.querySelector('.file-menu')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+    expect(current.state.selection).toEqual(selection)
+    expect(current.state.doc).toBe(doc)
+    expect(current.state.tool).toBe(tool)
+    expect(current.state.version).toBe(version)
+  }
+})

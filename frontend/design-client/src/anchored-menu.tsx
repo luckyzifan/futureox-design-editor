@@ -1,4 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { modalTabStops } from './modal-keyboard'
+import { interfaceLayoutFromShortcut } from './interface-layout'
 
 /** Same clamp as the tool popover: flip above/below the trigger, then stay inside the viewport. */
 export function clampAnchoredMenu(
@@ -21,7 +23,7 @@ export function clampAnchoredMenu(
 }
 
 export function AnchoredMenu({
-  anchor, className, prefer = 'below', children, role, label,
+  anchor, className, prefer = 'below', children, role, label, onDismiss,
 }: {
   anchor: HTMLElement | null
   className?: string
@@ -29,8 +31,46 @@ export function AnchoredMenu({
   children: ReactNode
   role?: string
   label?: string
+  onDismiss?: () => void
 }) {
   const menu = useRef<HTMLDivElement>(null)
+  const dismiss = useRef(onDismiss)
+  dismiss.current = onDismiss
+  const ownsKeys = !!onDismiss
+  useLayoutEffect(() => {
+    const root = menu.current
+    if (!root || !ownsKeys) return
+    const items = () => modalTabStops(root).filter(item => window.getComputedStyle(item).display !== 'none')
+    const focusFirst = () => (items()[0] ?? root).focus({ preventScroll: true })
+    focusFirst()
+    const key = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229 || interfaceLayoutFromShortcut(event)) return
+      const target = event.target instanceof Element ? event.target : null
+      if (target?.closest('[role="dialog"],[role="alertdialog"],[role="menu"]') && !root.contains(target)) return
+      event.stopPropagation()
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        if (event.repeat) return
+        dismiss.current?.()
+        anchor?.focus({ preventScroll: true })
+        return
+      }
+      if (['Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+        event.preventDefault()
+        const controls = items()
+        if (!controls.length) return
+        const index = controls.indexOf(document.activeElement as HTMLElement)
+        const back = event.key === 'ArrowUp' || event.key === 'ArrowLeft' || (event.key === 'Tab' && event.shiftKey)
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? controls.length - 1 :
+          (index + (back ? -1 : 1) + controls.length) % controls.length
+        controls[next].focus()
+        return
+      }
+      if (!target || !root.contains(target) || !['Enter', ' '].includes(event.key)) event.preventDefault()
+    }
+    window.addEventListener('keydown', key, true)
+    return () => window.removeEventListener('keydown', key, true)
+  }, [anchor, ownsKeys])
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null)
   useLayoutEffect(() => {
     const place = () => {
@@ -47,6 +87,6 @@ export function AnchoredMenu({
   const box = anchor?.getBoundingClientRect()
   const left = position?.left ?? box?.left ?? 8
   const top = position?.top ?? (box ? box.bottom + 8 : 48)
-  return <div ref={menu} className={className} role={role} aria-label={label}
+  return <div ref={menu} className={className} role={role} aria-label={label} tabIndex={ownsKeys ? -1 : undefined}
     style={{ position: 'fixed', zIndex: 810, left, top, visibility: position || box ? 'visible' : 'hidden' }}>{children}</div>
 }
