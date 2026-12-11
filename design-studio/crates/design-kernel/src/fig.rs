@@ -746,15 +746,14 @@ pub fn rewrite_canvas(original: &[u8], tree: &Value) -> Result<Vec<u8>, Error> {
 /// document-model mapping; `import_fig_native` on the output must reproduce
 /// the same document.
 pub fn rewrite_fig(bytes: &[u8]) -> Result<Vec<u8>, Error> {
-    let (tree, _, _) = read_fig(bytes)?;
     if bytes.starts_with(b"fig-kiwi") {
-        return rewrite_canvas(bytes, &tree);
+        return rewrite_canvas(bytes, &decode_canvas(bytes)?);
     }
     let files = crate::interop::read_zip_public(bytes).map_err(|e| Error::Io(e.to_string()))?;
     let canvas = files
         .get("canvas.fig")
         .ok_or_else(|| Error::NotAFig("canvas.fig missing".into()))?;
-    let rewritten = rewrite_canvas(canvas, &tree)?;
+    let rewritten = rewrite_canvas(canvas, &decode_canvas(canvas)?)?;
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, data) in &files {
         let payload = if name == "canvas.fig" { &rewritten } else { data };
@@ -781,24 +780,24 @@ pub fn read_fig(bytes: &[u8]) -> Result<(Value, BTreeMap<String, Vec<u8>>, Vec<V
 }
 
 type FigArchive = (Value, BTreeMap<String, Vec<u8>>, Vec<Vec<u8>>, Option<String>);
+fn take_archive_images(files: BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec<u8>> {
+    files.into_iter().filter_map(|(name, data)| {
+        name.strip_prefix("images/").map(|id| (id.to_owned(), data))
+    }).collect()
+}
+
 fn parse_fig_archive(bytes: &[u8]) -> Result<FigArchive, Error> {
-    let files = if bytes.starts_with(b"fig-kiwi") {
-        BTreeMap::from([("canvas.fig".into(), bytes.to_vec())])
-    } else { crate::interop::read_zip_public(bytes).map_err(|e| Error::Io(e.to_string()))? };
-    let name = files.get("meta.json").filter(|bytes| bytes.len() <= 64 * 1024)
-        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
-        .and_then(|meta| meta["file_name"].as_str().filter(|name|
-            !name.trim().is_empty() && name.encode_utf16().count() <= 200).map(str::to_owned));
-    let canvas = files
-        .get("canvas.fig")
-        .ok_or(Error::NotAFig("canvas.fig missing".into()))?;
-    let tree = decode_canvas(canvas)?;
-    let mut images = BTreeMap::new();
-    for (name, data) in &files {
-        if let Some(id) = name.strip_prefix("images/") {
-            images.insert(id.to_string(), data.clone());
-        }
-    }
+    let (tree, images, name) = if bytes.starts_with(b"fig-kiwi") {
+        (decode_canvas(bytes)?, BTreeMap::new(), None)
+    } else {
+        let files = crate::interop::read_zip_public(bytes).map_err(|e| Error::Io(e.to_string()))?;
+        let name = files.get("meta.json").filter(|bytes| bytes.len() <= 64 * 1024)
+            .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+            .and_then(|meta| meta["file_name"].as_str().filter(|name|
+                !name.trim().is_empty() && name.encode_utf16().count() <= 200).map(str::to_owned));
+        let canvas = files.get("canvas.fig").ok_or(Error::NotAFig("canvas.fig missing".into()))?;
+        (decode_canvas(canvas)?, take_archive_images(files), name)
+    };
     // kiwi blobs: {bytes: [u8]} entries carrying vector networks etc.
     let mut kiwi_blobs = Vec::new();
     if let Some(blobs) = tree.get("blobs").and_then(Value::as_array) {
@@ -5502,6 +5501,20 @@ pub fn import_fig_native(bytes: &[u8]) -> Result<Document, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_payloads_move_out_of_the_archive_without_copying() {
+        let data = vec![37; 1024 * 1024];
+        let original = data.as_ptr();
+        let images = take_archive_images(BTreeMap::from([
+            ("canvas.fig".into(), vec![1]),
+            ("images/asset".into(), data),
+            ("meta.json".into(), vec![2]),
+        ]));
+        assert_eq!(images.len(), 1);
+        assert_eq!(images["asset"].as_ptr(), original);
+        assert!(images["asset"].iter().all(|byte| *byte == 37));
+    }
 
     #[test]
     fn decodes_kiwi_primitives() {
