@@ -1,19 +1,18 @@
 use super::*;
 
-    #[test]
-    fn image_payloads_move_out_of_the_archive_without_copying() {
-        let data = vec![37; 1024 * 1024];
-        let original = data.as_ptr();
-        let images = take_archive_images(BTreeMap::from([
-            ("canvas.fig".into(), vec![1]),
-            ("images/asset".into(), data),
-            ("meta.json".into(), vec![2]),
-        ]));
-        assert_eq!(images.len(), 1);
-        assert_eq!(images["asset"].as_ptr(), original);
-        assert!(images["asset"].iter().all(|byte| *byte == 37));
-    }
-
+#[test]
+fn image_payloads_move_out_of_the_archive_without_copying() {
+    let data = vec![37; 1024 * 1024];
+    let original = data.as_ptr();
+    let images = take_archive_images(BTreeMap::from([
+        ("canvas.fig".into(), vec![1]),
+        ("images/asset".into(), data),
+        ("meta.json".into(), vec![2]),
+    ]));
+    assert_eq!(images.len(), 1);
+    assert_eq!(images["asset"].as_ptr(), original);
+    assert!(images["asset"].iter().all(|byte| *byte == 37));
+}
 
 // -----------------------------------------------------------------
 // test kiwi writer — mirrors the reader so fixtures round-trip through

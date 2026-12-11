@@ -83,9 +83,10 @@ type FigArchive = (
     Option<String>,
 );
 fn take_archive_images(files: BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec<u8>> {
-    files.into_iter().filter_map(|(name, data)| {
-        name.strip_prefix("images/").map(|id| (id.to_owned(), data))
-    }).collect()
+    files
+        .into_iter()
+        .filter_map(|(name, data)| name.strip_prefix("images/").map(|id| (id.to_owned(), data)))
+        .collect()
 }
 
 fn parse_fig_archive(bytes: &[u8]) -> Result<FigArchive, Error> {
@@ -93,11 +94,19 @@ fn parse_fig_archive(bytes: &[u8]) -> Result<FigArchive, Error> {
         (decode_canvas(bytes)?, BTreeMap::new(), None)
     } else {
         let files = crate::interop::read_zip_public(bytes).map_err(|e| Error::Io(e.to_string()))?;
-        let name = files.get("meta.json").filter(|bytes| bytes.len() <= 64 * 1024)
+        let name = files
+            .get("meta.json")
+            .filter(|bytes| bytes.len() <= 64 * 1024)
             .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
-            .and_then(|meta| meta["file_name"].as_str().filter(|name|
-                !name.trim().is_empty() && name.encode_utf16().count() <= 200).map(str::to_owned));
-        let canvas = files.get("canvas.fig").ok_or(Error::NotAFig("canvas.fig missing".into()))?;
+            .and_then(|meta| {
+                meta["file_name"]
+                    .as_str()
+                    .filter(|name| !name.trim().is_empty() && name.encode_utf16().count() <= 200)
+                    .map(str::to_owned)
+            });
+        let canvas = files
+            .get("canvas.fig")
+            .ok_or(Error::NotAFig("canvas.fig missing".into()))?;
         (decode_canvas(canvas)?, take_archive_images(files), name)
     };
     // kiwi blobs: {bytes: [u8]} entries carrying vector networks etc.

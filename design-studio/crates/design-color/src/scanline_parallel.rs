@@ -135,7 +135,10 @@ where
                 }
             }
             for join in joins {
-                if let Err(error) = join.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)) {
+                if let Err(error) = join
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                {
                     if failure.is_none() {
                         failure = Some(error);
                     }
@@ -163,7 +166,12 @@ mod tests {
                 assert!(!super::worth(512 * 512, 512));
             }
             assert!(!super::worth(512 * 512, 512));
-            assert_eq!(std::thread::spawn(|| super::worth(512 * 512, 512)).join().unwrap(), before);
+            assert_eq!(
+                std::thread::spawn(|| super::worth(512 * 512, 512))
+                    .join()
+                    .unwrap(),
+                before
+            );
         }
         assert_eq!(super::worth(512 * 512, 512), before);
     }
@@ -177,5 +185,4 @@ mod tests {
         #[cfg(not(any(windows, target_arch = "wasm32")))]
         assert!(count <= 4);
     }
-
 }
