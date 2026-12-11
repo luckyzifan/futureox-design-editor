@@ -211,6 +211,7 @@ export function createPluginCatalogWatcher(profile, refresh) {
       for (const [folder, watcher] of watchers) {
         if (!next.has(folder)) { watcher.close(); watchers.delete(folder) }
       }
+      let added = false
       for (const folder of next) {
         if (watchers.has(folder)) continue
         try {
@@ -225,14 +226,21 @@ export function createPluginCatalogWatcher(profile, refresh) {
             if (folder !== profile || isPluginsDir) changed()
           })
           watchers.set(folder, watcher)
+          added = true
           watcher.on('error', () => {
             if (watchers.get(folder) !== watcher) return
             watchers.delete(folder)
             watcher.close()
-            if (process.platform === 'win32' && folder !== profile) changed()
+            // Only another scan can tell whether the folder is gone or still listed.
+            if (folder !== profile) changed()
           })
         } catch { /* The catalog can still refresh when the panel opens. */ }
       }
+      // fs.watch delivers nothing until the event loop has started the watch, so a
+      // change made right after this call reports nowhere by itself. One debounced
+      // rescan closes that gap and settles on its own: an unchanged catalog adds no
+      // watch and therefore schedules nothing further.
+      if (added) changed()
     },
     close() {
       closed = true
