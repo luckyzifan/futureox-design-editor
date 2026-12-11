@@ -1050,6 +1050,9 @@ export class Editor {
     // Trusted local admission after materialization, before history/publication.
     admitResolved?: (document: DesignDocument) => void,
     amendLast = false,
+    // Sketch records the selection its own undo should restore. Omitting it
+    // keeps the existing pre-change selection for every other command.
+    historySelection?: readonly string[],
   ) {
     if(this.mutationRestriction){this.lastChangeOutcome='rejected';this.notify(this.mutationRestriction);return {status:'rejected' as const,revision:this.state.version,message:this.mutationRestriction}}
     if (!this.propertyPreviewWrite && !this.settleOwnedPropertyPreview('edit')) {
@@ -1057,6 +1060,7 @@ export class Editor {
       return { status: 'rejected' as const, revision: this.state.version, message: '请先完成颜色输入' }
     }
     const before = this.history(label)
+    if (historySelection !== undefined) before.selection = [...historySelection]
     // Rebuild each color draft from the immutable lease base. Reverting an edit
     // also restores text-run colors and instance overrides, with no hidden diff.
     if (this.propertyPreviewWrite && this.propertyPreview) before.doc = this.propertyPreview.history.doc
@@ -3712,9 +3716,11 @@ export class Editor {
       if (this.state.busy || this.interactionActive || !commitPendingEdits(this) || !this.settleOwnedPropertyPreview('edit')) return
       if (this.state.busy || this.interactionActive || !this.state.selection.length) return
       const base = this.state.doc, session = this.sessionGeneration, revision = this.state.version
+      const { uiMode, locale } = interfacePreference.getSnapshot()
+      const sketch = uiMode === 'sketch'
       const plan = prepareDuplication(base, this.state.selection, { kind: 'default' },
         { fresh: true, singleStep: true, mutable: false, repeat: this.duplicationRepeat(),
-          canvas: duplicationCanvas(interfacePreference.getSnapshot().uiMode) })
+          canvas: duplicationCanvas(uiMode), copySuffix: locale === 'en' ? ' Copy' : '备份' })
       const selected: string[] = []
       let reference = new Map<string, Matrix>()
       const result = this.change(behindSource ? '在原图层后面创建副本' : '创建副本', draft => {
@@ -3734,7 +3740,7 @@ export class Editor {
           for (const [id, roots] of bySection) tileSketchSection(draft, id, roots, parents)
         }
         reference = created.reference
-      }, selected)
+      }, selected, undefined, 'user', 'other', undefined, false, sketch && !behindSource ? [] : undefined)
       this.rememberDuplication(result, selected, reference)
       return result
     } catch (error) {

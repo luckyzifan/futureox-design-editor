@@ -2987,7 +2987,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             '删除矢量节点',
           )
           editor.set({ editingVertex: null, editingVertices:[] })
-        } else editor.remove()
+        } else void dispatchEditorCommand(editor, 'delete')
       } else if (!mod && !e.altKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
         e.preventDefault()
         if (editor.state.busy || (editor.interactionActive && !nudge.active)) return

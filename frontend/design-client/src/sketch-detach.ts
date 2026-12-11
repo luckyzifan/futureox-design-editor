@@ -1,8 +1,10 @@
-import { detach } from './components'
+import { definitionOwner, detach, instanceReferences } from './components'
 import { cloneValue } from './draft'
 import type { Editor } from './engine'
+import { allParents } from './geometry'
 import { interfacePreference } from './interface-preference'
 import type { ComponentInstance, DesignDocument, DesignNode } from './model'
+import { isEffectivelyLocked } from './layer-lock'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 
 export type SketchDetachMode = 'instance' | 'contents'
@@ -109,7 +111,7 @@ function detachPlacement(doc: DesignDocument, before: DesignDocument, id: string
   for (const child of before.nodes[id].children) reveal(child)
 }
 
-export type SketchDetachPrompt = { title:string; body:string; remove: () => void }
+export type SketchDetachPrompt = { title:string; body:string; confirm?:string; remove: () => void }
 const prompts = new WeakMap<Editor, (prompt:SketchDetachPrompt)=>void>()
 export function bindSketchDetachPrompt(editor:Editor, show:(prompt:SketchDetachPrompt)=>void) {
   prompts.set(editor,show)
@@ -170,6 +172,106 @@ export function detachSketchSymbols(editor: Editor, mode: SketchDetachMode, ids 
         return
       }
       apply()
+    },
+  })
+}
+
+export type SketchDeleteInstance = { id:string; page:string; nested:boolean; locked:boolean }
+export type SketchDeleteImpact = { sources:string[]; instances:SketchDeleteInstance[] }
+/** Every component definition removed by this selection. Component-set roots
+ * remove their child definitions, so both are collected from the subtree. */
+function selectedComponentSources(doc: DesignDocument, roots: readonly string[]) {
+  const sources = new Set<string>()
+  const visit = (id: string) => {
+    const node = doc.nodes[id]
+    if (!node) return
+    if (node.component || node.componentSet) sources.add(id)
+    for (const child of node.children) visit(child)
+  }
+  for (const root of roots) visit(root)
+  return sources
+}
+/** Instances outside the deleted subtree that reference one of these sources.
+ * Reads only authored node fields; it never mutates the document. */
+export function sketchDeleteImpact(doc: DesignDocument, roots: readonly string[],
+  parents = allParents(doc)): SketchDeleteImpact {
+  const sources = selectedComponentSources(doc, roots)
+  if (!sources.size) return { sources: [], instances: [] }
+  const removed = new Set<string>()
+  const collect = (id: string) => { removed.add(id); doc.nodes[id]?.children.forEach(collect) }
+  for (const root of roots) collect(root)
+  // Read the page membership from the current page lists. The geometry parent
+  // cache may still describe an immutable predecessor after a move.
+  const pageByNode = new Map<string, string>()
+  const assignPage = (pageId: string, id: string) => {
+    pageByNode.set(id, pageId)
+    for (const child of doc.nodes[id]?.children ?? []) assignPage(pageId, child)
+  }
+  for (const page of doc.pages) for (const child of page.children) assignPage(page.id, child)
+  const instances: SketchDeleteInstance[] = []
+  for (const node of Object.values(doc.nodes)) {
+    if (!node.instance || removed.has(node.id)) continue
+    if (!instanceReferences(doc, node).some(id => sources.has(id))) continue
+    instances.push({ id: node.id, page: pageByNode.get(node.id) ?? '',
+      nested: !!node.instanceOrigin || !!definitionOwner(doc, parents.get(node.id) ?? '', parents),
+      locked: isEffectivelyLocked(doc, node.id, parents) })
+  }
+  return { sources: [...sources], instances }
+}
+
+/** Sketch deletes a component source through a confirmation when any authored
+ * instance still depends on it. Keyboard, canvas/layer context menus and the
+ * native menu all dispatch `delete`, so they share this guard. A selection with
+ * no dependent instance keeps the direct delete path. */
+export function deleteSketchSelection(editor: Editor) {
+  if (interfacePreference.getSnapshot().uiMode !== 'sketch') { editor.remove(); return }
+  const roots = editor.topSelection()
+  if (!roots.length) return
+  const before = editor.state.doc
+  const impact = sketchDeleteImpact(before, roots)
+  if (!impact.sources.length || !impact.instances.length) { editor.remove(); return }
+  const { version, page, selection } = editor.state
+  const session = editor.sessionGeneration
+  const en = interfacePreference.getSnapshot().locale === 'en'
+  const count = impact.instances.length
+  const otherPages = new Set(impact.instances.map(instance => instance.page).filter(pageId => pageId && pageId !== page)).size
+  const nested = impact.instances.filter(instance => instance.nested).length
+  const locked = impact.instances.filter(instance => instance.locked).length
+  const scopes = [
+    otherPages ? (en ? `${otherPages} other page${otherPages === 1 ? '' : 's'}` : `${otherPages} 个其他页面`) : '',
+    nested ? (en ? `${nested} nested` : `${nested} 个嵌套实例`) : '',
+    locked ? (en ? `${locked} locked` : `${locked} 个锁定实例`) : '',
+  ].filter(Boolean)
+  const singularSource = impact.sources.length === 1
+  const message = en ? `${singularSource ? 'Deleting it detaches' : 'Deleting them detaches'} ${count} instance${count === 1 ? '' : 's'}${scopes.length ? ` (${scopes.join(', ')})` : ''}. They will no longer stay linked to the source.`
+    : `删除后，${count} 个实例将分离${scopes.length ? `（${scopes.join('，')}）` : ''}，不再与来源联动。`
+  const show = prompts.get(editor)
+  if (!show) {
+    editor.notify(en ? 'The delete confirmation could not be shown. Select the source again.' : '无法显示删除确认，请重新选择组件来源。')
+    return
+  }
+  show({
+    title: singularSource
+      ? (en ? 'Delete this component source?' : '您确定要删除这个组件来源吗？')
+      : (en ? 'Delete these component sources?' : '您确定要删除这些组件来源吗？'),
+    body: singularSource ? message
+      : (en ? `These component sources will be deleted. ${message}` : `这些组件来源将被删除。${message}`),
+    confirm: en ? 'Delete' : '删除',
+    remove() {
+      const now = editor.state
+      if (editor.sessionGeneration !== session || now.version !== version || now.doc !== before ||
+          now.page !== page || now.selection.length !== selection.length ||
+          now.selection.some((id, index) => id !== selection[index]) ||
+          interfacePreference.getSnapshot().uiMode !== 'sketch') {
+        editor.notify(en ? 'The selection changed. Select the source again.' : '选区已变化，请重新选择组件来源。')
+        return
+      }
+      const current = sketchDeleteImpact(now.doc, roots)
+      if (!current.sources.length || !current.instances.length) {
+        editor.notify(en ? 'The component dependency changed. Select the source again.' : '组件依赖已变化，请重新选择组件来源。')
+        return
+      }
+      editor.remove()
     },
   })
 }
