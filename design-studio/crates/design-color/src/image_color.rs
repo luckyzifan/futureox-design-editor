@@ -63,7 +63,7 @@ pub fn orientation(
         None => Ok(image::metadata::Orientation::NoTransforms),
     }
 }
-pub(crate) fn exif_orientation(bytes: &[u8]) -> Result<image::metadata::Orientation, String> {
+pub fn exif_orientation(bytes: &[u8]) -> Result<image::metadata::Orientation, String> {
     use image::metadata::Orientation;
     if bytes.len() > 4 * 1024 * 1024 {
         return Err("Image EXIF metadata exceeds 4 MiB".into());
@@ -138,7 +138,7 @@ pub(crate) fn exif_orientation(bytes: &[u8]) -> Result<image::metadata::Orientat
 /// Immutable source colour policy plus reusable per-row transform scratch.
 /// One instance belongs to one decoder; no profile or global cache authority
 /// is inferred from an image name or a document-controlled identifier.
-pub(crate) struct WorkingTransform {
+pub struct WorkingTransform {
     settings: ColorSettings,
     space: ColorSpace,
     icc: Option<std::sync::Arc<moxcms::TransformF32Executor>>,
@@ -147,7 +147,7 @@ pub(crate) struct WorkingTransform {
 #[cfg(test)]
 std::thread_local! { static ICC_PREPARATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 #[cfg(test)]
-pub(crate) fn icc_preparations() -> usize { ICC_PREPARATIONS.with(std::cell::Cell::get) }
+pub fn icc_preparations() -> usize { ICC_PREPARATIONS.with(std::cell::Cell::get) }
 fn prepare_icc(icc: &[u8]) -> Result<std::sync::Arc<moxcms::TransformF32Executor>, String> {
     #[cfg(test)] ICC_PREPARATIONS.with(|n|n.set(n.get()+1));
         use moxcms::{
@@ -219,11 +219,11 @@ fn prepare_icc(icc: &[u8]) -> Result<std::sync::Arc<moxcms::TransformF32Executor
         Ok(transform)
 }
 impl WorkingTransform {
-    pub(crate) fn new(settings: ColorSettings, space: Option<ColorSpace>, icc: Option<&[u8]>) -> Result<Self, String> {
+    pub fn new(settings: ColorSettings, space: Option<ColorSpace>, icc: Option<&[u8]>) -> Result<Self, String> {
         let transform = if space.is_none() { icc.map(prepare_icc).transpose()? } else { None };
         Ok(Self { settings, space: space.unwrap_or(ColorSpace::Srgb), icc: transform, row: Vec::new() })
     }
-    pub(crate) fn apply(&mut self, image: &mut Rgba32FImage) -> Result<(), String> {
+    pub fn apply(&mut self, image: &mut Rgba32FImage) -> Result<(), String> {
         if let Some(transform) = &self.icc {
             let stride = image.width() as usize * 4;
             self.row.resize(stride, 0.);
@@ -257,7 +257,7 @@ pub fn to_working(image: &mut Rgba32FImage, settings: ColorSettings, space: Opti
 #[path="image_color_prepared_tests.rs"]
 mod prepared_tests;
 
-pub(crate) fn to_sdr_working(
+pub fn to_sdr_working(
     image: &mut Rgba32FImage,
     space: Option<ColorSpace>,
     icc: Option<&[u8]>,
@@ -297,7 +297,7 @@ pub fn to_sdr(
 /// Store encoded sRGB bytes in the renderer's premultiplied RGBA8 surface.
 /// The divisor 255 is odd, so an exact byte product cannot land on a half tie.
 #[inline]
-pub(crate) fn premultiplied_srgb8([r, g, b, alpha]: [u8; 4]) -> Pixel {
+pub fn premultiplied_srgb8([r, g, b, alpha]: [u8; 4]) -> Pixel {
     let alpha = u16::from(alpha);
     let premultiply = |channel| f32::from((u16::from(channel) * alpha + 127) / 255) / 255.;
     Pixel([premultiply(r), premultiply(g), premultiply(b), f32::from(alpha) / 255.])
@@ -311,13 +311,13 @@ fn encode_sdr_channel(linear: f32) -> f32 {
 /// threshold is the first representable f32 whose encoded, cast, scaled and
 /// ties-to-even rounded value enters the next byte. The coarse table only
 /// bounds the lookup; it never approximates the transfer or the rounding.
-pub(crate) struct SdrStorage {
+pub struct SdrStorage {
     thresholds: [f32; 255],
     coarse: [u8; 4096],
 }
 
 impl SdrStorage {
-    pub(crate) fn shared() -> &'static Self {
+    pub fn shared() -> &'static Self {
         static LOOKUP: std::sync::OnceLock<SdrStorage> = std::sync::OnceLock::new();
         LOOKUP.get_or_init(|| {
             let thresholds = std::array::from_fn(|i| {
@@ -364,7 +364,7 @@ impl SdrStorage {
         code as f32 / 255.
     }
 
-    pub(crate) fn pixel(&self, [r, g, b, a]: [f32; 4]) -> Pixel {
+    pub fn pixel(&self, [r, g, b, a]: [f32; 4]) -> Pixel {
         if a == 1. {
             Pixel([self.channel(r), self.channel(g), self.channel(b), a])
         } else {

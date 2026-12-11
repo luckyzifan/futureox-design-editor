@@ -1,6 +1,8 @@
 // Isolated Electron session security, download bounds, and design-app:// protocol handler.
-import { readFile } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 
 const ALLOWED_DOWNLOAD_EXTENSIONS = new Set([
   '.png', '.svg', '.svgz', '.jpg', '.jpeg', '.webp', '.tiff', '.tif', '.heic', '.pdf', '.json', '.fdlib', '.sketch', '.fig',
@@ -9,6 +11,9 @@ const MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
 const IMMUTABLE_ASSET_RE = /^\/assets\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|woff2?|ttf)$/
 const HASHED_FONT_OR_KERNEL_RE = /^\/fonts\/[A-Za-z0-9_./-]+\.ttf$/
 const SHA256_RE = /^[0-9a-f]{64}$/
+// Assets at or above this size are streamed from disk rather than buffered whole
+// in the main-process heap (the WASM kernel and CJK fonts are tens of MiB).
+const STREAM_THRESHOLD_BYTES = 1024 * 1024
 
 function sanitizeDownloadFilename(raw) {
   return Array.from(path.basename(raw))
@@ -131,19 +136,21 @@ export async function configureIsolatedSession({
         onProtocolFailure()
         return new Response('Not found', { status: 404 })
       }
-      const bytes = await readFile(resource)
+      const info = await stat(resource)
       const immutable = IMMUTABLE_ASSET_RE.test(asset.pathname) ||
         (asset.pathname === '/kernel/design_kernel_bg.wasm' || HASHED_FONT_OR_KERNEL_RE.test(asset.pathname)) &&
           SHA256_RE.test(asset.searchParams.get('v') ?? '')
-      return new Response(bytes, {
-        headers: {
-          'Content-Type': mime,
-          'Content-Length': String(bytes.byteLength),
-          'Content-Security-Policy': csp,
-          'X-Content-Type-Options': 'nosniff',
-          'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-store',
-        },
-      })
+      const headers = {
+        'Content-Type': mime,
+        'Content-Length': String(info.size),
+        'Content-Security-Policy': csp,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-store',
+      }
+      if (info.size >= STREAM_THRESHOLD_BYTES) {
+        return new Response(Readable.toWeb(createReadStream(resource)), { headers })
+      }
+      return new Response(await readFile(resource), { headers })
     } catch {
       onProtocolFailure()
       return new Response('Not found', { status: 404 })

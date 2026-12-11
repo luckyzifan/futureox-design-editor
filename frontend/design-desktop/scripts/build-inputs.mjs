@@ -1,9 +1,9 @@
 // Capture build provenance without claiming byte-reproducibility. Generated bindings,
 // WASM and renderer output are artifact hashes, not compiler source inputs.
-import { createHash } from 'node:crypto'
 import { lstat, mkdir, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { hashFiles } from '../../../scripts/fastscan.mjs'
 import { RENDERER_DOCUMENTS } from './package-source.mjs'
 import { expectedNativeInstallPaths } from './release-package-resources.mjs'
 
@@ -17,6 +17,9 @@ export const BUILD_DIRECTORIES = [
   'design-studio/crates/design-foundation/src',
   'design-studio/crates/design-noise/src',
   'design-studio/crates/design-geometry/src',
+  'design-studio/crates/design-color/src',
+  'design-studio/crates/design-native-accel/src',
+  'design-studio/crates/design-native-accel/csrc',
   'design-studio/crates/design-runtime/src',
   'design-studio/crates/design-kernel/src',
   'design-studio/crates/splash-glyph/src',
@@ -45,6 +48,9 @@ export const BUILD_FILES = [
   'design-studio/crates/design-noise/Cargo.toml',
   'design-studio/crates/design-noise/build.rs',
   'design-studio/crates/design-geometry/Cargo.toml',
+  'design-studio/crates/design-color/Cargo.toml',
+  'design-studio/crates/design-native-accel/Cargo.toml',
+  'design-studio/crates/design-native-accel/build.rs',
   'design-studio/crates/design-runtime/Cargo.toml',
   'design-studio/crates/design-kernel/Cargo.toml',
   'design-studio/crates/design-kernel/build.rs',
@@ -173,23 +179,10 @@ export async function buildInputs(core) {
   for (const directory of BUILD_DIRECTORIES) await visit(directory)
   for (const name of BUILD_FILES) files.push(name)
 
-  // Hash files with bounded concurrency while preserving deterministic key order.
-  const CONCURRENCY = 32
-  const hashes = new Array(files.length)
-  let next = 0
-  async function worker() {
-    while (next < files.length) {
-      const index = next++
-      const data = await readFile(path.join(core, files[index]))
-      hashes[index] = createHash('sha256').update(data).digest('hex')
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, files.length) }, worker))
-  const result = {}
-  for (let index = 0; index < files.length; index += 1) {
-    result[files[index]] = hashes[index]
-  }
-  return result
+  // Hash with bounded concurrency, preserving deterministic key order. The Node
+  // path is the byte-identical default; FUTUREOX_FASTSCAN=1 delegates to the
+  // parallel Go scanner (scripts/fastscan.test.mjs proves digest equality).
+  return hashFiles(core, files)
 }
 
 // Read-only preflight for a local desktop build. This checks its compiler

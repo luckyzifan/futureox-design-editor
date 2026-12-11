@@ -20,3 +20,10 @@ git-fetch-with-cli = true
 # Link the FreeType shipped by freetype-sys so packaged applications do not
 # require a Homebrew or system FreeType installation.
 FREETYPE2_NO_PKG_CONFIG = { value = "1", force = true }
+
+# Skip slow dsymutil archive bundling on macOS iterative and profiling builds.
+[target.aarch64-apple-darwin]
+rustflags = ["-C", "split-debuginfo=unpacked"]
+
+[target.x86_64-apple-darwin]
+rustflags = ["-C", "split-debuginfo=unpacked"]

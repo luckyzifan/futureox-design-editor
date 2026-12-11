@@ -10,8 +10,10 @@ files themselves show.
 - `design-studio/Cargo.toml` sets `license = "MIT"` for the workspace.
 - These crates inherit it with `license.workspace = true` and do not set a second license:
   - `crates/design-foundation`
+  - `crates/design-native-accel`
   - `crates/design-noise`
   - `crates/design-geometry`
+  - `crates/design-color`
   - `crates/design-runtime`
   - `crates/design-kernel`
   - `crates/design-gpu`

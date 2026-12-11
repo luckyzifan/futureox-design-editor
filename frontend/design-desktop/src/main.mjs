@@ -167,6 +167,11 @@ protocol.registerSchemesAsPrivileged([
       secure: true,
       supportFetchAPI: true,
       corsEnabled: true,
+      // V8 bytecode cache for hashed immutable JS, and streaming responses so
+      // the 28 MiB WASM kernel compiles while bytes arrive instead of after a
+      // full main-process readFile.
+      codeCache: true,
+      stream: true,
     },
   },
 ])

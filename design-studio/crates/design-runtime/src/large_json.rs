@@ -166,10 +166,7 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
             // The common ASCII run is consumed directly from the input buffer.
             // A multi-gigabyte string does not become a multi-gigabyte allocation.
             let bytes = self.input.fill_buf()?;
-            let n = bytes
-                .iter()
-                .position(|b| *b < 32 || *b >= 128 || matches!(b, b'"' | b'\\'))
-                .unwrap_or(bytes.len());
+            let n = futureox_design_native_accel::json_plain_ascii_prefix(bytes);
             if n > 0 {
                 if let Some(out) = &mut result {
                     if out.len().saturating_add(n) > max {
@@ -284,7 +281,8 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
             let bytes=self.input.fill_buf()?;
             if bytes.first()==Some(&b'"') {
                 let tail=&bytes[1..];
-                if let Some(end)=tail.iter().position(|b|*b<32||*b>=128||matches!(b,b'"'|b'\\')) {
+                let end = futureox_design_native_accel::json_plain_ascii_prefix(tail);
+                if end < tail.len() {
                     if tail[end]==b'"' {
                         let key=match &tail[..end] {b"layers"=>"layers",b"nodes"=>"nodes",_=>""};
                         let key=key.to_owned();self.advance(end+2)?;return Ok(key)

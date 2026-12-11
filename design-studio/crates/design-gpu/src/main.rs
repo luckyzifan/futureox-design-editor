@@ -1,6 +1,7 @@
 //! Local native renderer. Does not start a service or connect to the ecosystem.
 #![forbid(unsafe_code)]
 use base64::Engine as _;
+mod poll;
 mod serve_protocol;
 use serve_protocol::{Correlation, Protocol, Reply};
 use futureox_design_gpu::{
@@ -183,12 +184,12 @@ fn args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     };
     Ok(Args{pan_step,input:input.ok_or("Required: --input request.json --output result.png [--backend auto|metal|vulkan|dx12|cpu] [--font font.ttf] [--compare-cpu] [--rgba result.rgba] [--repeat 1..100]")?,output:output.ok_or("Missing --output")?,font,rgba,linear,color_output,backend,compare,repeat,tile_cache,image_mips,cpu_tiled,serve:false,serve_protocol,frame_shm:None})
 }
-async fn read(path: &PathBuf, limit: u64) -> Result<Vec<u8>, String> {
-    let meta = tokio::fs::metadata(path).await.map_err(|e| e.to_string())?;
+fn read(path: &PathBuf, limit: u64) -> Result<Vec<u8>, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
     if meta.len() > limit {
         return Err(format!("Input exceeds {limit} byte budget"));
     }
-    let bytes = tokio::fs::read(path).await.map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     if bytes.len() as u64 > limit {
         return Err("Input grew beyond byte budget".into());
     }
@@ -253,21 +254,20 @@ mod cli_tests {
     }
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() {
-    if let Err(e) = run().await {
+fn main() {
+    if let Err(e) = run() {
         eprintln!("{e}");
         std::process::exit(1);
     }
 }
-async fn run() -> Result<(), String> {
+fn run() -> Result<(), String> {
     let a = args(std::env::args().skip(1))?;
     if a.serve {
-        return serve(a).await;
+        return serve(a);
     }
-    let input = read(&a.input, 32 * 1024 * 1024).await?;
+    let input = read(&a.input, 32 * 1024 * 1024)?;
     let font = if let Some(path) = &a.font {
-        Some(read(path, 32 * 1024 * 1024).await?)
+        Some(read(path, 32 * 1024 * 1024)?)
     } else {
         None
     };
@@ -285,7 +285,7 @@ async fn run() -> Result<(), String> {
     let mut gpu = if backends.is_empty() {
         None
     } else {
-        Some(NativeGpu::new(backends).await?)
+        Some(poll::block_on(NativeGpu::new(backends))?)
     };
     let compare = a.compare;
     let repeat = a.repeat;
@@ -294,8 +294,7 @@ async fn run() -> Result<(), String> {
     let image_mips = a.image_mips;
     let cpu_tiled = a.cpu_tiled;
     let pan_step = a.pan_step;
-    // A single bounded blocking task owns GPU work and every conversion.
-    let (png,rgba,linear,report,passed)=tokio::task::spawn_blocking(move||->Result<_,String>{
+    let (png,rgba,linear,report,passed)=(move||->Result<_,String>{
         let input:Input=serde_json::from_slice(&input).map_err(|e|e.to_string())?;
         let mut engine=Engine::new();engine.fonts.enable_local_sketch_ui();engine.fonts.enable_local_source_fonts();
         if let Ok(spec) = std::env::var("FUTUREOX_FONT_FALLBACKS") {
@@ -372,20 +371,17 @@ async fn run() -> Result<(), String> {
             "cpuTiled":{"enabled":cpu_tiled_used,"stats":host.as_ref().map(|h|serde_json::to_value(h.stats()).map_err(|e|e.to_string())).transpose()?},
             "tileCache":{"enabled":tile_cache_used,"cachedTiles":cached_tiles,"renderedTiles":rendered_tiles,"cacheBytes":tile_cache_bytes,"fallbacks":tile_fallbacks,"fallbackReason":if tile_fallbacks>0{json!(tile_fallback_reason)}else{serde_json::Value::Null}}});
         Ok((png,rgba,linear,report,passed))
-    }).await.map_err(|e|e.to_string())??;
-    tokio::fs::write(a.output, png)
-        .await
+    })()?;
+    std::fs::write(a.output, png)
         .map_err(|e| e.to_string())?;
     if let Some(path) = a.rgba {
-        tokio::fs::write(path, rgba)
-            .await
+        std::fs::write(path, rgba)
             .map_err(|e| e.to_string())?;
     }
     if let Some(path) = a.linear {
         let values = linear.ok_or("Float output requires a managed document")?;
         let bytes: Vec<_> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-        tokio::fs::write(path, bytes)
-            .await
+        std::fs::write(path, bytes)
             .map_err(|e| e.to_string())?;
     }
     println!(
@@ -422,10 +418,7 @@ fn acquire_gpu(backends: Backends, fallback: bool) -> Result<Option<NativeGpu>, 
     std::thread::Builder::new()
         .name("futureox-gpu-init".into())
         .spawn(move || {
-            let result = match tokio::runtime::Builder::new_current_thread().build() {
-                Ok(runtime) => runtime.block_on(NativeGpu::new(backends)),
-                Err(error) => Err(error.to_string()),
-            };
+            let result = poll::block_on(NativeGpu::new(backends));
             let _ = tx.send(result);
         })
         .map_err(|error| format!("Could not start GPU initialization: {error}"))?;
@@ -450,9 +443,9 @@ fn acquire_gpu(backends: Backends, fallback: bool) -> Result<Option<NativeGpu>, 
     }
 }
 
-async fn serve(a: Args) -> Result<(), String> {
+fn serve(a: Args) -> Result<(), String> {
     let font = if let Some(path) = &a.font {
-        Some(read(path, 32 * 1024 * 1024).await?)
+        Some(read(path, 32 * 1024 * 1024)?)
     } else {
         None
     };
@@ -476,29 +469,21 @@ async fn serve(a: Args) -> Result<(), String> {
     let gpu = if backends.is_empty() {
         None
     } else {
-        Some(NativeGpu::new(backends).await?)
+        Some(poll::block_on(NativeGpu::new(backends))?)
     };
     // A CPU backend renders through the Sketch-parity tiled host, keeping the
     // debugging counters the bridge protocol was shaped around.
     let cpu_tiled = a.cpu_tiled || gpu.is_none();
     let allow_gpu_recreate = !backends.is_empty() && !cpu_tiled;
-    // A single bounded blocking task owns the engine, the device and the
-    // protocol loop, exactly like the batch mode's worker.
-    let rt_handle = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || {
-        serve_loop(
-            gpu,
-            font,
-            cpu_tiled,
-            a.serve_protocol,
-            frame_shm,
-            backends,
-            allow_gpu_recreate,
-            rt_handle,
-        )
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    serve_loop(
+        gpu,
+        font,
+        cpu_tiled,
+        a.serve_protocol,
+        frame_shm,
+        backends,
+        allow_gpu_recreate,
+    )
 }
 
 #[derive(Default)]
@@ -517,7 +502,6 @@ fn recover_lost_gpu(
     engine: Option<&Engine>,
     backends: wgpu::Backends,
     allow_gpu_recreate: bool,
-    rt_handle: &tokio::runtime::Handle,
 ) -> Result<bool, String> {
     if !gpu.as_ref().is_some_and(NativeGpu::is_device_lost) {
         return Ok(false);
@@ -531,7 +515,7 @@ fn recover_lost_gpu(
         return Err("GPU_DEVICE_LOST: native GPU device was lost".into());
     }
     eprintln!("Native GPU device lost; clearing tile cache and recreating device");
-    let recreated = rt_handle.block_on(NativeGpu::new(backends));
+    let recreated = poll::block_on(NativeGpu::new(backends));
     match recreated {
         Ok(mut replacement) => {
             if let Some(engine) = engine {
@@ -553,7 +537,6 @@ fn serve_loop(
     mut frame_shm: Option<FrameShm>,
     backends: wgpu::Backends,
     allow_gpu_recreate: bool,
-    rt_handle: tokio::runtime::Handle,
 ) -> Result<(), String> {
     use std::io::{BufRead, Read, Write};
     let mut backend = gpu.as_ref().map(|g| g.description().backend.clone());
@@ -621,7 +604,6 @@ fn serve_loop(
                     engine.as_ref(),
                     backends,
                     allow_gpu_recreate,
-                    &rt_handle,
                 ) {
                     Err(err)
                 } else {
@@ -645,7 +627,6 @@ fn serve_loop(
                                 engine.as_ref(),
                                 backends,
                                 allow_gpu_recreate,
-                                &rt_handle,
                             ) {
                                 Ok(true) => serve_frame(
                                     &message,

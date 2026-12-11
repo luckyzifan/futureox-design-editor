@@ -27,9 +27,9 @@ pub fn valid_mode(mode: &str) -> bool {
 /// Parsed once per paint/composite, outside pixel loops. Unknown names keep
 /// the legacy source-channel fallback used by the public string API.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BlendMode { Normal, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight, SoftLight, Difference, Exclusion, Hue, Saturation, Color, Luminosity, LinearBurn, LinearDodge, PlusLighter, Other }
+pub enum BlendMode { Normal, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight, SoftLight, Difference, Exclusion, Hue, Saturation, Color, Luminosity, LinearBurn, LinearDodge, PlusLighter, Other }
 impl BlendMode {
-    pub(crate) fn from_name(name:&str)->Self {
+    pub fn from_name(name:&str)->Self {
         match name {
             "normal"=>Self::Normal,
             "multiply"=>Self::Multiply,
@@ -129,10 +129,10 @@ impl Pixel {
     pub fn over_rgba8(self, source: Self, opacity: f32) -> Self {
         self.over_rgba8_mode(source, opacity, BlendMode::Normal)
     }
-    pub(crate) fn over_rgba8_blend(self, source: Self, opacity: f32, mode: &str) -> Self {
+    pub fn over_rgba8_blend(self, source: Self, opacity: f32, mode: &str) -> Self {
         self.over_rgba8_mode(source,opacity,BlendMode::from_name(mode))
     }
-    pub(crate) fn over_rgba8_mode(self, source: Self, opacity: f32, mode: BlendMode) -> Self {
+    pub fn over_rgba8_mode(self, source: Self, opacity: f32, mode: BlendMode) -> Self {
         let dst = self.0.map(|v| (v * 255.).round_ties_even() as u32);
         let src = source.0.map(|v| (v * 255.).round_ties_even() as u32);
         let weight = (opacity.clamp(0., 1.) * 65535.).round_ties_even() as u32;
@@ -201,7 +201,7 @@ impl Pixel {
             self.0[2] / self.0[3],
         ]
     }
-    pub(crate) fn tint_atop(self, tint: Self, mode: BlendMode) -> Self {
+    pub fn tint_atop(self, tint: Self, mode: BlendMode) -> Self {
         let sa = tint.0[3];
         let da = self.0[3];
         if sa <= 0. || da <= 0. {
@@ -364,7 +364,7 @@ fn blend_rgb(b: [f32; 3], s: [f32; 3], mode: BlendMode) -> [f32; 3] {
 pub fn over(dst: Pixel, src: Pixel, mode: &str) -> Pixel {
     over_mode(dst,src,BlendMode::from_name(mode))
 }
-pub(crate) fn over_mode(dst: Pixel, src: Pixel, mode: BlendMode) -> Pixel {
+pub fn over_mode(dst: Pixel, src: Pixel, mode: BlendMode) -> Pixel {
     if src.0[3] <= 0. {
         return dst;
     }
@@ -398,7 +398,7 @@ pub struct Surface {
     /// rounds only the pixels it wrote.
     byte_rounded: bool,
 }
-pub(crate) fn sample_rgba8_index_from(x: f32, y: f32, opacity: f32, at:impl Fn(i32,i32)->Pixel) -> Pixel {
+pub fn sample_rgba8_index_from(x: f32, y: f32, opacity: f32, at:impl Fn(i32,i32)->Pixel) -> Pixel {
         let (ix, iy) = (x.floor() as i32, y.floor() as i32);
         let (u, v) = (x - x.floor(), y - y.floor());
         let byte = |x, y| at(x, y).0.map(|c| (c * 255.).round_ties_even());
@@ -414,7 +414,7 @@ pub(crate) fn sample_rgba8_index_from(x: f32, y: f32, opacity: f32, at:impl Fn(i
             ((top * (1. - v) + bottom * v) * opacity).round_ties_even() / 255.
         }))
 }
-pub(crate) fn sample_from(x: f64, y: f64, at:impl Fn(i32,i32)->Pixel) -> Pixel {
+pub fn sample_from(x: f64, y: f64, at:impl Fn(i32,i32)->Pixel) -> Pixel {
         let x = x - 0.5;
         let y = y - 0.5;
         let (ix, iy) = (x.floor() as i32, y.floor() as i32);
@@ -434,7 +434,7 @@ pub(crate) fn sample_from(x: f64, y: f64, at:impl Fn(i32,i32)->Pixel) -> Pixel {
         }
         Pixel(out)
 }
-pub(crate) fn sample_linear_from(x: f64, y: f64, at:impl Fn(i32,i32)->Pixel) -> Pixel {
+pub fn sample_linear_from(x: f64, y: f64, at:impl Fn(i32,i32)->Pixel) -> Pixel {
         let (x, y) = (x - 0.5, y - 0.5);
         let (ix, iy) = (x.floor() as i32, y.floor() as i32);
         let (u, v) = ((x - x.floor()) as f32, (y - y.floor()) as f32);
@@ -460,7 +460,7 @@ impl Surface {
     /// first composite rounded the whole surface only that intersection can
     /// hold unrounded values. Pixels are identical to rounding the whole
     /// target after every node.
-    pub(crate) fn quantize_rgba8_after_composite(&mut self, source: Rect) {
+    pub fn quantize_rgba8_after_composite(&mut self, source: Rect) {
         if !self.byte_rounded {
             self.quantize_rgba8();
             self.byte_rounded = true;
@@ -477,7 +477,7 @@ impl Surface {
             }
         }
     }
-    pub(crate) fn apply_tint(&mut self, tint: Pixel, mode: &str, quantize_rgba8: bool) {
+    pub fn apply_tint(&mut self, tint: Pixel, mode: &str, quantize_rgba8: bool) {
         if tint.0[3] <= 0. {
             return;
         }
@@ -496,12 +496,12 @@ impl Surface {
     pub fn new(rect: Rect) -> Result<Self, String> {
         Self::new_accounted(rect, None, Pixel::default())
     }
-    pub(crate) fn new_in(rect: Rect, budget: &crate::memory::Budget) -> Result<Self, String> {
+    pub fn new_in(rect: Rect, budget: &crate::memory::Budget) -> Result<Self, String> {
         Self::new_accounted(rect, Some(budget), Pixel::default())
     }
     /// Storage starts at `background`: identical bytes to `new_in` followed by
     /// `pixels.fill(background)`, with one initialisation pass instead of two.
-    pub(crate) fn new_in_filled(
+    pub fn new_in_filled(
         rect: Rect,
         background: Pixel,
         budget: &crate::memory::Budget,
@@ -527,7 +527,7 @@ impl Surface {
             byte_rounded: false,
         })
     }
-    pub(crate) fn new_like(&self, rect: Rect) -> Result<Self, String> {
+    pub fn new_like(&self, rect: Rect) -> Result<Self, String> {
         Self::new_accounted(rect, self.allocation.as_ref().map(|a| &a.budget), Pixel::default())
     }
     pub fn try_clone(&self) -> Result<Self, String> {
@@ -538,7 +538,7 @@ impl Surface {
     /// `copies` extra surfaces of this rect fit in the owning ledger.
     /// A surface allocated without a ledger always admits the copy.
     #[allow(dead_code)]
-    pub(crate) fn admits_clones(&self, copies: usize) -> bool {
+    pub fn admits_clones(&self, copies: usize) -> bool {
         let Some(allocation) = &self.allocation else {
             return true;
         };
@@ -547,12 +547,12 @@ impl Surface {
         allocation.budget.admits(bytes, pixels)
     }
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn admits_scratch(&self, bytes: usize) -> bool {
+    pub fn admits_scratch(&self, bytes: usize) -> bool {
         self.allocation
             .as_ref()
             .is_none_or(|allocation| allocation.budget.admits(bytes, 0))
     }
-    pub(crate) fn reserve_scratch<T>(
+    pub fn reserve_scratch<T>(
         &self,
         count: usize,
     ) -> Result<Option<crate::memory::Allocation>, String> {
@@ -563,7 +563,7 @@ impl Surface {
     }
     /// Alternative pixel storage still consumes the frame's surface-work
     /// allowance, but charges the bytes actually retained by each pixel.
-    pub(crate) fn reserve_surface<T>(
+    pub fn reserve_surface<T>(
         &self,
         count: usize,
     ) -> Result<Option<crate::memory::Allocation>, String> {
@@ -572,7 +572,7 @@ impl Surface {
             .map(|a| a.budget.reserve(count, size_of::<T>(), true))
             .transpose()
     }
-    pub(crate) fn sample_rgba8_index(&self, x: f32, y: f32, opacity: f32) -> Pixel {
+    pub fn sample_rgba8_index(&self, x: f32, y: f32, opacity: f32) -> Pixel {
         sample_rgba8_index_from(x,y,opacity,|x,y|self.at(x,y))
     }
     pub fn at(&self, x: i32, y: i32) -> Pixel {

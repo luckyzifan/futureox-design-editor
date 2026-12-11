@@ -735,11 +735,58 @@ async fn managed_masks_procedural_effects_and_tagged_images_match_cpu() {
     );
 }
 
+fn parity_cases(
+    raw: Option<&str>,
+    count: usize,
+) -> Result<std::collections::BTreeSet<usize>, &'static str> {
+    if count == 0 {
+        return Err("empty precision corpus");
+    }
+    let Some(raw) = raw else {
+        return Ok((0..count).collect());
+    };
+    raw.split(',')
+        .map(|entry| {
+            let index = entry
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| "invalid precision case index")?;
+            (index < count)
+                .then_some(index)
+                .ok_or("precision case index out of range")
+        })
+        .collect()
+}
+
+fn allow_bounded_fxc(fxc: bool, strict: Option<&str>) -> bool {
+    // Only an explicit diagnostic run may use the measured FXC envelopes.
+    fxc && strict == Some("0")
+}
+
+#[test]
+fn precision_filters_cannot_silently_run_an_empty_or_partial_suite() {
+    assert_eq!(parity_cases(None, 3).unwrap().len(), 3);
+    assert_eq!(parity_cases(Some("0, 2,0"), 3).unwrap(), [0, 2].into());
+    for raw in ["", " ", "bad", "-1", "3", "1,", "1,bad", "0,3"] {
+        assert!(parity_cases(Some(raw), 3).is_err(), "accepted {raw:?}");
+    }
+    assert!(parity_cases(None, 0).is_err());
+}
+
+#[test]
+fn strict_precision_is_the_default_on_every_backend() {
+    for strict in [None, Some("1"), Some(""), Some("false"), Some("off")] {
+        assert!(!allow_bounded_fxc(true, strict));
+    }
+    assert!(!allow_bounded_fxc(false, Some("0")));
+    assert!(allow_bounded_fxc(true, Some("0")));
+}
+
 /// Measured DX12/FXC bounds per corpus case: (max channel delta, max
 /// differing pixels). Absent entries stay under the byte gate. Bounds were
 /// recorded on an NVIDIA RTX 3070 Ti (DX12, FXC) and are limited to the
 /// rounding/threshold and Lab-transcendental differences below; Metal keeps
-/// the zero-tolerance gate. `DESIGN_PARITY_STRICT=1` restores the hard gate.
+/// the zero-tolerance gate. Only DX12/FXC diagnostics with `DESIGN_PARITY_STRICT=0` use these bounds.
 fn fxc_case_tolerance(profile: &str, index: usize) -> Option<(u8, usize)> {
     match (profile, index) {
         ("figma", 8) => Some((2, 2865)),
@@ -807,22 +854,21 @@ async fn shared_precision_corpus_is_byte_exact() {
     // DX12/FXC ignores the IEEE rounding the CPU oracle uses for some effect
     // and transcendental paths. Metal keeps the zero-tolerance gate; FXC may
     // tolerate only the measured cases below, and only within their recorded
-    // channel/pixel bounds. DESIGN_PARITY_STRICT=1 forces the byte gate again.
+    // channel/pixel bounds when explicitly requested for diagnostics.
     let fxc = gpu.description().backend == "Dx12"
         && gpu.description().shader_compiler.as_deref() == Some("fxc");
-    let strict = std::env::var("DESIGN_PARITY_STRICT").as_deref() == Ok("1");
-    let bounded = fxc && !strict;
+    let strict = std::env::var("DESIGN_PARITY_STRICT").ok();
+    let bounded = allow_bounded_fxc(fxc, strict.as_deref());
     let profiles =
         std::env::var("DESIGN_PARITY_PROFILES").unwrap_or_else(|_| "figma,figmaSubpixel".into());
     // Diagnostic subset: index list from the previous run. Unset keeps the full gate.
-    let cases: Option<std::collections::BTreeSet<usize>> = std::env::var("DESIGN_PARITY_CASES")
-        .ok()
-        .map(|raw| raw.split(',').filter_map(|part| part.trim().parse().ok()).collect());
+    let rows = corpus["cases"].as_array().unwrap();
+    let requested = std::env::var_os("DESIGN_PARITY_CASES")
+        .map(|value| value.into_string().expect("DESIGN_PARITY_CASES must be UTF-8"));
+    let cases = parity_cases(requested.as_deref(), rows.len()).expect("invalid DESIGN_PARITY_CASES");
     for profile in profiles.split(',') {
-        for (index, row) in corpus["cases"].as_array().unwrap().iter().enumerate() {
-            if cases.as_ref().is_some_and(|cases| !cases.contains(&index)) {
-                continue;
-            }
+        for &index in &cases {
+            let row = &rows[index];
             let mut options = row["options"].clone();
             options["rasterProfile"] = json!(profile);
             let options: RenderOptions = serde_json::from_value(options).unwrap();
@@ -920,6 +966,8 @@ async fn shared_precision_corpus_is_byte_exact() {
                     "maxDeltaPerChannel":max_delta,"diffBounds":[min_x,min_y,max_x,max_y],
                     "deltaHistogram":deltas});
                 let within = bounded
+                    && cpu.len() == native.rgba.len()
+                    && different_pixels > 0
                     && fxc_case_tolerance(profile, index).is_some_and(|(delta, pixels)| {
                         max_delta.iter().copied().max().unwrap_or(0) <= delta
                             && different_pixels <= pixels
@@ -950,7 +998,7 @@ async fn shared_precision_corpus_is_byte_exact() {
     }
     println!(
         "Shared corpus: {} inputs x requested profiles; {} failures, {} bounded FXC tolerances",
-        corpus["cases"].as_array().unwrap().len(),
+        cases.len(),
         failures.len(),
         tolerated.len()
     );
@@ -960,10 +1008,11 @@ async fn shared_precision_corpus_is_byte_exact() {
         std::fs::write(
             directory.join("results.json"),
             serde_json::to_vec_pretty(&json!({
-                "inputs":corpus["cases"].as_array().unwrap().len(), "profiles":profiles,
+                "inputs":cases.len(), "profiles":profiles,
                 "hardware":gpu.description(), "failures":failures, "tolerated":tolerated,
                 "strict":!bounded,
-                "scope":"RGBA8 bytes and managed binary32 bits; Metal/CoreText strict, DX12/FXC only measured bounded cases"
+                "scope":if bounded { "DX12/FXC diagnostic bounds, managed binary32 bits strict" }
+                    else { "RGBA8 bytes and managed binary32 bits, zero tolerance" }
             }))
             .unwrap(),
         )
