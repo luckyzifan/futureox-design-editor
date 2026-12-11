@@ -265,3 +265,37 @@ test('Option+L collapses an expanded frame without a document edit', async () =>
   expect(editor.state.doc).toBe(before)
   expect(editor.canUndo).toBe(false)
 })
+
+test.each(['figma', 'sketch'] as const)('%s page name dialog selects the original and renames only the requested page', async uiMode => {
+  interfacePreference.set({ uiMode, locale: 'zh-CN' })
+  await act(async () => root.render(<Layers editor={editor} railNavigation />))
+  const row = (index: number) => document.querySelectorAll<HTMLElement>('.page-row')[index]
+  const input = () => document.querySelector<HTMLInputElement>('form[aria-label="重命名页面"] input')!
+  const before = editor.authoredDocument
+  const current = editor.state.page
+  await act(async () => { row(0).querySelector('button.page')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+  expect(document.activeElement).toBe(input())
+  expect(input().value).toBe(before.pages[0].name)
+  expect([input().selectionStart, input().selectionEnd]).toEqual([0, input().value.length])
+  await key(input(), 'Escape')
+  expect(input()).toBeNull()
+  expect(editor.authoredDocument).toBe(before)
+  await act(async () => { row(1).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, button: 2 })) })
+  await act(async () => button('重命名页面').click())
+  expect(document.querySelector('.page-menu')).toBeNull()
+  expect(input().value).toBe(before.pages[1].name)
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input(), 'New name')
+    input().dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(input().value).toBe('New name')
+  await act(async () => { input().form!.requestSubmit() })
+  expect(input()).toBeNull()
+  expect(editor.state.page).toBe(current)
+  expect(editor.state.doc.pages[0].name).toBe(before.pages[0].name)
+  expect(editor.state.doc.pages[1].name).toBe('New name')
+  await act(async () => { editor.undo() })
+  expect(editor.authoredDocument).toEqual(before)
+  await act(async () => { editor.redo() })
+  expect(editor.state.doc.pages[1].name).toBe('New name')
+})

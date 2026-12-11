@@ -12,6 +12,7 @@ import { displayedLayerChildren } from './layer-order'
 import { maskCropBySibling } from './mask-crop'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { PageList } from './PageList'
+import { usePageNameDialog } from './PageNameDialog'
 import { AssetsPanel } from './AssetsPanel'
 import { memo, useMemo, useState, useSyncExternalStore, useRef, useEffect, useId, useLayoutEffect, type ReactNode } from 'react'
 import {
@@ -509,23 +510,26 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     observer.observe(node)
     return () => observer.disconnect()
   }, [findOpen])
-  function renameIntendedPage(pageId: string) {
+  const [requestPageName, pageNameDialog] = usePageNameDialog()
+  async function renameIntendedPage(pageId: string) {
     const session = editor.sessionGeneration, documentId = editor.state.doc.id, currentPage = editor.state.page
     const target = editor.state.doc.pages.find((page) => page.id === pageId)
-    if (!target || session !== renderSession || documentId !== s.doc.id) return
+    if (!target || session !== renderSession || documentId !== s.doc.id || editor.state.busy || editor.interactionActive) return
+    const originalName = target.name
     let invalidated = false
     const check = () => {
       if (editor.sessionGeneration !== session || editor.state.doc.id !== documentId || editor.state.page !== currentPage ||
-        !editor.state.doc.pages.some((page) => page.id === pageId)) invalidated = true
+        !editor.state.doc.pages.some((page) => page.id === pageId && page.name === originalName)) invalidated = true
     }
     const unsubscribe = editor.subscribe(check)
     try {
       if (!commitPendingEdits(editor)) return
       check()
       if (invalidated) return
-      const name = prompt('页面名称', target.name)
+      const name = await requestPageName(originalName)
       check()
-      if (!name?.trim() || invalidated || !commitPendingEdits(editor)) return
+      if (!name?.trim() || name.trim() === originalName || invalidated || editor.state.busy ||
+          editor.interactionActive || !commitPendingEdits(editor)) return
       check()
       if (invalidated) return
       // Name the explicit page. Navigation can be vetoed; it is never authority
@@ -799,6 +803,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       aria-label={tab === 'assets' ? text.componentAssetsLabel : text.pagesAndLayersLabel}>
       {documents}
       {showPages && uiMode === 'figma' && <div className="layers-document-title" title={s.doc.name}>{documentTitle || s.doc.name}</div>}
+      {pageNameDialog}
       {showPages && <PageList editor={editor} onRename={renameIntendedPage} layerDropPage={layerDropPage}
         hidden={railNavigation && tab === 'assets'} defaultExpanded={railNavigation} />}
       {uiMode === 'sketch' && <div className="sketch-layers-heading">
