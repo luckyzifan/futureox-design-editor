@@ -170,7 +170,13 @@ pub async fn candidate_providers(active: &Provider, db: &Path) -> Vec<Provider> 
 }
 
 async fn read_rows(db: &Path) -> Result<Vec<Profile>, String> {
-    let columns = table_columns(db, "providers").await?;
+    // Inspect and query the same read-only snapshot, even if CC Switch updates
+    // the schema or replaces the database while a catalog is loading.
+    let mut connection = open(db).await?;
+    let mut snapshot = connection.begin().await.map_err(|error| error.to_string())?;
+    let columns = sqlx::query_scalar::<Sqlite, String>("SELECT name FROM pragma_table_info('providers')")
+        .fetch_all(&mut *snapshot).await.map_err(|error| error.to_string())?
+        .into_iter().collect::<std::collections::BTreeSet<_>>();
     if !columns.contains("id") || !columns.contains("name") {
         return Err("providers table is missing id and name".into());
     }
@@ -181,7 +187,8 @@ async fn read_rows(db: &Path) -> Result<Vec<Profile>, String> {
     let sql = format!(
         "SELECT id, {app} AS app_type, name, {settings} AS settings_config, {meta} AS meta, {current} AS is_current FROM providers ORDER BY app_type, name LIMIT 80"
     );
-    let rows = sqlite_json(db, &sql).await?;
+    let rows = sqlite_json(&mut snapshot, &sql).await?;
+    snapshot.commit().await.map_err(|error| error.to_string())?;
     let mut profiles = Vec::new();
     for row in rows {
         let settings = parse_json_cell(row.get("settings_config"));
@@ -253,12 +260,6 @@ fn secret_from_anthropic(settings: &Value) -> bool {
         || settings.pointer("/env/ANTHROPIC_API_KEY").and_then(Value::as_str).is_some_and(|value| !value.trim().is_empty())
 }
 
-async fn table_columns(db: &Path, table: &str) -> Result<std::collections::BTreeSet<String>, String> {
-    if !table.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') { return Err("invalid table".into()); }
-    let rows = sqlite_json(db, &format!("PRAGMA table_info({table})")).await?;
-    Ok(rows.into_iter().filter_map(|row| row.get("name").and_then(Value::as_str).map(str::to_string)).collect())
-}
-
 fn parse_json_cell(value: Option<&Value>) -> Value {
     let Some(value) = value else { return Value::Null };
     if let Some(text) = value.as_str() {
@@ -277,10 +278,9 @@ fn flag(row: &Value, key: &str) -> bool {
 
 /// Rows as JSON objects, matching what `sqlite3 -json` printed: an empty
 /// result is an empty list, and a SQL failure is the readable error text.
-async fn sqlite_json(db: &Path, sql: &str) -> Result<Vec<Value>, String> {
-    let mut connection = open(db).await?;
+async fn sqlite_json(connection: &mut SqliteConnection, sql: &str) -> Result<Vec<Value>, String> {
     // The statement is built only from fixed column names, never from caller input.
-    let rows = sqlx::query::<Sqlite>(AssertSqlSafe(sql)).fetch_all(&mut connection).await.map_err(|error| error.to_string())?;
+    let rows = sqlx::query::<Sqlite>(AssertSqlSafe(sql)).fetch_all(connection).await.map_err(|error| error.to_string())?;
     Ok(rows.iter().map(row_json).collect())
 }
 
@@ -377,15 +377,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn catalog_opens_read_only_and_supports_legacy_columns() {
+        let dir = std::env::temp_dir().join(format!("ccswitch-legacy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("cc-switch.db");
+        assert!(open(&db).await.is_err());
+        assert!(!db.exists());
+        write_test_db(&db, "CREATE TABLE providers (id TEXT, name TEXT);
+            INSERT INTO providers VALUES ('p', 'Legacy');").await;
+        let mut connection = open(&db).await.unwrap();
+        assert!(sqlx::query("DELETE FROM providers").execute(&mut connection).await.is_err());
+        connection.close().await.unwrap();
+        let profiles = read_rows(&db).await.unwrap();
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].name, "Legacy");
+        assert!(!profiles[0].current);
+        assert!(!profiles[0].routed());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn empty_results_are_empty_and_sql_errors_stay_readable() {
         let dir = std::env::temp_dir().join(format!("ccswitch-empty-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("cc-switch.db");
         write_test_db(&db, "CREATE TABLE providers (id TEXT NOT NULL, name TEXT NOT NULL);").await;
-        assert!(sqlite_json(&db, "SELECT id, name FROM providers").await.unwrap().is_empty());
-        assert!(sqlite_json(&db, "PRAGMA table_info(absent)").await.unwrap().is_empty());
-        let error = sqlite_json(&db, "SELECT id FROM absent").await.unwrap_err();
+        let mut connection = open(&db).await.unwrap();
+        assert!(sqlite_json(&mut connection, "SELECT id, name FROM providers").await.unwrap().is_empty());
+        assert!(sqlite_json(&mut connection, "PRAGMA table_info(absent)").await.unwrap().is_empty());
+        let error = sqlite_json(&mut connection, "SELECT id FROM absent").await.unwrap_err();
         assert!(error.contains("no such table"), "{error}");
+        connection.close().await.unwrap();
         std::fs::remove_dir_all(dir).ok();
     }
 }
