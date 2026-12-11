@@ -1,6 +1,9 @@
 // Real Electron product page + native preparation. Diagnostic builds keep the
 // production host/math policy and enable only existing pass/budget telemetry.
 // node scripts/profile-canvas.mjs FIXTURE_FD NEW_OUTPUT_DIRECTORY
+// Opt-in: DESIGN_PROFILE_CDP_TRACING=1 additionally starts CDP Tracing
+// (devtools.timeline,v8.execute,disabled-by-default-v8.cpu_profiler,gpu)
+// alongside Profiler.start and streams it to cdp-trace.json. Default off.
 import assert from 'node:assert/strict'
 import { cp, mkdir, readFile, readdir, writeFile, appendFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -22,6 +25,11 @@ const {build}=await import(pathToFileURL(path.join(client,'node_modules/vite/dis
 // GPU and compositor, so Renderer↔Main↔worker↔stdio waits are visible in
 // Perfetto / chrome://tracing instead of appearing as idle gaps.
 const TRACE_CATEGORIES=['disabled-by-default-v8.cpu_profiler','v8','ipc','gpu','blink','cc','toplevel']
+// Opt-in renderer-scoped CDP trace (DESIGN_PROFILE_CDP_TRACING=1, default off):
+// timeline + V8 execute + CPU-profiler samples + GPU in one chrome://tracing /
+// Perfetto document, streamed to cdp-trace.json via Tracing.start/IO.read.
+const CDP_TRACE_CATEGORIES='devtools.timeline,v8.execute,disabled-by-default-v8.cpu_profiler,gpu'
+const cdpTracingEnabled=process.env.DESIGN_PROFILE_CDP_TRACING==='1'
 // Render a V8 CPU profile as a standalone flamegraph (火炬图) SVG. Self time comes
 // from samples+timeDeltas; each frame's width is its subtree share of total time.
 function flamegraphSvg(entry){
@@ -94,26 +102,33 @@ try{
  page=await app.firstWindow();page.on('crash',()=>events.push({phase,at:Date.now(),event:'renderer-crash'}));page.on('close',()=>events.push({phase,at:Date.now(),event:'page-close'}));await page.waitForURL(/^design-app:/)
  page.on('console',m=>{if(m.text().startsWith('DESIGN_')||['warning','error'].includes(m.type()))events.push({phase,at:Date.now(),type:m.type(),text:m.text()})})
  page.on('pageerror',e=>events.push({phase,error:String(e)}))
- await app.evaluate(async({BrowserWindow,contentTracing},categories)=>{
+ await app.evaluate(async({BrowserWindow,contentTracing},{categories,cdpTracing,cdpCategories})=>{
   const w=BrowserWindow.getAllWindows()[0];w.setContentSize(1440,960)
   w.webContents.setBackgroundThrottling(false)
   w.webContents.on('page-title-updated',event=>event.preventDefault())
   w.setTitle('画布性能诊断副本 · 自动测试')
   if(process.env.DESIGN_PROFILE_VISIBLE!=='1'){w.on('show',()=>w.hide());w.hide()}
   const debug=w.webContents.debugger;debug.attach('1.3')
-  const state={debug,sessions:new Map(),pending:[],errors:[]};globalThis.__canvasProfile=state
+  const state={debug,sessions:new Map(),pending:[],errors:[],tracing:false,traceDone:false,traceStream:null};globalThis.__canvasProfile=state
   debug.on('message',(_event,method,params,sessionId)=>{
    if(method==='Target.attachedToTarget'&&params.targetInfo.type==='worker'){
     state.sessions.set(params.sessionId,params.targetInfo)
     state.pending.push(debug.sendCommand('Profiler.enable',{},params.sessionId).then(()=>debug.sendCommand('Profiler.start',{},params.sessionId)).catch(e=>state.errors.push(String(e))))
    }
+   if(method==='Tracing.tracingComplete'){state.traceDone=true;state.traceStream=params.stream??null}
   })
   await debug.sendCommand('Profiler.enable');await debug.sendCommand('Profiler.start')
   await debug.sendCommand('Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:false,flatten:true})
+  // Opt-in CDP trace alongside Profiler.start. recordUntilFull bounds memory;
+  // failures are non-fatal and the V8 CPU profiles remain the primary source.
+  if(cdpTracing){
+   try{await debug.sendCommand('Tracing.start',{categories:cdpCategories,transferMode:'ReturnAsStream',traceConfig:{recordMode:'recordUntilFull'}});state.tracing=true}
+   catch(e){state.errors.push(String(e))}
+  }
   // Bounded cross-process trace (recordUntilFull caps memory). Failures are
   // non-fatal: the V8 CPU profiles below remain the primary flamegraph source.
   try{await contentTracing.startRecording({includedCategories:categories,excludedCategories:[],recordMode:'recordUntilFull'})}catch(e){state.errors.push(String(e))}
- },TRACE_CATEGORIES)
+ },{categories:TRACE_CATEGORIES,cdpTracing:cdpTracingEnabled,cdpCategories:CDP_TRACE_CATEGORIES})
  const surface=page.locator('.kernel-presentation'),tiles=page.locator('.kernel-tiles')
  const settle=async()=>{
   await page.waitForFunction(()=>!!document.querySelector('.kernel-status.error')||
@@ -173,12 +188,33 @@ try{
   const svg=flamegraphSvg(entry)
   if(svg){const tag=String(entry.target?.type??entry.target??'renderer').replace(/[^A-Za-z0-9_-]/g,'_');await writeFile(path.join(output,`flamegraph-${tag}.svg`),svg)}
  }
+ // Opt-in CDP trace: end recording, wait for Tracing.tracingComplete, then
+ // stream the ReturnAsStream payload to disk in bounded 1 MiB IO.read chunks.
+ // Non-fatal like contentTracing; the CPU profiles above remain primary.
+ if(cdpTracingEnabled){
+  try{
+   const started=await app.evaluate(async()=>{const s=globalThis.__canvasProfile;if(!s.tracing)return false;await s.debug.sendCommand('Tracing.end');return true})
+   if(started){
+    const complete=await app.evaluate(async()=>{const s=globalThis.__canvasProfile;const deadline=Date.now()+60000;while(!s.traceDone&&Date.now()<deadline)await new Promise(r=>setTimeout(r,50));return{done:s.traceDone,stream:s.traceStream}})
+    if(!complete.done)throw Error('CDP Tracing.tracingComplete timed out')
+    if(complete.stream){
+     const dest=path.join(output,'cdp-trace.json')
+     for(;;){
+      const chunk=await app.evaluate(async handle=>{const s=globalThis.__canvasProfile;const r=await s.debug.sendCommand('IO.read',{handle,size:1<<20});if(r.eof)await s.debug.sendCommand('IO.close',{handle});return r},complete.stream)
+      await appendFile(dest,chunk.base64Encoded?Buffer.from(chunk.data,'base64'):chunk.data)
+      if(chunk.eof)break
+     }
+     events.push({phase,event:'cdp-trace-saved',file:'cdp-trace.json'})
+    }
+   }
+  }catch(e){events.push({phase,event:'cdp-trace-error',error:String(e)})}
+ }
  try{
   const tracePath=await app.evaluate(async({contentTracing})=>{try{return await contentTracing.stopRecording()}catch{return ''}})
   if(typeof tracePath==='string'&&tracePath)await cp(tracePath,path.join(output,'trace.json'))
  }catch(e){events.push({phase,event:'trace-stop-error',error:String(e)})}
  await writeFile(path.join(output,'events.json'),JSON.stringify(events))
- await writeFile(path.join(output,'results.json'),JSON.stringify({rows,profilerErrors:profiles.errors},null,2))
+ await writeFile(path.join(output,'results.json'),JSON.stringify({rows,profilerErrors:profiles.errors,cdpTracing:cdpTracingEnabled},null,2))
  console.log(JSON.stringify({output,profiles:profiles.profiles.map(p=>p.target),rows:rows.map(({phase,ms,error,fallback,drawing})=>({phase,ms,error,fallback,sha256:drawing?.sha256}))}))
  await page.getByTestId('canvas').focus();await page.keyboard.press(process.platform==='darwin'?'Meta+s':'Control+s');await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:120000})
 }catch(error){await writeFile(path.join(output,'events.json'),JSON.stringify(events));throw error}
