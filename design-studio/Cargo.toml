@@ -2,8 +2,10 @@
 resolver = "2"
 members = [
     "crates/design-foundation",
+    "crates/design-native-accel",
     "crates/design-noise",
     "crates/design-geometry",
+    "crates/design-color",
     "crates/design-runtime",
     "crates/design-kernel",
     "crates/design-gpu",
@@ -29,7 +31,7 @@ wasm-bindgen = "=0.2.130"
 js-sys = "=0.3.107"
 im = "15.1"
 lz4_flex = "0.14"
-zip = { version = "9.4", default-features = false, features = ["deflate"] }
+zip = { version = "9.4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 ruzstd = "0.9"
 miniz_oxide = "0.9"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
@@ -69,8 +71,18 @@ lto = false
 codegen-units = 16
 incremental = true
 
+[profile.desktop-dev.package."*"]
+opt-level = 2
+
 [profile.desktop-dev.build-override]
 opt-level = 3
+
+# Native flamegraph profile (`samply` / `xcrun xctrace` / `cargo flamegraph`):
+# full release optimizations with line-tables and symbols retained.
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"
+strip = false
 
 [patch.crates-io]
 moxcms = { path = "../vendor/moxcms" }

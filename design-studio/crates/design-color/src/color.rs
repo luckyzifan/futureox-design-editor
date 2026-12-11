@@ -271,7 +271,7 @@ impl ColorSettings {
         self.linear_srgb_to_working(self.to_linear_srgb(rgb, space))
     }
 
-    pub(crate) fn linear_srgb_to_working(&self, rgb: [f64; 3]) -> [f64; 3] {
+    pub fn linear_srgb_to_working(&self, rgb: [f64; 3]) -> [f64; 3] {
         if self.uses_encoded_p3() {
             mul(inverse(P3), mul(SRGB, rgb)).map(srgb_encode)
         } else {

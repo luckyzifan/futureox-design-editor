@@ -50,26 +50,19 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Startup filesystem work is bounded too; no async worker blocks on fsync.
     let backend = tokio::task::spawn_blocking(move || Backend::new(&directory)).await??;
     // The workspace owns the recovery reserve. Let it recover SQLite before
-    // opening the separate catalog on the same volume.
+    // opening the separate catalog on the same volume. sqlx dispatches SQLite
+    // connection setup onto its dedicated worker thread without nested block_on.
     let backend = if let Some(path) = workspace_path {
-        let handle = tokio::runtime::Handle::current();
-        match tokio::task::spawn_blocking(move || handle.block_on(WorkspaceStore::open(&path)))
-            .await
-        {
-            Ok(Ok(workspace)) => backend.with_workspace(workspace),
-            Ok(Err(error)) => backend.with_workspace_unavailable(error.code),
-            Err(_) => backend.with_workspace_unavailable("WORKSPACE_ERROR"),
+        match WorkspaceStore::open(&path).await {
+            Ok(workspace) => backend.with_workspace(workspace),
+            Err(error) => backend.with_workspace_unavailable(error.code),
         }
     } else {
         backend
     };
-    let handle = tokio::runtime::Handle::current();
-    let catalog =
-        tokio::task::spawn_blocking(move || handle.block_on(Catalog::open(&catalog_path))).await;
-    let backend = match catalog {
-        Ok(Ok(catalog)) => backend.with_catalog(catalog),
-        Ok(Err(error)) => backend.with_catalog_unavailable(error.code),
-        Err(_) => backend.with_catalog_unavailable("CATALOG_ERROR"),
+    let backend = match Catalog::open(&catalog_path).await {
+        Ok(catalog) => backend.with_catalog(catalog),
+        Err(error) => backend.with_catalog_unavailable(error.code),
     };
     let backend = if let Some(path) = plugin_storage_path {
         match PluginStorage::open(&path).await {

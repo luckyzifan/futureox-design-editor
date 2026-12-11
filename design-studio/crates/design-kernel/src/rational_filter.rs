@@ -118,7 +118,7 @@ pub struct RationalKernel {
 
 /// Q64 interior plan shared with the GPU prefix. `None` keeps the general
 /// rational evaluator; accepted pixels match `exact` binary32 bits.
-pub(crate) struct Q64Prefix {
+pub struct Q64Prefix {
     pub weights: Vec<u128>,
     pub interior: usize,
     pub bound: u32,
@@ -127,7 +127,7 @@ pub(crate) struct Q64Prefix {
     pub intercept: i128,
 }
 impl RationalKernel {
-    pub(crate) fn from_q24(weights: &[u32]) -> Self {
+    pub fn from_q24(weights: &[u32]) -> Self {
         let scale = crate::effects::TENT_WEIGHT_SCALE;
         Self {
             denominator: Nat::from_u64(u64::from(scale)),
@@ -228,7 +228,7 @@ impl RationalKernel {
         Self::regional_box(radius)
     }
     /// Same rational operator, restricted to native streamed display plans.
-    pub(crate) fn regional_box(radius:u32)->Result<Self,String> {
+    pub fn regional_box(radius:u32)->Result<Self,String> {
         if radius>1024{return Err("Regional box radius exceeds 1024 pixels".into());}
         let denominator = 2 * radius + 1;
         Ok(Self {
@@ -300,7 +300,7 @@ impl RationalKernel {
     /// Same admission as [`Self::certified_prefix_plan`], with the coefficients
     /// retained for a line prefix. The radius still selects the kernel; this
     /// does not widen the 2048 tent limit or the Q64 interior proof.
-    pub(crate) fn q64_prefix(&self, radius: f64) -> Option<Q64Prefix> {
+    pub fn q64_prefix(&self, radius: f64) -> Option<Q64Prefix> {
         if !radius.is_finite() || radius < 8. {
             return None;
         }
@@ -504,7 +504,7 @@ impl RationalKernel {
 
 /// Round an exact signed integer * 2^quantum without native float operations.
 /// Exact zero is +0; a strictly negative value rounding to zero remains -0.
-pub(crate) fn round_certified_dyadic(value: i128, quantum: i32) -> u32 {
+pub fn round_certified_dyadic(value: i128, quantum: i32) -> u32 {
     if value == 0 {
         return 0;
     }
@@ -547,7 +547,7 @@ pub fn blur(input: &Surface, radius: f64, clamp_edges: bool) -> Result<Surface, 
     blur_owned(input.try_clone()?, radius, clamp_edges)
 }
 
-pub(crate) fn blur_owned(
+pub fn blur_owned(
     mut current: Surface,
     radius: f64,
     clamp_edges: bool,

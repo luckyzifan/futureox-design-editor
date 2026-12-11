@@ -18,6 +18,34 @@ assert.equal(typeof executablePath,'string','The pinned Electron runtime is not 
 const {_electron,expect}=require('@playwright/test')
 // A Windows absolute path is not a module specifier; only its file URL is.
 const {build}=await import(pathToFileURL(path.join(client,'node_modules/vite/dist/node/index.js')).href)
+// Cross-process Chromium trace categories: IPC, V8 (with CPU-profiler samples),
+// GPU and compositor, so Renderer↔Main↔worker↔stdio waits are visible in
+// Perfetto / chrome://tracing instead of appearing as idle gaps.
+const TRACE_CATEGORIES=['disabled-by-default-v8.cpu_profiler','v8','ipc','gpu','blink','cc','toplevel']
+// Render a V8 CPU profile as a standalone flamegraph (火炬图) SVG. Self time comes
+// from samples+timeDeltas; each frame's width is its subtree share of total time.
+function flamegraphSvg(entry){
+ const p=entry?.profile
+ if(!p||!Array.isArray(p.nodes)||!Array.isArray(p.samples))return ''
+ const byId=new Map(p.nodes.map(n=>[n.id,n]))
+ const self=new Map()
+ for(let i=0;i<p.samples.length;i++){const dt=p.timeDeltas?.[i]??0;if(dt>0)self.set(p.samples[i],(self.get(p.samples[i])??0)+dt)}
+ const total=new Map()
+ const visit=id=>{const n=byId.get(id);if(!n)return 0;let t=self.get(id)??0;for(const c of n.children??[])t+=visit(c);total.set(id,t);return t}
+ const childSet=new Set(p.nodes.flatMap(n=>n.children??[]))
+ const roots=p.nodes.filter(n=>!childSet.has(n.id))
+ let grand=0;for(const r of roots)grand+=visit(r.id)
+ if(grand<=0)return ''
+ const W=1200,ROW=18,rects=[];let maxDepth=0
+ const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))
+ const name=n=>(n.callFrame?.functionName||'(anonymous)')+(n.callFrame?.url?' '+String(n.callFrame.url).split('/').pop():'')
+ const draw=(id,x,depth)=>{const t=total.get(id)??0;if(t<=0)return;maxDepth=Math.max(maxDepth,depth);const w=(t/grand)*W;const n=byId.get(id)
+  if(w>=0.4)rects.push(`<rect x="${x.toFixed(2)}" y="${depth*ROW}" width="${Math.max(w-0.3,0.3).toFixed(2)}" height="${ROW-1}" fill="hsl(${(depth*47)%360},62%,${58-(depth%3)*7}%)"><title>${esc(name(n))} — ${(t/1000).toFixed(1)}ms (${(100*t/grand).toFixed(1)}%)</title></rect>`)
+  let cx=x;for(const c of (n.children??[]).slice().sort((a,b)=>(total.get(b)??0)-(total.get(a)??0))){draw(c,cx,depth+1);cx+=((total.get(c)??0)/grand)*W}}
+ let rx=0;for(const r of roots){draw(r.id,rx,0);rx+=((total.get(r.id)??0)/grand)*W}
+ const H=(maxDepth+1)*ROW+24
+ return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" font-family="monospace" font-size="10"><rect width="${W}" height="${H}" fill="#1e1e1e"/><text x="6" y="${H-8}" fill="#ddd">${esc(entry.target??'renderer')} flamegraph — total ${(grand/1000).toFixed(1)}ms</text>${rects.join('')}</svg>`
+}
 const [fixture,rawOutput]=process.argv.slice(2)
 assert(fixture&&rawOutput,'Usage: profile-canvas.mjs FIXTURE NEW_OUTPUT_DIRECTORY')
 const output=path.resolve(rawOutput);await mkdir(output,{recursive:false})
@@ -43,7 +71,7 @@ try{
  }
  const fixtureText=await readFile(fixture,'utf8'),envelope=JSON.parse(fixtureText),document=envelope.document??envelope
  await writeFile(path.join(output,'identity.json'),JSON.stringify({fixtureSha256:createHash('sha256').update(fixtureText).digest('hex'),
-  instrumented:true,hidden:process.env.DESIGN_PROFILE_VISIBLE!=='1',mathPolicy:'unmodified Electron desktopFullMath',sources:await Promise.all([
+  instrumented:true,hidden:process.env.DESIGN_PROFILE_VISIBLE!=='1',mathPolicy:'unmodified Electron desktopFullMath',sources:(await Promise.all([
    'src/kernel/gpu/renderer.ts','src/kernel/gpu/webgpu.ts','src/kernel/gpu/types.ts',
    'src/kernel/gpu/scalar-coverage.ts','src/kernel/gpu/exact-filter.ts','src/kernel/gpu/working-set-budget.ts',
    'src/kernel/gpu/box-prefix.ts','src/kernel/gpu/scene-index.ts','src/kernel/gpu/certified-rational.glsl',
@@ -66,7 +94,7 @@ try{
  page=await app.firstWindow();page.on('crash',()=>events.push({phase,at:Date.now(),event:'renderer-crash'}));page.on('close',()=>events.push({phase,at:Date.now(),event:'page-close'}));await page.waitForURL(/^design-app:/)
  page.on('console',m=>{if(m.text().startsWith('DESIGN_')||['warning','error'].includes(m.type()))events.push({phase,at:Date.now(),type:m.type(),text:m.text()})})
  page.on('pageerror',e=>events.push({phase,error:String(e)}))
- await app.evaluate(async({BrowserWindow})=>{
+ await app.evaluate(async({BrowserWindow,contentTracing},categories)=>{
   const w=BrowserWindow.getAllWindows()[0];w.setContentSize(1440,960)
   w.webContents.setBackgroundThrottling(false)
   w.webContents.on('page-title-updated',event=>event.preventDefault())
@@ -82,7 +110,10 @@ try{
   })
   await debug.sendCommand('Profiler.enable');await debug.sendCommand('Profiler.start')
   await debug.sendCommand('Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:false,flatten:true})
- })
+  // Bounded cross-process trace (recordUntilFull caps memory). Failures are
+  // non-fatal: the V8 CPU profiles below remain the primary flamegraph source.
+  try{await contentTracing.startRecording({includedCategories:categories,excludedCategories:[],recordMode:'recordUntilFull'})}catch(e){state.errors.push(String(e))}
+ },TRACE_CATEGORIES)
  const surface=page.locator('.kernel-presentation'),tiles=page.locator('.kernel-tiles')
  const settle=async()=>{
   await page.waitForFunction(()=>!!document.querySelector('.kernel-status.error')||
@@ -136,6 +167,16 @@ try{
   return {profiles:out,errors:s.errors}
  })
  await writeFile(path.join(output,'cpu-profiles.json'),JSON.stringify(profiles))
+ // Standalone flamegraph (火炬图) SVG per sampled target, plus the bounded
+ // cross-process Chromium trace for Perfetto / chrome://tracing.
+ for(const entry of profiles.profiles){
+  const svg=flamegraphSvg(entry)
+  if(svg){const tag=String(entry.target?.type??entry.target??'renderer').replace(/[^A-Za-z0-9_-]/g,'_');await writeFile(path.join(output,`flamegraph-${tag}.svg`),svg)}
+ }
+ try{
+  const tracePath=await app.evaluate(async({contentTracing})=>{try{return await contentTracing.stopRecording()}catch{return ''}})
+  if(typeof tracePath==='string'&&tracePath)await cp(tracePath,path.join(output,'trace.json'))
+ }catch(e){events.push({phase,event:'trace-stop-error',error:String(e)})}
  await writeFile(path.join(output,'events.json'),JSON.stringify(events))
  await writeFile(path.join(output,'results.json'),JSON.stringify({rows,profilerErrors:profiles.errors},null,2))
  console.log(JSON.stringify({output,profiles:profiles.profiles.map(p=>p.target),rows:rows.map(({phase,ms,error,fallback,drawing})=>({phase,ms,error,fallback,sha256:drawing?.sha256}))}))

@@ -24,7 +24,7 @@ video-export = ["futureox-design-runtime/video-export"]
 svg-export = []
 sketch-legacy-plist = ["dep:plist"]
 fig-zstd = ["dep:ruzstd"]
-extra-raster-formats = ["image/webp", "image/gif", "image/tiff"]
+extra-raster-formats = ["image/webp", "image/gif", "image/tiff", "futureox-design-color/extra-raster-formats"]
 native-sonic-json = ["dep:sonic-rs"]
 compact-node-vectors = ["dep:thin-vec"]
 mapped-source-snapshot = ["dep:rkyv", "dep:memmap2"]
@@ -33,8 +33,10 @@ frame-split-profile = []
 
 [dependencies]
 futureox-design-foundation = { path = "../design-foundation" }
+futureox-design-native-accel = { path = "../design-native-accel" }
 futureox-design-noise = { path = "../design-noise" }
 futureox-design-geometry = { path = "../design-geometry" }
+futureox-design-color = { path = "../design-color" }
 futureox-design-runtime = { path = "../design-runtime", default-features = false }
 serde.workspace = true
 serde_json.workspace = true

@@ -8,13 +8,13 @@ use std::sync::Arc;
 const SLOTS: usize = 2;
 const MAX_PIXELS: u64 = 2_500_000;
 
-pub(crate) fn cache_pixel_count(width: u32, height: u32) -> Option<usize> {
+pub fn cache_pixel_count(width: u32, height: u32) -> Option<usize> {
     let count = u64::from(width) * u64::from(height);
     (count > 0 && count <= MAX_PIXELS).then_some(count as usize)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PlaneKey {
+pub struct PlaneKey {
     pub fract_x: u64,
     pub fract_y: u64,
     pub opacity: u32,
@@ -35,7 +35,7 @@ pub(crate) struct PlaneKey {
     pub y_inset: u64,
 }
 
-pub(crate) fn translation_phase(value: f64) -> Option<(i32, u64)> {
+pub fn translation_phase(value: f64) -> Option<(i32, u64)> {
     if !value.is_finite() {
         return None;
     }
@@ -46,7 +46,7 @@ pub(crate) fn translation_phase(value: f64) -> Option<(i32, u64)> {
     Some((floor as i32, (value - floor).to_bits()))
 }
 
-pub(crate) struct ImagePlaneCache {
+pub struct ImagePlaneCache {
     slots: [Option<Plane>; SLOTS],
     clock: u8,
 }
@@ -74,14 +74,14 @@ impl Default for ImagePlaneCache {
 }
 
 impl ImagePlaneCache {
-    pub(crate) fn has(&self, image: &Arc<Surface>, key: &PlaneKey) -> bool {
+    pub fn has(&self, image: &Arc<Surface>, key: &PlaneKey) -> bool {
         self.slots
             .iter()
             .flatten()
             .any(|plane| Arc::ptr_eq(&plane.image, image) && plane.key == *key)
     }
 
-    pub(crate) fn reuse(
+    pub fn reuse(
         &self,
         image: &Arc<Surface>,
         key: &PlaneKey,
@@ -104,7 +104,7 @@ impl ImagePlaneCache {
             .then(|| plane.pixels[y as usize * plane.width as usize + x as usize])
     }
 
-    pub(crate) fn store(
+    pub fn store(
         &mut self,
         image: Arc<Surface>,
         key: PlaneKey,

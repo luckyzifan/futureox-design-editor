@@ -86,7 +86,7 @@ impl Interval {
 }
 /// Consumes `current` instead of cloning it again. Shadow admission keeps one
 /// live source plus the pass output.
-pub(crate) fn blur_owned(
+pub fn blur_owned(
     mut current: Surface,
     radius: f64,
     clamp_edges: bool,

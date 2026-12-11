@@ -1,6 +1,6 @@
 ---
 name: futureox-incremental-test-runner
-description: Run Futureox Design Rust, TypeScript, Electron desktop, and MCP test suites incrementally without redundant recompilation or unwanted GitHub Actions CI runs, using the 9-crate split workspace, selective Cargo features, platform-aware suite routing, and build-artifact freshness checks.
+description: Run Futureox Design Rust, TypeScript, Electron desktop, and MCP test suites incrementally without redundant recompilation or unwanted GitHub Actions CI runs, using the 11-crate split workspace, selective Cargo features, platform-aware suite routing, build-artifact freshness checks, and flamegraph/multi-language profiling accelerators.
 ---
 
 # Futureox Design: Incremental Test Runner & Local Merge Policy (No Redundant Recompilation, No Unwanted GitHub Actions)
@@ -22,7 +22,7 @@ Always start from the lowest tier that exercises the modified layer and stop onc
 
 - **WASM kernel (`design-studio/scripts/build-web.py`)**:
   - Pass `--profile desktop-dev --if-stale` (or `bun run --cwd frontend/design-client build:kernel:reuse`) during development and test iteration.
-  - `--if-stale` hashes all Rust/Cargo/vendor inputs (`design-foundation`, `design-noise`, `design-geometry`, `design-runtime`, `design-kernel`, `vendor/*`) and verifies generated files (`src/generated/design-kernel/*` + `public/kernel/design_kernel_bg.wasm`). When unchanged, it skips `cargo rustc` and `wasm-bindgen` in <0.2s.
+  - `--if-stale` hashes all Rust/Cargo/vendor inputs (`design-foundation`, `design-native-accel`, `design-noise`, `design-geometry`, `design-color`, `design-runtime`, `design-kernel`, `vendor/*`) and verifies generated files (`src/generated/design-kernel/*` + `public/kernel/design_kernel_bg.wasm`). When unchanged, it skips `cargo rustc` and `wasm-bindgen` in <0.2s.
   - Fresh worktrees automatically hydrate verified WASM bindings from `~/.cache/futureox-build/wasm/<sha256>` (override via `FUTUREOX_BUILD_CACHE_DIR`, disable via `FUTUREOX_BUILD_CACHE_DIR=0`), rejecting tampered cache entries by SHA-256.
   - `build-web.py` passes `--crate-type=cdylib` via `cargo rustc` only for `wasm32-unknown-unknown`, keeping `futureox-design-kernel` as a pure `rlib` on native hosts so macOS/Linux/Windows builds never link an unused ~45 MiB native shared library.
   - Reserve `--profile release` (Thin LTO + `codegen-units = 1`) for final release packaging or performance benchmarks.
@@ -31,15 +31,18 @@ Always start from the lowest tier that exercises the modified layer and stop onc
 - **Unified regression runner (`scripts/run-regression-suite.mjs`)**:
   - Reuses existing built artifacts by design and fails fast (`exit 2`) if prerequisites are missing rather than silently recompiling.
 
-## 3. Rust 9-Crate Workspace Split, Dependency Unification & Selective Compilation
+## 3. Rust 11-Crate Workspace Split, Dependency Unification & Selective Compilation
 
-The Rust workspace (`design-studio/Cargo.toml`) splits foundational math, LUTs, 2D vector geometry, and runtime/IO admission out of `futureox-design-kernel` so they compile once in parallel and stay cached across kernel edits:
+The Rust workspace (`design-studio/Cargo.toml`) splits foundational math, LUTs, 2D vector geometry, color/blend, hardware SIMD/CoreText FFI, and runtime/IO admission out of `futureox-design-kernel` so they compile once in parallel and stay cached across kernel edits:
 
 - **`futureox-design-foundation` (`crates/design-foundation`)**: Leaf crate for `math`, `figma_sampling`, `error_codes` (canonical cross-boundary error constants mirrored 1:1 in `frontend/design-client/src/kernel/error-codes.ts`), `render_cancellation`, and `memory` ledgers (depends only on `serde`).
+- **`futureox-design-native-accel` (`crates/design-native-accel`)**: The only crate with audited `unsafe` FFI. C11 NEON/SSE2 SIMD byte scanners (`json_plain_ascii_prefix`, `canonical_base64_decoded_len`, differential-tested against scalar oracles) and an in-process macOS CoreText C ABI PingFang outline bridge that replaces the old Swift `readLine`/JSON subprocess. `build.rs` compiles `csrc/*.c` with the cached `cc` crate; `wasm32` skips the C build and uses scalar fallbacks.
 - **`futureox-design-noise` (`crates/design-noise`)**: Leaf crate owning all 11 deflated numerical LUTs (~11.6 MiB compressed / ~26.7 MiB raw), `clip_weight`, and `gabor` displacement fields. Compiles once and avoids re-embedding `.rodata` LUT sections when editing `futureox-design-kernel`.
 - **`futureox-design-geometry` (`crates/design-geometry`)**: Pure 2D vector paths (`path`, `rounded`), boolean curves (`boolean`, `boolean_properties`), bounds, analytic segments, snapping, spatial smart guides, tile/zoom planning, and software sampling primitives (~9,000+ lines; depends only on `futureox-design-foundation`, `serde`, `serde_json`).
-- **`futureox-design-runtime` (`crates/design-runtime`)**: Host-owned `capacity` admission (owns Windows-only `sysinfo`), streaming `large_json` scanner/copy-through exporter, bounded content-free `render_telemetry`, native `worker_pool`, and optional `ffmpeg_encode` (`video-export` feature).
-- **Workspace dependency unification**: Keep shared native dependencies (`tokio`, `serde_json`, `sha2`, `base64`, `image`) feature-unified in `[workspace.dependencies]` and referenced via `<dep>.workspace = true` so Cargo compiles a single `rlib` across `design-kernel`, `design-gpu`, `design-desktop-backend`, `design-agent`, and `sqlx`.
+- **`futureox-design-color` (`crates/design-color`)**: Extended-range linear/Display-P3/HDR `color`, premultiplied `blend`, `color_controls`, ICC/cICP `image_color`, `image_mipmap`, `image_plane`, and `scanline_parallel`. Split out of the kernel so color/blend edits do not recompile the 180k-line kernel; `extra-raster-formats` forwards to `image/{webp,gif,tiff}`.
+- **`futureox-design-runtime` (`crates/design-runtime`)**: Host-owned `capacity` admission (owns Windows-only `sysinfo`), streaming `large_json` scanner/copy-through exporter (now SIMD-accelerated via `design-native-accel`), bounded content-free `render_telemetry`, native `worker_pool`, and optional `ffmpeg_encode` (`video-export` feature).
+- **Workspace dependency unification**: Keep shared native dependencies (`serde_json`, `sha2`, `base64`, `image`) feature-unified in `[workspace.dependencies]` and referenced via `<dep>.workspace = true` so Cargo compiles a single `rlib`. `zip` uses `deflate-flate2-zlib-rs` (portable SIMD inflater) instead of the default `deflate` feature, dropping the heavy `zopfli` compressor from the lockfile.
+- **`design-gpu` production binary is tokio-free**: `design-render` (`crates/design-gpu/src/main.rs`) drives `wgpu` adapter/device/map callbacks through a 30-line `#![forbid(unsafe_code)]` `poll::block_on` (std `Waker`/`thread::park`) instead of a Tokio runtime, reactor, timer wheel, and thread pool. `tokio` remains only in `[dev-dependencies]` for `#[tokio::test]` integration tests/benches. `design-desktop-backend` opens SQLite stores with direct `.await` (no `spawn_blocking`+`block_on` nesting). `design-agent` is intentionally left unchanged.
 - **Selective compilation on `futureox-design-kernel`**:
   - `default = ["pdf-interop", "heic-export", "video-export", "svg-export", "sketch-legacy-plist", "fig-zstd", "extra-raster-formats"]` keeps production/release builds 100% complete.
   - When iterating on core rendering, layout, scene graph, or GPU packets, skip optional format subsystems and their external crates (`plist`, `ruzstd`, `image/{webp,gif,tiff}`):
@@ -54,7 +57,7 @@ The Rust workspace (`design-studio/Cargo.toml`) splits foundational math, LUTs, 
   - Instead, run `node scripts/seed-cargo-target.mjs --source=<warm-target-dir>` in each new worktree to Copy-on-Write clone (`cp -cR` on macOS APFS / `--reflink=always` on Linux) precompiled `deps`, `build`, and `.fingerprint` directories into the worktree's private `design-studio/target` in <2s with **0 extra physical disk blocks** and **0 lock contention**.
   - Cap per-agent parallelism (`CARGO_BUILD_JOBS=2` or `3`, `vitest run --maxWorkers=2`) so 10 concurrent agents do not exceed host CPU cores or unified memory (e.g. 12 cores / 16 GiB RAM).
   - Unchanged WASM bindings hydrate automatically across worktrees from `~/.cache/futureox-build/wasm/<inputSha256>` (`build-web.py --if-stale`, overrideable via `FUTUREOX_BUILD_CACHE_DIR`) without invoking Cargo.
-  - Scope Cargo commands to the affected crate (`-p futureox-design-foundation`, `-p futureox-design-noise`, `-p futureox-design-geometry`, `-p futureox-design-runtime`, `-p futureox-design-kernel`, `-p futureox-design-gpu`, `-p futureox-design-desktop-backend`, `-p futureox-design-agent`) and specific `--test <target>` instead of compiling all 240+ integration test binaries at once.
+  - Scope Cargo commands to the affected crate (`-p futureox-design-foundation`, `-p futureox-design-native-accel`, `-p futureox-design-noise`, `-p futureox-design-geometry`, `-p futureox-design-color`, `-p futureox-design-runtime`, `-p futureox-design-kernel`, `-p futureox-design-gpu`, `-p futureox-design-desktop-backend`, `-p futureox-design-agent`) and specific `--test <target>` instead of compiling all 240+ integration test binaries at once.
   - **Mandatory teardown**: as soon as a worktree's work is merged/pushed or abandoned, tear it down via `git-isolated-worktree-cleanup` so `target/`, `dist/`, and worktree registrations never accumulate on disk.
 
 ## 4. Platform-Aware Test Routing
@@ -95,3 +98,20 @@ Repository workflows (`.github/workflows/repo-contracts.yml` on `push` + `pull_r
 
 - Never extrapolate `typecheck`, Vitest/jsdom, or `--if-stale` artifact reuse into real-GPU Electron GUI acceptance.
 - Always state which commands ran locally, which platform/targets and Cargo feature sets were verified, whether compiled artifacts were reused or freshly built, and confirm whether remote GitHub Actions runs were skipped.
+
+## 7. Performance Profiling, Multi-Language Accelerators & Bun/Electron Fast Paths
+
+Use the right language for each layer; do not force everything through Rust/TS. Rendering exactness and host-owned policy still govern every path below.
+
+- **Flamegraph (火炬图) & cross-process tracing**:
+  - `node frontend/design-desktop/scripts/profile-canvas.mjs FIXTURE.fd OUT_DIR` now emits, per sampled target, a standalone `flamegraph-<target>.svg` (V8 self-time from `samples`+`timeDeltas`, subtree-width frames) **and** a bounded `trace.json` from Electron `contentTracing` (`disabled-by-default-v8.cpu_profiler,v8,ipc,gpu,blink,cc,toplevel`, `recordUntilFull`). Load `trace.json` in Perfetto / `chrome://tracing` to see Renderer↔Main↔worker↔stdio waits that a renderer-only CPU profile hides as idle gaps.
+  - For native Rust/C/Swift mixed stacks, build with the symbol-retaining profile and sample with `samply` (install once: `cargo install samply`):
+    ```bash
+    cargo build --profile profiling --manifest-path design-studio/Cargo.toml -p futureox-design-gpu --bin design-render
+    samply record design-studio/target/profiling/design-render --serve --backend metal
+    ```
+    `[profile.profiling]` inherits `release` with `debug = "line-tables-only"`, `strip = false`; `.cargo/config.toml` sets `-C split-debuginfo=unpacked` on macOS to skip slow `dsymutil`. `[profile.desktop-dev.package."*"] opt-level = 2` keeps third-party crates fast while workspace crates stay `opt-level = 1` for quick incremental links.
+- **C11 SIMD + CoreText C ABI (`design-native-accel`)**: JSON plain-ASCII scanning and canonical Base64 validation run as 16-byte NEON/SSE2 in C, differential-tested against scalar oracles for every byte/alignment. macOS PingFang glyph outlines are read in-process through a CoreText C ABI (`pthread_once`-cached faces) instead of spawning the Swift `futureox-sketch-font-outlines` helper and parsing its stdout JSON; the Swift helper remains only as a fallback when the C bridge is unavailable.
+- **Go parallel build-input hasher (opt-in)**: `tools/fastscan` (goroutines + `crypto/sha256`, hardware SHA on arm64) hashes build inputs in parallel. `scripts/fastscan.mjs` defaults to the byte-identical Node path; set `FUTUREOX_FASTSCAN=1` with a built binary (`bun run --cwd frontend/design-desktop fastscan:build`, or `FUTUREOX_FASTSCAN_BIN`) to delegate. `scripts/fastscan.test.mjs` proves Go and Node digests are identical and skips the Go case when `go` is absent.
+- **Bun single-process host syntax gate**: `build:host` now runs `node scripts/check-host-syntax.mjs` (bounded parallel `node --check`, ESM-correct) instead of 22 serial cold Node starts; `build:host:bun` runs the same gate through `Bun.Transpiler` in one process. Both fail closed on any syntax error and check every `src/`+`scripts/` module (a superset of the old list).
+- **Electron streaming + V8 code cache**: the `design-app://` scheme registers `codeCache: true` (V8 bytecode cache for hashed immutable JS) and `stream: true`; `isolated-session.mjs` streams assets ≥1 MiB (the ~28 MiB WASM kernel and ~17 MiB CJK fonts) via `Readable.toWeb(createReadStream(...))` with `Content-Length` from `stat`, so Chromium compiles WASM while bytes arrive and the main process never buffers a whole font/WASM. Small assets keep the buffered path; all CSP/nosniff/Cache-Control headers and `resourcePath` security checks are unchanged.
