@@ -1,6 +1,7 @@
-import type { ReactNode, Ref } from 'react'
+import { useEffect, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { AnchoredMenu } from './anchored-menu'
+import { modalTabStops, useModalOwnership } from './modal-keyboard'
 import type { PropertiesTab } from './prototype-chrome'
 
 type LeftPanel = { panelRef: Ref<HTMLDivElement>; rail: ReactNode; navigation: ReactNode; resize: ReactNode; children: ReactNode; inactive?: boolean }
@@ -85,10 +86,62 @@ export function SketchPropertiesWorkspace({ panelRef, label, resize, children, a
 
 type FileMenuProps = { anchor: HTMLElement | null; close: () => void; children: ReactNode }
 function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & { className: string }) {
-  return createPortal(<>
+  const layer = useRef<HTMLDivElement>(null), first = useRef<HTMLElement>(null), latestClose = useRef(close)
+  latestClose.current = close
+  useLayoutEffect(() => {
+    const menu = layer.current?.querySelector<HTMLElement>('.file-menu')
+    first.current = menu ? modalTabStops(menu)[0] ?? null : null
+  }, [])
+  useModalOwnership(layer, first, anchor)
+  useEffect(() => {
+    const boundary = (raw: Event) => {
+      raw.stopImmediatePropagation()
+      if (raw.type !== 'keydown') { raw.preventDefault(); return }
+      const event = raw as KeyboardEvent, menu = layer.current?.querySelector<HTMLElement>('.file-menu')
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        if (!event.repeat) latestClose.current()
+        return
+      }
+      const items = menu ? modalTabStops(menu) : []
+      const active = document.activeElement as HTMLElement | null
+      const inside = !!menu && event.target instanceof Node && menu.contains(event.target)
+      if (event.key === 'Tab') {
+        event.preventDefault()
+        const at = active ? items.indexOf(active) : -1
+        const next = event.shiftKey ? at <= 0 ? items.length - 1 : at - 1 : at < 0 || at === items.length - 1 ? 0 : at + 1
+        items[next]?.focus({ preventScroll: true })
+        return
+      }
+      if (!inside || event.isComposing || event.keyCode === 229) { event.preventDefault(); return }
+      if (event.repeat && ['Enter', ' ', 'Escape'].includes(event.key)) { event.preventDefault(); return }
+      if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+        event.preventDefault()
+        const at = active ? items.indexOf(active) : -1
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 :
+          at < 0 ? event.key === 'ArrowDown' ? 0 : items.length - 1 :
+            (at + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+        items[next]?.focus({ preventScroll: true }); items[next]?.scrollIntoView?.({ block: 'nearest' })
+      } else if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault()
+        const button = (event.target as Element).closest<HTMLButtonElement>('button')
+        if (button && items.includes(button)) button.click()
+      } else event.preventDefault()
+    }
+    for (const type of ['keydown', 'keyup', 'keypress', 'copy', 'cut', 'paste', 'beforeinput'])
+      window.addEventListener(type, boundary, true)
+    const blur = () => latestClose.current()
+    window.addEventListener('blur', blur)
+    return () => {
+      for (const type of ['keydown', 'keyup', 'keypress', 'copy', 'cut', 'paste', 'beforeinput'])
+        window.removeEventListener(type, boundary, true)
+      window.removeEventListener('blur', blur)
+    }
+  }, [])
+  return createPortal(<div ref={layer} className="file-menu-layer" onKeyDown={event => event.stopPropagation()}>
     <div className="menu-scrim" onClick={close} />
-    <AnchoredMenu anchor={anchor} className={`file-menu ${className}`} prefer="below">{children}</AnchoredMenu>
-  </>, document.body)
+    <AnchoredMenu anchor={anchor} className={`file-menu ${className}`} prefer="below" role="menu" label={anchor?.getAttribute('aria-label') ?? undefined}>{children}</AnchoredMenu>
+  </div>, document.body)
 }
 
 function FigmaFileMenu(props: FileMenuProps) {

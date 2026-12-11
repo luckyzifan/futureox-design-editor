@@ -2218,6 +2218,9 @@ test('native undo finalizes only the owned keyboard nudge, while modal text comm
   const pointerPreview = editor!.state.doc
   await act(async () => command('undo')); expect(editor!.state.doc).toBe(pointerPreview); expect(editor!.interactionActive).toBe(true)
   await act(async () => { editor!.cancel(); document.querySelector<HTMLButtonElement>('[aria-label="文件菜单"]')!.click() })
+  await act(async () => command('settings'))
+  expect(document.querySelector('.file-menu')).not.toBeNull()
+  expect(document.querySelector('.settings-dialog')).toBeNull()
   await act(async () => button('设置').click())
   const input = document.querySelector<HTMLInputElement>('.nudge-settings input')!
   await act(async () => input.focus())
@@ -2567,6 +2570,7 @@ test('layout round trip replaces the chrome hosts while keeping the canvas, page
   expect(document.querySelector('.figma-file-menu')).not.toBeNull()
   const before = hosts()
   expect(before).toHaveLength(3)
+  await act(async () => document.querySelector<HTMLButtonElement>('.menu-scrim')!.click())
   await key('ß', { code: 'KeyS', altKey: true, metaKey: true })
   expect(document.querySelector('.figma-file-menu')).toBeNull()
   expect(document.querySelector('.workspace-rail')).toBeNull()
@@ -2578,6 +2582,7 @@ test('layout round trip replaces the chrome hosts while keeping the canvas, page
   await act(async () => file().click())
   expect(document.querySelector('.sketch-file-menu')).not.toBeNull()
   const sketch = hosts()
+  await act(async () => document.querySelector<HTMLButtonElement>('.menu-scrim')!.click())
   await act(async () => document.querySelector<HTMLButtonElement>('.ui-mode-switch button:first-child')!.click())
   expect(sketch).toHaveLength(3)
   expect(sketch.every(host => !host.isConnected)).toBe(true)
@@ -2598,6 +2603,74 @@ test('layout round trip replaces the chrome hosts while keeping the canvas, page
   expect(current.authoredDocument.nodes[shape.id].opacity).toBe(.5)
   await act(async () => current.undo())
   expect(current.authoredDocument).toEqual(initial)
+})
+
+
+for (const layout of ['figma', 'sketch'] as const) test(`${layout} file menu owns keyboard without changing selection or history`, async () => {
+  applyInterfaceLayout(layout)
+  await render()
+  const doc = blank(), frame = node('frame'), panel = node('rectangle', 16, 20), sibling = node('rectangle', 80, 20)
+  panel.name = 'Panel'; frame.children = [panel.id, sibling.id]
+  doc.nodes = { [frame.id]: frame, [panel.id]: panel, [sibling.id]: sibling }; doc.pages[0].children = [frame.id]
+  const current = editor!
+  await act(async () => current.load(doc))
+  const opener = document.querySelector<HTMLButtonElement>('[aria-label="文件菜单"]')!
+  const press = async (key: string, options: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent('keydown', { key, code: key === 'r' ? 'KeyR' : key, bubbles: true, cancelable: true, ...options })
+    await act(async () => (document.activeElement as HTMLElement).dispatchEvent(event))
+    return event.defaultPrevented
+  }
+  for (const selection of [[], [frame.id], [panel.id], [panel.id, sibling.id]]) {
+    await act(async () => { current.select(selection); canvas().focus() })
+    const before = current.authoredDocument, version = current.state.version, tool = current.state.tool, view = current.state.view
+    if (selection.length === 0 || selection.length > 1) await act(async () => opener.click())
+    else {
+      await act(async () => opener.focus())
+      await press(selection[0] === frame.id ? 'Enter' : ' ')
+    }
+    const menu = document.querySelector<HTMLElement>('.file-menu')!
+    expect(menu.getAttribute('role')).toBe('menu')
+    const items = [...menu.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
+    expect(document.activeElement).toBe(items[0])
+    await press('ArrowDown'); expect(document.activeElement).toBe(items[1])
+    await press('ArrowUp'); expect(document.activeElement).toBe(items[0])
+    await press('Tab', { shiftKey: true }); expect(document.activeElement).toBe(items.at(-1))
+    await press('Tab'); expect(document.activeElement).toBe(items[0])
+    for (const [key, options] of [['Backspace'], ['ArrowRight'], ['r'], ['c', { metaKey: true }], ['v', { metaKey: true }], ['z', { metaKey: true }], [',', { metaKey: true }]] as const) {
+      expect(await press(key, options)).toBe(true)
+      expect(menu.isConnected).toBe(true)
+      expect(menu.contains(document.activeElement)).toBe(true)
+      expect(current.authoredDocument).toBe(before)
+      expect(current.state.version).toBe(version)
+      expect(current.state.selection).toEqual(selection)
+      expect(current.state.tool).toBe(tool)
+      expect(current.state.view).toEqual(view)
+    }
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    await act(async () => (document.activeElement as HTMLElement).dispatchEvent(paste))
+    expect(paste.defaultPrevented).toBe(true)
+    expect(current.authoredDocument).toBe(before)
+    expect(current.canUndo).toBe(false)
+    expect(await press('Escape')).toBe(true)
+    expect(document.querySelector('.file-menu')).toBeNull()
+    expect(document.activeElement).toBe(opener)
+    expect(current.authoredDocument).toBe(before)
+    expect(current.state.selection).toEqual(selection)
+    expect(current.canUndo).toBe(false)
+  }
+  await act(async () => opener.click())
+  const settings = [...document.querySelectorAll<HTMLButtonElement>('.file-menu button')].find(item => item.textContent?.includes('设置'))!
+  await act(async () => settings.focus())
+  expect(await press('Enter')).toBe(true)
+  expect(document.querySelector('.file-menu')).toBeNull()
+  expect(document.querySelector('.settings-dialog')).not.toBeNull()
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="关闭设置"]')!.click())
+  await act(async () => { current.select([panel.id]); canvas().focus() })
+  await key('Backspace')
+  expect(current.authoredDocument.nodes[panel.id]).toBeUndefined()
+  await act(async () => current.undo())
+  expect(current.authoredDocument).toEqual(doc)
+  expect(current.canUndo).toBe(false)
 })
 
 
