@@ -1,25 +1,80 @@
 import assert from 'node:assert/strict'
 // DOM-published renderer/ownership contract, NOT pixel or physical-frame proof.
+// Callers hash the displayed bitmap. The default contract stays native-density
+// WebGPU. acceptCpuFallback additionally accepts a committed exact CPU fallback
+// (presentation backend cpu, fallback phase cpu) with the same document, camera,
+// DPR, size, and revision checks. It never relaxes a GPU presenter.
 const finite = value => value !== undefined && value !== '' && Number.isFinite(Number(value))
-export function assertNativeZoomFrame(current, { zoom, afterRevision } = {}) {
-  assert.ok(current && Number.isFinite(current.dpr) && current.dpr > 0, 'Valid display pixel ratio is required')
-  assert.ok(Array.isArray(current.status) && current.status.every(text => !/Error|超限|超过|失败/.test(text)), 'Renderer reported an error')
-  assert.ok(Array.isArray(current.presentation) && current.presentation.length > 0, 'Presentation is absent')
-  const presenter = current.presentation.find(frame => frame.presentationReady === 'true' && frame.presentationBackend === 'gpu' &&
+const cameraSettled = frame => ['X', 'Y', 'Zoom'].every(axis => finite(frame[`camera${axis}`]) && Number(frame[`camera${axis}`]) === Number(frame[`requestedCamera${axis}`]))
+const sameCamera = (frame, presenter) => ['X', 'Y', 'Zoom'].every(axis => finite(frame[`camera${axis}`]) && Number(frame[`camera${axis}`]) === Number(presenter[`camera${axis}`]))
+function gpuPresenter(current, zoom) {
+  return current.presentation.find(frame => frame.presentationReady === 'true' && frame.presentationBackend === 'gpu' &&
     frame.previewActive === 'false' && frame.displayedDocument && frame.displayedDocument === frame.requestedDocument &&
     finite(frame.displayedEpoch) && frame.displayedEpoch === frame.requestedEpoch &&
-    ['X', 'Y', 'Zoom'].every(axis => finite(frame[`camera${axis}`]) && Number(frame[`camera${axis}`]) === Number(frame[`requestedCamera${axis}`])) &&
+    cameraSettled(frame) &&
     Number(frame.pixelRatio) === current.dpr && (!zoom || Number(frame.requestedCameraZoom) === zoom))
-  assert.ok(presenter, 'Matching ready GPU presentation did not finish')
-  assert.ok(Array.isArray(current.tiles) && current.tiles.some(tile => tile.detailReady === 'true' && tile.previewActive === 'false' &&
+}
+function gpuTilesReady(current, presenter, zoom, afterRevision) {
+  return Array.isArray(current.tiles) && current.tiles.some(tile => tile.detailReady === 'true' && tile.previewActive === 'false' &&
     tile.renderer === 'webgpu' && finite(tile.samplingScale) && finite(tile.requestedCameraZoom) &&
     Number(tile.samplingScale) >= Number(tile.requestedCameraZoom) * current.dpr * .999 &&
     Number(tile.requestedCameraZoom) === Number(presenter.requestedCameraZoom) &&
     finite(tile.revision) && finite(tile.requestedRevision) && Number(tile.revision) === Number(tile.requestedRevision) &&
     (afterRevision === undefined || Number(tile.revision) > afterRevision) &&
-    (!zoom || Number(tile.requestedCameraZoom) === zoom)), 'Native-density WebGPU frame did not finish at the requested revision')
-  assert.ok(Array.isArray(current.compositor) && current.compositor.length > 0, 'GPU compositor is absent')
-  assert.ok(current.compositor.every(canvas => finite(canvas.missingTextureCount) && Number(canvas.missingTextureCount) === 0), 'GPU compositor has missing textures or missing diagnostics')
+    (!zoom || Number(tile.requestedCameraZoom) === zoom))
+}
+function exactBitmap(width, height, scale, bitmapWidth, bitmapHeight) {
+  const w = Number(width), h = Number(height), s = Number(scale), bw = Number(bitmapWidth), bh = Number(bitmapHeight)
+  return w > 0 && h > 0 && s > 0 && bw >= 1 && bh >= 1 && Math.abs(bw - w * s) < 1.001 && Math.abs(bh - h * s) < 1.001
+}
+function cpuPresenter(current, zoom) {
+  return current.presentation.find(frame => frame.presentationReady === 'true' && frame.presentationBackend === 'cpu' &&
+    frame.fallbackPhase === 'cpu' && typeof frame.fallbackReason === 'string' && frame.fallbackReason.length > 0 &&
+    frame.previewActive === 'false' && frame.displayedDocument && frame.displayedDocument === frame.requestedDocument &&
+    finite(frame.displayedEpoch) && frame.displayedEpoch === frame.requestedEpoch &&
+    cameraSettled(frame) &&
+    Number(frame.pixelRatio) === current.dpr && (!zoom || Number(frame.requestedCameraZoom) === zoom))
+}
+function cpuFrameReady(current, presenter, zoom, afterRevision) {
+  const reference = Array.isArray(current.reference) && current.reference.find(frame => frame.detailReady === 'true' &&
+    frame.referenceHeld === 'latest' && frame.renderer === 'cpu' &&
+    finite(frame.revision) && finite(frame.requestedRevision) && Number(frame.revision) === Number(frame.requestedRevision) &&
+    (afterRevision === undefined || Number(frame.revision) > afterRevision) &&
+    Number(frame.pixelRatio) === current.dpr && sameCamera(frame, presenter) &&
+    exactBitmap(frame.frameWidth, frame.frameHeight, frame.renderScale, frame.bitmapWidth, frame.bitmapHeight) &&
+    (!zoom || Number(frame.cameraZoom) === zoom))
+  return !!reference && Array.isArray(current.cpuSurface) && current.cpuSurface.some(canvas => canvas.frameVisible === 'true' &&
+    canvas.renderer === 'cpu' && Number(canvas.bitmapWidth) === Number(reference.bitmapWidth) &&
+    Number(canvas.bitmapHeight) === Number(reference.bitmapHeight) && sameCamera(canvas, presenter))
+}
+// The documented Windows cold-start handoff can commit after the first GPU
+// programs compile (measured 74–155 s). The strict GPU wait stays 60 s.
+export function exactFrameTimeoutMs(acceptCpuFallback) {
+  return acceptCpuFallback === true ? 180_000 : 60_000
+}
+export function acceptExactCpuFallback(args, env = process.env) {
+  const value = env.FUTUREOX_ACCEPT_CPU_FALLBACK
+  if (value !== undefined && value !== '' && value !== '0' && value !== '1')
+    throw new TypeError('FUTUREOX_ACCEPT_CPU_FALLBACK must be 1 or unset')
+  return args.includes('--accept-cpu-fallback') || value === '1'
+}
+export function assertNativeZoomFrame(current, { zoom, afterRevision, acceptCpuFallback = false } = {}) {
+  assert.ok(current && Number.isFinite(current.dpr) && current.dpr > 0, 'Valid display pixel ratio is required')
+  assert.ok(Array.isArray(current.status) && current.status.every(text => !/Error|超限|超过|失败/.test(text)), 'Renderer reported an error')
+  assert.ok(Array.isArray(current.presentation) && current.presentation.length > 0, 'Presentation is absent')
+  const presenter = gpuPresenter(current, zoom)
+  if (presenter) {
+    assert.ok(gpuTilesReady(current, presenter, zoom, afterRevision), 'Native-density WebGPU frame did not finish at the requested revision')
+    assert.ok(Array.isArray(current.compositor) && current.compositor.length > 0, 'GPU compositor is absent')
+    assert.ok(current.compositor.every(canvas => finite(canvas.missingTextureCount) && Number(canvas.missingTextureCount) === 0), 'GPU compositor has missing textures or missing diagnostics')
+    return current
+  }
+  if (acceptCpuFallback === true) {
+    const cpu = cpuPresenter(current, zoom)
+    assert.ok(cpu && cpuFrameReady(current, cpu, zoom, afterRevision), 'Matching ready exact CPU fallback did not finish')
+    return current
+  }
+  assert.ok(presenter, 'Matching ready GPU presentation did not finish')
   return current
 }
 export function zoomReplayTargets(enabled) {
@@ -27,7 +82,8 @@ export function zoomReplayTargets(enabled) {
 }
 // Self-contained browser waiter for page.evaluate (no outer module closures).
 export function observeNativeZoomFrameInDom(options = {}, env = globalThis) {
-  const { zoom, afterRevision, timeoutMs = 60000 } = options
+  const { zoom, afterRevision, timeoutMs = 60000, acceptCpuFallback = false } = options
+  const cpuFallback = acceptCpuFallback === true
   const { document, MutationObserver, requestAnimationFrame, cancelAnimationFrame, setTimeout, clearTimeout, performance } = env
   const started = performance.now()
   const isFiniteValue = value => value !== undefined && value !== '' && Number.isFinite(Number(value))
@@ -37,42 +93,75 @@ export function observeNativeZoomFrameInDom(options = {}, env = globalThis) {
     tiles: [...document.querySelectorAll('.kernel-tiles')].map(node => ({ ...node.dataset })),
     presentation: [...document.querySelectorAll('.kernel-presentation')].map(node => ({ ...node.dataset })),
     compositor: [...document.querySelectorAll('.kernel-compositor')].map(node => ({ ...node.dataset })),
+    ...(cpuFallback ? {
+      reference: [...document.querySelectorAll('.kernel-reference')].map(node => ({ ...node.dataset })),
+      cpuSurface: [...document.querySelectorAll('canvas.kernel-surface')].map(node => ({
+        ...node.dataset,
+        bitmapWidth: String(node.width),
+        bitmapHeight: String(node.height),
+      })),
+    } : {}),
   })
   const hasError = current => Array.isArray(current.status) && current.status.some(text => /Error|超限|超过|失败/.test(text))
+  const settled = frame => ['X', 'Y', 'Zoom'].every(axis => isFiniteValue(frame[`camera${axis}`]) && Number(frame[`camera${axis}`]) === Number(frame[`requestedCamera${axis}`]))
+  const matchesCamera = (frame, presenter) => ['X', 'Y', 'Zoom'].every(axis => isFiniteValue(frame[`camera${axis}`]) && Number(frame[`camera${axis}`]) === Number(presenter[`camera${axis}`]))
+  const bitmapMatches = (width, height, scale, bitmapWidth, bitmapHeight) => {
+    const w = Number(width), h = Number(height), s = Number(scale), bw = Number(bitmapWidth), bh = Number(bitmapHeight)
+    return w > 0 && h > 0 && s > 0 && bw >= 1 && bh >= 1 && Math.abs(bw - w * s) < 1.001 && Math.abs(bh - h * s) < 1.001
+  }
   const matches = current => {
     if (!current || !Number.isFinite(current.dpr) || current.dpr <= 0 || hasError(current)) return false
     if (!Array.isArray(current.presentation) || current.presentation.length === 0) return false
     const presenter = current.presentation.find(frame => frame.presentationReady === 'true' && frame.presentationBackend === 'gpu' &&
       frame.previewActive === 'false' && frame.displayedDocument && frame.displayedDocument === frame.requestedDocument &&
       isFiniteValue(frame.displayedEpoch) && frame.displayedEpoch === frame.requestedEpoch &&
-      ['X', 'Y', 'Zoom'].every(axis => isFiniteValue(frame[`camera${axis}`]) && Number(frame[`camera${axis}`]) === Number(frame[`requestedCamera${axis}`])) &&
+      settled(frame) &&
       Number(frame.pixelRatio) === current.dpr && (!zoom || Number(frame.requestedCameraZoom) === zoom))
-    if (!presenter) return false
-    if (!Array.isArray(current.tiles) || !current.tiles.some(tile => tile.detailReady === 'true' && tile.previewActive === 'false' &&
-      tile.renderer === 'webgpu' && isFiniteValue(tile.samplingScale) && isFiniteValue(tile.requestedCameraZoom) &&
-      Number(tile.samplingScale) >= Number(tile.requestedCameraZoom) * current.dpr * .999 &&
-      Number(tile.requestedCameraZoom) === Number(presenter.requestedCameraZoom) &&
-      isFiniteValue(tile.revision) && isFiniteValue(tile.requestedRevision) && Number(tile.revision) === Number(tile.requestedRevision) &&
-      (afterRevision === undefined || Number(tile.revision) > afterRevision) &&
-      (!zoom || Number(tile.requestedCameraZoom) === zoom))) return false
-    if (!Array.isArray(current.compositor) || current.compositor.length === 0) return false
-    return current.compositor.every(canvas => isFiniteValue(canvas.missingTextureCount) && Number(canvas.missingTextureCount) === 0)
+    if (presenter) {
+      if (!Array.isArray(current.tiles) || !current.tiles.some(tile => tile.detailReady === 'true' && tile.previewActive === 'false' &&
+        tile.renderer === 'webgpu' && isFiniteValue(tile.samplingScale) && isFiniteValue(tile.requestedCameraZoom) &&
+        Number(tile.samplingScale) >= Number(tile.requestedCameraZoom) * current.dpr * .999 &&
+        Number(tile.requestedCameraZoom) === Number(presenter.requestedCameraZoom) &&
+        isFiniteValue(tile.revision) && isFiniteValue(tile.requestedRevision) && Number(tile.revision) === Number(tile.requestedRevision) &&
+        (afterRevision === undefined || Number(tile.revision) > afterRevision) &&
+        (!zoom || Number(tile.requestedCameraZoom) === zoom))) return false
+      if (!Array.isArray(current.compositor) || current.compositor.length === 0) return false
+      return current.compositor.every(canvas => isFiniteValue(canvas.missingTextureCount) && Number(canvas.missingTextureCount) === 0)
+    }
+    if (!cpuFallback) return false
+    const cpu = current.presentation.find(frame => frame.presentationReady === 'true' && frame.presentationBackend === 'cpu' &&
+      frame.fallbackPhase === 'cpu' && typeof frame.fallbackReason === 'string' && frame.fallbackReason.length > 0 &&
+      frame.previewActive === 'false' && frame.displayedDocument && frame.displayedDocument === frame.requestedDocument &&
+      isFiniteValue(frame.displayedEpoch) && frame.displayedEpoch === frame.requestedEpoch &&
+      settled(frame) &&
+      Number(frame.pixelRatio) === current.dpr && (!zoom || Number(frame.requestedCameraZoom) === zoom))
+    if (!cpu) return false
+    const reference = Array.isArray(current.reference) && current.reference.find(frame => frame.detailReady === 'true' &&
+      frame.referenceHeld === 'latest' && frame.renderer === 'cpu' &&
+      isFiniteValue(frame.revision) && isFiniteValue(frame.requestedRevision) && Number(frame.revision) === Number(frame.requestedRevision) &&
+      (afterRevision === undefined || Number(frame.revision) > afterRevision) &&
+      Number(frame.pixelRatio) === current.dpr && matchesCamera(frame, cpu) &&
+      bitmapMatches(frame.frameWidth, frame.frameHeight, frame.renderScale, frame.bitmapWidth, frame.bitmapHeight) &&
+      (!zoom || Number(frame.cameraZoom) === zoom))
+    return !!reference && Array.isArray(current.cpuSurface) && current.cpuSurface.some(canvas => canvas.frameVisible === 'true' &&
+      canvas.renderer === 'cpu' && Number(canvas.bitmapWidth) === Number(reference.bitmapWidth) &&
+      Number(canvas.bitmapHeight) === Number(reference.bitmapHeight) && matchesCamera(canvas, cpu))
   }
   const initial = snapshot()
   if (hasError(initial) || matches(initial) || timeoutMs <= 0)
     return Promise.resolve({ current: initial, inPageMs: Math.max(0, performance.now() - started) })
   return new Promise(resolve => {
-    let settled = false, rafId = 0, timerId, observer
+    let settledFrame = false, rafId = 0, timerId, observer
     const finish = current => {
-      if (settled) return
-      settled = true
+      if (settledFrame) return
+      settledFrame = true
       observer?.disconnect()
       if (rafId) cancelAnimationFrame(rafId)
       clearTimeout(timerId)
       resolve({ current, inPageMs: Math.max(0, performance.now() - started) })
     }
     const check = () => {
-      if (settled) return
+      if (settledFrame) return
       const current = snapshot()
       if (hasError(current) || matches(current) || performance.now() - started >= timeoutMs) finish(current)
     }
@@ -82,14 +171,14 @@ export function observeNativeZoomFrameInDom(options = {}, env = globalThis) {
     }
     const tick = () => {
       check()
-      if (!settled) rafId = requestAnimationFrame(tick)
+      if (!settledFrame) rafId = requestAnimationFrame(tick)
     }
     rafId = requestAnimationFrame(tick)
     timerId = setTimeout(() => finish(snapshot()), timeoutMs)
   })
 }
-export async function waitForNativeZoomFrame(page, { zoom, afterRevision, timeoutMs = 60000 } = {}) {
+export async function waitForNativeZoomFrame(page, { zoom, afterRevision, timeoutMs = 60000, acceptCpuFallback = false } = {}) {
   const started = performance.now()
-  const { current, inPageMs } = await page.evaluate(observeNativeZoomFrameInDom, { zoom, afterRevision, timeoutMs })
+  const { current, inPageMs } = await page.evaluate(observeNativeZoomFrameInDom, { zoom, afterRevision, timeoutMs, acceptCpuFallback })
   return { current, ms: Math.round(performance.now() - started), inPageMs: Number(inPageMs.toFixed(2)) }
 }

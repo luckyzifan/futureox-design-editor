@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { assertNativeZoomFrame, observeNativeZoomFrameInDom, waitForNativeZoomFrame, zoomReplayTargets } from '../scripts/lib/high-zoom-contract.mjs'
+import { acceptExactCpuFallback, assertNativeZoomFrame, exactFrameTimeoutMs, observeNativeZoomFrameInDom, waitForNativeZoomFrame, zoomReplayTargets } from '../scripts/lib/high-zoom-contract.mjs'
 const ready = () => ({ dpr: 2, status: ['Ready'], tiles: [{ detailReady: 'true', previewActive: 'false', renderer: 'webgpu', samplingScale: '4', requestedCameraZoom: '2', revision: '7', requestedRevision: '7' }], presentation: [{ presentationReady: 'true', presentationBackend: 'gpu', previewActive: 'false', displayedDocument: 'owned-doc', requestedDocument: 'owned-doc', displayedEpoch: '3', requestedEpoch: '3', cameraX: '0', requestedCameraX: '0', cameraY: '-3', requestedCameraY: '-3', cameraZoom: '2', requestedCameraZoom: '2', pixelRatio: '2' }], compositor: [{ missingTextureCount: '0' }] })
 test('matching ready native-density frame is accepted, but is not a pixel oracle', () => {
   const current = ready(); assert.equal(assertNativeZoomFrame(current, { zoom: 2, afterRevision: 6 }), current)
@@ -59,6 +59,10 @@ function fakeDomEnv(initialFrame) {
         if (selector === '.kernel-tiles') return state.tiles.map(dataset => ({ dataset }))
         if (selector === '.kernel-presentation') return state.presentation.map(dataset => ({ dataset }))
         if (selector === '.kernel-compositor') return state.compositor.map(dataset => ({ dataset }))
+        if (selector === '.kernel-reference') return (state.reference ?? []).map(dataset => ({ dataset }))
+        if (selector === 'canvas.kernel-surface') return (state.cpuSurface ?? []).map(dataset => ({
+          dataset, width: Number(dataset.bitmapWidth), height: Number(dataset.bitmapHeight),
+        }))
         return []
       },
     },
@@ -147,4 +151,112 @@ test('observeNativeZoomFrameInDom falls back to requestAnimationFrame and fast-e
   const wrapped = await waitForNativeZoomFrame(fakePage, { zoom: 2, afterRevision: 6 })
   assert.equal(wrapped.inPageMs, 0)
   assertNativeZoomFrame(wrapped.current, { zoom: 2, afterRevision: 6 })
+})
+const exactCpu = () => ({
+  dpr: 1.5,
+  status: ['CPU · 2631 ms · 190 图层'],
+  tiles: [],
+  compositor: [],
+  presentation: [{
+    presentationReady: 'true', presentationBackend: 'cpu', fallbackPhase: 'cpu',
+    fallbackReason: 'PREVIEW_CPU_FALLBACK: GPU 显示线程已重置: GPU 画布程序准备超时，请重试',
+    presentationState: 'ready', previewActive: 'false',
+    displayedDocument: 'fig-doc', requestedDocument: 'fig-doc', displayedEpoch: '4', requestedEpoch: '4',
+    cameraX: '40', requestedCameraX: '40', cameraY: '40', requestedCameraY: '40',
+    cameraZoom: '1', requestedCameraZoom: '1', pixelRatio: '1.5',
+  }],
+  reference: [{
+    detailReady: 'true', referenceHeld: 'latest', renderer: 'cpu', revision: '7', requestedRevision: '7',
+    pixelRatio: '1.5', cameraX: '40', cameraY: '40', cameraZoom: '1',
+    frameWidth: '1280', frameHeight: '720', renderScale: '1.5', bitmapWidth: '1920', bitmapHeight: '1080',
+  }],
+  cpuSurface: [{
+    renderer: 'cpu', frameVisible: 'true', bitmapWidth: '1920', bitmapHeight: '1080',
+    cameraX: '40', cameraY: '40', cameraZoom: '1',
+  }],
+})
+test('default gate still rejects the documented exact CPU fallback', () => {
+  assert.throws(() => assertNativeZoomFrame(exactCpu(), { zoom: 1 }), /Matching ready GPU presentation did not finish/)
+})
+test('opt-in accepts the documented exact CPU fallback with document, camera, DPR, size, and revision', () => {
+  const current = exactCpu()
+  assert.equal(assertNativeZoomFrame(current, { zoom: 1, afterRevision: 6, acceptCpuFallback: true }), current)
+})
+test('opt-in keeps the GPU fidelity contract and still accepts a GPU frame without CPU diagnostics', () => {
+  const current = ready()
+  assert.equal(assertNativeZoomFrame(current, { zoom: 2, afterRevision: 6, acceptCpuFallback: true }), current)
+  const broken = ready()
+  broken.compositor[0].missingTextureCount = '2'
+  assert.throws(() => assertNativeZoomFrame(broken, { zoom: 2, acceptCpuFallback: true }), /missing textures/)
+  const coarse = ready()
+  coarse.tiles[0].samplingScale = '2'
+  assert.throws(() => assertNativeZoomFrame(coarse, { zoom: 2, acceptCpuFallback: true }), /Native-density WebGPU/)
+})
+test('opt-in CPU acceptance follows the requested zoom without a WebGPU sampling scale', () => {
+  const frame = exactCpu()
+  for (const camera of [frame.presentation[0], frame.reference[0], frame.cpuSurface[0]]) camera.cameraZoom = '32'
+  frame.presentation[0].requestedCameraZoom = '32'
+  assert.equal(assertNativeZoomFrame(frame, { zoom: 32, acceptCpuFallback: true }), frame)
+  assert.throws(() => assertNativeZoomFrame(frame, { zoom: 1, acceptCpuFallback: true }), /exact CPU fallback/)
+})
+for (const [name, change] of [
+  ['pending fallback', s => { s.presentation[0].fallbackPhase = 'pending' }],
+  ['strict CPU launch', s => { s.presentation[0].fallbackPhase = 'none'; s.presentation[0].fallbackReason = '' }],
+  ['missing fallback reason', s => { s.presentation[0].fallbackReason = '' }],
+  ['preview CPU frame', s => { s.presentation[0].previewActive = 'true' }],
+  ['wrong document', s => { s.presentation[0].displayedDocument = 'other-doc' }],
+  ['wrong camera', s => { s.presentation[0].cameraX = '1' }],
+  ['wrong pixel ratio', s => { s.presentation[0].pixelRatio = '1' }],
+  ['stale revision', s => { s.reference[0].revision = '6' }],
+  ['unchanged revision', s => { s.reference[0].revision = '7'; s.reference[0].requestedRevision = '7' }],
+  ['wider held bitmap', s => { s.reference[0].referenceHeld = 'wider' }],
+  ['CPU detail not ready', s => { s.reference[0].detailReady = 'false' }],
+  ['non-CPU renderer', s => { s.reference[0].renderer = 'webgpu' }],
+  ['bitmap size drift', s => { s.reference[0].bitmapWidth = '1922'; s.cpuSurface[0].bitmapWidth = '1922' }],
+  ['hidden CPU bitmap', s => { s.cpuSurface[0].frameVisible = 'false' }],
+  ['bitmap identity mismatch', s => { s.cpuSurface[0].bitmapWidth = '1919' }],
+  ['CPU status error', s => { s.status = ['渲染失败'] }],
+  ['presentation-only fallback', s => { delete s.reference; delete s.cpuSurface }],
+]) test(`opt-in still rejects ${name}`, () => {
+  const current = exactCpu()
+  change(current)
+  const options = { zoom: 1, acceptCpuFallback: true, ...(name === 'unchanged revision' ? { afterRevision: 7 } : {}) }
+  assert.throws(() => assertNativeZoomFrame(current, options), /exact CPU fallback|Renderer reported an error/)
+})
+test('CPU fallback opt-in waits 180s while the GPU frame bound stays 60s', () => {
+  assert.equal(exactFrameTimeoutMs(false), 60_000)
+  assert.equal(exactFrameTimeoutMs(undefined), 60_000)
+  assert.equal(exactFrameTimeoutMs('1'), 60_000)
+  assert.equal(exactFrameTimeoutMs(true), 180_000)
+})
+test('CPU fallback acceptance is an explicit host opt-in', () => {
+  const env = {}
+  assert.equal(acceptExactCpuFallback([], env), false)
+  assert.equal(acceptExactCpuFallback(['--accept-cpu-fallback'], env), true)
+  assert.equal(acceptExactCpuFallback([], { FUTUREOX_ACCEPT_CPU_FALLBACK: '1' }), true)
+  assert.equal(acceptExactCpuFallback(['--open-only'], { FUTUREOX_ACCEPT_CPU_FALLBACK: '0' }), false)
+  assert.equal(acceptExactCpuFallback(['--accept-cpu-fallback'], { FUTUREOX_ACCEPT_CPU_FALLBACK: '0' }), true)
+  assert.throws(() => acceptExactCpuFallback([], { FUTUREOX_ACCEPT_CPU_FALLBACK: 'yes' }), /FUTUREOX_ACCEPT_CPU_FALLBACK/)
+})
+test('observeNativeZoomFrameInDom accepts an exact CPU fallback only when opted in', async () => {
+  const pending = exactCpu()
+  pending.reference[0].detailReady = 'false'
+  pending.presentation[0].presentationReady = 'false'
+  const env = fakeDomEnv(pending)
+  const denied = await observeNativeZoomFrameInDom({ zoom: 1, timeoutMs: 0 }, env)
+  assert.equal(Object.hasOwn(denied.current, 'reference'), false)
+  assert.throws(() => assertNativeZoomFrame(denied.current, { zoom: 1 }), /Matching ready GPU presentation did not finish/)
+  const opted = observeNativeZoomFrameInDom({ zoom: 1, afterRevision: 6, acceptCpuFallback: true, timeoutMs: 60000 }, env)
+  env.mutate(12.5, s => {
+    s.reference[0].detailReady = 'true'
+    s.presentation[0].presentationReady = 'true'
+  })
+  const resolved = await opted
+  assert.equal(Number(resolved.inPageMs.toFixed(1)), 12.5)
+  assert.equal(assertNativeZoomFrame(resolved.current, { zoom: 1, afterRevision: 6, acceptCpuFallback: true }), resolved.current)
+  assert.equal(resolved.current.presentation[0].fallbackReason.includes('PREVIEW_CPU_FALLBACK:'), true)
+  const page = { evaluate: async (fn, opts) => fn(opts, fakeDomEnv(exactCpu())) }
+  const wrapped = await waitForNativeZoomFrame(page, { zoom: 1, afterRevision: 6, acceptCpuFallback: true })
+  assert.equal(wrapped.inPageMs, 0)
+  assertNativeZoomFrame(wrapped.current, { zoom: 1, afterRevision: 6, acceptCpuFallback: true })
 })

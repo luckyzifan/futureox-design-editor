@@ -8,22 +8,24 @@ import { setTimeout as pause } from 'node:timers/promises'
 import { electronAppDirectory, normalizeElectronAppPath } from './lib/electron-app-path.mjs'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
-import { assertNativeZoomFrame, waitForNativeZoomFrame } from './lib/high-zoom-contract.mjs'
+import { acceptExactCpuFallback, assertNativeZoomFrame, exactFrameTimeoutMs, waitForNativeZoomFrame } from './lib/high-zoom-contract.mjs'
 import { measureWorkspaceRevisits, readWorkspaceRow } from './lib/workspace-tab-revisit.mjs'
 
 const desktop = electronAppDirectory(import.meta.url)
 const args = process.argv.slice(2)
 if (args.includes('--help')) {
-  console.log('node scripts/check-real-canvas-regression.mjs --fixture=/absolute/design.fig [--application=/absolute/desktop] [--output=/new/directory] [--layer=exact-root-name] [--material=exact-source-material-name] [--measure-board-release] [--verify-compositor-pixels] [--open-only] [--workspace-cycle-fixture=/absolute/second.fig] [--measure-workspace-revisit] [--wfp-export]')
+  console.log('node scripts/check-real-canvas-regression.mjs --fixture=/absolute/design.fig [--application=/absolute/desktop] [--output=/new/directory] [--layer=exact-root-name] [--material=exact-source-material-name] [--measure-board-release] [--verify-compositor-pixels] [--open-only] [--workspace-cycle-fixture=/absolute/second.fig] [--measure-workspace-revisit] [--wfp-export] [--accept-cpu-fallback]')
   process.exit(0)
 }
-for (const arg of args) assert.match(arg, /^(?:--open-only|--measure-board-release|--measure-workspace-revisit|--verify-compositor-pixels|--wfp-export|--(?:fixture|application|output|layer|material|workspace-cycle-fixture)=.+)$/)
+for (const arg of args) assert.match(arg, /^(?:--open-only|--measure-board-release|--measure-workspace-revisit|--verify-compositor-pixels|--wfp-export|--accept-cpu-fallback|--(?:fixture|application|output|layer|material|workspace-cycle-fixture)=.+)$/)
 const option = name => args.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3)
 const fixture = option('fixture'), application = normalizeElectronAppPath(option('application') ?? desktop)
 const requestedOutput = option('output')
 const openOnly = args.includes('--open-only')
 const measureBoardRelease = args.includes('--measure-board-release')
 const verifyCompositor = args.includes('--verify-compositor-pixels')
+const acceptCpuFallback = acceptExactCpuFallback(args)
+const detailTimeoutMs = exactFrameTimeoutMs(acceptCpuFallback)
 const secondFixture = option('workspace-cycle-fixture')
 const measureRevisit = args.includes('--measure-workspace-revisit')
 assert.ok(!measureRevisit || secondFixture, 'Workspace measurement requires a second file')
@@ -88,7 +90,10 @@ try {
   canvas = page.getByTestId('canvas')
   const shot = async name => {
     if (verifyCompositor) {
-      const frames = await canvas.locator('canvas.kernel-compositor:visible').evaluateAll(elements => Promise.all(elements.map(async el => {
+      const pixelCanvas = acceptCpuFallback
+        ? 'canvas.kernel-compositor:visible, canvas.kernel-surface[data-frame-visible="true"]'
+        : 'canvas.kernel-compositor:visible'
+      const frames = await canvas.locator(pixelCanvas).evaluateAll(elements => Promise.all(elements.map(async el => {
         // Resident Metal frames arrive through bitmaprenderer. Take a 1:1
         // copy of the displayed backing without taking ownership of its context.
         const { width, height } = el
@@ -101,7 +106,7 @@ try {
         return { width, height, hasColor: rgba.some((v, index) => index % 4 !== 3 && v !== 0),
           sha256: Array.from(sha, value => value.toString(16).padStart(2, '0')).join('') }
       })))
-      assert.ok(frames.length, 'The visible canvas has no native compositor')
+      assert.ok(frames.length, acceptCpuFallback ? 'The visible canvas has no displayed frame' : 'The visible canvas has no native compositor')
       result.compositorPixels ??= {}
       result.compositorPixels[name] = frames
     }
@@ -130,15 +135,26 @@ try {
       node: node && describe(node), roots: id ? undefined : (doc.pages.find(item => item.id === page)?.children ?? []).map(id => describe(doc.nodes[id])) }
   }, id)
   const ready = async ({ zoom, afterRevision } = {}) => {
-    const { current, ms, inPageMs } = await waitForNativeZoomFrame(page, { zoom, afterRevision, timeoutMs: 60000 })
+    const { current, ms, inPageMs } = await waitForNativeZoomFrame(page, { zoom, afterRevision, timeoutMs: detailTimeoutMs, acceptCpuFallback })
     try {
-      assertNativeZoomFrame(current, { zoom, afterRevision })
+      assertNativeZoomFrame(current, { zoom, afterRevision, acceptCpuFallback })
     } catch (error) {
       result.lastFrame = current
       throw error
     }
+    const cpu = acceptCpuFallback && current.presentation.find(frame => frame.presentationReady === 'true' &&
+      frame.presentationBackend === 'cpu' && frame.fallbackPhase === 'cpu' && frame.previewActive === 'false')
+    if (cpu) {
+      const reference = current.reference.find(frame => frame.detailReady === 'true' && frame.renderer === 'cpu')
+      return { ms, inPageMs, revision: Number(reference.revision), density: Number(reference.renderScale), dpr: current.dpr,
+        presentationBackend: 'cpu', fallbackPhase: cpu.fallbackPhase, fallbackReason: cpu.fallbackReason,
+        frameWidth: Number(reference.frameWidth), frameHeight: Number(reference.frameHeight),
+        bitmapWidth: Number(reference.bitmapWidth), bitmapHeight: Number(reference.bitmapHeight) }
+    }
     const tile = current.tiles.find(tile => tile.detailReady === 'true' && tile.renderer === 'webgpu')
-    return { ms, inPageMs, revision: Number(tile.revision), density: Number(tile.samplingScale), dpr: current.dpr }
+    const gpu = acceptCpuFallback ? current.presentation.find(frame => frame.presentationReady === 'true' && frame.presentationBackend === 'gpu') : undefined
+    return { ms, inPageMs, revision: Number(tile.revision), density: Number(tile.samplingScale), dpr: current.dpr,
+      ...(gpu ? { presentationBackend: 'gpu', fallbackPhase: gpu.fallbackPhase || 'none', fallbackReason: gpu.fallbackReason || '' } : {}) }
   }
   const sourceStatus = () => page.evaluate(async () => {
     const value = await window.coreDesktop.largeDocument.status()

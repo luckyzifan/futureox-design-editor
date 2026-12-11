@@ -9,12 +9,29 @@ import { electronAppDirectory } from './lib/electron-app-path.mjs'
 import { gzipSync } from 'node:zlib'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
-import { assertNativeZoomFrame } from './lib/high-zoom-contract.mjs'
+import { acceptExactCpuFallback, assertNativeZoomFrame, exactFrameTimeoutMs } from './lib/high-zoom-contract.mjs'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const desktop = electronAppDirectory(import.meta.url)
 await assertCurrentDesktopBuild(desktop)
 const option = name => process.argv.slice(2).find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3)
+const acceptCpuFallback = acceptExactCpuFallback(process.argv.slice(2))
+const detailTimeoutMs = exactFrameTimeoutMs(acceptCpuFallback)
+function frameSnapshot(acceptCpu) {
+  const frame = {
+    dpr: devicePixelRatio,
+    status: [...document.querySelectorAll('.kernel-status')].map(node => node.textContent),
+    tiles: [...document.querySelectorAll('.kernel-tiles')].map(node => ({ ...node.dataset })),
+    presentation: [...document.querySelectorAll('.kernel-presentation')].map(node => ({ ...node.dataset })),
+    compositor: [...document.querySelectorAll('.kernel-compositor')].map(node => ({ ...node.dataset })),
+  }
+  if (!acceptCpu) return frame
+  frame.reference = [...document.querySelectorAll('.kernel-reference')].map(node => ({ ...node.dataset }))
+  frame.cpuSurface = [...document.querySelectorAll('canvas.kernel-surface')].map(node => ({
+    ...node.dataset, bitmapWidth: String(node.width), bitmapHeight: String(node.height),
+  }))
+  return frame
+}
 const largeSketch = option('large-sketch')
 const fig = option('fig') ?? path.join(root, 'testing/fixtures/user-regression-20261109/01有料素材.fig')
 const sketch = option('sketch') ?? path.join(root, 'testing/fixtures/regression/canvas-spatial-blur.sketch')
@@ -82,18 +99,19 @@ const authored = (fingerprint = false) => page.evaluate(async fingerprint => {
   return { ...info, digest: Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), value => value.toString(16).padStart(2, '0')).join('') }
 }, fingerprint)
 
+let lastFrame
 async function exactFrame() {
   const at = performance.now()
   await expect.poll(async () => {
-    const frame = await page.evaluate(() => ({ dpr: devicePixelRatio,
-      status: [...document.querySelectorAll('.kernel-status')].map(node => node.textContent),
-      tiles: [...document.querySelectorAll('.kernel-tiles')].map(node => ({ ...node.dataset })),
-      presentation: [...document.querySelectorAll('.kernel-presentation')].map(node => ({ ...node.dataset })),
-      compositor: [...document.querySelectorAll('.kernel-compositor')].map(node => ({ ...node.dataset })),
-    }))
-    try { assertNativeZoomFrame(frame); return true } catch { return false }
-  }, { timeout: 60000 }).toBe(true)
+    const frame = await page.evaluate(frameSnapshot, acceptCpuFallback)
+    try { assertNativeZoomFrame(frame, { acceptCpuFallback }); lastFrame = frame; return true } catch { return false }
+  }, { timeout: detailTimeoutMs }).toBe(true)
   return Math.round(performance.now() - at)
+}
+function frameReport(detailMs) {
+  if (!acceptCpuFallback || !lastFrame) return { detailMs }
+  const presenter = lastFrame.presentation.find(frame => frame.presentationReady === 'true' && frame.previewActive === 'false')
+  return { detailMs, presentationBackend: presenter?.presentationBackend, fallbackPhase: presenter?.fallbackPhase, fallbackReason: presenter?.fallbackReason }
 }
 
 async function openFile(filename, before) {
@@ -110,7 +128,7 @@ async function openFile(filename, before) {
   const notice = page.getByRole('button', { name: '关闭导入提示', exact: true })
   if (await notice.isVisible()) await notice.click()
   await expect.poll(() => page.evaluate(async id => (await window.coreDesktop.workspace.head({ id })).status, doc.id), { timeout: 60000 }).toBe('ok')
-  report({ stage, fixture: path.basename(filename), nodes: doc.nodes, pages: doc.pages, identityMs, detailMs })
+  report({ stage, fixture: path.basename(filename), nodes: doc.nodes, pages: doc.pages, identityMs, ...frameReport(detailMs) })
   return doc
 }
 
@@ -162,7 +180,7 @@ try {
   await page.getByRole('button', { name: /继续编辑|Continue editing/ }).click()
   await expect.poll(async () => (await authored())?.id, { timeout: 60000 }).toBe(first.id)
   await page.locator(previewSelector).waitFor({ timeout: 20000, state: 'attached' })
-  report({ stage, previewPainted: true, detailMs: await exactFrame() })
+  report({ stage, previewPainted: true, ...frameReport(await exactFrame()) })
   const second = await openFile(fig, first)
   assert.notEqual(second.id, first.id)
   assert.equal(second.nodes, first.nodes)
@@ -186,7 +204,7 @@ try {
   await page.locator('input[type=file][accept*=".fd"]').setInputFiles(png)
   await expect.poll(async () => (await authored())?.nodes, { timeout: 30000 }).toBe(raw.nodes + 1)
   assert.equal((await authored()).id, raw.id)
-  report({ stage, detailMs: await exactFrame() })
+  report({ stage, ...frameReport(await exactFrame()) })
 
   stage = 'versioned build resource caching'
   const assetCache = await page.evaluate(async () => {
