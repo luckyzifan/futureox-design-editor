@@ -1,5 +1,11 @@
 //! Local native renderer. Does not start a service or connect to the ecosystem.
 #![forbid(unsafe_code)]
+
+// mimalloc: cross-platform allocator for the high-churn tile/packet/geometry
+// allocations in the render loop. Allocation only — pixels stay byte-identical.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use base64::Engine as _;
 mod poll;
 mod serve_protocol;

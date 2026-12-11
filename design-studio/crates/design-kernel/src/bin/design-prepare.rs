@@ -1,4 +1,8 @@
 //! Owned desktop child: bounded NDJSON requests, binary framed replies.
+#[cfg(not(target_arch = "wasm32"))]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use futureox_design_kernel::preparation::Preparation;
 mod transport;
 use serde::Deserialize;

@@ -27,6 +27,7 @@ ttf-parser.workspace = true
 fs2 = "=0.4.3"
 tokio.workspace = true
 sqlx.workspace = true
+mimalloc = "0.1.52"
 
 [target.'cfg(windows)'.dependencies]
 same-file = "=1.0.6"
