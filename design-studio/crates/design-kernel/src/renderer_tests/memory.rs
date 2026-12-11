@@ -366,12 +366,15 @@ fn bounded_glass_3200_percent_admission_and_crop() {
             Some("Compositing memory budget exceeded")
         );
         assert_eq!(before.usage().live_bytes, 0);
-        let after = Budget::new(COMPOSITING_BYTES);
+        // The full Gaussian support and the output must fit together. A
+        // second capture of the same expanded background exceeds this cap.
+        let limit = 60 * 1024 * 1024;
+        let after = Budget::new(limit);
         let actual = engine
             .render_surfaces_regions(&options, false, viewport, 0, after.clone(), true)
             .unwrap();
         assert_eq!(after.usage().rejections, 0);
-        assert!(after.usage().peak_bytes <= COMPOSITING_BYTES);
+        assert!(after.usage().peak_bytes <= limit);
         // Cover the lens interior, an edge and a corner on the same device lattice.
         for crop in [
             Rect::new(211, 151, 31, 29),
@@ -560,6 +563,98 @@ fn bounded_single_backdrop_tiles_match_direct_at_clipped_edges() {
         let frame = engine.render_tiled_frame(&options, None).unwrap();
         assert_eq!(direct, frame.rgba, "nested={nested}");
     }
+}
+
+#[test]
+fn glass_capture_keeps_translucent_backdrop_and_later_siblings_bit_exact() {
+    let viewport = Rect::new(0, 0, 193, 127);
+    let (mut engine, mut options) = glass_32x(70, 80);
+    options.width = viewport.w;
+    options.height = viewport.h;
+    options.view.x = 83.25 - 70. * 32.;
+    options.view.y = 54.5 - 80. * 32.;
+    options.transparent = true;
+    let mut scene = serde_json::to_value(engine.authored_document().unwrap()).unwrap();
+    scene["pages"][0]["children"] = json!(["ink", "a", "top"]);
+    scene["nodes"]["ink"] = json!({
+        "id":"ink","kind":"ellipse","transform":[1,0,0,1,65,75],
+        "width":12.25,"height":13.5,"opacity":0.7,
+        "fills":[{"kind":"solid","color":"#ce562b"}]
+    });
+    scene["nodes"]["top"] = json!({
+        "id":"top","kind":"rectangle","transform":[1,0,0,1,70.75,80.25],
+        "width":1.25,"height":3.5,"opacity":0.4,
+        "fills":[{"kind":"solid","color":"#3366ff"}]
+    });
+    engine.load_document(&scene.to_string()).unwrap();
+    let reduced = Budget::new(COMPOSITING_BYTES);
+    let actual = engine
+        .render_surfaces_regions(&options, false, viewport, 0, reduced.clone(), true)
+        .unwrap();
+
+    // A transparent pass-through parent keeps the same background samples
+    // but cannot surrender the page target. This exercises the copy path.
+    scene["pages"][0]["children"] = json!(["ink", "parent", "top"]);
+    scene["nodes"]["parent"] = json!({
+        "id":"parent","kind":"group","width":900,"height":800,
+        "blend":"pass-through","children":["a"]
+    });
+    let mut reference = Engine::new();
+    reference.load_document(&scene.to_string()).unwrap();
+    let copied = Budget::new(COMPOSITING_BYTES);
+    let expected = reference
+        .render_surfaces_regions(&options, false, viewport, 0, copied.clone(), true)
+        .unwrap();
+    assert!(reduced.usage().peak_bytes < copied.usage().peak_bytes);
+    for y in viewport.y..viewport.bottom() {
+        for x in viewport.x..viewport.right() {
+            assert_eq!(
+                actual[0].at(x, y).0.map(f32::to_bits),
+                expected[0].at(x, y).0.map(f32::to_bits),
+                "glass pixel ({x}, {y})"
+            );
+        }
+    }
+    drop((actual, expected));
+    assert_eq!(reduced.usage().live_bytes, 0);
+    assert_eq!(copied.usage().live_bytes, 0);
+}
+
+#[test]
+fn glass_capture_failure_and_cancellation_release_both_surfaces() {
+    let (mut engine, options) = glass_32x(70, 80);
+    let viewport = Rect::new(0, 0, options.width, options.height);
+    let render = |e: &mut Engine, budget: &Budget| {
+        e.render_surfaces_regions(&options, false, viewport, 0, budget.clone(), true)
+    };
+    let small = Budget::new(52 * 1024 * 1024);
+    assert_eq!(
+        render(&mut engine, &small).err().as_deref(),
+        Some("Compositing memory budget exceeded")
+    );
+    assert_eq!(small.usage().live_bytes, 0);
+    let bounded = Budget::new(60 * 1024 * 1024);
+    let meter = bounded.clone();
+    // Cancel after the destination has been reserved, during the in-place filter.
+    let cancelled = crate::render_cancellation::with_probe(
+        move || meter.usage().allocated_surface_pixels > 11 * viewport.pixels(),
+        || render(&mut engine, &bounded),
+    );
+    assert_eq!(
+        cancelled.err().as_deref(),
+        Some(crate::error_codes::PREVIEW_CANCELLED)
+    );
+    assert_eq!(bounded.usage().live_bytes, 0);
+    let retry = Budget::new(60 * 1024 * 1024);
+    let restored = render(&mut engine, &retry).unwrap();
+    let expected = glass_32x(70, 80).0.render_unretained(&options).unwrap();
+    assert_pixels(
+        "retry after cancelled glass",
+        &restored[0].rgba8(viewport),
+        &expected,
+    );
+    drop(restored);
+    assert_eq!(retry.usage().live_bytes, 0);
 }
 
 #[test]

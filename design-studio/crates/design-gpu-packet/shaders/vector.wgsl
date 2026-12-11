@@ -522,10 +522,23 @@ struct Params { values:array<vec4<f32>,64> }
 @group(0) @binding(5) var sourceD:texture_2d<f32>;
 fn u(i:u32)->vec4<f32>{return params.values[i];}
 fn at(tex:texture_2d<f32>,p:vec2<f32>,r:vec4<f32>)->vec4<f32>{let q=vec2<i32>(floor(p-r.xy));if(any(q<vec2<i32>(0))||any(q>=vec2<i32>(r.zw))){return vec4<f32>(0);}return textureLoad(tex,q,0);}
-fn smp(tex:texture_2d<f32>,p:vec2<f32>,r:vec4<f32>)->vec4<f32>{let q=p-r.xy-0.5;let k=fract(q);let base=floor(q)+r.xy+0.5;if(u(60).x>0.5){return bsBilinear4(at(tex,base,r),at(tex,base+vec2<f32>(1,0),r),at(tex,base+vec2<f32>(0,1),r),at(tex,base+vec2<f32>(1,1),r),k,u32(u(63).w),u32(u(63).z));}return mix(mix(at(tex,base,r),at(tex,base+vec2<f32>(1,0),r),k.x),mix(at(tex,base+vec2<f32>(0,1),r),at(tex,base+vec2<f32>(1,1),r),k.x),k.y);}
-fn smpIndex(tex:texture_2d<f32>,q:vec2<f32>,r:vec4<f32>)->vec4<f32>{let k=fract(q);let base=floor(q)+r.xy+0.5;if(u(60).x>0.5){return bsBilinear4(at(tex,base,r),at(tex,base+vec2<f32>(1,0),r),at(tex,base+vec2<f32>(0,1),r),at(tex,base+vec2<f32>(1,1),r),k,u32(u(63).w),u32(u(63).z));}return mix(mix(at(tex,base,r),at(tex,base+vec2<f32>(1,0),r),k.x),mix(at(tex,base+vec2<f32>(0,1),r),at(tex,base+vec2<f32>(1,1),r),k.x),k.y);}
-fn smpBytesIndex(tex:texture_2d<f32>,q:vec2<f32>,r:vec4<f32>)->vec4<f32>{let k=fract(q);let base=floor(q)+r.xy+0.5;return mix(mix(round(at(tex,base,r)*255.),round(at(tex,base+vec2<f32>(1,0),r)*255.),k.x),mix(round(at(tex,base+vec2<f32>(0,1),r)*255.),round(at(tex,base+vec2<f32>(1,1),r)*255.),k.x),k.y);}
-fn smpBytes(tex:texture_2d<f32>,p:vec2<f32>,r:vec4<f32>)->vec4<f32>{let q=p-r.xy-0.5;let k=fract(q);let base=floor(q)+r.xy+0.5;return mix(mix(round(at(tex,base,r)*255.),round(at(tex,base+vec2<f32>(1,0),r)*255.),k.x),mix(round(at(tex,base+vec2<f32>(0,1),r)*255.),round(at(tex,base+vec2<f32>(1,1),r)*255.),k.x),k.y);}
+// Exact-coverage sampling fast path. Byte-surface capture origins are integer
+// rectangles and fragments sit on pixel centres, so the bilinear phase is
+// exactly k=(0,0). On unorm surfaces every tap is finite non-negative and
+// mix(mix(a,b,0),mix(c,d,0),0) equals `a` bitwise, so one tap replaces four;
+// the first tap keeps the exact same bounds test and texel indices as before.
+// Float surfaces keep the four-tap program: a -0 tap changes sign through mix.
+// The host may specialize this constant for byte surfaces at device creation.
+const SMP_POINT_FAST:bool=false;
+// Diagnostic-only compile-time switch. 0: off. 1: a sample that does not take
+// the byte fast path returns the white sentinel vec4(1) (1.0 alpha). 2: a
+// sample with nonzero bilinear phase k returns the green sentinel
+// vec4(0,1,0,1) on any surface, proving where k!=(0,0) actually occurs.
+const SMP_POINT_INSTRUMENT:i32=0;
+fn smp(tex:texture_2d<f32>,p:vec2<f32>,r:vec4<f32>)->vec4<f32>{let q=p-r.xy-0.5;let k=fract(q);let base=floor(q)+r.xy+0.5;if(SMP_POINT_FAST&&BYTE_SURFACE&&k.x==0.&&k.y==0.){return at(tex,base,r);}if(SMP_POINT_INSTRUMENT==1){return vec4<f32>(1.);}if(SMP_POINT_INSTRUMENT==2&&(k.x!=0.||k.y!=0.)){return vec4<f32>(0.,1.,0.,1.);}if(u(60).x>0.5){return bsBilinear4(at(tex,base,r),at(tex,base+vec2<f32>(1,0),r),at(tex,base+vec2<f32>(0,1),r),at(tex,base+vec2<f32>(1,1),r),k,u32(u(63).w),u32(u(63).z));}return mix(mix(at(tex,base,r),at(tex,base+vec2<f32>(1,0),r),k.x),mix(at(tex,base+vec2<f32>(0,1),r),at(tex,base+vec2<f32>(1,1),r),k.x),k.y);}
+fn smpIndex(tex:texture_2d<f32>,q:vec2<f32>,r:vec4<f32>)->vec4<f32>{let k=fract(q);let base=floor(q)+r.xy+0.5;if(SMP_POINT_FAST&&BYTE_SURFACE&&k.x==0.&&k.y==0.){return at(tex,base,r);}if(SMP_POINT_INSTRUMENT==1){return vec4<f32>(1.);}if(SMP_POINT_INSTRUMENT==2&&(k.x!=0.||k.y!=0.)){return vec4<f32>(0.,1.,0.,1.);}if(u(60).x>0.5){return bsBilinear4(at(tex,base,r),at(tex,base+vec2<f32>(1,0),r),at(tex,base+vec2<f32>(0,1),r),at(tex,base+vec2<f32>(1,1),r),k,u32(u(63).w),u32(u(63).z));}return mix(mix(at(tex,base,r),at(tex,base+vec2<f32>(1,0),r),k.x),mix(at(tex,base+vec2<f32>(0,1),r),at(tex,base+vec2<f32>(1,1),r),k.x),k.y);}
+fn smpBytesIndex(tex:texture_2d<f32>,q:vec2<f32>,r:vec4<f32>)->vec4<f32>{let k=fract(q);let base=floor(q)+r.xy+0.5;if(SMP_POINT_FAST&&BYTE_SURFACE&&k.x==0.&&k.y==0.){return round(at(tex,base,r)*255.);}if(SMP_POINT_INSTRUMENT==1){return vec4<f32>(1.);}if(SMP_POINT_INSTRUMENT==2&&(k.x!=0.||k.y!=0.)){return vec4<f32>(0.,1.,0.,1.);}return mix(mix(round(at(tex,base,r)*255.),round(at(tex,base+vec2<f32>(1,0),r)*255.),k.x),mix(round(at(tex,base+vec2<f32>(0,1),r)*255.),round(at(tex,base+vec2<f32>(1,1),r)*255.),k.x),k.y);}
+fn smpBytes(tex:texture_2d<f32>,p:vec2<f32>,r:vec4<f32>)->vec4<f32>{let q=p-r.xy-0.5;let k=fract(q);let base=floor(q)+r.xy+0.5;if(SMP_POINT_FAST&&BYTE_SURFACE&&k.x==0.&&k.y==0.){return round(at(tex,base,r)*255.);}if(SMP_POINT_INSTRUMENT==1){return vec4<f32>(1.);}if(SMP_POINT_INSTRUMENT==2&&(k.x!=0.||k.y!=0.)){return vec4<f32>(0.,1.,0.,1.);}return mix(mix(round(at(tex,base,r)*255.),round(at(tex,base+vec2<f32>(1,0),r)*255.),k.x),mix(round(at(tex,base+vec2<f32>(0,1),r)*255.),round(at(tex,base+vec2<f32>(1,1),r)*255.),k.x),k.y);}
 fn lum(c:vec3<f32>)->f32{return dot(c,vec3<f32>(0.3,0.59,0.11));}
 fn sat(c:vec3<f32>)->f32{return max(max(c.r,c.g),c.b)-min(min(c.r,c.g),c.b);}
 fn setLum(input:vec3<f32>,l:f32)->vec3<f32>{var c=input+vec3<f32>(l-lum(input));let n=min(min(c.r,c.g),c.b);let x=max(max(c.r,c.g),c.b);let ll=lum(c);if(n<0.){c=vec3<f32>(ll)+(c-ll)*ll/max(ll-n,1e-10);}if(x>1.){c=vec3<f32>(ll)+(c-ll)*(1.-ll)/max(x-ll,1e-10);}return c;}
