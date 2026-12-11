@@ -2953,6 +2953,8 @@ test('Figma shortcut reference stays interactive, reflects used keys and remaps 
   expect(current.canUndo).toBe(false)
   await act(async () => applyInterfaceLayout('sketch'))
   await key('?', { code: 'Slash', ctrlKey: true, shiftKey: true })
+  expect(dock()?.querySelector('[data-shortcut-command="set-tool-pen"] kbd')?.textContent).toBe('V')
+  await key('Escape')
   expect(dock()).toBeNull()
 })
 
