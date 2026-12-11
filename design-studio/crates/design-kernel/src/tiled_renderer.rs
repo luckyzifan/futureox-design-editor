@@ -972,7 +972,10 @@ impl TiledRenderer {
         visible: &HashSet<[i32; 2]>,
     ) -> Option<Vec<[i32; 2]>> {
         let previous = self.rendered_instruction.as_ref()?;
-        if previous.level_scale != instruction.level_scale {
+        if previous.level_scale != instruction.level_scale
+            || previous.zoom != instruction.zoom
+            || previous.backing_scale != instruction.backing_scale
+        {
             return None;
         }
         let tile = f64::from(TILE_SIZE) / scale;
@@ -981,6 +984,12 @@ impl TiledRenderer {
         }
         let prev = previous.viewport;
         let next = instruction.viewport;
+        // Viewport resize is not a pan; only prefetch along a constant-size camera translation.
+        if (next[2] - prev[2]).abs() > prev[2].abs().max(1.) * 1e-6
+            || (next[3] - prev[3]).abs() > prev[3].abs().max(1.) * 1e-6
+        {
+            return None;
+        }
         let dx = next[0] - prev[0];
         let dy = next[1] - prev[1];
         if !dx.is_finite() || !dy.is_finite() || (dx == 0. && dy == 0.) {

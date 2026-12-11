@@ -774,7 +774,7 @@ impl NativeGpu {
                 errors.push(format!("GPU device lost ({reason:?}): {message}"));
             }
         });
-        let lazy_dx12 = info.backend == wgpu::Backend::Dx12;
+        let lazy_dx12 = cfg!(windows) && info.backend == wgpu::Backend::Dx12;
         let commands_per_submission = if lazy_dx12 {
             DX12_COMMANDS_PER_SUBMISSION
         } else {

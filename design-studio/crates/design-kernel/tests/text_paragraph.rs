@@ -14,7 +14,7 @@ fn node()->Node {serde_json::from_value(json!({"id":"t","kind":"text","text":"On
 }
 #[test]fn vertical_alignment_moves_paths_and_carets_but_not_measurement_and_keys_height(){
  let fonts=loaded_fonts(); let mut n=node();let top=fonts.node_layout(&n,Some(n.width)).unwrap();let cached=fonts.node_path_shared(&n).unwrap();
- n.text_style.as_mut().unwrap().vertical_align="bottom".into();let bottom=fonts.node_layout(&n,Some(n.width)).unwrap();assert_eq!(bottom.height,top.height);assert!((bottom.glyphs[0].y-top.glyphs[0].y-(100.-third_height())).abs()<1e-10);assert_eq!(fonts.caret_at(&n,0).unwrap().y,100.-third_height());assert_eq!(fonts.node_measure(&n,Some(n.width)).unwrap().lines[0].y,0.);assert_ne!(cached.svg_data(),fonts.node_path_shared(&n).unwrap().svg_data());
+ n.text_style.as_mut().unwrap().vertical_align="bottom".into();let bottom=fonts.node_layout(&n,Some(n.width)).unwrap();assert_eq!(bottom.height,top.height);assert!((bottom.glyphs[0].y-top.glyphs[0].y-(100.-third_height())).abs()<1e-10);let bottom_caret=fonts.caret_at(&n,0).unwrap();assert_eq!(bottom_caret.y,100.-third_height());assert_eq!(fonts.hit_caret(&n,bottom_caret.x+0.01,bottom_caret.y+5.).unwrap(),0);assert_eq!(fonts.node_measure(&n,Some(n.width)).unwrap().lines[0].y,0.);assert_ne!(cached.svg_data(),fonts.node_path_shared(&n).unwrap().svg_data());
  n.height=200.;let p=fonts.node_path_shared(&n).unwrap();let fresh=loaded_fonts().node_path_shared(&n).unwrap();assert_eq!(p.svg_data(),fresh.svg_data());assert_eq!(fonts.caret_at(&n,0).unwrap().y,120.-third_height());
 }
 #[test]fn paragraph_and_vertical_schema_and_native_roundtrip(){

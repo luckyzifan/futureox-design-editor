@@ -96,10 +96,25 @@ fn gold_preview_expansion_is_measured_against_the_desktop_allowance() {
     let expanded_nodes = expanded.nodes.len();
     let expanded_bytes = serde_json::to_vec(&expanded).map(|bytes| bytes.len());
     eprintln!("gold-preview imported={imported} authored_bytes={authored} limit={limit} resolve={resolved:?} expanded_nodes={expanded_nodes} expanded_bytes={expanded_bytes:?}");
-    assert_eq!(imported, 3_194, "imported node count");
+    // gold-preview.fig stores 33 shared style definitions (19 FILL/EFFECT
+    // ROUNDED_RECTANGLE + 14 TEXT) on its 0:2 Internal Only Canvas. Since
+    // `include_in_scene` keeps internalOnly shared styles in
+    // `design_system.styles` without duplicating them as scene nodes, the
+    // scene holds 3,161 imported nodes (3,194 - 33) and 38,290 expanded nodes
+    // (38,323 - 33), while all 33 shared styles remain in `design_system.styles`.
+    assert_eq!(imported, 3_161, "imported node count");
+    assert_eq!(
+        measured
+            .design_system
+            .as_ref()
+            .map(|system| system.styles.len())
+            .unwrap_or(0),
+        33,
+        "internalOnly shared styles stay imported in design_system.styles"
+    );
     resolved.expect("component expansion on a 1 GiB working budget");
     let expanded_bytes = expanded_bytes.expect("expanded json");
-    assert_eq!(expanded_nodes, 38_323, "expanded editable nodes");
+    assert_eq!(expanded_nodes, 38_290, "expanded editable nodes");
     assert!(expanded_bytes > 90_000_000, "expected the measured heavy expansion, got {expanded_bytes}");
     assert!(expanded_bytes <= limit, "expanded JSON is {expanded_bytes} bytes and the 1 GiB session allowance is {limit}");
 
@@ -123,7 +138,50 @@ fn gold_preview_expansion_is_measured_against_the_desktop_allowance() {
     assert_eq!(editor.document().nodes[&inst_id].opacity, original_opacity);
     let fd = crate::binfmt::encode(editor.document());
     let reopened = crate::binfmt::decode(&fd).expect("reopen .fd");
-    assert_eq!(reopened.nodes.len(), 38_323);
+    assert_eq!(reopened.nodes.len(), 38_290);
+}
+
+#[test]
+fn internal_only_shared_styles_stay_library_entries_while_masters_expand() {
+    let tree = serde_json::json!({
+        "nodeChanges": [
+            {"guid": {"sessionID": 0, "localID": 0}, "type": "DOCUMENT", "name": "Document"},
+            {"guid": {"sessionID": 0, "localID": 1}, "type": "CANVAS", "name": "Page 1",
+                "parentIndex": {"guid": {"sessionID": 0, "localID": 0}, "position": "a"}},
+            {"guid": {"sessionID": 0, "localID": 2}, "type": "CANVAS", "name": "Internal Only Canvas",
+                "internalOnly": true,
+                "parentIndex": {"guid": {"sessionID": 0, "localID": 0}, "position": "b"}},
+            {"guid": {"sessionID": 1, "localID": 10}, "type": "ROUNDED_RECTANGLE",
+                "name": "Surface/Primary", "styleType": "FILL",
+                "parentIndex": {"guid": {"sessionID": 0, "localID": 2}, "position": "a"},
+                "size": {"x": 10.0, "y": 10.0},
+                "fillPaints": [{"type": "SOLID", "visible": true, "opacity": 1.0, "color": {"r": 0.2, "g": 0.4, "b": 0.8, "a": 1.0}}]},
+            {"guid": {"sessionID": 1, "localID": 11}, "type": "SYMBOL", "name": "Badge",
+                "parentIndex": {"guid": {"sessionID": 0, "localID": 2}, "position": "b"},
+                "size": {"x": 40.0, "y": 20.0}},
+            {"guid": {"sessionID": 1, "localID": 12}, "type": "RECTANGLE", "name": "Bg",
+                "parentIndex": {"guid": {"sessionID": 1, "localID": 11}, "position": "a"},
+                "size": {"x": 40.0, "y": 20.0}},
+            {"guid": {"sessionID": 1, "localID": 20}, "type": "INSTANCE", "name": "Badge Instance",
+                "parentIndex": {"guid": {"sessionID": 0, "localID": 1}, "position": "a"},
+                "size": {"x": 40.0, "y": 20.0},
+                "symbolData": {"symbolID": {"sessionID": 1, "localID": 11}}}
+        ]
+    });
+    let mut doc = crate::fig::document_from_canvas(&tree, std::collections::BTreeMap::new(), Vec::new())
+        .expect("import document with internalOnly shared style and master");
+    assert!(
+        !doc.nodes.contains_key("fig-1-10"),
+        "internalOnly shared style must not duplicate as a scene node"
+    );
+    assert_eq!(doc.nodes.len(), 3, "only master, master child, and instance enter scene");
+    assert_eq!(
+        doc.design_system.as_ref().map(|s| s.styles.len()).unwrap_or(0),
+        1,
+        "internalOnly shared style must still be imported into design_system.styles"
+    );
+    crate::components::resolve(&mut doc).expect("resolve instance backed by internalOnly master");
+    assert_eq!(doc.nodes.len(), 4, "instance expands the master child cleanly");
 }
 
 #[test]

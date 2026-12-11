@@ -94,6 +94,7 @@ export class NativeRenderProcess {
     }
     const fontFallbacks = platformFontFallbackSpec({ platform: this.platform })
     const hostPolicyEnv = {
+      ...(fontFallbacks ? { FUTUREOX_FONT_FALLBACKS: fontFallbacks } : {}),
       ...(this.gpuPreference ? { CORE_GPU_PREFERENCE: this.gpuPreference } : {}),
       ...(this.gpuWorkingBudgetMiB !== undefined ? { CORE_GPU_WORKING_BUDGET_MIB: String(this.gpuWorkingBudgetMiB) } : {}),
       ...(this.pipelineCacheDir ? { FUTUREOX_PIPELINE_CACHE_DIR: this.pipelineCacheDir } : {}),
@@ -109,7 +110,6 @@ export class NativeRenderProcess {
           windowsHide: true,
           env: {
             ...documentChildEnvironment(process.env),
-            ...(fontFallbacks ? { FUTUREOX_FONT_FALLBACKS: fontFallbacks } : {}),
             ...hostPolicyEnv,
           },
         } : hasHostPolicyEnv ? {
