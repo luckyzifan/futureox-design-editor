@@ -309,9 +309,7 @@ fn bounded_backdrop_matches_full_domain_bits() {
     }
 }
 
-#[test]
-#[ignore = "large high-zoom glass memory regression; run explicitly"]
-fn bounded_glass_3200_percent_admission_and_crop() {
+fn glass_32x(cx: i32, cy: i32) -> (Engine, RenderOptions) {
     let mut engine = Engine::new();
     engine.load_document(&json!({"schemaVersion":5,"id":"d","name":"Glass budget",
         "pages":[{"id":"p","name":"p","children":["a"],"background":"#ffffff"}],
@@ -319,24 +317,54 @@ fn bounded_glass_3200_percent_admission_and_crop() {
             "fills":[{"kind":"solid","color":"#8073dd","opacity":0.2}],
             "effects":[{"kind":"glass","radius":12,"color":"#172033","opacity":0.5,"amount":14,"glass":{"depth":8,"refraction":0.5,"dispersion":0.3,"lightAngle":45,"lightIntensity":0.5}}]}}
     }).to_string()).unwrap();
-    for (cx,cy) in [(150,140),(70,100),(70,80)] {
     let options: RenderOptions = serde_json::from_value(json!({"pageId":"p","width":640,"height":480,"transparent":false,"rasterProfile":"analytic","view":{"zoom":32,"x":320-cx*32,"y":240-cy*32}})).unwrap();
-    let viewport = Rect::new(0,0,640,480);
-    let before = Budget::new(COMPOSITING_BYTES);
-    let error = engine.render_surfaces_regions(&options,false,viewport,0,before.clone(),false).err().unwrap();
-    assert_eq!(error,"Compositing memory budget exceeded");
-    assert_eq!(before.usage().live_bytes,0);
-    let after = Budget::new(COMPOSITING_BYTES);
-    let actual = engine.render_surfaces_regions(&options,false,viewport,0,after.clone(),true).unwrap();
-    assert_eq!(after.usage().rejections,0);
-    eprintln!("glass32x center=({cx},{cy}) peak={} old-request={} old-live={}",after.usage().peak_bytes,before.usage().last_rejection_requested_bytes,before.usage().last_rejection_live_bytes);
-    let crop = Rect::new(211,151,31,29);
-    let cropped = engine.render_surfaces_regions(&options,false,crop,0,Budget::new(COMPOSITING_BYTES),true).unwrap();
-    for y in crop.y..crop.bottom() { for x in crop.x..crop.right() {
-        assert_eq!(actual[0].at(x,y).0.map(f32::to_bits),cropped[0].at(x,y).0.map(f32::to_bits));
-    }}
-    drop(actual);
-    assert_eq!(after.usage().live_bytes,0);
+    (engine, options)
+}
+
+#[test]
+fn bounded_glass_3200_percent_admission_and_crop() {
+    for (cx, cy) in [(150, 140), (70, 100), (70, 80)] {
+        let (mut engine, options) = glass_32x(cx, cy);
+        let viewport = Rect::new(0, 0, 640, 480);
+        let before = Budget::new(COMPOSITING_BYTES);
+        let denied =
+            engine.render_surfaces_regions(&options, false, viewport, 0, before.clone(), false);
+        assert_eq!(
+            denied.err().as_deref(),
+            Some("Compositing memory budget exceeded")
+        );
+        assert_eq!(before.usage().live_bytes, 0);
+        let after = Budget::new(COMPOSITING_BYTES);
+        let actual = engine
+            .render_surfaces_regions(&options, false, viewport, 0, after.clone(), true)
+            .unwrap();
+        assert_eq!(after.usage().rejections, 0);
+        assert!(after.usage().peak_bytes <= COMPOSITING_BYTES);
+        // Cover the lens interior, an edge and a corner on the same device lattice.
+        for crop in [
+            Rect::new(211, 151, 31, 29),
+            Rect::new(310, 230, 31, 29),
+            Rect::new(436, 362, 31, 29),
+        ] {
+            let budget = Budget::new(COMPOSITING_BYTES);
+            let cropped = engine
+                .render_surfaces_regions(&options, false, crop, 0, budget.clone(), true)
+                .unwrap();
+            for y in crop.y..crop.bottom() {
+                for x in crop.x..crop.right() {
+                    assert_eq!(
+                        actual[0].at(x, y).0.map(f32::to_bits),
+                        cropped[0].at(x, y).0.map(f32::to_bits),
+                        "camera {cx},{cy}, pixel {x},{y}"
+                    );
+                }
+            }
+            drop(cropped);
+            assert_eq!(budget.usage().live_bytes, 0);
+            assert_eq!(budget.usage().rejections, 0);
+        }
+        drop(actual);
+        assert_eq!(after.usage().live_bytes, 0);
     }
 }
 
@@ -430,27 +458,46 @@ fn bounded_single_backdrop_tiles_match_direct_at_clipped_edges() {
 }
 
 #[test]
-#[ignore = "large high-zoom real tiled regression; run explicitly"]
 fn bounded_glass_3200_percent_real_tiles_match_direct() {
-    let mut engine = Engine::new();
-    engine.load_document(&json!({"schemaVersion":5,"id":"d","name":"Glass budget",
-        "pages":[{"id":"p","name":"p","children":["a"],"background":"#ffffff"}],
-        "nodes":{"a":{"id":"a","kind":"rectangle","transform":[1,0,0,1,70,80],"width":700,"height":570,
-            "fills":[{"kind":"solid","color":"#8073dd","opacity":0.2}],
-            "effects":[{"kind":"glass","radius":12,"color":"#172033","opacity":0.5,"amount":14,"glass":{"depth":8,"refraction":0.5,"dispersion":0.3,"lightAngle":45,"lightIntensity":0.5}}]}}
-    }).to_string()).unwrap();
-    for (cx,cy) in [(70,80)] {
-    let options: RenderOptions = serde_json::from_value(json!({"pageId":"p","width":640,"height":480,"transparent":false,"rasterProfile":"analytic","view":{"zoom":32,"x":320-cx*32,"y":240-cy*32}})).unwrap();
-    let viewport = Rect::new(0,0,640,480);
-    assert_eq!(crate::export::backdrop_padding(&engine,&options,viewport).unwrap(),0);
+    let (mut engine, options) = glass_32x(70, 80);
+    let viewport = Rect::new(0, 0, 640, 480);
+    assert_eq!(
+        crate::export::backdrop_padding(&engine, &options, viewport).unwrap(),
+        0
+    );
+
+    // A fresh engine and the strict, uncached route are independent of
+    // display-pressure decisions and all viewport/tile cache hits.
+    let expected = glass_32x(70, 80).0.render_unretained(&options).unwrap();
     let direct = engine.render(&options).unwrap();
-    let frame = engine.render_tiled_frame(&options,None).unwrap();
-    assert_eq!(frame.rgba,direct);
-    assert!(frame.visible_tiles > 1);
+    assert_pixels("direct", &direct, &expected);
+    let settled = glass_32x(70, 80)
+        .0
+        .render_tiled_frame(&options, None)
+        .unwrap();
+    assert!(settled.exact_viewport);
+    assert_eq!(settled.visible_tiles, 0);
+    assert_pixels("settled viewport", &settled.rgba, &expected);
+
+    // The settled API deliberately returns the viewport for a backdrop.
+    // Ask the tile renderer for actual world-tile payloads and blit them.
+    let tiles = engine.update_tiled_frame(&options, None).unwrap();
+    assert_eq!(tiles.level_scale, options.view.zoom);
+    assert!(tiles.tiles.len() > 1);
+    let assembled = crate::tiled_renderer::assemble_rgba(&tiles, &options);
+    assert_pixels("resident tiles", &assembled, &expected);
     let ledger = engine.compositing_ledger();
-    assert_eq!(ledger.budget_rejections,0);
+    assert_eq!(ledger.budget_rejections, 0);
     assert!(ledger.scene_peak_bytes <= COMPOSITING_BYTES);
-    eprintln!("glass32x actual tiled visible={} peak={} bytes={}",frame.visible_tiles,ledger.scene_peak_bytes,frame.rgba.len());
+}
+
+fn assert_pixels(label: &str, actual: &[u8], expected: &[u8]) {
+    assert_eq!(actual.len(), expected.len(), "{label}");
+    if let Some(i) = actual.iter().zip(expected).position(|(a, b)| a != b) {
+        panic!(
+            "{label}: first different byte at {i}, {} != {}",
+            actual[i], expected[i]
+        );
     }
 }
 
