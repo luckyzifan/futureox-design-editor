@@ -18,6 +18,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod linear_shadow;
+
 /// Device-pixel camera scale for 2%–25600% navigation, including DPR.
 /// Pixel, path, coordinate, effect and allocation guards remain independent.
 pub(crate) const MAX_CANVAS_SAMPLE_SCALE: f64 = 4096.;
@@ -9964,9 +9966,7 @@ impl Painter<'_> {
                         &alpha
                     };
                     let mut shadow = if !self.compatible {
-                        effects::color_shadow_linear(
-                            shape, sample, painted, offset.x, offset.y, inner,
-                        )?
+                        linear_shadow::color(shape, sample, painted, offset.x, offset.y, inner)?
                     } else {
                         effects::color_shadow_rgba8(
                             shape,
@@ -11312,9 +11312,7 @@ impl Painter<'_> {
                                 false,
                             )?
                         } else {
-                            effects::color_shadow_linear(
-                                basis, &alpha, color, offset.x, offset.y, false,
-                            )?
+                            linear_shadow::color(basis, &alpha, color, offset.x, offset.y, false)?
                         }
                     } else if self.compatible {
                         let inner = fx.kind == "inner-shadow";
