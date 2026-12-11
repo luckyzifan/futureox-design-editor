@@ -169,13 +169,17 @@ export class WorkspaceRoots {
     try { previous = await this.saved() } catch { warning = '上次工作区记录无法读取，请重新选择。原文件不会移动或删除。' }
     // A readable saved selection resumes directly instead of asking on every
     // launch. The picker still covers first run, unreadable records and failed
-    // resumes (missing directory, probe failure); switching later keeps the
+    // resumes (missing directory, stale identity); switching later keeps the
     // existing staged workspace command.
+    // Cold start never spawns a throwaway probe sidecar: prepare()/verify()
+    // already check the SQLite headers, identities and recovery directory
+    // in-process, and the single persistent backend proves both stores open
+    // (health + workspace.list + catalog.list) while the window is created.
     if (!warning && previous) {
       try {
         const selected = previous.kind === 'directory' ? previous.rootPath : undefined
         const resumed = await this.prepare(selected, previous.kind === 'directory' ? previous : undefined, { resumeExisting: true })
-        await this.probe(this.config(resumed)); await this.verify(resumed)
+        await this.verify(resumed)
         this.current = resumed
         return resumed
       } catch (error) { warning = workspaceRootError(error).message }
@@ -199,7 +203,9 @@ export class WorkspaceRoots {
           if (selected === undefined) continue
           root = await this.prepare(selected)
         }
-        await this.probe(this.config(root)); await this.verify(root); await this.persist(root)
+        // First-run picker selections get the same lightweight in-process
+        // verification; the persistent backend proves the stores open.
+        await this.verify(root); await this.persist(root)
         this.current = root
         return root
       } catch (error) {
@@ -215,6 +221,10 @@ export class WorkspaceRoots {
     const selected = useDefault ? undefined : await this.chooseDirectory()
     if (!useDefault && selected === undefined) return { status: 'cancelled' }
     const root = await this.prepare(selected)
+    // A user-initiated switch still proves the candidate stores open in a
+    // short-lived candidate backend before the current root is abandoned and
+    // the app relaunches. This is not the cold-start path: startup() verifies
+    // in-process and the persistent backend owns the open proof.
     if (root.storagePath !== this.current.storagePath) await this.probe(this.config(root))
     await this.verify(root)
     const selectionId = randomUUID()

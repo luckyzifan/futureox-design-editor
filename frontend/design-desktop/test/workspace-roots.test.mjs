@@ -35,7 +35,9 @@ test('cancelled folder picker returns to startup choices, then explicit default 
   const root = await f.roots.startup()
   assert.equal(root.storagePath, f.profile)
   assert.equal(f.prompts.length, 2)
-  assert.equal(f.probes.length, 1)
+  // Startup verifies SQLite headers/identities in-process; no throwaway probe
+  // sidecar is spawned on the cold-start path.
+  assert.equal(f.probes.length, 0)
   assert.equal(await readFile(path.join(f.profile, 'legacy-design.fd'), 'utf8'), 'legacy unchanged')
   assert.equal(JSON.parse(await readFile(path.join(f.profile, WORKSPACE_SELECTION), 'utf8')).kind, 'default')
 })
@@ -67,7 +69,9 @@ test('restart resumes the last workspace without prompting; a missing directory 
   const resumed = await next.startup()
   assert.equal(resumed.storagePath, selected.storagePath)
   assert.equal(f.prompts.length, 0)
-  assert.equal(f.probes.length, 1)
+  // Resume is header/identity verification only; the persistent backend owns
+  // the store-open proof, so no candidate sidecar is spawned here.
+  assert.equal(f.probes.length, 0)
   // The saved directory disappearing must return to an explicit choice, not
   // silently open the default workspace.
   await rename(f.first, `${f.first}-gone`)
@@ -75,7 +79,7 @@ test('restart resumes the last workspace without prompting; a missing directory 
   assert.equal(await third.startup(), undefined)
   assert.equal(f.prompts.length, 1)
   assert.deepEqual(f.prompts[0].buttons, ['继续上次工作区', '选择本地目录…', '打开原默认工作区', '退出'])
-  assert.ok(f.probes.length >= 1)
+  assert.equal(f.probes.length, 0)
 })
 
 test('choosing the legacy profile directly maps to original data rather than nested blank storage', async t => {

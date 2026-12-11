@@ -1,9 +1,12 @@
 // Trusted startup policy, never authored metadata or a renderer/MCP parameter.
 import { totalmem, freemem } from 'node:os'
 import { readFileSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
 const MIB = 1024 * 1024
 const WASM_ADDRESS_BYTES = 4 * 1024 * MIB
+/** Pure macOS vm_stat accounting reference (free + inactive pages), matching
+ * the client and Rust parsers. Startup no longer spawns vm_stat synchronously;
+ * in-process sampling is intentionally more conservative under pressure. Kept
+ * for cross-implementation parity and its negative-control tests. */
 export function macosAvailableMemoryBytes(text) {
   const size=/page size of ([0-9]+) bytes/.exec(text.split('\n')[0])?.[1]
   if(!size)return undefined
@@ -34,11 +37,12 @@ export function selectDocumentMemoryBytes({ total, available, constrained = 0, c
   return value
 }
 function availableMemory() {
-  if(process.platform==='darwin'){
-    // Node's free-memory reading omits reclaimable inactive queues on macOS.
-    // Match native startup accounting, once, using a fixed OS executable.
-    try{const available=macosAvailableMemoryBytes(execFileSync('/usr/bin/vm_stat',[],{encoding:'utf8',env:{LC_ALL:'C'},timeout:1000,maxBuffer:16*1024}));if(available)return available}catch{}
-  }
+  // No synchronous vm_stat subprocess on the startup path. In-process
+  // process.availableMemory() (libuv: free + speculative + purgeable on macOS)
+  // is more conservative than the former vm_stat free+inactive accounting:
+  // under memory pressure it admits a smaller working set, which is the
+  // fail-closed direction. The pure vm_stat parser below stays exported as the
+  // reference shared with the client/Rust implementations and their tests.
   const reported = typeof process.availableMemory === 'function' ? process.availableMemory() : 0
   if (Number.isSafeInteger(reported) && reported > 0) return reported
   if (process.platform === 'linux') {

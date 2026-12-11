@@ -2,7 +2,7 @@ import { desktopProductName, PRODUCT_ID } from '../src/app-identity.mjs'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { stageMcp } from './mcp-bundle.mjs'
 import { packager } from '@electron/packager'
-import { cp, mkdir, rm, readFile, writeFile } from 'node:fs/promises'
+import { cp, mkdir, rm, readFile, writeFile, copyFile } from 'node:fs/promises'
 import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -32,6 +32,15 @@ await rm(staging, { recursive: true, force: true })
 await mkdir(staging, { recursive: true })
 await cp(path.join(root, 'assets'), path.join(staging, 'assets'), { recursive: true })
 await cp(path.join(root, 'src'), path.join(staging, 'src'), { recursive: true, filter: packageSourceFilter(path.join(root, 'src')) })
+// Replace the raw entry copies with the bundled single-file startup artifacts
+// from the verified build. Worker entries, auxiliary preloads and runtime-read
+// data files keep their raw src layout beside the bundle, so every
+// import.meta.url-relative reference resolves exactly as in development.
+for (const [artifact, stagedName] of [['main.mjs', 'main.mjs'], ['preload.cjs', 'preload.cjs']]) {
+  const bundled = path.join(root, 'dist', artifact)
+  if (!existsSync(bundled)) throw new Error(`Missing bundled host artifact dist/${artifact}; rebuild before packaging`)
+  await copyFile(bundled, path.join(staging, 'src', stagedName))
+}
 if (existsSync(path.join(root, 'dist/renderer/fidelity'))) throw new Error('Reference fixtures found in renderer output; rebuild before packaging')
 for (const name of ['figma-blur-verify.html', 'canvas-chrome-verify.html', 'sdf-shadow-verify.html']) {
   if (existsSync(path.join(root, 'dist/renderer', name))) throw new Error(`Verification page ${name} found in renderer output; rebuild before packaging`)

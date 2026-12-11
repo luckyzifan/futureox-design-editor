@@ -145,6 +145,13 @@ export async function configureIsolatedSession({
         'Content-Length': String(info.size),
         'Content-Security-Policy': csp,
         'X-Content-Type-Options': 'nosniff',
+        // Cross-origin isolation for the editor document: exposes
+        // SharedArrayBuffer + Atomics.waitAsync so preparation cancellation
+        // wakes immediately instead of polling. Every bundle asset is
+        // same-origin design-app://app (blob:/data: stay creator-origin), so
+        // require-corp never blocks a renderer resource.
+        'Cross-Origin-Opener-Policy': 'same-origin',
+        'Cross-Origin-Embedder-Policy': 'require-corp',
         'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-store',
       }
       if (info.size >= STREAM_THRESHOLD_BYTES) {

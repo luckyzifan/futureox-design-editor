@@ -192,6 +192,9 @@ export async function buildInputs(core) {
 // a separate step; optional FFmpeg can be absent on an unvendored host.
 export function desktopRuntimeFiles(platform = process.platform) {
   return [
+    // Bundled host startup artifacts consumed by package.mjs staging.
+    'main.mjs',
+    'preload.cjs',
     ...RENDERER_DOCUMENTS.map(file => 'renderer/' + file),
     'renderer/kernel/design_kernel_bg.wasm',
     'renderer/fonts/NotoSansSC.ttf',

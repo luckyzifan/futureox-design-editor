@@ -87,7 +87,8 @@ const nativeCargoEnv = (() => {
   }
   return env
 })()
-// Run frontend typecheck + Vite bundle in parallel with native Cargo builds.
+// Run frontend typecheck + Vite bundle, the host entry bundling, and native
+// Cargo builds in parallel.
 await Promise.all([
   (async () => {
     await runBuildCommandAsync(bun, ['run', 'typecheck'], path.join(core, 'frontend/design-client'))
@@ -109,6 +110,10 @@ await Promise.all([
       )
     })
   })(),
+  // Single-file host startup artifacts (dist/main.mjs, dist/preload.cjs).
+  // Packaging stages these over the raw entry copies; worker entries and
+  // runtime-read data files keep their standalone src layout.
+  runBuildCommandAsync(bun, ['scripts/bundle-host.mjs', `--out-dir=${output}`], desktop),
   runBuildCommandAsync(
     'cargo',
     [

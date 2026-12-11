@@ -1,3 +1,4 @@
+import './fixtures/pinned-document-allowance.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { selectDocumentMemoryBytes, DOCUMENT_BYTE_LIMIT, macosAvailableMemoryBytes } from '../src/document-capacity.mjs'

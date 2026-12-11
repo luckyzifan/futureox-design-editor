@@ -28,6 +28,7 @@ import { cleanupLocalWindowProfile, createLocalWindowProfile, sweepOrphanedLocal
 import { killProcessTree } from './process-tree.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } from 'electron'
+import module from 'node:module'
 import path from 'node:path'
 import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -87,6 +88,12 @@ import { compilePluginTypeScript } from './plugin-source.mjs'
 import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'json' }
 import { createPrototypeWindow } from './prototype-window.mjs'
 import { createPluginUiHost } from './plugin-ui.mjs'
+
+// V8 compile cache for the host module graph. Warm launches reuse compiled
+// bytecode instead of re-parsing every host module. Best-effort by design: an
+// unavailable or read-only cache directory is an optimization miss, never a
+// startup failure or a policy decision.
+try { module.enableCompileCache?.() } catch { /* compile cache unavailable */ }
 
 let interfaceLocale = 'zh-CN'
 let interfaceMode = 'figma'
@@ -288,6 +295,8 @@ let pendingWorkspaceRoot
 const workspaceRoots = new WorkspaceRoots({
   profileRoot: app.getPath('userData'), dialog, getWindow: () => window,
   canSwitch: () => peerWindowId === undefined && localChildren.size === 0 && pendingPeerLaunches === 0,
+  // Workspace-switch verification only (stage/commit). Cold startup never
+  // spawns this candidate: the persistent backend below proves the stores.
   probe: async ({ recoveryDir, catalogDb, workspaceDb }) => {
     const candidate = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, sqliteCodec })
     try {
@@ -2058,9 +2067,15 @@ else {
       try { pluginStorageDb = path.join(await realpath(app.getPath('userData')), 'plugin-storage-v1.sqlite3') }
       catch { console.warn('Local plugin storage profile is unavailable') }
       backend = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, pluginStorageDb, sqliteCodec })
+      // The former throwaway probe sidecar ran these exact opens before the
+      // persistent backend spawned, doubling cold-start process creation. The
+      // single persistent backend now proves both SQLite stores itself; the
+      // check runs in parallel with window creation and never blocks it.
       const backendCheck = backend.request('health').then(health => {
         if (health.protocolVersion !== 1 || health.documentCapacity?.memoryBytes !== DOCUMENT_MEMORY_BYTES || health.documentTransferVersion !== 1)
           throw new Error('Backend protocol mismatch')
+        // Health alone succeeds when either SQLite store failed to open.
+        return Promise.all([backend.request('workspace.list', {}), backend.request('catalog.list', {})])
       }).then(() => null, error => error)
       hostReady = true
       const constrainWindow = () => constrainEditorWindow(window)
@@ -2083,7 +2098,11 @@ else {
           title: desktopText[interfaceLocale].backendUnavailableTitle,
           message:
             desktopText[interfaceLocale].backendUnavailableMessage,
-          detail: desktopText[interfaceLocale].backendUnavailableDetail,
+          // A store-open failure carries a canonical workspace/catalog code;
+          // surface its bounded user message instead of the generic hint.
+          detail: typeof startupError?.code === 'string' && /^(?:WORKSPACE_|CATALOG_)/.test(startupError.code)
+            ? resultError(startupError).message
+            : desktopText[interfaceLocale].backendUnavailableDetail,
         })
       if (smoke) await runSmoke()
     })

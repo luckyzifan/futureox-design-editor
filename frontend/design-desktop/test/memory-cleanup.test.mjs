@@ -13,7 +13,6 @@ test('Electron memory cleaner reclaims caches, sampler worker, large-doc scenes,
     async clearCache() { events.push('clearCache') },
     async clearCodeCaches() { events.push('clearCodeCaches') },
   }
-
   const cleaner = createElectronMemoryCleaner({
     getWindow: () => win,
     getSession: () => session,
@@ -42,7 +41,9 @@ test('Electron memory cleaner reclaims caches, sampler worker, large-doc scenes,
   assert.equal(res.status, 'ok')
   assert.equal(res.reason, 'manual')
   assert.ok(events.includes('clearCache'))
-  assert.ok(events.includes('clearCodeCaches'))
+  // Negative control: the V8 bytecode cache survives every reclaim reason, so
+  // ordinary app switching never pays a full re-parse/re-compile.
+  assert.equal(events.includes('clearCodeCaches'), false)
   assert.ok(events.includes('closeSampler'))
   assert.ok(events.includes('trimLargeDocs'))
   assert.ok(events.includes('notify:manual'))
@@ -60,11 +61,13 @@ test('Electron memory cleaner reclaims caches, sampler worker, large-doc scenes,
   win.emit('minimize')
   await waitFor(() => events.includes('notify:window-minimize'))
   assert.ok(events.includes('clearCache'))
+  assert.equal(events.includes('clearCodeCaches'), false)
 
   // System suspend triggers immediate reclaim
   events.length = 0
   powerMonitor.emit('suspend')
   await waitFor(() => events.includes('notify:power-suspend'))
+  assert.equal(events.includes('clearCodeCaches'), false)
 
   // Window closed triggers destructive cleanup (disposes large-doc + sketch sessions) without notifying dead renderer
   events.length = 0
@@ -73,6 +76,7 @@ test('Electron memory cleaner reclaims caches, sampler worker, large-doc scenes,
   assert.ok(events.includes('disposeSketch'))
   assert.ok(events.includes('closeSampler'))
   assert.equal(events.some(e => e.startsWith('notify:')), false)
+  assert.equal(events.includes('clearCodeCaches'), false)
 
   // Dispose unregisters powerMonitor listeners and cleans up
   detach()

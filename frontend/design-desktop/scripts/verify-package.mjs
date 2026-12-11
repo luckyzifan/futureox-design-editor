@@ -108,6 +108,12 @@ try {
   }
   asar.extractAll(archive, temporary)
   assertCleanRendererStaging(temporary)
+  // The packaged entry/preload are the bundled build artifacts, not the raw
+  // source copies; their provenance is the source-hashed build manifest.
+  const bundledHostEntries = new Map([
+    ['main.mjs', path.join(desktop, 'dist/main.mjs')],
+    ['preload.cjs', path.join(desktop, 'dist/preload.cjs')],
+  ])
   for (const [source, packaged, filter] of [
     [path.join(desktop, 'assets'), path.join(temporary, 'assets')],
     [path.join(desktop, 'src'), path.join(temporary, 'src'), packageSourceFilter(path.join(desktop, 'src'))],
@@ -120,7 +126,8 @@ try {
       'Packaged file inventory must match build inputs',
     )
     for (const name of names) {
-      const expected = sha(await readFile(path.join(source, name)))
+      const bundled = source === path.join(desktop, 'src') ? bundledHostEntries.get(name) : undefined
+      const expected = sha(await readFile(bundled ?? path.join(source, name)))
       assert.equal(
         sha(await readFile(path.join(packaged, name))),
         expected,

@@ -1,6 +1,6 @@
 import { documentCapacity, pinDocumentCapacity } from '../document-capacity'
 import initKernel, { validate_document_json, configure_document_capacity } from '../generated/design-kernel/design_kernel'
-import { InitializationGate, readKernelAsset } from './initialization'
+import { InitializationGate, compileKernelAssetStreaming, readKernelAsset } from './initialization'
 
 let ready = false
 let compiledModule: WebAssembly.Module | undefined
@@ -44,13 +44,25 @@ export function initializeKernelModule(wasm?: Uint8Array | WebAssembly.Module, m
     } else {
       const raw = wasm as Uint8Array | undefined
       if (raw && raw.byteLength > MAX_WASM_BYTES) throw new Error('内核资源超过大小限制')
-      const bytes = raw ? new Uint8Array(raw) : await readKernelAsset('/kernel/design_kernel_bg.wasm', MAX_WASM_BYTES, lease.signal)
+      // Bundled fetch: compile while bytes arrive (compileStreaming over a
+      // tee'd response), hashing the identity branch of the same bytes. Realms
+      // without streaming — or a failed streaming attempt — fall back to the
+      // buffered compile+hash path with exact SHA-256 identity verification.
+      const streamed = raw ? undefined
+        : await compileKernelAssetStreaming('/kernel/design_kernel_bg.wasm', MAX_WASM_BYTES, lease.signal, kernelResourceSha256)
       lease.assertCurrent()
-      // A fresh typed array owns an ArrayBuffer even when the caller supplied a
-      // SharedArrayBuffer-backed view; compilation never reads caller-owned bytes.
-      ;[module, wasmSha256] = await Promise.all([
-        WebAssembly.compile(bytes.buffer as ArrayBuffer), kernelResourceSha256(bytes),
-      ])
+      if (streamed) {
+        module = streamed.module
+        wasmSha256 = streamed.wasmSha256
+      } else {
+        const bytes = raw ? new Uint8Array(raw) : await readKernelAsset('/kernel/design_kernel_bg.wasm', MAX_WASM_BYTES, lease.signal)
+        lease.assertCurrent()
+        // A fresh typed array owns an ArrayBuffer even when the caller supplied a
+        // SharedArrayBuffer-backed view; compilation never reads caller-owned bytes.
+        ;[module, wasmSha256] = await Promise.all([
+          WebAssembly.compile(bytes.buffer as ArrayBuffer), kernelResourceSha256(bytes),
+        ])
+      }
     }
     lease.assertCurrent()
     // Chromium disallows synchronous WebAssembly.Instance on the main thread
