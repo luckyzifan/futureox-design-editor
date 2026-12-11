@@ -10,7 +10,7 @@ import { commitPendingEdits } from './pending-edits'
 import { useInterfacePreferences } from './interface-preference'
 import { selectionColors, replaceSelectionColor, selectionColorLayerIds, selectionColorOpacity, updateSelectionColorOpacity, type SelectionColor } from './selection-colors'
 
-export function SelectionColorsPanel({ editor, directVariablesOnly = false }: { editor: Editor; directVariablesOnly?: boolean }) {
+export function SelectionColorsPanel({ editor }: { editor: Editor }) {
   const { locale, tr } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
   const { doc, selection } = editor.state
@@ -30,9 +30,15 @@ export function SelectionColorsPanel({ editor, directVariablesOnly = false }: { 
     return variable ? [doc.designSystem?.collections[variable.collection]?.name, variable.name].filter(Boolean).join(' / ') : ''
   }
   const groups = useMemo(() => {
-    const colors = selectionColors(doc, selection, sketch, directVariablesOnly)
-    if (directVariablesOnly) return colors.filter(group => group.variable)
+    const colors = selectionColors(doc, selection, sketch)
     if (!sketch) return colors
+    // Sketch shows the section for one container with colors inside it, or
+    // for several layers. One plain layer edits its own colors in its style list.
+    if (selection.length === 1) {
+      const only = doc.nodes[selection[0]]
+      if (!only?.children.length || !colors.some(group => group.uses.some(use => use.id !== only.id)))
+        return colors.filter(group => group.variable)
+    }
     const hue = (value: string) => {
       const rgb = parseHex(displayColorHex(value) || '')
       return rgb ? rgbToHsl(...rgb).h : -1
@@ -42,7 +48,7 @@ export function SelectionColorsPanel({ editor, directVariablesOnly = false }: { 
       (sort === 'path' ? pathOf(a).localeCompare(pathOf(b)) :
         sort === 'hue' ? hue(a.color) - hue(b.color) : 0) ||
       b.uses.length - a.uses.length)
-  }, [doc, selection, sketch, sort, directVariablesOnly])
+  }, [doc, selection, sketch, sort])
   if (!groups.length) return null
   return <section aria-label={tr("选区颜色")}><h3>{tr("选区颜色")}<small>{groups.length}</small>
       {sketch && <span className="sketch-color-options">

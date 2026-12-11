@@ -827,3 +827,29 @@
   background: var(--workspace-panel);
 }
 .editor-shell[data-ui-mode=sketch] .sketch-help-trigger[aria-pressed=true] { color: var(--workspace-accent); }
+
+/* The window toolbar collapses its secondary commands by its own width, not
+   the window's: either side panel can be resized. Tier 3 goes first and tier
+   4 last. Each threshold leaves room for the selection-dependent command in
+   the edit group, and every tiered command stays in the Insert, Group, Tools
+   or zoom menu. Popovers and tooltips portal to the body, so the size
+   container does not affect them. */
+.editor-header .floating-toolbar.sketch-window-tools { container-type: inline-size; min-width: 0; }
+@container (width < 910px) {
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-3 { display: none; }
+}
+@container (width < 700px) {
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-3,
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-2 { display: none; }
+}
+@container (width < 550px) {
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-3,
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-2,
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-1 { display: none; }
+}
+@container (width < 410px) {
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-4,
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-3,
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-2,
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-1 { display: none; }
+}

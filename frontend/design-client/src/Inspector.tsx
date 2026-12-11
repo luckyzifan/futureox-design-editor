@@ -1437,7 +1437,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               onOpen={open => setSpatialOpen(open ? kind : null)} />)}
           {n.kind === 'frame' && !n.graphic && <PreserveDepthControl editor={editor} layer={n} />}
         </section>}
-        <SelectionColorsPanel editor={editor} directVariablesOnly={uiMode === 'sketch'} />
+        <SelectionColorsPanel editor={editor} />
         {uiMode === 'figma' && n.kind === 'frame' &&
           <LayoutGuidePanel key={`${editor.sessionGeneration}:${n.id}`} editor={editor} frame={n} ids={ids} compact />}
         </>}

@@ -3128,7 +3128,7 @@ fn nested_sketch_artboards_keep_the_native_white_backdrop() {
 }
 
 #[test]
-fn sketches_saved_before_frames_keep_the_default_nested_white_backdrop() {
+fn nested_sketch_artboards_keep_the_white_backdrop_whatever_saved_the_document() {
     let page = json!([{
         "_class": "artboard", "do_objectID": "outer", "name": "Outer",
         "frame": {"x": 0, "y": 0, "width": 100, "height": 100},
@@ -3144,26 +3144,39 @@ fn sketches_saved_before_frames_keep_the_default_nested_white_backdrop() {
                 "layers": [{"_class": "rectangle", "do_objectID": "child", "name": "Clipped child",
                     "frame": {"x": 0, "y": 0, "width": 24, "height": 20}}]
             }, {
-                "_class": "artboard", "do_objectID": "uncoloured", "name": "No archived colour",
-                "frame": {"x": 0, "y": 30, "width": 20, "height": 20},
-                "hasBackgroundColor": false,
-                "includeBackgroundColorInExport": false,
-                "layers": []
-            }, {
                 "_class": "artboard", "do_objectID": "explicit", "name": "Authored background",
                 "frame": {"x": 30, "y": 0, "width": 20, "height": 20},
                 "hasBackgroundColor": true,
                 "includeBackgroundColorInExport": false,
                 "backgroundColor": {"red": 0, "green": 1, "blue": 0, "alpha": 1},
                 "layers": []
+            }, {
+                "_class": "artboard", "do_objectID": "tinted", "name": "Disabled tinted background",
+                "frame": {"x": 60, "y": 0, "width": 20, "height": 20},
+                "hasBackgroundColor": false,
+                "includeBackgroundColorInExport": false,
+                "backgroundColor": {"red": 1, "green": 0, "blue": 0, "alpha": 1},
+                "layers": []
+            }, {
+                "_class": "artboard", "do_objectID": "uncoloured", "name": "No archived colour",
+                "frame": {"x": 0, "y": 30, "width": 20, "height": 20},
+                "hasBackgroundColor": false,
+                "includeBackgroundColorInExport": false,
+                "layers": []
+            }, {
+                "_class": "artboard", "do_objectID": "switched", "name": "Switch on without a colour",
+                "frame": {"x": 30, "y": 30, "width": 20, "height": 20},
+                "hasBackgroundColor": true,
+                "includeBackgroundColorInExport": false,
+                "layers": []
             }]
         }]
     }]);
     let base = gap_test_files(page, json!({"_class": "document"}));
     let base = crate::sketch::archive::read(&base).unwrap();
-    // Native Sketch 2025.1.3 exports the legacy 74.1 regression document with
-// the inner artboard's off switch on its default white backing, even when the
-// archive stores no colour at all.
+    // Measured on Sketch 2025.1.3, which also exported the legacy 117
+    // artboard: the switch alone decides whether a nested artboard has a
+    // backing, and an off switch means white.
     for (version, format) in [
         (Some("93"), 144),
         (Some("101.9"), 160),
@@ -3197,7 +3210,12 @@ fn sketches_saved_before_frames_keep_the_default_nested_white_backdrop() {
                 );
             };
             on_white("inner");
+            on_white("tinted");
             on_white("uncoloured");
+            assert!(
+                document.nodes["switched"].fills.is_empty(),
+                "saved by {version:?}"
+            );
             assert_eq!(document.nodes["explicit"].fills.len(), 1);
             assert!(document.nodes["explicit"].fills[0].color.contains("0 1 0")
                 || document.nodes["explicit"].fills[0].color.starts_with("#00ff00"));
@@ -3207,8 +3225,7 @@ fn sketches_saved_before_frames_keep_the_default_nested_white_backdrop() {
         #[cfg(not(target_arch = "wasm32"))]
         check(&import_sketch_source_window(&files).unwrap().document);
         let exported = export_sketch(&imported).unwrap();
-        let roundtrip = import_sketch_report(&exported).unwrap().document;
-        check(&roundtrip);
+        check(&import_sketch_report(&exported).unwrap().document);
     }
 }
 

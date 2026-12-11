@@ -10,6 +10,8 @@ export const PLUGIN_UI_BYTES = 512 * 1024
 export const LOCAL_PLUGIN_SCAN_LIMIT = 64
 export const LOCAL_PLUGIN_ENABLE_LIMIT = 32
 const LOCAL_PLUGIN_WATCH_LIMIT = 128
+// A folder whose watch failed is watched again by the first scan after this long.
+const LOCAL_PLUGIN_WATCH_RETRY_MS = 5_000
 const suffixes = new Set(['js', 'mjs', 'html', 'json', 'css', 'svg'])
 const NAMED_UI_LIMIT = 16
 const LOCAL_FOLDER_ID_PREFIX = 'futureox.local.folder:'
@@ -194,6 +196,10 @@ export function isWatchedFolderSelfRename(folder, name, platform = process.platf
 /** Reconcile live directory watches from the same bounded catalog scan. */
 export function createPluginCatalogWatcher(profile, refresh, watchDirectory = watch) {
   const watchers = new Map()
+  // Folders whose watch failed, and when. They stay listed, so the
+  // reconciliation rescans must not retry them at once: a folder that cannot
+  // be watched would rescan without end. A later scan tries again.
+  const failed = new Map()
   let timer
   let closed = false
   function changed() {
@@ -211,9 +217,13 @@ export function createPluginCatalogWatcher(profile, refresh, watchDirectory = wa
       for (const [folder, watcher] of watchers) {
         if (!next.has(folder)) { watcher.close(); watchers.delete(folder) }
       }
+      const now = Date.now()
+      for (const [folder, at] of failed) {
+        if (!next.has(folder) || now - at >= LOCAL_PLUGIN_WATCH_RETRY_MS) failed.delete(folder)
+      }
       let added = false
       for (const folder of next) {
-        if (watchers.has(folder)) continue
+        if (watchers.has(folder) || failed.has(folder)) continue
         try {
           const watcher = watchDirectory(folder, { persistent: false }, (event, name) => {
             if (closed || watchers.get(folder) !== watcher) return
@@ -232,6 +242,7 @@ export function createPluginCatalogWatcher(profile, refresh, watchDirectory = wa
             if (watchers.get(folder) !== watcher) return
             watchers.delete(folder)
             watcher.close()
+            failed.set(folder, Date.now())
             // Only another scan can tell whether the folder is gone or still listed.
             if (folder !== profile) changed()
           })
@@ -246,6 +257,7 @@ export function createPluginCatalogWatcher(profile, refresh, watchDirectory = wa
     close() {
       closed = true
       clearTimeout(timer)
+      failed.clear()
       for (const watcher of watchers.values()) watcher.close()
       watchers.clear()
     },
