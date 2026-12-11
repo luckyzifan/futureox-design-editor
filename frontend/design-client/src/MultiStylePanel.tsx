@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useInterfacePreferences } from './interface-preference'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { usePropertyText, stylePropertyLabel, blendModeLabel } from './property-interface-messages'
@@ -8,7 +8,11 @@ import { propertyUnitReader, styleUnitDescription, type PropertyUnitReader } fro
 import { commonValue } from './selection-properties'
 import { MixedNumberField } from './MixedNumberField'
 import { DraftInput } from './DraftInput'
+import { InlineColorDialog, gradientPreview, isEditableGradient } from './ColorPickerPopover'
 import { validColor } from './color'
+import { useColorSample } from './ColorInput'
+import { commitPendingEdits } from './pending-edits'
+import { normalizePaintHex } from './color-field'
 import { clearWholeTextRunColor } from './text'
 import { styleSlots, editStyleSlot, styleValue, setStyleValue, type StyleField } from './style-stack'
 import {
@@ -67,13 +71,13 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
     }
     const choice = (path: string, label: string, options: readonly (readonly [string, string])[]) => {
       const value = commonValue(items.map(item => styleValue(item, path)))
-      return <label className="labeled-select" key={path}>{displayLabel(label)}<select aria-label={displayLabel(label)} value={typeof value === 'string' ? value : ''} onChange={e => update(path, e.target.value)}>
+      return <label className="labeled-select" key={path}><span>{displayLabel(label)}</span><select aria-label={displayLabel(label)} value={typeof value === 'string' ? value : ''} onChange={e => update(path, e.target.value)}>
         <option value="" disabled>{tr("混合")}</option>{options.map(([v, text]) => <option key={v} value={v}>{tr(text)}</option>)}
       </select></label>
     }
     const color = (path: string, label: string) => {
       const value = commonValue(items.map(item => styleValue(item, path)))
-      return <label className="labeled-select" key={path}>{displayLabel(label)}<DraftInput aria-label={displayLabel(label)} value={typeof value === 'string' ? value : ''} placeholder={tr("混合")}
+      return <label className="labeled-select" key={path}><span>{displayLabel(label)}</span><DraftInput aria-label={displayLabel(label)} value={typeof value === 'string' ? value : ''} placeholder={tr("混合")}
         normalize={v => v.trim()} validate={v => !v || validColor(v)} onCommit={v => { if (v) update(path, v) }}/></label>
     }
     const remove = () => editor.updateProperties(slot.ids, n => editStyleSlot(n, field, slot, () => { n[field].splice(slot.index, 1); if (field === 'fills') clearWholeTextRunColor(n) }), `删除${title}`)
@@ -83,17 +87,33 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
       if (field === 'fills') clearWholeTextRunColor(n)
     }), `排列${title}`)
     const visible = items.every(item => item.visible)
+    const fillRow = field === 'fills' && !sketch && (slot.kind === 'solid' || isEditableGradient(slot.kind))
+    const sharedColor = fillRow ? commonValue(items.map(item => styleValue(item, 'color'))) : undefined
+    const opacityValues = fillRow ? items.map(item => { const value = styleValue(item, 'opacity'); return typeof value === 'number' ? value * 100 : undefined }) : []
+    const gradientSource = isEditableGradient(slot.kind) ? styleValue(items[0], `${prefix}stops`) : undefined
     return <div className="property-card" key={`${slot.index}:${slot.kind}`}>
       <div className="property-title"><b>{displayTitle} · {tr(field === 'effects' ? effectNames[slot.kind as Effect['kind']] : paintNames[slot.kind])}</b><small>{locale === 'en' ? `${slot.ids.length}/${nodes.length} layers` : `${slot.ids.length}/${nodes.length} 层`}</small></div>
-      <div className="selection-actions">
+      {fillRow && <div className="selection-actions multi-fill-order">
+        <button type="button" aria-label={locale === 'en' ? `Move up ${displayTitle}` : `上移${title}`} disabled={slot.index === 0} onClick={() => reorder(-1)}>↑</button>
+        <button type="button" aria-label={locale === 'en' ? `Move down ${displayTitle}` : `下移${title}`} disabled={selected.every(n => n[field].length <= slot.index + 1)} onClick={() => reorder(1)}>↓</button>
+      </div>}
+      {fillRow ? <MultiFillRow title={title} displayTitle={displayTitle} kind={slot.kind}
+        managed={!!editor.authoredDocument.colorManagement}
+        color={typeof sharedColor === 'string' ? sharedColor : undefined}
+        gradient={isEditableGradient(slot.kind) ? gradientPreview({ kind: slot.kind, angle: typeof styleValue(items[0], `${prefix}angle`) === 'number' ? styleValue(items[0], `${prefix}angle`) as number : undefined, stops: Array.isArray(gradientSource) ? gradientSource as { offset: number; color: string }[] : undefined }) : undefined}
+        opacity={commonValue(opacityValues)} opacityLabel={displayLabel(`${title}不透明度 %`)} colorLabel={displayLabel(`${title}颜色`)}
+        visible={visible} hideLabel={locale === 'en' ? `${visible ? 'Hide' : 'Show'} ${displayTitle}` : `${tr(visible ? '隐藏' : '显示')}${title}`}
+        removeLabel={locale === 'en' ? `Remove ${displayTitle}` : `删除${title}`}
+        onColor={value => update(`${prefix}color`, value)} onOpacity={value => update(`${prefix}opacity`, value / 100)}
+        onVisible={() => update('visible', !visible)} onRemove={remove} /> : <div className="selection-actions">
         <button type="button" aria-label={locale === 'en' ? `Move up ${displayTitle}` : `上移${title}`} disabled={slot.index === 0} onClick={() => reorder(-1)}>↑</button>
         <button type="button" aria-label={locale === 'en' ? `Move down ${displayTitle}` : `下移${title}`} disabled={selected.every(n => n[field].length <= slot.index + 1)} onClick={() => reorder(1)}>↓</button>
         <button type="button" aria-label={locale === 'en' ? `${visible ? 'Hide' : 'Show'} ${displayTitle}` : `${tr(visible ? '隐藏' : '显示')}${title}`} onClick={() => update('visible', !visible)}>{tr(visible ? '隐藏' : '显示')}</button>
         <button type="button" aria-label={locale === 'en' ? `Remove ${displayTitle}` : `删除${title}`} onClick={remove}>{tr("删除")}</button>
-      </div>
+      </div>}
       {field !== 'effects' && <>
-        {slot.kind === 'solid' && color(`${prefix}color`, `${title}颜色`)}
-        {number(`${prefix}opacity`, `${title}不透明度 %`, 0, 100, false, true)}
+        {slot.kind === 'solid' && !fillRow && color(`${prefix}color`, `${title}颜色`)}
+        {!fillRow && number(`${prefix}opacity`, `${title}不透明度 %`, 0, 100, false, true)}
         {choice(`${prefix}blend`, `${title}混合模式`, blendModes.map(v => [v, blendModeLabel(v, locale)]))}
         {['linear', 'radial', 'angular', 'diamond'].includes(slot.kind) && <>
           {number(`${prefix}angle`, `${title}渐变角度`, -360, 360)}
@@ -218,4 +238,51 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
     </div>
   })()}
   </section>
+}
+
+function MultiFillRow({ title, displayTitle, kind, managed, color, gradient, opacity, opacityLabel, colorLabel, visible, hideLabel, removeLabel, onColor, onOpacity, onVisible, onRemove }: {
+  title: string
+  displayTitle: string
+  kind: string
+  managed: boolean
+  color?: string
+  gradient?: string
+  opacity: number | undefined
+  opacityLabel: string
+  colorLabel: string
+  visible: boolean
+  hideLabel: string
+  removeLabel: string
+  onColor: (color: string) => void
+  onOpacity: (percent: number) => void
+  onVisible: () => void
+  onRemove: () => void
+}) {
+  const { locale, tr } = usePropertyText()
+  const swatch = useRef<HTMLButtonElement>(null)
+  const [open, setOpen] = useState(false)
+  const { editor, sample, error, setError } = useColorSample(color ?? '', onColor)
+  const gradientKind = isEditableGradient(kind)
+  const shown = color && /^#[\da-f]{6}$/i.test(color) ? color.slice(1).toUpperCase() : (color ?? '')
+  return <div className="multi-fill-row">
+    {gradientKind ? <span className="paint-swatch" style={{ background: gradient || color || '#d9d9d9' }} aria-hidden="true" />
+      : <button ref={swatch} type="button" className="color-swatch-trigger" aria-label={locale === 'en' ? `${displayTitle} swatch` : `${title}色块`}
+        aria-haspopup="dialog" aria-expanded={open} style={{ background: color || 'repeating-linear-gradient(45deg,#ccc 0 4px,#fff 4px 8px)' }}
+        onClick={() => {
+          if (editor && (editor.interactionActive || !commitPendingEdits(editor))) return
+          setError('')
+          setOpen(value => !value)
+        }} />}
+    {gradientKind ? <span className="paint-gradient-name">{tr(paintNames[kind] || kind)}</span>
+      : <DraftInput className="multi-fill-hex" aria-label={colorLabel} value={shown} placeholder={tr('混合')} spellCheck={false}
+        normalize={value => value.trim().replace(/^#(?=[\da-f]{6}$)/i, '')}
+        validate={value => !value || validColor(normalizePaintHex(value), managed)}
+        onCommit={value => { if (value) onColor(normalizePaintHex(value)) }} />}
+    <MixedNumberField label={opacityLabel} historyLabel={opacityLabel} unit="percent" diagnosticFamily={2} value={opacity} min={0} max={100} onChange={onOpacity} />
+    <button type="button" aria-label={hideLabel} onClick={onVisible}>{tr(visible ? '隐藏' : '显示')}</button>
+    <button type="button" aria-label={removeLabel} onClick={onRemove}>{tr('删除')}</button>
+    {open && !gradientKind && <InlineColorDialog trigger={swatch} color={color && validColor(color, managed) ? color : '#d9d9d9'}
+      onCommit={next => { setOpen(false); onColor(next) }} onCancel={() => setOpen(false)} onSample={() => void sample()} />}
+    {error && <span role="alert">{error}</span>}
+  </div>
 }

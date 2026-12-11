@@ -151,6 +151,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "自动布局": "Auto layout",
   "移除自动布局": "Remove auto layout",
   "建议自动布局…": "Suggest auto layout…",
+  "建议层叠…": "Suggest Stack…",
   "建议布局预览": "Suggested layout preview",
   "预览不会改变设计。请选择方案后应用。": "Preview does not change the design. Choose a proposal to apply.",
   "应用此方案": "Apply proposal",

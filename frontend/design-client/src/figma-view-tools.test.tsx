@@ -6,6 +6,7 @@ import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
 import { Editor } from './engine'
+import { node } from './model'
 import { interfacePreference } from './interface-preference'
 import { shortcutPreference } from './shortcut-preference'
 import * as localStore from './local-store'
@@ -74,12 +75,13 @@ test('the comment tool keeps a single pressed toolbar icon', async () => {
   expect(editor?.state.tool).toBe('comments')
 })
 
-test('Figma docks view controls in the inspector, keeps a canvas fallback, and Sketch uses the header', async () => {
+test('Figma keeps canvas navigation above the toolbar with either inspector state and Sketch uses the header', async () => {
   await openEditor()
   expect(document.querySelector('.editor-shell')?.getAttribute('data-ui-mode')).toBe('figma')
   expect(readout()?.textContent).toMatch(/%$/)
-  expect(group()).toBeNull()
-  expect(readout()?.closest('[data-testid="figma-docked-zoom"]')).not.toBeNull()
+  expect(group()).not.toBeNull()
+  expect(document.querySelector('[data-testid="figma-docked-zoom"]')).toBeNull()
+  expect(readout()?.closest('[data-testid="figma-view-tools"]')).toBe(group())
   const toggle = document.querySelector<HTMLButtonElement>('.canvas-panel-toggle.right')!
   await act(async () => toggle.click())
   expect(toggle.getAttribute('aria-expanded')).toBe('false')
@@ -92,7 +94,7 @@ test('Figma docks view controls in the inspector, keeps a canvas fallback, and S
 
   await act(async () => toggle.click())
   expect(toggle.getAttribute('aria-expanded')).toBe('true')
-  expect(readout()?.closest('[data-testid="figma-docked-zoom"]')).not.toBeNull()
+  expect(readout()?.closest('[data-testid="figma-view-tools"]')).toBe(group())
 
   await act(async () => button('Sketch').click())
   expect(document.querySelector('.editor-shell')?.getAttribute('data-ui-mode')).toBe('sketch')
@@ -118,9 +120,99 @@ test('Figma docks view controls in the inspector, keeps a canvas fallback, and S
   expect(editor?.state.tool).toBe('rectangle')
 
   await act(async () => button('Figma').click())
-  expect(readout()?.closest('[data-testid="figma-docked-zoom"]')).not.toBeNull()
+  expect(readout()?.closest('[data-testid="figma-view-tools"]')).toBe(group())
   expect(document.querySelector('.sketch-window-tools')).toBeNull()
   expect(document.querySelector('button[aria-label="预览"]')).toBeNull()
   expect(document.querySelector('.prototype-preview-button')).not.toBeNull()
   expect(document.querySelector('#design-properties-tab, .properties-tabs button')).not.toBeNull()
+})
+
+test('Figma toolbelt has four keyboard modes and keeps the selection through Dev Mode', async () => {
+  await openEditor()
+  const radios = () => [...document.querySelectorAll<HTMLButtonElement>('.figma-toolbelt-mode [role="radio"]')]
+  expect(radios().map(r => r.getAttribute('aria-label'))).toEqual(['绘制', '设计', '动效', '开发模式'])
+  const frame = node('frame', 30, 40, 100, 90)
+  await act(async () => {
+    editor!.change('frame', doc => { doc.nodes[frame.id] = frame; doc.pages[0].children.push(frame.id) })
+    editor!.select([frame.id])
+  })
+  expect(editor!.state.selection).toEqual([frame.id])
+  const before = editor!.state.selection
+  const move = async (key: string, index: number) => {
+    const active = radios().find(r => r.getAttribute('aria-checked') === 'true')!
+    await act(async () => { active.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })) })
+    expect(document.activeElement).toBe(radios()[index])
+    expect(radios()[index].getAttribute('aria-checked')).toBe('true')
+    expect(radios().filter(r => r.tabIndex === 0)).toHaveLength(1)
+  }
+  await move('Home', 0)
+  await move('ArrowRight', 1)
+  await move('ArrowRight', 2)
+  await move('End', 3)
+  await move('ArrowRight', 0)
+  await act(async () => radios()[1].click())
+  expect(editor!.state.selection).toEqual(before)
+})
+
+test('review pin visibility is independent, keeps numbering and creates no history', async () => {
+  await openEditor()
+  const current = editor!
+  await act(async () => {
+    current.change('reviews', doc => {
+      doc.reviews = (['comment', 'annotation'] as const).map((kind, i) => ({
+        id: kind, kind, position: { x: 60 * i, y: 40 }, pageId: current.state.page, resolved: false,
+        messages: [{ id: 'message-' + i, author: 'A', text: 'Review', createdAt: 1 }],
+      }))
+    })
+  })
+  const before = current.state.doc, version = current.state.version, selection = current.state.selection
+  const pins = () => [...document.querySelectorAll('[data-testid="review-pins"] [role="button"]')].map(p => p.getAttribute('aria-label'))
+  expect(pins()).toEqual(['评论 1', '标注 2'])
+  for (const [comments, annotations, visible] of [
+    [false, true, ['标注 2']], [false, false, []], [true, false, ['评论 1']], [true, true, ['评论 1', '标注 2']],
+  ] as const) {
+    await act(async () => { interfacePreference.set({ figmaComments: comments, figmaAnnotations: annotations }) })
+    expect(pins()).toEqual(visible)
+    expect(current.state.doc).toBe(before)
+    expect(current.state.version).toBe(version)
+    expect(current.state.selection).toEqual(selection)
+  }
+})
+
+test.each(['figma', 'sketch'] as const)('%s file menu owns keyboard navigation and protects the canvas', async uiMode => {
+  await openEditor()
+  const current = editor!
+  await act(async () => { interfacePreference.set({ uiMode }) })
+  const frame = node('frame', 0, 0, 200, 200), a = node('rectangle', 16, 22), b = node('rectangle', 68, 80)
+  frame.children = [a.id, b.id]
+  await act(async () => {
+    current.change('Menu fixture', doc => {
+      for (const n of [frame, a, b]) doc.nodes[n.id] = n
+      doc.pages[0].children.push(frame.id)
+    })
+  })
+  const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="文件菜单"]')!
+  for (const selection of [[], [frame.id], [a.id], [a.id, b.id]]) {
+    await act(async () => { current.select(selection); trigger.focus(); trigger.click() })
+    const menu = document.querySelector('.file-menu')!
+    const first = document.activeElement
+    expect(menu.contains(first)).toBe(true)
+    const { doc, tool, version } = current.state
+    const key = async (key: string) => act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, cancelable: true, bubbles: true }))
+    })
+    await key('ArrowRight')
+    expect(document.activeElement).not.toBe(first)
+    await key('Tab')
+    expect(menu.contains(document.activeElement)).toBe(true)
+    await key('Backspace')
+    await key('r')
+    await key('Escape')
+    expect(document.querySelector('.file-menu')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+    expect(current.state.selection).toEqual(selection)
+    expect(current.state.doc).toBe(doc)
+    expect(current.state.tool).toBe(tool)
+    expect(current.state.version).toBe(version)
+  }
 })

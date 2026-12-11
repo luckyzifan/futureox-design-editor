@@ -407,3 +407,49 @@ test('plugin catalog watcher rescans once after adding watches so a removal in t
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('plugin catalog watcher reconciles registration gaps, errors and replacements without polling', async () => {
+  const watches = new Map()
+  const waits = []
+  let scans = 0
+  const folder = path.join('profile', 'plugins', 'late')
+  const folders = new Set([folder])
+  const watcher = createPluginCatalogWatcher('profile', () => {
+    scans++
+    watcher.update(folders)
+    waits.shift()?.()
+  }, (dir, options, listener) => {
+    const handle = new EventEmitter()
+    handle.close = () => { handle.closed = true }
+    handle.on('change', listener)
+    watches.set(dir, handle)
+    return handle
+  })
+  const nextScan = () => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Missing catalog reconciliation')), 3000)
+    waits.push(() => { clearTimeout(timer); resolve() })
+  })
+  try {
+    watcher.update(folders)
+    const first = watches.get(folder)
+    folders.clear() // disappearing during registration produces no fs event
+    await nextScan()
+    assert.equal(first.closed, true)
+    folders.add(folder)
+    watches.get('profile').emit('change', 'rename', 'plugins')
+    await nextScan()
+    await nextScan() // one reconciliation for the newly created folder
+    const replacement = watches.get(folder)
+    replacement.emit('error', new Error('watch invalidated'))
+    await nextScan()
+    assert.equal(replacement.closed, true)
+    assert.notEqual(watches.get(folder), replacement)
+    replacement.emit('change', 'rename', 'late')
+    const recovered = watches.get(folder)
+    recovered.emit('change', 'change', 'manifest.json')
+    await nextScan()
+    assert.equal(recovered.closed, undefined)
+    await new Promise(resolve => setTimeout(resolve, 300))
+    assert.equal(scans, 5)
+  } finally { watcher.close() }
+})

@@ -10634,24 +10634,15 @@ fn export_prepared_layer(
                 );
             }
         }
-        // In modern archives Sketch paints an individual border from the
-        // style's radius list, even on a rectangle whose fill still uses
-        // point radii. Older Sketch migrations supplied this missing carrier.
-        let rounded_border = class == "rectangle"
-            && n.radii != [0.; 4]
-            && n.strokes
-                .iter()
-                .any(|s| crate::individual_stroke::weights_for(n, s).is_some());
-        if rounded_border
+        // The native inspector and individual borders read the style list.
+        // Keep the legacy point data below for the rectangle contour.
+        if (class == "rectangle" && n.radii != [0.; 4])
             || (class == "rectangle" && linked_corners.is_some_and(|s| s.enabled))
             || (class == "rectangle"
                 && sketch_binding(doc, n, crate::sketch_round::RECEIPT) == Some("true"))
             || (matches!(class, "rectangle" | "shapePath") && n.smoothing > 0.)
             || (class == "rectangle"
-                && (n.auto_corners
-                    || n.corner_style.is_some()
-                    || n.corner_styles.is_some()
-                    || n.radii.contains(&MAX_SKETCH_RADIUS)))
+                && (n.auto_corners || n.corner_style.is_some() || n.corner_styles.is_some()))
         {
             if n.smoothing > 0. && (n.smoothing - 0.6).abs() >= 1e-6 {
                 note_lossy(&mut lossy, "corner-smoothing-quantized-to-sketch-smooth");

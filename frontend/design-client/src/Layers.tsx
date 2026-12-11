@@ -2,7 +2,7 @@ import { dispatchEditorCommand } from './editor-commands'
 import { hasHiddenAncestor, hasLockedAncestor, isEffectivelyLocked } from './layer-lock'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { formatShortcutCombo, resolveShortcut, shortcutPlatform } from './shortcut-profiles'
-import { allowSketchLayerRename, dormantVariantSet } from './sketch-variants'
+import { allowSketchLayerRename, dormantVariantSet, sketchLayerRenameBlocked } from './sketch-variants'
 import { sketchLayerFindOwnsChord } from './interface-layout'
 import { flushSync } from 'react-dom'
 import { getShortcutProfile } from './shortcut-preference'
@@ -12,6 +12,7 @@ import { displayedLayerChildren } from './layer-order'
 import { maskCropBySibling } from './mask-crop'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { PageList } from './PageList'
+import { usePageNameDialog } from './PageNameDialog'
 import { AssetsPanel } from './AssetsPanel'
 import { memo, useMemo, useState, useSyncExternalStore, useRef, useEffect, useId, useLayoutEffect, type ReactNode } from 'react'
 import {
@@ -325,6 +326,12 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     window.addEventListener('keydown', key, true)
     return () => { window.removeEventListener('blur', cancel); window.removeEventListener('keydown', key, true) }
   }, [])
+  const rowExpandedNow = (target: string) => {
+    const node = editor.state.doc.nodes[target]
+    if (!node) return false
+    const row = rowsRef.current.find(entry => entry.id === target)
+    return (uiMode === 'sketch' && !!search.trim()) || layerExpanded(node, row?.depth ?? 0, expansion)
+  }
   const resolvePointerRowDrop = (host: HTMLDivElement, bounds: DOMRect, clientX: number, clientY: number) => {
     const underPointer = document.elementFromPoint?.(clientX, clientY)
     const hitRow = underPointer?.closest<HTMLElement>('[data-layer-id]')
@@ -334,7 +341,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       const node = editor.state.doc.nodes[target]
       if (node && rect.height > 0) {
         const fraction = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height))
-        return { target, position: layerDropPosition(container(node), fraction) }
+        return { target, position: layerDropPosition(container(node), fraction, rowExpandedNow(target)) }
       }
     }
     const currentRows = rowsRef.current
@@ -347,7 +354,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
         const target = currentRows[idx].id
         const node = editor.state.doc.nodes[target]
         const fraction = Math.max(0, Math.min(1, (relY - idx * rowHeight) / rowHeight))
-        return { target, position: node ? layerDropPosition(container(node), fraction) : ('below' as LayerDropPosition) }
+        return { target, position: node ? layerDropPosition(container(node), fraction, rowExpandedNow(target)) : ('below' as LayerDropPosition) }
       }
     }
     return { target: null as string | null, position: 'below' as LayerDropPosition }
@@ -518,27 +525,37 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     if (!reveal.current || !s.selection.includes(reveal.current)) reveal.current = s.selection.at(-1) || null
   }, [s.selection, s.page, editor.sessionGeneration, uiMode, revealSerial])
   useEffect(() => {
-    const o = new ResizeObserver(([e]) => setHeight(e.contentRect.height))
-    o.observe(list.current!)
-    return () => o.disconnect()
-  }, [])
-  function renameIntendedPage(pageId: string) {
+    // Find replaces the tree, so the observed node unmounts and the panel would
+    // otherwise keep a zero height forever. Rebind on every remount and ignore
+    // zero reads: hidden tabs and unmounting nodes report an empty box.
+    const node = findOpen ? null : list.current
+    if (!node || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.height > 0) setHeight(entry.contentRect.height)
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [findOpen])
+  const [requestPageName, pageNameDialog] = usePageNameDialog()
+  async function renameIntendedPage(pageId: string) {
     const session = editor.sessionGeneration, documentId = editor.state.doc.id, currentPage = editor.state.page
     const target = editor.state.doc.pages.find((page) => page.id === pageId)
-    if (!target || session !== renderSession || documentId !== s.doc.id) return
+    if (!target || session !== renderSession || documentId !== s.doc.id || editor.state.busy || editor.interactionActive) return
+    const originalName = target.name
     let invalidated = false
     const check = () => {
       if (editor.sessionGeneration !== session || editor.state.doc.id !== documentId || editor.state.page !== currentPage ||
-        !editor.state.doc.pages.some((page) => page.id === pageId)) invalidated = true
+        !editor.state.doc.pages.some((page) => page.id === pageId && page.name === originalName)) invalidated = true
     }
     const unsubscribe = editor.subscribe(check)
     try {
       if (!commitPendingEdits(editor)) return
       check()
       if (invalidated) return
-      const name = prompt('页面名称', target.name)
+      const name = await requestPageName(originalName)
       check()
-      if (!name?.trim() || invalidated || !commitPendingEdits(editor)) return
+      if (!name?.trim() || name.trim() === originalName || invalidated || editor.state.busy ||
+          editor.interactionActive || !commitPendingEdits(editor)) return
       check()
       if (invalidated) return
       // Name the explicit page. Navigation can be vetoed; it is never authority
@@ -624,16 +641,23 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   }, [filterRelated])
 
   useEffect(() => {
+    if (findOpen) return
+    const host = list.current
+    if (!host) return
     const id = reveal.current
-    if (!id || !list.current) return
-    const index = rows.findIndex(row => row.id === id)
-    if (index < 0) return
-    const top = index * rowHeight, bottom = top + rowHeight
-    if (top < list.current.scrollTop) list.current.scrollTop = top
-    else if (bottom > list.current.scrollTop + height) list.current.scrollTop = bottom - height
-    setScroll(list.current.scrollTop)
-    reveal.current = null
-  }, [rows, s.selection, height, rowHeight, revealSerial])
+    if (id) {
+      const index = rows.findIndex(row => row.id === id)
+      if (index >= 0) {
+        const top = index * rowHeight, bottom = top + rowHeight
+        if (top < host.scrollTop) host.scrollTop = top
+        else if (bottom > host.scrollTop + height) host.scrollTop = bottom - height
+        reveal.current = null
+      }
+    }
+    // The list remounts after Find closes. Adopt the fresh element's scroll so
+    // the virtual window and the selected row line up again.
+    setScroll(host.scrollTop)
+  }, [rows, s.selection, height, rowHeight, revealSerial, findOpen])
   const start = Math.max(0, Math.floor(scroll / rowHeight) - 6),
     end = Math.min(rows.length, start + Math.ceil(height / rowHeight) + 12)
   function choose(id: string, range = false, toggle = false, focus = false) {
@@ -673,6 +697,37 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     event.stopPropagation()
     if (editor.interactionActive || editor.state.busy) return
     zoomToLayer(id)
+  }
+  function renameAdjacentLayer(from: string, direction: 1 | -1) {
+    // Figma and Sketch chain Tab through the visible rows: commit the open
+    // name, select the adjacent layer and open its rename field. The sibling
+    // hover toggles never take focus.
+    if (editor.interactionActive || editor.state.busy) return
+    const at = rows.findIndex(row => row.id === from)
+    if (at < 0) return
+    if (!commitPendingEdits(editor)) return
+    const parents = editor.parentMap(editor.state.doc)
+    let target: string | undefined
+    for (let index = at + direction; index >= 0 && index < rows.length; index += direction) {
+      const candidate = rows[index].id
+      if (uiMode === 'sketch' && sketchLayerRenameBlocked(editor.state.doc, candidate, parents)) continue
+      target = candidate
+      break
+    }
+    if (!target) { setRenaming(null); restoreFocusAfterRename(from); return }
+    reveal.current = target
+    selectionAnchor.current = target
+    editor.select([target])
+    if (uiMode !== 'sketch') editor.requestReveal([target])
+    setFocused(target)
+    const index = rows.findIndex(row => row.id === target)
+    if (list.current && index >= 0) {
+      const top = index * rowHeight, bottom = top + rowHeight
+      if (top < list.current.scrollTop) list.current.scrollTop = top
+      else if (bottom > list.current.scrollTop + height) list.current.scrollTop = bottom - height
+      setScroll(list.current.scrollTop)
+    }
+    setRenaming(target)
   }
   function dropPlan(id: string | null, position: LayerDropPosition) {
     const payload = dragged.current
@@ -807,6 +862,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       aria-label={tab === 'assets' ? text.componentAssetsLabel : text.pagesAndLayersLabel}>
       {documents}
       {showPages && uiMode === 'figma' && <div className="layers-document-title" title={s.doc.name}>{documentTitle || s.doc.name}</div>}
+      {pageNameDialog}
       {showPages && <PageList editor={editor} onRename={renameIntendedPage} layerDropPage={layerDropPage}
         hidden={railNavigation && tab === 'assets'} defaultExpanded={railNavigation} />}
       {uiMode === 'sketch' && <div className="sketch-layers-heading">
@@ -890,7 +946,10 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
               sketchSet = uiMode === 'sketch' && (n.componentSet || dormantVariantSet(s.doc,n)),
               figmaComponent = uiMode === 'figma' && !!(n.component || n.instance || n.componentSet),
               { Icon, kind: iconKind } = layerGlyphForNode(n, uiMode, sketchSet),
-              crop = maskCrops?.get(id)
+              crop = maskCrops?.get(id),
+              padLeft = (uiMode === 'sketch' ? 1 + Math.min(depth, 8) * 15 : 10 + Math.min(depth, 8) * 14) + (crop ? 18 : 0),
+              firstChildDrop = drop?.id === id && drop.position === 'first-child',
+              childLineIndent = padLeft + (uiMode === 'sketch' ? 15 : 14)
             return (
               <div
                 key={id}
@@ -960,8 +1019,16 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   height: rowHeight,
                   left: 0,
                   right: 0,
-                  paddingLeft: (uiMode === 'sketch' ? 1 + Math.min(depth, 8) * 15 : 10 + Math.min(depth, 8) * 14) + (crop ? 18 : 0),
-                  boxShadow: drop?.id === id ? drop.position === 'inside' ? 'inset 0 0 0 2px var(--workspace-accent)' : `inset 0 ${drop.position === 'above' ? 2 : -2}px var(--workspace-accent)` : undefined,
+                  paddingLeft: padLeft,
+                  boxShadow: drop?.id === id ? drop.position === 'inside' ? 'inset 0 0 0 2px var(--workspace-accent)'
+                    : drop.position === 'first-child' ? undefined
+                    : `inset 0 ${drop.position === 'above' ? 2 : -2}px var(--workspace-accent)` : undefined,
+                  // The gap under an expanded container draws the child-level
+                  // insertion line indented one step past its header row.
+                  backgroundImage: firstChildDrop ? 'linear-gradient(var(--workspace-accent), var(--workspace-accent))' : undefined,
+                  backgroundRepeat: firstChildDrop ? 'no-repeat' : undefined,
+                  backgroundSize: firstChildDrop ? `calc(100% - ${childLineIndent}px) 2px` : undefined,
+                  backgroundPosition: firstChildDrop ? `${childLineIndent}px 100%` : undefined,
                 }}
                 data-sketch-container={uiMode === 'sketch' && (n.kind === 'section' || n.kind === 'frame') || undefined}
                 data-sketch-variant-set={sketchSet || undefined}
@@ -999,7 +1066,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 }}
                 onDragEnd={() => { dragged.current = null; setDrop(null) }}
                 onDragOver={(event) => {
-                  const bounds = event.currentTarget.getBoundingClientRect(), position = layerDropPosition(container(n), (event.clientY - bounds.top) / bounds.height)
+                  const bounds = event.currentTarget.getBoundingClientRect(), position = layerDropPosition(container(n), (event.clientY - bounds.top) / bounds.height, expanded || !!layerQuery.trim())
                   event.preventDefault(); event.stopPropagation()
                   if (!dropPlan(id, position)) { event.dataTransfer.dropEffect = 'none'; setDrop(null); return }
                   event.dataTransfer.dropEffect = 'move'; setDrop({ id, position })
@@ -1010,16 +1077,17 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   e.stopPropagation()
                   if (!commitPendingEdits(editor)) return
                   const source = e.dataTransfer.getData('application/x-forma-layer'), payload = dragged.current
-                  const bounds = e.currentTarget.getBoundingClientRect(), position = layerDropPosition(container(n), (e.clientY - bounds.top) / bounds.height), plan = dropPlan(id, position)
+                  const bounds = e.currentTarget.getBoundingClientRect(), position = layerDropPosition(container(n), (e.clientY - bounds.top) / bounds.height, expanded || !!layerQuery.trim()), plan = dropPlan(id, position)
                   if (source && payload && plan) editor.reparentMany(payload.ids, plan.parent, plan.before)
                   else if (payload && !plan) notifyLockedDrag(payload.ids)
                   dragged.current = null; setDrop(null)
                 }}
                 onClick={(e) => { if (suppressClick.current) { e.preventDefault(); e.stopPropagation(); return }; choose(id, e.shiftKey, e.metaKey || e.ctrlKey) }}
                 onDoubleClick={event => {
-                  if (suppressClick.current || uiMode !== 'sketch' || editor.interactionActive || editor.state.busy) return
+                  if (suppressClick.current || editor.interactionActive || editor.state.busy) return
                   // Pointer capture retargets clicks to the row after release.
-                  // Recover the actual icon or name under the pointer.
+                  // Recover the actual icon or name under the pointer. Rename
+                  // works in both layouts; icon zoom follows Sketch only.
                   const hitArea = '[data-layer-type-icon], .layer-name:not(.layer-rename)'
                   const hit = (event.target as Element).closest(hitArea) ??
                     document.elementFromPoint?.(event.clientX, event.clientY)?.closest(hitArea)
@@ -1029,6 +1097,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                     if (commitPendingEdits(editor) && allowSketchLayerRename(editor,[id])) setRenaming(id)
                     return
                   }
+                  if (uiMode !== 'sketch') return
                   zoomToLayer(id)
                 }}
                 onContextMenu={event => {
@@ -1067,12 +1136,12 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 />}
                 {crop && <span className="mask-crop-arrow" data-testid="mask-crop-arrow" title={locale === 'en' ? 'Clipped by the mask below' : '受下方蒙版裁切'} aria-hidden="true">↑</span>}
                 {renaming === id ? <span className="layer-name layer-rename" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
-                  onKeyDown={(event) => { event.stopPropagation(); if (event.key === 'Escape') { setRenaming(null); restoreFocusAfterRename(id) } }}
+                  onKeyDown={(event) => { event.stopPropagation(); if (event.key === 'Escape') { setRenaming(null); restoreFocusAfterRename(id) } else if (event.key === 'Tab' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); renameAdjacentLayer(id, event.shiftKey ? -1 : 1) } }}
                   onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node) && commitPendingEdits(editor)) setRenaming(null) }}>
                   <DraftInput key={`${editor.sessionGeneration}:${id}`} editor={editor} aria-label={text.renameLayer} autoFocus value={n.name}
                     normalize={(value) => value.trim()} validate={(value) => !!value}
                     onCommit={(value) => { editor.update([id], { name: value }, '重命名图层'); setRenaming(null); restoreFocusAfterRename(id) }} />
-                </span> : <span className="layer-name" title={n.name} onDoubleClick={(event) => { event.stopPropagation(); if (commitPendingEdits(editor) && allowSketchLayerRename(editor,[id])) setRenaming(id) }}>
+                </span> : <span className="layer-name" title={n.name}>
                   {n.mask ? '◐ ' : ''}
                   {n.name}
                   {uiMode === 'figma' && explicitVariableModeLabel(effectiveNodeVariableModes(n)) &&

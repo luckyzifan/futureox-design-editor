@@ -361,6 +361,9 @@ test('CanvasTextEditor rich-text floating toolbar opens unified font picker with
 })
 
 test('Sketch mode shares unified font picker, loads previews lazily on open, exposes expanded variable families, and prunes replaced bundled fonts', async () => {
+  const scans: Array<(result: unknown) => void> = []
+  const list = vi.fn(() => new Promise(resolve => scans.push(resolve)))
+  Object.defineProperty(window, 'coreDesktop', { configurable: true, value: { version: 1, fonts: { list, read: vi.fn() } } })
   const createdFontFaces: Array<{ family: string; source: string }> = []
   const addedFontFaces: unknown[] = []
   class MockFontFace {
@@ -428,7 +431,8 @@ test('Sketch mode shares unified font picker, loads previews lazily on open, exp
   const robotoItem = [...popover.querySelectorAll<HTMLButtonElement>('.figma-font-item')].find(
     (btn) => btn.textContent?.includes('Roboto') && !btn.textContent?.includes('Mono'),
   )!
-  expect(robotoItem).toBeTruthy()
+  expect(scans).toHaveLength(1)
+  expect(robotoItem.disabled).toBe(false)
   await act(async () => robotoItem.click())
   await settle(() => !document.querySelector('[data-testid="figma-font-popover"]') && editor.state.doc.nodes[t.id].textStyle?.fontId !== 'default')
 
@@ -445,11 +449,19 @@ test('Sketch mode shares unified font picker, loads previews lazily on open, exp
   const search2 = document.querySelector<HTMLInputElement>('[data-testid="figma-font-popover"] input[aria-label="搜索字体"]')!
   typeInput(search2, 'JetBrains')
   const jbItem = document.querySelector<HTMLButtonElement>('[data-testid="figma-font-popover"] .figma-font-item')!
+  expect(scans).toHaveLength(2)
+  await act(async () => scans[0]({ status: 'ok', fonts: [{ id: 'stale', family: 'Stale font', style: 'Regular', index: 0 }] }))
+  expect(document.querySelector('.figma-font-refresh-btn')?.hasAttribute('disabled')).toBe(true)
+  expect(jbItem.disabled).toBe(false)
   await act(async () => jbItem.click())
   await settle(() => !document.querySelector('[data-testid="figma-font-popover"]') && editor.state.doc.nodes[t.id].textStyle?.fontId !== robotoId)
 
   const jbId = editor.state.doc.nodes[t.id].textStyle!.fontId
   expect(editor.state.doc.fonts?.[jbId]?.postscript).toBe('JetBrainsMono-Regular')
+  await act(async () => { editor.undo() })
+  expect(editor.state.doc.nodes[t.id].textStyle?.fontId).toBe(robotoId)
+  await act(async () => { editor.redo() })
+  expect(editor.state.doc.nodes[t.id].textStyle?.fontId).toBe(jbId)
   expect(editor.state.doc.fonts?.[robotoId]).toBeUndefined()
   expect(Object.keys(editor.state.doc.fonts ?? {})).toHaveLength(1)
 })

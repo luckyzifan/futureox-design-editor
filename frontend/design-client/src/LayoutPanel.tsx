@@ -195,7 +195,7 @@ export function LayoutPanel({
         <button type="button" disabled={n.locked} onClick={() => {
           try { setSuggestion(editor.previewSuggestedLayout(n.id)); setSuggestionError('') }
           catch (error) { setSuggestion(null); setSuggestionError(String(error)) }
-        }}>{tr("建议自动布局…")}</button>
+        }}>{tr(uiMode === 'sketch' ? "建议层叠…" : "建议自动布局…")}</button>
         {suggestion && suggestion.frameId === n.id && <div role="region" aria-label={tr("建议布局预览")}>
           <p>{tr("预览不会改变设计。请选择方案后应用。")}</p>
           {visibleSuggestions.map(candidate => <div key={candidate.id}>

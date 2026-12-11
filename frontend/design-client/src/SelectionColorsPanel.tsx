@@ -10,7 +10,7 @@ import { commitPendingEdits } from './pending-edits'
 import { useInterfacePreferences } from './interface-preference'
 import { selectionColors, replaceSelectionColor, selectionColorLayerIds, selectionColorOpacity, updateSelectionColorOpacity, type SelectionColor } from './selection-colors'
 
-export function SelectionColorsPanel({ editor }: { editor: Editor }) {
+export function SelectionColorsPanel({ editor, directVariablesOnly = false }: { editor: Editor; directVariablesOnly?: boolean }) {
   const { locale, tr } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
   const { doc, selection } = editor.state
@@ -30,7 +30,8 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
     return variable ? [doc.designSystem?.collections[variable.collection]?.name, variable.name].filter(Boolean).join(' / ') : ''
   }
   const groups = useMemo(() => {
-    const colors = selectionColors(doc, selection, sketch)
+    const colors = selectionColors(doc, selection, sketch, directVariablesOnly)
+    if (directVariablesOnly) return colors.filter(group => group.variable)
     if (!sketch) return colors
     const hue = (value: string) => {
       const rgb = parseHex(displayColorHex(value) || '')
@@ -41,7 +42,7 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
       (sort === 'path' ? pathOf(a).localeCompare(pathOf(b)) :
         sort === 'hue' ? hue(a.color) - hue(b.color) : 0) ||
       b.uses.length - a.uses.length)
-  }, [doc, selection, sketch, sort])
+  }, [doc, selection, sketch, sort, directVariablesOnly])
   if (!groups.length) return null
   return <section aria-label={tr("选区颜色")}><h3>{tr("选区颜色")}<small>{groups.length}</small>
       {sketch && <span className="sketch-color-options">

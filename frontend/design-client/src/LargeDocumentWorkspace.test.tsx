@@ -686,3 +686,69 @@ test('aggregate multi-board DOCUMENT_RESOURCE_LIMIT halves the refinement batch 
  expect(binding.source!.parkNative).toBe(false)
  expect(binding.source!.stageReport?.refine.status).toBe('ready')
 })
+
+test('immediate window close waits for the opening source and hands off exactly once', async () => {
+ const f=sourceFixture()
+ let release!:()=>void
+ const opening=new Promise<void>(resolve=>{release=resolve})
+ const bridge={...f.bridge,open:async()=>{await opening;return {status:'ok',...f.live}}}
+ let close!:(request:{requestId:string})=>Promise<void>
+ const respondToClose=vi.fn(async()=>({accepted:true}))
+ Object.defineProperty(window,'coreDesktop',{configurable:true,value:{
+   version:1,onCommand:()=>()=>{},onCloseRequested:(fn:typeof close)=>{close=fn;return ()=>{}},respondToClose,
+ }})
+ const onExit=vi.fn(),onWindowClose=vi.fn(async()=>{})
+ await act(async()=>root.render(<LargeDocumentWorkspace renderWorkbench={workbench} bridge={bridge as LargeDocumentBridge}
+   parentEditor={parent} onExit={onExit} onWindowClose={onWindowClose}/>))
+ expect(binding.source!.busy).toBe(true)
+ const pending=close({requestId:'immediate'})
+ expect(f.close).not.toHaveBeenCalled()
+ expect(respondToClose).not.toHaveBeenCalled()
+ await act(async()=>{release();await pending})
+ expect(f.close).toHaveBeenCalledTimes(1)
+ expect(onExit).toHaveBeenCalledTimes(1)
+ expect(onWindowClose).toHaveBeenCalledWith('immediate')
+ expect(respondToClose).not.toHaveBeenCalled()
+})
+
+test('a rejected source save denies native close and keeps the edited canvas', async () => {
+ const f=sourceFixture()
+ let close!:(request:{requestId:string})=>Promise<void>
+ const respondToClose=vi.fn(async()=>({accepted:true}))
+ Object.defineProperty(window,'coreDesktop',{configurable:true,value:{
+   version:1,onCommand:()=>()=>{},onCloseRequested:(fn:typeof close)=>{close=fn;return ()=>{}},respondToClose,
+ }})
+ const onExit=vi.fn(),editor=await loadFixture(f,onExit)
+ await act(async()=>editor.updateProperties([f.layer.id],{width:236}))
+ f.sceneCommit.mockRejectedValueOnce(new Error('Save rejected'))
+ await act(async()=>close({requestId:'dirty'}))
+ expect(respondToClose).toHaveBeenCalledWith({requestId:'dirty',allow:false})
+ expect(f.close).not.toHaveBeenCalled()
+ expect(onExit).not.toHaveBeenCalled()
+ expect(editor.authoredDocument.nodes[f.layer.id].width).toBe(236)
+ expect(binding.source!.dirty).toBe(true)
+})
+
+test('an opening reader that does not settle denies close and cannot act on the retired request later', async () => {
+ const f=sourceFixture()
+ let release!:()=>void, close!:(request:{requestId:string})=>Promise<void>
+ const opening=new Promise<void>(resolve=>{release=resolve})
+ const bridge={...f.bridge,open:async()=>{await opening;return {status:'ok',...f.live}}}
+ const respondToClose=vi.fn(async()=>({accepted:true}))
+ Object.defineProperty(window,'coreDesktop',{configurable:true,value:{
+   version:1,onCommand:()=>()=>{},onCloseRequested:(fn:typeof close)=>{close=fn;return ()=>{}},respondToClose,
+ }})
+ const onExit=vi.fn(),onWindowClose=vi.fn(async()=>{})
+ await act(async()=>root.render(<LargeDocumentWorkspace renderWorkbench={workbench} bridge={bridge as LargeDocumentBridge}
+   parentEditor={parent} onExit={onExit} onWindowClose={onWindowClose}/>))
+ vi.useFakeTimers()
+ try {
+   const pending=close({requestId:'slow'})
+   await act(async()=>{await vi.advanceTimersByTimeAsync(15_000);await pending})
+   expect(respondToClose).toHaveBeenCalledWith({requestId:'slow',allow:false})
+   await act(async()=>{release();await opening})
+   expect(f.close).not.toHaveBeenCalled()
+   expect(onExit).not.toHaveBeenCalled()
+   expect(onWindowClose).not.toHaveBeenCalled()
+ }finally{vi.useRealTimers()}
+})

@@ -55,6 +55,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'setInterfaceMode',
       'setSketchViewOptions',
       'setSketchSmartLayoutPause',
+      'setFigmaReviewVisibility',
       'setFigmaKeyboardLayout',
       'setFigmaPropertyLabels',
       'rendererReady',
@@ -680,4 +681,18 @@ test('local design settings expose fixed method lists and dispatch through their
     await api[name].list()
     assert.deepEqual(calls.at(-1), ['design-desktop:' + route + '-list', undefined])
   }
+})
+
+test('Figma review visibility has an isolated IPC channel and independent native checkboxes', async () => {
+  const { api, calls } = load()
+  const visibility = { comments: false, annotations: true }
+  await api.setFigmaReviewVisibility(visibility)
+  assert.deepEqual(calls, [['design-desktop:set-figma-review-visibility', visibility]])
+  const { buildViewMenu } = await import('../src/application-menu.mjs')
+  const commands = []
+  const menu = buildViewMenu({ figmaMenu: true, figmaReview: visibility, sendCommand: command => commands.push(command) })
+  const items = menu.submenu.filter(item => ['Show Comments', 'Show Annotations'].includes(item.label))
+  assert.deepEqual(items.map(item => item.checked), [false, true])
+  for (const item of items) item.click(item)
+  assert.deepEqual(commands, ['figma-show-comments', 'figma-show-annotations'])
 })

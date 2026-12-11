@@ -399,6 +399,7 @@
   font-weight: 650;
 }
 .property-selection-title > span { display: block; margin-top: 2px; color: var(--workspace-muted); font-size: 10px; }
+.property-context-actions > .design-status-toggle { width: 14px; height: 14px; margin: 5px; flex: none; accent-color: #15904d; }
 .property-context-actions { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .editor-shell[data-ui-mode="figma"] .property-context-actions > button,
 .editor-shell[data-ui-mode="figma"] .property-context-actions .multi-boolean-popover > button {
@@ -1040,12 +1041,29 @@
 }
 
 /* Figma UI3 compact Inspector layouts (Position, Appearance, Fill, Stroke, Effects, Auto Layout, Typography) */
-.editor-shell[data-ui-mode="figma"] .inspector .number-field > span {
-  flex: none;
-  max-width: 42px;
+.editor-shell[data-ui-mode="figma"] .inspector .number-field > .number-scrub {
+  flex: 0 1 auto;
+  max-width: 9em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .field-grid .number-field > .number-scrub {
+  flex: none;
+  max-width: 42px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .ellipse-arc-fields .number-field > .number-scrub,
+.editor-shell[data-ui-mode="figma"] .inspector .selection-spacing-fields .number-field > .number-scrub,
+.editor-shell[data-ui-mode="figma"] .inspector .stop-row .number-field > .number-scrub {
+  flex: none;
+  max-width: none;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .number-field > .number-unit {
+  flex: none;
+  max-width: none;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .selection-spacing-fields.field-grid {
+  grid-template-columns: minmax(0, 1fr);
 }
 .figma-constraints-disclosure {
   margin-top: 5px;

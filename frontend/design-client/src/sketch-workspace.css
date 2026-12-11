@@ -222,6 +222,17 @@
   .inspector .number-field { padding-inline: 7px; gap: 2px; }
   .inspector .number-field input { text-align: right; font-size: 11.5px; }
   .inspector .number-field:focus-within { outline: 2px solid var(--workspace-accent); background: #fff; }
+  /* The border weight capsule shares its row with the position select. Keep the
+     full 粗细 label and let the editable value take the remaining width. */
+  .inspector .sketch-border-main .number-field { gap: 4px; }
+  .inspector .sketch-border-main .number-field > .number-scrub {
+    flex: none; min-width: max-content; overflow: visible; text-overflow: clip;
+  }
+  .inspector .sketch-border-main .number-field input { min-width: 16px; flex: 1 1 auto; }
+  /* A 25px row with the shared 7px select padding clipped 无 at the bottom. */
+  .inspector .sketch-smart-layout-editor select {
+    height: var(--sketch-row); padding-block: 0; line-height: calc(var(--sketch-row) - 2px);
+  }
   .inspector-scroll > section:has(.sketch-position-fields) {
     display: grid; grid-template-columns: minmax(0, 1fr) var(--sketch-pin); gap: 10px; align-items: start; padding-top: 6px;
   }
@@ -757,6 +768,10 @@
   }
 }
 
+.editor-shell[data-ui-mode=sketch] .properties-workspace .inspector .selection-spacing-fields.field-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 /* Shadow numbers stay inside the 25px capsule. The shared effect grid stacks
    the label above the input, and the Sketch row height clips that second row.
    One row per field keeps the full label beside the value in a 240px inspector. */
@@ -795,3 +810,20 @@
   max-width: none;
   margin-right: 0;
 }
+
+.editor-shell[data-ui-mode=sketch] .canvas-workspace > .sketch-help-trigger {
+  position: absolute;
+  bottom: 12px;
+  right: 12px;
+  z-index: 12;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--workspace-border);
+  border-radius: 50%;
+  color: var(--workspace-muted);
+  background: var(--workspace-panel);
+}
+.editor-shell[data-ui-mode=sketch] .sketch-help-trigger[aria-pressed=true] { color: var(--workspace-accent); }

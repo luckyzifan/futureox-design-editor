@@ -2956,6 +2956,42 @@ test('Figma shortcut reference stays interactive, reflects used keys and remaps 
   expect(dock()).toBeNull()
 })
 
+test('Sketch layout opens the shortcut reference from the canvas and keeps one layout-adapted vector bar', async () => {
+  applyInterfaceLayout('sketch')
+  await render()
+  const current = editor!, doc = blank(), frame = node('frame'), child = node('rectangle')
+  frame.children = [child.id]; doc.nodes = { [frame.id]: frame, [child.id]: child }; doc.pages[0].children = [frame.id]
+  const footer = [...document.querySelectorAll('footer')].find(entry => entry.textContent?.includes('空格拖动画布'))!
+  expect(footer).toBeTruthy()
+  expect(footer.textContent).toContain('空格拖动画布 · Esc 选择 · V 钢笔')
+  expect(document.body.textContent).not.toContain('空格拖动画布 · H 平移 · V 选择')
+  const trigger = document.querySelector<HTMLButtonElement>('[data-testid="sketch-help-trigger"]')!
+  expect(trigger).not.toBeNull()
+  const dock = () => document.querySelector<HTMLElement>('.shortcut-reference')
+  expect(dock()).toBeNull()
+  await act(async () => trigger.click())
+  expect(dock()).not.toBeNull()
+  expect(dock()!.querySelector('[data-shortcut-command="set-tool-pen"] kbd')?.textContent).toBe('V')
+  await act(async () => trigger.click())
+  expect(dock()).toBeNull()
+  await act(async () => { current.load(doc); current.select([child.id]); current.set({ tool: 'vector' }) })
+  const bars = () => [...document.querySelectorAll('[data-testid="vector-edit-toolbar"]')]
+  expect(bars()).toHaveLength(1)
+  expect(bars()[0].getAttribute('data-ui-mode')).toBe('sketch')
+  expect(bars()[0].textContent).toContain('编辑锚点')
+  expect(bars()[0].textContent).not.toContain('弯折')
+  await act(async () => applyInterfaceLayout('figma'))
+  await act(async () => { current.set({ tool: 'vector' }) })
+  expect(bars()).toHaveLength(1)
+  expect(bars()[0].getAttribute('data-ui-mode')).toBe('figma')
+  expect(bars()[0].textContent).toContain('弯折')
+  await act(async () => { current.set({ tool: 'bend' }) })
+  await act(async () => applyInterfaceLayout('sketch'))
+  expect(current.state.tool).toBe('vector')
+  expect(bars()).toHaveLength(1)
+  expect(bars()[0].getAttribute('data-ui-mode')).toBe('sketch')
+})
+
 test('Figma property labels synchronize inspector captions, navigation text, and native View commands', async () => {
   applyInterfaceLayout('figma')
   const setFigmaPropertyLabels = vi.fn().mockResolvedValue({ status: 'ok' })

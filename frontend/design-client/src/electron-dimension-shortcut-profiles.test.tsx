@@ -203,6 +203,15 @@ for(const profile of ['figma-like','sketch-like'] as const){
   await act(async()=>{key('ArrowRight',{metaKey:true,shiftKey:true});key('ArrowRight',{metaKey:true,shiftKey:true},'keyup')})
   expect(editor.state.doc.nodes[a.id].width).toBeCloseTo(70,10);expect(editor.state.doc.nodes[locked.id]).toEqual(before.nodes[locked.id]);expect(editor.state.doc.nodes[hidden.id]).toEqual(before.nodes[hidden.id]);await oneHistory(before)
  })
+ test(`mac ${profile} dimension shortcuts leave an entirely locked or hidden selection untouched`, async () => {
+  const {locked,hidden}=await dimensionFixture(profile)
+  await act(async()=>editor.select([locked.id,hidden.id]))
+  const before=editor.state.doc
+  await act(async()=>{key('ArrowDown',{metaKey:true});key('ArrowDown',{metaKey:true},'keyup')})
+  expect(editor.state.doc).toBe(before)
+  expect(editor.canUndo).toBe(false)
+  expect(editor.interactionActive).toBe(false)
+ })
  test(`mac ${profile} ordinary arrows still move rather than resize and exact extra modifiers do not resize`,async()=>{
   const {a}=await dimensionFixture(profile),before=editor.state.doc
   await act(async()=>{key('ArrowRight');key('ArrowRight',{},'keyup')});delta(before,a.id,1,0);expect(editor.state.doc.nodes[a.id].width).toBe(60);await oneHistory(before)
@@ -403,6 +412,7 @@ test('Mac Sketch Shift+Command+Option does not fall back to a content resize whe
   await act(async () => { key('ArrowRight', chord); key('ArrowRight', chord, 'keyup') })
   expect(editor.state.doc).toBe(locked)
   await act(async () => editor.updateProperties([frame.id], { locked: false }, '切换锁定'))
+  expect(editor.state.doc.nodes[frame.id].locked).toBe(false)
 
   await act(async () => editor.select([flow.id]))
   const flowing = editor.state.doc

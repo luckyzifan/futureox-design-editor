@@ -689,7 +689,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
   stopsRef.current = source.stops
   const [stopAt, setStopAt] = useState(0)
   const [draft, setDraft] = useState<{ color?: string; opacity?: string }>({})
-  const dragIndex = useRef<number | null>(null), dragPointer = useRef<number | null>(null)
+  const stopDrag = useRef<{ index: number; pointer: number } | null>(null)
   const gestureOwner = useRef<number | null>(null)
   const sampling = useRef<AbortController | null>(null)
   useEffect(() => () => {
@@ -717,16 +717,29 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     return { ordered, index: Math.max(0, chosen ? ordered.indexOf(chosen) : Math.min(index, ordered.length - 1)) }
   }
   const finishGesture = (action: 'commit' | 'cancel', pointerId?: number) => {
-    if (pointerId !== undefined && dragPointer.current !== null && dragPointer.current !== pointerId) return
+    if (pointerId !== undefined && stopDrag.current !== null && stopDrag.current.pointer !== pointerId) return
     const owner = gestureOwner.current
     gestureOwner.current = null
-    dragIndex.current = null
-    dragPointer.current = null
+    stopDrag.current = null
     if (owner === null || editor?.sessionGeneration !== owner || !editor.interactionActive) return
     if (action === 'cancel') {
       setDraft({})
       editor.cancel()
     } else editor.commit()
+  }
+  const commitStop = (index: number, pointer: number, clientX?: number) => {
+    const active = stopDrag.current
+    if (!active || active.index !== index || active.pointer !== pointer) return
+    stopDrag.current = null
+    if (editor && (editor.sessionGeneration !== gestureOwner.current || !editor.interactionActive)) return
+    const stops = stopsRef.current.map((entry, at) =>
+      at === index && clientX !== undefined ? { ...entry, offset: offsetAt(clientX) } : entry)
+    const placed = sortedStops(stops, index)
+    setStopAt(placed.index)
+    write({ ...paintRef.current, stops: placed.ordered, color: placed.ordered[0]?.color ?? paintRef.current.color })
+    // Release can dispatch lostpointercapture before the dialog's bubbling
+    // pointerup. Close this history transaction while the thumb still owns it.
+    finishGesture('commit')
   }
   return <MacColorDialog trigger={trigger} focusOpacity={focusOpacity} preview={false} liveGradient
     color={color} opacity={opacity} valid={validColor(color, managed) && opacityOk(opacity)} error=""
@@ -793,28 +806,28 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
           aria-label={`${tr('选择色标')} ${index + 1}`} style={{ left: `${item.offset * 100}%`, background: item.color }}
           onPointerDown={event => {
             if (!event.isPrimary || event.button !== 0) return
-            dragIndex.current = index
-            dragPointer.current = event.pointerId
+            if (editor && gestureOwner.current === null) return
+            stopDrag.current = { index, pointer: event.pointerId }
             setStopAt(index)
             event.currentTarget.setPointerCapture?.(event.pointerId)
           }}
-          onPointerMove={event => { if (event.isPrimary && dragIndex.current === index && dragPointer.current === event.pointerId) {
+          onPointerMove={event => { if (event.isPrimary && stopDrag.current?.index === index && stopDrag.current.pointer === event.pointerId) {
+            if (editor && (editor.sessionGeneration !== gestureOwner.current || !editor.interactionActive)) return
             const stops = stopsRef.current.map((entry, at) => at === index ? { ...entry, offset: offsetAt(event.clientX) } : entry)
             write({ ...paintRef.current, stops })
           } }}
           onPointerUp={event => {
-            if (!event.isPrimary || dragIndex.current !== index || dragPointer.current !== event.pointerId) return
-            dragIndex.current = null
-            dragPointer.current = null
-            const stops = stopsRef.current.map((entry, at) => at === index ? { ...entry, offset: offsetAt(event.clientX) } : entry)
-            const placed = sortedStops(stops, index)
-            setStopAt(placed.index)
-            write({ ...paintRef.current, stops: placed.ordered, color: placed.ordered[0]?.color ?? paintRef.current.color })
+            if (!event.isPrimary) return
+            event.stopPropagation()
+            commitStop(index, event.pointerId, event.clientX)
             if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
           }}
+          onPointerCancel={event => {
+            event.stopPropagation()
+            if (stopDrag.current?.pointer === event.pointerId) finishGesture('cancel')
+          }}
           onLostPointerCapture={event => {
-            if (dragIndex.current !== index || dragPointer.current !== event.pointerId || event.currentTarget.hasPointerCapture?.(event.pointerId)) return
-            finishGesture('commit', event.pointerId)
+            if (!event.currentTarget.hasPointerCapture?.(event.pointerId)) commitStop(index, event.pointerId)
           }} />)}
       </div>
       <button type="button" aria-label={tr('翻转渐变')} onClick={() => {

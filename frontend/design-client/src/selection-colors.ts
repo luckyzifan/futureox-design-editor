@@ -19,7 +19,7 @@ export function selectionColorLayerIds(group: SelectionColor): string[] {
   return ids
 }
 
-export function selectionColors(document: DesignDocument, selection: readonly string[], separateVariables = false): SelectionColor[] {
+export function selectionColors(document: DesignDocument, selection: readonly string[], separateVariables = false, directOnly = false): SelectionColor[] {
   const seen = new Set<string>(), colors = new Map<string, SelectionColor>()
   const visit = (id: string) => {
     const n = document.nodes[id]
@@ -43,7 +43,7 @@ export function selectionColors(document: DesignDocument, selection: readonly st
     n.strokes.forEach((s, i) => paint(s.paint, `strokes.${i}.paint`, 'strokes'))
     n.effects.forEach((effect, i) => { if (['shadow', 'inner-shadow', 'noise'].includes(effect.kind)) add(effect.color, `effects.${i}.color`, 'effects') })
     n.textRuns?.forEach((run, i) => add(run.color, `textRuns.${i}.color`, 'textRuns'))
-    n.children.forEach(visit)
+    if (!directOnly) n.children.forEach(visit)
   }
   selection.forEach(visit)
   return [...colors.values()]

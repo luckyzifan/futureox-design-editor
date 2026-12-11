@@ -2497,6 +2497,32 @@ export class Editor {
     if (this.state.doc.nodes[root]?.component) this.select([root])
     return root
   }
+  createSelectedComponents(asSet: boolean) {
+    const { doc, page, selection } = this.state
+    const ids = this.topSelection(true)
+    const parents = this.parentMap(doc)
+    let created: string[] = []
+    const result = this.change(asSet ? '创建组件集' : '分别创建组件', draft => {
+      if (ids.length < 2 || ids.length !== selection.length || ids.some(id =>
+        !interactivePath(doc, page, id, false, parents).length || doc.nodes[id].kind !== 'frame' ||
+        doc.nodes[id].component || doc.nodes[id].componentSet || doc.nodes[id].instance || doc.nodes[id].instanceOrigin))
+        throw new Error('请只选择可编辑的独立普通画框')
+      const roots = ids.map(id => Components.createMain(draft, [id], page))
+      if (!asSet) { created = roots; return }
+      const set = Components.variantSet(draft, roots, page)
+      const used = new Set<string>()
+      for (const id of roots) {
+        const name = draft.nodes[id].name.trim() || 'Variant'
+        let value = name
+        for (let i = 2; used.has(value); i++) value = `${name} ${i}`
+        used.add(value)
+        draft.nodes[id].component!.variants = { 'Property 1': value }
+      }
+      created = [set]
+    })
+    if (result.status === 'committed') this.select(created)
+    return result
+  }
   insertComponent(componentId: string, position?: Point, parent?: string) {
     let id = ''
     const v = this.state.view,

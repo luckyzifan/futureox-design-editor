@@ -15,10 +15,11 @@ export function CalculatedDimension({ label, value }: { label: 'W' | 'H'; value:
   </label>
 }
 
-export function NumberField({ label, value, onChange, resolveInput, min = -1e6, max = 1e6, clampMinimum = false, step = 1, unit = propertyUnit(label), unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, placeholder }: {
+export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, min = -1e6, max = 1e6, clampMinimum = false, step = 1, unit = propertyUnit(label), unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, placeholder }: {
   label: string
   value: number
   onChange: (v: number) => void
+  liveDimensionSteps?: boolean
   resolveInput?: (text: string, original: number) => { value: number; unitChanged?: boolean; commit?: (value: number) => void } | undefined
   min?: number
   max?: number
@@ -203,17 +204,24 @@ export function NumberField({ label, value, onChange, resolveInput, min = -1e6, 
         if (composing.current || e.nativeEvent.isComposing) return
         if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
           e.preventDefault()
+          const publishStep = !dirty.current
           startDraft()
           draftRevision.current++
           try {
             const fineStep = e.altKey && (interfacePreference.getSnapshot().uiMode !== 'figma' || shortcutPlatform() !== 'mac')
             const next = Math.min(max, Math.max(min, propertyExpression(draft.current, original.current, unit) + (e.key === 'ArrowUp' ? 1 : -1) * step * (e.shiftKey ? 10 : fineStep ? .1 : 1)))
-            draft.current = shown(next); dirty.current = true; e.currentTarget.value = draft.current; finish()
+            draft.current = shown(next); dirty.current = true; e.currentTarget.value = draft.current; changed()
+            if (publishStep) finish()
           } catch { setValidity('请先修正数值表达式') }
         }
         if (e.key === 'Escape') {
           e.preventDefault(); diagnostic.cancel(); original.current = value; draft.current = String(value); dirty.current = false
-          e.currentTarget.value = shown(value); setValidity(''); changed(); e.currentTarget.blur()
+          e.currentTarget.value = shown(value); setValidity(''); changed()
+          e.currentTarget.blur()
+          if (liveDimensionSteps) {
+            e.stopPropagation()
+            document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
+          }
         }
         if (e.key === 'Enter' && finish()) e.currentTarget.blur()
       }}
