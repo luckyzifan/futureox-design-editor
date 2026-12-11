@@ -16,6 +16,12 @@ class MaterialTests(unittest.TestCase):
         self.assertEqual(generator["translate"]("any(a!=b) && all(start<(limit+span))"),
                          "any(notEqual(a,b)) && all(lessThan(start,(limit+span)))")
 
+    def test_portable_atan2_lowers_to_the_glsl_builtin(self):
+        self.assertEqual(generator["angular_source"]("if(ca>=0.000004){ha=atan2RN(a.z,a.y);}"),
+                         "if(ca>=0.000004){ha=atan(a.z,a.y);}")
+        self.assertNotIn("atan2RN", generator["translate"](
+            generator["angular_source"]("if(ca>=0.000004){ha=atan2RN(a.z,a.y);}")))
+
     def test_unknown_declaration_and_array_are_rejected(self):
         for text in ["let x=other();", "fn x()->array<vec4<u32>,5>{}"]:
             with self.assertRaises((KeyError, ValueError)):
