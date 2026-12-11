@@ -45,6 +45,7 @@ pub(crate) struct SampleAccounting {
 #[derive(Clone)]
 pub(crate) struct Access {
     directory: Arc<Directory>,
+    cpu_frame: bool,
     failed: Arc<AtomicBool>,
     totals: Arc<SampleTotals>,
 }
@@ -52,6 +53,7 @@ impl Access {
     pub fn new(directory: Directory) -> Self {
         Self {
             directory: Arc::new(directory),
+            cpu_frame: false,
             failed: Arc::new(AtomicBool::new(false)),
             totals: Arc::new(SampleTotals {
                 row_reads: AtomicU64::new(0),
@@ -63,6 +65,14 @@ impl Access {
                 span_loads: AtomicU64::new(0),
             }),
         }
+    }
+    // Bound to the native operation, never read from a bitmap or document.
+    pub(crate) fn for_cpu_frame(mut self) -> Self {
+        self.cpu_frame = true;
+        self
+    }
+    pub(crate) fn is_cpu_frame(&self) -> bool {
+        self.cpu_frame
     }
     pub(crate) fn sample_accounting(&self) -> SampleAccounting {
         let totals = &self.totals;
@@ -426,11 +436,11 @@ impl Drop for Rows {
 }
 
 #[cfg(test)]
-mod pose_cost {
+pub(crate) mod pose_cost {
     use super::*;
     use std::time::Instant;
 
-    fn pose_file(name: &str, width: u32, height: u32) -> (std::path::PathBuf, String, Access) {
+    pub(crate) fn pose_file(name: &str, width: u32, height: u32) -> (std::path::PathBuf, String, Access) {
         let root =
             std::env::temp_dir().join(format!("futureox-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

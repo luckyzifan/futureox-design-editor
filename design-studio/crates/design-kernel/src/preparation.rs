@@ -178,6 +178,7 @@ impl Preparation {
         if !matches!(method,"render_linear"|"render_png"|"render_color_png"|"render_region_png"|"render_cpu_frame"){return Err("Invalid source bitmap render request".into());}
         let index=match lane {"canvas"=>0,"interaction"=>1,_=>return Err("Invalid preparation lane".into())};
         let access=crate::source_bitmap_pixels::Access::new(directory);
+        let access = if method == "render_cpu_frame" { access.for_cpu_frame() } else { access };
         self.lanes[index].engine.set_source_bitmaps(Some(access.clone()));
         let result=self.request(lane,method,args);
         self.lanes[index].engine.set_source_bitmaps(None);
