@@ -1,11 +1,20 @@
 import { assertFdAppendSupported } from './fd-extensions'
 import { cloneValue } from './draft'
 import { defaultColorSettings } from './color'
-import { node, uid, type DesignDocument } from './model'
+import { node, uid, type Bounds, type DesignDocument, type Page } from './model'
 import { scene, unionBounds } from './geometry'
 import { importClipboardDependencies, remapReferences, templateMap } from './components'
 import { emptySystem, remapDesignDependencies } from './design-system'
 import { captureClipboardSemantics, clipboardDependencyNodes, applyClipboardSemantics } from './clipboard-semantics'
+
+function authoredRootBounds(document: DesignDocument, page: Page) {
+  const roots = new Set(page.children)
+  const boxes: Bounds[] = []
+  // Spatial projection can introduce entries. Measure only the authored roots
+  // and keep the scene visitor's resolved bounds (including child unions).
+  for (const entry of scene(document, page.id)) if (roots.has(entry.id)) boxes.push(entry.bounds)
+  return boxes
+}
 
 /** One atomic append. A static group per source page keeps authored coordinates,
  * clips and animation keyframes intact, and makes each import easy to move. */
@@ -31,8 +40,8 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
   }
   target.schemaVersion = Math.max(target.schemaVersion, source.schemaVersion) as DesignDocument['schemaVersion']
   // Measure the destination while every node is still attached to a page.
-  const existing = scene(target, pageId).filter(item => page.children.includes(item.id))
-  const occupied = unionBounds(existing.map(item => item.bounds))
+  const existing = authoredRootBounds(target, page)
+  const occupied = unionBounds(existing)
   let x = existing.length ? occupied.x + occupied.width + 120 : 0
   const y = existing.length ? occupied.y : 0
   const roots = sourcePages.flatMap(p => p.children), nodes = Object.values(source.nodes)
@@ -81,17 +90,20 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
   const groups: string[] = []
   // Apply behavior while roots still belong to the destination page, then put
   // them under static groups. No keyframe is offset or re-interpolated.
-  page.children.push(...roots.map(id => ids.get(id)!))
+  const importedRoots = new Set<string>()
+  for (const id of roots) {
+    const local = ids.get(id)!
+    page.children.push(local)
+    importedRoots.add(local)
+  }
   applyClipboardSemantics(target, source, roots, dependencies.nodeIds, dependencies.designSystem, semantics, pageId, 0)
+  page.children = page.children.filter(id => !importedRoots.has(id))
   for (const sourcePage of sourcePages) {
-    const items = scene(source, sourcePage.id).filter(item => sourcePage.children.includes(item.id))
-    const box = unionBounds(items.map(item => item.bounds))
+    const box = unionBounds(authoredRootBounds(source, sourcePage))
     const group = node('group', x - box.x, y - box.y, Math.max(1, box.width), Math.max(1, box.height))
     group.name = (sourcePages.length === 1 ? source.name : `${source.name} · ${sourcePage.name}`).slice(0, 200)
     group.fills = []; group.strokes = []; group.effects = []; group.blend = 'pass-through'
     group.children = sourcePage.children.map(id => ids.get(id)!)
-    const children = new Set(group.children)
-    page.children = page.children.filter(id => !children.has(id))
     page.children.push(group.id); target.nodes[group.id] = group; groups.push(group.id)
     if (source.reviews?.length) {
       target.reviews ??= []

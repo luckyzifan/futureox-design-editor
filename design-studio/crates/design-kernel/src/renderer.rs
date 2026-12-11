@@ -10878,12 +10878,17 @@ impl Painter<'_> {
             NodeWindow::Band(rect) => (None, Some(rect)),
         };
         let bounded = output.is_some() && self.bounded_node(id);
+        // The reverse painter walk also gives each child its output rectangle.
+        // Its inputs are immutable for this node, including through a backdrop
+        // pass. Keep the rectangles for the forward paint below.
+        let mut child_outputs = None;
         let mut r = if let Some(part) = band {
             basis.intersect(part)
         } else if bounded {
-            self.regional_children(n.render_children(), basis.intersect(output.unwrap()))?
-                .0
-                .intersect(basis)
+            let (needed, outputs) =
+                self.regional_children(n.render_children(), basis.intersect(output.unwrap()))?;
+            child_outputs = Some(outputs);
+            needed.intersect(basis)
         } else {
             basis
         };
@@ -11247,14 +11252,11 @@ impl Painter<'_> {
                 }
             }
         } else if !bounded && self.prefix_index(id, n.render_children()).is_some() {
-            let children = n.render_children().to_vec();
-            self.paint_cached_list(id, &children, &mut layer, child_mask, geometric)?;
-        } else if bounded {
-            let children: Vec<String> = n.render_children().to_vec();
-            let (_, outputs) =
-                self.regional_children(&children, basis.intersect(output.unwrap()))?;
+            self.paint_cached_list(id, n.render_children(), &mut layer, child_mask, geometric)?;
+        } else if let Some(outputs) = child_outputs {
+            let children = n.render_children();
             let edited = (!geometric)
-                .then(|| self.prefix_index(id, &children))
+                .then(|| self.prefix_index(id, children))
                 .flatten();
             let start = match edited {
                 Some(index) if self.restore_prefix(&mut layer) => index,
@@ -11283,7 +11285,7 @@ impl Painter<'_> {
                 )?;
             }
         } else {
-            let children = n.render_children().to_vec();
+            let children = n.render_children();
             let mark = if geometric || band.is_some() {
                 None
             } else {

@@ -204,7 +204,7 @@ struct FlowPlan {
     trailing: f64,
     authored: f64,
     flow: Vec<usize>,
-    backgrounds: Vec<usize>,
+    background: Option<usize>,
     gaps: Vec<f64>,
 }
 
@@ -243,9 +243,19 @@ fn is_background(baseline: &[ArchivedChild], index: usize, axis: usize, declared
 fn flow_plan(model: &SmartLayoutModel, axis: usize) -> FlowPlan {
     let declared = model.axis as usize;
     let authored = if axis == declared { model.group_size } else { model.cross_extent };
-    let visible: Vec<usize> = model.baseline.iter().enumerate().filter(|(_, child)| child.visible).map(|(index, _)| index).collect();
-    let backgrounds: Vec<usize> = visible.iter().copied().filter(|&index| is_background(&model.baseline, index, axis, declared)).collect();
-    let mut flow: Vec<usize> = visible.into_iter().filter(|index| !backgrounds.contains(index)).collect();
+    let mut flow: Vec<usize> = model.baseline.iter().enumerate()
+        .filter_map(|(index, child)| child.visible.then_some(index))
+        .collect();
+    // A background must be strictly longer than every other visible sibling.
+    // Only the longest can qualify. The original extent/epsilon check still
+    // rejects ties, partial overlaps and the single-child case.
+    let length = |index: usize| archived_span(&model.baseline[index], axis, declared).1;
+    let background = flow.iter().copied()
+        .max_by(|&a, &b| length(a).total_cmp(&length(b)))
+        .filter(|&index| is_background(&model.baseline, index, axis, declared));
+    if let Some(background) = background {
+        flow.retain(|&index| index != background);
+    }
     flow.sort_by(|&left, &right| {
         let (left_at, _) = archived_span(&model.baseline[left], axis, declared);
         let (right_at, _) = archived_span(&model.baseline[right], axis, declared);
@@ -262,7 +272,7 @@ fn flow_plan(model: &SmartLayoutModel, axis: usize) -> FlowPlan {
         authored - (at + size)
     }).unwrap_or(0.);
     let gap = gaps.first().copied().unwrap_or(0.);
-    FlowPlan { axis, gap, leading, trailing, authored, flow, backgrounds, gaps }
+    FlowPlan { axis, gap, leading, trailing, authored, flow, background, gaps }
 }
 
 fn spread_along(model: &SmartLayoutModel, plan: &FlowPlan) -> bool {
@@ -392,13 +402,13 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
     let Some(model) = model(doc, id) else {
         return;
     };
-    if model.axis > 1 || model.anchor > 2 || !model.gap.is_finite() {
+    if model.axis > 1 || model.anchor > 2 || !model.gap.is_finite() || !identity_rows(node) {
         return;
     }
     let plan = active_plan(&model);
     let axis = plan.axis;
     let declared = model.axis as usize;
-    if !identity_rows(node) || plan.flow.is_empty() {
+    if plan.flow.is_empty() {
         return;
     }
     let extent = main_size(node, axis);
@@ -434,7 +444,6 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
     if !changed {
         return;
     }
-    let flow: std::collections::BTreeSet<usize> = plan.flow.iter().copied().collect();
     let child_ids = node.children.clone();
     // Same roster and no rotated flow child: keep each archived gap and
     // collapse a hidden child's two neighboring spaces to the larger one.
@@ -451,7 +460,8 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
             .filter_map(|(index, id)| {
                 // Archived backgrounds stretch with the group. A child added after
                 // import joins the flow; it has no background classification.
-                if index < model.baseline.len() && !flow.contains(&index) {
+                if model.baseline.get(index).is_some_and(|child| !child.visible)
+                    || plan.background == Some(index) {
                     return None;
                 }
                 let child = doc.nodes.get(id)?;
@@ -498,7 +508,6 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
     } else {
         origin
     };
-    let backgrounds = plan.backgrounds.clone();
     let authored = plan.authored;
     let group = doc.nodes.get_mut(id).expect("group node");
     if axis == 0 {
@@ -515,22 +524,58 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
             child.transform.0[4 + axis] = at + anchor_shift;
         }
     }
-    for index in backgrounds {
-        let Some(child_id) = child_ids.get(index) else { continue };
-        let Some(archived) = model.baseline.get(index) else { continue };
-        let Some(child) = doc.nodes.get(child_id) else { continue };
-        if !child.visible || !identity_rows(child) {
-            continue;
-        }
+    if let Some(index) = plan.background
+        && let Some(child_id) = child_ids.get(index)
+        && let Some(archived) = model.baseline.get(index)
+        && let Some(child) = doc.nodes.get(child_id)
+        && child.visible && identity_rows(child)
+    {
         let (inset, archived_size) = archived_span(archived, axis, declared);
         let inset_end = authored - (inset + archived_size);
         let size = (target - inset - inset_end).max(0.01);
-        let Some(child) = doc.nodes.get_mut(child_id) else { continue };
+        let Some(child) = doc.nodes.get_mut(child_id) else { return };
         child.transform.0[4 + axis] = inset;
         if axis == 0 {
             crate::mutation::resize(child, size, child.height);
         } else {
             crate::mutation::resize(child, child.width, size);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn longest_visible_candidate_matches_exhaustive_background_classification() {
+        let child = |main, size, cross, cross_size| ArchivedChild {
+            visible: true, main, size, cross, cross_size, text: None,
+        };
+        let mut model = SmartLayoutModel {
+            axis: 0, anchor: 0, min_size: 0., max_size: 0., gap: 0.,
+            leading: 0., trailing: 0., group_size: 100., cross_extent: 80.,
+            baseline: vec![
+                child(0., 100., 1., 30.),
+                child(0.25, 99., 0., 80.),
+                child(20., 12., 50., 10.),
+                child(130., 8., 79., 2.),
+            ],
+        };
+        for size in [99., 99.5, 100., 100.25, 101.] {
+            model.baseline[1].size = size;
+            for mask in 0u8..16 {
+                for (i, child) in model.baseline.iter_mut().enumerate() {
+                    child.visible = mask & (1 << i) != 0;
+                }
+                for axis in 0..2 {
+                    let expected: Vec<_> = (0..model.baseline.len())
+                        .filter(|&i| model.baseline[i].visible && is_background(&model.baseline, i, axis, 0))
+                        .collect();
+                    let plan = flow_plan(&model, axis);
+                    assert_eq!(plan.background.into_iter().collect::<Vec<_>>(), expected);
+                }
+            }
         }
     }
 }
