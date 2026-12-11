@@ -19,7 +19,7 @@ import {parameters} from './types.ts'
 export async function run() {
   const surface = {x:0,y:0,w:1,h:1}, taps = {...surface,w:2,h:2}
   const bytes = new WebGlDriver()
-  let mixed, exact, renderer
+  let mixed, exact, renderer, tent, reversed, split
   try {
     const gl = bytes.canvas.getContext('webgl2')
     const info = gl.getExtension('WEBGL_debug_renderer_info')
@@ -34,6 +34,19 @@ export async function run() {
     u[16]=24;u[38]=0.5;u[39]=1
     bytes.pass(target,u,[plane,plane,plane,plane])
     mixed=Array.from(await bytes.readSurface(target),v=>Math.round(v*255))
+    await bytes.prepareScene({nodes:{},softwareRaster:false})
+    u[39]=0
+    const resolvePair=async values=>{
+      const pixels=new Uint8ClampedArray(values.flatMap(c=>[c,c,c,255]))
+      const image=await createImageBitmap(new ImageData(pixels,2,2))
+      const src=bytes.upload(image)
+      image.close()
+      bytes.pass(target,u,[src,src,src,src])
+      return Array.from(await bytes.readSurface(target),v=>Math.round(v*255))
+    }
+    tent=await resolvePair([212,255,212,255])
+    reversed=await resolvePair([255,212,255,212])
+    split=await resolvePair([212,255,255,212])
   } finally { bytes.dispose() }
   const managed=new WebGlDriver(true)
   try {
@@ -43,7 +56,7 @@ export async function run() {
     managed.pass(target,u,[])
     exact=Array.from(await managed.readSurface(target))
   } finally { managed.dispose() }
-  return {renderer,mixed,exact}
+  return {renderer,mixed,exact,tent,reversed,split}
 }`,resolveDir:src,loader:'ts'},
   })
   const data=await page.evaluate('(()=>{'+outputFiles[0].text+';return probe.run()})()')
@@ -53,4 +66,7 @@ export async function run() {
   assert.equal(data.mixed[3],255)
   assert.ok(data.mixed.slice(0,3).every(c=>Math.abs(c-128)<=1))
   assert.deepEqual(data.exact,[1.5,0.25,0.75,1])
+  assert.deepEqual(data.tent,[234,234,234,255])
+  assert.deepEqual(data.reversed,data.tent)
+  assert.deepEqual(data.split,[233,233,233,255])
 })

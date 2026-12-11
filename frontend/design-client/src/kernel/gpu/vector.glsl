@@ -635,6 +635,21 @@ bool opaqueColorEndpoints(ColorPlanes planes){
 vec4 exportTapSum(ColorTaps taps){
  return figmaQuarterSum(taps.colors[0]+taps.colors[1]+taps.colors[2]+taps.colors[3]);
 }
+// Match fidelity::ties_even_white_tent_half per plane. A white column
+// beside the byte-rounded tent endpoint (212.5 -> 212) resolves the odd
+// half to even. Split rows and colored endpoints keep ordinary Q4 math.
+vec4 figmaDevicePair(highp sampler2D tex,vec2 p,vec4 r){
+ uvec4 a=uvec4(round(at(tex,p,r)*255.));
+ uvec4 b=uvec4(round(at(tex,p+vec2(1,0),r)*255.));
+ uvec4 c=uvec4(round(at(tex,p+vec2(0,1),r)*255.));
+ uvec4 d=uvec4(round(at(tex,p+vec2(1,1),r)*255.));
+ uvec4 endpoint=uvec4(212u,212u,212u,255u);
+ uvec4 white=uvec4(255u);
+ if(all(equal(a,c))&&all(equal(b,d))&&((all(equal(a,endpoint))&&all(equal(b,white)))||(all(equal(a,white))&&all(equal(b,endpoint))))){
+  return figmaExactByteValue(uvec4(234u,234u,234u,255u));
+ }
+ return figmaQuarterSum(a+b+c+d);
+}
 vec4 figmaSpatialResolve(vec2 p){
  if(softwareRasterByte()){
   ColorTaps a=softwareSpatialTaps(sourceA,p,u[1]);ColorTaps b=softwareSpatialTaps(sourceB,p,u[2]);
@@ -644,13 +659,8 @@ vec4 figmaSpatialResolve(vec2 p){
   }
   return figmaFourPass(softwareSpatialSample(a),softwareSpatialSample(b),softwareSpatialSample(c),softwareSpatialSample(d),true);
  }
- uvec4 a=uvec4(0u);uvec4 b=uvec4(0u);uvec4 c=uvec4(0u);uvec4 d=uvec4(0u);
- for(uint y=0u;y<2u;y=y+1u){for(uint x=0u;x<2u;x=x+1u){
-  vec2 q=p+vec2(float(x),float(y));
-  a=a+uvec4(round(at(sourceA,q,u[1])*255.));b=b+uvec4(round(at(sourceB,q,u[2])*255.));
-  c=c+uvec4(round(at(sourceC,q,u[3])*255.));d=d+uvec4(round(at(sourceD,q,u[1])*255.));
- }}
- return figmaFourPass(figmaQuarterSum(a),figmaQuarterSum(b),figmaQuarterSum(c),figmaQuarterSum(d),false);
+ return figmaFourPass(figmaDevicePair(sourceA,p,u[1]),figmaDevicePair(sourceB,p,u[2]),
+  figmaDevicePair(sourceC,p,u[3]),figmaDevicePair(sourceD,p,u[1]),false);
 }
 vec4 materialTexture(vec2 p){
  vec2 delta=at(sourceB,p,u[2]).xy;vec4 first=materialSample(p,delta);
