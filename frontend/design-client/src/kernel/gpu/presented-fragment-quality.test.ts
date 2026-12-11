@@ -43,6 +43,7 @@ function fixture() {
   const reports: any[] = [], draw = vi.fn(), submit = vi.fn(), wait = vi.fn(() => { throw Error('Unexpected diagnostic GPU wait') })
   const pass = { setScissorRect() {}, setPipeline() {}, setBindGroup() {}, draw, end() {} }
   const presenter = Object.assign(Object.create(ResidentPresenter.prototype), {
+    clippedReplays: new WeakSet(), targetViews: new WeakMap(),
     terminalQualityGate: new TerminalQualityGate(), diagnosticCoverageAt: 100, diagnosticFields: () => ({}),
     composedViewports: new WeakSet<GPUTexture>(),
     payload: { assertOpen() {} }, frames: 0, imports: 0, captures: 0, bytes: 0,

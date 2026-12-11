@@ -163,6 +163,12 @@ test('positive delete dispatcher deduplicates selected subtree, retains independ
   await render([g, child, locked], [g.id, locked.id]); await act(async () => editor.select([g.id, child.id, locked.id]))
   const before = editor.state.doc
   await act(async () => { await dispatchEditorCommand(editor, 'delete') })
+  // A mixed locked selection is atomic. Deleting only editable roots
+  // must still deduplicate the parent and its selected child.
+  expect(editor.state.doc).toBe(before)
+  expect(editor.canUndo).toBe(false)
+  await act(async () => editor.select([g.id, child.id]))
+  await act(async () => { await dispatchEditorCommand(editor, 'delete') })
   expect(editor.state.doc.nodes[g.id]).toBeUndefined(); expect(editor.state.doc.nodes[child.id]).toBeUndefined()
   expect(editor.state.doc.nodes[locked.id]).toEqual(before.nodes[locked.id]); expect(editor.state.doc.pages[0].children).toEqual([locked.id])
   const after = editor.state.doc

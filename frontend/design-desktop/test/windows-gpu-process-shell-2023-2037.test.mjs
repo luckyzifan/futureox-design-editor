@@ -62,6 +62,7 @@ test('issue #2023: nativeTheme background colors, Windows Jump List tasks, and f
 test('issue #2026: shader compile progress heartbeats extend idle wait up to bounded maxTimeoutMs', async () => {
   let spawnedChild
   const bridge = new NativeRenderProcess('/fake/design-render', undefined, 'dx12', {
+    protocol: 'json',
     timeoutMs: 220,
     maxTimeoutMs: 700,
     platform: 'linux',
@@ -108,6 +109,7 @@ test('issue #2028: host GPU preference, working budget, and pipeline cache dir r
     let child
     const bridge = new NativeRenderProcess('/fake/design-render', undefined, 'auto', {
       platform,
+      protocol: 'json',
       gpuPreference: 'integrated',
       gpuWorkingBudgetMiB: 512,
       pipelineCacheDir: '/tmp/futureox-cache',

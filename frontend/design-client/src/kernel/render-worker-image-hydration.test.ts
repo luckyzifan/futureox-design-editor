@@ -542,8 +542,10 @@ test.each(['preview', 'reverse zoom'] as const)('real render worker retires obso
     if (reverse) {
       camera(4)                      // same-density pan
       camera(1, cameraSequence - 1)  // stale frame
-      camera(3)                      // small reversal
+      camera(3.75)                   // small reversal within the 15% density band
       expect(preparation.cancelFlag && Atomics.load(preparation.cancelFlag, 0)).toBe(0)
+      camera(3)                      // 4x now exceeds the active density by over 15%
+      expect(preparation.cancelFlag && Atomics.load(preparation.cancelFlag, 0)).toBe(1)
     }
     cancel()
     expect((await w.finish(701)).error).toContain('PREVIEW_CANCELLED')

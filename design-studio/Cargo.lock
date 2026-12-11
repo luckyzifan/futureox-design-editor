@@ -643,6 +643,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "futureox-design-formats"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futureox-design-color",
+ "futureox-design-runtime",
+ "miniz_oxide 0.9.1",
+ "plist",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "sha1",
+ "unicode-segmentation",
+ "zip",
+]
+
+[[package]]
 name = "futureox-design-foundation"
 version = "0.1.0"
 dependencies = [
@@ -682,6 +699,7 @@ dependencies = [
  "bytemuck",
  "flo_curves",
  "futureox-design-color",
+ "futureox-design-formats",
  "futureox-design-foundation",
  "futureox-design-geometry",
  "futureox-design-native-accel",
@@ -702,7 +720,6 @@ dependencies = [
  "png",
  "rkyv",
  "rustybuzz",
- "ruzstd",
  "serde",
  "serde_json",
  "sha1",

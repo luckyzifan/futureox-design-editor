@@ -11,7 +11,7 @@ import { TextStylePanel } from './TextStylePanel'
 import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { AlignmentControls } from './AlignmentControls'
 import { Editor } from './engine'
-import { blank, defaultLayout, defaultTextStyle, node } from './model'
+import { blank, defaultLayout, defaultPatternTile, defaultTextStyle, node } from './model'
 import { interfacePreference } from './interface-preference'
 import { PendingEditContext } from './pending-edit-context'
 import { NumberField } from './fields'
@@ -188,7 +188,7 @@ test('mixed width retains supported per-node relative-expression bases across a 
 
 test('image tiling placeholders switch language without changing tile values or input identity', async () => {
   fixture()
-  editor.updateProperties(ids, n => { n.fills[0].kind = 'image' })
+  editor.updateProperties(ids, n => { n.fills[0].kind = 'image'; n.fills[0].tile = defaultPatternTile() })
   await act(async () => root.render(<Panel kind="inspector" />))
   const fields = [...mount.querySelectorAll<HTMLInputElement>('input[placeholder="0 = 原始尺寸"]')]
   expect(fields).toHaveLength(2)

@@ -60,7 +60,7 @@ async function sha256Hex(bytes: Uint8Array, request?: ImportRequest): Promise<st
 
 /**
  * Parses all faces inside one `.ttf` / `.otf` / `.ttc` / `.otc` byte buffer.
- * Face 0 keeps the historical bare SHA-256 digest ID; collection faces > 0 use `${digest}-${index}`.
+ * All imported faces, including face 0, use `${digest}-${index}`.
  */
 export async function parseFontFileBytes(
   bytes: Uint8Array,

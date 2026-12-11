@@ -222,7 +222,9 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     : ['script','animate','animateTransform','set']
   const descendants = root.getElementsByTagName('*')
   for (let index = 0, count = descendants.length; index < count; index++) {
-    const element = descendants.item(index)!
+    // Indexed access avoids resolving the named property "item" against
+    // every element for each iteration of a live HTMLCollection.
+    const element = descendants[index]
     if (forbiddenTags.includes(element.localName) || Array.from(element.attributes).some(a => /^on/i.test(a.name))) throw new Error('SVG 动态或活动内容不能导入')
   }
   const rootPresentation = svgRootPresentation(root)
