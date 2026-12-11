@@ -158,7 +158,7 @@ test('Sketch component shortcuts use six local categories and preserve the canva
     expect(editor!.state.view).toEqual(view)
   }
   const frameTab = [...region.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(tab => tab.textContent === '画框模板')!
-  frameTab.focus()
+  await act(async () => frameTab.focus())
   await press(frameTab, 'f', { code: 'KeyF', metaKey: true, altKey: true })
   expect(document.activeElement).toBe(search)
   await act(async () => {
