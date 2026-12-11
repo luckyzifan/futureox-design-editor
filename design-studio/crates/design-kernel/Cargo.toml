@@ -144,6 +144,7 @@ path = "src/bin/sketch_import.rs"
 required-features = ["document-interop"]
 
 [dev-dependencies]
+futureox-design-gpu-packet = { path = "../design-gpu-packet", features = ["test-support"] }
 # Legacy Sketch fixtures construct binary property lists directly.
 plist.workspace = true
 futureox-design-color = { path = "../design-color", features = ["test-support"] }
