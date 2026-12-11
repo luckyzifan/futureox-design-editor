@@ -144,12 +144,12 @@ pub struct WorkingTransform {
     icc: Option<std::sync::Arc<moxcms::TransformF32Executor>>,
     row: Vec<f32>,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 std::thread_local! { static ICC_PREPARATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn icc_preparations() -> usize { ICC_PREPARATIONS.with(std::cell::Cell::get) }
 fn prepare_icc(icc: &[u8]) -> Result<std::sync::Arc<moxcms::TransformF32Executor>, String> {
-    #[cfg(test)] ICC_PREPARATIONS.with(|n|n.set(n.get()+1));
+    #[cfg(any(test, feature = "test-support"))] ICC_PREPARATIONS.with(|n|n.set(n.get()+1));
         use moxcms::{
             ColorProfile, DataColorSpace, Layout, ParsingOptions, ToneReprCurve, TransformOptions,
         };
