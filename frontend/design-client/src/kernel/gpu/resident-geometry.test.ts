@@ -19,3 +19,43 @@ test('GPU mirror remains bit-identical through sparse edits, resize, transfer an
   const transferred=structuredClone(edited,{transfer:[edited.buffer]});expect(submit(transferred)).toBe(0)
   mirror.reset();device=new Uint32Array(1024);expect(submit(transferred)).toBe(1024)
 })
+
+test('sparse uploads preserve every word, bound writes and invalidate a partial upload', () => {
+  const mirror = new ResidentGeometry()
+  const backing = new Float32Array(65538)
+  const values = backing.subarray(1, -1)
+  const bits = new Uint32Array(values.buffer, values.byteOffset, values.length)
+  const device = new Uint32Array(values.length)
+  const submit = (enabled = true, data = values) => {
+    const writes: number[] = []
+    const bytes = mirror.upload(data, enabled, (offset, words) => {
+      device.set(words, offset / 4)
+      writes.push(words.byteLength)
+    })
+    expect(bytes).toBe(writes.reduce((sum, n) => sum + n, 0))
+    expect(device.subarray(0, data.length).every((v, i) => v === bits[i])).toBe(true)
+    return writes
+  }
+  expect(submit()).toEqual([values.byteLength])
+  expect(submit()).toEqual([])
+  bits[0] = 0x80000000
+  bits[bits.length - 1] = 0x7fc00001
+  expect(submit()).toEqual([4, 4])
+  bits[0] = 0
+  bits[bits.length - 1]++
+  expect(submit(false)).toEqual([values.byteLength])
+  for (let i = 0; i < 9; i++) bits[i * 2048]++
+  expect(submit()).toHaveLength(1)
+  values.fill(0.25)
+  expect(submit()).toEqual([values.byteLength])
+  expect(submit(true, values.subarray(0, 16))).toEqual([])
+  expect(submit()).toEqual([values.byteLength - 64])
+  bits[0]++
+  bits[bits.length - 1]++
+  expect(() => mirror.upload(values, true, (offset, words) => {
+    if (offset) throw Error('write failed')
+    device.set(words)
+  })).toThrow('write failed')
+  expect(mirror.bytes).toBe(0)
+  expect(submit()).toEqual([values.byteLength])
+})

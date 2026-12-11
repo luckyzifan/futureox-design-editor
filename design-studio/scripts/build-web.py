@@ -41,6 +41,9 @@ KERNEL_INPUT_FILES = (
     'design-studio/crates/design-formats/Cargo.toml',
     'design-studio/crates/design-kernel/Cargo.toml',
     'design-studio/crates/design-kernel/build.rs',
+    # Inputs outside Cargo's source tree read by build.rs and fig/export.rs.
+    'frontend/design-desktop/src/preparation-methods-v1.ts',
+    'frontend/design-desktop/assets/branding/futureox-desgin-32.png',
     'design-studio/scripts/build-web.py',
     'rust-toolchain.toml',
     '.cargo/config.toml',

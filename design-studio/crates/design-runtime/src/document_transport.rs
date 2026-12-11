@@ -1,11 +1,12 @@
 //! Private desktop multipart framing. Aggregate admission is independent of the
 //! fixed per-frame limit; assembly owns one resource-bounded request at a time.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use futureox_design_native_accel::canonical_base64_decoded_len;
 use serde::{Deserialize, Serialize};
 use std::io;
 pub const CHUNK_BYTES: usize = 1024 * 1024;
 pub fn transfer_byte_limit() -> usize {
-    crate::document_byte_limit()
+    crate::capacity::document_byte_limit()
         .saturating_mul(2)
         .saturating_add(64 * 1024)
 }
@@ -49,49 +50,6 @@ fn invalid() -> io::Error {
         io::ErrorKind::InvalidData,
         "Invalid desktop document transfer",
     )
-}
-const fn base64_sextet(byte: u8) -> u8 {
-    match byte {
-        b'A'..=b'Z' => byte - b'A',
-        b'a'..=b'z' => byte - b'a' + 26,
-        b'0'..=b'9' => byte - b'0' + 52,
-        b'+' => 62,
-        b'/' => 63,
-        _ => 0xff,
-    }
-}
-const BASE64_TABLE: [u8; 256] = {
-    let mut table = [0xff; 256];
-    let mut i = 0;
-    while i < 256 {
-        table[i] = base64_sextet(i as u8);
-        i += 1;
-    }
-    table
-};
-pub(crate) fn canonical_base64_decoded_len(data: &[u8]) -> Option<usize> {
-    let len = data.len();
-    if len < 4 || !len.is_multiple_of(4) {
-        return None;
-    }
-    let pad = if data[len - 1] == b'=' {
-        if data[len - 2] == b'=' { 2 } else { 1 }
-    } else {
-        0
-    };
-    let body_end = len - pad;
-    for &b in &data[..body_end] {
-        if BASE64_TABLE[b as usize] == 0xff {
-            return None;
-        }
-    }
-    if pad == 1 && (BASE64_TABLE[data[len - 2] as usize] & 0b11) != 0 {
-        return None;
-    }
-    if pad == 2 && (BASE64_TABLE[data[len - 3] as usize] & 0b1111) != 0 {
-        return None;
-    }
-    Some((len / 4) * 3 - pad)
 }
 #[cfg(test)]
 pub(crate) fn is_canonical_base64(data: &str, decoded_len: usize) -> bool {
@@ -160,6 +118,9 @@ impl Assembler {
     }
 }
 pub fn chunk(bytes: &[u8], offset: usize, id: &str) -> io::Result<Vec<u8>> {
+    if offset >= bytes.len() || id.is_empty() || id.len() > 128 {
+        return Err(invalid());
+    }
     let end = offset.saturating_add(CHUNK_BYTES).min(bytes.len());
     let mut frame = serde_json::to_vec(&Envelope {
         desktop_chunk: Chunk {
@@ -321,5 +282,43 @@ mod tests {
         let mut a = Assembler::default();
         assert!(a.accept(over_chunk, CHUNK_BYTES * 2).is_err());
         assert!(!a.incomplete());
+    }
+
+    #[test]
+    fn malformed_native_blocks_never_extend_the_accepted_prefix() {
+        let mut reader = Assembler::default();
+        let good = vec![0xa5; CHUNK_BYTES + 48];
+        assert!(
+            reader
+                .accept(chunk(&good, 0, "a").unwrap(), good.len())
+                .unwrap()
+                .is_none()
+        );
+        for invalid in [
+            "AB==", "YR==", "AAB=", "AA-A", "AA_A", "====", "A===", "AAAA\n",
+        ] {
+            // Also exercise the vectorized path, including the tail after a full SIMD word.
+            for prefix in ["", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"] {
+                let wire = serde_json::to_vec(&Envelope {
+                    desktop_chunk: Chunk {
+                        version: 1,
+                        id: "a".to_owned(),
+                        total: good.len(),
+                        offset: CHUNK_BYTES,
+                        data: format!("{prefix}{invalid}"),
+                    },
+                })
+                .unwrap();
+                assert!(reader.accept(wire, good.len()).is_err());
+                assert_eq!(reader.active.as_ref().unwrap().2.len(), CHUNK_BYTES);
+            }
+        }
+        assert!(chunk(&good, good.len() + 1, "a").is_err());
+        assert_eq!(
+            reader
+                .accept(chunk(&good, CHUNK_BYTES, "a").unwrap(), good.len())
+                .unwrap(),
+            Some(good)
+        );
     }
 }

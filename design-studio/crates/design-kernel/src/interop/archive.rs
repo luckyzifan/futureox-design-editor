@@ -29,25 +29,10 @@ pub(super) fn archive_limit(message: &str) -> Error {
     Error::Unsupported(format!("archive resource limit: {message}"))
 }
 
-pub(super) fn read_zip(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
-    read_zip_bounded(bytes, archive_limits())
-}
-
-pub(super) fn read_zip_bounded(
+fn checked_archive(
     bytes: &[u8],
     limits: ArchiveLimits,
-) -> Result<BTreeMap<String, Vec<u8>>> {
-    read_zip_bounded_filtered(bytes, limits, None)
-}
-
-/// `only` expands just those members. Every other member stays compressed and
-/// does not spend the expanded-byte budget. A requested member still uses the
-/// same per-entry and total ceilings; exceeding one is an error, not a skip.
-pub(super) fn read_zip_bounded_filtered(
-    bytes: &[u8],
-    limits: ArchiveLimits,
-    only: Option<&BTreeSet<String>>,
-) -> Result<BTreeMap<String, Vec<u8>>> {
+) -> Result<zip::ZipArchive<std::io::Cursor<&[u8]>>> {
     if bytes.len() > limits.input {
         return Err(archive_limit("input bytes"));
     }
@@ -108,7 +93,7 @@ pub(super) fn read_zip_bounded_filtered(
         ));
     }
     let cursor = std::io::Cursor::new(bytes);
-    let mut archive = zip::ZipArchive::new(cursor).map_err(|e| Error::NotAZip(e.to_string()))?;
+    let archive = zip::ZipArchive::new(cursor).map_err(|e| Error::NotAZip(e.to_string()))?;
     if archive.central_directory_start() != directory_start as u64 {
         return Err(Error::NotAZip(
             "inconsistent central directory offset".into(),
@@ -119,6 +104,29 @@ pub(super) fn read_zip_bounded_filtered(
             "duplicate central directory identity".into(),
         ));
     }
+    Ok(archive)
+}
+
+pub(super) fn read_zip(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
+    read_zip_bounded(bytes, archive_limits())
+}
+
+pub(super) fn read_zip_bounded(
+    bytes: &[u8],
+    limits: ArchiveLimits,
+) -> Result<BTreeMap<String, Vec<u8>>> {
+    read_zip_bounded_filtered(bytes, limits, None)
+}
+
+/// `only` expands just those members. Every other member stays compressed and
+/// does not spend the expanded-byte budget. A requested member still uses the
+/// same per-entry and total ceilings; exceeding one is an error, not a skip.
+pub(super) fn read_zip_bounded_filtered(
+    bytes: &[u8],
+    limits: ArchiveLimits,
+    only: Option<&BTreeSet<String>>,
+) -> Result<BTreeMap<String, Vec<u8>>> {
+    let mut archive = checked_archive(bytes, limits)?;
     let mut out = BTreeMap::new();
     let mut names = std::collections::BTreeSet::new();
     let mut total = 0u64;
@@ -192,71 +200,7 @@ pub(super) struct ZipMember {
 /// Names and declared sizes only. The same directory checks run, and no member
 /// body is expanded.
 pub(super) fn sketch_zip_members(bytes: &[u8], limits: ArchiveLimits) -> Result<Vec<ZipMember>> {
-    if bytes.len() > limits.input {
-        return Err(archive_limit("input bytes"));
-    }
-    let zip64_window = &bytes[bytes.len().saturating_sub(22 + 20 + u16::MAX as usize)..];
-    if zip64_window
-        .windows(4)
-        .any(|sig| sig == b"PK\x06\x06" || sig == b"PK\x06\x07")
-    {
-        return Err(Error::Unsupported(
-            "ZIP64 archives are not supported (ZIP32 required)".into(),
-        ));
-    }
-    let end = (bytes.len().saturating_sub(22 + u16::MAX as usize)..bytes.len().saturating_sub(21))
-        .rev()
-        .find(|&at| {
-            bytes.get(at..at + 4) == Some(b"PK\x05\x06")
-                && at + 22 + u16::from_le_bytes([bytes[at + 20], bytes[at + 21]]) as usize
-                    == bytes.len()
-        })
-        .ok_or_else(|| Error::NotAZip("missing ZIP32 end record".into()))?;
-    if u16::from_le_bytes([bytes[end + 10], bytes[end + 11]]) == u16::MAX
-        || u32::from_le_bytes(bytes[end + 12..end + 16].try_into().unwrap()) == u32::MAX
-        || u32::from_le_bytes(bytes[end + 16..end + 20].try_into().unwrap()) == u32::MAX
-    {
-        return Err(Error::Unsupported(
-            "ZIP64 archives are not supported (ZIP32 required)".into(),
-        ));
-    }
-    let directory_size = u32::from_le_bytes(bytes[end + 12..end + 16].try_into().unwrap()) as usize;
-    let directory_start = end
-        .checked_sub(directory_size)
-        .ok_or_else(|| Error::NotAZip("invalid central directory size".into()))?;
-    let mut at = directory_start;
-    let mut records = 0;
-    while bytes.get(at..at.saturating_add(4)) == Some(b"PK\x01\x02") {
-        let header = bytes
-            .get(at..at.saturating_add(46))
-            .ok_or_else(|| Error::NotAZip("truncated central directory".into()))?;
-        let length = |offset| u16::from_le_bytes([header[offset], header[offset + 1]]) as usize;
-        at = at
-            .checked_add(46 + length(28) + length(30) + length(32))
-            .filter(|end| *end <= bytes.len())
-            .ok_or_else(|| Error::NotAZip("truncated central entry".into()))?;
-        records += 1;
-        if records > limits.entries {
-            return Err(archive_limit("entry count"));
-        }
-    }
-    if at != end || bytes.get(at..at.saturating_add(4)) != Some(b"PK\x05\x06") {
-        return Err(Error::Unsupported(
-            "non-ZIP32 or unsupported central directory trailer".into(),
-        ));
-    }
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
-        .map_err(|e| Error::NotAZip(e.to_string()))?;
-    if archive.central_directory_start() != directory_start as u64 {
-        return Err(Error::NotAZip(
-            "inconsistent central directory offset".into(),
-        ));
-    }
-    if records != archive.len() {
-        return Err(Error::NotAZip(
-            "duplicate central directory identity".into(),
-        ));
-    }
+    let mut archive = checked_archive(bytes, limits)?;
     let mut members = Vec::new();
     let mut names = BTreeSet::new();
     for i in 0..archive.len() {

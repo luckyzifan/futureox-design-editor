@@ -70,12 +70,31 @@ export function captureImmutable<T>(value: T): T | undefined {
   catch (error) { if (error !== unsupported) throw error }
 }
 
+// A transform cannot insert, remove or reorder a key. Reuse the exact own-key
+// order across this immutable lineage, without retaining any previous records.
+const poseTableKeys = new WeakMap<DesignDocument['nodes'], readonly string[]>()
+
+function copyPoseTable(source: DesignDocument['nodes']) {
+  let keys = poseTableKeys.get(source)
+  if (!keys) {
+    keys = Object.keys(source)
+    poseTableKeys.set(source, keys)
+  }
+  // The null prototype makes even "__proto__" an ordinary own data key.
+  // Restore the plain object shape of object spread before publishing.
+  const copy: DesignDocument['nodes'] = Object.create(null)
+  for (let i = 0; i < keys.length; i++) copy[keys[i]] = source[keys[i]]
+  Object.setPrototypeOf(copy, Object.prototype)
+  poseTableKeys.set(copy, keys)
+  return copy
+}
+
 /** The base already owns every unchanged value. Build and freeze just the
  * new node records, the copied node table and its document wrapper. */
 export function captureImmutableTransforms(before: DesignDocument,
   transforms: readonly [string, Matrix][]): DesignDocument | undefined {
   if (!immutableDocument(before)) return
-  const nodes = { ...before.nodes }
+  const nodes = copyPoseTable(before.nodes)
   for (const [id, input] of transforms) {
     if (!Object.hasOwn(before.nodes, id)) return
     const transform = captureImmutable(input)
