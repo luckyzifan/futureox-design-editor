@@ -96,7 +96,8 @@ const probeId = plan.postcondition === 'view-pan' ? null
   : plan.postcondition === 'layout-exit' ? dragChildId : target
 // The view fit runs on a different selection than the gesture itself when the
 // variant needs a frame (not its child) to fill the viewport first.
-const fitSelectionIds = plan.fit === 'layout-frame' ? [layoutFrameId]
+const fitSelectionIds = plan.fixedFitCount ? [target, ...fillerIds.slice(0, plan.fixedFitCount - 1)]
+  : plan.fit === 'layout-frame' ? [layoutFrameId]
   : plan.fit === 'frame-pair' ? frameIds.slice(0, 2)
   : plan.fit === 'first-frame' ? [frameIds[0]] : selectionIds
 
@@ -147,6 +148,7 @@ try {
     const editor = fiber.memoizedProps.editor
     editor.select(config.select)
     window.selectIds = ids => editor.select(ids)
+    window.selectionPositions = () => editor.state.selection.map(id => editor.state.doc.nodes[id].transform[4])
     window.probeState = () => {
       const nodes = editor.state.doc.nodes
       const parents = new Map()
@@ -166,6 +168,7 @@ try {
   await page.getByLabel('缩放与视图设置').click()
   await page.getByRole('button', { name: plan.fit === 'all' ? /适合全部/ : /适合选择/ }).click()
   let revision = await ready('fit')
+  if (plan.fixedFitCount) await page.evaluate(ids => window.selectIds(ids), selectionIds)
   if (plan.postcondition === 'layout-exit') await page.evaluate(id => window.selectIds([id]), dragChildId)
   if (plan.fit === 'frame-pair' || plan.fit === 'first-frame') await page.evaluate(id => window.selectIds([id]), target)
   if (plan.focusCanvas) await canvas.focus()
@@ -179,6 +182,7 @@ try {
     assert.ok(box?.width > plan.minGrabPx && box.height > plan.minGrabPx, 'Gesture target is not visible')
     const [gx, gy] = [box.x + box.width / 2, box.y + box.height / 2]
     const before = await page.evaluate(() => window.probeState())
+    const positions = plan.selectionCount > 1 ? await page.evaluate(() => window.selectionPositions()) : undefined
     const moveX = round.dxDoc ? round.dxDoc * before.view.zoom : round.dxScreen
     const moveY = round.dyDoc ? round.dyDoc * before.view.zoom : round.dyScreen
     await page.mouse.move(gx, gy)
@@ -240,6 +244,11 @@ try {
       assert.ok((after.transform[4] - before.transform[4]) * moveX > 0)
       assert.equal(after.selection.length, plan.selectionCount)
       assert.ok(after.selection.includes(target))
+      if (positions) {
+        assert.deepEqual(after.selection, selectionIds)
+        const moved = await page.evaluate(() => window.selectionPositions())
+        assert.ok(moved.every((x, i) => (x - positions[i]) * moveX > 0), 'A selected sibling did not move')
+      }
     } else if (plan.postcondition === 'duplicate-count') {
       assert.equal(after.nodeCount, before.nodeCount + 1)
       assert.deepEqual(after.transform, before.transform)
@@ -262,6 +271,7 @@ try {
     } else if (plan.postcondition === 'view-pan') {
       assert.deepEqual(after.selection, [])
       assert.ok(after.view.x !== before.view.x || after.view.y !== before.view.y, 'Pan did not move the camera')
+      if (variant === 'hand-pan-forward') assert.ok(after.view.x > before.view.x && after.view.zoom === before.view.zoom)
     }
     const pixels = await canvas.locator('canvas.kernel-compositor:visible').evaluate(async el => {
       const ctx = new OffscreenCanvas(el.width, el.height).getContext('2d')
@@ -288,6 +298,7 @@ try {
     await mkdir(path.dirname(jsonOut), { recursive: true })
     const report = { schema: 1, benchmark: 'nested-drag', generatedAt: new Date().toISOString(),
       manifest: hash(manifest), fixture: hash(bytes),
+      renderExperiments: JSON.parse(manifest).renderExperiments ?? [],
       environment: { electron: host.electron, webgpu: host.webgpu, size: host.size, dpr: rows.at(-1)?.dpr }, ...summary }
     await writeFile(jsonOut, `${JSON.stringify(report, null, 2)}\n`)
   }

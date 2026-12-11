@@ -334,3 +334,24 @@ test('the benchmark entry point prints usage and exits non-zero without running 
   assert.match(help.stdout, /NOT_ASSERTED/)
   assert.equal(DRAG_BENCHMARK_USAGE.includes('thresholds'), true)
 })
+
+test('forward pans gate all three new positions, and boundary selections share one camera', () => {
+  const variant = 'hand-pan-forward', count = 20000
+  const p = buildDragScenario({ variant, count })
+  assert.deepEqual(p.rounds.map(r => r.dxScreen), [64, 64, 64])
+  assert.equal(p.holdKey, 'Space')
+  assert.equal(p.grab, 'canvas-center')
+  assert.equal(p.fit, 'all')
+  assert.equal(p.selectionCount, 0)
+  for (const samples of [[401, 1, 1], [1, 401, 1], [1, 1, 401]]) {
+    const g = evaluateDragGates({ variant, count, tierHz: 60, raf: rafSummary([8]),
+      releases: samples.slice(1), firstReleaseMs: samples[0] })
+    assert.equal(g.verdict, 'FAIL')
+  }
+  for (const n of [16, 17]) {
+    const plan = buildDragScenario({ variant: 'multi-' + n, count: 3000 })
+    assert.equal(plan.fixedFitCount, 100)
+    assert.equal(plan.selectionCount, n)
+    assert.equal(plan.grab, 'selection-member')
+  }
+})
