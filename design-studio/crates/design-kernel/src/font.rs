@@ -9,7 +9,7 @@ use crate::{
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-#[cfg(windows)]
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 use std::str::FromStr as _;
 use std::{
@@ -753,7 +753,7 @@ struct LocalFontInput {
     #[serde(default)]
     platform_fallback: bool,
 }
-#[cfg(windows)]
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(serde::Deserialize)]
 struct PlatformFallbackSpec {
     #[serde(default)]
@@ -2474,24 +2474,17 @@ impl Fonts {
         self.clear_derived_path_caches();
         #[cfg(not(target_arch = "wasm32"))]
         if self.local_source_fonts {
-            #[cfg(windows)]
-            {
-                // Keep the host's face order across document reloads.
-                let platform_fallbacks = std::mem::take(&mut self.local.platform_fallbacks);
-                let mut local = LocalFonts::default();
-                for id in &platform_fallbacks {
-                    if let Some(face) = self.local.faces.remove(id) {
-                        local.platform_bytes += face.bytes.len();
-                        local.faces.insert(id.clone(), face);
-                    }
+            // Keep the host's platform fallback faces and order across document reloads.
+            let platform_fallbacks = std::mem::take(&mut self.local.platform_fallbacks);
+            let mut local = LocalFonts::default();
+            for id in &platform_fallbacks {
+                if let Some(face) = self.local.faces.remove(id) {
+                    local.platform_bytes += face.bytes.len();
+                    local.faces.insert(id.clone(), face);
                 }
-                local.platform_fallbacks = platform_fallbacks;
-                self.local = local;
             }
-            #[cfg(not(windows))]
-            {
-                self.local = LocalFonts::default();
-            }
+            local.platform_fallbacks = platform_fallbacks;
+            self.local = local;
             let _ = self.resolve_sketch_source_fonts();
         }
         self.refresh_resources_stamp();
@@ -2712,7 +2705,7 @@ impl Fonts {
     /// Install host-owned platform fallback faces from trusted directories.
     /// The host supplies both the directories and the ordered family list;
     /// nothing here is derived from document content.
-    #[cfg(windows)]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn install_platform_fallbacks_json(&mut self, spec: &str) -> usize {
         let Ok(spec): Result<PlatformFallbackSpec, _> = serde_json::from_str(spec) else {
             return 0;
@@ -2781,7 +2774,7 @@ impl Fonts {
     ) -> usize {
         self.install_indexed_names_mode(index, names, false)
     }
-    #[cfg(windows)]
+    #[cfg(not(target_arch = "wasm32"))]
     fn install_indexed_names_ordered(
         &mut self,
         index: &local_sources::Index,
@@ -3874,7 +3867,7 @@ impl Fonts {
         let vertical = style.writing_mode == "vertical";
         let wrapped = vertical_wrap_engaged(&style, node);
         let layout = if node.text_path.is_none() {
-            self.node_measure(node, Some(node.width))?
+            self.node_outline_layout(node, Some(node.width), OutlineOutput::None)?
         } else {
             self.node_layout(node, Some(node.width))?
         };
@@ -3939,7 +3932,7 @@ impl Fonts {
         let vertical = style.writing_mode == "vertical";
         let wrapped = vertical_wrap_engaged(&style, node);
         let layout = if node.text_path.is_none() {
-            self.node_measure(node, Some(node.width))?
+            self.node_outline_layout(node, Some(node.width), OutlineOutput::None)?
         } else {
             self.node_layout(node, Some(node.width))?
         };
@@ -8289,7 +8282,7 @@ mod fig_text_flow_tests {
         }).to_string()
     }
 
-    #[cfg(windows)]
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn host_platform_fallbacks_cover_missing_glyphs_without_overriding_primary() {
         let abeezee = std::fs::read(concat!(
@@ -8562,7 +8555,7 @@ mod fig_text_flow_tests {
 
     /// Native and WASM fallback frames must agree once the host has resolved
     /// its platform faces from trusted directories.
-    #[cfg(windows)]
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn wasm_platform_payload_reproduces_native_platform_fallback_frames() {
         let (abeezee, noto) = fallback_test_fonts();

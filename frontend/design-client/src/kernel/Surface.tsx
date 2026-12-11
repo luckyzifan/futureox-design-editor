@@ -38,12 +38,19 @@ type Request = {
   viewportWidth: number
   viewportHeight: number
   budgetAttempts?: number
+  /** DOM diagnostic for the exact-frame gate. It does not choose pixels. */
+  revision: number
 }
 type DisplayedFrame = {
   slot: number
   view: SurfaceProps['view']
   width: number
   height: number
+  bitmapWidth: number
+  bitmapHeight: number
+  revision: number
+  renderer: string
+  renderScale: number
   managed: boolean
   request: Request
 }
@@ -405,6 +412,11 @@ export function ReferenceSurface(
           view: request.camera,
           width: request.width,
           height: request.height,
+          bitmapWidth: request.options.width,
+          bitmapHeight: request.options.height,
+          revision: request.revision,
+          renderer: result.backend,
+          renderScale: request.camera.zoom ? request.options.view.zoom / request.camera.zoom : 0,
           managed: colorDisplay,
           request,
         }
@@ -481,6 +493,13 @@ export function ReferenceSurface(
     displayFailure.current = null
     displayFallbackReason.current = null
   }, [backend, document.colorManagement, displayCapability, displayEpoch])
+  // Same generation the GPU tiles publish: edits move it, camera moves do not.
+  // The number is a readiness diagnostic; raster options stay on the request.
+  const frameRevision = useRef(0)
+  const requestedRevision = useMemo(() => ++frameRevision.current, [
+    document, pageId, backend, grid, checkerboard, pixelPreview, rasterProfile,
+    animation?.clipId, props.presentationEpoch, displayCapability,
+  ])
   useEffect(() => {
     if (props.paused) {
       pending.current = null
@@ -523,6 +542,7 @@ export function ReferenceSurface(
         viewportWidth: width + 2 * padding,
         viewportHeight: height + 2 * padding,
         quality,
+        revision: requestedRevision,
       }
       void pump()
     }
@@ -550,6 +570,7 @@ export function ReferenceSurface(
     backend,
     props.fallbackFrom,
     props.paused,
+    requestedRevision,
   ])
   const liveCamera = props.requestedView || view
   const retainedCandidates = retainedFrames.current.map(frame =>
@@ -591,6 +612,14 @@ export function ReferenceSurface(
       data-camera-zoom={shown?.request.viewportView.zoom}
       data-reference-held={shown && displayed && shown.slot !== displayed.slot ? 'wider' : 'latest'}
       data-pixel-ratio={displayed?.request.quality}
+      data-revision={displayed?.revision ?? 0}
+      data-requested-revision={requestedRevision}
+      data-renderer={displayed?.renderer ?? ''}
+      data-bitmap-width={displayed?.bitmapWidth ?? 0}
+      data-bitmap-height={displayed?.bitmapHeight ?? 0}
+      data-frame-width={displayed?.width ?? 0}
+      data-frame-height={displayed?.height ?? 0}
+      data-render-scale={displayed?.renderScale ?? 0}
       style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
       <div
         aria-hidden="true"

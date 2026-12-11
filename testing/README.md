@@ -48,7 +48,9 @@ Rust 变更后，从当前源码重建用于前端测试的 WASM 和受影响的
 | 共享客户端 Node 合约 | `(cd frontend/design-client && bun run test:render-contracts && bun run test:renderer-contracts && bun run test:node-entries)` |
 | 相机交接或高倍率 | `(cd frontend/design-client && bun run test --config camera-handoff.vitest.config.ts)` 或 `bash test-high-zoom.sh` |
 | 桌面宿主合约 | `(cd frontend/design-desktop && bun run build:host && bun run test)` |
-| Rust 内核和 SQLite 后端 | `cargo test --locked --manifest-path design-studio/Cargo.toml -p futureox-design-kernel -p futureox-design-desktop-backend` |
+| Rust 基础与几何叶节点 crate | `cargo test --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-foundation -p futureox-design-noise -p futureox-design-geometry -p futureox-design-runtime` |
+| Rust 内核和 SQLite 后端 | `cargo test --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-kernel -p futureox-design-desktop-backend`（纯核心渲染/场景图检查可加 `--no-default-features --lib` 跳过可选格式子系统） |
+| 标准化 7 阶段验收与紧缩性能门禁 | `node scripts/run-acceptance.mjs --stages=contracts,concurrency,human-ops,boundaries,perf-gate,cleanup-audit` 或单跑 `node scripts/capture-perf-report.mjs --check` |
 | MCP 协议与客户端 | `(cd frontend/design-mcp && npm run check && npm test)` |
 | MCP 实际本机传输 | `(cd frontend/design-mcp && npm run test:integration)`，使用测试 bridge 和真实 Unix socket |
 | Electron 运行与打包 | 先构建当前应用，再按[桌面开发说明](../frontend/design-desktop/README.md#develop-and-test)运行 `test:smoke`、`test:e2e-regression` 或打包验收。硬件 GPU 和打包交互另选具名驱动 |
@@ -78,6 +80,8 @@ node scripts/run-test.mjs --worktree=baseline=HEAD^ --worktree=candidate=HEAD --
 ```
 
 运行器从调用目录启动命令。提供 `--worktree` 时取已提交版本，在第一个 detached checkout 中开始执行，其余 checkout 可通过 `FUTUREOX_TEST_RUN_DIR/<name>` 访问。用当前含未提交变更的工作区时省略 `--worktree`。将临时安装包、SDK、配置和生成文件置于 `FUTUREOX_TEST_RUN_DIR` 或其 `tmp/` 内。仓库正常的增量构建依赖仍按构建命令使用。
+
+手工创建隔离 `git worktree` 并行开发或验证 PR 时，避免复制 `node_modules` 或冷编译整套 `target/`：直接运行 `node scripts/prepare-worktree.mjs --worktree=/abs/path/to/worktree`，它会将三个前端包的 `node_modules` 符号链接到主仓库、通过 APFS `cp -cR` / Linux `--reflink` 零额外磁盘块克隆 `desktop-dev/{deps,build,.fingerprint}`（无 `.cargo-lock` 锁竞争），并水合已编译的 WASM 绑定；任务合并或放弃后立即移除临时 worktree 与本地分支。实窗像素门禁默认严格要求原生密度 WebGPU 帧；仅在验证已记录的精确 CPU 冷启动回退契约时显式传入 `--accept-cpu-fallback`（或 `FUTUREOX_ACCEPT_CPU_FALLBACK=1`）。
 
 运行器设置 `TMPDIR`、`TMP`、`TEMP`，退出时按顺序关闭可追踪的测试进程、注销它创建的工作树并删除临时目录。macOS 和 Linux 的 SIGINT/SIGTERM 路径覆盖该次运行的进程组。另行分离的浏览器或 Electron 会话由各自驱动关闭。尽量以前台命令启动测试。
 

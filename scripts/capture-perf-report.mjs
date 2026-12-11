@@ -19,12 +19,29 @@ const execFileAsync = promisify(execFile)
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 export const DEFAULT_PERF_CEILINGS = Object.freeze({
+  // Absolute ceilings are load-tolerant backstops against gross/O(N) regressions
+  // on a shared dev host; they intentionally stay generous because microbenchmark
+  // timings inflate several-fold under parallel CPU contention. The precise
+  // regression detector is the per-metric baseline drift budget below, which is
+  // only meaningful when baseline and candidate are measured under like-for-like
+  // load (e.g. a saved quiet-host baseline or a paired A/B run).
   typecheckIncrementalMs: 15_000,
   repoContractsMs: 5_000,
   sqliteWorkerCodecMedianMs: 40,
   electronMemoryCleanupMs: 50,
   highZoomClipPer1000Ms: 50,
-  highZoomClipMaxVisibleDashes: 256,
+  // Deterministic algorithmic bound (load-invariant): tightened from 256.
+  highZoomClipMaxVisibleDashes: 140,
+})
+
+export const DEFAULT_PERF_SLACK_MS = Object.freeze({
+  'typecheckIncremental.durationMs': 250,
+  'repoContracts.durationMs': 100,
+  'sqliteWorkerCodec.medianMs': 2,
+  'sqliteWorkerCodec.p95Ms': 4,
+  'electronMemoryCleanup.medianMs': 1.5,
+  'electronMemoryCleanup.maxMs': 3,
+  'highZoomClipping.durationMs': 1.5,
 })
 
 function percentile(sorted, p) {
@@ -149,8 +166,9 @@ function measureHighZoomClipping() {
 /** Pure, deterministic regression & ceiling evaluator. */
 export function evaluatePerfGate(report, {
   baseline = null,
-  maxRatio = 1.6,
-  slackMs = 25,
+  maxRatio = 1.25,
+  slackMs = undefined,
+  slackByMetric = DEFAULT_PERF_SLACK_MS,
   ceilings = DEFAULT_PERF_CEILINGS,
 } = {}) {
   const failures = []
@@ -176,9 +194,15 @@ export function evaluatePerfGate(report, {
   }
   if (m.sqliteWorkerCodec) {
     checkCeiling('sqliteWorkerCodec.medianMs', m.sqliteWorkerCodec.medianMs, ceilings.sqliteWorkerCodecMedianMs)
+    if (m.sqliteWorkerCodec.p95Ms !== undefined && ceilings.sqliteWorkerCodecP95Ms !== undefined) {
+      checkCeiling('sqliteWorkerCodec.p95Ms', m.sqliteWorkerCodec.p95Ms, ceilings.sqliteWorkerCodecP95Ms)
+    }
   }
   if (m.electronMemoryCleanup) {
     checkCeiling('electronMemoryCleanup.medianMs', m.electronMemoryCleanup.medianMs, ceilings.electronMemoryCleanupMs)
+    if (m.electronMemoryCleanup.maxMs !== undefined && ceilings.electronMemoryCleanupMaxMs !== undefined) {
+      checkCeiling('electronMemoryCleanup.maxMs', m.electronMemoryCleanup.maxMs, ceilings.electronMemoryCleanupMaxMs)
+    }
   }
   if (m.highZoomClipping) {
     checkCeiling('highZoomClipping.durationMs', m.highZoomClipping.durationMs, ceilings.highZoomClipPer1000Ms)
@@ -190,12 +214,17 @@ export function evaluatePerfGate(report, {
       ['typecheckIncremental.durationMs', m.typecheckIncremental?.durationMs, baseline.metrics.typecheckIncremental?.durationMs],
       ['repoContracts.durationMs', m.repoContracts?.durationMs, baseline.metrics.repoContracts?.durationMs],
       ['sqliteWorkerCodec.medianMs', m.sqliteWorkerCodec?.medianMs, baseline.metrics.sqliteWorkerCodec?.medianMs],
+      ['sqliteWorkerCodec.p95Ms', m.sqliteWorkerCodec?.p95Ms, baseline.metrics.sqliteWorkerCodec?.p95Ms],
       ['electronMemoryCleanup.medianMs', m.electronMemoryCleanup?.medianMs, baseline.metrics.electronMemoryCleanup?.medianMs],
+      ['electronMemoryCleanup.maxMs', m.electronMemoryCleanup?.maxMs, baseline.metrics.electronMemoryCleanup?.maxMs],
       ['highZoomClipping.durationMs', m.highZoomClipping?.durationMs, baseline.metrics.highZoomClipping?.durationMs],
     ]
     for (const [metric, actual, base] of pairs) {
       if (typeof actual !== 'number' || typeof base !== 'number') continue
-      const allowed = base * maxRatio + slackMs
+      const metricSlack = typeof slackMs === 'number' && Number.isFinite(slackMs)
+        ? slackMs
+        : (slackByMetric?.[metric] ?? 2)
+      const allowed = base * maxRatio + metricSlack
       if (actual > allowed) {
         failures.push({
           code: 'PERFORMANCE_REGRESSION',
@@ -227,8 +256,10 @@ async function main() {
   const baselinePath = flagValue('baseline')
   const skipBuild = args.includes('--skip-build')
   const check = args.includes('--check') || Boolean(baselinePath)
-  const maxRatio = Number(flagValue('max-ratio') || 1.6)
-  const slackMs = Number(flagValue('slack-ms') || 25)
+  const maxRatioRaw = flagValue('max-ratio')
+  const slackMsRaw = flagValue('slack-ms')
+  const maxRatio = maxRatioRaw !== undefined ? Number(maxRatioRaw) : 1.25
+  const slackMs = slackMsRaw !== undefined ? Number(slackMsRaw) : undefined
   const bunCmd = process.platform === 'win32' ? 'bun.exe' : 'bun'
 
   const scratch = await createTestScratch('futureox-perf-')

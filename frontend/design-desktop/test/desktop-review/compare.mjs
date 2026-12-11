@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from 'node:util'
 
 const limits = {
-  startup: { ratio: 0.2, slack: 500 },
-  view: { ratio: 0.2, slack: 180 },
-  latency: { ratio: 0.2, slack: 16 },
-  frames: { direction: 'higher', slack: 2 },
+  startup: { ratio: 0.12, slack: 200 },
+  view: { ratio: 0.12, slack: 80 },
+  latency: { ratio: 0.15, slack: 6 },
+  frames: { direction: 'higher', slack: 1 },
 }
 
 function measurements(results, metric) {

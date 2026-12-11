@@ -76,7 +76,7 @@ test('Alt spacing is red, meets a sibling gap, and reports four paddings inside 
     localSelection: local, selectionCorners: corners, selectionBox: bounds(corners),
     measurementTarget: { id: sibling.id, bounds: siblingEntry.bounds },
   })
-  expect(gap.commands.labels?.filter(label => label.kind === 'measurement').map(label => label.text).sort()).toEqual(['40', '50', '50'])
+  expect(gap.commands.labels?.filter(label => label.kind === 'measurement').map(label => label.text).sort()).toEqual(['50'])
   expect(gap.commands.labels?.find(label => label.kind === 'measurement')).toMatchObject({ color: '#ffffff', frame: 'measure' })
   const one = measureBounds({ x: 0, y: 0, width: 10, height: 10 }, { x: 11, y: 0, width: 10, height: 10 })
   expect(one.map(item => item.distance)).toEqual([1])

@@ -428,12 +428,17 @@ describe('Issue #1529 — Figma & Sketch 2025.1.3 Shortcuts and Canvas Operation
     editor.undo(); editor.undo(); editor.undo()
     expect(editor.state.doc).toEqual(beforeRot)
 
-    // 3. Figma Outline Stroke (⌥⌘O) on text layer and stroked frame.
+    // 3. Figma Outline Stroke (⇧⌘O) vs Sketch Convert to Outlines (⌥⌘O) on text layer and stroked frame.
     editor.select([headline.id])
     expect(canvasMenuItems(editor, figmaMac).find(i => i.command === 'outline-stroke')?.disabled).toBe(false)
-    await dispatchEditorShortcut(editor, keyEvent('ø', { code: 'KeyO', metaKey: true, altKey: true }), figmaMac)
+    await dispatchEditorShortcut(editor, keyEvent('O', { code: 'KeyO', metaKey: true, shiftKey: true }), figmaMac)
     expect(editor.state.doc.nodes[headline.id].kind).toBe('vector')
     expect(editor.state.doc.nodes[headline.id].network!.edges.length).toBeGreaterThan(0)
+    editor.undo()
+    expect(editor.state.doc.nodes[headline.id].kind).toBe('text')
+
+    await dispatchEditorShortcut(editor, keyEvent('ø', { code: 'KeyO', metaKey: true, altKey: true }), sketchMac)
+    expect(editor.state.doc.nodes[headline.id].kind).toBe('vector')
     editor.undo()
     expect(editor.state.doc.nodes[headline.id].kind).toBe('text')
 

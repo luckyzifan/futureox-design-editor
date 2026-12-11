@@ -303,7 +303,6 @@ fn run() -> Result<(), String> {
     let (png,rgba,linear,report,passed)=(move||->Result<_,String>{
         let input:Input=serde_json::from_slice(&input).map_err(|e|e.to_string())?;
         let mut engine=Engine::new();engine.fonts.enable_local_sketch_ui();engine.fonts.enable_local_source_fonts();
-        #[cfg(windows)]
         if let Ok(spec) = std::env::var("FUTUREOX_FONT_FALLBACKS") {
             engine.fonts.install_platform_fallbacks_json(&spec);
         }
@@ -690,7 +689,6 @@ fn serve_load(
     let mut engine = Engine::new();
     engine.fonts.enable_local_sketch_ui();
     engine.fonts.enable_local_source_fonts();
-    #[cfg(windows)]
     if let Ok(spec) = std::env::var("FUTUREOX_FONT_FALLBACKS") {
         engine.fonts.install_platform_fallbacks_json(&spec);
     }
