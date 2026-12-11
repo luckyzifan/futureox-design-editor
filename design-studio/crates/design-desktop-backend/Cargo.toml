@@ -27,6 +27,7 @@ ttf-parser.workspace = true
 fs2 = "=0.4.3"
 tokio.workspace = true
 sqlx = { version = "0.9.0", default-features = false, features = ["sqlite", "runtime-tokio"] }
+mimalloc = "0.1.52"
 
 [target.'cfg(windows)'.dependencies]
 same-file = "=1.0.6"
