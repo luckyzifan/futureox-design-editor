@@ -178,7 +178,7 @@ test('30-preset batch reuses 1 worker and 1 load_document while staying 100% byt
 
       for (const item of run.items) {
         expect(item.status).toBe('delivered')
-        expect(item.sha256).toBe(oracleDigests.get(item.task.id))
+        expect(item.sha256, `profile=${profile} task=${item.task.path}`).toBe(oracleDigests.get(item.task.id))
       }
 
       if (profile === 'figmaSoftware') {

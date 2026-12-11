@@ -1200,6 +1200,15 @@ impl Engine {
     pub(crate) fn image_at_selected_level(&mut self, uri: &str, level: u32) -> Result<Arc<Surface>, String> {
         self.images.image_at_selected_level(uri, level)
     }
+    // Region export can temporarily replace the page roots, their transforms
+    // and frame fills without changing geo_revision. Neither side may reuse
+    // the other's positional cull table or page-wide effect classifications.
+    pub(crate) fn invalidate_page_projection(&mut self) {
+        self.plain_root_cache = None;
+        self.analytic_backdrop_page = None;
+        self.scene_features = None;
+    }
+
     pub(crate) fn with_png_region<T>(
         &mut self,
         sketch_footprint: bool,
@@ -2964,9 +2973,7 @@ impl Engine {
         }
         // Sampling and restoring the authored page replace the resolved
         // scene without changing its geometry revision.
-        self.scene_features = None;
-        self.plain_root_cache = None;
-        self.analytic_backdrop_page = None;
+        self.invalidate_page_projection();
         Ok(())
     }
     fn note_pose_ids(&mut self, ids: &[String]) {
