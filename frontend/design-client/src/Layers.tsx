@@ -16,6 +16,7 @@ import { AssetsPanel } from './AssetsPanel'
 import { memo, useMemo, useState, useSyncExternalStore, useRef, useEffect, useId, useLayoutEffect, type ReactNode } from 'react'
 import {
   ChevronsDownUp, List, ListFilter,
+  ArrowRight as ArrowRightGlyph,
   SquareDashed as SquareDashedGlyph,
   Box as BoxGlyph,
   Component as VariantsGlyph,
@@ -51,6 +52,7 @@ const SquareDashed = memo(SquareDashedGlyph)
 const Box = memo(BoxGlyph)
 const VariantsIcon = memo(VariantsGlyph)
 const Plus = memo(PlusGlyph)
+const ArrowRight = memo(ArrowRightGlyph)
 const ChevronDown = memo(ChevronDownGlyph)
 const ChevronRight = memo(ChevronRightGlyph)
 const Eye = memo(EyeGlyph)
@@ -198,6 +200,19 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   const text = useInterfaceText()
   const { uiMode, locale } = useInterfacePreferences()
   const windowFocused = useSyncExternalStore(subscribeWindowFocus, () => (typeof document === 'undefined' || (document.hasFocus?.() ?? true)), () => true)
+  const [optionActive, setOptionActive] = useState(false)
+  useEffect(() => {
+    const update = (event: KeyboardEvent) => setOptionActive(event.altKey && !event.getModifierState('AltGraph'))
+    const clear = () => setOptionActive(false)
+    window.addEventListener('keydown', update, true)
+    window.addEventListener('keyup', update, true)
+    window.addEventListener('blur', clear)
+    return () => {
+      window.removeEventListener('keydown', update, true)
+      window.removeEventListener('keyup', update, true)
+      window.removeEventListener('blur', clear)
+    }
+  }, [])
   const devMode = useFigmaDevMode() && uiMode === 'figma'
   const s = usePanelSnapshot(editor)
   rememberDocumentEditor(editor)
@@ -647,6 +662,18 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({preventScroll:true})
     }
   }
+  function zoomToLayer(id: string) {
+    choose(id)
+    if (renderSession === editor.sessionGeneration && editor.state.doc.id === s.doc.id &&
+        editor.state.page === s.page && editor.state.selection.length === 1 && editor.state.selection[0] === id)
+      void dispatchEditorCommand(editor, 'zoom-selection')
+  }
+  function locateLayer(event: React.MouseEvent<HTMLButtonElement>, id: string) {
+    event.preventDefault()
+    event.stopPropagation()
+    if (editor.interactionActive || editor.state.busy) return
+    zoomToLayer(id)
+  }
   function dropPlan(id: string | null, position: LayerDropPosition) {
     const payload = dragged.current
     if (!payload || payload.session !== editor.sessionGeneration || payload.page !== editor.state.page || payload.document !== editor.state.doc.id) return
@@ -981,10 +1008,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                     if (commitPendingEdits(editor) && allowSketchLayerRename(editor,[id])) setRenaming(id)
                     return
                   }
-                  choose(id)
-                  if (renderSession === editor.sessionGeneration && editor.state.doc.id === s.doc.id &&
-                      editor.state.page === s.page && editor.state.selection.length === 1 && editor.state.selection[0] === id)
-                    void dispatchEditorCommand(editor, 'zoom-selection')
+                  zoomToLayer(id)
                 }}
                 onContextMenu={event => {
                   event.preventDefault(); event.stopPropagation()
@@ -1033,6 +1057,18 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   {uiMode === 'figma' && explicitVariableModeLabel(effectiveNodeVariableModes(n)) &&
                     <span className="layer-mode-badge">{explicitVariableModeLabel(effectiveNodeVariableModes(n))}</span>}
                 </span>}
+                {uiMode === 'sketch' && optionActive && s.hoverSource === 'layers' && s.hover === id && <button
+                  type="button"
+                  data-layer-locate=""
+                  className="always"
+                  title={locale === 'en' ? 'Locate on Canvas' : '在画布中定位'}
+                  aria-label={locale === 'en' ? 'Locate on Canvas' : '在画布中定位'}
+                  onDoubleClick={(event) => event.stopPropagation()}
+                  onClick={(event) => locateLayer(event, id)}
+                  onKeyDown={keepToggleActivationOnButton}
+                >
+                  <ArrowRight size={12} />
+                </button>}
                 <button
                   type="button"
                   data-layer-toggle="lock"
