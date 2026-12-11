@@ -30,7 +30,7 @@ test('a fixed layer is hidden in the scrolling view and kept in an unscrolled ov
   expect(views.fixed.nodes[badge.id].visible).toBe(true)
   expect(views.fixed.nodes[body.id].visible).toBe(false)
   expect(views.fixed.nodes[frame.id].fills).toEqual([])
-  expect(views.fixed.pages[0].background).toBe('rgba(0,0,0,0)')
+  expect(views.fixed.pages[0].background).toBe('color(srgb 0 0 0 / 0)')
   expect(doc.nodes[header.id].fixedToViewport).toBe(true)
 })
 

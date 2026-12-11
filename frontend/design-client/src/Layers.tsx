@@ -1088,13 +1088,15 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   // Pointer capture retargets clicks to the row after release.
                   // Recover the actual icon or name under the pointer. Rename
                   // works in both layouts; icon zoom follows Sketch only.
-                  const hitArea = '[data-layer-type-icon], .layer-name:not(.layer-rename)'
+                  const hitArea = uiMode === 'sketch'
+                    ? '[data-layer-type-icon], .layer-name:not(.layer-rename)'
+                    : '.layer-name:not(.layer-rename)'
                   const hit = (event.target as Element).closest(hitArea) ??
                     document.elementFromPoint?.(event.clientX, event.clientY)?.closest(hitArea)
                   if (!hit || !event.currentTarget.contains(hit)) return
                   event.stopPropagation()
                   if (!hit.hasAttribute('data-layer-type-icon')) {
-                    if (commitPendingEdits(editor) && allowSketchLayerRename(editor,[id])) setRenaming(id)
+                    if (commitPendingEdits(editor) && (uiMode !== 'sketch' || allowSketchLayerRename(editor,[id]))) setRenaming(id)
                     return
                   }
                   if (uiMode !== 'sketch') return

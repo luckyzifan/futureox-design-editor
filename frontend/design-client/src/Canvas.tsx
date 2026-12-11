@@ -5789,6 +5789,22 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       {domEditPreviewSupported && editPreviewVisible && <span className="canvas-edit-status" role="status">{chromeCopy.editPreviewRefining}</span>}
       {outlineScene && cameraLeaf((_, display) =>
         <CanvasOutlines source={outlineScene} view={display} size={size} selected={selection} />)}
+      {outlines && (
+        <div
+          className="canvas-outlines-banner"
+          data-testid="canvas-outlines-banner"
+          role="status"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <span>{locale === 'en' ? 'Outline mode' : '轮廓模式'}</span>
+          <button
+            type="button"
+            onClick={() => editor.set({ outlines: false })}
+          >
+            {locale === 'en' ? 'Exit (Shift+O)' : '退出 (Shift+O)'}
+          </button>
+        </div>
+      )}
       {state.tool === 'shape-builder' && !nativeSource && !openingSource && (
         cameraLeaf((_, display) =>
           <ShapeBuilderCanvasOverlay editor={editor} view={display} size={size} spaceHeld={panning} />)

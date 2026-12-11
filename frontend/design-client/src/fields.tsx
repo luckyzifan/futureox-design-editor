@@ -15,7 +15,7 @@ export function CalculatedDimension({ label, value }: { label: 'W' | 'H'; value:
   </label>
 }
 
-export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, min = -1e6, max = 1e6, clampMinimum = false, step = 1, unit = propertyUnit(label), unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, placeholder }: {
+export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, min = -1e6, max = 1e6, clampMinimum = false, step = 1, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, placeholder }: {
   label: string
   value: number
   onChange: (v: number) => void
@@ -30,6 +30,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   historyLabel?: string
   diagnosticFamily?: number
   unit?: NumericUnit
+  unitSuffix?: string
   /** Display-only. The committed number stays full precision until the field edits it. */
   formatValue?: (value: number) => string
   /** Short mark shown in the field. `label` remains the accessible name. */
@@ -226,7 +227,9 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
         if (e.key === 'Enter' && finish()) e.currentTarget.blur()
       }}
     />
-    {unit === 'percent' && <span className="number-unit" aria-hidden="true">%</span>}
+    {(unitSuffix ?? (unit === 'percent' ? '%' : undefined)) && (
+      <span className="number-unit" aria-hidden="true">{unitSuffix ?? '%'}</span>
+    )}
   </label>
   if (!sliderLabel) return field
   return <div className="number-field-with-slider">

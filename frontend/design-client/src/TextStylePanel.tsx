@@ -274,7 +274,7 @@ export function TextStylePanel({
     />
   )
   const letterSpacingField = (
-    <UnitNumberField unitDescription={styleDescription} historyLabel="字间距" diagnosticFamily={2} unit="length" unitScale={units.style}
+    <UnitNumberField unitDescription={styleDescription} historyLabel="字间距" diagnosticFamily={2} unit="length" unitSuffix="px" unitScale={units.style}
       label={tr("字间距")}
       caption={uiMode === 'figma' ? '|A|' : undefined}
       value={style.letterSpacing}

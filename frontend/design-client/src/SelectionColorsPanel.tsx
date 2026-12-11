@@ -1,5 +1,6 @@
 import { usePropertyText } from './property-interface-messages'
-import { parseHex, rgbToHsl } from './color-field'
+import { parseHex, paintReadout, rgbToHsl } from './color-field'
+import { GamutBadge } from './ColorPickerPopover'
 import { displayColorHex } from './color'
 import { useEffect, useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight, ListFilter } from 'lucide-react'
@@ -74,7 +75,10 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
       return <div className="selection-color-row" data-selection-color={group.color} key={JSON.stringify([group.color, group.variable])}
         onPointerEnter={sketch ? () => editor.set({ sketchColorHover: selectionColorLayerIds(group) }) : undefined}
         onPointerLeave={sketch ? clearHover : undefined}>
-        {linked ? <span className="linked-color" title={pathOf(group) || tr("此颜色引用变量或共享样式")}>{pathOf(group) || group.color}</span> :
+        {linked ? <span className="linked-color" title={pathOf(group) || `${paintReadout(group.color)} (${group.color})`}>
+          {!pathOf(group) && <GamutBadge color={group.color} />}
+          {pathOf(group) || paintReadout(group.color)}
+        </span> :
           <ColorInput editableHex label={`${tr("选区颜色")} ${index + 1}`} value={group.color} onChange={color => editor.updateProperties(
             [...new Set(group.uses.map(use => use.id))], node => replaceSelectionColor(node, group.uses, color), '修改选区颜色')} />}
         {opacity !== undefined && <label className="sketch-selection-opacity" title={references}>
