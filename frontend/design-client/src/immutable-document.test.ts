@@ -10,6 +10,28 @@ import {
 } from './immutable-document'
 
 describe('immutable-document security and ownership contracts', () => {
+  test('pose tables retain own-key order and current values across generations and replacements', () => {
+    const doc = blank()
+    const ids = ['z', '__proto__', 'constructor', '5', 'a']
+    doc.nodes = Object.fromEntries(ids.map(id => [id, { ...node('rectangle'), id }]))
+    expect(freezeOwnedDocument(doc)).toBe(true)
+    const first = captureImmutableTransforms(doc, [['z', [1, 0, 0, 1, -0, 7]]])!
+    const second = captureImmutableTransforms(first, [['a', [1, 0, 0, 1, 8, 9]]])!
+    expect(Object.keys(second.nodes)).toEqual(Object.keys(doc.nodes))
+    expect(Object.getPrototypeOf(second.nodes)).toBe(Object.prototype)
+    expect(Object.hasOwn(second.nodes, '__proto__')).toBe(true)
+    expect(second.nodes.__proto__).toBe(doc.nodes.__proto__)
+    expect(second.nodes.z).toBe(first.nodes.z)
+    expect(Object.is(second.nodes.z.transform[4], -0)).toBe(true)
+    expect(second.nodes.a.transform[5]).toBe(9)
+    expect(first.nodes.a).toBe(doc.nodes.a)
+    expect(Object.isFrozen(second.nodes)).toBe(true)
+    expect(structuredClone(second.nodes)).toEqual(second.nodes)
+    const replaced = { ...doc, nodes: { a: doc.nodes.a } }
+    expect(freezeOwnedDocument(replaced)).toBe(true)
+    expect(Object.keys(captureImmutableTransforms(replaced, [['a', [1, 0, 0, 1, 1, 2]]])!.nodes)).toEqual(['a'])
+  })
+
   test('shallow Object.freeze without private traversal does not certify immutableDocument', () => {
     const doc = Object.freeze(blank('Shallow'))
     expect(immutableDocument(doc)).toBe(false)

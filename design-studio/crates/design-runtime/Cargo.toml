@@ -17,6 +17,9 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+base64.workspace = true
+
 [target.'cfg(target_os = "windows")'.dependencies]
 # Windows has no safe in-process memory-status query in `std`; this crate is the
 # safe wrapper over GlobalMemoryStatusEx and keeps `#![forbid(unsafe_code)]`.

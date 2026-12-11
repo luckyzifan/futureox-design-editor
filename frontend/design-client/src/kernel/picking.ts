@@ -1020,7 +1020,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
         const before=base.document.nodes[id],next=changed[id]
         // JSON pose receipts cannot preserve signed zero. Let canonical
         // layout resolve it just as it would for a cold document load.
-        return !!before && !!next && !next.transform.some(value => Object.is(value, -0)) &&
+        return !!before && !!next && Array.isArray(next.transform) && !next.transform.some(value => Object.is(value, -0)) &&
           Object.keys(before).length === Object.keys(next).length &&
           Object.keys(next).every(key=>key==='transform'||Object.is(next[key as keyof DesignNode],before[key as keyof DesignNode]))
       }

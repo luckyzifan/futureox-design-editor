@@ -265,6 +265,7 @@ export class WebGpuDriver implements Driver {
   private readonly emptySceneComposeEnabled = import.meta.env.VITE_DESIGN_EMPTY_SCENE_COMPOSE === '1'
   private curveMirror = new ResidentGeometry()
   private vertexMirror = new ResidentGeometry()
+  private sparseVertexUpload = false
   private geometryUploadBytes = 0
   private rasterReadbackBytes = 0
   private crossDeviceBitmaps = 0
@@ -1420,6 +1421,7 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     })
   }
   async prepareScene(scene: GpuScene, displayOnly = false, gradientFusion?: boolean) {
+    this.sparseVertexUpload = false
     this.encodedP3 = scene.colorManagement?.compositingSpace === 'display-p3'
     this.solidBinScene = undefined
     if (this.solidBinBases && displayOnly && this.managed && !this.hdr && !this.displayMath && !this.encodedP3 &&
@@ -1675,6 +1677,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       }
     })() : undefined
     await Promise.all([modesPrepared, blurTail])
+    this.sparseVertexUpload = import.meta.env.VITE_DESIGN_SPARSE_VERTEX_UPLOAD === '1' &&
+      displayOnly && !this.hdr && !scene.softwareRaster && !scene.resolve && !scene.presentation
   }
   async prepareSourceDisplay(){
     if(!this.managed||this.hdr||this.displayMath)return
@@ -2389,6 +2393,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.collectRetiredImageTables(tables)
   }
   begin(vertices: Float32Array, curves = new Float32Array(0)) {
+    const sparseVertices = this.sparseVertexUpload
+    this.sparseVertexUpload = false
     this.admissionCompletion = undefined
     if (this.releaseFence) throw Error('GPU pose completion is pending')
     this.drawWork?.reset(gpuDiagnosticsEnabled())
@@ -2509,8 +2515,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
       })
     }
-    const vertexUpdate=this.vertexMirror.update(vertices)
-    if(vertexUpdate){this.device.queue.writeBuffer(this.vertices,vertexUpdate.offset,vertexUpdate.data);this.geometryUploadBytes+=vertexUpdate.data.byteLength}
+    this.geometryUploadBytes += this.vertexMirror.upload(vertices, sparseVertices, (offset, data) =>
+      this.device.queue.writeBuffer(this.vertices!, offset, data))
     this.device.pushErrorScope('validation')
     this.frameScopeOpen = true
   }
