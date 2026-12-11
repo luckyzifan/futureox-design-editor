@@ -1108,12 +1108,19 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (chrome > 0) shell.style.setProperty('--editor-bottom-chrome', `${chrome}px`)
       else shell.style.removeProperty('--editor-bottom-chrome')
     }
-    apply()
     if (typeof ResizeObserver === 'undefined') return () => shell.style.removeProperty('--editor-bottom-chrome')
     const observer = new ResizeObserver(apply)
-    const panel = shell.querySelector<HTMLElement>(':scope > .animation-panel')
-    if (panel) observer.observe(panel)
+    const watch = () => {
+      observer.disconnect()
+      apply()
+      const panel = shell.querySelector<HTMLElement>(':scope > .animation-panel')
+      if (panel) observer.observe(panel)
+    }
+    watch()
+    const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(watch)
+    mutations?.observe(shell, { childList: true })
     return () => {
+      mutations?.disconnect()
       observer.disconnect()
       shell.style.removeProperty('--editor-bottom-chrome')
     }
