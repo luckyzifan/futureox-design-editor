@@ -267,3 +267,38 @@ test('Figma fixed dimensions retain the current field as the percentage base', a
   await setDimension('W', '50%')
   expect(editor.state.doc.nodes[childId].width).toBe(20)
 })
+
+test('Sketch arrow steps publish immediately and Escape only discards unfinished typing', async () => {
+  const { editor, childId } = await mount()
+  const width = () => editor.state.doc.nodes[childId].width
+  const field = document.querySelector<HTMLInputElement>('input[aria-label="W"]')!
+  const press = async (key: string, shiftKey = false) => act(async () => {
+    field.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey, cancelable: true, bubbles: true }))
+  })
+  await act(async () => field.focus())
+  await press('ArrowUp')
+  expect(width()).toBe(41)
+  await press('ArrowUp', true)
+  expect(width()).toBe(51)
+  await press('Escape')
+  expect(document.activeElement).not.toBe(field)
+  expect(width()).toBe(51)
+  await act(async () => { editor.undo() })
+  expect(width()).toBe(41)
+  await act(async () => {
+    field.focus()
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, '41+16')
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await press('Escape')
+  expect(width()).toBe(41)
+  expect(field.value).toBe('41')
+  await act(async () => { editor.undo() })
+  expect(width()).toBe(40)
+  await act(async () => field.focus())
+  for (let i = 0; i < 3; i++) await press('ArrowUp')
+  expect(width()).toBe(43)
+  await press('Escape')
+  expect(width()).toBe(43)
+  expect(document.activeElement).not.toBe(field)
+})

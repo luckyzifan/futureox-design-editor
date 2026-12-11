@@ -346,7 +346,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         (constraintParent?.layout?.mode === 'horizontal' || constraintParent?.layout?.mode === 'vertical'))
       return <CalculatedDimension label={label} value={value} />
     return <NumberField historyLabel={label} diagnosticFamily={field === 'width' ? 3 : 4} unit="length" label={label}
-      value={value} min={0.01}
+      value={value} min={0.01} liveDimensionSteps={uiMode === 'sketch'}
       resolveInput={uiMode === 'sketch' ? (text, original) => {
         const suffix = sketchNumericAnchor(text, field)
         if (!suffix) {

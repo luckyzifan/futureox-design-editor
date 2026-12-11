@@ -2,7 +2,7 @@
 // 280 × 260 Art frame. Read values through the visible inspector only.
 import { withGhentWindow } from './ghent-window.mjs'
 
-await withGhentWindow(async ({ inspector, expect, press, row, sel }) => {
+await withGhentWindow(async ({ inspector, expect, press, row, sel, canvas }) => {
   const field = label => inspector.getByRole('spinbutton', { name: label, exact: true })
   const set = async (label, text) => {
     await field(label).fill(text)
@@ -14,6 +14,20 @@ await withGhentWindow(async ({ inspector, expect, press, row, sel }) => {
   }
   await row(3).click()
   await sel(3)
+  await size(208, 190)
+  await field('W').press('ArrowUp')
+  await size(209, 190)
+  await field('W').press('Shift+ArrowUp')
+  await size(219, 190)
+  await field('W').press('Escape')
+  await expect(canvas).toBeFocused()
+  await size(219, 190)
+  await press('Meta+z')
+  await size(209, 190)
+  await press('Meta+z')
+  await size(208, 190)
+  await field('W').fill('208+16')
+  await field('W').press('Escape')
   await size(208, 190)
   await set('W', '50%')
   await set('H', '50%')
