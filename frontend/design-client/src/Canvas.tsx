@@ -1653,7 +1653,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     navigationUntil.current = performance.now() + 150
     editor.hoverLayer(null, 'canvas')
     if (hoverTimer.current !== null) clearTimeout(hoverTimer.current)
-    hoverTimer.current = setTimeout(() => { hoverTimer.current = null; navigationUntil.current = 0; refreshHover.current() }, 150)
+    hoverTimer.current = setTimeout(() => {
+      hoverTimer.current = null
+      navigationUntil.current = 0
+      // Another owner may have published a newer hit during the settle delay.
+      if (editor.state.hover === null) refreshHover.current()
+    }, 150)
   }
   useEffect(() => () => { if (hoverTimer.current !== null) clearTimeout(hoverTimer.current) }, [])
   const [contextMenu, setContextMenu] = useState<Pick<CanvasContextMenuProps, 'x' | 'y' | 'worldPoint' | 'origin' | 'candidates' | 'layerPickerOnly'> | null>(null)
@@ -1914,6 +1919,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     // Camera publications can refresh hover throughout wheel momentum.
     // Skip the canvas layout read while Figma hover is suspended.
     const client = hoverPoint.current
+    // A captured corner owns its handle through the release. Re-picking
+    // during a preview can remove the very control receiving the gesture.
+    if (drag.current?.kind === 'parameter' && drag.current.parameter === 'rectangleCorner') return
     if (!client || !displayedSnapshot || drag.current || pencil.current || textEdit ||
         performance.now() < navigationUntil.current || uiMode === 'figma' && space.current) {
       editor.hoverLayer(null, 'canvas')
@@ -1948,7 +1956,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       previous.x !== view.x || previous.y !== view.y || previous.zoom !== view.zoom) suspendNavigationHover()
     else if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && presentationScopeMatches && presented) {
       if (presented.document !== state.doc) return
-      const timer = setTimeout(() => refreshHover.current(), 32)
+      // A delayed presentation must not clear a later explicit hover or
+      // re-run a hit test for a pointer that has since moved.
+      const pointer = hoverPoint.current
+      const { hover, hoverSource } = editor.state
+      const timer = setTimeout(() => {
+        if (pointer === hoverPoint.current && hover === editor.state.hover && hoverSource === editor.state.hoverSource)
+          refreshHover.current()
+      }, 32)
       return () => clearTimeout(timer)
     } else refreshHover.current()
   }, [editor, view, presented, eagerDisplayedIndex, displayedSnapshot?.document, textEdit, state.tool, measureKeys.deep, figmaHandHoverSuspended, devInspect])

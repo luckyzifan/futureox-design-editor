@@ -162,9 +162,6 @@ impl CurveContour {
 
 /// Older Sketch archives wrap shape path points and closure in a path object.
 /// Modern top-level fields stay authoritative when both forms are present.
-pub(crate) fn path_field<'a>(
-    fields: &'a serde_json::Map<String, Value>,
-    key: &str,
-) -> Option<&'a Value> {
+pub fn path_field<'a>(fields: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a Value> {
     fields.get(key).or_else(|| fields.get("path")?.get(key))
 }

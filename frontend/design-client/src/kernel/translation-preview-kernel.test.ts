@@ -18,7 +18,7 @@ function observeResolution(includePose = false) {
     const original = VectorEngine.prototype[name]
     vi.spyOn(VectorEngine.prototype, name).mockImplementation(function(this: VectorEngine, ...args: any[]) {
       const encoded = (original as (...values: any[]) => string).apply(this, args)
-      if (encoded && (includePose || name !== 'resolve_components_pose_patch')) calls(name)
+      if (name !== 'resolve_components_pose_patch' || (includePose && encoded)) calls(name)
       return encoded
     })
   }

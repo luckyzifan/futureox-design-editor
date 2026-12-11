@@ -1,3 +1,4 @@
+import { strictEqual, deepStrictEqual } from 'node:assert'
 import { expect, test } from 'vitest'
 import { createHash } from 'node:crypto'
 import { blank, effect, node, paint, stroke, type Bounds, type DesignDocument } from '../model'
@@ -42,7 +43,7 @@ function expectExact(actual: Map<string, Bounds>, expected: Map<string, Bounds>)
   for (const [id, bounds] of expected) {
     const result = actual.get(id)!
     for (const axis of ['x', 'y', 'width', 'height'] as const)
-      expect(Object.is(result[axis], bounds[axis]), `${id}.${axis}`).toBe(true)
+      strictEqual(result[axis], bounds[axis], `${id}.${axis}`)
   }
 }
 
@@ -103,9 +104,29 @@ test('3,000-root bounds retain exact CPU/WASM pixels and avoid quadratic scene v
   const document = manyRoots(), pageId = document.pages[0].id, entries = scene(document, pageId)
   const measure = (work: typeof interactionRootBounds) => {
     let reads = 0
-    const traced = entries.map(entry => new Proxy(entry, {
-      get(target, key, receiver) { if (key === 'id' || key === 'ancestors') reads++; return Reflect.get(target, key, receiver) },
-    }))
+    // Count the same field accesses without routing all 18 million reads
+    // through a generic Proxy trap. The reference algorithm stays independent.
+    class MeasuredEntry implements SceneEntry {
+      readonly entry: SceneEntry
+      readonly key: string
+      readonly lineage: string[]
+      constructor(entry: SceneEntry) {
+        this.entry = entry
+        this.key = entry.id
+        this.lineage = entry.ancestors
+      }
+      get id() { reads++; return this.key }
+      get ancestors() { reads++; return this.lineage }
+      get parent() { return this.entry.parent }
+      get matrix() { return this.entry.matrix }
+      get bounds() { return this.entry.bounds }
+      get hitBounds() { return this.entry.hitBounds }
+      get depth() { return this.entry.depth }
+      get rootId() { return this.entry.rootId }
+      get locked() { return this.entry.locked }
+      get hidden() { return this.entry.hidden }
+    }
+    const traced = entries.map(entry => new MeasuredEntry(entry))
     const bounds = work(document, pageId, traced)
     return { bounds, reads }
   }
@@ -125,7 +146,7 @@ test('3,000-root bounds retain exact CPU/WASM pixels and avoid quadratic scene v
     engine.load_document(JSON.stringify(document))
     const baseline = engine.render_rgba(options(before.bounds.get('root-0')!))
     const optimized = engine.render_rgba(options(after.bounds.get('root-0')!))
-    expect(optimized).toEqual(baseline)
+    deepStrictEqual(optimized, baseline)
     expect(new Set(baseline).size).toBeGreaterThan(10)
     expect(baseline.length).toBeGreaterThan(100)
     bytes = baseline.length; digest = createHash('sha256').update(baseline).digest('hex')
@@ -183,7 +204,7 @@ test('full CPU viewport keeps nested masks, clipped roots and offscreen effect s
   try {
     engine.load_document(JSON.stringify(document))
     const reference = engine.render_rgba(JSON.stringify(before)), result = engine.render_rgba(JSON.stringify(after))
-    expect(result).toEqual(reference)
+    deepStrictEqual(result, reference)
     const colors = new Set<string>()
     for (let i = 0; i < result.length; i += 4) colors.add(`${result[i]},${result[i + 1]},${result[i + 2]},${result[i + 3]}`)
     expect(colors.size).toBeGreaterThan(100)

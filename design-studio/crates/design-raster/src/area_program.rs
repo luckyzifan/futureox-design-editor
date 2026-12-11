@@ -11,7 +11,7 @@ pub struct AreaProgram {
 }
 
 use crate::raster::validate_points;
-pub(crate) use crate::raster::{clip_bounds, clipped_rect};
+pub use crate::raster::{clip_bounds, clipped_rect};
 
 fn interval_header(height: u32, samples: u32) -> Result<usize, String> {
     let size = 4 + u64::from(height) * u64::from(samples) * 4;
@@ -142,7 +142,7 @@ fn compact_interval_program(rect: Rect, data: Vec<f32>, samples: u32) -> AreaPro
 }
 
 impl AreaProgram {
-    pub(crate) fn compile_crop(
+    pub fn compile_crop(
         contours: &[Contour],
         rect: Rect,
         even_odd: bool,
@@ -343,7 +343,7 @@ mod work_budget_tests {
 
     #[test]
     fn tiny_edges_are_budgeted_for_the_actual_four_sample_scan() {
-        let sy = crate::fidelity::SAMPLE_OFFSETS[0].1;
+        let sy = crate::sampling::SAMPLE_OFFSETS[0].1;
         let epsilon = 2.0_f64.powi(-50);
         let contour = Contour {
             points: vec![

@@ -3,6 +3,7 @@ import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
+import { kernelTextLayout } from './kernel/picking'
 import { screenToWorld } from './canvas-camera'
 import { Canvas } from './Canvas'
 import { Editor } from './engine'
@@ -140,7 +141,9 @@ test('Figma layout Return places text, returns to the move tool, and one undo re
   expect(created.sizing).toMatchObject({ width: 'hug', height: 'hug' })
   expect(created.textStyle?.wrap).toBe(false)
   expect(created.width).toBe(72)
-  expect(created.height).toBeGreaterThan(0)
+  const measured = kernelTextLayout(created)
+  expect(created.width).toBe(measured.width)
+  expect(created.height).toBe(measured.height)
   expect(created.transform[4] + created.width / 2).toBeCloseTo(center.x, 5)
   expect(created.transform[5] + created.height / 2).toBeCloseTo(center.y, 5)
   expect(editor.state.selection).toEqual([created.id])

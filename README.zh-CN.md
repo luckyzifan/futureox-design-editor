@@ -143,7 +143,9 @@ design-studio/
 ├── crates/design-noise/            压缩数值查找表（LUT）、裁剪权重与 Gabor 位移场
 ├── crates/design-geometry/         2D 矢量路径、布尔运算、解析线段、吸附与瓦片规划
 ├── crates/design-color/            线性/P3/HDR 色彩、预乘混合、ICC/cICP 与图像平面
+├── crates/design-raster/           光栅化、覆盖率、面积填充和拖动参数
 ├── crates/design-runtime/          宿主容量准入、流式大 JSON、有界遥测与工作线程池
+├── crates/design-formats/          Sketch 归档与历史、FIG Kiwi 编解码、PDF 对象解析
 ├── crates/design-kernel/           文档、布局、历史、格式互操作、场景图与 CPU/WASM 渲染
 ├── crates/design-gpu/              原生 GPU 设备、资源与渲染（生产二进制无 tokio）
 ├── crates/design-desktop-backend/  本地文件、SQLite 与恢复

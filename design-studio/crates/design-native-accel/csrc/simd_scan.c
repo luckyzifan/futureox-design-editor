@@ -96,6 +96,32 @@ int64_t futureox_simd_base64_decoded_len(const uint8_t *buf, size_t len) {
         }
         i += 16;
     }
+#elif defined(FUTUREOX_HAVE_SSE2)
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i c_A = _mm_set1_epi8('A'), c_Z = _mm_set1_epi8('Z');
+    const __m128i c_a = _mm_set1_epi8('a'), c_z = _mm_set1_epi8('z');
+    const __m128i c_0 = _mm_set1_epi8('0'), c_9 = _mm_set1_epi8('9');
+    const __m128i c_plus = _mm_set1_epi8('+'), c_slash = _mm_set1_epi8('/');
+    while (i + 16 <= body) {
+        __m128i v = _mm_loadu_si128((const __m128i *)(buf + i));
+        /* Unsigned range membership via saturating subtraction: byte in [lo,hi]
+           iff subs_epu8(byte,hi)==0 && subs_epu8(lo,byte)==0. */
+        __m128i ok_upper = _mm_and_si128(
+            _mm_cmpeq_epi8(_mm_subs_epu8(v, c_Z), zero),
+            _mm_cmpeq_epi8(_mm_subs_epu8(c_A, v), zero));
+        __m128i ok_lower = _mm_and_si128(
+            _mm_cmpeq_epi8(_mm_subs_epu8(v, c_z), zero),
+            _mm_cmpeq_epi8(_mm_subs_epu8(c_a, v), zero));
+        __m128i ok_digit = _mm_and_si128(
+            _mm_cmpeq_epi8(_mm_subs_epu8(v, c_9), zero),
+            _mm_cmpeq_epi8(_mm_subs_epu8(c_0, v), zero));
+        __m128i ok_sym = _mm_or_si128(_mm_cmpeq_epi8(v, c_plus), _mm_cmpeq_epi8(v, c_slash));
+        __m128i ok = _mm_or_si128(_mm_or_si128(ok_upper, ok_lower), _mm_or_si128(ok_digit, ok_sym));
+        if (_mm_movemask_epi8(ok) != 0xFFFF) {
+            return -1;
+        }
+        i += 16;
+    }
 #endif
     while (i < body) {
         if (base64_sextet(buf[i]) < 0) {

@@ -1,4 +1,11 @@
 #![forbid(unsafe_code)]
+
+// mimalloc: cross-platform allocator tuned for the many small, short-lived
+// scene/JSON/SQLite allocations this backend makes. Allocation only — no change
+// to document semantics or rendering math.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use futureox_design_desktop_backend::{
     Backend, catalog::Catalog, plugin_storage::PluginStorage, runtime, workspace::WorkspaceStore,
 };

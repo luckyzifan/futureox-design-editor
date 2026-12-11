@@ -378,8 +378,8 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     delete globalThis[key]
     await rm(root, { recursive: true, force: true })
   }
-  state.waitFor = async (predicate, timeoutMs = 2000) => {
-    const deadline = Date.now() + timeoutMs
+  state.waitFor = async (predicate) => {
+    const deadline = Date.now() + 2000
     while (!predicate() && Date.now() < deadline) await new Promise(resolve => setImmediate(resolve))
     assert.ok(predicate(), 'Host lifecycle did not reach the expected state')
   }
@@ -1949,10 +1949,8 @@ test('startup enables declared plugins in the menu without exposing filesystem p
     await mkdir(path.join(late, 'dist'))
     await new Promise(resolve => setTimeout(resolve, 250))
     await writeFile(path.join(late, 'dist', 'code.js'), 'figma.notify("late")')
-    // Wait for the real filesystem notification and debounced rescan. Never
-    // trigger a manual list refresh to make the native menu pass this check.
-    const watcherTimeoutMs = 10_000
-    await state.waitFor(() => state.menu.find(item => item.label === '插件').submenu.some(item => item.label === 'Late'), watcherTimeoutMs)
+    // Updating the native menu is driven by disk events, before the renderer asks for a list.
+    await state.waitFor(() => state.menu.find(item => item.label === '插件').submenu.some(item => item.label === 'Late'))
     const refreshed = await state.invoke('plugins-list')
     const retained = refreshed.plugins.find(plugin => plugin.id === 'local.save')
     const added = refreshed.plugins.find(plugin => plugin.name === 'Late')
@@ -1960,7 +1958,7 @@ test('startup enables declared plugins in the menu without exposing filesystem p
     assert.match(added.id, /^futureox\.local\.folder:[0-9a-f]{64}$/)
     assert.ok(state.menu.find(item => item.label === '插件').submenu.some(item => item.label === 'Late'))
     await rm(late, { recursive: true })
-    await state.waitFor(() => !state.menu.find(item => item.label === '插件').submenu.some(item => item.label === 'Late'), watcherTimeoutMs)
+    await state.waitFor(() => !state.menu.find(item => item.label === '插件').submenu.some(item => item.label === 'Late'))
     assert.equal((await state.invoke('plugins-list')).plugins.length, 2)
     assert.equal((await state.invoke('plugins-read', { grant: added.grant, paths: ['code.js'] })).code, 'PLUGIN_GRANT')
     assert.equal((await state.invoke('set-interface-locale', 'en')).status, 'ok')

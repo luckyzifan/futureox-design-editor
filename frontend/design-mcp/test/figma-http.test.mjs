@@ -5,8 +5,6 @@ import { TemporaryAssetStore, startTemporaryAssetServer } from '../src/figma-ass
 import { FigmaFacade, fileKeyForDocument } from '../src/figma-facade.mjs'
 import { DEFAULT_FIGMA_MCP_PORT, loopbackAddressAllowed, startLoopbackFigmaMcp } from '../src/figma-http.mjs'
 
-// A new server must not inherit pooled fetch connections to a previous
-// test's listener. Only the port fallback test intentionally binds 3845.
 const token = 'ab'.repeat(16)
 
 function facade() {
@@ -38,6 +36,8 @@ test('loopback check rejects other addresses', () => {
   assert.equal(loopbackAddressAllowed('10.0.0.8'), false)
 })
 
+// Isolate short-lived servers from pooled HTTP sockets left by previous tests.
+// The dedicated default-port test below still exercises 3845 and fallback.
 const authorization = `Bearer ${token}`
 const initialize = { jsonrpc: '2.0', id: 1, method: 'initialize', params: {
   protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'integration-test', version: '1' },

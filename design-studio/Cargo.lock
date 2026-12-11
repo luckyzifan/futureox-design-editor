@@ -628,6 +628,7 @@ dependencies = [
  "futureox-design-foundation",
  "futureox-design-kernel",
  "futureox-design-runtime",
+ "mimalloc",
  "png",
  "same-file",
  "serde",
@@ -638,6 +639,23 @@ dependencies = [
  "tokio",
  "ttf-parser",
  "winreg",
+ "zip",
+]
+
+[[package]]
+name = "futureox-design-formats"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futureox-design-color",
+ "futureox-design-runtime",
+ "miniz_oxide 0.9.1",
+ "plist",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "sha1",
+ "unicode-segmentation",
  "zip",
 ]
 
@@ -663,6 +681,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "futureox-design-kernel",
+ "mimalloc",
  "naga",
  "png",
  "serde",
@@ -680,10 +699,12 @@ dependencies = [
  "bytemuck",
  "flo_curves",
  "futureox-design-color",
+ "futureox-design-formats",
  "futureox-design-foundation",
  "futureox-design-geometry",
  "futureox-design-native-accel",
  "futureox-design-noise",
+ "futureox-design-raster",
  "futureox-design-runtime",
  "half",
  "im",
@@ -691,6 +712,7 @@ dependencies = [
  "js-sys",
  "lz4_flex",
  "memmap2",
+ "mimalloc",
  "miniz_oxide 0.9.1",
  "moxcms",
  "ouroboros",
@@ -698,7 +720,6 @@ dependencies = [
  "png",
  "rkyv",
  "rustybuzz",
- "ruzstd",
  "serde",
  "serde_json",
  "sha1",
@@ -730,6 +751,15 @@ version = "0.1.0"
 dependencies = [
  "futureox-design-foundation",
  "miniz_oxide 0.9.1",
+]
+
+[[package]]
+name = "futureox-design-raster"
+version = "0.1.0"
+dependencies = [
+ "futureox-design-foundation",
+ "futureox-design-geometry",
+ "serde_json",
 ]
 
 [[package]]
@@ -1271,6 +1301,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "libmimalloc-sys"
+version = "0.1.49"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "libsqlite3-sys"
 version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1357,6 +1396,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d1219ed1b7f229ee7104d281dd01d6802fe28bb6e95d292942c4daacdeb798c0"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "mimalloc"
+version = "0.1.52"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
+dependencies = [
+ "libmimalloc-sys",
 ]
 
 [[package]]

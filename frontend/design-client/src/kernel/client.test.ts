@@ -19,7 +19,7 @@ class WorkerStub {
   }
   postMessage(value: (typeof this.messages)[number]) {
     if (value.command === 'wasm-module') {
-      expect((value as { wasmModule?: unknown }).wasmModule).toBeInstanceOf(WebAssembly.Module)
+      expect(value).toEqual({ command: 'wasm-module', wasmModule: expect.any(WebAssembly.Module) })
       return
     }
     this.messages.push(value)

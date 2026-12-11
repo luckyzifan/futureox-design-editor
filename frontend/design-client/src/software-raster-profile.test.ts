@@ -137,7 +137,10 @@ test('client sends a new revision on profile edits and preserves explicit render
     onmessage?: (event: { data: unknown }) => void
     constructor() { WorkerStub.active = this }
     postMessage(request: Request) {
-      if ('command' in request && request.command === 'wasm-module') return
+      if ('command' in request && request.command === 'wasm-module') {
+        expect(request).toEqual({ command: 'wasm-module', wasmModule: expect.any(WebAssembly.Module) })
+        return
+      }
       this.messages.push(request)
     }
     terminate() {}
@@ -217,8 +220,11 @@ test('visual SVG embeds actual CPU PNG with the software profile and releases it
     onmessage?: (event: { data: Record<string, unknown> }) => void
     private engine = new VectorEngine()
     postMessage(request: Request) {
-      if ('command' in request && request.command === 'wasm-module') return
-    requests.push(request)
+      if ('command' in request && request.command === 'wasm-module') {
+        expect(request).toEqual({ command: 'wasm-module', wasmModule: expect.any(WebAssembly.Module) })
+        return
+      }
+      requests.push(request)
       queueMicrotask(() => {
         try {
           if (request.document) this.engine.load_document(request.document)

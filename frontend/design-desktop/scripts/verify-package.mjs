@@ -242,9 +242,11 @@ try {
     'design-studio/crates/design-noise/src',
     'design-studio/crates/design-geometry/src',
     'design-studio/crates/design-color/src',
+    'design-studio/crates/design-raster/src',
     'design-studio/crates/design-native-accel/src',
     'design-studio/crates/design-native-accel/csrc',
     'design-studio/crates/design-runtime/src',
+    'design-studio/crates/design-formats/src',
     'design-studio/crates/design-kernel/src',
     'design-studio/crates/design-desktop-backend/src',
   ]) {
