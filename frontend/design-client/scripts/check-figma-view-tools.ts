@@ -165,7 +165,9 @@ try {
       return !!hit && (hit === element || element.contains(hit))
     })
     if (!dockedOk) failures.push(`${size.width}x${size.height} docked inspector zoom readout covered`)
-    // Collapse the right inspector to verify the floating canvas hand/zoom fallback above the bottom pill.
+    // Collapse the right inspector to verify the floating canvas hand/zoom capsule.
+    // figmaViewCapsuleOffset prefers the canvas corner on the toolbelt row; it
+    // lifts or slides the capsule only where that corner would meet the pill.
     await rightToggle.click()
     await expect(rightToggle).toHaveAttribute('aria-expanded', 'false')
     await expect(page.locator('[data-testid="figma-view-tools"] [data-testid="zoom-readout"]')).toBeVisible()
@@ -175,8 +177,6 @@ try {
       continue
     }
     const pill = hit.pill
-    const center = pill.x + pill.w / 2
-    const gap = (box: Box) => +(pill.y - (box.y + box.h)).toFixed(2)
     const problems: string[] = []
     if (Math.abs(hit.dpr - 1) > 0.02) problems.push(`dpr ${hit.dpr}`)
     if (hit.viewport.w !== size.width || hit.viewport.h !== size.height) problems.push(`viewport ${hit.viewport.w}x${hit.viewport.h}`)
@@ -188,14 +188,15 @@ try {
     for (const [name, box] of [['hand', hit.hand], ['zoom', hit.zoom]] as const) {
       if (!insideViewport(box, size.width, size.height)) problems.push(`${name} outside ${JSON.stringify(box)}`)
       if (intersects(box, pill)) problems.push(`${name} intersects pill`)
-      const space = gap(box)
-      if (space < 4 || space > 20) problems.push(`${name} gap ${space}`)
-      if (pill.y - box.y > 80) problems.push(`${name} farther than 80px`)
-      if (!(box.x < pill.x + pill.w && box.x + box.w > pill.x)) problems.push(`${name} misses pill horizontally`)
     }
     if (!hit.handOk) problems.push(`hand hit ${hit.handHit}`)
     if (!hit.zoomOk) problems.push(`zoom hit ${hit.zoomHit}`)
-    if (hit.aboveCount < 1) problems.push(`above count ${hit.aboveCount}`)
+    const group = hit.group
+    const beside = group.x >= pill.x + pill.w + 8 || group.x + group.w <= pill.x - 8
+    const above = group.y + group.h <= pill.y - 4
+    if (!beside && !above) problems.push(`capsule crowds the pill ${JSON.stringify(group)}`)
+    if (beside && Math.abs(group.y + group.h / 2 - (pill.y + pill.h / 2)) > 6) problems.push('capsule leaves the toolbelt row')
+    if (above && pill.y - (group.y + group.h) > 20) problems.push(`capsule gap above pill ${(pill.y - (group.y + group.h)).toFixed(2)}`)
     if (hit.zoomInInspector) problems.push('zoom still in inspector')
     if (!/%$/.test(hit.zoomText)) problems.push(`zoom text ${hit.zoomText}`)
     if (hit.panels.right > 4) problems.push(`inspector not collapsed ${hit.panels.right}`)
@@ -216,7 +217,8 @@ try {
           return { x: +rect.x.toFixed(2), y: +rect.y.toFixed(2), w: +rect.width.toFixed(2), h: +rect.height.toFixed(2) }
         })
         if (!insideViewport(menu, size.width, size.height)) problems.push(`menu clipped ${JSON.stringify(menu)}`)
-        if (menu.y + menu.h > pill.y + 0.5) problems.push(`menu opens into the pill ${menu.y + menu.h} > ${pill.y}`)
+        // The capsule may share the toolbelt row, so only a real overlap counts.
+        if (intersects(menu, pill)) problems.push(`menu opens into the pill ${JSON.stringify(menu)}`)
         const preset = menuLocator.getByRole('button', { name: '缩放到 100%', exact: true })
         const presetHit = await preset.evaluate(element => {
           const rect = element.getBoundingClientRect()
