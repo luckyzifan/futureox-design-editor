@@ -244,3 +244,26 @@ test.each([
   expect(box()).toEqual([20, 30, 40, 10])
   expect(instance.canUndo).toBe(false)
 })
+
+test('Sketch fixed dimensions use the parent for bare percentages and the child for arithmetic', async () => {
+  const { editor, childId } = await mount()
+  const child = () => editor.state.doc.nodes[childId]
+  const transform = child().transform
+  await setDimension('W', '50%')
+  await setDimension('H', '50%')
+  await setDimension('W', '50%')
+  expect(child()).toMatchObject({ width: 150, height: 100, transform })
+  await act(async () => { editor.undo() })
+  expect(child()).toMatchObject({ width: 150, height: 50 })
+  await act(async () => { editor.redo() })
+  expect(child().height).toBe(100)
+  await setDimension('W', '*50%')
+  await setDimension('H', '/2')
+  expect(child()).toMatchObject({ width: 75, height: 50 })
+})
+
+test('Figma fixed dimensions retain the current field as the percentage base', async () => {
+  const { editor, childId } = await mount({ uiMode: 'figma' })
+  await setDimension('W', '50%')
+  expect(editor.state.doc.nodes[childId].width).toBe(20)
+})

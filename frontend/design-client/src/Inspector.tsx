@@ -19,6 +19,7 @@ import { UnitNumberField } from './UnitNumberField'
 import { ScaleInspector } from './ScaleInspector'
 import { NodeExportPanel } from './NodeExportPanel'
 import { setMaskMode } from './mask-mode'
+import { DesignStatusToggle } from './DesignStatusToggle'
 import { SelectionColorsPanel } from './SelectionColorsPanel'
 import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits, pendingOperationEpoch } from './pending-edits'
@@ -343,7 +344,15 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       value={value} min={0.01}
       resolveInput={uiMode === 'sketch' ? (text, original) => {
         const suffix = sketchNumericAnchor(text, field)
-        if (!suffix) return
+        if (!suffix) {
+          // A bare percentage sizes a fixed child against the enclosing frame.
+          // Relative operations (*50%, /2, +=10%) still use the child's value.
+          if (constraintParent?.kind === 'frame' && !constraintFlow && /^\s*(?:\d+(?:\.\d*)?|\.\d+)\s*%\s*$/.test(text)) {
+            const scale = field === 'width' ? units.parentX : units.parentY
+            return { value: propertyExpression(text, constraintParent[field] * scale, 'length') }
+          }
+          return
+        }
         if (suffix.anchor && constraintFlow && !n.sizing?.absolute)
           throw new Error('层叠布局控制该图层的位置')
         return { value: propertyExpression(suffix.expression, original, 'length'),
@@ -537,6 +546,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         ) : <span>{n.componentSet || dormant ? (locale === 'en' ? 'Variant Set' : '变体集') : n.component ? tr('组件') : n.instance ? tr('实例') : layerKind}</span>}
         <div className="property-context-actions">
           {uiMode === 'figma' && <>
+            <DesignStatusToggle editor={editor} nodes={[n]} />
             <button
               type="button"
               data-testid="figma-quick-create-component"
@@ -1422,7 +1432,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               onOpen={open => setSpatialOpen(open ? kind : null)} />)}
           {n.kind === 'frame' && !n.graphic && <PreserveDepthControl editor={editor} layer={n} />}
         </section>}
-        {uiMode === 'figma' && <SelectionColorsPanel editor={editor} />}
+        <SelectionColorsPanel editor={editor} directVariablesOnly={uiMode === 'sketch'} />
         {uiMode === 'figma' && n.kind === 'frame' &&
           <LayoutGuidePanel key={`${editor.sessionGeneration}:${n.id}`} editor={editor} frame={n} ids={ids} compact />}
         </>}

@@ -1,5 +1,6 @@
 import type { Editor } from './engine'
-import { scene } from './geometry'
+import { allParents, scene } from './geometry'
+import { interactivePath } from './selection-hierarchy'
 import { emptySystem } from './design-system'
 import { SKETCH_DATA_CATALOG_BYTES } from './sketch-data-contract'
 import { cloneValue } from './draft'
@@ -607,9 +608,10 @@ function applyDatasetItemToNode(
 }
 
 function orderedTargetIds(doc: DesignDocument, pageId: string, rawIds: string[]): string[] {
+  const parents = allParents(doc)
   const entries = new Map(scene(doc, pageId).map(e => [e.id, e.bounds]))
   return [...new Set(rawIds)]
-    .filter(id => entries.has(id) && !doc.nodes[id].instanceOrigin && !doc.nodes[id].locked)
+    .filter(id => entries.has(id) && !doc.nodes[id].instanceOrigin && interactivePath(doc, pageId, id, false, parents).length > 0)
     .sort((a, b) => {
       const ba = entries.get(a)
       const bb = entries.get(b)
@@ -672,19 +674,30 @@ export function countBoundSketchDataNodes(doc: DesignDocument, ids?: string[]): 
   return Object.values(doc.nodes).filter(n => n.sketchData).length
 }
 
+/** An explicit target list (including []) always wins. Only an empty
+ * editor selection with no explicit list requests the entire current page. */
+export function sketchDataTargets(editor: Editor, targetIds?: string[]): string[] {
+  const { doc, page, selection } = editor.state
+  const ids = targetIds ?? (selection.length ? selection : Object.keys(doc.nodes))
+  const bound = ids.filter(id => doc.nodes[id]?.sketchData)
+  return bound.length ? orderedTargetIds(doc, page, bound) : []
+}
+
+export function detachSketchData(editor: Editor): number {
+  const targets = sketchDataTargets(editor, editor.state.selection)
+  if (!targets.length) throw new Error('请先选择已绑定数据的可编辑图层')
+  changeDataset(editor, '断开 Sketch Data 绑定', draft => {
+    for (const id of targets) delete draft.nodes[id].sketchData
+  })
+  return targets.length
+}
+
 export function refreshSketchData(
   editor: Editor,
   targetIds?: string[],
   seed = Date.now(),
 ): { refreshed: number } {
-  const current = editor.state.doc.nodes
-  const selectionMatches = (targetIds?.length ? targetIds : editor.state.selection).filter(
-    id => !!current[id]?.sketchData,
-  )
-  const candidateIds = selectionMatches.length
-    ? selectionMatches
-    : Object.keys(current).filter(id => current[id].sketchData)
-  const ordered = orderedTargetIds(editor.state.doc, editor.state.page, candidateIds)
+  const ordered = sketchDataTargets(editor, targetIds)
   if (!ordered.length) throw new Error('当前没有已绑定 Sketch Data 的图层可刷新')
 
   let refreshed = 0

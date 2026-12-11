@@ -6,6 +6,8 @@ import { AlignmentControls, FlipControls } from './AlignmentControls'
 import { CalculatedDimension } from './fields'
 import { propertyUnitReader, styleUnitDescription, type PropertyUnitReader } from './property-units'
 import { propertyExpression } from './numeric-expression'
+import { ActionContextMenu } from './ActionContextMenu'
+import { DesignStatusToggle } from './DesignStatusToggle'
 import { SelectionColorsPanel } from './SelectionColorsPanel'
 import type { Editor } from './engine'
 import { type DesignNode, type NodeBlend, type TextStyle, blendModes } from './model'
@@ -46,6 +48,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   const sketch = uiMode === 'sketch'
   const en = locale === 'en'
   const [booleanMenu, setBooleanMenu] = useState<{ left: number; top: number } | null>(null)
+  const [componentMenu, setComponentMenu] = useState<{ x: number; y: number; trigger: HTMLButtonElement } | null>(null)
   const booleanOpen = !!booleanMenu
   const booleanTriggerRef = useRef<HTMLButtonElement>(null)
   const booleanMenuRef = useRef<HTMLDivElement>(null)
@@ -94,6 +97,8 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   const parents = editor.parentMap()
   const anyLocked = nodes.some(node => isEffectivelyLocked(editor.state.doc, node.id, parents))
   const structureDisabled = editor.state.busy || editor.interactionActive || anyLocked
+  const showComponentOptions = nodes.length > 1 && nodes.every(n => n.kind === 'frame' && !n.component && !n.componentSet && !n.instance && !n.instanceOrigin)
+  const componentOptionsLabel = locale === 'en' ? 'Create component options' : '创建组件选项'
   const smartIds = anyLocked ? [] : editor.topSelection()
   const smart = smartIds.length >= 2 && smartIds.length <= 256
     ? smartSelection(editor.state.doc, editor.state.page, smartIds, editor.entries(), sketch)
@@ -158,6 +163,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           <h2>{locale === 'en' ? `${nodes.length} selected` : `已选中 ${nodes.length} 个图层`}</h2>
         </div>
         <div className="property-context-actions">
+          <DesignStatusToggle editor={editor} nodes={nodes} />
           <button
             type="button"
             data-testid="figma-quick-create-component"
@@ -168,6 +174,27 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           >
             <span aria-hidden="true">◇</span>
           </button>
+          {showComponentOptions && <>
+            <button type="button" aria-label={componentOptionsLabel} title={componentOptionsLabel}
+              aria-haspopup="menu" aria-expanded={!!componentMenu} disabled={structureDisabled}
+              onClick={event => {
+                const trigger = event.currentTarget, rect = trigger.getBoundingClientRect()
+                setComponentMenu({ x: rect.left, y: rect.bottom + 4, trigger })
+              }}>⌄</button>
+            {componentMenu && <ActionContextMenu point={componentMenu} label={componentOptionsLabel}
+              returnFocus={componentMenu.trigger} onClose={() => setComponentMenu(null)}>
+              <button type="button" role="menuitem" disabled={structureDisabled} onClick={() => {
+                setComponentMenu(null)
+                void dispatchEditorCommand(editor, 'create-component')
+              }}>{tr('创建组件')}</button>
+              {([false, true] as const).map(asSet => <button type="button" role="menuitem" key={String(asSet)}
+                disabled={structureDisabled} onClick={() => {
+                  setComponentMenu(null)
+                  if (commitPendingEdits(editor)) editor.createSelectedComponents(asSet)
+                }}>{asSet ? (locale === 'en' ? 'Create component set' : '创建组件集')
+                  : (locale === 'en' ? 'Create multiple components' : '分别创建组件')}</button>)}
+            </ActionContextMenu>}
+          </>}
           <button
             type="button"
             data-testid="figma-quick-mask"

@@ -7,6 +7,7 @@ import { Editor } from './engine'
 import { dispatchEditorCommand } from './editor-commands'
 import { blank, node, paint, validateDocument } from './model'
 import { detachMissing, family } from './components'
+import { worldMatrix } from './geometry'
 import { produceDraft } from './draft'
 beforeAll(async () => {
   await initializePicking({
@@ -328,4 +329,38 @@ test('Select Containing Symbol and Enter Component Source reach the master from 
     expect(e.state.selection).toEqual([ids.iconA])
     expect(e.state.version).toBe(version)
   } finally { e.dispose() }
+})
+
+test.each([false, true])('batch components preserve both frame origins and undo atomically (set=%s)', asSet => {
+  const doc = blank(), a = node('frame', 32, 50, 178, 136), b = node('frame', 248, 50, 178, 136)
+  a.name = 'Small'
+  b.name = 'Large'
+  doc.nodes = { [a.id]: a, [b.id]: b }
+  doc.pages[0].children = [a.id, b.id]
+  const editor = new Editor(doc)
+  try {
+    editor.select([a.id, b.id])
+    const before = editor.state.doc
+    expect(editor.createSelectedComponents(asSet).status).toBe('committed')
+    const after = editor.state.doc
+    for (const n of [a, b]) {
+      expect(after.nodes[n.id].component).toBeDefined()
+      expect(after.nodes[n.id].name).toBe(n.name)
+      expect(worldMatrix(after, n.id)).toEqual(worldMatrix(before, n.id))
+      if (asSet) expect(after.nodes[n.id].component!.variants['Property 1']).toBe(n.name)
+    }
+    expect(after.pages[0].children).toHaveLength(asSet ? 1 : 2)
+    if (asSet) expect(after.nodes[after.pages[0].children[0]].componentSet).toBe(true)
+    editor.undo()
+    expect(editor.state.doc).toEqual(before)
+    expect(editor.canUndo).toBe(false)
+    editor.redo()
+    expect(editor.state.doc).toEqual(after)
+    editor.undo()
+    editor.update([b.id], { locked: true })
+    editor.select([a.id, b.id])
+    const locked = editor.state.doc
+    expect(editor.createSelectedComponents(asSet).status).toBe('rejected')
+    expect(editor.state.doc).toBe(locked)
+  } finally { editor.dispose() }
 })

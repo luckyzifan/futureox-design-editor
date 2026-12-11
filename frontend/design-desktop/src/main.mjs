@@ -95,6 +95,7 @@ let sketchLibrarySwap = 'none'
 let sketchLibraryEdit = 'none'
 let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true, comments:true, resolved:false, prototyping:false }
 let sketchFrameOrder='ltr'
+let figmaReview = { comments: true, annotations: true }
 let figmaKeyboardLayout = 'us-qwerty'
 let rebuildApplicationMenu = () => {}
 
@@ -637,6 +638,16 @@ register('set-sketch-smart-layout-pause', value => {
   if (value !== sketchSmartLayoutPause) {
     sketchSmartLayoutPause = value
     rebuildApplicationMenu()
+  }
+  return { status: 'ok' }
+}, false)
+register('set-figma-review-visibility', value => {
+  if (!value || Object.keys(value).length !== 2 ||
+      typeof value.comments !== 'boolean' || typeof value.annotations !== 'boolean')
+    throw new TypeError('Unsupported Figma review visibility')
+  if (figmaReview.comments !== value.comments || figmaReview.annotations !== value.annotations) {
+    figmaReview = { comments: value.comments, annotations: value.annotations }
+    if (interfaceMode === 'figma') rebuildApplicationMenu()
   }
   return { status: 'ok' }
 }, false)
@@ -1846,6 +1857,7 @@ async function buildWindow() {
       figmaMenu,
       sketchMenu,
       sketchView,
+      figmaReview,
       sendCommand,
     })
     return Menu.setApplicationMenu(

@@ -48,6 +48,8 @@ import { LayoutPanel } from './LayoutPanel'
 import { SketchDataDialog } from './SketchDataDialog'
 import {
   countBoundSketchDataNodes,
+  detachSketchData,
+  sketchDataTargets,
   parseJsonDataset,
   parseTxtDataset,
   populateSketchData,
@@ -427,6 +429,26 @@ test('3. Sketch Data mounts local TXT/JSON datasets offline, populates text/imag
     const decodedFd = validateDocument(decodeDocumentBinary(encodedFd))
     expect(countBoundSketchDataNodes(decodedFd)).toBe(4)
 
+    editor.select([master.id])
+    const beforeUnbound = editor.state.doc
+    expect(sketchDataTargets(editor)).toEqual([])
+    expect(() => refreshSketchData(editor)).toThrow()
+    expect(editor.state.doc).toBe(beforeUnbound)
+    editor.select([master.id, avatar.id])
+    expect(sketchDataTargets(editor)).toEqual([avatar.id])
+    expect(refreshSketchData(editor).refreshed).toBe(1)
+    expect(editor.state.doc.nodes[titleA.id]).toEqual(beforeUnbound.nodes[titleA.id])
+    editor.undo()
+    expect(detachSketchData(editor)).toBe(1)
+    expect(editor.state.doc.nodes[avatar.id].fills).toEqual(beforeUnbound.nodes[avatar.id].fills)
+    expect(editor.state.doc.nodes[avatar.id].sketchData).toBeUndefined()
+    editor.undo()
+    expect(editor.state.doc.nodes[avatar.id]).toEqual(beforeUnbound.nodes[avatar.id])
+    editor.update([avatar.id], n => { n.locked = true })
+    expect(sketchDataTargets(editor)).toEqual([])
+    editor.undo()
+    editor.select([])
+    expect(() => refreshSketchData(editor, [])).toThrow()
     // One-click refresh advances bound nodes
     const refreshed = refreshSketchData(editor, undefined, 99)
     expect(refreshed.refreshed).toBe(4)
@@ -453,12 +475,16 @@ test('3. Sketch Data mounts local TXT/JSON datasets offline, populates text/imag
     const fetchSpy = vi.fn()
     vi.stubGlobal('fetch', fetchSpy)
     const uiEditor = new Editor(doc)
+    populateSketchData(uiEditor, { datasetId: 'builtin-avatars', targetIds: [avatar.id] })
     uiEditor.select([titleA.id])
     const root = createRoot(document.getElementById('root')!)
     try {
       await act(async () => root.render(<SketchDataDialog editor={uiEditor} onClose={() => {}} />))
       const dialog = document.querySelector('[data-testid="sketch-data-dialog"]')
       expect(dialog).toBeTruthy()
+      expect(dialog!.querySelector('[role="status"]')?.textContent).toMatch(/\b0\b/)
+      const refresh = [...dialog!.querySelectorAll('button')].find(b => /一键刷新数据|Refresh Data/.test(b.textContent!))
+      expect(refresh?.disabled).toBe(true)
       expect(fetchSpy).not.toHaveBeenCalled()
     } finally {
       await act(async () => root.unmount())

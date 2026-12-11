@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import {
-  countBoundSketchDataNodes,
+  detachSketchData,
+  sketchDataTargets,
   listSketchDatasets,
   mountLocalDataFile,
   mountLocalImageFiles,
@@ -53,8 +54,7 @@ export function SketchDataDialog({
     }
   }, [])
 
-  const boundInSelection = countBoundSketchDataNodes(s.doc, s.selection)
-  const boundTotal = countBoundSketchDataNodes(s.doc)
+  const boundCount = useMemo(() => sketchDataTargets(editor).length, [editor, s.doc, s.page, s.selection])
 
   const handleMountDataFile = async (files: FileList | null) => {
     if (!files?.length) return
@@ -304,10 +304,10 @@ export function SketchDataDialog({
             </p>
           ) : (
             <p role="status" className="dialog-status-note">
-              {tx(
-                `当前已选 ${s.selection.length} 个图层 · 已绑定 ${boundInSelection || boundTotal} 个可刷新图层`,
-                `${s.selection.length} selected · ${boundInSelection || boundTotal} bound layer(s)`,
-              )}
+              {s.selection.length ? tx(
+                `当前已选 ${s.selection.length} 个图层 · 已绑定 ${boundCount} 个可刷新图层`,
+                `${s.selection.length} selected · ${boundCount} refreshable layer(s)`,
+              ) : tx(`当前页面 · ${boundCount} 个可刷新图层`, `Current page · ${boundCount} refreshable layer(s)`)}
             </p>
           )}
 
@@ -318,11 +318,19 @@ export function SketchDataDialog({
             <button
               type="button"
               className="dialog-btn"
-              disabled={boundTotal === 0}
+              disabled={boundCount === 0}
               onClick={handleRefresh}
             >
-              {tx('一键刷新数据', 'Refresh Data')}
+              {s.selection.length ? tx('一键刷新数据', 'Refresh Data') : tx('刷新当前页数据', 'Refresh Page Data')}
             </button>
+            {s.selection.length > 0 && <button type="button" className="dialog-btn" disabled={!boundCount}
+              onClick={() => {
+                try {
+                  const count = detachSketchData(editor)
+                  setError('')
+                  setStatus(tx(`已断开 ${count} 个图层的数据绑定`, `Detached data from ${count} layer(s)`))
+                } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+              }}>{tx('断开数据绑定', 'Detach Data')}</button>}
             <button
               type="button"
               className="dialog-btn primary"

@@ -275,6 +275,16 @@ export function ViewControls({
             closeMenu()
             requestShortcutReference(trigger)
           }}>{label('键盘快捷键', 'Keyboard shortcuts')}{shortcutReferenceKey && <kbd>{shortcutReferenceKey}</kbd>}</button>}
+          {!sketch && <>
+            <label><input type="checkbox" checked={preferences.figmaComments}
+              onChange={event => interfacePreference.set({ figmaComments: event.currentTarget.checked })} />
+              {label('评论', 'Comments')}
+            </label>
+            <label><input type="checkbox" checked={preferences.figmaAnnotations}
+              onChange={event => interfacePreference.set({ figmaAnnotations: event.currentTarget.checked })} />
+              {label('标注', 'Annotations')}
+            </label>
+          </>}
           {!sketch && <label><input type="checkbox" checked={figmaPropertyLabels}
             onChange={event => interfacePreference.set({ figmaPropertyLabels: event.currentTarget.checked })} />
             {label('属性标签', 'Property labels')}

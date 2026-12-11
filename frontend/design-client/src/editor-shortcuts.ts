@@ -14,7 +14,9 @@ import { interfacePreference } from './interface-preference'
 import { requestSketchWorkspaceAction } from './sketch-workspace-actions'
 import { startOrResumeAgentSession, toggleAgentDock } from './design-ai/design-agent-dock'
 export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
-  const binding = resolveShortcut(event, context)
+  const preferFrameCrop = context.uiMode === 'sketch' && context.platform === 'mac' &&
+    event.metaKey && event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown') && !!editableFrameCrop(editor)
+  const binding = resolveShortcut(event, context, preferFrameCrop)
   // Sketch also assigns this chord to a large frame crop. Nested layers which
   // cannot crop can use the Arrange command without stealing a frame resize.
   if (context.uiMode === 'sketch' && binding?.preserveFrameContents && binding.command === 'resize-height-decrease-large'

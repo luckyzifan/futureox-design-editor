@@ -56,7 +56,9 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
       const helpBox = helpBtn?.getBoundingClientRect()
       const rightReserve = helpBox && helpBox.width > 0 ? Math.ceil(canvasBox.right - helpBox.left + 8) : 0
       const offset = figma && capsule && capsuleBox
-        ? figmaViewCapsuleOffset(canvasBox, effectiveToolBox, capsuleBox, 16, 16, rightReserve)
+        ? figmaViewCapsuleOffset(canvasBox, effectiveToolBox, capsuleBox, 8,
+            toolbar.querySelector('.draw-pencil-tools') ? 54 : 8,
+            Math.max(rightReserve, canvasBox.right - effectiveToolBox.right))
         : null
 
       // Write phase

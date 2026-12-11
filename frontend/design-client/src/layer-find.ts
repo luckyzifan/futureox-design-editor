@@ -216,7 +216,5 @@ export function adjacentLayerFindResult(results: readonly LayerFindResult[], sel
   if (!results.length) return null
   const index = selected ? results.findIndex(result => result.id === selected.id && result.pageId === selected.pageId) : -1
   if (index < 0) return direction > 0 ? results[0] : results[results.length - 1]
-  const next = index + direction
-  if (next < 0 || next >= results.length) return null
-  return results[next]
+  return results[(index + direction + results.length) % results.length]
 }
