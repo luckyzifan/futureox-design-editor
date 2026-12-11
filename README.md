@@ -148,10 +148,15 @@ frontend/
 ├── design-desktop/                 Electron host, native bridges, packaging
 └── design-mcp/                     Local MCP protocol adapter
 design-studio/
-├── crates/design-kernel/           Documents, geometry, layout, history, formats, CPU rendering
+├── crates/design-foundation/       Canonical error codes, math, sampling, cancellation, memory ledgers
+├── crates/design-noise/            Compressed numerical LUTs, clip weights, Gabor displacement fields
+├── crates/design-geometry/         2D paths, Boolean curves, analytic segments, snapping, tile planning
+├── crates/design-runtime/          Host capacity admission, streaming large-JSON, bounded telemetry, workers
+├── crates/design-kernel/           Documents, layout, history, formats, scene graph, CPU/WASM rendering
 ├── crates/design-gpu/              Native GPU devices, resources, rendering
 ├── crates/design-desktop-backend/  Local files, SQLite, recovery
 ├── crates/design-agent/            Local agent process and tool adapters
+├── crates/splash-glyph/            Bundled FreeType glyph rasterization and hinting
 └── scripts/                        Kernel builds and verification tools
 scripts/                            Local test isolation and engineering tools
 docs/                               Architecture, guides, feature contracts, test conclusions

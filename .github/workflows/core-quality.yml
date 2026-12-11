@@ -138,7 +138,7 @@ jobs:
   desktop-macos:
     # The macOS menu-bar, plugin host, and window integration paths had no
     # automated PR coverage; these suites run without a packaged Electron app.
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

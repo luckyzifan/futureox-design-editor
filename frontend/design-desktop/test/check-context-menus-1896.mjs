@@ -94,13 +94,14 @@ try {
   await page.screenshot({ path: path.join(shots, 'figma-page-menu.png') })
   await pageMenu.getByRole('menuitem', { name: '复制页面' }).click()
   await expect.poll(async () => (await editorState()).pages).toBe(2)
+  const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
   await canvas.focus()
-  await page.keyboard.press('Control+z')
+  await page.keyboard.press(`${mod}+z`)
   await expect.poll(async () => (await editorState()).pages).toBe(1)
   assert.equal((await editorState()).canUndo, false)
 
   await canvas.focus()
-  await page.keyboard.press('Control+n')
+  await page.keyboard.press(`${mod}+n`)
   const tabs = page.locator('[data-workspace-tabs] .workspace-tab')
   await expect(tabs).toHaveCount(2, { timeout: 30000 })
   const activeIndex = async () => {

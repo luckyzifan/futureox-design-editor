@@ -2774,7 +2774,7 @@ impl Fonts {
     ) -> usize {
         self.install_indexed_names_mode(index, names, false)
     }
-    #[cfg(windows)]
+    #[cfg(not(target_arch = "wasm32"))]
     fn install_indexed_names_ordered(
         &mut self,
         index: &local_sources::Index,

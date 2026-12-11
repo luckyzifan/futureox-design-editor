@@ -19,7 +19,9 @@ const { _electron, expect } = createRequire(path.join(desktop, '../design-client
 const electron = createRequire(path.join(desktop, 'package.json'))('electron')
 const scratch = await createTestScratch('cpu-fallback-gate-')
 const profile = path.join(scratch.root, 'profile')
-const artifacts = '/opt/cursor/artifacts'
+const artifacts = process.env.FUTUREOX_TEST_RESULTS_DIR
+  ? path.resolve(process.env.FUTUREOX_TEST_RESULTS_DIR)
+  : path.join(scratch.root, 'artifacts')
 await mkdir(profile, { mode: 0o700 })
 await mkdir(artifacts, { recursive: true })
 const evidence = {

@@ -44,15 +44,15 @@
 
 选择能实际命中改动路径的检查。纯文档修改核对内容、链接和展示即可；行为修复应给出同一输入下的「旧版失败、新版通过」。
 
-日常回归用 `node scripts/run-regression-suite.mjs --tier=fast`。复用桌面构建做像素与性能 A/B 时，使用[本地回归与实窗性能验收](docs/verification/LOCAL_REGRESSION_FLOW.zh-CN.md)的用例入口。
+日常回归用 `node scripts/run-regression-suite.mjs --tier=fast` 或标准化验收入口 `node scripts/run-acceptance.mjs`。复用桌面构建做像素与性能 A/B 时，使用[本地回归与实窗性能验收](docs/verification/LOCAL_REGRESSION_FLOW.zh-CN.md)的用例入口。
 
 ```bash
-# 相机交接的定向 CPU / jsdom 回归示例
-cd frontend/design-client
-bun run test --config camera-handoff.vitest.config.ts
+# 按受影响的 Rust 叶节点 crate 或定向 Vitest 用例做增量验证
+cargo test --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-geometry
+bun run --cwd frontend/design-client test --maxWorkers=2 --config camera-handoff.vitest.config.ts
 ```
 
-Rust 修改后，重建本次源码的 WASM／受影响原生程序再引用前端结果。需要长期引用的结果写成 Markdown，复核后清理原始日志、截图和临时副本。[测试规范与本地执行命令](testing/README.md) · [验证结论](docs/verification/README.md)
+Rust 修改后，使用 `bun run --cwd frontend/design-client build:kernel:reuse`（`--if-stale`）按需重建 WASM／受影响原生程序再引用前端结果。需要隔离 `git worktree` 时运行 `node scripts/prepare-worktree.mjs --worktree=/abs/wt` 做零拷贝初始化，合并或完成后立即移除临时 worktree。需要长期引用的结果写成 Markdown，复核后清理原始日志、截图和临时副本。[测试规范与本地执行命令](testing/README.md) · [验证结论](docs/verification/README.md)
 
 在 PR 中分别列出通过、失败、跳过和未运行的检查及原因。CPU／jsdom 的结果只证明对应路径；GPU、真实桌面窗口、文件保存重开与性能结论需要各自的证据。
 
