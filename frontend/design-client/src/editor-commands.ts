@@ -250,14 +250,23 @@ function sketchToolbarInset(mode: UiMode) {
   if (!canvas || !header) return 0
   return Math.max(0, header.getBoundingClientRect().bottom - canvas.getBoundingClientRect().top)
 }
+function figmaFloatingToolbarInset(mode: UiMode) {
+  if (mode !== 'figma' || typeof document === 'undefined') return 0
+  const canvas = document.querySelector('[data-testid="canvas"]')
+  const toolbar = canvas?.closest('.editor-shell')?.querySelector('.floating-toolbar')
+  if (!canvas || !toolbar) return 0
+  const canvasRect = canvas.getBoundingClientRect(), toolbarRect = toolbar.getBoundingClientRect()
+  if (toolbarRect.width <= 0 || toolbarRect.height <= 0 || toolbarRect.bottom <= canvasRect.top || toolbarRect.top >= canvasRect.bottom) return 0
+  return Math.max(0, Math.min(canvasRect.height, canvasRect.bottom - toolbarRect.top))
+}
 
 export function fitEditorCamera(editor: Editor, size: { width: number; height: number }, onlySelection: boolean, uiMode: UiMode) {
   const selected = onlySelection ? new Set(editor.state.selection) : undefined
   const entries = editor.entries().filter(entry => selected ? selected.has(entry.id) : entry.depth === 0)
   if (!entries.length) return
   const box = unionBounds(entries.map(entry => entry.bounds))
-  const inset = sketchToolbarInset(uiMode)
-  const available = { ...size, height: size.height - inset }
+  const inset = sketchToolbarInset(uiMode), bottomInset = figmaFloatingToolbarInset(uiMode)
+  const available = { ...size, height: size.height - inset - bottomInset }
   const view = fitSelectedBounds(box, available, uiMode)
   editor.setViewFromCommand({ ...view, y: view.y + inset })
 }

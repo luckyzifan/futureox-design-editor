@@ -17,7 +17,7 @@ import { fontTestBytes } from './font-test-fixtures'
 import { export_sketch_json, forma_decode_json, forma_encode_json, import_sketch_json } from './generated/design-kernel/design_kernel'
 import { worldMatrix } from './geometry'
 import { selectionParentBounds } from './canvas-view'
-import { fitSketchTopLevelFrameBounds, screenToWorld, zoomAt } from './canvas-camera'
+import { fitSelectedBounds, fitSketchTopLevelFrameBounds, screenToWorld, zoomAt } from './canvas-camera'
 import { kernelFillWorld } from './kernel/picking'
 import { blank, defaultLayout, defaultLayoutGrid, defaultSizing, defaultTextStyle, effect, node, paint, stroke, uid } from './model'
 import { copyProperties } from './property-clipboard'
@@ -1233,6 +1233,52 @@ test('Sketch Auto Pin Contents pins only direct children and is a single undoabl
   await act(async () => editor!.undo())
   expect(editor!.authoredDocument).toEqual(before)
   expect(editor!.canUndo).toBe(false)
+})
+
+test.each([
+  { name: 'wide tall selection', width: 1190, height: 968, inset: 60, shapeWidth: 208, shapeHeight: 190 },
+  { name: 'medium tall selection', width: 902, height: 862, inset: 60, shapeWidth: 208, shapeHeight: 190 },
+  { name: 'narrow horizontal selection', width: 642, height: 702, inset: 60, shapeWidth: 110, shapeHeight: 65 },
+  { name: 'narrow square selection', width: 642, height: 702, inset: 60, shapeWidth: 48, shapeHeight: 48 },
+])('Figma fit keeps the size label above the floating toolbar: $name', async ({ width, height, inset, shapeWidth, shapeHeight }) => {
+  applyInterfaceLayout('figma')
+  await render()
+  const current = editor!, doc = blank('Toolbar-safe fit'), shape = node('rectangle', 0, 0, shapeWidth, shapeHeight)
+  const sibling = node('rectangle', 500, -100, 100, 80)
+  doc.nodes = { [shape.id]: shape, [sibling.id]: sibling }; doc.pages[0].children = [shape.id, sibling.id]
+  await act(async () => { current.load(doc); current.select([shape.id]); canvas().focus() })
+  const host = canvas(), toolbar = document.querySelector<HTMLElement>('.canvas-workspace > .floating-toolbar')!
+  Object.defineProperties(host, {
+    clientWidth: { configurable: true, value: width }, clientHeight: { configurable: true, value: height },
+  })
+  const rect = (top: number, bottom: number) => ({ left: 0, top, right: width, bottom, width, height: bottom - top, x: 0, y: top, toJSON() {} })
+  host.getBoundingClientRect = () => rect(0, height)
+  toolbar.getBoundingClientRect = () => rect(height - inset, height)
+  const before = current.authoredDocument, version = current.state.version
+  const selectionBox = { x: 0, y: 0, width: shapeWidth, height: shapeHeight }
+  const expected = fitSelectedBounds(selectionBox, { width, height: height - inset }, 'figma')
+
+  await key('2', { code: 'Digit2', shiftKey: true })
+  expect(current.state.view).toEqual(expected)
+  const toolbarTop = height - inset
+  const selectionBottom = shapeHeight * current.state.view.zoom + current.state.view.y
+  expect(toolbarTop - selectionBottom).toBeGreaterThanOrEqual(40 - 1e-7)
+  const label = document.querySelector<SVGGElement>('[data-testid="canvas-selection-size"]')!
+  const labelFrame = label.querySelector<SVGRectElement>('rect')!
+  const labelBottom = (Number(labelFrame.getAttribute('y')) + Number(labelFrame.getAttribute('height'))) * current.state.view.zoom + current.state.view.y
+  expect(labelBottom).toBeLessThanOrEqual(toolbarTop)
+  expect(document.querySelector('[data-testid^="resize-"]')).not.toBeNull()
+
+  const fullBox = { x: 0, y: -100, width: 600, height: shapeHeight + 100 }
+  const fullExpected = fitSelectedBounds(fullBox, { width, height: height - inset }, 'figma')
+  await key('1', { code: 'Digit1', shiftKey: true })
+  expect(current.state.view).toEqual(fullExpected)
+  const fullBottom = (fullBox.y + fullBox.height) * current.state.view.zoom + current.state.view.y
+  expect(toolbarTop - fullBottom).toBeGreaterThanOrEqual(40 - 1e-7)
+  expect(current.state.selection).toEqual([shape.id])
+  expect(current.authoredDocument).toBe(before)
+  expect(current.state.version).toBe(version)
+  expect(current.canUndo).toBe(false)
 })
 
 test.each([false, true])('Sketch zooms a nested selection to its top-level frame (desktop: %s)', async desktop => {
