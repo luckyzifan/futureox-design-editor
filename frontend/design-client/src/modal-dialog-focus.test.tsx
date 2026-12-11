@@ -139,6 +139,27 @@ test('history and prototype preview take initial focus and Escape closes them', 
   expect(background.hasAttribute('inert')).toBe(false)
 })
 
+test('disabling the focused control keeps focus inside the modal and Escape working', async () => {
+  const { PluginPanel } = await import('./plugins/PluginPanel')
+  const editor = {} as Editor
+  let closed = false
+  await act(async () => {
+    root.render(<PluginPanel editor={editor} returnFocus={trigger} onClose={() => { closed = true }} />)
+  })
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+  const control = enabledButtons(dialog)[2]
+  expect(control).toBeDefined()
+  control.focus()
+  control.disabled = true
+  control.dispatchEvent(new Event('focusout', { bubbles: true }))
+  control.blur()
+  await act(async () => { await Promise.resolve() })
+  expect(document.activeElement).not.toBe(document.body)
+  expect(dialog.contains(document.activeElement)).toBe(true)
+  press(document.activeElement!, 'Escape')
+  expect(closed).toBe(true)
+})
+
 test('the Sketch Inspector defers fractional distribution and restores focus on cancel or commit', async () => {
   const { Editor } = await import('./engine')
   const { AlignmentControls } = await import('./AlignmentControls')
