@@ -18,7 +18,7 @@ import { QueueWaitStats, queueWaitReasons, type QueueWaitReason } from './queue-
 import { validateLinearImageDimensions, writeLinearImageRows } from './linear-image-rows'
 import { textureByteLength } from './texture-byte-length'
 /// <reference types="@webgpu/types" />
-import vectorShader from '../../../../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl?raw'
+import defaultVectorShader from '../../../../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl?raw'
 import { analyticSolidBatchWgsl, sampledSolidBatchWgsl } from './compositor-solid-shaders'
 import { minifiedPreviewRgba8, packReadbackRows, unorm8ToFloat32 } from './rgba8'
 import samplingShader from '../../../../../design-studio/crates/design-gpu-packet/shaders/sampling.wgsl?raw'
@@ -78,6 +78,10 @@ import { ResidentGeometry } from './resident-geometry'
 import { ResidentPrograms, type ProgramPlan } from './resident-programs'
 import { PipelineRegistry } from './pipeline-registry'
 import { encodeSolidBinScene, SolidBinPipeline, SOLID_BIN_MAX_SIDE, SOLID_BIN_SIDE, type SolidBinScene } from './solid-bins'
+const vectorShader = import.meta.env?.VITE_DESIGN_ZERO_PHASE_SAMPLING === '1'
+  ? defaultVectorShader.replace('const SMP_POINT_FAST:bool=false;', 'const SMP_POINT_FAST:bool=true;')
+  : defaultVectorShader
+
 const maskShader = `struct Params{values:array<vec4<f32>,64>} @group(0) @binding(0) var<uniform> p:Params;
 @vertex fn mesh(@location(0) point:vec2<f32>)->@builtin(position) vec4<f32>{return vec4<f32>((point.x-p.values[1].x)/p.values[0].z*2.-1.,1.-(point.y-p.values[1].y)/p.values[0].w*2.-1.,0.,1.);}
 @vertex fn quad(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32>{return vec4<f32>(f32((i<<1u)&2u)*2.-1.,1.-f32(i&2u)*2.,0.,1.);}

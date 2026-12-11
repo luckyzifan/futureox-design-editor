@@ -5807,6 +5807,7 @@ impl Engine {
         };
         let mut needed = viewport;
         let mut outputs = Vec::new();
+        let mut root_capture = None;
         if !synchronized {
             outputs.reserve(page.children.len());
             // Reverse paint order: earlier layers must retain every input read
@@ -5823,7 +5824,16 @@ impl Engine {
                     extent
                 };
                 if regional {
-                    needed = needed.union(painter.leaf_backdrop_input(root, output)?);
+                    let (input, capture) = painter.backdrop_input(root, output)?;
+                    needed = needed.union(input);
+                    // Only a root can surrender the page target. A nested
+                    // reader may still need its parent's expanded pixels.
+                    if regional_glass
+                        && output == viewport
+                        && let Some(rect) = capture
+                    {
+                        root_capture = Some((index, rect));
+                    }
                 }
                 outputs.push(output);
             }
@@ -5971,18 +5981,17 @@ impl Engine {
                 if !draw_root[index] {
                     continue;
                 }
-                painter.node_region(
-                    root,
-                    &mut target,
-                    None,
-                    if regional {
+                // Reuse only an exact capture. A larger buffer would move
+                // the Gaussian's transparent boundary; a smaller one clips it.
+                let window =
+                    if root_capture == Some((index, target.rect)) && target.rect != viewport {
+                        NodeWindow::OwnedBackdrop(viewport)
+                    } else if regional {
                         NodeWindow::Regional(output)
                     } else {
                         NodeWindow::Full
-                    },
-                    extent,
-                    false,
-                )?;
+                    };
+                painter.node_region(root, &mut target, None, window, extent, false)?;
             }
             self.false_half_fixes = std::mem::take(&mut painter.false_half_fixes);
             Ok(vec![target])
@@ -7484,6 +7493,9 @@ impl std::ops::Deref for AccountedMask {
 enum NodeWindow {
     Full,
     Regional(Rect),
+    // The sole root-level glass reader owns the full filter input. Only
+    // this output rectangle must survive for compositing and later roots.
+    OwnedBackdrop(Rect),
     Band(Rect),
 }
 
@@ -10419,30 +10431,33 @@ impl Painter<'_> {
         let mut outputs = Vec::with_capacity(children.len());
         for child in children.iter().rev() {
             outputs.push(needed);
-            needed = needed.union(self.leaf_backdrop_input(child, needed)?);
+            let (input, _) = self.backdrop_input(child, needed)?;
+            needed = needed.union(input);
         }
         outputs.reverse();
         Ok((needed, outputs))
     }
-    fn leaf_backdrop_input(&self, id: &str, output: Rect) -> Result<Rect, String> {
+    /// Return the input needed by earlier siblings and the exact Gaussian
+    /// capture (if any) of this node, excluding its descendants' captures.
+    fn backdrop_input(&self, id: &str, output: Rect) -> Result<(Rect, Option<Rect>), String> {
         let n = &self.doc.nodes[id];
         if !n.visible || n.opacity <= 0. {
-            return Ok(output);
+            return Ok((output, None));
         }
         if !self.bounded_node(id) {
-            return Ok(self.extent);
+            return Ok((self.extent, None));
         }
         let Some(p) = self.prepared.get(id) else {
-            return Ok(Rect::default());
+            return Ok((Rect::default(), None));
         };
         let basis = p.bounds.intersect(self.extent);
         let output = output.intersect(basis);
         if output.empty() {
-            return Ok(output);
+            return Ok((output, None));
         }
         let (working, _) = self.regional_children(n.render_children(), output)?;
         let working = working.intersect(basis);
-        let mut input = if n.passes_backdrop() { working } else { output };
+        let input = if n.passes_backdrop() { working } else { output };
         if let Some(fx) = n.backdrop_effect() {
             let resolved = fx.evaluated_glass();
             let samples = if let Some((shape, glass)) =
@@ -10454,9 +10469,10 @@ impl Painter<'_> {
             };
             let sigma = fx.backdrop_radius() * p.matrix.max_scale() / 2.;
             let support: u32 = effects::gaussian_box_radii(sigma)?.into_iter().sum();
-            input = input.union(samples.expand(support as i32).intersect(basis));
+            let capture = samples.expand(support as i32).intersect(basis);
+            return Ok((input.union(capture), Some(capture)));
         }
-        Ok(input)
+        Ok((input, None))
     }
     fn prefix_index(&self, parent: &str, children: &[String]) -> Option<usize> {
         if self.display_degrade {
@@ -10708,7 +10724,9 @@ impl Painter<'_> {
             self.stats.nodes += usize::from(window.first_visit(original_target));
             let output = match window {
                 NodeWindow::Full => None,
-                NodeWindow::Regional(rect) | NodeWindow::Band(rect) => Some(rect),
+                NodeWindow::Regional(rect)
+                | NodeWindow::OwnedBackdrop(rect)
+                | NodeWindow::Band(rect) => Some(rect),
             };
             return gradient.composite(target, output, clip);
         }
@@ -10816,7 +10834,7 @@ impl Painter<'_> {
     fn node_layer(
         &mut self,
         id: &str,
-        target: &Surface,
+        target: &mut Surface,
         apply_effects: bool,
         window: NodeWindow,
         original_target: Rect,
@@ -10874,7 +10892,7 @@ impl Painter<'_> {
         }
         let (output, band) = match window {
             NodeWindow::Full => (None, None),
-            NodeWindow::Regional(rect) => (Some(rect), None),
+            NodeWindow::Regional(rect) | NodeWindow::OwnedBackdrop(rect) => (Some(rect), None),
             NodeWindow::Band(rect) => (None, Some(rect)),
         };
         let bounded = output.is_some() && self.bounded_node(id);
@@ -11104,6 +11122,14 @@ impl Painter<'_> {
                         crate::math::Point::default(),
                         false,
                     )?
+                } else if let NodeWindow::OwnedBackdrop(output) = window {
+                    // The reverse pass proved this allocation is exactly the
+                    // input gaussian_region would copy. Keep the original
+                    // destination pixels and blur the owned capture in place.
+                    let destination = effects::copy_region(target, output)?;
+                    let capture = std::mem::replace(target, destination);
+                    effects::BlurFilter::Gaussian(fx.backdrop_radius() * scale / 2.)
+                        .apply_owned(capture)?
                 } else if bounded {
                     let samples = if let Some((shape, glass)) =
                         crate::optics::GlassShape::from_node(n).zip(resolved_glass.as_ref())
