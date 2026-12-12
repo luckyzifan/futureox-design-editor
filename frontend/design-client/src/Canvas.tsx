@@ -1765,7 +1765,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
   }
   const [spaceHeld, setSpaceHeld] = useState(false)
   const marqueeHeld = useRef(false)
-  const marqueeTap = useRef(false)
+  const marqueeTapCommand = useRef<'set-tool-marquee' | 'swap-fills-and-strokes' | null>(null)
   const [marqueeKeyHeld, setMarqueeKeyHeld] = useState(false)
   useLayoutEffect(() => {
     marqueeHeld.current = false; setMarqueeKeyHeld(false)
@@ -2554,7 +2554,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
     const nudge = createKeyboardNudgeGesture(editor)
     const arrows = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']
     const down = (e: KeyboardEvent) => {
-      if (marqueeHeld.current) marqueeTap.current = false
+      if (marqueeHeld.current) marqueeTapCommand.current = null
       if (document.querySelector('.editor-shell[data-sketch-assets]')) return
       if (e.key === 'Shift') setPenShift(true)
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.getModifierState?.('AltGraph')) { nudge.finish(); return }
@@ -2733,7 +2733,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
           !e.metaKey && !e.ctrlKey &&
           !drag.current && !pencil.current && !penRef.current && !editor.interactionActive && !editor.state.busy) {
         e.preventDefault()
-        if (!marqueeHeld.current) marqueeTap.current = !e.repeat && !e.altKey && !e.shiftKey
+        if (!marqueeHeld.current) {
+          marqueeTapCommand.current = e.repeat || e.altKey ? null : e.shiftKey ? 'swap-fills-and-strokes' : 'set-tool-marquee'
+        }
         marqueeHeld.current = true
         setMarqueeKeyHeld(true)
         return
@@ -3125,14 +3127,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
       if (e.key === 'Shift') setPenShift(false)
       nudge.release(e.key)
       if (e.code === 'KeyX' || e.key.toLowerCase() === 'x') {
-        const tapped = marqueeHeld.current && marqueeTap.current
+        const tapCommand = marqueeHeld.current ? marqueeTapCommand.current : null
         marqueeHeld.current = false
-        marqueeTap.current = false
+        marqueeTapCommand.current = null
         setMarqueeKeyHeld(false)
-        if (tapped && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229 &&
-            !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !shortcutTargetOwnsKeyboard(e.target) &&
-            interfacePreference.getSnapshot().uiMode === 'sketch' && !drag.current && !editor.state.busy &&
-            !editor.interactionActive) void dispatchEditorCommand(editor, 'set-tool-marquee')
+        if (tapCommand && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229 &&
+            !e.altKey && !e.ctrlKey && !e.metaKey && (!e.shiftKey || tapCommand === 'swap-fills-and-strokes') &&
+            !shortcutTargetOwnsKeyboard(e.target) && interfacePreference.getSnapshot().uiMode === 'sketch' &&
+            !drag.current && !editor.state.busy && !editor.interactionActive) void dispatchEditorCommand(editor, tapCommand)
       }
       if(['Alt','Meta','Control'].includes(e.key))setMeasureKeys({alt:e.altKey,deep:deepSelectChord(e,shortcutPlatform()),text:e.altKey&&e.ctrlKey&&!e.getModifierState('AltGraph')})
       if (penRef.current || editor.state.tool === 'pen') rememberPenKeys(e.shiftKey, e.altKey)
@@ -5552,7 +5554,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
             drag.current || pencil.current || utility.active() || space.current || editor.state.tool === 'hand' ||
             e.button !== 0 || !(e.target instanceof Element) || !host.current?.contains(e.target) ||
             e.target.closest(canvasChromeSelector) || shortcutTargetOwnsKeyboard(e.target)) return
-        marqueeTap.current = false
+        marqueeTapCommand.current = null
         cancelQueuedMove(); start(e, 'marquee'); e.stopPropagation()
       }}
       onPointerDown={(e) => {

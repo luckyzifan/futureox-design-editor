@@ -1112,7 +1112,11 @@ test('Sketch Shift+X swaps paint rows in order, preserving border geometry and o
   doc.pages[0].children = [layer.id, fillOnly.id, unsupported.id]
   await act(async () => { editor!.load(doc); canvas().focus() })
   const before = editor!.authoredDocument, revision = editor!.state.version
-  const press = () => key('X', { code: 'KeyX', shiftKey: true })
+  const press = async () => {
+    await key('X', { code: 'KeyX', shiftKey: true })
+    expect(editor!.authoredDocument).toBe(before)
+    await act(async () => canvas().dispatchEvent(new KeyboardEvent('keyup', { key: 'X', code: 'KeyX', shiftKey: true, bubbles: true })))
+  }
   await act(async () => editor!.select([layer.id, unsupported.id]))
   await press()
   expect(editor!.authoredDocument).toBe(before)
