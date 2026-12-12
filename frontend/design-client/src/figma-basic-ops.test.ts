@@ -123,6 +123,50 @@ test('a page marquee selects the group, and Cmd marquee selects the child inside
   expect(editor.canUndo).toBe(false)
 })
 
+test('an unselected board scopes its background marquee, and Shift toggles selected siblings', () => {
+  const document = blank(), board = node('frame', 0, 0, 320, 220)
+  const first = node('rectangle', 20, 20, 40, 30), second = node('rectangle', 100, 20, 80, 60)
+  const alpha = node('rectangle', 0, 320, 80, 60), beta = node('rectangle', 110, 320, 80, 60)
+  board.children = [first.id, second.id]
+  for (const item of [board, first, second, alpha, beta]) document.nodes[item.id] = item
+  document.pages[0].children = [board.id, alpha.id, beta.id]
+  const editor = new Editor(document); editors.push(editor)
+  const page = document.pages[0].id, entries = editor.entries()
+  const scoped = canvasMarqueeSelection(document, page, [], entries, { x: 90, y: 10, width: 100, height: 80 }, {
+    deep: false, contained: false, additive: false, toggle: false, scope: board.id,
+  })
+  expect(scoped).toEqual([second.id])
+  const sameSibling = canvasMarqueeSelection(document, page, [first.id], entries, { x: 90, y: 10, width: 100, height: 80 }, {
+    deep: false, contained: false, additive: true, toggle: true, matching: true,
+  })
+  expect(sameSibling.sort()).toEqual([first.id, second.id].sort())
+  const toggled = canvasMarqueeSelection(document, page, [first.id], entries, { x: 90, y: 10, width: 100, height: 80 }, {
+    deep: false, contained: false, additive: true, toggle: true,
+  })
+  expect(toggled.sort()).toEqual([first.id, second.id].sort())
+  editor.select([alpha.id])
+  const top = canvasMarqueeSelection(document, page, [alpha.id], entries, { x: 0, y: 310, width: 200, height: 80 }, {
+    deep: false, contained: false, additive: true, toggle: true,
+  })
+  expect(top).toEqual([beta.id])
+})
+
+test('marquee uses rotated geometry instead of the AABB blank corners', () => {
+  const document = blank(), bar = node('rectangle', 0, 0, 160, 12)
+  bar.transform = [Math.SQRT1_2, -Math.SQRT1_2, Math.SQRT1_2, Math.SQRT1_2, 40, 40]
+  document.nodes[bar.id] = bar
+  document.pages[0].children = [bar.id]
+  const editor = new Editor(document); editors.push(editor)
+  const page = document.pages[0].id, entries = editor.entries()
+  const bounds = entries.find(entry => entry.id === bar.id)!.bounds
+  const hit = (x: number, y: number, width = 4, height = 4) => canvasMarqueeSelection(document, page, [], entries,
+    { x, y, width, height }, { deep: false, contained: false, additive: false, toggle: false }).includes(bar.id)
+  expect(hit(bounds.x + 1, bounds.y + 1)).toBe(false)
+  expect(hit(bounds.x + bounds.width - 5, bounds.y + bounds.height - 5)).toBe(false)
+  expect(hit(bounds.x + bounds.width - 8, bounds.y + 1, 7, 7)).toBe(true)
+  expect(editor.canUndo).toBe(false)
+})
+
 test('Figma Shift marquee toggles matching layers across frames and leaves ordinary marquees alone', () => {
   const document = blank()
   const frames = [node('frame', 0, 0, 200, 160), node('frame', 320, 0, 200, 160)]

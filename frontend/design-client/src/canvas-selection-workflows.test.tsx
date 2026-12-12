@@ -7,7 +7,7 @@ import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { Editor } from './engine'
-import { blank, node, uid, type DesignNode } from './model'
+import { blank, node, paint, uid, type DesignNode } from './model'
 import { applyInterfaceLayout } from './interface-layout'
 import { interfacePreference } from './interface-preference'
 import { scene } from './geometry'
@@ -127,6 +127,19 @@ test('Sketch canvas Tab starts at the page edges, cycles siblings, and stays off
   unchanged(doc)
 })
 
+test('Figma canvas Tab starts on the top page row and follows the layer list', async () => {
+  await act(async () => applyInterfaceLayout('figma'))
+  const back = node('rectangle'), front = node('rectangle')
+  const doc = await render([back, front], [back.id, front.id])
+  await act(async () => { expect(key('Tab').defaultPrevented).toBe(true) })
+  expect(editor.state.selection).toEqual([front.id])
+  await act(async () => { expect(key('Tab').defaultPrevented).toBe(true) })
+  expect(editor.state.selection).toEqual([back.id])
+  await act(async () => { expect(key('Tab', { shiftKey: true }).defaultPrevented).toBe(true) })
+  expect(editor.state.selection).toEqual([front.id])
+  unchanged(doc)
+})
+
 test('Sketch can start Tab on a locked edge and then skips locked and hidden siblings', async () => {
   const back = node('rectangle'), visible = node('ellipse'), hidden = node('group'), locked = node('rectangle')
   hidden.visible = false
@@ -217,9 +230,9 @@ test.each(['keyup', 'blur', 'visibility', 'editable-focus'])('held X clears on %
   await act(async () => editor.undo()); expect(editor.state.doc).toEqual(doc)
 })
 
-test('IME, text fields, contenteditable, modal dialogs, and foreign modifiers never arm X', async () => {
+test('IME, text fields, contenteditable, modal dialogs, and command modifiers never arm X', async () => {
   const a = node('rectangle', 100, 100, 40, 40), doc = await render([a]); await act(async () => editor.set({ tool: 'rectangle' }))
-  for (const options of [{ isComposing: true }, { keyCode: 229 }, { ctrlKey: true }, { metaKey: true }, { altKey: true }, { shiftKey: true }]) {
+  for (const options of [{ isComposing: true }, { keyCode: 229 }, { ctrlKey: true }, { metaKey: true }]) {
     await act(async () => key('x', options)); expect(host().style.cursor).not.toBe('crosshair')
   }
   for (const tag of ['input', 'textarea', 'select', 'div']) {
@@ -257,11 +270,11 @@ test('Sketch Escape cancels an active move and drawing tool before parent naviga
   await act(async () => key('Escape')); expect(editor.state.selection).toEqual([frame.id])
 })
 
-test('Figma Option marquee remains intersection-based and Shift remains additive; Sketch drag keeps its initial layout rules', async () => {
+test('Figma Option marquee intersects and Shift toggles the covered selection; Sketch drag keeps its initial layout rules', async () => {
   const a = node('rectangle', 100, 100, 30, 30), b = node('rectangle', 145, 100, 30, 30), doc = await render([a, b])
   await act(async () => { applyInterfaceLayout('figma'); editor.select([a.id]) })
   await marquee([80, 80], [160, 150], { altKey: true, shiftKey: true })
-  expect(ordered(editor.state.selection)).toEqual(ordered([a.id, b.id])); unchanged(doc)
+  expect(ordered(editor.state.selection)).toEqual([b.id]); unchanged(doc)
   await act(async () => { applyInterfaceLayout('sketch'); editor.clearSelection() })
   await act(async () => pointer('pointerdown', 80, 80))
   await act(async () => applyInterfaceLayout('figma'))
@@ -538,6 +551,18 @@ test('hover and click select a group until it is entered; Cmd stays on the child
   expect(editor.state.selection).toEqual([outer.id])
 })
 
+test('Figma Shift-click replaces a selected parent with its child', async () => {
+  await act(async () => applyInterfaceLayout('figma'))
+  const board = node('frame', 0, 0, 400, 300), child = node('rectangle', 40, 40, 80, 60)
+  board.children = [child.id]
+  const doc = await render([board, child], [board.id])
+  await act(async () => editor.select([board.id]))
+  await act(async () => pointer('pointerdown', 80, 70, { shiftKey: true }))
+  await act(async () => pointer('pointerup', 80, 70, { shiftKey: true }))
+  expect(editor.state.selection).toEqual([child.id])
+  unchanged(doc)
+})
+
 test('Space during a shape drag moves the draft and skips parenting into the frame', async () => {
   applyInterfaceLayout('figma')
   const frame = node('frame', 40, 40, 400, 300)
@@ -567,6 +592,83 @@ test('Space during a shape drag moves the draft and skips parenting into the fra
   expect(editor.state.doc.nodes[frame.id].children).toEqual([nested])
   expect(editor.state.doc.nodes[nested].width).toBeCloseTo(120, 4)
   expect(editor.state.doc.nodes[nested].height).toBeCloseTo(100, 4)
+})
+
+test('dragging the blank fill of an unselected board marquees its children without moving the board', async () => {
+  await act(async () => applyInterfaceLayout('figma'))
+  const board = node('frame', 0, 0, 440, 320), first = node('rectangle', 30, 30, 80, 60), second = node('rectangle', 150, 30, 80, 60)
+  board.fills = [paint('#ffffff')]
+  board.children = [first.id, second.id]
+  const before = await render([board, first, second], [board.id])
+  await marquee([10, 10], [240, 100])
+  expect(ordered(editor.state.selection)).toEqual(ordered([first.id, second.id]))
+  expect(editor.state.doc.nodes[board.id].transform).toEqual(before.nodes[board.id].transform)
+  // A child selection keeps the same background marquee and still does not
+  // promote or move the board.
+  await act(async () => editor.select([first.id]))
+  await marquee([120, 10], [240, 100])
+  expect(editor.state.selection).toEqual([second.id])
+  expect(editor.state.doc.nodes[board.id].transform).toEqual(before.nodes[board.id].transform)
+  unchanged(before)
+})
+
+test('a transparent unselected board also marquees its children', async () => {
+  await act(async () => applyInterfaceLayout('figma'))
+  const board = node('frame', 520, 280, 260, 160), child = node('rectangle', 40, 40, 80, 60)
+  board.fills = []
+  board.children = [child.id]
+  const before = await render([board, child], [board.id])
+  await marquee([530, 290], [680, 410])
+  expect(editor.state.selection).toEqual([child.id])
+  expect(editor.state.doc.nodes[board.id].transform).toEqual(before.nodes[board.id].transform)
+  unchanged(before)
+})
+
+test('Space during a marquee translates the rubber band origin', async () => {
+  await act(async () => applyInterfaceLayout('figma'))
+  const doc = await render([])
+  const flush = () => act(async () => { for (const [id, run] of [...frames]) { frames.delete(id); run(performance.now()) } })
+  await act(async () => pointer('pointerdown', 100, 480))
+  await act(async () => pointer('pointermove', 150, 530)); await flush()
+  const box = () => document.querySelector('[data-testid="canvas-marquee"]')
+  expect(Number(box()?.getAttribute('x'))).toBe(100)
+  await act(async () => key(' ', { code: 'Space' }))
+  await act(async () => pointer('pointermove', 350, 530)); await flush()
+  expect(Number(box()?.getAttribute('x'))).toBe(300)
+  await act(async () => key(' ', { code: 'Space' }, 'keyup'))
+  await act(async () => pointer('pointerup', 350, 530))
+  unchanged(doc)
+})
+
+test('Sketch Command-drag inside a filled frame deeply marquees children instead of moving it', async () => {
+  await act(async () => applyInterfaceLayout('sketch'))
+  const board = node('frame', 0, 0, 420, 260), first = node('rectangle', 25, 25, 80, 60), second = node('rectangle', 135, 25, 80, 60)
+  board.fills = [paint('#ffffff')]
+  board.children = [first.id, second.id]
+  const before = await render([board, first, second], [board.id])
+  await act(async () => pointer('pointerdown', 10, 10, { metaKey: true }))
+  await act(async () => pointer('pointermove', 230, 100, { metaKey: true }))
+  await act(async () => pointer('pointerup', 230, 100, { metaKey: true }))
+  expect(ordered(editor.state.selection)).toEqual(ordered([first.id, second.id]))
+  expect(editor.state.doc.nodes[board.id].transform).toEqual(before.nodes[board.id].transform)
+  unchanged(before)
+})
+
+test('physical X arms the Sketch marquee even after Option or Shift', async () => {
+  await act(async () => applyInterfaceLayout('sketch'))
+  const board = node('frame', 0, 0, 420, 260), first = node('rectangle', 25, 25, 80, 60)
+  board.fills = [paint('#ffffff')]
+  board.children = [first.id]
+  const before = await render([board, first], [board.id])
+  for (const modifiers of [{ altKey: true }, { shiftKey: true }]) {
+    await act(async () => key('≈', { code: 'KeyX', ...modifiers }))
+    await marquee([10, 10], [120, 100], modifiers, modifiers)
+    await act(async () => key('x', { code: 'KeyX', ...modifiers }, 'keyup'))
+    expect(ordered(editor.state.selection)).toEqual([first.id])
+    expect(editor.state.doc.nodes[board.id].transform).toEqual(before.nodes[board.id].transform)
+    await act(async () => editor.clearSelection())
+  }
+  unchanged(before)
 })
 
 test('Space pans the camera and does not move the selected layer', async () => {
@@ -1070,6 +1172,21 @@ test('canvas right-click commits and blurs valid inspector inputs, and blocks me
   expect(document.querySelector('[role="menu"]')).not.toBeNull()
   await act(async () => { unregisterValid() })
   field.remove()
+})
+
+test('Command-right-click layer picker includes nested ancestor groups, outermost first', async () => {
+  await act(async () => applyInterfaceLayout('figma'))
+  const board = node('frame', 0, 0, 500, 400), group = node('group', 40, 40, 300, 220)
+  const subgroup = node('group', 40, 40, 220, 140), leaf = node('rectangle', 40, 40, 60, 40)
+  board.name = 'Board A'; group.name = 'Group1'; subgroup.name = 'G_SubGroup'; leaf.name = 'G_DeepLeaf'
+  subgroup.children = [leaf.id]; group.children = [subgroup.id]; board.children = [group.id]
+  await render([board, group, subgroup, leaf], [board.id])
+  await act(async () => {
+    host().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 140, clientY: 140, metaKey: true }))
+  })
+  const rows = [...document.querySelectorAll<HTMLElement>('.canvas-context-menu [data-layer-candidate]')]
+  expect(rows.map(row => row.textContent?.trim())).toEqual(['Board A', 'Group1', 'G_SubGroup', 'G_DeepLeaf'])
+  expect(rows.map(row => row.getAttribute('data-layer-candidate'))).toEqual([board.id, group.id, subgroup.id, leaf.id])
 })
 
 test('escape after the canvas context menu returns focus to the canvas', async () => {

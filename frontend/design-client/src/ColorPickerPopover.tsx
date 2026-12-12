@@ -91,14 +91,22 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   blend?: Blend
   onBlend?: (blend: Blend) => void
 }) {
-  const { tr } = usePropertyText()
+  const { tr } = usePropertyText(), { uiMode } = useInterfacePreferences()
   const editor = useContext(PendingEditContext), trigger = useRef<HTMLButtonElement>(null)
   const [session, setSession] = useState<ColorEditSession | null>(null), [error, setError] = useState('')
   useEffect(() => () => { session?.dispose() }, [session])
+  // A Figma shared paint style owns the color while it stays linked. Keep the
+  // swatch readable but state the route instead of reporting a broken action.
+  const styleBound = uiMode === 'figma' && !!editor?.state.doc.nodes[target.nodeId]?.styleRefs?.[
+    target.kind === 'solid-fill' ? 'fills' : 'strokes']
+  const boundCopy = target.kind === 'solid-fill'
+    ? '此填充由共享样式控制；点击样式名称更换，或解除样式后编辑颜色'
+    : '此描边由共享样式控制；点击样式名称更换，或解除样式后编辑颜色'
   const open = () => {
     rememberPaintChannel(editor, channel)
     if (!editor) { setError('颜色编辑需要有效文档'); return }
     if (session?.active) return
+    if (styleBound) { setError(boundCopy); return }
     const next = ColorEditSession.open(editor, target)
     if (!next) { setError('请先结束当前操作；引用填充需先转为本地填充'); return }
     setError(''); setSession(next)
@@ -106,6 +114,8 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   return <span className="color-input" data-property-preview-trigger>
     <button ref={trigger} type="button" className={opacity ? 'paint-opacity-trigger' : 'color-swatch-trigger'}
       aria-label={label} aria-haspopup="dialog" aria-expanded={!!session?.active}
+      aria-description={styleBound ? tr(boundCopy) : undefined} title={styleBound ? tr(boundCopy) : undefined}
+      data-style-bound={styleBound ? 'true' : undefined}
       style={opacity ? undefined : { background: swatchPaint(value, editor?.state.doc.colorManagement?.documentSpace) ?? value }} onClick={open}>
       {buttonText ?? (opacity ? `${value}%` : <span className="sr-only">{label}</span>)}
     </button>

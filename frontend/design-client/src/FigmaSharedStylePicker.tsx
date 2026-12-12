@@ -64,10 +64,11 @@ export function detachSharedStyleField(editor: Editor, nodeId: string, field: Sh
   })
 }
 
-export function FigmaLinkedStyleBadge({ editor, node, field }: {
+export function FigmaLinkedStyleBadge({ editor, node, field, onOpen }: {
   editor: Editor
   node: DesignNode
   field: SharedStyleField
+  onOpen?: () => void
 }) {
   const { locale } = usePropertyText()
   const en = locale === 'en'
@@ -78,7 +79,13 @@ export function FigmaLinkedStyleBadge({ editor, node, field }: {
   return (
     <div className="figma-shared-style-pill" data-testid={`linked-style-${field}`} title={linkedStyle.name}>
       <FourDotIcon />
-      <span>{linkedStyle.name}</span>
+      {onOpen ? <span className="figma-shared-style-name" role="button" tabIndex={0}
+        aria-label={en ? `Change ${enTitle.toLowerCase()}` : `更换${zhTitle}`}
+        title={en ? 'Change style' : '更换样式'} onClick={onOpen}
+        onKeyDown={event => {
+          if (event.key !== 'Enter' && event.key !== ' ') return
+          event.preventDefault(); event.stopPropagation(); onOpen()
+        }}>{linkedStyle.name}</span> : <span>{linkedStyle.name}</span>}
       <button
         type="button"
         aria-label={en ? `Detach ${enTitle.toLowerCase()}` : `解除${zhTitle}`}
@@ -217,7 +224,8 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
 
   return (
     <span className="figma-shared-style-control">
-      {inlineBadge && <FigmaLinkedStyleBadge editor={editor} node={node} field={field} />}
+      {(inlineBadge || linkedStyle) &&
+        <FigmaLinkedStyleBadge editor={editor} node={node} field={field} onOpen={() => setOpen(value => !value)} />}
       <button
         ref={triggerRef}
         type="button"

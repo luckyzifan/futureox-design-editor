@@ -1,5 +1,5 @@
-import { allParents, intersects, type ParentMap, type SceneEntry } from './geometry'
-import type { Bounds, DesignDocument } from './model'
+import { allParents, apply, contours, intersects, pointInContours, type ParentMap, type SceneEntry } from './geometry'
+import type { Bounds, DesignDocument, Point } from './model'
 import { interactivePath, marqueeScope } from './selection-hierarchy'
 import { createMatchingKeyCache, matchingLayerKey } from './selection-queries'
 
@@ -9,6 +9,9 @@ export type MarqueeSelectionOptions = {
   additive: boolean
   toggle: boolean
   ignoreId?: string | null
+  /** An unselected top-level frame starts an internal marquee even though its
+   * empty fill is the picked layer. The dragged children stay in that frame. */
+  scope?: string
   sketch?: boolean
   /** Figma Shift: add or remove only layers matching the nested selection. */
   matching?: boolean
@@ -30,6 +33,66 @@ function boundsInside(bounds: Bounds, area: Bounds) {
     bounds.y + bounds.height <= area.y + area.height
 }
 
+const insideBounds = (point: Point, bounds: Bounds) =>
+  point.x >= bounds.x && point.y >= bounds.y &&
+  point.x <= bounds.x + bounds.width && point.y <= bounds.y + bounds.height
+
+function segmentCrosses(a: Point, b: Point, c: Point, d: Point): boolean {
+  const orientation = (p: Point, q: Point, r: Point) => {
+    const value = (q.y - p.y) * (r.x - q.x) - (q.x - p.x) * (r.y - q.y)
+    return Math.abs(value) < 1e-9 ? 0 : value > 0 ? 1 : -1
+  }
+  const onSegment = (p: Point, q: Point, r: Point) =>
+    Math.min(p.x, r.x) - 1e-9 <= q.x && q.x <= Math.max(p.x, r.x) + 1e-9 &&
+    Math.min(p.y, r.y) - 1e-9 <= q.y && q.y <= Math.max(p.y, r.y) + 1e-9
+  const o1 = orientation(a, b, c), o2 = orientation(a, b, d),
+    o3 = orientation(c, d, a), o4 = orientation(c, d, b)
+  if (o1 !== o2 && o3 !== o4) return true
+  return o1 === 0 && onSegment(a, c, b) || o2 === 0 && onSegment(a, d, b) ||
+    o3 === 0 && onSegment(c, a, d) || o4 === 0 && onSegment(c, b, d)
+}
+
+/** World outline for a leaf's actual directed geometry. Containers, groups
+ * and booleans keep their authored frame bounds. */
+function marqueeOutline(document: DesignDocument, entry: SceneEntry): Point[] | null {
+  const node = document.nodes[entry.id]
+  if (!node || node.kind === 'group' || node.kind === 'frame' || node.kind === 'section' ||
+      node.booleanOperation || node.component || node.instance || node.componentSet) return null
+  if (node.kind === 'line' && !node.network)
+    return [{ x: 0, y: 0 }, { x: node.width, y: node.height }].map(point => apply(entry.matrix, point))
+  const loops = contours(node)
+  if (!loops.length) return null
+  return loops.flat().map(point => apply(entry.matrix, point))
+}
+
+function outlineIntersectsArea(outline: readonly Point[], area: Bounds): boolean {
+  if (outline.some(point => insideBounds(point, area))) return true
+  const corners = [
+    { x: area.x, y: area.y }, { x: area.x + area.width, y: area.y },
+    { x: area.x + area.width, y: area.y + area.height }, { x: area.x, y: area.y + area.height },
+  ]
+  if (outline.length >= 3 && corners.some(corner => pointInContours(corner, [outline as Point[]]))) return true
+  if (outline.length === 2)
+    return corners.some((corner, index) =>
+      segmentCrosses(outline[0], outline[1], corner, corners[(index + 1) % corners.length]))
+  for (let index = 0; index < outline.length; index++) {
+    const a = outline[index], b = outline[(index + 1) % outline.length]
+    for (let edge = 0; edge < corners.length; edge++)
+      if (segmentCrosses(a, b, corners[edge], corners[(edge + 1) % corners.length])) return true
+  }
+  return false
+}
+
+function marqueeIntersects(document: DesignDocument, entry: SceneEntry, area: Bounds): boolean {
+  const outline = marqueeOutline(document, entry)
+  return outline ? outlineIntersectsArea(outline, area) : intersects(entry.bounds, area)
+}
+
+function marqueeContains(document: DesignDocument, entry: SceneEntry, area: Bounds): boolean {
+  const outline = marqueeOutline(document, entry)
+  return outline ? outline.every(point => insideBounds(point, area)) : boundsInside(entry.bounds, area)
+}
+
 /** Toggle matching layers inside the marquee. Null means the selection has no
  * nested match, so the caller keeps the ordinary scoped marquee. */
 function matchingMarqueeSelection(document: DesignDocument, page: string,
@@ -42,12 +105,25 @@ function matchingMarqueeSelection(document: DesignDocument, page: string,
     if (key) keys.add(key)
   }
   if (!keys.size) return null
+  // A layer in the current container is an ordinary sibling add/remove, not a
+  // cross-frame match. Let the scoped marquee below handle that gesture.
+  const originParents = new Set(origin.map(id => parents.get(id)).filter((id): id is string => !!id))
   const ignored = new Set(options.ignoreId ? interactivePath(document, page, options.ignoreId, false, parents) : [])
+  const sameScope = originParents.size === 1 && entries.some(entry => {
+    if (!originParents.has(entry.parent) || ignored.has(entry.id) || entry.locked) return false
+    if (!(options.contained ? marqueeContains(document, entry, area) : marqueeIntersects(document, entry, area))) return false
+    if (!interactivePath(document, page, entry.id, false, parents).length) return false
+    // Same-name siblings still participate in the cross-frame matching rule.
+    // A differently named sibling is an ordinary add/remove in this container.
+    const key = matchingLayerKey(document, entry.id, parents, cache)
+    return !key || !keys.has(key)
+  })
+  if (sameScope) return null
   const ids: string[] = []
   const seen = new Set<string>()
   for (const entry of entries) {
     if (seen.has(entry.id) || ignored.has(entry.id) || entry.locked) continue
-    if (!(options.contained ? boundsInside(entry.bounds, area) : intersects(entry.bounds, area))) continue
+    if (!(options.contained ? marqueeContains(document, entry, area) : marqueeIntersects(document, entry, area))) continue
     if (!interactivePath(document, page, entry.id, false, parents).length) continue
     const key = matchingLayerKey(document, entry.id, parents, cache)
     if (!key || !keys.has(key)) continue
@@ -69,7 +145,9 @@ export function canvasMarqueeSelection(document: DesignDocument, page: string,
     const matched = matchingMarqueeSelection(document, page, origin, entries, area, options, parents)
     if (matched !== null) return matched
   }
-  const scope = marqueeScope(document, page, origin, parents)
+  const scope = options.deep ? marqueeScope(document, page, origin, parents)
+    : options.scope && document.nodes[options.scope] ? options.scope
+    : marqueeScope(document, page, origin, parents)
   // Forced X starts inside an occupied hierarchy. Removing only its leaf
   // would accidentally promote its container when no other child intersects.
   const ignored = new Set(options.ignoreId ? interactivePath(document, page, options.ignoreId, false, parents) : [])
@@ -88,11 +166,7 @@ export function canvasMarqueeSelection(document: DesignDocument, page: string,
   }
   const candidates = entries.filter(entry => !ignored.has(entry.id) && !entry.locked && !openSections.has(entry.id) &&
     (options.deep || inScope(entry.id)) &&
-    (options.contained
-      ? entry.bounds.x >= area.x && entry.bounds.y >= area.y &&
-        entry.bounds.x + entry.bounds.width <= area.x + area.width &&
-        entry.bounds.y + entry.bounds.height <= area.y + area.height
-      : intersects(entry.bounds, area)) &&
+    (options.contained ? marqueeContains(document, entry, area) : marqueeIntersects(document, entry, area)) &&
     interactivePath(document, page, entry.id, false, parents).length > 0)
   const ancestors = new Set(options.deep ? candidates.flatMap(entry => entry.ancestors) : [])
   const ids = candidates.filter(entry => !ancestors.has(entry.id)).map(entry => entry.id)
@@ -124,6 +198,9 @@ export function marqueeReleasePlan(input: {
     deep: input.deep,
     contained: input.sketch && input.alt,
     additive,
-    toggle: input.sketch && additive,
+    // Figma Shift is XOR against the starting selection. Deep (⌘) and the
+    // multiselect tool stay additive.
+    toggle: input.sketch ? additive : !input.deep && !input.multiselect &&
+      (input.shift || input.startedAdditive),
   }
 }

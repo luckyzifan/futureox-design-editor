@@ -3,6 +3,7 @@ import type { UiMode } from './interface-preference'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import type {DesignDocument,DesignNode} from './model'
 import {allParents,scene,type ParentMap} from './geometry'
+import {marqueeScope} from './selection-hierarchy'
 export type SelectionQuery='fill'|'stroke'|'effect'|'text'|'font'|'instance'|'properties'|'matching'|'inverse'
 function normalized(value:unknown):unknown {
   if(Array.isArray(value))return value.map(normalized)
@@ -31,7 +32,7 @@ function signature(n:DesignNode,kind:SelectionQuery){
       return effects.length||n.styleRefs?.effects?[effects,n.styleRefs?.effects]:undefined
     }
     case 'font':return n.kind==='text'?[n.textStyle?.fontId||'default',n.textStyle?.weight||400,
-      n.textRuns?.map(r=>[r.fontId||'default',r.weight??400,!!r.italic])]:undefined
+      !!n.textStyle?.italic,n.textRuns?.map(r=>[r.fontId||'default',r.weight??400,!!r.italic])]:undefined
     case 'text':return n.kind==='text'?[n.fontSize,n.textStyle,n.textRuns?.map(r=>({...r,start:undefined,end:undefined}))]:undefined
     case 'instance':return n.instance?.componentId
     // Appearance only: two equal-looking layers match regardless of size.
@@ -134,9 +135,14 @@ function automaticallyNamedText(d: DesignDocument, id: string) {
 }
 
 export function querySelection(d:DesignDocument,page:string,selected:string[],kind:SelectionQuery,mode?:UiMode):string[]{
-  const entries=scene(d,page).filter(e=>!e.locked),ids=new Set(selected)
-  if(kind==='inverse')return entries.filter(e=>e.depth===0&&!ids.has(e.id)).map(e=>e.id)
-  const parents=allParents(d),cache=createMatchingKeyCache()
+  const entries=scene(d,page).filter(e=>!e.locked),ids=new Set(selected),parents=allParents(d)
+  if(kind==='inverse'){
+    // Invert inside the container the selection belongs to, not the page. A
+    // locked or hidden selected child still scopes to its authored parent.
+    const scope=marqueeScope(d,page,selected,parents,true)
+    return entries.filter(e=>e.parent===scope&&!ids.has(e.id)).map(e=>e.id)
+  }
+  const cache=createMatchingKeyCache()
   const key=(id:string, matchTextStyle = false)=>kind!=='matching' ? signature(d.nodes[id],kind)
     : (mode==='sketch' ? variantMatchingKey(d,id,parents,cache,matchTextStyle) : undefined) ?? hierarchyKey(d,id,parents,cache,matchTextStyle)
   const keys = new Set<string>(), textKeys = new Set<string>()

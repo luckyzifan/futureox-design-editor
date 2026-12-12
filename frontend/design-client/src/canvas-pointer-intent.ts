@@ -97,12 +97,15 @@ export function selectionPointerDown(
   hit: string | null,
   additive: boolean,
   insideSelectionGap = false,
+  /** Ancestors and descendants of the hit. Additive picking replaces those
+   * instead of ever keeping a container next to its own child. */
+  family: ReadonlySet<string> = new Set(),
 ): SelectionPointerIntent {
   if(hit===null && !additive && insideSelectionGap && current.length>1)
     return {selection:[...current],clickSelection:[]}
   if (hit === null) return { selection: additive ? [...current] : [], clickSelection: null }
   if (!current.includes(hit))
-    return { selection: additive ? [...current, hit] : [hit], clickSelection: null }
+    return { selection: additive ? [...current.filter(id => !family.has(id)), hit] : [hit], clickSelection: null }
   return {
     selection: [...current],
     clickSelection: additive ? current.filter(id => id !== hit) : current.length > 1 ? [hit] : null,

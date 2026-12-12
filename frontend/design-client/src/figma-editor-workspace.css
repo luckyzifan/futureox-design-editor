@@ -906,6 +906,20 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.figma-shared-style-pill > .figma-shared-style-name {
+  cursor: pointer;
+  border-radius: 3px;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+}
+.figma-shared-style-pill > .figma-shared-style-name:hover,
+.figma-shared-style-pill > .figma-shared-style-name:focus-visible {
+  text-decoration-color: currentColor;
+}
+.figma-shared-style-pill > .figma-shared-style-name:focus-visible {
+  outline: 1px solid currentColor;
+  outline-offset: 1px;
+}
 .figma-shared-style-popover {
   position: fixed;
   z-index: 920;

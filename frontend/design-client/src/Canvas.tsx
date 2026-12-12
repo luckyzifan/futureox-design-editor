@@ -204,7 +204,7 @@ import { mountGestureFollow, isolatedGestureCrop, cpuLeafTranslationPlan, visibl
 import { groupDragDeviceOffset, groupDragFits, groupDragPreviewPlan, isGroupDragLayer, mountGroupDragPreview, type GroupDragPreviewPlan } from './group-drag-preview'
 import { mountRotationSource, rotationSourceCandidateBox, rotationSourcePlan } from './rotation-source-preview'
 import { retainedBoardPlan } from './retained-board-preview'
-import { interactivePath, navigateSelection } from './selection-hierarchy'
+import { interactivePath, navigateSelection, selectionFamilyIds } from './selection-hierarchy'
 import { presentedPenVertex, remapPointerAnchor } from './canvas-published-input'
 import { constrainAngle, penHandle } from './pen-constraints'
 import { hitPrototypeHead, hitPrototypeLink, jumpToNode, prototypeArrowPoints, prototypeLinks } from './canvas-navigation'
@@ -303,6 +303,8 @@ type Drag = {
   shiftMarquee?: boolean
   forcedMarquee?: boolean
   marqueeIgnoreId?: string | null
+  /** Non-deep Figma marquee started on an unselected top-level frame fill. */
+  marqueeFrameScope?: string
   originSelection: string[]
   clickSelection?: string[] | null
   alignmentReferenceClick?: string
@@ -2686,8 +2688,11 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       // X is a momentary selection override, never a persistent tool switch.
       // Keep it out of text/IME/modal handling and don't toggle on repeats.
       // In vector edit mode, X activates the Scissors (cut) tool instead.
-      if (shortcutContext.uiMode === 'sketch' && editor.state.tool !== 'vector' && e.key.toLowerCase() === 'x' &&
-          !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
+      // Use the physical key: ⌥ or ⇧ changes the produced character on macOS,
+      // but X must still arm its momentary marquee in either press order.
+      if (shortcutContext.uiMode === 'sketch' && editor.state.tool !== 'vector' &&
+          (e.code === 'KeyX' || e.key.toLowerCase() === 'x') &&
+          !e.metaKey && !e.ctrlKey &&
           !drag.current && !pencil.current && !penRef.current && !editor.interactionActive && !editor.state.busy) {
         e.preventDefault(); marqueeHeld.current = true; setMarqueeKeyHeld(true); return
       }
@@ -2756,6 +2761,13 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
         // Space before the drag is the hand tool. Space after a shape drag
         // starts repositions that shape and, on release, skips parenting.
         if (!e.repeat && drag.current?.kind === 'create') {
+          drag.current.spaceAnchor = { ...drag.current.start }
+          drag.current.spacePointer = { ...(drag.current.pointer ?? drag.current.start) }
+        }
+        // Space during a marquee translates the rubber band by the pointer
+        // delta while the button stays down. Releasing Space keeps the moved
+        // origin and resumes resizing from there.
+        if (!e.repeat && drag.current?.kind === 'marquee') {
           drag.current.spaceAnchor = { ...drag.current.start }
           drag.current.spacePointer = { ...(drag.current.pointer ?? drag.current.start) }
         }
@@ -2921,7 +2933,9 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
         )
       if (e.key === 'Tab' && !mod && !e.altKey && allowsSiblingTab) {
         const hasSelection = editor.state.selection.length > 0
-        if (!hasSelection && (mode !== 'sketch' || editor.state.tool !== 'select' || drag.current || editor.state.busy)) return
+        // Figma starts Tab on the first visible, unlocked layer of the page.
+        if (!hasSelection && ((mode !== 'figma' && mode !== 'sketch') || editor.state.tool !== 'select' ||
+            drag.current || editor.state.busy)) return
         if (penRef.current) { e.preventDefault(); finishPen(); return }
         if (mode === 'sketch' && editor.state.tool === 'vector' && editor.state.selection.length === 1) {
           e.preventDefault()
@@ -3074,7 +3088,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       if (e.code === 'Space') {
         space.current = false
         setSpaceHeld(false)
-        if (drag.current?.kind === 'create') {
+        if (drag.current?.kind === 'create' || drag.current?.kind === 'marquee') {
           drag.current.spaceAnchor = undefined
           drag.current.spacePointer = undefined
         }
@@ -3619,6 +3633,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
     let frameTitleHitId: string | undefined
     let containerMarquee = false
     let containerMarqueeHit: string | null = null
+    let marqueeFrameScope: string | undefined
     if (e.button === 1 || space.current || s.tool === 'hand') { dragKind = 'pan'; setPanning(true); editor.hoverLayer(null, 'canvas') }
     else if (kind === 'marquee') { ids = []; setRubber({ ...p, width: 0, height: 0 }) }
     else if(!kind&&s.tool==='zoom'){dragKind='zoom';setRubber({...p,width:0,height:0})}
@@ -3637,11 +3652,19 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       // Figma: ⌘/Ctrl-drag from a frame's own fill starts a marquee over its
       // children instead of moving the frame. Deep hit only yields a container
       // here when no deeper child owns the point; a plain ⌘-click still selects
-      // the frame on pointerdown.
-      containerMarquee = !title && deepChord && uiMode === 'figma' &&
+      // the frame on pointerdown. Sketch reaches the same forced marquee.
+      containerMarquee = !title && deepChord &&
         (s.tool === 'select' || s.tool === 'multiselect') && !!hit &&
         (s.doc.nodes[hit]?.kind === 'frame' || s.doc.nodes[hit]?.kind === 'section')
       if (containerMarquee) containerMarqueeHit = hit
+      // An unselected top-level Figma frame's empty fill is a selection
+      // background: dragging it selects its children instead of moving the
+      // board. Once the frame itself is selected, the same drag moves it.
+      const frameBackgroundMarquee = !title && !deepChord && uiMode === 'figma' &&
+        (s.tool === 'select' || s.tool === 'multiselect' || s.tool === 'scale') && !!hit &&
+        (s.doc.nodes[hit]?.kind === 'frame' || s.doc.nodes[hit]?.kind === 'section') &&
+        editor.parentMap(s.doc).get(hit) === s.page && !s.selection.includes(hit)
+      if (frameBackgroundMarquee) marqueeFrameScope = hit ?? undefined
       const selectedNode = s.selection.length === 1 && ids.length === 1 ? s.doc.nodes[ids[0]] : null
       const intentOptions = { inside: pointInContours(p, [selectionCorners]), deep: deepChord,
         additive: e.shiftKey || s.tool === 'multiselect',
@@ -3667,7 +3690,9 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
           if (leaf && leaf !== hit) clickHit = shiftMatchingClickTarget(s.doc, s.page, s.selection, hit, leaf, parents)
         }
       }
-      const intent = groupIntent || selectionPointerDown(s.selection, gap?null:clickHit, e.shiftKey || s.tool==='multiselect',!!gap)
+      const family = clickHit && (e.shiftKey || s.tool === 'multiselect')
+        ? selectionFamilyIds(s.doc, clickHit, editor.parentMap(s.doc)) : undefined
+      const intent = groupIntent || selectionPointerDown(s.selection, gap?null:clickHit, e.shiftKey || s.tool==='multiselect',!!gap,family)
       const selectionChanged = actionTrace.enabled && (s.selection.length !== intent.selection.length || s.selection.some((id, i) => id !== intent.selection[i]))
       if (actionTrace.enabled) actionTrace.event(CanvasAction.hitTest, ActionSource.pointer, ActionOutcome.observed, ActionReason.none, {
         hitCount: hit ? 1 : 0, hitDepth: hit ? currentScene.entry(hit)?.ancestors.length || 0 : 0,
@@ -3685,8 +3710,9 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
         alignmentReferenceClick = clickSelection[0]
       if (hit || groupIntent || (gap&&!e.shiftKey)) {
         ids = editor.topSelection()
-        if (containerMarquee) {
+        if (containerMarquee || frameBackgroundMarquee) {
           dragKind = 'marquee'
+          ids = []
           setRubber({ ...p, width: 0, height: 0 })
         }
       } else {
@@ -3772,6 +3798,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
         // Sketch's forced marquee ignores its starting layer and reaches
         // nested content without requiring an additional deep-select chord.
         marqueeIgnoreId: kind === 'marquee' ? displayedHit(p, true) : containerMarquee ? containerMarqueeHit : null,
+        marqueeFrameScope,
       } : {}),
       originSelection: [...s.selection],
       clickSelection, moved: false,
@@ -4549,6 +4576,9 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
         d.screenDistance = Math.max(d.screenDistance || 0, distance(pointerScreen, d.screen))
         updateCreation(d, { shift: e.shiftKey, alt: e.altKey })
       } else {
+        if (d.kind === 'marquee' && space.current && d.spaceAnchor && d.spacePointer)
+          d.start = translateCreationAnchor(d.spaceAnchor, d.spacePointer, p)
+        d.pointer = p
         const box = createBox(d.start, p, false)
         setRubber(box)
         if (d.kind === 'marquee') {
@@ -4565,7 +4595,8 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
             const { doc, page } = editor.state
             const ids = plan.apply ? canvasMarqueeSelection(doc, page, d.originSelection,
               (d.pickIndex || index).query(box), box, { deep: plan.deep, contained: plan.contained,
-                additive: plan.additive, toggle: plan.toggle, ignoreId: d.marqueeIgnoreId, sketch: d.sketchMarquee,
+                additive: plan.additive, toggle: plan.toggle, ignoreId: d.marqueeIgnoreId, scope: d.marqueeFrameScope,
+                sketch: d.sketchMarquee,
                 matching: marqueeUsesMatchingSelection({ sketch: !!d.sketchMarquee, deep: plan.deep, shift: e.shiftKey, startedWithShift: !!d.shiftMarquee }) }, editor.parentMap(doc)) : []
             setMarqueePreview(previous => previous && previous.length === ids.length && previous.every((id, i) => id === ids[i]) ? previous : ids)
           }
@@ -5088,7 +5119,8 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
         const { doc, page } = editor.state
         editor.select(canvasMarqueeSelection(doc, page, d.originSelection,
           (d.pickIndex || index).query(area), area, { deep: plan.deep, contained: plan.contained,
-            additive: plan.additive, toggle: plan.toggle, ignoreId: d.marqueeIgnoreId, sketch: d.sketchMarquee,
+            additive: plan.additive, toggle: plan.toggle, ignoreId: d.marqueeIgnoreId, scope: d.marqueeFrameScope,
+            sketch: d.sketchMarquee,
             matching: marqueeUsesMatchingSelection({ sketch: !!d.sketchMarquee, deep: plan.deep, shift: e.shiftKey, startedWithShift: !!d.shiftMarquee }) }, editor.parentMap(doc)))
       }
     } else if(d.kind==='pivot') {
@@ -5527,7 +5559,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
         const point = world(e)
         const shown = displayedSnapshot.document, parents = editor.parentMap(), shownParents = editor.parentMap(shown)
         const outlinesAtPoint = outlineScene ? outlineHits(outlineScene, point, zoom) : []
-        const candidates = outlinesAtPoint.length ? outlinesAtPoint.map(entry => ({
+        const rawCandidates = outlinesAtPoint.length ? outlinesAtPoint.map(entry => ({
           id: entry.id, name: state.doc.nodes[entry.id].name, locked: entry.locked, hidden: entry.hidden,
         })) : displayedIndex.query({ x: point.x - 3 / zoom, y: point.y - 3 / zoom, width: 6 / zoom, height: 6 / zoom }).reverse().filter(entry => {
           if (!interactivePath(editor.state.doc, editor.state.page, entry.id, true, parents).length) return false
@@ -5538,6 +5570,28 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
           })
         }).map(entry => ({ id: entry.id, name: editor.state.doc.nodes[entry.id].name,
           locked: entry.locked || !interactivePath(editor.state.doc, editor.state.page, entry.id, false, parents).length }))
+        // Groups have no paint for kernelHitWorld, so the picker must add the
+        // hit leaf's full authored ancestry. Rows read outermost first; equal
+        // depths keep front-to-back stacking.
+        const sceneRows = new Map(displayedIndex.entries.map((entry, rank) => [entry.id, { entry, rank }]))
+        const layerRows = new Map<string, { id: string; name: string; locked: boolean; hidden?: boolean }>()
+        for (const candidate of rawCandidates) {
+          const row = sceneRows.get(candidate.id)
+          if (!row) { layerRows.set(candidate.id, candidate); continue }
+          for (const id of [...row.entry.ancestors, row.entry.id]) {
+            if (layerRows.has(id)) continue
+            const ancestor = sceneRows.get(id), node = editor.state.doc.nodes[id]
+            if (!ancestor || !node) continue
+            layerRows.set(id, { id, name: node.name,
+              locked: ancestor.entry.locked || !interactivePath(editor.state.doc, editor.state.page, id, false, parents).length,
+              hidden: ancestor.entry.hidden })
+          }
+        }
+        const candidates = [...layerRows.values()].sort((left, right) => {
+          const a = sceneRows.get(left.id), b = sceneRows.get(right.id)
+          const depth = (a?.entry.depth ?? 0) - (b?.entry.depth ?? 0)
+          return depth || (b?.rank ?? 0) - (a?.rank ?? 0)
+        })
         if (opensDirectLayerPicker(uiMode, e, shortcutPlatform())) {
           setLayerMenuPreview(null)
           host.current?.focus({ preventScroll: true })

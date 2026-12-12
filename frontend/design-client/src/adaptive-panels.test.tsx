@@ -151,6 +151,8 @@ test('compact simultaneous panels have separate vertical slots without hiding ei
   expect(css).toContain('.editor-shell:where(:not([data-docked-sketch-compact])):not(.chrome-hide-layers):not(.chrome-hide-inspector) .adaptive-layers-shell')
   expect(css).toContain('height: calc((100% - 8px) / 2)')
   expect(css).toContain('.editor-shell:where(:not([data-docked-sketch-compact])):not(.chrome-hide-layers):not(.chrome-hide-inspector) .properties-workspace')
+  expect(css).toContain('.editor-shell[data-ui-mode="figma"]:not(.chrome-hide-inspector) .canvas-workspace > .floating-toolbar.figma-workspace-tools')
+  expect(css).toContain('z-index: 37;')
 })
 
 test('official inspector widths are reachable and each layout keeps its own width', async () => {
