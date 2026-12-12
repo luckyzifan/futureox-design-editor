@@ -2020,16 +2020,26 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     const singularFix = (layer: DesignNode, parentAdmitted: boolean) => {
       const source = sourceGeom.get(layer.id)
       if (!source || !mayBeSingular(source.transform) || layer.instance || layer.booleanOperation || layer.component) return null
+      const parentId = parentOf.get(layer.id) ?? ''
+      const parent = doc.nodes[parentId]
+      const parentSource = sourceGeom.get(parentId)
+      const emptyOutline = layer.maskType === 'outline' && (parent?.kind === 'group' || parent?.kind === 'frame') &&
+        parentSource?.width === 0 && parentSource.height === 0
       return JSON.parse(fig_singular_container_json(JSON.stringify({
         kind: layer.kind, mask: layer.mask === true, width: source.width, height: source.height,
         childCount: layer.children.length, name: layer.name, transform: source.transform,
-        parentAdmittedUnitMask: parentAdmitted, following: parentAdmitted ? [] : followingOf(layer.id),
-      }))) as { transform: Matrix; note: string; warning: string; role: string } | null
+        parentAdmittedUnitMask: parentAdmitted, emptyOutline,
+        following: parentAdmitted || emptyOutline ? [] : followingOf(layer.id),
+      }))) as { transform: Matrix; note: string; warning: string; role: string; emptyMask?: boolean } | null
     }
     const applySingular = (layer: DesignNode, parentAdmitted: boolean) => {
       const decision = singularFix(layer, parentAdmitted)
       if (!decision) return null
       layer.transform = decision.transform
+      if (decision.emptyMask) {
+        layer.maskType = 'alpha'
+        layer.opacity = 0
+      }
       figNote(receipts, layer.id, decision.note)
       warnings.add(decision.warning)
       return decision.role

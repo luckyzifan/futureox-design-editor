@@ -74,6 +74,36 @@ fn exported_fig_uses_a_node_changes_snapshot_and_retains_layer_guids() {
 }
 
 #[test]
+fn a_singular_outline_mask_in_a_zero_extent_group_retains_empty_coverage() {
+    let id = |local_id| json!({"sessionID":1,"localID":local_id});
+    let parent = |local_id, position| json!({"guid":id(local_id),"position":position});
+    for empty in [false, true] {
+        let mut input = tree(json!({"type":"FRAME","size":{"x":120,"y":80},"fillPaints":[]}));
+        input["nodeChanges"].as_array_mut().unwrap().extend([
+            json!({"guid":id(4),"type":"FRAME","resizeToFit":true,"size":{"x":if empty {0} else {120},"y":if empty {0} else {80}},
+                "parentIndex":parent(3,"a"),"fillPaints":[]}),
+            json!({"guid":id(5),"type":"FRAME","resizeToFit":true,"size":{"x":0.5,"y":1},"mask":true,"maskType":"OUTLINE",
+                "parentIndex":parent(4,"a"),"fillPaints":[],
+                "transform":{"m00":0,"m01":0,"m02":0,"m10":0,"m11":0,"m12":0}}),
+            json!({"guid":id(6),"type":"RECTANGLE","size":{"x":0.5,"y":1},"parentIndex":parent(5,"a"),
+                "fillPaints":[{"type":"SOLID","color":{"r":1,"g":1,"b":1,"a":1}}]}),
+            json!({"guid":id(7),"type":"RECTANGLE","size":{"x":120,"y":80},"parentIndex":parent(4,"b"),
+                "fillPaints":[{"type":"SOLID","color":{"r":1,"g":0,"b":0,"a":1}}]}),
+        ]);
+        let document = fig::document_from_canvas(&input, BTreeMap::new(), vec![]).unwrap();
+        let mask = &document.nodes["fig-1-5"];
+        assert_eq!(mask.mask_type.as_deref(), Some(if empty { "alpha" } else { "outline" }));
+        assert_eq!(mask.opacity, if empty { 0. } else { 1. });
+        let mut engine = Engine::new();
+        engine.load_document(&serde_json::to_string(&document).unwrap()).unwrap();
+        let options = serde_json::from_value(json!({"pageId":document.pages[0].id,"width":120,"height":80,
+            "view":{"x":0,"y":0,"zoom":1},"transparent":true})).unwrap();
+        let pixels = engine.render(&options).unwrap();
+        assert_eq!(pixels.chunks_exact(4).filter(|pixel| pixel[3] != 0).count(), if empty { 0 } else { 4800 });
+    }
+}
+
+#[test]
 fn fig_export_keeps_only_representable_whole_layer_opentype_toggles() {
     let mut doc = import(json!({"type":"TEXT","fontSize":16,"textData":{"characters":"office"}}));
     let style = doc.nodes.get_mut("fig-1-3").unwrap().text_style.as_mut().unwrap();
