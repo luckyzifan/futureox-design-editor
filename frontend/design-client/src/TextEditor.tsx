@@ -22,6 +22,7 @@ import { interfacePreference, useInterfacePreferences } from './interface-prefer
 import { matchesTypefaceShortcut, openTypefaceSelect } from './typeface-shortcut'
 import { resolveShortcut, shortcutPlatform, shortcutProfileForUiMode } from './shortcut-profiles'
 import { commitFigmaTextCommand, commitListIndent, figmaTextCommandRepeats, isFigmaTextCommand, textSelectionIsList } from './figma-text-shortcuts'
+import { bindInlineTypography, editSketchTypography, isSketchTypographyCommand, isTextAlignment, type TypographyCommand } from './sketch-typography'
 
 function textLayerTitle(text: string) {
   return text.split(/\r?\n/, 1)[0].trim()
@@ -555,6 +556,70 @@ export function CanvasTextEditor({
     if (start < end) style(patch, [start, end])
     else typingStyle.current = { offset: start, patch: { ...pending, ...patch } }
   }
+  const adopt = (selection: [number, number]) => {
+    const committed = editor.state.doc.nodes[node.id]
+    if (!committed) return
+    original.current = committed
+    const clone = structuredClone(committed)
+    latest.current = clone
+    setDraft(clone)
+    select(selection[0], selection[1])
+  }
+  const flushDraft = (field: HTMLTextAreaElement) => {
+    if (!draftChanged()) return true
+    if (editor.sessionGeneration !== session.current || editor.state.doc.nodes[node.id] !== original.current) return false
+    const version = editor.state.version
+    editor.update([node.id], (n, doc) => {
+      const idsToCommit = new Set([
+        ...(latest.current.textRuns?.map(run => run.fontId) ?? []),
+        ...batchImportedIds.current,
+      ])
+      for (const id of idsToCommit) {
+        const resource = id && draftFonts.current?.[id]
+        if (resource) doc.fonts = withFontResource(doc.fonts, id, resource)
+      }
+      batchImportedIds.current.clear()
+      updateTextLayerTitle(n, latest.current.text)
+      n.text = latest.current.text
+      n.fontSize = latest.current.fontSize
+      if (latest.current.textStyle) n.textStyle = latest.current.textStyle
+      else delete n.textStyle
+      n.textRuns = latest.current.textRuns
+      storeRemappedSourceFonts(doc, n.id, editedSource.current)
+    }, '编辑富文本')
+    if (editor.state.version === version) return false
+    adopt([field.selectionStart, field.selectionEnd])
+    return editor.state.doc.nodes[node.id] === original.current
+  }
+  const applyTypography = (command: TypographyCommand, field: HTMLTextAreaElement) => {
+    if (composing.current || done.current || pendingFont.current || isCurrent && !isCurrent()) return false
+    const range: [number, number] = [field.selectionStart, field.selectionEnd]
+    if (command === 'text-change-typeface') {
+      if (!openTypefaceSelect(typeface.current)) return false
+      setSelection(range)
+      return true
+    }
+    if (command === 'text-list-options') return false
+    if (command === 'text-bold' || command === 'text-italic' || command === 'text-underline' || command === 'text-strikethrough') {
+      formatShortcut(command === 'text-bold' ? 'b' : command === 'text-italic' ? 'i' : command === 'text-underline' ? 'u' : 'x', field)
+      return true
+    }
+    if (!flushDraft(field)) return false
+    if (isFigmaTextCommand(command)) {
+      if (!commitFigmaTextCommand(editor, node.id, command, range)) return false
+    } else {
+      const version = editor.state.version
+      editor.updateProperties([node.id], (target, draft) => editSketchTypography(target, draft, command, range), '修改文字排版')
+      if (editor.state.version === version) return false
+    }
+    adopt(range)
+    return true
+  }
+  useLayoutEffect(() => {
+    const field = input.current
+    if (!field || interfacePreference.getSnapshot().uiMode !== 'sketch') return
+    return bindInlineTypography(editor, { field, apply: command => applyTypography(command, field) })
+  })
   const point = (offset: number) => {
     const l =
       layout?.lines.find((l) => l.start <= offset && offset <= l.end) || layout?.lines.at(-1)
@@ -894,41 +959,6 @@ export function CanvasTextEditor({
             return
           }
           const snapshot = interfacePreference.getSnapshot()
-          const adopt = (selection: [number, number]) => {
-            const committed = editor.state.doc.nodes[node.id]
-            if (!committed) return
-            original.current = committed
-            const clone = structuredClone(committed)
-            latest.current = clone
-            setDraft(clone)
-            select(selection[0], selection[1])
-          }
-          const flushDraft = () => {
-            if (!draftChanged()) return true
-            if (editor.sessionGeneration !== session.current || editor.state.doc.nodes[node.id] !== original.current) return false
-            const version = editor.state.version
-            editor.update([node.id], (n, doc) => {
-              const idsToCommit = new Set([
-                ...(latest.current.textRuns?.map(run => run.fontId) ?? []),
-                ...batchImportedIds.current,
-              ])
-              for (const id of idsToCommit) {
-                const resource = id && draftFonts.current?.[id]
-                if (resource) doc.fonts = withFontResource(doc.fonts, id, resource)
-              }
-              batchImportedIds.current.clear()
-              updateTextLayerTitle(n, latest.current.text)
-              n.text = latest.current.text
-              n.fontSize = latest.current.fontSize
-              if (latest.current.textStyle) n.textStyle = latest.current.textStyle
-              else delete n.textStyle
-              n.textRuns = latest.current.textRuns
-              storeRemappedSourceFonts(doc, n.id, editedSource.current)
-            }, '编辑富文本')
-            if (editor.state.version === version) return false
-            adopt([e.currentTarget.selectionStart, e.currentTarget.selectionEnd])
-            return editor.state.doc.nodes[node.id] === original.current
-          }
           if (primary && !e.altKey && letter === 'z') {
             e.preventDefault()
             if (!e.repeat && !draftChanged() && !done.current && (!isCurrent || isCurrent())) {
@@ -945,8 +975,11 @@ export function CanvasTextEditor({
           if (shortcut && isFigmaTextCommand(shortcut)) {
             e.preventDefault()
             if ((e.repeat && !figmaTextCommandRepeats(shortcut)) || done.current || (isCurrent && !isCurrent())) return
-            const range: [number, number] = [e.currentTarget.selectionStart, e.currentTarget.selectionEnd]
-            if (flushDraft() && commitFigmaTextCommand(editor, node.id, shortcut, range)) adopt(range)
+            applyTypography(shortcut, e.currentTarget)
+            return
+          }
+          if (sketch && shortcut && (isTextAlignment(shortcut) || isSketchTypographyCommand(shortcut))) {
+            if (applyTypography(shortcut, e.currentTarget)) e.preventDefault()
             return
           }
           if (!sketch && (shortcut === 'bring-forward' || shortcut === 'send-backward')) {
@@ -954,7 +987,7 @@ export function CanvasTextEditor({
             if (e.repeat || done.current || (isCurrent && !isCurrent())) return
             const range: [number, number] = [e.currentTarget.selectionStart, e.currentTarget.selectionEnd]
             const direction = shortcut === 'bring-forward' ? 1 : -1
-            if (!flushDraft()) return
+            if (!flushDraft(e.currentTarget)) return
             const current = editor.state.doc.nodes[node.id]
             if (current && textSelectionIsList(current, range)) {
               if (commitListIndent(editor, node.id, range, direction)) adopt(range)
