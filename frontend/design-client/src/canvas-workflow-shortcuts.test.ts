@@ -91,7 +91,18 @@ describe('keyboard dimensions with real Editor/WASM', () => {
     const { editor, a } = fixture(), context: ShortcutContext = { profile: 'sketch-like', platform: 'mac' }
     for (const repeat of [false, true, true]) await dispatchEditorShortcut(editor, key('ArrowRight', { metaKey: true, repeat }), context)
     expect(editor.state.doc.nodes[a.id].width).toBe(33); const before = editor.state.doc
-    for (const event of [key('ArrowRight', { metaKey: true, isComposing: true }), key('ArrowRight', { metaKey: true, keyCode: 229 }), key('ArrowRight', { metaKey: true, altKey: true }), key('ArrowRight', { metaKey: true, ctrlKey: true }), key('ArrowRight', { ctrlKey: true }), key('ArrowRight', { metaKey: true, getModifierState: k => k === 'AltGraph' }), key('ArrowRight', { metaKey: true, target: { closest: () => ({}) } as unknown as EventTarget })]) expect(await dispatchEditorShortcut(editor, event, context)).toBe(false)
+    const unsupported = [
+      key('ArrowRight', { metaKey: true, isComposing: true }),
+      key('ArrowRight', { metaKey: true, keyCode: 229 }),
+      key('ArrowRight', { metaKey: true, altKey: true, shiftKey: true }),
+      key('ArrowRight', { metaKey: true, ctrlKey: true }),
+      key('ArrowRight', { ctrlKey: true }),
+      key('ArrowRight', { metaKey: true, getModifierState: k => k === 'AltGraph' }),
+      key('ArrowRight', { metaKey: true, target: { closest: () => ({}) } as unknown as EventTarget }),
+    ]
+    for (const event of unsupported) expect(await dispatchEditorShortcut(editor, event, context)).toBe(false)
+    expect(await dispatchEditorShortcut(editor, key('ArrowRight', { metaKey: true, altKey: true }),
+      { ...context, profile: 'figma-like' })).toBe(false)
     expect(editor.state.doc).toBe(before)
     expect(await dispatchEditorShortcut(editor, key('ArrowRight', { metaKey: true }), { ...context, profile: 'figma-like' })).toBe(true)
     expect(editor.state.doc.nodes[a.id].width).toBe(34); const resized = editor.state.doc

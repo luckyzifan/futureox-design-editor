@@ -199,10 +199,20 @@ for(const profile of ['figma-like','sketch-like'] as const){
  test(`mac ${profile} dimension multi-selection filters locked hidden paths without moving their data`,async()=>{
   const {a,locked,hidden}=await dimensionFixture(profile);await act(async()=>editor.select([a.id,locked.id,hidden.id]));const before=editor.state.doc
   await act(async()=>{key('ArrowRight',{metaKey:true,shiftKey:true});key('ArrowRight',{metaKey:true,shiftKey:true},'keyup')})
-  expect(editor.state.doc).toBe(before); expect(editor.canUndo).toBe(false)
-  await act(async()=>editor.select([a.id,hidden.id]))
-  await act(async()=>{key('ArrowRight',{metaKey:true,shiftKey:true});key('ArrowRight',{metaKey:true,shiftKey:true},'keyup')})
+  expect(editor.state.selection).toEqual([a.id,locked.id,hidden.id])
   expect(editor.state.doc.nodes[a.id].width).toBeCloseTo(70,10);expect(editor.state.doc.nodes[locked.id]).toEqual(before.nodes[locked.id]);expect(editor.state.doc.nodes[hidden.id]).toEqual(before.nodes[hidden.id]);await oneHistory(before)
+ })
+ test(`mac ${profile} dimension shortcut rejects a resize that would move a selected locked descendant`,async()=>{
+  shortcutPreference.set(profile)
+  const group=node('group',80,80,120,120),locked=node('rectangle',10,20,60,60)
+  locked.locked=true
+  group.children=[locked.id]
+  const before=await render([group,locked],[group.id])
+  await act(async()=>editor.select([group.id,locked.id]))
+  await act(async()=>{key('ArrowRight',{metaKey:true,shiftKey:true});key('ArrowRight',{metaKey:true,shiftKey:true},'keyup')})
+  expect(editor.state.doc).toBe(before)
+  expect(editor.canUndo).toBe(false)
+  expect(editor.state.message).toMatch(/尺寸变更会影响选中的锁定或隐藏图层|Resizing would affect a locked or hidden layer/)
  })
  test(`mac ${profile} dimension shortcuts leave an entirely locked or hidden selection untouched`, async () => {
   const {locked,hidden}=await dimensionFixture(profile)
