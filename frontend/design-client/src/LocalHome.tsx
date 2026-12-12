@@ -1,12 +1,13 @@
 import { webPath } from './web-path'
 import { useEffect,useLayoutEffect,useRef,useState,type ReactNode } from 'react'
-import { File,FolderOpen,Grid2X2,List,MoreVertical,Plus,Search,Settings } from 'lucide-react'
+import { File,FileText,FolderOpen,Grid2X2,List,MoreVertical,Plus,Search,Settings } from 'lucide-react'
 import { FileMark } from './chrome-icons'
 import { sourceErrorKind, sourceErrorSummary } from './source-error-text'
 import { useInterfacePreferences, useInterfaceText } from './interface-preference'
 import { UiModeSwitch } from './UiModeSwitch'
 import { translateProfessional } from './professional-dialog-messages'
 import type { HomeEntry,HomeSource } from './local-home-source'
+import { specificationText } from './specifications'
 import './local-home.css'
 
 /** Initial Home never mounts the renderer. Once entered, retain its component
@@ -19,9 +20,9 @@ export function HomeCanvasGate({home,children}:{home:boolean;children:ReactNode}
 
 const RECENT_LIMIT = 48
 
-export function LocalHome({source,ready,busy=false,startupError,importError,currentName,chooseLayout=false,onResume,onContinue,onNew,onOpenFile,onSettings,onServerWorkspace}: {
+export function LocalHome({source,ready,busy=false,startupError,importError,currentName,chooseLayout=false,onResume,onContinue,onNew,onNewSpecification,onOpenFile,onSettings,onServerWorkspace}: {
  source:HomeSource;ready:boolean;busy?:boolean;startupError?:string;importError?:string;currentName:string;chooseLayout?:boolean
- onResume:()=>void;onContinue?:(recentId?:string)=>Promise<boolean>;onNew:()=>Promise<boolean>;onOpenFile:()=>Promise<boolean|'pending'>;onSettings:()=>void;onServerWorkspace?:()=>void
+ onResume:()=>void;onContinue?:(recentId?:string)=>Promise<boolean>;onNew:()=>Promise<boolean>;onNewSpecification?:()=>Promise<boolean>;onOpenFile:()=>Promise<boolean|'pending'>;onSettings:()=>void;onServerWorkspace?:()=>void
 }) {
  const { locale } = useInterfacePreferences()
  const text = useInterfaceText()
@@ -111,7 +112,12 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     <span>{locale === 'en' ? 'Workspace layout' : '工作区布局'}</span>
     <UiModeSwitch disabled={busy || working} />
    </div>}
-   <div className="local-home-actions"><button type="button" data-testid="home-new-design" disabled={disabled} onClick={()=>void run(onNew)}><Plus size={17}/>{text.newDesign}</button><button type="button" disabled={disabled} onClick={()=>void run(onOpenFile)}><FolderOpen size={17}/>{text.openDesignFile}</button></div>
+   <div className="local-home-actions">
+    <button type="button" data-testid="home-new-design" disabled={disabled} onClick={()=>void run(onNew)}><Plus size={17}/>{text.newDesign}</button>
+    {onNewSpecification && <button type="button" data-testid="home-new-specification" disabled={disabled}
+      onClick={() => void run(onNewSpecification)}><FileText size={17}/>{specificationText[locale].create}</button>}
+    <button type="button" disabled={disabled} onClick={()=>void run(onOpenFile)}><FolderOpen size={17}/>{text.openDesignFile}</button>
+   </div>
    <div className="local-home-filter"><label><Search size={16}/><input ref={search} aria-label={text.searchRecentDesigns} placeholder={text.searchDesignNames} value={query} onChange={e=>setQuery(e.target.value)}/></label><button type="button" disabled={loading||disabled} onClick={()=>void refresh()}>{text.refresh}</button><div role="group" aria-label={text.fileDisplay}><button type="button" aria-label={text.gridDisplay} aria-pressed={layout==='grid'} onClick={()=>setLayout('grid')}><Grid2X2 size={17}/></button><button type="button" aria-label={text.listDisplay} aria-pressed={layout==='list'} onClick={()=>setLayout('list')}><List size={17}/></button></div><div role="group" className="local-home-sort" aria-label={text.sortDesigns}><button type="button" aria-pressed={sort==='updated'} onClick={()=>setSort('updated')}>{text.sortByUpdated}</button><button type="button" aria-pressed={sort==='name'} onClick={()=>setSort('name')}>{text.sortByName}</button></div></div>
    {(error||importError)&&<p role="alert" className="local-home-error">{shown(error||importError||'')}</p>}{notice&&<p role="status">{shown(notice)}</p>}
    {!ready&&<p className="activity-line" role={startupError?"alert":"status"}>{shown(startupError||"正在读取本机设计…")} {shown("文档操作暂不可用，仍可调整本机设置。")}{!startupError&&<span className="activity-track" aria-hidden="true"><i/></span>}</p>}

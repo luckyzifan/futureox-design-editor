@@ -1,0 +1,32 @@
+.specification-backdrop {
+  position: fixed; inset: 0; z-index: 1200; display: grid; place-items: center; padding: 20px;
+  background: rgba(15, 23, 42, 0.28);
+}
+.specification-editor {
+  width: min(900px, 100%); max-height: calc(100dvh - 40px); display: flex; flex-direction: column; gap: 12px;
+  padding: 18px; border: 1px solid var(--workspace-border); border-radius: 12px;
+  color: var(--workspace-text); background: var(--workspace-panel); box-shadow: var(--workspace-shadow);
+}
+.specification-editor h2, .specification-editor h3 { margin: 0; }
+.specification-editor header { display: grid; gap: 8px; }
+.specification-editor label { display: grid; gap: 5px; }
+.specification-editor input, .specification-editor textarea {
+  box-sizing: border-box; width: 100%; padding: 8px; border: 1px solid var(--workspace-border);
+  border-radius: 6px; background: var(--workspace-field); color: inherit;
+}
+.specification-panes { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; min-height: 0; overflow: auto; }
+.specification-panes textarea {
+  min-height: 250px; height: min(440px, 54vh); resize: vertical; font: 13px/1.5 ui-monospace, monospace;
+}
+.specification-preview { height: min(440px, 54vh); overflow: auto; overflow-wrap: anywhere; }
+.specification-preview pre { overflow: auto; }
+.specification-editor footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.specification-editor footer button {
+  padding: 7px 12px; border-radius: 6px; border: 1px solid var(--workspace-border);
+  background: var(--workspace-field); color: inherit; cursor: pointer;
+}
+.specification-editor footer button:last-child:not(:disabled) { background: var(--workspace-accent); color: white; }
+@media (max-width: 620px) {
+  .specification-panes { grid-template-columns: 1fr; }
+  .specification-panes textarea, .specification-preview { height: 250px; }
+}
