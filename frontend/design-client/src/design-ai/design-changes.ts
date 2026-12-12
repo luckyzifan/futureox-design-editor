@@ -9,6 +9,7 @@
  * back unrelated layers.
  */
 import type { Editor } from '../engine'
+import { immutableDocument } from '../immutable-document'
 import type { DesignNode } from '../model'
 
 export interface LayerSnapshot {
@@ -29,7 +30,7 @@ export interface LayerSnapshot {
   text: string
   fontSize: number
   visible: boolean
-  rawNode: DesignNode
+  rawNode?: DesignNode
 }
 
 export interface PropertyDiff {
@@ -55,6 +56,8 @@ export interface DesignChangeItem {
   beforeNode?: DesignNode
   reverted?: boolean
 }
+
+const MAX_DISPLAYED_CHANGES = 120
 
 function cloneNode(node: DesignNode): DesignNode {
   return JSON.parse(JSON.stringify(node)) as DesignNode
@@ -99,7 +102,7 @@ export function findNodePageId(editor: Editor, nodeId: string): string | undefin
   return undefined
 }
 
-export function captureCanvasSnapshot(editor: Editor): Map<string, LayerSnapshot> {
+export function captureCanvasSnapshot(editor: Editor, includeUndoState = true): Map<string, LayerSnapshot> {
   const map = new Map<string, LayerSnapshot>()
   const doc = editor.state.doc
   const nodes = doc.nodes
@@ -142,7 +145,8 @@ export function captureCanvasSnapshot(editor: Editor): Map<string, LayerSnapshot
       text: n.kind === 'text' ? String(n.text || '').slice(0, 120) : '',
       fontSize: n.kind === 'text' ? Math.round(n.fontSize || 0) : 0,
       visible: n.visible,
-      rawNode: cloneNode(n),
+      // Private frozen nodes remain valid across later editor commits.
+      rawNode: includeUndoState ? immutableDocument(n) ? n : cloneNode(n) : undefined,
     })
   }
   return map
@@ -157,6 +161,7 @@ export function diffCanvasSnapshots(
   const now = Date.now()
 
   for (const [id, next] of after.entries()) {
+    if (changes.length === MAX_DISPLAYED_CHANGES) return changes
     const prev = before.get(id)
     if (!prev) {
       const props: PropertyDiff[] = [
@@ -226,12 +231,13 @@ export function diffCanvasSnapshots(
         pageId: prev.pageId,
         parentId: prev.parentId,
         childIndex: prev.childIndex,
-        beforeNode: cloneNode(prev.rawNode),
+        beforeNode: prev.rawNode && cloneNode(prev.rawNode),
       })
     }
   }
 
   for (const [id, prev] of before.entries()) {
+    if (changes.length === MAX_DISPLAYED_CHANGES) return changes
     if (!after.has(id)) {
       changes.push({
         id: `chg-${id}-${now}`,
@@ -247,12 +253,12 @@ export function diffCanvasSnapshots(
         pageId: prev.pageId,
         parentId: prev.parentId,
         childIndex: prev.childIndex,
-        beforeNode: cloneNode(prev.rawNode),
+        beforeNode: prev.rawNode && cloneNode(prev.rawNode),
       })
     }
   }
 
-  return changes.slice(0, 120)
+  return changes
 }
 
 /**

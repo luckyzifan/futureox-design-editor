@@ -6,7 +6,7 @@ import { componentFixture, originNode } from './component-fixtures'
 import { Editor } from './engine'
 import { dispatchEditorCommand } from './editor-commands'
 import { blank, node, paint, validateDocument } from './model'
-import { detachMissing, family } from './components'
+import { detachMissing, family, setOverride } from './components'
 import { worldMatrix } from './geometry'
 import { produceDraft } from './draft'
 beforeAll(async () => {
@@ -363,4 +363,48 @@ test.each([false, true])('batch components preserve both frame origins and undo 
     expect(editor.createSelectedComponents(asSet).status).toBe('rejected')
     expect(editor.state.doc).toBe(locked)
   } finally { editor.dispose() }
+})
+
+test.each(['property', 'nested override'] as const)('push to main carries a %s swap with text and undoes both together', async mode => {
+  const { doc, ids } = componentFixture()
+  if (mode === 'nested override') delete doc.nodes[ids.button].component!.properties[ids.icon]
+  const editor = new Editor(doc)
+  try {
+    const iconFor = (owner: string) => originNode(editor.state.doc, owner, ids.slot).instance!.componentId
+    const captionFor = (owner: string) => originNode(editor.state.doc, owner, ids.label).text
+    editor.setComponentProperty(ids.a, ids.title, 'Promoted label')
+    editor.change('Import duplicate text representation', draft => {
+      setOverride(draft, ids.a, ids.label, { text: 'Promoted label' })
+    })
+    if (mode === 'property') editor.setComponentProperty(ids.a, ids.icon, ids.iconB)
+    else editor.swapInstance(originNode(editor.state.doc, ids.a, ids.slot).id, ids.iconB)
+    expect(iconFor(ids.a)).toBe(ids.iconB)
+    editor.select([ids.a])
+    await dispatchEditorCommand(editor, 'push-instance-changes')
+    for (const id of [ids.a, ids.b]) {
+      expect(iconFor(id)).toBe(ids.iconB)
+      expect(captionFor(id)).toBe('Promoted label')
+    }
+    expect(editor.state.doc.nodes[ids.slot].instance?.componentId).toBe(ids.iconB)
+    expect(editor.state.doc.nodes[ids.a].instance?.overrides[ids.label]?.text).toBeUndefined()
+    editor.undo()
+    expect(iconFor(ids.a)).toBe(ids.iconB)
+    expect(iconFor(ids.b)).toBe(ids.iconA)
+    expect(captionFor(ids.b)).toBe('继续')
+  } finally { editor.dispose() }
+})
+
+test('push keeps a nested descendant override that it cannot apply to the source', async () => {
+  const { e, ids } = setup()
+  try {
+    const glyphId = e.state.doc.nodes[ids.iconA].children[0]
+    const local = () => originNode(e.state.doc, ids.a, `${ids.slot}/${glyphId}`)
+    e.update([local().id], { opacity: 0.5 })
+    e.setComponentProperty(ids.a, ids.title, 'Promoted label')
+    e.select([ids.a])
+    await dispatchEditorCommand(e, 'push-instance-changes')
+    expect(e.state.doc.nodes[ids.label].text).toBe('Promoted label')
+    expect(e.state.doc.nodes[glyphId].opacity).toBe(1)
+    expect(local().opacity).toBe(0.5)
+  } finally { e.dispose() }
 })

@@ -270,7 +270,7 @@ export class DesignMcpBridge {
   }
 
   diffSnapshot(before: Map<string, LayerSnapshot>, toolName?: string): DesignChangeItem[] {
-    return diffCanvasSnapshots(before, captureCanvasSnapshot(this.editor), toolName)
+    return diffCanvasSnapshots(before, captureCanvasSnapshot(this.editor, false), toolName)
   }
 
   async refreshExternalAndSkills(): Promise<{ externalServers: ExternalMcpSnapshot[]; skills: SkillSummary[] }> {

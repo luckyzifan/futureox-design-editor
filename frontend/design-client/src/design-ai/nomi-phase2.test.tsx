@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Editor } from '../engine'
 import { blank, node } from '../model'
+import { captureImmutable } from '../immutable-document'
 import type { DesktopBridge } from '../desktop'
 import { AgentSettings } from './AgentSettings'
 import DesignAgentPanel from './DesignAgentPanel'
@@ -289,7 +290,7 @@ test('design_parallel_audit, design_memory_save, design_changes diff, and contex
     draft.nodes[badText.id].text = '高对比标题'
     draft.nodes[badText.id].fills[0].color = '#141414'
   })
-  const diffs = diffCanvasSnapshots(snapBefore, captureCanvasSnapshot(editor), 'design_batch_apply')
+  const diffs = diffCanvasSnapshots(snapBefore, captureCanvasSnapshot(editor, false), 'design_batch_apply')
   expect(diffs).toHaveLength(1)
   expect(diffs[0].changeType).toBe('modified')
   expect(diffs[0].props.some(p => p.field === 'text' && p.before === '浅灰文案' && p.after === '高对比标题')).toBe(true)
@@ -459,6 +460,7 @@ test('per-layer revert restores modified, added, and deleted layers independentl
 
   // 3. Per-layer revert for modified, added, and deleted layers independently
   const beforeSnap = captureCanvasSnapshot(editor)
+  const originalTitle = editor.state.doc.nodes[title.id]
   const badge = node('rectangle', 40, 150, 80, 32)
   badge.name = 'NewBadge'
   editor.change('AI batch', draft => {
@@ -469,8 +471,10 @@ test('per-layer revert restores modified, added, and deleted layers independentl
     draft.nodes[hero.id].children = draft.nodes[hero.id].children.filter(id => id !== subtitle.id)
     delete draft.nodes[subtitle.id]
   })
-  const diffs = diffCanvasSnapshots(beforeSnap, captureCanvasSnapshot(editor), 'design_batch_apply')
+  const diffs = diffCanvasSnapshots(beforeSnap, captureCanvasSnapshot(editor, false), 'design_batch_apply')
   const modTitle = diffs.find(d => d.nodeId === title.id && d.changeType === 'modified')!
+  expect(modTitle.beforeNode).not.toBe(originalTitle)
+  expect(modTitle.beforeNode?.text).toBe('Original')
   const addedBadge = diffs.find(d => d.nodeId === badge.id && d.changeType === 'added')!
   const deletedSub = diffs.find(d => d.nodeId === subtitle.id && d.changeType === 'deleted')!
 
@@ -488,4 +492,16 @@ test('per-layer revert restores modified, added, and deleted layers independentl
   expect(revertDesignChange(editor, deletedSub)).toBe(true)
   expect(editor.state.doc.nodes[subtitle.id]?.text).toBe('KeepMe')
   expect(editor.state.doc.nodes[hero.id].children).toContain(subtitle.id)
+})
+
+
+test('agent snapshots borrow private frozen nodes and omit undo data from the result snapshot', () => {
+  const doc = blank()
+  const layer = node('rectangle')
+  doc.pages[0].children.push(layer.id)
+  doc.nodes[layer.id] = layer
+  const frozen = captureImmutable(doc)!
+  const readEditor = { state: { doc: frozen } } as Editor
+  expect(captureCanvasSnapshot(readEditor).get(layer.id)?.rawNode).toBe(frozen.nodes[layer.id])
+  expect(captureCanvasSnapshot(readEditor, false).get(layer.id)?.rawNode).toBeUndefined()
 })
