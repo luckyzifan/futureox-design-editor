@@ -136,6 +136,16 @@ test('F6 skips hidden panels and stays with open menus, dialogs, text input, and
   await press(document.activeElement!, 'F6'); expect(document.activeElement).toBe(toolbar)
   expect(toolbar.closest('[hidden],[inert]')).toBeNull()
 
+  const title = main.closest<HTMLElement>('.document-title')!
+  title.style.display = 'none'
+  try {
+    await act(async () => canvas().focus())
+    await press(canvas(), 'F6')
+    expect(document.activeElement).toBe(actions)
+  } finally {
+    title.style.display = ''
+  }
+
   await act(async () => main.click())
   const menu = document.querySelector<HTMLElement>('.figma-file-menu')!
   expect(menu).not.toBeNull()
