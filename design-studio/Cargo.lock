@@ -616,6 +616,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "futures-core",
+ "mimalloc",
  "reqwest",
  "serde",
  "serde_json",
@@ -646,6 +647,7 @@ dependencies = [
  "flate2",
  "fs2",
  "futureox-design-foundation",
+ "futureox-design-gpu",
  "futureox-design-kernel",
  "futureox-design-runtime",
  "mimalloc",
@@ -669,6 +671,7 @@ dependencies = [
  "base64 0.22.1",
  "futureox-design-color",
  "futureox-design-runtime",
+ "libdeflater",
  "miniz_oxide 0.9.1",
  "plist",
  "ruzstd",
@@ -700,6 +703,7 @@ name = "futureox-design-gpu"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "futureox-design-foundation",
  "futureox-design-kernel",
  "mimalloc",
  "naga",
@@ -773,6 +777,7 @@ name = "futureox-design-native-accel"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "memmap2",
 ]
 
 [[package]]
@@ -780,7 +785,9 @@ name = "futureox-design-noise"
 version = "0.1.0"
 dependencies = [
  "futureox-design-foundation",
+ "futureox-design-native-accel",
  "miniz_oxide 0.9.1",
+ "sha2",
 ]
 
 [[package]]
@@ -1314,6 +1321,24 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "libdeflate-sys"
+version = "1.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa4661836b2a47449413dab14ff61360085122df4a36739c8f8c9353979a9319"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "libdeflater"
+version = "1.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5569b4883e036b99f3cf2b58049976f442b5b9e9b028281676fe5407c3bee8c8"
+dependencies = [
+ "libdeflate-sys",
+]
 
 [[package]]
 name = "libloading"

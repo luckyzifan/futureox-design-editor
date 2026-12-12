@@ -156,6 +156,8 @@ pub mod pdf_export;
 #[cfg(feature = "pdf-interop")]
 pub mod pdf_import;
 pub mod preparation;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod prepare_bin;
 pub mod preview;
 pub use futureox_design_foundation::render_cancellation;
 pub mod protocol;

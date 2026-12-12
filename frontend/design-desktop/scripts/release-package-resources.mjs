@@ -129,6 +129,8 @@ export function expectedNativeInstallPaths(platform) {
     ...(platform === 'darwin' ? ['bin/futureox-sketch-font-outlines'] : []),
     `bin/futureox-design-agent${suffix}`,
     `bin/ffmpeg${suffix}`,
+    // Native renderers share one read-only LUT resource at the runtime root.
+    'futureox-noise-luts.v1.bin',
   ]
 }
 

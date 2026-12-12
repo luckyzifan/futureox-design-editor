@@ -4,7 +4,7 @@ import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar } from './install-sidecar.mjs'
 import { stageRendererBuild } from './renderer-staging.mjs'
 import { runBuildCommand, runBuildCommandAsync } from './lib/run-command.mjs'
-import { mkdir, writeFile, copyFile, stat, rm } from 'node:fs/promises'
+import { mkdir, writeFile, copyFile, mkdtemp, rename, rm, readdir, stat } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 
@@ -55,6 +55,31 @@ else console.warn(`FFmpeg is not vendored for ${bundledFfmpeg.triple}; motion vi
 // no executable variant exists, and then percent signs are rejected.
 function run(command, args, cwd) {
   runBuildCommand(command, args, cwd)
+}
+// Locate the design-noise LUT resource in cargo's build-script output. Build
+// scripts run for the host, but cargo files their OUT_DIR under the active
+// target's profile directory; search both the host and cross-target roots and
+// take the freshest non-empty file (the bytes are target-independent).
+async function findNoiseLutResource(targetRoot, triple, profile) {
+  const roots = [path.join(targetRoot, profile, 'build')]
+  if (triple) roots.push(path.join(targetRoot, triple, profile, 'build'))
+  let best = null
+  for (const root of roots) {
+    let entries = []
+    try {
+      entries = await readdir(root)
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (!entry.startsWith('futureox-design-noise-')) continue
+      const candidate = path.join(root, entry, 'out', 'texture_noise', 'futureox-noise-luts.v1.bin')
+      const info = await stat(candidate).catch(() => null)
+      if (!info || !info.isFile() || info.size <= 0) continue
+      if (!best || info.mtimeMs > best.mtimeMs) best = { file: candidate, mtimeMs: info.mtimeMs }
+    }
+  }
+  return best?.file ?? null
 }
 // Build the existing React client and its real Rust/WASM kernel, not a second renderer.
 // Forward `--fast` (`desktop-dev`) and `--debug` (`dev`) to build-web.py so dev
@@ -163,6 +188,24 @@ await mkdir(path.join(output, 'bin'), { recursive: true })
 await installSidecar(path.join(nativeDir, renderBinary), path.join(output, 'bin', renderBinary), { expectedArch })
 const prepareBinary = `design-prepare${executable}`
 await installSidecar(path.join(nativeDir, prepareBinary), path.join(output, 'bin', prepareBinary), { expectedArch })
+// The design-noise build script packages the 11 numeric LUTs into one
+// read-only resource file with a SHA-256 manifest. Every native role maps this
+// single file (shared OS page cache) instead of decompressing private heap
+// copies. Stage one copy at the runtime root so sidecar/ and bin/ children
+// resolve the same inode; runtime lookup checks <exe dir> then <exe dir>/.. .
+const lutResource = 'futureox-noise-luts.v1.bin'
+const lutSource = await findNoiseLutResource(targetRoot, triple, profile)
+if (!lutSource) {
+  throw new Error(`design-noise build output is missing ${lutResource}; rebuild the native workspace`)
+}
+const lutStage = await mkdtemp(path.join(output, '.noise-luts-'))
+try {
+  const staged = path.join(lutStage, lutResource)
+  await copyFile(lutSource, staged)
+  await rename(staged, path.join(output, lutResource))
+} finally {
+  await rm(lutStage, { recursive: true, force: true })
+}
 if (targetHost.platform === 'darwin') {
   const swiftSrc = path.join(design, 'crates/design-kernel/native/sketch_font_outline.swift')
   const swiftOut = path.join(output, 'bin/futureox-sketch-font-outlines')
