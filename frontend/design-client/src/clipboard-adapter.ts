@@ -43,9 +43,12 @@ export async function readEditorClipboard(): Promise<DesktopClipboard | null> {
       // A MIME declaration must agree with the Blob; custom web types carry
       // their underlying type, so the exact custom type need not match.
       if (!mime.startsWith('web ') && blob.type && blob.type !== mime) throw new Error('剪贴板 MIME 类型不一致')
-      if (mime === nativePngType || ['image/png', 'image/jpeg', 'image/webp'].includes(mime)) {
-        if (mime === nativePngType && blob.type && !['image/png', 'application/x-forma-png-v1', nativePngType].includes(blob.type)) throw new Error('剪贴板 MIME 类型不一致')
-        return { image: await imageDataUrl(blob, mime === nativePngType ? 'image/png' : mime) }
+      if (mime === nativePngType) {
+        if (blob.type && !['image/png', 'application/x-forma-png-v1', nativePngType].includes(blob.type)) throw new Error('剪贴板 MIME 类型不一致')
+        return { image: await imageDataUrl(blob, 'image/png'), pngScale: 2 }
+      }
+      if (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/webp') {
+        return { image: await imageDataUrl(blob, mime) }
       }
       const text = await blob.text(); assertClipboardSize(text)
       if (mime === 'image/svg+xml') return { svg: text }
