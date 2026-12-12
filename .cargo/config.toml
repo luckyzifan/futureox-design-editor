@@ -27,3 +27,12 @@ rustflags = ["-C", "split-debuginfo=unpacked"]
 
 [target.x86_64-apple-darwin]
 rustflags = ["-C", "split-debuginfo=unpacked"]
+
+# Link the MSVC C/C++ runtime statically into Windows native executables so
+# sidecar, design-render, design-prepare, and futureox-design-agent start on
+# clean Windows machines without VC++ 2015-2022 Redistributable preinstalled.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

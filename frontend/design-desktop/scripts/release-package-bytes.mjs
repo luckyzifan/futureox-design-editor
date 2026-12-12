@@ -12,12 +12,20 @@ import { verifyWasmIdentity } from './wasm-identity.mjs'
 import { bundleAttribution } from './release-source-maps.mjs'
 
 const HOST_TARGETS = {
-  'linux-x64': { platform: 'linux', arch: 'x64', target: 'x86_64-unknown-linux-gnu' },
-  'linux-arm64': { platform: 'linux', arch: 'arm64', target: 'aarch64-unknown-linux-gnu' },
-  'darwin-x64': { platform: 'darwin', arch: 'x64', target: 'x86_64-apple-darwin' },
-  'darwin-arm64': { platform: 'darwin', arch: 'arm64', target: 'aarch64-apple-darwin' },
-  'win32-x64': { platform: 'win32', arch: 'x64', target: 'x86_64-pc-windows-msvc' },
-  'win32-arm64': { platform: 'win32', arch: 'arm64', target: 'aarch64-pc-windows-msvc' },
+  'linux-x64': { platform: 'linux', arch: 'x64', target: 'x86_64-unknown-linux-gnu', crt: 'system' },
+  'linux-arm64': { platform: 'linux', arch: 'arm64', target: 'aarch64-unknown-linux-gnu', crt: 'system' },
+  'darwin-x64': { platform: 'darwin', arch: 'x64', target: 'x86_64-apple-darwin', crt: 'system' },
+  'darwin-arm64': { platform: 'darwin', arch: 'arm64', target: 'aarch64-apple-darwin', crt: 'system' },
+  'win32-x64': { platform: 'win32', arch: 'x64', target: 'x86_64-pc-windows-msvc', crt: 'static-msvc' },
+  'win32-arm64': { platform: 'win32', arch: 'arm64', target: 'aarch64-pc-windows-msvc', crt: 'static-msvc' },
+}
+
+function crtForRustTarget(target) {
+  if (typeof target !== 'string' || !target) return null
+  if (target.endsWith('-pc-windows-msvc')) return 'static-msvc'
+  if (target.endsWith('-windows-gnullvm')) return 'gnullvm'
+  if (target.endsWith('-windows-gnu')) return 'gnu'
+  return 'system'
 }
 const EXPECTED_TRIPLES = ['linux-x64', 'darwin-arm64', 'win32-x64']
 const KERNEL_WASM = /^design_kernel_bg(?:-[A-Za-z0-9_-]+)?\.wasm$/
@@ -1098,6 +1106,7 @@ export function inventoryFromPackageBytes({
     platform: host.platform,
     arch: host.arch,
     target: host.target,
+    crt: declaredList?.crt ?? crtForRustTarget(host.target),
     profile: declaredList?.profile ?? null,
     declaredResourceList: declaredList ? {
       formalRelease: declaredList.formalRelease === true,
@@ -1105,6 +1114,8 @@ export function inventoryFromPackageBytes({
       profile: declaredList.profile ?? null,
       platform: declaredList.platform ?? null,
       arch: declaredList.arch ?? null,
+      ...(declaredList.rustTarget ? { rustTarget: declaredList.rustTarget } : {}),
+      ...(declaredList.crt ? { crt: declaredList.crt } : {}),
     } : null,
     releaseAcceptance: 'not_closed',
     formalSignedPackage: 'not_supplied',
@@ -1113,6 +1124,7 @@ export function inventoryFromPackageBytes({
     otherPlatformBinaries: EXPECTED_TRIPLES.filter(triple => triple !== host.triple).map(triple => ({
       triple,
       rustTarget: HOST_TARGETS[triple]?.target ?? null,
+      crt: HOST_TARGETS[triple]?.crt ?? null,
       runtimeExecution: process.platform === 'darwin'
         ? 'NOT_RUN_ON_MACOS_HOST'
         : process.platform === 'linux'

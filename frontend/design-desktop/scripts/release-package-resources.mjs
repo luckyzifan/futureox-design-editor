@@ -793,11 +793,15 @@ export function recordReadonlyOriginals(paths = []) {
 export function writeUnsignedResourceList({ staging, desktop, platform = process.platform, arch = process.arch }) {
   const manifestPath = path.join(desktop, 'dist/build-manifest.json')
   let profile = null
+  let rustTarget = null
+  let crt = null
   if (existsSync(manifestPath) && lstatSync(manifestPath).isFile()) {
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
     if (manifest.platform && manifest.platform !== platform) throw new Error(`build manifest platform ${manifest.platform} does not match package host ${platform}`)
     if (manifest.arch && manifest.arch !== arch) throw new Error(`build manifest arch ${manifest.arch} does not match package host ${arch}`)
     profile = typeof manifest.profile === 'string' ? manifest.profile : null
+    rustTarget = typeof manifest.rustTarget === 'string' ? manifest.rustTarget : null
+    crt = typeof manifest.crt === 'string' ? manifest.crt : null
   }
   const entries = []
   for (const file of walkRegularFiles(staging)) {
@@ -837,6 +841,8 @@ export function writeUnsignedResourceList({ staging, desktop, platform = process
     profile,
     platform,
     arch,
+    ...(rustTarget ? { rustTarget } : {}),
+    ...(crt ? { crt } : {}),
     entries,
   }
   writeFileSync(path.join(staging, 'resource-list.json'), `${JSON.stringify(list, null, 2)}\n`)
@@ -851,7 +857,7 @@ function actualExtractedEntries({ appRoot, resourcesRoot, platform }) {
   return entries
 }
 
-export function verifyDeclaredResourceList(list, { appRoot, resourcesRoot, profile, platform, arch }) {
+export function verifyDeclaredResourceList(list, { appRoot, resourcesRoot, profile, platform, arch, crt } = {}) {
   if (!list || list.schema !== 1) throw new Error('resource list schema is not 1')
   if (list.role !== 'unsigned_development_bundle_inputs') throw new Error('resource list role is not an unsigned development bundle')
   if (list.formalRelease !== false) throw new Error('unsigned packager cannot mark formalRelease true')
@@ -859,6 +865,9 @@ export function verifyDeclaredResourceList(list, { appRoot, resourcesRoot, profi
   if (list.platform !== platform) throw new Error(`resource list platform ${list.platform} does not match ${platform}`)
   if (list.arch !== arch) throw new Error(`resource list arch ${list.arch} does not match ${arch}`)
   if ((list.profile ?? null) !== (profile ?? null)) throw new Error(`resource list profile ${list.profile} does not match build profile ${profile}`)
+  if (crt !== undefined && (list.crt ?? null) !== (crt ?? null)) {
+    throw new Error(`resource list crt ${list.crt} does not match expected ${crt}`)
+  }
   if (!Array.isArray(list.entries)) throw new Error('resource list entries are missing')
   const actual = actualExtractedEntries({ appRoot, resourcesRoot, platform })
   const diff = diffDeclared(list, actual)

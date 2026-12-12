@@ -11,6 +11,7 @@ pub mod dx12_shader;
 mod exact_node_witness;
 /// Opt-in (host-created) frame slot used by the FRS1 serve transport.
 pub mod frame_shm;
+pub mod serve_protocol;
 pub mod tile_cache;
 pub mod tiled_host;
 

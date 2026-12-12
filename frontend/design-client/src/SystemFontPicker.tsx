@@ -74,8 +74,21 @@ export function SystemFontPicker({ editor, ids, detachSharedStyle = false }: { e
     if (native) {
       const result = await native.list()
       if (result.status !== 'ok') throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
-      const notice = `${result.truncated ? '已达到本机返回上限' : ''}${result.skippedCollections ? `；跳过 ${result.skippedCollections} 个不可读取的字体集合` : ''}`
-      return { fonts: result.fonts, notice, noticeEnglish: `${result.truncated ? 'The native result limit was reached' : ''}${result.skippedCollections ? `; skipped ${result.skippedCollections} unreadable font collections` : ''}` }
+      const noticeParts: string[] = []
+      const noticeEnglishParts: string[] = []
+      if (result.truncated) {
+        noticeParts.push('已达到本机返回上限')
+        noticeEnglishParts.push('The native result limit was reached')
+      }
+      if (result.skippedCollections) {
+        noticeParts.push(`跳过 ${result.skippedCollections} 个不可读取的字体集合`)
+        noticeEnglishParts.push(`skipped ${result.skippedCollections} unreadable font collections`)
+      }
+      if (result.skippedTooLarge) {
+        noticeParts.push(`跳过 ${result.skippedTooLarge} 个超过 20 MiB 上限的字体`)
+        noticeEnglishParts.push(`skipped ${result.skippedTooLarge} fonts exceeding the 20 MiB limit`)
+      }
+      return { fonts: result.fonts, notice: noticeParts.join('；'), noticeEnglish: noticeEnglishParts.join('; ') }
     }
     const query = queryFonts()
     if (!query) throw new Error('此浏览器不支持本机字体访问，请导入 TTF / OTF 字体')

@@ -3,11 +3,12 @@ import { assertPackagedFfmpeg } from './ffmpeg-bundle.mjs'
 import { verifyMcp } from './mcp-bundle.mjs'
 import { verifyPackagedMcpTransport } from '../test/runtime/packaged-mcp-transport.mjs'
 import { verifyWasmIdentity } from './wasm-identity.mjs'
-import { buildInputs } from './build-inputs.mjs'
+import { buildInputs, targetCrtContract } from './build-inputs.mjs'
 import { documentChildEnvironment } from '../src/document-capacity.mjs'
 import { assertCleanRendererStaging, packageRendererFilter, packageSourceFilter } from './package-source.mjs'
 import { auditReleasePackageProblems, buildComponentInventory } from './release-component-inventory.mjs'
 import { verifyDeclaredResourceList, verifyPackagedAttribution } from './release-package-resources.mjs'
+import { assertStaticMsvcCrtBuffer, WINDOWS_NATIVE_PACKAGE_BINARIES } from './pe-imports.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -30,6 +31,7 @@ const preview = process.argv.includes('--preview')
 const buildTag = process.argv.find(value => value.startsWith('--build-tag='))?.slice('--build-tag='.length)
 if (buildTag !== undefined && !/^[a-z0-9][a-z0-9-]{0,63}$/.test(buildTag)) throw new Error('Invalid build tag')
 const local = process.argv.includes('--local')
+const peImportsOnly = process.argv.includes('--pe-imports-only')
 if ([exact, preview, local].filter(Boolean).length > 1) throw new Error('Select only one package variant')
 const product = desktopProductName()
 const packageName = exact ? `${product} Exact` : preview ? `${product} Preview` : product
@@ -88,6 +90,14 @@ try {
   const build = JSON.parse(await readFile(path.join(desktop, 'dist/build-manifest.json'), 'utf8'))
   assert.equal(build.platform, process.platform)
   assert.equal(build.arch, process.arch)
+  const windows = process.platform === 'win32'
+  if (windows) {
+    const contract = targetCrtContract(build.rustTarget)
+    assert.equal(contract.rustTarget, build.rustTarget, 'Windows build must declare its Rust target')
+    assert.equal(contract.crt, build.crt, 'Windows executable CRT contract must match its Rust target')
+    assert.ok(['static-msvc', 'gnullvm', 'gnu'].includes(build.crt), 'Unsupported Windows CRT contract')
+  }
+  const staticMsvc = windows && build.crt === 'static-msvc'
   assert.deepEqual(
     await buildInputs(core),
     build.sources,
@@ -95,6 +105,20 @@ try {
   )
   manifest.build = build
   if (local) assert.equal(build.profile, 'release', 'The desktop package must use a release Rust sidecar')
+  if (peImportsOnly) {
+    assert.ok(staticMsvc, '--pe-imports-only requires a Windows build with the static MSVC CRT contract')
+    manifest.peImports = {}
+    for (const relative of WINDOWS_NATIVE_PACKAGE_BINARIES) {
+      const packaged = await readFile(path.join(resources, ...relative.split('/')))
+      const built = await readFile(path.join(desktop, 'dist', ...relative.split('/')))
+      assert.equal(sha(packaged), sha(built), `${relative} must match the current build`)
+      const checked = assertStaticMsvcCrtBuffer(packaged, { label: relative, expectedArch: process.arch })
+      manifest.artifacts[relative] = sha(packaged)
+      manifest.peImports[relative] = { arch: checked.arch, importCount: checked.importCount, crt: 'static-msvc' }
+    }
+    manifest.checks.push('Windows PE static MSVC CRT import table check (0 dynamic vcruntime140/msvcp140 imports)')
+    manifest.status = 'passed'
+  } else {
   if (process.platform === 'darwin') {
     const plist = path.join(bundle, `${packageName}.app/Contents/Info.plist`)
     const result = spawnSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', plist], { encoding: 'utf8', shell: false })
@@ -144,6 +168,18 @@ try {
         : native.subarray(0, 2).toString() === 'MZ',
     'Native executable format must match host',
   )
+  if (staticMsvc) {
+    manifest.peImports = {}
+    const checked = assertStaticMsvcCrtBuffer(native, {
+      label: `sidecar/${binaryName}`,
+      expectedArch: process.arch,
+    })
+    manifest.peImports[`sidecar/${binaryName}`] = {
+      arch: checked.arch,
+      importCount: checked.importCount,
+      crt: 'static-msvc',
+    }
+  }
   await verifyMcp(core, path.join(resources, 'design-mcp'))
   const executable = process.platform === 'darwin' ? path.join(resources, '../MacOS/futureox-desgin')
     : path.join(bundle, process.platform === 'win32' ? 'futureox-design.exe' : 'futureox-desgin')
@@ -157,6 +193,17 @@ try {
     const packaged = await readFile(path.join(resources, 'bin', filename))
     assert.equal(sha(packaged), sha(await readFile(path.join(desktop, 'dist/bin', filename))), `${name} must match the current build`)
     assert.equal(packaged.subarray(0,4).toString('hex'), native.subarray(0,4).toString('hex'), `${name} must use the host executable format`)
+    if (staticMsvc) {
+      const checked = assertStaticMsvcCrtBuffer(packaged, {
+        label: `bin/${filename}`,
+        expectedArch: process.arch,
+      })
+      manifest.peImports[`bin/${filename}`] = {
+        arch: checked.arch,
+        importCount: checked.importCount,
+        crt: 'static-msvc',
+      }
+    }
     manifest.artifacts[`bin/${filename}`] = sha(packaged)
   }
   // The shared read-only LUT resource lives at the runtime root; every native
@@ -166,6 +213,9 @@ try {
   assert.equal(sha(packagedLuts), sha(await readFile(path.join(desktop, 'dist', lutName))), 'LUT resource must match the current build')
   assert.equal(packagedLuts.subarray(0, 4).toString('ascii'), 'FNL1', 'LUT resource magic must be FNL1')
   manifest.artifacts[lutName] = sha(packagedLuts)
+  if (staticMsvc) {
+    manifest.checks.push('Windows PE static MSVC CRT import table check (0 dynamic vcruntime140/msvcp140 imports)')
+  }
   const ffmpegBytes = await assertPackagedFfmpeg({
     resourcesBin: path.join(resources, 'bin'),
     distBin: path.join(desktop, 'dist/bin'),
@@ -220,6 +270,7 @@ try {
     profile: build.profile,
     platform: process.platform,
     arch: process.arch,
+    ...(build.crt !== undefined ? { crt: build.crt } : {}),
   })
   manifest.checks.push('unsigned resource list matches packaged JS, WASM and native bytes')
   verifyPackagedAttribution({
@@ -309,6 +360,7 @@ try {
     'packaged Rust save/conflict/recovery/restart',
   )
   manifest.status = 'passed'
+  }
 } catch (error) {
   manifest.status = 'failed'
   manifest.error = error.message

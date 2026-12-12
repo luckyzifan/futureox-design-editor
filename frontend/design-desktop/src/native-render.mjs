@@ -11,7 +11,7 @@ import { NativeRenderFrame } from './native-render-frame.mjs'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { MAX_FRAME_BYTES } from './security.mjs'
-import { documentChildEnvironment } from './document-capacity.mjs'
+import { DOCUMENT_BYTE_LIMIT, documentChildEnvironment } from './document-capacity.mjs'
 import { killProcessTree } from './process-tree.mjs'
 import { platformFontFallbackSpec } from './font-fallbacks.mjs'
 import { DEFAULT_NATIVE_RENDER_TIMEOUT_MS } from './gpu-preference.mjs'
@@ -19,6 +19,12 @@ import { DEFAULT_NATIVE_RENDER_TIMEOUT_MS } from './gpu-preference.mjs'
 export const NATIVE_RENDER_MAX_PENDING = 8
 export const NATIVE_RENDER_MAX_PENDING_BYTES = 96 * 1024 * 1024
 export const NATIVE_RENDER_MAX_COMPILE_TIMEOUT_MS = 1_800_000
+/** Host-owned hard ceiling for chunked document transport (matches DOCUMENT_BYTE_LIMIT = 512 MiB). */
+export const NATIVE_RENDER_MAX_DOCUMENT_BYTES = 512 * 1024 * 1024
+/** Raw UTF-8 chunk size (16 MiB -> ~21.33 MiB base64 JSON frame, safely under 64 MiB MAX_FRAME_BYTES). */
+export const NATIVE_RENDER_LOAD_CHUNK_BYTES = 16 * 1024 * 1024
+export const NATIVE_RENDER_MAX_LOAD_CHUNK_BYTES = 32 * 1024 * 1024
+export const NATIVE_RENDER_CHUNK_PROTOCOL_VERSION = 1
 const NATIVE_PROGRESS_TOKEN = 'FUTUREOX_NATIVE_PROGRESS '
 // A JSON-mode frame inlines base64 pixels: the maximum RGBA payload (48 MiB)
 // encodes to exactly 64 MiB before the JSON wrapper, leaving no room under
@@ -53,14 +59,21 @@ export function nativeRenderPaths(resourcesRoot) {
 }
 
 export class NativeRenderProcess {
-  constructor(binaryPath, fontPath, backend, { timeoutMs = DEFAULT_NATIVE_RENDER_TIMEOUT_MS, maxTimeoutMs, spawnProcess = spawn, protocol = 'frb1', platform = process.platform, killTree = killProcessTree, frameTransport = process.env.CORE_FRAME_TRANSPORT, gpuPreference, gpuWorkingBudgetMiB, pipelineCacheDir, admission = 'reject' } = {}) {
+  constructor(binaryPath, fontPath, backend, { timeoutMs = DEFAULT_NATIVE_RENDER_TIMEOUT_MS, maxTimeoutMs, spawnProcess = spawn, protocol = 'frb1', platform = process.platform, killTree = killProcessTree, frameTransport = process.env.CORE_FRAME_TRANSPORT, gpuPreference, gpuWorkingBudgetMiB, pipelineCacheDir, admission = 'reject', loadChunkBytes = NATIVE_RENDER_LOAD_CHUNK_BYTES, maxDocumentBytes = Math.min(DOCUMENT_BYTE_LIMIT, NATIVE_RENDER_MAX_DOCUMENT_BYTES) } = {}) {
     if (protocol !== 'json' && protocol !== 'frb1') throw new Error('Unknown native render protocol')
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('Invalid native render request timeout')
     if (maxTimeoutMs !== undefined && (!Number.isSafeInteger(maxTimeoutMs) || maxTimeoutMs < timeoutMs))
       throw new Error('Invalid native render max timeout')
     if (!NATIVE_RENDER_ADMISSION_MODES.includes(admission)) throw new Error('Unknown native render admission policy')
     this.admission = admission
+    if (!Number.isSafeInteger(loadChunkBytes) || loadChunkBytes <= 0 || loadChunkBytes > NATIVE_RENDER_MAX_LOAD_CHUNK_BYTES)
+      throw new Error('Invalid native render load chunk size')
+    if (!Number.isSafeInteger(maxDocumentBytes) || maxDocumentBytes <= 0 || maxDocumentBytes > NATIVE_RENDER_MAX_DOCUMENT_BYTES)
+      throw new Error('Invalid native render max document byte limit')
     this.protocol = protocol
+    this.loadChunkBytes = loadChunkBytes
+    this.maxDocumentBytes = Math.min(maxDocumentBytes, DOCUMENT_BYTE_LIMIT)
+    this.waitingForUpload = 0
     // Host-owned policy: the slot exists only for the correlated frb1 protocol.
     // Any other value, and the json protocol, keep the unchanged stdout path.
     this.frameShm = frameTransport === 'shm' && protocol === 'frb1'
@@ -96,6 +109,7 @@ export class NativeRenderProcess {
     this.pending = undefined
     this.queue = []
     this.pendingBytes = 0
+    this.uploadGate = undefined
     this.writeBlocked = false
     this.closed = false
   }
@@ -268,7 +282,7 @@ export class NativeRenderProcess {
     this.flush()
   }
 
-  request(kind, msg, { supersedable = false } = {}) {
+  enqueueRequest(kind, msg, { supersedable = false } = {}) {
     if (!this.available) throw new Error('Native render process is not running')
     const full = this.queueDepth >= NATIVE_RENDER_MAX_PENDING
     let displaced
@@ -312,14 +326,79 @@ export class NativeRenderProcess {
     })
   }
 
+  request(kind, msg, options) {
+    if (!this.uploadGate) return this.enqueueRequest(kind, msg, options)
+    if (this.queueDepth + this.waitingForUpload >= NATIVE_RENDER_MAX_PENDING)
+      return Promise.reject(admissionError('QUEUE_FULL', 'Native render queue full'))
+    this.waitingForUpload += 1
+    return this.uploadGate.then(() => {
+      this.waitingForUpload -= 1
+      return this.enqueueRequest(kind, msg, options)
+    })
+  }
+
   async load(documentJson) {
     if (this.closed) throw new Error('Native render bridge closed')
+    if (typeof documentJson !== 'string' || !documentJson) throw new Error('Invalid document')
+    const totalBytes = Buffer.byteLength(documentJson, 'utf8')
+    if (totalBytes > this.maxDocumentBytes) {
+      const error = new Error(`NATIVE_RENDER_TOO_LARGE: document (${totalBytes} bytes) exceeds ${this.maxDocumentBytes} byte limit`)
+      error.code = 'NATIVE_RENDER_TOO_LARGE'
+      throw error
+    }
     if (!this.available) {
       // Do not replace an exited child until its stdout/close boundary settles.
       if (this.proc) throw new Error('Native render process is exiting')
       this.spawnProcess()
     }
-    await this.request('loaded', { cmd: 'load', document: documentJson })
+    // Keep small documents on the single-frame fast path. Only switch to
+    // chunked `loadChunk` transport when the document exceeds the safe chunk
+    // threshold or its JSON-escaped single frame would exceed MAX_FRAME_BYTES.
+    let useSingleFrame = totalBytes <= this.loadChunkBytes
+    if (useSingleFrame && totalBytes * 6 + 256 > MAX_FRAME_BYTES) {
+      const escapedBytes = Buffer.byteLength(JSON.stringify({ cmd: 'load', document: documentJson })) + 128
+      useSingleFrame = escapedBytes <= MAX_FRAME_BYTES
+    }
+    if (useSingleFrame) {
+      await this.request('loaded', { cmd: 'load', document: documentJson })
+      return
+    }
+    const priorGate = this.uploadGate
+    let releaseGate
+    const gate = new Promise(resolve => { releaseGate = resolve })
+    const chained = priorGate ? priorGate.then(() => gate) : gate
+    this.uploadGate = chained
+    try {
+      if (priorGate) await priorGate
+      if (this.closed || !this.available) throw new Error('Native render process is not running')
+      const docBuffer = Buffer.from(documentJson, 'utf8')
+      const totalChunks = Math.ceil(docBuffer.length / this.loadChunkBytes)
+      const uploadId = randomUUID()
+      for (let index = 0; index < totalChunks; index += 1) {
+        const offset = index * this.loadChunkBytes
+        const slice = docBuffer.subarray(offset, Math.min(offset + this.loadChunkBytes, docBuffer.length))
+        const isLast = index === totalChunks - 1
+        const reply = await this.enqueueRequest(isLast ? 'loaded' : 'loadChunkAck', {
+          cmd: 'loadChunk',
+          uploadId,
+          index,
+          totalChunks,
+          totalBytes: docBuffer.length,
+          chunk: slice.toString('base64'),
+        })
+        if (!isLast) {
+          const expectedReceived = offset + slice.length
+          if (reply.uploadId !== uploadId || reply.index !== index || reply.receivedBytes !== expectedReceived) {
+            const error = new Error('Native render chunk acknowledgment mismatch')
+            void this.stop(error)
+            throw error
+          }
+        }
+      }
+    } finally {
+      releaseGate()
+      if (this.uploadGate === chained) this.uploadGate = undefined
+    }
   }
 
   async frame(options, pan = 0, intent = 'exact') {
@@ -355,7 +434,7 @@ export class NativeRenderProcess {
     this.closed = true
     const child = this.proc
     this.proc = undefined
-    this.parts = []; this.bufferBytes = 0; this.binaryFrame = undefined
+    this.parts = []; this.bufferBytes = 0; this.binaryFrame = undefined; this.uploadGate = undefined
     if (this.pending) this.settle(this.pending, error)
     this.pending = undefined
     for (const request of this.queue) this.settle(request, error)
