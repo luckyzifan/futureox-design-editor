@@ -24,6 +24,18 @@ function key(key: string, overrides: Partial<ShortcutKey> & { target?: EventTarg
 function mod(context: ShortcutContext) { return context.platform === 'mac' ? { metaKey: true } : { ctrlKey: true } }
 const contexts: ShortcutContext[] = ['figma-like', 'sketch-like'].flatMap(profile => ['mac', 'windows', 'linux'].flatMap(platform => [false, true].map(desktop => ({ profile, platform, desktop } as ShortcutContext))))
 
+test('Join Selection uses the Figma primary modifier and Sketch keeps its existing chord', async () => {
+  const { editor } = fixture()
+  for (const platform of ['mac', 'windows', 'linux'] as const) {
+    const figma: ShortcutContext = { profile: 'figma-like', platform, uiMode: 'figma' }
+    const chord = key('j', mod(figma))
+    expect(resolveShortcut(chord, figma)?.command).toBe('join-paths')
+    expect(resolveShortcut(chord, { ...figma, uiMode: 'sketch' })?.command).toBe('sketch-start-agent-session')
+    expect(await dispatchEditorShortcut(editor, chord, figma)).toBe(false)
+    expect(chord.preventDefault).not.toHaveBeenCalled()
+  }
+})
+
 test('Windows and Linux Ctrl+Y follows the active editor layout', () => {
   for (const platform of ['windows', 'linux'] as const) {
     const context: ShortcutContext = { profile: 'figma-like', platform, desktop: true, uiMode: 'figma' }

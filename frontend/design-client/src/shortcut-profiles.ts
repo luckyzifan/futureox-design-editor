@@ -221,6 +221,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       // Mac desktop Figma 126 Outline Stroke is Shift+Command+O.
       // Command+Option+O stays Sketch's Convert to Outlines.
       { command: 'outline-stroke', combo: 'Mod+Shift+O' },
+      { command: 'join-paths', combo: 'Mod+J' },
       // Mac desktop Figma "Remove stroke" is Shift+/. On a US keyboard that
       // chord reports key "?" and code Slash. Control is not part of it:
       // Control+Shift+? opens the shortcuts panel.

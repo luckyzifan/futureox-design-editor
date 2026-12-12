@@ -46,6 +46,45 @@ function openPathEditor(network = chainNetwork()) {
   return { editor, vector }
 }
 
+test('Join Selection closes the selected open ends without changing their handles or selection', async () => {
+  const { editor, vector } = openPathEditor(chainNetwork(true))
+  try {
+    editor.set({ editingVertex: 'd', editingVertices: ['a', 'd'] })
+    const before = editor.authoredDocument
+    await dispatchEditorCommand(editor, 'join-paths')
+    const closed = editor.authoredDocument
+    const edges = closed.nodes[vector.id].network!.edges
+    expect(edges.slice(0, 3)).toEqual(before.nodes[vector.id].network!.edges)
+    expect(edges[3]).toEqual({ id: expect.any(String), from: 'd', to: 'a' })
+    expect(editor.state.selection).toEqual([vector.id])
+    expect(editor.state.editingVertex).toBe('d')
+    expect(editor.state.editingVertices).toEqual(['a', 'd'])
+    expect(editor.state.tool).toBe('vector')
+    await dispatchEditorCommand(editor, 'join-paths')
+    expect(editor.authoredDocument).toBe(closed)
+    editor.undo()
+    expect(editor.authoredDocument).toEqual(before)
+    expect(editor.canUndo).toBe(false)
+    expect(editor.state.editingVertex).toBe('d')
+    expect(editor.state.editingVertices).toEqual(['a', 'd'])
+    editor.redo()
+    expect(editor.authoredDocument).toEqual(closed)
+    expect(editor.state.editingVertices).toEqual(['a', 'd'])
+  } finally { editor.dispose() }
+})
+
+test('Join Selection preserves geometry and history when a selected point is an interior anchor', async () => {
+  const { editor } = openPathEditor()
+  try {
+    editor.set({ editingVertex: 'b', editingVertices: ['a', 'b'] })
+    const before = editor.authoredDocument
+    await dispatchEditorCommand(editor, 'join-paths')
+    expect(editor.authoredDocument).toBe(before)
+    expect(editor.canUndo).toBe(false)
+    expect(editor.state.editingVertices).toEqual(['a', 'b'])
+  } finally { editor.dispose() }
+})
+
 test('#2428 Smooth Join Selection gives the selected join mirrored handles in one undo step', () => {
   const { editor, vector } = openPathEditor()
   try {

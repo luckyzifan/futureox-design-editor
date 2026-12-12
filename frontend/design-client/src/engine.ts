@@ -2191,10 +2191,11 @@ export class Editor {
     if (state.tool !== 'vector' || state.selection.length !== 1 || state.selection[0] !== id ||
         state.doc.nodes[id]?.kind !== 'vector' || state.busy || this.interactionActive ||
         isEffectivelyLocked(state.doc, id, this.parentMap())) return false
+    const primary = state.editingVertex && selected.includes(state.editingVertex) ? state.editingVertex : selected[0] ?? null
     const pointEdit: PointEditHistory = {
       layer: id,
       before: { editingVertex: state.editingVertex, editingVertices: [...(state.editingVertices ?? [])] },
-      after: { editingVertex: selected[0] ?? null, editingVertices: [...selected] },
+      after: { editingVertex: primary, editingVertices: [...selected] },
     }
     return this.change(label, doc => { doc.nodes[id].network = network },
       undefined, [id], 'user', patchCategory({ network }), undefined, false, undefined, pointEdit).status === 'committed'
