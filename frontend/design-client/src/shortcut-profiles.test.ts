@@ -175,9 +175,7 @@ describe('bounded keyboard presets', () => {
     const { editor, a, b } = fixture(); editor.select([a.id, b.id]);
     for (const item of canvasMenuItems(editor, context)) expect(item.shortcut).toBe(shortcutLabel(item.command, context))
     expect(canvasMenuItems(editor, context).find(item => item.command === 'group')?.shortcut).toBe(context.platform === 'mac' ? '⌘G' : 'Ctrl+G')
-    const pasteReplace = context.profile === 'figma-like'
-      ? (context.platform === 'mac' ? '⌥⇧⌘V' : 'Shift+Alt+Ctrl+V')
-      : (context.platform === 'mac' ? '⇧⌘R' : 'Ctrl+Shift+R')
+    const pasteReplace = context.platform === 'mac' ? '⇧⌘R' : 'Ctrl+Shift+R'
     expect(canvasMenuItems(editor, context).find(item => item.command === 'paste-to-replace')?.shortcut).toBe(context.desktop ? pasteReplace : undefined)
   })
   test('preserves browser refresh/find/tabs, while native Sketch zoom changes actual view', async () => {

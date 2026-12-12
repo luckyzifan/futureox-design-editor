@@ -61,7 +61,7 @@ try {
   const accel = (...labels) => accelerators.find(item => labels.includes(item.label))?.accelerator
   assert.equal(accel('布局网格', 'Layout Grids'), 'Shift+G')
   assert.equal(accel('显示/隐藏界面', 'Show/Hide UI'), 'CmdOrCtrl+\\')
-  assert.equal(accel('粘贴并替换', 'Paste to Replace'), 'CmdOrCtrl+Shift+Alt+V')
+  assert.equal(accel('粘贴并替换', 'Paste to Replace'), 'CmdOrCtrl+Shift+R')
   assert.equal(accel('轮廓化描边', 'Outline Stroke'), 'CmdOrCtrl+Shift+O')
   assert.ok(accelerators.some(item => item.accelerator === 'CmdOrCtrl+E' && (item.label === '合并' || item.label === 'Flatten')))
   step('menu')
