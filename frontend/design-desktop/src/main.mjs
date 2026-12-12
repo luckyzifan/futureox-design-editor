@@ -1,5 +1,5 @@
 import { desktopText, localizeNativeMenu } from './native-locale.mjs'
-import { buildFigmaSecondaryMenus, buildSketchMenus, buildSketchSelectSubmenu, buildTrailingMenus, buildViewMenu } from './application-menu.mjs'
+import { buildFigmaSecondaryMenus, buildSketchMenus, buildSketchSelectSubmenu, buildTrailingMenus, buildViewMenu, editorMenuCommands, indexEditorMenuItems } from './application-menu.mjs'
 import { configureIsolatedSession } from './isolated-session.mjs'
 import { appUserModelId, desktopProductName } from './app-identity.mjs'
 import { ensureLinuxFdMimeRegistered, pendingNativeFileMenuLabel } from './linux-mime.mjs'
@@ -100,6 +100,23 @@ let figmaReview = { comments: true, annotations: true }
 let figmaKeyboardLayout = 'us-qwerty'
 let figmaPropertyLabels = false
 let rebuildApplicationMenu = () => {}
+let editorMenuState
+let editorMenuItems = []
+
+function refreshEditorMenu(focused = window?.isFocused?.() === true) {
+  if (process.platform !== 'darwin') return
+  const enabled = focused && rendererReady && editorMenuState?.mode === interfaceMode
+    ? editorMenuState.enabled : undefined
+  for (const { item, command } of editorMenuItems) {
+    const available = enabled?.[command] === true
+    if (item.enabled !== available) item.enabled = available
+  }
+}
+
+function clearEditorMenuState() {
+  editorMenuState = undefined
+  refreshEditorMenu(false)
+}
 // Assigned by createWindow; the display-metrics listener in whenReady calls it
 // so a same-display refresh-rate change also re-reports the window's budget.
 let pushEditorDisplayFrequency = () => {}
@@ -649,6 +666,16 @@ register('set-interface-mode', value => {
   }
   return { status: 'ok' }
 }, false)
+register('set-editor-menu-state', value => {
+  const state = record(value, ['mode', 'enabled'])
+  const enabled = record(state.enabled, editorMenuCommands)
+  if ((state.mode !== 'figma' && state.mode !== 'sketch') ||
+      !editorMenuCommands.every(command => Object.hasOwn(enabled, command) && typeof enabled[command] === 'boolean'))
+    throw new TypeError('Invalid editor menu state')
+  editorMenuState = { mode: state.mode, enabled }
+  refreshEditorMenu()
+  return { status: 'ok' }
+}, false)
 register('set-sketch-view-options', value => {
   const requiredBooleans = ['selection', 'highlight', 'guides', 'comments', 'resolved']
   if (!value || typeof value.commandBar !== 'string' ||
@@ -890,6 +917,7 @@ register('diagnostics-write', async value => {
 register('renderer-ready', (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   rendererReady = true
+  refreshEditorMenu()
   for (const command of pendingCommands.splice(0)) sendCommand(command)
   flushPluginLaunch()
   return { status: 'ok' }
@@ -1777,6 +1805,8 @@ async function buildWindow() {
     },
   })
   const ownedWindow = window
+  ownedWindow.on('focus', () => { if (window === ownedWindow) refreshEditorMenu(true) })
+  ownedWindow.on('blur', () => { if (window === ownedWindow) refreshEditorMenu(false) })
   // Moving across displays must not clamp the in-progress drag back to its origin.
   ownedWindow.on('move', () => constrainEditorWindow(ownedWindow, { fitBounds: false }))
   for (const event of ['unmaximize', 'leave-full-screen'])
@@ -1847,12 +1877,14 @@ async function buildWindow() {
   window.webContents.on('will-attach-webview', (event) => event.preventDefault())
   window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
     if (isMainFrame && !isInPlace) {
+      clearEditorMenuState()
       prototypeWindow.close()
       void automationBridge.close()
     }
   })
   let oomRecoveryPrompted = false
   window.webContents.on('render-process-gone', (_event, details) => {
+    clearEditorMenuState()
     prototypeWindow.close()
     void automationBridge.close()
     pluginStorage.clear()
@@ -1925,6 +1957,7 @@ async function buildWindow() {
     clearTimeout(windowStateTimer)
     window = undefined
     rendererReady = false
+    clearEditorMenuState()
     pendingCommands.length = 0
     pendingPluginLaunch = null
     activeHandle = undefined
@@ -1962,8 +1995,7 @@ async function buildWindow() {
       figmaReview,
       sendCommand,
     })
-    return Menu.setApplicationMenu(
-      Menu.buildFromTemplate(localizeNativeMenu([
+    const menu = Menu.buildFromTemplate(localizeNativeMenu([
         ...(process.platform === 'darwin' ? [{
           role: 'appMenu',
           submenu: [
@@ -2026,19 +2058,19 @@ async function buildWindow() {
             { label: 'Settings… / 设置', accelerator: nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout), click: () => sendCommand('settings') },
             { type: 'separator' },
           ] : []),
-          { label: 'Undo', accelerator: 'CmdOrCtrl+Z', click: () => sendCommand('undo') },
-          { label: 'Redo', accelerator: 'CmdOrCtrl+Shift+Z', click: () => sendCommand('redo') },
+          { id: 'editor-undo', label: 'Undo', accelerator: 'CmdOrCtrl+Z', click: () => sendCommand('undo') },
+          { id: 'editor-redo', label: 'Redo', accelerator: 'CmdOrCtrl+Shift+Z', click: () => sendCommand('redo') },
           { type: 'separator' },
-          { label: 'Cut', accelerator: 'CmdOrCtrl+X', click: () => sendCommand('cut') },
-          { label: 'Copy', accelerator: 'CmdOrCtrl+C', click: () => sendCommand('copy') },
-          { label: 'Copy as PNG', accelerator: interfaceMode === 'figma' ? 'CmdOrCtrl+Shift+C' : undefined,
+          { id: 'editor-cut', label: 'Cut', accelerator: 'CmdOrCtrl+X', click: () => sendCommand('cut') },
+          { id: 'editor-copy', label: 'Copy', accelerator: 'CmdOrCtrl+C', click: () => sendCommand('copy') },
+          { id: 'editor-copy-as-png', label: 'Copy as PNG', accelerator: interfaceMode === 'figma' ? 'CmdOrCtrl+Shift+C' : undefined,
             registerAccelerator: false, click: () => sendCommand('copy-as-png') },
-          { label: sketchMenu ? 'Copy Style' : 'Copy Properties', accelerator: 'CmdOrCtrl+Alt+C', click: () => sendCommand('copy-properties') },
+          { id: 'editor-copy-properties', label: sketchMenu ? 'Copy Style' : 'Copy Properties', accelerator: 'CmdOrCtrl+Alt+C', click: () => sendCommand('copy-properties') },
           { label: sketchMenu ? 'Paste Style' : 'Paste Properties', accelerator: 'CmdOrCtrl+Alt+V', click: () => sendCommand('paste-properties') },
           ...(sketchMenu ? [
             { id: 'sketch-copy-css', label: 'Copy CSS Attributes', click: () => sendCommand('sketch-copy-css') },
           ] : []),
-          { label: 'Copy as SVG', click: () => sendCommand('copy-as-svg') },
+          { id: 'editor-copy-as-svg', label: 'Copy as SVG', click: () => sendCommand('copy-as-svg') },
           { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: () => sendCommand('paste') },
           ...(!sketchMenu ? [
             { label: 'Paste to Replace', accelerator: figmaMenu ? 'CmdOrCtrl+Shift+Alt+V' : 'CmdOrCtrl+Shift+R', click: () => sendCommand('paste-to-replace') },
@@ -2047,7 +2079,7 @@ async function buildWindow() {
           { label: 'Paste in Place', click: () => sendCommand('paste-in-place') },
           { label: 'Duplicate', accelerator: 'CmdOrCtrl+D', click: () => sendCommand('duplicate') },
           ...(!sketchMenu ? [
-            { label: 'Delete', accelerator: 'Backspace', registerAccelerator: false, click: () => sendCommand('delete') },
+            { id: 'editor-delete', label: 'Delete', accelerator: 'Backspace', registerAccelerator: false, click: () => sendCommand('delete') },
           ] : []),
           ...(sketchMenu ? [
             { id: 'sketch-find-color', label: 'Find and Replace Color…', click: () => sendCommand('sketch-find-color') },
@@ -2057,7 +2089,7 @@ async function buildWindow() {
               enabled: sketchLibrarySwap !== 'none', click: () => sendCommand('sketch-replace-library') },
             { label: 'Duplicate Behind', accelerator: 'CmdOrCtrl+Shift+D', click: () => sendCommand('duplicate-behind') },
             // Display ⌫ in the macOS Edit menu without hijacking Backspace from focused inputs or canvas handlers.
-            { label: 'Delete', accelerator: 'Backspace', registerAccelerator: false, click: () => sendCommand('delete') },
+            { id: 'editor-delete', label: 'Delete', accelerator: 'Backspace', registerAccelerator: false, click: () => sendCommand('delete') },
           ] : []),
           { type: 'separator' },
           ...(!sketchMenu ? [
@@ -2080,11 +2112,11 @@ async function buildWindow() {
           label: 'Object',
           submenu: [
             { label: 'Frame Selection', accelerator: 'CmdOrCtrl+Alt+G', registerAccelerator: false, click: () => sendCommand('frame-selection') },
-            { label: 'Group', accelerator: 'CmdOrCtrl+G', click: () => sendCommand('group') },
-            { label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', click: () => sendCommand('ungroup') },
+            { id: 'editor-group', label: 'Group', accelerator: 'CmdOrCtrl+G', click: () => sendCommand('group') },
+            { id: 'editor-ungroup', label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', click: () => sendCommand('ungroup') },
             { type: 'separator' },
             { label: 'Create Component', accelerator: 'CmdOrCtrl+Alt+K', registerAccelerator: false, click: () => sendCommand('create-component') },
-            { label: 'Detach Instance', accelerator: 'CmdOrCtrl+Alt+B', registerAccelerator: false, click: () => sendCommand('detach-instance') },
+            { id: 'editor-detach-instance', label: 'Detach Instance', accelerator: 'CmdOrCtrl+Alt+B', registerAccelerator: false, click: () => sendCommand('detach-instance') },
             { label: 'Use as Mask', accelerator: crossPlatformAccelerator('Control+Command+M', 'CmdOrCtrl+Alt+M', process.platform), registerAccelerator: false, click: () => sendCommand('mask-selection') },
             { type: 'separator' },
             { label: 'Show/Hide Selection', accelerator: 'CmdOrCtrl+Shift+H', registerAccelerator: false, click: () => sendCommand('toggle-visibility') },
@@ -2120,8 +2152,12 @@ async function buildWindow() {
           automationMenu: automationBridge.menu,
           sendCommand,
         }),
-      ], interfaceLocale)),
-    )
+      ], interfaceLocale))
+    if (process.platform === 'darwin') {
+      editorMenuItems = indexEditorMenuItems(menu)
+      refreshEditorMenu()
+    }
+    return Menu.setApplicationMenu(menu)
   }
   rebuildApplicationMenu()
   await window.loadURL(renderCheck?.url || APP_URL)
