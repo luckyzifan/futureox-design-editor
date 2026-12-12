@@ -263,12 +263,13 @@ test('Mac Sketch quick crop handles held and single arrows while retaining the c
 
 // Option+Command+Up/Down is both Sketch Arrange and a frame crop. Only a
 // selection that can crop resizes; the Arrange command stays for the rest.
-test('Mac Sketch Option+Command+Up/Down crop a croppable frame and arrange other selections', async () => {
+test('Mac Sketch arrows preserve frame contents and pinned leaf edges while brackets arrange layers', async () => {
   shortcutPreference.set('sketch-like')
   interfacePreference.set({ uiMode: 'sketch' })
   const frame = node('frame', 100, 100, 120, 80)
   const child = node('rectangle', 16, 12, 40, 24)
   const shape = node('rectangle', 300, 100, 60, 40)
+  shape.constraints = { horizontal: 'end', vertical: 'end' }
   frame.children = [child.id]
   const before = await render([shape, frame, child], [shape.id, frame.id])
   const chord = { metaKey: true, altKey: true }
@@ -280,8 +281,7 @@ test('Mac Sketch Option+Command+Up/Down crop a croppable frame and arrange other
   await act(async () => editor.select([frame.id]))
   expect(resolveEditorShortcut(editor, press('ArrowDown'), sketch)).toMatchObject({ command: 'resize-height-increase', preserveFrameContents: true })
   expect(resolveEditorShortcut(editor, press('ArrowUp'), sketch)).toMatchObject({ command: 'resize-height-decrease', preserveFrameContents: true })
-  // The chord is still registered as Arrange; only the selection decides.
-  expect(resolveShortcut(press('ArrowDown'), sketch)).toMatchObject({ command: 'send-backward' })
+  expect(resolveShortcut(press('ArrowDown'), sketch)).toMatchObject({ command: 'resize-height-increase', preserveFrameContents: true })
   expect(resolveEditorShortcut(editor, press('ArrowDown'), figma)).toBeNull()
 
   await act(async () => { key('ArrowDown', chord); key('ArrowDown', { ...chord, repeat: true }) })
@@ -299,15 +299,25 @@ test('Mac Sketch Option+Command+Up/Down crop a croppable frame and arrange other
   await act(async () => editor.undo())
 
   await act(async () => editor.select([shape.id]))
-  expect(resolveEditorShortcut(editor, press('ArrowUp'), sketch)).toMatchObject({ command: 'bring-forward' })
-  expect(resolveEditorShortcut(editor, press('ArrowDown'), sketch)).toMatchObject({ command: 'send-backward' })
-  await act(async () => editor.select([shape.id, frame.id]))
-  expect(resolveEditorShortcut(editor, press('ArrowUp'), sketch)).toMatchObject({ command: 'bring-forward' })
-
-  await act(async () => { editor.select([shape.id]); key('ArrowUp', chord); key('ArrowUp', chord, 'keyup') })
-  expect(pageOrder()).toEqual([frame.id, shape.id])
-  await act(async () => { key('ArrowDown', chord); key('ArrowDown', chord, 'keyup') })
+  const shapeBefore = editor.state.doc
+  await act(async () => { key('ArrowUp', chord); key('ArrowUp', chord, 'keyup') })
+  expect(editor.state.doc.nodes[shape.id]).toMatchObject({ width: 60, height: 39, transform: [1, 0, 0, 1, 300, 101] })
   expect(pageOrder()).toEqual([shape.id, frame.id])
+  await oneHistory(shapeBefore)
+  await act(async () => editor.undo())
+  await act(async () => { key('ArrowDown', chord); key('ArrowDown', chord, 'keyup') })
+  expect(editor.state.doc.nodes[shape.id]).toMatchObject({ width: 60, height: 41, transform: [1, 0, 0, 1, 300, 99] })
+  await act(async () => editor.undo())
+
+  await act(async () => { key(']', { code: 'BracketRight', metaKey: true }); key(']', { code: 'BracketRight', metaKey: true }, 'keyup') })
+  expect(pageOrder()).toEqual([frame.id, shape.id])
+  await act(async () => { key('[', { code: 'BracketLeft', metaKey: true }); key('[', { code: 'BracketLeft', metaKey: true }, 'keyup') })
+  expect(pageOrder()).toEqual([shape.id, frame.id])
+  await act(async () => key('’', { code: 'BracketRight', ...chord }))
+  expect(pageOrder()).toEqual([frame.id, shape.id])
+  await act(async () => key('“', { code: 'BracketLeft', ...chord }))
+  expect(pageOrder()).toEqual([shape.id, frame.id])
+  expect(editor.state.doc.nodes[shape.id]).toEqual(shapeBefore.nodes[shape.id])
 })
 
 test('Mac Sketch Shift+Command+Option arrows resize only the container by the current large nudge', async () => {

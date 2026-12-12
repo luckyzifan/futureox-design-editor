@@ -255,10 +255,10 @@ test('macOS native menus match Figma 126 and Sketch 2025 without duplicate or le
     assert.equal(sketchEditLabels.includes('Paste to Replace'), false)
 
     const sketchArrange = top('Arrange').submenu
-    assert.equal(sketchArrange.find(item => item.label === 'Move Forward')?.accelerator, 'Alt+Command+Up')
-    assert.equal(sketchArrange.find(item => item.label === 'Move to Front')?.accelerator, 'Control+Alt+Command+Up')
-    assert.equal(sketchArrange.find(item => item.label === 'Move Backward')?.accelerator, 'Alt+Command+Down')
-    assert.equal(sketchArrange.find(item => item.label === 'Move to Back')?.accelerator, 'Control+Alt+Command+Down')
+    assert.equal(sketchArrange.find(item => item.label === 'Move Forward')?.accelerator, 'Command+]')
+    assert.equal(sketchArrange.find(item => item.label === 'Move to Front')?.accelerator, 'Alt+Command+]')
+    assert.equal(sketchArrange.find(item => item.label === 'Move Backward')?.accelerator, 'Command+[')
+    assert.equal(sketchArrange.find(item => item.label === 'Move to Back')?.accelerator, 'Alt+Command+[')
 
     await state.invoke('set-interface-locale', 'zh-CN')
     assert.ok(top('文件').submenu.some(item => item.label === '将画框导出为 PDF…'))
