@@ -333,7 +333,9 @@ export type CommittedEditReceipt = Readonly<{
   document: DesignDocument; documentId: string; session: number; revision: number; pageId: string
   selection: readonly string[]; canUndo: boolean; canRedo: boolean
 }>
-type History = { doc: DesignDocument; page: string; selection: string[]; label: string }
+type PointSelection = Pick<EditorState, 'editingVertex' | 'editingVertices'>
+type PointEditHistory = { layer: string; before: PointSelection; after: PointSelection }
+type History = { doc: DesignDocument; page: string; selection: string[]; label: string; pointEdit?: PointEditHistory }
 type CanvasMoveIntent = {
   ids: string[]
   point: Point
@@ -1032,7 +1034,7 @@ export class Editor {
     renewComponentResolution(result.document)
     if (result.revision === revision) return
     if (amend) this.undoStack.pop()
-    this.undoStack.push({ page: h.page, selection: h.selection, label: h.label })
+    this.undoStack.push({ page: h.page, selection: h.selection, label: h.label, pointEdit: h.pointEdit })
     this.undoStack = this.undoStack.slice(-result.undoDepth)
     this.redoStack = []
     const repeat = this.repeatedDuplicate
@@ -1054,6 +1056,7 @@ export class Editor {
     // Sketch records the selection its own undo should restore. Omitting it
     // keeps the existing pre-change selection for every other command.
     historySelection?: readonly string[],
+    pointEdit?: PointEditHistory,
   ) {
     if(this.mutationRestriction){this.lastChangeOutcome='rejected';this.notify(this.mutationRestriction);return {status:'rejected' as const,revision:this.state.version,message:this.mutationRestriction}}
     if (!this.propertyPreviewWrite && !this.settleOwnedPropertyPreview('edit')) {
@@ -1062,6 +1065,7 @@ export class Editor {
     }
     const before = this.history(label)
     if (historySelection !== undefined) before.selection = [...historySelection]
+    if (pointEdit) before.pointEdit = pointEdit
     // Rebuild each color draft from the immutable lease base. Reverting an edit
     // also restores text-run colors and instance overrides, with no hidden diff.
     if (this.propertyPreviewWrite && this.propertyPreview) before.doc = this.propertyPreview.history.doc
@@ -1292,6 +1296,7 @@ export class Editor {
       const notificationFailure = this.publishCommittedState({
         doc: committed.document,
         selection: committedSelection,
+        ...pointEdit?.after,
         version: editIdentity.revision,
         message: detached ? `${label}（相关实例已分离）` : label,
       })
@@ -1759,18 +1764,21 @@ export class Editor {
       this.set({ doc: h.doc, selection: h.selection })
     }
   }
-  private pointHistoryState(doc: DesignDocument, page: string, selection: string[]): Partial<EditorState> {
+  private pointHistoryState(doc: DesignDocument, page: string, selection: string[], edit?: PointEditHistory, redo = false): Partial<EditorState> {
     const state = this.state
     const id = selection[0]
-    if (interfacePreference.getSnapshot().uiMode !== 'sketch' || state.tool !== 'vector' ||
-        state.page !== page || selection.length !== 1 || state.selection.length !== 1 ||
-        id !== state.selection[0] || !doc.nodes[id]?.visible || doc.nodes[id].locked ||
+    const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+    const saved = !sketch && edit && edit.layer === id ? (redo ? edit.after : edit.before) : undefined
+    const current = sketch && state.tool === 'vector' && state.page === page &&
+      state.selection.length === 1 && id === state.selection[0]
+    if ((!saved && !current) || selection.length !== 1 || !doc.nodes[id]?.visible || doc.nodes[id].locked ||
         !['vector','rectangle','ellipse','line','polygon','star'].includes(doc.nodes[id].kind)) return {}
     let valid: Set<string>
-    try { valid = new Set(editableNetwork(doc.nodes[id],true).vertices.map(p => p.id)) }
+    try { valid = new Set(editableNetwork(doc.nodes[id],sketch).vertices.map(p => p.id)) }
     catch { return {} } // An unsupported source stays selected outside point edit.
-    const editingVertices = (state.editingVertices ?? []).filter(id => valid.has(id))
-    const editingVertex = state.editingVertex && valid.has(state.editingVertex) ? state.editingVertex : editingVertices[0] ?? null
+    const points = saved ?? state
+    const editingVertices = (points.editingVertices ?? []).filter(id => valid.has(id))
+    const editingVertex = points.editingVertex && valid.has(points.editingVertex) ? points.editingVertex : editingVertices[0] ?? null
     return { tool: 'vector', editingVertices, editingVertex }
   }
   undo(source: EditorEditEvent['source'] = 'user') {
@@ -1794,18 +1802,18 @@ export class Editor {
       return
     }
     this.undoStack.pop()
-    this.redoStack.push({ page: this.state.page, selection: this.state.selection, label: h.label })
+    this.redoStack.push({ page: this.state.page, selection: this.state.selection, label: h.label, pointEdit: h.pointEdit })
     activateDocumentFonts(doc)
     const editIdentity = { documentId: doc.id, session: this.sessionGeneration, revision: this.state.version + 1 }
     const result = { status: 'committed' as const, revision: editIdentity.revision }
     this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: doc, pageId: h.page,
       selection: Object.freeze([...h.selection]), canUndo: this.canUndo, canRedo: this.canRedo }))
     const notificationFailure = this.publishCommittedState({
-      ...h,
+      page: h.page, selection: h.selection,
       doc,
       tool: 'select', commentSelection:undefined, commentDraft:undefined,
       editingVertex: null, editingVertices: [],
-      ...(source === 'user' ? this.pointHistoryState(doc, h.page, h.selection) : {}),
+      ...(source === 'user' ? this.pointHistoryState(doc, h.page, h.selection, h.pointEdit) : {}),
       version: editIdentity.revision,
       message: `撤销：${h.label}`,
     })
@@ -1835,18 +1843,18 @@ export class Editor {
       return
     }
     this.redoStack.pop()
-    this.undoStack.push({ page: this.state.page, selection: this.state.selection, label: h.label })
+    this.undoStack.push({ page: this.state.page, selection: this.state.selection, label: h.label, pointEdit: h.pointEdit })
     activateDocumentFonts(doc)
     const editIdentity = { documentId: doc.id, session: this.sessionGeneration, revision: this.state.version + 1 }
     const result = { status: 'committed' as const, revision: editIdentity.revision }
     this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: doc, pageId: h.page,
       selection: Object.freeze([...h.selection]), canUndo: this.canUndo, canRedo: this.canRedo }))
     const notificationFailure = this.publishCommittedState({
-      ...h,
+      page: h.page, selection: h.selection,
       doc,
       tool: 'select', commentSelection:undefined, commentDraft:undefined,
       editingVertex: null, editingVertices: [],
-      ...(source === 'user' ? this.pointHistoryState(doc, h.page, h.selection) : {}),
+      ...(source === 'user' ? this.pointHistoryState(doc, h.page, h.selection, h.pointEdit, true) : {}),
       version: editIdentity.revision,
       message: `重做：${h.label}`,
     })
@@ -2177,6 +2185,19 @@ export class Editor {
     )
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
+  }
+  updatePointNetwork(id: string, network: Network, selected: string[], label: string) {
+    const state = this.state
+    if (state.tool !== 'vector' || state.selection.length !== 1 || state.selection[0] !== id ||
+        state.doc.nodes[id]?.kind !== 'vector' || state.busy || this.interactionActive ||
+        isEffectivelyLocked(state.doc, id, this.parentMap())) return false
+    const pointEdit: PointEditHistory = {
+      layer: id,
+      before: { editingVertex: state.editingVertex, editingVertices: [...(state.editingVertices ?? [])] },
+      after: { editingVertex: selected[0] ?? null, editingVertices: [...selected] },
+    }
+    return this.change(label, doc => { doc.nodes[id].network = network },
+      undefined, [id], 'user', patchCategory({ network }), undefined, false, undefined, pointEdit).status === 'committed'
   }
   update(
     ids: string[],
