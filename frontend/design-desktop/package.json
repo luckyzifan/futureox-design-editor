@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "bun run install:runtime && bun run build --fast && bun run start",
     "build": "node scripts/build.mjs",
+    "clean": "node ../../scripts/clean-artifacts.mjs",
     "ffmpeg:windows": "node scripts/ffmpeg-fetch.mjs --download",
     "ffmpeg:windows:check": "node scripts/ffmpeg-fetch.mjs",
     "build:host": "node scripts/check-host-syntax.mjs",

@@ -1331,3 +1331,84 @@
   .agent-settings button, .nomi-tool-head, .nomi-tool-chevron, .nomi-switch-track, .nomi-switch-track::after { transition: none; }
   .nomi-tool-spin > svg { animation: none; }
 }
+
+/* ==========================================================================
+   Seedream Image Assistant, Multi-Variant Gallery & Unsupported Feature Notice
+   ========================================================================== */
+.design-ai-image-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 12px;
+}
+.design-ai-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+.design-ai-key-row {
+  display: flex;
+  gap: 6px;
+  margin: 6px 0;
+}
+.design-ai-key-row input {
+  flex: 1;
+}
+.design-ai-check {
+  display: flex;
+  flex-direction: row !important;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.design-ai-image-preview {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border-radius: var(--cd-radius-sm);
+  border: 1px solid var(--cd-color-border);
+  background: var(--cd-color-surface-sunken);
+}
+.design-ai-image-preview img {
+  position: absolute;
+  object-fit: fill;
+  display: block;
+}
+.design-ai-variant-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.design-ai-variant-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--cd-radius-md);
+  border: 1px solid var(--cd-color-border);
+  background: var(--cd-color-surface);
+}
+.design-ai-variant-card.is-picked {
+  border-color: var(--cd-color-accent);
+}
+.design-ai-variant-check {
+  display: flex;
+  flex-direction: row !important;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 500;
+}
+.design-ai-unsupported {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--cd-radius-sm);
+  border: 1px solid var(--cd-color-danger);
+  background: var(--cd-color-danger-soft);
+  color: var(--cd-color-danger);
+  font-size: 11px;
+  line-height: 1.5;
+}

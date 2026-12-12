@@ -1,5 +1,20 @@
 import { CanvasAction } from '../canvas-action-diagnostics'
+import {
+  LOCAL_COLLABORATION_SCOPE,
+  UNSUPPORTED_BRANCHING_MERGE_METHODS,
+  createUnsupportedBranchingMergeError,
+  isUnsupportedBranchingMergeMethod,
+  type UnsupportedBranchingMergeFailure,
+} from './collaboration-scope'
 import type { AutomationMethod } from './types'
+
+export {
+  LOCAL_COLLABORATION_SCOPE,
+  UNSUPPORTED_BRANCHING_MERGE_METHODS,
+  createUnsupportedBranchingMergeError,
+  isUnsupportedBranchingMergeMethod,
+  type UnsupportedBranchingMergeFailure,
+}
 
 type Coverage = {
   status: 'authored-operation' | 'partial' | 'ui-only'
@@ -114,8 +129,9 @@ export function buildOperationCoverage(input: {
     format: 'futureox.local-operation-coverage.v1',
     claim: 'Complete classification of current CanvasAction categories and actual supplied descriptors; not proof of every UI subcommand, gesture parity, rendering fidelity, or real-client acceptance.',
     counts: { shared: input.shared.length, mounted: input.mounted.length, nativeHost: input.host.length, registered: operations.length, advertised: input.advertisedTools.length, uiCategories: ui.length },
-    collaboration: { backend: false, authenticatedActors: false, remoteApply: false, conflictMerge: false, authorityFromLocalProfile: false },
+    collaboration: { ...LOCAL_COLLABORATION_SCOPE, nonGoals: [...LOCAL_COLLABORATION_SCOPE.nonGoals] },
     importSemantics: { uiOpen: 'new-copy', mcpImport: 'append', mcpImportCopy: 'saved-independent-copy-without-activation', retryDeduplication: 'exact batch.apply within document-session; exact workspace.importCopy within current grant. Reconcile after grant loss; never regenerate an unknown copy.' },
     operations, ui, unimplementedMethods: [...UNIMPLEMENTED_SEMANTIC_METHODS],
+    unsupportedBranchingMergeMethods: [...UNSUPPORTED_BRANCHING_MERGE_METHODS],
   }
 }

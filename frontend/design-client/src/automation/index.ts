@@ -22,3 +22,4 @@ export function createEditorDesignAutomation(editor: Editor, permissions?: Autom
 export * from './types'
 
 export * from './permissions'
+export * from './collaboration-scope'

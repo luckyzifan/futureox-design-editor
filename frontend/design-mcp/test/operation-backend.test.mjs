@@ -109,3 +109,14 @@ test('adapter limits are frozen, listTools returns defensive copies, and sparse 
   sparse.length = 2
   assert.throws(() => fixture({ capabilities: { version: 1, methods: sparse } }), TypeError)
 })
+
+test('unsupported branching/merge tools fail closed with structured unsupported_feature without backend dispatch', async () => {
+  const { backend, calls } = fixture()
+  for (const tool of ['design_branch_create', 'design_branch_merge', 'design_collaboration_merge', 'design_collaboration_resolveConflict']) {
+    await assert.rejects(backend.callTool(tool, {}), {
+      code: 'unsupported_feature',
+      feature: 'document_branching_merge',
+    })
+  }
+  assert.equal(calls.length, 0)
+})

@@ -5,7 +5,7 @@ import type { PluginStorageOperation } from './plugins/rich-host/client-storage'
 export type DesktopResult<T = Record<never, never>> =
   | ({ status: 'ok'; warning?: string } & T)
   | { status: 'cancelled' }
-  | { status: 'error' | 'conflict'; code: string; message: string }
+  | { status: 'error' | 'conflict'; code: string; message: string; feature?: string }
 export type DesktopFile = { pendingCount?: number; handle: string; displayName: string; documentJson?: string; warning?: string }
 export type DesktopOpenDialogResult =
   | ({ kind: 'fd' } & DesktopFile)

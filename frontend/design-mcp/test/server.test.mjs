@@ -227,3 +227,28 @@ test('oversized unpageable output and uncacheable exports return bounded explici
   assert.match(file.result.structuredContent.error.message, /narrow or split/)
   assert.equal(JSON.stringify(file).includes('secret-payload'), false)
 })
+
+test('capabilities resource advertises local-first collaboration non-goals and branching/merge calls fail closed', async t => {
+  let calls = 0
+  const f = fixture(t, { callTool: async () => { calls++; return { ok: true, result: {} } } })
+  await f.ready()
+  f.send(request(2, 'resources/read', { uri: 'futureox-design://automation/capabilities' }))
+  const capRes = await f.wait(2)
+  const capDoc = JSON.parse(capRes.result.contents[0].text)
+  assert.deepEqual(capDoc.collaboration, {
+    branching: false,
+    conflictMerge: false,
+    authorityFromLocalProfile: false,
+    workflowBoundary: 'local-first-external-git-or-copy',
+    nonGoals: ['cloud-branching', 'cloud-merge', 'automatic-conflict-resolution'],
+  })
+
+  f.send(request(3, 'tools/call', { name: 'design_branch_merge', arguments: {} }))
+  const branchErr = await f.wait(3)
+  assert.equal(branchErr.error.code, -32602)
+  assert.equal(branchErr.error.data.code, 'unsupported_feature')
+  assert.equal(branchErr.error.data.feature, 'document_branching_merge')
+  assert.equal(branchErr.error.data.scope.branching, false)
+  assert.equal(branchErr.error.data.scope.conflictMerge, false)
+  assert.equal(calls, 0)
+})

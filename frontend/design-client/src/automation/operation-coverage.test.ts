@@ -7,7 +7,13 @@ import { CanvasAction } from '../canvas-action-diagnostics'
 import { NODE_FIELDS } from './node-input-descriptors'
 import { createEditorDesignAutomation } from './index'
 import { attachDesktopAutomation, type DesktopAutomationTransport } from './bridge'
-import { buildOperationCoverage, UNIMPLEMENTED_SEMANTIC_METHODS, type CoverageMethod } from './operation-coverage'
+import {
+  buildOperationCoverage,
+  LOCAL_COLLABORATION_SCOPE,
+  UNIMPLEMENTED_SEMANTIC_METHODS,
+  UNSUPPORTED_BRANCHING_MERGE_METHODS,
+  type CoverageMethod,
+} from './operation-coverage'
 import { OperationBackend } from '../../../design-mcp/src/operation-backend.mjs'
 // @ts-expect-error The native host is a tested JavaScript module without declarations.
 import { WORKSPACE_AUTOMATION_METHODS } from '../../../design-desktop/src/workspace-automation.mjs'
@@ -44,7 +50,15 @@ it('generates every UI category and actual shared/host descriptor without claimi
   expect(manifest.ui.flatMap(row=>row.methods).every(row=>row.registered&&row.advertised)).toBe(true)
   expect(new Set(manifest.operations.map(row=>row.tool)).size).toBe(manifest.operations.length)
   expect(manifest.importSemantics).toMatchObject({uiOpen:'new-copy',mcpImport:'append'})
-  expect(manifest.collaboration).toEqual({backend:false,authenticatedActors:false,remoteApply:false,conflictMerge:false,authorityFromLocalProfile:false})
+  expect(manifest.collaboration).toEqual({
+    branching: false,
+    conflictMerge: false,
+    authorityFromLocalProfile: false,
+    workflowBoundary: 'local-first-external-git-or-copy',
+    nonGoals: ['cloud-branching', 'cloud-merge', 'automatic-conflict-resolution'],
+  })
+  expect(LOCAL_COLLABORATION_SCOPE.branching).toBe(false)
+  expect(manifest.unsupportedBranchingMergeMethods).toEqual([...UNSUPPORTED_BRANCHING_MERGE_METHODS])
   expect(manifest.ui.find(row=>row.action==='scale')?.status).toBe('authored-operation')
   expect(manifest.ui.find(row=>row.action==='import')?.status).toBe('partial')
   const output=process.env.FUTUREOX_COVERAGE_MANIFEST
@@ -65,6 +79,34 @@ it.each(UNIMPLEMENTED_SEMANTIC_METHODS)('unsupported %s is absent and fails expl
   expect(f.descriptors.some(row=>row.name===method)).toBe(false)
   expect(f.api.execute({method,...f.fence()})).toMatchObject({ok:false,error:{code:'unsupported_method'}})
   await expect(f.backend.callTool(`design_${method.replaceAll('.','_')}`,{params:{},...f.fence()})).rejects.toMatchObject({code:'unsupported_method'})
+  expect(f.editor.state.doc).toBe(before);expect(f.editor.state.version).toBe(revision);expect(f.editor.canUndo).toBe(false)
+})
+
+it.each(UNSUPPORTED_BRANCHING_MERGE_METHODS)('branching/merge %s is explicitly out of scope and fails closed with unsupported_feature',async method=>{
+  const f=fixture(),before=f.editor.state.doc,revision=f.editor.state.version
+  expect(f.descriptors.some(row=>row.name===method)).toBe(false)
+  expect(f.api.execute({method,...f.fence()})).toMatchObject({
+    ok:false,
+    error:{
+      code:'unsupported_feature',
+      details:{
+        feature:'document_branching_merge',
+        retry:'do-not-guess-conflict-winner',
+        scope:{branching:false,conflictMerge:false},
+      },
+    },
+  })
+  expect(f.api.execute({method:'batch.apply',params:{operations:[{method,params:{}}]},...f.fence()})).toMatchObject({
+    ok:false,
+    error:{
+      code:'unsupported_feature',
+      details:{feature:'document_branching_merge'},
+    },
+  })
+  await expect(f.backend.callTool(`design_${method.replaceAll('.','_')}`,{params:{},...f.fence()})).rejects.toMatchObject({
+    code:'unsupported_feature',
+    feature:'document_branching_merge',
+  })
   expect(f.editor.state.doc).toBe(before);expect(f.editor.state.version).toBe(revision);expect(f.editor.canUndo).toBe(false)
 })
 

@@ -18,8 +18,23 @@ import { relativeLuminance as wcagRelativeLuminance } from './design-linter'
 import type { DesktopBridge, DesignKnowledgeHit, DesignMemoryCategory, DesignMemoryItem } from '../desktop'
 import type { DesignNode } from '../model'
 import { createEditorDesignAutomation } from '../automation'
+import {
+  createUnsupportedBranchingMergeError,
+  isUnsupportedBranchingMergeMethod,
+} from '../automation/collaboration-scope'
 import { OperationBackend } from '../../../design-mcp/src/operation-backend.mjs'
 import { agentFence, explainApplyFailure } from './apply-operations'
+import {
+  captureDesignAiOwner,
+  designAiAnchor,
+  importDesignAiLayers,
+  importDesignAiVariants,
+  normalizeDesignAiVariants,
+  pngImageDimensions,
+  selectedDesignAiImage,
+} from './import-layers'
+import type { DesignAiModel, DesignAiVariantCount } from './types'
+import { createUnsupportedFeatureDiagnostic } from './unsupported-features'
 import {
   addDesignMemory,
   searchDesignKnowledge,
@@ -553,12 +568,14 @@ export class DesignMcpBridge {
       tools.push(
         {
           name: 'design_image_generate',
-          description: 'Generate an AI visual asset using the configured Seedream image generator and place it on the canvas.',
+          description: 'Generate 1 to 4 AI visual asset variants using the configured Seedream image generator and place them on the canvas atomically (single undo step). Returns created frameIds and layer summary without inline base64.',
           inputSchema: {
             type: 'object',
             properties: {
               prompt: { type: 'string', description: 'Detailed visual prompt describing the image to generate.' },
-              size: { type: 'string', description: 'Optional size e.g. 2K or 1024x1024.' },
+              size: { type: 'string', enum: ['1K', '1.5K', '2K'], description: 'Output resolution preset. Must be 1K, 1.5K, or 2K (default 2K).' },
+              model: { type: 'string', enum: ['pro', 'flash'], description: 'Seedream model tier (default pro).' },
+              count: { type: 'integer', minimum: 1, maximum: 4, description: 'Host-bounded number of image variants to generate in one prompt (1 to 4, default 1).' },
             },
             required: ['prompt'],
             additionalProperties: false,
@@ -571,11 +588,12 @@ export class DesignMcpBridge {
         },
         {
           name: 'design_image_decompose',
-          description: 'Decompose a raster image or current selection into editable foreground/background layers using AI.',
+          description: 'Decompose the selected raster image layer (single embedded PNG/JPEG fill) into editable foreground/background layers using AI, placing the result on the canvas as a new frame.',
           inputSchema: {
             type: 'object',
             properties: {
               prompt: { type: 'string', description: 'Optional layer separation guidance.' },
+              model: { type: 'string', enum: ['pro', 'flash'], description: 'Seedream model tier (default pro).' },
             },
             additionalProperties: false,
           },
@@ -689,6 +707,25 @@ export class DesignMcpBridge {
     args: Record<string, unknown>,
     gate: DesignToolGate,
   ): Promise<ToolExecutionResult> {
+    if (isUnsupportedBranchingMergeMethod(name)) {
+      const failure = createUnsupportedBranchingMergeError(name)
+      return {
+        ok: false,
+        data: failure,
+        output: JSON.stringify(failure),
+        error: failure.error.message,
+      }
+    }
+    if (name === 'design_image_object_edit' || name === 'design_image_inpaint' || name === 'design_image_generative_fill') {
+      const diag = createUnsupportedFeatureDiagnostic('ai_object_select_inpaint')
+      const payload = { ok: false, error: diag }
+      return {
+        ok: false,
+        data: payload,
+        output: JSON.stringify(payload),
+        error: diag.message,
+      }
+    }
     const spec = this.findTool(name)
     if (!spec) {
       return { ok: false, output: JSON.stringify({ ok: false, error: `Unknown tool: ${name}. Try design_tool_search.` }), error: `Unknown tool: ${name}` }
@@ -950,17 +987,7 @@ export class DesignMcpBridge {
 
       // 2. Seedream AI Image Tools
       if (spec.source === 'image-ai' && this.desktop?.designAi) {
-        const mode = name === 'design_image_decompose' ? 'decompose' : 'generate'
-        const res = await this.desktop.designAi.run({
-          mode,
-          prompt: String(args.prompt || ''),
-          ...(typeof args.size === 'string' ? { size: args.size } : {}),
-        } as Parameters<NonNullable<DesktopBridge['designAi']>['run']>[0])
-        if (res.status !== 'ok') {
-          const msg = res.status === 'error' ? res.message : '生图取消'
-          return { ok: false, output: JSON.stringify({ ok: false, error: msg }), error: msg }
-        }
-        return { ok: true, data: res, mutated: true, output: JSON.stringify(res).slice(0, 8000) }
+        return this.runImageAiTool(name === 'design_image_decompose' ? 'decompose' : 'generate', args)
       }
 
       // 3. External MCP Server Tool Call (tainted!)
@@ -1019,6 +1046,110 @@ export class DesignMcpBridge {
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
       return { ok: false, output: JSON.stringify({ ok: false, error: msg }), error: msg }
+    }
+  }
+
+  private async runImageAiTool(mode: 'generate' | 'decompose', args: Record<string, unknown>): Promise<ToolExecutionResult> {
+    const channel = this.desktop?.designAi
+    if (!channel) {
+      const payload = { ok: false, error: { code: 'DESIGN_AI_UNAVAILABLE', message: '当前桌面桥接未启用图像生成服务。' } }
+      return { ok: false, data: payload, output: JSON.stringify(payload), error: payload.error.message }
+    }
+    const imageError = (code: string, message: string, feature?: string): ToolExecutionResult => {
+      const payload = { ok: false, error: { code, ...(feature ? { feature } : {}), message } }
+      return { ok: false, data: payload, output: JSON.stringify(payload), error: message }
+    }
+    if (
+      'video' in args ||
+      'videoUrl' in args ||
+      (typeof args.mediaType === 'string' && /^video\//i.test(args.mediaType))
+    ) {
+      const diag = createUnsupportedFeatureDiagnostic('ai_video_reference')
+      return imageError(diag.code, diag.message, diag.feature)
+    }
+    if (
+      'mask' in args ||
+      'selectionMask' in args ||
+      'objectSelection' in args ||
+      'inpaint' in args
+    ) {
+      const diag = createUnsupportedFeatureDiagnostic('ai_object_select_inpaint')
+      return imageError(diag.code, diag.message, diag.feature)
+    }
+    const allowedKeys = mode === 'generate'
+      ? new Set(['prompt', 'size', 'model', 'count'])
+      : new Set(['prompt', 'model'])
+    for (const key of Object.keys(args)) {
+      if (!allowedKeys.has(key)) {
+        return imageError('DESIGN_AI_INVALID', `不支持的参数：${key}。`)
+      }
+    }
+    const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : args.prompt === undefined ? '' : ''
+    if (args.prompt !== undefined && typeof args.prompt !== 'string') {
+      return imageError('DESIGN_AI_INVALID', 'prompt 必须是字符串。')
+    }
+    if (mode === 'generate' && !prompt) {
+      return imageError('DESIGN_AI_INVALID', '请提供非空的图片生成提示词 prompt。')
+    }
+    const rawModel = args.model ?? 'pro'
+    if (rawModel !== 'pro' && rawModel !== 'flash') {
+      return imageError('DESIGN_AI_INVALID', 'model 必须是 pro 或 flash。')
+    }
+    const rawSize = mode === 'decompose' ? '2K' : (args.size ?? '2K')
+    if (rawSize !== '1K' && rawSize !== '1.5K' && rawSize !== '2K') {
+      return imageError('DESIGN_AI_INVALID', 'size 必须是 1K、1.5K 或 2K。')
+    }
+    const rawCount = mode === 'generate' ? (args.count ?? 1) : 1
+    if (typeof rawCount !== 'number' || !Number.isSafeInteger(rawCount) || rawCount < 1 || rawCount > 4) {
+      return imageError('DESIGN_AI_INVALID', 'count 必须是 1 到 4 之间的整数。')
+    }
+    const image = mode === 'decompose' ? selectedDesignAiImage(this.editor) : undefined
+    if (mode === 'decompose' && !image) {
+      return imageError('DESIGN_AI_INVALID', '请先选中一个只含单张嵌入式 PNG / JPEG 图片填充的图层。')
+    }
+    try {
+      const owner = captureDesignAiOwner(this.editor)
+      const anchor = designAiAnchor(this.editor)
+      const reply = await channel.run({
+        requestId: crypto.randomUUID(),
+        mode,
+        prompt,
+        model: rawModel as DesignAiModel,
+        size: rawSize,
+        ...(mode === 'generate' && rawCount > 1 ? { count: rawCount as DesignAiVariantCount } : {}),
+        ...(image ? { image } : {}),
+      })
+      if (reply.status === 'cancelled') return imageError('DESIGN_AI_CANCELLED', '图片任务已取消。')
+      if (reply.status !== 'ok') return imageError(reply.code, reply.message, reply.feature)
+
+      if (mode === 'decompose') {
+        const imported = await importDesignAiLayers(this.editor, reply.result, anchor, owner, pngImageDimensions)
+        const layers = reply.result.layers.map(layer => ({ name: layer.name, zIndex: layer.zIndex, width: layer.width, height: layer.height }))
+        const data = { frameId: imported.frameId, frameIds: [imported.frameId], variantCount: 1, count: imported.count, width: reply.result.width, height: reply.result.height, layers }
+        return { ok: true, data, mutated: true, affectedNodeIds: [imported.frameId], output: JSON.stringify({ ok: true, ...data }) }
+      }
+
+      const variants = normalizeDesignAiVariants(reply.result)
+      const imported = await importDesignAiVariants(this.editor, variants, anchor, owner, pngImageDimensions)
+      const summaryVariants = variants.map((variant, index) => ({
+        frameId: imported.frameIds[index],
+        width: variant.width,
+        height: variant.height,
+        layers: variant.layers.map(layer => ({ name: layer.name, zIndex: layer.zIndex, width: layer.width, height: layer.height })),
+      }))
+      const data = {
+        frameId: imported.frameId,
+        frameIds: imported.frameIds,
+        variantCount: imported.variantCount,
+        count: imported.count,
+        width: reply.result.width,
+        height: reply.result.height,
+        layers: summaryVariants[0]?.layers ?? [],
+        variants: summaryVariants,
+      }
+      return { ok: true, data, mutated: true, affectedNodeIds: imported.frameIds, output: JSON.stringify({ ok: true, ...data }) }
+    } catch (error) {
+      return imageError('DESIGN_AI_IMPORT', error instanceof Error ? error.message : '图片结果未能写入画布。')
     }
   }
 }

@@ -15,7 +15,7 @@
 
 ## 可选能力
 
-- 云端协作。在「设置 → 保存与范围」启用并填写服务地址和工作区令牌，从「服务器工作区」打开或同步。服务和 Web 应用独立维护。[Web 与协作服务](https://github.com/luckyzifan/futureox-desgin-server)
+- 云端协作。在「设置 → 保存与范围」启用并填写服务地址和工作区令牌，从「服务器工作区」打开或同步。服务和 Web 应用独立维护。[Web 与协作服务](https://github.com/luckyzifan/futureox-desgin-server)。本地客户端不包含云端文档分支、合并与冲突解决（显式非目标；并行修改请通过独立 `.fd` 副本或外部 Git 协作，未支持的分支/合并请求均以 `unsupported_feature` 拒绝）。
 - 本地 MCP。在应用内开启本地自动化并授权所需会话，按指南配置适配器。用 `tools/list` 查看当前权限下可用操作，先读取文档身份与修订，再编辑和复核。[MCP 接入](ELECTRON_LOCAL_MCP.zh-CN.md) · [操作指南](../frontend/design-mcp/README.md)
 - 插件。打开普通编辑文档，选择「插件」，运行内置样例或载入符合约束的文件夹／压缩包。支持的 API 随插件宿主入口而异。[Figma 插件宿主](FIGMA_PLUGIN_HOST_V1.md)
 

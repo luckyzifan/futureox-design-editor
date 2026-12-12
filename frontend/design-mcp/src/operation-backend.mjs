@@ -1,4 +1,8 @@
 import { isRecord } from './framing.mjs'
+import {
+  isUnsupportedBranchingMergeTool,
+  unsupportedBranchingMergeFailure,
+} from './collaboration-scope.mjs'
 
 /** Closed, frozen adapter limits shared across capability registration and
  * optional local instrumentation. */
@@ -78,7 +82,17 @@ export class OperationBackend {
 
   async callTool(name, args, context = {}) {
     const method = this.methods.get(name)
-    if (!method) throw Object.assign(new Error('Unknown design tool'), { code: 'unsupported_method' })
+    if (!method) {
+      if (isUnsupportedBranchingMergeTool(name)) {
+        const failure = unsupportedBranchingMergeFailure(name)
+        throw Object.assign(new Error(failure.error.message), {
+          code: failure.error.code,
+          feature: failure.error.feature,
+          details: failure.error,
+        })
+      }
+      throw Object.assign(new Error('Unknown design tool'), { code: 'unsupported_method' })
+    }
     const invalid = message => ({ ok: false, method: method.name, error: { code: 'invalid_params', message } })
     if (!isRecord(args) || Object.keys(args).some(key => !['params', 'documentId', 'session', 'expectedRevision'].includes(key))) return invalid('Use params and optional documentId/session/expectedRevision guards only')
     if (args.params === undefined && !schemaAcceptsEmptyObject(method.inputSchema)) return invalid('This tool requires params')

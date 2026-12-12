@@ -72,6 +72,12 @@ import { ContextCompactionBar, DesignChangesPanel, TaskPlanCard } from './Design
 import { ContextUsageRing } from './ContextUsageRing'
 import { AgentSettings, type AgentSettingsSectionId } from './AgentSettings'
 import {
+  createUnsupportedFeatureDiagnostic,
+  isSupportedImageAttachmentFile,
+  isVideoReferenceFile,
+  type UnsupportedFeatureDiagnostic,
+} from './unsupported-features'
+import {
   captureCanvasSnapshot,
   diffCanvasSnapshots,
   findNodePageId,
@@ -220,6 +226,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const [pendingPermission, setPendingPermission] = useState<PermissionPrompt | null>(null)
   const [pendingQueue, setPendingQueue] = useState<QueuedMessage[]>([])
   const [attachments, setAttachments] = useState<ToolExecutionImage[]>([])
+  const [unsupportedDiagnostic, setUnsupportedDiagnostic] = useState<UnsupportedFeatureDiagnostic | null>(null)
   const [dragOver, setDragOver] = useState(false)
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
   const [slashIndex, setSlashIndex] = useState(0)
@@ -446,8 +453,16 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   }, [getBridge])
 
   const addImageFiles = useCallback((files: FileList | File[]) => {
-    const arr = Array.from(files).filter(f => /^image\/(png|jpeg|webp|gif)$/i.test(f.type))
-    for (const f of arr.slice(0, 4)) {
+    const incoming = Array.from(files)
+    const videoFiles = incoming.filter(file => isVideoReferenceFile(file))
+    if (videoFiles.length > 0) {
+      setUnsupportedDiagnostic(createUnsupportedFeatureDiagnostic('ai_video_reference'))
+    }
+    const validImages = incoming.filter(file => !isVideoReferenceFile(file) && isSupportedImageAttachmentFile(file))
+    if (validImages.length > 0 && videoFiles.length === 0) {
+      setUnsupportedDiagnostic(null)
+    }
+    for (const f of validImages.slice(0, 4)) {
       const reader = new FileReader()
       reader.onload = () => {
         if (typeof reader.result === 'string') {
@@ -486,6 +501,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setPendingPermission(null)
     setPendingQueue([])
     setAttachments([])
+    setUnsupportedDiagnostic(null)
     setGaps([])
     setGapLabel('')
     setActiveSkillNote('')
@@ -1767,6 +1783,16 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               <button
                 type="button"
                 className="nomi-pill-btn"
+                aria-label={tr('打开图像生成助手')}
+                title={tr('生成多图方案、修改原图或拆分为独立图层')}
+                onClick={() => setSettingsOpen('images')}
+              >
+                <ImagePlus size={12} />
+                <span>{tr('图像生成')}</span>
+              </button>
+              <button
+                type="button"
+                className="nomi-pill-btn"
                 title={locale === 'en' ? 'Inspect active MCP tools and external servers' : '查看已挂载的 MCP 工具与外部服务器'}
                 onClick={() => void send('/mcp')}
               >
@@ -1849,6 +1875,24 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
 
         {busy && <span role="status" className="nomi-status-line">{tr('正在执行…')}</span>}
         {layerNotice && <p className="design-agent-layer-notice" role="status">{layerNotice}</p>}
+        {unsupportedDiagnostic && (
+          <div
+            className="design-agent-failure design-ai-unsupported"
+            role="alert"
+            data-error-code={unsupportedDiagnostic.code}
+            data-unsupported-feature={unsupportedDiagnostic.feature}
+          >
+            <span>{locale === 'en' ? unsupportedDiagnostic.messageEn : unsupportedDiagnostic.message}</span>
+            <button
+              type="button"
+              className="nomi-pending-cancel"
+              aria-label={tr('关闭提示')}
+              onClick={() => setUnsupportedDiagnostic(null)}
+            >
+              ×
+            </button>
+          </div>
+        )}
         {error && <p className="design-agent-failure" role="alert">{tr(error)}</p>}
         {failurePrompt && (
           <div className="design-ai-actions">

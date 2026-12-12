@@ -18,6 +18,11 @@ Futureox Design 处于**开发者 Alpha**。当前重点是把日常设计与文
 
 Rust 文档与编辑内核、共享网页／桌面客户端、本地工作区、设计文件适配和 MCP 接口已经在代码库中持续演进。功能层面的实现与缺口以各主题文档与验证记录为准，各主题入口见[文档索引](README.md)。历史记录具有各自的版本与环境，不替代当前组合版本验收。
 
+## 明确边界与非目标（AI 图像与文档分支）
+
+- **AI 图像工作流（#2175）**：已支持最多 4 张静态图片附件（PNG/JPEG/WebP/GIF）、已挂载于助手设置与面板入口的 `DesignImageAssistant`（生成、整图修改、图层分解），以及由宿主强制上限的 `1..=4` 单提示多图变体生成与单步撤销原子写入。**MP4 / 视频视觉参考**（`ai_video_reference`）与**对象点选局部重绘 / 生成式填充**（`ai_object_select_inpaint`）当前不在支持范围内，触发时返回结构化 `unsupported_feature` 诊断，不静默忽略，也不影响精确导出与软件参考渲染基线。
+- **分支、合并与冲突解决（#2176）**：本项目定位为**本地优先**编辑器，云端文档分支、合并审查与自动冲突解决为明确**非目标**（能力清单固定声明 `branching: false`、`conflictMerge: false`）。任意分支/合并请求均以结构化 `unsupported_feature`（`document_branching_merge`）显式拒绝，绝不静默丢弃或猜测冲突胜者。多人并行修改请使用独立 `.fd` 副本或外部 Git 工作流；可选云端同步仍由独立维护的协作服务承担。
+
 ## 怎样参与
 
 33 项在当前 main 上的开闭见 [2026-12-08 对照](verification/ISSUE_INDEX_91_20261208.zh-CN.md)，讨论集中在[索引 #91](https://github.com/luckyzifan/futureox-design-editor/issues/91)。你可以提交一个最小复现、核对该对照里仍开放的条目，或提出能改善真实设计工作流的方案。准备开发时先读[贡献指南](../CONTRIBUTING.md)，较大调整先在 Issue 中讨论。
@@ -35,5 +40,10 @@ Futureox Design is a **Developer Alpha**. The priority is dependable everyday ed
 5. **Open participation:** approachable documentation, original public fixtures, reproducible reports, focused PRs, and aligned Chinese/English introductions.
 
 The Rust kernel, shared web/desktop client, local workspaces, format adapters, and MCP interface provide existing foundations. The capability review and [documentation index](README.md) describe their scope. Historical results apply to their recorded versions and environments.
+
+### Explicit Scope & Non-Goals (AI Image Workflows & Document Branching)
+
+- **AI image workflows (#2175):** supports up to 4 static image attachments (PNG/JPEG/WebP/GIF), the mounted `DesignImageAssistant` UI (generate, edit, decompose), and host-bounded `1..=4` multi-image variant generation with single-undo atomic canvas insertion. **MP4/video visual references** (`ai_video_reference`) and **object-selection local inpainting / generative fill** (`ai_object_select_inpaint`) are explicitly unsupported and fail closed with structured `unsupported_feature` diagnostics without affecting exact export or software reference rendering baselines.
+- **Document branching, merge & conflict resolution (#2176):** Futureox Design is **local-first**; cloud branching, merge reviews, and automatic conflict resolution are explicit **non-goals** (`branching: false`, `conflictMerge: false`). Unsupported branching/merge requests fail closed with structured `unsupported_feature` (`document_branching_merge`) and never guess conflict winners. Coordinate parallel work with independent `.fd` copies or external Git workflows.
 
 The 33-item index is reread against current main in the [8 Dec 2026 reconciliation](verification/ISSUE_INDEX_91_20261208.zh-CN.md). Discussion stays on [issue #91](https://github.com/luckyzifan/futureox-design-editor/issues/91). See [CONTRIBUTING.md](../CONTRIBUTING.md#english) before a larger change. Rendering acceptance follows the engineering contract; individual fixes do not establish complete interaction, scale, or performance acceptance.

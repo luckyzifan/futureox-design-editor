@@ -33,6 +33,7 @@ import { canDeletePage, userPages } from '../fig-document'
 import { equalValue } from '../document-patch'
 import { AutomationError, type AutomationCapabilities, type AutomationContext, type AutomationExtension,
   type AutomationMethod, type AutomationRequest, type AutomationResponse, type AutomationMutationCompletion } from './types'
+import { createUnsupportedBranchingMergeError, isUnsupportedBranchingMergeMethod } from './collaboration-scope'
 
 const RECEIPT_LIMIT = 128, RECEIPT_BYTES = 32 * 1024 * 1024
 const MAX_BATCH = 500, MAX_BYTES = 32 * 1024 * 1024, DEFAULT_MAX_BYTES = 8 * 1024 * 1024, MAX_RESULTS = 1000
@@ -563,7 +564,17 @@ export class DesignAutomationApi {
     }))
   }
   private authorize(method: string): void {
-    if (!this.descriptors.has(method)) fail('unsupported_method', `Unsupported automation method: ${method}`)
+    if (!this.descriptors.has(method)) {
+      if (isUnsupportedBranchingMergeMethod(method)) {
+        const failure = createUnsupportedBranchingMergeError(method)
+        fail(failure.error.code, failure.error.message, {
+          feature: failure.error.feature,
+          scope: failure.error.scope,
+          retry: failure.error.retry,
+        })
+      }
+      fail('unsupported_method', `Unsupported automation method: ${method}`)
+    }
     if (!this.allowed(this.descriptors.get(method))) fail('permission_denied', `Operation is not granted for this document session: ${method}`)
   }
   methods(): AutomationMethod[] { return structuredClone([...this.descriptors.values()].filter(method => this.allowed(method)).sort((a, b) => a.name.localeCompare(b.name))) }
@@ -575,6 +586,7 @@ export class DesignAutomationApi {
     return { version: 1, methods: this.methods(), limits: { maxBatchOperations: MAX_BATCH, maxRequestBytes: MAX_BYTES, defaultMaxRequestBytes: DEFAULT_MAX_BYTES, maxQueryResults: MAX_RESULTS },
       editing: { bulk: bulkExtensions.filter(entry => this.registry.get(entry.name) === entry && this.allowed(entry)).map(entry => entry.name), maxExpandedOperations: 500, granular: granularExtensions.filter(method => this.allowed(method)).map(method => method.name), preflight: { validation: 'authored-only', derivedResolution: 'deferred', authoritativeCommitValidationRequired: true, methods: this.preflightMethods() }, changeSummary: CHANGE_SUMMARY_LIMITS, idempotency: { method: 'batch.apply', scope: 'document-session', maxReceipts: 128, maxSerializedBytes: RECEIPT_BYTES } },
       unsupported: ['Arbitrary JavaScript/eval or plugin execution', 'Remote Figma file/account/publishing APIs',
+        'Document branching, cloud merge, and automatic conflict resolution (local-first; use independent .fd copies or external Git)',
         'Host filesystem or network access from operation arguments', 'Renderer or GPU reconfiguration',
         'Font downloading or operating-system font installation', 'Cross-document atomic transactions',
         'Selection wrap/unwrap of auto-layout topology or component/instance structure',
@@ -794,7 +806,17 @@ export class DesignAutomationApi {
       const largeRequest = largeImport(request.method) || request.method === 'batch.apply' && Array.isArray(params.operations) && params.operations.some(item => item && typeof item === 'object' && largeImport((item as { method?: unknown }).method))
       if (!largeRequest && requestBytes > DEFAULT_MAX_BYTES) fail('request_budget', 'Request exceeds the default 8 MiB budget; only font.import/document.import/sketch.import/clipboard.paste/clipboard.pasteProperties and batches containing them allow up to 32 MiB')
       const descriptor = this.descriptors.get(request.method)
-      if (!descriptor) fail('unsupported_method', `Unsupported automation method: ${request.method}`)
+      if (!descriptor) {
+        if (isUnsupportedBranchingMergeMethod(request.method)) {
+          const failure = createUnsupportedBranchingMergeError(request.method)
+          fail(failure.error.code, failure.error.message, {
+            feature: failure.error.feature,
+            scope: failure.error.scope,
+            retry: failure.error.retry,
+          })
+        }
+        fail('unsupported_method', `Unsupported automation method: ${request.method}`)
+      }
       checkSchema(params, descriptor.inputSchema)
       // Authorization precedes receipt replay, history, reads and draft execution.
       // Preauthorize the entire batch so even trusted extension callbacks cannot

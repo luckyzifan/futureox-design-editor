@@ -40,6 +40,14 @@ test('local is the default, IPC uses the configured path, and a committed local 
     const settings = await readFile(path.join(dir, 'collaboration-v1/settings.json'), 'utf8')
     assert(!settings.includes(token))
     await assert.rejects(first.request({ handle: active.handle, callId: randomUUID(), method: 'GET', target: 'https://bad.test/' }))
+    await assert.rejects(
+      first.request({ handle: active.handle, callId: randomUUID(), method: 'POST', target: '/documents/' + id + '/branches', body: '{}' }),
+      { code: 'unsupported_feature', feature: 'document_branching_merge' },
+    )
+    await assert.rejects(
+      first.request({ handle: active.handle, callId: randomUUID(), method: 'POST', target: '/documents/' + id + '/merge', body: '{}' }),
+      { code: 'unsupported_feature', feature: 'document_branching_merge' },
+    )
     const mutationId = randomUUID()
     await first.writeCursor({ handle: active.handle, id, cursor: {
       revision: 3, pending: { requestId: randomUUID(), localRevision: 7 }, applying: { revision: 5, mutationId },
