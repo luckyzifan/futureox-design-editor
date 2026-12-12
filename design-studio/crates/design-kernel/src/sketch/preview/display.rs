@@ -965,10 +965,17 @@ pub fn display_snapshot(session: &Session, page_id: &str) -> Result<DisplaySnaps
         .collect();
     let mut round_receipts = serde_json::Map::new();
     for (id, node) in p.nodes.iter_mut() {
-        if node.bindings.remove(crate::sketch_round::RECEIPT).is_some() {
-            round_receipts.insert(id.clone(), serde_json::json!({
-                "bindings": { (crate::sketch_round::RECEIPT): "true" }
-            }));
+        let mut bindings = serde_json::Map::new();
+        for key in [
+            crate::sketch_round::RECEIPT,
+            crate::sketch_round::IMPLICIT_RECEIPT,
+        ] {
+            if node.bindings.remove(key).is_some() {
+                bindings.insert(key.into(), "true".into());
+            }
+        }
+        if !bindings.is_empty() {
+            round_receipts.insert(id.clone(), serde_json::json!({ "bindings": bindings }));
         }
     }
     let mut document = DisplayDocument {

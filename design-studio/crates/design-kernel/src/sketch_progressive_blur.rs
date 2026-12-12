@@ -566,6 +566,7 @@ pub(crate) fn capture_rotated_local_scene(
             "sketchSourceBitmap",
             "sketchSourceCoverImageFill",
             crate::sketch_round::RECEIPT,
+            crate::sketch_round::IMPLICIT_RECEIPT,
         ] {
             if crate::interop::sketch_binding(doc, source_node, key) == Some("true") {
                 bindings.insert(key.into(), serde_json::json!("true"));

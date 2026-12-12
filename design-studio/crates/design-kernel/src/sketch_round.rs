@@ -15,6 +15,15 @@ mod rotated;
 pub(crate) use rotated::{STENCIL, paint_p3_stencil};
 
 pub(crate) const RECEIPT: &str = "sketchSourceRoundedFill";
+/// A native classic rounded fill whose archive omitted `style.corners`. It
+/// changes device coverage only; export keeps omitting the style object.
+pub(crate) const IMPLICIT_RECEIPT: &str = "sketchSourceRoundedFillImplicit";
+
+pub(crate) fn has_receipt(doc: &Document, node: &Node) -> bool {
+    [RECEIPT, IMPLICIT_RECEIPT]
+        .iter()
+        .any(|key| crate::interop::sketch_binding(doc, node, key) == Some("true"))
+}
 
 // For a unit quadrant the two cubic control coordinates are 1 - kappa.
 // The largest absolute second control difference on a subcurve [a,b]
@@ -148,7 +157,7 @@ pub(crate) fn fill(doc: &Document, n: &Node, matrix: Transform) -> Option<Vec<Co
         || a != d
         || b != 0.
         || c != 0.
-        || crate::interop::sketch_binding(doc, n, RECEIPT) != Some("true")
+        || !has_receipt(doc, n)
     {
         return None;
     }

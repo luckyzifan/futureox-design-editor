@@ -1489,6 +1489,7 @@ impl Engine {
                 "sketchSourceBitmap",
                 "sketchSourceCoverImageFill",
                 crate::sketch_round::RECEIPT,
+                crate::sketch_round::IMPLICIT_RECEIPT,
             ] {
                 if crate::interop::sketch_binding(source, node, key) == Some("true") {
                     bindings.insert(key.into(), serde_json::json!("true"));

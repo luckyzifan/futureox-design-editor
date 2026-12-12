@@ -20,6 +20,9 @@ mod issue_1331_rounded_export;
 #[path = "issue_2086_drop_shadow.rs"]
 mod issue_2086_drop_shadow;
 
+#[path = "issue_2454_sketch_corner_export.rs"]
+mod issue_2454_sketch_corner_export;
+
 #[path = "issue_284_shadow.rs"]
 mod issue_284_shadow;
 

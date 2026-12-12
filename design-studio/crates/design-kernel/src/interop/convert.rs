@@ -336,12 +336,6 @@ pub(crate) fn sketch_rectangle_style(
     style: &Value,
     notes: &mut Vec<String>,
 ) {
-    if style.pointer("/corners/style").and_then(Value::as_i64) == Some(0)
-        && node.radii.iter().any(|r| *r > 0.)
-    {
-        node.bindings
-            .insert(crate::sketch_round::RECEIPT.into(), "true".into());
-    }
     node.smoothing = sketch_smooth_corner_value(layer, style);
     node.auto_corners = sketch_bool(style.pointer("/corners/prefersConcentric")) == Some(true);
     if let Some(points) = layer["points"].as_array().filter(|p| p.len() == 4) {
@@ -372,6 +366,27 @@ pub(crate) fn sketch_rectangle_style(
     }
     if node.corner_style.is_some() {
         node.smoothing = 0.;
+    }
+    // Modern Sketch archives always carry `style.corners`, but scripts and
+    // older writers can omit it while `fixedRadius` or the four point radii
+    // still paint the same classic rounded fill. Mark that implicit native
+    // fill separately: rendering keeps the measured device coverage, while
+    // export still omits a `corners` object the source did not have.
+    let explicit_style = style.pointer("/corners/style").and_then(Value::as_i64);
+    if node.radii.iter().any(|r| *r > 0.) {
+        if explicit_style == Some(0) {
+            node.bindings
+                .insert(crate::sketch_round::RECEIPT.into(), "true".into());
+        } else if explicit_style.is_none()
+            && node.smoothing == 0.
+            && node.corner_style.is_none()
+            && node.corner_styles.is_none()
+        {
+            node.bindings.insert(
+                crate::sketch_round::IMPLICIT_RECEIPT.into(),
+                "true".into(),
+            );
+        }
     }
 }
 
