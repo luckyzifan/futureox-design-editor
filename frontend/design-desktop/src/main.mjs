@@ -94,7 +94,7 @@ let interfaceMode = 'figma'
 let sketchSmartLayoutPause = null
 let sketchLibrarySwap = 'none'
 let sketchLibraryEdit = 'none'
-let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true, comments:true, resolved:false, prototyping:false }
+let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true, comments:true, resolved:false, prototyping:false, renameFormat:false }
 let sketchFrameOrder='ltr'
 let figmaReview = { comments: true, annotations: true }
 let figmaKeyboardLayout = 'us-qwerty'
@@ -654,7 +654,8 @@ register('set-sketch-view-options', value => {
   if (!value || typeof value.commandBar !== 'string' ||
       !/^Mod[+](?:Ctrl[+])?(?:Alt[+])?(?:Shift[+])?[A-Z]$/.test(value.commandBar) ||
       !requiredBooleans.every(key => typeof value[key] === 'boolean') ||
-      (value.prototyping !== undefined && typeof value.prototyping !== 'boolean'))
+      (value.prototyping !== undefined && typeof value.prototyping !== 'boolean') ||
+      (value.renameFormat !== undefined && typeof value.renameFormat !== 'boolean'))
     throw new TypeError('Unsupported Sketch view options')
   const librarySwap = value.librarySwap ?? 'none'
   if (!['none','all','selection'].includes(librarySwap)) throw new TypeError('Unsupported library scope')
@@ -664,6 +665,7 @@ register('set-sketch-view-options', value => {
   if (!['ltr','rtl'].includes(frameOrder)) throw new TypeError('Unsupported Sketch frame order')
   const prototyping = value.prototyping ?? sketchView.prototyping
   const nextView = {
+    renameFormat: value.renameFormat ?? false,
     commandBar: value.commandBar,
     selection: value.selection,
     highlight: value.highlight,
@@ -2066,7 +2068,7 @@ async function buildWindow() {
             { label: 'Select Inverse', accelerator: 'CmdOrCtrl+Shift+A',
               registerAccelerator: process.platform !== 'darwin', click: () => sendCommand('select-inverse') },
             { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: () => sendCommand('select-all') },
-          ] : buildSketchSelectSubmenu(sendCommand)),
+          ] : buildSketchSelectSubmenu(sendCommand, sketchView.renameFormat)),
         ] },
         ...(figmaMenu ? [viewMenu] : []),
         ...(sketchMenu ? buildSketchMenus({

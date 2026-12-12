@@ -58,6 +58,14 @@ export function buildViewMenu({ guiTest, captureGuiScreenshot, figmaMenu, sketch
           { label: 'Layer Selection', type: 'checkbox', checked: sketchView.selection, click: item => { if (item) item.checked = sketchView.selection; sendCommand('sketch-show-selection') } },
           { label: 'Layer Highlight', type: 'checkbox', checked: sketchView.highlight, click: item => { if (item) item.checked = sketchView.highlight; sendCommand('sketch-show-highlight') } },
           { label: 'All Guides', type: 'checkbox', checked: sketchView.guides, click: item => { if (item) item.checked = sketchView.guides; sendCommand('sketch-show-guides') } },
+          { type: 'separator' },
+          // Sketch View > Canvas chords. Renderer-owned so focus stays in text.
+          { label: 'Rulers', accelerator: 'Control+R', registerAccelerator: false, click: () => sendCommand('toggle-rulers') },
+          { label: 'Show Grid', accelerator: 'Control+G', registerAccelerator: false, click: () => sendCommand('toggle-grid') },
+          { label: 'Grid Settings…', accelerator: 'Control+Command+G', registerAccelerator: false, click: () => sendCommand('sketch-grid-settings') },
+          { label: 'Show Layout', accelerator: 'Control+L', registerAccelerator: false, click: () => sendCommand('toggle-layout-guides') },
+          { label: 'Layout Settings…', accelerator: 'Control+Command+L', registerAccelerator: false, click: () => sendCommand('sketch-layout-settings') },
+          { label: 'Show Minimap', accelerator: 'Control+M', registerAccelerator: false, click: () => sendCommand('toggle-overview') },
         ] },
         { label: 'Comments', submenu: [
           { label: 'Show Comments', type: 'checkbox', checked: sketchView.comments, accelerator: 'Control+N', registerAccelerator: false,
@@ -96,7 +104,7 @@ export function buildViewMenu({ guiTest, captureGuiScreenshot, figmaMenu, sketch
   }
 }
 
-export function buildSketchSelectSubmenu(sendCommand) {
+export function buildSketchSelectSubmenu(sendCommand, renameFormat = false) {
   return [
     { label: 'Select', submenu: [
       { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: () => sendCommand('select-all') },
@@ -113,6 +121,9 @@ export function buildSketchSelectSubmenu(sendCommand) {
     ] },
     { type: 'separator' },
     { label: 'Rename', accelerator: 'CmdOrCtrl+R', click: () => sendCommand('rename') },
+    // Sketch 2026 opens the batch sheet for one or many layers.
+    { label: 'Rename All…', click: () => sendCommand('rename-all') },
+    { label: 'Rename with Last Format', enabled: renameFormat, click: () => sendCommand('rename-with-last-format') },
   ]
 }
 
@@ -226,7 +237,43 @@ export function buildSketchMenus({
   }, {
     label: 'Text',
     submenu: [
+      { label: 'Change Typeface…', accelerator: 'CmdOrCtrl+T', registerAccelerator: false, click: () => sendCommand('text-change-typeface') },
       { label: 'Insert Text', click: () => sendCommand('set-tool-text') },
+      { type: 'separator' },
+      { label: 'Bold', accelerator: 'CmdOrCtrl+B', registerAccelerator: false, click: () => sendCommand('text-bold') },
+      { label: 'Italic', accelerator: 'CmdOrCtrl+I', registerAccelerator: false, click: () => sendCommand('text-italic') },
+      { label: 'Underline', accelerator: 'CmdOrCtrl+U', registerAccelerator: false, click: () => sendCommand('text-underline') },
+      { type: 'separator' },
+      { label: 'Bigger', accelerator: 'Alt+Command+=', registerAccelerator: false, click: () => sendCommand('increase-font-size') },
+      { label: 'Smaller', accelerator: 'Alt+Command+-', registerAccelerator: false, click: () => sendCommand('decrease-font-size') },
+      { type: 'separator' },
+      { label: 'Text on Path', click: () => sendCommand('set-tool-text-path') },
+      { label: 'Kern', submenu: [
+        { label: 'Use Default', click: () => sendCommand('text-kern-default') },
+        { label: 'Tighten', accelerator: 'Control+Alt+T', registerAccelerator: false, click: () => sendCommand('decrease-letter-spacing') },
+        { label: 'Loosen', accelerator: 'Control+Alt+L', registerAccelerator: false, click: () => sendCommand('increase-letter-spacing') },
+      ] },
+      { label: 'Transformation', submenu: [
+        { label: 'None', click: () => sendCommand('text-case-none') },
+        { label: 'Uppercase', click: () => sendCommand('text-case-upper') },
+        { label: 'Lowercase', click: () => sendCommand('text-case-lower') },
+      ] },
+      { label: 'List Type', submenu: [
+        { label: 'None', click: () => sendCommand('text-list-none') },
+        { label: 'Numbered', click: () => sendCommand('text-numbered-list') },
+        { label: 'Bullet', click: () => sendCommand('text-bullet-list') },
+      ] },
+      { label: 'Align', submenu: [
+        { label: 'Align Left', accelerator: 'CmdOrCtrl+{', registerAccelerator: false, click: () => sendCommand('text-align-left') },
+        { label: 'Align Center', accelerator: 'CmdOrCtrl+|', registerAccelerator: false, click: () => sendCommand('text-align-center') },
+        { label: 'Align Right', accelerator: 'CmdOrCtrl+}', registerAccelerator: false, click: () => sendCommand('text-align-right') },
+        { label: 'Justify', click: () => sendCommand('text-align-justify') },
+        { type: 'separator' },
+        { label: 'Align Top', click: () => sendCommand('text-align-top') },
+        { label: 'Align Middle', click: () => sendCommand('text-align-middle') },
+        { label: 'Align Bottom', click: () => sendCommand('text-align-bottom') },
+      ] },
+      { label: 'Reverse Writing Direction', click: () => sendCommand('toggle-text-direction') },
       { type: 'separator' },
       { label: 'Convert to Outlines', click: () => sendCommand('outline-stroke') },
     ],

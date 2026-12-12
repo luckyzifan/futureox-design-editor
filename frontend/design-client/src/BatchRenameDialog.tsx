@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncEx
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { applyBatchRename, planBatchRename, type BatchRenameOptions } from './batch-rename'
-import { batchRenameIsCurrent, batchRenameSnapshot, closeBatchRename, subscribeBatchRename, type BatchRenameSession } from './batch-rename-session'
+import { batchRenameIsCurrent, batchRenameSnapshot, closeBatchRename, recordBatchRenameFormat, subscribeBatchRename, type BatchRenameSession } from './batch-rename-session'
 import { modalKeyDown } from './modal-keyboard'
 import { batchRenameHelp, batchRenameOverflow, batchRenameStatus, useProfessionalDialogText } from './professional-dialog-messages'
 import './batch-rename-dialog.css'
@@ -23,18 +23,22 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
   const { locale, tr } = useProfessionalDialogText()
   const id = useId(), dialog = useRef<HTMLElement>(null), backdrop = useRef<HTMLDivElement>(null), first = useRef<HTMLInputElement>(null)
   const [prefix, setPrefix] = useState(''), [suffix, setSuffix] = useState(''), [find, setFind] = useState(''), [replace, setReplace] = useState('')
+  const [matchCase, setMatchCase] = useState(true), [useRegex, setUseRegex] = useState(false)
   const [numbered, setNumbered] = useState(false), [start, setStart] = useState('1'), [step, setStep] = useState('1'), [padding, setPadding] = useState('2')
   const [position, setPosition] = useState<'prefix' | 'suffix'>('suffix'), [separator, setSeparator] = useState(' '), [failure, setFailure] = useState('')
   const closing = useRef(false)
   const close = () => { if (!closing.current) { closing.current = true; closeBatchRename(editor) } }
+  const options = useMemo((): BatchRenameOptions => {
+    const value: BatchRenameOptions = { prefix, suffix, find, replace, matchCase, useRegex }
+    if (numbered) value.numbering = { start: start.trim() ? Number(start) : NaN, step: step.trim() ? Number(step) : NaN, padding: padding.trim() ? Number(padding) : NaN, position, separator }
+    return value
+  }, [prefix, suffix, find, replace, matchCase, useRegex, numbered, start, step, padding, position, separator])
   const preview = useMemo(() => {
     try {
-      const options: BatchRenameOptions = { prefix, suffix, find, replace }
-      if (numbered) options.numbering = { start: start.trim() ? Number(start) : NaN, step: step.trim() ? Number(step) : NaN, padding: padding.trim() ? Number(padding) : NaN, position, separator }
       const plan = planBatchRename(session.document, session.pageId, session.selection, options)
       return { plan, error: '', changed: plan.entries.filter(entry => entry.from !== entry.to).length }
     } catch (error) { return { plan: null, error: error instanceof Error ? error.message : String(error), changed: 0 } }
-  }, [session.document, session.pageId, session.selection, prefix, suffix, find, replace, numbered, start, step, padding, position, separator])
+  }, [session.document, session.pageId, session.selection, options])
   useLayoutEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const overflow = document.body.style.overflow
@@ -63,7 +67,7 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
         if (closing.current || !preview.plan || !preview.changed) return
         if (!batchRenameIsCurrent(editor, session)) { setFailure('重命名预览已过期，请重新打开'); return }
         const result = editor.change('批量重命名', draft => applyBatchRename(draft, preview.plan!), undefined, preview.plan.entries.map(entry => entry.id))
-        if (result.status === 'committed' || result.status === 'unchanged') close()
+        if (result.status === 'committed' || result.status === 'unchanged') { recordBatchRenameFormat(editor, options); close() }
         else setFailure(result.status === 'rejected' ? result.message : '请先结束当前编辑再重命名')
       }}>
         <header><div><h2 id={`${id}-title`}>{tr('批量重命名')}</h2><p id={`${id}-help`}>{batchRenameHelp(session.selection.length, locale)}</p></div>
@@ -74,7 +78,20 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
             <label>{tr('后缀')}<input value={suffix} maxLength={200} onChange={event => { setSuffix(event.target.value); setFailure('') }} /></label>
             <label>{tr('查找文字')}<input value={find} maxLength={200} onChange={event => { setFind(event.target.value); setFailure('') }} /></label>
             <label>{tr('替换为')}<input value={replace} maxLength={200} onChange={event => { setReplace(event.target.value); setFailure('') }} /></label>
-          </div><p>{tr('替换所有完全匹配的文字，区分大小写，不使用正则表达式。')}</p>
+          </div>
+          <div className="batch-rename-tokens" role="toolbar" aria-label={tr('插入名称格式')}>
+            {([['%*', locale === 'en' ? 'Current name' : '当前名称'], ['%n', 'Number ↑'], ['%N', 'Number ↓'],
+              ['%w', locale === 'en' ? 'Width' : '宽度'], ['%h', locale === 'en' ? 'Height' : '高度'], ['%p', locale === 'en' ? 'Parent name' : '父级名称']] as const)
+              .map(([token, label]) => <button type="button" key={token} aria-label={`${label} ${token}`} title={label}
+                onClick={() => { setPrefix(previous => (previous + token).slice(0, 200)); setFailure('') }}>{label}</button>)}
+          </div>
+          <p>{locale === 'en'
+            ? 'Name fields support %* current name, %n ascending and %N descending numbers, %w/%h size and %p parent. Find and replace can match case exactly or use a regular expression with $1 capture groups.'
+            : '名称前缀/后缀支持 %* 当前名称、%n 升序与 %N 降序编号、%w/%h 尺寸与 %p 父级名称。查找和替换可区分大小写或使用正则表达式（$1 引用捕获组）。'}</p>
+          <div className="batch-rename-options">
+            <label className="batch-rename-toggle"><input type="checkbox" checked={matchCase} onChange={event => { setMatchCase(event.target.checked); setFailure('') }} />{tr('区分大小写')}</label>
+            <label className="batch-rename-toggle"><input type="checkbox" checked={useRegex} onChange={event => { setUseRegex(event.target.checked); setFailure('') }} />{tr('正则表达式')}</label>
+          </div>
           <label className="batch-rename-toggle"><input type="checkbox" checked={numbered} onChange={event => { setNumbered(event.target.checked); setFailure('') }} />{tr('添加连续编号')}</label>
           {numbered && <div className="batch-rename-fields">
             <label>{tr('起始编号')}<input type="number" min={0} step={1} value={start} onChange={event => setStart(event.target.value)} /></label>

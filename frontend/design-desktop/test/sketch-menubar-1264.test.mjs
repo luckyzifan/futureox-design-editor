@@ -484,3 +484,73 @@ test('macOS Electron nativeShortcutRoute leaves Sketch ⇧⌘A, ⇧⌘M, ⌥⌘O
   ], 'zh-CN')
   assert.deepEqual(localized.map(item => item.label), ['图形', '多边形', '合并', '拼合选中图像', '切换像素网格'])
 })
+
+test('Sketch 2026 text, canvas display grid and rename entries (#2203, #2204, #2207)', async () => {
+  const state = await startDesktopHost('darwin')
+  const allowPreload = loadPreloadCommandFilter()
+  try {
+    await state.invoke('set-interface-locale', 'en')
+    await state.invoke('set-interface-mode', 'sketch')
+    const top = label => state.menu.find(item => item.label === label)
+    const leaf = (menu, label) => menu.submenu.find(item => item.label === label)
+    const click = (menu, label) => {
+      state.sent = []
+      leaf(menu, label).click()
+      assert.equal(state.sent.length, 1, label)
+      const [, command] = state.sent[0]
+      assert.equal(allowPreload(command), command, `preload admits ${label} (${command})`)
+      return command
+    }
+
+    // Text menu restores the Sketch 2026 typography structure on existing commands.
+    const text = top('Text')
+    for (const label of ['Change Typeface…', 'Bold', 'Italic', 'Underline', 'Bigger', 'Smaller', 'Text on Path',
+      'Kern', 'Transformation', 'List Type', 'Align', 'Reverse Writing Direction', 'Convert to Outlines']) {
+      assert.ok(leaf(text, label), `Text > ${label}`)
+    }
+    assert.equal(leaf(text, 'Bigger').accelerator, 'Alt+Command+=')
+    assert.equal(leaf(text, 'Bigger').registerAccelerator, false)
+    assert.equal(leaf(text, 'Smaller').accelerator, 'Alt+Command+-')
+    assert.equal(click(text, 'Bigger'), 'increase-font-size')
+    assert.equal(click(text, 'Smaller'), 'decrease-font-size')
+    const kern = leaf(text, 'Kern')
+    assert.equal(leaf(kern, 'Tighten').accelerator, 'Control+Alt+T')
+    assert.equal(leaf(kern, 'Tighten').registerAccelerator, false)
+    assert.equal(leaf(kern, 'Loosen').accelerator, 'Control+Alt+L')
+    assert.equal(click(kern, 'Tighten'), 'decrease-letter-spacing')
+    assert.equal(click(kern, 'Loosen'), 'increase-letter-spacing')
+    assert.equal(click(leaf(text, 'Transformation'), 'Uppercase'), 'text-case-upper')
+    assert.equal(click(leaf(text, 'List Type'), 'Numbered'), 'text-numbered-list')
+    assert.equal(click(leaf(text, 'List Type'), 'None'), 'text-list-none')
+    const align = leaf(text, 'Align')
+    assert.equal(leaf(align, 'Align Left').accelerator, 'CmdOrCtrl+{')
+    assert.equal(leaf(align, 'Align Center').accelerator, 'CmdOrCtrl+|')
+    assert.equal(leaf(align, 'Align Right').accelerator, 'CmdOrCtrl+}')
+    assert.equal(click(align, 'Align Left'), 'text-align-left')
+    assert.equal(click(align, 'Align Middle'), 'text-align-middle')
+    assert.equal(click(text, 'Text on Path'), 'set-tool-text-path')
+
+    // View > Canvas Display carries the Sketch grid, layout, ruler and minimap rows.
+    const canvasDisplay = leaf(top('View'), 'Canvas Display')
+    assert.ok(canvasDisplay, 'View > Canvas Display')
+    assert.equal(leaf(canvasDisplay, 'Rulers').accelerator, 'Control+R')
+    assert.equal(leaf(canvasDisplay, 'Show Grid').accelerator, 'Control+G')
+    assert.equal(leaf(canvasDisplay, 'Grid Settings…').accelerator, 'Control+Command+G')
+    assert.equal(leaf(canvasDisplay, 'Show Layout').accelerator, 'Control+L')
+    assert.equal(leaf(canvasDisplay, 'Layout Settings…').accelerator, 'Control+Command+L')
+    assert.equal(leaf(canvasDisplay, 'Show Minimap').accelerator, 'Control+M')
+    assert.equal(click(canvasDisplay, 'Show Grid'), 'toggle-grid')
+    assert.equal(click(canvasDisplay, 'Grid Settings…'), 'sketch-grid-settings')
+
+    // Edit exposes Rename All… for any selection and gates Rename with Last Format on history.
+    const edit = top('Edit')
+    assert.equal(click(edit, 'Rename All…'), 'rename-all')
+    const lastFormat = () => top('Edit').submenu.find(item => item.label === 'Rename with Last Format')
+    assert.equal(lastFormat().enabled, false)
+    await state.invoke('set-sketch-view-options', { commandBar: 'Mod+K', selection: true, highlight: true, guides: true, comments: true, resolved: false, renameFormat: true })
+    assert.equal(lastFormat().enabled, true)
+    assert.equal(click(top('Edit'), 'Rename with Last Format'), 'rename-with-last-format')
+  } finally {
+    await state.dispose()
+  }
+})

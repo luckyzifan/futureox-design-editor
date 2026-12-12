@@ -184,10 +184,16 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     if (platform === 'mac') bindings.push(
       { command: 'toggle-pixel-grid', combo: 'Ctrl+X' },
       { command: 'toggle-grid', combo: 'Ctrl+G' },
+      { command: 'sketch-grid-settings', combo: 'Ctrl+Mod+G', physicalCode: 'KeyG' },
+      { command: 'sketch-layout-settings', combo: 'Ctrl+Mod+L', physicalCode: 'KeyL' },
+      { command: 'toggle-layout-guides', combo: 'Ctrl+L' },
+      { command: 'toggle-overview', combo: 'Ctrl+M', physicalCode: 'KeyM' },
       { command: 'toggle-rulers', combo: 'Ctrl+R', physicalCode: 'KeyR' },
-      { command: 'text-align-left', combo: 'Mod+Shift+{', physicalCode: 'BracketLeft' },
-      { command: 'text-align-center', combo: 'Mod+Shift+|', physicalCode: 'Backslash' },
-      { command: 'text-align-right', combo: 'Mod+Shift+}', physicalCode: 'BracketRight' },
+      // Sketch labels the text alignment chords without a Shift glyph even
+      // though US layouts need Shift to type {, | and }.
+      { command: 'text-align-left', combo: 'Mod+{' },
+      { command: 'text-align-center', combo: 'Mod+|' },
+      { command: 'text-align-right', combo: 'Mod+}' },
     )
     if (sketchMacSelection) bindings.push(
       { command: 'select-all-force', combo: 'Ctrl+Mod+A' },
@@ -333,6 +339,16 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       { command: 'text-numbered-list', combo: 'Mod+Shift+7', physicalCode: 'Digit7' },
     )
   }
+  // Sketch 2026 text menu chords: Option+Command+=/- step the font size and
+  // Control+Option+T/L tighten or loosen tracking. They stay renderer-owned
+  // so the native menu can show the chord without swallowing focus.
+  if (profile === 'sketch-like') {
+    const step = (command: ShortcutAction, combo: string, physicalCode: string): ShortcutBinding => ({ command, combo, physicalCode, repeat: true })
+    bindings.push(
+      step('increase-font-size', 'Alt+Mod+=', 'Equal'), step('decrease-font-size', 'Alt+Mod+-', 'Minus'),
+      step('decrease-letter-spacing', 'Ctrl+Alt+T', 'KeyT'), step('increase-letter-spacing', 'Ctrl+Alt+L', 'KeyL'),
+    )
+  }
   const result = Object.freeze(bindings.map(binding => Object.freeze(
     profile === 'figma-like' && keyboardLayout === 'de-qwertz' ? germanBinding(binding) : binding,
   )))
@@ -367,8 +383,13 @@ function matches(event: ShortcutKey, { combo, physicalCode, command }: ShortcutB
   const meta = modifiers.includes('Meta') || (mod && platform === 'mac')
   const ctrl = modifiers.includes('Ctrl') || (mod && platform !== 'mac')
   const shift = modifiers.includes('Shift'), alt = modifiers.includes('Alt')
+  // '{', '}' and '|' require Shift on US layouts even though the chord label
+  // omits it; match the physical key instead of the shifted state.
+  const shiftedGlyph = key === '{' ? 'BracketLeft' : key === '}' ? 'BracketRight' : key === '|' ? 'Backslash' : undefined
   // '+' requires Shift on common layouts, but not on a keypad or all layouts.
-  if (event.metaKey !== meta || event.ctrlKey !== ctrl || event.altKey !== alt || (key !== '+' && event.shiftKey !== shift)) return false
+  const shiftMatches = key === '+' || event.shiftKey === shift || (shiftedGlyph !== undefined && event.shiftKey && event.code === shiftedGlyph)
+  if (event.metaKey !== meta || event.ctrlKey !== ctrl || event.altKey !== alt || !shiftMatches) return false
+  if (shiftedGlyph !== undefined && event.code !== shiftedGlyph) return false
   if (shift && ((key === '[' && event.code === 'BracketLeft') || (key === ']' && event.code === 'BracketRight'))) return true
   if (key === '-' && shift && event.code === 'Minus') return true
   if (/^\d$/.test(key) && shift && event.code === `Digit${key}`) return true

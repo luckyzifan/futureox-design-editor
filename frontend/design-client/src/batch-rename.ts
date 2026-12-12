@@ -7,6 +7,10 @@ export type BatchRenameOptions = {
   suffix?: string
   find?: string
   replace?: string
+  /** Literal replacement matches case exactly unless this is false. */
+  matchCase?: boolean
+  /** Treat find/replace as a regular expression with $1 capture groups. */
+  useRegex?: boolean
   numbering?: { start: number; step: number; padding: number; position: 'prefix' | 'suffix'; separator: string }
 }
 export type BatchRenameEntry = Readonly<{ id: string; from: string; to: string }>
@@ -36,20 +40,79 @@ function targets(document: DesignDocument, pageId: string, selected: readonly st
   }
   return ordered
 }
+/** Sketch rename tokens use one percent sign and a bounded marker:
+ * %* current name, %n.. ascending number padded to the marker width,
+ * %N.. descending number, %w/%h layer size, %p parent or page name. */
+const renameToken = /%(?:\*|n+|N+|[whp])/g
+type TokenValues = { name: string; index: number; count: number; width: number; height: number; parent: string }
+function numberText(value: number) {
+  if (!Number.isFinite(value)) return '0'
+  return String(Math.round(value * 1e6) / 1e6)
+}
+function expandTokens(template: string, values: TokenValues) {
+  return template.replace(renameToken, token => {
+    if (token === '%*') return values.name
+    if (token === '%w') return numberText(values.width)
+    if (token === '%h') return numberText(values.height)
+    if (token === '%p') return values.parent
+    const marker = token.slice(1)
+    const value = marker[0] === 'n' ? values.index + 1 : values.count - values.index
+    return String(value).padStart(marker.length, '0')
+  })
+}
+/** Fail closed on patterns that could backtrack catastrophically or that the
+ * replacement syntax cannot express safely. The message never echoes the
+ * pattern or the engine error text. */
+function safeRegex(pattern: string) {
+  if (/\\[1-9]/.test(pattern) || /\(\?<[=!]/.test(pattern)) return false
+  // A quantified group whose body already quantifies can grow without bound.
+  if (/\((?:\?:)?[^()]*[*+{][^()]*\)\s*[*+{]/.test(pattern)) return false
+  return true
+}
+function replaceLiteral(source: string, find: string, replaceWith: string, matchCase: boolean) {
+  if (matchCase) return source.split(find).join(replaceWith)
+  const lowered = source.toLowerCase(), target = find.toLowerCase()
+  let result = '', at = 0
+  for (;;) {
+    const index = lowered.indexOf(target, at)
+    if (index < 0) return result + source.slice(at)
+    result += source.slice(at, index) + replaceWith
+    at = index + target.length
+  }
+}
+function parentName(document: DesignDocument, pageId: string, parentId: string | undefined) {
+  const parent = parentId ? document.nodes[parentId] : undefined
+  if (parent) return parent.name
+  const page = document.pages.find(candidate => candidate.id === (parentId ?? pageId))
+  return page?.name ?? document.name
+}
 
 /** Stable front-to-back layer-panel order, independent of selection click order.
  * Only explicitly selected names are planned; parent selection never expands. */
 export function planBatchRename(document: DesignDocument, pageId: string, selected: readonly string[], options: BatchRenameOptions): BatchRenamePlan {
   const ordered = targets(document, pageId, selected)
   const prefix = text(options.prefix ?? '', '前缀'), suffix = text(options.suffix ?? '', '后缀')
-  const find = text(options.find ?? '', '查找文字'), replace = text(options.replace ?? '', '替换文字'), numbering = options.numbering
+  const find = text(options.find ?? '', '查找文字'), replace = options.replace === undefined ? '' : text(options.replace, '替换文字'), numbering = options.numbering
+  const matchCase = options.matchCase !== false, useRegex = options.useRegex === true
   if (!find && replace) throw new Error('请填写要替换的查找文字')
   if (numbering && (!Number.isSafeInteger(numbering.start) || numbering.start < 0 || !Number.isSafeInteger(numbering.step) || !numbering.step ||
     !Number.isInteger(numbering.padding) || numbering.padding < 0 || numbering.padding > 12 || !['prefix', 'suffix'].includes(numbering.position))) throw new Error('编号参数无效')
   if (numbering) text(numbering.separator, '编号分隔符')
+  let pattern: RegExp | undefined
+  if (find && useRegex) {
+    if (!safeRegex(find)) throw new Error('正则表达式超出安全复杂度，请简化后重试')
+    try { pattern = new RegExp(find, matchCase ? 'g' : 'gi') } catch { throw new Error('正则表达式无效，请检查语法') }
+  }
+  const parents = allParents(document)
   const entries = ordered.map((id, index) => {
-    const from = document.nodes[id].name
-    let to = prefix + (find ? from.split(find).join(replace) : from) + suffix
+    const node = document.nodes[id]
+    const from = node.name
+    const base = !find ? from : pattern ? from.replace(pattern, replace) : replaceLiteral(from, find, replace, matchCase)
+    const values: TokenValues = {
+      name: from, index, count: ordered.length, width: node.width, height: node.height,
+      parent: parentName(document, pageId, parents.get(id)),
+    }
+    let to = expandTokens(prefix, values) + base + expandTokens(suffix, values)
     if (numbering) {
       const value = numbering.start + index * numbering.step
       if (!Number.isSafeInteger(value) || value < 0) throw new Error('编号超出有效整数范围')

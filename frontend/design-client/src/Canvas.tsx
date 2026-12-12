@@ -79,6 +79,8 @@ import { dispatchEditorShortcut, resolveEditorShortcut, shortcutTargetOwnsKeyboa
 import { createPortal, flushSync } from 'react-dom'
 import { scheduleCanvasView } from './canvas-view-schedule'
 import { gridOverlayCells, gridOverlayPlan, layoutGridRectangles } from './grid-overlay'
+import { SketchCanvasGrid } from './SketchCanvasGrid'
+import { useCanvasGridSettings } from './canvas-grid-preference'
 import { canvasDropFrame, insideParentFrame } from './canvas-drop'
 import { clearSketchRoundedRectangleMode, dispatchEditorCommand, fitEditorCamera, isSketchRoundedRectangleMode } from './editor-commands'
 import { opensDirectLayerPicker } from './layer-lock'
@@ -624,6 +626,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
   const view = cameraFreeFlag ? editor.state.view : (shell.state as EditorState).view
   const state = cameraFreeFlag ? { ...shell.state, view } as EditorState : shell.state
   const { locale, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchFrameOrder } = useInterfacePreferences()
+  const canvasGridSettings = useCanvasGridSettings()
   const { paper } = useSketchAppearance()
   const hideSelection = uiMode === 'sketch' && !sketchOutlines
   const selectionColor = selectionStroke(uiMode)
@@ -5697,6 +5700,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="measurement-announcement">
         <span key={announceNonce}>{measureAnnounce}</span>
       </div>
+      {uiMode === 'sketch' && state.grid && !hidePanChrome && <SketchCanvasGrid view={display} settings={canvasGridSettings} />}
       <CanvasGuides editor={editor} view={display} size={size} entries={entries} guidesHidden={hidePanChrome || (uiMode === 'sketch' && !sketchGuides)} onGuideMeasure={onGuideMeasure} intercept={(() => {
         interceptGuideRef.current = e => {
           if(!showTransformHandles||e.button!==0)return false
@@ -5753,7 +5757,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
         width={size.width}
         height={size.height}
         view={camera}
-        grid={state.grid && !hidePanChrome}
+        grid={state.grid && !hidePanChrome && uiMode !== 'sketch'}
         checkerboard={state.checkerboard}
         pixelPreview={state.pixelPreview}
       />)}

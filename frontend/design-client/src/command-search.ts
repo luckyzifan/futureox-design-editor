@@ -7,6 +7,7 @@ import { SelectionCommandError, selectionCommandAdmission } from './commands/sel
 import { prepareLayoutRemove } from './commands/layout-command'
 import { ActionSource } from './canvas-action-diagnostics'
 import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
+import { lastBatchRenameFormat } from './batch-rename-session'
 import type { Editor, Tool } from './engine'
 import { userPages } from './fig-document'
 import { interfacePreference, type InterfaceLocale, type UiMode } from './interface-preference'
@@ -78,6 +79,7 @@ const groupLabels: Readonly<Record<string, readonly [string, string]>> = {
   structure: ['结构', 'Structure'], layout: ['布局', 'Layout'], component: ['控件', 'Components'],
   visibility: ['可见性', 'Visibility'], transform: ['变换', 'Transform'], geometry: ['形状', 'Geometry'],
   naming: ['命名', 'Naming'], selection: ['选区', 'Selection'], view: ['视图', 'View'],
+  text: ['文本', 'Text'],
   tools: ['工具', 'Tools'], arrange: ['排列', 'Arrange'], path: ['路径', 'Path'], prototype: ['原型', 'Prototype'],
   effects: ['效果', 'Effects'], style: ['样式', 'Style'], plugins: ['插件', 'Plugins'],
   edit: ['编辑', 'Edit'],
@@ -179,6 +181,33 @@ const catalog: readonly Spec[] = [
   { command: 'outline-stroke', zh: '轮廓化描边', en: 'Outline stroke', group: 'geometry' },
   { command: 'mask-selection', zh: '用作蒙版', en: 'Use as mask', group: 'geometry' },
   { command: 'rename', zh: '重命名', en: 'Rename', group: 'naming' },
+  { command: 'rename-all', layout: 'sketch', zh: '全部重命名…', en: 'Rename All…', group: 'naming', aliases: ['rename all', '全部重命名', '批量重命名…', 'Batch rename…'] },
+  { command: 'rename-with-last-format', layout: 'sketch', zh: '按最后格式重命名', en: 'Rename with Last Format', group: 'naming', aliases: ['rename last format', '最后格式'] },
+  // Sketch 2026 Text menu rows. The command bar shows the Sketch chord badges
+  // through the same shortcut bindings as the canvas (#2203).
+  { command: 'text-change-typeface', layout: 'sketch', zh: '更改字体…', en: 'Change Typeface…', group: 'text', aliases: ['typeface', 'font', '字体'] },
+  { command: 'text-bold', layout: 'sketch', zh: '加粗', en: 'Bold', group: 'text', aliases: ['bold', '加粗'] },
+  { command: 'text-italic', layout: 'sketch', zh: '斜体', en: 'Italic', group: 'text', aliases: ['italic', '斜体'] },
+  { command: 'text-underline', layout: 'sketch', zh: '下划线', en: 'Underline', group: 'text', aliases: ['underline', '下划线'] },
+  { command: 'increase-font-size', layout: 'sketch', zh: '增大字号', en: 'Bigger', group: 'text', aliases: ['bigger', 'font size', '字号'] },
+  { command: 'decrease-font-size', layout: 'sketch', zh: '减小字号', en: 'Smaller', group: 'text', aliases: ['smaller', 'font size', '字号'] },
+  { command: 'text-kern-default', layout: 'sketch', zh: '字距：使用默认', en: 'Kern: Use Default', group: 'text', aliases: ['kern', '字距'] },
+  { command: 'decrease-letter-spacing', layout: 'sketch', zh: '收紧字距', en: 'Tighten', group: 'text', aliases: ['kern', 'tracking', '字距'] },
+  { command: 'increase-letter-spacing', layout: 'sketch', zh: '放宽字距', en: 'Loosen', group: 'text', aliases: ['kern', 'tracking', '字距'] },
+  { command: 'text-case-none', layout: 'sketch', zh: '大小写转换：无', en: 'Transformation: None', group: 'text', aliases: ['case', '大小写'] },
+  { command: 'text-case-upper', layout: 'sketch', zh: '全部大写', en: 'Uppercase', group: 'text', aliases: ['uppercase', '大写'] },
+  { command: 'text-case-lower', layout: 'sketch', zh: '全部小写', en: 'Lowercase', group: 'text', aliases: ['lowercase', '小写'] },
+  { command: 'text-list-none', layout: 'sketch', zh: '列表类型：无', en: 'List Type: None', group: 'text', aliases: ['list', '列表'] },
+  { command: 'text-numbered-list', layout: 'sketch', zh: '编号列表', en: 'Numbered', group: 'text', aliases: ['numbered', 'list', '编号', '列表'] },
+  { command: 'text-bullet-list', layout: 'sketch', zh: '符号列表', en: 'Bullet', group: 'text', aliases: ['bullet', 'list', '项目符号', '列表'] },
+  { command: 'text-align-left', layout: 'sketch', zh: '左对齐', en: 'Align Left', group: 'text', aliases: ['align left', '左对齐'] },
+  { command: 'text-align-center', layout: 'sketch', zh: '居中对齐', en: 'Align Center', group: 'text', aliases: ['align center', '居中对齐'] },
+  { command: 'text-align-right', layout: 'sketch', zh: '右对齐', en: 'Align Right', group: 'text', aliases: ['align right', '右对齐'] },
+  { command: 'text-align-justify', layout: 'sketch', zh: '两端对齐', en: 'Justify', group: 'text', aliases: ['justify', '两端对齐'] },
+  { command: 'text-align-top', layout: 'sketch', zh: '顶部对齐', en: 'Align Top', group: 'text', aliases: ['align top', '顶部对齐'] },
+  { command: 'text-align-middle', layout: 'sketch', zh: '垂直居中', en: 'Align Middle', group: 'text', aliases: ['align middle', '垂直居中'] },
+  { command: 'text-align-bottom', layout: 'sketch', zh: '底部对齐', en: 'Align Bottom', group: 'text', aliases: ['align bottom', '底部对齐'] },
+  { command: 'toggle-text-direction', layout: 'sketch', zh: '反转书写方向', en: 'Reverse Writing Direction', group: 'text', aliases: ['writing direction', '书写方向'] },
   { command: 'convert-section', layout: 'figma', zh: '转换为分区', en: 'Convert to section', group: 'naming' },
   { command: 'select-matching', zh: '选择匹配图层', en: 'Select matching layers', group: 'selection' },
   { command: 'select-properties', zh: '选择相同属性', en: 'Select same properties', group: 'selection' },
@@ -214,8 +243,18 @@ const catalog: readonly Spec[] = [
   { command: 'toggle-left-sidebar', zh: '切换左侧图层栏', en: 'Toggle Left Sidebar', group: 'view', aliases: ['left sidebar', 'layers panel', '图层面板'] },
   { command: 'toggle-right-inspector', zh: '切换右侧检查器', en: 'Toggle Right Inspector', group: 'view', aliases: ['right sidebar', 'inspector', '检查器'] },
   { command: 'toggle-pixel-preview', layout: 'sketch', zh: '缩放时显示像素', en: 'Show Pixels on Zoom', group: 'view', aliases: ['pixel preview', '像素预览'] },
+  { command: 'sketch-grid-settings', layout: 'sketch', zh: '网格设置…', en: 'Grid Settings…', group: 'view', aliases: ['grid settings', '网格设置'] },
+  { command: 'sketch-layout-settings', layout: 'sketch', zh: '布局设置…', en: 'Layout Settings…', group: 'view', aliases: ['layout settings', '布局设置'] },
+  { command: 'toggle-overview', layout: 'sketch', zh: '显示迷你地图', en: 'Show Minimap', group: 'view', aliases: ['minimap', 'overview', '迷你地图'] },
   { command: 'eraser-or-prototype', layout: 'figma', zh: '切换橡皮或原型', en: 'Toggle eraser or prototype', group: 'view', aliases: ['原型', 'prototype', '橡皮', 'eraser'] },
 ]
+
+const TEXT_COMMANDS: ReadonlySet<EditorCommand> = new Set([
+  'text-change-typeface', 'text-bold', 'text-italic', 'text-underline', 'increase-font-size', 'decrease-font-size',
+  'text-kern-default', 'decrease-letter-spacing', 'increase-letter-spacing', 'text-case-none', 'text-case-upper',
+  'text-case-lower', 'text-list-none', 'text-numbered-list', 'text-bullet-list', 'text-align-left', 'text-align-center',
+  'text-align-right', 'text-align-justify', 'text-align-top', 'text-align-middle', 'text-align-bottom', 'toggle-text-direction',
+])
 
 function supportsCatalogCommand(command: EditorCommand, mode: UiMode, profile: ShortcutContext['profile']) {
   if (command.startsWith('set-tool-')) {
@@ -261,7 +300,10 @@ function fold(value: string) {
 
 function presentedShortcut(command: string, context: ShortcutContext) {
   const normalized = command === 'lock-selection' || command === 'unlock-selection' ? 'toggle-lock'
-    : command === 'hide-selection' || command === 'show-selection' ? 'toggle-visibility' : command
+    : command === 'hide-selection' || command === 'show-selection' ? 'toggle-visibility'
+    : command === 'text-bold' ? 'toggle-text-bold'
+    : command === 'text-italic' ? 'toggle-text-italic'
+    : command === 'text-underline' ? 'toggle-text-underline' : command
   const binding = shortcutBindings(context).find(item => item.command === normalized)
   return binding ? { shortcut: formatShortcutCombo(binding.combo, context.platform), combo: binding.combo } : {}
 }
@@ -453,6 +495,19 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
       return phrase(locale, '当前选择不能批量重命名', 'This selection cannot be batch renamed')
     return undefined
   }
+  if (command === 'rename-all') {
+    if (!nodes.length) return none
+    if (lockedSelectionIds(editor).length || nodes.some(node => node.instanceOrigin))
+      return phrase(locale, '当前选择不能批量重命名', 'This selection cannot be batch renamed')
+    return undefined
+  }
+  if (command === 'rename-with-last-format') {
+    if (!nodes.length) return none
+    if (!lastBatchRenameFormat(editor)) return phrase(locale, '还没有可复用的重命名格式', 'No rename format has been applied yet')
+    if (lockedSelectionIds(editor).length || nodes.some(node => node.instanceOrigin))
+      return phrase(locale, '当前选择不能批量重命名', 'This selection cannot be batch renamed')
+    return undefined
+  }
   if (command === 'remove-auto-layout') {
     const owned = mutable()
     if (owned) return owned
@@ -534,6 +589,11 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     if (owned) return owned
     const result = selectionCommandAdmission(doc, editor.state.selection, 'unwrap', editor.parentMap())
     return result.ok ? undefined : result.message
+  }
+  if (TEXT_COMMANDS.has(command)) {
+    if (!nodes.length) return none
+    return nodes.some(node => node.kind === 'text') ? undefined
+      : phrase(locale, '请选择文本图层', 'Select text layers')
   }
   if (command === 'group' || command === 'frame-selection' || command === 'create-component' || command === 'auto-layout'
     || command === 'cut' || command === 'delete' || command === 'duplicate' || command === 'paste-to-replace' || command === 'paste-properties'

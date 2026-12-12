@@ -1,6 +1,6 @@
 import type { Editor } from './engine'
 import { commitPendingEdits } from './pending-edits'
-import { planBatchRename } from './batch-rename'
+import { applyBatchRename, planBatchRename, type BatchRenameOptions } from './batch-rename'
 
 export type BatchRenameSession = Readonly<{
   id: number; document: Editor['state']['doc']; pageId: string; selection: readonly string[]
@@ -43,4 +43,42 @@ export function requestBatchRename(editor: Editor) {
     }
   })
   publish(value)
+}
+
+/** The last template committed from the batch dialog, replayed atomically. */
+const lastFormats = new WeakMap<Editor, BatchRenameOptions>()
+const formatListeners = new Set<() => void>()
+let formatRevision = 0
+export function recordBatchRenameFormat(editor: Editor, options: BatchRenameOptions) {
+  lastFormats.set(editor, Object.freeze({ ...options }))
+  formatRevision += 1
+  formatListeners.forEach(listener => listener())
+}
+export function lastBatchRenameFormat(editor: Editor) {
+  return lastFormats.get(editor)
+}
+export function subscribeBatchRenameFormat(listener: () => void) {
+  formatListeners.add(listener)
+  return () => { formatListeners.delete(listener) }
+}
+export function batchRenameFormatRevision() {
+  return formatRevision
+}
+/** Sketch's Rename with Last Format: a single Editor transaction, no dialog.
+ * Missing history, stale selection or invalid rules fail closed without a
+ * partial rename. */
+export function applyLastBatchRename(editor: Editor) {
+  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
+  const options = lastBatchRenameFormat(editor)
+  const { doc: document, page: pageId, selection } = editor.state
+  if (!options || !selection.length) return false
+  try {
+    const plan = planBatchRename(document, pageId, selection, options)
+    if (!plan.entries.some(entry => entry.from !== entry.to)) return false
+    const result = editor.change('批量重命名', draft => applyBatchRename(draft, plan), undefined, plan.entries.map(entry => entry.id))
+    return result.status === 'committed' || result.status === 'unchanged'
+  } catch (error) {
+    editor.notify(error instanceof Error ? error.message : String(error))
+    return false
+  }
 }

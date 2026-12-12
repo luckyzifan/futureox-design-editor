@@ -90,6 +90,14 @@ const menuLabels = {
   'Previous Page': '上一页', 'Next Page': '下一页', 'Previous Frame': '上一画框', 'Next Frame': '下一画框',
   'Automation': '自动化', 'MCP connection and permissions…': 'MCP 连接与权限…', 'Enable local automation (read-only)…': '启用本机自动化（只读）…',
   'Enable local automation (read and edit)…': '启用本机自动化（读写）…', 'Disable local automation': '停用本机自动化',
+  // Sketch 2026 Text, Canvas Display and Edit > Rename entries (#2203, #2204, #2207).
+  'Change Typeface…': '更改字体…', 'Bigger': '增大字号', 'Smaller': '减小字号', 'Text on Path': '路径文本',
+  'Kern': '字距', 'Use Default': '使用默认', 'Tighten': '收紧字距', 'Loosen': '放宽字距',
+  'Transformation': '大小写转换', 'None': '无', 'Uppercase': '全部大写', 'Lowercase': '全部小写',
+  'List Type': '列表类型', 'Numbered': '编号列表', 'Bullet': '符号列表', 'Justify': '两端对齐',
+  'Align Center': '居中对齐', 'Align Middle': '垂直居中', 'Reverse Writing Direction': '反转书写方向',
+  'Rename All…': '全部重命名…', 'Rename with Last Format': '按最后格式重命名',
+  'Show Grid': '显示网格', 'Grid Settings…': '网格设置…', 'Show Layout': '显示布局', 'Layout Settings…': '布局设置…', 'Show Minimap': '显示迷你地图',
 }
 const roles = {
   recentDocuments: ['最近打开', 'Open Recent'], close: ['关闭窗口', 'Close Window'],
