@@ -2786,8 +2786,10 @@ export class Editor {
       if (this.state.busy || this.interactionActive || !commitPendingEdits(this)) return
       if (!this.state.selection.length) return
       const base = this.state.doc, session = this.sessionGeneration, revision = this.state.version
+      const { uiMode, locale } = interfacePreference.getSnapshot()
       if (booleanOperation) {
-        const plan = prepareBooleanCreate(base, this.state.selection, { operation: booleanOperation }, { fresh: true }, 'existing-fill')
+        const name = uiMode === 'sketch' && !mask ? (locale === 'en' ? 'Combined Shape' : '形状结合') : undefined
+        const plan = prepareBooleanCreate(base, this.state.selection, { operation: booleanOperation, name }, { fresh: true }, 'existing-fill')
         if (mask && plan.wrap.ids.length < 2) throw new SelectionCommandError('invalid_params', 'Mask grouping requires at least two nodes')
         return this.change(mask ? '创建蒙版' : kind === 'frame' ? '创建选区画板' : '编组', draft => {
           if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
@@ -2802,7 +2804,6 @@ export class Editor {
           applyBooleanCreate(draft, plan)
         }, [plan.wrapper.id])
       }
-      const { uiMode, locale } = interfacePreference.getSnapshot()
       const section = kind === 'section'
       if (section && uiMode !== 'sketch') return
       const plan = prepareSelectionWrap(base, this.state.selection, { fresh: true }, undefined, { stack: options.stack, section })
