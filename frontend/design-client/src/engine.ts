@@ -334,7 +334,7 @@ export type CommittedEditReceipt = Readonly<{
   selection: readonly string[]; canUndo: boolean; canRedo: boolean
 }>
 type PointSelection = Pick<EditorState, 'editingVertex' | 'editingVertices'>
-type PointEditHistory = { layer: string; before: PointSelection; after: PointSelection }
+type PointEditHistory = { layer: string; before: PointSelection; after: PointSelection; splitLayers?: string[] }
 type History = { doc: DesignDocument; page: string; selection: string[]; label: string; pointEdit?: PointEditHistory }
 type CanvasMoveIntent = {
   ids: string[]
@@ -1296,7 +1296,7 @@ export class Editor {
       const notificationFailure = this.publishCommittedState({
         doc: committed.document,
         selection: committedSelection,
-        ...pointEdit?.after,
+        ...(pointEdit ? { tool: 'vector' as const, ...pointEdit.after } : {}),
         version: editIdentity.revision,
         message: detached ? `${label}（相关实例已分离）` : label,
       })
@@ -1768,6 +1768,10 @@ export class Editor {
     const state = this.state
     const id = selection[0]
     const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+    const split = !sketch && redo ? edit?.splitLayers : undefined
+    if (split && selection.length === split.length && split.every((id, index) =>
+      selection[index] === id && doc.nodes[id]?.kind === 'vector' && doc.nodes[id].visible && !doc.nodes[id].locked))
+      return { tool: 'vector', editingVertex: null, editingVertices: [] }
     const saved = !sketch && edit && edit.layer === id ? (redo ? edit.after : edit.before) : undefined
     const current = sketch && state.tool === 'vector' && state.page === page &&
       state.selection.length === 1 && id === state.selection[0]
@@ -1802,7 +1806,9 @@ export class Editor {
       return
     }
     this.undoStack.pop()
-    this.redoStack.push({ page: this.state.page, selection: this.state.selection, label: h.label, pointEdit: h.pointEdit })
+    const splitLayers = h.pointEdit?.splitLayers
+    this.redoStack.push({ page: splitLayers ? h.page : this.state.page, selection: splitLayers ?? this.state.selection,
+      label: h.label, pointEdit: h.pointEdit })
     activateDocumentFonts(doc)
     const editIdentity = { documentId: doc.id, session: this.sessionGeneration, revision: this.state.version + 1 }
     const result = { status: 'committed' as const, revision: editIdentity.revision }

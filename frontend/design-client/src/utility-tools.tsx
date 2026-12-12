@@ -4,7 +4,7 @@ import { boardObjects, resizeBoardObjects, boardToolNames, type BoardTool } from
 import { reviewPoint } from './ReviewsPanel'
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import type { Editor, Tool } from './engine'
-import { type Point, type DesignNode, type DesignDocument, type ConnectorEndpoint, paint, node, stroke, uid } from './model'
+import { type Point, type Matrix, type DesignNode, type DesignDocument, type ConnectorEndpoint, paint, node, stroke, uid } from './model'
 import { apply, inverse, worldMatrix, allParents, scene, pointInContours } from './geometry'
 import { applyEditableNetwork, editableNetwork, materializeEditableNetwork } from './editable-network'
 import {
@@ -17,6 +17,8 @@ import { creationToolStaysArmed } from './shape-creation'
 import { ERASER_SCREEN_PX, applyEraserEdits, createEraserPlanCache, eraserPreviewPatches, planVectorEraser, type EraserEdit, type EraserPlanCache } from './vector-eraser'
 import { PEN_BLUE } from './pen-geometry'
 import { useProfessionalDialogText } from './professional-dialog-messages'
+import { findScissorsAnchor } from './vector-editing-depth'
+import { replaceVectorPaths } from './figma-vector-menu'
 
 export const utilityToolNames: Partial<Record<Tool, string>> = {
   multiselect: '多选',
@@ -74,6 +76,7 @@ export function useUtilityTools(
   tool: Tool,
   hit: (p: Point, deep: boolean, eligible?: (node: DesignNode) => boolean) => string | null,
   displayZoom: number,
+  cutMatrix?: (id: string) => Matrix | null,
 ) {
   const { tr } = useProfessionalDialogText()
   const { uiMode, sketchComments, sketchResolved, figmaComments, figmaAnnotations } = useInterfacePreferences()
@@ -264,6 +267,14 @@ export function useUtilityTools(
         return true
       }
       if (tool === 'bend' || tool === 'cut' || tool === 'offset-path') {
+        if (tool === 'cut' && uiMode === 'figma' && cutMatrix) {
+          const anchor = findScissorsAnchor(editor, p, zoom, cutMatrix)
+          if (anchor) {
+            if (replaceVectorPaths(editor, anchor.node, anchor.paths, '裁切路径', true)) action.finish()
+            else action.block(ActionReason.validation)
+            return true
+          }
+        }
         const id =
             tool === 'offset-path' && editor.state.selection.length === 1
               ? editor.state.selection[0]

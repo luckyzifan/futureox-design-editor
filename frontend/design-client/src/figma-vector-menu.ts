@@ -179,8 +179,11 @@ export function canSplitVector(editor: Editor): boolean {
 export function splitVectorSelection(editor: Editor): boolean {
   const node = vectorNode(editor)
   const paths = splitVectorPaths(node)
-  if (!node || !paths) return false
-  const { doc, page } = editor.state
+  return !!node && !!paths && replaceVectorPaths(editor, node, paths, '拆分矢量')
+}
+
+export function replaceVectorPaths(editor: Editor, node: DesignNode, paths: Network[], label: string, keepPointEdit = false): boolean {
+  const { doc, page, editingVertex, editingVertices } = editor.state
   const parents = editor.parentMap(doc)
   const parentId = parents.get(node.id)
   const { network: _network, ...properties } = node
@@ -198,15 +201,21 @@ export function splitVectorSelection(editor: Editor): boolean {
     return clone
   })
   const ids = pieces.map(piece => piece.id)
-  const result = editor.change('拆分矢量', draft => {
+  const pointEdit = keepPointEdit ? {
+    layer: node.id, splitLayers: ids,
+    before: { editingVertex, editingVertices: [...(editingVertices ?? [])] },
+    after: { editingVertex: null, editingVertices: [] },
+  } : undefined
+  const result = editor.change(label, draft => {
     const list = (parentId ? draft.nodes[parentId]?.children : undefined) ??
       draft.pages.find(item => item.id === page)?.children
     const at = list?.indexOf(node.id) ?? -1
     if (!list || at < 0) throw new Error('矢量图层已不存在')
     for (const piece of pieces) draft.nodes[piece.id] = piece
     list.splice(at, 1, ...ids)
-  }, ids)
+  }, ids, undefined, 'user', 'other', undefined, false, undefined, pointEdit)
   if (result.status !== 'committed') return false
+  if (pointEdit) return true
   const receipt = editor.committedEditReceipt(result)
   if (receipt?.document === editor.state.doc && receipt.revision === editor.state.version &&
       receipt.session === editor.sessionGeneration && editor.state.selection.length === ids.length &&

@@ -1,6 +1,6 @@
 import type { DesignNode, Edge, Network, Vertex } from './model'
 
-export function splitVectorPaths(node: DesignNode | undefined): Network[] | null {
+export function splitVectorPaths(node: DesignNode | undefined, cutAt?: string): Network[] | null {
   if (!node || node.kind !== 'vector' || !node.network || node.children.length ||
       node.instance || node.instanceOrigin || node.component || node.componentSet) return null
   const source = node.network
@@ -12,6 +12,7 @@ export function splitVectorPaths(node: DesignNode | undefined): Network[] | null
     from.push(edge)
     to.push(edge)
   }
+  if (cutAt !== undefined && incident.get(cutAt)?.length !== 2) return null
 
   const paths: Network[] = []
   const visited = new Map<string, number>()
@@ -28,7 +29,7 @@ export function splitVectorPaths(node: DesignNode | undefined): Network[] | null
         path.vertices.push(vertices.get(to)!)
       }
       const neighbors = incident.get(to)!
-      if (neighbors.length !== 2) break
+      if (neighbors.length !== 2 || to === cutAt) break
       from = to
       edge = neighbors[0] === edge ? neighbors[1] : neighbors[0]
     }
@@ -45,12 +46,16 @@ export function splitVectorPaths(node: DesignNode | undefined): Network[] | null
   // Traverse branches and open ends first. Remaining edges belong to cycles.
   for (const vertex of source.vertices) {
     const neighbors = incident.get(vertex.id)!
-    if (neighbors.length === 2) continue
+    if (neighbors.length === 2 && vertex.id !== cutAt) continue
     for (const edge of neighbors) if (!visited.has(edge.id)) addPath(vertex, edge)
   }
   for (const edge of source.edges) if (!visited.has(edge.id)) addPath(vertices.get(edge.from)!, edge)
   for (const vertex of source.vertices) if (!incident.get(vertex.id)!.length) addPath(vertex)
   if (paths.length < 2) return null
+  // Cutting a single open path must leave one copy of its anchor on each side.
+  // Leave the other subpaths alone if the edit would split more than this path.
+  if (cutAt !== undefined && (paths.length !== 2 ||
+      paths.some(path => !path.edges.length || !path.vertices.some(vertex => vertex.id === cutAt)))) return null
 
   // A face must stay in one path. Splitting its boundary would lose its fill.
   for (const face of source.filledFaces ?? []) {
