@@ -1,4 +1,5 @@
 import { dispatchEditorCommand } from './editor-commands'
+import { sketchLayoutShown } from './sketch-canvas-grids'
 import { desktopBridge } from './desktop'
 import { shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { useShortcutProfile } from './shortcut-preference'
@@ -179,12 +180,12 @@ export function ViewControls({
           }}>{label('中心选择', 'Center selection')}{centerKey && <kbd>{centerKey}</kbd>}</button>}
           {sketch && <>
             <label><input type="checkbox" checked={s.grid}
-              onChange={e => editor.set({ grid: e.target.checked })} />{label('显示网格', 'Show grid')}</label>
+              onChange={e => editor.set({ grid: e.target.checked })} />{label('显示网格', 'Show grid')}{shortcutLabel('toggle-grid', shortcut) && <kbd>{shortcutLabel('toggle-grid', shortcut)}</kbd>}</label>
             <button type="button" onClick={() => {
               if (menu.current) menu.current.open = false
-              document.querySelector<HTMLButtonElement>('.app-settings-button')?.click()
-            }}>{label('网格设置…', 'Grid settings…')}</button>
-            <label><input type="checkbox" checked={s.showAuthoredLayout !== false}
+              void dispatchEditorCommand(editor, 'sketch-grid-settings')
+            }}>{label('网格设置…', 'Grid settings…')}{shortcutLabel('sketch-grid-settings', shortcut) && <kbd>{shortcutLabel('sketch-grid-settings', shortcut)}</kbd>}</button>
+            <label><input type="checkbox" checked={sketchLayoutShown(editor)}
               onChange={e => editor.set({ showAuthoredLayout: e.target.checked })} />{label('显示布局', 'Show layout guides')}{profile === 'sketch-like' && shortcut.platform === 'mac' && <kbd>⌃ L</kbd>}</label>
             {([['sketchOutlines','显示图层选框','Show Layer Selection'],
               ['sketchHighlights','显示图层高亮','Show Layer Highlight'],
@@ -195,16 +196,11 @@ export function ViewControls({
               onChange={event => interfacePreference.set({ sketchPrototyping: event.target.checked })}/>{label('显示原型', 'Show Prototyping')}{prototypingKey && <kbd>{prototypingKey}</kbd>}</label>
             <label><input type="checkbox" checked={!!s.showOverview}
               onChange={e => editor.set({ showOverview: e.target.checked })} />{label('显示迷你地图', 'Show minimap')}{profile === 'sketch-like' && shortcut.platform === 'mac' && <kbd>⌃ M</kbd>}</label>
-            <button type="button" disabled={!s.selection.length || s.doc.nodes[s.selection[0]]?.kind !== 'frame'}
+            <button type="button"
               onClick={() => {
                 if (menu.current) menu.current.open = false
-                document.getElementById('design-properties-tab')?.click()
-                requestAnimationFrame(() => {
-                  const heading = document.getElementById('layout-grid-settings')
-                  heading?.scrollIntoView({ block: 'nearest' })
-                  heading?.focus({ preventScroll: true })
-                })
-              }}>{label('布局设置…', 'Layout settings…')}</button>
+                void dispatchEditorCommand(editor, 'sketch-layout-settings')
+              }}>{label('布局设置…', 'Layout settings…')}{shortcutLabel('sketch-layout-settings', shortcut) && <kbd>{shortcutLabel('sketch-layout-settings', shortcut)}</kbd>}</button>
           </>}
           <label><input type="checkbox" aria-label={text.wheelZoom} checked={s.scrollWheelZoom}
             onChange={e => editor.setScrollWheelZoom(e.target.checked)}/>{text.wheelZoom}</label>
@@ -301,7 +297,8 @@ export function ViewControls({
             />
             {text.snap}
           </label>
-          <label><input type="checkbox" checked={!!s.rulers} onChange={e=>editor.set({rulers:e.target.checked})}/>{text.rulers}<kbd>⇧R</kbd></label>
+          <label><input type="checkbox" checked={!!s.rulers} onChange={e=>editor.set({rulers:e.target.checked})}/>{text.rulers}
+            {shortcutLabel('toggle-rulers', shortcut) && <kbd>{shortcutLabel('toggle-rulers', shortcut)}</kbd>}</label>
           {!sketch && outlineAvailable && <details className="view-outline-options">
             <summary>{label('轮廓', 'Outlines')}</summary>
             <label><input type="checkbox" checked={!!s.outlines} disabled={editor.interactionActive}
