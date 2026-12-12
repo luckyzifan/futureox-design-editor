@@ -205,7 +205,10 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
         modalKeyDown(event, () => setMenu(null))
       }}>
       <button type="button" role="menuitem" onClick={() => action(onRename)}>{text.renamePage}</button>
-      <button type="button" role="menuitem" onClick={() => action(id => editor.duplicatePage(id), true)}>{text.duplicatePage}</button>
+      <button type="button" role="menuitem" onClick={() => action(id => {
+        if (editor.duplicatePage(id, uiMode) && uiMode === 'figma')
+          pane.current?.closest('.editor-shell')?.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
+      }, true)}>{text.duplicatePage}</button>
       <button type="button" role="menuitem" disabled={userPages(state.doc)[0].id === menu.id} onClick={() => action(id => {
         const visible = userPages(editor.state.doc), at = visible.findIndex(page => page.id === id)
         if (at > 0) editor.reorderPage(id, visible[at - 1].id)
