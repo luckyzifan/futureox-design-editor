@@ -210,6 +210,8 @@ export function desktopRuntimeFiles(platform = process.platform) {
   ]
 }
 
+export const PROFILING_SIDECAR_MARKER = '.profiling-sidecars'
+
 export async function assertCurrentDesktopBuild(
   desktop,
   {
@@ -220,6 +222,7 @@ export async function assertCurrentDesktopBuild(
     expectedNativeFeatures,
     expectedRenderExperiments,
     expectedInputs,
+    allowProfilingSidecars = false,
   } = {},
 ) {
   const reject = reason => { throw new Error(`${reason} in ${output}. Rebuild the desktop app first.`) }
@@ -241,6 +244,15 @@ export async function assertCurrentDesktopBuild(
       throw error
     })
     if (!info.isFile() || !info.size) reject(`Expected a non-empty regular file for ${relative}`)
+  }
+  const marker = path.join(output, PROFILING_SIDECAR_MARKER)
+  const profiling = await lstat(marker).catch(error => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
+  if (profiling && (!allowProfilingSidecars || !profiling.isFile() || profiling.size !== 6 ||
+      await readFile(marker, 'utf8') !== 'ready\n')) {
+    reject('Desktop has profiling sidecars or an unfinished profiling install')
   }
   await check('build-manifest.json')
   const manifest = JSON.parse(await readFile(path.join(output, 'build-manifest.json'), 'utf8'))

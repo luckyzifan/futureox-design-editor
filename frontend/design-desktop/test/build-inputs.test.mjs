@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promis
 import os from 'node:os'
 import path from 'node:path'
 import { writeDesktopFixture } from './desktop-build-fixture.mjs'
-import { assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, isCurrentDesktopBuild, renderExperiments, BUILD_DIRECTORIES, BUILD_FILES } from '../scripts/build-inputs.mjs'
+import { assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, isCurrentDesktopBuild, renderExperiments, BUILD_DIRECTORIES, BUILD_FILES, PROFILING_SIDECAR_MARKER } from '../scripts/build-inputs.mjs'
 
 test('isolated desktop output is explicit and cannot erase an existing directory or symlink', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'forma-build-output-'))
@@ -194,4 +194,19 @@ test('isCurrentDesktopBuild enables --if-stale reuse and rejects profile, target
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('profile capture admits a completed profiling install while a normal desktop build rejects it', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'futureox-profiled-build-'))
+  try {
+    const { desktop, output } = await writeDesktopFixture(root)
+    const marker = path.join(output, PROFILING_SIDECAR_MARKER)
+    await writeFile(marker, 'staging\n')
+    await assert.rejects(assertCurrentDesktopBuild(desktop, { allowProfilingSidecars: true }), /unfinished profiling/)
+    await writeFile(marker, 'ready\n')
+    await assert.rejects(assertCurrentDesktopBuild(desktop), /profiling sidecars/)
+    await assertCurrentDesktopBuild(desktop, { allowProfilingSidecars: true })
+    await rm(marker)
+    await assertCurrentDesktopBuild(desktop)
+  } finally { await rm(root, { recursive: true, force: true }) }
 })

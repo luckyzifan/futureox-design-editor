@@ -89,12 +89,22 @@ opt-level = 2
 [profile.desktop-dev.build-override]
 opt-level = 3
 
-# Native flamegraph profile (`samply` / `xcrun xctrace` / `cargo flamegraph`):
-# full release optimizations with line-tables and symbols retained.
+# Native flamegraph profile (`samply` / `xcrun xctrace` / `cargo flamegraph` /
+# `scripts/profile-flame.mjs`): release optimizations with line-tables and
+# symbols retained, but no LTO and 16 codegen units so profiling rebuilds link
+# quickly. `profile-flame.mjs --keep-names` adds `-C force-frame-pointers=yes`
+# via RUSTFLAGS so samplers can unwind optimized stacks reliably.
 [profile.profiling]
 inherits = "release"
 debug = "line-tables-only"
-strip = false
+strip = "none"
+lto = false
+codegen-units = 16
+
+# Overrides are not inherited: keep build scripts/proc-macros optimized like
+# [profile.release.build-override] so profiling builds stay fast.
+[profile.profiling.build-override]
+opt-level = 3
 
 [patch.crates-io]
 moxcms = { path = "../vendor/moxcms" }
