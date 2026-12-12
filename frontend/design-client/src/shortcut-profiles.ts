@@ -50,8 +50,6 @@ const common: ShortcutBinding[] = [
 ]
 const figmaBindings: ShortcutBinding[] = [
   { command: 'copy-as-png', combo: 'Mod+Shift+C' },
-  // Mac desktop Figma 126: Shift+O and Command+Y show outlines.
-  // Shift+Command+O is Outline Stroke, not a third outlines chord.
   { command: 'toggle-outlines', combo: 'Shift+O' },
   { command: 'toggle-outlines', combo: 'Mod+Y' },
   { command: 'detach-instance', combo: 'Mod+Alt+B' },
@@ -195,6 +193,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     )
     if (desktop) bindings.unshift({ command: 'fit-frame-content', combo: 'Mod+Shift+F' }, { command: 'new-page', combo: 'Mod+Shift+N' }, { command: 'zoom-100', combo: 'Mod+0' }, { command: 'zoom-fit', combo: 'Mod+1' }, { command: 'zoom-selection', combo: 'Mod+2' }, { command: 'center-selection', combo: 'Mod+3' }, { command: 'frame-selection', combo: 'Mod+F' })
   } else {
+    if (platform === 'mac') bindings.unshift({ command: 'toggle-outlines', combo: 'Mod+Shift+O' })
     bindings.push(
       { command: 'auto-layout', combo: 'Shift+A' }, { command: 'remove-auto-layout', combo: 'Alt+Shift+A' },
       { command: 'align-left', combo: 'Alt+A' },
@@ -217,9 +216,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       // edit, and the eraser inside vector edit. The outlines view and
       // conversion of strokes have separate shortcuts.
       { command: 'eraser-or-prototype', combo: 'Shift+E' },
-      // Mac desktop Figma 126 Outline Stroke is Shift+Command+O.
-      // Command+Option+O stays Sketch's Convert to Outlines.
-      { command: 'outline-stroke', combo: 'Mod+Shift+O' },
+      { command: 'outline-stroke', combo: platform === 'mac' ? 'Mod+Alt+O' : 'Mod+Shift+O' },
       // Mac desktop Figma "Remove stroke" is Shift+/. On a US keyboard that
       // chord reports key "?" and code Slash. Control is not part of it:
       // Control+Shift+? opens the shortcuts panel.

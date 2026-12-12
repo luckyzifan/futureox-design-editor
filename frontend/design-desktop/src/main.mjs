@@ -1908,6 +1908,7 @@ async function buildWindow() {
     const sketchMenu = interfaceMode === 'sketch' && process.platform === 'darwin'
     const figmaMenu = interfaceMode === 'figma'
     const viewMenu = buildViewMenu({
+      platform: process.platform,
       guiTest,
       captureGuiScreenshot: async () => {
         const screenshot = path.join(app.getPath('userData'), 'desktop-gui-test.png')
@@ -2055,7 +2056,7 @@ async function buildWindow() {
             { type: 'separator' },
             { label: 'Flip Horizontal', accelerator: 'Shift+H', registerAccelerator: false, click: () => sendCommand('flip-horizontal') },
             { label: 'Flip Vertical', accelerator: 'Shift+V', registerAccelerator: false, click: () => sendCommand('flip-vertical') },
-            { label: 'Outline Stroke', accelerator: 'CmdOrCtrl+Shift+O', registerAccelerator: false, click: () => sendCommand('outline-stroke') },
+            { label: 'Outline Stroke', accelerator: crossPlatformAccelerator('Alt+Command+O', 'CmdOrCtrl+Shift+O', process.platform), registerAccelerator: false, click: () => sendCommand('outline-stroke') },
             {
               label: 'Boolean Groups',
               submenu: [
