@@ -13,6 +13,7 @@ import { applyWholeTextStyle, styleTextRange } from './text'
 import { commitPendingEdits } from './pending-edits'
 import { interfacePreference } from './interface-preference'
 import { requestSketchWorkspaceAction } from './sketch-workspace-actions'
+import { sketchPathAction } from './sketch-path-commands'
 import { startOrResumeAgentSession, toggleAgentDock } from './design-ai/design-agent-dock'
 import { paintRowOwnsKeyboard } from './paint-row-keyboard'
 export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
@@ -25,6 +26,8 @@ export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, contex
   if (context.uiMode === 'sketch' && binding?.preserveFrameContents && binding.command === 'resize-height-decrease-large'
       && !editableFrameCrop(editor) && editor.state.selection.some(id => editor.parentMap().get(id) !== editor.state.page))
     return { command: 'sketch-move-up', combo: binding.combo }
+  if (binding?.command === 'outline-stroke' && context.uiMode === 'sketch' && context.platform === 'mac' &&
+      sketchPathAction(editor) === 'close') return { ...binding, command: 'close-path' }
   return binding
 }
 

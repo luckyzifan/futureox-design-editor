@@ -515,7 +515,7 @@ contextBridge.exposeInMainWorld(
           'sketch-stack-main-between', 'sketch-stack-main-evenly', 'sketch-stack-main-around', 'sketch-stack-cross-start', 'sketch-stack-cross-center', 'sketch-stack-cross-end', 'sketch-ignore-stack',
           'auto-layout', 'remove-auto-layout', 'make-grid', 'toggle-pixel-grid', 'toggle-pixel-preview', 'toggle-layout-grids', 'toggle-rulers', 'toggle-outlines', 'toggle-ui', 'toggle-property-labels', 'tidy-up',
           'text-bold', 'text-italic', 'text-underline', 'text-strikethrough', 'text-align-left', 'text-align-center', 'text-align-right',
-          'close-path', 'join-paths', 'smooth-join', 'delete-and-heal', 'split-vector', 'simplify-vector', 'offset-vector',
+          'close-path', 'open-path', 'join-paths', 'smooth-join', 'delete-and-heal', 'split-vector', 'simplify-vector', 'offset-vector',
           'set-tool-cut', 'reverse-order', 'rotate-copies', 'outline-stroke', 'convert-vector', 'boolean-add',
           'toggle-grid', 'toggle-layout-guides', 'toggle-overview', 'sketch-grid-settings', 'sketch-layout-settings', 'text-align-justify', 'text-align-top', 'text-align-middle', 'text-align-bottom', 'text-change-typeface', 'text-kern-default', 'text-case-none', 'text-case-upper', 'text-case-lower', 'text-list-none', 'text-bullet-list', 'text-numbered-list', 'toggle-text-direction', 'increase-font-size', 'decrease-font-size', 'decrease-letter-spacing', 'increase-letter-spacing', 'rename-all', 'rename-with-last-format',
           'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude', 'next-page', 'previous-page', 'command-search', 'shortcut-reference',

@@ -1,10 +1,11 @@
 import { afterEach, expect, test } from 'vitest'
 import { dispatchEditorCommand, resolveDesktopEditorCommand } from './editor-commands'
+import { resolveEditorShortcut } from './editor-shortcuts'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { apply, worldMatrix } from './geometry'
 import { blank, node } from './model'
-import { canCloseSelectionPath, canJoinSelectionPaths, canReverseSelectionPath, closeablePath, reversiblePath } from './sketch-path-commands'
+import { canCloseSelectionPath, canJoinSelectionPaths, canReverseSelectionPath, closeablePath, reversiblePath, sketchPathAction } from './sketch-path-commands'
 
 const editors: Editor[] = []
 afterEach(() => {
@@ -128,6 +129,25 @@ test.each([
   expect(editor.state.doc).toBe(before)
   expect(editor.state.selection).toEqual(selection)
   expect(editor.canUndo).toBe(false)
+})
+
+test('Sketch Option+Command+O closes an open contour and selects Outline for a closed contour', async () => {
+  const { editor, path } = openPathEditor()
+  const before = editor.state.doc
+  const event = { key: 'ø', code: 'KeyO', metaKey: true, altKey: true, shiftKey: false, ctrlKey: false,
+    repeat: false, isComposing: false, defaultPrevented: false }
+  const context = { uiMode: 'sketch', profile: 'sketch-like', platform: 'mac', desktop: true } as const
+  expect(sketchPathAction(editor)).toBe('close')
+  expect(resolveEditorShortcut(editor, event, context)?.command).toBe('close-path')
+  await dispatchEditorCommand(editor, 'close-path')
+  expect(editor.state.doc.nodes[path.id].network?.edges).toHaveLength(3)
+  expect(sketchPathAction(editor)).toBe('open')
+  expect(resolveEditorShortcut(editor, event, context)?.command).toBe('outline-stroke')
+  editor.set({ tool: 'vector' })
+  expect(resolveEditorShortcut(editor, event, context)?.command).toBe('outline-stroke')
+  editor.undo()
+  expect(editor.state.doc).toEqual(before)
+  expect(sketchPathAction(editor)).toBe('close')
 })
 
 test.each([false, true])('Close Path closes and Open Path reopens the directed contour with undo (reordered vertices: %s)', async reorderVertices => {

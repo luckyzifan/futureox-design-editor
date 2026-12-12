@@ -1,5 +1,6 @@
 import type { Editor } from './engine'
 import { apply, inverse } from './geometry'
+import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
 import { uid, type DesignDocument, type DesignNode, type Edge, type Network, type Point } from './model'
 import type { PrototypeAction } from './prototype'
 
@@ -70,6 +71,22 @@ export function canOpenSelectionPath(editor: Editor): boolean {
 export function canCloseSelectionPath(editor: Editor): boolean {
   const ids = editor.topSelection()
   return closeablePath(editor.state.doc, ids) || openablePath(editor.state.doc, ids)
+}
+
+export type SketchPathAction = 'none' | 'close' | 'open'
+const pathActions = new WeakMap<Network, SketchPathAction>()
+
+export function sketchPathAction(editor: Editor): SketchPathAction {
+  const { doc, selection } = editor.state
+  const target = pathNode(doc, selection)
+  if (!target?.network || target.kind !== 'vector') return 'none'
+  const parents = editor.parentMap(doc)
+  if (isEffectivelyLocked(doc, target.id, parents) || isEffectivelyHidden(doc, target.id, parents)) return 'none'
+  const cached = pathActions.get(target.network)
+  if (cached) return cached
+  const action = closeablePath(doc, selection) ? 'close' : openablePath(doc, selection) ? 'open' : 'none'
+  pathActions.set(target.network, action)
+  return action
 }
 
 export function canReverseSelectionPath(editor: Editor): boolean {
