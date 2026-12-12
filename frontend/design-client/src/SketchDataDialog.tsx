@@ -26,7 +26,10 @@ export function SketchDataDialog({
 }) {
   const { locale } = useInterfacePreferences()
   const tx = (zh: string, en: string) => (locale === 'en' ? en : zh)
-  const s = useSyncExternalStore(editor.subscribe, editor.snapshot)
+  // panelSnapshot: this dialog never reads the camera; parking/committing a
+  // wheel view must not re-render the dataset list. doc/selection changes
+  // still publish a new snapshot.
+  const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const datasets = listSketchDatasets(s.doc)
   const dialog = useRef<HTMLElement>(null)
   const firstControl = useRef<HTMLSelectElement>(null)
