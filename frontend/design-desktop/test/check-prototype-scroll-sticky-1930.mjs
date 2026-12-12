@@ -15,6 +15,7 @@ const expect = assertions.configure({ timeout: 20000 })
 const executablePath = createRequire(path.join(desktop, 'package.json'))('electron')
 const scratch = await createTestScratch('prototype-1930-')
 let app
+let child
 let failure
 try {
   app = await _electron.launch({
@@ -24,6 +25,7 @@ try {
     env: scratch.environment(),
     timeout: 60000,
   })
+  child = app.process()
   const host = await app.evaluate(({ app: electron }) => ({
     argv: process.argv,
     cpu: electron.commandLine.hasSwitch('disable-gpu'),
@@ -214,9 +216,14 @@ try {
     stage: 'rgb(236, 238, 242)',
     cpu: 'core-cpu-only',
   }))
+  await page.keyboard.press('Escape')
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close())
+  const discard = page.locator('[data-desktop-dialog]').getByRole('button', { name: /^(不保存|Don't save)$/i })
+  await expect(discard).toBeVisible()
+  await Promise.all([page.waitForEvent('close'), discard.click()])
 } catch (error) {
   failure = error
   throw error
 } finally {
-  await closeTestElectron(scratch, app, undefined, { priorError: failure })
+  await closeTestElectron(scratch, child?.exitCode === null ? app : undefined, child, { priorError: failure })
 }

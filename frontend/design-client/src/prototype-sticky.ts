@@ -1,6 +1,8 @@
 import { scene } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
 import { prototypeFrameView } from './prototype'
+import { PROTOTYPE_SCROLL_BEHAVIOR_KEY } from './prototype-presentation'
+import { readSketchNodeBinding } from './sketch-node-bindings'
 
 /** Viewport position of a sticky edge, in the scrolling frame's space.
  * Before `natural`, the layer scrolls with the content. Between `natural` and
@@ -42,7 +44,7 @@ export function prototypeStickySplit(doc: DesignDocument, baseMain: DesignDocume
     const node = doc.nodes[id]
     if (!node || node.visible === false) return
     if (node.fixedToViewport === true) return
-    if (node.stickyScroll === true) {
+    if (node.stickyScroll === true || readSketchNodeBinding(doc, node, PROTOTYPE_SCROLL_BEHAVIOR_KEY) === 'sticky') {
       stickyRoots.push(id)
       return
     }

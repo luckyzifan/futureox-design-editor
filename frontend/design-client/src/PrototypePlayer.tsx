@@ -51,6 +51,7 @@ import { applyPrototypePointer, normalizePrototypeKey, type PrototypeGesture, ty
 import { animatePrototypeScroll } from './prototype-scroll'
 import { computeStickyScreenTop, offsetStickyDocument, prototypeStickySplit } from './prototype-sticky'
 import { DEVICE_FRAME_PRESETS, PRESENTATION_BACKDROPS, resolveDeviceFrame, type DeviceFramePresetId, type PresentationBackdropId } from './prototype-device'
+import { formatOverlayBackdropCss, readAuthoredOverlayBackdropConfig, readPrototypeDevicePreset } from './prototype-presentation'
 import {
   computeFigmaPreviewMetrics,
   computeInitialInlineSize,
@@ -146,7 +147,7 @@ export function PrototypePlayer({
   const [hideHints, setHideHints] = useState(() => native && sessionStorage.getItem('hide-hints') === 'true')
   const [hideToolbar, setHideToolbar] = useState(false)
   const [hint, setHint] = useState(0)
-  const [devicePreset, setDevicePreset] = useState<DeviceFramePresetId>('none')
+  const [deviceOverride, setDeviceOverride] = useState<DeviceFramePresetId | null>(null)
   const [stageBackdrop, setStageBackdrop] = useState<PresentationBackdropId>('default')
   const [showHotspotHints, setShowHotspotHints] = useState(true)
   useEffect(() => {
@@ -278,7 +279,8 @@ export function PrototypePlayer({
     if (!inline || sketch || native || !responsive) return null
     const authored = source.nodes[state.current]
     if (!authored) return null
-    const preset = resolveDeviceFrame(devicePreset, authored.width, authored.height)
+    const requestedDevice = deviceOverride ?? readPrototypeDevicePreset(source, authored)
+    const preset = resolveDeviceFrame(requestedDevice, authored.width, authored.height)
     const padW = preset.id === 'none' ? 0 : preset.bezelPx * 2 + 8
     const padH = preset.id === 'none' ? 0
       : preset.bezelPx * 2 + (preset.notch === 'browser' ? 22 : 0) + (preset.hasChin ? 24 : 0) + 8
@@ -286,7 +288,7 @@ export function PrototypePlayer({
       width: Math.max(200, Math.round(inlineSize.width - 20 - padW)),
       height: Math.max(140, Math.round(inlineSize.height - 56 - padH)),
     }
-  }, [devicePreset, inline, inlineSize.height, inlineSize.width, native, responsive, sketch, source, state.current])
+  }, [deviceOverride, inline, inlineSize.height, inlineSize.width, native, responsive, sketch, source, state.current])
   const layoutSource = useMemo(() => {
     if (!responsiveStage) return source
     const authored = source.nodes[state.current]
@@ -433,6 +435,7 @@ export function PrototypePlayer({
   const scrollX = overflow === 'horizontal' || overflow === 'both'
   const scrollY = overflow === 'vertical' || overflow === 'both'
   const screen = sketch && (scrollX || scrollY) ? sketchViewport(doc, n) ?? frame : frame
+  const devicePreset = deviceOverride ?? readPrototypeDevicePreset(doc, doc.nodes[current])
   const device = useMemo(
     () => resolveDeviceFrame(sketch || native ? 'none' : devicePreset, frame.width, frame.height),
     [sketch, native, devicePreset, frame.width, frame.height],
@@ -1121,7 +1124,7 @@ export function PrototypePlayer({
             aria-label={locale === 'en' ? 'Device frame' : '设备外框'}
             data-testid="prototype-device-select"
             value={devicePreset}
-            onChange={event => setDevicePreset(event.currentTarget.value as DeviceFramePresetId)}
+            onChange={event => setDeviceOverride(event.currentTarget.value as DeviceFramePresetId)}
           >
             <option value="none">{locale === 'en' ? 'No device' : '无外框'}</option>
             <option value="auto">{locale === 'en' ? 'Auto device' : '自动外框'}</option>
@@ -1332,6 +1335,7 @@ export function PrototypePlayer({
             </div>
           </div>
           {stickySplit && <div data-testid="prototype-sticky-layer"
+            data-sticky-node={stickySplit.layers[0]?.id}
             data-sticky-screen={String(scrollY ? computeStickyScreenTop(stickySplit.layers[0].naturalY, stickySplit.layers[0].maxY, scrollPosition.top / zoom) : stickySplit.layers[0].naturalY)}
             style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 1, overflow: 'hidden' }}>
             <div aria-hidden="true" style={{ position: 'absolute', inset: 0 }}>
@@ -1395,7 +1399,8 @@ export function PrototypePlayer({
             const position = state.overlayPositions?.[index]
             const origin = position?.origin || 'center', padding = (position?.padding || 0) * zoom
             const tint = sketchBackdrop(sketch ? overlay?.backdrop : undefined)
-            const closeOutside = sketch ? overlay?.interaction === 1 : position?.closeOnOutsideClick === true
+            const authoredOverlayBackdrop = !sketch ? readAuthoredOverlayBackdropConfig(doc, doc.nodes[id]) : null
+            const closeOutside = sketch ? overlay?.interaction === 1 : (position?.closeOnOutsideClick !== undefined ? position.closeOnOutsideClick === true : !!authoredOverlayBackdrop?.closeOnOutsideClick)
             const anchored = placed.find(p => p.layer.index === index)
             const left = anchored ? anchored.x * zoom : origin === 'manual' ? (position?.x || 0) * zoom : origin.endsWith('left') ? padding : origin.endsWith('right')
               ? frame.width * zoom - box.width * zoom - padding : (frame.width - box.width) * zoom / 2
@@ -1415,7 +1420,12 @@ export function PrototypePlayer({
                 inset: 0,
                 overflow: sketch ? 'hidden' : undefined,
                 background: tint.enabled ? tint.color + Math.round(tint.opacity * 255).toString(16).padStart(2, '0')
-                  : overlayBackdropPaint(position),
+                  : position?.background === false ? 'transparent'
+                  : (position?.backgroundColor !== undefined || position?.backgroundOpacity !== undefined)
+                    ? overlayBackdropPaint(position)
+                    : authoredOverlayBackdrop
+                      ? formatOverlayBackdropCss(authoredOverlayBackdrop.color, authoredOverlayBackdrop.opacity)
+                      : overlayBackdropPaint(position),
                 backdropFilter: tint.blur ? `blur(${tint.radius * zoom}px) saturate(${tint.saturation})` : undefined,
                 pointerEvents: overlay?.interaction === 2 || position?.toggle || position?.sketchHold ? 'none' : 'auto',
                 zIndex: index + (sketch ? 4 : 1),

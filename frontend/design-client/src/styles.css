@@ -3924,6 +3924,17 @@ html[data-reduced-motion=true] .animation-modal * {
   cursor: default;
 }
 
+.smart-animate-badge {
+  font-size: 11px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: rgba(13, 153, 255, 0.1);
+  color: var(--workspace-accent, #0d99ff);
+  margin: 4px 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .vector-edit-bar {
   position: absolute;
   left: 50%;

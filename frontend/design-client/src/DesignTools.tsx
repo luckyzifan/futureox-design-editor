@@ -26,6 +26,13 @@ import type { Interaction, PrototypeAction, PrototypeOverflow, PrototypeScrollBe
 import { assignPrototypeScrollBehavior, hasSchemaExtras, readPrototypeScrollBehavior } from './prototype'
 import { PrototypeFlowsPanel } from './PrototypeFlowsPanel'
 import { addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
+import {
+  DEVICE_FRAME_PRESETS,
+  readPrototypeDevicePreset,
+  smartAnimateMatchedLayers,
+  writePrototypeDevicePreset,
+  type DeviceFramePresetId,
+} from './prototype-presentation'
 import { jumpToNode } from './canvas-navigation'
 import { ImportOwner, importStep } from './import-ownership'
 import { SketchLibraryReplacement } from './SketchLibraryReplacement'
@@ -339,19 +346,46 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
             <section>
               {n && (
                 <>
-                  {selection.length === 1 && n.kind === 'frame' && <label className="labeled-select">
-                    {tr('溢出滚动')}
-                    <select aria-label={tr('溢出滚动')} value={n.prototypeOverflow ?? 'none'} disabled={n.locked}
-                      onChange={event => {
-                        const overflow = event.target.value as PrototypeOverflow
-                        editor.updateProperties([n.id], frame => { frame.prototypeOverflow = overflow }, '设置原型溢出滚动')
-                      }}>
-                      <option value="none">{tr('不滚动')}</option>
-                      <option value="horizontal">{tr('水平滚动')}</option>
-                      <option value="vertical">{tr('垂直滚动')}</option>
-                      <option value="both">{tr('双向滚动')}</option>
-                    </select>
-                  </label>}
+                  {selection.length === 1 && n.kind === 'frame' && (
+                    <>
+                      <label className="labeled-select">
+                        {tr('溢出滚动')}
+                        <select aria-label={tr('溢出滚动')} value={n.prototypeOverflow ?? 'none'} disabled={n.locked}
+                          onChange={event => {
+                            const overflow = event.target.value as PrototypeOverflow
+                            editor.updateProperties([n.id], frame => { frame.prototypeOverflow = overflow }, '设置原型溢出滚动')
+                          }}>
+                          <option value="none">{tr('不滚动')}</option>
+                          <option value="horizontal">{tr('水平滚动')}</option>
+                          <option value="vertical">{tr('垂直滚动')}</option>
+                          <option value="both">{tr('双向滚动')}</option>
+                        </select>
+                      </label>
+                      <label className="labeled-select">
+                        {locale === 'en' ? 'Device frame' : '演示设备外框'}
+                        <select
+                          aria-label={locale === 'en' ? 'Device frame' : '演示设备外框'}
+                          value={readPrototypeDevicePreset(doc, n)}
+                          disabled={n.locked}
+                          onChange={event => {
+                            const preset = event.target.value as DeviceFramePresetId
+                            editor.change('设置演示设备外框', draft => {
+                              const frame = draft.nodes[n.id]
+                              if (frame) writePrototypeDevicePreset(draft, frame, preset)
+                            })
+                          }}
+                        >
+                          <option value="none">{locale === 'en' ? 'No device frame' : '无设备外框'}</option>
+                          <option value="auto">{locale === 'en' ? 'Auto-fit frame' : '自动匹配画板尺寸'}</option>
+                          {DEVICE_FRAME_PRESETS.filter(p => p.id !== 'none').map(preset => (
+                            <option key={preset.id} value={preset.id}>
+                              {locale === 'en' ? preset.en : preset.zh}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </>
+                  )}
                   {selection.length === 1 && outerPrototypeFrame(doc, n.id) && outerPrototypeFrame(doc, n.id) !== n.id && <label className="labeled-select">
                     {locale === 'en' ? 'Scroll behavior' : '滚动定位'}
                     <select aria-label={locale === 'en' ? 'Scroll behavior' : '滚动定位'} data-testid="prototype-scroll-behavior" value={readPrototypeScrollBehavior(n)} disabled={n.locked}
@@ -655,6 +689,13 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           {['navigate','back'].includes(a.kind) && <select aria-label={tr('过渡方式')} value={a.transitionStyle ?? ''} onChange={ev=>action(i,j,x=>{x.transitionStyle=(ev.target.value || undefined) as PrototypeAction['transitionStyle']})}>
                             <option value="">{tr('智能动画')}</option><option value="dissolve">{tr('溶解（透明度）')}</option><option value="none">{locale === 'en' ? 'Instant' : '即时'}</option><option value="slide-left">{tr('从左滑入')}</option><option value="slide-right">{tr('从右滑入')}</option><option value="slide-top">{tr('从上滑入')}</option><option value="slide-bottom">{tr('从下滑入')}</option>
                           </select>}
+                          {a.kind === 'navigate' && !a.transitionStyle && a.target && (() => {
+                            const { matchedNames } = smartAnimateMatchedLayers(doc, outerPrototypeFrame(doc, n.id), a.target)
+                            return <div className="smart-animate-badge" data-testid="smart-animate-match-badge"
+                              title={matchedNames.slice(0, 6).join(', ') || undefined}>
+                              {locale === 'en' ? `Unique same-named layers (${matchedNames.length})` : `唯一同名图层（${matchedNames.length}）`}
+                            </div>
+                          })()}
                           <label className="prototype-inline-field">
                             <span>{locale === 'en' ? 'Duration (ms)' : '时长 (ms)'}</span>
                             <input
