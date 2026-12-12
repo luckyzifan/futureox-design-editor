@@ -1,0 +1,292 @@
+//! Revision-owned scene support. A lane keeps the original binary64 bound and
+//! roundoff proof. Names are a cold lookup table into the numeric columns.
+use super::{Bounds, Entry, ProjectionProof};
+use crate::math::Transform;
+use std::{collections::HashMap, mem::size_of};
+
+pub(super) const LANES: usize = 8;
+
+#[derive(Clone, Copy, Default)]
+#[repr(u8)]
+enum BoundKind {
+    #[default]
+    Unknown,
+    Empty,
+    Box,
+}
+
+#[derive(Default)]
+#[repr(C, align(64))]
+pub(super) struct ProjectionBlock {
+    axes: [[f64; LANES]; 4],
+    magnitude: [[f64; LANES]; 2],
+    linear: [f64; LANES],
+    translation: [f64; LANES],
+    path_halo: [f64; LANES],
+    depth: [u32; LANES],
+    max_depth: [u32; LANES],
+    fixed_path: [u32; LANES],
+    kind: [BoundKind; LANES],
+}
+
+impl ProjectionBlock {
+    pub(super) fn write(&mut self, lane: usize, entry: &Entry) {
+        self.kind[lane] = match entry.bounds {
+            Bounds::Unknown => BoundKind::Unknown,
+            Bounds::Empty => BoundKind::Empty,
+            Bounds::Box(box_) => {
+                for (axis, value) in self.axes.iter_mut().zip(box_) {
+                    axis[lane] = value;
+                }
+                BoundKind::Box
+            }
+        };
+        for (axis, value) in self.magnitude.iter_mut().zip(entry.magnitude) {
+            axis[lane] = value;
+        }
+        self.linear[lane] = entry.linear;
+        self.translation[lane] = entry.translation;
+        self.path_halo[lane] = entry.path_halo;
+        self.depth[lane] = entry.depth;
+        self.max_depth[lane] = entry.max_depth;
+        self.fixed_path[lane] = entry.fixed_path;
+    }
+
+    #[inline]
+    fn bounds(&self, lane: usize) -> Bounds {
+        match self.kind[lane] {
+            BoundKind::Unknown => Bounds::Unknown,
+            BoundKind::Empty => Bounds::Empty,
+            BoundKind::Box => Bounds::Box(std::array::from_fn(|axis| self.axes[axis][lane])),
+        }
+    }
+
+    #[inline]
+    fn proof(&self, lane: usize) -> ProjectionProof {
+        ProjectionProof {
+            magnitude: [self.magnitude[0][lane], self.magnitude[1][lane]],
+            linear: self.linear[lane],
+            translation: self.translation[lane],
+            depth: self.depth[lane],
+            max_depth: self.max_depth[lane],
+            path_halo: self.path_halo[lane],
+            fixed_path: self.fixed_path[lane],
+        }
+    }
+
+    #[inline]
+    pub(super) fn project(&self, lane: usize, camera: Transform) -> Bounds {
+        self.proof(lane).project(self.bounds(lane), camera)
+    }
+
+    pub(super) fn entry(&self, lane: usize) -> Entry {
+        let p = self.proof(lane);
+        Entry {
+            bounds: self.bounds(lane),
+            magnitude: p.magnitude,
+            linear: p.linear,
+            translation: p.translation,
+            depth: p.depth,
+            max_depth: p.max_depth,
+            own_halo: 0.,
+            path_halo: p.path_halo,
+            own_fixed: 0,
+            fixed_path: p.fixed_path,
+        }
+    }
+}
+
+#[derive(Default)]
+#[repr(C, align(64))]
+struct SupportBlock {
+    projection: ProjectionBlock,
+    own_halo: [f64; LANES],
+    own_fixed: [u32; LANES],
+}
+
+/// Removal retires the name for this revision. Coordinates in the vacant
+/// lane are unreachable, and its allocation is still charged to this owner.
+#[derive(Default)]
+pub(super) struct WorldEntries {
+    by_id: HashMap<String, u32>,
+    blocks: Vec<SupportBlock>,
+    lanes: usize,
+    key_bytes: usize,
+}
+
+impl WorldEntries {
+    const NAME_BUCKET_BYTES: usize = size_of::<(String, u32)>() + 32;
+
+    pub(super) fn with_capacity(entries: usize) -> Self {
+        Self {
+            by_id: HashMap::with_capacity(entries),
+            blocks: Vec::with_capacity(entries.div_ceil(LANES)),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.by_id.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.by_id.len()
+    }
+
+    /// Include key bytes and generous room for table/vector growth before
+    /// admitting scratch allocations or adding another row.
+    pub(super) fn upper_bytes(entries: usize, key_bytes: usize) -> usize {
+        let doubled = entries.saturating_mul(2);
+        let buckets = if entries == 0 { 0 } else { doubled.max(3) };
+        Self::bytes_for(buckets, key_bytes)
+    }
+
+    fn bytes_for(entries: usize, key_bytes: usize) -> usize {
+        entries
+            .saturating_mul(Self::NAME_BUCKET_BYTES)
+            .saturating_add(
+                entries
+                    .div_ceil(LANES)
+                    .saturating_mul(size_of::<SupportBlock>()),
+            )
+            .saturating_add(key_bytes)
+    }
+
+    pub(super) fn upper_after_insert(&self, key: &str) -> usize {
+        Self::upper_bytes(
+            self.lanes.saturating_add(1),
+            self.key_bytes.saturating_add(key.len()),
+        )
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        self.by_id
+            .capacity()
+            .saturating_mul(Self::NAME_BUCKET_BYTES)
+            .saturating_add(
+                self.blocks
+                    .capacity()
+                    .saturating_mul(size_of::<SupportBlock>()),
+            )
+            .saturating_add(self.key_bytes)
+    }
+
+    pub(super) fn insert(&mut self, key: String, entry: Entry) {
+        if self.replace(&key, entry) {
+            return;
+        }
+        let row = self.lanes;
+        let block = row / LANES;
+        if block == self.blocks.len() {
+            // Avoid Vec's initial four-block allocation for a small scene.
+            if self.blocks.capacity() == 0 {
+                self.blocks.reserve_exact(1);
+            }
+            self.blocks.push(SupportBlock::default());
+        }
+        self.lanes += 1;
+        self.key_bytes = self.key_bytes.saturating_add(key.capacity());
+        self.by_id
+            .insert(key, u32::try_from(row).expect("bounded world support row"));
+        self.write(row, &entry);
+    }
+
+    fn write(&mut self, row: usize, entry: &Entry) {
+        let block = &mut self.blocks[row / LANES];
+        let lane = row % LANES;
+        block.projection.write(lane, entry);
+        block.own_halo[lane] = entry.own_halo;
+        block.own_fixed[lane] = entry.own_fixed;
+    }
+
+    pub(super) fn replace(&mut self, key: &str, entry: Entry) -> bool {
+        let Some(&row) = self.by_id.get(key) else {
+            return false;
+        };
+        self.write(row as usize, &entry);
+        true
+    }
+
+    #[inline]
+    fn lane(&self, key: &str) -> Option<(&SupportBlock, usize)> {
+        let row = *self.by_id.get(key)? as usize;
+        Some((&self.blocks[row / LANES], row % LANES))
+    }
+
+    pub(super) fn get(&self, key: &str) -> Option<Entry> {
+        let (block, lane) = self.lane(key)?;
+        let mut entry = block.projection.entry(lane);
+        entry.own_halo = block.own_halo[lane];
+        entry.own_fixed = block.own_fixed[lane];
+        Some(entry)
+    }
+
+    #[inline]
+    pub(super) fn project(&self, key: &str, camera: Transform) -> Bounds {
+        self.lane(key).map_or(Bounds::Unknown, |(block, lane)| {
+            block.projection.project(lane, camera)
+        })
+    }
+
+    pub(super) fn retire(&mut self, key: &str) {
+        self.by_id.remove(key);
+    }
+
+    #[cfg(test)]
+    pub(super) fn contains_key(&self, key: &str) -> bool {
+        self.by_id.contains_key(key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(bounds: Bounds, halo: f64) -> Entry {
+        Entry {
+            bounds,
+            magnitude: [1024., 2048.],
+            linear: 6.,
+            translation: 2000.,
+            depth: 3,
+            max_depth: 9,
+            own_halo: halo,
+            path_halo: halo * 2.,
+            own_fixed: 6,
+            fixed_path: 12,
+        }
+    }
+
+    #[test]
+    fn derived_lanes_keep_binary64_fields_and_distinct_admission_states() {
+        let mut store = WorldEntries::default();
+        for i in 0..LANES * 3 + 1 {
+            let bounds = match i % 3 {
+                0 => Bounds::Unknown,
+                1 => Bounds::Empty,
+                _ => Bounds::Box([-0., i as f64, 10.25, 1024.125]),
+            };
+            let expected = entry(bounds, i as f64 + 0.25);
+            let key = i.to_string();
+            store.insert(key.clone(), expected);
+            let copied = store.get(&key).unwrap();
+            assert_eq!(copied.own_halo.to_bits(), expected.own_halo.to_bits());
+            assert_eq!(copied.path_halo.to_bits(), expected.path_halo.to_bits());
+            assert_eq!((copied.depth, copied.max_depth, copied.own_fixed, copied.fixed_path), (3, 9, 6, 12));
+            match (bounds, copied.bounds) {
+                (Bounds::Unknown, Bounds::Unknown) | (Bounds::Empty, Bounds::Empty) => {}
+                (Bounds::Box(a), Bounds::Box(b)) => assert_eq!(a.map(f64::to_bits), b.map(f64::to_bits)),
+                _ => panic!("support lane changed its bound kind"),
+            }
+        }
+        assert_eq!(std::mem::align_of::<SupportBlock>(), 64);
+        assert_eq!(std::mem::align_of::<ProjectionBlock>(), 64);
+        let live_bytes = store.bytes();
+        store.retire("2");
+        assert!(store.get("2").is_none());
+        assert!(matches!(store.project("2", Transform::default()), Bounds::Unknown));
+        assert!(store.bytes() >= live_bytes);
+        assert!(matches!(store.get("1").unwrap().bounds, Bounds::Empty));
+    }
+}

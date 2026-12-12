@@ -2,7 +2,8 @@
 //! Unknown optical/mask/brush subtrees retain ordinary traversal. These bounds
 //! only reject work; device geometry and every pixel still use the old compiler.
 use crate::{font::Fonts,math::{Point,Rect,Transform},path::{Command,Path},scene::{Document,Node}};
-use std::collections::HashMap;
+mod columns;
+use columns::WorldEntries;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod root_index;
@@ -21,21 +22,46 @@ impl Bounds {
 }
 #[derive(Clone,Copy,Debug)]
 struct Entry {bounds:Bounds,magnitude:[f64;2],linear:f64,translation:f64,depth:u32,max_depth:u32,own_halo:f64,path_halo:f64,own_fixed:u32,fixed_path:u32}
-fn projected_entry(entry:&Entry,camera:Transform)->Bounds {
-    let m=camera.0;
-    if m[1]!=0.||m[2]!=0.||m[0]!=m[3]||!(0.001..=crate::renderer::MAX_CANVAS_SAMPLE_SCALE).contains(&m[0])||!m[4].is_finite()||!m[5].is_finite(){return Bounds::Unknown}
-    let roundoff=gamma(entry.max_depth);
-    let transform=mul(add(mul(m[0],entry.translation),m[4].abs().max(m[5].abs())),1.+roundoff)
-        .max(mul(mul(m[0],entry.linear),1.+roundoff));
-    if !transform.is_finite()||transform>1e12{return Bounds::Unknown}
-    if mul(m[0],entry.path_halo)>16_000_000.||entry.fixed_path>16_000_000 {return Bounds::Unknown}
-    let Bounds::Box(b)=entry.bounds else{return entry.bounds};
-    let padding=4.*f64::from(entry.max_depth.saturating_sub(entry.depth)+1)+1.+f64::from(entry.fixed_path);
-    let ex=add(mul(roundoff,add(mul(m[0],entry.magnitude[0]),m[4].abs())),padding);
-    let ey=add(mul(roundoff,add(mul(m[0],entry.magnitude[1]),m[5].abs())),padding);
-    let x0=(m[0]*b[0]+m[4]-ex).next_down();let x1=(m[0]*b[2]+m[4]+ex).next_up();
-    let y0=(m[0]*b[1]+m[5]-ey).next_down();let y1=(m[0]*b[3]+m[5]+ey).next_up();
-    Bounds::Box([x0,y0,x1,y1])
+#[derive(Clone, Copy, Default)]
+struct ProjectionProof {
+    magnitude: [f64; 2],
+    linear: f64,
+    translation: f64,
+    depth: u32,
+    max_depth: u32,
+    path_halo: f64,
+    fixed_path: u32,
+}
+#[cfg(all(not(target_arch = "wasm32"), feature = "mapped-source-snapshot"))]
+impl From<&Entry> for ProjectionProof {
+    fn from(e: &Entry) -> Self {
+        Self { magnitude: e.magnitude, linear: e.linear, translation: e.translation,
+            depth: e.depth, max_depth: e.max_depth, path_halo: e.path_halo, fixed_path: e.fixed_path }
+    }
+}
+impl ProjectionProof {
+    #[inline]
+    fn project(&self, bounds: Bounds, camera: Transform) -> Bounds {
+        let m=camera.0;
+        if m[1]!=0.||m[2]!=0.||m[0]!=m[3]||!(0.001..=crate::renderer::MAX_CANVAS_SAMPLE_SCALE).contains(&m[0])||!m[4].is_finite()||!m[5].is_finite(){return Bounds::Unknown}
+        let roundoff=gamma(self.max_depth);
+        let transform=mul(add(mul(m[0],self.translation),m[4].abs().max(m[5].abs())),1.+roundoff)
+            .max(mul(mul(m[0],self.linear),1.+roundoff));
+        if !transform.is_finite()||transform>1e12{return Bounds::Unknown}
+        if mul(m[0],self.path_halo)>16_000_000.||self.fixed_path>16_000_000 {return Bounds::Unknown}
+        let Bounds::Box(b)=bounds else{return bounds};
+        let padding=4.*f64::from(self.max_depth.saturating_sub(self.depth)+1)+1.+f64::from(self.fixed_path);
+        let ex=add(mul(roundoff,add(mul(m[0],self.magnitude[0]),m[4].abs())),padding);
+        let ey=add(mul(roundoff,add(mul(m[0],self.magnitude[1]),m[5].abs())),padding);
+        let x0=(m[0]*b[0]+m[4]-ex).next_down();let x1=(m[0]*b[2]+m[4]+ex).next_up();
+        let y0=(m[0]*b[1]+m[5]-ey).next_down();let y1=(m[0]*b[3]+m[5]+ey).next_up();
+        Bounds::Box([x0,y0,x1,y1])
+    }
+}
+#[cfg(all(not(target_arch = "wasm32"), feature = "mapped-source-snapshot"))]
+#[inline]
+fn projected_entry(entry: &Entry, camera: Transform) -> Bounds {
+    ProjectionProof::from(entry).project(entry.bounds, camera)
 }
 fn outside(bounds: Bounds, guard: Rect) -> bool {
     match bounds {
@@ -267,7 +293,7 @@ fn eval_subtree_output(
     }
     unreachable!("non-empty stack must return via root pop")
 }
-pub(crate) struct WorldSupport {entries:HashMap<String,Entry>,bytes:usize}
+pub(crate) struct WorldSupport {entries:WorldEntries,bytes:usize}
 impl WorldSupport {
     /// Validated leaf transforms change only their own support and ancestor
     /// unions. Remove those optional culling certificates; unchanged siblings
@@ -275,11 +301,10 @@ impl WorldSupport {
     /// preparation, never the old position. No replacement cache is allocated.
     pub(crate) fn invalidate_leaf_transforms<'a>(&mut self,ids:impl Iterator<Item=&'a String>,parents:&impl crate::render_index::ParentLookup) {
         for id in ids {
-            self.entries.remove(id);
-            parents.for_each_ancestor(id,|ancestor|{self.entries.remove(ancestor);});
+            self.entries.retire(id);
+            parents.for_each_ancestor(id,|ancestor|{self.entries.retire(ancestor);});
         }
-        // HashMap capacity stays resident. Keep the original conservative
-        // charge (including removed key bytes) until this owner is retired.
+        // Retired lanes and lookup capacity remain charged to this owner.
     }
     /// An affine pose or translation changes the entire subtree and
     /// its ancestor unions. Missing certificates take the ordinary geometry
@@ -301,16 +326,15 @@ impl WorldSupport {
     pub(crate) fn invalidate_subtrees<'a>(&mut self, doc: &'a Document, roots: impl Iterator<Item = &'a str>) {
         let mut pending: Vec<_> = roots.collect();
         while let Some(id) = pending.pop() {
-            self.entries.remove(id);
+            self.entries.retire(id);
             if let Some(node) = doc.nodes.get(id) {
                 pending.extend(node.render_children().iter().map(String::as_str));
             }
         }
-        // HashMap capacity remains charged to the same owner.
     }
     /// Remember a declined optional allocation for this exact revision/page.
     /// A new camera must not rebuild the same over-budget index on every tile.
-    pub(crate) fn disabled()->Self{Self{entries:HashMap::new(),bytes:0}}
+    pub(crate) fn disabled()->Self{Self{entries:WorldEntries::default(),bytes:0}}
     pub(crate) fn has_certificates(&self) -> bool { !self.entries.is_empty() }
     pub(crate) fn build(doc:&Document,roots:&[String],fonts:&Fonts,budget:usize)->Result<Option<Self>,String>{
         Self::build_mode(doc,roots,fonts,budget,false)
@@ -333,13 +357,13 @@ impl WorldSupport {
     ) -> Result<Option<Self>, String> {
         let limit = LIMIT.min(budget);
         let stage_node = doc.nodes.get(stage).ok_or("Missing source stage")?;
-        let root_entry_bytes = std::mem::size_of::<(String, Entry)>() + 32;
         let root_keys: usize = roots.iter().map(String::len).sum();
-        if roots.len().saturating_mul(2 * root_entry_bytes).saturating_add(root_keys) > limit {
+        let scratch = roots.len().saturating_mul(std::mem::size_of::<Option<Entry>>());
+        if WorldEntries::upper_bytes(roots.len(), root_keys).saturating_add(scratch) > limit {
             return Ok(None);
         }
         if !stage_node.visible || roots.is_empty() {
-            return Ok(Some(Self { entries: HashMap::new(), bytes: 0 }));
+            return Ok(Some(Self { entries: WorldEntries::default(), bytes: 0 }));
         }
         let stage_matrix = Transform::default().concat(stage_node.transform);
         let stage_abs = absolute_concat(Transform::default(), stage_node.transform);
@@ -416,13 +440,13 @@ impl WorldSupport {
             }
             out
         };
-        let mut entries = HashMap::with_capacity(roots.len());
+        let mut entries = WorldEntries::with_capacity(roots.len());
         for (id, entry) in roots.iter().zip(computed) {
             if let Some(entry) = entry {
                 entries.insert(id.clone(), entry);
             }
         }
-        let bytes = entries.capacity().saturating_mul(root_entry_bytes).saturating_add(entries.keys().map(String::len).sum::<usize>());
+        let bytes = entries.bytes();
         if bytes > limit {
             return Ok(None);
         }
@@ -444,17 +468,21 @@ impl WorldSupport {
     }
     #[cfg(test)]
     pub(crate) fn retain_roots(&mut self,roots:&[String]) {
-        let mut kept=HashMap::with_capacity(roots.len());
-        for id in roots {if let Some(entry)=self.entries.remove(id){kept.insert(id.clone(),entry);}}
-        self.entries=kept;
-        self.bytes=self.entries.capacity()*(std::mem::size_of::<(String,Entry)>()+32)+self.entries.keys().map(String::len).sum::<usize>();
+        let mut kept = WorldEntries::with_capacity(roots.len());
+        for id in roots {
+            if let Some(entry) = self.entries.get(id) {
+                kept.insert(id.clone(), entry);
+            }
+        }
+        self.bytes = kept.bytes();
+        self.entries = kept;
     }
     fn build_mode(doc:&Document,roots:&[String],fonts:&Fonts,budget:usize,output_only:bool)->Result<Option<Self>,String>{
         Self::build_context(doc,roots,fonts,budget,output_only,Transform::default(),Transform::default(),0,None)
     }
     fn build_context(doc:&Document,roots:&[String],fonts:&Fonts,budget:usize,output_only:bool,parent:Transform,absolute:Transform,depth:u32,cancel:Option<&std::sync::atomic::AtomicBool>)->Result<Option<Self>,String>{
         let limit=LIMIT.min(budget);
-        let mut entries=HashMap::<String,Entry>::new();let mut key_bytes=0usize;
+        let mut entries = WorldEntries::default();
         let frame_bytes=std::mem::size_of::<(&str,Transform,Transform,u32,bool)>();
         if roots.len().saturating_mul(frame_bytes)>limit/2{return Ok(None)}
         let mut stack=roots.iter().rev().map(|id|(id.as_str(),parent,absolute,depth,false)).collect::<Vec<_>>();
@@ -463,7 +491,7 @@ impl WorldSupport {
             if cancel.is_some_and(|c|c.load(std::sync::atomic::Ordering::Acquire)) {return Err("Scene support publication cancelled".into());}
             let n=&doc.nodes[id];
             if finish {
-                let mut entry=entries[id];
+                let mut entry = entries.get(id).ok_or("Scene support lost a pending row")?;
                 let mut child_halo=0_f64;let mut child_fixed=0;
                 for child in n.render_children(){if let Some(c)=entries.get(child){
                     entry.bounds=entry.bounds.union(c.bounds);entry.max_depth=entry.max_depth.max(c.max_depth);
@@ -476,22 +504,22 @@ impl WorldSupport {
                     entry.bounds=Bounds::Box([(b[0]-h).next_down(),(b[1]-h).next_down(),(b[2]+h).next_up(),(b[3]+h).next_up()]);
                     entry.magnitude[0]=add(entry.magnitude[0],h);entry.magnitude[1]=add(entry.magnitude[1],h);
                 }
-                entries.insert(id.to_owned(),entry);continue;
+                if !entries.replace(id, entry) { return Err("Scene support lost a pending row".into()); }
+                continue;
             }
             let matrix=parent.concat(n.transform);let absolute=absolute_concat(absolute,n.transform);
             let entry=if n.visible {world_entry(doc,n,matrix,absolute,depth,fonts,output_only)}else{Entry{bounds:Bounds::Empty,magnitude:[0.;2],linear:0.,translation:0.,depth,max_depth:depth,own_halo:0.,path_halo:0.,own_fixed:0,fixed_path:0}};
-            let projected=(entries.len()+1).saturating_mul(2*(std::mem::size_of::<(String,Entry)>()+32))
-                .saturating_add(key_bytes).saturating_add(id.len()).saturating_add(stack.capacity()*frame_bytes);
+            let projected = entries.upper_after_insert(id).saturating_add(stack.capacity() * frame_bytes);
             if projected>limit{return Ok(None)}
-            key_bytes=key_bytes.saturating_add(id.len());entries.insert(id.to_owned(),entry);
-            let bytes=entries.capacity().saturating_mul(std::mem::size_of::<(String,Entry)>()+32).saturating_add(key_bytes);
+            entries.insert(id.to_owned(), entry);
+            let bytes = entries.bytes();
             if bytes.saturating_add(stack.capacity()*frame_bytes)>limit{return Ok(None)}
             if !n.visible{continue}
             if stack.len().saturating_add(n.render_children().len()+1).saturating_mul(frame_bytes*2).saturating_add(bytes)>limit{return Ok(None)}
             stack.push((id,matrix,absolute,depth,true));
             for child in n.render_children().iter().rev(){stack.push((child,matrix,absolute,depth.saturating_add(1),false))}
         }
-        let bytes=entries.capacity().saturating_mul(std::mem::size_of::<(String,Entry)>()+32).saturating_add(key_bytes);
+        let bytes = entries.bytes();
         Ok(Some(Self{entries,bytes}))
     }
     #[cfg(test)]
@@ -503,7 +531,7 @@ impl WorldSupport {
     }
     pub(crate) fn bytes(&self)->usize{self.bytes}
     fn device_bounds(&self,id:&str,camera:Transform)->Bounds{
-        self.entries.get(id).map_or(Bounds::Unknown,|entry|projected_entry(entry,camera))
+        self.entries.project(id, camera)
     }
     /// The same directed-error support used to reject optical output can
     /// certify page background. Unknown is distinct from an empty subtree.
@@ -665,7 +693,7 @@ mod tests {
             let mut actual=crate::Engine::new();actual.load_document(&serde_json::to_string(&d).unwrap()).unwrap();
             for zoom in [1.,2.,0.125,4.,1.] {
                 let mut reference=crate::Engine::new();reference.load_document(&serde_json::to_string(&d).unwrap()).unwrap();reference.resolve_layout().unwrap();
-                reference.world_support=Some(Cache{revision:reference.geo_revision,page:"p".into(),quantized:false,index:std::sync::Arc::new(WorldSupport{entries:HashMap::new(),bytes:0}),margin:None,properties:crate::gpu::PageProperties::build(&d,&d.pages[0].children)});
+                reference.world_support=Some(Cache{revision:reference.geo_revision,page:"p".into(),quantized:false,index:std::sync::Arc::new(WorldSupport{entries:WorldEntries::default(),bytes:0}),margin:None,properties:crate::gpu::PageProperties::build(&d,&d.pages[0].children)});
                 let options:crate::RenderOptions=serde_json::from_value(json!({"pageId":"p","width":64,"height":64,"view":{"x":0.25,"y":0.375,"zoom":zoom},"rasterProfile":"figmaSubpixel"})).unwrap();
                 assert_eq!(serde_json::to_value(actual.compile_gpu(&options).unwrap()).unwrap(),serde_json::to_value(reference.compile_gpu(&options).unwrap()).unwrap(),"mode {mode} zoom {zoom}");
             }
