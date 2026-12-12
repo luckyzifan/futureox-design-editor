@@ -3,11 +3,11 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
-import { apply, scene, worldMatrix } from './geometry'
+import { allParents, apply, scene, worldMatrix } from './geometry'
 import { decodeFig } from './import-fig'
 import { blank, node, uid } from './model'
 import { componentFixture, originNode } from './component-fixtures'
-import { interactivePath } from './selection-hierarchy'
+import { interactivePath, navigateSelection } from './selection-hierarchy'
 
 const editors: Editor[] = []
 afterEach(() => editors.splice(0).forEach(editor => editor.dispose()))
@@ -295,6 +295,40 @@ function dashboardRecords(bytes: Uint8Array) {
   }
   return records
 }
+
+test('a nested frame owns the first click and double-click enters its child', () => {
+  const document = blank(), board = node('frame', 0, 0, 440, 320),
+    nested = node('frame', 30, 120, 180, 120), child = node('rectangle', 20, 20, 60, 50)
+  nested.children = [child.id]; board.children = [nested.id]
+  for (const item of [board, nested, child]) document.nodes[item.id] = item
+  document.pages[0].children = [board.id]
+  const editor = new Editor(document); editors.push(editor)
+  const point = apply(worldMatrix(document, child.id), { x: 30, y: 25 })
+  editor.select([])
+  expect(editor.selectionHit(point)).toBe(nested.id)
+  expect(editor.selectDeeper(point)).toEqual({ id: child.id, changed: true })
+  editor.select([board.id])
+  expect(editor.selectionHit(point)).toBe(nested.id)
+  editor.select([nested.id])
+  expect(editor.selectionHit(point)).toBe(child.id)
+  expect(editor.canUndo).toBe(false)
+})
+
+test('Figma Tab follows layout flow and starts on the top page row when empty', () => {
+  const document = blank(), stack = node('frame', 0, 0, 300, 80)
+  stack.layout = { gap: 8, lineGap: 8, padding: [0, 0, 0, 0], wrap: false, justify: 'start', align: 'start',
+    columns: 1, fillRows: false, mode: 'horizontal' }
+  const first = node('rectangle'), second = node('rectangle'), third = node('rectangle')
+  stack.children = [first.id, second.id, third.id]
+  for (const item of [stack, first, second, third]) document.nodes[item.id] = item
+  document.pages[0].children = [stack.id]
+  const parents = allParents(document), page = document.pages[0].id
+  expect(navigateSelection(document, page, [first.id], 'next', parents, false)).toEqual([second.id])
+  expect(navigateSelection(document, page, [second.id], 'previous', parents, false)).toEqual([first.id])
+  document.pages[0].children = [first.id, stack.id]
+  expect(navigateSelection(document, page, [], 'next', parents, false)).toEqual([stack.id])
+  expect(navigateSelection(document, page, [], 'previous', parents, false)).toEqual([first.id])
+})
 
 test('Return on imported 01_Dashboard selects the hidden grid and Shift+Return returns to the artboard', () => {
   const bytes = readFileSync(DASHBOARD_FIG)

@@ -141,6 +141,16 @@ describe('profile-aware select all', () => {
     for (const profile of ['figma-like', 'sketch-like'] as const) for (const ids of [[], [a.id, outside.id], ['missing']]) expect(selectAllCanvasIds(doc, page, ids, profile)).toEqual([frame.id, outside.id])
     expect(selectAllCanvasIds(doc, 'missing-page', [a.id], 'sketch-like')).toEqual([])
   })
+  test('a locked or hidden child keeps its container scope and a complete level climbs', () => {
+    const { editor, frame, a, b, hidden, locked, outside } = fixture()
+    const { doc, page } = editor.state
+    expect(selectAllCanvasIds(doc, page, [locked.id], 'sketch-like')).toEqual([a.id, b.id])
+    expect(selectAllCanvasIds(doc, page, [hidden.id], 'sketch-like')).toEqual([a.id, b.id])
+    expect(selectAllForceCanvasIds(doc, page, [locked.id])).toEqual([a.id, b.id, hidden.id, locked.id])
+    expect(selectAllCanvasIds(doc, page, [a.id, b.id], 'sketch-like')).toEqual([frame.id, outside.id])
+    expect(selectAllForceCanvasIds(doc, page, [a.id, b.id, hidden.id, locked.id])).toEqual([frame.id, outside.id])
+    expect(selectAllCanvasIds(doc, page, [a.id, b.id], 'figma-like')).toEqual([a.id, b.id])
+  })
   test('hidden/locked roots and inherited invalid paths are excluded under either profile', async () => {
     const { editor, frame, a, outside } = fixture(); editor.update([frame.id], { visible: false }, '切换可见性'); editor.update([outside.id], { locked: true }, '切换锁定')
     for (const shortcutProfile of ['figma-like', 'sketch-like'] as const) { editor.select([a.id]); await dispatchEditorCommand(editor, 'select-all', { shortcutProfile }); expect(editor.state.selection).toEqual([]) }

@@ -5,7 +5,7 @@ import { container, type DesignDocument } from './model'
 import { allParents, worldMatrix } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { propertyUnits } from './property-units'
-import { excludeSelectionAncestors, interactivePath, marqueeScope } from './selection-hierarchy'
+import { excludeSelectionAncestors, interactivePath, marqueeScope, structuralPath } from './selection-hierarchy'
 import { editableFrameCrop, frameCropPatches, resizeNodeDimension, selectionMetric } from './selection-properties'
 import type { ShortcutContext, ShortcutProfile } from './shortcut-profiles'
 
@@ -112,11 +112,26 @@ function selectAllSketchIds(document: DesignDocument, page: string, selection: r
   const parents = allParents(document)
   const eligible = (id: string) => interactivePath(document, page, id, false, parents).length > 0
   const includeChild = (id: string) => includeInactive || eligible(id)
-  if (selection.length && selection.every(id => eligible(id) && parents.get(id) !== page)) {
-    const scopes = new Set(selection.map(id => marqueeScope(document, page, [id], parents)))
+  const selected = new Set(selection)
+  const pageChildren = document.pages.find(value => value.id === page)?.children ?? []
+  const childrenOf = (scope: string) => scope === page ? pageChildren : document.nodes[scope]?.children ?? []
+  // A selected locked or hidden child still scopes to its authored container.
+  // Only a page-level or missing member falls back to the page.
+  if (selection.length && selection.every(id =>
+      structuralPath(document, page, id, parents).length > 0 && parents.get(id) !== page)) {
+    const scopes = new Set(selection.map(id => parents.get(id)!))
     if (!scopes.has(page)) {
-      const candidates = [...scopes].flatMap(scope => document.nodes[scope].children).filter(includeChild)
-      return excludeSelectionAncestors(document, page, candidates, parents)
+      const levels = [...scopes].map(scope => childrenOf(scope).filter(includeChild))
+      // Sketch Select All expands to the container; pressing it again when
+      // every selectable sibling is already selected climbs one level.
+      const complete = levels.length > 0 && levels.every(level =>
+        level.length > 0 && level.every(id => selected.has(id)))
+      if (complete) {
+        const parentsLevel = [...new Set([...scopes].flatMap(scope =>
+          childrenOf(parents.get(scope) ?? page).filter(includeChild)))]
+        return excludeSelectionAncestors(document, page, parentsLevel, parents)
+      }
+      return excludeSelectionAncestors(document, page, levels.flat(), parents)
     }
   }
   return containerChildren(document, page, selection, parents).filter(includeChild)

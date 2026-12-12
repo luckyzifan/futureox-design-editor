@@ -18,6 +18,16 @@ test('frame title picking keeps page, inherited lock and visibility boundaries',
   expect(selectionPointerDown([frame.id],section.id,true).selection).toEqual([frame.id,section.id])
 })
 
+test('additive picking replaces an ancestor or descendant instead of keeping both', () => {
+  const family = new Set(['parent', 'grandchild'])
+  expect(selectionPointerDown(['parent', 'other'], 'child', true, false, family))
+    .toEqual({ selection: ['other', 'child'], clickSelection: null })
+  expect(selectionPointerDown(['grandchild'], 'parent', true, false, family))
+    .toEqual({ selection: ['parent'], clickSelection: null })
+  expect(selectionPointerDown(['other'], 'child', true, false, family))
+    .toEqual({ selection: ['other', 'child'], clickSelection: null })
+})
+
 test('a selected group retains transparent interior drag ownership but defers ordinary click-through', () => {
   const group = node('group', 100, 100, 100, 100)
   const options = { inside: true, deep: false, additive: false, readOnly: false }

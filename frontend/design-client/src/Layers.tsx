@@ -88,6 +88,7 @@ import { kernelSvgPaths } from './kernel/picking'
 import { commitPendingEdits, hasPendingEdits } from './pending-edits'
 import { DraftInput } from './DraftInput'
 import { layerSelection } from './layer-selection'
+import { selectionFamilyIds } from './selection-hierarchy'
 import { layerDropPlan, layerDropPosition, orderedLayerRoots, pageMoveRoots, type LayerDropPosition } from './layer-drop'
 import type { WorkspaceSection } from './EditorChrome'
 import { interfacePreference, type UiMode, useInterfacePreferences, useInterfaceText } from './interface-preference'
@@ -279,6 +280,13 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   const [layerDropPage, setLayerDropPage] = useState<string>()
   const reveal = useRef<string | null>(null)
   const selectionAnchor = useRef<string | null>(null)
+  // Canvas clicks do not pass through choose(). Adopt their landing layer as
+  // the range anchor so a later layer-list Shift-click starts from it.
+  useEffect(() => {
+    if (!s.selection.length) { selectionAnchor.current = null; return }
+    if (!selectionAnchor.current || !s.selection.includes(selectionAnchor.current))
+      selectionAnchor.current = s.selection.at(-1) ?? null
+  }, [s.selection, s.doc.id, s.page])
   const dragged = useRef<{ session: number; page: string; document: string; ids: string[]; pageSelection?: string[]; revision?: number } | null>(null)
   const pointerDrag = useRef<{ pointer: number; target: HTMLElement; x: number; y: number; id: string; moved: boolean;
     range?: { initial: string[]; rows: string[] };
@@ -668,7 +676,8 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     if (session !== editor.sessionGeneration || documentId !== editor.state.doc.id || page !== editor.state.page ||
       !editor.state.doc.nodes[id]) return
     reveal.current = id
-    editor.select(layerSelection(rows.map((row) => row.id), editor.state.selection, id, selectionAnchor.current, { range, toggle }))
+    const family = toggle ? selectionFamilyIds(editor.state.doc, id, editor.parentMap(editor.state.doc)) : undefined
+    editor.select(layerSelection(rows.map((row) => row.id), editor.state.selection, id, selectionAnchor.current, { range, toggle, family }))
     // Figma pans this selection into view and keeps the current zoom.
     // Sketch keeps that zoom and viewport; Zoom to Selection frames the layer.
     // Canvas clicks do not route through here.
@@ -919,6 +928,14 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
         role="tree" aria-label={text.layerTree} aria-multiselectable="true"
         ref={list}
         onScroll={(e) => setScroll(e.currentTarget.scrollTop)}
+        onClick={(event) => {
+          if (suppressClick.current || event.defaultPrevented || uiMode !== 'figma') return
+          const target = event.target as Element | null
+          if (!target || target.closest('[role="treeitem"], button, input, select, a, [role="dialog"]')) return
+          if (!commitPendingEdits(editor) || editor.interactionActive || editor.state.busy) return
+          selectionAnchor.current = null
+          editor.clearSelection()
+        }}
         onDragOver={(event) => {
           if ((event.target as Element).closest('[role="treeitem"]') || !dropPlan(null, 'below')) return
           event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setDrop({ id: null, position: 'below' })
@@ -1088,10 +1105,8 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   if (suppressClick.current || editor.interactionActive || editor.state.busy) return
                   // Pointer capture retargets clicks to the row after release.
                   // Recover the actual icon or name under the pointer. Rename
-                  // works in both layouts; icon zoom follows Sketch only.
-                  const hitArea = uiMode === 'sketch'
-                    ? '[data-layer-type-icon], .layer-name:not(.layer-rename)'
-                    : '.layer-name:not(.layer-rename)'
+                  // works in both layouts; the type icon zooms to its layer.
+                  const hitArea = '[data-layer-type-icon], .layer-name:not(.layer-rename)'
                   const hit = (event.target as Element).closest(hitArea) ??
                     document.elementFromPoint?.(event.clientX, event.clientY)?.closest(hitArea)
                   if (!hit || !event.currentTarget.contains(hit)) return
@@ -1100,7 +1115,6 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                     if (commitPendingEdits(editor) && (uiMode !== 'sketch' || allowSketchLayerRename(editor,[id]))) setRenaming(id)
                     return
                   }
-                  if (uiMode !== 'sketch') return
                   zoomToLayer(id)
                 }}
                 onContextMenu={event => {

@@ -39,6 +39,22 @@ test('same font includes italic and per-run fonts',()=>{
  d.nodes={[a.id]:a,[b.id]:b,[c.id]:c,[e.id]:e};d.pages[0].children=[a.id,b.id,c.id,e.id]
  expect(querySelection(d,d.pages[0].id,[a.id],'font')).toEqual([a.id,b.id])
 })
+test('inverse and same font stay inside the selected container',()=>{
+ const d=blank(),frame=node('frame',0,0,400,300),r1=node('rectangle',10,10,20,20),r2=node('rectangle',40,10,20,20)
+ const hidden=node('rectangle',70,10,20,20),locked=node('rectangle',100,10,20,20),outside=node('rectangle',500,10,20,20)
+ hidden.visible=false;locked.locked=true;frame.children=[r1.id,r2.id,hidden.id,locked.id]
+ d.nodes={[frame.id]:frame,[r1.id]:r1,[r2.id]:r2,[hidden.id]:hidden,[locked.id]:locked,[outside.id]:outside}
+ d.pages[0].children=[frame.id,outside.id]
+ expect(querySelection(d,d.pages[0].id,[r1.id],'inverse')).toEqual([r2.id])
+ const regular=node('text',0,0,40,20),italic=node('text',0,30,40,20),runItalic=node('text',0,60,40,20)
+ for(const item of [regular,italic,runItalic]){item.text='x';item.textStyle={...item.textStyle!,fontId:'Inter',weight:400}}
+ italic.textStyle!.italic=true
+ runItalic.textRuns=[{start:0,end:1,fontId:'Inter',weight:400,italic:true}]
+ d.nodes[regular.id]=regular;d.nodes[italic.id]=italic;d.nodes[runItalic.id]=runItalic
+ d.pages[0].children.push(regular.id,italic.id,runItalic.id)
+ expect(querySelection(d,d.pages[0].id,[regular.id],'font')).toEqual([regular.id])
+})
+
 test('matching layers follow hierarchy across named frames without matching unrelated paths',()=>{
  const d=blank(),frames=[node('frame',0,0,100,100),node('frame',150,0,100,100)],children=frames.map(()=>node('rectangle',10,10,20,20))
  frames.forEach((f,i)=>{f.name=`Screen ${i}`;children[i].name='Icon';f.children=[children[i].id];d.nodes[f.id]=f;d.nodes[children[i].id]=children[i]});d.pages[0].children=frames.map(f=>f.id)

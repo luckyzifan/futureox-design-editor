@@ -317,6 +317,24 @@ test('4-dot Shared Style Picker (∷) creates, applies, and detaches shared styl
     expect(editor.state.doc.nodes[second.id].fills[0].color.toLowerCase()).toBe('#0d99ff')
     expect(editor.state.doc.nodes[second.id].styleRefs?.fills).toBeTruthy()
 
+    // The visible linked style name opens the same picker as the 4-dot
+    // trigger. Opening and searching never edits the document.
+    const linkedDoc = editor.state.doc
+    const linkedName = mount.querySelector<HTMLElement>('[data-testid="linked-style-fills"] [role="button"]')!
+    expect(linkedName).not.toBeNull()
+    await act(async () => linkedName.click())
+    expect(document.querySelector('.figma-shared-style-popover')).not.toBeNull()
+    await act(async () => linkedName.click())
+    expect(document.querySelector('.figma-shared-style-popover')).toBeNull()
+    // A Figma shared style owns the paint: the swatch states that before and
+    // after the click instead of attempting an unowned color transaction.
+    const swatch = mount.querySelector<HTMLButtonElement>('[data-property-section="fill"] .color-swatch-trigger')!
+    expect(swatch.getAttribute('data-style-bound')).toBe('true')
+    expect(swatch.getAttribute('title')).toContain('共享样式')
+    await act(async () => swatch.click())
+    expect(mount.querySelector('[role="alert"]')?.textContent).toContain('共享样式')
+    expect(editor.state.doc).toBe(linkedDoc)
+
     const detachBtn = mount.querySelector<HTMLButtonElement>('[data-testid="linked-style-fills"] button')!
     await act(async () => detachBtn.click())
     expect(editor.state.doc.nodes[second.id].styleRefs?.fills).toBeUndefined()

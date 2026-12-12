@@ -33,7 +33,7 @@ import { SketchStartPoints } from './SketchStartPoints'
 import { SolidFillColorInput } from './ColorPickerPopover'
 import { PaintEditor, PAINT_BLENDS as blends, PencilCapSection } from './PaintEditor'
 import { colorSpaceName } from './color'
-import { FigmaLinkedStyleBadge, FigmaSharedStylePicker } from './FigmaSharedStylePicker'
+import { FigmaSharedStylePicker } from './FigmaSharedStylePicker'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { StrokeProfilePanel, syncSingleSideStrokeWeight } from './StrokeProfilePanel'
 import { TextInput } from './TextEditor'
@@ -918,7 +918,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             <section data-property-section="typography">
               <h3>{tr(uiMode === 'sketch' ? '字符' : '排版')}{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="textStyle" />}</h3>
               {uiMode === 'figma' ? <>
-                <FigmaLinkedStyleBadge editor={editor} node={n} field="textStyle" />
+
                 <PropertyVariableSlot editor={editor} nodeId={n.id} path="text" kinds={['string', 'number']} preserveField
                   applyLabel="应用文字变量" boundPrefix={{ zh: '文字变量', en: 'Text variable' }} unbindLabel="解除文字变量"
                   searchLabel="搜索文字变量" filterLabel="文字变量集合" listLabel="文字变量" emptyLabel="没有匹配的文字变量" />
@@ -1038,7 +1038,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               clearWholeTextRunColor(node)
             }
           }, '添加填充'))}</span></h3>
-          {uiMode === 'figma' && <FigmaLinkedStyleBadge editor={editor} node={n} field="fills" />}
           {n.fills.map((p, i) => (
             <PaintRowShell key={p.id} {...paintRowProps('fills', i, p.id)}>
             <StylePropertyRow sketch={sketchStyles} figmaFlat={uiMode === 'figma'} label={`${tr('填充')}${i + 1}`}
@@ -1087,7 +1086,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           <h3>{tr(uiMode === 'sketch' ? '边框' : '描边')}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="strokes" />}{stackButton('strokes', () => update(node => {
             if (node.strokes.length < 16) node.strokes.push(stroke())
           }, '添加描边'))}</span></h3>
-          {uiMode === 'figma' && <FigmaLinkedStyleBadge editor={editor} node={n} field="strokes" />}
+
           {n.strokes.map((st, i) => {
             const weightField = (
               <UnitNumberField unitDescription={styleDescription} historyLabel="粗细" diagnosticFamily={2} unit="number" unitScale={units.style}
@@ -1309,7 +1308,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               </>}
             </select>}</span>
           </h3>
-          {uiMode === 'figma' && <FigmaLinkedStyleBadge editor={editor} node={n} field="effects" />}
+
           {n.effects.map((fx, i) => <PaintRowShell key={`${uiMode}:${fx.id}`} {...paintRowProps('effects', i, fx.id)}>
           {nativeBlurSettings(fx.kind) || usesSketchRamp(fx) ?
             <BlurEffectPanel effect={fx} layer={n}

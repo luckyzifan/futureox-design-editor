@@ -6,8 +6,12 @@ const boundary = (node: DesignNode) => node.kind === 'frame' || node.kind === 's
   !!node.booleanOperation || !!node.component || !!node.instance || !!node.componentSet
 
 /** Marquee stays in the entered hierarchy shared by the current selection. */
-export function marqueeScope(document: DesignDocument, page: string, selection: readonly string[], parents: ParentMap = allParents(document)): string {
-  const paths = selection.map(id => interactivePath(document, page, id, false, parents).slice(0, -1)).filter(path => path.length)
+export function marqueeScope(document: DesignDocument, page: string, selection: readonly string[],
+  parents: ParentMap = allParents(document), allowInactive = false): string {
+  const pathFor = (id: string) => allowInactive
+    ? structuralPath(document, page, id, parents)
+    : interactivePath(document, page, id, false, parents)
+  const paths = selection.map(id => pathFor(id).slice(0, -1)).filter(path => path.length)
   if (!paths.length || paths.length !== selection.length) return page
   let shared = page
   for (let i = 0; i < paths[0].length; i++) {
@@ -31,26 +35,48 @@ export function interactivePath(document: DesignDocument, page: string, id: stri
   return at === page ? path : []
 }
 
+/** The authored path, including hidden and locked layers. Selection scopes in
+ * the layer list stay on a locked/hidden child's container even though that
+ * child cannot be picked on canvas. */
+export function structuralPath(document: DesignDocument, page: string, id: string,
+  parents: ParentMap = allParents(document)): string[] {
+  const path: string[] = [], seen = new Set<string>()
+  let at: string | undefined = id
+  while (at && at !== page) {
+    if (!document.nodes[at] || seen.has(at)) return []
+    seen.add(at); path.unshift(at); at = parents.get(at)
+  }
+  return at === page ? path : []
+}
+
 /** Mac Figma: frames and sections pass clicks through to child paint, and an
  * empty frame interior selects the frame. Groups and boolean groups take the
  * click until a descendant is the selection (entered). Components and
  * instances do the same. Command/Ctrl skips this and returns the leaf, and
  * repeating it does not walk back out. */
-function clickBarrier(node: DesignNode): boolean {
+function clickBarrier(node: DesignNode, depth: number): boolean {
   if (node.component || node.instance || node.componentSet) return true
-  if (node.kind === 'frame' || node.kind === 'section') return false
+  // Only a page-level frame/section passes the click to its direct child
+  // paint. A frame nested inside another container behaves like a group until
+  // it is entered, so the first click selects that nested frame itself.
+  if (node.kind === 'frame' || node.kind === 'section') return depth > 0
   return node.kind === 'group' || !!node.booleanOperation
 }
 export function shallowSelectionHit(document: DesignDocument, selection: readonly string[],
   hit: string, path: readonly string[], parents: ParentMap = allParents(document)): string {
   const entered = new Set<string>()
   for (const id of selection) {
+    const node = document.nodes[id]
+    // A selected nested frame/section is entered: its children take the next
+    // click. Groups, components and instances still keep their boundary.
+    if (node && (node.kind === 'frame' || node.kind === 'section') &&
+        !node.component && !node.instance && !node.componentSet) entered.add(id)
     const ancestors: string[] = []
     let at = parents.get(id)
     while (at && document.nodes[at]) { ancestors.push(at); at = parents.get(at) }
     if (!ancestors.some(parent => selection.includes(parent))) ancestors.forEach(parent => entered.add(parent))
   }
-  return path.find(id => clickBarrier(document.nodes[id]) && !entered.has(id)) || hit
+  return path.find((id, depth) => clickBarrier(document.nodes[id], depth) && !entered.has(id)) || hit
 }
 
 function groupClickTarget(node: DesignNode): boolean {
@@ -93,6 +119,26 @@ export function excludeSelectionAncestors(document: DesignDocument, page: string
   parents: ParentMap = allParents(document)): string[] {
   const ancestors = new Set(ids.flatMap(id => ancestorIds(document, page, id, parents)))
   return [...new Set(ids)].filter(id => !ancestors.has(id))
+}
+
+/** Ancestors and descendants of a layer. A Figma selection never keeps a
+ * container and one of its own descendants together; a new click on either
+ * side replaces the conflicting side instead of unioning both. */
+export function selectionFamilyIds(document: DesignDocument, id: string,
+  parents: ParentMap = allParents(document)): Set<string> {
+  const related = new Set<string>()
+  let at = parents.get(id)
+  while (at && document.nodes[at]) { related.add(at); at = parents.get(at) }
+  const stack = [id]
+  while (stack.length) {
+    const current = stack.pop()!
+    for (const child of document.nodes[current]?.children ?? []) {
+      related.add(child)
+      stack.push(child)
+    }
+  }
+  related.delete(id)
+  return related
 }
 
 function sketchSiblingSelection(document: DesignDocument, page: string, roots: readonly string[],
@@ -160,13 +206,16 @@ export function sketchDeleteSuccessor(document: DesignDocument, page: string, de
 export function navigateSelection(document: DesignDocument, page: string, selection: readonly string[],
   action: 'children' | 'parent' | 'next' | 'previous', parents: ParentMap = allParents(document), sketch = false): string[] | null {
   const sketchSiblings = sketch && (action === 'next' || action === 'previous')
-  if (sketchSiblings && !selection.length) {
-    const children = document.pages.find(item => item.id === page)?.children
-    const edge = action === 'next' ? children?.[0] : children?.at(-1)
-    return edge && document.nodes[edge] ? [edge] : null
-  }
   // Canvas hits. Hidden and locked layers, and anything under them, stay out.
   const canvasEligible = (id: string) => interactivePath(document, page, id, false, parents).length > 0
+  if ((sketchSiblings || action === 'next' || action === 'previous') && !selection.length) {
+    const children = document.pages.find(item => item.id === page)?.children ?? []
+    // Sketch starts at the storage edge; Figma starts at the first row the
+    // layer list paints, which follows layout flow and front-to-back order.
+    const order = sketch ? children : displayedLayerChildren(undefined, children, true).filter(canvasEligible)
+    const edge = action === 'next' ? order[0] : order.at(-1)
+    return edge && (sketch || document.nodes[edge]) ? [edge] : null
+  }
   // Shift+Return may start from a hidden or locked layer selected in the tree.
   // A hidden or locked ancestor still blocks the climb.
   const canClimb = (id: string) => {
@@ -203,8 +252,11 @@ export function navigateSelection(document: DesignDocument, page: string, select
       return [id]
     }
     const parent = parents.get(id)
-    const siblings = [...(document.nodes[parent || '']?.children ||
-      document.pages.find(value => value.id === parent)?.children || [])].reverse().filter(canvasEligible)
+    const stored = document.nodes[parent || '']?.children ||
+      document.pages.find(value => value.id === parent)?.children || []
+    // Tab follows the layer list: layout flow when the container has it,
+    // otherwise front-to-back storage.
+    const siblings = displayedLayerChildren(document.nodes[parent || ''], stored, true).filter(canvasEligible)
     const at = siblings.indexOf(id)
     if (at < 0 || siblings.length < 2) return [id]
     consumed = true

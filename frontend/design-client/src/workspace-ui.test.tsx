@@ -74,6 +74,7 @@ function componentHarness() {
     useId() { const at = cursor++; if (!(at in slots)) slots[at] = `test-${instanceId}-${at}`; return slots[at] },
     useEffect() { cursor++ },
     useLayoutEffect() { cursor++ },
+    useCallback(fn: () => any) { cursor++; return fn },
     useMemo(fn: () => any) { cursor++; return fn() },
     useSyncExternalStore(_subscribe: any, snapshot: () => any) { cursor++; return snapshot() },
   }
@@ -116,6 +117,10 @@ describe('layer selection follows displayed tree order', () => {
     expect(layerSelection(rows, ['top', 'middle'], 'top', 'middle', { toggle: true })).toEqual(['middle'])
     expect(layerSelection(rows, ['top'], 'bottom', 'middle', { toggle: true, range: true })).toEqual(['top', 'middle', 'bottom'])
   })
+  test('Command-click never keeps a parent next to its child', () => {
+    expect(layerSelection(rows, ['top'], 'child', 'top', { toggle: true, family: new Set(['top']) })).toEqual(['child'])
+    expect(layerSelection(rows, ['child'], 'top', 'child', { toggle: true, family: new Set(['child']) })).toEqual(['top'])
+  })
   test('a hidden or removed anchor cannot select an unrelated range', () => {
     expect(layerSelection(rows, ['top'], 'bottom', 'removed', { range: true })).toEqual(['bottom'])
   })
@@ -133,7 +138,9 @@ describe('layer selection follows displayed tree order', () => {
     expect(editor.state.selection).toEqual([third, ids[1], ids[0]])
     row(ids[1]).props.onClick({ shiftKey: false, metaKey: true, ctrlKey: false })
     expect(editor.state.selection).toEqual([third, ids[0]])
-    find(row(ids[1]), value=>value.props?.className==='layer-name').props.onDoubleClick({stopPropagation(){}})
+    const nameHit = { hasAttribute: () => false }
+    row(ids[1]).props.onDoubleClick({ stopPropagation() {}, clientX: 0, clientY: 0,
+      target: { closest: () => nameHit }, currentTarget: { contains: () => true } })
     const rename = find(render(), (value) => value.props?.['aria-label'] === '重命名图层')
     expect(rename.props.autoFocus).toBe(true)
     rename.props.onCommit('已命名图层')

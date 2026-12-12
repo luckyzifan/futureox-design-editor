@@ -2558,6 +2558,14 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
   .editor-shell:where(:not([data-docked-sketch-compact])):not(.chrome-hide-layers):not(.chrome-hide-inspector) .properties-workspace { align-self: end; }
   .editor-shell:where(:not([data-docked-sketch-compact])):not(.chrome-hide-layers):not(.chrome-hide-inspector) .adaptive-layers-shell > .layers-panel { min-height: 240px; }
   .editor-shell:where(:not([data-docked-sketch-compact])):not(.chrome-hide-layers):not(.chrome-hide-inspector) .properties-workspace > .properties-content { min-height: 160px; flex-shrink: 0; }
+  /* The compact inspector overlays the canvas at z-index 36. Center the mode
+     toolbar in the remaining canvas and keep it above that overlay so every
+     visible tool button still receives the pointer. */
+  .editor-shell[data-ui-mode="figma"]:not(.chrome-hide-inspector) .canvas-workspace > .floating-toolbar.figma-workspace-tools {
+    left: calc((100% - var(--workspace-inspector-width)) / 2);
+    max-width: calc(100% - var(--workspace-inspector-width) - 24px);
+    z-index: 37;
+  }
 }
 @media (max-width: 560px) {
   .editor-shell .floating-toolbar { bottom: 10px; height: auto; min-height: 44px; padding: 4px; border-radius: 12px; }

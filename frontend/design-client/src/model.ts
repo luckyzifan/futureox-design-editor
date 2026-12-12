@@ -589,6 +589,8 @@ export type TextStyle = {
   fontId: string
   fallbacks: string[]
   weight: number
+  /** Layer-level italic for text without per-range overrides. */
+  italic?: boolean
   lineHeight: number
   /** Absolute advance for an explicitly pixel-sized line box. */
   lineHeightPixels?: number
