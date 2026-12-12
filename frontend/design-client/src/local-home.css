@@ -27,6 +27,14 @@
 .local-home-sidebar button { min-height: 36px; border: 1px solid transparent; border-radius: 6px; }
 .local-home-sidebar button:not(:disabled):not([aria-current]):hover { background: var(--workspace-hover); }
 .local-home-content header > button, .local-home-actions button, .local-home-filter > button { height: 36px; min-height: 36px; border: 1px solid var(--workspace-border); border-radius: 6px; padding: 0 12px; color: var(--workspace-text); background: var(--workspace-panel); }
+.local-home-content header > div { min-width: 0; }
+.local-home-content header > button {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .local-home-actions button:first-child { background: var(--workspace-accent); border-color: var(--workspace-accent); color: #fff; }
 .local-home-actions button:first-child:not(:disabled):hover { background: var(--workspace-accent-hover); border-color: var(--workspace-accent-hover); }
 .local-home-content header > button:not(:disabled):hover, .local-home-actions button:not(:first-child):not(:disabled):hover, .local-home-filter > button:not(:disabled):hover { background: var(--workspace-hover); }
@@ -110,6 +118,7 @@
    popup anchors inside the relative entry wrapper; existing tokens only. */
 .local-home-entry { position: relative; display: flex; }
 .local-home-entry > .local-home-file { flex: 1; min-width: 0; }
+.local-home-entry > .local-home-file[aria-current="true"] { border-color: var(--workspace-accent); }
 .local-home-entry-menu { position: absolute; top: 6px; right: 6px; z-index: 2; display: grid; place-items: center; width: 28px; height: 28px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-panel); color: var(--workspace-muted); }
 .local-home-entry-menu:not(:disabled):hover, .local-home-entry-menu[aria-expanded="true"] { color: var(--workspace-text); background: var(--workspace-hover); }
 .local-home-entry-actions { position: absolute; top: 34px; right: 6px; z-index: 3; display: grid; min-width: 148px; padding: 4px; border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-panel); box-shadow: 0 12px 28px #1c191718; }

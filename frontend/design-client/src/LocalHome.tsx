@@ -1,11 +1,12 @@
 import { webPath } from './web-path'
-import { useEffect,useLayoutEffect,useRef,useState,type ReactNode } from 'react'
+import { useEffect,useLayoutEffect,useRef,useState,type KeyboardEvent,type ReactNode } from 'react'
 import { File,FolderOpen,Grid2X2,List,MoreVertical,Plus,Search,Settings } from 'lucide-react'
 import { FileMark } from './chrome-icons'
 import { sourceErrorKind, sourceErrorSummary } from './source-error-text'
 import { useInterfacePreferences, useInterfaceText } from './interface-preference'
 import { UiModeSwitch } from './UiModeSwitch'
 import { translateProfessional } from './professional-dialog-messages'
+import { shortcutPlatform } from './shortcut-profiles'
 import type { HomeEntry,HomeSource } from './local-home-source'
 import './local-home.css'
 
@@ -32,6 +33,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  const [partial,setPartial]=useState(false)
  const [menuFor,setMenuFor]=useState<string|null>(null),[renaming,setRenaming]=useState<{id:string;name:string}|null>(null)
  const root=useRef<HTMLElement>(null),search=useRef<HTMLInputElement>(null),alive=useRef(false),ticket=useRef(0),operation=useRef(false),latest=useRef(source),composing=useRef(false)
+ const entryMenu=useRef<HTMLDivElement>(null),entryMenuTrigger=useRef<HTMLButtonElement|null>(null)
  latest.current=source
  const knownStatus = (value: string) => {
   const table: Record<string, string> = {
@@ -53,6 +55,9 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   background.forEach(({element})=>element.setAttribute('inert',''));search.current?.focus()
   return()=>{background.forEach(({element,inert})=>inert===null?element.removeAttribute('inert'):element.setAttribute('inert',inert));if(previous instanceof HTMLElement&&previous.isConnected&&!previous.closest('[inert]'))previous.focus({preventScroll:true})}
  },[])
+ useLayoutEffect(()=>{
+  if(menuFor)entryMenu.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
+ },[menuFor])
  async function refresh(keepError=false,limit?:number,background=false){
   const own=++ticket.current;if(!background)setLoading(true);if(!keepError)setError('')
   try{const values=await latest.current.list(limit);if(alive.current&&ticket.current===own){
@@ -94,19 +99,57 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   if(!trimmed||trimmed===previous.name)return
   void operate(()=>latest.current.ops!.rename(id,trimmed))
  }
+ function openEntryMenu(id:string,trigger:HTMLButtonElement|null) {
+  entryMenuTrigger.current=trigger
+  setRenaming(null)
+  setMenuFor(id)
+ }
+ function dismissEntryMenu(restoreFocus:boolean) {
+  setMenuFor(null)
+  if(restoreFocus&&entryMenuTrigger.current?.isConnected)entryMenuTrigger.current.focus({preventScroll:true})
+ }
+ function onMenuKeyDown(event:KeyboardEvent<HTMLDivElement>) {
+  if(event.nativeEvent.isComposing||event.nativeEvent.keyCode===229)return
+  const {key}=event
+  if(!['ArrowDown','ArrowUp','Home','End'].includes(key))return
+  const items=[...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
+  if(!items.length)return
+  event.preventDefault()
+  const at=items.findIndex(item=>item===document.activeElement)
+  const next=key==='Home'?0:key==='End'?items.length-1:
+   at<0?(key==='ArrowDown'?0:items.length-1):(at+(key==='ArrowDown'?1:-1)+items.length)%items.length
+  items[next]?.focus()
+ }
+ function onHomeKeyDown(event:KeyboardEvent<HTMLElement>) {
+  event.stopPropagation()
+  if(event.nativeEvent.isComposing||event.nativeEvent.keyCode===229||renaming&&composing.current)return
+  const primary=shortcutPlatform()==='mac'?event.metaKey&&!event.ctrlKey:event.ctrlKey&&!event.metaKey
+  if(!renaming&&primary&&!event.altKey&&!event.shiftKey&&(event.key==='/'||event.code==='Slash')){
+   event.preventDefault()
+   dismissEntryMenu(false)
+   search.current?.focus()
+   return
+  }
+  if(event.key!=='Escape'||disabled||event.repeat)return
+  event.preventDefault()
+  if(renaming){setRenaming(null);return}
+  if(menuFor){dismissEntryMenu(true);return}
+  if(query){setQuery('');search.current?.focus();return}
+  continueEditing()
+ }
  const disabled=!ready||busy||working,visible=entries.filter(e=>e.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()))
  const ordered=sort==='name'?[...visible].sort((a,b)=>a.name.localeCompare(b.name,locale==='en'?'en':'zh-Hans')):visible
  const continueName=onContinue&&entries.length?entries[0].name:currentName
  const continueLabel = locale === 'en' ? `Continue editing · ${continueName}` : `继续编辑 · ${continueName}`
  const savedWhere = source.kind === 'web-local' ? text.savedInBrowser : text.savedOnComputer
- return <section ref={root} className="local-home" aria-label={text.localDesignHome} aria-busy={loading||working||!ready} onKeyUp={e=>e.stopPropagation()} onClick={e=>{if(menuFor&&!(e.target instanceof Element&&e.target.closest('.local-home-entry')))setMenuFor(null)}} onKeyDown={e=>{e.stopPropagation();if(e.key==='Escape'&&!disabled){e.preventDefault();if(renaming){setRenaming(null);return}if(menuFor){setMenuFor(null);return}continueEditing()}}}>
+ return <section ref={root} className="local-home" aria-label={text.localDesignHome} aria-busy={loading||working||!ready} onKeyUp={e=>e.stopPropagation()} onClick={e=>{if(menuFor&&!(e.target instanceof Element&&e.target.closest('.local-home-entry-menu,.local-home-entry-actions')))dismissEntryMenu(false)}} onKeyDown={onHomeKeyDown}>
   <aside className="local-home-sidebar"><div className="local-home-brand"><img className="brand-mark" src={webPath('/branding/futureox-desgin.svg')} width="28" height="28" alt="" /><strong>Futureox Design</strong></div><div className="local-home-identity"><span aria-hidden="true">a</span><div><strong>admin</strong><small>{text.localWorkspace}</small></div></div>
    <nav aria-label={text.homeSections}><button type="button" aria-current="page"><File size={16}/>{text.designRecentFiles}</button>
     {onServerWorkspace&&<button type="button" disabled={disabled} onClick={onServerWorkspace}><FolderOpen size={16}/>{locale==='en'?'Server workspace':'服务器工作区'}</button>}
     <button type="button" disabled={working || (ready && busy)} onClick={onSettings}><Settings size={16}/>{text.settingsTitle}</button></nav>
    <p>{text.localIdentityNote}</p>
   </aside>
-  <div className="local-home-content"><header><div><h1>{text.recentDesignsTitle}</h1><p>{savedWhere}</p></div><button type="button" disabled={disabled} onClick={continueEditing}>{continueLabel}</button></header>
+  <div className="local-home-content"><header><div><h1>{text.recentDesignsTitle}</h1><p>{savedWhere}</p></div><button type="button" disabled={disabled} title={continueLabel} onClick={continueEditing}>{continueLabel}</button></header>
    {layoutEntry && <div className="local-home-layout-choice">
     <span>{locale === 'en' ? 'Workspace layout' : '工作区布局'}</span>
     <UiModeSwitch disabled={busy || working} />
@@ -129,19 +172,27 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
           if(e.key==='Enter'&&!e.repeat){e.preventDefault();commitRename(entry.id,e.currentTarget.value)}
           if(e.key==='Escape'){e.preventDefault();e.stopPropagation();setRenaming(null)}}}
          onBlur={e=>commitRename(entry.id,e.currentTarget.value)}/>
-       :<strong>{entry.name}</strong>}
+       :<strong title={entry.name}>{entry.name}</strong>}
       <small>{meta}</small>
      </span></>
-    return <div className="local-home-entry" key={entry.id} onContextMenu={e=>{if(!latest.current.ops||disabled)return;e.preventDefault();setRenaming(null);setMenuFor(entry.id)}}>
+    return <div className="local-home-entry" key={entry.id} onContextMenu={e=>{
+      if(!latest.current.ops||disabled)return
+      e.preventDefault()
+      openEntryMenu(entry.id,e.currentTarget.querySelector<HTMLButtonElement>('.local-home-entry-menu'))
+    }}>
     {editing ? <div className="local-home-file">{card}</div> :
-      <button type="button" className="local-home-file" disabled={disabled} onClick={()=>void run(()=>latest.current.open(entry.id))}>{card}</button>}
-    {latest.current.ops&&!disabled&&<button type="button" className="local-home-entry-menu" aria-label={`${text.designEntryActions} · ${entry.name}`} aria-haspopup="menu" aria-expanded={menuFor===entry.id} onClick={()=>{setRenaming(null);setMenuFor(menuFor===entry.id?null:entry.id)}}><MoreVertical size={16}/></button>}
-    {menuFor===entry.id&&<div role="menu" className="local-home-entry-actions" aria-label={`${text.designEntryActions} · ${entry.name}`}>
-     <button type="button" role="menuitem" onClick={()=>{setMenuFor(null);void run(()=>latest.current.open(entry.id))}}>{text.openDesignEntry}</button>
-     <button type="button" role="menuitem" disabled={current} title={current?text.renameCurrentDesignHint:undefined} aria-description={current?text.renameCurrentDesignHint:undefined}
+      <button type="button" className="local-home-file" aria-current={current||undefined} disabled={disabled} onClick={()=>void run(()=>latest.current.open(entry.id))}>{card}</button>}
+    {latest.current.ops&&!disabled&&<button type="button" className="local-home-entry-menu" aria-label={`${text.designEntryActions} · ${entry.name}`} aria-haspopup="menu" aria-expanded={menuFor===entry.id}
+      onClick={e=>{if(menuFor===entry.id)dismissEntryMenu(true);else openEntryMenu(entry.id,e.currentTarget)}}><MoreVertical size={16}/></button>}
+    {menuFor===entry.id&&<div ref={entryMenu} role="menu" className="local-home-entry-actions" aria-label={`${text.designEntryActions} · ${entry.name}`}
+      onKeyDown={onMenuKeyDown} onBlur={e=>{
+       if(e.relatedTarget instanceof Node&&e.relatedTarget!==entryMenuTrigger.current&&!e.currentTarget.contains(e.relatedTarget))dismissEntryMenu(false)
+      }}>
+     <button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenuFor(null);void run(()=>latest.current.open(entry.id))}}>{text.openDesignEntry}</button>
+     <button type="button" role="menuitem" tabIndex={-1} disabled={current} title={current?text.renameCurrentDesignHint:undefined} aria-description={current?text.renameCurrentDesignHint:undefined}
       onClick={()=>{if(current)return;setRenaming({id:entry.id,name:entry.name});setMenuFor(null)}}>{text.renameDesignEntry}</button>
-     <button type="button" role="menuitem" onClick={()=>{setMenuFor(null);void operate(()=>latest.current.ops!.duplicate(entry.id))}}>{text.duplicateDesignEntry}</button>
-     <button type="button" role="menuitem" onClick={()=>{setMenuFor(null);void operate(()=>latest.current.ops!.trash(entry.id,entry.revision))}}>{text.trashDesignEntry}</button>
+     <button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenuFor(null);void operate(()=>latest.current.ops!.duplicate(entry.id))}}>{text.duplicateDesignEntry}</button>
+     <button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenuFor(null);void operate(()=>latest.current.ops!.trash(entry.id,entry.revision))}}>{text.trashDesignEntry}</button>
     </div>}
    </div>})}{!visible.length&&!partial&&ready&&<p className="local-home-empty">{query?text.noMatchingDesigns:source.kind==='desktop-files'?text.desktopFilesEmpty:text.noSavedDesigns}</p>}</div>)}
   </div>
