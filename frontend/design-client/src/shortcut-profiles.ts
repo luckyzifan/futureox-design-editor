@@ -74,6 +74,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   const cached = bindingCache.get(cacheKey)
   if (cached) return cached
   const tools = new Map<string, string | undefined>(TOOL_COMMANDS.filter(c => c.tool && c.shortcut).map(c => [c.id, c.shortcut]))
+  const sketchMarquee = uiMode === 'sketch' || (!uiMode && profile === 'sketch-like')
+  tools.delete(sketchMarquee ? 'set-tool-cut' : 'set-tool-marquee')
   tools.set('set-tool-arrow', 'Shift+L')
   tools.set('set-tool-pencil', 'Shift+P')
   const sketchMacSelection = uiMode === 'sketch' && profile === 'sketch-like' && platform === 'mac'

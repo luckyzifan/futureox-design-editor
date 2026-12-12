@@ -44,7 +44,7 @@ import { desktopPet } from './desktop-pet'
 import { nudgePreference } from './nudge-preference'
 import { createKeyboardNudgeGesture, keyboardNudgeActive } from './keyboard-nudge-gesture'
 import { isDimensionNudgeCommand, nudgeSelectionDimensions, rulersToggleEvent } from './canvas-workflow-shortcuts'
-import { canvasMarqueeSelection, marqueeReleasePlan, marqueeUsesMatchingSelection } from './canvas-selection-workflows'
+import { canvasMarqueeSelection, marqueeReleasePlan, marqueeUsesMatchingSelection, sketchMarqueeClick } from './canvas-selection-workflows'
 import { deepSelectChord, doubleClickFollowUp, enterKeyEditsOutline, enterKeyEditsText } from './figma-basic-ops'
 import { selectionHasMatchingLayers, shiftMatchingClickTarget } from './selection-queries'
 import { CanvasSceneSnapshots } from './canvas-scene-snapshots'
@@ -1730,6 +1730,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   }
   const [spaceHeld, setSpaceHeld] = useState(false)
   const marqueeHeld = useRef(false)
+  const marqueeTap = useRef(false)
   const [marqueeKeyHeld, setMarqueeKeyHeld] = useState(false)
   useLayoutEffect(() => {
     marqueeHeld.current = false; setMarqueeKeyHeld(false)
@@ -2517,6 +2518,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     const nudge = createKeyboardNudgeGesture(editor)
     const arrows = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']
     const down = (e: KeyboardEvent) => {
+      if (marqueeHeld.current) marqueeTap.current = false
       if (document.querySelector('.editor-shell[data-sketch-assets]')) return
       if (e.key === 'Shift') setPenShift(true)
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.getModifierState?.('AltGraph')) { nudge.finish(); return }
@@ -2662,13 +2664,16 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         else void dispatchEditorShortcut(editor, e, shortcutContext)
         return
       }
-      // X is a momentary selection override, never a persistent tool switch.
-      // Keep it out of text/IME/modal handling and don't toggle on repeats.
-      // In vector edit mode, X activates the Scissors (cut) tool instead.
+      // Drag while holding X to temporarily override the current tool. A
+      // complete tap selects the Marquee tool. Vector edit keeps Scissors.
       if (shortcutContext.uiMode === 'sketch' && editor.state.tool !== 'vector' && e.key.toLowerCase() === 'x' &&
           !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
           !drag.current && !pencil.current && !penRef.current && !editor.interactionActive && !editor.state.busy) {
-        e.preventDefault(); marqueeHeld.current = true; setMarqueeKeyHeld(true); return
+        e.preventDefault()
+        if (!marqueeHeld.current) marqueeTap.current = !e.repeat
+        marqueeHeld.current = true
+        setMarqueeKeyHeld(true)
+        return
       }
       if ((e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) && !e.metaKey && !e.ctrlKey && !e.altKey && e.target === host.current) {
         e.preventDefault()
@@ -3045,7 +3050,16 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       }
       if (e.key === 'Shift') setPenShift(false)
       nudge.release(e.key)
-      if (e.code === 'KeyX' || e.key.toLowerCase() === 'x') { marqueeHeld.current = false; setMarqueeKeyHeld(false) }
+      if (e.code === 'KeyX' || e.key.toLowerCase() === 'x') {
+        const tapped = marqueeHeld.current && marqueeTap.current
+        marqueeHeld.current = false
+        marqueeTap.current = false
+        setMarqueeKeyHeld(false)
+        if (tapped && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229 &&
+            !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !shortcutTargetOwnsKeyboard(e.target) &&
+            interfacePreference.getSnapshot().uiMode === 'sketch' && !drag.current && !editor.state.busy &&
+            !editor.interactionActive) void dispatchEditorCommand(editor, 'set-tool-marquee')
+      }
       if(['Alt','Meta','Control'].includes(e.key))setMeasureKeys({alt:e.altKey,deep:deepSelectChord(e,shortcutPlatform()),text:e.altKey&&e.ctrlKey&&!e.getModifierState('AltGraph')})
       if (penRef.current || editor.state.tool === 'pen') rememberPenKeys(e.shiftKey, e.altKey)
       if (['Shift', 'Alt', 'Control', 'Meta'].includes(e.key) && replayDragModifiers(e)) return
@@ -3595,7 +3609,18 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     let alignmentReferenceClick: string | undefined
     let frameTitleHitId: string | undefined
     if (e.button === 1 || space.current || s.tool === 'hand') { dragKind = 'pan'; setPanning(true); editor.hoverLayer(null, 'canvas') }
-    else if (kind === 'marquee') { ids = []; setRubber({ ...p, width: 0, height: 0 }) }
+    else if (kind === 'marquee') {
+      ids = []
+      if (s.tool === 'marquee') {
+        const pick = getDisplayedIndex()
+        if (!pick) return
+        const title = frameTitleHit(s.doc, s.page, target.closest('[data-frame-title]')?.getAttribute('data-frame-title'))
+        const hit = title ?? displayedHit(p, true)
+        editor.select(sketchMarqueeClick(s.doc, s.page, s.selection, hit, pick, e.shiftKey, editor.parentMap(s.doc)))
+        if (editor.state.doc !== s.doc || editor.state.page !== s.page) return
+      }
+      setRubber({ ...p, width: 0, height: 0 })
+    }
     else if(!kind&&s.tool==='zoom'){dragKind='zoom';setRubber({...p,width:0,height:0})}
     else if (!kind && !['select', 'multiselect', 'scale', 'vector', 'width', 'shape-builder'].includes(s.tool)) {
       dragKind = 'create'
@@ -3728,10 +3753,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       ...(dragKind === 'marquee' ? {
         sketchMarquee: uiMode === 'sketch',
         shiftMarquee: uiMode === 'figma' && e.shiftKey,
-        forcedMarquee: kind === 'marquee',
+        forcedMarquee: kind === 'marquee' && s.tool !== 'marquee',
         // Sketch's forced marquee ignores its starting layer and reaches
         // nested content without requiring an additional deep-select chord.
-        marqueeIgnoreId: kind === 'marquee' ? displayedHit(p, true) : null,
+        marqueeIgnoreId: kind === 'marquee' && s.tool !== 'marquee' ? displayedHit(p, true) : null,
       } : {}),
       originSelection: [...s.selection],
       clickSelection, moved: false,
@@ -4478,7 +4503,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             const { doc, page } = editor.state
             const ids = plan.apply ? canvasMarqueeSelection(doc, page, d.originSelection,
               (d.pickIndex || index).query(box), box, { deep: plan.deep, contained: plan.contained,
-                additive: plan.additive, toggle: plan.toggle, ignoreId: d.marqueeIgnoreId, sketch: d.sketchMarquee,
+                additive: plan.additive, toggle: plan.toggle, ignoreId: d.marqueeIgnoreId, sketch: d.sketchMarquee, topLevel: d.creationTool === 'marquee',
                 matching: marqueeUsesMatchingSelection({ sketch: !!d.sketchMarquee, deep: plan.deep, shift: e.shiftKey, startedWithShift: !!d.shiftMarquee }) }, editor.parentMap(doc)) : []
             setMarqueePreview(previous => previous && previous.length === ids.length && previous.every((id, i) => id === ids[i]) ? previous : ids)
           }
@@ -4957,7 +4982,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         const { doc, page } = editor.state
         editor.select(canvasMarqueeSelection(doc, page, d.originSelection,
           (d.pickIndex || index).query(area), area, { deep: plan.deep, contained: plan.contained,
-            additive: plan.additive, toggle: plan.toggle, ignoreId: d.marqueeIgnoreId, sketch: d.sketchMarquee,
+            additive: plan.additive, toggle: plan.toggle, ignoreId: d.marqueeIgnoreId, sketch: d.sketchMarquee, topLevel: d.creationTool === 'marquee',
             matching: marqueeUsesMatchingSelection({ sketch: !!d.sketchMarquee, deep: plan.deep, shift: e.shiftKey, startedWithShift: !!d.shiftMarquee }) }, editor.parentMap(doc)))
       }
     } else if(d.kind==='pivot') {
@@ -5291,7 +5316,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       data-creation-kind={shapePreview?.kind}
       data-frame-crop={cropFrame || undefined}
       data-transform-gesture={drag.current?.kind}
-      style={marqueeKeyHeld ? { cursor: 'crosshair' } : drag.current?.kind==='rotate'?{cursor:transformHandles[drag.current.handle ?? 0]?.rotateCursor}:undefined}
+      style={marqueeKeyHeld || state.tool === 'marquee' ? { cursor: 'crosshair' } : drag.current?.kind==='rotate'?{cursor:transformHandles[drag.current.handle ?? 0]?.rotateCursor}:undefined}
       onPointerDownCapture={e => {
         // Pen priority and touch gestures claim the pointer before any handle,
         // chrome or ownership check on the canvas surface. Chrome keeps its own
@@ -5306,10 +5331,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         }
         // Capture before transform/layout handles, so held X cannot resize or
         // move an existing selection. Canvas controls keep their own input.
-        if (!marqueeHeld.current || uiMode !== 'sketch' ||
+        if ((!marqueeHeld.current && editor.state.tool !== 'marquee') || uiMode !== 'sketch' ||
             drag.current || pencil.current || utility.active() || space.current || editor.state.tool === 'hand' ||
             e.button !== 0 || !(e.target instanceof Element) || !host.current?.contains(e.target) ||
             e.target.closest(canvasChromeSelector) || shortcutTargetOwnsKeyboard(e.target)) return
+        marqueeTap.current = false
         cancelQueuedMove(); start(e, 'marquee'); e.stopPropagation()
       }}
       onPointerDown={(e) => {

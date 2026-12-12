@@ -351,6 +351,10 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   if (typeof command === 'string' && command.startsWith('set-tool-')) {
     const tool = toolForCommand(command)
     if (tool) {
+      if (tool === 'marquee' && interfacePreference.getSnapshot().uiMode !== 'sketch') {
+        action.result(ActionOutcome.unsupported, ActionReason.unsupported)
+        return
+      }
       if (command === 'set-tool-rounded-rectangle') sketchRoundedRectangleEditors.add(editor)
       else sketchRoundedRectangleEditors.delete(editor)
       const session = editor.sessionGeneration, beforeTool = editor.state.tool

@@ -253,6 +253,7 @@ export type Tool =
   | 'measure' | 'vector-lasso' | 'bend' | 'cut' | 'eraser' | 'eyedropper' | 'hotspot' | 'shape-builder'
   | 'slice'
   | 'select'
+  | 'marquee'
   | 'scale'
   | 'hand'
   | 'zoom'

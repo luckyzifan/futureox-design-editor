@@ -220,7 +220,7 @@ const catalog: readonly Spec[] = [
 function supportsCatalogCommand(command: EditorCommand, mode: UiMode, profile: ShortcutContext['profile']) {
   if (command.startsWith('set-tool-')) {
     const tool = toolForCommand(command) as Tool | null
-    return tool != null && (mode === 'sketch' ? sketchToolbarSupportsTool(tool) : tool !== 'graphic' && tool !== 'hotspot')
+    return tool != null && (mode === 'sketch' ? sketchToolbarSupportsTool(tool) : tool !== 'graphic' && tool !== 'hotspot' && tool !== 'marquee')
   }
   const spec = catalog.find(entry => entry.command === command)
   return !!spec && (!spec.layout || spec.layout === mode) &&
