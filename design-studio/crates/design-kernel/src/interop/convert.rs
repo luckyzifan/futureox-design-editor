@@ -13997,6 +13997,7 @@ mod native_path_units_tests {
             &pages,
             None,
             &Default::default(),
+            false,
         )
         .unwrap();
         let doc = finish_sketch_report(raw).unwrap().document;
