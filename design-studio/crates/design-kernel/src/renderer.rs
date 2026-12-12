@@ -5830,9 +5830,9 @@ impl Engine {
                     // reader may still need its parent's expanded pixels.
                     if regional_glass
                         && output == viewport
-                        && let Some(rect) = capture
+                        && let Some(capture) = capture
                     {
-                        root_capture = Some((index, rect));
+                        root_capture = Some((index, capture));
                     }
                 }
                 outputs.push(output);
@@ -5983,14 +5983,18 @@ impl Engine {
                 }
                 // Reuse only an exact capture. A larger buffer would move
                 // the Gaussian's transparent boundary; a smaller one clips it.
-                let window =
-                    if root_capture == Some((index, target.rect)) && target.rect != viewport {
-                        NodeWindow::OwnedBackdrop(viewport)
-                    } else if regional {
-                        NodeWindow::Regional(output)
-                    } else {
-                        NodeWindow::Full
-                    };
+                let window = match root_capture {
+                    Some((owner, capture))
+                        if owner == index && capture.input == target.rect && target.rect != viewport =>
+                    {
+                        NodeWindow::OwnedBackdrop {
+                            viewport,
+                            samples: capture.samples,
+                        }
+                    }
+                    _ if regional => NodeWindow::Regional(output),
+                    _ => NodeWindow::Full,
+                };
                 painter.node_region(root, &mut target, None, window, extent, false)?;
             }
             self.false_half_fixes = std::mem::take(&mut painter.false_half_fixes);
@@ -7487,15 +7491,21 @@ impl std::ops::Deref for AccountedMask {
         &self.mask
     }
 }
+#[derive(Clone, Copy)]
+struct BackdropCapture {
+    input: Rect,
+    samples: Rect,
+}
+
 // A backdrop dependency region and a pointwise storage band have different
 // sampling contracts. A band never changes the enclosing paint domain.
 #[derive(Clone, Copy)]
 enum NodeWindow {
     Full,
     Regional(Rect),
-    // The sole root-level glass reader owns the full filter input. Only
-    // this output rectangle must survive for compositing and later roots.
-    OwnedBackdrop(Rect),
+    // The sole glass reader owns the complete filter input and knows the
+    // area its rays read. Later roots need only the viewport destination.
+    OwnedBackdrop { viewport: Rect, samples: Rect },
     Band(Rect),
 }
 
@@ -10437,9 +10447,13 @@ impl Painter<'_> {
         outputs.reverse();
         Ok((needed, outputs))
     }
-    /// Return the input needed by earlier siblings and the exact Gaussian
-    /// capture (if any) of this node, excluding its descendants' captures.
-    fn backdrop_input(&self, id: &str, output: Rect) -> Result<(Rect, Option<Rect>), String> {
+    /// Return the input needed by earlier siblings and this node's Gaussian
+    /// capture and sample bounds, excluding its descendants' captures.
+    fn backdrop_input(
+        &self,
+        id: &str,
+        output: Rect,
+    ) -> Result<(Rect, Option<BackdropCapture>), String> {
         let n = &self.doc.nodes[id];
         if !n.visible || n.opacity <= 0. {
             return Ok((output, None));
@@ -10470,7 +10484,13 @@ impl Painter<'_> {
             let sigma = fx.backdrop_radius() * p.matrix.max_scale() / 2.;
             let support: u32 = effects::gaussian_box_radii(sigma)?.into_iter().sum();
             let capture = samples.expand(support as i32).intersect(basis);
-            return Ok((input.union(capture), Some(capture)));
+            return Ok((
+                input.union(capture),
+                Some(BackdropCapture {
+                    input: capture,
+                    samples,
+                }),
+            ));
         }
         Ok((input, None))
     }
@@ -10725,7 +10745,7 @@ impl Painter<'_> {
             let output = match window {
                 NodeWindow::Full => None,
                 NodeWindow::Regional(rect)
-                | NodeWindow::OwnedBackdrop(rect)
+                | NodeWindow::OwnedBackdrop { viewport: rect, .. }
                 | NodeWindow::Band(rect) => Some(rect),
             };
             return gradient.composite(target, output, clip);
@@ -10892,7 +10912,9 @@ impl Painter<'_> {
         }
         let (output, band) = match window {
             NodeWindow::Full => (None, None),
-            NodeWindow::Regional(rect) | NodeWindow::OwnedBackdrop(rect) => (Some(rect), None),
+            NodeWindow::Regional(rect) | NodeWindow::OwnedBackdrop { viewport: rect, .. } => {
+                (Some(rect), None)
+            }
             NodeWindow::Band(rect) => (None, Some(rect)),
         };
         let bounded = output.is_some() && self.bounded_node(id);
@@ -11122,14 +11144,12 @@ impl Painter<'_> {
                         crate::math::Point::default(),
                         false,
                     )?
-                } else if let NodeWindow::OwnedBackdrop(output) = window {
-                    // The reverse pass proved this allocation is exactly the
-                    // input gaussian_region would copy. Keep the original
-                    // destination pixels and blur the owned capture in place.
-                    let destination = effects::copy_region(target, output)?;
+                } else if let NodeWindow::OwnedBackdrop { viewport, samples } = window {
+                    // Keep the original destination pixels. The reverse pass
+                    // proved the full Gaussian boundary and every ray's input.
+                    let destination = effects::copy_region(target, viewport)?;
                     let capture = std::mem::replace(target, destination);
-                    effects::BlurFilter::Gaussian(fx.backdrop_radius() * scale / 2.)
-                        .apply_owned(capture)?
+                    effects::blur_owned_capture(capture, samples, fx.backdrop_radius() * scale / 2.)?
                 } else if bounded {
                     let samples = if let Some((shape, glass)) =
                         crate::optics::GlassShape::from_node(n).zip(resolved_glass.as_ref())
