@@ -104,7 +104,35 @@ test('the desktop Join command retains the bottom path and merges exact cubic ge
   expect(editor.state.selection).toEqual([bottom.id])
 })
 
+test('Join retains native Sketch RGB precision and accepts a null control handle', async () => {
+  const color = 'color(srgb 0 0.3 0.8 / 1)'
+  const { editor, bottom } = openJoinEditor((doc, top) => {
+    const [bottomId] = doc.nodes[doc.pages[0].children[0]].children
+    doc.nodes[bottomId].strokes[0].paint.color = color
+    top.strokes[0].paint.color = color
+    Object.assign(top.network!.edges[0], { c2: null })
+  })
+  expect(canJoinSelectionPaths(editor)).toBe(true)
+  await dispatchEditorCommand(editor, 'join-paths')
+  const result = editor.state.doc.nodes[bottom.id]
+  expect(result.strokes[0].paint.color).toBe(color)
+  expect(result.width).toBeCloseTo(75)
+  expect(result.network?.vertices).toHaveLength(3)
+  expect(result.network?.edges).toHaveLength(2)
+  expect(editor.state.selection).toEqual([bottom.id])
+})
+
 test.each([
+  ['native colors that differ at full precision', (doc, top) => {
+    const [bottomId] = doc.nodes[doc.pages[0].children[0]].children
+    doc.nodes[bottomId].strokes[0].paint.color = 'color(srgb 0 0.3 0.8 / 1)'
+    top.strokes[0].paint.color = 'color(srgb 0 0.30000001 0.8 / 1)'
+  }],
+  ['matching translucent native colors', (doc, top) => {
+    const [bottomId] = doc.nodes[doc.pages[0].children[0]].children
+    doc.nodes[bottomId].strokes[0].paint.color = 'color(srgb 0 0.3 0.8 / 0.5)'
+    top.strokes[0].paint.color = 'color(srgb 0 0.3 0.8 / 0.5)'
+  }],
   ['a different affine basis', (_doc, top) => { top.transform[0] = 1 }],
   ['a different stroke', (_doc, top) => { top.strokes[0].paint.color = '#990000' }],
   ['a locked operand', (_doc, top) => { top.locked = true }],
