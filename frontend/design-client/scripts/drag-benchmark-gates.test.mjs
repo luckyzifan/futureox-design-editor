@@ -346,3 +346,11 @@ test('the 25% pan uses new camera positions and gates both cold and warm release
   assert.equal(compare(401, [100, 110]).verdict, 'FAIL')
   assert.equal(compare(100, [390, 401]).verdict, 'FAIL')
 })
+
+test('the 3,000-leaf multi-100 gesture gates the cold and warm releases independently', () => {
+  const check = (firstReleaseMs, releases) =>
+    evaluateDragGates({ variant: 'multi-100', count: 3000, tierHz: 120, raf: rafSummary([]), releases, firstReleaseMs })
+  assert.equal(check(150, [149, 150]).verdict, 'PASS')
+  assert.equal(check(151, [90, 90]).verdict, 'FAIL')
+  assert.equal(check(100, [149, 151]).verdict, 'FAIL')
+})

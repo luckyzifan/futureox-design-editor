@@ -32,6 +32,7 @@ try {
 }
 // Heavy imports stay behind argument validation so usage/typo paths stay
 // hermetic under plain Node without desktop dependencies.
+const measuredMulti = variant === 'multi-100' && count === 3000
 const { _electron } = await import('@playwright/test')
 const { blank, node, defaultLayout } = await import('../src/model.ts')
 const { initializePicking } = await import('../src/kernel/picking.ts')
@@ -147,6 +148,10 @@ try {
     const editor = fiber.memoizedProps.editor
     editor.select(config.select)
     window.selectIds = ids => editor.select(ids)
+    window.selectionPose = () => editor.state.selection.map(id => {
+      const transform = editor.state.doc.nodes[id].transform
+      return [id, transform[4], transform[5]]
+    })
     window.probeState = () => {
       const nodes = editor.state.doc.nodes
       const parents = new Map()
@@ -188,6 +193,7 @@ try {
     assert.ok(box?.width > plan.minGrabPx && box.height > plan.minGrabPx, 'Gesture target is not visible')
     const [gx, gy] = [box.x + box.width / 2, box.y + box.height / 2]
     const before = await page.evaluate(() => window.probeState())
+    const beforePose = measuredMulti ? await page.evaluate(() => window.selectionPose()) : undefined
     const moveX = round.dxDoc ? round.dxDoc * before.view.zoom : round.dxScreen
     const moveY = round.dyDoc ? round.dyDoc * before.view.zoom : round.dyScreen
     await page.mouse.move(gx, gy)
@@ -227,6 +233,7 @@ try {
     for (let i = 1; i <= plan.steps; i++) await page.mouse.move(gx + moveX * i / plan.steps, gy + moveY * i / plan.steps)
     const released = performance.now()
     await page.mouse.up()
+    const pointerUpMs = performance.now() - released
     if (plan.modifierKey) await page.keyboard.up(plan.modifierKey)
     if (plan.holdKey) await page.keyboard.up(plan.holdKey)
     const probe = await page.evaluate(() => window.endProbe())
@@ -256,6 +263,20 @@ try {
       assert.ok((after.transform[4] - before.transform[4]) * moveX > 0)
       assert.equal(after.selection.length, plan.selectionCount)
       assert.ok(after.selection.includes(target))
+      if (beforePose) {
+        const pose = await page.evaluate(() => window.selectionPose())
+        assert.equal(after.nodeCount, before.nodeCount)
+        assert.deepEqual(after.selection, before.selection)
+        assert.equal(pose.length, beforePose.length)
+        const dx = pose[0][1] - beforePose[0][1], dy = pose[0][2] - beforePose[0][2]
+        assert.ok(dx * moveX > 0)
+        for (let i = 0; i < pose.length; i++) {
+          const [id, x, y] = pose[i], [prior, startX, startY] = beforePose[i]
+          assert.equal(id, prior)
+          assert.ok(Math.abs(x - startX - dx) < 1e-7 && Math.abs(y - startY - dy) < 1e-7,
+            'The complete selection must move by the same world translation')
+        }
+      }
     } else if (plan.postcondition === 'duplicate-count') {
       assert.equal(after.nodeCount, before.nodeCount + 1)
       assert.deepEqual(after.transform, before.transform)
@@ -292,22 +313,23 @@ try {
       return [...new Uint8Array(await crypto.subtle.digest('SHA-256', rgba))]
         .map(n => n.toString(16).padStart(2, '0')).join('')
     })
-    const work = plan.startZoom === undefined ? undefined : await page.evaluate(() => {
+    const work = plan.startZoom === undefined && !measuredMulti ? undefined : await page.evaluate(() => {
       const surface = document.querySelector('[data-detail-ready="true"][data-renderer="webgpu"]')
       if (!surface) return
       const counters = ['compileMs', 'pipelineWallMs', 'graphMs', 'checkpointMs', 'tilesRendered',
-        'cacheHits', 'cacheActiveBytes', 'cacheActiveHighwater', 'cacheTotalHighwater', 'tileCount']
+        'cacheHits', 'cacheActiveBytes', 'cacheActiveHighwater', 'cacheTotalHighwater', 'tileCount', 'navigationMs', 'refineMs', 'finishMs']
       return Object.fromEntries(counters.map(key => [key, Number(surface.dataset[key]) || 0]))
     })
-    rows.push({ dx: moveX, dy: moveY, warmup: !rows.length, revision, after, ...probe, releaseMs, gestureMs, pixels, work })
+    rows.push({ dx: moveX, dy: moveY, warmup: !rows.length, revision, after, ...probe, releaseMs, pointerUpMs, gestureMs, pixels, work })
   }
   assert.deepEqual(errors, [])
-  if (plan.startZoom !== undefined) {
+  if (plan.startZoom !== undefined)
     assert.equal(new Set(rows.map(row => row.pixels)).size, rows.length, 'Each pan must visit a new precise frame')
+  if (plan.startZoom !== undefined || measuredMulti) {
     assert.equal(await page.evaluate(async () => {
       const gpu = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' })
       return !!gpu && !gpu.info.isFallbackAdapter
-    }), true, 'The pan gate requires a hardware GPU adapter')
+    }), true, 'The measured gesture requires a hardware GPU adapter')
   }
   const displayHz = normalizeDisplayHz(host.displayFrequency)
   const { tierHz, notes } = selectDisplayTier({ displayHz, forcedHz })
@@ -326,7 +348,11 @@ try {
       environment: { electron: host.electron, webgpu: host.webgpu, size: host.size, dpr: rows.at(-1)?.dpr }, ...summary,
       ...(plan.startZoom === undefined ? {} : { zoom: plan.startZoom, panRounds: rows.map(row => ({
         releaseMs: row.releaseMs, gestureMs: row.gestureMs, work: row.work,
-      })) }) }
+      })) }),
+      ...(measuredMulti ? { moveRounds: rows.map(row => ({
+        releaseMs: row.releaseMs, pointerUpMs: row.pointerUpMs, gestureMs: row.gestureMs,
+        raf: rafSummary(row.gaps), work: row.work,
+      })) } : {}) }
     await writeFile(jsonOut, `${JSON.stringify(report, null, 2)}\n`)
   }
   for (const note of notes) console.error(`DRAG_GATE_NOTE ${note}`)

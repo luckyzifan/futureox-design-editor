@@ -558,3 +558,52 @@ test('budget split on tile #0 skips duplicate whole-tile compile and preserves w
   expect(compiledViewports).toHaveLength(4)
   expect(done.bitmapLeaves).toBe(2)
 })
+
+test.each([false, true])('rigid sibling release uses accepted damage after the final no-patch sync (enabled=%s)', async enabled => {
+  vi.stubEnv('VITE_DESIGN_RIGID_SIBLING_SELECTION', enabled ? '1' : '0')
+  const w = await bootWorker()
+  const doc = blank('Rigid siblings')
+  const frame = node('frame', 10, 10, 320, 220)
+  const group = node('group', 10, 10, 200, 120)
+  const leaves = Array.from({ length: 25 }, (_, i) => node('rectangle', i % 5 * 20, Math.floor(i / 5) * 20, 10, 10))
+  group.children = leaves.map(leaf => leaf.id)
+  frame.children = [group.id]
+  doc.pages[0].children = [frame.id]
+  doc.nodes = Object.fromEntries([frame, group, ...leaves].map(item => [item.id, item]))
+  const view = { x: 0, y: 0, zoom: 1 }
+  const options = {
+    pageId: doc.pages[0].id, width: 512, height: 384, view,
+    rasterProfile: 'analytic', tileViewport: [], renderIntent: 'canvas',
+  }
+  const whole = { ...options, wholeViewportCommit: true, wholeViewportOrigin: view }
+  w.send({ command: 'display-frame', sequence: 1, frame: { view, width: 512, height: 384, dpr: 1, interaction: false, items: [] } })
+  w.send({ id: 1, document: JSON.stringify(doc), documentRevision: 1, options: whole })
+  expect(await w.finish(1)).toMatchObject({ retainedCommit: true })
+
+  const moved = { ...doc, nodes: { ...doc.nodes } }
+  for (const leaf of leaves) moved.nodes[leaf.id] = { ...leaf, transform: [
+    1, 0, 0, 1, leaf.transform[4] + 30, leaf.transform[5] + 5,
+  ] }
+  const sync = { ...options, synchronizeCanvasOnly: true }
+  w.send({ id: 2, documentPatch: JSON.stringify(documentPatch(doc, moved)), baseDocumentRevision: 1, documentRevision: 2, options: sync })
+  expect((await w.finish(2)).error).toBeUndefined()
+  expect(state.repairs).toHaveLength(0)
+  expect(state.forwardedDamages.at(-1)?.damage.rects.length).toBeGreaterThan(32)
+  const repair = { ...options, selectionViewportCommit: true, wholeViewportOrigin: view }
+  w.send({ id: 3, documentRevision: 2, options: repair })
+  const settled = await w.finish(3)
+  expect(settled.error).toBeUndefined()
+  expect(settled.retainedCommit === true).toBe(enabled)
+  expect(state.repairs).toHaveLength(enabled ? 1 : 0)
+  if (enabled) expect(state.repairs[0].finishedId).toBeGreaterThan(0)
+
+  // A different native owner must not borrow that certificate.
+  const resized = { ...moved, nodes: { ...moved.nodes, [frame.id]: { ...frame, width: 310 } } }
+  w.send({ id: 4, documentPatch: JSON.stringify(documentPatch(moved, resized)), baseDocumentRevision: 2, documentRevision: 3, options: sync })
+  expect((await w.finish(4)).error).toBeUndefined()
+  w.send({ id: 5, documentRevision: 3, options: repair })
+  expect((await w.finish(5)).retainedCommit).toBeUndefined()
+  expect(state.repairs).toHaveLength(enabled ? 1 : 0)
+  w.send({ id: 6, documentRevision: 3, options: whole })
+  expect(await w.finish(6)).toMatchObject({ retainedCommit: true })
+})

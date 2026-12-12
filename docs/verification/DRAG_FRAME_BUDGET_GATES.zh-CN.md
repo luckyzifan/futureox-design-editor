@@ -87,3 +87,9 @@ bun frontend/design-client/scripts/benchmark-nested-drag.mjs <checkout> 20000 \
 ```bash
 bun frontend/design-client/scripts/benchmark-nested-drag.mjs /absolute/checkout 20000 --variant=hand-pan-25 --thresholds=strict --json-out=/absolute/hand-pan-25.json
 ```
+
+`multi-100` 的 3,000 图层用例另外单独检查首次松手到精确 WebGPU 帧，首次和后续都须在 150 ms 内。报告同时记录每次拖动的帧间隔、输入耗时、100 个节点统一位移和稳定帧哈希。用 `VITE_DESIGN_RIGID_SIBLING_SELECTION=1` 构建后与默认构建交错运行。
+
+```bash
+bun frontend/design-client/scripts/benchmark-nested-drag.mjs /absolute/checkout 3000 --variant=multi-100 --thresholds=strict --json-out=/absolute/multi-100.json
+```

@@ -395,8 +395,8 @@ export interface Driver {
   tagExactTile?(id:number, owner:object, contract:string, gutter:number):void
   forwardPaintDamage?(before:object, after:object, damage:import('../paint-damage').PaintDamage):void
   restoreExactRasterOwner?(retained:object, current:object):number
-  beginViewportRepair?(before:object, after:object, contract:string, view:{x:number;y:number;zoom:number}, width:number, height:number, damage:Rect, origin?:{x:number;y:number}, copyRegions?:readonly Rect[], exactTile?:boolean):
-    { finish(patch:number, pose?:{texture:object;rect:Rect}):number|undefined; cancel():void } | undefined
+  beginViewportRepair?(before:object, after:object, contract:string, view:{x:number;y:number;zoom:number}, width:number, height:number, damage:Rect, origin?:{x:number;y:number}, copyRegions?:readonly Rect[], exactTile?:boolean, includePendingViewportDamage?:boolean):
+    { region?: Rect; finish(patch:number, pose?:{texture:object;rect:Rect}):number|undefined; cancel():void } | undefined
   snapshotPresented?(): { gpuTile: number; frame: import('./resident-presenter').ResidentFrame } | undefined
   captureInteractionViewport?(frame: import('./resident-presenter').ResidentFrame):
     { gpuTile: number; frame: import('./resident-presenter').ResidentFrame } | undefined
