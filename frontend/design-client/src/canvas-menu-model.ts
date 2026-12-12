@@ -262,6 +262,7 @@ const contextOrder: EditorCommand[] = [
   'flatten', 'outline-stroke', 'split-vector', 'mask-selection',
   'hide-selection', 'show-selection', 'lock-selection', 'unlock-selection',
   'flip-horizontal', 'flip-vertical',
+  'check-designs',
 ]
 const sketchContextOrder: EditorCommand[] = [
   'cut', 'copy', 'paste', 'paste-in-place', 'duplicate', 'delete',
@@ -494,6 +495,9 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
   addFigma('copy-link', '复制链接', 'Copy link', roots.length > 0, 'copy-as')
   if ((context.figmaDraw ?? figmaDrawMode()) && single?.kind === 'vector')
     addFigma('split-vector', '拆分矢量', 'Split vector', editable && splitVectorPaths(single) !== null, 'geometry')
+  if (roots.length) available.set('check-designs', {
+    command: 'check-designs', label: locale === 'en' ? 'Check designs' : '检查设计', group: 'check-designs', disabled,
+  })
   if (single && container(single)) addFigma('suggest-auto-layout', '建议自动布局…', 'Suggest auto layout', true, 'layout')
   if (single && componentSourceId(editor.state.doc, single.id, editor.parentMap()))
     addFigma('go-to-main-component', '定位主组件', 'Go to main component', true, 'component')

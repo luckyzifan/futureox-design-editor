@@ -48,6 +48,8 @@ export interface LintDesignOptions {
   readonly pageId?: string
   readonly nodeIds?: readonly string[]
   readonly maxFindings?: number
+  readonly rules?: readonly LintRuleId[]
+  readonly contrast?: 'AA' | 'AAA'
 }
 
 export const MAX_LINT_FINDINGS = 200
@@ -187,6 +189,7 @@ export function lintDesignDocument(
 ): DesignLintReport {
   const cap = Math.max(1, Math.min(MAX_LINT_FINDINGS, options.maxFindings ?? MAX_LINT_FINDINGS))
   const findings: DesignLintFinding[] = []
+  const rules = options.rules && new Set(options.rules)
   let truncated = false
   let scannedNodes = 0
   let unboundColorReports = 0
@@ -195,6 +198,7 @@ export function lintDesignDocument(
   const docHasColorTokens = hasColorTokens(doc)
 
   const push = (finding: DesignLintFinding) => {
+    if (rules && !rules.has(finding.rule)) return
     if (findings.length >= cap) {
       truncated = true
       return
@@ -236,8 +240,10 @@ export function lintDesignDocument(
         }
 
         if (ownSolid) {
-          const isLarge = fontSize >= 18 || (fontSize >= 14 && weight >= 700)
-          const minRatio = isLarge ? 3.0 : 4.5
+          const isLarge = options.contrast
+            ? fontSize >= 24 || (fontSize >= 56 / 3 && weight >= 700)
+            : fontSize >= 18 || (fontSize >= 14 && weight >= 700)
+          const minRatio = options.contrast === 'AAA' ? (isLarge ? 4.5 : 7) : (isLarge ? 3 : 4.5)
           const ratio = wcagContrastRatio(ownSolid, inheritedBg)
           if (ratio < minRatio) {
             const severity: LintSeverity = ratio < (isLarge ? 2.5 : 3.0) ? 'P0' : 'P1'
@@ -246,7 +252,7 @@ export function lintDesignDocument(
               severity,
               nodeId: node.id,
               nodeName: node.name,
-              message: `Contrast ratio ${ratio.toFixed(2)}:1 fails WCAG AA (${minRatio.toFixed(1)}:1 required).`,
+              message: `Contrast ratio ${ratio.toFixed(2)}:1 fails WCAG ${options.contrast ?? 'AA'} (${minRatio.toFixed(1)}:1 required).`,
               suggestion: 'Darken the text fill or increase background contrast to meet WCAG AA.',
             })
           }
