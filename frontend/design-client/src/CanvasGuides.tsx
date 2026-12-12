@@ -30,7 +30,7 @@ function guideMeasureHit(guide: WorldGuide, at: Point): GuideMeasureHit {
     from: guide.from, to: guide.to }
 }
 function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false,onGuideMeasure}:{editor:Editor;view:CanvasCamera;size:CanvasSize;entries?:readonly SceneEntry[];intercept:(e:React.PointerEvent)=>boolean;guidesHidden?:boolean;onGuideMeasure?:(state:GuideMeasureState)=>void}){
-  const {tr}=useProfessionalDialogText()
+  const {locale,tr}=useProfessionalDialogText()
   const {uiMode}=useInterfacePreferences()
   const readPanel = editor.panelSnapshot ?? (() => editor.state)
   const panel = useSyncExternalStore(editor.subscribe, readPanel, readPanel)
@@ -179,9 +179,9 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       const label=(next:'x'|'y')=>tr(next==='x'?'移除全部纵向参考线':'移除全部横向参考线')
       return <ActionContextMenu className="guide-ruler-menu" label={tr(axis==='x'?'纵向标尺操作':'横向标尺操作')}
         point={rulerMenu} returnFocus={host.current} onClose={()=>setRulerMenu(null)}>
-        <button type="button" role="menuitem" disabled={guidesLocked||!primary} onClick={()=>removeGuides(axis)}>{label(axis)}{primary?`（${primary}）`:''}</button>
-        <button type="button" role="menuitem" disabled={guidesLocked||!other} onClick={()=>removeGuides(otherAxis)}>{label(otherAxis)}{other?`（${other}）`:''}</button>
-        <button type="button" role="menuitem" disabled={guidesLocked||!total} onClick={()=>removeGuides('all')}>{tr('移除全部参考线')}{total?`（${total}）`:''}</button>
+        <button type="button" role="menuitem" disabled={guidesLocked||!primary} onClick={()=>removeGuides(axis)}>{label(axis)}{primary?(locale==='en'?` (${primary})`:`（${primary}）`):''}</button>
+        <button type="button" role="menuitem" disabled={guidesLocked||!other} onClick={()=>removeGuides(otherAxis)}>{label(otherAxis)}{other?(locale==='en'?` (${other})`:`（${other}）`):''}</button>
+        <button type="button" role="menuitem" disabled={guidesLocked||!total} onClick={()=>removeGuides('all')}>{tr('移除全部参考线')}{total?(locale==='en'?` (${total})`:`（${total}）`):''}</button>
         <button type="button" role="menuitem" aria-checked={guidesLocked} onClick={()=>{setGuidesLocked(value=>!value);setRulerMenu(null)}}>{tr('锁定参考线')}</button>
         {uiMode==='sketch'&&<button type="button" role="menuitem" disabled={rulerOrigin.x===0&&rulerOrigin.y===0} onClick={()=>{setRulerOrigin({x:0,y:0});setRulerMenu(null)}}>{tr('重置标尺原点')}</button>}
       </ActionContextMenu>

@@ -54,7 +54,8 @@ const metadata = (entry, handle) => ({ documentHandle: handle, name: String(entr
 /** Capability facade shared by the real native bridge and its in-memory MCP tests.
  * Paths and raw database IDs never cross the external automation boundary. */
 export class WorkspaceAutomationHost {
-  constructor({ getRoot, verifyRoot = async () => {}, status, select, activate, storage, dispatch, confirm }) {
+  constructor({ getRoot, verifyRoot = async () => {}, status, select, activate, storage, dispatch, confirm, locale = () => 'zh-CN' }) {
+    this.locale = locale
     Object.assign(this, { getRoot, verifyRoot, rootStatus: status, select, activate, storage, dispatch, confirm })
     this.grants = new Map()
   }
@@ -184,7 +185,9 @@ export class WorkspaceAutomationHost {
       }
       if (method.name === 'workspace.open') {
         const id = this.resolve(grant, params.documentHandle, 'document')
-        await approval('workspace.open', { message: `Open “${grant.names.get(id) || 'the selected saved design'}”? Current-document automation access will end.`, documentHandle: params.documentHandle })
+        await approval('workspace.open', { message: this.locale() === 'en'
+          ? `Open “${grant.names.get(id) || 'the selected saved design'}”? Current-document automation access will end.`
+          : `打开“${grant.names.get(id) || '所选已保存设计'}”？当前文档的自动化访问将结束。`, documentHandle: params.documentHandle })
         const opened = await call('workspace.open', { id })
         return envelope({ opened: true, documentHandle: params.documentHandle, ...(integer(opened?.revision, 1) ? { storageRevision: opened.revision } : {}), requiresFreshApproval: true })
       }
@@ -278,12 +281,16 @@ export class WorkspaceAutomationHost {
       }
       if (method.name === 'workspace.restore') {
         const value = this.resolve(grant, params.revisionHandle, 'revision')
-        await approval('workspace.restore', { message: `Restore “${grant.names.get(value.id) || 'the selected saved design'}” to saved revision ${value.revision}? This creates a new saved revision and ends current-document automation access.`, revision: value.revision })
+        await approval('workspace.restore', { message: this.locale() === 'en'
+          ? `Restore “${grant.names.get(value.id) || 'the selected saved design'}” to saved revision ${value.revision}? This creates a new saved revision and ends current-document automation access.`
+          : `将“${grant.names.get(value.id) || '所选已保存设计'}”恢复到已保存修订 ${value.revision}？这会创建新的已保存修订，并结束当前文档的自动化访问。`, revision: value.revision })
         const result = await call('workspace.restore', { ...value, expectedStorageRevision: params.expectedStorageRevision, mutationId: params.mutationId })
         return envelope(metadata(result, this.issue(grant, 'document', value.id, value.id)))
       }
       if (method.name === 'workspace.root.select') {
-        await approval('workspace.root.select', { message: params.useDefault ? 'Prepare the original default workspace for a later confirmed restart?' : 'Choose a local workspace using the native picker?' })
+        await approval('workspace.root.select', { message: this.locale() === 'en'
+          ? (params.useDefault ? 'Prepare the original default workspace for a later confirmed restart?' : 'Choose a local workspace using the native picker?')
+          : (params.useDefault ? '准备稍后确认重启时使用的原默认工作区？' : '使用系统对话框选择本地工作区？') })
         let value
         try { value = await this.select(!!params.useDefault) } catch (error) { throw fail(error?.code === 'WORKSPACE_ROOT_PEERS' ? error.code : 'WORKSPACE_ROOT_INVALID', 'The selected workspace could not be prepared; the active workspace is unchanged') }
         await checkGrant()
@@ -293,7 +300,9 @@ export class WorkspaceAutomationHost {
       }
       if (method.name === 'workspace.root.activate') {
         const selectionId = this.resolve(grant, params.selectionHandle, 'selection')
-        await approval('workspace.root.activate', { message: 'Restart into the selected workspace? The normal close checks still apply and automation must be approved again.' })
+        await approval('workspace.root.activate', { message: this.locale() === 'en'
+          ? 'Restart into the selected workspace? The normal close checks still apply and automation must be approved again.'
+          : '重启并进入所选工作区？常规关闭检查仍然生效，自动化需要重新批准。' })
         let value
         try { value = await this.activate(selectionId) } catch (error) { throw fail(error?.code === 'WORKSPACE_ROOT_PEERS' ? error.code : 'WORKSPACE_ROOT_INVALID', 'The workspace restart was not accepted') }
         if (value?.status && value.status !== 'ok') throw fail('WORKSPACE_ROOT_INVALID', 'The workspace restart was not accepted')

@@ -138,6 +138,10 @@ function subscribe(channel, callback, validate) {
   ipcRenderer.on(channel, listener)
   return () => ipcRenderer.removeListener(channel, listener)
 }
+function interfaceEnglish() {
+  try { return JSON.parse(localStorage.getItem('forma.interface-preferences.v1') || '{}').locale === 'en' }
+  catch { return false }
+}
 contextBridge.exposeInMainWorld(
   'coreDesktop',
   Object.freeze({
@@ -403,7 +407,7 @@ contextBridge.exposeInMainWorld(
     // The renderer cannot request arbitrary paths with this capability.
     openPickedFile: file => {
       const path = webUtils.getPathForFile(file)
-      if (!path) return Promise.reject(new Error('请选择本机 .fd 文件'))
+      if (!path) return Promise.reject(new Error(interfaceEnglish() ? 'Choose a local .fd file' : '请选择本机 .fd 文件'))
       return invoke('open-picked-fd', { path })
     },
     inspectSketch: () => invoke('sketch-inspect'),
@@ -414,7 +418,7 @@ contextBridge.exposeInMainWorld(
       // no native path; arbitrary path strings are never accepted by this API.
       openFile: file => {
         const path = webUtils.getPathForFile(file)
-        if (!path) return Promise.reject(new Error('请选择本机 JSON / Sketch 文件'))
+        if (!path) return Promise.reject(new Error(interfaceEnglish() ? 'Choose a local JSON or Sketch file' : '请选择本机 JSON / Sketch 文件'))
         return invoke('large-document-open-file', { path })
       },
       read: value => invoke('large-document-read', value),

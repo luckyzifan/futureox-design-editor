@@ -10,7 +10,7 @@ import { createExternalMcpHost } from './external-mcp-host.mjs'
 import { createDesignSkillsHost } from './skills-host.mjs'
 import { createDesignMemoryHost } from './memory-host.mjs'
 import { createDesignKnowledgeHost } from './knowledge-host.mjs'
-import { createCloudCollaboration } from './cloud-collaboration.mjs'
+import { createCloudCollaboration, setCloudPresentationLocale } from './cloud-collaboration.mjs'
 import { createRenderDiagnostics, sanitizeRecord, sanitizeBatch, PREFIX } from './render-terminal-diagnostics.mjs'
 import { createPetHost } from './pet/host.mjs'
 import { diagnosticFileAdapter } from './diagnostic-file.mjs'
@@ -299,7 +299,7 @@ let backend
 const sqliteCodec = createWorkspaceSqliteCodec()
 let pendingWorkspaceRoot
 const workspaceRoots = new WorkspaceRoots({
-  profileRoot: app.getPath('userData'), dialog, getWindow: () => window,
+  profileRoot: app.getPath('userData'), dialog, getWindow: () => window, locale: () => interfaceLocale,
   canSwitch: () => peerWindowId === undefined && localChildren.size === 0 && pendingPeerLaunches === 0,
   probe: async ({ recoveryDir, catalogDb, workspaceDb }, signal) => {
     const candidate = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, sqliteCodec, startupTimeoutMs: signal ? 150_000 : 0 })
@@ -320,6 +320,7 @@ const workspaceRoots = new WorkspaceRoots({
   },
 })
 const automationBridge = registerAutomationBridge({
+  locale: () => interfaceLocale,
   workspace: {
     getRoot: () => workspaceRoots.current,
     verifyRoot: root => workspaceRoots.verify(root),
@@ -632,9 +633,11 @@ const designKnowledge = createDesignKnowledgeHost({
   storePath: () => path.join(app.getPath('userData'), 'design-knowledge.json'),
 })
 registerMethods('design-knowledge', designKnowledge, [['list', 'list', true], 'add', 'update', 'remove', 'search'])
-register('set-interface-locale', value => {
+register('set-interface-locale', async value => {
   if (value !== 'en' && value !== 'zh-CN') throw new TypeError('Unsupported interface locale')
   interfaceLocale = value
+  setCloudPresentationLocale(value)
+  try { await writeFile(path.join(app.getPath('userData'), 'interface-locale.txt'), value, 'utf8') } catch { /* The in-memory locale still applies to this session. */ }
   if (window && !window.isDestroyed?.()) {
     window.setTitle?.(interfaceLocale === 'en' ? 'Futureox Design · Design Studio' : 'Futureox Design · 设计工作室')
   }
@@ -982,7 +985,7 @@ let workspaceCacheScope
 // Selection is an opaque native capability. A complete process restart is the
 // storage boundary; no live renderer or callback ever sees a swapped backend.
 const rootAction = action => async value => {
-  try { return await action(value) } catch (error) { return workspaceRootError(error) }
+  try { return await action(value) } catch (error) { return workspaceRootError(error, interfaceLocale) }
 }
 register('workspace-root-status', rootAction(value => {
   if (value !== undefined) throw new Error('Unexpected arguments')
@@ -1675,7 +1678,7 @@ async function commitWorkspaceSwitch() {
     return true
   } catch (error) {
     quitRequested = false
-    await dialog.showMessageBox(window, { type: 'error', title: desktopText[interfaceLocale].workspaceNotChanged, message: workspaceRootError(error).message, buttons: [desktopText[interfaceLocale].keepWorkspace], noLink: true })
+    await dialog.showMessageBox(window, { type: 'error', title: desktopText[interfaceLocale].workspaceNotChanged, message: workspaceRootError(error, interfaceLocale).message, buttons: [desktopText[interfaceLocale].keepWorkspace], noLink: true })
     return false
   }
 }
@@ -2209,6 +2212,13 @@ else {
     .whenReady()
     .then(async () => {
       if (peerWindowId === undefined) {
+        try {
+          const savedLocale = (await readFile(path.join(app.getPath('userData'), 'interface-locale.txt'), 'utf8')).trim()
+          if (savedLocale === 'en' || savedLocale === 'zh-CN') {
+            interfaceLocale = savedLocale
+            setCloudPresentationLocale(savedLocale)
+          }
+        } catch { /* A missing preference file keeps the default locale. */ }
         const selected = await workspaceRoots.startup({ isolated: !!desktopProfile || !!renderCheck })
         if (!selected) { shutdownComplete = true; app.quit(); return }
         workspaceRoot = selected.storagePath

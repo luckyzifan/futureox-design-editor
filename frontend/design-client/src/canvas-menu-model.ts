@@ -181,7 +181,7 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
       ? 'Open Path'
       : locale === 'en' && extraEnglish[item.command]
         ? extraEnglish[item.command]!
-        : canvasCommandLabel(item.command, item.label, locale, nodes.length > 1, locks.some(id => !selection.includes(id)))
+        : canvasCommandLabel(item.command, item.label, locale, nodes.length > 1, locks.some(id => !selection.includes(id)), context.uiMode)
     return { ...item, label, shortcut: shortcutLabel(item.command, context), disabled: !!item.disabled || busy || editor.interactionActive }
   })
 }

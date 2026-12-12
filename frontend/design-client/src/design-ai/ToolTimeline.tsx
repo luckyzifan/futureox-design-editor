@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react'
 import type { AgentToolRecord } from './agent-loop'
+import { useAgentText } from './agent-english'
 
 function formatDuration(ms?: number): string {
   if (!ms || ms < 0) return ''
@@ -26,30 +27,30 @@ function formatDuration(ms?: number): string {
   return `${(ms / 1000).toFixed(1)}s`
 }
 
-function toolLabel(tool: AgentToolRecord): { verb: string; target: string } {
+function toolLabel(tool: AgentToolRecord, tr: (source: string) => string): { verb: string; target: string } {
   const args = tool.arguments || {}
-  if (tool.name === 'get_selection') return { verb: '读取选区', target: 'selection' }
-  if (tool.name === 'get_metadata') return { verb: '读取图层树', target: String(args.nodeId || '当前页') }
-  if (tool.name === 'get_design_context') return { verb: '读取节点属性', target: String(args.nodeId || '选区') }
-  if (tool.name === 'get_screenshot') return { verb: '画布截图', target: String(args.nodeId || '当前页') }
-  if (tool.name === 'get_variable_defs') return { verb: '读取变量/样式', target: String(args.nodeId || '文档') }
-  if (tool.name === 'search_design_system') return { verb: '检索设计系统', target: String(args.query || '*') }
-  if (tool.name === 'design_tool_search') return { verb: '检索 MCP 工具', target: String(args.query || '') }
-  if (tool.name === 'design_skill_load') return { verb: '加载设计技能', target: String(args.name || '') }
+  if (tool.name === 'get_selection') return { verb: tr('读取选区'), target: 'selection' }
+  if (tool.name === 'get_metadata') return { verb: tr('读取图层树'), target: String(args.nodeId || tr('当前页')) }
+  if (tool.name === 'get_design_context') return { verb: tr('读取节点属性'), target: String(args.nodeId || tr('选区')) }
+  if (tool.name === 'get_screenshot') return { verb: tr('画布截图'), target: String(args.nodeId || tr('当前页')) }
+  if (tool.name === 'get_variable_defs') return { verb: tr('读取变量/样式'), target: String(args.nodeId || tr('文档')) }
+  if (tool.name === 'search_design_system') return { verb: tr('检索设计系统'), target: String(args.query || '*') }
+  if (tool.name === 'design_tool_search') return { verb: tr('检索 MCP 工具'), target: String(args.query || '') }
+  if (tool.name === 'design_skill_load') return { verb: tr('加载设计技能'), target: String(args.name || '') }
   if (tool.name === 'design_batch_apply') {
     const ops = Array.isArray((args.params as { operations?: unknown[] } | undefined)?.operations)
       ? (args.params as { operations: unknown[] }).operations.length
       : Array.isArray(args.operations)
         ? args.operations.length
         : 0
-    return { verb: '批量修改画布', target: ops ? `${ops} 项操作` : 'design_batch_apply' }
+    return { verb: tr('批量修改画布'), target: ops ? `${ops} ${tr('项操作')}` : 'design_batch_apply' }
   }
   if (tool.name.startsWith('mcp__')) {
     const parts = tool.name.split('__')
     return { verb: `外部 MCP`, target: `${parts[1] || ''}/${parts.slice(2).join('__')}` }
   }
   return {
-    verb: tool.readOnly ? '读取' : '修改',
+    verb: tool.readOnly ? tr('读取') : tr('修改'),
     target: tool.name.replace(/^design_/, ''),
   }
 }
@@ -64,13 +65,14 @@ function ToolKindIcon({ tool }: { tool: AgentToolRecord }) {
 }
 
 function ToolStatusBadge({ status }: { status: AgentToolRecord['status'] }) {
+  const { tr } = useAgentText()
   if (status === 'running') {
-    return <span className="nomi-tool-status nomi-tool-spin" aria-label="执行中"><Loader2 size={13} /></span>
+    return <span className="nomi-tool-status nomi-tool-spin" aria-label={tr('执行中')}><Loader2 size={13} /></span>
   }
   if (status === 'error' || status === 'denied') {
-    return <span className="nomi-tool-status is-error" aria-label="失败"><X size={13} /></span>
+    return <span className="nomi-tool-status is-error" aria-label={tr('失败')}><X size={13} /></span>
   }
-  return <span className="nomi-tool-status is-done" aria-label="完成"><Check size={13} /></span>
+  return <span className="nomi-tool-status is-done" aria-label={tr('完成')}><Check size={13} /></span>
 }
 
 function ToolRow({
@@ -85,7 +87,8 @@ function ToolRow({
   onZoomImage?: (src: string) => void
 }) {
   const [open, setOpen] = useState(false)
-  const { verb, target } = toolLabel(tool)
+  const { tr } = useAgentText()
+  const { verb, target } = toolLabel(tool, tr)
   const statusAttr = tool.status === 'completed' ? 'done' : tool.status === 'running' ? 'running' : 'error'
 
   return (
@@ -116,7 +119,7 @@ function ToolRow({
               type="button"
               className="nomi-img-thumb-btn"
               onClick={() => onZoomImage?.(img.data)}
-              title="点击放大截图"
+              title={tr("点击放大截图")}
             >
               <img src={img.data} alt={`${tool.name} preview`} className="nomi-tool-shot" />
             </button>
@@ -131,31 +134,31 @@ function ToolRow({
             {tool.affectedNodeIds?.slice(0, 4).map(nid => (
               onSelectNode ? (
                 <button key={nid} type="button" className="nomi-node-chip" onClick={() => onSelectNode(nid)}>
-                  定位 {nid}
+                  {tr("定位")} {nid}
                 </button>
               ) : null
             ))}
             {tool.mutated && tool.status === 'completed' && onUndo && (
               <button type="button" className="nomi-undo-chip" onClick={onUndo}>
-                <Undo2 size={11} /> 撤销画布修改
+                <Undo2 size={11} /> {tr("撤销画布修改")}
               </button>
             )}
           </div>
           {Object.keys(tool.arguments || {}).length > 0 && (
             <div className="nomi-tool-section">
-              <span className="nomi-tool-sec-label">参数</span>
+              <span className="nomi-tool-sec-label">{tr("参数")}</span>
               <pre className="nomi-tool-pre">{JSON.stringify(tool.arguments, null, 2).slice(0, 2000)}</pre>
             </div>
           )}
           {tool.error && (
             <div className="nomi-tool-section">
-              <span className="nomi-tool-sec-label">错误</span>
+              <span className="nomi-tool-sec-label">{tr("错误")}</span>
               <pre className="nomi-tool-pre is-error">{tool.error}</pre>
             </div>
           )}
           {tool.output && !tool.error && (
             <div className="nomi-tool-section">
-              <span className="nomi-tool-sec-label">返回</span>
+              <span className="nomi-tool-sec-label">{tr("返回")}</span>
               <pre className="nomi-tool-pre">{tool.output.slice(0, 2400)}</pre>
             </div>
           )}
@@ -166,6 +169,7 @@ function ToolRow({
 }
 
 export function ReasoningBlock({ text, streaming }: { text: string; streaming?: boolean }) {
+  const { tr } = useAgentText()
   const [open, setOpen] = useState(Boolean(streaming))
   if (!text.trim()) return null
   return (
@@ -174,7 +178,7 @@ export function ReasoningBlock({ text, streaming }: { text: string; streaming?: 
         <ChevronRight size={13} className="nomi-tool-chevron" />
         <Brain size={13} className="nomi-tool-kind" />
         <span className="nomi-tool-label">
-          <span className="nomi-tool-verb">{streaming ? '正在思考…' : '思考过程'}</span>
+          <span className="nomi-tool-verb">{streaming ? tr('正在思考…') : tr('思考过程')}</span>
           <span className="nomi-tool-target">{text.length} 字</span>
         </span>
         {streaming && <span className="nomi-tool-tail"><span className="nomi-tool-status nomi-tool-spin"><Loader2 size={13} /></span></span>}
@@ -224,6 +228,7 @@ function ReadGroup({
   onZoomImage?: (src: string) => void
 }) {
   const [open, setOpen] = useState(false)
+  const { tr } = useAgentText()
   const running = tools.some(t => t.status === 'running')
   const failed = tools.some(t => t.status === 'error')
   const totalMs = tools.reduce((sum, t) => sum + (t.durationMs || 0), 0)
@@ -233,7 +238,7 @@ function ReadGroup({
         <ChevronRight size={13} className="nomi-tool-chevron" />
         <Eye size={13} className="nomi-tool-kind" />
         <span className="nomi-tool-label">
-          <span className="nomi-tool-verb">{running ? '正在读取画布上下文' : `已读取 ${tools.length} 项画布信息`}</span>
+          <span className="nomi-tool-verb">{running ? tr('正在读取画布上下文') : `${tr('已读取')} ${tools.length} ${tr('项画布信息')}`}</span>
           <span className="nomi-tool-target">{tools.map(t => t.name.replace(/^design_/, '')).join(' · ')}</span>
         </span>
         <span className="nomi-tool-tail">
@@ -265,6 +270,7 @@ export function ToolTimeline({
   onUndo?: () => void
   onZoomImage?: (src: string) => void
 }) {
+  const { tr } = useAgentText()
   if (!tools.length) return null
   const segments = groupTools(tools)
   return (

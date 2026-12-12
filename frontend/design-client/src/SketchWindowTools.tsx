@@ -9,7 +9,7 @@ import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { canvasMenuItems, lockedSelectionIds, sketchSelectionCommands } from './canvas-menu-model'
 import { activateTool } from './tool-activation'
-import { canvasText } from './canvas-interface-messages'
+import { canvasPhrase, canvasText } from './canvas-interface-messages'
 import { sketchComponentAction, sketchComponentActionLabel } from './sketch-variants'
 import { shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { commandSearchText } from './command-search'
@@ -278,8 +278,8 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     </div>
     <div className="tool-group" data-sketch-tools="combine">
       {menu('combine', label('结合', 'Combine'), <Shapes size={17} />, <>
-        {([['boolean-add', label('添加形状', 'Add Shapes')], ['boolean-union', text.union], ['boolean-subtract', text.subtract],
-          ['boolean-intersect', text.intersect], ['boolean-exclude', text.exclude]] as const)
+        {([['boolean-add', label('添加形状', 'Add Shapes')], ['boolean-union', canvasPhrase('union', locale, 'sketch')], ['boolean-subtract', canvasPhrase('subtract', locale, 'sketch')],
+          ['boolean-intersect', canvasPhrase('intersect', locale, 'sketch')], ['boolean-exclude', canvasPhrase('exclude', locale, 'sketch')]] as const)
           .map(([command, name]) => <button type="button" role="menuitem" tabIndex={-1} key={command}
             onClick={() => invoke(command)}>{name}</button>)}
         <button type="button" role="menuitem" tabIndex={-1}

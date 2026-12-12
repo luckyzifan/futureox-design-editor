@@ -1,7 +1,7 @@
 import { canDetachSketchSymbols } from './sketch-detach'
 import { requestFindColor } from './sketch-find-color'
 import { alignSelection } from './alignment-availability'
-import { canvasCommandEnglish, canvasCommandLabel, canvasText } from './canvas-interface-messages'
+import { canvasCommandEnglish, canvasCommandLabel, canvasPhrase, canvasText } from './canvas-interface-messages'
 import { canvasMenuItems, lockedSelectionIds, sketchCommandLabel } from './canvas-menu-model'
 import { SelectionCommandError, selectionCommandAdmission } from './commands/selection-command'
 import { prepareLayoutRemove } from './commands/layout-command'
@@ -115,7 +115,7 @@ const catalog: readonly Spec[] = [
   { command: 'paste-here', zh: '粘贴到此处', en: 'Paste here', group: 'clipboard' },
   { command: 'paste-in-place', zh: '粘贴到原位', en: 'Paste in place', group: 'clipboard' },
   { command: 'paste-to-replace', zh: '粘贴替换', en: 'Paste to replace', group: 'clipboard' },
-  { command: 'paste-over-selection', zh: '覆盖粘贴（保留目标）', en: 'Paste over selection (keep targets)', group: 'clipboard' },
+  { command: 'paste-over-selection', zh: '覆盖粘贴（保留目标）', en: 'Paste over selection', group: 'clipboard' },
   { command: 'duplicate', zh: '创建副本', en: 'Duplicate', group: 'clipboard', aliases: ['duplicate', '副本'] },
   { command: 'make-grid', layout: 'sketch', zh: '制作网格', en: 'Make Grid', group: 'arrange' },
   { command: 'edit-selection', layout: 'sketch', zh: '进入编辑', en: 'Edit selection', group: 'structure' },
@@ -209,7 +209,7 @@ const catalog: readonly Spec[] = [
   { command: 'text-align-bottom', layout: 'sketch', zh: '底部对齐', en: 'Align Bottom', group: 'text', aliases: ['align bottom', '底部对齐'] },
   { command: 'toggle-text-direction', layout: 'sketch', zh: '反转书写方向', en: 'Reverse Writing Direction', group: 'text', aliases: ['writing direction', '书写方向'] },
   { command: 'convert-section', layout: 'figma', zh: '转换为分区', en: 'Convert to section', group: 'naming' },
-  { command: 'select-matching', zh: '选择匹配图层', en: 'Select matching layers', group: 'selection' },
+  { command: 'select-matching', zh: '选择匹配图层', en: 'Select all with…', group: 'selection' },
   { command: 'select-properties', zh: '选择相同属性', en: 'Select same properties', group: 'selection' },
   { command: 'select-fill', zh: '选择相同填充', en: 'Select same fill', group: 'selection' },
   { command: 'select-stroke', zh: '选择相同描边', en: 'Select same stroke', group: 'selection' },
@@ -228,7 +228,7 @@ const catalog: readonly Spec[] = [
   { command: 'zoom-100', zh: '缩放至 100%', en: 'Zoom to 100%', group: 'view', aliases: ['100%'] },
   { command: 'zoom-fit', zh: '缩放至全部内容', en: 'Zoom to all content', group: 'view' },
   { command: 'zoom-selection', zh: '缩放至选区', en: 'Zoom to selection', group: 'view' },
-  { command: 'center-selection', zh: '居中选区（保留缩放）', en: 'Center selection (keep zoom)', group: 'view' },
+  { command: 'center-selection', zh: '居中选区（保留缩放）', en: 'Center selection', group: 'view' },
   { command: 'zoom-next-frame', layout: 'figma', zh: '缩放到下一画板', en: 'Zoom to next frame', group: 'view' },
   { command: 'zoom-previous-frame', layout: 'figma', zh: '缩放到上一画板', en: 'Zoom to previous frame', group: 'view' },
   { command: 'next-page', zh: '下一页', en: 'Next page', group: 'view' },
@@ -313,7 +313,7 @@ function forms(spec: Spec, locale: InterfaceLocale, mode: UiMode, multiple: bool
     : spec.command === 'unlock-selection' && lockedParent ? '解锁图层及父级' : spec.zh
   const known = spec.command in canvasCommandEnglish || spec.command === 'rename' || spec.command === 'unlock-selection'
   const layoutLabel = mode === 'sketch' ? sketchCommandLabel(spec.command, locale) : undefined
-  const label = layoutLabel ?? (known ? canvasCommandLabel(spec.command, zh, locale, multiple, lockedParent) : phrase(locale, zh, spec.en))
+  const label = layoutLabel ?? (known ? canvasCommandLabel(spec.command, zh, locale, multiple, lockedParent, mode) : phrase(locale, zh, spec.en))
   const aliases = new Set<string>(layoutLabel
     ? [sketchCommandLabel(spec.command, 'zh-CN')!, sketchCommandLabel(spec.command, 'en')!, ...(spec.aliases ?? [])]
     : [spec.zh, spec.en, zh, canvasCommandEnglish[spec.command] ?? spec.en, ...(spec.aliases ?? [])])
@@ -667,8 +667,10 @@ export function commandSearchEntries(editor: Editor, context: ShortcutContext, l
     })
   }
   for (const [id, operation, key] of geometrySpec) {
+    const label = canvasPhrase(key, locale, mode)
+    const other = canvasPhrase(key, locale === 'en' ? 'zh-CN' : 'en', mode)
     push({
-      id, label: alignText[key], aliases: otherAlign[key] === alignText[key] ? [] : [otherAlign[key]], group: 'geometry',
+      id, label, aliases: other === label ? [] : [other], group: 'geometry',
       action: { kind: 'geometry', operation },
     })
   }

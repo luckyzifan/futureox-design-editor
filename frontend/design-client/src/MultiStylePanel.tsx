@@ -187,7 +187,7 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
         })()}
         {!sketch && choice('align', `${title}位置`, [['inside', '内部'], ['center', '居中'], ['outside', '外部']])}
         {choice('cap', `${title}端点`, [['butt', '平头'], ['round', '圆头'], ['square', '方头']])}
-        {choice('join', `${title}连接`, [['miter', '尖角'], ['round', locale === 'en' ? 'Round' : '圆角'], ['bevel', '斜角']])}
+        {choice('join', `${title}连接`, [['miter', '尖角'], ['round', '圆角连接'], ['bevel', '斜角']])}
       </>}
       {field === 'effects' && <>
         {slot.kind === 'glass' && number('radius', `${title}磨砂`, 0, 1000, true)}
@@ -216,12 +216,12 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
       ['depth', '3D 深度 Z', -1e5, 1e5],
     ] as const
     return <div className="style-row multi-style-slot">
-      <span className="style-name">3D 变换</span>
+      <span className="style-name">{tr('3D 变换')}</span>
       {keys.map(([k, label, min, max]) => {
         const vals = withPose.map(n => n.spatial!.pose![k])
         const same = vals.every(v => Math.abs(v - vals[0]) < 1e-6)
-        return <label key={k} className="multi-style-field"><span>{label}</span>
-          <input aria-label={label} type="number" defaultValue={same ? String(vals[0]) : ''} placeholder={same ? undefined : '混合'}
+        return <label key={k} className="multi-style-field"><span>{tr(label)}</span>
+          <input aria-label={tr(label)} type="number" defaultValue={same ? String(vals[0]) : ''} placeholder={same ? undefined : tr('混合')}
             onBlur={e => {
               const v = Number(e.currentTarget.value)
               if (!Number.isFinite(v)) return

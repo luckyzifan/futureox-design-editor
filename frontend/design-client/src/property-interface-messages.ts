@@ -1,7 +1,9 @@
 import { presentChrome } from './english-chrome'
-import { useInterfacePreferences, type InterfaceLocale } from './interface-preference'
+import { interfacePreference, useInterfacePreferences, type InterfaceLocale, type UiMode } from './interface-preference'
 /** Explicit presentation catalog. Never apply this to document text, names, IDs or history labels. */
 export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
+  "拖动排序": "Drag to reorder",
+  "拖动调整叠放顺序": "Drag to change stacking order",
   "请先修正数值表达式": "Correct the numeric expression first",
   "该边缘后缀不适用于此字段": "This edge suffix does not apply to this field",
   "该图层没有可换算的画框坐标": "This layer's position cannot be expressed in frame coordinates",
@@ -91,6 +93,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "透明度 %": "Opacity %",
   "混合模式": "Blend mode",
   "圆角": "Corner radius",
+  "圆角连接": "Round",
   "独立圆角": "Independent corners",
   "圆角平滑 %": "Corner smoothing %",
   "顶点数量": "Point count",
@@ -184,8 +187,8 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "固定": "Fixed",
   "内容自适应": "Hug contents",
   "填满容器": "Fill container",
-  "边框计入布局": "Include borders in layout",
-  "重叠顺序": "Overlap order",
+  "边框计入布局": "Strokes included in layout",
+  "重叠顺序": "Canvas stacking",
   "首项在上": "First on top",
   "末项在上": "Last on top",
   "相对尺寸 (%)": "Relative (%)",
@@ -201,14 +204,14 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "跟随容器": "Follow container",
   "跨列": "Column span",
   "跨行": "Row span",
-  "父画板尺寸约束": "Parent frame constraints",
+  "父画板尺寸约束": "Constraints",
   "按住 Option 修改此轴的钉扎": "Hold Option to change pins on this axis",
   "自动固定选区": "Auto Pin Selection",
   "钉扎操作": "Pinning actions",
   "钉扎全部边": "Pin All",
   "取消全部钉扎": "Pin None",
   "恢复默认钉扎": "Reset to Default",
-  "比例缩放": "Scale proportionally",
+  "比例缩放": "Scale",
   "布局网格": "Layout grid",
   "布局辅助线": "Layout guide",
   "布局辅助线设置": "Layout guide settings",
@@ -468,15 +471,15 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "照明 %": "Light intensity",
   "纹理尺寸 X": "Texture size X",
   "纹理尺寸 Y": "Texture size Y",
-  "自由布局": "Free layout",
+  "自由布局": "Freeform",
   "纵向布局": "Vertical layout",
   "横向布局": "Horizontal layout",
   "网格布局": "Grid layout",
   "列间距": "Column gap",
-  "项目间距": "Item gap",
+  "项目间距": "Gap",
   "行间距": "Row gap",
-  "换行间距": "Wrap gap",
-  "换行间距模式": "Wrap gap mode",
+  "换行间距": "Cross-axis gap",
+  "换行间距模式": "Cross-axis gap mode",
   "上内边距": "Top padding",
   "右内边距": "Right padding",
   "下内边距": "Bottom padding",
@@ -491,8 +494,8 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "左侧": "Left",
   "底部": "Bottom",
   "右侧": "Right",
-  "上下拉伸": "Stretch vertically",
-  "左右拉伸": "Stretch horizontally",
+  "上下拉伸": "Top and bottom",
+  "左右拉伸": "Left and right",
   "间距": "Gap",
   "特性最多 16 项": "At most 16 features",
   "后备字体最多 16 项": "At most 16 fallback fonts",
@@ -708,7 +711,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "添加变体": "Add variant",
   "移除插槽": "Remove slot",
   "移除属性": "Remove property",
-  "进入组件，选择文字、图层或嵌套实例以定义公开属性。": "Open the component and select text, a layer, or a nested instance to define a public property.",
+  "进入组件，选择文字、图层或嵌套实例以定义公开属性。": "Open the component and select text, a layer, or a nested instance to define a component property.",
   "内容插槽名称": "Content slot name",
   "声明内容插槽": "Declare content slot",
   "添加属性": "Add property",
@@ -721,8 +724,8 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "主组件缺失": "Main component is missing",
   "替换组件": "Replace component",
   "定位主组件": "Go to main component",
-  "重置全部覆盖": "Reset all overrides",
-  "重置当前覆盖": "Reset current overrides",
+  "重置全部覆盖": "Reset all changes",
+  "重置当前覆盖": "Reset changes",
   "分离最外层实例": "Detach outermost instance",
   "分离实例": "Detach instance",
   "公开组件属性": "Expose component properties",
@@ -810,6 +813,29 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "导入 TTF / OTF / TTC 字体（可多选）": "Import TTF / OTF / TTC fonts (multi-select)",
   "字体资源超过 32 项": "A document supports at most 32 font resources",
   "跟随文本样式": "Inherit layer style",
+  "用作蒙版": "Use as mask",
+  "移除蒙版": "Remove mask",
+  "烘焙为独立图层": "Bake into separate layers",
+  "烘焙重复变换": "Bake repeat",
+  "建议自动布局": "Suggest auto layout",
+  "画布": "Canvas",
+  "水平内边距": "Horizontal padding",
+  "垂直内边距": "Vertical padding",
+  "色相（弧度）": "Hue (radians)",
+  "焦点 X %": "Focus X %",
+  "焦点 Y %": "Focus Y %",
+  "缩放模糊焦点": "Zoom blur focus",
+  "继承上级或组件默认模式": "Inherit the parent or component default mode",
+  "画板未创建": "The frame was not created.",
+  "3D 变换": "3D transform",
+  "3D 旋转 X °": "3D rotation X °",
+  "3D 旋转 Y °": "3D rotation Y °",
+  "3D 旋转 Z °": "3D rotation Z °",
+  "3D 深度 Z": "3D depth Z",
+  "搜索描边变量": "Search stroke variables",
+  "描边变量集合": "Stroke variable set",
+  "描边变量": "Stroke variable",
+  "没有匹配的描边变量": "No matching stroke variables",
   "色域": "Gamut",
   "色深": "Bit depth",
   "超 sRGB": "Outside sRGB",
@@ -820,15 +846,40 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "AA": "AA",
   "AAA": "AAA"
 })
-export function translateProperty(source: string, locale: InterfaceLocale = 'zh-CN'): string {
-  if (locale === 'en' && Object.prototype.hasOwnProperty.call(propertyEnglish, source)) return propertyEnglish[source]
+
+/** Figma UI3 labels that differ from the shared English catalog. */
+const figmaPropertyEnglish: Readonly<Record<string, string>> = Object.freeze({
+  "移除全部描边": "Remove all strokes",
+  "粗细": "Stroke weight",
+  "平头": "None",
+})
+
+/** Sketch 2025/2026 labels that differ from the Figma-oriented catalog. */
+const sketchPropertyEnglish: Readonly<Record<string, string>> = Object.freeze({
+  "描边": "Border",
+  "添加描边": "Add border",
+  "内容自适应": "Fit",
+  "填满容器": "Fill",
+  "父画板尺寸约束": "Pinning",
+  "项目间距": "Spacing",
+  "换行间距": "Line spacing",
+  "边框计入布局": "Borders included in layout",
+  "重叠顺序": "Stacking",
+  "自由布局": "No layout",
+})
+
+export function translateProperty(source: string, locale: InterfaceLocale = 'zh-CN', uiMode: UiMode = interfacePreference.getSnapshot().uiMode): string {
+  if (locale === 'en') {
+    const overlay = uiMode === 'sketch' ? sketchPropertyEnglish : figmaPropertyEnglish
+    if (Object.prototype.hasOwnProperty.call(overlay, source)) return overlay[source]
+    if (Object.prototype.hasOwnProperty.call(propertyEnglish, source)) return propertyEnglish[source]
+  }
   return presentChrome(source, locale)
 }
-const zhText = (source: string) => translateProperty(source, 'zh-CN')
-const enText = (source: string) => translateProperty(source, 'en')
 export function usePropertyText() {
-  const { locale } = useInterfacePreferences()
-  return { locale, tr: locale === 'en' ? enText : zhText }
+  const { locale, uiMode } = useInterfacePreferences()
+  const tr = (source: string) => translateProperty(source, locale, uiMode)
+  return { locale, uiMode, tr }
 }
 
 const blendModeLabels: Readonly<Record<string, readonly [zh: string, en: string]>> = Object.freeze({

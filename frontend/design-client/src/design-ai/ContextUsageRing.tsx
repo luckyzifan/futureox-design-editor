@@ -15,6 +15,7 @@ import { Minimize2 } from 'lucide-react'
 import type { LlmMessage, StreamUsage } from './agent-loop'
 import { placeFixedPopoverAboveAnchor } from './ModelPickerPopover'
 import { findModelMeta, formatTokenCount } from './provider-presets'
+import { useAgentText } from './agent-english'
 
 const R = 9
 const C = 2 * Math.PI * R
@@ -40,6 +41,7 @@ export function ContextUsageRing({
   canCompact: boolean
   onCompact: () => void
 }) {
+  const { tr } = useAgentText()
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: 8, top: 8 })
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -205,7 +207,7 @@ export function ContextUsageRing({
           ref={tipRef}
           className="nomi-ctx-ring-tip"
           role="dialog"
-          aria-label="上下文 Token 占用明细"
+          aria-label={tr("上下文 Token 占用明细")}
           style={{ left: `${pos.left}px`, top: `${pos.top}px` }}
           onMouseEnter={cancelScheduledClose}
           onMouseLeave={scheduleClose}
@@ -232,7 +234,7 @@ export function ContextUsageRing({
             </div>
             {breakdown.thinking > 0 && (
               <div className="nomi-ctx-ring-tip-row">
-                <span>思考过程</span>
+                <span>{tr("思考过程")}</span>
                 <span>{formatTokenCount(breakdown.thinking)}</span>
               </div>
             )}
@@ -260,7 +262,7 @@ export function ContextUsageRing({
               }}
             >
               <Minimize2 size={11} />
-              <span>立即压缩上下文</span>
+              <span>{tr("立即压缩上下文")}</span>
             </button>
           )}
         </div>,

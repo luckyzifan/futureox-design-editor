@@ -178,7 +178,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   const scrubHelp = tr("拖动调整数值；Shift 加速，Option 精细调整")
   const shownUnit = unitDescription ? tr(unitDescription) : undefined
   const field = <label className="number-field">
-    <span className="number-scrub" title={`${shownLabel}: ${scrubHelp}`} tabIndex={0} role="button" aria-label={locale === 'en' ? `Adjust ${shownLabel} by dragging` : `拖动调整 ${shownLabel}`} aria-description={shownUnit ? `${scrubHelp}；${shownUnit}` : undefined}
+    <span className="number-scrub" title={`${shownLabel}: ${scrubHelp}`} tabIndex={0} role="button" aria-label={locale === 'en' ? `Adjust ${shownLabel} by dragging` : `拖动调整 ${shownLabel}`} aria-description={shownUnit ? `${scrubHelp}${locale === 'en' ? '; ' : '；'}${shownUnit}` : undefined}
       onPointerDown={event => {
         if (event.button !== 0 || !event.isPrimary || composing.current || !finish() || editor?.interactionActive) return
         event.preventDefault(); event.stopPropagation(); event.currentTarget.focus(); event.currentTarget.setPointerCapture(event.pointerId)
@@ -195,7 +195,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
       }} onPointerCancel={() => stopScrub(true)} onLostPointerCapture={() => stopScrub(true)}
       onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); stopScrub(true) } }}
     >{shownCaption}{shownUnit && <small title={shownUnit}>＊</small>}</span>
-    <input ref={input} placeholder={placeholder} aria-label={shownLabel} aria-description={shownUnit} type="text" inputMode={resolveInput ? 'text' : 'decimal'} role="spinbutton" aria-valuenow={value} aria-valuemin={min} aria-valuemax={max} title={shownUnit ? `${value}；${shownUnit}` : String(value)} defaultValue={shown(value)}
+    <input ref={input} placeholder={placeholder} aria-label={shownLabel} aria-description={shownUnit} type="text" inputMode={resolveInput ? 'text' : 'decimal'} role="spinbutton" aria-valuenow={value} aria-valuemin={min} aria-valuemax={max} title={shownUnit ? `${value}${locale === 'en' ? '; ' : '；'}${shownUnit}` : String(value)} defaultValue={shown(value)}
       onFocus={(e) => { diagnostic.event(InputPhase.focus); if (!dirty.current) e.currentTarget.select() }}
       onChange={(e) => { startDraft(); draftRevision.current++; diagnostic.start(); draft.current = e.currentTarget.value; dirty.current = true; setValidity(''); changed() }}
       onCompositionStart={() => { startDraft(); draftRevision.current++; diagnostic.start(); diagnostic.event(InputPhase.compositionStart); composing.current = true; changed() }}

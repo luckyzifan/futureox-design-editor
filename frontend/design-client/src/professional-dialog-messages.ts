@@ -101,7 +101,9 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "色彩与格式说明": "Color and format details",
   "预设尺寸说明": "Preset sizing notes",
   "色彩与 HDR 说明": "Color and HDR notes",
-  "文档色彩空间": "Document color space"
+  "文档色彩空间": "Document color space",
+  "点击": "On click",
+  "拖动": "On drag"
 })
 function catalogValue(source: string): string | undefined {
   if (Object.prototype.hasOwnProperty.call(english, source)) return english[source]

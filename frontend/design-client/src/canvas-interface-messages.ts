@@ -1,4 +1,4 @@
-import type { InterfaceLocale } from './interface-preference'
+import { interfacePreference, type InterfaceLocale, type UiMode } from './interface-preference'
 /** UI presentation only; identifiers, authored names and history labels stay unchanged. */
 const phrases = {
   devicePresets: ['设备与尺寸预设…', 'Device and size presets…'], editVector: ['编辑矢量', 'Edit vector'],
@@ -6,7 +6,7 @@ const phrases = {
   layerMenu: ['图层列表右键菜单', 'Layer list context menu'], layerActions: ['图层操作', 'Layer actions'],
   toggleUi: ['显示/隐藏界面', 'Show/Hide UI'],
   viewMenu: ['查看', 'View'], showInterface: ['显示界面', 'Show Interface'], commandBar: ['命令栏…', 'Command Bar…'],
-  copyAs: ['复制／粘贴为', 'Copy/Paste as'], selectSame: ['选择相同', 'Select matching'], editText: ['编辑文字', 'Edit text'], lockedSuffix: ['（已锁定）', ' (locked)'],
+  copyAs: ['复制／粘贴为', 'Copy/Paste as'], selectSame: ['选择相同', 'Select all with…'], editText: ['编辑文字', 'Edit text'], lockedSuffix: ['（已锁定）', ' (locked)'],
   plugins: ['插件', 'Plugins'], openPlugins: ['打开插件…', 'Open plugins…'],
   designTools: ['设计工具', 'Design tools'], workspaceNavigation: ['工作区导航', 'Workspace navigation'],
   localDesignFiles: ['本机设计文件', 'Local design files'], files: ['文件', 'Files'], pagesAndLayers: ['页面与图层', 'Pages and layers'], layers: ['图层', 'Layers'],
@@ -14,7 +14,7 @@ const phrases = {
   moveTools: ['移动工具', 'Move tools'], regionTools: ['区域工具', 'Region tools'], shapeTools: ['形状工具', 'Shape tools'], creationTools: ['创建工具', 'Creation tools'], drawingTools: ['绘图工具', 'Drawing tools'], utilityTools: ['实用工具', 'Utility tools'], arrangeAndEdit: ['排列与编辑', 'Arrange and edit'],
   decodedUnavailable: ['已解码但尚未提供', 'Decoded but not available'], unavailable: ['未提供', 'Unavailable'], whiteboardAndResponsive: ['白板与响应式', 'Whiteboard and responsive'], alignAndDistribute: ['对齐与分布', 'Align and distribute'], combineShapes: ['组合形状', 'Combine shapes'],
   undo: ['撤销', 'Undo'], redo: ['重做', 'Redo'], alignLeft: ['左对齐', 'Align left'], alignCenter: ['水平居中', 'Align horizontal centers'], alignRight: ['右对齐', 'Align right'], alignTop: ['顶部对齐', 'Align top'], alignMiddle: ['垂直居中', 'Align vertical centers'], alignBottom: ['底部对齐', 'Align bottom'], distributeHorizontal: ['水平等距', 'Distribute horizontally'], distributeVertical: ['垂直等距', 'Distribute vertically'],
-  union: ['联合', 'Union'], subtract: ['减去顶层', 'Subtract top layer'], intersect: ['交集', 'Intersect'], exclude: ['排除交集', 'Exclude overlap'], divideLegacy: ['分割为多边形区域（旧版）', 'Divide into polygon regions (legacy)'], shapeBuilder: ['形状构建器…', 'Shape builder…'], maskGroup: ['蒙版组', 'Mask group'], group: ['编组', 'Group'], ungroup: ['解除编组', 'Ungroup'], designSystems: ['变量 · 组件库 · 原型', 'Variables · Libraries · Prototypes'], outlineStroke: ['轮廓化描边', 'Outline stroke'],
+  union: ['联合', 'Union'], subtract: ['减去顶层', 'Subtract selection'], intersect: ['交集', 'Intersect'], exclude: ['排除交集', 'Exclude selection'], divideLegacy: ['分割为多边形区域（旧版）', 'Divide into polygon regions (legacy)'], shapeBuilder: ['形状构建器…', 'Shape builder…'], maskGroup: ['蒙版组', 'Mask group'], group: ['编组', 'Group'], ungroup: ['解除编组', 'Ungroup'], designSystems: ['变量 · 组件库 · 原型', 'Variables · Libraries · Prototypes'], outlineStroke: ['轮廓化描边', 'Outline stroke'],
   creationHint: ['拖拽绘制 · 单击 100×100 · Shift 约束 · Alt 从中心', 'Drag to draw · Click for 100×100 · Shift constrains · Alt from center'],
   creationHintLine: ['拖拽绘制 · 单击为 100 长 · Shift 锁定角度 · Alt 从中心', 'Drag to draw · Click for length 100 · Shift locks the angle · Alt from center'],
   canvasEditor: ['设计画布编辑器', 'Design canvas'],
@@ -58,10 +58,24 @@ const phrases = {
 const catalog = (column: 0 | 1) => Object.fromEntries(Object.entries(phrases).map(([key, pair]) => [key, pair[column]])) as { readonly [K in keyof typeof phrases]: string }
 export const canvasText = { 'zh-CN': catalog(0), en: catalog(1) } as const
 
+const sketchCanvasEnglish = {
+  subtract: 'Subtract',
+  exclude: 'Difference',
+  selectSame: 'Select matching',
+} as const
+
+/** Mode-specific canvas chrome. The shared English catalog follows Figma UI3. */
+export function canvasPhrase<K extends keyof typeof phrases>(key: K, locale: InterfaceLocale, uiMode: UiMode = 'figma'): string {
+  if (locale !== 'en') return phrases[key][0]
+  if (uiMode === 'sketch' && Object.prototype.hasOwnProperty.call(sketchCanvasEnglish, key))
+    return sketchCanvasEnglish[key as keyof typeof sketchCanvasEnglish]
+  return phrases[key][1]
+}
+
 /** Explicit command keys, not string replacement of labels or document data. */
 export const canvasCommandEnglish: Readonly<Record<string, string>> = {
   'select-all-force': 'Select all including hidden and locked', 'select-all-top-level': 'Select all top-level frames and graphics',
-  undo: 'Undo', redo: 'Redo', 'paste-over-selection': 'Paste over selection (keep targets)', 'paste-to-replace': 'Paste to replace',
+  undo: 'Undo', redo: 'Redo', 'paste-over-selection': 'Paste over selection', 'paste-to-replace': 'Paste to replace',
   'copy-properties': 'Copy properties', 'paste-properties': 'Paste properties', 'copy-fills': 'Copy fills', 'copy-strokes': 'Copy strokes', 'copy-effects': 'Copy effects',
   'copy-as-png': 'Copy as PNG', 'copy-as-svg': 'Copy as SVG', copy: 'Copy', cut: 'Cut', 'paste-here': 'Paste here', 'paste-in-place': 'Paste in place',
   'select-matching': 'Select matching layers', 'select-properties': 'Select same properties', 'select-fill': 'Select same fill', 'select-stroke': 'Select same stroke', 'select-effect': 'Select same effects', 'select-text': 'Select same text properties', 'select-font': 'Select same font', 'select-instance': 'Select instances of the same component', 'select-inverse': 'Invert selection',
@@ -69,12 +83,25 @@ export const canvasCommandEnglish: Readonly<Record<string, string>> = {
   'bring-to-front': 'Bring to front', 'bring-forward': 'Bring forward', 'send-backward': 'Send backward', 'send-to-back': 'Send to back',
   group: 'Group selection', 'frame-selection': 'Frame selection', flatten: 'Flatten', 'create-component': 'Create component', 'detach-instance': 'Detach instance', 'mask-selection': 'Use as mask',
   'auto-layout': 'Add auto layout', 'remove-auto-layout': 'Remove auto layout', 'convert-section': 'Convert to section', ungroup: 'Ungroup', 'convert-vector': 'Convert to vector', 'outline-stroke': 'Outline stroke',
-  'unlock-selection': 'Unlock layers', 'lock-selection': 'Lock layers', 'hide-selection': 'Hide layers', 'show-selection': 'Show layers', 'zoom-selection': 'Zoom to selection', 'zoom-next-frame': 'Zoom to next frame', 'zoom-previous-frame': 'Zoom to previous frame', 'next-page': 'Next page', 'previous-page': 'Previous page', 'center-selection': 'Center selection (keep zoom)', delete: 'Delete', 'select-all': 'Select all', 'zoom-fit': 'Zoom to all content',
+  'unlock-selection': 'Unlock layers', 'lock-selection': 'Lock layers', 'hide-selection': 'Hide layers', 'show-selection': 'Show layers', 'zoom-selection': 'Zoom to selection', 'zoom-next-frame': 'Zoom to next frame', 'zoom-previous-frame': 'Zoom to previous frame', 'next-page': 'Next page', 'previous-page': 'Previous page', 'center-selection': 'Center selection', delete: 'Delete', 'select-all': 'Select all', 'zoom-fit': 'Zoom to all content',
 }
-export function canvasCommandLabel(command: string, chinese: string, locale: InterfaceLocale, multiple: boolean, lockedParent: boolean) {
+
+const figmaCommandEnglish: Readonly<Record<string, string>> = {
+  'select-matching': 'Select all with…',
+  'select-properties': 'Select all with same properties',
+  'select-fill': 'Select all with same fill',
+  'select-stroke': 'Select all with same stroke',
+  'select-effect': 'Select all with same effects',
+  'select-text': 'Select all with same text properties',
+  'select-font': 'Select all with same font',
+  'select-instance': 'Select all instances of this component',
+}
+
+export function canvasCommandLabel(command: string, chinese: string, locale: InterfaceLocale, multiple: boolean, lockedParent: boolean, uiMode: UiMode = interfacePreference.getSnapshot().uiMode) {
   if (locale !== 'en') return chinese
   if (command === 'rename' && multiple) return 'Batch rename…'
   if (command === 'unlock-selection' && lockedParent) return 'Unlock layers and ancestors'
   if (command === 'mask-selection' && chinese === '移除蒙版') return 'Remove mask'
+  if (uiMode === 'figma' && Object.prototype.hasOwnProperty.call(figmaCommandEnglish, command)) return figmaCommandEnglish[command]
   return canvasCommandEnglish[command] ?? chinese
 }

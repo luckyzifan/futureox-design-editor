@@ -1091,7 +1091,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     })
                   }
                 >
-                  <option value="round">{locale === 'en' ? 'Round' : '圆角'}</option>
+                  <option value="round">{tr("圆角连接")}</option>
                   <option value="miter">{tr("尖角")}</option>
                   <option value="bevel">{tr("斜角")}</option>
                 </select>

@@ -559,10 +559,10 @@ export function AgentSettings({
               <div className="design-ai-actions">
                 <button type="button" className="primary" disabled={pending !== ''} onClick={() => void save()}>{tr('保存并使用')}</button>
                 {desktop?.designAgent?.probe && (
-                  <button type="button" disabled={pending !== '' || !baseUrl.trim()} onClick={() => void probeCurrent()}>探测协议</button>
+                  <button type="button" disabled={pending !== '' || !baseUrl.trim()} onClick={() => void probeCurrent()}>{tr('探测协议')}</button>
                 )}
                 {desktop?.designAgent?.models && (
-                  <button type="button" disabled={pending !== '' || !baseUrl.trim()} onClick={() => void fetchModelsNow()}>拉取模型</button>
+                  <button type="button" disabled={pending !== '' || !baseUrl.trim()} onClick={() => void fetchModelsNow()}>{tr('拉取模型')}</button>
                 )}
                 <button type="button" disabled={pending !== ''} onClick={() => void useLocal()}>{tr('改用本机模式')}</button>
               </div>

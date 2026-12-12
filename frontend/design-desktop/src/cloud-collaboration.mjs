@@ -6,7 +6,34 @@ import { record } from './security.mjs'
 
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i
 const positive = value => Number.isSafeInteger(value) && value > 0
-const failure = (message, code = 'CLOUD_SETTINGS') => Object.assign(new Error(message), { code })
+const cloudEnglish = {
+  '云端请求标识无效': 'The cloud request id is invalid.',
+  '请输入协作服务地址': 'Enter the collaboration service address.',
+  '协作服务地址无效': 'The collaboration service address is invalid.',
+  '请输入 HTTPS 协作服务地址。本机测试可使用 HTTP 回环地址。': 'Enter an HTTPS collaboration service address. Local tests can use an HTTP loopback address.',
+  '请输入工作区访问令牌': 'Enter the workspace access token.',
+  '云端请求路径无效': 'The cloud request path is invalid.',
+  '云端请求方法无效': 'The cloud request method is invalid.',
+  '云端版本记录无效': 'The cloud revision record is invalid.',
+  '本机版本记录无效': 'The local revision record is invalid.',
+  '云端接收记录无效': 'The cloud receive record is invalid.',
+  '云端配置文件无效': 'The cloud configuration file is invalid.',
+  '云端文档超过本机接收容量': 'The cloud document exceeds the local receive capacity.',
+  '云端响应为空': 'The cloud response was empty.',
+  '云端设置文件无效': 'The cloud settings file is invalid.',
+  '云端协作连接已关闭': 'The cloud collaboration connection is closed.',
+  '协作服务暂时不可达，本机编辑可继续': 'The collaboration service is unreachable. Local editing can continue.',
+  '云端响应超时，本机编辑可继续': 'The cloud response timed out. Local editing can continue.',
+  '云端返回了无效数据': 'The cloud returned invalid data.',
+  '云端设置无效': 'The cloud settings are invalid.',
+  '工作区访问令牌无效': 'The workspace access token is invalid.',
+  '协作服务连接失败': 'The collaboration service connection failed.',
+  '云端请求内容超限或无效': 'The cloud request is too large or invalid.',
+  '云端请求繁忙，请稍后重试': 'The cloud request is busy. Try again later.',
+}
+let cloudLocale = 'zh-CN'
+export function setCloudPresentationLocale(locale) { cloudLocale = locale === 'en' ? 'en' : 'zh-CN' }
+const failure = (message, code = 'CLOUD_SETTINGS') => Object.assign(new Error(cloudLocale === 'en' && cloudEnglish[message] ? cloudEnglish[message] : message), { code })
 
 function identifier(value) {
   if (typeof value !== 'string' || !uuid.test(value)) throw failure('云端请求标识无效')

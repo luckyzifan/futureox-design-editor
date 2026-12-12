@@ -155,7 +155,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
             editor.switchPage(page.id)
             requestAgentTarget({ pageId: page.id, prompt: locale === 'en' ? `Refine: edit “${page.name}”` : `细节调整：修改「${page.name}」`, send: false })
           }}>AI</button>
-          <button type="button" className="page-options" aria-label={`${text.pageActions}：${page.name}`} onClick={event => {
+          <button type="button" className="page-options" aria-label={`${text.pageActions}${locale === 'en' ? ': ' : '：'}${page.name}`} onClick={event => {
             if (!commitPendingEdits(editor)) return
             const box = event.currentTarget.getBoundingClientRect()
             const next = clampAnchoredMenu(box, { width: 180, height: 180 }, { prefer: 'below' })

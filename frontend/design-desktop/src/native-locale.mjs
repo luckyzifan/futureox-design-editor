@@ -118,7 +118,7 @@ export function localizeNativeMenu(template, locale) {
 }
 const en = {
   designFileFilter: 'Futureox Design file', allDesignFilesFilter: 'Design files', importFilesFilter: 'Sketch / Figma / SVG / PDF', imageFilesFilter: 'Images', allFilesFilter: 'All Files', sketchFileFilter: 'Sketch native document', exportFileFilter: 'Design export',
-  openDesign: 'Open Futureox Design', saveDesign: 'Save Futureox Design',
+  openDesign: 'Open Futureox Design file', saveDesign: 'Save Futureox Design file',
   chooseProjectFolder: 'Choose a local Futureox Design project folder', inspectSketch: 'Inspect native Sketch document (editing unavailable)',
   replaceTitle: 'Replace existing Futureox Design file?', replaceMessage: name => `Replace “${name}”?`,
   replaceDetail: path => `The .fd extension was added. The existing file at ${path} will be replaced.`, cancel: 'Cancel', replace: 'Replace',
@@ -164,7 +164,7 @@ const en = {
 }
 const zhCN = {
   designFileFilter: 'Futureox Design 设计文件', allDesignFilesFilter: '设计文件', importFilesFilter: 'Sketch / Figma / SVG / PDF', imageFilesFilter: '图片文件', allFilesFilter: '全部文件', sketchFileFilter: 'Sketch 原生文档', exportFileFilter: '设计导出文件',
-  openDesign: '打开 Futureox Design 设计', saveDesign: '保存 Futureox Design 设计',
+  openDesign: '打开 Futureox Design 文件', saveDesign: '保存 Futureox Design 文件',
   chooseProjectFolder: '选择本机 Futureox Design 项目文件夹', inspectSketch: '查看原生 Sketch 文档（暂不支持编辑）',
   replaceTitle: '替换现有的 Futureox Design 文件？', replaceMessage: name => `替换“${name}”？`,
   replaceDetail: path => `已补充 .fd 扩展名。现有文件 ${path} 将被替换。`, cancel: '取消', replace: '替换',

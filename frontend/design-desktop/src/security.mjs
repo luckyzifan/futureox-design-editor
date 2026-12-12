@@ -95,7 +95,23 @@ export function validHandle(value) {
   return typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value)
 }
 
-export function resultError(error) {
+const workspaceEnglish = {
+  WORKSPACE_CONFLICT: 'This document has a newer version in the local library. Reopen it or save a copy. The current edit was kept.',
+  WORKSPACE_MUTATION_CONFLICT: 'The save request id does not match its content. The local data was not overwritten.',
+  WORKSPACE_STORAGE_FULL: 'The local document library is out of space, so this write did not happen. The current canvas was kept. Free some space and try again. Reopen the library if you need the last committed version.',
+  WORKSPACE_WRITE_FAILED: 'The local document library did not write this time. The last committed version can still be opened, and the current canvas was kept.',
+  WORKSPACE_MIGRATION: 'The local document library upgrade did not finish. The previous structure and documents were left unchanged. This write did not happen.',
+  SOURCE_STORAGE_FULL: 'The source working copy is out of space, so this write did not happen. The original file and the last consistent copy were not changed.',
+  SOURCE_WRITE_FAILED: 'The source working copy was not written. The original file and the last consistent copy were not changed.',
+  WORKSPACE_UNAVAILABLE: 'The local document library is unavailable. The current canvas was kept. You can save a portable file.',
+  WORKSPACE_NOT_FOUND: 'That local document or version does not exist.',
+  WORKSPACE_INVALID: 'The local document library could not be read. The original database was kept.',
+  WORKSPACE_FUTURE_VERSION: 'The local document library comes from a newer app version. The original database was kept.',
+  WORKSPACE_LIMIT: 'The local document library reached its capacity. Back up and organize documents.',
+  CLIPBOARD_TOO_LARGE: 'The clipboard is larger than the import limit. The current document was not changed.',
+}
+
+export function resultError(error, locale = 'zh-CN') {
   const code = typeof error?.code === 'string' ? error.code : 'INVALID_REQUEST'
   const messages = {
     WORKSPACE_CONFLICT: '本机库中的文档已有新版本。请重新打开或保存副本，当前修改已保留。',
@@ -147,7 +163,9 @@ export function resultError(error) {
     status: code === 'CONFLICT' || code === 'WORKSPACE_CONFLICT' ? 'conflict' : 'error',
     code,
     message:
-      (error?.outcomeUnknown ? 'The backend stopped before confirming this change. It may have been applied. Verify the file or session state before trying again.' : messages[code]) ||
-      (code === 'LARGE_DOCUMENT_ERROR' && typeof error?.message === 'string' ? `大型文档：${error.message.slice(0, 512)}` : 'The local file operation failed. The current canvas has been preserved.'),
+      (error?.outcomeUnknown ? 'The backend stopped before confirming this change. It may have been applied. Verify the file or session state before trying again.' : (locale === 'en' && workspaceEnglish[code]) || messages[code]) ||
+      (code === 'LARGE_DOCUMENT_ERROR' && typeof error?.message === 'string'
+        ? (locale === 'en' ? `Large document: ${error.message.slice(0, 512)}` : `大型文档：${error.message.slice(0, 512)}`)
+        : 'The local file operation failed. The current canvas has been preserved.'),
   }
 }

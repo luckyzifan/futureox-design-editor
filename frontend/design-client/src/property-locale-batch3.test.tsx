@@ -87,7 +87,7 @@ for (const selectedLocale of ['zh-CN', 'en'] as const) {
     const originalField = input('项目间距')
     expect(originalField, 'The Chinese layout fixture must expose its real item-gap input').not.toBeNull()
     await locale(selectedLocale)
-    const field = input(selectedLocale === 'en' ? 'Item gap' : '项目间距'), before = editor.state.doc
+    const field = input(selectedLocale === 'en' ? 'Gap' : '项目间距'), before = editor.state.doc
     expect(field, 'Changing locale must relabel the existing item-gap input').toBe(originalField)
     await type(field, '1in'); expect(editor.state.doc).toBe(before)
     await key(field, 'Enter')

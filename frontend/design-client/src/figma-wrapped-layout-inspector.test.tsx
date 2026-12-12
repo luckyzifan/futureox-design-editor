@@ -71,7 +71,7 @@ test.each(['horizontal', 'vertical'] as const)('disable Wrap on a %s frame with 
 
 test('switch between auto and fixed wrapped-track spacing without losing the fixed gap', () => {
   const frame = mount('horizontal', {})
-  const select = document.querySelector<HTMLSelectElement>('select[aria-label="Wrap gap mode"]')
+  const select = document.querySelector<HTMLSelectElement>('select[aria-label="Cross-axis gap mode"]')
   expect(select).toBeInstanceOf(HTMLSelectElement)
   function choose(value: string) {
     act(() => {
@@ -82,10 +82,10 @@ test('switch between auto and fixed wrapped-track spacing without losing the fix
   expect(frame.positions()).toEqual([0, 38])
   choose('space-between')
   expect(frame.positions()).toEqual([0, 170])
-  expect(document.querySelector('input[aria-label="Wrap gap"]')).toBeNull()
+  expect(document.querySelector('input[aria-label="Cross-axis gap"]')).toBeNull()
   choose('fixed')
   expect(frame.positions()).toEqual([0, 38])
-  expect(document.querySelector<HTMLInputElement>('input[aria-label="Wrap gap"]')?.value).toBe('8')
+  expect(document.querySelector<HTMLInputElement>('input[aria-label="Cross-axis gap"]')?.value).toBe('8')
   act(() => editor.undo())
   expect(select!.value).toBe('space-between')
   act(() => editor.redo())
