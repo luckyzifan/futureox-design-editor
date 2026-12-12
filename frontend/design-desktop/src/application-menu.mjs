@@ -11,7 +11,7 @@ const SKETCH_ALIGNMENTS = [
   ['Bottom', 'align-bottom', 'Control+Command+Down'],
 ]
 
-export function buildViewMenu({ guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, sendCommand }) {
+export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, sendCommand }) {
   return {
     label: 'View',
     submenu: [
@@ -28,7 +28,7 @@ export function buildViewMenu({ guiTest, captureGuiScreenshot, figmaMenu, sketch
           click: item => { if (item) item.checked = figmaReview.comments; sendCommand('figma-show-comments') } },
         { label: 'Show Annotations', type: 'checkbox', checked: figmaReview.annotations,
           click: item => { if (item) item.checked = figmaReview.annotations; sendCommand('figma-show-annotations') } },
-        { label: 'Outlines', accelerator: 'Shift+O', registerAccelerator: false, click: () => sendCommand('toggle-outlines') },
+        { label: 'Outlines', accelerator: platform === 'darwin' ? 'Shift+Command+O' : 'Shift+O', registerAccelerator: false, click: () => sendCommand('toggle-outlines') },
         { label: 'Additional labels', type: 'checkbox', checked: figmaPropertyLabels === true,
           click: item => { if (item) item.checked = figmaPropertyLabels === true; sendCommand('toggle-property-labels') } },
         { label: 'Show/Hide UI', accelerator: 'CmdOrCtrl+\\', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
