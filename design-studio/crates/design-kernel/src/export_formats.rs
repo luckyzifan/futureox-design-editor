@@ -507,6 +507,7 @@ fn pdf(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::ImageEncoder;
     #[test]
     fn encoders_preserve_dimensions_alpha_and_pdf_physical_size() {
         let pixels = vec![255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 0, 0, 20, 30, 40, 255];
@@ -514,11 +515,21 @@ mod tests {
         image::codecs::png::PngEncoder::new(&mut png)
             .write_image(&pixels, 2, 2, image::ExtendedColorType::Rgba8)
             .unwrap();
-        let webp = transcode(&png, "webp", 2.).unwrap();
-        assert_eq!(
-            image::load_from_memory(&webp).unwrap().to_rgba8().as_raw(),
-            &pixels
-        );
+        let webp = transcode(&png, "webp", 2.);
+        if cfg!(feature = "extra-raster-formats") {
+            let bytes = webp.unwrap();
+            assert_eq!(
+                image::load_from_memory(&bytes).unwrap().to_rgba8().as_raw(),
+                &pixels
+            );
+            assert!(bytes.windows(4).any(|window| window == b"VP8X"));
+            assert!(bytes.windows(4).any(|window| window == b"ICCP"));
+        } else {
+            assert_eq!(
+                webp.unwrap_err(),
+                "WebP export is disabled in this kernel build"
+            );
+        }
         let jpeg_bytes = transcode(&png, "jpeg", 2.).unwrap();
         assert!(
             jpeg_bytes
@@ -538,8 +549,6 @@ mod tests {
         assert!(text.contains("/SMask 6 0 R"));
         assert!(text.contains("/DefaultRGB [/ICCBased 7 0 R]"));
         assert!(text.contains("/N 3 /Alternate /DeviceRGB"));
-        assert!(webp.windows(4).any(|window| window == b"VP8X"));
-        assert!(webp.windows(4).any(|window| window == b"ICCP"));
         assert!(transcode(&png, "jpeg", f64::NAN).is_err());
         assert!(transcode(&png, "fig", 1.).is_err());
         assert!(transcode(b"bad", "pdf", 1.).is_err());
@@ -749,7 +758,12 @@ mod tests {
         let mut pixels = Vec::with_capacity(32 * 32 * 4);
         for y in 0..32u8 {
             for x in 0..32u8 {
-                pixels.extend_from_slice(&[x.wrapping_mul(7), y.wrapping_mul(11), (x ^ y).wrapping_mul(5), 255]);
+                pixels.extend_from_slice(&[
+                    x.wrapping_mul(7),
+                    y.wrapping_mul(11),
+                    (x ^ y).wrapping_mul(5),
+                    255,
+                ]);
             }
         }
         image::codecs::png::PngEncoder::new(&mut png)
@@ -758,7 +772,12 @@ mod tests {
         let q100 = transcode_with_quality(&png, "jpeg", 1.0, Some(100)).unwrap();
         let q55 = transcode_with_quality(&png, "jpeg", 1.0, Some(55)).unwrap();
         assert_eq!(q100, transcode(&png, "jpeg", 1.0).unwrap());
-        assert!(q55.len() < q100.len(), "q55 ({}) < q100 ({})", q55.len(), q100.len());
+        assert!(
+            q55.len() < q100.len(),
+            "q55 ({}) < q100 ({})",
+            q55.len(),
+            q100.len()
+        );
         assert!(q55.windows(11).any(|w| w == b"ICC_PROFILE"));
         assert!(transcode_with_quality(&png, "jpeg", 1.0, Some(0)).is_err());
         assert!(transcode_with_quality(&png, "jpeg", 1.0, Some(101)).is_err());
