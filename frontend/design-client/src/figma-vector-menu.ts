@@ -2,9 +2,9 @@ import type { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { multiply, translate } from './geometry'
 import { changeCurveModes, deleteAndHealVertex } from './pen-geometry'
-import { splitEdge } from './vector'
 import { lockedSelectionIds } from './canvas-menu-model'
-import { uid, type DesignDocument, type DesignNode, type Edge, type Network, type Point } from './model'
+import { splitVectorPaths } from './vector-split-paths'
+import { uid, type DesignDocument, type DesignNode, type Network, type Point } from './model'
 
 /** Commands in Figma's Vector menu that operate on the selected path. The
  * application menu sends these by name; the canvas keeps one undoable edit. */
@@ -146,38 +146,6 @@ export function deleteAndHealSelection(editor: Editor): boolean {
   return true
 }
 
-type Chain = { vertices: Network['vertices']; edges: Edge[] }
-
-/** Walk one direction from a degree-2 split anchor, collecting an open chain.
- * Both returned chains share the split vertex but no edge. */
-function splitChains(network: Network, split: string): { left: Chain; right: Chain } | null {
-  const vertices = new Map(network.vertices.map(vertex => [vertex.id, vertex]))
-  if (!vertices.has(split)) return null
-  const incident = network.edges.filter(edge => edge.from === split || edge.to === split)
-  if (incident.length !== 2) return null
-  const walk = (start: Edge): Chain => {
-    const chainVertices = [vertices.get(split)!]
-    const chainEdges: Edge[] = []
-    let anchor = split
-    let edge: Edge | undefined = start
-    const seen = new Set<string>()
-    while (edge && !seen.has(edge.id)) {
-      seen.add(edge.id)
-      chainEdges.push(edge)
-      const next: string = edge.from === anchor ? edge.to : edge.from
-      const vertex = vertices.get(next)
-      if (!vertex) break
-      chainVertices.push(vertex)
-      const nextEdges: Edge[] = network.edges.filter(item => item.id !== edge!.id && (item.from === next || item.to === next))
-      if (nextEdges.length !== 1) break
-      anchor = next
-      edge = nextEdges[0]
-    }
-    return { vertices: chainVertices, edges: chainEdges }
-  }
-  return { left: walk(incident[0]), right: walk(incident[1]) }
-}
-
 function networkBounds(network: Network) {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
   const include = (point: Point) => {
@@ -190,86 +158,58 @@ function networkBounds(network: Network) {
   return { x: minX, y: minY, width: Math.max(0.01, maxX - minX), height: Math.max(0.01, maxY - minY) }
 }
 
-function shiftNetwork(chain: Chain, dx: number, dy: number): Network {
+function shiftNetwork(path: Network, dx: number, dy: number): Network {
   return {
-    vertices: chain.vertices.map(vertex => ({ ...vertex, x: vertex.x - dx, y: vertex.y - dy })),
-    edges: chain.edges.map(edge => ({
+    ...path,
+    vertices: path.vertices.map(vertex => ({ ...vertex, x: vertex.x - dx, y: vertex.y - dy })),
+    edges: path.edges.map(edge => ({
       ...edge,
       ...(edge.c1 ? { c1: { x: edge.c1.x - dx, y: edge.c1.y - dy } } : {}),
       ...(edge.c2 ? { c2: { x: edge.c2.x - dx, y: edge.c2.y - dy } } : {}),
     })),
-    fillRule: 'nonzero',
   }
 }
 
-function chainCurveModes(source: Network, chain: Chain): Network['curveModes'] {
-  if (!source.curveModes) return undefined
-  const ids = new Set(chain.vertices.map(vertex => vertex.id))
-  const entries = Object.entries(source.curveModes).filter(([id]) => ids.has(id))
-  return entries.length ? Object.fromEntries(entries) : undefined
-}
-
-/** Split Vector: divide one open path at the selected anchor (or the middle of
- * its first segment) into two sibling vector layers, keeping each side's
- * geometry, style and local transforms. */
 export function canSplitVector(editor: Editor): boolean {
-  const node = vectorNode(editor)
-  if (!node?.network) return false
-  if (node.network.vertices.length < 3) return false
-  const degrees = degree(node.network)
-  const endpoints = node.network.vertices.filter(vertex => degrees.get(vertex.id) === 1)
-  if (endpoints.length !== 2) return false
-  return node.network.vertices.some(vertex => (degrees.get(vertex.id) ?? 0) === 2)
+  return splitVectorPaths(vectorNode(editor)) !== null
 }
 
 export function splitVectorSelection(editor: Editor): boolean {
   const node = vectorNode(editor)
-  if (!node?.network || !canSplitVector(editor)) return false
-  const { doc, page, selection } = editor.state
-  const chosen = selectedVertices(editor).find(id => (degree(node.network!).get(id) ?? 0) === 2)
-  const working = structuredClone(node.network)
-  let split = chosen
-  if (!split) {
-    const edge = working.edges[0]
-    if (!edge) return false
-    split = splitEdge(working, edge.id, 0.5)
-  }
-  const chains = splitChains(working, split)
-  if (!chains || chains.left.edges.length === 0 || chains.right.edges.length === 0) return false
-  const leftBounds = networkBounds({ ...chains.left, fillRule: 'nonzero' })
-  const rightBounds = networkBounds({ ...chains.right, fillRule: 'nonzero' })
-  const leftNetwork = { ...shiftNetwork(chains.left, leftBounds.x, leftBounds.y), curveModes: chainCurveModes(working, chains.left) }
-  const rightNetwork = { ...shiftNetwork(chains.right, rightBounds.x, rightBounds.y), curveModes: chainCurveModes(working, chains.right) }
-  if (!leftNetwork.curveModes) delete leftNetwork.curveModes
-  if (!rightNetwork.curveModes) delete rightNetwork.curveModes
-  const clone: DesignNode = structuredClone(node)
-  clone.id = uid()
-  clone.name = node.name
-  clone.children = []
-  clone.network = rightNetwork
-  clone.width = rightBounds.width
-  clone.height = rightBounds.height
-  clone.transform = multiply(node.transform, translate(rightBounds.x, rightBounds.y))
+  const paths = splitVectorPaths(node)
+  if (!node || !paths) return false
+  const { doc, page } = editor.state
   const parents = editor.parentMap(doc)
   const parentId = parents.get(node.id)
-  const siblings = (parentId ? doc.nodes[parentId]?.children : undefined) ??
-    doc.pages.find(item => item.id === page)?.children
-  if (!siblings) return false
+  const { network: _network, ...properties } = node
+  const pieces = paths.map((path, index) => {
+    const bounds = networkBounds(path)
+    const clone: DesignNode = structuredClone(properties)
+    if (index) {
+      clone.id = uid()
+      if (clone.componentKey) clone.componentKey = uid()
+    }
+    clone.network = shiftNetwork(path, bounds.x, bounds.y)
+    clone.width = bounds.width
+    clone.height = bounds.height
+    clone.transform = multiply(node.transform, translate(bounds.x, bounds.y))
+    return clone
+  })
+  const ids = pieces.map(piece => piece.id)
   const result = editor.change('拆分矢量', draft => {
-    const retained = draft.nodes[node.id]
-    retained.network = leftNetwork
-    retained.width = leftBounds.width
-    retained.height = leftBounds.height
-    retained.transform = multiply(retained.transform, translate(leftBounds.x, leftBounds.y))
-    draft.nodes[clone.id] = clone
     const list = (parentId ? draft.nodes[parentId]?.children : undefined) ??
       draft.pages.find(item => item.id === page)?.children
-    const at = list?.indexOf(retained.id) ?? -1
-    if (list && at >= 0) list.splice(at + 1, 0, clone.id)
-  }, [node.id, clone.id])
+    const at = list?.indexOf(node.id) ?? -1
+    if (!list || at < 0) throw new Error('矢量图层已不存在')
+    for (const piece of pieces) draft.nodes[piece.id] = piece
+    list.splice(at, 1, ...ids)
+  }, ids)
   if (result.status !== 'committed') return false
-  editor.set({ editingVertex: null, editingVertices: [] })
-  if (selection.length === 1) editor.select([node.id, clone.id])
+  const receipt = editor.committedEditReceipt(result)
+  if (receipt?.document === editor.state.doc && receipt.revision === editor.state.version &&
+      receipt.session === editor.sessionGeneration && editor.state.selection.length === ids.length &&
+      ids.every((id, index) => editor.state.selection[index] === id))
+    editor.set({ tool: 'select', editingVertex: null, editingVertices: [] })
   return true
 }
 

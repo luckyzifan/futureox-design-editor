@@ -25,6 +25,7 @@ import { canFitFrameContents, editableFrameCrop } from './selection-properties'
 import { sketchComponentAction, sketchComponentActionLabel } from './sketch-variants'
 import { canChangeSketchContainer } from './sketch-sections'
 import { isVectorEditableNode } from './vector-editing-depth'
+import { splitVectorPaths } from './vector-split-paths'
 import { sketchActionCommandLabel } from './tool-registry'
 
 export type CanvasMenuItem = { command: EditorCommand; label: string; group: string; disabled?: boolean; shortcut?: string; danger?: boolean; checked?: boolean }
@@ -56,6 +57,8 @@ export function nativeEditorMenuAvailability(editor: Editor, mode: UiMode, canva
   const mutable = !!state?.mutable
   const nodes = state?.nodes ?? []
   const sketchDetach = !!state && mode === 'sketch' && canDetachSketchSymbols(editor)
+  const splitNode = mode === 'figma' && state?.mutable && state.roots.length === 1
+    ? state.doc.nodes[state.roots[0]] : undefined
   return {
     undo: !blocked && editor.canUndo,
     redo: !blocked && editor.canRedo,
@@ -70,6 +73,7 @@ export function nativeEditorMenuAvailability(editor: Editor, mode: UiMode, canva
     'copy-as-svg': !!nodes.length,
     'copy-properties': nodes.length === 1,
     'sketch-copy-css': mode === 'sketch' && !!nodes.length,
+    'split-vector': splitVectorPaths(splitNode) !== null,
   }
 }
 export function canvasMenuItems(editor: Editor, context: ShortcutContext = { profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: interfacePreference.getSnapshot().uiMode, figmaDraw: interfacePreference.getSnapshot().uiMode === 'figma' && figmaDrawMode() }): CanvasMenuItem[] {
@@ -255,7 +259,7 @@ const contextOrder: EditorCommand[] = [
   'group', 'frame-selection', 'ungroup', 'rename', 'convert-section',
   'auto-layout', 'remove-auto-layout', 'suggest-auto-layout',
   'create-component', 'detach-instance', 'go-to-main-component', 'reset-instance', 'push-instance-changes', 'combine-variants',
-  'flatten', 'outline-stroke', 'mask-selection',
+  'flatten', 'outline-stroke', 'split-vector', 'mask-selection',
   'hide-selection', 'show-selection', 'lock-selection', 'unlock-selection',
   'flip-horizontal', 'flip-vertical',
 ]
@@ -485,6 +489,8 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
   }
   addFigma('paste', '粘贴', 'Paste', true, 'clipboard')
   addFigma('copy-link', '复制链接', 'Copy link', roots.length > 0, 'copy-as')
+  if ((context.figmaDraw ?? figmaDrawMode()) && single?.kind === 'vector')
+    addFigma('split-vector', '拆分矢量', 'Split vector', editable && splitVectorPaths(single) !== null, 'geometry')
   if (single && container(single)) addFigma('suggest-auto-layout', '建议自动布局…', 'Suggest auto layout', true, 'layout')
   if (single && componentSourceId(editor.state.doc, single.id, editor.parentMap()))
     addFigma('go-to-main-component', '定位主组件', 'Go to main component', true, 'component')
