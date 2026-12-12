@@ -276,6 +276,7 @@ contextBridge.exposeInMainWorld(
     }),
     setInterfaceLocale: locale => invoke('set-interface-locale', locale),
     setInterfaceMode: mode => invoke('set-interface-mode', mode),
+    setEditorMenuState: state => invoke('set-editor-menu-state', state),
     setSketchViewOptions: value => invoke('set-sketch-view-options', value),
     setSketchSmartLayoutPause: value => invoke('set-sketch-smart-layout-pause', value),
     setFigmaReviewVisibility: value => invoke('set-figma-review-visibility', value),
