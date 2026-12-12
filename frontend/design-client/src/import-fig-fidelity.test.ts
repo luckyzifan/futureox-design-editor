@@ -1144,7 +1144,7 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   // legacy root defaults and page position p000000 reproduces cc057f1a7206.
   // Pin the current Figma field ordinals and explicit root records as well.
   expect(createHash('sha256').update(figArchive(bytes)['canvas.fig']).digest('hex'))
-    .toBe('ea56f8a4e25f1a775bc63aaa587bee3756e6f8fa364d253890d5d5d1fe5bc900')
+    .toBe('2ce49399bf9c93de08d41fb7d51eb5be538683470fb562f73f3f09bd3effcf1a')
   const message = decodeFig(bytes).data
   expect(message.type).toBe('NODE_CHANGES')
   expect(message.nodeChanges).toHaveLength(754)
