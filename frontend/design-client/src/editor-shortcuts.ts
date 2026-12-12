@@ -150,7 +150,7 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
     if (layout.profile === 'figma-like') recordShortcutUse(binding)
     return true
   }
-  if (action === 'set-tool-cut' && editor.state.tool !== 'vector') return false
+  if ((action === 'set-tool-cut' || action === 'smooth-join') && editor.state.tool !== 'vector') return false
   if (action === 'keyboard-box-select' || binding.preserveFrameContents && !editableFrameCrop(editor)) return false
   event.preventDefault()
   if (!event.repeat && !editor.interactionActive && !editor.state.busy && layout.profile === 'figma-like') recordShortcutUse(binding)
