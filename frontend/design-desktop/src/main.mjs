@@ -2103,7 +2103,7 @@ async function buildWindow() {
               ],
             },
           ],
-        }, ...buildFigmaSecondaryMenus(sendCommand)] : [{
+        }, ...buildFigmaSecondaryMenus(sendCommand, process.platform)] : [{
           label: 'Object',
           submenu: [
             { label: 'Group', accelerator: 'CmdOrCtrl+G', click: () => sendCommand('group') },
