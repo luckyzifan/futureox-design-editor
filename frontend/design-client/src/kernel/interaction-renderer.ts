@@ -733,7 +733,7 @@ export class InteractionRenderer {
     // page tiles. Re-rasterizing every fractional pointer position starved
     // this presentation even though the isolated content did not change.
     return import.meta.env.VITE_DESIGN_RETAINED_TRANSLATION!=='0'&&this.allowIdleWarm&&!!this.sharedClient&&
-      this.profile==='figmaSubpixel'&&!r.live&&!r.affine&&r.plan.layers.length>0&&
+      (this.profile==='figmaSubpixel'||this.profile==='analytic')&&!r.live&&!r.affine&&r.plan.layers.length>0&&
       (r.tiles.length===0||r.tiles.length===r.plan.layers.length)
   }
 
