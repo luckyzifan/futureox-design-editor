@@ -1265,7 +1265,7 @@ fn validate_topology_changes(
             if !owned.contains(id.as_str()) || !new.insert(id.to_ascii_uppercase()) {
                 return Err(issue("New Sketch layer is outside the selected subtree or has an ambiguous identity"));
             }
-            interop::validate_sketch_new_layer_in_source(node, baseline).map_err(issue)?;
+            interop::validate_sketch_new_layer_in_source(node, baseline, edited).map_err(issue)?;
         }
     }
     if s.parts.iter().flat_map(|part| &part.index.entries)
@@ -1433,7 +1433,7 @@ pub(super) fn commit_canvas(
         // encoder, any source serialization, index construction or mutation.
         for (id, node) in &document.nodes {
             if !projection.document.nodes.contains_key(id) {
-                interop::validate_sketch_new_layer_in_source(node, &projection.document).map_err(issue)?;
+                interop::validate_sketch_new_layer_in_source(node, &projection.document, &document).map_err(issue)?;
             }
         }
         for (id, old) in &projection.document.nodes {

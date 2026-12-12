@@ -2,7 +2,7 @@
 //! conversion windows and ordinary live-scene admission are independent bounds.
 use super::*;
 use base64::Engine as _;
-use futureox_design_kernel::{capacity, fidelity::RasterProfile, scene::Document};
+use futureox_design_kernel::{capacity, fidelity::RasterProfile, interop, scene::Document};
 
 pub(super) struct Scene {
     pub key: String,
@@ -479,6 +479,8 @@ struct SourceSubtree {
     #[serde(default)]
     node_patches: BTreeMap<String, SubtreeNodePatch>,
     #[serde(default)]
+    copied_export_metadata: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default)]
     page_roots: Option<Vec<String>>,
 }
 
@@ -530,6 +532,24 @@ fn stage_subtree(current: &Document, patch: SourceSubtree, cancel: &AtomicBool) 
             None if next.nodes.remove(&id).is_some() => {}
             None => return Err(issue("Removed node is outside this editing window")),
         }
+    }
+    for (id, bindings) in patch.copied_export_metadata {
+        check_cancel(cancel).map_err(issue)?;
+        let node = next.nodes.get(&id).ok_or_else(|| issue("Missing layer for inherited export metadata"))?;
+        if current.nodes.contains_key(&id) || bindings.is_empty()
+            || bindings.keys().any(|key| !interop::SKETCH_EXPORT_PRESET_BINDINGS.contains(&key.as_str()))
+            || interop::SKETCH_EXPORT_PRESET_BINDINGS.iter().any(|key| node.bindings.contains_key(*key))
+        {
+            return Err(issue("Invalid inherited source export metadata"));
+        }
+        let metadata = next.design_system.get_or_insert_with(Default::default)
+            .sketch_containers.entry("nodeMetadata".into())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()))
+            .as_object_mut().ok_or_else(|| issue("Invalid source node metadata"))?;
+        if metadata.insert(id, json!({"bindings":bindings})).is_some() {
+            return Err(issue("Conflicting source node metadata"));
+        }
+        next.schema_version = next.schema_version.max(4);
     }
     if let Some(roots) = patch.page_roots {
         next.pages[0].children = roots;

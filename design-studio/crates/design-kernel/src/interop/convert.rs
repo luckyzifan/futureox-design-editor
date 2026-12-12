@@ -12630,27 +12630,36 @@ fn sketch_layer_edit(
 /// unrelated dormant UI defaults remain on the existing compatibility path.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn validate_sketch_new_layer_for_source_save(node: &Node) -> Result<()> {
-    validate_sketch_new_source_layer(node, false)
+    validate_sketch_new_source_layer(node, !node.export_settings.is_empty())
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+pub const SKETCH_EXPORT_PRESET_BINDINGS: [&str; 2] = ["sketchExportFormatFields", SKETCH_TRIM_EXPORT];
 
 /// A duplication can carry an existing export preset, including its retained
 /// native format fields. The baseline is the host's selected source graph.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn validate_sketch_new_layer_in_source(node: &Node, baseline: &Document) -> Result<()> {
-    let reused_presets = !node.export_settings.is_empty() && baseline.nodes.values().any(|old| {
+pub fn validate_sketch_new_layer_in_source(
+    node: &Node,
+    baseline: &Document,
+    edited: &Document,
+) -> Result<()> {
+    let metadata = SKETCH_EXPORT_PRESET_BINDINGS.map(|key| sketch_binding(edited, node, key));
+    let has_preset = !node.export_settings.is_empty() || metadata.iter().any(Option::is_some);
+    let unsupported_preset = has_preset && !baseline.nodes.values().any(|old| {
         old.export_settings.len() == node.export_settings.len()
-            && old.export_settings.iter().zip(node.export_settings.iter()).all(|(a, b)| {
-                a.format == b.format && a.scale.to_bits() == b.scale.to_bits() && a.suffix == b.suffix
+            && old.export_settings.iter().zip(node.export_settings.iter()).all(|(old, new)| {
+                old.format == new.format
+                    && old.scale.to_bits() == new.scale.to_bits()
+                    && old.suffix == new.suffix
             })
-            && ["sketchExportFormatFields", SKETCH_TRIM_EXPORT].iter().all(|key| {
-                old.bindings.get(*key) == node.bindings.get(*key)
-            })
+            && SKETCH_EXPORT_PRESET_BINDINGS.map(|key| sketch_binding(baseline, old, key)) == metadata
     });
-    validate_sketch_new_source_layer(node, reused_presets)
+    validate_sketch_new_source_layer(node, unsupported_preset)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn validate_sketch_new_source_layer(node: &Node, reused_presets: bool) -> Result<()> {
+fn validate_sketch_new_source_layer(node: &Node, unsupported_preset: bool) -> Result<()> {
     let unsupported = if sketch_smoothing_rejected(&node.kind, node.smoothing)
         || (node.instance.is_some() && node.smoothing != 0.)
     {
@@ -12674,7 +12683,7 @@ fn validate_sketch_new_source_layer(node: &Node, reused_presets: bool) -> Result
         Some("textPath")
     } else if node.path_offset != 0. {
         Some("pathOffset")
-    } else if !node.export_settings.is_empty() && !reused_presets {
+    } else if unsupported_preset {
         Some("exportSettings")
     } else {
         None

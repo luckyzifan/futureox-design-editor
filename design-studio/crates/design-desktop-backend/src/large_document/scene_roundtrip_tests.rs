@@ -164,11 +164,15 @@ fn duplicate_file_backed_bitmap_keeps_the_original_member() {
     );
     let working_key = fixture.key(GROUP);
     fixture.call(&status, "large.scene", json!({"key":working_key})).unwrap();
-    let (mut children, mut duplicate) = {
+    let (mut children, mut duplicate, preset_bindings) = {
         let lock = fixture.sessions.current.lock().unwrap();
         let doc = &lock.as_ref().unwrap().scene.as_ref().unwrap().document;
         assert!(!doc.nodes[GROUP].export_settings.is_empty());
-        (doc.nodes[GROUP].children.clone(), doc.nodes[RECT].clone())
+        let bindings = &doc.design_system.as_ref().unwrap()
+            .sketch_containers["nodeMetadata"][RECT]["bindings"];
+        let preset_bindings: BTreeMap<_, _> = interop::SKETCH_EXPORT_PRESET_BINDINGS.into_iter()
+            .map(|key| (key, bindings[key].as_str().unwrap().to_owned())).collect();
+        (doc.nodes[GROUP].children.clone(), doc.nodes[RECT].clone(), preset_bindings)
     };
     let original_uri = duplicate.fills[0].image.as_deref().unwrap().to_owned();
     assert!(original_uri.starts_with("design-app://app/source-image/"));
@@ -181,24 +185,27 @@ fn duplicate_file_backed_bitmap_keeps_the_original_member() {
     let before = fixture.snapshot();
     let rejected = fixture.call(&status, "large.sceneCommit", json!({
         "key":working_key, "requestId":"outside-source-bitmap",
-        "json":json!({"subtree":{COPY:duplicate},"nodePatches":{GROUP:{"set":{"children":children}}}}).to_string(),
+        "json":json!({"subtree":{COPY:duplicate},"nodePatches":{GROUP:{"set":{"children":children}}},
+            "copiedExportMetadata":{COPY:preset_bindings}}).to_string(),
     }));
     assert!(rejected.is_err());
     assert_eq!(fixture.snapshot(), before, "rejection kept the working copy and history");
 
     duplicate.fills[0].image = Some(original_uri.into());
-    duplicate.export_settings[0].scale = 3.;
+    let mut forged_preset = preset_bindings.clone();
+    forged_preset.insert("sketchTrimTransparentPixels", "false".into());
     let rejected = fixture.call(&status, "large.sceneCommit", json!({
         "key":working_key, "requestId":"unproven-bitmap-preset",
-        "json":json!({"subtree":{COPY:duplicate},"nodePatches":{GROUP:{"set":{"children":children}}}}).to_string(),
+        "json":json!({"subtree":{COPY:duplicate},"nodePatches":{GROUP:{"set":{"children":children}}},
+            "copiedExportMetadata":{COPY:forged_preset}}).to_string(),
     }));
     assert!(rejected.is_err());
     assert_eq!(fixture.snapshot(), before, "unproven preset kept the working copy and history");
 
-    duplicate.export_settings[0].scale = 1.25;
     let committed = fixture.call(&status, "large.sceneCommit", json!({
         "key":working_key, "requestId":"duplicate-source-bitmap",
-        "json":json!({"subtree":{COPY:duplicate},"nodePatches":{GROUP:{"set":{"children":children}}}}).to_string(),
+        "json":json!({"subtree":{COPY:duplicate},"nodePatches":{GROUP:{"set":{"children":children}}},
+            "copiedExportMetadata":{COPY:preset_bindings}}).to_string(),
     })).unwrap();
     assert_eq!(committed["revision"], 1);
     let members = fixture.export_members(&committed, "duplicated.sketch");
