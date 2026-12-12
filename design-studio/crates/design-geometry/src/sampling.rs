@@ -148,6 +148,34 @@ pub fn bilinear_finite(p: [f32; 4], u: f32, v: f32) -> f32 {
     sum.rounded()
 }
 
+/// Correctly rounded linear interpolation of finite binary32 values.
+/// The fraction is in [0, 1]. Exact zero is canonical.
+#[inline]
+pub fn lerp_finite(a: f32, b: f32, t: f32) -> f32 {
+    let [a, b] = [a, b].map(|p| if p == 0. { 0. } else { p });
+    if t == 0. || a == b {
+        return a;
+    }
+    if t == 1. {
+        return b;
+    }
+    let x = f64::from(t);
+    let approximate = f64::from(a) * (1. - x) + f64::from(b) * x;
+    // The bilinear rounding bound also encloses these two products,
+    // the complement, and their addition.
+    let bound = 128. * f64::EPSILON * f64::from(a.abs().max(b.abs()));
+    let lower = (approximate - bound) as f32;
+    let upper = (approximate + bound) as f32;
+    if lower.to_bits() == upper.to_bits() {
+        return lower;
+    }
+    let mut sum = Accumulator::default();
+    sum.term(a, 1., 1., false);
+    sum.term(a, t, 1., true);
+    sum.term(b, t, 1., false);
+    sum.rounded()
+}
+
 /// Color-independent sampling addresses. Integer texel cells and separately
 /// rounded fractions avoid losing a low fraction when added to a large f32
 /// coordinate. Callers charge the uploaded field to their GPU frame budget.
