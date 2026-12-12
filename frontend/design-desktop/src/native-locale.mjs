@@ -144,6 +144,7 @@ const en = {
     return `This export format ${shown} is not supported here.`
   },
   choosePdfExportFolder: 'Choose where to save the frame PDFs',
+  chooseAssetExportFolder: 'Choose where to save the exported assets',
   productExportBusy: 'Another export is in progress.',
   productExportRejected(kind) {
     if (kind === 'pdf') return 'The PDF export failed validation and was not written.'
@@ -193,6 +194,7 @@ const zhCN = {
     return `此处不支持导出格式 ${shown}。`
   },
   choosePdfExportFolder: '选择画框 PDF 的保存位置',
+  chooseAssetExportFolder: '选择素材导出的保存位置',
   productExportBusy: '另一个导出仍在进行中。',
   productExportRejected(kind) {
     if (kind === 'pdf') return 'PDF 未通过校验，未写入文件。'

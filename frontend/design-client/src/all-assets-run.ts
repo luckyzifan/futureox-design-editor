@@ -1,5 +1,6 @@
 import { strToU8, zipSync } from 'fflate'
 import { digestToHex } from './shared/encoding'
+import { assetPathKey, conflictingAssetPaths, safeAssetRelativePath } from './export-names'
 import {
   ALL_ASSETS_BUDGET_REASON,
   ALL_ASSETS_CANCEL_REASON,
@@ -141,15 +142,10 @@ export async function runAllAssets(input: {
   const customEncode = input.encode
   const signal = input.signal ?? idle
   const selected = input.plan.tasks.filter(task => input.selectedIds.has(task.id))
-  const folded = new Map<string, number>()
-  for (const task of selected) {
-    if (!task.executable) continue
-    const key = task.path.normalize('NFC').toLocaleLowerCase('en-US')
-    folded.set(key, (folded.get(key) ?? 0) + 1)
-  }
+  const conflicts = conflictingAssetPaths(selected.filter(task => task.executable).map(task => task.path))
   let pixels = 0
   for (const task of selected) {
-    if (!task.executable || (folded.get(task.path.normalize('NFC').toLocaleLowerCase('en-US')) ?? 0) > 1) continue
+    if (!task.executable || conflicts.has(assetPathKey(task.path))) continue
     pixels += task.pixelCount
   }
   const overBudget = pixels > ALL_ASSETS_PIXEL_BUDGET
@@ -158,7 +154,7 @@ export async function runAllAssets(input: {
   try {
     for (const task of selected) {
       let item: AllAssetItem
-      const collision = task.executable && (folded.get(task.path.normalize('NFC').toLocaleLowerCase('en-US')) ?? 0) > 1
+      const collision = task.executable && conflicts.has(assetPathKey(task.path))
       if (!task.executable) item = { task, status: 'blocked', message: task.blockReason || '该预设不能导出' }
       else if (collision) item = { task, status: 'conflict', message: ALL_ASSETS_CONFLICT_REASON }
       else if (overBudget) item = { task, status: 'blocked', message: ALL_ASSETS_BUDGET_REASON }
@@ -244,20 +240,13 @@ export function allAssetsManifest(run: AllAssetRun): AllAssetManifest {
   }
 }
 
-const WINDOWS_RESERVED_ZIP_SEGMENT = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i
-
-function safeZipPath(path: string): boolean {
-  return path.length > 0 && path.length < 240 && path !== 'manifest.json' && !path.includes('/') && !path.includes('\\') && !path.includes('\0') && !WINDOWS_RESERVED_ZIP_SEGMENT.test(path)
-}
-
 /** ZIP entries are the delivered bytes plus a manifest. A partial run stays partial in `complete`. */
 export function allAssetsZip(run: AllAssetRun): Uint8Array {
-  const files: Record<string, Uint8Array> = {}
-  for (const item of run.items) {
-    if (item.status !== 'delivered' || !item.bytes) continue
-    if (!safeZipPath(item.task.path) || files[item.task.path]) throw new Error('导出路径无效或重复，未打包')
-    files[item.task.path] = item.bytes
-  }
+  const delivered = run.items.filter(item => item.status === 'delivered' && item.bytes)
+  const paths = delivered.map(item => item.task.path)
+  if (!paths.every(safeAssetRelativePath) || conflictingAssetPaths(paths).size)
+    throw new Error('导出路径无效或重复，未打包')
+  const files = Object.fromEntries(delivered.map(item => [item.task.path, item.bytes!]))
   files['manifest.json'] = strToU8(`${JSON.stringify(allAssetsManifest(run))}\n`)
   return zipSync(files, { level: 0, mtime: new Date('1980-01-01T00:00:00Z') })
 }

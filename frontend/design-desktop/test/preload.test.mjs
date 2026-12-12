@@ -100,6 +100,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'saveDocumentDeflate',
       'exportProductFile',
       'exportPdfSet',
+      'exportAssetFolder',
       'readRecovery',
       'reclaimMemory',
       'acceptRecovery',
@@ -210,6 +211,7 @@ test('preload request methods map only to the fixed desktop IPC allowlist', asyn
     ['saveDocument', 'save', { documentJson: '{"test":true}', saveAs: true }],
     ['exportProductFile', 'export-product-file', { kind: 'fd', filename: 'design.fd', bytes: Uint8Array.of(70, 88) }],
     ['exportPdfSet', 'export-pdf-set', { filename: 'design.pdf', files: [] }],
+    ['exportAssetFolder', 'export-asset-folder', { filename: 'design-assets.zip', bytes: Uint8Array.of(80, 75) }],
     ['readRecovery', 'recovery-read', undefined],
     [
       'acceptRecovery',

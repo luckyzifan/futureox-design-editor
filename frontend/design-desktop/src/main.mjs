@@ -53,9 +53,11 @@ import {
   FD_EXPORT_BYTE_LIMIT,
   exportDialogName,
   normalizeExportChoice,
+  publishAssetExportFolder,
   publishPdfSet,
   publishProductExport,
   validatePdfSet,
+  readAssetExportFolder,
   validateProductExport,
 } from './product-export.mjs'
 import { registerVideoEncode } from './ffmpeg-encode.mjs'
@@ -1586,6 +1588,22 @@ registerProductExport('export-pdf-set', async (value, text) => {
   } catch (error) {
     if (error?.code !== 'PRODUCT_EXPORT_REJECTED') throw error
     return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message: text.productExportRejected('pdf') }
+  }
+})
+registerProductExport('export-asset-folder', async (value, text) => {
+  const params = record(value, ['filename', 'bytes'])
+  try {
+    const files = readAssetExportFolder(params.bytes)
+    const selection = await dialog.showOpenDialog(window, {
+      title: text.chooseAssetExportFolder,
+      properties: ['openDirectory', 'createDirectory'],
+    })
+    if (selection.canceled || selection.filePaths.length !== 1) return cancelled()
+    const displayName = await publishAssetExportFolder(selection.filePaths[0], params.filename, files)
+    return { status: 'ok', displayName }
+  } catch (error) {
+    if (error?.code !== 'PRODUCT_EXPORT_REJECTED') throw error
+    return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message: text.productExportRejected('assets-zip') }
   }
 })
 register('recovery-write', async (value) => {

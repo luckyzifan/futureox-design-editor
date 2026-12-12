@@ -4,7 +4,7 @@
 // carry a validated manifest. PDF panel exports use the kernel's PDF container.
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, mkdtemp, open, readFile, realpath, rename, rm } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 
@@ -124,6 +124,15 @@ function assertBundle(files) {
 }
 
 const ASSET_EXPORT_EXTENSIONS = { png: 'png', jpeg: 'jpg', jpg: 'jpg', webp: 'webp', svg: 'svg', pdf: 'pdf', 'pdf-vector': 'pdf', tiff: 'tiff', heic: 'heic' }
+const WINDOWS_RESERVED_ASSET_SEGMENT = /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])(?= *(?:\.|$))/i
+
+function assetSegments(name) {
+  const parts = name.split('/')
+  if (!name || name.length > 200 || parts[0].normalize('NFC').toLowerCase() === 'manifest.json' ||
+      parts.some(part => !part || /[. ]$/.test(part) || /[\\:*?"<>|\u0000-\u001f\u007f-\u009f]/.test(part) ||
+        WINDOWS_RESERVED_ASSET_SEGMENT.test(part))) reject('name')
+  return parts
+}
 
 function assertAssetBundle(files) {
   const manifestBytes = files.get('manifest.json')
@@ -134,18 +143,28 @@ function assertAssetBundle(files) {
   if (manifest?.kind !== 'futureox-all-assets' || manifest.version !== 1 ||
       !Array.isArray(manifest.items) || manifest.items.length > MAX_ZIP_ENTRIES - 1) reject('bundle')
   const names = new Set()
+  const directories = new Map()
   for (const item of manifest.items) {
     if (!item || typeof item.path !== 'string') reject('bundle')
     if (item.status !== 'delivered') continue
-    const name = item.path.normalize('NFC').toLowerCase()
-    if (name === 'manifest.json' || item.path.includes('/') || names.has(name)) reject('entries')
+    const normalized = item.path.normalize('NFC')
+    const name = normalized.toLowerCase()
+    const parts = assetSegments(normalized)
+    if (names.has(name)) reject('entries')
+    let prefix = ''
+    for (const part of parts.slice(0, -1)) {
+      prefix = prefix ? `${prefix}/${part}` : part
+      const key = prefix.toLowerCase()
+      if (directories.has(key) && directories.get(key) !== prefix) reject('entries')
+      directories.set(key, prefix)
+    }
     const extension = Object.hasOwn(ASSET_EXPORT_EXTENSIONS, item.format) ? ASSET_EXPORT_EXTENSIONS[item.format] : null
     const data = files.get(item.path)
     if (!extension || !item.path.endsWith('.' + extension) || !data?.length || data.length !== item.bytes ||
         createHash('sha256').update(data).digest('hex') !== item.sha256) reject('bundle')
     names.add(name)
   }
-  if (!names.size || names.size !== files.size - 1) reject('entries')
+  if (!names.size || names.size !== files.size - 1 || [...directories.keys()].some(name => names.has(name))) reject('entries')
 }
 function productLimit(kind) {
   const product = PRODUCT_TYPES.get(kind)
@@ -236,7 +255,7 @@ function validateZip(bytes, limit, validateBundle, minEntries) {
   }
   if (firstOffset !== 0 || packed !== directoryOffset) reject('layout')
   validateBundle(files)
-  return bytes
+  return files
 }
 
 export function validateProductExport(kind, value, limit = productLimit(kind)) {
@@ -252,8 +271,13 @@ export function validateProductExport(kind, value, limit = productLimit(kind)) {
         bytes.toString('latin1', offset, offset + 5) !== 'xref\n') reject('container')
     return bytes
   }
-  return kind === 'html-zip' ? validateZip(bytes, bounded, assertBundle, REQUIRED.length)
-    : validateZip(bytes, bounded, assertAssetBundle, 2)
+  if (kind === 'html-zip') validateZip(bytes, bounded, assertBundle, REQUIRED.length)
+  else validateZip(bytes, bounded, assertAssetBundle, 2)
+  return bytes
+}
+
+export function readAssetExportFolder(value) {
+  return validateZip(coerceExportBytes(value, ASSET_ZIP_BYTE_LIMIT), ASSET_ZIP_BYTE_LIMIT, assertAssetBundle, 2)
 }
 
 function validPdfName(filename) {
@@ -355,16 +379,36 @@ export async function publishProductExport(choice, bytes) {
   return target
 }
 
-export async function publishPdfSet(selectedDirectory, filename, files) {
-  if (typeof selectedDirectory !== 'string' || !path.isAbsolute(selectedDirectory)) reject('path')
-  const directory = await realpath(selectedDirectory)
-  if (!(await lstat(directory)).isDirectory()) reject('path')
+export function publishPdfSet(selectedDirectory, filename, files) {
   const base = exportDialogName('pdf', filename).slice(0, -4)
-  const displayName = `${base}-PDF-${randomUUID()}`
-  const target = path.join(directory, displayName)
-  const staging = await mkdtemp(path.join(directory, '.futureox-pdf-'))
-  try {
+  return publishExportFolder(selectedDirectory, `${base}-PDF-${randomUUID()}`, '.futureox-pdf-', async staging => {
     for (const file of files) await writeProductExportFile(path.join(staging, file.filename), file.bytes)
+  })
+}
+
+export function publishAssetExportFolder(directoryChoice, filename, files) {
+  const suggested = exportDialogName('assets-zip', filename).slice(0, -4)
+  const base = suggested.replace(/^[. ]+|[. ]+$/g, '').replace(/[:*?"<>|\u007f-\u009f]/g, '_')
+    .replace(WINDOWS_RESERVED_ASSET_SEGMENT, '$1_')
+  const displayName = `${base || 'design-assets'}-${randomUUID().slice(0, 12)}`
+  return publishExportFolder(directoryChoice, displayName, '.futureox-assets-', async staging => {
+    for (const [name, bytes] of files) {
+      const parts = name === 'manifest.json' ? [name] : assetSegments(name)
+      const child = path.join(staging, ...parts)
+      await mkdir(path.dirname(child), { recursive: true })
+      await writeProductExportFile(child, bytes)
+    }
+  })
+}
+
+async function publishExportFolder(directoryChoice, displayName, temporaryPrefix, writeFiles) {
+  if (typeof directoryChoice !== 'string' || !path.isAbsolute(directoryChoice)) reject('path')
+  const directory = await realpath(directoryChoice)
+  if (!(await lstat(directory)).isDirectory()) reject('path')
+  const target = path.join(directory, displayName)
+  const staging = await mkdtemp(path.join(directory, temporaryPrefix))
+  try {
+    await writeFiles(staging)
     const exists = await lstat(target).then(() => true, error => {
       if (error?.code !== 'ENOENT') throw error
       return false

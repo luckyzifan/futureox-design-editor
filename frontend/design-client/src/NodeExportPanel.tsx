@@ -5,6 +5,7 @@ import { desktopPet } from './desktop-pet'
 import {
   applySketchExportPreset,
   defaultLayerExportSetting,
+  nextLayerExportSetting,
   formatLayerExportStem,
   fitSketchExport,
   readSketchExportSize,
@@ -286,7 +287,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
             {en ? 'Slice' : '创建切片'}
           </button>
         )}
-        <button type="button" aria-label={tr('添加图层导出设置')} disabled={busy || (node.exportSettings?.length||0)>=16} onClick={()=>{if(commitPendingEdits(editor))update(s=>s.push(defaultLayerExportSetting()))}}>＋</button>
+        <button type="button" aria-label={tr('添加图层导出设置')} disabled={busy || (node.exportSettings?.length||0)>=16} onClick={()=>{if(commitPendingEdits(editor))update((s,target,doc)=>s.push(nextLayerExportSetting(doc,target)))}}>＋</button>
       </span>
     </div>
     {!figmaMode && node.kind === 'frame' && !node.graphic && (

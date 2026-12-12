@@ -567,6 +567,8 @@ export interface DesktopBridge {
     filename: string
     files: Array<{ filename: string; bytes: Uint8Array }>
   }): Promise<DesktopResult<{ displayName: string }>>
+  /** Save a validated asset bundle to a host-selected location. */
+  exportAssetFolder?(request: { filename: string; bytes: Uint8Array }): Promise<DesktopResult<{ displayName: string }>>
   readRecovery(): Promise<DesktopResult<{ documentJson: string; displayName: string; recoveryHandle: string }>>
   acceptRecovery(request: { recoveryHandle: string }): Promise<DesktopResult>
   writeRecovery(request: {

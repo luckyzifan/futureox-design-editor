@@ -1,4 +1,4 @@
-import { MAX_SHAPE_POINTS, defaultSizing, defaultTextStyle, node, uid, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Point } from './model'
+import { MAX_SHAPE_POINTS, defaultLayerExportSetting, defaultSizing, defaultTextStyle, node, uid, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Point } from './model'
 import { regularShapePoints, worldMatrix } from './geometry'
 import { kernelSnapPoint } from './kernel/picking'
 
@@ -29,13 +29,13 @@ export const CLICK_DEFAULT_SIZE = 100
  * shape/frame/sticky tools in Figma. One-shot tools (select handoff, pen
  * completion, text edit) still return to selection at their own call sites. */
 const armedCreationTools = new Set([
-  'rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'frame', 'section', 'slice',
+  'rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'frame', 'section',
   'pencil', 'marker', 'brush', 'washi-tape', 'sticky', 'table', 'code-block', 'sites-responsive-set',
   'shape-whiteboard-square', 'shape-whiteboard-ellipse', 'shape-whiteboard-rounded-rectangle',
   'shape-whiteboard-triangle-up', 'shape-whiteboard-triangle-down', 'shape-whiteboard-diamond',
   'connector-straight', 'connector-elbowed',
 ])
-const sketchSingleUse = new Set(['rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'frame', 'section', 'slice'])
+const sketchSingleUse = new Set(['rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'frame', 'section'])
 export function creationToolStaysArmed(tool: string, mode: 'figma' | 'sketch' = 'figma') {
   return armedCreationTools.has(tool) && !(mode === 'sketch' && sketchSingleUse.has(tool))
 }
@@ -56,6 +56,7 @@ export function translateCreationAnchor(anchor: Point, origin: Point, pointer: P
 export function createShapeSeed(kind: ShapeCreationKind | 'graphic', id: string = uid(), points?: number): ShapeCreationSeed {
   const seed = node(kind === 'arrow' ? 'line' : kind === 'graphic' ? 'frame' : kind, 0, 0, CLICK_DEFAULT_SIZE, ['line', 'arrow'].includes(kind) ? 1 : CLICK_DEFAULT_SIZE) as ShapeCreationSeed
   seed.id = id
+  if (kind === 'slice') seed.exportSettings = [defaultLayerExportSetting()]
   // Fresh geometric tools use the neutral fill observed in the reference UI.
   // Existing documents and explicitly styled board/pencil tools retain their paints.
   if (kind === 'rectangle' || kind === 'ellipse' || kind === 'polygon' || kind === 'star') seed.fills[0].color = '#d9d9d9'

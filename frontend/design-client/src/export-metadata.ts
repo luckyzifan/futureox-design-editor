@@ -2,11 +2,13 @@ import { emptySystem } from './design-system'
 import { snapshotParent, snapshotParents } from './page-edit-scope'
 import { scene, worldMatrix, apply, bounds, boxPoints } from './geometry'
 import { kernelSpatialDocument } from './kernel/picking'
-import { maskChild, uid, type DesignDocument, type DesignNode, type Bounds, type ExportSetting, type Matrix } from './model'
+import { defaultLayerExportSetting, maskChild, uid, type DesignDocument, type DesignNode, type Bounds, type ExportSetting, type Matrix } from './model'
+import { filename, MAX_EXPORT_STEM_LENGTH } from './export-names'
 import type { ColorOutput } from './color'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import { rectangularGradientBorder } from './stroke-profile'
 
+export { defaultLayerExportSetting } from './model'
 export type SketchExportSize = { unit: 'x' | 'w' | 'h'; value: number }
 export type FitTrimmed = { axis: 'width' | 'height'; remainingPixels: number }
 
@@ -192,16 +194,32 @@ export function formatLayerExportStem(
   setting: Pick<ExportSetting, 'scale' | 'suffix'>,
   mode: ExportAffixMode = 'suffix',
 ): string {
-  if (mode === 'prefix') {
-    const prefix = setting.suffix || (setting.scale === 1 ? '' : `${setting.scale}x_`)
-    return `${prefix}${nodeName}`
-  }
-  const suffix = setting.suffix || (setting.scale === 1 ? '' : `@${setting.scale}x`)
-  return `${nodeName}${suffix}`
+  const affix = setting.suffix || (setting.scale === 1 ? '' :
+    mode === 'prefix' ? `${setting.scale}x_` : `@${setting.scale}x`)
+  const name = nodeName.slice(0, MAX_EXPORT_STEM_LENGTH - affix.length).replace(/[\ud800-\udbff]$/, '')
+  return mode === 'prefix' ? `${affix}${name}` : `${name}${affix}`
 }
 
-export function defaultLayerExportSetting(): ExportSetting {
-  return { id: uid(), format: 'png', scale: 1, suffix: '' }
+export function nextLayerExportSetting(doc: DesignDocument, node: DesignNode): ExportSetting {
+  const next = defaultLayerExportSetting()
+  const existingScales = new Set<number>()
+  const names = new Set<string>()
+  for (const [index, setting] of (node.exportSettings ?? []).entries()) {
+    if (setting.format !== 'png') continue
+    const size = readSketchExportSize(doc, node, index)
+    if (size.unit === 'x') existingScales.add(size.value)
+    const naming = size.unit === 'x' ? setting : { ...setting, scale: 1 }
+    names.add(filename(formatLayerExportStem(node.name, naming, readSketchExportAffixMode(doc, node, index))).normalize('NFC').toLowerCase())
+  }
+  const maxScale = Math.floor(Math.max(0, ...existingScales))
+  for (let offset = 0; offset < 128; offset++) {
+    const scale = (maxScale + offset) % 128 + 1
+    if (existingScales.has(scale)) continue
+    const candidate = { ...next, scale, suffix: scale === 1 ? '' : `@${scale}x` }
+    if (!names.has(filename(formatLayerExportStem(node.name, candidate)).normalize('NFC').toLowerCase()))
+      return candidate
+  }
+  throw new Error('无法为画层生成唯一的 PNG 导出预设')
 }
 
 const DOCUMENT_POINT_SLOP = 1e-8
