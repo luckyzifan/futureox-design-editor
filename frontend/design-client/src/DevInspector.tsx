@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { exportDesignCode } from './automation/export'
+import { EXPORT_LIMITS, exportDesignCode } from './automation/export'
+import { selectionParentBounds } from './canvas-view'
 import { desktopBridge } from './desktop'
 import { devStatusApplies, devStatusLocked, setDevStatus } from './dev-status'
 import type { Editor } from './engine'
@@ -22,7 +23,9 @@ export function DevInspector({ editor, document, page, selection, locale }: {
   const locked = handoff.some(layer => devStatusLocked(document, layer.id))
   const generate = useCallback(() => {
     if (!selection.length) { setCode(''); setMessage(''); return }
-    try { setCode(exportDesignCode(document, { pageId: page, nodeIds: selection }).css); setMessage('') }
+    // Dev Mode inspects a selection subtree, not an MCP export. Use the full
+    // bounded export budget so a 210-child frame still shows its own CSS.
+    try { setCode(exportDesignCode(document, { pageId: page, nodeIds: selection, maxNodes: EXPORT_LIMITS.nodes }).css); setMessage('') }
     catch (error) { setCode(''); setMessage(error instanceof Error ? error.message : String(error)) }
   }, [document, page, selection])
   useEffect(() => { generate() }, [generate])
@@ -47,8 +50,12 @@ export function DevInspector({ editor, document, page, selection, locale }: {
     {layers.map(layer => <section key={layer.id} aria-label={layer.name}>
       <h3>{layer.name}</h3>
       <dl>
-        {[
-          ['X', layer.transform[4]], ['Y', layer.transform[5]],
+        {(() => {
+          // Rotated layers expose their parent-space bounding box, not the raw
+          // local translation column of the affine matrix.
+          const bounds = selectionParentBounds(document, layer.id)
+          return [
+          ['X', bounds.x], ['Y', bounds.y],
           [en ? 'Width' : '宽度', layer.width], [en ? 'Height' : '高度', layer.height],
           [en ? 'Opacity' : '不透明度', `${formatNumber(layer.opacity * 100)}%`],
           ...(layer.layout ? [[en ? 'Gap' : '间距', layer.layout.gap]] : []),
@@ -63,7 +70,8 @@ export function DevInspector({ editor, document, page, selection, locale }: {
             return web ? [[en ? `${path} web code` : `${path} Web 代码名`, web]] : []
           }),
         ].map(([label, value], index) => <div key={`${label}:${index}`}><dt>{label}</dt>
-          <dd>{typeof value === 'number' ? formatNumber(value) : value}</dd></div>)}
+          <dd>{typeof value === 'number' ? formatNumber(value) : value}</dd></div>)
+        })()}
       </dl>
     </section>)}
     <section aria-label="CSS">

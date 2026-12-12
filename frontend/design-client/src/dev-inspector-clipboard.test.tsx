@@ -91,10 +91,25 @@ test('switching the selected layer refreshes the generated CSS without a manual 
   expect(pre()?.textContent).not.toContain('width:120px')
 })
 
-test('a selection beyond the node budget shows an explicit message instead of code', () => {
-  const doc = blank('Over budget')
+test('Dev Mode inspects a frame with more than 200 descendants', () => {
+  const doc = blank('Large dev frame')
   const frame = node('frame', 0, 0, 400, 300)
   for (let index = 0; index < 210; index++) {
+    const child = node('rectangle', index % 10 * 40, Math.floor(index / 10) * 40, 20, 20)
+    frame.children.push(child.id)
+    doc.nodes[child.id] = child
+  }
+  doc.nodes[frame.id] = frame
+  doc.pages[0].children = [frame.id]
+  mount(doc, [frame.id])
+  expect(pre()?.textContent).toContain('width:400px')
+  expect(status()?.textContent ?? '').not.toContain('maxNodes')
+})
+
+test('a selection beyond the 500-node export budget shows an explicit message instead of code', () => {
+  const doc = blank('Over budget')
+  const frame = node('frame', 0, 0, 400, 300)
+  for (let index = 0; index < 501; index++) {
     const child = node('rectangle', index % 10 * 40, Math.floor(index / 10) * 40, 20, 20)
     frame.children.push(child.id)
     doc.nodes[child.id] = child

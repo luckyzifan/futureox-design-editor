@@ -657,6 +657,7 @@ test('Sketch residual chords reach pages, matching, pixel grid, outlines and com
   expect(resolveShortcut(key('PageDown', { code: 'PageDown' }), figma)?.command).toBe('next-page')
   expect(resolveShortcut(key('m', { code: 'KeyM', metaKey: true, shiftKey: true }), figma)).toBeNull()
   expect(resolveShortcut(key('x', { code: 'KeyX', ctrlKey: true }), figma)).toBeNull()
+  expect(resolveShortcut(key('p', { code: 'KeyP', ctrlKey: true }), figma)?.command).toBe('toggle-pixel-preview')
   expect(resolveShortcut(key('Enter', { code: 'Enter', metaKey: true }), figma)).toBeNull()
   expect(resolveShortcut(key('a', { code: 'KeyA', metaKey: true, altKey: true }), figma)?.command).toBe('select-matching')
   const optionA = key('æ', { code: 'KeyA', metaKey: true, altKey: true })
@@ -665,7 +666,6 @@ test('Sketch residual chords reach pages, matching, pixel grid, outlines and com
   expect(resolveShortcut(optionA, mac)?.command).toBe('boolean-add')
   expect(resolveShortcut({ ...optionA, key: 'Dead' }, figma)).toBeNull()
   expect(resolveShortcut(key("'", { code: 'Quote', shiftKey: true }), figma)?.command).toBe('toggle-pixel-grid')
-  expect(resolveShortcut(key('p', { code: 'KeyP', ctrlKey: true }), figma)).toBeNull()
 })
 
 test('Sketch Control+P toggles pixel preview and leaves the pixel grid and undo stack alone', async () => {
@@ -683,6 +683,8 @@ test('Sketch Control+P toggles pixel preview and leaves the pixel grid and undo 
   expect(editor.state.pixelGrid).toBeFalsy()
   await dispatchEditorShortcut(editor, key('p', { code: 'KeyP', ctrlKey: true }), sketch)
   expect(editor.state.pixelPreview).toBe(0)
+  await dispatchEditorShortcut(editor, key('p', { code: 'KeyP', ctrlKey: true }), { ...sketch, uiMode: 'figma', profile: 'figma-like' })
+  expect(editor.state.pixelPreview).toBe(1)
   await dispatchEditorShortcut(editor, key('p', { code: 'KeyP', ctrlKey: true }), { ...sketch, uiMode: 'figma', profile: 'figma-like' })
   expect(editor.state.pixelPreview).toBe(0)
 })

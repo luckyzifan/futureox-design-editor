@@ -16,6 +16,7 @@ import {
   assetReference, boundedInteger, collectAssetReferences, contextEntries, contextOptions,
   safeWebUrl, type AssetReference, type ContextOptions, type DesignAutomationWarning,
 } from './context'
+import { individualStrokeWeights } from '../stroke-profile'
 import { createScssColorSession } from './scss-export'
 import { cssLinearGradient, cssRadialGradient } from './css-gradient'
 import { base64ToBytes, bytesToBase64 } from '../shared/encoding'
@@ -452,7 +453,12 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
           : 'auto'
         return [{ css: wrap(value.css), scss: wrap(value.scss ?? value.css), size, prefixed: value.prefixed, prefixedScss: value.prefixedScss, fade: value.fade }]
       })
-      if (layers.length) {
+      const solidFill = fills.length === 1 && fills[0].paint.kind === 'solid'
+        ? paintCss(fills[0].paint, n.id, n.width, n.height, `fills.${fills[0].index}.color`) : undefined
+      if (solidFill?.css) {
+        // A single solid paint is a background colour, not a fake gradient.
+        declPair(`background-color:${solidFill.css}`, `background-color:${solidFill.scss ?? solidFill.css}`)
+      } else if (layers.length) {
         layers.reverse()
         if (!layers.some(item => item.fade)) {
           declPair(`background-image:${layers.map(item => item.css).join(',')}`, `background-image:${layers.map(item => item.scss).join(',')}`)
@@ -494,20 +500,32 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       if (color.css) {
         const strokeIndex = n.strokes.indexOf(stroke)
         const widthCss = px(stroke.width)
-        border = `border:${widthCss} solid ${color.css}`
-        const widthScss = lengthToken(`strokes.${strokeIndex}.width`, stroke.width, 'px')
-        const token = color.scss ?? color.css
-        if (stroke.align === 'outside') {
-          declPair(`outline:${widthCss} solid ${color.css}`, `outline:${widthScss} solid ${token}`)
+        const weights = individualStrokeWeights(n, stroke)
+        if (weights && weights.some(value => value > 0)) {
+          // Individual side weights are CSS border widths in top/right/bottom/left order.
+          const sideCss = weights.map(px).join(' ')
+          const sideScss = weights.map((value, index) => lengthToken(`strokeWeights.${index}`, value, 'px')).join(' ')
+          declPair('border-style:solid', 'border-style:solid')
+          declPair(`border-color:${color.css}`, `border-color:${color.scss ?? color.css}`)
+          declPair(`border-width:${sideCss}`, `border-width:${sideScss}`)
+          border = `border-style:solid;border-color:${color.css};border-width:${sideCss}`
+          warn('STROKE_SIDES', 'Individual side widths use CSS border widths; joins and alignment remain approximate.', n.id)
         } else {
-          const centered = stroke.align === 'center'
-          const innerCss = centered ? px(stroke.width / 2) : widthCss
-          const innerScss = centered ? widthScss === widthCss ? innerCss : `calc(${widthScss} / 2)` : widthScss
-          if (centered) declPair(`outline:${innerCss} solid ${color.css}`, `outline:${innerScss} solid ${token}`)
-          // A border on the layer itself shifts its children and shrinks its
-          // flex content box. Paint the inner stroke on a separate box.
-          const pseudo = `${selector}::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none`
-          strokeRules.push({ css: `${pseudo};border:${innerCss} solid ${color.css}}`, scss: `${pseudo};border:${innerScss} solid ${token}}` })
+          border = `border:${widthCss} solid ${color.css}`
+          const widthScss = lengthToken(`strokes.${strokeIndex}.width`, stroke.width, 'px')
+          const token = color.scss ?? color.css
+          if (stroke.align === 'outside') {
+            declPair(`outline:${widthCss} solid ${color.css}`, `outline:${widthScss} solid ${token}`)
+          } else {
+            const centered = stroke.align === 'center'
+            const innerCss = centered ? px(stroke.width / 2) : widthCss
+            const innerScss = centered ? widthScss === widthCss ? innerCss : `calc(${widthScss} / 2)` : widthScss
+            if (centered) declPair(`outline:${innerCss} solid ${color.css}`, `outline:${innerScss} solid ${token}`)
+            // A border on the layer itself shifts its children and shrinks its
+            // flex content box. Paint the inner stroke on a separate box.
+            const pseudo = `${selector}::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none`
+            strokeRules.push({ css: `${pseudo};border:${innerCss} solid ${color.css}}`, scss: `${pseudo};border:${innerScss} solid ${token}}` })
+          }
         }
       }
     }
@@ -546,7 +564,12 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
         }).length <= 1) justify = 'start'
       }
       decl(`justify-content:${justify}`, `align-items:${align[l.align]}`)
-      if (l.mode === 'grid') decl(`grid-template-columns:repeat(${number(l.columns)},minmax(0,1fr))`)
+      if (l.mode === 'grid') {
+        const track = (value: { mode: 'fixed'; value: number } | { mode: 'flex'; value: number } | { mode: 'hug' }) =>
+          value.mode === 'fixed' ? px(value.value) : value.mode === 'flex' ? `${number(value.value)}fr` : 'auto'
+        decl(`grid-template-columns:${l.gridColumns?.length ? l.gridColumns.map(track).join(' ') : `repeat(${number(l.columns)},minmax(0,1fr))`}`)
+        if (l.gridRows?.length) decl(`grid-template-rows:${l.gridRows.map(track).join(' ')}`)
+      }
       else {
         const axis = l.mode === 'horizontal' ? 'row' : 'column'
         // Wrapped stacks sort the items before CSS chooses which line they fit.

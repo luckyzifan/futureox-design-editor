@@ -517,20 +517,17 @@ export function PaintEditor({
                 return (
                   <label key={`${field}${axis}`} aria-label={tr(label)}>
                     <span>{tr(label)}</span>
-                    <input
-                      type="number"
-                      step={1}
+                    <TileNumberInput
+                      value={tile[field][axis]}
                       min={field === 'size' ? 0 : undefined}
                       placeholder={tr(hint) || '0'}
-                      value={tile[field][axis]}
-                      onChange={(e) => {
-                        const raw = Number(e.target.value)
+                      label={tr(label)}
+                      hint={tr(hint)}
+                      onCommit={raw => {
                         const next: PatternTile = {
                           ...tile,
                           mode: tile.mode === 'none' ? 'grid' : tile.mode,
-                          [field]: tile[field].map((_, i) =>
-                            i === axis && Number.isFinite(raw) ? raw : tile[field][i],
-                          ) as [number, number],
+                          [field]: tile[field].map((_, i) => i === axis ? raw : tile[field][i]) as [number, number],
                         }
                         onChange({ ...p, tile: next })
                       }}
@@ -567,6 +564,31 @@ function ImageAdjustControls({ paint, onChange }: { paint: Paint; onChange: (nex
     })}
     <button type="button" onClick={() => onChange({ ...paint, adjust: undefined })}>{tr('重置调整')}</button>
   </div>
+}
+
+/** Tile sliders commit once per edit, not once per keystroke. */
+function TileNumberInput({ value, min, placeholder, label, hint, onCommit }: {
+  value: number; min?: number; placeholder: string; label: string; hint: string; onCommit: (value: number) => void
+}) {
+  const [draft, setDraft] = useState(String(value))
+  useEffect(() => setDraft(String(value)), [value])
+  const commit = () => {
+    const next = Number(draft)
+    if (!draft.trim() || !Number.isFinite(next) || (min !== undefined && next < min)) { setDraft(String(value)); return }
+    onCommit(next)
+  }
+  return <input
+    type="number"
+    step={1}
+    min={min}
+    placeholder={placeholder}
+    aria-label={label}
+    title={hint}
+    value={draft}
+    onChange={event => setDraft(event.target.value)}
+    onBlur={commit}
+    onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); commit() } }}
+  />
 }
 
 function ImageModeControls({ p, onChange, editor }: { p: Paint; onChange: (next: Paint) => void; editor?: Editor | null }) {

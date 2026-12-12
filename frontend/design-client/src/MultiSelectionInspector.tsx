@@ -17,7 +17,7 @@ import { commonValue, resizeNodeDimension, selectionMetric, setNodePosition, typ
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { clampAnchoredMenu } from './anchored-menu'
-import { selectionLocalBounds, rotateNode, rotateNodeAround } from './canvas-view'
+import { selectionLocalBounds, rotateNode, rotateNodeAroundWorld } from './canvas-view'
 import { selectionPivotWorld } from './selection-pivot'
 import { formatAngleDegrees } from './selection-handles'
 import { figmaRotationDegrees, nodeDegreesForFigmaAngle } from './rotation-field'
@@ -90,7 +90,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
     const value = typeof input === 'string' ? propertyExpression(input, selectionMetric(node, field, editor.state.doc, resolved), field === 'opacity' ? 'percent' : field === 'rotation' ? 'angle' : 'length') : input
     if (field === 'x' || field === 'y') setNodePosition(node, field, value, editor.state.doc, resolved)
     else if (field === 'rotation') anglePivot
-      ? rotateNodeAround(node, nodeDegreesForFigmaAngle(value), anglePivot)
+      ? rotateNodeAroundWorld(editor.state.doc, node, nodeDegreesForFigmaAngle(value), anglePivot, editor.parentMap())
       : rotateNode(node, nodeDegreesForFigmaAngle(value), selectionLocalBounds(editor.state.doc, node.id))
     else if (field === 'opacity') node.opacity = value / 100
     else {

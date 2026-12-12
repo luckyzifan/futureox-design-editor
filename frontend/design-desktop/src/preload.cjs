@@ -241,6 +241,8 @@ contextBridge.exposeInMainWorld(
       openUi: value => invoke('plugins-ui-open', value),
       postUi: value => invoke('plugins-ui-post', value),
       closeUi: () => invoke('plugins-ui-close'),
+      resizeUi: value => invoke('plugins-ui-resize', value),
+      setUiVisible: value => invoke('plugins-ui-visible', value),
       onUiMessage: callback => subscribe('design-desktop:plugin-ui-message', callback,
         value => !!value && typeof value === 'object' && Object.hasOwn(value, 'pluginMessage')),
       onUiClosed: callback => subscribe('design-desktop:plugin-ui-closed', callback,

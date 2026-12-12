@@ -165,7 +165,6 @@ import {
   cancelImageCropEdit,
   cancelImageCropSession,
   clearPlaceImageQueue,
-  commitImageCropEdit,
   finishImageCropEdit,
   imageCropEditOwned,
   imageCropSnapshot,
@@ -796,13 +795,15 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
     (uiMode === 'sketch' && (!!state.sketchFadeEdit || state.tool === 'vector'))
   // Filter parameters change paint. The canvas planner supplies their native
   // footprint and avoids a concurrent transform capture of the same page.
-  const gpuPreviewAvailable = !canvasFilterEdit && !!gpuMove.current?.covers(interactionDocument, state.selection, view)
+  // Outline view must follow the authored preview; a captured colour image or
+  // GPU pose would cover the wireframe with stale pixels.
+  const gpuPreviewAvailable = !canvasFilterEdit && !outlines && !!gpuMove.current?.covers(interactionDocument, state.selection, view)
   const exactRotation = drag.current?.kind === 'rotate' && !!drag.current.renderRotationRaster
   const vectorPreviewSupport = useMemo(() => ({ document: state.doc, pageId: state.page,
     supported: !canvasFilterEdit && !screenPaper && !residentWebgpuEditSync && !gpuPreviewAvailable && !exactRotation && supportsEditPreview(state.doc, state.page) }),
     [state.doc, state.page, residentWebgpuEditSync, gpuPreviewAvailable, canvasFilterEdit, screenPaper, exactRotation])
   const vectorPreviewSupported = vectorPreviewSupport.supported
-  const domEditPreviewSupported = !canvasFilterEdit && !screenPaper && !residentWebgpuEditSync && !gpuPreviewAvailable &&
+  const domEditPreviewSupported = !outlines && !canvasFilterEdit && !screenPaper && !residentWebgpuEditSync && !gpuPreviewAvailable &&
     (vectorPreviewSupported || !exactRotation && !!retainedMove.current?.covers(state.doc, state.selection, view))
   const editPreviewSupported = !canvasFilterEdit && (gpuPreviewAvailable || domEditPreviewSupported)
   const editPreviewVisible = presentationScopeMatches &&
@@ -1794,7 +1795,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
   const gpuInteraction = useMemo<InteractionProps>(() => ({ document: interactionDocument, selection: state.selection,
     figmaBoardPreview: uiMode === 'figma',
     readinessRevision:gpuReadyRevision,
-    active: editor.interactionActive, gestureKind: drag.current?.kind, epoch: editor.sessionGeneration, control: gpuMove, onReady: interactionReady,
+    active: editor.interactionActive && !outlines, gestureKind: drag.current?.kind, epoch: editor.sessionGeneration, control: gpuMove, onReady: interactionReady,
     onPreviewFailed: failure => {
       recoverInteractionPreview({ ...failure, document: authoredPageDocument(failure.document) }, { editor, pending: () => pendingBoardMove.current,
         gesture: () => drag.current as { kind: string; ids: string[]; duplicating?: boolean } | null,
@@ -1825,7 +1826,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
     scene: screenPaper && interactionScene ? {
       entriesFor: (document, pageId, epoch) => interactionScene.entriesFor(authoredPageDocument(document), pageId, epoch),
     } : interactionScene }),
-    [interactionDocument, state.selection, uiMode, editor.interactionActive, editor.sessionGeneration, interactionReady, interactionScene, drag.current?.kind,gpuReadyRevision, screenPaper, endGpuMove])
+    [interactionDocument, state.selection, uiMode, editor.interactionActive, editor.sessionGeneration, interactionReady, interactionScene, drag.current?.kind,gpuReadyRevision, screenPaper, outlines, endGpuMove])
   const sliceEntries = useMemo(() => entries.filter(entry => state.doc.nodes[entry.id].kind === 'slice'),
     [entries, state.doc])
   const componentSetEntries = useMemo(() => uiMode === 'figma'
@@ -2064,6 +2065,9 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
   const liveHover = pointerHover && !state.selection.includes(pointerHover) ? pointerHover : null
   if (!measureKeys.alt) altTargetRef.current = null
   else if (liveHover) altTargetRef.current = liveHover
+  // Moving off every layer clears the red-line target; hovering the selection
+  // itself keeps the last external target without flicker.
+  else if (!pointerHover) altTargetRef.current = null
   const measureHover = measureKeys.alt ? liveHover ?? altTargetRef.current : pointerHover
   const interaction = spacingInteraction({
     tool: state.tool, alt: measureKeys.alt, inspect: devInspect, dragging: !!drag.current, space: spaceHeld,
@@ -4036,7 +4040,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
     }
   }
   function placeRotationSource(d: Drag, matrix: Matrix, screen: Point, degrees?: number) {
-    if (d.renderRotationRaster || d.rotationSourceRejected || d.duplicating || d.ids.length !== 1 || !host.current) {
+    if (outlines || d.renderRotationRaster || d.rotationSourceRejected || d.duplicating || d.ids.length !== 1 || !host.current) {
       dropGestureFollow()
       return
     }
@@ -4135,7 +4139,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
     layer.place(matrix, screen, degrees)
   }
   function placeGroupDrag(d: Drag, matrix: Matrix, _screen: Point) {
-    if (!host.current || d.groupFollow === null || d.followPlan) return false
+    if (outlines || !host.current || d.groupFollow === null || d.followPlan) return false
     if (gestureFollow.current && !isGroupDragLayer(gestureFollow.current)) { d.groupFollow = null; return false }
     const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1
     if (!groupDragDeviceOffset(matrix, d.view.zoom, dpr)) {
@@ -4189,6 +4193,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
     return placeGroupDrag(d, matrix, screen)
   }
   function placeGestureFollow(d: Drag, matrix: Matrix, screen: Point, degrees?: number) {
+    if (outlines) { dropGestureFollow(); return }
     if (gpuSelectionOwnsOutline) {
       // A local snapshot cannot erase the outline baked into the visible
       // bitmap. Keep the same renderer through this captured gesture.
@@ -4746,7 +4751,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
     // Independent complete boards can follow the pointer on the compositor.
     // Keep one final authored mutation, using the same snapping/placement math.
     // Overlap, reparenting and Option-copy immediately use the regular path.
-    if (!d.cropFrame && (d.kind === 'move' && retainsParents && !d.duplicating && !duplicateMove ||
+    if (!outlines && !d.cropFrame && (d.kind === 'move' && retainsParents && !d.duplicating && !duplicateMove ||
         d.kind === 'rotate' || d.kind === 'scale') && patches) {
       // Own paint is already on the pointer. A native capture here would
       // convert, upload and redraw the same image on every sample.
@@ -4779,7 +4784,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       if (d.actionToken && gpuMove.current?.previewFailure?.())
         actionTrace.sample(d.actionToken, { poseFallbackReason: gpuMove.current.previewFailure() })
     }
-    if (!residentWebgpuEditSync && !d.cropFrame && d.kind === 'move' && retainsParents && !d.duplicating && !duplicateMove && d.ids.length === 1 &&
+    if (!outlines && !residentWebgpuEditSync && !d.cropFrame && d.kind === 'move' && retainsParents && !d.duplicating && !duplicateMove && d.ids.length === 1 &&
       retainedMove.current?.apply(editor.state.doc, d.ids[0], (movePreview?.patches||patches)[d.ids[0]].transform!)) {
       endGpuMove(); restoreGpuOverlays()
       clearFallbackMove()
@@ -6962,7 +6967,10 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
                   height: size.height / zoom,
                 }}
                 onTransform={next => { previewImageCrop(editor, activeCropNode.id, cropFill.id, next) }}
-                onGestureEnd={() => { commitImageCropEdit(editor) }}
+                // Crop stays one live preview until Apply/outside-click; each
+                // pointer release must not become its own history entry.
+                onGestureEnd={() => {}}
+                onApply={() => finishImageCropEdit(editor)}
                 screenToWorldPoint={(clientX, clientY) => {
                   const r = host.current?.getBoundingClientRect()
                   return screenToWorld(displayView, { x: clientX - (r?.left ?? 0), y: clientY - (r?.top ?? 0) })

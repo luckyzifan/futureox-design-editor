@@ -71,6 +71,9 @@ test('plugin ui window is sandboxed and only its messages reach the editor', asy
       }
       isDestroyed() { return this.destroyed }
       loadURL(url) { this.url = url; return Promise.resolve() }
+      setSize(width, height) { this.size = { width, height } }
+      show() { this.visible = true }
+      hide() { this.visible = false }
       close() { this.destroyed = true; this.emit('closed') }
     },
     session: { fromPartition() { return {
@@ -97,6 +100,12 @@ test('plugin ui window is sandboxed and only its messages reach the editor', asy
   assert.deepEqual(sent.at(-1), ['design-desktop:plugin-ui-message', { pluginMessage: { type: 'create', count: 2 } }])
   host.post({ type: 'created' })
   assert.deepEqual(sent.at(-1), ['design-desktop:plugin-ui-deliver', { pluginMessage: { type: 'created' } }])
+  host.resize(1000, 9000)
+  assert.deepEqual(window.size, { width: 800, height: 800 })
+  host.setVisible(false)
+  assert.equal(window.visible, false)
+  host.setVisible(true)
+  assert.equal(window.visible, true)
   host.close()
   assert.equal(sent.some(entry => entry[0] === 'design-desktop:plugin-ui-closed'), false)
   const exact = '测'.repeat(Math.floor(PLUGIN_UI_BYTES / 3)) + 'x'.repeat(PLUGIN_UI_BYTES % 3)

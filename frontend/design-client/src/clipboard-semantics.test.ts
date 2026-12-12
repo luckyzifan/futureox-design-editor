@@ -94,6 +94,37 @@ describe('portable clipboard behavior preservation',()=>{
     destination.redo();expect(destination.state.doc.animations![0].tracks[0].nodeId).toBe(id)
   })
 
+  it('ordinary copy keeps the layer and drops a link to an uncopied destination; Cut still rejects it',()=>{
+    const f=prototypeFixture();f.editor.select([f.a.id])
+    const encoded=f.editor.exportClipboard()
+    expect(encoded).toBeTruthy()
+    const payload=JSON.parse(encoded!)
+    const events=payload.document.prototype.interactions[f.a.id]
+    expect(events).toHaveLength(1)
+    expect(events[0].actions).toEqual([{ kind:'set-variable',target:'level',value:1 }])
+    expect(encoded).not.toContain(f.b.id)
+    expect(()=>f.editor.exportClipboard(true)).toThrow('选区外目标')
+  })
+
+  it('remaps node targets in endActions for swap-overlay, set-visibility and media',()=>{
+    const f=prototypeFixture(), document=structuredClone(f.editor.state.doc)
+    document.schemaVersion=38
+    document.prototype!.interactions[f.a.id][0].trigger='while-hovering'
+    document.prototype!.interactions[f.a.id][0].endActions=[
+      { kind:'swap-overlay', target:f.b.id },
+      { kind:'set-visibility', target:f.b.id, value:false },
+      { kind:'media', target:f.b.id, mediaAction:'pause' },
+    ]
+    f.editor.load(document)
+    f.editor.select([f.a.id,f.b.id])
+    const encoded=f.editor.exportClipboard()!
+    const destination=new Editor(blank('target'))
+    destination.importClipboard(encoded);destination.paste(true)
+    const [a,b]=destination.state.selection
+    const end=destination.state.doc.prototype!.interactions[a][0].endActions!
+    expect(end.map(action=>action.target)).toEqual([b,b,b])
+  })
+
   it('rejects outgoing external prototype targets before the native clipboard write or Cut deletion',async()=>{
     const f=prototypeFixture();f.editor.select([f.a.id]);const before=f.editor.state.doc,write=vi.fn(async()=>({status:'ok' as const}))
     vi.stubGlobal('window',{coreDesktop:{version:1,clipboard:{write}}})

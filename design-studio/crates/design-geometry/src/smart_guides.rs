@@ -98,6 +98,11 @@ fn snap_axis(
     let edges = moving_edges(moving, axis);
     let mut best: Option<(f64, f64, f64, f64)> = None;
     for target in targets {
+        // A ruler guide is a zero-area line: its synthetic extent along the
+        // line must not inject edge/centre candidates on the other axis.
+        if (axis == Axis::X && target.h == 0.) || (axis == Axis::Y && target.w == 0.) {
+            continue;
+        }
         let (lo, hi) = match axis {
             Axis::X => (
                 f64::from(target.y),
@@ -195,6 +200,7 @@ impl Index {
             let axis = if slot==0 {Axis::X} else {Axis::Y};
             let mut entries=Vec::with_capacity(targets.len()*3);
             for (id,target) in targets.iter().enumerate() {
+                if (axis==Axis::X && target.h==0.) || (axis==Axis::Y && target.w==0.) {continue;}
                 let (lo,hi)=if slot==0 {(f64::from(target.y),f64::from(target.y)+f64::from(target.h))}
                     else {(f64::from(target.x),f64::from(target.x)+f64::from(target.w))};
                 for (edge,position) in candidates(*target,axis).into_iter().enumerate() {
@@ -317,6 +323,22 @@ mod tests {
             snap(rect(0, 0, 10, 10), None, &[], f64::NAN),
             Snap::default()
         );
+    }
+
+    #[test]
+    fn ruler_lines_do_not_inject_degenerate_cross_axis_snaps() {
+        let horizontal = WorldRect { x: 0., y: 400., w: 1., h: 0. };
+        let moving = WorldRect { x: 18., y: 120., w: 10., h: 10. };
+        assert_eq!(snap_world(moving, None, &[horizontal], 20.), Snap::default());
+        assert_eq!(Index::new_world(None, &[horizontal]).snap(moving, 20.), Snap::default());
+
+        let vertical = WorldRect { x: 800., y: 0., w: 0., h: 1000. };
+        let near = WorldRect { x: 780., y: 100., w: 10., h: 10. };
+        let expected = snap_world(near, None, &[vertical], 20.);
+        assert_eq!(expected.dx, 10.);
+        assert_eq!(expected.dy, 0.);
+        assert_eq!(expected.guides[1], None);
+        assert_eq!(Index::new_world(None, &[vertical]).snap(near, 20.), expected);
     }
 
     #[test]

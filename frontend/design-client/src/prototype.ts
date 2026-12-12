@@ -1027,6 +1027,12 @@ export function prototypeEvent(
           navigate(a.target!)
           break
         case 'back':
+          // Browser-style back peels the top overlay before leaving the page.
+          if (next.overlays.length) {
+            next.overlays.pop()
+            next.overlayPositions?.pop()
+            break
+          }
           if (next.history.length) {
             const target = next.history.pop()!
             const previous = next.historyTransitions?.pop()

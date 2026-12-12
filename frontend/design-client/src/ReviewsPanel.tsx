@@ -46,15 +46,13 @@ function saveLocalReview(editor: Editor, text: string): boolean {
 }
 export function ReviewsPanel({ editor }: { editor: Editor }) {
   const { tr } = useProfessionalDialogText()
-  const { uiMode, sketchResolved } = useInterfacePreferences()
+  const { uiMode, sketchResolved, figmaResolved } = useInterfacePreferences()
   const sketch = uiMode === 'sketch'
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot),
-    [text, setText] = useState(''),
-    [showResolved, setShowResolved] = useState(false)
-  const resolved = sketch ? sketchResolved : showResolved
+    [text, setText] = useState('')
+  const resolved = sketch ? sketchResolved : figmaResolved
   function setResolved(on: boolean) {
-    if (sketch) interfacePreference.set({sketchResolved:on})
-    else setShowResolved(on)
+    interfacePreference.set(sketch ? { sketchResolved: on } : { figmaResolved: on })
   }
   const dirty = useRef(''),
     submitting = useRef(false),
@@ -97,19 +95,34 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
       aria-label={tr('本地评论与标注')}
       onKeyDown={(e) => {
         e.stopPropagation()
-        if (sketch && e.target === input.current && e.key === 'Enter' && e.metaKey &&
-            !e.shiftKey && !e.altKey && !e.ctrlKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
-          e.preventDefault()
-          if (!e.repeat) submit()
-          return
+        if (e.target === input.current && e.key === 'Enter' && !e.altKey &&
+            !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+          // Sketch submits with Command+Enter. Figma comments submit with
+          // Enter or Command/Ctrl+Enter; Shift+Enter keeps a line break.
+          const submitChord = sketch
+            ? (e.metaKey || e.ctrlKey) && !e.shiftKey
+            : e.metaKey || e.ctrlKey || !e.shiftKey
+          if (submitChord) {
+            e.preventDefault()
+            if (!e.repeat) submit()
+            return
+          }
         }
-        if (e.key !== 'Escape' || !draft || e.nativeEvent.isComposing) return
+        if (e.key !== 'Escape' || e.nativeEvent.isComposing) return
         e.preventDefault()
         if (e.repeat) return
-        dirty.current = ''
-        setText('')
-        editor.set({ tool: 'select', commentDraft: undefined, commentSelection: undefined })
-        pendingEditsChanged(editor)
+        if (draft) {
+          dirty.current = ''
+          setText('')
+          editor.set({ tool: 'select', commentDraft: undefined, commentSelection: undefined })
+          pendingEditsChanged(editor)
+          return
+        }
+        if (current) {
+          dirty.current = ''
+          setText('')
+          editor.set({ commentSelection: undefined })
+        }
       }}
     >
       <header className="panel-title">

@@ -39,7 +39,7 @@ import { TextInput } from './TextEditor'
 import { TextStylePanel } from './TextStylePanel'
 import { TextSizingControls } from './TextSizingControls'
 import { clearWholeTextRunColor, setWholeTextFontSize } from './text'
-import { selectionParentBounds, rotateNode, rotateNodeAround, selectionLocalBounds } from './canvas-view'
+import { selectionParentBounds, rotateNode, rotateNodeAroundWorld, selectionLocalBounds } from './canvas-view'
 import { formatAngleDegrees } from './selection-handles'
 import { figmaRotationDegrees, nodeDegreesForFigmaAngle, type LiveRotation } from './rotation-field'
 import { selectionPivotWorld } from './selection-pivot'
@@ -364,7 +364,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const angleField = <NumberField historyLabel="旋转 °" diagnosticFamily={2} unit="angle" label={tr("旋转 °")}
     caption="∠" formatValue={formatAngleDegrees} value={angle}
     onChange={v => update(node => anglePivot
-      ? rotateNodeAround(node, nodeDegreesForFigmaAngle(v), anglePivot)
+      ? rotateNodeAroundWorld(editor.state.doc, node, nodeDegreesForFigmaAngle(v), anglePivot, parents)
       : rotateNode(node, nodeDegreesForFigmaAngle(v), selectionLocalBounds(editor.state.doc, node.id)))} />
   const dimensionField = (field: 'width' | 'height') => {
     const label = field === 'width' ? 'W' : 'H', value = selectionMetric(liveNode, field, geometryDocument, units)
@@ -676,7 +676,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 <button type="button" aria-label={tr("顺时针旋转 90°")} title={tr("顺时针旋转 90°")}
                   disabled={s.busy || editor.interactionActive || layerLocked}
                   onClick={() => update(node => anglePivot
-                    ? rotateNodeAround(node, figmaRotationDegrees(node.transform) + 90, anglePivot)
+                    ? rotateNodeAroundWorld(editor.state.doc, node, figmaRotationDegrees(node.transform) + 90, anglePivot, parents)
                     : rotateNode(node, figmaRotationDegrees(node.transform) + 90,
                       selectionLocalBounds(editor.state.doc, node.id)), '旋转 90°')}><RotateCw size={15} />
                     {figmaPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr("顺时针旋转 90°")}</span>}

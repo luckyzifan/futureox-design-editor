@@ -873,6 +873,18 @@ register('plugins-ui-close', async value => {
   if (pluginUi) pluginUi.close()
   return { status: 'ok' }
 }, false)
+register('plugins-ui-resize', async value => {
+  const { width, height } = record(value, ['width', 'height'])
+  if (!Number.isFinite(width) || !Number.isFinite(height)) throw new Error('Plugin UI size must be finite')
+  pluginUi?.resize(width, height)
+  return { status: 'ok' }
+}, false)
+register('plugins-ui-visible', async value => {
+  const { visible } = record(value, ['visible'])
+  if (typeof visible !== 'boolean') throw new Error('Plugin UI visibility must be boolean')
+  pluginUi?.setVisible(visible)
+  return { status: 'ok' }
+}, false)
 
 function flushPluginLaunch() {
   if (!pendingPluginLaunch || !window || window.isDestroyed() || !rendererReady) return

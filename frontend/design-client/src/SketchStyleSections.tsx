@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronRight, ChevronUp, Minus, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { BlurEffectPanel } from './BlurEffectPanel'
-import { canAddSketchEffect, isMotionZoomBlur, isSketchProgressiveBlur, setMotionZoomMode } from './blur-settings'
+import { canAddSketchEffect, isMotionZoomBlur, isSketchProgressiveBlur, switchSketchBlurKind } from './blur-settings'
 import { ColorInput } from './ColorInput'
 import type { Editor } from './engine'
 import { NumberField } from './fields'
@@ -51,51 +51,6 @@ function isIdentityColorControls(controls: ColorControls | undefined): boolean {
     Math.abs(controls.saturation - 1) < 1e-9 &&
     Math.abs(controls.brightness) < 1e-9 &&
     Math.abs(controls.contrast - 1) < 1e-9
-}
-
-function switchSketchBlurKind(
-  target: Effect,
-  nextKind: 'gaussian-blur' | 'motion-blur' | 'zoom-blur' | 'background-blur',
-) {
-  if (target.kind === nextKind) return
-  if ((target.kind === 'motion-blur' || target.kind === 'zoom-blur') &&
-      (nextKind === 'motion-blur' || nextKind === 'zoom-blur')) {
-    setMotionZoomMode(target, nextKind)
-    return
-  }
-  const radius = target.kind === 'zoom-blur' ? (target.zoomBlur?.amount ?? 10) : (target.radius || 10)
-  delete target.glass
-  delete target.texture
-  delete target.sketchBackdrop
-  if (nextKind === 'zoom-blur') {
-    delete target.gradientBlur
-    delete target.inactiveGradientBlur
-    delete target.colorControls
-    target.kind = 'zoom-blur'
-    target.zoomBlur = { amount: radius, center: target.motionZoomOrigin ?? [0.5, 0.5] }
-    target.radius = 0
-    delete target.motionZoomOrigin
-    return
-  }
-  delete target.zoomBlur
-  if (nextKind === 'motion-blur') {
-    delete target.gradientBlur
-    delete target.inactiveGradientBlur
-    delete target.colorControls
-    target.kind = 'motion-blur'
-    target.radius = radius
-    target.motionAngle ??= 0
-    return
-  }
-  delete target.motionAngle
-  delete target.motionZoomOrigin
-  target.kind = nextKind
-  target.radius = radius
-  if (nextKind === 'gaussian-blur') {
-    delete target.colorControls
-  } else if (nextKind === 'background-blur') {
-    target.sketchBackdrop = true
-  }
 }
 
 function CollapsibleHeader({

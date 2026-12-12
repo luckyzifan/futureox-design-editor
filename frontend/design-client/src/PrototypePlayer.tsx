@@ -383,8 +383,10 @@ export function PrototypePlayer({
     catch { return { document: settled, error: '' } }
   }, [settled, bakeTarget, progress, bakeSession, state.transitionEasing])
   const [nestedOffsets, setNestedOffsets] = useState<Record<string, { x: number; y: number }>>({})
-  const nested = useMemo(() => nestedPrototypeView(sampled.document, state.current, nestedOffsets, sketch),
-    [sampled.document, state.current, nestedOffsets, sketch])
+  // Nested overflow frames scroll in both preview flavours. Figma and Sketch
+  // share the same prototype document model; only chrome differs.
+  const nested = useMemo(() => nestedPrototypeView(sampled.document, state.current, nestedOffsets, true),
+    [sampled.document, state.current, nestedOffsets])
   const doc = nested.doc
   const current = state.current,
     n = doc.nodes[current],
@@ -496,9 +498,9 @@ export function PrototypePlayer({
   const nestedEntries = nested.ranges.size ? new Map(entries.map(item => [item.id, item])) : undefined
   const touchPoint = useRef<{ id: number; x: number; y: number } | null>(null)
   useLayoutEffect(() => {
-    if (sketch && state.navigation && !state.navigation.preserveScroll) setNestedOffsets({})
+    if (state.navigation && !state.navigation.preserveScroll) setNestedOffsets({})
     touchPoint.current = null
-  }, [sketch, state.navigation?.serial])
+  }, [state.navigation?.serial])
   useLayoutEffect(() => {
     const host = scroll.current
     if (!host || !nested.ranges.size || blocked) return
@@ -551,10 +553,17 @@ export function PrototypePlayer({
   }, [settled, beforeChangeDoc, state.transitionFrom, state.changeToTransition, current, scrollX, scrollY])
   const previousScroll = useRef({ left: 0, top: 0 })
   const pointer = useRef<{ gesture: PrototypeGesture | null; suppressClick: boolean }>({ gesture: null, suppressClick: false })
+  // Timers and delayed overlays resume after awaits. They must reduce the
+  // latest published state, not the render that scheduled them.
+  const stateRef = useRef(state)
+  stateRef.current = state
+  const settledRef = useRef(settled)
+  settledRef.current = settled
   const publish = (reduce: (current: typeof state) => typeof state) => {
     try {
-      const next = reduce(state)
-      if (next === state) return
+      const currentState = stateRef.current
+      const next = reduce(currentState)
+      if (next === currentState) return
       previousScroll.current = { left: scroll.current?.scrollLeft ?? 0, top: scroll.current?.scrollTop ?? 0 }
       // Remember the rendered anchor when the opening link belongs to
       // an overlay which the same interaction removes.
@@ -641,15 +650,17 @@ export function PrototypePlayer({
     onPointerCancel: () => runPointer({ type: 'up', id }),
     onClick: () => runPointer({ type: 'click', id }),
   })
+  const dispatchRef = useRef<(id: string, trigger: Interaction['trigger'], only?: Interaction) => void>(() => {})
   const dispatch = (id: string, trigger: Interaction['trigger'], only?: Interaction) => {
     try {
       previousScroll.current = { left: scroll.current?.scrollLeft ?? 0, top: scroll.current?.scrollTop ?? 0 }
-      setState(prototypeEvent(settled, state, id, trigger, only))
+      setState(prototypeEvent(settledRef.current, stateRef.current, id, trigger, only))
       setError('')
     } catch (e) {
       setError(String(e))
     }
   }
+  dispatchRef.current = dispatch
   useLayoutEffect(() => {
     if (!state.navigation) return
     const point = state.navigation.preserveScroll ? previousScroll.current : { left: 0, top: 0 }
@@ -663,7 +674,7 @@ export function PrototypePlayer({
     for (const id of descendants)
       for (const e of effectivePrototypeInteractions(doc, id))
         if (e.trigger === 'after-delay')
-          timers.push(window.setTimeout(() => dispatch(id, e.trigger, e), e.delayMs || 0))
+          timers.push(window.setTimeout(() => dispatchRef.current(id, e.trigger, e), e.delayMs || 0))
     return () => timers.forEach(clearTimeout)
   }, [current, valuesKey])
   useEffect(() => {
@@ -1428,7 +1439,9 @@ export function PrototypePlayer({
                       : overlayBackdropPaint(position),
                 backdropFilter: tint.blur ? `blur(${tint.radius * zoom}px) saturate(${tint.saturation})` : undefined,
                 pointerEvents: overlay?.interaction === 2 || position?.toggle || position?.sketchHold ? 'none' : 'auto',
-                zIndex: index + (sketch ? 4 : 1),
+                // Fixed viewports and sticky surfaces render at 2. Overlays are
+                // modal above them in both preview flavours.
+                zIndex: index + 4,
               }}
             >
               <div style={{ position: 'absolute', left, top, pointerEvents: position?.sketchHold ? 'none' : 'auto' }}>
@@ -2071,13 +2084,15 @@ function Overlay({
       if (sibling !== at) nodes[sibling] = { ...nodes[sibling], visible: false }
     at = parent
   }
+  const dispatchRef = useRef(dispatch)
+  dispatchRef.current = dispatch
   useEffect(() => {
     if (inactive) return
     const timers: number[] = []
     for (const target of children)
       for (const e of effectivePrototypeInteractions(doc, target))
         if (e.trigger === 'after-delay')
-          timers.push(window.setTimeout(() => dispatch(target, e.trigger, e), e.delayMs || 0))
+          timers.push(window.setTimeout(() => dispatchRef.current(target, e.trigger, e), e.delayMs || 0))
     return () => timers.forEach(clearTimeout)
   }, [id, valuesKey, inactive])
   return (

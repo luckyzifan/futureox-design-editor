@@ -3,7 +3,7 @@ import {JSDOM} from 'jsdom'
 import React,{act} from 'react'
 import {createRoot} from 'react-dom/client'
 import {test,expect,vi} from 'vitest'
-import {PrototypeLogicBuilder} from './PrototypeLogicBuilder'
+import {PrototypeLogicBuilder,literalDraft} from './PrototypeLogicBuilder'
 import {blank,node} from './model'
 import type {PrototypeAction} from './prototype'
 test('mounted logic builder keeps drafts local and applies nested branch controls',()=>{
@@ -21,4 +21,12 @@ test('mounted logic builder keeps drafts local and applies nested branch control
   expect(changes[0][0]).toMatchObject({kind:'if',expression:{kind:'literal',value:true},thenActions:[{kind:'back'}],elseActions:[]})
   act(()=>buttons('放弃逻辑编辑')[0].click());expect(event.actions).toEqual([])
  }finally{act(()=>root.unmount());dom.window.close();vi.unstubAllGlobals()}
+})
+test('numeric literal drafts never commit NaN while an invalid prefix is typed',()=>{
+ const value={kind:'literal' as const,value:2}
+ expect(literalDraft(value,'-')).toMatchObject({kind:'literal',value:2})
+ expect(literalDraft(value,'')).toMatchObject({kind:'literal',value:2})
+ expect(literalDraft(value,'.')).toMatchObject({kind:'literal',value:2})
+ expect(literalDraft(value,'-1.')).toMatchObject({kind:'literal',value:-1})
+ expect(literalDraft({kind:'literal',value:false},'false')).toMatchObject({kind:'literal',value:'false'})
 })

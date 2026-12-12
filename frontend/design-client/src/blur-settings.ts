@@ -70,6 +70,9 @@ export function isSketchProgressiveBlur(kind: Effect['kind']) {
 }
 
 export function setSketchBlurMode(effect: Effect, mode: 'uniform' | SketchBlurRamp['shape'], width: number, height: number) {
+  // A Figma layer blur may carry a Figma gradient ramp. The kernel only admits
+  // a Sketch ramp on gaussian/background blurs, so promote it before attaching.
+  if (mode !== 'uniform' && effect.kind === 'blur') effect.kind = 'gaussian-blur'
   if (mode === 'uniform') {
     const gradient = effect.gradientBlur
     if (!gradient) return
@@ -110,6 +113,57 @@ export function setSketchBlurMode(effect: Effect, mode: 'uniform' | SketchBlurRa
     delete effect.inactiveGradientBlur
   }
   if (effect.kind === 'background-blur') effect.sketchBackdrop = true
+}
+
+/** Switch a Sketch blur row without leaving a kernel-invalid effect model.
+ * Gaussian blur accepts only the Sketch ramp; animated and glass fields are
+ * dropped exactly like the historical UI path. */
+export function switchSketchBlurKind(
+  target: Effect,
+  nextKind: 'gaussian-blur' | 'motion-blur' | 'zoom-blur' | 'background-blur',
+) {
+  if (target.kind === nextKind) return
+  if ((target.kind === 'motion-blur' || target.kind === 'zoom-blur') &&
+      (nextKind === 'motion-blur' || nextKind === 'zoom-blur')) {
+    setMotionZoomMode(target, nextKind)
+    return
+  }
+  const radius = target.kind === 'zoom-blur' ? (target.zoomBlur?.amount ?? 10) : (target.radius || 10)
+  delete target.glass
+  delete target.texture
+  delete target.sketchBackdrop
+  if (nextKind === 'zoom-blur') {
+    delete target.gradientBlur
+    delete target.inactiveGradientBlur
+    delete target.colorControls
+    target.kind = 'zoom-blur'
+    target.zoomBlur = { amount: radius, center: target.motionZoomOrigin ?? [0.5, 0.5] }
+    target.radius = 0
+    delete target.motionZoomOrigin
+    return
+  }
+  delete target.zoomBlur
+  if (nextKind === 'motion-blur') {
+    delete target.gradientBlur
+    delete target.inactiveGradientBlur
+    delete target.colorControls
+    target.kind = 'motion-blur'
+    target.radius = radius
+    target.motionAngle ??= 0
+    return
+  }
+  delete target.motionAngle
+  delete target.motionZoomOrigin
+  target.kind = nextKind
+  target.radius = radius
+  if (nextKind === 'gaussian-blur') {
+    delete target.colorControls
+    // Figma gradient ramps are only valid on Figma blur/background-blur.
+    if (target.gradientBlur && !target.gradientBlur.sketch) delete target.gradientBlur
+    if (target.inactiveGradientBlur && !target.inactiveGradientBlur.parameters.sketch) delete target.inactiveGradientBlur
+  } else if (nextKind === 'background-blur') {
+    target.sketchBackdrop = true
+  }
 }
 
 export function blurStopOffset(gradient: GradientBlur, point: { x: number; y: number }): number {

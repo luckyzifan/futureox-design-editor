@@ -132,11 +132,52 @@ export function frameCropPatches(doc: DesignDocument, id: string, patch: Partial
 /** One resize contract for canvas handles and Inspector dimensions. Groups
  * derive their bounds from children, so their transform owns the resize.
  * Text changes its fixed layout box; only the Scale tool stretches glyphs. */
-export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: readonly ('width' | 'height')[]): Partial<DesignNode> {
+export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: readonly ('width' | 'height')[], exactPixelFit = false): Partial<DesignNode> {
   if (source.kind === 'group') return { transform }
-  const sx = Math.hypot(transform[0], transform[1]) / Math.hypot(source.transform[0], source.transform[1])
-  const sy = Math.hypot(transform[2], transform[3]) / Math.hypot(source.transform[2], source.transform[3])
-  if (![sx, sy].every(v => Number.isFinite(v) && v > 0)) throw new Error('图层缩放矩阵无效')
+  const sourceLinear = source.transform
+  if (exactPixelFit) {
+    // Pixel fitting must land on the requested integer edges; keep the
+    // historical normalized-basis result for this explicit command path.
+    const sx = Math.hypot(transform[0], transform[1]) / Math.hypot(sourceLinear[0], sourceLinear[1])
+    const sy = Math.hypot(transform[2], transform[3]) / Math.hypot(sourceLinear[2], sourceLinear[3])
+    if (![sx, sy].every(v => Number.isFinite(v) && v > 0)) throw new Error('图层缩放矩阵无效')
+    const near = (a: number, b: number) => Math.abs(a - b) <= 1e-12 * Math.max(1, Math.abs(b))
+    const b0 = transform[0] / sx, b1 = transform[1] / sx, b2 = transform[2] / sy, b3 = transform[3] / sy
+    const sameLinear = near(b0, sourceLinear[0]) && near(b1, sourceLinear[1]) &&
+      near(b2, sourceLinear[2]) && near(b3, sourceLinear[3])
+    const sameOrigin = near(transform[4], sourceLinear[4]) && near(transform[5], sourceLinear[5])
+    const normalizedTransform: Matrix = [
+      sameLinear ? sourceLinear[0] : b0, sameLinear ? sourceLinear[1] : b1,
+      sameLinear ? sourceLinear[2] : b2, sameLinear ? sourceLinear[3] : b3,
+      sameOrigin ? sourceLinear[4] : transform[4], sameOrigin ? sourceLinear[5] : transform[5],
+    ]
+    const sizing = { ...defaultSizing(), ...source.sizing }
+    for (const axis of editedAxes ?? ['width', 'height'] as const) sizing[axis] = 'fixed'
+    const unchangedSizing = !!source.sizing &&
+      Object.keys(sizing).length === Object.keys(source.sizing).length &&
+      (Object.keys(sizing) as (keyof typeof sizing)[]).every(k => Object.is(sizing[k], source.sizing![k]))
+    return { transform: normalizedTransform, width: source.width * sx, height: source.height * sy,
+      ...(source.vectorGeometry ? { vectorGeometry: kernelScaleGeometry(source.vectorGeometry, sx, sy) } : {}),
+      ...(source.network ? { network: { ...source.network,
+        vertices: source.network.vertices.map(v => ({ ...v, x: v.x * sx, y: v.y * sy })),
+        edges: source.network.edges.map(e => ({ ...e,
+          ...(e.c1 ? { c1: { x: e.c1.x * sx, y: e.c1.y * sy } } : {}),
+          ...(e.c2 ? { c2: { x: e.c2.x * sx, y: e.c2.y * sy } } : {}) })),
+      } } : {}),
+      ...((source.sizing || source.kind === 'text') && !unchangedSizing ? { sizing } : {}),
+      ...(source.kind === 'text' ? { textStyle: { ...defaultTextStyle(), ...source.textStyle, wrap: true } } : {}),
+    }
+  }
+  const lengthSquared = (x: number, y: number) => x * x + y * y
+  const xAxis = lengthSquared(sourceLinear[0], sourceLinear[1])
+  const yAxis = lengthSquared(sourceLinear[2], sourceLinear[3])
+  if (!(xAxis > 0) || !(yAxis > 0)) throw new Error('图层缩放矩阵无效')
+  // Project the candidate onto the layer's authored axes. A non-uniform scale
+  // in a differently oriented selection basis must not become a permanent
+  // shear; the magnitude moves into width/height and the axis direction stays.
+  const sx = (transform[0] * sourceLinear[0] + transform[1] * sourceLinear[1]) / xAxis
+  const sy = (transform[2] * sourceLinear[2] + transform[3] * sourceLinear[3]) / yAxis
+  if (![sx, sy].every(v => Number.isFinite(v) && v !== 0)) throw new Error('图层缩放矩阵无效')
   // Property fields supply the authored axis, including exact-size writes.
   // Canvas supplies handle/proportion intent explicitly as well. Legacy callers
   // without an authored axis retain dual-axis semantics.
@@ -146,24 +187,18 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
   const unchangedSizing = !!source.sizing &&
     Object.keys(sizing).length === Object.keys(source.sizing).length &&
     (Object.keys(sizing) as (keyof typeof sizing)[]).every(k => Object.is(sizing[k], source.sizing![k]))
-  const b0 = transform[0] / sx, b1 = transform[1] / sx, b2 = transform[2] / sy, b3 = transform[3] / sy
-  const near = (a: number, b: number) => Math.abs(a - b) <= 1e-12 * Math.max(1, Math.abs(b))
-  const sameLinear = near(b0, source.transform[0]) && near(b1, source.transform[1]) &&
-    near(b2, source.transform[2]) && near(b3, source.transform[3])
-  const sameOrigin = near(transform[4], source.transform[4]) && near(transform[5], source.transform[5])
+  const mirrorX = sx < 0 ? -1 : 1, mirrorY = sy < 0 ? -1 : 1
+  const scaleX = Math.abs(sx), scaleY = Math.abs(sy)
   const normalizedTransform: Matrix = [
-    sameLinear ? source.transform[0] : b0,
-    sameLinear ? source.transform[1] : b1,
-    sameLinear ? source.transform[2] : b2,
-    sameLinear ? source.transform[3] : b3,
-    sameOrigin ? source.transform[4] : transform[4],
-    sameOrigin ? source.transform[5] : transform[5],
+    sourceLinear[0] * mirrorX, sourceLinear[1] * mirrorX,
+    sourceLinear[2] * mirrorY, sourceLinear[3] * mirrorY,
+    transform[4], transform[5],
   ]
-  const point = (p: { x: number; y: number }) => ({ x: p.x * sx, y: p.y * sy })
+  const point = (p: { x: number; y: number }) => ({ x: p.x * scaleX, y: p.y * scaleY })
   return {
     transform: normalizedTransform,
-    width: source.width * sx, height: source.height * sy,
-    ...(source.vectorGeometry?{vectorGeometry:kernelScaleGeometry(source.vectorGeometry,sx,sy)}:{}),
+    width: source.width * scaleX, height: source.height * scaleY,
+    ...(source.vectorGeometry?{vectorGeometry:kernelScaleGeometry(source.vectorGeometry,scaleX,scaleY)}:{}),
     ...(source.network ? { network: { ...source.network,
       vertices: source.network.vertices.map(v => ({ ...v, ...point(v) })),
       edges: source.network.edges.map(e => ({ ...e, ...(e.c1 ? { c1: point(e.c1) } : {}), ...(e.c2 ? { c2: point(e.c2) } : {}) })),

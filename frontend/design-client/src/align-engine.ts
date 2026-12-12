@@ -44,8 +44,8 @@ export function distributeOffsets(rects: Bounds[], axis: 'x' | 'y'): Point[] | n
 
 /** Grid tidy: rows clustered by vertical overlap fill the original selection.
  * Multi-item rows equalize horizontal edge gaps; multiple rows equalize their
- * vertical gaps after centering each row. A single row retains its vertical
- * bounds, while a single column centers horizontally and distributes vertically. */
+ * vertical gaps after centering each row. A single row centers every item in
+ * its row band, while a single column centers horizontally and distributes vertically. */
 export function tidyOffsets(rects: Bounds[]): Point[] | null {
   if (rects.length < 2) return null
   const items = rects.map((r, index) => ({ r, index }))
@@ -89,7 +89,9 @@ export function tidyOffsets(rects: Bounds[]): Point[] | null {
       const left = row.items.length === 1 ? r.x : at === 0 ? bounds.x : at === row.items.length - 1
         ? bounds.x + bounds.width - r.width
         : cursor
-      const top = rows.length === 1 ? r.y : bandTop + (rowHeights[rowIndex] - r.height) / 2
+      // A single row is centered in its own band like every multi-row band;
+      // unequal authored Y values must not survive Tidy Up.
+      const top = rows.length === 1 ? bounds.y + (rowHeights[0] - r.height) / 2 : bandTop + (rowHeights[rowIndex] - r.height) / 2
       deltas[index] = { x: left - r.x, y: top - r.y }
       cursor += r.width + gapX
     })

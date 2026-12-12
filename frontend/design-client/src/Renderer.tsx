@@ -44,7 +44,9 @@ function FadeMask({ n, box }: { n: DesignNode; box: Bounds }) {
   </>
 }
 function cssBlend(mode: DesignNode['blend']): React.CSSProperties['mixBlendMode'] {
-  if (mode === 'linear-burn' || mode === 'linear-dodge')
+  // plus-darker is not a CSS compositing mode in Chromium/Safari and falls
+  // back to normal. The kernel projects it to linear-burn; SVG must rasterize.
+  if (mode === 'linear-burn' || mode === 'linear-dodge' || mode === 'plus-darker')
     throw new Error('线性加深/减淡需要内核渲染，请导出 PNG')
   return mode === 'pass-through' ? 'normal' : mode
 }

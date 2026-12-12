@@ -84,7 +84,7 @@ type Hooks = {
   /** Sections from the latest codegen generate event, or the reason it failed. */
   onCodegen?: (output: PluginCodegenOutput) => void
 }
-export type PluginUiState = { html: string; width: number; height: number; title: string; visible: boolean }
+export type PluginUiState = { html: string; width: number; height: number; title: string; visible: boolean; closed?: boolean }
 /** One section a codegen generate handler returns. */
 export type PluginCodegenSection = { language: string; code: string; title?: string }
 /** What the latest generate event produced, or why it failed. */
@@ -1618,7 +1618,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (op === 'uiResize') {
           next.width = clampSize(finite(body.width, 'width', 1, 10000), 80, 800)
           next.height = clampSize(finite(body.height, 'height', 1, 10000), 40, 800)
-        } else next.visible = op === 'uiShow'
+        } else {
+          next.visible = op === 'uiShow'
+          if (op === 'uiClose') next.closed = true
+          else delete next.closed
+        }
         publishUi(next)
         return null
       }

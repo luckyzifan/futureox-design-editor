@@ -164,6 +164,24 @@ test('#2295: external <image> and <foreignObject> degrade with warnings while ne
   })
 })
 
+test('standard non-centre image preserveAspectRatio imports as stretch/contain/cover', () => {
+  const data = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+fX8AAAAASUVORK5CYII='
+  withDom(() => {
+    const cases = [
+      ['xMinYMin slice', 'cover'],
+      ['xMaxYMax meet', 'contain'],
+      ['xMidYMid', 'contain'],
+      ['none', 'stretch'],
+    ] as const
+    for (const [aspect, fit] of cases) {
+      const result = importSvg(svg(`<image id="photo" href="${data}" x="10" y="10" width="80" height="40" preserveAspectRatio="${aspect}"/>`))
+      const photo = Object.values(result.document.nodes).find(node => node.name === 'photo')!
+      expect(photo.fills[0]).toMatchObject({ kind: 'image', fit })
+    }
+    expect(() => importSvg(svg(`<image href="${data}" width="10" height="10" preserveAspectRatio="xUnknownYMid"/>`))).toThrow(/preserveAspectRatio/)
+  })
+})
+
 test('#2295: malformed XML and non-SVG plain text produce sanitized messages without parser internals', () => {
   // Explicitly test the WorkerXmlParser (@xmldom/xmldom) path by ensuring DOMParser is undefined.
   vi.stubGlobal('DOMParser', undefined)

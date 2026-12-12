@@ -388,10 +388,8 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     return
   }
   if (command === 'toggle-pixel-preview') {
-    if (interfacePreference.getSnapshot().uiMode === 'sketch') {
-      const current = editor.state
-      editor.set({ pixelPreview: current.pixelPreview ? 0 : current.lastPixelPreview })
-    }
+    const current = editor.state
+    editor.set({ pixelPreview: current.pixelPreview ? 0 : current.lastPixelPreview })
     return
   }
   if (command === 'toggle-pixel-snapping') {

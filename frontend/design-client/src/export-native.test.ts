@@ -1,7 +1,7 @@
 import { beforeAll, expect, test } from 'vitest'
 import { readFile } from 'node:fs/promises'
 import { initializePicking, kernelSvgPaths } from './kernel/picking'
-import { blank, node } from './model'
+import { blank, node, paint } from './model'
 import { svgSource, exportBounds, svgExportIssues } from './export'
 import { figmaFixture } from './figma-fixtures'
 import { copiedScene, deepScene } from './stress-fixtures'
@@ -77,6 +77,20 @@ test('SVG capability reporting rejects effects and non-isolated translucent grou
   doc.nodes[r.id] = r
   doc.pages[0].children = [g.id]
   expect(svgExportIssues(doc, doc.pages[0].id)).toContain('带透明度或蒙版的穿透组')
+})
+
+test('kernel-only blends and tiled or adjusted images are explicit SVG issues', () => {
+  const doc = blank(), blend = node('rectangle', 0, 0, 40, 30), image = node('rectangle', 50, 0, 40, 30)
+  doc.schemaVersion = 38
+  blend.blend = 'linear-burn'
+  const tiled = { ...paint('#ffffff', 'image'), image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+fX8AAAAASUVORK5CYII=', tile: { mode: 'grid' as const, size: [10, 10] as [number, number], offset: [0, 0] as [number, number] } }
+  image.fills = [tiled]
+  doc.nodes = { [blend.id]: blend, [image.id]: image }
+  doc.pages[0].children = [blend.id, image.id]
+  const issues = svgExportIssues(doc, doc.pages[0].id)
+  expect(issues).toContain('线性加深/减淡混合')
+  expect(issues).toContain('扩展渐变或图片裁切')
+  expect(() => svgSource(doc, doc.pages[0].id)).toThrow(/线性加深|SVG 暂不能无损保留/)
 })
 
 test('real WASM SVG export applies viewport scale and opt-in precision without mutating native geometry', () => {

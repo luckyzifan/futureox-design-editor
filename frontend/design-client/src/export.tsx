@@ -12,7 +12,7 @@ import { boundedVectorColors, hasExtendedSketchPreview } from './export-metadata
 import { sketchMaskScene } from './render-outline-mask'
 import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, multiply, translate, type SceneEntry } from './geometry'
 import { individualStrokeWeights } from './stroke-profile'
-import { maskChild, container, type DesignDocument, type Bounds, type Paint } from './model'
+import { maskChild, container, isIdentityImageAdjust, type DesignDocument, type Bounds, type Paint } from './model'
 import { KernelClient } from './kernel/client'
 import { clippedSiblingBounds, isSketchFrameFillIncludedInExport, orderedSketchMask, outwardDocumentEdge, pdfVectorIssues, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
@@ -480,8 +480,14 @@ function svgIssues(doc:DesignDocument,pageId:string,ramps?:CompatibleRamps) {
     if (n.sketchFade?.enabled) hasFade = true
     if (unsupportedMaskBlend(doc,n)) dependentBlend = true
     if (n.effects.some((e) => e.visible)) issues.add('滤镜效果')
+    // SVG has no backdrop-additive blend for these kernel-only modes.
+    if ([n.blend, ...n.fills.filter(p => p.visible).map(p => p.blend),
+      ...n.strokes.filter(s => s.visible).map(s => s.paint.blend)]
+      .some(mode => mode === 'linear-burn' || mode === 'linear-dodge' || mode === 'plus-darker'))
+      issues.add('线性加深/减淡混合')
     const unsupported = (p:Paint, key:string) =>
-      p.kind === 'angular' || p.kind === 'diamond' || p.kind === 'mesh' || (p.kind === 'image' && p.transform) ||
+      p.kind === 'angular' || p.kind === 'diamond' || p.kind === 'mesh' ||
+      (p.kind === 'image' && (p.transform || (p.tile && p.tile.mode !== 'none') || (!!p.adjust && !isIdentityImageAdjust(p.adjust)))) ||
       ((p.kind === 'linear' || p.kind === 'radial') && p.colorInterpolation && p.colorInterpolation !== 'rgb' && !ramps?.has(key))
     let fill = 0, stroke = 0
     if (n.fills.some(p=>unsupported(p, p.visible ? `paint-${id}-${fill++}` : '')) ||

@@ -1,6 +1,7 @@
 import { hasSketchSmartLayout } from './page-edit-scope'
 import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
-import { apply, around, inverse, multiply, rotate, boxPoints, bounds } from './geometry'
+import { allParents, apply, around, inverse, multiply, rotate, boxPoints, bounds, worldMatrix, type ParentMap } from './geometry'
+import { identity } from './model'
 import { kernelSnapPoint, kernelBounds } from './kernel/picking'
 import { pixelGridVisible } from './pixel-grid'
 import { figmaRotationDegrees } from './rotation-field'
@@ -92,6 +93,12 @@ export function rotateNode(n: DesignNode, degrees: number, b = localBounds(n)) {
  * rotation origin uses this so typed angles and canvas drags agree. */
 export function rotateNodeAround(n: DesignNode, degrees: number, pivot: Point) {
   n.transform = multiply(around(pivot, rotate(degrees - rotationDegrees(n))), n.transform)
+}
+/** The inspector pivot is a world point; node transforms live in parent space. */
+export function rotateNodeAroundWorld(doc: DesignDocument, n: DesignNode, degrees: number, worldPivot: Point, parents: ParentMap = allParents(doc)) {
+  const parent = parents.get(n.id)
+  const parentWorld = parent && doc.nodes[parent] ? worldMatrix(doc, parent, parents) : identity()
+  rotateNodeAround(n, degrees, apply(inverse(parentWorld), worldPivot))
 }
 /** Pixel-grid snap for a vector point. Control suspends it only once the
  * pixel grid is drawn at this zoom. Layer move and resize keep their own rule

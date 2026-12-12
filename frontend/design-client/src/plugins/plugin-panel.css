@@ -1,4 +1,7 @@
-.plugin-panel-backdrop { position: fixed; inset: 0; z-index: 1200; display: grid; place-items: center; padding: 20px; background: rgba(15, 23, 42, 0.28); backdrop-filter: blur(6px); }
+/* A plugin manager floats beside the canvas. A full-screen modal backdrop
+ * would inert the editor and break live selection/codegen observation. */
+.plugin-panel-backdrop { position: fixed; inset: 0; z-index: 1200; display: flex; align-items: flex-start; justify-content: flex-end; padding: 20px; pointer-events: none; }
+.plugin-panel-backdrop > .plugin-panel { pointer-events: auto; }
 .plugin-panel { display: flex; flex-direction: column; width: min(500px, 100%); max-height: min(640px, calc(100dvh - 40px)); overflow: hidden; border: 1px solid var(--workspace-border); border-radius: 12px; background: var(--workspace-panel); color: var(--workspace-text); box-shadow: var(--workspace-shadow); font-size: 12px; }
 .plugin-panel > header, .plugin-panel > footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 16px; flex: none; }
 .plugin-panel > header { min-height: 44px; border-bottom: 1px solid var(--workspace-border); }

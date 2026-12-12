@@ -30,7 +30,7 @@ function applyPixelTransform(editor: Editor, label: string,
       return Math.abs(Math.hypot(transform[at], transform[at + 1]) /
         Math.hypot(layer.transform[at], layer.transform[at + 1]) - 1) > 1e-10
     })
-    patches.set(id, axes.length ? resizedNode(layer, transform, axes) : { transform })
+    patches.set(id, axes.length ? resizedNode(layer, transform, axes, true) : { transform })
   }
   if (patches.size)
     editor.update([...patches.keys()], layer => Object.assign(layer, patches.get(layer.id)), label)

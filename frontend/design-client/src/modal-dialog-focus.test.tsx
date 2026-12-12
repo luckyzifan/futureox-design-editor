@@ -71,7 +71,7 @@ function enabledButtons(dialog: Element) {
   return [...dialog.querySelectorAll('button')].filter(button => !button.disabled)
 }
 
-test('the plugin panel takes focus, isolates the background, and restores the trigger', async () => {
+test('the plugin panel floats non-modally, keeps focus in its controls, and restores the trigger', async () => {
   const { PluginPanel } = await import('./plugins/PluginPanel')
   const editor = {} as Editor
   let closed = false
@@ -79,10 +79,11 @@ test('the plugin panel takes focus, isolates the background, and restores the tr
     root.render(<PluginPanel editor={editor} returnFocus={trigger} onClose={() => { closed = true }} />)
   })
   const dialog = document.querySelector('[role="dialog"]')
-  expect(dialog?.getAttribute('aria-modal')).toBe('true')
+  // A plugin manager must not inert the canvas while its plugin is running.
+  expect(dialog?.getAttribute('aria-modal')).toBe('false')
   expect(dialog?.contains(document.activeElement)).toBe(true)
   expect(document.activeElement).not.toBe(document.body)
-  expect(background.closest('[inert]')).toBeTruthy()
+  expect(background.closest('[inert]')).toBeFalsy()
   const buttons = enabledButtons(dialog!)
   expect(buttons.length).toBeGreaterThan(1)
   buttons.at(-1)!.focus()

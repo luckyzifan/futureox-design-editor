@@ -45,6 +45,28 @@ describe('sticky scroll preview', () => {
     }, 0, 540, { x: false, y: true })
     expect(released.nodes[header.id].transform[5]).toBeCloseTo(120 - 160)
   })
+
+  test('a sticky child inside a default-clipped frame is not clipped by its scaffold ancestor', () => {
+    const doc = blank('nested sticky')
+    const frame = node('frame', 0, 0, 390, 400)
+    frame.prototypeOverflow = 'vertical'
+    const nested = node('frame', 0, 100, 390, 200)
+    nested.clip = true
+    const header = node('rectangle', 0, 40, 390, 48)
+    header.fills = [paint('#112233')]
+    nested.children = [header.id]
+    frame.children = [nested.id]
+    doc.nodes = { [frame.id]: frame, [nested.id]: nested, [header.id]: header }
+    doc.pages[0].children = [frame.id]
+    assignPrototypeScrollBehavior(header, 'sticky')
+    doc.schemaVersion = 39
+    const split = prototypeStickySplit(doc, doc, frame.id)!
+    expect(split.layers.map(layer => layer.id)).toEqual([header.id])
+    // Ancestors keep their transforms but must not clip the pinned surface.
+    expect(split.sticky.nodes[nested.id].clip).toBe(false)
+    expect(split.sticky.nodes[nested.id].fills).toEqual([])
+    expect(split.sticky.nodes[frame.id].clip).toBe(false)
+  })
 })
 
 describe('overlay scrim and device chrome', () => {
