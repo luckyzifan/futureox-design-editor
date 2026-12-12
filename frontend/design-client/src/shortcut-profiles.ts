@@ -227,6 +227,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       // edit, and the eraser inside vector edit. The outlines view and
       // conversion of strokes have separate shortcuts.
       { command: 'eraser-or-prototype', combo: 'Shift+E' },
+      { command: 'delete-and-heal', combo: platform === 'mac' ? 'Shift+Backspace' : 'Shift+Delete' },
       { command: 'outline-stroke', combo: platform === 'mac' ? 'Mod+Alt+O' : 'Mod+Shift+O' },
       // Mac desktop Figma "Remove stroke" is Shift+/. On a US keyboard that
       // chord reports key "?" and code Slash. Control is not part of it:

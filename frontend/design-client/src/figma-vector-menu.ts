@@ -122,28 +122,30 @@ export function smoothJoinSelection(editor: Editor): boolean {
 }
 
 export function canDeleteAndHealSelection(editor: Editor): boolean {
+  if (editor.state.tool !== 'vector') return false
   const node = vectorNode(editor)
   if (!node?.network) return false
   return selectedVertices(editor).some(id => node.network!.vertices.some(vertex => vertex.id === id))
 }
 
 export function deleteAndHealSelection(editor: Editor): boolean {
+  if (editor.state.tool !== 'vector') return false
   const node = vectorNode(editor)
   if (!node?.network) return false
   const ids = selectedVertices(editor).filter(id => node.network!.vertices.some(vertex => vertex.id === id))
   if (!ids.length) return false
-  const before = editor.state.doc
   // pen-geometry works on a plain graph; an Immer draft Proxy cannot be
   // structured-cloned. Compute the healed graph first, then assign it once.
   let network = structuredClone(node.network)
+  const removed = new Set(ids), reselect = new Set<string>()
   for (const id of ids) {
-    if (network.vertices.some(vertex => vertex.id === id))
-      network = deleteAndHealVertex(network, id)
+    if (!network.vertices.some(vertex => vertex.id === id)) continue
+    const next = network.edges.find(edge => edge.from === id && !removed.has(edge.to))?.to
+      ?? network.edges.find(edge => edge.to === id && !removed.has(edge.from))?.from
+    if (next) reselect.add(next)
+    network = deleteAndHealVertex(network, id)
   }
-  editor.update([node.id], draft => { draft.network = network }, '删除并修复')
-  if (editor.state.doc === before) return false
-  editor.set({ editingVertex: null, editingVertices: [] })
-  return true
+  return editor.updatePointNetwork(node.id, network, [...reselect], '删除并修复')
 }
 
 type Chain = { vertices: Network['vertices']; edges: Edge[] }
