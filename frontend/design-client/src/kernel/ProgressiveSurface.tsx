@@ -1,3 +1,4 @@
+import { planAdaptivePanTiles } from './adaptive-pan-tiles'
 import { navigationOverview, overviewWarmBatch } from './navigation-overview'
 import { isKernelErrorCode, KERNEL_ERROR_CODES } from './error-codes'
 import { NavigationIntentOwner } from './navigation-intent-owner'
@@ -117,6 +118,7 @@ export function tileWorldRect(tile: RasterTile) {
 type DisplayFrame = {
   /** Preview activation preserves continuity, never certifies exact quality. */
   preview?: true
+  adaptivePan?: true
   key: string
   revision: number
   document: SurfaceProps['document']
@@ -481,7 +483,7 @@ export function ProgressiveSurfaceImpl(
   const rasterOwner = useRef<object | null>(null)
   const fillOwner = useRef<{ contract: object; key: string } | null>(null)
   const previousFillView = useRef<SurfaceProps['view'] | undefined>(undefined)
-  const coverageDirection = useRef<{ contract?: object; zoomOut: boolean; panActive?: boolean }>({ zoomOut: false })
+  const coverageDirection = useRef<{ contract?: object; zoomOut: boolean; panActive?: boolean; adaptivePanHeld?: boolean }>({ zoomOut: false })
   const coverageGeneration = useRef(0)
   const coverageFlight = useRef<NavigationCoverageFlight<PaintedTile> | null>(null)
   /** World rect of the one native tile the navigation turn is drawing. */
@@ -1513,6 +1515,45 @@ export function ProgressiveSurfaceImpl(
     const zoomOutCoverage = coverageDirection.current.zoomOut
     const releasedPan = coverageDirection.current.panActive && !props.panGestureActive
     coverageDirection.current.panActive = props.panGestureActive
+    const unfilteredDesktop = renderExecutionPolicy.desktopDisplay && rasterProfile === 'analytic' &&
+      !doc.colorManagement && !filteredContent
+    const panDevice = previewDevice.current.client === c ? previewDevice.current.key : undefined
+    const adaptiveFrame = import.meta.env.VITE_DESIGN_ADAPTIVE_PAN_TILES === '1' &&
+      unfilteredDesktop && residentDisplay && backend === 'webgpu' && !hdrCompositing &&
+      !zooming && !cameraDependent && !sharpNavigation && !nativeVisibleTiles && !retainedEditViewport &&
+      !props.interaction?.active && !props.animation && !props.grid && !props.checkerboard && !props.pixelPreview &&
+      detailLevel > 1 / 8 && detailLevel <= 1 && reusableFrame && displayed && !displayed.preview &&
+      displayed.revision === contract.revision && displayed.width === width && displayed.height === height &&
+      displayed.view.zoom === view.zoom && displayed.view.zoom === requestedView.zoom && syncedDoc.current === doc &&
+      lastSubmittedSyncDoc.current === doc && !!panDevice &&
+      (displayed.adaptivePan || [...displayed.residents.values()].some(tile => tile.committedViewport)) &&
+      [...displayed.residents.values()].every(tile => tileRef.current.get(tile.key) === tile &&
+        ready.current.has(tile.key) && tile.document === doc && tile.revision === contract.revision &&
+        (tile.committedViewport || !tile.viewportPreview && !tile.lod) &&
+        Number.isSafeInteger(tile.gpuTile) && tile.gpuTile! > 0 &&
+        tile.residentDevice?.client === c && tile.residentDevice.key === panDevice &&
+        tileHasNativePhase(tile, displayed.view, dpr)) ? displayed : undefined
+    const heldPan = !!adaptiveFrame && !!props.panGestureActive && !navigationZoom.active &&
+      !props.paused && props.visible !== false && import.meta.env.VITE_DESIGN_PAN_PRESENT_PREVIEW !== '0' &&
+      Math.max(0, width - Math.abs(requestedView.x - adaptiveFrame.view.x)) *
+        Math.max(0, height - Math.abs(requestedView.y - adaptiveFrame.view.y)) >= width * height / 2
+    const wasHeldPan = coverageDirection.current.adaptivePanHeld
+    coverageDirection.current.adaptivePanHeld = heldPan
+    if (heldPan) {
+      // The compositor already moves the ACKed viewport during hand pans.
+      // Let one exact repair own the released camera instead of competing
+      // with batches for intermediate pointer positions or the idle rim.
+      if (!wasHeldPan) {
+        c.cancelTileFill()
+        c.cancelPreview()
+        navigationIntentOwner.reset(c)
+        previewAdmission.current.active = false
+        activePlan.current = null
+        desired.current = []
+        setStats(s => s.complete ? { ...s, complete: false } : s)
+      }
+      return
+    }
     const generation = coverageGeneration.current
     let cancelOverview: (() => void) | undefined
     // Panning within a density does not invalidate world pixels. Finish the
@@ -1959,8 +2000,6 @@ export function ProgressiveSurfaceImpl(
     // A deeply minified overview packs many world cells into one screen.
     // Start with reusable world tiles so the first pan only fills exposed
     // cells. Filtered and color-managed pages keep their shared effect halo.
-    const unfilteredDesktop = renderExecutionPolicy.desktopDisplay && rasterProfile === 'analytic' &&
-      !doc.colorManagement && !filteredContent
     const reuseOverviewTiles = unfilteredDesktop && detailLevel <= 1 / 8
     // Large selections can invalidate the full visible tile cohort. After
     // synchronization, allow the existing 75% miss test to choose one exact
@@ -2840,12 +2879,20 @@ export function ProgressiveSurfaceImpl(
         const restoredCoversViewport = restoredExactTiles.length > 0 &&
           (tilesCoverBounds(restoredExactTiles, viewport, renderScale * 0.999) ||
             (!!restoredEdgeBounds && tilesCoverBounds(restoredExactTiles, restoredEdgeBounds, renderScale * 0.999)))
+        const adaptivePan = adaptiveFrame && !props.panGestureActive && phaseExact && renderScale === detailLevel &&
+          physW >= 1 && physH >= 1 && physW <= 4096 && physH <= 4096 && physW * physH <= 4_194_304 &&
+          rejectedEdgeCrop.current !== frameKey &&
+          (adaptiveFrame.view.x !== view.x || adaptiveFrame.view.y !== view.y) &&
+          preservesNativePanPhase(view, dpr, renderScale, cameraDependent, adaptiveFrame)
+          ? planAdaptivePanTiles({ x: -Math.floor(physicalCamera.x), y: -Math.floor(physicalCamera.y), w: physW, h: physH },
+            adaptiveFrame.residents.values(), renderScale, renderPhase, budgetTileLimit(displayBudget, false), displayBudget)
+          : undefined
         let coldOverview: (() => Promise<void>) | undefined
         // The first ready frame can immediately be followed by a wheel burst.
         // Seed bounded local coverage before capture/viewport-cache early returns,
         // including the latest zoom-out target. Edits retain the settle lane and
         // do not pay for a page overview on pointer release.
-        if (residentDisplay && !restoredCoversViewport && (!pageFitsView || !!displayed) && !reusePageOverview && !nativeReturnReady && !coveredHighZoomOut && !sharpNavigation && !nativeVisibleTiles && !props.grid && !props.checkerboard &&
+        if (!adaptivePan && residentDisplay && !restoredCoversViewport && (!pageFitsView || !!displayed) && !reusePageOverview && !nativeReturnReady && !coveredHighZoomOut && !sharpNavigation && !nativeVisibleTiles && !props.grid && !props.checkerboard &&
             !props.pixelPreview && !props.interaction?.active && !retainedEditViewport && (!navigationZoom.active || zoomOutCoverage) &&
             (!settledMaximum || !hasRepairBacking()) &&
             (!displayed || (displayed.document === doc && displayed.revision === contract.revision && previousView &&
@@ -2868,7 +2915,7 @@ export function ProgressiveSurfaceImpl(
           catch (error) { if (String(error).includes('PREVIEW_CANCELLED')) return }
           if (!current()) return
         }
-        const nativeDevice=previewDevice.current.client===c?previewDevice.current.key:undefined
+        const nativeDevice = previewDevice.current.client === c ? previewDevice.current.key : undefined
         // A previously ACKed exact frame can repair a pure device-pixel pan
         // with its existing native tile plan. A whole capture would evict
         // those reusable pixels, then raster the same viewport a second time.
@@ -2882,8 +2929,11 @@ export function ProgressiveSurfaceImpl(
           [...displayed.residents.values()].every(tile=>tile.zoom===detailLevel&&tileHasNativePhase(tile,view,dpr)&&ready.current.has(tile.key)&&
             Number.isSafeInteger(tile.gpuTile)&&tile.gpuTile!>0&&
             tile.residentDevice?.client===c&&tile.residentDevice.key===nativeDevice)
-        if(nativePanRepair){navigationIntentOwner.reset(c);previewAdmission.current.active=false}
-        if (navigationZoom.active&&!nativePanRepair) {
+        if (nativePanRepair || adaptivePan) {
+          navigationIntentOwner.reset(c)
+          previewAdmission.current.active = false
+        }
+        if (navigationZoom.active && !nativePanRepair && !adaptivePan) {
           const sample = navigationZoom.sample
           if (!sample) return
           if (reusePageOverview) {
@@ -3302,7 +3352,7 @@ export function ProgressiveSurfaceImpl(
           !cameraDependent && !navigationZoom.active && !props.interaction?.active
           ? { x: -Math.floor(view.x * dpr), y: -Math.floor(view.y * dpr), w: Math.ceil(width * dpr), h: Math.ceil(height * dpr) }
           : undefined
-        const plan = bands ? fullPlan : fullPlan.map((full, index) => {
+        const plan = adaptivePan ? [...adaptivePan.retained, ...adaptivePan.exposed] : bands ? fullPlan : fullPlan.map((full, index) => {
           const existing = tileRef.current.get(full.key)
           if (existing?.document === doc && existing.revision === contract.revision && ready.current.has(full.key)) return full
           if (edgeViewport) {
@@ -3343,23 +3393,25 @@ export function ProgressiveSurfaceImpl(
           }
           return full
         })
-        if (bands) croppedVisibleTiles = true
+        if (bands || adaptivePan) croppedVisibleTiles = true
         const rim = planned.rim.map(rekey)
         const clippedSource = clippedBoard && !cameraMoving && !navigationZoom.active && !zooming &&
           !props.interaction?.active && renderScale === detailLevel && phaseExact
           ? clippedBoardSource(clippedBoard, clippedCamera) : undefined
         const boardRim = clippedSource ? clippedBoardPrefetch(clippedSource, clippedCamera,
           [...planned.viewport, ...planned.rim], Math.max(0, budgetTileLimit(budget, false) - plan.length)).map(rekey) : []
-        const prefetch = props.progressiveBlurRepair || props.interaction?.selection.length || zooming || nativeVisibleTiles && cameraMoving
+        const prefetch = adaptivePan ? { rim: [], cacheLimitSkipped: 0 }
+          : props.progressiveBlurRepair || props.interaction?.selection.length || zooming || nativeVisibleTiles && cameraMoving
           ? {rim:boardRim,cacheLimitSkipped:0}
           : cameraMoving ? { rim: cameraDependent ? [] : panPrefetch(rim, previousView, view, viewport), cacheLimitSkipped: 0, protect: true }
           : { rim, cacheLimitSkipped: planned.cacheLimitSkipped }
         desired.current = plan.map((t) => t.key)
-        if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && !bands && plan.length > 0 && plan.length <= 64) {
+        if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && !adaptivePan && !bands && plan.length > 0 && plan.length <= 64) {
           lastExactPlanTiles.current = { pageId, camera: { ...renderCamera }, width, height, dpr, tiles: plan }
         }
         failedTiles.current.clear()
         activePlan.current = {
+          ...(adaptivePan && { adaptivePan: true }),
           key: frameKey, revision: contract.revision, document: doc, view: { ...view }, dpr, width, height,
           rasterScale: renderScale, samplingDensity: rasterPlan.density, samplingMode: rasterPlan.mode,
           pageId, epoch: props.presentationEpoch || 0, grid: props.grid, checkerboard: props.checkerboard,
@@ -3381,7 +3433,7 @@ export function ProgressiveSurfaceImpl(
         if (!props.progressiveBlurWarm) progressiveWarmAttempt.current = undefined
         const warmCapture = warm && progressiveWarmAttempt.current !== warmKey ? warm : undefined
         const preflightCommit = matchedPreflight?.kind === 'commit' && !captureFocus && !warmCapture ? matchedPreflight : null
-        const canWholeViewportRefine = canWholeViewportRefineBase && !bands && !captureFocus && !warmCapture &&
+        const canWholeViewportRefine = canWholeViewportRefineBase && !adaptivePan && !bands && !captureFocus && !warmCapture &&
           (!matchedPreflight || batchEdit && !!preflightCommit) && plan.length >= 4
         let wholeViewportAttempted = false
         if (syncedDoc.current !== doc || lastSubmittedSyncDoc.current !== doc || captureFocus || warmCapture || preflightCommit) {
@@ -3589,7 +3641,7 @@ export function ProgressiveSurfaceImpl(
         // distinct from low-zoom LOD and final/native sampling policy. No retry
         // ladder progressively degrades it; exact repair follows immediately.
         const coldDesktopExactStartup = directDesktopExactStartup && !reusableFrame && !displayed && !hasCurrentIntersectingTile()
-        const continuityAllowed = !coldDesktopExactStartup && !canWholeViewportRefine && !retainedEditViewport && !nativePanRepair && !sharpNavigation && !gestureHeadroom && !nativeNavigation && !nativeVisibleTiles && singleCanvas &&
+        const continuityAllowed = !adaptivePan && !coldDesktopExactStartup && !canWholeViewportRefine && !retainedEditViewport && !nativePanRepair && !sharpNavigation && !gestureHeadroom && !nativeNavigation && !nativeVisibleTiles && singleCanvas &&
           !hdrCompositing && !props.grid && !props.checkerboard && !props.pixelPreview && !props.interaction?.active
         const previewDensity = residentDisplay && renderExecutionPolicy.desktopDisplay && backend === 'webgpu'
           ? navigationPreviewDensity(dpr, width, height, false, requestedView.zoom)
@@ -3676,7 +3728,7 @@ export function ProgressiveSurfaceImpl(
           tilesCoverBounds([...displayed.residents.values()], viewport, displayed.rasterScale)
         // A previous document's retained image cannot start coarse work ahead
         // of the new document's first native-density frame.
-        const canFillCoarse = !directDesktopExactStartup || (reusableFrame && displayed && !displayed.preview)
+        const canFillCoarse = !adaptivePan && (!directDesktopExactStartup || (reusableFrame && displayed && !displayed.preview))
         if (canFillCoarse && displayed && allowsReducedSampling(view.zoom) && lodActive && !retainedCoverage && !hasCoverage && !currentCoverage()) {
           try {
             // Coarse bucket layer first: a world-aligned grid (phase 0) whose
@@ -3742,13 +3794,13 @@ export function ProgressiveSurfaceImpl(
           } : undefined
 // With page continuity already displayed, refine the content before
         // the empty pasteboard. This changes order only; every tile remains.
-        await request(plan, fullPlan, prefetch, bootstrap,
+        await request(plan, adaptivePan?.exposed ?? fullPlan, prefetch, bootstrap,
           reusePageOverview && pageFitsView ? extent : undefined, !!bands, !prefetch.protect && !boardRim.length,
           canWholeViewportRefine && !wholeViewportAttempted)
         // A selected object is about to move (or is warming its live scene).
         // A monolithic overview tile cannot be preempted inside WASM, so do
         // not put it behind selection warm-up and ahead of the first pose.
-        if (!canWholeViewportRefine && !primedFit && !sharpNavigation && !nativeVisibleTiles && !pageFitsView && !cameraMoving && !props.progressiveBlurRepair &&
+        if (!adaptivePan && !canWholeViewportRefine && !primedFit && !sharpNavigation && !nativeVisibleTiles && !pageFitsView && !cameraMoving && !props.progressiveBlurRepair &&
             !props.interaction?.selection.length && current()) warmOverview()
         if (current()) {
           const nextComplete = desired.current.every((key) => ready.current.has(key))

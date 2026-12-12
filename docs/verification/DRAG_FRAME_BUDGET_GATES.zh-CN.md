@@ -81,3 +81,9 @@ bun frontend/design-client/scripts/benchmark-nested-drag.mjs <checkout> 20000 \
 ```
 
 先 `report` 收集数据核对阈值，再切换 `strict` 作为回归门禁；120Hz 采集需在 ≥100Hz 显示器上确认 `displayHz` 字段后运行 `single` 变体。
+
+`hand-pan-25` 先用缩放控件取得 25% 的原生密度精确帧，再拖动到三个新位置。20,000 个叶图层的首次和后续两次松手到精确帧均须在 400 ms 内。JSON 报告包含每帧的 RGBA 哈希、输入耗时和用于核对负载的缓存计数。开启候选需用 `VITE_DESIGN_ADAPTIVE_PAN_TILES=1` 构建桌面版本，构建清单会记录该开关。
+
+```bash
+bun frontend/design-client/scripts/benchmark-nested-drag.mjs /absolute/checkout 20000 --variant=hand-pan-25 --thresholds=strict --json-out=/absolute/hand-pan-25.json
+```

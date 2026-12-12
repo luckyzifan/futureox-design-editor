@@ -43,7 +43,7 @@ const manifest = await readFile(path.join(desktop, 'dist/build-manifest.json'))
 assert.deepEqual(JSON.parse(manifest).sources, await buildInputs(core), 'Desktop source changed after build')
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 await initializePicking({
-  wasm: await readFile(new URL('../public/kernel/design_kernel_bg.wasm', import.meta.url)),
+  wasm: await readFile(path.join(core, 'frontend/design-client/public/kernel/design_kernel_bg.wasm')),
   font: await readFile(new URL('../public/fonts/NotoSansSC.ttf', import.meta.url)),
 })
 
@@ -130,10 +130,10 @@ try {
   await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixture)
   const canvas = page.getByTestId('canvas')
   await page.getByTestId('layer-' + doc.pages[0].children[0]).waitFor({ timeout: 90000 })
-  const ready = async (phase, afterRevision) => {
-    const { current } = await waitForNativeZoomFrame(page, { afterRevision, timeoutMs: 60000 })
+  const ready = async (phase, afterRevision, zoom) => {
+    const { current } = await waitForNativeZoomFrame(page, { afterRevision, zoom, timeoutMs: 60000 })
     try {
-      assertNativeZoomFrame(current, { afterRevision })
+      assertNativeZoomFrame(current, { afterRevision, zoom })
     } catch (error) {
       const tiles = current.tiles.map(({ detailReady, renderer, samplingScale, requestedCameraZoom, revision, requestedRevision }) =>
         ({ detailReady, renderer, samplingScale, requestedCameraZoom, revision, requestedRevision }))
@@ -166,6 +166,15 @@ try {
   await page.getByLabel('缩放与视图设置').click()
   await page.getByRole('button', { name: plan.fit === 'all' ? /适合全部/ : /适合选择/ }).click()
   let revision = await ready('fit')
+  if (plan.startZoom !== undefined) {
+    const menu = page.getByLabel('缩放与视图设置')
+    const input = page.getByRole('spinbutton', { name: '缩放比例', exact: true })
+    if (!await input.isVisible()) await menu.click()
+    await input.fill(String(plan.startZoom * 100))
+    await input.press('Enter')
+    if (await input.isVisible()) await menu.click()
+    revision = await ready('initial native 25% frame', undefined, plan.startZoom)
+  }
   if (plan.postcondition === 'layout-exit') await page.evaluate(id => window.selectIds([id]), dragChildId)
   if (plan.fit === 'frame-pair' || plan.fit === 'first-frame') await page.evaluate(id => window.selectIds([id]), target)
   if (plan.focusCanvas) await canvas.focus()
@@ -213,6 +222,7 @@ try {
     }, !!observation)
     if (plan.modifierKey) await page.keyboard.down(plan.modifierKey)
     if (plan.holdKey) await page.keyboard.down(plan.holdKey)
+    const pressed = performance.now()
     await page.mouse.down()
     for (let i = 1; i <= plan.steps; i++) await page.mouse.move(gx + moveX * i / plan.steps, gy + moveY * i / plan.steps)
     const released = performance.now()
@@ -223,16 +233,22 @@ try {
     assert.ok(probe.visible && probe.gaps.length > 1, 'No visible frame callbacks')
     if (plan.postcondition === 'view-pan') {
       // Panning changes the requested camera while retaining the document revision.
-      await page.waitForFunction(previous => {
+      await page.waitForFunction(({ previous, target }) => {
         const surface = document.querySelector('.kernel-presentation')
         if (!surface) return false
         const x = Number(surface.dataset.requestedCameraX)
         const y = Number(surface.dataset.requestedCameraY)
-        return Number.isFinite(x) && Number.isFinite(y) && (x !== previous.x || y !== previous.y)
-      }, before.view)
-      revision = await ready(`release ${rows.length + 1}`)
+        return Number.isFinite(x) && Number.isFinite(y) && (target
+          ? Math.abs(x - target.x) <= 1e-6 && Math.abs(y - target.y) <= 1e-6 &&
+            Number(surface.dataset.requestedCameraZoom) === target.zoom
+          : x !== previous.x || y !== previous.y)
+      }, { previous: before.view, target: plan.startZoom === undefined ? undefined : {
+        x: before.view.x + moveX, y: before.view.y + moveY, zoom: plan.startZoom,
+      } })
+      revision = await ready(`release ${rows.length + 1}`, undefined, plan.startZoom)
     } else revision = await ready(`release ${rows.length + 1}`, revision)
     const releaseMs = performance.now() - released
+    const gestureMs = released - pressed
     const after = await page.evaluate(() => window.probeState())
     assert.equal(after.schema, 38)
     // One deterministic postcondition family per variant (see playbook).
@@ -262,6 +278,11 @@ try {
     } else if (plan.postcondition === 'view-pan') {
       assert.deepEqual(after.selection, [])
       assert.ok(after.view.x !== before.view.x || after.view.y !== before.view.y, 'Pan did not move the camera')
+      if (plan.startZoom !== undefined) {
+        assert.equal(after.view.zoom, plan.startZoom)
+        assert.ok(Math.abs(after.view.x - before.view.x - moveX) <= 1e-6)
+        assert.equal(after.nodeCount, before.nodeCount)
+      }
     }
     const pixels = await canvas.locator('canvas.kernel-compositor:visible').evaluate(async el => {
       const ctx = new OffscreenCanvas(el.width, el.height).getContext('2d')
@@ -271,9 +292,23 @@ try {
       return [...new Uint8Array(await crypto.subtle.digest('SHA-256', rgba))]
         .map(n => n.toString(16).padStart(2, '0')).join('')
     })
-    rows.push({ dx: moveX, dy: moveY, warmup: !rows.length, revision, after, ...probe, releaseMs, pixels })
+    const work = plan.startZoom === undefined ? undefined : await page.evaluate(() => {
+      const surface = document.querySelector('[data-detail-ready="true"][data-renderer="webgpu"]')
+      if (!surface) return
+      const counters = ['compileMs', 'pipelineWallMs', 'graphMs', 'checkpointMs', 'tilesRendered',
+        'cacheHits', 'cacheActiveBytes', 'cacheActiveHighwater', 'cacheTotalHighwater', 'tileCount']
+      return Object.fromEntries(counters.map(key => [key, Number(surface.dataset[key]) || 0]))
+    })
+    rows.push({ dx: moveX, dy: moveY, warmup: !rows.length, revision, after, ...probe, releaseMs, gestureMs, pixels, work })
   }
   assert.deepEqual(errors, [])
+  if (plan.startZoom !== undefined) {
+    assert.equal(new Set(rows.map(row => row.pixels)).size, rows.length, 'Each pan must visit a new precise frame')
+    assert.equal(await page.evaluate(async () => {
+      const gpu = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' })
+      return !!gpu && !gpu.info.isFallbackAdapter
+    }), true, 'The pan gate requires a hardware GPU adapter')
+  }
   const displayHz = normalizeDisplayHz(host.displayFrequency)
   const { tierHz, notes } = selectDisplayTier({ displayHz, forcedHz })
   const raf = rafSummary(collectRoundGaps(rows))
@@ -287,8 +322,11 @@ try {
   if (jsonOut) {
     await mkdir(path.dirname(jsonOut), { recursive: true })
     const report = { schema: 1, benchmark: 'nested-drag', generatedAt: new Date().toISOString(),
-      manifest: hash(manifest), fixture: hash(bytes),
-      environment: { electron: host.electron, webgpu: host.webgpu, size: host.size, dpr: rows.at(-1)?.dpr }, ...summary }
+      manifest: hash(manifest), fixture: hash(bytes), renderExperiments: JSON.parse(manifest).renderExperiments ?? [],
+      environment: { electron: host.electron, webgpu: host.webgpu, size: host.size, dpr: rows.at(-1)?.dpr }, ...summary,
+      ...(plan.startZoom === undefined ? {} : { zoom: plan.startZoom, panRounds: rows.map(row => ({
+        releaseMs: row.releaseMs, gestureMs: row.gestureMs, work: row.work,
+      })) }) }
     await writeFile(jsonOut, `${JSON.stringify(report, null, 2)}\n`)
   }
   for (const note of notes) console.error(`DRAG_GATE_NOTE ${note}`)
