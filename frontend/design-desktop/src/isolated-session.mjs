@@ -5,7 +5,7 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 
 const ALLOWED_DOWNLOAD_EXTENSIONS = new Set([
-  '.png', '.svg', '.svgz', '.jpg', '.jpeg', '.webp', '.tiff', '.tif', '.heic', '.pdf', '.json', '.fdlib', '.sketch', '.fig',
+  '.png', '.svg', '.svgz', '.jpg', '.jpeg', '.webp', '.tiff', '.tif', '.heic', '.pdf', '.json', '.fdlib', '.sketch', '.fig', '.md',
 ])
 const MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
 const IMMUTABLE_ASSET_RE = /^\/assets\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|woff2?|ttf)$/
@@ -62,7 +62,8 @@ export async function configureIsolatedSession({
       return
     }
     // FD and ZIP panel exports use export-product-file.
-    if (!ALLOWED_DOWNLOAD_EXTENSIONS.has(extension)) {
+    if (!ALLOWED_DOWNLOAD_EXTENSIONS.has(extension) ||
+        (extension === '.md' && item.getMimeType()?.split(';', 1)[0] !== 'text/markdown')) {
       event.preventDefault()
       void dialog.showMessageBox(currentWindow, { type: 'error', message: text.rejectedDownload(extension) })
       return

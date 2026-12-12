@@ -854,6 +854,33 @@ test('close replies are correlated and stale approvals never close a newer reque
     await state.dispose()
   }
 })
+test('Markdown exports require a local editor blob with the Markdown MIME type', async () => {
+  const state = await host()
+  try {
+    let saveOptions, blocked = 0
+    let mime = 'text/html'
+    const item = Object.assign(new EventEmitter(), {
+      getFilename: () => 'specification.md',
+      getURL: () => 'blob:design-app://app/1234-abcd',
+      getInitiatorOrigin: () => 'design-app://app',
+      getTotalBytes: () => 48,
+      getMimeType: () => mime,
+      setSaveDialogOptions: value => { saveOptions = value },
+    })
+    const event = { preventDefault() { blocked++ } }
+    state.session.emit('will-download', event, item, state.window.webContents)
+    assert.equal(blocked, 1)
+    assert.equal(saveOptions, undefined)
+    mime = 'text/markdown; charset=utf-8'
+    state.session.emit('will-download', event, item, {})
+    assert.equal(blocked, 2)
+    state.session.emit('will-download', event, item, state.window.webContents)
+    assert.equal(blocked, 2)
+    assert.equal(saveOptions.defaultPath, 'specification.md')
+    assert.deepEqual(saveOptions.filters[0].extensions, ['md'])
+  } finally { await state.dispose() }
+})
+
 test('only own-window known Blob exports reach a native save dialog, with byte bound', async () => {
   const state = await host()
   try {

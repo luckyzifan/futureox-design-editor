@@ -881,6 +881,29 @@ mod tests {
     }
 
     #[test]
+    fn round_trips_specification_source_and_kind() {
+        let mut doc = document();
+        doc.nodes.remove("p1");
+        doc.schema_version = 10;
+        let mut node = sample_node("n1", "text");
+        node.name = "Specification".into();
+        node.text = "# 规格\n\n- **Item**\n\n```text\n<tag>\n```\n".into();
+        node.board = Some(Box::new(crate::scene::BoardContent {
+            kind: "spec".into(),
+            language: None,
+            rows: None,
+            columns: None,
+        }));
+        doc.nodes.insert(node.id.clone(), node);
+        doc.validate().unwrap();
+        let bytes = encode(&doc);
+        let decoded = decode(&bytes).unwrap();
+        assert_eq!(decoded, doc);
+        doc.nodes.get_mut("n1").unwrap().kind = "rectangle".into();
+        assert!(doc.validate().is_err());
+    }
+
+    #[test]
     fn rejects_corruption() {
         let bytes = encode(&document());
         let mut damaged = bytes.clone();

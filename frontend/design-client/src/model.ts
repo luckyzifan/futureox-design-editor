@@ -24,6 +24,7 @@ export type Matrix = [number, number, number, number, number, number]
 export type Bounds = { x: number; y: number; width: number; height: number }
 export type RulerGuide = {id:string;axis:'x'|'y';position:number}
 export const MAX_SHAPE_POINTS = 128
+export const MAX_TEXT_CODE_UNITS = 100_000
 export type Kind =
   | 'slice'
   | 'frame'
@@ -1571,10 +1572,13 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       !wellFormed(n.name) ||
       typeof n.text !== 'string' ||
       !wellFormed(n.text) ||
-      n.text.length > 100000 ||
+      n.text.length > MAX_TEXT_CODE_UNITS ||
       !finite(n.fontSize, 1, 4096)
     )
       throw new Error(`图层数据无效：${id}`)
+    if (n.board?.kind === 'spec' && (d.schemaVersion < 10 || n.kind !== 'text' ||
+        n.board.rows !== undefined || n.board.columns !== undefined || n.board.language !== undefined))
+      throw new Error('规格文档需要 Markdown 文本图层')
     if (n.layout !== undefined) {
       if (!isObject(n.layout) || !container(n)) throw new Error('自动布局只能应用于容器')
       const l = { ...defaultLayout(), ...n.layout }

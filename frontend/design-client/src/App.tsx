@@ -34,7 +34,10 @@ import { setFigmaDrawMode, useFigmaDrawMode } from './figma-toolbelt'
 const DevInspector = lazy(() => import('./DevInspector').then(m => ({ default: m.DevInspector })))
 import { frameSizePresetGate } from './frame-presets'
 import { LocalHome, HomeCanvasGate } from './LocalHome'
+import { createSpecification, createSpecificationDocument, isSpecification, specificationText } from './specifications'
+import type { SpecificationSession } from './SpecificationDialog'
 import { localHomeSource, admitHomeDocumentCommand } from './local-home-source'
+import { interactivePath } from './selection-hierarchy'
 import { classifyEditorDrop } from './editor-drop'
 import { libraryHostKind, libraryRailVisible } from './library-chrome'
 import { ownedPropertyPreviewTarget } from './property-preview'
@@ -143,6 +146,7 @@ import {
   ChevronDown,
   Download,
   FolderOpen,
+  FileText,
   Plus,
   ArrowUpToLine,
   ArrowDownToLine,
@@ -173,6 +177,7 @@ import { Editor, type Tool } from './engine'
 import { desktopBridge, type DesktopCloudStatus, type DesktopResult, type LargeDocumentStatus, type SketchLayerAction, type DesktopCommand } from './desktop'
 import { renderExecutionPolicy } from './kernel/client'
 const PluginPanel = lazy(() => import('./plugins/PluginPanel').then(m => ({ default: m.PluginPanel })))
+const SpecificationDialog = lazy(() => import('./SpecificationDialog').then(m => ({ default: m.SpecificationDialog })))
 import { OPEN_PLUGINS_EVENT, pluginLaunchGrant } from './plugins/open-plugins'
 import { DesktopCatalog } from './DesktopCatalog'
 import { DesktopLeaveDialog } from './DesktopLeaveDialog'
@@ -276,6 +281,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const utilityTools = useMemo(() => utilityToolItems.map(tool => ({ ...tool, label: localizedToolLabel(tool.id, locale, tool.label), key: toolShortcutLabel(tool.id, shortcutContext) })), [shortcutContext, locale])
   const [importReport, setImportReport] = useState<{ documentId: string; warnings: string[] } | null>(null)
   const [showHome, setShowHome] = useState(!source)
+  const [specification, setSpecification] = useState<SpecificationSession | null>(null)
   const [newDocumentTab, setNewDocumentTab] = useState<'selected' | 'parked' | null>(null)
   const documentChooserActive = uiMode === 'figma' && showHome && newDocumentTab === 'selected'
   const documentChooser = useRef(documentChooserActive)
@@ -1470,6 +1476,44 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     catch (error) { trace.result(ActionOutcome.rejected, ActionReason.validation); recordLocalError('workspace', error, 'STORAGE_ERROR'); editor.notify(String(error)) }
     finally { trace.finish() }
   }
+  function openSpecification(id: string) {
+    if (source || largeDocument || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+    const { doc, page, selection } = editor.state
+    const node = doc.nodes[id]
+    if (!isSpecification(node) || selection.length !== 1 || selection[0] !== id ||
+        !interactivePath(doc, page, id, false, editor.parentMap()).length) return
+    setSpecification({ node, session: editor.sessionGeneration, documentId: doc.id, page })
+  }
+  async function openNewSpecification() {
+    const { document, nodeId } = createSpecificationDocument(interfacePreference.getSnapshot().locale)
+    const opened = await switchDocument(document)
+    if (opened && editor.state.doc.id === document.id) {
+      editor.select([nodeId])
+      openSpecification(nodeId)
+    }
+    return opened
+  }
+  function insertSpecification() {
+    if (!ready || showHome || switching || source || largeDocument || editor.state.busy ||
+        editor.interactionActive || !commitPendingEdits(editor)) return
+    const { doc, page, selection } = editor.state
+    if (selection.length === 1 && isSpecification(doc.nodes[selection[0]])) {
+      openSpecification(selection[0])
+      return
+    }
+    const view = editor.effectiveView()
+    const canvas = document.querySelector<HTMLElement>('[data-testid="canvas"]')
+    if (!canvas?.clientWidth || !canvas.clientHeight) return
+    const position = keyboardPlacementPoint(view, { width: canvas.clientWidth, height: canvas.clientHeight })
+    const node = createSpecification(locale, position)
+    node.transform[4] -= node.width / 2
+    const result = editor.change('插入规格文档', draft => {
+      draft.nodes[node.id] = node
+      draft.pages.find(entry => entry.id === page)!.children.push(node.id)
+      if (draft.schemaVersion < 10) draft.schemaVersion = 10
+    }, [node.id])
+    if (result.status === 'committed') openSpecification(node.id)
+  }
   async function syncCurrentDesign() {
     if (!cloudWorkspace || !desktopSession || !ready || switching || editor.interactionActive ||
       !editor.settleOwnedPropertyPreview('save') || !commitPendingEdits(editor))
@@ -2537,6 +2581,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 aria-keyshortcuts={codeToolKey || undefined} aria-pressed={s.tool === 'code-block'}
                 className={s.tool === 'code-block' ? 'active' : ''}
                 onClick={() => chooseTool('code-block')}><Braces size={17} aria-hidden="true" /></button>}
+              <button type="button" data-testid="canvas-specification" aria-label={s.selection.length === 1 &&
+                isSpecification(s.doc.nodes[s.selection[0]]) ? specificationText[locale].edit : specificationText[locale].insert}
+                disabled={toolbarDisabled || !!source || !!largeDocument} onClick={insertSpecification}>
+                <FileText size={17} aria-hidden="true" />
+              </button>
               <button type="button" data-tooltip={`${localizedToolLabel('comments', locale, '评论')}${toolShortcutLabel('comments', shortcutContext) ? ` (${toolShortcutLabel('comments', shortcutContext)})` : ''}`} aria-label={localizedToolLabel('comments', locale, '评论')} aria-pressed={s.tool==='comments'} className={s.tool === 'comments' ? 'active' : ''} onClick={()=>chooseTool('comments')}><toolGlyph.comments size={18} /></button>
               <ToolPopover label={toolbarText.utilityTools} icon={<UtilityIcon size={18} />} open={showUtility} onOpenChange={open => openToolbarMenu('utility', open)}
                 primary={{ label: utilityTool.label, title: `${utilityTool.label}${utilityTool.key ? ` (${utilityTool.key})` : ''}`, active: s.tool === utilityTool.id, onClick: () => chooseTool(utilityTool.id) }}>
@@ -2757,6 +2806,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         currentName={s.doc.name} onResume={resumeEditor}
         onContinue={desktopSession?.canResumeLatestWorkspace ? id => desktopSession.resumeLatestWorkspace(id) : undefined}
         onNew={() => switchDocument(blankForLocale(interfacePreference.getSnapshot().locale))}
+        onNewSpecification={uiMode === 'figma' && !source && !largeDocument ? openNewSpecification : undefined}
         chooseLayout={!!desktop && uiMode === 'figma'}
         onServerWorkspace={workspaceAvailable ? () => setShowCloudWorkspace(true) : undefined}
         onOpenFile={openLocalDesign} onSettings={() => {
@@ -3241,7 +3291,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           <HomeCanvasGate home={showHome}><Canvas vectorToolbarDocked={!!dockedVector} sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
             suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
-            editTextRef={editText} onToggleUi={toggleShownChrome} interfaceVisible={!chromeCollapsed}
+            editTextRef={editText} onEditSpecification={openSpecification} onToggleUi={toggleShownChrome} interfaceVisible={!chromeCollapsed}
             onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
             blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex} onSelectBlurStop={selectBlurStop} onExitBlurEdit={exitBlurEdit}
             onSelectSourcePoint={source?.selectMaterialAt} selectedMaterialBox={source?.selectedMaterialBox} pickSourceMaterial={source?.pickMaterial} prepareSourceDisplay={source?.prepareSourceDisplay} nativeSource={source?.nativeCanvas?.snapshot} openingSource={source?.openingPreview} openingPage={source?.openingPage} focusedMaterial={source?.focusedMaterial} onSourceDetail={source?.onDetail} onSourceViewport={source?.onViewport} hideNative={source?.hideNative} parkNative={source?.parkNative} sourcePageBoxes={source?.pageBoxes} onSourcePresented={source?.onSourcePresented} onNativeSourceStatus={source?.nativeCanvas?.onStatus} onOpenSourcePoint={source?.nativeCanvas?.openPoint??source?.openPreviewPoint}
@@ -3314,6 +3364,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }} />}
       {showAnimation && <ErrorBoundary variant="panel" label="动画面板" onClose={() => setShowAnimation(false)}><Suspense fallback={null}><AnimationPanel editor={editor} onClose={() => setShowAnimation(false)} /></Suspense></ErrorBoundary>}
       {showPlugins && <ErrorBoundary variant="panel" label="插件面板" onClose={() => { setShowPlugins(false); setPluginLaunch(null) }}><Suspense fallback={null}><PluginPanel editor={editor} desktop={desktop} launch={pluginLaunch} returnFocus={fileMenuTrigger.current} onClose={() => { setShowPlugins(false); setPluginLaunch(null) }} /></Suspense></ErrorBoundary>}
+      {specification && <ErrorBoundary variant="panel" label={specificationText[locale].edit} onClose={() => setSpecification(null)}>
+        <Suspense fallback={null}><SpecificationDialog key={specification.node.id} editor={editor} session={specification}
+          onClose={() => setSpecification(null)} /></Suspense>
+      </ErrorBoundary>}
       {showSettings && <SettingsDialog editor={editor} desktop={!!desktop} returnFocus={showHome ? homeSettingsFocus.current : fileMenuTrigger.current}
         cloudControls={desktop?.cloud && cloudWorkspace && <DesktopCloudSettings status={cloudStatus} locale={locale} configure={configureDesktopCloud} />}
         busy={workspaceRootBusy} workspaceControls={desktop?.workspaceRoot && <>{!ready && <p role="status">{translateProfessional('设计尚未就绪，暂不能切换工作区目录。', locale)}</p>}<WorkspaceRootControls bridge={desktop.workspaceRoot}
