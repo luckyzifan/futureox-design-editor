@@ -51,7 +51,7 @@ function makeFixture() {
   const smallSwatch=node('rectangle',10,10,40,40)
   smallSwatch.fills=[paint('#2463b7')]
   small.children=[smallSwatch.id]
-  
+
   function component(label,x,other) {
     const frame=node('frame',x,415,190,132)
     frame.name=label
@@ -138,7 +138,7 @@ try {
   await undo(initial.doc)
   proven.orientation=true
   console.log('Orientation passed')
-  
+
   await row('gradient').click()
   const gradient=(await read()).doc
   const opened=()=>page.locator('.property-color-popover')
@@ -354,4 +354,3 @@ try {
   console.log(JSON.stringify(proven))
 }catch(error){failure=error}
 finally{await closeTestElectron(scratch,app,child,{priorError:failure})}
-

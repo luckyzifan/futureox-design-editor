@@ -42,3 +42,11 @@ test('old and new native damage stay separate, and optical writes deny the small
   ],camera)
   expect(disjointNativeRepair(optical, [])).toBe(false)
 })
+
+test('an indexed leaf batch can use a bounded viewport union while default repairs keep their rectangle cap', () => {
+  const rects = Array.from({ length: 200 }, (_, i): [number, number, number, number] => [4 + i % 10, 6 + i % 20, 6, 4])
+  const damage = { full: false, rects }, camera = { x: 3, y: 4, zoom: 2 }
+  expect(viewportDamage(damage, camera, 128, 128)).toBeUndefined()
+  expect(viewportDamage(damage, camera, 128, 128, 256)).toEqual({ x: 9, y: 14, w: 34, h: 50 })
+  expect(viewportDamage({ ...damage, full: true }, camera, 128, 128, 256)).toBeUndefined()
+})

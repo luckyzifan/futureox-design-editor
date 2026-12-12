@@ -356,6 +356,8 @@ export type KernelOptions = {
   tileViewport?: RasterTile[]
   /** Candidate visible canonical tiles for single-round-trip pose repair during sync. */
   canonicalRepairTiles?: RasterTile[]
+  /** Attempt an exact bounded selection repair during the final canvas sync. */
+  selectionViewportCommit?: true
   /** Apply an empty canvas plan without producing a replacement viewport. */
   synchronizeCanvasOnly?: true
   /** Attempt a single exact whole-viewport resident capture before tiled fallback. */

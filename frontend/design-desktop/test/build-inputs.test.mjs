@@ -176,6 +176,9 @@ test('isCurrentDesktopBuild enables --if-stale reuse and rejects profile, target
 
     assert.deepEqual(renderExperiments({}), [])
     assert.deepEqual(renderExperiments({ VITE_DESIGN_ADAPTIVE_PAN_TILES: 'true' }), [])
+    assert.deepEqual(renderExperiments({ VITE_DESIGN_RIGID_SIBLING_SELECTION: '1' }), ['VITE_DESIGN_RIGID_SIBLING_SELECTION'])
+    assert.deepEqual(renderExperiments({ VITE_DESIGN_ADAPTIVE_PAN_TILES: '1', VITE_DESIGN_RIGID_SIBLING_SELECTION: '1' }),
+      ['VITE_DESIGN_ADAPTIVE_PAN_TILES', 'VITE_DESIGN_RIGID_SIBLING_SELECTION'])
     const wrongExperiment = await isCurrentDesktopBuild(desktop, {
       core: root,
       expectedRenderExperiments: renderExperiments({ VITE_DESIGN_ADAPTIVE_PAN_TILES: '1' }),
