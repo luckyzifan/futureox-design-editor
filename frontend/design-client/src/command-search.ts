@@ -207,6 +207,9 @@ const catalog: readonly Spec[] = [
   { command: 'new-page', zh: '新建页面', en: 'New page', group: 'view' },
   { command: 'place-image', zh: '置入图片', en: 'Place image', group: 'edit', aliases: ['image', 'place image', '置入图片', '批量置入图片'] },
   { command: 'toggle-rulers', zh: '显示/隐藏标尺', en: 'Toggle Rulers', group: 'view', aliases: ['rulers', '标尺', '参考线'] },
+  { command: 'sketch-grid-settings', layout: 'sketch', zh: '网格设置', en: 'Grid settings', group: 'view' },
+  { command: 'sketch-layout-settings', layout: 'sketch', zh: '布局设置', en: 'Layout settings', group: 'view' },
+  { command: 'sketch-toggle-minimap', layout: 'sketch', zh: '切换迷你地图', en: 'Toggle minimap', group: 'view' },
   { command: 'toggle-layout-grids', zh: '显示/隐藏布局网格', en: 'Toggle Layout Grids', group: 'view', aliases: ['layout grid', '布局网格', '布局辅助线', '网格'] },
   { command: 'toggle-outlines', zh: '显示轮廓', en: 'Show Outlines', group: 'view', aliases: ['outlines', 'wireframe', '轮廓', '线框'] },
   { command: 'toggle-pixel-grid', zh: '切换像素网格', en: 'Toggle Pixel Grid', group: 'view', aliases: ['pixel grid', '像素网格'] },
@@ -356,6 +359,8 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     return wrap.ok ? undefined : wrap.message
   }
   const command = action.command
+  if (command === 'sketch-grid-settings' || command === 'sketch-layout-settings' || command === 'sketch-toggle-minimap')
+    return undefined
   if (command === 'make-grid') return canMakeSketchGrid(editor) ? undefined :
     phrase(locale, '请选择同一容器内可移动且已排齐的图层', 'Select movable, aligned layers in the same container')
   if (command === 'close-path') return canCloseSelectionPath(editor) ? undefined :

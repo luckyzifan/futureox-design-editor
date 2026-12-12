@@ -17,6 +17,8 @@ import { commitVectorBranch, isVectorBranchArmed, isVectorEditableNode, vectorVe
 import { buildTextPathPolyline, projectPointOntoTextPathPolyline, sampleTextPathAtDistance, type TextPathPolyline } from './typography-advanced'
 import { canUseSketchFade } from './SketchFadeSection'
 import { useSketchAppearance, authoredPageDocument, paperDocument } from './sketch-appearance'
+import { SketchCanvasGuides } from './SketchCanvasGuides'
+import { sketchGridFor, sketchGridMap } from './sketch-canvas-grids'
 import { HOVER_BLUE, HOVER_STROKE_PX, KEYBOARD_CURSOR_SIZE_PX, KEYBOARD_CURSOR_STROKE_PX, KEYBOARD_MARQUEE_DASH_PX, KEYBOARD_MARQUEE_FILL, KEYBOARD_SELECTION_PINK, MARQUEE_FILL, SELECTION_BLUE, SELECTION_HANDLE_PX, selectionStroke, SKETCH_HANDLE_BORDER, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
 import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
 import { SpatialCanvasControls, spatialPivotPoint, spatialPoseAfterDrag, type SpatialHandle } from './spatial-canvas-controls'
@@ -5752,7 +5754,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
         width={size.width}
         height={size.height}
         view={camera}
-        grid={state.grid && !hidePanChrome}
+        grid={state.grid && uiMode !== 'sketch' && !hidePanChrome}
         checkerboard={state.checkerboard}
         pixelPreview={state.pixelPreview}
       />)}
@@ -5894,6 +5896,14 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
           '--canvas-chrome-zoom': displayView.zoom,
         } as React.CSSProperties}
       >
+        {uiMode === 'sketch' && !hidePanChrome && !nativeSource && !openingSource &&
+          (state.grid || state.showAuthoredLayout !== false && (state.showAuthoredLayout === true || !!sketchGridMap(state.doc))) &&
+          <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
+            <SketchCanvasGuides doc={state.doc} pageId={state.page} parents={editor.parentMap(state.doc)}
+              viewport={{ x: -displayView.x / zoom, y: -displayView.y / zoom, width: size.width / zoom, height: size.height / zoom }}
+              zoom={zoom} dark={paper === '#121212'} squareVisible={state.grid}
+              layoutVisible={state.showAuthoredLayout !== false} useDefaultLayout={state.showAuthoredLayout === true} />
+          </g>}
         {pixelGridPath && (!gpuOverlay||presented?.gpuPixelGrid===false) && (
           <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
             {/* Camera chrome, not presented-pixel content: the pixel grid
@@ -6094,6 +6104,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
             if (hidePanChrome || selection.size !== 1) return null
             const frame = state.doc.nodes[[...selection][0]]
             if (!frame || frame.kind !== 'frame' || state.showAuthoredLayout === false) return null
+            if (uiMode === 'sketch' && sketchGridFor(sketchGridMap(state.doc), frame.id).layout) return null
             const grids = frame.layoutGrids ?? (frame.layoutGrid ? [frame.layoutGrid] : [])
             return grids.flatMap((grid, index) => {
               if (!grid.visible) return []

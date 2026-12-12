@@ -1,0 +1,155 @@
+import { useSyncExternalStore } from 'react'
+import { emptySystem } from './design-system'
+import type { Editor } from './engine'
+import { interactivePath } from './selection-hierarchy'
+import type { DesignDocument, DesignNode } from './model'
+
+export type SquareGrid = { blockSize: number; thickEvery: number; light: string; dark: string }
+export type SketchLayoutGrid = {
+  columnsEnabled: boolean
+  totalWidth: number
+  offset: number
+  columns: number
+  outsideGutter: boolean
+  gutterWidth: number
+  rowsEnabled: boolean
+  rowHeight: number
+  gutterHeight: number
+  horizontalLines: boolean
+  style: 'fill' | 'outline'
+  light: string
+  dark: string
+}
+export type SketchGridValues = { square: SquareGrid; layout: SketchLayoutGrid }
+export type SketchGridKind = keyof SketchGridValues
+export type SketchGridMap = Record<string, Partial<SketchGridValues>>
+export type SketchGridTarget = { id: string; pageId: string; frame?: DesignNode }
+export type SketchGridDialog = { kind: SketchGridKind; target: SketchGridTarget; opener: HTMLElement | null }
+
+const storageKey = 'futureox-sketch-canvas-grid-defaults'
+const metadataKey = 'sketchCanvasGrids'
+export const initialSketchGrids: SketchGridValues = {
+  square: { blockSize: 10, thickEvery: 8, light: '#5c6685', dark: '#9baacb' },
+  layout: { columnsEnabled: true, totalWidth: 960, offset: 0, columns: 12, outsideGutter: true, gutterWidth: 20,
+    rowsEnabled: false, rowHeight: 60, gutterHeight: 12, horizontalLines: false, style: 'fill',
+    light: '#fd488a', dark: '#ff8cb0' },
+}
+const color = (value: unknown) => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)
+const between = (value: unknown, min: number, max: number) =>
+  typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
+const positiveCount = (value: unknown, max: number) => Number.isInteger(value) && between(value, 1, max)
+const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
+
+export function layoutColumnWidth(layout: SketchLayoutGrid) {
+  return (layout.totalWidth - layout.gutterWidth * (layout.columns - Number(!layout.outsideGutter))) / layout.columns
+}
+export function layoutColumns(layout: SketchLayoutGrid) {
+  const width = layoutColumnWidth(layout)
+  const first = layout.offset + (layout.outsideGutter ? layout.gutterWidth / 2 : 0)
+  return Array.from({ length: layout.columns }, (_, index) => ({ x: first + index * (width + layout.gutterWidth), width }))
+}
+
+export function validSquareGrid(value: unknown): value is SquareGrid {
+  return record(value) && between(value.blockSize, 1, 1024) && positiveCount(value.thickEvery, 64) &&
+    color(value.light) && color(value.dark)
+}
+export function validSketchLayout(value: unknown): value is SketchLayoutGrid {
+  return record(value) && ['columnsEnabled', 'outsideGutter', 'rowsEnabled', 'horizontalLines'].every(key => typeof value[key] === 'boolean') &&
+    (value.style === 'fill' || value.style === 'outline') && color(value.light) && color(value.dark) &&
+    between(value.totalWidth, 1, 1e6) && between(value.offset, -1e7, 1e7) && positiveCount(value.columns, 64) &&
+    between(value.gutterWidth, 0, 1e5) && between(value.rowHeight, 1, 1e5) && between(value.gutterHeight, 0, 1e5) &&
+    layoutColumnWidth(value as SketchLayoutGrid) >= 0.01
+}
+
+const listeners = new Set<() => void>()
+let currentDefaults: SketchGridValues | undefined
+export function sketchGridDefaults(): SketchGridValues {
+  if (currentDefaults) return currentDefaults
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(storageKey) || 'null')
+    if (record(stored)) return currentDefaults = {
+      square: validSquareGrid(stored.square) ? stored.square : initialSketchGrids.square,
+      layout: validSketchLayout(stored.layout) ? stored.layout : initialSketchGrids.layout,
+    }
+  } catch { /* A profile without persistent storage displays the standard defaults. */ }
+  return currentDefaults = initialSketchGrids
+}
+export function useSketchGridDefaults() {
+  return useSyncExternalStore(subscribeDefaults, sketchGridDefaults, () => initialSketchGrids)
+}
+function subscribeDefaults(listener: () => void) {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+export function setSketchGridDefault<K extends SketchGridKind>(kind: K, value: SketchGridValues[K]) {
+  if (!(kind === 'square' ? validSquareGrid(value) : validSketchLayout(value))) throw Error('Invalid Sketch grid parameters')
+  const next = { ...sketchGridDefaults(), [kind]: value }
+  localStorage.setItem(storageKey, JSON.stringify(next))
+  currentDefaults = next
+  for (const listener of listeners) listener()
+}
+
+export function sketchGridMap(doc: DesignDocument): SketchGridMap | undefined {
+  const value = doc.designSystem?.sketchContainers?.[metadataKey]
+  return record(value) ? value as SketchGridMap : undefined
+}
+export function sketchGridFor(map: SketchGridMap | undefined, id: string): Partial<SketchGridValues> {
+  const value = map && Object.hasOwn(map, id) && map[id]
+  if (!record(value)) return {}
+  return {
+    ...(validSquareGrid(value.square) ? { square: value.square } : {}),
+    ...(validSketchLayout(value.layout) ? { layout: value.layout } : {}),
+  }
+}
+
+/** All layers in the selection must belong to the same top-level frame or
+ * the current page. Locked, hidden and stale targets cannot redirect a save. */
+export function sketchGridTarget(editor: Editor): SketchGridTarget | undefined {
+  const { doc, page, selection } = editor.state
+  if (!doc.pages.some(item => item.id === page)) return
+  if (!selection.length) return { id: page, pageId: page }
+  const parents = editor.parentMap(doc)
+  let common: DesignNode | null | undefined
+  for (const id of selection) {
+    const path = interactivePath(doc, page, id, false, parents)
+    if (!path.length) return
+    const frame = path.map(nodeId => doc.nodes[nodeId]).find(node => node.kind === 'frame') ?? null
+    if (common !== undefined && common !== frame) return
+    common = frame
+  }
+  return common ? { id: common.id, pageId: page, frame: common } : { id: page, pageId: page }
+}
+
+export function sketchLayoutShown(editor: Editor) {
+  const { doc, showAuthoredLayout, page, selection } = editor.state
+  if (showAuthoredLayout !== undefined) return showAuthoredLayout
+  const target = selection.length === 1 ? sketchGridTarget(editor) : undefined
+  const authored = sketchGridFor(sketchGridMap(doc), target?.id ?? page)
+  return !!authored.layout || !!target?.frame?.layoutGrid?.visible ||
+    !!target?.frame?.layoutGrids?.some(grid => grid.visible)
+}
+
+export function writeSketchGrid<K extends SketchGridKind>(doc: DesignDocument, id: string, kind: K, value: SketchGridValues[K]) {
+  if (!(kind === 'square' ? validSquareGrid(value) : validSketchLayout(value))) throw Error('Invalid Sketch grid parameters')
+  if (!doc.pages.some(page => page.id === id) && doc.nodes[id]?.kind !== 'frame') throw Error('Sketch grid scope changed')
+  const system = doc.designSystem ??= emptySystem()
+  const containers = system.sketchContainers ??= {}
+  const map = sketchGridMap(doc)
+  containers[metadataKey] = { ...map, [id]: { ...sketchGridFor(map, id), [kind]: { ...value } } }
+  if (doc.schemaVersion < 4) doc.schemaVersion = 4
+}
+
+const openers = new WeakMap<Editor, (request: SketchGridDialog) => void>()
+export function bindSketchGridDialog(editor: Editor, open: (request: SketchGridDialog) => void) {
+  openers.set(editor, open)
+  return () => { if (openers.get(editor) === open) openers.delete(editor) }
+}
+export function requestSketchGridDialog(editor: Editor, kind: SketchGridKind) {
+  const open = openers.get(editor)
+  if (!open || typeof document === 'undefined') return false
+  const target = sketchGridTarget(editor)
+  if (!target) return false
+  const active = document.activeElement
+  open({ kind, target, opener: active instanceof HTMLElement && active !== document.body ? active : null })
+  return true
+}
