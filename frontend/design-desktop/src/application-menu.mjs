@@ -353,7 +353,7 @@ export function buildSketchMenus({
   }]
 }
 
-export function buildFigmaSecondaryMenus(sendCommand) {
+export function buildFigmaSecondaryMenus(sendCommand, platform) {
   return [{
     label: 'Text',
     submenu: [
@@ -392,7 +392,7 @@ export function buildFigmaSecondaryMenus(sendCommand) {
       { type: 'separator' },
       { label: 'Join Selection', click: () => sendCommand('join-paths') },
       { label: 'Smooth Join Selection', click: () => sendCommand('smooth-join') },
-      { label: 'Delete and Heal Selection', click: () => sendCommand('delete-and-heal') },
+      { label: 'Delete and Heal Selection', accelerator: platform === 'darwin' ? 'Shift+Backspace' : 'Shift+Delete', registerAccelerator: false, click: () => sendCommand('delete-and-heal') },
       { label: 'Split Vector', click: () => sendCommand('split-vector') },
       { type: 'separator' },
       { label: 'Close Path', click: () => sendCommand('close-path') },

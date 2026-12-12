@@ -217,6 +217,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       // edit, and the eraser inside vector edit. The outlines view and
       // conversion of strokes have separate shortcuts.
       { command: 'eraser-or-prototype', combo: 'Shift+E' },
+      { command: 'delete-and-heal', combo: platform === 'mac' ? 'Shift+Backspace' : 'Shift+Delete' },
       // Mac desktop Figma 126 Outline Stroke is Shift+Command+O.
       // Command+Option+O stays Sketch's Convert to Outlines.
       { command: 'outline-stroke', combo: 'Mod+Shift+O' },
