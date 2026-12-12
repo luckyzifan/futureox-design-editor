@@ -17,3 +17,6 @@ reqwest = { version = "0.12.24", default-features = false, features = ["json", "
 # In-process reads of the CC Switch database; the same sqlx build the desktop
 # backend uses, so the workspace already compiles the bundled SQLite.
 sqlx.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+mimalloc.workspace = true

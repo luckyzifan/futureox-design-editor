@@ -17,11 +17,15 @@ default = [
 native-sonic-json = ["futureox-design-kernel/native-sonic-json"]
 compact-node-vectors = ["futureox-design-kernel/compact-node-vectors"]
 mapped-source-snapshot = ["futureox-design-kernel/mapped-source-snapshot"]
+# Aggregate executable for explicit packaging experiments. The installed
+# sidecar and its two helper binaries keep their current resource layout.
+multi-call = ["dep:futureox-design-gpu"]
 
 [dependencies]
 futureox-design-foundation = { path = "../design-foundation" }
 futureox-design-runtime = { path = "../design-runtime" }
 futureox-design-kernel = { path = "../design-kernel" }
+futureox-design-gpu = { path = "../design-gpu", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

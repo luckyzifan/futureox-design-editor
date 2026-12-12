@@ -1,6 +1,9 @@
 //! Native execution of our vector scene and shared WGSL, without a browser.
 //! wgpu supplies device access; geometry, coverage and compositing remain ours.
 #![forbid(unsafe_code)]
+/// The `render` role entry point of the native multi-call binary. The
+/// executable shell (`main.rs`) owns the allocator and role dispatch.
+pub mod bin_entry;
 mod compositor;
 mod device;
 #[doc(hidden)]

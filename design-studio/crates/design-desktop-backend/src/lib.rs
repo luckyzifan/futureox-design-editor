@@ -5,6 +5,9 @@
 //! expose opaque handles, never this path-based protocol, to renderer content.
 
 mod automation;
+/// The `backend` role entry point of the native multi-call binary. The
+/// executable shell (`main.rs`) owns the allocator and role dispatch.
+pub mod bin_entry;
 pub mod catalog;
 mod font_collection;
 pub mod fonts;

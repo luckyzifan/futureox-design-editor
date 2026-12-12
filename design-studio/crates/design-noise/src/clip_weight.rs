@@ -30,6 +30,10 @@ pub const RESIDUAL_SHA256: &str =
 static ROOTS: &[u8; BASELINE_BYTES] = include_bytes!("clip-baseline-fifth-root.f32");
 
 fn residuals() -> &'static [u8] {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(mapped) = crate::lut_resource::asset(10) {
+        return mapped;
+    }
     static DECOMPRESSED: OnceLock<Box<[u8]>> = OnceLock::new();
     DECOMPRESSED
         .get_or_init(|| {

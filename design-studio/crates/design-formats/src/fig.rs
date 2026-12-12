@@ -500,8 +500,43 @@ pub fn decode_canvas(data: &[u8]) -> Result<Value, Error> {
 }
 
 fn zlib_inflate(raw: &[u8]) -> Result<Vec<u8>, Error> {
-    miniz_oxide::inflate::decompress_to_vec_with_limit(raw, 256 << 20)
-        .map_err(|e| Error::Io(format!("inflate: {e:?}")))
+    const LIMIT: usize = 256 << 20;
+    #[cfg(target_arch = "wasm32")]
+    {
+        miniz_oxide::inflate::decompress_to_vec_with_limit(raw, LIMIT)
+            .map_err(|error| Error::Io(format!("inflate: {error:?}")))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // Kiwi chunks are raw DEFLATE. The output ceiling and writer stay fixed.
+        let mut decoder = libdeflater::Decompressor::new();
+        let mut capacity = raw.len().saturating_mul(4).clamp(1 << 16, LIMIT);
+        loop {
+            let mut bytes = vec![0; capacity];
+            match decoder.deflate_decompress(raw, &mut bytes) {
+                Ok(written) => {
+                    bytes.truncate(written);
+                    return Ok(bytes);
+                }
+                Err(libdeflater::DecompressionError::InsufficientSpace) if capacity < LIMIT => {
+                    capacity = (capacity * 2).min(LIMIT);
+                }
+                Err(error) => return Err(Error::Io(format!("inflate: {error:?}"))),
+            }
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn native_fig_inflater_matches_raw_deflate_reference() {
+    // The same raw stream is read by miniz on WASM. The repeated payload also
+    // requires the native decoder to grow its first output buffer.
+    let expected = b"kiwi canvas bytes".repeat(20_000);
+    let raw = miniz_oxide::deflate::compress_to_vec(&expected, 6);
+    let oracle = miniz_oxide::inflate::decompress_to_vec_with_limit(&raw, 256 << 20).unwrap();
+    assert_eq!(zlib_inflate(&raw).unwrap(), oracle);
+    assert!(zlib_inflate(&raw[..raw.len() / 2]).is_err());
 }
 
 /// Decompress a `.fig` message chunk with a hard output ceiling (the zlib

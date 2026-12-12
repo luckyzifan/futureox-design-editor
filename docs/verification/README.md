@@ -29,6 +29,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 - [2026-12-07 整视口原子精修、PNG 分带缓存、直连编译端口与 GPU 表面回收](FAST_ATOMIC_REFINEMENT_20261207.zh-CN.md)
 - [2026-12-08 索引 #91 与 main 的对照](ISSUE_INDEX_91_20261208.zh-CN.md)
 - [2026-12-08 #1696 勾选与当前提交对照](SKETCH_1696_INDEX_20261208.zh-CN.md)
+- [2026-12-11 原生 C/C++ 加速库、共享 LUT mmap 与多模式二进制](NATIVE_CPP_LIBS_AND_LUT_MMAP_20261211.zh-CN.md)
 
 
 历史结论适用于各自的提交、机器、输入和工具链。当前发布按[本地验收说明](../LOCAL_RELEASE_ACCEPTANCE.zh-CN.md)取证。

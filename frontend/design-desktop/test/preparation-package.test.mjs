@@ -72,7 +72,7 @@ test('desktop package staging includes the preparation worker and its frame deco
   assert.equal(worker.kind,'js')
   assert.equal(worker.sha256,createHash('sha256').update(await readFile(path.join(staged,'preparation-worker.mjs'))).digest('hex'))
   const native = list.entries.filter(entry => entry.kind === 'native')
-  const required = files.filter(name => name.startsWith('bin/') || name.startsWith('sidecar/'))
+  const required = files.filter(name => name.startsWith('bin/') || name.startsWith('sidecar/') || name === 'futureox-noise-luts.v1.bin')
   assert.deepEqual(native.filter(entry => entry.present).map(entry => entry.installPath).sort(), required.sort())
   const suffix = process.platform === 'win32' ? '.exe' : ''
   assert.deepEqual(native.filter(entry => !entry.present).map(entry => entry.installPath), ['bin/ffmpeg' + suffix])

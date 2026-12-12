@@ -214,6 +214,9 @@ function classifyResource(inner) {
     return { kind: 'unclassified', role: 'bin' }
   }
   if (inner.startsWith('sidecar/')) return { kind: 'native', role: 'binary' }
+  // Shared read-only numeric LUT resource (design-noise build output). Data,
+  // not an executable: classified so the census carries it without a gap.
+  if (inner === 'futureox-noise-luts.v1.bin') return { kind: 'native', role: 'lut-resource' }
   if (inner.startsWith('design-mcp/')) return { kind: 'javascript', role: base.endsWith('.mjs') ? 'mcp' : 'mcp-doc' }
   return { kind: 'unclassified', role: 'resource' }
 }

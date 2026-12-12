@@ -17,6 +17,7 @@ import { assessColorFixtures, inventoryFromPackageBytes, locateElectronPackage, 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const repo = path.resolve(desktop, '../..')
 const NOTICE_ROOT = 'frontend/design-desktop/third-party-notices/cargo'
+const CARGO_BUNDLED_LICENSES = { 'libdeflate-sys': ['libdeflate/COPYING'] }
 const UI_LICENSE_INVENTORY = 'frontend/design-client/public/licenses/inventory.json'
 
 const SHIPPED_CRATES = [
@@ -176,7 +177,7 @@ function registryCrateDir(name, version) {
   return null
 }
 
-function collectLicenseFiles(dir) {
+function collectLicenseFiles(dir, bundled = []) {
   if (!dir || !existsSync(dir)) return []
   const out = []
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -190,6 +191,10 @@ function collectLicenseFiles(dir) {
       continue
     }
     if (entry.isFile() && LICENSE_FILE.test(entry.name)) out.push({ relative: entry.name, full })
+  }
+  for (const relative of bundled) {
+    const full = path.join(dir, relative)
+    if (existsSync(full) && statSync(full).isFile()) out.push({ relative, full })
   }
   return out.sort((a, b) => a.relative.localeCompare(b.relative))
 }
@@ -208,7 +213,7 @@ export function materializeCargoNotices(root = repo) {
       if (seen.has(crate.id) || crate.manifestDir) continue
       seen.add(crate.id)
       const sourceDir = registryCrateDir(crate.name, crate.version)
-      const files = collectLicenseFiles(sourceDir)
+      const files = collectLicenseFiles(sourceDir, CARGO_BUNDLED_LICENSES[crate.name])
       for (const file of files) {
         const relative = path.join(NOTICE_ROOT, crate.name, crate.version, file.relative)
         const destination = path.join(root, relative)
@@ -223,7 +228,7 @@ export function materializeCargoNotices(root = repo) {
 
 function shippedCargoNotices(root, crate) {
   const stored = path.join(root, NOTICE_ROOT, crate.name, crate.version)
-  return collectLicenseFiles(stored).map(file => noticeRecord(
+  return collectLicenseFiles(stored, CARGO_BUNDLED_LICENSES[crate.name]).map(file => noticeRecord(
     root,
     path.join(NOTICE_ROOT, crate.name, crate.version, file.relative).split(path.sep).join('/'),
   ))
