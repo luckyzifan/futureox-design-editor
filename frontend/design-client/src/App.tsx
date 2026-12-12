@@ -80,6 +80,7 @@ import { prototypeFlowsOnPage } from './prototype-flows'
 import { resolveInitialFigmaStartNode } from './prototype-preview-layout'
 import { allParents } from './geometry'
 import { shortcutPlatform, toolShortcutLabel, shortcutLabel, shortcutLabels, formatShortcutCombo, resolveShortcut } from './shortcut-profiles'
+import { useNativeEditorMenu } from './native-editor-menu'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { NativeAutomationDialog } from './AutomationPanelLauncher'
 import { DesignAgentLauncher } from './design-ai/DesignAgentLauncher'
@@ -1859,6 +1860,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       exportDocument(editor.authoredDocument)
     }
   }, [source, desktopSession, editor])
+  const nativeCommandsReady = ready && !showHome && !largeDocument && !menu
+  useNativeEditorMenu(editor, desktop, uiMode, !source,
+    nativeCommandsReady && !switching && !desktopStatus.busy && !desktopStatus.transitioning,
+    nativeCommandsReady)
   useEffect(() => {
     const command = (name: DesktopCommand) => {
       if (name === 'reclaim-memory') {

@@ -4,7 +4,7 @@ import { figmaDrawMode } from './figma-toolbelt'
 import { canvasCommandLabel, canvasText } from './canvas-interface-messages'
 import type { Editor } from './engine'
 import type { EditorCommand } from './editor-commands'
-import { container, type Point } from './model'
+import { container, type DesignNode, type Point } from './model'
 import { userPages } from './fig-document'
 import { formatShortcutCombo, shortcutLabel, shortcutLabels, shortcutPlatform, type ShortcutAction, type ShortcutContext } from './shortcut-profiles'
 import { getShortcutProfile } from './shortcut-preference'
@@ -37,10 +37,43 @@ export function lockedSelectionIds(editor: Editor): string[] {
   }
   return [...locked]
 }
-export function canvasMenuItems(editor: Editor, context: ShortcutContext = { profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: interfacePreference.getSnapshot().uiMode, figmaDraw: interfacePreference.getSnapshot().uiMode === 'figma' && figmaDrawMode() }): CanvasMenuItem[] {
+function menuSelection(editor: Editor) {
   const { doc, selection, busy } = editor.state, nodes = selection.map((id) => doc.nodes[id]).filter(Boolean)
   const roots = editor.topSelection(), parents = editor.parentMap(), locks = lockedSelectionIds(editor)
   const mutable = !!roots.length && !locks.length && !busy && !editor.interactionActive
+  return { doc, selection, busy, nodes, roots, parents, locks, mutable }
+}
+function canUngroupMenuNodes(nodes: readonly DesignNode[]) {
+  return nodes.length > 0 && nodes.every(n => (['group', 'frame', 'section'].includes(n.kind) || n.booleanOperation) &&
+    !n.component && !n.instance && !n.componentSet)
+}
+function canDetachFigmaMenuNodes(nodes: readonly DesignNode[]) {
+  return nodes.length > 0 && nodes.every(n => !!n.instance && !n.instanceOrigin)
+}
+export function nativeEditorMenuAvailability(editor: Editor, mode: UiMode, canvasAvailable: boolean) {
+  const blocked = !canvasAvailable || editor.state.busy || editor.interactionActive
+  const state = !blocked && editor.state.selection.length ? menuSelection(editor) : null
+  const mutable = !!state?.mutable
+  const nodes = state?.nodes ?? []
+  const sketchDetach = !!state && mode === 'sketch' && canDetachSketchSymbols(editor)
+  return {
+    undo: !blocked && editor.canUndo,
+    redo: !blocked && editor.canRedo,
+    copy: !!nodes.length,
+    cut: mutable,
+    delete: mutable,
+    group: mutable,
+    ungroup: mutable && canUngroupMenuNodes(nodes),
+    'detach-instance': mode === 'sketch' ? sketchDetach : mutable && canDetachFigmaMenuNodes(nodes),
+    'sketch-detach-all-contents': sketchDetach,
+    'copy-as-png': !!nodes.length,
+    'copy-as-svg': !!nodes.length,
+    'copy-properties': nodes.length === 1,
+    'sketch-copy-css': mode === 'sketch' && !!nodes.length,
+  }
+}
+export function canvasMenuItems(editor: Editor, context: ShortcutContext = { profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: interfacePreference.getSnapshot().uiMode, figmaDraw: interfacePreference.getSnapshot().uiMode === 'figma' && figmaDrawMode() }): CanvasMenuItem[] {
+  const { doc, selection, busy, nodes, roots, parents, locks, mutable } = menuSelection(editor)
   // Desktop Figma order: clipboard, copy/paste as, stacking, group/frame,
   // auto layout, component, show/lock, flip, geometry, then extras.
   const items: CanvasMenuItem[] = []
@@ -67,14 +100,14 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     { command: 'group', label: '编组', group: 'structure', disabled: !mutable },
     { command: 'frame-selection', label: '创建选区画板', group: 'structure', disabled: !mutable },
   )
-  if (nodes.length && nodes.every((n) => (['group', 'frame', 'section'].includes(n.kind) || n.booleanOperation) && !n.component && !n.instance && !n.componentSet))
+  if (canUngroupMenuNodes(nodes))
     items.push({ command: 'ungroup', label: '解除编组', group: 'structure', disabled: !mutable })
   if (nodes.length) items.push({ command: 'flatten', label: '展平', group: 'structure', disabled: !mutable || nodes.some(n => n.kind === 'text' || n.kind === 'slice' || !!n.instance || !!n.component || !!n.componentSet) })
   if (nodes.length) items.push({ command: 'auto-layout', label: '添加自动布局', group: 'layout', disabled: !mutable })
   if (nodes.length === 1 && nodes[0].layout?.mode && nodes[0].layout.mode !== 'none') items.push({ command: 'remove-auto-layout', label: '移除自动布局', group: 'layout', disabled: !mutable })
   if (nodes.length) items.push(
     { command: 'create-component', label: '创建组件', group: 'component', disabled: !mutable },
-    { command: 'detach-instance', label: '分离实例', group: 'component', disabled: !mutable || !nodes.length || nodes.some(n => !n.instance || !!n.instanceOrigin) },
+    { command: 'detach-instance', label: '分离实例', group: 'component', disabled: !mutable || !canDetachFigmaMenuNodes(nodes) },
     locks.length ? { command: 'unlock-selection', label: locks.some((id) => !selection.includes(id)) ? '解锁图层及父级' : '解锁图层', group: 'visibility', disabled: busy }
       : { command: 'lock-selection', label: '锁定图层', group: 'visibility', disabled: busy },
     nodes.every((n) => n.visible) ? { command: 'hide-selection', label: '隐藏图层', group: 'visibility', disabled: busy }
