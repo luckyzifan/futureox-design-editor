@@ -1,7 +1,7 @@
 import { textureByteLength } from './texture-byte-length'
 import { validateLinearImageDimensions, writeLinearImageRows } from './linear-image-rows'
 import vectorFragment from './vector.glsl?raw'
-import { minifiedPreviewRgba8 } from './rgba8'
+import { linearToStraightRgba8, minifiedPreviewRgba8 } from './rgba8'
 import sampling from './sampling.glsl?raw'
 import { exactFilterGlsl, rationalStubGlsl } from './exact-filter'
 import { compositorModes } from './compositor-modes'
@@ -71,6 +71,8 @@ export class WebGlDriver implements Driver {
     readonly managed = false,
     readonly linearLight = managed,
     certified = true,
+    /** Host launch bit for 8-bit display dithering. Default off. */
+    readonly displayDither = false,
   ) {
     this.certifiedFilter = managed && certified && import.meta.env.VITE_DESIGN_CERTIFIED_FILTER !== '0'
     const fragment = vectorFragment.replace(
@@ -165,6 +167,9 @@ export class WebGlDriver implements Driver {
     this.quadVao = gl.createVertexArray()!
     this.blank = this.create(1, 1)
     this.clear(this.blank)
+    // Texture passes (exact render, export, PNG, readback) must stay
+    // byte-identical, so GL_DITHER stays off for the whole context. The opt-in
+    // host bit only re-enables it around the final canvas present in `finish`.
     gl.disable(gl.DITHER)
   }
   async prepareScene(scene: GpuScene) {
@@ -764,14 +769,21 @@ export class WebGlDriver implements Driver {
       gl.activeTexture(gl.TEXTURE0 + (i === 3 ? 4 : i))
       gl.bindTexture(gl.TEXTURE_2D, (i === 0 ? source : this.blank).resource as WebGLTexture)
     }
+    // 8-bit dither is presentation-only and opt-in by host launch configuration.
+    // It is scoped to this single draw into the drawing buffer and switched back
+    // off immediately, so no texture pass above or below can observe it. The
+    // negative control states the default explicitly instead of inheriting it.
+    if (this.displayDither) gl.enable(gl.DITHER)
+    else gl.disable(gl.DITHER)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
+    if (this.displayDither) gl.disable(gl.DITHER)
     this.drawCalls++
     }
     gl.flush()
     const error = gl.getError()
     if (error !== gl.NO_ERROR) throw new Error(`WebGL 渲染错误 0x${error.toString(16)}`)
     if (bytePreview && linear) {
-      straightRgba = Uint8Array.from(linear, (v) => Math.round(Math.max(0, Math.min(1, v)) * 255))
+      straightRgba = linearToStraightRgba8(linear)
       linear = undefined
     }
     if (rgba && preview && preview.scale < 1) {

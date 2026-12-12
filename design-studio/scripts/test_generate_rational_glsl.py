@@ -16,6 +16,14 @@ class MaterialTests(unittest.TestCase):
         self.assertEqual(generator["translate"]("any(a!=b) && all(start<(limit+span))"),
                          "any(notEqual(a,b)) && all(lessThan(start,(limit+span)))")
 
+    def test_rounded_angle_is_defined_before_material_hue_calls(self):
+        wgsl = (generator['SOURCE'].parent / 'vector.wgsl').read_text()
+        angle = wgsl[wgsl.index('fn atan2RN('):wgsl.index('fn gradientT(')]
+        shader = (generator['ROOT'] / 'frontend/design-client/src/kernel/gpu/vector.glsl').read_text()
+        self.assertEqual(shader.count('float atan2RN('), 1)
+        self.assertIn(generator['translate'](angle), shader)
+        self.assertLess(shader.index('float atan2RN('), shader.index('ha=atan2RN('))
+
     def test_unknown_declaration_and_array_are_rejected(self):
         for text in ["let x=other();", "fn x()->array<vec4<u32>,5>{}"]:
             with self.assertRaises((KeyError, ValueError)):

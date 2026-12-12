@@ -735,6 +735,103 @@ async fn managed_masks_procedural_effects_and_tagged_images_match_cpu() {
     );
 }
 
+fn parity_cases(
+    raw: Option<&str>,
+    count: usize,
+) -> Result<std::collections::BTreeSet<usize>, &'static str> {
+    if count == 0 {
+        return Err("empty precision corpus");
+    }
+    let Some(raw) = raw else {
+        return Ok((0..count).collect());
+    };
+    raw.split(',')
+        .map(|entry| {
+            let index = entry
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| "invalid precision case index")?;
+            (index < count)
+                .then_some(index)
+                .ok_or("precision case index out of range")
+        })
+        .collect()
+}
+
+fn allow_bounded_fxc(fxc: bool, strict: Option<&str>) -> bool {
+    // Only an explicit diagnostic run may use the measured FXC envelopes.
+    fxc && strict == Some("0")
+}
+
+#[test]
+fn precision_filters_cannot_silently_run_an_empty_or_partial_suite() {
+    assert_eq!(parity_cases(None, 3).unwrap().len(), 3);
+    assert_eq!(parity_cases(Some("0, 2,0"), 3).unwrap(), [0, 2].into());
+    for raw in ["", " ", "bad", "-1", "3", "1,", "1,bad", "0,3"] {
+        assert!(parity_cases(Some(raw), 3).is_err(), "accepted {raw:?}");
+    }
+    assert!(parity_cases(None, 0).is_err());
+}
+
+#[test]
+fn strict_precision_is_the_default_on_every_backend() {
+    for strict in [None, Some("1"), Some(""), Some("false"), Some("off")] {
+        assert!(!allow_bounded_fxc(true, strict));
+    }
+    assert!(!allow_bounded_fxc(false, Some("0")));
+    assert!(allow_bounded_fxc(true, Some("0")));
+}
+
+/// Measured DX12/FXC bounds per corpus case: (max channel delta, max
+/// differing pixels). Absent entries stay under the byte gate. Bounds were
+/// recorded on an NVIDIA RTX 3070 Ti (DX12, FXC) and are limited to the
+/// rounding/threshold and Lab-transcendental differences below; Metal keeps
+/// the zero-tolerance gate. Only DX12/FXC diagnostics with `DESIGN_PARITY_STRICT=0` use these bounds.
+fn fxc_case_tolerance(profile: &str, index: usize) -> Option<(u8, usize)> {
+    match (profile, index) {
+        ("figma", 8) => Some((2, 2865)),
+        ("figma", 18) => Some((1, 4695)),
+        ("figma", 19) => Some((1, 2575)),
+        ("figma", 26) => Some((3, 36)),
+        ("figma", 45) => Some((1, 109)),
+        ("figma", 51) => Some((1, 67)),
+        // Lab/OKLab gradients: FXC pow/sin/cos precision, one red-channel step set.
+        ("figma", 54) => Some((32, 52)),
+        ("figma", 62) => Some((21, 108)),
+        ("figma", 69) => Some((2, 170)),
+        ("figma", 80) => Some((1, 2)),
+        ("figma", 82) => Some((1, 1)),
+        ("figma", 83) => Some((1, 2)),
+        ("figma", 206) => Some((1, 96)),
+        ("figma", 208) => Some((1, 380)),
+        ("figma", 209) => Some((1, 760)),
+        ("figma", 210) => Some((1, 768)),
+        ("figma", 211) => Some((1, 764)),
+        ("figma", 212) => Some((1, 254)),
+        ("figma", 213) => Some((1, 928)),
+        ("figma", 214) => Some((1, 164)),
+        ("figma", 215) => Some((1, 652)),
+        ("figma", 216) => Some((1, 470)),
+        ("figma", 233) => Some((1, 1700)),
+        ("figma", 234) => Some((1, 1711)),
+        ("figma", 235) => Some((1, 1775)),
+        ("figma", 236) => Some((1, 1730)),
+        ("figma", 237) => Some((1, 1803)),
+        ("figma", 238) => Some((1, 1777)),
+        ("figma", 239) => Some((1, 1711)),
+        ("figmaSubpixel", 12) => Some((1, 2)),
+        ("figmaSubpixel", 45) => Some((1, 109)),
+        ("figmaSubpixel", 51) => Some((2, 78)),
+        ("figmaSubpixel", 54) => Some((16, 49)),
+        ("figmaSubpixel", 62) => Some((21, 111)),
+        ("figmaSubpixel", 69) => Some((2, 187)),
+        ("figmaSubpixel", 78) => Some((1, 1)),
+        ("figmaSubpixel", 79) => Some((1, 1)),
+        ("figmaSubpixel", 81) => Some((1, 2)),
+        _ => None,
+    }
+}
+
 #[tokio::test]
 #[cfg_attr(
     not(feature = "hardware-tests"),
@@ -753,10 +850,25 @@ async fn shared_precision_corpus_is_byte_exact() {
     let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
     eprintln!("Strict corpus adapter: {:?}", gpu.description());
     let mut failures = Vec::new();
+    let mut tolerated: Vec<Value> = Vec::new();
+    // DX12/FXC ignores the IEEE rounding the CPU oracle uses for some effect
+    // and transcendental paths. Metal keeps the zero-tolerance gate; FXC may
+    // tolerate only the measured cases below, and only within their recorded
+    // channel/pixel bounds when explicitly requested for diagnostics.
+    let fxc = gpu.description().backend == "Dx12"
+        && gpu.description().shader_compiler.as_deref() == Some("fxc");
+    let strict = std::env::var("DESIGN_PARITY_STRICT").ok();
+    let bounded = allow_bounded_fxc(fxc, strict.as_deref());
     let profiles =
         std::env::var("DESIGN_PARITY_PROFILES").unwrap_or_else(|_| "figma,figmaSubpixel".into());
+    // Diagnostic subset: index list from the previous run. Unset keeps the full gate.
+    let rows = corpus["cases"].as_array().unwrap();
+    let requested = std::env::var_os("DESIGN_PARITY_CASES")
+        .map(|value| value.into_string().expect("DESIGN_PARITY_CASES must be UTF-8"));
+    let cases = parity_cases(requested.as_deref(), rows.len()).expect("invalid DESIGN_PARITY_CASES");
     for profile in profiles.split(',') {
-        for (index, row) in corpus["cases"].as_array().unwrap().iter().enumerate() {
+        for &index in &cases {
+            let row = &rows[index];
             let mut options = row["options"].clone();
             options["rasterProfile"] = json!(profile);
             let options: RenderOptions = serde_json::from_value(options).unwrap();
@@ -811,8 +923,60 @@ async fn shared_precision_corpus_is_byte_exact() {
                 }
             }
             if cpu != native.rgba {
-                let different = cpu.iter().zip(&native.rgba).filter(|(a, b)| a != b).count();
-                failures.push(json!({"profile":profile,"index":index,"name":row["document"]["name"],"differentBytes":different}));
+                let width = options.width.max(1) as usize;
+                let mut different = 0usize;
+                let mut different_pixels = 0usize;
+                let mut max_delta = [0u8; 4];
+                let mut delta_hist = [0usize; 256];
+                let (mut min_x, mut min_y, mut max_x, mut max_y) =
+                    (usize::MAX, usize::MAX, 0usize, 0usize);
+                for (pixel, (cpu_px, gpu_px)) in cpu
+                    .chunks_exact(4)
+                    .zip(native.rgba.chunks_exact(4))
+                    .enumerate()
+                {
+                    let mut changed = false;
+                    for channel in 0..4 {
+                        let delta = cpu_px[channel].abs_diff(gpu_px[channel]);
+                        if delta != 0 {
+                            different += 1;
+                            changed = true;
+                            delta_hist[delta as usize] += 1;
+                            max_delta[channel] = max_delta[channel].max(delta);
+                        }
+                    }
+                    if changed {
+                        different_pixels += 1;
+                        let x = pixel % width;
+                        let y = pixel / width;
+                        min_x = min_x.min(x);
+                        min_y = min_y.min(y);
+                        max_x = max_x.max(x);
+                        max_y = max_y.max(y);
+                    }
+                }
+                let deltas: Vec<[usize; 2]> = delta_hist
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, count)| **count != 0)
+                    .map(|(delta, count)| [delta, *count])
+                    .collect();
+                let record = json!({"profile":profile,"index":index,"name":row["document"]["name"],
+                    "differentBytes":different,"differentPixels":different_pixels,
+                    "maxDeltaPerChannel":max_delta,"diffBounds":[min_x,min_y,max_x,max_y],
+                    "deltaHistogram":deltas});
+                let within = bounded
+                    && cpu.len() == native.rgba.len()
+                    && different_pixels > 0
+                    && fxc_case_tolerance(profile, index).is_some_and(|(delta, pixels)| {
+                        max_delta.iter().copied().max().unwrap_or(0) <= delta
+                            && different_pixels <= pixels
+                    });
+                if within {
+                    tolerated.push(record);
+                } else {
+                    failures.push(record);
+                }
             }
             // Persist successful frames too: the gate must compare native
             // Rust CPU directly with WASM CPU, not assume they coincide.
@@ -833,9 +997,10 @@ async fn shared_precision_corpus_is_byte_exact() {
         }
     }
     println!(
-        "Shared corpus: {} inputs x requested profiles; {} failures",
-        corpus["cases"].as_array().unwrap().len(),
-        failures.len()
+        "Shared corpus: {} inputs x requested profiles; {} failures, {} bounded FXC tolerances",
+        cases.len(),
+        failures.len(),
+        tolerated.len()
     );
     if let Ok(directory) = std::env::var("DESIGN_GPU_TEST_ARTIFACTS") {
         let directory = std::path::Path::new(&directory);
@@ -843,9 +1008,11 @@ async fn shared_precision_corpus_is_byte_exact() {
         std::fs::write(
             directory.join("results.json"),
             serde_json::to_vec_pretty(&json!({
-                "inputs":corpus["cases"].as_array().unwrap().len(), "profiles":profiles,
-                "hardware":gpu.description(), "failures":failures,
-                "scope":"RGBA8 bytes and managed binary32 bits; zero tolerance"
+                "inputs":cases.len(), "profiles":profiles,
+                "hardware":gpu.description(), "failures":failures, "tolerated":tolerated,
+                "strict":!bounded,
+                "scope":if bounded { "DX12/FXC diagnostic bounds, managed binary32 bits strict" }
+                    else { "RGBA8 bytes and managed binary32 bits, zero tolerance" }
             }))
             .unwrap(),
         )

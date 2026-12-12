@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { DOCUMENT_BYTE_LIMIT } from './document-capacity.mjs'
-import { realpath } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 
 export const APP_URL = 'design-app://app/index.html'
 export const MAX_DOCUMENT_BYTES = DOCUMENT_BYTE_LIMIT
@@ -53,15 +53,19 @@ export async function resourcePath(root, value) {
   if (!isAppResource(value)) throw new Error('Invalid resource origin')
   const url = new URL(value)
   let name = decodeURIComponent(url.pathname)
-  if (name === '/') name = '/index.html'
+  if (!name || name === '/') name = '/index.html'
   if (name.includes('\\') || name.includes('\0') || name.split('/').includes('..')) {
     throw new Error('Invalid resource path')
   }
   const rootPath = await realpath(root)
   const candidate = await realpath(path.resolve(rootPath, `.${name}`))
   const relative = path.relative(rootPath, candidate)
-  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+  if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     throw new Error('Resource outside renderer bundle')
+  }
+  const info = await stat(candidate)
+  if (!info.isFile()) {
+    throw new Error('Resource must be a regular file')
   }
   return candidate
 }

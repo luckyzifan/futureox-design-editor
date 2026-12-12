@@ -152,8 +152,13 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     await renderToolbar()
 
     expect(mount.querySelector('.sketch-edit-tool')).not.toBeNull()
-    expect(mount.querySelector('.sketch-main-tool')).toBeNull()
+    expect(mount.querySelector('.sketch-main-tool')).not.toBeNull()
+    expect(mount.querySelector('button[aria-label="画框"]')).not.toBeNull()
+    expect(mount.querySelector('button[aria-label="剪刀"]')).not.toBeNull()
+    expect(mount.querySelector('button[aria-label="层叠"]')).not.toBeNull()
     await act(async () => { editor.select([]) })
+    expect(mount.querySelector('button[aria-label="画框"]')).not.toBeNull()
+    expect(mount.querySelector<HTMLButtonElement>('button[aria-label="编辑"]')?.disabled).toBe(true)
     for (const label of ['画框', '图形', '字符', '形状', '矢量']) {
       expect(mount.querySelector(`button[aria-label="${label}"]`), label).not.toBeNull()
     }

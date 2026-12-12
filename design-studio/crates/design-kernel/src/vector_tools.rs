@@ -27,21 +27,64 @@ pub struct ResultData {
     pub parameter: f64,
     pub distance: f64,
 }
-fn controls(g: &Network, e: &Edge) -> Result<[Point; 4], String> {
-    let v = |id: &str| {
-        g.vertices
-            .iter()
-            .find(|v| v.id == id)
-            .map(|v| Point::new(v.x, v.y))
-            .ok_or("Missing vertex".to_string())
-    };
-    let a = v(&e.from)?;
-    let b = v(&e.to)?;
+fn controls_indexed(vertices: &std::collections::HashMap<&str, Point>, e: &Edge) -> Result<[Point; 4], String> {
+    let a = *vertices.get(e.from.as_str()).ok_or("Missing vertex")?;
+    let b = *vertices.get(e.to.as_str()).ok_or("Missing vertex")?;
     Ok(if e.c1.is_none() && e.c2.is_none() {
         [a, a.lerp(b, 1. / 3.), a.lerp(b, 2. / 3.), b]
     } else {
         [a, e.c1.unwrap_or(a), e.c2.unwrap_or(b), b]
     })
+}
+#[cfg(test)]
+fn controls(g: &Network, e: &Edge) -> Result<[Point; 4], String> {
+    let vertices: std::collections::HashMap<&str, Point> =
+        g.vertices.iter().map(|v| (v.id.as_str(), Point::new(v.x, v.y))).collect();
+    controls_indexed(&vertices, e)
+}
+fn cubic_hull_distance_lower_bound(c: [Point; 4], p: Point) -> f64 {
+    let mut min_x = c[0].x;
+    let mut max_x = c[0].x;
+    let mut min_y = c[0].y;
+    let mut max_y = c[0].y;
+    for q in &c[1..] {
+        min_x = min_x.min(q.x);
+        max_x = max_x.max(q.x);
+        min_y = min_y.min(q.y);
+        max_y = max_y.max(q.y);
+    }
+    let dx = if p.x < min_x { min_x - p.x } else if p.x > max_x { p.x - max_x } else { 0. };
+    let dy = if p.y < min_y { min_y - p.y } else if p.y > max_y { p.y - max_y } else { 0. };
+    dx.hypot(dy)
+}
+fn path_control_hull_contains(path: &crate::path::Path, p: Point) -> bool {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut include = |q: Point| {
+        min_x = min_x.min(q.x);
+        min_y = min_y.min(q.y);
+        max_x = max_x.max(q.x);
+        max_y = max_y.max(q.y);
+    };
+    for cmd in &path.commands {
+        match *cmd {
+            crate::path::Command::Move(a) | crate::path::Command::Line(a) => include(a),
+            crate::path::Command::Quad(a, b) => { include(a); include(b); }
+            crate::path::Command::Cubic(a, b, c) => { include(a); include(b); include(c); }
+            crate::path::Command::Arc { center, radius, .. } => {
+                include(Point::new(center.x - radius.x.abs(), center.y - radius.y.abs()));
+                include(Point::new(center.x + radius.x.abs(), center.y + radius.y.abs()));
+            }
+            crate::path::Command::SmoothCorner(sc) => {
+                include(Point::new(sc.center.x - sc.radius.abs(), sc.center.y - sc.radius.abs()));
+                include(Point::new(sc.center.x + sc.radius.abs(), sc.center.y + sc.radius.abs()));
+            }
+            crate::path::Command::Close => {}
+        }
+    }
+    min_x.is_finite() && p.x >= min_x && p.x <= max_x && p.y >= min_y && p.y <= max_y
 }
 fn at(c: [Point; 4], t: f64) -> Point {
     let s = 1. - t;
@@ -83,24 +126,36 @@ pub fn apply(mut r: Request) -> Result<ResultData, String> {
         return Err("Invalid vector tool input".into());
     }
     r.network.paths()?;
-    let mut chosen = None;
-    for (i, e) in r.network.edges.iter().enumerate() {
-        if r.edge.as_ref().is_some_and(|id| id != &e.id) {
-            continue;
+    let (i, nearest_t, distance, c) = {
+        let vertices: std::collections::HashMap<&str, Point> = r
+            .network
+            .vertices
+            .iter()
+            .map(|v| (v.id.as_str(), Point::new(v.x, v.y)))
+            .collect();
+        let mut chosen: Option<(usize, f64, f64, [Point; 4])> = None;
+        for (i, e) in r.network.edges.iter().enumerate() {
+            if r.edge.as_ref().is_some_and(|id| id != &e.id) {
+                continue;
+            }
+            let c = controls_indexed(&vertices, e)?;
+            if let Some((_, _, best, _)) = chosen
+                && cubic_hull_distance_lower_bound(c, r.point) >= best
+            {
+                continue;
+            }
+            let (t, d) = nearest(c, r.point);
+            if chosen.is_none_or(|(_, _, best, _)| d < best) {
+                chosen = Some((i, t, d, c))
+            }
         }
-        let c = controls(&r.network, e)?;
-        let (t, d) = nearest(c, r.point);
-        if chosen.is_none_or(|(_, _, best): (usize, f64, f64)| d < best) {
-            chosen = Some((i, t, d))
-        }
-    }
-    let (i, nearest_t, distance) = chosen.ok_or("No vector segment")?;
+        chosen.ok_or("No vector segment")?
+    };
     let parameter = r.parameter.unwrap_or(nearest_t);
     if !parameter.is_finite() || !(0. ..=1.).contains(&parameter) {
         return Err("Invalid curve parameter".into());
     }
     let e = r.network.edges[i].clone();
-    let c = controls(&r.network, &e)?;
     match r.action.as_str() {
         "nearest" => {}
         "bend" => {
@@ -160,7 +215,9 @@ pub fn apply(mut r: Request) -> Result<ResultData, String> {
         }
         _ => return Err("Unknown vector tool action".into()),
     }
-    r.network.paths()?;
+    if r.action != "nearest" {
+        r.network.paths()?;
+    }
     Ok(ResultData {
         network: r.network,
         edge: e.id,
@@ -180,7 +237,10 @@ pub fn fill_region(
     let faces = network.faces()?;
     let mut hits = Vec::new();
     for (key, path) in &faces {
-        let contours = path.flatten(crate::math::Transform::default(), 0.001)?;
+        if !path_control_hull_contains(path, point) {
+            continue;
+        }
+        let contours = path.flatten(crate::math::Transform::default(), 0.01)?;
         if crate::path::winding(point, &contours) != 0 {
             hits.push((
                 key.clone(),

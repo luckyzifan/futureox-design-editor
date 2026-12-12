@@ -1,17 +1,11 @@
 import type { GpuScene, PathMesh } from './types'
 import { gaussianPrefixDemand } from './gaussian-selection'
+import { isImmutablePacketNodeTable } from './scene-packet'
 
-/** Pure node-table aggregates consumed by WebGpuDriver.prepareScene. The scan
- * reads only decode-immutable data (the node table and its paints, effects and
- * regions); every per-device gate (managed/hdr/gaussian auto/canvas blur) stays
- * at the derive site, so one memo serves all driver configurations. GpuScene
- * node content is copy-on-write after decoding — translated scenes, pose-leaf
- * splices and selection scopes rebuild the node table instead of mutating it —
- * which is the same lifetime invariant the scene index and solid-bin plan
- * memos already rely on. */
-export type SceneEffectScan = {
+/** Device policy and live scene-level paint stay in prepareScene. */
+type SceneEffectScan = Readonly<{
   /** Fill, stroke and source-filter mask paths in node enumeration order. */
-  paths: PathMesh[]
+  paths: readonly PathMesh[]
   /** Some masked node's group carries a visible image fill. */
   maskedImageGroup: boolean
   hasReducedGaussian: boolean
@@ -26,51 +20,52 @@ export type SceneEffectScan = {
   hasGaussianPrefixDemand: boolean
   hasCanvasGaussianNode: boolean
   hasProceduralTexture: boolean
-}
+}>
 
-const scans = new WeakMap<GpuScene, SceneEffectScan>()
-let scanCount = 0
-/** Full node-table scans actually performed; memo hits never increment. */
-export function sceneEffectScanCount(): number {
-  return scanCount
-}
-export function resetSceneEffectScanCount(): void {
-  scanCount = 0
-}
+const scans = new WeakMap<GpuScene['nodes'], SceneEffectScan>()
 
-export function sceneEffectScan(scene: GpuScene): SceneEffectScan {
-  const memo = scans.get(scene)
-  if (memo) return memo
-  scanCount++
+export function sceneEffectScan(scene: GpuScene, checkMaskedBitmap: boolean): SceneEffectScan {
+  const nodes = scene.nodes
+  const reusable = isImmutablePacketNodeTable(nodes)
+  if (reusable) {
+    const memo = scans.get(nodes)
+    if (memo) return memo
+  }
+  // A reusable table serves both device configurations. Translated and
+  // caller-owned tables can be edited, including shallowly frozen wrappers.
+  const inspectMasks = reusable || checkMaskedBitmap
   let maskedImageGroup = false, hasReducedGaussian = false, hasSoftEffects = false,
     hasSourceFilters = false, hasVariableGradientBlurSketch = false,
     hasVariableGradientBlurBackdrop = false, hasRegionalGaussianCandidate = false,
     hasVisibleGaussianBlur = false, hasGaussianPrefixDemand = false,
     hasCanvasGaussianNode = false, hasProceduralTexture = false
   const paths: PathMesh[] = []
-  for (const n of Object.values(scene.nodes)) {
-    if (!maskedImageGroup && n.maskId)
-      maskedImageGroup = n.children.some(id => scene.nodes[id]?.fills.some(fill => fill.visible && fill.kind === 'image'))
+  for (const n of Object.values(nodes)) {
+    if (inspectMasks && !maskedImageGroup && n.maskId)
+      maskedImageGroup = n.children.some(id => nodes[id]?.fills.some(fill => fill.visible && fill.kind === 'image'))
     hasReducedGaussian ||= n.gaussianRegion?.factor !== undefined
-    hasSoftEffects ||= n.effects.some(effect => effect.visible && effect.radius > 0)
     hasSourceFilters ||= !!n.sourceFilterField
-    hasGaussianPrefixDemand ||= gaussianPrefixDemand(n)
+    let visibleGaussian = false
     for (const effect of n.effects) {
       if (!effect.visible) continue
+      if (effect.radius > 0) {
+        hasSoftEffects = true
+        if (effect.kind === 'blur' || effect.kind === 'shadow' || effect.kind === 'inner-shadow' ||
+            effect.kind === 'background-blur') hasCanvasGaussianNode = true
+      }
       if (effect.gradientBlur) {
         if (effect.gradientBlur.sketch) hasVariableGradientBlurSketch = true
         if (effect.kind === 'background-blur') hasVariableGradientBlurBackdrop = true
       }
       if (effect.kind === 'gaussian-blur') {
+        visibleGaussian = true
         hasVisibleGaussianBlur = true
         if (n.analyticRegion) hasRegionalGaussianCandidate = true
       }
+      if (effect.kind === 'texture' && effect.texture && !effect.texture.noise) hasProceduralTexture = true
     }
+    if (visibleGaussian) hasGaussianPrefixDemand ||= gaussianPrefixDemand(n)
     if (n.gaussianRegion && !n.gaussianRegion.factor) hasRegionalGaussianCandidate = true
-    if (n.effects.some(effect => effect.visible && (effect.kind === 'blur' || effect.kind === 'shadow' ||
-        effect.kind === 'inner-shadow' || effect.kind === 'background-blur') && effect.radius > 0)) hasCanvasGaussianNode = true
-    if (n.effects.some(effect => effect.visible && effect.kind === 'texture' && !!effect.texture && !effect.texture.noise))
-      hasProceduralTexture = true
     paths.push(n.fill)
     for (const s of n.strokes) paths.push(s.path)
     const field = n.sourceFilterField
@@ -79,6 +74,9 @@ export function sceneEffectScan(scene: GpuScene): SceneEffectScan {
   const scan: SceneEffectScan = { paths, maskedImageGroup, hasReducedGaussian, hasSoftEffects, hasSourceFilters,
     hasVariableGradientBlurSketch, hasVariableGradientBlurBackdrop, hasRegionalGaussianCandidate,
     hasVisibleGaussianBlur, hasGaussianPrefixDemand, hasCanvasGaussianNode, hasProceduralTexture }
-  scans.set(scene, scan)
+  if (reusable) {
+    Object.freeze(paths)
+    scans.set(nodes, Object.freeze(scan))
+  }
   return scan
 }

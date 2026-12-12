@@ -188,15 +188,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "block-buffer"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
-dependencies = [
- "hybrid-array",
-]
-
-[[package]]
 name = "block2"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -315,12 +306,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 
 [[package]]
-name = "const-oid"
-version = "0.10.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
-
-[[package]]
 name = "core_maths"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -403,15 +388,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "crypto-common"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
-dependencies = [
- "hybrid-array",
-]
-
-[[package]]
 name = "deranged"
 version = "0.5.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -423,19 +399,8 @@ version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
- "block-buffer 0.10.4",
- "crypto-common 0.1.6",
-]
-
-[[package]]
-name = "digest"
-version = "0.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
-dependencies = [
- "block-buffer 0.12.1",
- "const-oid",
- "crypto-common 0.2.2",
+ "block-buffer",
+ "crypto-common",
 ]
 
 [[package]]
@@ -641,18 +606,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "futureox-design-color"
+version = "0.1.0"
+dependencies = [
+ "futureox-design-foundation",
+ "futureox-design-geometry",
+ "image",
+ "moxcms",
+ "png",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "futureox-design-desktop-backend"
 version = "0.1.0"
 dependencies = [
- "base64 0.23.1",
+ "base64 0.22.1",
  "flate2",
  "fs2",
+ "futureox-design-foundation",
  "futureox-design-kernel",
+ "futureox-design-runtime",
+ "mimalloc",
  "png",
  "same-file",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "sqlx",
  "tempfile",
  "tokio",
@@ -662,52 +643,101 @@ dependencies = [
 ]
 
 [[package]]
+name = "futureox-design-formats"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futureox-design-color",
+ "futureox-design-runtime",
+ "miniz_oxide 0.9.1",
+ "plist",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "sha1",
+ "unicode-segmentation",
+ "zip",
+]
+
+[[package]]
+name = "futureox-design-foundation"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "futureox-design-geometry"
+version = "0.1.0"
+dependencies = [
+ "futureox-design-foundation",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "futureox-design-gpu"
 version = "0.1.0"
 dependencies = [
- "base64 0.23.1",
+ "base64 0.22.1",
  "futureox-design-kernel",
- "half",
+ "mimalloc",
  "naga",
  "png",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "tokio",
  "wgpu",
+]
+
+[[package]]
+name = "futureox-design-gpu-packet"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "zmij",
 ]
 
 [[package]]
 name = "futureox-design-kernel"
 version = "0.1.0"
 dependencies = [
- "base64 0.23.1",
+ "base64 0.22.1",
  "bytemuck",
- "either",
  "flo_curves",
+ "futureox-design-color",
+ "futureox-design-formats",
+ "futureox-design-foundation",
+ "futureox-design-geometry",
+ "futureox-design-gpu-packet",
+ "futureox-design-native-accel",
+ "futureox-design-noise",
+ "futureox-design-raster",
+ "futureox-design-runtime",
  "half",
  "im",
  "image",
  "js-sys",
  "lz4_flex",
  "memmap2",
+ "mimalloc",
  "miniz_oxide 0.9.1",
- "moxcms 0.9.1",
+ "moxcms",
  "ouroboros",
  "plist",
  "png",
  "rkyv",
  "rustybuzz",
- "ruzstd",
  "serde",
  "serde_json",
  "sha1",
- "sha2 0.11.1",
+ "sha2",
  "sonic-rs",
  "splash-glyph",
- "sysinfo",
  "thin-vec",
- "tiff 0.9.1",
+ "tiff",
  "tiny-skia",
  "ttf-parser",
  "unicode-bidi",
@@ -716,6 +746,44 @@ dependencies = [
  "wasm-bindgen",
  "zip",
  "zmij",
+]
+
+[[package]]
+name = "futureox-design-native-accel"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "futureox-design-noise"
+version = "0.1.0"
+dependencies = [
+ "futureox-design-foundation",
+ "miniz_oxide 0.9.1",
+]
+
+[[package]]
+name = "futureox-design-raster"
+version = "0.1.0"
+dependencies = [
+ "futureox-design-foundation",
+ "futureox-design-geometry",
+ "serde_json",
+]
+
+[[package]]
+name = "futureox-design-runtime"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futureox-design-foundation",
+ "futureox-design-native-accel",
+ "png",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sysinfo",
 ]
 
 [[package]]
@@ -967,15 +1035,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
-name = "hybrid-array"
-version = "0.4.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17"
-dependencies = [
- "typenum",
-]
-
-[[package]]
 name = "hyper"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1164,10 +1223,10 @@ dependencies = [
  "color_quant",
  "gif",
  "image-webp",
- "moxcms 0.8.1",
+ "moxcms",
  "num-traits",
  "png",
- "tiff 0.11.3",
+ "tiff",
  "zune-core",
  "zune-jpeg",
 ]
@@ -1214,12 +1273,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
-name = "jpeg-decoder"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
-
-[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1257,6 +1310,15 @@ name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
+
+[[package]]
+name = "libmimalloc-sys"
+version = "0.1.49"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "libsqlite3-sys"
@@ -1348,6 +1410,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mimalloc"
+version = "0.1.52"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
+dependencies = [
+ "libmimalloc-sys",
+]
+
+[[package]]
 name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1387,16 +1458,6 @@ dependencies = [
 [[package]]
 name = "moxcms"
 version = "0.8.1"
-dependencies = [
- "num-traits",
- "pxfm",
-]
-
-[[package]]
-name = "moxcms"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "396077b717181ce3f9a6b66739b269b82d756be5ec0f76be0bc40a7c51775830"
 dependencies = [
  "num-traits",
  "pxfm",
@@ -2280,7 +2341,7 @@ checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
- "digest 0.10.7",
+ "digest",
 ]
 
 [[package]]
@@ -2291,18 +2352,7 @@ checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
- "digest 0.10.7",
-]
-
-[[package]]
-name = "sha2"
-version = "0.11.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.3.1",
- "digest 0.11.3",
+ "digest",
 ]
 
 [[package]]
@@ -2464,7 +2514,7 @@ dependencies = [
  "memchr",
  "percent-encoding",
  "serde",
- "sha2 0.10.9",
+ "sha2",
  "smallvec",
  "thiserror",
  "tokio",
@@ -2501,7 +2551,7 @@ dependencies = [
  "quote",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
  "sqlx-core",
  "sqlx-sqlite",
  "syn 2.0.119",
@@ -2652,17 +2702,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
-]
-
-[[package]]
-name = "tiff"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba1310fcea54c6a9a4fd1aad794ecc02c31682f6bfbecdf460bf19533eed1e3e"
-dependencies = [
- "flate2",
- "jpeg-decoder",
- "weezl",
 ]
 
 [[package]]
@@ -3655,7 +3694,6 @@ dependencies = [
  "nix",
  "typed-path",
  "windows-sys 0.61.2",
- "zopfli",
 ]
 
 [[package]]
@@ -3669,18 +3707,6 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[package]]
-name = "zopfli"
-version = "0.8.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11"
-dependencies = [
- "bumpalo",
- "crc32fast",
- "log",
- "simd-adler32",
-]
 
 [[package]]
 name = "zune-core"

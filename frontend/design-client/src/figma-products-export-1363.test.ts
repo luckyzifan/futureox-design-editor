@@ -299,10 +299,10 @@ test('exportPngBatch selects Figma coherent sampling for .fig documents and reso
   expect(capturedRequests.at(-1)?.options.rasterProfile).toBe('analytic')
 })
 
-const localFigPath = '/Users/Apple/Downloads/Figma-817-native-original.fig'
-const localPngPath = '/Users/Apple/Downloads/Figma-817-native-1x.png'
+const localFigPath = process.env.FIGMA_817_FIXTURE_PATH || ''
+const localPngPath = process.env.FIGMA_817_PNG_PATH || ''
 
-test.skipIf(!existsSync(localFigPath) || !existsSync(localPngPath))(
+test.skipIf(!localFigPath || !localPngPath || !existsSync(localFigPath) || !existsSync(localPngPath))(
   'local Figma-817-native-original.fig 02_E-Commerce_Products 1x PNG export matches status icons and list controls (#1363)',
   async () => {
     installExportWorker()

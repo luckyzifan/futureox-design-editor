@@ -74,7 +74,7 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
   if (nodes.length === 1 && nodes[0].layout?.mode && nodes[0].layout.mode !== 'none') items.push({ command: 'remove-auto-layout', label: '移除自动布局', group: 'layout', disabled: !mutable })
   if (nodes.length) items.push(
     { command: 'create-component', label: '创建组件', group: 'component', disabled: !mutable },
-    { command: 'detach-instance', label: '分离实例', group: 'component', disabled: !mutable || nodes.length !== 1 || !nodes[0].instance },
+    { command: 'detach-instance', label: '分离实例', group: 'component', disabled: !mutable || !nodes.length || nodes.some(n => !n.instance || !!n.instanceOrigin) },
     locks.length ? { command: 'unlock-selection', label: locks.some((id) => !selection.includes(id)) ? '解锁图层及父级' : '解锁图层', group: 'visibility', disabled: busy }
       : { command: 'lock-selection', label: '锁定图层', group: 'visibility', disabled: busy },
     nodes.every((n) => n.visible) ? { command: 'hide-selection', label: '隐藏图层', group: 'visibility', disabled: busy }
@@ -212,22 +212,22 @@ export function sketchSelectionCommands(editor: Editor) {
   }
 }
 
-/** Mac desktop right-click on a selected shape, top to bottom. Cloud-only
- * rows (Figma Make, Find similar, Add motion, Widgets) are omitted. Move to
- * page sits between Copy/Paste as and Bring to front. Plugins sits between
- * Create component and Show/Hide. The menu component inserts those two rows. */
+/** Figma UI3 object menu, top to bottom. Cloud-only rows (Figma Make, Find
+ * similar, Add motion, Widgets) are omitted. Select layer, Move to page, and
+ * Plugins are appended after this list. */
 const contextOrder: EditorCommand[] = [
-  'copy', 'paste-here', 'paste-to-replace',
-  'copy-as-svg', 'copy-as-png', 'copy-properties', 'paste-properties', 'copy-fills', 'copy-strokes', 'copy-effects',
-  'bring-to-front', 'send-to-back', 'convert-section',
-  'group', 'frame-selection', 'ungroup', 'rename', 'flatten', 'outline-stroke', 'mask-selection',
-  'auto-layout', 'remove-auto-layout',
-  'create-component', 'detach-instance',
+  'copy', 'paste', 'paste-to-replace',
+  'copy-as-svg', 'copy-as-png', 'copy-link', 'copy-properties', 'paste-properties',
+  'bring-to-front', 'bring-forward', 'send-backward', 'send-to-back',
+  'group', 'frame-selection', 'ungroup', 'rename', 'convert-section',
+  'auto-layout', 'remove-auto-layout', 'suggest-auto-layout',
+  'create-component', 'detach-instance', 'go-to-main-component', 'reset-instance', 'push-instance-changes', 'combine-variants',
+  'flatten', 'outline-stroke', 'mask-selection',
   'hide-selection', 'show-selection', 'lock-selection', 'unlock-selection',
-  'flip-horizontal', 'flip-vertical', 'rotate-180', 'rotate-90-left', 'rotate-90-right',
+  'flip-horizontal', 'flip-vertical',
 ]
 const sketchContextOrder: EditorCommand[] = [
-  'cut', 'copy', 'paste', 'paste-in-place', 'paste-to-replace', 'duplicate', 'delete',
+  'cut', 'copy', 'paste', 'paste-in-place', 'duplicate', 'delete',
   'copy-as-svg', 'copy-as-png', 'paste-over-selection', 'duplicate-behind', 'graphic-selection',
   'bring-to-front', 'send-to-back', 'sketch-move-up', 'sketch-move-to-top', 'sketch-ignore-stack',
   'sketch-replace-layer-style','sketch-replace-with-component','sketch-copy-css',
@@ -243,14 +243,15 @@ const sketchContextOrder: EditorCommand[] = [
   'make-grid', 'close-path', 'join-paths', 'reverse-order', 'rotate-copies',
   'flip-horizontal', 'flip-vertical', 'rotate-180', 'rotate-90-left', 'rotate-90-right',
   'fit-frame-content', 'fit-pixel-bounds', 'round-to-pixel', 'mask-selection', 'ignore-underlying-mask', 'flatten', 'flatten-to-bitmap', 'convert-vector', 'outline-stroke',
+  'export-selected',
 ]
 const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = {
   'copy': ['拷贝', 'Copy'],
   'duplicate': ['复制', 'Duplicate'],
-  'bring-to-front': ['移到最前面', 'Bring to Front'],
-  'send-to-back': ['移到最后面', 'Send to Back'],
-  'bring-forward': ['前置一层', 'Bring Forward'],
-  'send-backward': ['后置一层', 'Send Backward'],
+  'bring-to-front': ['移到最前', 'Move to Front'],
+  'send-to-back': ['移到最后', 'Move to Back'],
+  'bring-forward': ['向前移动', 'Move Forward'],
+  'send-backward': ['向后移动', 'Move Backward'],
   'copy-properties': ['拷贝样式', 'Copy Style'],
   'paste-properties': ['粘贴样式', 'Paste Style'],
   'group': ['编组', 'Group'],
@@ -308,7 +309,7 @@ function emptyCanvasMenu(editor: Editor, context: ShortcutContext, uiMode: UiMod
     row('select-all', '全选', 'Select All', 'selection', { disabled: !pageChildren }),
     row('zoom-100', '缩放至实际尺寸', 'Actual Size', 'zoom'),
     row('zoom-fit', '适应画布', 'Fit Canvas', 'zoom'),
-    row('toggle-rulers', '标尺', 'Rulers', 'view', { checked: !!editor.state.rulers }),
+    row('toggle-rulers', '显示标尺', 'Show Rulers', 'view', { checked: !!editor.state.rulers }),
     row('toggle-grid', '网格', 'Grid', 'view', { checked: !!editor.state.grid }),
     row('toggle-layout-grids', '布局', 'Layout', 'view', { checked: editor.state.showAuthoredLayout !== false, shortcut: layoutShortcut }),
     row('set-tool-frame', '插入画框', 'Insert Frame', 'insert'),
@@ -409,6 +410,7 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
       command: 'make-grid', label: locale === 'en' ? 'Make Grid…' : '制作网格…', group: 'arrange',
       disabled: disabled || !canMakeSketchGrid(editor),
     })
+    add('export-selected', '导出所选…', 'Export Selected…', selection.length > 0, 'export')
     available.set('paste', { command: 'paste', label: locale === 'en' ? 'Paste' : '粘贴', group: 'clipboard',
       disabled, shortcut: shortcutLabel('paste', context) })
     if (selection.length && !available.has('ungroup'))
@@ -422,16 +424,46 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
       const allowed = command === 'bring-forward' || command === 'bring-to-front' ? commands.canBringForward :
         command === 'send-backward' || command === 'send-to-back' ? commands.canSendBackward : command === 'ungroup' ? commands.canUngroup :
         command === 'group' || command === 'frame-selection' ? commands.canGroup : !item.disabled
-      return [{ ...item, label: label ?? item.label, disabled: !allowed }]
+      const singular = selection.length === 1 && locale === 'en'
+        ? command === 'lock-selection' ? 'Lock Layer'
+          : command === 'unlock-selection' ? 'Unlock Layer'
+          : command === 'hide-selection' ? 'Hide Layer'
+          : command === 'show-selection' ? 'Show Layer'
+          : undefined
+        : undefined
+      return [{ ...item, label: singular ?? label ?? item.label, disabled: !allowed }]
     })
   }
   if (!available.has('outline-stroke')) {
     const outline = disabledOutlineItem(editor, context)
     if (outline) available.set('outline-stroke', outline)
   }
+  const roots = editor.topSelection().map(id => editor.state.doc.nodes[id]).filter(Boolean)
+  const single = roots.length === 1 ? roots[0] : undefined
+  const instances = roots.length > 0 && roots.every(node => !!node.instance)
+  const changed = instances && roots.some(node => Object.keys(node.instance?.overrides ?? {}).length > 0 || Object.keys(node.instance?.propertyValues ?? {}).length > 0)
+  const editable = !disabled && !lockedSelectionIds(editor).length
+  const addFigma = (command: EditorCommand, zh: string, en: string, allowed: boolean, group: string) => {
+    available.set(command, {
+      command, group, label: locale === 'en' ? en : zh,
+      shortcut: shortcutLabel(command, { ...context, uiMode }),
+      disabled: (command === 'paste' || command === 'copy-link' ? disabled : !editable) || !allowed,
+    })
+  }
+  addFigma('paste', '粘贴', 'Paste', true, 'clipboard')
+  addFigma('copy-link', '复制链接', 'Copy link', roots.length > 0, 'copy-as')
+  if (single && container(single)) addFigma('suggest-auto-layout', '建议自动布局…', 'Suggest auto layout', true, 'layout')
+  if (single && componentSourceId(editor.state.doc, single.id, editor.parentMap()))
+    addFigma('go-to-main-component', '定位主组件', 'Go to main component', true, 'component')
+  if (instances) {
+    addFigma('reset-instance', '重置全部更改', 'Reset all changes', changed, 'component')
+    addFigma('push-instance-changes', '将更改推送到主组件', 'Push changes to main component', changed && roots.length === 1, 'component')
+  }
+  if (roots.length > 1 && roots.every(node => !!node.component))
+    addFigma('combine-variants', '合并为变体', 'Combine as variants', true, 'component')
   const listed = contextOrder.flatMap(command => {
-    if ((command === 'paste-here' && origin !== 'canvas')
-        || (command === 'rename' && origin === 'canvas')) return []
+    if (command === 'paste-here' && origin !== 'canvas') return []
+    if (command === 'create-component' && roots.length > 0 && roots.every(node => !!node.component || !!node.componentSet)) return []
     const item = available.get(command)
     if (!item || (command === 'detach-instance' && item.disabled)) return []
     return [contextPresentation(item, locale)]
@@ -454,15 +486,13 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     : withCut.some(item => item.command === 'cut') ? 'cut' : 'copy'
   return insertAfter(withCut, anchor, [...take('duplicate'), ...take('delete')])
 }
-/** Plugins sits after Create component and before Show/Hide or Lock/Unlock. */
+/** Plugins follows the object actions. `commands.length` appends the row. */
 export function pluginsMenuIndex(commands: readonly string[]): number {
-  const at = commands.findIndex(command => command === 'hide-selection' || command === 'show-selection' || command === 'lock-selection' || command === 'unlock-selection')
-  return at < 0 ? commands.length : at
+  return commands.length
 }
-/** Where the page submenu sits in the Mac list: after Copy/Paste as, before stacking. */
+/** Select layer and Move to page follow the object actions. */
 export function moveToPageIndex(commands: readonly string[]): number {
-  const stacking = commands.findIndex(command => command === 'bring-to-front' || command === 'send-to-back')
-  return stacking < 0 ? commands.length : stacking
+  return commands.length
 }
 
 export function clampContextMenu(point: Point, size: { width: number; height: number }, viewport: { width: number; height: number }): Point {

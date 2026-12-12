@@ -29,7 +29,7 @@
 .editor-shell[data-ui-mode="figma"] > .editor-header {
   background: #f5f5f5;
   border-bottom-color: var(--workspace-border);
-  box-shadow: inset 0 -1px var(--workspace-border);
+  box-shadow: none;
   padding-inline: 8px;
 }
 .editor-shell[data-ui-mode="figma"][data-window-controls="inset"] > .editor-header {
@@ -87,42 +87,39 @@
 .editor-shell[data-ui-mode="figma"] :is(.adaptive-layers-shell, .properties-workspace) {
   background: var(--workspace-panel);
 }
-@media (min-width: 901px) {
-  .editor-shell[data-ui-mode="figma"]:not(.chrome-hide-layers, .chrome-hidden, .chrome-minimized) {
-    grid-template-columns: 54px max-content minmax(0, 1fr) var(--workspace-inspector-width);
-  }
-  .editor-shell[data-ui-mode="figma"].chrome-hide-inspector:not(.chrome-hide-layers, .chrome-hidden, .chrome-minimized) {
-    grid-template-columns: 54px max-content minmax(0, 1fr) 0;
-  }
-  .editor-shell[data-ui-mode="figma"]:not(.chrome-hide-layers, .chrome-hidden, .chrome-minimized) .workspace-rail {
-    width: 54px;
-    padding: 8px 2px;
-    background: #f5f5f5;
-    border-color: var(--workspace-border);
-  }
+/* Keep the navigation commands inside the layer panel. No extra canvas
+   column is reserved when the inspector or the agent dock is toggled. */
+.editor-shell[data-ui-mode="figma"] .adaptive-layers-shell {
+  flex-direction: column;
 }
-.editor-shell[data-ui-mode="figma"] .workspace-rail {
-  background: #f5f5f5;
-  border-color: var(--workspace-border);
+.editor-shell[data-ui-mode="figma"] .adaptive-layers-shell > .layers-panel {
+  flex: 1;
+  min-height: 0;
+}
+.editor-shell[data-ui-mode="figma"] .adaptive-layers-shell > .workspace-rail {
+  display: flex;
+  flex-flow: row wrap;
+  gap: 2px;
+  width: 100%;
+  padding: 4px 6px;
+  background: var(--workspace-panel);
+  border-bottom: 1px solid var(--workspace-border);
 }
 .editor-shell[data-ui-mode="figma"] .workspace-rail button {
-  border-radius: 8px;
-  min-height: 38px;
-  padding: 4px 1px;
-  font-size: 9px;
-  letter-spacing: -0.01em;
-  line-height: 1.15;
+  flex: 1 0 28px;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px;
+  border-radius: 6px;
 }
-.editor-shell[data-ui-mode="figma"] .workspace-rail button span,
-.editor-shell[data-ui-mode="figma"] .workspace-rail .design-agent-toggle span {
-  white-space: nowrap;
+.editor-shell[data-ui-mode="figma"] .workspace-rail button span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
   overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 100%;
-  font-size: 9px;
-  letter-spacing: -0.01em;
-  line-height: 1.15;
+  clip-path: inset(50%);
 }
+.editor-shell[data-ui-mode="figma"] .workspace-rail-divider { display: none; }
 .editor-shell[data-ui-mode="figma"] .workspace-rail button[aria-pressed="true"] {
   color: var(--workspace-selected-ink);
   background: var(--workspace-selected);
@@ -195,11 +192,26 @@
   background: #f1e5ff;
   box-shadow: inset 2px 0 0 var(--figma-component-purple);
 }
-.editor-shell[data-ui-mode="figma"] .layer-row.selected > button:not(.disclosure):not(.always):not(:focus-visible) {
+.editor-shell[data-ui-mode="figma"] .layer-row.selected:not(:hover):not(:focus-within) > button:not(.disclosure):not(.always):not(:focus-visible) {
   opacity: 0;
 }
-.editor-shell[data-ui-mode="figma"] .layer-row:hover > button:not(.disclosure) {
+.editor-shell[data-ui-mode="figma"] .layer-row:is(:hover, :focus-within) > button:not(.disclosure) {
   opacity: 1;
+}
+.editor-shell[data-ui-mode="figma"] .layers-pages .page-row { position: relative; }
+.editor-shell[data-ui-mode="figma"] .layers-pages .page-row .page-ai {
+  position: absolute;
+  right: 28px;
+  top: 50%;
+  transform: translateY(-50%);
+  margin-left: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.editor-shell[data-ui-mode="figma"] .layers-pages .page-row:is(:hover, :focus-within) .page-ai:not([aria-hidden="true"]) {
+  opacity: 1;
+  pointer-events: auto;
 }
 .editor-shell[data-ui-mode="figma"] .assets-panel {
   display: flex;
@@ -313,7 +325,7 @@
 }
 .editor-shell[data-ui-mode="figma"] .workspace-export {
   --chrome-action: #0768cf;
-  --chrome-action-hover: var(--chrome-action);
+  --chrome-action-hover: #0556b0;
 }
 .figma-properties-actions .workspace-export {
   display: inline-flex;
@@ -387,6 +399,7 @@
   font-weight: 650;
 }
 .property-selection-title > span { display: block; margin-top: 2px; color: var(--workspace-muted); font-size: 10px; }
+.property-context-actions > .design-status-toggle { width: 14px; height: 14px; margin: 5px; flex: none; accent-color: #15904d; }
 .property-context-actions { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .editor-shell[data-ui-mode="figma"] .property-context-actions > button,
 .editor-shell[data-ui-mode="figma"] .property-context-actions .multi-boolean-popover > button {
@@ -425,8 +438,20 @@
 }
 .editor-shell[data-ui-mode="figma"] .inspector .number-field {
   min-width: 0;
+  height: 28px;
   min-height: 28px;
   border-radius: 6px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .geometry-actions button {
+  height: 28px;
+}
+.editor-shell[data-ui-mode="figma"] .figma-shared-style-pill > button {
+  padding: 1px 4px;
+  height: 18px;
+  min-height: 0;
+}
+.editor-shell[data-ui-mode="figma"] .figma-shared-style-create button:hover:not(:disabled) {
+  background: var(--workspace-hover);
 }
 .editor-shell[data-ui-mode="figma"] .inspector .field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
 .editor-shell[data-ui-mode="figma"] .inspector .alignment-controls { gap: 2px; margin: 4px 0 8px; }
@@ -446,6 +471,17 @@
   padding: 3px 0;
   color: var(--workspace-muted);
   font-size: 10px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .paint-options .field-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+.editor-shell[data-ui-mode="figma"] .inspector .paint-options .labeled-select {
+  justify-content: space-between;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .paint-options .labeled-select select {
+  min-width: 96px;
+  flex: 1;
+  width: auto;
 }
 .editor-shell[data-ui-mode="figma"] .inspector [data-property-section] .property-card {
   padding: 5px 6px;
@@ -524,6 +560,27 @@
   padding: 0;
   border-radius: 7px;
 }
+.editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools.figma-vector-edit-toolbar {
+  flex-wrap: nowrap;
+  width: max-content;
+  max-width: calc(100% - 24px);
+}
+.editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools.figma-vector-edit-toolbar > .tool-group {
+  flex: none;
+  flex-wrap: nowrap;
+  min-width: max-content;
+  max-width: none;
+}
+.editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools.figma-vector-edit-toolbar
+  :is(.tool-group > button) {
+  flex: none;
+  width: auto;
+  height: 32px;
+  min-width: max-content;
+  min-height: 32px;
+  padding: 0 10px;
+  white-space: nowrap;
+}
 .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .tool-popover > .tool-picker-arrow {
   width: 16px;
   min-width: 16px;
@@ -573,6 +630,12 @@
   background: var(--workspace-selected);
   color: var(--workspace-selected-ink);
   box-shadow: inset 0 0 0 1px rgba(13, 153, 255, 0.35);
+}
+.editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools
+  :is(.tool-group > button, .tool-popover > button, .figma-toolbelt-mode > button):is(.active, [aria-pressed="true"], [aria-expanded="true"], [aria-checked="true"]):hover:not(:disabled) {
+  background: #d6edff;
+  color: var(--workspace-selected-ink);
+  box-shadow: inset 0 0 0 1px rgba(13, 153, 255, 0.5);
 }
 
 .property-color-popover[data-ui-mode="figma"] {
@@ -662,11 +725,41 @@
 .paint-inline-alpha { display: flex; align-items: center; max-width: 48px; padding-inline-start: 2px; border-inline-start: 1px solid var(--workspace-border); }
 .paint-inline-alpha input { text-align: right; }
 .paint-inline-alpha > span { color: var(--workspace-muted); padding-inline: 2px; }
-.editor-shell[data-ui-mode="figma"] .selection-color-count { font-variant-numeric: tabular-nums; color: var(--workspace-muted); }
-.editor-shell[data-ui-mode="figma"] .selection-color-row input.color-readout {
-  width: 72px;
-  min-width: 72px;
+.editor-shell[data-ui-mode="figma"] .selection-color-row {
+  gap: 4px;
+}
+.editor-shell[data-ui-mode="figma"] .selection-color-row .color-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 4px;
+}
+.editor-shell[data-ui-mode="figma"] .selection-color-count {
+  flex-shrink: 0;
   font-variant-numeric: tabular-nums;
+  color: var(--workspace-muted);
+}
+.editor-shell[data-ui-mode="figma"] .selection-color-select {
+  flex-shrink: 0;
+}
+.editor-shell[data-ui-mode="figma"] .selection-color-row input.color-readout {
+  flex: 1 1 82px;
+  width: auto;
+  min-width: 82px;
+  padding-inline: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.property-color-blend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--workspace-muted);
+}
+.property-color-blend select {
+  min-width: 0;
+  flex: 1;
 }
 .editor-shell[data-ui-mode="figma"] > footer[hidden] {
   display: none !important;
@@ -959,12 +1052,39 @@
 }
 
 /* Figma UI3 compact Inspector layouts (Position, Appearance, Fill, Stroke, Effects, Auto Layout, Typography) */
-.editor-shell[data-ui-mode="figma"] .inspector .number-field > span {
-  flex: none;
-  max-width: 42px;
+.editor-shell[data-ui-mode="figma"] .inspector .number-field > .number-scrub {
+  flex: 0 1 auto;
+  max-width: 9em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .field-grid .number-field > .number-scrub {
+  flex: none;
+  max-width: 42px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .ellipse-arc-fields .number-field > .number-scrub,
+.editor-shell[data-ui-mode="figma"] .inspector .selection-spacing-fields .number-field > .number-scrub,
+.editor-shell[data-ui-mode="figma"] .inspector .stop-row .number-field > .number-scrub {
+  flex: none;
+  max-width: none;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .number-field > .number-unit {
+  flex: none;
+  max-width: none;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .selection-spacing-fields.field-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+.editor-shell[data-ui-mode="figma"] .inspector .paint-editor .number-field > span {
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .effect-fields .number-field > span {
+  max-width: 56px;
+  overflow: visible;
+  text-overflow: clip;
 }
 .figma-constraints-disclosure {
   margin-top: 5px;
@@ -1073,11 +1193,16 @@
   border-radius: 0;
   background: transparent;
 }
+.editor-shell[data-ui-mode="figma"] .figma-paint-item .paint-color-row {
+  margin: 2px 0 4px;
+  min-height: 28px;
+}
 .figma-paint-row-actions {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  height: 29px;
+  height: 28px;
+  margin-top: 2px;
 }
 .figma-paint-row-actions .mini-actions {
   gap: 2px;
@@ -1267,14 +1392,36 @@
 .figma-type-align-row > select {
   flex: 1;
   min-width: 0;
-  height: 26px;
+  height: 28px;
+  padding: 0 8px;
+  line-height: 26px;
+  box-sizing: border-box;
 }
-.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="typography"] .text-editor textarea {
-  min-height: 30px;
-  height: 30px;
-  padding: 5px 7px;
-  font-size: 11px;
-  resize: vertical;
+.editor-shell[data-ui-mode="figma"] .inspector .text-style-panel .number-field > span {
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+}
+.text-style-panel label.check-row {
+  justify-content: flex-start;
+  gap: 8px;
+  width: auto;
+}
+.sketch-font-tool-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.sketch-font-tool-stack > button,
+.sketch-font-tool-stack > details > summary {
+  justify-content: flex-start;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid var(--workspace-border, #e6e6e6);
+  border-radius: 6px;
+  background: var(--workspace-field, #f5f5f5);
+  text-align: left;
 }
 .figma-type-font-tools {
   display: flex;

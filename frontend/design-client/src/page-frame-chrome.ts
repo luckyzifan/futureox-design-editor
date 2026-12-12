@@ -4,6 +4,10 @@ import type { UiMode } from './interface-preference'
 import { SELECTION_BLUE, SKETCH_SELECTION } from './selection-blue'
 
 export const FRAME_TITLE_SIZE = 11
+/** Figma desktop component-set chrome. The container stays this purple when selected. */
+export const COMPONENT_SET_PURPLE = '#9747ff'
+/** Figma mask outline. Distinct from selection blue and component purple. */
+export const MASK_OUTLINE_GREEN = '#1bc47d'
 export const CANVAS_CHROME_FONT = 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif'
 let frameTitleMeasure: OffscreenCanvasRenderingContext2D | null | undefined
 
@@ -65,6 +69,9 @@ export type FrameChrome = {
 }
 
 export function frameChromeLabel(node: DesignNode, selected: boolean, uiMode?: UiMode): FrameChrome {
+  if (node.componentSet && uiMode !== 'sketch') {
+    return { offset: { x: 0, y: -12 }, color: COMPONENT_SET_PURPLE, kind: 'section-title' }
+  }
   if (node.kind === 'section') {
     if (uiMode === 'sketch') return {
       offset: { x: 0, y: -12 }, color: selected ? SKETCH_SELECTION : '#73778b', kind: 'section-title', bold: true,

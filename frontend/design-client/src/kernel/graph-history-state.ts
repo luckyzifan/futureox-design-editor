@@ -131,6 +131,30 @@ export function createGraphHistoryState(
       revision++
       return result(changed)
     },
+    amend(expectedRevision: number, candidate: DesignDocument, scope: EditScope = { source: 'user' }): EditResult {
+      assertLive()
+      if (expectedRevision !== revision) throw Error('编辑历史版本冲突')
+      if (candidate.id !== current.id) throw Error('编辑操作不能改变文件标识')
+      const previous = undoSnaps.at(-1)
+      if (!previous) return this.apply(expectedRevision, candidate, scope)
+      const after = shareDocument(previous, candidate), changed = documentPatch(previous, after)
+      if (!graph.undo()) throw Error('内核未完成撤销')
+      undoSnaps.pop()
+      redoSnaps.length = 0
+      current = previous
+      revision++
+      if (after === previous) {
+        const json = measureCpuStage(CpuStage.serialize, () => augmentedDocumentJson(after, currentPreparedDocumentJson(after)))
+        measureCpuStage(CpuStage.historyApply, () => graph.replaceDocument(json, scope))
+        mode = 'document'; frameBytes = 0
+        undoSnaps.push(current)
+        if (undoSnaps.length > graph.undoDepth()) undoSnaps.splice(0, undoSnaps.length - graph.undoDepth())
+        current = after
+        revision++
+        return result(changed)
+      }
+      return this.apply(revision, after, scope)
+    },
     undo(): EditResult {
       assertLive()
       if (graph.undoDepth() !== undoSnaps.length) throw Error('编辑历史与内核撤销记录不一致')

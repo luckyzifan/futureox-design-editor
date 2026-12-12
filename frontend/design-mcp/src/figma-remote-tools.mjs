@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { inspectMediaDimensions } from './figma-shared.mjs'
 import { isRecord } from './framing.mjs'
 import { fileKeyForDocument } from './figma-ids.mjs'
 
@@ -76,7 +77,7 @@ export const REMOTE_FIGMA_TOOLS = Object.freeze([
   tool('get_libraries', 'List the local design-system library for the enabled document: variable collections, variables, main components, and shared paint/text/effect styles. offset paginates the local library list. Team, organization, and Community libraries do not exist locally.', {
     offset: { type: 'integer', minimum: 0, maximum: 1000000 },
   }, ['fileKey']),
-  tool('search_design_system', 'Search the local design system for components, variables, and shared styles. queries are answered in order, with at most 20 matches each. includeLibraryKeys adds libraryKey local-document to matches; disableCodeConnect is accepted and has no effect. No Code Connect map exists.', {
+  tool('search_design_system', 'Search the local design system for components, variables, and shared styles. queries are answered in order, with at most 20 matches each. includeLibraryKeys adds libraryKey local-document to matches; disableCodeConnect is accepted for schema compatibility and has no effect, because this search does not consult the local Code Connect map.', {
     queries: {
       type: 'array', minItems: 1, maxItems: 20,
       items: {
@@ -90,10 +91,10 @@ export const REMOTE_FIGMA_TOOLS = Object.freeze([
     includeLibraryKeys: { type: 'boolean' },
     disableCodeConnect: { type: 'boolean' },
   }, ['fileKey', 'queries']),
-  tool('get_context_for_code_connect', 'Read local component metadata for the given node: name, kind, size, variants, component properties, slots, component-set identity, instance link, template keys, instance ids, and a bounded descendant outline. Code Connect templates and code mappings are not stored locally, so codeConnect.available is false and no template is invented.', {
+  tool('get_context_for_code_connect', 'Read local component metadata for the given node, including variant, slot, instance, and template keys and a bounded descendant outline. Read stored mappings separately with get_code_connect_map.', {
     nodeId: ID,
   }, ['fileKey', 'nodeId']),
-  tool('export_video', 'Export an animated frame as MP4. This local build has no timeline renderer or video encoder, so every start or poll request returns unsupported_remote_capability and creates no job. fps, quality, constraint, and ttlSeconds are validated against the documented ranges before the typed error is returned.', {
+  tool('export_video', 'Export an animated frame as MP4. Video export is not exposed through this MCP session (the desktop application bakes timeline frames and encodes MP4/WebM with its bundled FFmpeg outside MCP), so every start or poll request returns unsupported_remote_capability and creates no job. fps, quality, constraint, and ttlSeconds are validated against the documented ranges before the typed error is returned.', {
     nodeId: ID,
     jobId: { type: 'string', minLength: 1, maxLength: 256 },
     fps: { type: 'integer', minimum: 5, maximum: 60 },
@@ -242,11 +243,11 @@ export const REMOTE_FIGMA_TOOL_NAMES = new Set(TOOLS_BY_NAME.keys())
 /** Additive gap rows for docs/FIGMA_MCP_FACADE.md consumers. Remote-only
  * capabilities are listed instead of silently absent. */
 export const REMOTE_FIGMA_GAPS = Object.freeze([
-  { id: 'export_video', tool: 'export_video', status: 'unsupported', detail: 'Listed with the documented fps, quality, constraint, and ttlSeconds schema. Returns unsupported_remote_capability; no MP4 renderer or job queue exists locally.' },
+  { id: 'export_video', tool: 'export_video', status: 'unsupported', detail: 'Listed with the documented fps, quality, constraint, and ttlSeconds schema. Returns unsupported_remote_capability; no MCP video job queue exists, and the bundled FFmpeg encoder in the desktop application is not reachable from this session.' },
   { id: 'get_comments', tool: 'get_comments', status: 'local', detail: 'Reads local document reviews through review.list, including replies, positions, and resolved state. No Figma reactions, mentions, unread state, or image attachments.' },
   { id: 'get_libraries', tool: 'get_libraries', status: 'local', detail: 'Returns the single local-document library with collections, variables, main components, and shared styles, paged by offset. No team, organization, Community, or cross-file library.' },
-  { id: 'get_context_for_code_connect', tool: 'get_context_for_code_connect', status: 'local', detail: 'Returns local component variants, properties, slots, template keys, instance ids, and a bounded descendant outline. Code Connect templates and mappings are not stored.' },
-  { id: 'search_design_system', tool: 'search_design_system', status: 'local', detail: 'Searches local components, variables, and shared styles in query order. No Code Connect map exists.' },
+  { id: 'get_context_for_code_connect', tool: 'get_context_for_code_connect', status: 'local', detail: 'Returns local component variants, properties, slots, template keys, instance ids, and a bounded descendant outline. Read stored mappings separately with get_code_connect_map.' },
+  { id: 'search_design_system', tool: 'search_design_system', status: 'local', detail: 'Searches local components, variables, and shared styles in query order. This search does not consult the local Code Connect map.' },
   { id: 'generate_vector_illustration', tool: 'generate_vector_illustration', status: 'unsupported', detail: 'Listed. Returns unsupported_remote_capability; no vector generation model or AI credits exist locally. Import SVG with upload_assets instead.' },
   { id: 'generative_plugins', tool: 'list_generative_plugins, get_generative_plugin, create_generative_plugin, update_generative_plugin', status: 'unsupported', detail: 'All four are listed. Every call returns unsupported_remote_capability; no account plugin library, source store, or build service exists locally.' },
   { id: 'shaders', tool: 'list_shaders, get_shader, list_file_shaders, create_shader, update_shader', status: 'unsupported', detail: 'All five are listed. Every call returns unsupported_remote_capability; the local document model has no shader fills, effects, source store, or build service.' },
@@ -353,31 +354,8 @@ function rasterInfo(dataUrl) {
   if (!match) return null
   const mime = `image/${match[1]}`
   const bytes = Buffer.from(match[2], 'base64')
-  if (mime === 'image/png' && bytes.length >= 24) return { mime, bytes, width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }
-  if (mime === 'image/gif' && bytes.length >= 10) return { mime, bytes, width: bytes.readUInt16LE(6), height: bytes.readUInt16LE(8) }
-  if (mime === 'image/webp' && bytes.length >= 30 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') {
-    const kind = bytes.toString('ascii', 12, 16)
-    if (kind === 'VP8X') return { mime, bytes, width: 1 + bytes.readUIntLE(24, 3), height: 1 + bytes.readUIntLE(27, 3) }
-    if (kind === 'VP8 ' && bytes.length >= 30) return { mime, bytes, width: bytes.readUInt16LE(26) & 0x3fff, height: bytes.readUInt16LE(28) & 0x3fff }
-    if (kind === 'VP8L' && bytes.length >= 25) {
-      const bits = bytes.readUInt32LE(21)
-      return { mime, bytes, width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 }
-    }
-  }
-  if (mime === 'image/jpeg' && bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
-    let at = 2
-    while (at + 9 < bytes.length) {
-      if (bytes[at] !== 0xff) { at += 1; continue }
-      const marker = bytes[at + 1]
-      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { at += 2; continue }
-      const length = bytes.readUInt16BE(at + 2)
-      if (length < 2) break
-      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker))
-        return { mime, bytes, width: bytes.readUInt16BE(at + 7), height: bytes.readUInt16BE(at + 5) }
-      at += 2 + length
-    }
-  }
-  return { mime, bytes, width: null, height: null }
+  const { width, height } = inspectMediaDimensions(bytes, mime)
+  return { mime, bytes, width, height }
 }
 
 function blankDocument(fileName) {
@@ -641,7 +619,7 @@ async function searchDesignSystem(facade, args, context, { failure, done, identi
     results,
     libraries: [{ key: 'local-document', name: 'Local document', source: 'local' }],
     disableCodeConnectIgnored: args.disableCodeConnect !== undefined,
-    note: 'Local components, variables, and shared styles only. No team library search, cross-file component index, or Code Connect mapping store.',
+    note: 'Searches components, variables, and shared styles in the enabled document. Read stored mappings separately with get_code_connect_map.',
   })
 }
 
@@ -695,9 +673,9 @@ async function getContextForCodeConnect(facade, args, context, { failure, done, 
     descendantsTruncated,
     codeConnect: {
       available: false, mappings: [],
-      note: 'No Code Connect template or mapping store exists in this local application. This response is local component metadata only.',
+      note: 'Read stored Code Connect mappings separately with get_code_connect_map.',
     },
-    note: 'Local Futureox component metadata. It does not generate or store Code Connect templates and does not claim Figma Code Connect parity.',
+    note: 'Local Futureox component metadata for the enabled document.',
   })
 }
 

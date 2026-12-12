@@ -2,7 +2,8 @@ import { expect, test } from 'vitest'
 import { Editor } from '../engine'
 import { apply, worldMatrix } from '../geometry'
 import { interfacePreference } from '../interface-preference'
-import { blank, defaultLayout, defaultSizing, LAYOUT_GAP_LIMIT, node, type DesignDocument } from '../model'
+import { blank, defaultLayout, defaultSizing, LAYOUT_GAP_LIMIT, node, paint, type DesignDocument } from '../model'
+import { emptySystem } from '../design-system'
 import { selectionMetric } from '../selection-properties'
 import { createEditorDesignAutomation } from '../automation/index'
 import { prepareLayoutAdd, prepareLayoutRemove } from './layout-command'
@@ -320,6 +321,53 @@ test('normalized empty binding maps do not disable ordinary layout controls',()=
  expect(after.nodes[f.frame.id].layout?.mode).toBe('horizontal')
  const removed=parity(after,[f.frame.id],'none')
  expect(removed.nodes[f.frame.id].layout).toBeUndefined()
+})
+
+test('#2436 appearance-only fill bindings do not block auto layout on an empty frame; geometry bindings still do', () => {
+ const previous = interfacePreference.getSnapshot()
+ interfacePreference.set({ uiMode: 'figma' })
+ const doc = blank(), frame = node('frame', 24, 24, 212, 110)
+ doc.schemaVersion = 6
+ doc.designSystem = emptySystem()
+ doc.designSystem.collections.theme = { name: 'Theme', modes: ['day'], defaultMode: 'day' }
+ doc.designSystem.variables['brand-color'] = { name: 'Brand', collection: 'theme', kind: 'color', values: { day: '#d9d9d9' } }
+ doc.designSystem.variables['size-variable'] = { name: 'Size', collection: 'theme', kind: 'number', values: { day: 100 } }
+ frame.fills = [{ ...paint('#d9d9d9') }]
+ frame.bindings = { 'fills.0.color': 'brand-color' }
+ doc.nodes[frame.id] = frame; doc.pages[0].children = [frame.id]
+ const editor = new Editor(doc)
+ try {
+   editor.select([frame.id])
+   editor.autoLayout('horizontal')
+   expect(editor.state.doc.nodes[frame.id].layout?.mode).toBe('horizontal')
+   expect(editor.state.doc.nodes[frame.id].bindings).toEqual({ 'fills.0.color': 'brand-color' })
+   const laidOut = editor.state.doc
+   editor.undo()
+   expect(editor.state.doc.nodes[frame.id].layout).toBeUndefined()
+   editor.redo()
+   expect(editor.state.doc).toEqual(laidOut)
+
+   // Right-click Add auto layout and Shift+A use the inferred route.
+   const inferred = node('frame', 300, 24, 212, 110)
+   inferred.fills = [{ ...paint('#d9d9d9') }]
+   inferred.bindings = { 'fills.0.color': 'brand-color' }
+   editor.change('添加空画框', draft => {
+     draft.nodes[inferred.id] = inferred
+     draft.pages[0].children.push(inferred.id)
+   }, [inferred.id])
+   editor.autoLayout()
+   expect(editor.state.doc.nodes[inferred.id].layout?.mode).not.toBe('none')
+
+   editor.update([frame.id], { bindings: { 'fills.0.color': 'brand-color', width: 'size-variable' } })
+   expect(editor.state.doc.nodes[frame.id].bindings?.width).toBe('size-variable')
+   editor.select([frame.id])
+   const before = editor.state.doc
+   expect(() => editor.autoLayout('horizontal')).toThrow(/Bound or dependent layout geometry/)
+   expect(editor.state.doc).toBe(before)
+ } finally {
+   editor.dispose()
+   interfacePreference.set(previous)
+ }
 })
 
 test('existing master frame layout is a property edit, updates instances and remains undoable',()=>{

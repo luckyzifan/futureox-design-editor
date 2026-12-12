@@ -11,7 +11,7 @@ const hasReferences = (
   inheritedModes?: Readonly<Record<string, string>>,
   allowTopLevelInstance = false,
 ) =>
-  !!(node.component || node.componentSet ||
+  !!(node.component || node.componentSet || node.componentKey ||
     (node.instance && (!allowTopLevelInstance || Object.keys(node.instance.slotContents || {}).length > 0)) ||
     node.instanceOrigin || (booleanGeometry && node.booleanOperation) ||
     node.repeat || node.textPath ||

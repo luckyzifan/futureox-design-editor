@@ -432,7 +432,9 @@ pub(crate) fn capture_rotated_local_scene(
         if truncated.clip
             && truncated.radii == [0.; 4]
             && truncated.children.iter().all(|cid| {
-                ancestor_path.get(depth + 1).is_some_and(|(next_anc, _)| next_anc == cid)
+                ancestor_path
+                    .get(depth + 1)
+                    .is_some_and(|(next_anc, _)| next_anc == cid)
                     || doc.nodes.get(cid).is_some_and(|ch| {
                         !ch.visible
                             || (ch.kind == "rectangle"
@@ -471,7 +473,11 @@ pub(crate) fn capture_rotated_local_scene(
         return false;
     };
     let wrapper_transform = rot.local_matrix().concat(page_to_lens);
-    if wrapper_transform.0.iter().any(|v| !v.is_finite() || v.abs() > 1e7) {
+    if wrapper_transform
+        .0
+        .iter()
+        .any(|v| !v.is_finite() || v.abs() > 1e7)
+    {
         return false;
     }
 
@@ -527,9 +533,10 @@ pub(crate) fn capture_rotated_local_scene(
             || node.dynamic_stroke.is_some()
             || node.text_path.is_some()
             || node.connector.is_some()
-            || node.effects.iter().any(|e| {
-                e.visible && matches!(e.kind.as_str(), "background-blur" | "glass")
-            })
+            || node
+                .effects
+                .iter()
+                .any(|e| e.visible && matches!(e.kind.as_str(), "background-blur" | "glass"))
             || node
                 .fills
                 .iter()
@@ -555,12 +562,19 @@ pub(crate) fn capture_rotated_local_scene(
             continue;
         };
         let mut bindings = serde_json::Map::new();
-        for key in ["sketchSourceBitmap", "sketchSourceCoverImageFill", crate::sketch_round::RECEIPT] {
+        for key in [
+            "sketchSourceBitmap",
+            "sketchSourceCoverImageFill",
+            crate::sketch_round::RECEIPT,
+        ] {
             if crate::interop::sketch_binding(doc, source_node, key) == Some("true") {
                 bindings.insert(key.into(), serde_json::json!("true"));
             }
         }
-        if source_node.fills.first().is_some_and(|paint| paint.kind == "linear")
+        if source_node
+            .fills
+            .first()
+            .is_some_and(|paint| paint.kind == "linear")
             && let Some(binding) = crate::sketch_gradient::render_paint_binding(doc, source_node)
         {
             has_sketch_gradient = true;
@@ -763,30 +777,61 @@ pub fn rotated_local_capture_rect(
     let ix1 = (ox1 + pad).min(full_w - 1);
     let iy0 = (oy0 - pad).max(0);
     let iy1 = (oy1 + pad).min(full_h - 1);
-    Some(Rect::new(ix0, iy0, (ix1 - ix0 + 1) as u32, (iy1 - iy0 + 1) as u32))
+    Some(Rect::new(
+        ix0,
+        iy0,
+        (ix1 - ix0 + 1) as u32,
+        (iy1 - iy0 + 1) as u32,
+    ))
 }
 
 /// An opaque clipped board remains underneath a rotated progressive capture
 /// that reaches outside it. Sample the authored solid; transparent boards
 /// must still reveal a transparent edge. Coordinates here are parent-local.
 pub(crate) fn clipped_backdrop_base(
-    doc: &crate::scene::Document, parent: &crate::scene::Node, lens: &crate::scene::Node,
+    doc: &crate::scene::Document,
+    parent: &crate::scene::Node,
+    lens: &crate::scene::Node,
 ) -> Option<Pixel> {
-    let fx = lens.backdrop_effect().filter(|fx| fx.radius > 0. && fx.sketch_ramp().is_some())?;
-    if doc.color_management.is_some() || parent.kind != "frame" || !parent.clip || parent.mask
-        || parent.radii != [0.; 4] || lens.transform.0[1] == 0. || lens.transform.0[2] == 0.
-    { return None; }
+    let fx = lens
+        .backdrop_effect()
+        .filter(|fx| fx.radius > 0. && fx.sketch_ramp().is_some())?;
+    if doc.color_management.is_some()
+        || parent.kind != "frame"
+        || !parent.clip
+        || parent.mask
+        || parent.radii != [0.; 4]
+        || lens.transform.0[1] == 0.
+        || lens.transform.0[2] == 0.
+    {
+        return None;
+    }
     let mut backgrounds = parent.background_fills();
     let paint = backgrounds.next()?;
-    if backgrounds.next().is_some() || !paint.visible || paint.kind != "solid"
-        || paint.blend != "normal" || paint.opacity != 1.
-    { return None; }
-    let crosses = [[0., 0.], [lens.width, 0.], [0., lens.height], [lens.width, lens.height]]
-        .into_iter().map(|[x, y]| lens.transform.point(Point::new(x, y)))
-        .any(|p| p.x < 0. || p.y < 0. || p.x > parent.width || p.y > parent.height);
-    if !crosses { return None; }
+    if backgrounds.next().is_some()
+        || !paint.visible
+        || paint.kind != "solid"
+        || paint.blend != "normal"
+        || paint.opacity != 1.
+    {
+        return None;
+    }
+    let crosses = [
+        [0., 0.],
+        [lens.width, 0.],
+        [0., lens.height],
+        [lens.width, lens.height],
+    ]
+    .into_iter()
+    .map(|[x, y]| lens.transform.point(Point::new(x, y)))
+    .any(|p| p.x < 0. || p.y < 0. || p.x > parent.width || p.y > parent.height);
+    if !crosses {
+        return None;
+    }
     let mut color = crate::color::pixel(None, &paint.color, 1.).ok()?;
-    if color.0[3] != 1. { return None; }
+    if color.0[3] != 1. {
+        return None;
+    }
     if let Some(controls) = fx.color_controls.as_ref().filter(|c| !c.is_identity()) {
         color = crate::color_controls::apply_matrix(color, &controls.matrix());
         color = Pixel([
@@ -814,7 +859,10 @@ impl Field {
     ) -> Result<Self, String> {
         let ramp = params.sketch.as_ref().ok_or("Missing Sketch blur ramp")?;
         let inverse = matrix.inverse_composed(bounds)?.0;
-        let axis = [params.end[0] - params.start[0], params.end[1] - params.start[1]];
+        let axis = [
+            params.end[0] - params.start[0],
+            params.end[1] - params.start[1],
+        ];
         let first = ramp.stops.first().ok_or("Missing Sketch blur stop")?.offset;
         let last = ramp.stops.last().ok_or("Missing Sketch blur stop")?.offset;
         // Sketch draws between the first and last handles along the authored
@@ -875,8 +923,6 @@ impl Field {
         };
         strength + (end - strength) * ((position - low) / (high - low))
     }
-
-
 }
 
 /// Values for the matching GPU box pass. Keep the coordinates in physical
@@ -951,7 +997,11 @@ pub fn scheduled_boxes(params: &GradientBlurParameters, sigma: f64) -> usize {
 // The existing admission unit is one layer sigma or a backdrop radius times
 // 0.75 × sqrt(2). In native controls the backdrop uses 1.5 × authored radius.
 fn optical_scale(backdrop: bool) -> f32 {
-    if backdrop { std::f32::consts::SQRT_2 } else { 1. }
+    if backdrop {
+        std::f32::consts::SQRT_2
+    } else {
+        1.
+    }
 }
 
 fn optical_levels(backdrop: bool) -> impl Iterator<Item = f32> {
@@ -967,7 +1017,9 @@ pub(crate) fn plate_sigmas(maximum: f32, backdrop: bool) -> Vec<f32> {
     if maximum.is_finite() && maximum * optical_scale(backdrop) > 0.75 {
         for level in optical_levels(backdrop) {
             levels.push(level);
-            if level >= maximum { break; }
+            if level >= maximum {
+                break;
+            }
         }
     }
     levels
@@ -977,14 +1029,22 @@ pub(crate) fn plate_sigmas(maximum: f32, backdrop: bool) -> Vec<f32> {
 /// WebGL. The two header words are the per-stage sigma and box-pair count;
 /// subsequent words, if present, are center and positive Gaussian weights.
 pub fn plate_filter(level: f32, backdrop: bool) -> Vec<f32> {
-    if !level.is_finite() || !(0. ..=512.).contains(&level) || level == 0. { return Vec::new(); }
+    if !level.is_finite() || !(0. ..=512.).contains(&level) || level == 0. {
+        return Vec::new();
+    }
     let sigma = level * optical_scale(backdrop);
     let radius = (4. * sigma).round() as usize;
     if radius <= 192 {
         let sigma = f64::from(sigma);
         let mut weights = vec![sigma as f32, 0.];
-        let norm = (1..=radius).map(|k| (-0.5 * (k as f64 / sigma).powi(2)).exp()).sum::<f64>() * 2. + 1.;
-        weights.extend((0..=radius).map(|k| ((-0.5 * (k as f64 / sigma).powi(2)).exp() / norm) as f32));
+        let norm = (1..=radius)
+            .map(|k| (-0.5 * (k as f64 / sigma).powi(2)).exp())
+            .sum::<f64>()
+            * 2.
+            + 1.;
+        weights.extend(
+            (0..=radius).map(|k| ((-0.5 * (k as f64 / sigma).powi(2)).exp() / norm) as f32),
+        );
         weights
     } else if sigma > 512. {
         // Two half-variance stages keep each physical operator within its
@@ -996,17 +1056,32 @@ pub fn plate_filter(level: f32, backdrop: bool) -> Vec<f32> {
 }
 
 pub(crate) fn plate_read_reach(params: &GradientBlurParameters, sigma: f64, backdrop: bool) -> i32 {
-    let strongest = params.sketch.as_ref()
-        .map(|ramp| ramp.stops.iter().map(|s| s.strength as f32).fold(0., f32::max))
+    let strongest = params
+        .sketch
+        .as_ref()
+        .map(|ramp| {
+            ramp.stops
+                .iter()
+                .map(|s| s.strength as f32)
+                .fold(0., f32::max)
+        })
         .unwrap_or(1.);
     let max = (sigma as f32) * strongest;
-    if !max.is_finite() || max * optical_scale(backdrop) <= 0.75 { return 0; }
+    if !max.is_finite() || max * optical_scale(backdrop) <= 0.75 {
+        return 0;
+    }
     let level = optical_levels(backdrop).find(|&l| l >= max).unwrap_or(512.);
     let physical = level * optical_scale(backdrop);
     let taps = (4. * physical).round() as i32;
-    if taps <= 192 { return taps; }
+    if taps <= 192 {
+        return taps;
+    }
     let stages = if physical > 512. { 2 } else { 1 };
-    let sigma = if stages == 2 { physical / std::f32::consts::SQRT_2 } else { physical };
+    let sigma = if stages == 2 {
+        physical / std::f32::consts::SQRT_2
+    } else {
+        physical
+    };
     let (radius, edge) = box_radius(sigma, 4);
     4 * stages * (radius as i32 + i32::from(edge > 0.))
 }
@@ -1047,18 +1122,67 @@ fn blur_uniform_plate(
                 crate::render_cancellation::checkpoint()?;
                 let start = if horizontal { k * w } else { k };
                 let line = &mut scratch.original[..len];
-                for (i, px) in line.iter_mut().enumerate() { *px = out.pixels[start + i * stride].0; }
-                for i in 0..len {
+                // The scratch line is immutable during each convolution. It
+                // doubles as the exact key for the previous output line.
+                let mut repeated = k > 0;
+                let mut uniform = clamp_edges;
+                let first = out.pixels[start].0.map(f32::to_bits);
+                for (i, px) in line.iter_mut().enumerate() {
+                    let input = out.pixels[start + i * stride].0;
+                    if repeated || uniform {
+                        let bits = input.map(f32::to_bits);
+                        repeated = repeated && bits == px.map(f32::to_bits);
+                        uniform = uniform && bits == first;
+                    }
+                    *px = input;
+                }
+                if repeated {
+                    if horizontal {
+                        out.pixels.copy_within(start - w..start, start);
+                    } else {
+                        for row in out.pixels.chunks_exact_mut(w) {
+                            row[k] = row[k - 1];
+                        }
+                    }
+                    continue;
+                }
+                // For replicated edges every tap of a constant line is the
+                // same. Still evaluate the weighted sum once: a normalized
+                // f32 kernel need not sum to exactly one in this order.
+                let count = if uniform { 1 } else { len };
+                for i in 0..count {
                     let mut sum = line[i].map(|v| v * weights[0]);
                     for (d, &weight) in weights.iter().enumerate().skip(1) {
-                        let left = if d <= i { line[i - d] } else if clamp_edges { line[0] } else { [0.; 4] };
-                        let right = if i + d < len { line[i + d] } else if clamp_edges { line[len - 1] } else { [0.; 4] };
-                        for c in 0..4 { sum[c] += (left[c] + right[c]) * weight; }
+                        let left = if d <= i {
+                            line[i - d]
+                        } else if clamp_edges {
+                            line[0]
+                        } else {
+                            [0.; 4]
+                        };
+                        let right = if i + d < len {
+                            line[i + d]
+                        } else if clamp_edges {
+                            line[len - 1]
+                        } else {
+                            [0.; 4]
+                        };
+                        for c in 0..4 {
+                            sum[c] += (left[c] + right[c]) * weight;
+                        }
                     }
                     out.pixels[start + i * stride] = Pixel(sum);
                 }
+                if uniform {
+                    let pixel = out.pixels[start];
+                    for i in 1..len {
+                        out.pixels[start + i * stride] = pixel;
+                    }
+                }
             }
-            if byte { out.quantize_rgba8(); }
+            if byte {
+                out.quantize_rgba8();
+            }
         }
         return Ok(());
     }
@@ -1122,7 +1246,11 @@ fn blur_uniform_plate(
                 }))
             };
             for i in 0..interior_start {
-                let offset = if horizontal { line * w + i } else { i * w + line };
+                let offset = if horizontal {
+                    line * w + i
+                } else {
+                    i * w + line
+                };
                 out.pixels[offset] = edge_pixel(i);
             }
             if horizontal {
@@ -1155,7 +1283,11 @@ fn blur_uniform_plate(
                 }
             }
             for i in interior_end..length {
-                let offset = if horizontal { line * w + i } else { i * w + line };
+                let offset = if horizontal {
+                    line * w + i
+                } else {
+                    i * w + line
+                };
                 out.pixels[offset] = edge_pixel(i);
             }
         }
@@ -1191,10 +1323,14 @@ fn apply_optical_plates(
         original: vec![[0.; 4]; max_line],
     };
     let mut current = original.new_like(original.rect)?;
-    let filter_words = levels.iter().map(|level| {
-        let radius = (4. * level * optical_scale(clamp_edges)).round() as usize;
-        if radius <= 192 { 3 + radius } else { 2 }
-    }).max().unwrap_or(0);
+    let filter_words = levels
+        .iter()
+        .map(|level| {
+            let radius = (4. * level * optical_scale(clamp_edges)).round() as usize;
+            if radius <= 192 { 3 + radius } else { 2 }
+        })
+        .max()
+        .unwrap_or(0);
     let _weights = output.reserve_scratch::<f32>(filter_words)?;
     let mut prev_sigma = 0f32;
     for &level in levels.iter().skip(1) {
@@ -1206,8 +1342,16 @@ fn apply_optical_plates(
             clamp_edges,
             byte,
         )?;
-        let lo = if prev_sigma > 0. { prev_sigma } else { level * (0.7 / 1.5) };
-        let interval = if prev_sigma > 0. { (level / lo).log2() } else { level - lo };
+        let lo = if prev_sigma > 0. {
+            prev_sigma
+        } else {
+            level * (0.7 / 1.5)
+        };
+        let interval = if prev_sigma > 0. {
+            (level / lo).log2()
+        } else {
+            level - lo
+        };
         for y in 0..h {
             crate::render_cancellation::checkpoint()?;
             for x in 0..w {
@@ -1224,7 +1368,8 @@ fn apply_optical_plates(
                         } else {
                             ((local - lo) / interval).clamp(0., 1.)
                         };
-                        output.pixels[index] = Pixel(lerp4(output.pixels[index].0, current.pixels[index].0, t));
+                        output.pixels[index] =
+                            Pixel(lerp4(output.pixels[index].0, current.pixels[index].0, t));
                     }
                 }
             }
@@ -1322,17 +1467,11 @@ fn apply_with_boxes(
     // radius. A prescribed mask changes the output kernel at the sample,
     // not the radii of its neighboring input pixels.
     if uniform_sigma.is_none() && !forced {
-        if sigma * strongest * optical_scale(clamp_edges) <= 0.75 { return Ok(source); }
+        if sigma * strongest * optical_scale(clamp_edges) <= 0.75 {
+            return Ok(source);
+        }
         let original = source.try_clone()?;
-        return apply_optical_plates(
-            source,
-            &original,
-            origin,
-            sigma,
-            clamp_edges,
-            byte,
-            &field,
-        );
+        return apply_optical_plates(source, &original, origin, sigma, clamp_edges, byte, &field);
     }
     let sharp = field
         .stops
@@ -1605,6 +1744,60 @@ mod tests {
     }
 
     #[test]
+    fn repeated_plate_lines_match_independent_fir_gathers() {
+        for clamp in [false, true] {
+            for byte in [false, true] {
+                let mut source = stripes(18, 13);
+                source.pixels[4 * 18 + 5].0[1] = 0.25_f32.next_up();
+                source.pixels[8 * 18 + 7].0[2] = -0.125;
+                let mut actual = source.new_like(source.rect).unwrap();
+                let mut scratch = PlateScratch {
+                    prefix: vec![],
+                    original: vec![[0.; 4]; 18],
+                };
+                blur_uniform_plate(&source, &mut actual, &mut scratch, 2.75, clamp, byte).unwrap();
+                let filter = plate_filter(2.75, clamp);
+                let weights = &filter[2..];
+                for horizontal in [true, false] {
+                    let mut expected = source.new_like(source.rect).unwrap();
+                    let sample = |x: i32, y: i32| {
+                        if clamp {
+                            source.at(x.clamp(0, 17), y.clamp(0, 12))
+                        } else {
+                            source.at(x, y)
+                        }
+                    };
+                    for (idx, dst) in expected.pixels.iter_mut().enumerate() {
+                        let x = (idx % 18) as i32;
+                        let y = (idx / 18) as i32;
+                        let mut sum = sample(x, y).0.map(|v| v * weights[0]);
+                        for (d, &weight) in weights.iter().enumerate().skip(1) {
+                            let (dx, dy) = if horizontal {
+                                (d as i32, 0)
+                            } else {
+                                (0, d as i32)
+                            };
+                            let a = sample(x - dx, y - dy);
+                            let b = sample(x + dx, y + dy);
+                            for c in 0..4 {
+                                sum[c] += (a.0[c] + b.0[c]) * weight;
+                            }
+                        }
+                        *dst = Pixel(sum);
+                    }
+                    if byte {
+                        expected.quantize_rgba8();
+                    }
+                    source = expected;
+                }
+                for (a, b) in actual.pixels.iter().zip(&source.pixels) {
+                    assert_eq!(a.0.map(f32::to_bits), b.0.map(f32::to_bits));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn steep_radial_plates_shrink_the_gaussian_residual() {
         let source = stripes(120, 90);
         let mut params = ramp(
@@ -1744,16 +1937,34 @@ mod tests {
         let varying = ramp("linear", 0., &[[0., 1.], [0.7, 1.], [1., 0.]]);
         let constant = ramp("linear", 0., &[[0., 1.], [1., 1.]]);
         let source = stripes(192, 48);
-        let actual = apply(source.try_clone().unwrap(), &varying, Transform::default(), Point::default(),
-                           12., true, false, false).unwrap();
-        let full = apply(source.try_clone().unwrap(), &constant, Transform::default(), Point::default(),
-                         12., true, false, false).unwrap();
+        let actual = apply(
+            source.try_clone().unwrap(),
+            &varying,
+            Transform::default(),
+            Point::default(),
+            12.,
+            true,
+            false,
+            false,
+        )
+        .unwrap();
+        let full = apply(
+            source.try_clone().unwrap(),
+            &constant,
+            Transform::default(),
+            Point::default(),
+            12.,
+            true,
+            false,
+            false,
+        )
+        .unwrap();
         for y in 0..48 {
             for x in 0..130 {
-                assert_eq!(actual.at(x,y), full.at(x,y), "{x},{y}");
+                assert_eq!(actual.at(x, y), full.at(x, y), "{x},{y}");
             }
         }
-        assert_eq!(actual.at(191,24), source.at(191,24));
+        assert_eq!(actual.at(191, 24), source.at(191, 24));
     }
 
     #[test]
@@ -1774,17 +1985,37 @@ mod tests {
         for y in 0..128 {
             for x in 0..384 {
                 let v = if x < 192 { 0. } else { 1. };
-                let i = step.rect.index(x,y).unwrap();
-                step.pixels[i] = Pixel([v,v,v,1.]);
+                let i = step.rect.index(x, y).unwrap();
+                step.pixels[i] = Pixel([v, v, v, 1.]);
             }
         }
         let constant = ramp("linear", 0., &[[0., 1.], [1., 1.]]);
-        let result = apply(step, &constant, Transform::default(), Point::default(), 4.,
-                           false, false, false).unwrap();
-        for (x, expected) in [(177, 1), (179, 2), (181, 4), (183, 9), (185, 19),
-                              (187, 36), (189, 66), (191, 114)] {
+        let result = apply(
+            step,
+            &constant,
+            Transform::default(),
+            Point::default(),
+            4.,
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        for (x, expected) in [
+            (177, 1),
+            (179, 2),
+            (181, 4),
+            (183, 9),
+            (185, 19),
+            (187, 36),
+            (189, 66),
+            (191, 114),
+        ] {
             let actual = (result.at(x, 64).0[0] * 255.).round() as i32;
-            assert!((actual - expected).abs() <= 8, "x={x}, {actual} vs {expected}");
+            assert!(
+                (actual - expected).abs() <= 8,
+                "x={x}, {actual} vs {expected}"
+            );
         }
     }
 
@@ -1794,14 +2025,23 @@ mod tests {
             let mut original = ramp(shape, 0.55, &[[0.2, 0.03], [0.5, 1.], [0.8, 0.35]]);
             original.start = [32., 32.];
             original.end = [132., 82.];
-            let mut canonical = ramp(shape, 0.55, &[[0., 0.03], [0.2, 0.03], [0.5, 1.], [0.8, 0.35], [1., 0.35]]);
+            let mut canonical = ramp(
+                shape,
+                0.55,
+                &[[0., 0.03], [0.2, 0.03], [0.5, 1.], [0.8, 0.35], [1., 0.35]],
+            );
             canonical.start = [52., 42.];
             canonical.end = [112., 72.];
             let rect = Rect::new(0, 0, 192, 144);
             let a = Field::new(&original, Transform::default(), rect).unwrap();
             let b = Field::new(&canonical, Transform::default(), rect).unwrap();
             for y in (0..144).step_by(7) {
-                for x in (0..192).step_by(9) { assert_eq!(a.strength(x as f32, y as f32), b.strength(x as f32, y as f32)); }
+                for x in (0..192).step_by(9) {
+                    assert_eq!(
+                        a.strength(x as f32, y as f32),
+                        b.strength(x as f32, y as f32)
+                    );
+                }
             }
         }
     }
@@ -1930,7 +2170,11 @@ mod tests {
             Rect::new(83, 47, 53, 47),
         ] {
             let capture_rect = crop.expand(reach).intersect(full_source.rect);
-            if capture_rect == crop.expand(reach) { interior = true; } else { source_edge = true; }
+            if capture_rect == crop.expand(reach) {
+                interior = true;
+            } else {
+                source_edge = true;
+            }
             let mut sub_source = Surface::new(capture_rect).unwrap();
             for y in capture_rect.y..capture_rect.bottom() {
                 for x in capture_rect.x..capture_rect.right() {
@@ -1955,7 +2199,10 @@ mod tests {
                 "crop {crop:?} diverged from full progressive radial render"
             );
         }
-        assert!(interior && source_edge, "exercise both an interior halo and the true source edge");
+        assert!(
+            interior && source_edge,
+            "exercise both an interior halo and the true source edge"
+        );
         let shift = [143i32, -89i32];
         let mut shifted_source = Surface::new(Rect::new(
             full_source.rect.x - shift[0],
@@ -2205,23 +2452,44 @@ mod tests {
         };
 
         let raw_doc = make_doc(1.0, true);
-        let raw = clipped_backdrop_base(&raw_doc, &raw_doc.nodes["board"], &raw_doc.nodes["lens"]).unwrap();
+        let raw = clipped_backdrop_base(&raw_doc, &raw_doc.nodes["board"], &raw_doc.nodes["lens"])
+            .unwrap();
         let gray_doc = make_doc(0.0, true);
-        let gray = clipped_backdrop_base(&gray_doc, &gray_doc.nodes["board"], &gray_doc.nodes["lens"]).unwrap();
-        assert!(raw.0[0] - raw.0[2] > 0.7, "identity saturation keeps amber chroma: {raw:?}");
+        let gray =
+            clipped_backdrop_base(&gray_doc, &gray_doc.nodes["board"], &gray_doc.nodes["lens"])
+                .unwrap();
+        assert!(
+            raw.0[0] - raw.0[2] > 0.7,
+            "identity saturation keeps amber chroma: {raw:?}"
+        );
         assert!(
             (gray.0[0] - gray.0[1]).abs() < 1e-5 && (gray.0[1] - gray.0[2]).abs() < 1e-5,
             "zero saturation must desaturate clipped artboard base: {gray:?}"
         );
 
         let super_doc = make_doc(2.2, true);
-        let clamped = clipped_backdrop_base(&super_doc, &super_doc.nodes["board"], &super_doc.nodes["lens"]).unwrap();
+        let clamped = clipped_backdrop_base(
+            &super_doc,
+            &super_doc.nodes["board"],
+            &super_doc.nodes["lens"],
+        )
+        .unwrap();
         assert_eq!(clamped.0[0], 1.0, "super-saturated red clamps to 1.0");
-        assert_eq!(clamped.0[2], 0.0, "super-saturated negative blue clamps to 0.0");
+        assert_eq!(
+            clamped.0[2], 0.0,
+            "super-saturated negative blue clamps to 0.0"
+        );
         assert_eq!(clamped.0[3], 1.0);
 
         let unclipped = make_doc(0.3, false);
-        assert!(clipped_backdrop_base(&unclipped, &unclipped.nodes["board"], &unclipped.nodes["lens"]).is_none());
+        assert!(
+            clipped_backdrop_base(
+                &unclipped,
+                &unclipped.nodes["board"],
+                &unclipped.nodes["lens"]
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -2252,7 +2520,11 @@ mod tests {
             false,
         )
         .unwrap();
-        assert_eq!(below_lo.at(31, 8), step.at(31, 8), "sigma <= lo must remain sharp");
+        assert_eq!(
+            below_lo.at(31, 8),
+            step.at(31, 8),
+            "sigma <= lo must remain sharp"
+        );
 
         let full_l1 = apply(
             step.try_clone().unwrap(),
@@ -2363,16 +2635,38 @@ mod tests {
         let rot = RotatedBackdrop::for_node(&doc, lens, fx, world).unwrap();
         let full_rect = Rect::new(0, 0, 288, 208);
         let mut full_out = Surface::new(full_rect).unwrap();
-        assert!(capture_rotated_local_scene(&doc, lens, rot, full_rect, true, &mut full_out));
+        assert!(capture_rotated_local_scene(
+            &doc,
+            lens,
+            rot,
+            full_rect,
+            true,
+            &mut full_out
+        ));
         // Foreground sibling "after" (#00ff00) must be excluded from the backdrop capture.
-        assert!(full_out.at(10, 10).0[1] < 0.9, "later sibling leaked into backdrop: {:?}", full_out.at(10, 10));
+        assert!(
+            full_out.at(10, 10).0[1] < 0.9,
+            "later sibling leaked into backdrop: {:?}",
+            full_out.at(10, 10)
+        );
 
         let sub_rect = Rect::new(4, 6, 48, 40);
         let mut sub_out = Surface::new(sub_rect).unwrap();
-        assert!(capture_rotated_local_scene(&doc, lens, rot, sub_rect, true, &mut sub_out));
+        assert!(capture_rotated_local_scene(
+            &doc,
+            lens,
+            rot,
+            sub_rect,
+            true,
+            &mut sub_out
+        ));
         for y in sub_rect.y..sub_rect.bottom() {
             for x in sub_rect.x..sub_rect.right() {
-                assert_eq!(sub_out.at(x, y), full_out.at(x, y), "crop mismatch at ({x}, {y})");
+                assert_eq!(
+                    sub_out.at(x, y),
+                    full_out.at(x, y),
+                    "crop mismatch at ({x}, {y})"
+                );
             }
         }
     }

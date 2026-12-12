@@ -7,6 +7,7 @@ import {
   type TextStyle,
 } from './model'
 import { cloneValue } from './draft'
+import { defaultColorSettings } from './color'
 import { equalValue } from './document-patch'
 import { installSketchResources, inheritSketchTypography } from './sketch-library-resources'
 import { applySharedCorners } from './sketch-shared-corners'
@@ -348,6 +349,32 @@ export async function verifyLibrary(value: unknown): Promise<LibraryPackage> {
   if ((await digest(p.document)) !== p.digest) throw new Error('组件库摘要不匹配')
   return p
 }
+/** A mounted .fig/.fd library keeps one identity across re-imports. The browser
+ * File object exposes no stable path, so the selected file name is the only
+ * mount identity; hashing it avoids storing file names as library keys. It is
+ * UUID-shaped because the library record key uses that form, not a v4 UUID or
+ * a provenance claim. Renaming the source mounts a separate library. */
+export async function librarySourceId(name: string) {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(name.trim().toLowerCase())))
+  const hex = Array.from(hash, (value) => value.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
+
+/** Mount a local .fig/.fd design as a component/style snapshot. Figma and FD
+ * sources have native component nodes, so templates are not needed here. */
+export async function prepareDesignLibrary(source: DesignDocument, target: DesignDocument): Promise<LibraryPackage> {
+  const hasComponents = Object.values(source.nodes).some(node =>
+    (node.component || node.componentSet) && !node.instanceOrigin)
+  const hasStyles = Object.keys(source.designSystem?.styles ?? {}).length > 0
+  const hasVariables = Object.keys(source.designSystem?.variables ?? {}).length > 0
+  if (!hasComponents && !hasStyles && !hasVariables)
+    throw new Error('设计文件中没有组件、共享样式或变量')
+  const old = target.designSystem?.libraries[source.id]
+  const candidate = await publishLibrary(source, old?.version ?? 1)
+  if (old && candidate.digest !== old.digest) candidate.version = old.version + 1
+  return candidate
+}
+
 /** Explicit local file refresh. The native archive identity and template keys
  * are stable; content hashes determine a new local release. No network watch. */
 export async function prepareSketchLibrary(source: DesignDocument, target: DesignDocument): Promise<LibraryPackage> {
@@ -459,13 +486,31 @@ function embeddedSketchLibrary(doc: DesignDocument, p: LibraryPackage): DesignSy
 }
 /** Import immutable releases with stable local IDs; normal component resolution
  * reapplies the consuming document's instance overrides after each update. */
-export function installLibrary(doc: DesignDocument, p: LibraryPackage) {
+export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSnapshot = false) {
   if (p.id !== p.document.id || !/^[0-9a-f-]{36}$/i.test(p.id)) throw new Error('组件库标识无效')
-  const s = (doc.designSystem ??= emptySystem()),
-    old = s.libraries[p.id] || embeddedSketchLibrary(doc,p)
+  const old = doc.designSystem?.libraries[p.id] || embeddedSketchLibrary(doc,p)
   if (old && (p.version < old.version || (p.version === old.version && p.digest !== old.digest)))
     throw new Error('组件库版本倒退或同版本内容冲突')
   if (old?.version === p.version && old.digest === p.digest) return
+  if (designSnapshot) {
+    const sourceColor = p.document.colorManagement
+    if (sourceColor) {
+      const targetColor = doc.colorManagement || defaultColorSettings()
+      const hasDesignContent = !!doc.colorManagement || Object.keys(doc.nodes).length > 0 ||
+        Object.keys(doc.designSystem?.styles || {}).length > 0 || Object.keys(doc.designSystem?.variables || {}).length > 0
+      // Match append import's profile policy before touching the consuming document.
+      if (hasDesignContent && (sourceColor.documentSpace !== targetColor.documentSpace ||
+          sourceColor.referenceWhiteNits !== targetColor.referenceWhiteNits ||
+          sourceColor.peakLuminanceNits !== targetColor.peakLuminanceNits || doc.rasterProfile === 'analytic'))
+        throw new Error('组件库和当前文档的色彩设置不同，请先统一色彩设置')
+      if (!doc.colorManagement) {
+        doc.colorManagement = cloneValue(sourceColor)
+        if (!hasDesignContent) doc.rasterProfile = p.document.rasterProfile
+      }
+    }
+    doc.schemaVersion = Math.max(doc.schemaVersion, p.document.schemaVersion) as DesignDocument['schemaVersion']
+  }
+  const s = (doc.designSystem ??= emptySystem())
   // Instance descendants are derived by the kernel from owner + template key.
   // Import only authored nodes; random IDs for derived nodes break upgrades.
   const authored = Object.entries(p.document.nodes).filter(([, n]) => !n.instanceOrigin)

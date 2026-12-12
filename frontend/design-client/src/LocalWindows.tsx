@@ -5,13 +5,22 @@ import { AnchoredMenu } from './anchored-menu'
 import type { Editor } from './engine'
 import type { DesktopSession } from './desktop-session'
 import { desktopBridge, type LocalPeer, type WorkspaceDocument } from './desktop'
-import { followLabel, localLinkStatus, localWindowTitle, useProfessionalDialogText } from './professional-dialog-messages'
+import { followLabel, localLinkStatus, localWindowTitle, stripInternalErrorPrefix, useProfessionalDialogText } from './professional-dialog-messages'
+
+function cleanCaughtError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error)
+  return stripInternalErrorPrefix(raw)
+}
+
 export function useLocalWindows(editor: Editor, session: DesktopSession | undefined, ready: boolean) {
   const [peers, setPeers] = useState<LocalPeer[]>([]),
     [error, setError] = useState(''),
-    [following, setFollowing] = useState<string | null>(null)
+    [following, setFollowing] = useState<string | null>(null),
+    [multiWindowActive, setMultiWindowActive] = useState(false)
   const followingRef = useRef(following)
   followingRef.current = following
+  const multiWindowRef = useRef(multiWindowActive)
+  multiWindowRef.current = multiWindowActive
   useEffect(() => {
     const stop = (event: Event) => {
       if (
@@ -74,6 +83,7 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
         if (result.documents) heads = result.documents
         if (editor.state.doc.id !== s.doc.id) return
         setPeers(result.peers)
+        setMultiWindowActive(result.peers.length > 0)
         setError('')
         const head = heads.find((d) => d.id === editor.state.doc.id)
         if (head) await session.refreshLocalHead(head.id, head.revision)
@@ -91,7 +101,7 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
         else if (followingRef.current && !follow) setFollowing(null)
       } catch (e) {
         if (!stopped) {
-          setError(String(e))
+          setError(cleanCaughtError(e))
           viewHash = ''
         }
       } finally {
@@ -104,7 +114,7 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
       clearTimeout(timer)
     }
   }, [editor, session, ready])
-  return { peers, error, following, setFollowing }
+  return { peers, error, following, setFollowing, multiWindowActive: multiWindowActive || peers.length > 0 }
 }
 export function LocalWindowControl({
   editor,
@@ -154,11 +164,13 @@ export function LocalWindowControl({
       if (result.status !== 'ok') throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
       setOpen(false)
     } catch (e) {
-      setError(String(e))
+      setError(cleanCaughtError(e))
     } finally {
       setBusy(false)
     }
   }
+  const rawAlert = error || (live.multiWindowActive ? live.error : '')
+  const alertText = rawAlert ? localLinkStatus(rawAlert, locale) : ''
   return (
     <div className="local-window-control" data-local-peers={live.peers.length}>
       <button ref={trigger} type="button" aria-label={tr('本机窗口')} title={localWindowTitle(live.peers.length + 1, locale)} aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -195,9 +207,9 @@ export function LocalWindowControl({
         </AnchoredMenu>,
         document.body,
       )}
-      {(live.error || error) && (
-        <span role="alert" title={live.error || error}>
-          {localLinkStatus(live.error || error, locale)}
+      {alertText && (
+        <span role="alert" title={alertText}>
+          {alertText}
         </span>
       )}
     </div>

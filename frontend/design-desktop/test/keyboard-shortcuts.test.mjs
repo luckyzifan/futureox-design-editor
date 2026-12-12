@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { crossPlatformAccelerator, forwardNativeEditorShortcut, nativeShortcutRoute } from '../src/keyboard-shortcuts.mjs'
+import { crossPlatformAccelerator, forwardNativeEditorShortcut, nativeShortcutRoute, sketchPixelPreviewShortcut } from '../src/keyboard-shortcuts.mjs'
 const input = (key, extra = {}) => ({ type: 'keyDown', key, code: `Key${key.toUpperCase()}`, control: false, meta: false, alt: false, shift: false, isAutoRepeat: false, isComposing: false, ...extra })
 test('macOS selection chords stay with the current renderer even when the native menu is stale', () => {
   const chords = [
@@ -33,7 +33,20 @@ for (const platform of ['darwin', 'win32', 'linux']) {
     const png = nativeShortcutRoute(input('c', { ...mod, shift: true }), platform)
     assert.deepEqual(png, { suppressMenu: true, consume: false })
 
-    for (const [key, extra, expected] of [['z', { shift: true }, 'redo'], ['v', { shift: true }, 'paste-over-selection'], ['r', { shift: true }, 'paste-to-replace'], ['g', { shift: true }, 'ungroup'], ['c', {}, 'copy']]) assert.equal(nativeShortcutRoute(input(key, { ...mod, ...extra }), platform).command, expected)
+    for (const [key, extra, expected] of [['z', { shift: true }, 'redo'], ['v', { shift: true }, 'paste-over-selection'], ['g', { shift: true }, 'ungroup'], ['c', {}, 'copy']]) assert.equal(nativeShortcutRoute(input(key, { ...mod, ...extra }), platform).command, expected)
+    assert.equal(nativeShortcutRoute(input('r', { ...mod, shift: true }), platform, 'figma').command, undefined)
+    assert.equal(nativeShortcutRoute(input('r', { ...mod, shift: true }), platform, 'sketch').command, 'paste-to-replace')
+    const figmaReplace = nativeShortcutRoute(input('v', { ...mod, shift: true, alt: true, code: 'KeyV' }), platform, 'figma')
+    const sketchReplace = nativeShortcutRoute(input('v', { ...mod, shift: true, alt: true, code: 'KeyV' }), platform, 'sketch')
+    if (platform === 'darwin') {
+      assert.equal(figmaReplace.command, 'paste-to-replace')
+      assert.equal(sketchReplace.command, undefined)
+    } else {
+      assert.equal(figmaReplace.command, undefined)
+      assert.equal(figmaReplace.suppressMenu, true)
+      assert.equal(figmaReplace.consume, false)
+      assert.equal(sketchReplace.command, undefined)
+    }
     for (const key of ['1', '2', 'f', 'p', 'e']) {
       const route = nativeShortcutRoute(input(key, mod), platform)
       assert.equal(route.command, undefined)
@@ -68,12 +81,20 @@ for (const platform of ['darwin', 'win32', 'linux']) {
       assert.equal(menus.at(-1), true, 'IME must suppress competing menu shortcuts')
       assert.equal(prevented, 2, 'IME events remain available to the renderer')
     }
-    for (const extra of [{ type: 'keyUp' }, { meta: true, control: true }, { alt: true }]) forward(extra)
+    for (const extra of [{ type: 'keyUp' }, { meta: true, control: true }]) forward(extra)
     assert.equal(prevented, 2)
     assert.deepEqual(commands, ['paste-over-selection'])
+    forward({ alt: true })
+    if (platform === 'darwin') {
+      assert.deepEqual(commands, ['paste-over-selection', 'paste-to-replace'])
+      assert.equal(prevented, 3)
+    } else {
+      assert.deepEqual(commands, ['paste-over-selection'])
+      assert.equal(prevented, 2)
+    }
     forward({ key: 'V' })
-    assert.deepEqual(commands, ['paste-over-selection', 'paste-over-selection'])
-    assert.equal(prevented, 3)
+    assert.equal(commands.at(-1), 'paste-over-selection')
+    assert.equal(prevented, platform === 'darwin' ? 4 : 3)
     assert.equal(menus.at(-1), false, 'A fresh valid chord resets menu suppression')
     forward({ shift: false })
     assert.equal(commands.at(-1), 'paste', 'Ordinary paste retains its own route')
@@ -88,6 +109,22 @@ for (const platform of ['darwin', 'win32', 'linux']) {
     assert.equal(route.consume, false)
   })
 }
+
+test('Sketch Control+P is host-owned so Linux print cannot swallow Show Pixels on Zoom', () => {
+  for (const platform of ['darwin', 'linux', 'win32']) {
+    const control = platform === 'darwin' ? { control: true, meta: false } : { control: true, meta: false }
+    assert.equal(sketchPixelPreviewShortcut(input('p', control), 'sketch'), true)
+    assert.equal(sketchPixelPreviewShortcut(input('p', { ...control, meta: true }), 'sketch'), false)
+    assert.equal(sketchPixelPreviewShortcut(input('p', control), 'figma'), false)
+    const commands = []
+    let prevented = 0
+    forwardNativeEditorShortcut({ preventDefault() { prevented++ } }, input('p', control), {
+      platform, interfaceMode: 'sketch', sendCommand: command => commands.push(command), setIgnoreMenuShortcuts() {},
+    })
+    assert.deepEqual(commands, ['toggle-pixel-preview'])
+    assert.equal(prevented, 1)
+  }
+})
 
 test('a macOS-only menu chord carries its non-macOS form instead of dying on Windows', async () => {
   assert.equal(crossPlatformAccelerator('Control+Command+M', 'CmdOrCtrl+Alt+M', 'darwin'), 'Control+Command+M')

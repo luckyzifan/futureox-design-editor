@@ -83,8 +83,16 @@ export async function withGhentWindow(run, {
     const notice = page.locator('.import-notice button')
     if (await notice.isVisible()) await notice.click()
     await press('Meta+1')
-    const fitZoom = (await canvas.boundingBox()).width
-    assert.equal(fitZoom, 786)
+    const viewport = await canvas.boundingBox()
+    const sidebar = await page.locator('.adaptive-layers-shell').boundingBox()
+    const inspectorBox = await page.locator('.properties-workspace').boundingBox()
+    assert.ok(viewport && sidebar && inspectorBox)
+    assert.equal(sidebar.x, 0)
+    assert.equal(viewport.x, sidebar.width)
+    // Only the inspector has a one-pixel divider. No spacer precedes the canvas.
+    assert.equal(viewport.x + viewport.width + 1, inspectorBox.x)
+    const fitZoom = viewport.width
+    assert.equal(fitZoom, 1280 - 230 - 262 - 1)
     await expect.poll(async () => Number(await canvas.locator('.kernel-presentation').getAttribute('data-camera-zoom')))
       .toBeCloseTo(Math.min(fitZoom/(bounds[0]+50),(660-52)/(bounds[1]+50)),3)
     await run({client, file, scratch, expect, app, page, canvas, inspector, tree, row, sel, camera, native, press, shot})

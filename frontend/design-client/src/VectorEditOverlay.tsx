@@ -45,11 +45,21 @@ export function VectorEditBar({
   node,
   tool,
   locale,
+  mode = 'figma',
+  embedded = false, disabled = false, onTool, onDone,
 }: {
   editor: Editor
   node: DesignNode
   tool: Tool
   locale: 'zh-CN' | 'en'
+  /** The Sketch layout edits anchors through the Sketch inspector and must not
+   * expose the Figma network sub-tools that close that inspector section. */
+  mode?: 'figma' | 'sketch'
+  /** Embedded bars live inside the docking toolbelt instead of floating. */
+  embedded?: boolean
+  disabled?: boolean
+  onTool?: (tool: Tool) => void
+  onDone?: () => void
 }) {
   const en = locale === 'en'
   const armed = useVectorBranchArmed(editor)
@@ -63,6 +73,8 @@ export function VectorEditBar({
   const switchTool = (next: Tool) => {
     if (!commitPendingEdits(editor)) return
     setVectorBranchArmed(editor, false)
+    if (next === 'select' && onDone) return onDone()
+    if (onTool) return onTool(next)
     if (next === 'select') editor.set({ tool: 'select', editingVertex: null, editingVertices: [] })
     else editor.set({ tool: next })
   }
@@ -74,19 +86,27 @@ export function VectorEditBar({
     }
     setVectorBranchArmed(editor, true)
   }
-  const tools: { id: Tool | 'branch'; label: string; title: string }[] = [
+  const figmaTools: { id: Tool | 'branch'; label: string; title: string }[] = [
     { id: 'vector', label: en ? 'Nodes' : '锚点', title: en ? 'Edit anchors and handles' : '编辑锚点与手柄' },
+    { id: 'pen', label: en ? 'Pen' : '钢笔', title: en ? 'Add path points with the pen' : '用钢笔添加路径点' },
     { id: 'branch', label: en ? 'Branch' : '分叉', title: en ? 'Pull a new edge from the selected anchor' : '从所选锚点拉出新的一条边' },
     { id: 'bend', label: en ? 'Bend' : '弯折', title: en ? 'Bend a path segment' : '拖弯路径边' },
     { id: 'paint-bucket', label: en ? 'Bucket' : '油漆桶', title: en ? 'Fill or clear a closed face' : '为闭合面独立填色或清除' },
     { id: 'cut', label: en ? 'Scissors' : '剪刀', title: en ? 'Cut the hovered path edge' : '剪断悬停的路径边' },
   ]
+  // Sketch edits anchor types in the right inspector; only the point-edit
+  // session and its completion belong on a Sketch-adapted bar.
+  const sketchTools: { id: Tool | 'branch'; label: string; title: string }[] = [
+    { id: 'vector', label: en ? 'Edit points' : '编辑锚点', title: en ? 'Edit anchor points and curves' : '编辑锚点与曲线' },
+  ]
+  const tools = mode === 'sketch' ? sketchTools : figmaTools
   return (
     <div
-      className="vector-edit-bar"
+      className={`vector-edit-bar${embedded ? ' vector-edit-bar-embedded' : ''}`}
       data-testid="vector-edit-toolbar"
+      data-ui-mode={mode}
       data-branch-armed={armed ? 'true' : 'false'}
-      role="toolbar"
+      role={embedded ? 'group' : 'toolbar'}
       aria-label={en ? 'Vector network editing' : '矢量网络编辑'}
       onPointerDown={event => event.stopPropagation()}
     >
@@ -95,7 +115,8 @@ export function VectorEditBar({
           <button
             key={item.id}
             type="button"
-            data-tool={item.id}
+            data-tool={item.id} disabled={disabled}
+            data-testid={`vector-edit-${item.id}`}
             className={(item.id === 'branch' ? armed : tool === item.id) ? 'active' : undefined}
             aria-pressed={item.id === 'branch' ? armed : tool === item.id}
             title={item.title}
@@ -113,7 +134,7 @@ export function VectorEditBar({
             : `${stats.vertexCount} 点 · ${stats.edgeCount} 边${stats.hubVertexIds.length ? ` · ${stats.hubVertexIds.length} 分叉` : ''}`}
         </span>
       )}
-      <button type="button" className="vector-edit-bar-done" data-tool="done" onClick={() => switchTool('select')}>
+      <button type="button" className="vector-edit-bar-done" data-tool="done" data-testid="vector-edit-done" disabled={disabled} onClick={() => switchTool('select')}>
         {en ? 'Done' : '完成'}
       </button>
     </div>
@@ -182,7 +203,7 @@ export function VectorPathHover({
       const selected = editor.state.selection.length === 1 ? editor.state.selection[0] : probe.hit(world)
       const node = selected ? probe.node(selected) : undefined
       const matrix = selected ? probe.matrix(selected) : null
-      publish(null, node && matrix && isVectorEditableNode(node) ? findPaintBucketHoverFace(node, matrix, world) : null)
+      publish(null, node && matrix && isVectorEditableNode(node) ? findPaintBucketHoverFace(node, matrix, world, probe.zoom) : null)
     }
     const onMove = (event: PointerEvent) => {
       if (event.buttons !== 0) return
@@ -239,6 +260,15 @@ export function RotateCopiesCanvasPreview({
 }) {
   const preview = useRotateCopiesPreview(editor)
   const pivotDrag = useRef<{ pointer: number; center: Point; grab: Point } | null>(null)
+  const pendingDragPoint = useRef<{ clientX: number; clientY: number } | null>(null)
+  const dragFrame = useRef(0)
+  useEffect(() => () => {
+    if (dragFrame.current) {
+      cancelAnimationFrame(dragFrame.current)
+      dragFrame.current = 0
+    }
+    pendingDragPoint.current = null
+  }, [])
   const current = !!preview && rotateCopiesTargetIsCurrent(editor, preview.target)
   const items = useMemo(
     () => preview && current ? computeRotateCopyPreviewOutlines(preview.target, preview.copies, preview.center) : [],
@@ -246,11 +276,35 @@ export function RotateCopiesCanvasPreview({
   )
   if (!preview || !current || !items.length) return null
   const center = preview.center
-  const dragTo = (event: ReactPointerEvent<SVGGElement>) => {
+  const applyDragPoint = (coords: { clientX: number; clientY: number }) => {
     const active = pivotDrag.current
     if (!active) return
-    const point = add(active.center, sub(worldFromEvent(event), active.grab))
+    const point = add(active.center, sub(worldFromEvent(coords), active.grab))
     if (Number.isFinite(point.x) && Number.isFinite(point.y)) updateRotateCopiesCenter(editor, point)
+  }
+  const flushDrag = (coords?: { clientX: number; clientY: number }) => {
+    if (dragFrame.current) {
+      cancelAnimationFrame(dragFrame.current)
+      dragFrame.current = 0
+    }
+    const target = coords ?? pendingDragPoint.current
+    pendingDragPoint.current = null
+    if (target) applyDragPoint(target)
+  }
+  const scheduleDrag = (event: ReactPointerEvent<SVGGElement>) => {
+    pendingDragPoint.current = { clientX: event.clientX, clientY: event.clientY }
+    if (typeof requestAnimationFrame !== 'function') {
+      flushDrag()
+      return
+    }
+    if (!dragFrame.current) {
+      dragFrame.current = requestAnimationFrame(() => {
+        dragFrame.current = 0
+        const next = pendingDragPoint.current
+        pendingDragPoint.current = null
+        if (next) applyDragPoint(next)
+      })
+    }
   }
   return (
     <g data-testid="rotate-copies-preview-overlay">
@@ -276,18 +330,23 @@ export function RotateCopiesCanvasPreview({
         onPointerMove={event => {
           if (pivotDrag.current?.pointer !== event.pointerId) return
           event.stopPropagation()
-          dragTo(event)
+          scheduleDrag(event)
         }}
         onPointerUp={event => {
           if (pivotDrag.current?.pointer !== event.pointerId) return
           event.stopPropagation()
-          dragTo(event)
+          flushDrag({ clientX: event.clientX, clientY: event.clientY })
           pivotDrag.current = null
         }}
         onPointerCancel={event => {
           const active = pivotDrag.current
           if (active?.pointer !== event.pointerId) return
           event.stopPropagation()
+          if (dragFrame.current) {
+            cancelAnimationFrame(dragFrame.current)
+            dragFrame.current = 0
+          }
+          pendingDragPoint.current = null
           pivotDrag.current = null
           updateRotateCopiesCenter(editor, active.center)
         }}

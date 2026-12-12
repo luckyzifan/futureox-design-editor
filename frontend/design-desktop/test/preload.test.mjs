@@ -49,13 +49,16 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'petConfigure',
       'petEvent',
       'onPetStatus',
+      'onDisplayFrequency',
       'diagnostics',
       'automation',
       'setInterfaceLocale',
       'setInterfaceMode',
       'setSketchViewOptions',
       'setSketchSmartLayoutPause',
+      'setFigmaReviewVisibility',
       'setFigmaKeyboardLayout',
+      'setFigmaPropertyLabels',
       'rendererReady',
       'workspace',
       'workspaceRoot',
@@ -86,12 +89,14 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'inspectSketch',
       'sketchSession',
       'largeDocument',
+      'memory',
       'openPendingDocument',
       'acceptDocument',
       'saveDocument',
       'saveDocumentDeflate',
       'exportProductFile',
       'readRecovery',
+      'reclaimMemory',
       'acceptRecovery',
       'writeRecovery',
       'writeRecoveryDeflate',
@@ -123,6 +128,8 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
   ])
   assert.equal(Object.isFrozen(api.designAi),true)
   assert.deepEqual(Object.keys(api.designAi).sort(),['cancel','configure','run','status'])
+  assert.equal(Object.isFrozen(api.memory), true)
+  assert.deepEqual(Object.keys(api.memory).sort(), ['onPressure'])
   assert.equal(api.version, 1)
   for (const key of [
     'require',
@@ -147,6 +154,17 @@ test('Figma keyboard layout updates use the fixed desktop IPC channel', async ()
   assert.deepEqual(calls, [
     ['design-desktop:set-figma-keyboard-layout', 'de-qwertz'],
     ['design-desktop:set-figma-keyboard-layout', 'us-qwerty'],
+  ])
+})
+
+test('Figma property label updates use the fixed desktop IPC channel', async () => {
+  const { api, calls } = load()
+  for (const visible of [true, false]) {
+    assert.deepEqual(await api.setFigmaPropertyLabels(visible), { status: 'ok' })
+  }
+  assert.deepEqual(calls, [
+    ['design-desktop:set-figma-property-labels', true],
+    ['design-desktop:set-figma-property-labels', false],
   ])
 })
 
@@ -308,6 +326,22 @@ test('HDR display is an off-by-default host launch bit pinned into the render po
     assert.throws(() => load(invalid), /--desktop-hdr-display/, invalid.join(' '))
 })
 
+test('display dither is an off-by-default host launch bit absent from a default policy', () => {
+  assert.equal(Object.hasOwn(load().api.renderPolicy, 'displayDither'), false)
+  assert.equal(Object.hasOwn(load(['?displayDither=true']).api.renderPolicy, 'displayDither'), false)
+  const argv = ['--desktop-display-dither']
+  const { api } = load(argv)
+  assert.equal(api.renderPolicy.displayDither, true)
+  assert.equal(Object.isFrozen(api.renderPolicy), true)
+  argv.length = 0
+  assert.equal(api.renderPolicy.displayDither, true)
+  assert.throws(() => { api.renderPolicy.displayDither = false }, TypeError)
+  // Value forms and duplicates fail closed before a bridge exists.
+  for (const invalid of [['--desktop-display-dither=1'], ['--desktop-display-dither=false'],
+    ['--desktop-display-dither', '--desktop-display-dither']])
+    assert.throws(() => load(invalid), /--desktop-display-dither/, invalid.join(' '))
+})
+
 test('host display capability is forwarded as an advisory immutable snapshot', () => {
   const { api } = load([
     '--desktop-display-color-space=display-p3',
@@ -376,6 +410,60 @@ test('malformed or duplicate host GPU budget arguments reject before exposing a 
   assert.throws(() => load(['--core-gpu-working-budget-mib=256', '--core-gpu-working-budget-mib=4096']), /must occur once/)
 })
 
+test('tile frame budget and display frequency stay outside the frozen render policy', () => {
+  assert.equal(Object.hasOwn(load().api.renderPolicy, 'tileFrameBudgetMs'), false)
+  assert.equal(Object.hasOwn(load().api.renderPolicy, 'displayFrequencyHz'), false)
+  // Present only when the host forwarded the launch argument.
+  assert.equal(Object.hasOwn(load().api, 'tileFrameBudgetMs'), false)
+  assert.equal(Object.hasOwn(load().api, 'displayFrequencyHz'), false)
+  assert.equal(typeof load().api.onDisplayFrequency, 'function')
+  for (const value of [1, 34]) {
+    const argv = [`--core-tile-frame-budget-ms=${value}`]
+    const { api } = load(argv)
+    assert.equal(api.tileFrameBudgetMs, value)
+    argv[0] = '--core-tile-frame-budget-ms=16'
+    assert.equal(api.tileFrameBudgetMs, value)
+    assert.throws(() => { api.tileFrameBudgetMs = 16 }, TypeError)
+  }
+  for (const value of [60, 120, 1000]) {
+    const argv = [`--desktop-display-frequency=${value}`]
+    const { api } = load(argv)
+    assert.equal(api.displayFrequencyHz, value)
+    argv[0] = '--desktop-display-frequency=144'
+    assert.equal(api.displayFrequencyHz, value)
+    assert.throws(() => { api.displayFrequencyHz = 144 }, TypeError)
+  }
+})
+
+test('malformed or duplicate tile frame budget and display frequency arguments reject before exposing a bridge', () => {
+  for (const value of ['', 'auto', '0', '35', '08', '+8', '8.0', '8 ', 'abc', 'Infinity'])
+    assert.throws(() => load([`--core-tile-frame-budget-ms=${value}`]), /core-tile-frame-budget-ms.*1.*34/, String(value))
+  assert.throws(() => load(['--core-tile-frame-budget-ms=8', '--core-tile-frame-budget-ms=16']), /must occur once/)
+  for (const value of ['', '0', '1001', '060', '+60', '60.0', '60 ', 'abc', 'Infinity', '-60'])
+    assert.throws(() => load([`--desktop-display-frequency=${value}`]), /desktop-display-frequency.*1.*1000/, String(value))
+  assert.throws(() => load(['--desktop-display-frequency=60', '--desktop-display-frequency=120']), /must occur once/)
+})
+
+test('display frequency pushes forward only validated integers or undefined', () => {
+  const { api, events } = load(['--desktop-display-frequency=60'])
+  assert.equal(api.displayFrequencyHz, 60)
+  const received = []
+  const unsubscribe = api.onDisplayFrequency(value => received.push(value))
+  const push = value => events.emit('design-desktop:display-frequency', {}, value)
+  push(120)
+  push(undefined)
+  // Unknown refresh rate, out of range, wrong types: dropped by the preload.
+  push(0)
+  push(1001)
+  push(60.5)
+  push('120')
+  push(null)
+  assert.deepEqual(received, [120, undefined])
+  unsubscribe()
+  push(144)
+  assert.equal(received.length, 2)
+})
+
 
 test('workspace, font and clipboard APIs are frozen fixed-method bridges', async () => {
   const { api, calls } = load()
@@ -419,6 +507,22 @@ test('local window API stays frozen and uses only three fixed IPC methods',async
  const {api,calls}=load();assert.equal(Object.isFrozen(api.live),true);assert.deepEqual(Object.keys(api.live).sort(),['initial','observe','openWindow'].sort());
  await api.live.initial();await api.live.observe({documentId:'d',viewHash:''});await api.live.openWindow({id:'d'});
  assert.deepEqual(calls.map(c=>c[0]),['design-desktop:live-initial','design-desktop:live-observe','design-desktop:live-new-window']);
+})
+
+test('memory pressure listener only forwards validated bounded host payloads and unsubscribes cleanly', () => {
+  const { api, events } = load()
+  const received = []
+  const dispose = api.memory.onPressure(payload => received.push(payload))
+  events.emit('design-desktop:memory-pressure', {}, { level: 'elevated', workingSetKiB: 900_000, documentId: 'secret' })
+  events.emit('design-desktop:memory-pressure', {}, { level: 'unknown' })
+  events.emit('design-desktop:memory-pressure', {}, null)
+  assert.equal(received.length, 1)
+  assert.deepEqual(Object.keys(received[0]), ['level'])
+  assert.equal(received[0].level, 'elevated')
+  assert.equal(Object.isFrozen(received[0]), true)
+  dispose()
+  events.emit('design-desktop:memory-pressure', {}, { level: 'over' })
+  assert.equal(received.length, 1)
 })
 
 test('native render API is frozen, maps the fixed native-render channels, and stats fail safe to null', async () => {
@@ -632,4 +736,18 @@ test('local design settings expose fixed method lists and dispatch through their
     await api[name].list()
     assert.deepEqual(calls.at(-1), ['design-desktop:' + route + '-list', undefined])
   }
+})
+
+test('Figma review visibility has an isolated IPC channel and independent native checkboxes', async () => {
+  const { api, calls } = load()
+  const visibility = { comments: false, annotations: true }
+  await api.setFigmaReviewVisibility(visibility)
+  assert.deepEqual(calls, [['design-desktop:set-figma-review-visibility', visibility]])
+  const { buildViewMenu } = await import('../src/application-menu.mjs')
+  const commands = []
+  const menu = buildViewMenu({ figmaMenu: true, figmaReview: visibility, sendCommand: command => commands.push(command) })
+  const items = menu.submenu.filter(item => ['Show Comments', 'Show Annotations'].includes(item.label))
+  assert.deepEqual(items.map(item => item.checked), [false, true])
+  for (const item of items) item.click(item)
+  assert.deepEqual(commands, ['figma-show-comments', 'figma-show-annotations'])
 })

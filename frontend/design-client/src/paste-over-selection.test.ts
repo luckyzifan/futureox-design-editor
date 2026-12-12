@@ -148,7 +148,7 @@ test('both profiles route Shift Mod V to paste-over; paste-in-place remains a di
   const event={key:'v',code:'KeyV',ctrlKey:true,metaKey:false,altKey:false,shiftKey:true,repeat:false,isComposing:false,defaultPrevented:false,target:null,preventDefault:vi.fn()}
   await dispatchEditorShortcut(f.e,event,{profile:'figma-like',platform:'windows'})
   expect(f.e.state.doc.nodes[f.a.id]).toBeDefined();expect(allParents(f.e.state.doc).get(f.e.state.selection[0])).toBe(f.parent.id)
-  const menu=canvasMenuItems(f.e,{profile:'sketch-like',platform:'mac'});expect(menu.find(i=>i.command==='paste-over-selection')?.shortcut).toBe('⌘ ⇧ V');expect(menu.find(i=>i.command==='paste-in-place')?.shortcut).toBeUndefined()
+  const menu=canvasMenuItems(f.e,{profile:'sketch-like',platform:'mac'});expect(menu.find(i=>i.command==='paste-over-selection')?.shortcut).toBe('⇧⌘V');expect(menu.find(i=>i.command==='paste-in-place')?.shortcut).toBeUndefined()
   f.e.undo();f.e.importClipboard(s.packet);vi.stubGlobal('navigator',{});await dispatchEditorCommand(f.e,'paste-in-place')
   expect(allParents(f.e.state.doc).get(f.e.state.selection[0])).toBe(f.e.state.page)
 })

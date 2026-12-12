@@ -2,6 +2,7 @@ import { webPath } from '../web-path'
 import type { DesktopBridge } from '../desktop'
 import type { Editor } from '../engine'
 import type { DesignDocument, DesignNode } from '../model'
+import { parseLayerRefs } from './layer-references'
 
 export type AgentFailure = { code: string; status?: number; message: string }
 
@@ -60,6 +61,7 @@ export function snapshotContext(editor: Editor, targetPageId: string, message = 
     add(id)
     for (const ancestor of ancestorIds(indexed, id)) add(ancestor)
   }
+  for (const ref of parseLayerRefs(message)) if (byId.has(ref.id)) addWithAncestors(ref.id)
   if (message.includes('标题')) for (const title of titles) addWithAncestors(title.id)
   for (const id of editor.state.selection) if (byId.has(id)) addWithAncestors(id)
   if (!message.includes('标题')) for (const title of titles) addWithAncestors(title.id)

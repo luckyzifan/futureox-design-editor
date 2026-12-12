@@ -307,7 +307,7 @@ async fn run(compiler: Dx12Compiler, want: &dyn Fn(&str) -> bool) {
         ("solid", SOLID_BATCH_SHADER),
         ("area", area_shader),
         ("filter", &exact_filter_shader()),
-        ("slide", include_str!("../../design-kernel/shaders/slide-blur.wgsl")),
+        ("slide", include_str!("../../design-gpu-packet/shaders/slide-blur.wgsl")),
     ] {
         if want(name) {
             dump_hlsl(name, source);
@@ -426,7 +426,7 @@ async fn run(compiler: Dx12Compiler, want: &dyn Fn(&str) -> bool) {
         record(compile_render(&device, "filter", &filter, "quad", "fragment", TextureFormat::Rgba32Float, false, None).await);
     }
     if want("slide") {
-        record(compile_compute(&device, "slide", include_str!("../../design-kernel/shaders/slide-blur.wgsl"), "slideBox").await);
+        record(compile_compute(&device, "slide", include_str!("../../design-gpu-packet/shaders/slide-blur.wgsl"), "slideBox").await);
     }
     if std::env::var("FXC_PROBE_GENERIC").as_deref() == Ok("1") {
         record(compile_render(&device, "generic-byte-paint", byte_shader, "quad", "fragment", TextureFormat::Rgba8Unorm, false, None).await);

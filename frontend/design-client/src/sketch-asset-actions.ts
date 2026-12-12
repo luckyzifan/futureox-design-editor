@@ -7,6 +7,7 @@ import { interfacePreference } from './interface-preference'
 import { uid, type DesignDocument, type DesignNode } from './model'
 import { editableAsset, type Asset } from './sketch-assets'
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+import { cloneSharedStyleFade, deleteSharedStyleFade } from './sketch-shared-fade'
 import { SKETCH_VARIANT_PROPERTIES } from './sketch-variants'
 import type { SketchComponentCategory as Category } from './SketchComponentsView'
 import { duplicateSwatches, localSwatches, removeSwatches } from './SketchSwatchActions'
@@ -128,6 +129,7 @@ export function copyAssets(editor: Editor, doc: DesignDocument, category: Catego
           system.styles[key] = { ...cloneValue(system.styles[id]), name }
           const fields = system.sketchContainers?.sharedStyleFidelity as Record<string, unknown> | undefined
           if (fields && Object.hasOwn(fields, id)) fields[key] = cloneValue(fields[id])
+          cloneSharedStyleFade(draft, id, key)
         } else {
           const nodes = assetTree(doc, id)
           const parent = parents.get(id)!
@@ -180,6 +182,7 @@ export function removeAssets(editor: Editor, doc: DesignDocument, category: Cate
         delete system.styles[id]
         const table = system.sketchContainers?.sharedStyleFidelity as Record<string, unknown> | undefined
         if (table) delete table[id]
+        deleteSharedStyleFade(draft, id)
       }
     }).status === 'committed'
   )

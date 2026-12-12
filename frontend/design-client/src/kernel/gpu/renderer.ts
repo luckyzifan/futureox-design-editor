@@ -1,4 +1,5 @@
-import sketchGradientRanks from '../../../../../design-studio/crates/design-kernel/shaders/sketch-gradient-noise.json'
+import sketchGradientRanks from '../../../../../design-studio/crates/design-gpu-packet/shaders/sketch-gradient-noise.json'
+import { isKernelErrorCode, KERNEL_ERROR_CODES } from '../error-codes'
 import { wide_image_gaussian_pixels, wide_image_gaussian_source_window } from '../../generated/design-kernel/design_kernel'
 import {compactSourceAxes,hostedDenseByteFrame,readSourceGrid,readSourceWindow,readDenseSourceGrid,readDenseSourceGridBytes} from './source-bitmap-grid'
 import {sourceBitmap} from '../../source-bitmap'
@@ -94,75 +95,8 @@ import { exactFilterPacketLayout, exactFilterPacketTexels } from './exact-filter
 import { CoefficientByteCache } from './coefficient-byte-cache'
 import { ReverseIndexMap, ReverseIndexSetMap } from './reverse-index-map'
 
-export function computeSuffixRequired(
-  scene: GpuScene,
-  scope: GpuNode,
-  children: readonly string[],
-  prefixCount: number,
-): Uint8Array | undefined {
-  const w = scene.interactionWindow
-  if (!w || !Object.values(w).every(Number.isFinite) || w.w <= 0 || w.h <= 0) return undefined
-  if (scope.passthrough || scope.mask || scope.maskId || scope.effects.some(e => e.visible)) return undefined
-  // Verify no ancestor of scope has effects, passthrough, masks, or following siblings.
-  let cur = scope.id, depth = 0
-  while (!scene.roots.includes(cur)) {
-    if (++depth > 8) return undefined
-    let parent: GpuNode | undefined
-    for (const candidate of Object.values(scene.nodes)) {
-      const idx = candidate.children.indexOf(cur)
-      if (idx >= 0) {
-        if (idx !== candidate.children.length - 1) return undefined
-        parent = candidate
-        break
-      }
-    }
-    if (!parent || parent.passthrough || parent.mask || parent.maskId ||
-        parent.effects.some(e => e.visible)) return undefined
-    cur = parent.id
-  }
-  if (scene.roots[scene.roots.length - 1] !== cur) return undefined
-  // Backwards dependency closure over suffix children [prefixCount .. children.length - 1].
-  // Track independent demand rects (not a single bounding union) so a wide backdrop
-  // capture does not falsely pull in unrelated siblings in empty corners.
-  const needs: Rect[] = [guardedPixelWindow(w)]
-  const touches = (a: Rect, b: Rect) =>
-    !(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y)
-  const touchesAny = (r: Rect) => needs.some(n => touches(r, n))
-  const required = new Uint8Array(children.length)
-  for (let j = children.length - 1; j >= prefixCount; j--) {
-    const top = scene.nodes[children[j]]
-    if (!top) continue
-    if (top.mask) return undefined
-    if (top.opacity <= 0) continue
-    if (!touchesAny(top.rect)) continue
-    required[j] = 1
-    const added: Rect[] = []
-    const stack = [children[j]], seen = new Set<string>(stack)
-    while (stack.length) {
-      const node = scene.nodes[stack.pop()!]
-      if (!node) continue
-      if (node.captureReplay || node.textureReplay) return undefined
-      for (const e of node.effects) {
-        if (!e.visible) continue
-        if (['shadow', 'inner-shadow', 'blur', 'gaussian-blur', 'color-controls'].includes(e.kind)) continue
-        if (e.kind === 'background-blur' && !e.gradientBlur && !node.rotatedBackdropBounds && Number.isFinite(e.radius)) {
-          const box = e.sketchBackdrop && node.backdropBox
-            ? rect(node.backdropBox[0], node.backdropBox[1], node.backdropBox[2], node.backdropBox[3])
-            : node.rect
-          added.push(guardedPixelWindow(box))
-          continue
-        }
-        return undefined
-      }
-      if (node.maskId && !seen.has(node.maskId)) { seen.add(node.maskId); stack.push(node.maskId) }
-      for (const childId of node.children) {
-        if (!seen.has(childId)) { seen.add(childId); stack.push(childId) }
-      }
-    }
-    for (const box of added) needs.push(box)
-  }
-  return required
-}
+import { computeSuffixRequired } from './suffix-demand'
+export { computeSuffixRequired } from './suffix-demand'
 import { solidRgba8 } from './rgba8'
 import { batchableSolid, solidInstances, MAX_SOLID_INSTANCES } from './solid-batch'
 import { displayFilterWeights } from './display-filter'
@@ -327,6 +261,10 @@ export function rotatedLocalCaptureRect(
   const iy1 = Math.min(fullH - 1, oy1 + pad)
   return { x: ix0, y: iy0, w: ix1 - ix0 + 1, h: iy1 - iy0 + 1 }
 }
+const CONSTANT_RGBA_F32 = new Float32Array(4)
+const CONSTANT_RGBA_U32 = new Uint32Array(CONSTANT_RGBA_F32.buffer)
+const numKey = (value: number) => Object.is(value, -0) ? '-0' : String(value)
+
 function materialFieldKey(inputs: unknown[]): string {
   return JSON.stringify(inputs, (_key, value) => Object.is(value, -0) ? '-0' : value)
 }
@@ -800,7 +738,7 @@ export class GpuRenderer {
       ?movingBackdropKey(this.scene,n):undefined
     if(movingProof && exactBlendLattice([capture]) && capture.w*capture.h<=4_194_304){
       this.backdropEligibleFrames++
-      const lease=this.scene.interactionLease!,key=JSON.stringify([movingProof,sigma])
+      const lease=this.scene.interactionLease!,key=`${movingProof}|${numKey(sigma)}`
       const old=this.movingBackdrop
       const overlap=old?.lease===lease&&old.key===key?backdropOverlap(old.plane.rect,capture,support):undefined
       const area=capture.w*capture.h,needed=area*16
@@ -842,7 +780,7 @@ export class GpuRenderer {
         } finally { this.interactionCapturing=previousCapturing }
       }
     }
-    const key=proof===undefined?undefined:JSON.stringify([proof,sigma,capture])
+    const key=proof===undefined?undefined:`${proof}|${numKey(sigma)}|${numKey(capture.x)},${numKey(capture.y)},${numKey(capture.w)},${numKey(capture.h)}`
     const lease=this.scene.interactionLease||sceneIndex(this.scene),known=this.stationaryBackdrop
     if(known&&known.lease===lease&&known.key===key){
       this.used.add(known.plane.texture);this.interactionHits++
@@ -2227,8 +2165,12 @@ export class GpuRenderer {
     ) ? constantColor : undefined
   }
   private constantTargetKey(bounds: Rect, color: string) {
-    const rgba = new Float32Array([...this.color(color), 1])
-    return JSON.stringify([bounds, [...new Uint32Array(rgba.buffer)]], (_key, value) => Object.is(value, -0) ? '-0' : value)
+    const [r, g, b] = this.color(color)
+    CONSTANT_RGBA_F32[0] = r
+    CONSTANT_RGBA_F32[1] = g
+    CONSTANT_RGBA_F32[2] = b
+    CONSTANT_RGBA_F32[3] = 1
+    return `${numKey(bounds.x)},${numKey(bounds.y)},${numKey(bounds.w)},${numKey(bounds.h)}|${CONSTANT_RGBA_U32[0]},${CONSTANT_RGBA_U32[1]},${CONSTANT_RGBA_U32[2]},${CONSTANT_RGBA_U32[3]}`
   }
   private opaqueConstantTarget(dst: Surface, color: string): Surface {
     const bounds = dst.logicalBounds || dst.rect
@@ -7037,7 +6979,7 @@ export class GpuRenderer {
     }
   }
   private sequentialMask(path: PathMesh, region: Rect) {
-    if (this.sampleIndex === undefined) { this.sequentialRejected(608, region); throw Error('SEQUENTIAL_DISPLAY_UNSUPPORTED') }
+    if (this.sampleIndex === undefined) { this.sequentialRejected(608, region); throw Error(KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED) }
     const mask = this.acquire(region, true, false, SurfaceAllocationSite.displayImageMask)
     if (path.count) this.driver.maskRegion!(path, mask.texture, this.sampleIndex, region)
     else this.driver.clear(mask.texture)
@@ -7084,7 +7026,7 @@ export class GpuRenderer {
   private async sequentialViewport(scene: GpuScene, output: Rect, readback: boolean, present: boolean): Promise<Surface> {
     if (!this.driver.maskRegion || !this.driver.copyRegion || !this.driver.createBinaryCoverage ||
         !this.driver.abortFrameAndReleaseFilterScratch) {
-      this.sequentialRejected(601, output); throw Error('SEQUENTIAL_DISPLAY_UNSUPPORTED')
+      this.sequentialRejected(601, output); throw Error(KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED)
     }
     let frame: Surface | undefined
     try {
@@ -7128,7 +7070,7 @@ export class GpuRenderer {
     const plan = planSequentialDisplay(scene, output, { managed: !!this.driver.managed, hdr: !!this.driver.hdr,
       present, readback, preparedMaterialIds: candidates, preparedImageIds: preparedImages, allowCulledNodes: true,
       onReject: code => { planRejection = code } })
-    if (!plan) { this.sequentialRejected(602, output, { count: candidates.size, state: planRejection }); throw Error('SEQUENTIAL_DISPLAY_UNSUPPORTED') }
+    if (!plan) { this.sequentialRejected(602, output, { count: candidates.size, state: planRejection }); throw Error(KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED) }
       for (const id of candidates)
         for (const paint of scene.nodes[id].fills) if (paint.visible && paint.kind === 'image' && paint.image)
           this.sequentialImagePins.add(this.imageFor(paint.image, 0, false, paint.adjust).texture)
@@ -7153,7 +7095,7 @@ export class GpuRenderer {
             const input = intersect(node.rect, { x: region.x - reach, y: region.y - reach,
               w: region.w + reach * 2, h: region.h + reach * 2 })
             const resolved = await this.resolveDisplayMaterial(node, input, region)
-            if (!resolved) { this.sequentialRejected(609, input); throw Error('SEQUENTIAL_DISPLAY_UNSUPPORTED') }
+            if (!resolved) { this.sequentialRejected(609, input); throw Error(KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED) }
             materials.set(id, resolved)
           }
           for (let sample = 0; sample < 4; sample++) {
@@ -7183,7 +7125,7 @@ export class GpuRenderer {
       }
       return frame
     } catch (error) {
-      if (!(error instanceof Error && error.message === 'SEQUENTIAL_DISPLAY_UNSUPPORTED'))
+      if (!(error instanceof Error && isKernelErrorCode(error, KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED)))
         this.sequentialRejected(610, output, { state: Number(isRecoverablePreviewBudget(error, this.driver.lost)),
           admissionWorkingBytes: this.workingBytes, admissionBudgetBytes: this.frameBudget })
       this.release(frame); throw error
@@ -8110,10 +8052,6 @@ export class GpuRenderer {
       } else if (fx.kind === 'shadow' || fx.kind === 'inner-shadow') {
         if (sharesShadowBasis && !shadowBasis && planes.length) shadowBasis = planes.map(plane => this.retain(plane))
         const basisPlanes = shadowBasis?.length ? shadowBasis : planes
-        const scalarAlpha = !!(this.optimized && this.driver.managed && this.driver.scalarAlphaFilter &&
-          this.scene.integratedBlur && !this.displayFilterActive(fx.radius * scale(n.matrix)) && fx.spread === 0)
-        const resolved = resolvedFirstBlur || this.run(scalarAlpha ? 49 : 23, n.rect, basisPlanes, undefined, 15, undefined, scalarAlpha)
-        resolvedFirstBlur = undefined
         const inner = fx.kind === 'inner-shadow'
         const cast = fx.shadowKnockout ? n.shadowPaintAlpha : undefined
         const pointwise =
@@ -8122,29 +8060,34 @@ export class GpuRenderer {
           fx.spread === 0 &&
           Number.isInteger(n.matrix[0] * fx.x + n.matrix[2] * fx.y) &&
           Number.isInteger(n.matrix[1] * fx.x + n.matrix[3] * fx.y)
-        const silhouette = cast === undefined ? resolved
-          : this.run(63, n.rect, [resolved], u => { u[41] = 1 / cast })
         const spreadMesh = this.scene.shadowSpreadPaths?.[spreadPathKey(n.id, fx)]
-        const needsMorph = !spreadMesh && Math.abs(fx.spread * sc) >= 0.5 && !this.sourceShadowField(n, fx)
-        if (needsMorph && this.surfaceNeedsAdmission(silhouette.rect, 2)) await this.reclaimForSurface(silhouette.rect, 2)
-        const alpha = spreadMesh
-          ? await this.spreadAlphaSurface(spreadMesh, n.rect)
-          : needsMorph
-            ? this.morphology(
-                silhouette,
-                Math.round(Math.abs(fx.spread * sc)),
-                inner ? fx.spread < 0 : fx.spread > 0,
-              )
-            : silhouette
-        const blurred = cast === undefined
-          ? await this.foregroundBlur(alpha, n, fx, fx.radius * sc / 2, true)
-          : await this.blur(alpha, fx.radius * sc / 2, false, true, false, true, false, true)
-        // Filtering has encoded the last read of its input. Shadow assembly
-        // only needs the individual planes and blurred alpha, not the resolved
-        // source/morphology intermediates. Keep aliases when blur is identity.
-        if (resolved !== blurred) this.release(resolved)
-        if (silhouette !== resolved && silhouette !== blurred) this.release(silhouette)
-        if (alpha !== silhouette && alpha !== blurred) this.release(alpha)
+        const sourceField = this.sourceShadowField(n, fx)
+        let filteredAlpha: Surface | undefined
+        // An integer-offset hard shadow samples its original phase. Explicit
+        // filter plans still go through their normal validation and admission.
+        if (!pointwise || resolvedFirstBlur || spreadMesh || sourceField || !Number.isFinite(sc)) {
+          const scalarAlpha = !!(this.optimized && this.driver.managed && this.driver.scalarAlphaFilter &&
+            this.scene.integratedBlur && !this.displayFilterActive(fx.radius * sc) && fx.spread === 0)
+          const resolved = resolvedFirstBlur || this.run(scalarAlpha ? 49 : 23, n.rect, basisPlanes, undefined, 15, undefined, scalarAlpha)
+          resolvedFirstBlur = undefined
+          const silhouette = cast === undefined ? resolved
+            : this.run(63, n.rect, [resolved], u => { u[41] = 1 / cast })
+          const needsMorph = !spreadMesh && Math.abs(fx.spread * sc) >= 0.5 && !sourceField
+          if (needsMorph && this.surfaceNeedsAdmission(silhouette.rect, 2)) await this.reclaimForSurface(silhouette.rect, 2)
+          const alpha = spreadMesh
+            ? await this.spreadAlphaSurface(spreadMesh, n.rect)
+            : needsMorph
+              ? this.morphology(silhouette, Math.round(Math.abs(fx.spread * sc)), inner ? fx.spread < 0 : fx.spread > 0)
+              : silhouette
+          const blurred = cast === undefined
+            ? await this.foregroundBlur(alpha, n, fx, fx.radius * sc / 2, true)
+            : await this.blur(alpha, fx.radius * sc / 2, false, true, false, true, false, true)
+          if (resolved !== blurred) this.release(resolved)
+          if (silhouette !== resolved && silhouette !== blurred) this.release(silhouette)
+          if (alpha !== silhouette && alpha !== blurred) this.release(alpha)
+          if (pointwise) this.release(blurred)
+          else filteredAlpha = blurred
+        }
         const singleCorner = boundedCorners || !coverage.value && this.boundedSampleShadow(n, fx)
         const outputs: Surface[] = [],
           shared = new Map<Texture, Surface>()
@@ -8154,7 +8097,7 @@ export class GpuRenderer {
           if (!next) {
             await this.reclaimScratch()
             const shape = shadowBasis?.[index] ?? plane
-            const alphaSource = pointwise ? shape : blurred
+            const alphaSource = filteredAlpha ?? shape
             // Inner coverage reads source alpha. After the first inner shadow
             // that alpha lives on the retained silhouette, not the composite.
             const separateShape = inner && shape.texture !== plane.texture
@@ -8190,7 +8133,7 @@ export class GpuRenderer {
           if (!(!inner && separateOuterShadows)) this.release(plane)
           outputs.push(next)
         }
-        this.release(resolved, alpha, blurred)
+        this.release(filteredAlpha)
         if (!inner && separateOuterShadows) {
           underShadows!.push({ planes: outputs, blend: fx.blend ?? 'normal' })
         } else {
@@ -10840,10 +10783,10 @@ export class GpuRenderer {
         // These fields were uploaded directly by the queue, not rasterized by
         // the abandoned encoder. Successful WebGPU completion covers those
         // immutable uploads; complete source keys still decide every reuse.
-        cancelledUploadsComplete=this.driver.name==='webgpu'&&error instanceof Error&&error.message==='PREVIEW_CANCELLED'
+        cancelledUploadsComplete=this.driver.name==='webgpu'&&error instanceof Error&&error.message===KERNEL_ERROR_CODES.PREVIEW_CANCELLED
       }
       if (scene.sequentialDisplay && isRecoverablePreviewBudget(error, this.driver.lost))
-        throw Error('SEQUENTIAL_DISPLAY_UNSUPPORTED', { cause: error })
+        throw Error(KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED, { cause: error })
       throw error
     } finally {
       this.curveBits = new Uint32Array(0)

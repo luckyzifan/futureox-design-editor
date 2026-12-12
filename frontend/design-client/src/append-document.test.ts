@@ -37,12 +37,29 @@ test('appending the same animated source twice isolates IDs, references and hist
   } finally { editor.dispose() }
 })
 
-test('appending every source page keeps each page as a separately movable group', () => {
-  const source = blank('Pages'), a = node('rectangle', 0, 0, 100, 50), b = node('rectangle', 0, 0, 100, 50)
-  source.nodes = { [a.id]: a, [b.id]: b }; source.pages[0].children = [a.id]
-  source.pages.push({ ...source.pages[0], id: crypto.randomUUID(), name: 'Second', children: [b.id] })
-  const editor = new Editor(blank())
-  try { expect(editor.appendDocument(source)).toHaveLength(2); expect(Object.keys(editor.state.doc.nodes)).toHaveLength(4) }
+test('appended pages preserve drawing order and use visible root bounds for placement', () => {
+  const source = blank('Pages'), group = node('group', 20, 10, 1, 1)
+  const child = node('rectangle', -50, -5, 30, 20), right = node('rectangle', 80, 30, 10, 10)
+  const hidden = node('rectangle', 3000, 1000, 100, 50), second = node('rectangle', -12, 6, 20, 10)
+  hidden.visible = false
+  group.children = [child.id]
+  source.nodes = Object.fromEntries([group, child, right, hidden, second].map(n => [n.id, n]))
+  source.pages[0].children = [group.id, hidden.id, right.id]
+  source.pages.push({ ...source.pages[0], id: crypto.randomUUID(), name: 'Second', children: [second.id] })
+  const target = blank(), anchor = node('rectangle', 5, 7, 25, 10)
+  target.nodes[anchor.id] = anchor
+  target.pages[0].children = [anchor.id]
+  const editor = new Editor(target)
+  try {
+    const roots = editor.appendDocument(source), after = editor.state.doc
+    expect(after.pages[0].children).toEqual([anchor.id, ...roots])
+    expect(roots).toHaveLength(2)
+    const placed = roots.map(id => after.nodes[id])
+    expect(placed.map(n => [n.transform[4], n.transform[5], n.width, n.height]))
+      .toEqual([[180, 2, 120, 35], [402, 1, 20, 10]])
+    expect(placed[0].children.map(id => after.nodes[id].visible)).toEqual([true, false, true])
+    expect(placed[1].children).toHaveLength(1)
+  }
   finally { editor.dispose() }
 })
 

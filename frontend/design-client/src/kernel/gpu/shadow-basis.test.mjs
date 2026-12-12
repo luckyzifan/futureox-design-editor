@@ -111,7 +111,7 @@ test('one shadow still reads that sample and does not keep a second silhouette',
   try {
     const original = h.planes.map(plane => h.rec.values.get(plane.texture))
     const output = await h.renderer.applySampleEffects(h.n, h.planes, {})
-    assert.equal(h.rec.passes.filter(pass => pass.expression.mode === 23).length, 1)
+    assert.equal(shadowsOf(h, 23).length, 0)
     const shadows = shadowsOf(h, 6)
     assert.equal(shadows.length, 4)
     for (let i = 0; i < 4; i++) assert.deepEqual(shadows[i].expression.inputs, [original[i], original[i]])
@@ -137,12 +137,12 @@ test('glass between shadows does not start a new silhouette', async () => {
 
 test('two drop shadows sample the silhouette from before either shadow', async () => {
   const h = setup([effect('shadow', { x: 4, y: 6 }), effect('shadow', { x: 8, y: 2 })])
+  h.rec.driver.scalarAlphaFilter = true
   try {
     const original = h.planes.map(plane => h.rec.values.get(plane.texture))
     const output = await h.renderer.applySampleEffects(h.n, h.planes, {})
-    const resolves = h.rec.passes.filter(pass => pass.expression.mode === 23)
-    assert.equal(resolves.length, 2)
-    for (const resolve of resolves) assert.deepEqual(resolve.expression.inputs, original)
+    assert.equal(shadowsOf(h, 23).length, 0)
+    assert.equal(shadowsOf(h, 49).length, 0)
     const shadows = shadowsOf(h, 6)
     assert.equal(shadows.length, 8)
     for (let i = 0; i < 4; i++) {

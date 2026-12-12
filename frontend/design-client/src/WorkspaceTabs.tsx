@@ -215,7 +215,7 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
               </span>
             : <button type="button" role="tab" aria-selected={selected} disabled={busy || (!tab.persisted && tab.id !== activeId)}
             tabIndex={sidebar && tab.id !== activeId ? -1 : undefined}
-            title={sidebar ? tab.name : undefined} onClick={() => void activateDocument(tab.id)}
+            title={tab.name} onClick={() => void activateDocument(tab.id)}
             onDoubleClick={canRename ? () => beginRename(tab.id) : undefined}>
             {sidebar && <File size={13} aria-hidden="true" />}<span>{tab.name}</span>
           </button>}

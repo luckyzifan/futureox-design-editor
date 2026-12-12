@@ -46,16 +46,31 @@ export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', fi
   let command
   if (input.alt) {
     if (!input.shift) command = { KeyC: 'copy-properties', KeyV: 'paste-properties' }[input.code]
+    else if (interfaceMode !== 'sketch' && input.code === 'KeyV') command = 'paste-to-replace'
   } else if (zoom) command = key === '-' ? 'zoomOut' : 'zoomIn'
-  else if (input.shift) command = { z: 'redo', r: 'paste-to-replace', v: 'paste-over-selection',
+  else if (input.shift) command = { z: 'redo', ...(interfaceMode === 'sketch' ? { r: 'paste-to-replace' } : {}), v: 'paste-over-selection',
     a: 'select-inverse', g: 'ungroup' }[key]
   else command = { ',': 'settings', '0': 'zoom100', z: 'undo', c: 'copy', x: 'cut', v: 'paste', a: 'select-all', d: 'duplicate', g: 'group' }[key]
   return { suppressMenu, consume: !!command, command: suppressMenu ? undefined : command }
+}
+/** Sketch 2026.4 Show Pixels on Zoom is Control+P. On Linux and Windows that
+ * chord is also Print, so the host owns it and the page does not see it twice. */
+export function sketchPixelPreviewShortcut(input, interfaceMode) {
+  if (interfaceMode !== 'sketch' || input.type !== 'keyDown' || input.isAutoRepeat) return false
+  if (input.alt || input.shift || input.meta || input.isComposing || input.keyCode === 229) return false
+  if (!input.control) return false
+  const key = String(input.key || '').toLowerCase()
+  return key === 'p' || key === '\u0010' || input.code === 'KeyP'
 }
 export function forwardNativeEditorShortcut(event, input, { platform, interfaceMode, figmaKeyboardLayout, sendCommand, setIgnoreMenuShortcuts }) {
   const route = nativeShortcutRoute(input, platform, interfaceMode, figmaKeyboardLayout)
   setIgnoreMenuShortcuts(route.suppressMenu)
   if (route.consume) event.preventDefault()
   if (route.command) sendCommand(route.command)
+  if (!route.consume && !route.command && sketchPixelPreviewShortcut(input, interfaceMode)) {
+    event.preventDefault()
+    sendCommand('toggle-pixel-preview')
+    return true
+  }
   return route.consume
 }

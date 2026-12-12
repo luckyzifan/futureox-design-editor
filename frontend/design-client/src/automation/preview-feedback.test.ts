@@ -36,6 +36,10 @@ class ProductCpuWorker {
   terminated = false
   constructor() { this.engine.load_font(defaultFont); workers.push(this) }
   postMessage(request: WorkerRequest) {
+    if ('command' in request && request.command === 'wasm-module') {
+      expect(request).toEqual({ command: 'wasm-module', wasmModule: expect.any(WebAssembly.Module) })
+      return
+    }
     requests.push(request)
     if (held) return
     queueMicrotask(() => {

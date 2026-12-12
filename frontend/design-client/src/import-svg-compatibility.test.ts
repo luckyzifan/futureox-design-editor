@@ -136,7 +136,7 @@ test.each([
   ['bad-units', `<linearGradient id="g" gradientUnits="bogus">${stops}</linearGradient>`, /坐标单位/],
   ['bad-stop', '<linearGradient id="g"><stop offset="NaN" stop-color="#000000"/></linearGradient>', /offset/],
   ['repeat', `<linearGradient id="g" spreadMethod="repeat">${stops}</linearGradient>`, /重复/],
-  ['stop-alpha', '<linearGradient id="g"><stop style="stop-opacity: .5" stop-opacity="1" stop-color="#000000"/></linearGradient>', /透明度/],
+  ['stop-alpha', '<linearGradient id="g"><stop style="stop-opacity: 1.5" stop-opacity="1" stop-color="#000000"/></linearGradient>', /透明度/],
   ['focal-radius', `<radialGradient id="g" fr=".1">${stops}</radialGradient>`, /焦点/],
   ['focal-position', `<radialGradient id="g" fx=".2">${stops}</radialGradient>`, /偏心/],
   ['color-space', `<linearGradient id="g" color-interpolation="linearRGB">${stops}</linearGradient>`, /color-interpolation/],
@@ -158,7 +158,7 @@ test('native numeric errors reject before returning a document; existing safety/
     '<rect width="1" height="1" fill-opacity="0x0"/>', '<rect width="1" height="1" stroke="#000000" stroke-width="NaN"/>',
     '<g transform="translate()"><rect width="1" height="1"/></g>',
   ]) expect(() => importSvg(svg(content))).toThrow(/SVG/)
-  for (const content of ['<script/>', '<style/>', '<foreignObject/>', '<svg/>', '<rect onclick="x()"/>', '<rect filter="url(#blur)"/>', '<use href="https://example.invalid/a.svg#x"/>', '<text><tspan>unsupported</tspan></text>'])
+  for (const content of ['<script/>', '<style/>', '<foreignObject><script>alert(1)</script></foreignObject>', '<foreignObject onclick="x()"/>', '<svg/>', '<rect onclick="x()"/>', '<rect filter="url(#blur)"/>', '<use href="https://example.invalid/a.svg#x"/>'])
     expect(() => importSvg(svg(content))).toThrow(/SVG/)
   expect(() => importSvg('<!DOCTYPE svg><svg/>')).toThrow(/声明/)
   expect(() => importSvg(' '.repeat(16 * 1024 * 1024 + 1))).toThrow(/大小/)

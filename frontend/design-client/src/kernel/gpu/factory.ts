@@ -17,13 +17,14 @@ export async function createGpu(
   imageAtlas = false,
   displayMath = false,
   gpuWorkingBudgetMiB?: number,
+  displayDither = false,
 ) {
   if (gpuWorkingBudgetMiB !== undefined && !validGpuWorkingBudgetMiB(gpuWorkingBudgetMiB))
     throw Error('Invalid GPU working budget')
   return new GpuRenderer(
     backend === 'webgpu'
-      ? await WebGpuDriver.create(floating, hdr, !!color, optimized, displayMath)
-      : new WebGlDriver(floating, !!color, optimized),
+      ? await WebGpuDriver.create(floating, hdr, !!color, optimized, displayMath, gpuWorkingBudgetMiB)
+      : new WebGlDriver(floating, !!color, optimized, displayDither === true),
     optimized,
     solidBatch && !floating,
     imageLoader,

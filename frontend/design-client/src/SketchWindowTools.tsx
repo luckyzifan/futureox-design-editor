@@ -1,5 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Crop, Frame, PenTool, Play, Plus, Gem, Shapes, PencilRuler, Paintbrush, TextCursor, Type } from 'lucide-react'
+import { Crop, Frame, PenTool, Play, Plus, Gem, Shapes, PencilRuler, Paintbrush, TextCursor, Type, RotateCw, Scissors, Sparkles, ZoomIn, Database } from 'lucide-react'
+import { getAgentDock, subscribeAgentDock } from './design-ai/design-agent-dock'
 import { SketchIcon } from './SketchIcon'
 import { canReplaceSketchSelection } from './sketch-replace-selection'
 import { DesignToolbar, ToolPopover, type WorkspaceSection } from './EditorChrome'
@@ -28,14 +29,16 @@ import { createShapeSeed } from './shape-creation'
 import { sketchInsertTools, sketchToolMenu } from './interface-layout'
 import { rememberDocumentEditor } from './sketch-document-editor'
 
-type Menu = 'insert' | 'shapes' | 'group' | 'tools' | 'combine'
+type Menu = 'insert' | 'shapes' | 'group' | 'tools' | 'combine' | 'view'
 
-export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextStyle, onInsertSymbol, onReplaceTemplate, onImages, onSystems, onShapeBuilder, onSection, onEditText, onPreview, previewDisabled = false, onDataPopulate, onDataRefresh }: {
+export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextStyle, onInsertSymbol, onInsertFrameTemplate, onInsertGraphicTemplate, onReplaceTemplate, onImages, onSystems, onShapeBuilder, onSection, onEditText, onPreview, previewDisabled = false, onDataPopulate, onDataRefresh, onToggleAgents, onStartAgentSession }: {
   editor: Editor
   disabled: boolean
   onPresets: () => void
   onInsertTextStyle?: () => void
   onInsertSymbol?: () => void
+  onInsertFrameTemplate?: () => void
+  onInsertGraphicTemplate?: () => void
   onReplaceTemplate?: () => void
   onImages: (files: File[]) => void
   onSystems: () => void
@@ -46,8 +49,11 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   previewDisabled?: boolean
   onDataPopulate?: () => void
   onDataRefresh?: () => void
+  onToggleAgents?: () => void
+  onStartAgentSession?: () => void
 }) {
   const { locale } = useInterfacePreferences(), text = canvasText[locale]
+  const agentDockOpen = useSyncExternalStore(subscribeAgentDock, getAgentDock).open
   const [open, setOpen] = useState<Menu | null>(null)
   const imageInput = useRef<HTMLInputElement>(null)
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
@@ -58,11 +64,20 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   const commands = canvasMenuItems(editor)
   const { canBringForward, canSendBackward, canGroup, canUngroup, canCombine } = sketchSelectionCommands(editor)
   const label = (zh: string, en: string) => locale === 'en' ? en : zh
+  // canvasMenuItems only lists zoom-fit without a selection and never lists
+  // zoom-100, so it cannot decide whether these global view commands are
+  // available. Their shortcut commands work with or without a selection;
+  // only Zoom to Selection depends on a valid selection.
+  const pageHasLayers = !!s.doc.pages.find(page => page.id === s.page)?.children.length
+  const zoomAvailability: Partial<Record<EditorCommand, boolean>> = {
+    'zoom-fit': pageHasLayers, 'zoom-100': true, 'zoom-selection': selected.length > 0,
+  }
   const available: Partial<Record<EditorCommand, boolean>> = {
     'bring-forward': canBringForward, 'send-backward': canSendBackward,
     group: canGroup, 'frame-selection': canGroup, 'graphic-selection': canGroup, ungroup: canUngroup,
   }
-  const allowed = (id: EditorCommand) => available[id] ?? commands.some(command => command.command === id && !command.disabled)
+  const allowed = (id: EditorCommand) => available[id] ?? zoomAvailability[id] ??
+    commands.some(command => command.command === id && !command.disabled)
   const focusCanvas = () => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
   const invoke = (id: EditorCommand) => { setOpen(null); focusCanvas(); void dispatchEditorCommand(editor, id) }
   const tool = (id: Tool) => { setOpen(null); void activateTool(editor, id); focusCanvas() }
@@ -124,9 +139,12 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     else if (s.tool === 'vector') tool('select')
     else { editor.set({ tool: 'vector', editingVertex: null, editingVertices: [] }); focusCanvas() }
   }
-  const action = (id: EditorCommand, name: string, icon: ReactNode, secondary = false) =>
+  // Secondary commands carry a collapse tier. The toolbar hides tier 3 first
+  // and tier 4 last as its own width shrinks; see sketch-workspace.css. Every
+  // tiered command also lives in the Insert, Group, Tools or zoom menu.
+  const action = (id: EditorCommand, name: string, icon: ReactNode, tier?: 1 | 2 | 3) =>
     <button type="button" aria-label={name} data-tooltip={name} disabled={!allowed(id)}
-      className={secondary ? 'sketch-secondary-tool' : undefined} onClick={() => invoke(id)}>{icon}</button>
+      className={tier ? `sketch-secondary-tool sketch-tier-${tier}` : undefined} onClick={() => invoke(id)}>{icon}</button>
   const menuAction = (id: EditorCommand, name: string) =>
     <button type="button" role="menuitem" tabIndex={-1} disabled={!allowed(id)} onClick={() => invoke(id)}>{name}</button>
   const menuTool = (id: Tool) =>
@@ -144,14 +162,14 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     id === 'rectangle' ? [menuTool(id), roundedRectItem]
       : id === 'ellipse' ? [menuTool(id), triangleItem]
       : [menuTool(id)])
-  const insertTool = (id: Tool, name: string, icon: ReactNode) =>
-    <button type="button" className="sketch-main-tool" aria-label={name} data-tooltip={name} aria-pressed={s.tool === id} onClick={() => tool(id)}>{icon}</button>
+  const insertTool = (id: Tool, name: string, icon: ReactNode, tier?: 1 | 4) =>
+    <button type="button" className={tier ? `sketch-main-tool sketch-tier-${tier}` : 'sketch-main-tool'} data-sketch-create={id} aria-label={name} data-tooltip={name} aria-pressed={s.tool === id} onClick={() => tool(id)}>{icon}</button>
   const menu = (id: Menu, name: string, icon: ReactNode, children: ReactNode, enabled = true, className?: string) =>
     <ToolPopover label={name} icon={icon} className={className} disabled={!enabled} open={enabled && open === id}
       onOpenChange={next => setOpen(next ? id : null)}>{children}</ToolPopover>
   return <DesignToolbar className="sketch-window-tools" disabled={disabled}>
     <div className="tool-group">
-      <button type="button" className="sketch-secondary-tool command-search-trigger" aria-label={commandSearchText[locale].label}
+      <button type="button" className="sketch-secondary-tool sketch-tier-1 command-search-trigger" aria-label={commandSearchText[locale].label}
         data-tooltip={`${commandSearchText[locale].label} (${shortcutLabel('open-command-search', { profile: 'sketch-like', platform: shortcutPlatform() })})`} onClick={() => requestCommandSearch()}><Gem size={20} strokeWidth={1.7} fill="#ffc32d" color="#ae6500" /></button>
       {menu('insert', label('置入', 'Insert'), <Plus size={18} />, <>
         {insertMenuItems}
@@ -159,6 +177,10 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
           onClick={() => { setOpen(null); onInsertTextStyle() }}>{label('文字样式…', 'Text Style…')}</button>}
         {onInsertSymbol && <button type="button" role="menuitem" tabIndex={-1}
           onClick={() => { setOpen(null); onInsertSymbol() }}>{label('组件…', 'Component…')}</button>}
+        {onInsertFrameTemplate && <button type="button" role="menuitem" tabIndex={-1}
+          onClick={() => { setOpen(null); onInsertFrameTemplate() }}>{label('画框模板…', 'Frame Template…')}</button>}
+        {onInsertGraphicTemplate && <button type="button" role="menuitem" tabIndex={-1}
+          onClick={() => { setOpen(null); onInsertGraphicTemplate() }}>{label('图形模板…', 'Graphic Template…')}</button>}
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); imageInput.current?.click() }}>{label('图片…', 'Image…')}</button>
         {onDataPopulate && <button type="button" role="menuitem" tabIndex={-1}
           onClick={() => { setOpen(null); onDataPopulate() }}>{label('数据填充…', 'Data…')}</button>}
@@ -169,24 +191,21 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         if (files.length) onImages(files)
       }} />
     </div>
-    {!s.selection.length ? (
-    <div className="tool-group">
-      {insertTool('frame', label('画框','Frame'), <SketchIcon name="frame"/>)}
-      {insertTool('graphic', label('图形','Graphic'), <SketchIcon name="graphic"/>)}
-      {insertTool('text', label('字符','Text'), locale === 'zh-CN' ? <SketchIcon name="textZh"/> : <Type size={20}/>)}
-      {menu('shapes', label('形状','Shapes'), <Shapes size={17}/>, shapeMenuItems, true, 'sketch-main-tool')}
-      {insertTool('pen', label('矢量','Vector'), <PenTool size={20}/>)}
+    <div className="tool-group" data-sketch-tools="create">
+      {insertTool('frame', label('画框','Frame'), <SketchIcon name="frame"/>, 4)}
+      {insertTool('graphic', label('图形','Graphic'), <SketchIcon name="graphic"/>, 4)}
+      {insertTool('text', label('字符','Text'), locale === 'zh-CN' ? <SketchIcon name="textZh"/> : <Type size={20}/>, 4)}
+      {menu('shapes', label('形状','Shapes'), <Shapes size={17}/>, shapeMenuItems, true, 'sketch-main-tool sketch-tier-4')}
+      {insertTool('pen', label('矢量','Vector'), <PenTool size={20}/>, 4)}
+      {insertTool('cut', label('剪刀','Scissors'), <Scissors size={17}/>, 1)}
     </div>
-    ) : <>
-    <div className="tool-group sketch-object-edit">
-      <button type="button" className="sketch-secondary-tool sketch-edit-tool" aria-pressed={!!s.frameCrop || s.tool === 'vector' && node?.kind !== 'text'}
+    <div className="tool-group sketch-object-edit" data-sketch-tools="edit">
+      <button type="button" className="sketch-secondary-tool sketch-tier-4 sketch-edit-tool" aria-pressed={!!s.frameCrop || s.tool === 'vector' && node?.kind !== 'text'}
         aria-label={editLabel} data-tooltip={editLabel} disabled={!canEdit} onClick={edit}>
         {cropFrame ? <Crop size={17} /> : node?.kind === 'text' ? <TextCursor size={17} /> : <SketchIcon name="edit" />}
       </button>
-    </div>
-    <div className="tool-group">
-      {action('bring-forward', label('前置一层', 'Bring forward'), <SketchIcon name="forward" />, true)}
-      {action('send-backward', label('后置一层', 'Send backward'), <SketchIcon name="backward" />, true)}
+      {action('bring-forward', label('向前移动', 'Move Forward'), <SketchIcon name="forward" />, 2)}
+      {action('send-backward', label('向后移动', 'Move Backward'), <SketchIcon name="backward" />, 2)}
       {menu('group', text.group, <SketchIcon name="group" />, <>
         {menuAction('frame-selection', label('画框', 'Frame'))}
         {menuAction('graphic-selection', label('图形', 'Graphic'))}
@@ -195,11 +214,18 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         {menuAction('auto-layout', label('层叠', 'Stack'))}
         {menuAction('ungroup', label('取消编组', 'Ungroup'))}
       </>, canGroup || canUngroup || allowed('section-selection'))}
-    </div>
-    <div className="tool-group sketch-object-component">
-      {action('create-component', componentLabel, <SketchIcon name="component" />, true)}
-    </div>
-    <div className="tool-group sketch-object-style">
+      {action('auto-layout', label('层叠', 'Stack'), <SketchIcon name="horizontal" />, 3)}
+      {action('ungroup', label('取消编组', 'Ungroup'), <SketchIcon name="group" />, 2)}
+      {action('mask-selection', label('蒙版', 'Mask'), <SketchIcon name="ellipse" />, 2)}
+      {action('rotate-copies', label('旋转副本', 'Rotate Copies'), <RotateCw size={17} />, 3)}
+      {action('create-component', componentLabel, <SketchIcon name="component" />, 3)}
+      {onDataPopulate && <button type="button" className="sketch-secondary-tool sketch-tier-3" aria-label={label('数据', 'Data')}
+        data-tooltip={label('数据填充…', 'Data Populate…')} disabled={disabled} onClick={() => { setOpen(null); onDataPopulate() }}><Database size={17} /></button>}
+      {menu('view', label('视图', 'View'), <ZoomIn size={17} />, <>
+        {menuAction('zoom-fit', label('缩放至全部内容', 'Zoom to Fit'))}
+        {menuAction('zoom-selection', label('缩放至选区', 'Zoom to Selection'))}
+        {menuAction('zoom-100', label('实际大小', 'Actual Size'))}
+      </>, true, 'sketch-tier-3')}
       {onReplaceTemplate && node?.kind === 'frame' && !node.graphic && <button type="button"
         aria-label={replaceLabel} aria-haspopup="dialog" data-tooltip={`${replaceLabel} (⌥⌘R)`}
         disabled={s.busy || frameSizePresetGate(s.doc, s.page, s.selection, editor.parentMap()) !== 'ready'}
@@ -211,28 +237,46 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         {node.kind === 'text' ? <Type size={18}/> : <Paintbrush size={18}/>}
       </button>}
     </div>
-    </>}
     <div className="tool-group">
       {menu('tools', label('工具', 'Tools'), <PencilRuler size={17} />, <>
         {sketchToolMenu.map(menuTool)}
         <button type="button" role="menuitem" tabIndex={-1} disabled={!canEdit} onClick={edit}>{editLabel}</button>
-        {menuAction('bring-forward', label('前置一层', 'Bring forward'))}
-        {menuAction('send-backward', label('后置一层', 'Send backward'))}
+        {menuAction('bring-forward', label('向前移动', 'Move Forward'))}
+        {menuAction('send-backward', label('向后移动', 'Move Backward'))}
         {menuAction('create-component', componentLabel)}
+        {menuAction('rotate-copies', label('旋转副本', 'Rotate Copies'))}
+        {menuAction('group', text.group)}{menuAction('ungroup', label('取消编组', 'Ungroup'))}
+        {menuAction('auto-layout', label('层叠', 'Stack'))}
         {menuAction('undo', text.undo)}{menuAction('redo', text.redo)}
         {menuAction('mask-selection', text.maskGroup)}
+        {menuAction('rotate-copies', label('旋转副本', 'Rotate Copies'))}
         <button type="button" role="menuitem" tabIndex={-1} disabled={!selected.length || s.busy}
           onClick={() => { setOpen(null); onShapeBuilder() }}>{text.shapeBuilder}</button>
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onSection('layers') }}>{label('显示画布', 'Show canvas')}</button>
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onSection('assets') }}>{label('显示资源', 'Show assets')}</button>
+        {onToggleAgents && <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onToggleAgents() }}>{label('显示或隐藏代理', 'Show or Hide Agents')}</button>}
+        {onStartAgentSession && <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onStartAgentSession() }}>{label('开始或恢复会话', 'Start or Resume Session')}</button>}
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); requestCommandSearch() }}>{commandSearchText[locale].label}</button>
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onSystems() }}>{label('变量 · 组件库', 'Variables · Libraries')}</button>
         {onDataPopulate && <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onDataPopulate() }}>{label('数据填充…', 'Data Populate…')}</button>}
         {onDataRefresh && <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onDataRefresh() }}>{label('刷新填充数据', 'Refresh Populated Data')}</button>}
       </>)}
+      {onToggleAgents && (
+        <button
+          type="button"
+          className="sketch-secondary-tool sketch-tier-3 sketch-agents-tool"
+          data-testid="sketch-agents-toggle"
+          aria-label={label('显示或隐藏代理', 'Show or Hide Agents')}
+          aria-pressed={agentDockOpen}
+          data-tooltip={`${label('显示或隐藏代理', 'Show or Hide Agents')} (${shortcutLabel('sketch-toggle-agents', { profile: 'sketch-like', platform: shortcutPlatform(), uiMode: 'sketch' })})`}
+          disabled={disabled}
+          onClick={() => { setOpen(null); onToggleAgents() }}
+        >
+          <Sparkles size={17} />
+        </button>
+      )}
     </div>
-    {canCombine && (
-    <div className="tool-group">
+    <div className="tool-group" data-sketch-tools="combine">
       {menu('combine', label('结合', 'Combine'), <Shapes size={17} />, <>
         {([['boolean-add', label('添加形状', 'Add Shapes')], ['boolean-union', text.union], ['boolean-subtract', text.subtract],
           ['boolean-intersect', text.intersect], ['boolean-exclude', text.exclude]] as const)
@@ -242,7 +286,6 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
           onClick={() => { setOpen(null); void editor.geometry('divide') }}>{text.divideLegacy}</button>
       </>, canCombine)}
     </div>
-    )}
     {onPreview && (
     <div className="tool-group">
       <button type="button" className="sketch-preview-tool" aria-label={label('预览', 'Preview')}

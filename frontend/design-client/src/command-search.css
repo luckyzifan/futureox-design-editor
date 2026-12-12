@@ -81,6 +81,11 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.command-search-dialog header .command-search-parent:hover:not(:disabled),
+.command-search-dialog header .command-search-filter:hover:not(:disabled) {
+  background: var(--workspace-hover);
+  color: var(--workspace-text);
+}
 .command-search-filter-menu {
   position: absolute;
   z-index: 2;

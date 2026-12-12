@@ -4,7 +4,8 @@ import { hasLogic } from './prototype-logic'
 import { normalizePrototypeKey, type PrototypeTrigger } from './prototype-triggers'
 import { validatePrototype } from './automation/interactions'
 import { modalKeyDown } from './modal-keyboard'
-import { VariablesPanel } from './VariablesPanel'
+import { DeferredPanel } from './deferred-panel'
+import { loadPrototypePlayer, loadVariablesPanel } from './design-tools-loaders'
 import { commitPendingEdits } from './pending-edits'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
@@ -12,8 +13,10 @@ import { uid, defaultTextStyle, type DesignDocument } from './model'
 import {
   emptySystem,
   installLibrary,
+  librarySourceId,
   publishLibrary,
   verifyLibrary,
+  prepareDesignLibrary,
   prepareSketchLibrary,
   variableValue,
 } from './design-system'
@@ -21,7 +24,6 @@ import { importFileInWorker } from './import-file-worker'
 import { download } from './persistence'
 import type { Interaction, PrototypeAction, PrototypeOverflow, PrototypeScrollBehavior } from './prototype'
 import { assignPrototypeScrollBehavior, hasSchemaExtras, readPrototypeScrollBehavior } from './prototype'
-import { PrototypePlayer } from './PrototypePlayer'
 import { PrototypeFlowsPanel } from './PrototypeFlowsPanel'
 import { addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { jumpToNode } from './canvas-navigation'
@@ -30,9 +32,10 @@ import { SketchLibraryReplacement } from './SketchLibraryReplacement'
 
 export type DesignToolsTab = 'variables' | 'styles' | 'libraries' | 'prototype'
 import { registerLibrarySource, librarySource, editLibrary } from './sketch-library-links'
+
 import { interfacePreference as sketchPreferences } from './interface-preference'
 
-export function DesignTools({ editor, onClose, initialTab = 'variables', embedded = false, allowPrototype = true }: { editor: Editor; onClose: () => void; initialTab?: DesignToolsTab; embedded?: boolean; allowPrototype?: boolean }) {
+export function DesignTools({ editor, onClose, initialTab = 'variables', embedded = false, allowPrototype = true, onPresent }: { editor: Editor; onClose: () => void; initialTab?: DesignToolsTab; embedded?: boolean; allowPrototype?: boolean; onPresent?: (startNode?: string) => void }) {
   const { locale, tr } = useProfessionalDialogText()
   const { doc, selection, page } = useSyncExternalStore(editor.subscribe, editor.panelSnapshot),
     system = doc.designSystem || emptySystem(),
@@ -124,7 +127,9 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
             ))}
           </nav>}
           {error && <p role="alert">{tr(error)}</p>}
-          {tab === 'variables' && <VariablesPanel key={`${doc.id}:${editor.sessionGeneration}`} editor={editor} />}
+          {tab === 'variables' && <DeferredPanel key={`${doc.id}:${editor.sessionGeneration}`} load={loadVariablesPanel} locale={locale}
+            component="variables-panel" panelProps={{ editor }}
+            fallback={<p className="dialog-status-note" role="status">{locale === 'en' ? 'Loading panel…' : '正在加载面板…'}</p>} />}
           {tab === 'styles' && (
             <section className="design-tools-section">
               <div className="dialog-toolbar">
@@ -230,7 +235,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
             <section className="design-tools-section">
               <div className="dialog-card">
                 <p className="dialog-status-note">
-                  {tr('发布当前文档的组件为带版本与摘要的组件库；在其他文件导入，同一组件库的更新保留实例覆盖。')}
+                  {tr('发布当前文档的组件为带版本与摘要的组件库；本地 .fig / .fd / .sketch 设计也能直接挂载为库快照；再次选择同名文件即更新版本并保留实例覆盖。')}
                 </p>
                 <div className="dialog-toolbar">
                   <input
@@ -268,7 +273,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                 ref={file}
                 hidden
                 type="file"
-                accept=".fdlib,.sketch"
+                accept=".fdlib,.sketch,.fig,.fd"
                 onChange={async (e) => {
                   const f = e.target.files?.[0]
                   e.target.value = ''
@@ -278,18 +283,32 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                     if (f.size > 32 * 1024 * 1024) throw new Error('组件库超过 32 MB')
                     const target = editor.state.doc
                     let warnings: string[] = []
+                    const sourceFormat = /\.(fig|fd)$/i.exec(f.name)?.[1]?.toLowerCase()
                     const p = f.name.toLowerCase().endsWith('.sketch')
                       ? await importStep(request, async () => {
                           const imported = await importFileInWorker(f, f.name.replace(/\.sketch$/i,''), 'sketch-library', request.signal)
                           warnings = imported.warnings
                           return prepareSketchLibrary(imported.document, target)
                         })
-                      : await (async () => {
-                          const source = await importStep(request, () => f.text())
-                          return importStep(request, () => verifyLibrary(JSON.parse(source)))
-                        })()
+                      : sourceFormat === 'fig' || sourceFormat === 'fd'
+                        ? await importStep(request, async () => {
+                            const bytes = await f.arrayBuffer()
+                            const id = await librarySourceId(f.name)
+                            const imported = await importFileInWorker(
+                              bytes,
+                              f.name.replace(/\.(fig|fd)$/i, ''),
+                              sourceFormat,
+                              request.signal,
+                            )
+                            warnings = imported.warnings
+                            return prepareDesignLibrary({ ...imported.document, id }, target)
+                          })
+                        : await (async () => {
+                            const source = await importStep(request, () => f.text())
+                            return importStep(request, () => verifyLibrary(JSON.parse(source)))
+                          })()
                     request.assertCurrent()
-                    const result=editor.change('安装组件库', (d) => installLibrary(d, p))
+                    const result=editor.change('安装组件库', (d) => installLibrary(d, p, sourceFormat === 'fig' || sourceFormat === 'fd'))
                     if(f.name.toLowerCase().endsWith('.sketch') && result.status!=='rejected' &&
                       request.isCurrent() && editor.state.doc.designSystem?.libraries[p.id]?.digest===p.digest){
                       registerLibrarySource(editor,p.id,f)
@@ -297,7 +316,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                     }
                     setError(editor.state.doc === target && editor.state.message !== '安装组件库' ? editor.state.message : warnings.join('；'))
                   } catch (e) {
-                    if (request.isCurrent()) setError(String(e))
+                    if (request.isCurrent()) setError(e instanceof Error ? e.message : String(e))
                   }
                 }}
               />
@@ -318,8 +337,6 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
           )}
           {tab === 'prototype' && (
             <section>
-              <PrototypeFlowsPanel editor={editor} doc={doc} pageId={page} selection={selection}
-                onPreview={startNode => setPreview({ startNode })} />
               {n && (
                 <>
                   {selection.length === 1 && n.kind === 'frame' && <label className="labeled-select">
@@ -638,36 +655,42 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           {['navigate','back'].includes(a.kind) && <select aria-label={tr('过渡方式')} value={a.transitionStyle ?? ''} onChange={ev=>action(i,j,x=>{x.transitionStyle=(ev.target.value || undefined) as PrototypeAction['transitionStyle']})}>
                             <option value="">{tr('智能动画')}</option><option value="dissolve">{tr('溶解（透明度）')}</option><option value="none">{locale === 'en' ? 'Instant' : '即时'}</option><option value="slide-left">{tr('从左滑入')}</option><option value="slide-right">{tr('从右滑入')}</option><option value="slide-top">{tr('从上滑入')}</option><option value="slide-bottom">{tr('从下滑入')}</option>
                           </select>}
-                          <input
-                            aria-label={tr('过渡毫秒')}
-                            type="number"
-                            min={0}
-                            max={10000}
-                            value={a.durationMs || 0}
-                            disabled={a.transitionStyle === 'none' || !!a.transitionDurationVar}
-                            onChange={(ev) =>
-                              interaction(i, (e) => {
-                                e.actions[j].durationMs = Number(ev.target.value)
-                              })
-                            }
-                          />
-                          <select
-                            aria-label={tr('过渡曲线')}
-                            value={a.easingCurve || ''}
-                            disabled={a.transitionStyle === 'none' || !!a.transitionEasingVar}
-                            onChange={(ev) =>
-                              interaction(i, (e) => {
-                                e.actions[j].easingCurve =
-                                  (ev.target.value || undefined) as PrototypeAction['easingCurve']
-                              })
-                            }
-                          >
-                            <option value="">{tr('线性')}</option>
-                            <option value="ease-in">{tr('缓入')}</option>
-                            <option value="ease-out">{tr('缓出')}</option>
-                            <option value="ease-in-out">{tr('缓入缓出')}</option>
-                            <option value="spring">{tr('弹簧')}</option>
-                          </select>
+                          <label className="prototype-inline-field">
+                            <span>{locale === 'en' ? 'Duration (ms)' : '时长 (ms)'}</span>
+                            <input
+                              aria-label={tr('过渡毫秒')}
+                              type="number"
+                              min={0}
+                              max={10000}
+                              value={a.durationMs || 0}
+                              disabled={a.transitionStyle === 'none' || !!a.transitionDurationVar}
+                              onChange={(ev) =>
+                                interaction(i, (e) => {
+                                  e.actions[j].durationMs = Number(ev.target.value)
+                                })
+                              }
+                            />
+                          </label>
+                          <label className="prototype-inline-field">
+                            <span>{locale === 'en' ? 'Easing' : '缓动'}</span>
+                            <select
+                              aria-label={tr('过渡曲线')}
+                              value={a.easingCurve || ''}
+                              disabled={a.transitionStyle === 'none' || !!a.transitionEasingVar}
+                              onChange={(ev) =>
+                                interaction(i, (e) => {
+                                  e.actions[j].easingCurve =
+                                    (ev.target.value || undefined) as PrototypeAction['easingCurve']
+                                })
+                              }
+                            >
+                              <option value="">{tr('线性')}</option>
+                              <option value="ease-in">{tr('缓入')}</option>
+                              <option value="ease-out">{tr('缓出')}</option>
+                              <option value="ease-in-out">{tr('缓入缓出')}</option>
+                              <option value="spring">{tr('弹簧')}</option>
+                            </select>
+                          </label>
                           {a.transitionStyle !== 'none' && ['navigate', 'back', 'overlay', 'scroll-to'].includes(a.kind) &&
                             ([
                               ['timing', 'transitionDurationVar', locale === 'en' ? 'Timing variable' : '时长变量'],
@@ -683,43 +706,46 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             })}
                           {a.kind === 'overlay' && (
                             <div className="overlay-position-editor">
-                              <select
-                                aria-label={tr('浮层位置')}
-                                value={a.overlayPosition?.origin || 'center'}
-                                onChange={(ev) =>
-                                  interaction(i, (e) => {
-                                    const origin = ev.target.value as NonNullable<
-                                      NonNullable<PrototypeAction['overlayPosition']>['origin']
-                                    >
-                                    const previous = a.overlayPosition
-                                    e.actions[j].overlayPosition = {
-                                      ...previous,
-                                      origin,
-                                      x: origin === 'manual' ? (previous?.x ?? 0) : undefined,
-                                      y: origin === 'manual' ? (previous?.y ?? 0) : undefined,
-                                      padding: previous?.padding ?? 24,
-                                      background: previous?.background ?? true,
-                                    }
-                                  })
-                                }
-                              >
-                                {[
-                                  ['center', '居中'],
-                                  ['top-left', '左上'],
-                                  ['top-center', '上中'],
-                                  ['top-right', '右上'],
-                                  ['middle-left', '左中'],
-                                  ['middle-right', '右中'],
-                                  ['bottom-left', '左下'],
-                                  ['bottom-center', '下中'],
-                                  ['bottom-right', '右下'],
-                                  ['manual', '手动'],
-                                ].map(([value, label]) => (
-                                  <option key={value} value={value}>
-                                    {tr(label)}
-                                  </option>
-                                ))}
-                              </select>
+                              <label className="prototype-inline-field">
+                                <span>{locale === 'en' ? 'Position' : '浮层位置'}</span>
+                                <select
+                                  aria-label={tr('浮层位置')}
+                                  value={a.overlayPosition?.origin || 'center'}
+                                  onChange={(ev) =>
+                                    interaction(i, (e) => {
+                                      const origin = ev.target.value as NonNullable<
+                                        NonNullable<PrototypeAction['overlayPosition']>['origin']
+                                      >
+                                      const previous = a.overlayPosition
+                                      e.actions[j].overlayPosition = {
+                                        ...previous,
+                                        origin,
+                                        x: origin === 'manual' ? (previous?.x ?? 0) : undefined,
+                                        y: origin === 'manual' ? (previous?.y ?? 0) : undefined,
+                                        padding: previous?.padding ?? 24,
+                                        background: previous?.background ?? true,
+                                      }
+                                    })
+                                  }
+                                >
+                                  {[
+                                    ['center', '居中'],
+                                    ['top-left', '左上'],
+                                    ['top-center', '上中'],
+                                    ['top-right', '右上'],
+                                    ['middle-left', '左中'],
+                                    ['middle-right', '右中'],
+                                    ['bottom-left', '左下'],
+                                    ['bottom-center', '下中'],
+                                    ['bottom-right', '右下'],
+                                    ['manual', '手动'],
+                                  ].map(([value, label]) => (
+                                    <option key={value} value={value}>
+                                      {tr(label)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
                               {a.overlayPosition?.origin === 'manual' && (
                                 <>
                                   <input
@@ -1036,11 +1062,14 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                   ))}
                 </>
               )}
+              <PrototypeFlowsPanel editor={editor} doc={doc} pageId={page} selection={selection}
+                onPreview={startNode => onPresent ? onPresent(startNode) : setPreview({ startNode })} />
             </section>
           )}
         </div>
       </div>
-      {allowPrototype && preview && <PrototypePlayer document={doc} inline={embedded} startNode={preview.startNode} pageId={page} onClose={() => setPreview(null)} />}
+      {allowPrototype && !onPresent && preview && <DeferredPanel load={loadPrototypePlayer} locale={locale} component="prototype-player"
+        panelProps={{ document: doc, presentation: true, startNode: preview.startNode, pageId: page, onClose: () => setPreview(null) }} fallback={null} />}
     </>
   )
 }

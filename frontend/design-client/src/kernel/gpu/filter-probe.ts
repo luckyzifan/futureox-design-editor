@@ -1,8 +1,8 @@
 // Test harness: execute the production helpers, not a copied shader model.
-import wgsl from '../../../../../design-studio/crates/design-kernel/shaders/sampling.wgsl?raw'
+import wgsl from '../../../../../design-studio/crates/design-gpu-packet/shaders/sampling.wgsl?raw'
 import glsl from './sampling.glsl?raw'
 import corpus from '../../../../../testing/fixtures/design/filter-vectors.json'
-import filterWgsl from '../../../../../design-studio/crates/design-kernel/shaders/rational-filter.wgsl?raw'
+import filterWgsl from '../../../../../design-studio/crates/design-gpu-packet/shaders/rational-filter.wgsl?raw'
 import filterGlsl from './rational-filter.glsl?raw'
 import { rational_tent_kernel_rgba, rational_box_kernel_rgba } from '../../generated/design-kernel/design_kernel'
 import { initializePicking } from '../picking'

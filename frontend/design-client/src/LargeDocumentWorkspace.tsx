@@ -1,4 +1,5 @@
 import {SOURCE_DETAIL_SAMPLE_MS,useSourceOpening,visibleMaterialDetail,type OpeningView} from './source-opening-preview'
+import {isDocumentCapacityError} from './kernel/error-codes'
 import {renderExecutionPolicy} from './kernel/client'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
@@ -167,6 +168,8 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     if(error&&sourceErrorKind(error)==='window')editor.notify(sourceErrorSummary(error))
   },[error,editor])
   const autosave=useRef<Promise<void>|undefined>(undefined)
+  const openingSource=useRef(true)
+  const closeAfterRead=useRef<((ready:boolean)=>void)|null>(null)
   const rejectedAutosave=useRef<DesignDocument|undefined>(undefined)
   const [viewTab,setViewTab]=useState<'source'|'layers'>('source')
   const [editorLocked,setEditorLocked]=useState(false),[warnings,setWarnings]=useState<string[]>([])
@@ -249,7 +252,14 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       if(stage)setStageRejection(current=>({...current,[stage]:message}))
       setNotice(current=>current===PREPARING_NOTICE?'':current)
     }}
-    finally{busyRef.current=false;if(alive.current){setBusy(false);setEditorLocked(false);if(queuedLoad.current&&!drainingLoads.current)queueMicrotask(()=>void drainLoads())}else queueMicrotask(()=>{if(alive.current)setBusy(false)})}
+    finally{
+      busyRef.current=false
+      closeAfterRead.current?.(alive.current)
+      if(alive.current){
+        setBusy(false);setEditorLocked(false)
+        if(queuedLoad.current&&!drainingLoads.current)queueMicrotask(()=>void drainLoads())
+      }else queueMicrotask(()=>{if(alive.current)setBusy(false)})
+    }
   }
   const afterAutosave=async(work:()=>Promise<void>,lockEditor=false)=>{
     await autosave.current
@@ -346,7 +356,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       // roots at the same offset. Every retry goes through the original native
       // and WASM gates; cancellation/stale ownership never permits a retry.
       if (row.kind!=='page'||!range||count<=1||controller.signal.aborted||!current()||
-          !/DOCUMENT_RESOURCE_LIMIT:|DOCUMENT_TOO_LARGE/.test(error instanceof Error?error.message:String(error))) throw error
+          !isDocumentCapacityError(error)) throw error
       row={...row,sceneLimit:Math.floor(count/2)}
       setNotice(`${row.name}：正在按当前内存分段准备页面…`)
       continue
@@ -603,8 +613,9 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
         if(next.saveWarning)setNotice(next.saveWarning)
         await openInitialCanvas()
       }catch(error){pendingMaterial.current=null;openOutcome.current='error';throw error}
+      finally{openingSource.current=false}
     },true)}
-    return()=>{alive.current=false;queueMicrotask(()=>{if(!alive.current){queuedLoad.current=null;abort.current?.abort();editor.dispose()}})}
+    return()=>{alive.current=false;queueMicrotask(()=>{if(!alive.current){closeAfterRead.current?.(false);queuedLoad.current=null;abort.current?.abort();editor.dispose()}})}
   },[])
   useEffect(()=>{
     if(status||busy)return
@@ -683,7 +694,40 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     })
     const key=(event:KeyboardEvent)=>{if(event.defaultPrevented||event.isComposing||event.repeat||!(event.metaKey||event.ctrlKey)||event.key.toLowerCase()!=='s')return;event.preventDefault();if(event.shiftKey)void exportFile();else void saveSource()}
     window.addEventListener('keydown',key)
-    const close=desktop?.onCloseRequested(({requestId})=>{void afterAutosave(async()=>{await save();if(statusRef.current)admitted(await bridge.close(request()));flushSync(onExit);await onWindowClose(requestId)},true).then(()=>{if(alive.current)void desktop.respondToClose({requestId,allow:false})})})
+    const close=desktop?.onCloseRequested(async ({requestId})=>{
+      // A preview can be ready before the source reader releases its slot.
+      // Wait only for read-only work, never for an arbitrary edit or export.
+      const rejectClose=()=>desktop.respondToClose({requestId,allow:false}).catch(()=>{
+        if(alive.current)setError('未能确认关闭请求，当前工作区已保留。')
+      })
+      if(busyRef.current && !activeRef.current && (openingSource.current || preparingOverview.current || detailRunning.current)){
+        const ready=await new Promise<boolean>(resolve=>{
+          closeAfterRead.current?.(false)
+          const finish=(ok:boolean)=>{
+            clearTimeout(timer)
+            if(closeAfterRead.current===finish)closeAfterRead.current=null
+            resolve(ok)
+          }
+          // Deny before the desktop host's 20-second unresponsive fallback.
+          const timer=setTimeout(()=>finish(false),15_000)
+          closeAfterRead.current=finish
+          if(preparingOverview.current || detailRunning.current){
+            abort.current?.abort()
+            void bridge.cancel().catch(()=>{})
+          }
+        })
+        if(!ready || !alive.current || queuedLoad.current){await rejectClose();return}
+      }
+      let handedOff=false
+      await afterAutosave(async()=>{
+        await save()
+        if(statusRef.current)admitted(await bridge.close(request()))
+        flushSync(onExit)
+        await onWindowClose(requestId)
+        handedOff=true
+      },true)
+      if(!handedOff)await rejectClose()
+    })
     return()=>{off?.();close?.();window.removeEventListener('keydown',key)}
   },[editor,bridge,onExit,onWindowClose])
   const history=(kind:'undo'|'redo')=>run(async()=>{

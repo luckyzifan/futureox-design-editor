@@ -17,38 +17,48 @@ export function editorBottomChrome(heightPx: number): number {
 export type LayoutBox = { left: number; top: number; right: number; bottom: number; width: number; height: number }
 
 /** CSS `right`/`bottom` for the floating zoom capsule, relative to the
- * bottom-center tool pill. Prefer the canvas corner; lift or slide only when
- * that corner would meet the pill. */
+ * bottom-center tool pill. Floating view tools can attach above the pill;
+ * keep the corner available for other chrome or when space is constrained. */
 export function figmaViewCapsuleOffset(
   canvas: LayoutBox,
   toolbar: LayoutBox,
   capsule: { width: number; height: number },
   margin = 16,
   gap = 16,
+  rightReserve = 0,
+  placement: 'corner' | 'above' = 'corner',
 ): { right: number; bottom: number } | null {
   const values = [canvas.left, canvas.top, canvas.right, canvas.bottom, canvas.width, canvas.height,
     toolbar.left, toolbar.top, toolbar.right, toolbar.bottom, toolbar.width, toolbar.height,
-    capsule.width, capsule.height, margin, gap]
+    capsule.width, capsule.height, margin, gap, rightReserve]
   if (values.some(value => !Number.isFinite(value)) || canvas.width < 64 || canvas.height < 64
     || toolbar.width <= 0 || toolbar.height <= 0 || capsule.width <= 0 || capsule.height <= 0
-    || margin < 0 || gap < 0) return null
+    || margin < 0 || gap < 0 || rightReserve < 0) return null
   const toolLeft = toolbar.left - canvas.left
   const toolRight = toolbar.right - canvas.left
   const toolTop = toolbar.top - canvas.top
   const toolBottom = toolbar.bottom - canvas.top
-  let capsuleRight = canvas.width - margin
+  const rightEdge = canvas.width - Math.max(margin, rightReserve)
+  let capsuleRight = rightEdge
   let capsuleBottom = canvas.height - margin
   const overlaps = (right: number, bottom: number) => {
     const left = right - capsule.width
     const top = bottom - capsule.height
     return left < toolRight + gap && right > toolLeft - gap && top < toolBottom + gap && bottom > toolTop - gap
   }
+  if (placement === 'above' && toolTop - gap >= capsule.height + margin) {
+    const right = Math.min(toolRight, rightEdge)
+    if (right >= margin + capsule.width && right > toolLeft) {
+      capsuleRight = right
+      capsuleBottom = toolTop - gap
+    }
+  }
   if (overlaps(capsuleRight, capsuleBottom)) {
     const lifted = toolTop - gap
     if (lifted >= capsule.height + margin) capsuleBottom = lifted
     else {
       const beside = toolRight + gap + capsule.width
-      if (beside <= canvas.width - margin) capsuleRight = beside
+      if (beside <= rightEdge) capsuleRight = beside
       else {
         const leftPark = toolLeft - gap
         if (leftPark >= capsule.width + margin) capsuleRight = leftPark

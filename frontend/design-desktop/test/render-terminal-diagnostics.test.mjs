@@ -152,8 +152,9 @@ test('capture and physical preparation detail remains numeric and excludes autho
   assert.equal(fields.documentEnvelope,1);assert.equal(fields.retainInteractionGraph,true)
   assert.equal(fields.interactionNative,true);assert.equal(fields.interactionOwner,2);assert.equal(fields.interactionGeneration,3)
   const row=sanitizeRecord({v:1,session:1,seq:1,at:1,source:'worker',event:'preparation',requestId:9,
-    preparationId:10,methodCode:3,activePreparationId:10,phase:4,durationMs:20,documentFork:true,document:'secret'})
-  assert.equal(row.methodCode,3);assert.equal(row.documentFork,1);assert(!('document'in row))
+    preparationId:10,methodCode:3,activePreparationId:10,overlappedPreparations:2,phase:4,durationMs:20,documentFork:true,document:'secret'})
+  assert.equal(row.methodCode,3);assert.equal(row.documentFork,1);assert.equal(row.overlappedPreparations,2)
+  assert(!('document'in row))
   assert.equal(sanitizeRecord({...row,event:'load-stage',phase:2}).phase,2)
 })
 

@@ -239,7 +239,7 @@ test('the correspondence names the canonical Rust feature and transform predicat
   const scene = read('../../../design-studio/crates/design-kernel/src/scene.rs')
   const individualStroke = read('../../../design-studio/crates/design-kernel/src/individual_stroke.rs')
   const animation = read('../../../design-studio/crates/design-kernel/src/animation.rs')
-  const math = read('../../../design-studio/crates/design-kernel/src/math.rs')
+  const math = read('../../../design-studio/crates/design-foundation/src/math.rs')
   for (const term of ['pub fn requires_schema4', 'self.mask_type.is_some()', '!self.bindings.is_empty()', '!self.style_refs.is_empty()', 'p.transform.is_some()', '"angular" | "diamond"', '"Material parameters require schema 5"', '"Material styles require schema 5"', 'pub fn requires_schema38']) assert.ok(scene.includes(term), term)
   for (const term of ['pub const INDIVIDUAL_STROKE_SCHEMA: u32 = 38', '"Individual stroke weights require document schema 38"']) assert.ok(individualStroke.includes(term), term)
   assert.match(animation, /doc\.schema_version < 5/)

@@ -70,13 +70,13 @@ impl State {
 }
 impl Opening {
     pub(super) fn clear(&self, owner: Option<&Owner>) {
-        let mut slot = self.current.lock().unwrap();
+        let mut slot = self.current.lock().unwrap_or_else(|e| e.into_inner());
         if slot
             .as_ref()
             .is_some_and(|(id, _)| owner.is_none_or(|o| o == id))
         {
             if let Some((_, job)) = slot.take() {
-                let _state = job.state.lock().unwrap();
+                let _state = job.state.lock().unwrap_or_else(|e| e.into_inner());
                 job.cancelled.store(true, Ordering::Release);
                 job.admission.notify_all();
             }
@@ -86,11 +86,11 @@ impl Opening {
         if let Some((_, job)) = self
             .current
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .filter(|(id, _)| id == owner)
         {
-            job.state.lock().unwrap().admitted = true;
+            job.state.lock().unwrap_or_else(|e| e.into_inner()).admitted = true;
             job.admission.notify_all();
         }
     }
@@ -103,7 +103,7 @@ impl Opening {
         let complete = images.len() == catalog.items.len();
         let saved_images = images.len();
         let bytes = images.iter().map(|(_, png)| png.len()).sum();
-        *self.current.lock().unwrap() = Some((
+        *self.current.lock().unwrap_or_else(|e| e.into_inner()) = Some((
             owner,
             Arc::new(Job {
                 cancelled: AtomicBool::new(false),
@@ -141,7 +141,7 @@ impl Opening {
     ) {
         // A verified partial cache may already have published its ordinals to
         // this owner. Append missing results to that same publication stream.
-        let mut slot = self.current.lock().unwrap();
+        let mut slot = self.current.lock().unwrap_or_else(|e| e.into_inner());
         let job = if let Some((_, job)) = slot.as_ref().filter(|(id, _)| *id == owner) {
             job.clone()
         } else {
@@ -157,7 +157,7 @@ impl Opening {
             .spawn(move || {
                 let _ = run(&running, &dir, &parts, pages, cache.as_deref(), &owner, &name);
                 let saved = {
-                    let mut state = running.state.lock().unwrap();
+                    let mut state = running.state.lock().unwrap_or_else(|e| e.into_inner());
                     state.finished = true;
                     state.service_side=None;
                     // Persist only after the detailed index and source receipt succeeded.
@@ -166,7 +166,7 @@ impl Opening {
                         .wait_while(state, |s| {
                             !s.admitted && !running.cancelled.load(Ordering::Acquire)
                         })
-                        .unwrap();
+                        .unwrap_or_else(|e| e.into_inner());
                     if state.admitted && (state.images.len()>state.saved_images||state.detail_end()>state.saved_details) {
                         cache
                             .as_ref()
@@ -181,7 +181,7 @@ impl Opening {
             })
             .is_err()
         {
-            job.state.lock().unwrap().finished = true;
+            job.state.lock().unwrap_or_else(|e| e.into_inner()).finished = true;
         }
     }
     pub(super) fn read(&self, r: &OpeningRequest) -> Result<Value> {
@@ -287,7 +287,7 @@ pub(super) const MAX_THUMB_SIDE:u32=384;
 pub(super) const MAX_THUMB_ENCODED:usize=192*1024;
 fn catalogue_side(items:&[super::canvas_layout::Item])->u32 {
     let mut low=1;
-    let mut high=MAX_THUMB_SIDE;
+    let mut high=if items.len()>4 { 256 } else { MAX_THUMB_SIDE };
     while low<high {
         let side=(low+high).div_ceil(2);
         let pixels:u64=items.iter().map(|item|{
@@ -433,7 +433,7 @@ fn run(
         .filter_map(|(i, r)| r.symbol.as_deref().map(|key| (key, i)))
         .collect();
     let side = catalogue_side(&c.items);
-    job.state.lock().unwrap().service_side=Some(side);
+    job.state.lock().unwrap_or_else(|e| e.into_inner()).service_side=Some(side);
     let archive = dir.join("source");
     let render = |i: usize, engine: &mut futureox_design_kernel::Engine, detail:bool| -> Result<String> {
         let root = read_at(dir, parts, &c.roots[i])?;
@@ -491,7 +491,7 @@ fn run(
                         return;
                     }
                     let (i,material,detail) = {
-                        let mut s = job.state.lock().unwrap();
+                        let mut s = job.state.lock().unwrap_or_else(|e| e.into_inner());
                         loop {
                             if job.cancelled.load(Ordering::Acquire) { return; }
                             if independent_metadata && !s.admitted && s.first_material.is_none() {
@@ -541,21 +541,21 @@ fn run(
                                 if let Some(saved) = saved {
                                     let _ = cache::write(path, saved);
                                 }
-                                s = job.state.lock().unwrap();
+                                s = job.state.lock().unwrap_or_else(|e| e.into_inner());
                                 continue;
                             }
                             if lane != 0 {
                                 engine = None;
                             }
-                            s = job.admission.wait(s).unwrap();
+                            s = job.admission.wait(s).unwrap_or_else(|e| e.into_inner());
                         }
                     };
                     // Idle coordinators own no painter or global conversion slot.
-                    let _lease=slot.lock().unwrap();
+                    let _lease=slot.lock().unwrap_or_else(|e| e.into_inner());
                     if job.cancelled.load(Ordering::Acquire){return;}
                     if material {
                         if let Ok(Some(snapshot))=selected_snapshot(c,i,parts,dir,owner,name,document,&job.cancelled) {
-                            let mut s=job.state.lock().unwrap();
+                            let mut s=job.state.lock().unwrap_or_else(|e| e.into_inner());
                             if !job.cancelled.load(Ordering::Acquire) && !s.admitted && s.selected==Some(i) {
                                 s.material_snapshot=Some((i,snapshot));
                             } else if let Some(path)=snapshot["path"].as_str() {
@@ -569,7 +569,7 @@ fn run(
                     if engine.is_none() {
                         let mut painter = futureox_design_kernel::Engine::new();
                         if painter.load_font(font).is_err(){
-                            let mut s=job.state.lock().unwrap();
+                            let mut s=job.state.lock().unwrap_or_else(|e| e.into_inner());
                             if detail{s.detail_busy=false;s.detail_attempts.insert(i);}else{s.base_active-=1;}
                             job.admission.notify_all();
                             return;
@@ -578,7 +578,7 @@ fn run(
                     }
                     let pixels=render(i,engine.as_mut().unwrap(),detail);
                     if detail{
-                        let mut state=job.state.lock().unwrap();
+                        let mut state=job.state.lock().unwrap_or_else(|e| e.into_inner());
                         state.detail_busy=false;
                         if !job.cancelled.load(Ordering::Acquire){
                             if let Err(error) = &pixels { note_window(&mut state, &error.message); }
@@ -590,7 +590,7 @@ fn run(
                         job.admission.notify_all();
                         continue;
                     }
-                    let mut s=job.state.lock().unwrap();
+                    let mut s=job.state.lock().unwrap_or_else(|e| e.into_inner());
                     s.base_active-=1;
                     if let Err(error) = &pixels { note_window(&mut s, &error.message); }
                     job.admission.notify_all();
@@ -758,5 +758,19 @@ mod overview_tests{
         let second=next_viewport_detail(&s,&c,160).unwrap();s.detail_attempts.insert(second);
         assert_eq!(s.detail_attempts,HashSet::from([0,1,2]));
         assert_eq!(next_viewport_detail(&s,&c,160),None);
+    }
+    #[test]
+    fn issue_2034_hidpi_125_and_150_percent_trigger_detail_refinement(){
+        let items=vec![item(0,0.,384.)];
+        let bounds=Box2{x:0.,y:0.,width:1200.,height:800.};
+        let c=Catalog{items,roots:vec![],pages:vec![],bounds};
+        // At 1x density (projected == 384 == base thumb side), base thumb suffices.
+        let at_1x=State{viewport:Some(bounds),viewport_density:Some(1.0),images:vec![(0,String::new())],..Default::default()};
+        assert_eq!(next_viewport_detail(&at_1x,&c,384),None);
+        // At Windows 125% and 150% HiDPI scaling, 1x base thumb would upscale blurrily and must refine.
+        let at_125=State{viewport:Some(bounds),viewport_density:Some(1.25),images:vec![(0,String::new())],..Default::default()};
+        assert_eq!(next_viewport_detail(&at_125,&c,384),Some(0));
+        let at_150=State{viewport:Some(bounds),viewport_density:Some(1.5),images:vec![(0,String::new())],..Default::default()};
+        assert_eq!(next_viewport_detail(&at_150,&c,384),Some(0));
     }
 }

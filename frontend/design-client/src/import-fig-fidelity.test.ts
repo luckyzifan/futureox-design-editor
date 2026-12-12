@@ -1122,15 +1122,21 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
     .filter(n => n.kind === 'text').map(n => n.text).sort()
   expect(source).toHaveLength(106)
   const bytes = geometryKernel.export_fig_json(JSON.stringify(document))
-  // Pin the established payload including Sketch source font family/style preservation.
+  // Re-encoding these same records and blobs with 1cf04ce62's Kiwi schema,
+  // legacy root defaults and page position p000000 reproduces cc057f1a7206.
+  // Pin the current Figma field ordinals and explicit root records as well.
   expect(createHash('sha256').update(figArchive(bytes)['canvas.fig']).digest('hex'))
-    .toBe('cc057f1a72067d69831b3bddbec9deb18f87cd05311aa3b45d7d8b2ea2355533')
+    .toBe('ea56f8a4e25f1a775bc63aaa587bee3756e6f8fa364d253890d5d5d1fe5bc900')
   const message = decodeFig(bytes).data
   expect(message.type).toBe('NODE_CHANGES')
+  expect(message.nodeChanges).toHaveLength(754)
+  expect(message.blobs).toHaveLength(575)
+  expect(message.nodeChanges[0]).toMatchObject({ type: 'DOCUMENT', visible: true, opacity: 1 })
+  expect(message.nodeChanges[1]).toMatchObject({ type: 'CANVAS', visible: true, opacity: 1, parentIndex: { position: '!' } })
   const output = message.nodeChanges.filter((n: { type: string }) => n.type === 'TEXT')
   expect(output.map((n: { textData: { characters: string } }) => n.textData.characters).sort()).toEqual(source)
-  expect(output.some((n: { fontName?: { family?: string; style?: string; postscript?: string } }) =>
-    n.fontName?.family === 'DINPro' && n.fontName?.style === 'Medium' && n.fontName?.postscript === 'DINPro-Medium')).toBe(true)
+  expect(output.filter((n: { fontName?: { family?: string; style?: string; postscript?: string } }) =>
+    n.fontName?.family === 'DINPro' && n.fontName?.style === 'Medium' && n.fontName?.postscript === 'DINPro-Medium')).toHaveLength(45)
 }, 30000)
 
 test('FIG thumbnail uses only the exported page and is optional for authoring data', () => {

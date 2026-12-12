@@ -41,7 +41,7 @@ export function DesktopCloudSettings({ status, locale, configure }: {
       : '编辑先保存到本机 SQLite。协作服务可达时同步已关联的设计。'}</p>
     {enabled && <form className="settings-cloud-form" onSubmit={event => { event.preventDefault(); void change(true) }}>
       <label>{english ? 'Cloud service address' : '云端服务地址'}
-        <input type="url" required value={baseUrl} onChange={event => setBaseUrl(event.target.value)} placeholder="https://futureox.com/desgin" disabled={busy} />
+        <input type="url" required value={baseUrl} onChange={event => setBaseUrl(event.target.value)} placeholder="https://futureox.com/design" disabled={busy} />
       </label>
       <label>{english ? 'Workspace access token' : '工作区访问令牌'}
         <input type="password" autoComplete="off" value={token} onChange={event => setToken(event.target.value)}

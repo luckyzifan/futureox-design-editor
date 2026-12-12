@@ -1,4 +1,5 @@
 import { apply, multiply } from '../commands/affine'
+import { immutableDocument } from '../immutable-document'
 import type { DesignDocument, Effect, Matrix } from '../model'
 
 /** Mirrors `zoom_support::finite_support`. This does not raise or bypass the
@@ -6,6 +7,9 @@ import type { DesignDocument, Effect, Matrix } from '../model'
  * interactive preview would be rejected before any pixels are produced. */
 const MAX_DEVICE_HALO = 2048
 const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0]
+// The witness depends on the node table and the page's roots. Screen-only
+// paper changes may share both. Keep one negative result per frozen node table.
+const rootsWithoutZoomSource = new WeakMap<DesignDocument['nodes'], readonly string[]>()
 
 export type WorldRect = { x: number; y: number; width: number; height: number }
 
@@ -76,24 +80,31 @@ export function zoomSourcePreviewExceedsDeviceHalo(document: DesignDocument, pag
   if (document.schemaVersion < 19 || !Number.isFinite(scale) || scale <= 0) return false
   const page = document.pages.find(entry => entry.id === pageId)
   if (!page) return false
+  if (rootsWithoutZoomSource.get(document.nodes) === page.children) return false
   let zoom = false
   let halo = false
-  const visit = (id: string, parent: Matrix) => {
+  const visit = (id: string, parent: Matrix): boolean => {
     const node = document.nodes[id]
-    if (!node?.visible || node.opacity <= 0) return
+    if (!node?.visible || node.opacity <= 0 || (!node.effects.length && !node.children.length)) return false
     const matrix = multiply(parent, node.transform)
-    const placed = matrixMaxScale(matrix)
-    for (const effect of node.effects) {
-      if (zoomSamples(effect)) zoom = true
-      // `finite_support` uses the device matrix, camera scale times the placed
-      // node scale. The world pad is that device halo divided by camera scale.
-      const support = zoomSourceFilterHaloDevicePixels(effect, placed * scale)
-      if (!exceedsDeviceHalo(support)) continue
-      const pad = support / scale
-      if (!viewport || intersects(boundsOf(matrix, node.width, node.height, pad), viewport)) halo = true
+    if (node.effects.length) {
+      const deviceScale = matrixMaxScale(matrix) * scale
+      for (const effect of node.effects) {
+        if (zoomSamples(effect)) zoom = true
+        if (!halo) {
+          // Convert the placed device halo back to world units for intersection.
+          const support = zoomSourceFilterHaloDevicePixels(effect, deviceScale)
+          if (exceedsDeviceHalo(support) &&
+              (!viewport || intersects(boundsOf(matrix, node.width, node.height, support / scale), viewport))) halo = true
+        }
+        if (zoom && halo) return true
+      }
     }
-    for (const child of node.children) visit(child, matrix)
+    for (const child of node.children) if (visit(child, matrix)) return true
+    return false
   }
-  for (const id of page.children) visit(id, IDENTITY)
-  return zoom && halo
+  for (const id of page.children) if (visit(id, IDENTITY)) return true
+  if (!zoom && immutableDocument(document.nodes) && immutableDocument(page.children))
+    rootsWithoutZoomSource.set(document.nodes, page.children)
+  return false
 }

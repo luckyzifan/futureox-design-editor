@@ -18,73 +18,9 @@ mod dense_coverage;
 mod source_occlusion;
 #[cfg(test)] mod page_dependency_tests;
 pub mod scene_plan;
-/// Native wgpu composition of the shared vector shader. Heavy private-array
-/// programs (`coverage64`, `rational-filter`, and instanced `solid-batch`)
-/// live in dedicated modules so ordinary compositor passes never carry them.
-pub const VECTOR_SHADER: &str = concat!(
-    "const BYTE_SURFACE:bool=false;\n",
-    include_str!("../shaders/sampling.wgsl"),
-    "\nfn rationalBlur(point:vec2<f32>,axis:vec2<f32>)->vec4<f32>{return vec4<f32>(0);}\n",
-    include_str!("../shaders/vector.wgsl"),
-);
-pub const BYTE_VECTOR_SHADER: &str = concat!(
-    "const BYTE_SURFACE:bool=true;\n",
-    include_str!("../shaders/byte-sampling.wgsl"),
-    "\nfn rationalBlur(point:vec2<f32>,axis:vec2<f32>)->vec4<f32>{return vec4<f32>(0);}\n",
-    include_str!("../shaders/vector.wgsl"),
-);
-pub const SOLID_BATCH_SHADER: &str = concat!(
-    include_str!("../shaders/sample-coverage.wgsl"),
-    "\n",
-    include_str!("../shaders/solid-batch.wgsl"),
-);
-pub fn exact_filter_shader() -> String {
-    let sampling = include_str!("../shaders/sampling.wgsl");
-    let sampling_header = sampling
-        .split("fn bsParts")
-        .next()
-        .expect("static sampling marker");
-    format!(
-        "{}\n{}\n{}\n{}",
-        r#"struct Params { values:array<vec4<f32>,64> }
-@group(0) @binding(0) var<uniform> params:Params;
-@group(0) @binding(1) var sourceA:texture_2d<f32>;
-@group(0) @binding(2) var sourceB:texture_2d<f32>;
-fn u(i:u32)->vec4<f32>{return params.values[i];}"#,
-        sampling_header,
-        include_str!("../shaders/rational-filter.wgsl"),
-        r#"@vertex fn quad(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32>{let x=f32((i<<1u)&2u);let y=f32(i&2u);return vec4<f32>(x*2.-1.,1.-y*2.,0.,1.);}
-@fragment fn fragment(@builtin(position) p:vec4<f32>)->@location(0) vec4<f32>{
- let axis=select(vec2<f32>(0,1),vec2<f32>(1,0),u(9).y<0.5);
- return rationalBlur(p.xy+u(0).xy,axis);
-}"#
-    )
-}
-pub fn area_shader() -> String {
-    let source = include_str!("../shaders/vector.wgsl");
-    let first = source.find("fn fixedLinear").expect("static shader marker");
-    let start = source
-        .find("fn scaledPositive64")
-        .expect("static shader marker");
-    let end = source.find("fn paintUV").expect("static shader marker");
-    format!(
-        "{}\n{}\n{}\n{}\n{}\n{}",
-        &source[..first],
-        &source[start..end],
-        include_str!("../shaders/coverage64.wgsl"),
-        include_str!("../shaders/sample-coverage.wgsl"),
-        include_str!("../shaders/area.wgsl"),
-        r#"
-struct AreaParams { values:array<vec4<f32>,64> }
-@group(0) @binding(0) var<uniform> params:AreaParams;
-@group(0) @binding(4) var<storage,read> curves:array<vec4<f32>>;
-fn cvFetch(index:u32)->vec4<f32>{return curves[u32(params.values[9].x)+index];}
-fn cvSampleIndex()->i32{return i32(params.values[9].z);}
-@vertex fn areaQuad(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32>{let x=f32((i<<1u)&2u);let y=f32(i&2u);return vec4<f32>(x*2.-1.,1.-y*2.,0.,1.);}
-@fragment fn areaFragment(@builtin(position) p:vec4<f32>)->@location(0) vec4<f32>{return vec4<f32>(areaCoverage(vec2<i32>(floor(p.xy))));}
-"#
-    )
-}
+pub use futureox_design_gpu_packet::shaders::{
+    area_shader, exact_filter_shader, BYTE_VECTOR_SHADER, SOLID_BATCH_SHADER, VECTOR_SHADER,
+};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::Arc,
@@ -1213,6 +1149,16 @@ fn reduced_gaussian_source(n:&Node,matrix:Transform,plan:&GaussianRegion,path:&c
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuNode {
+    /// Native material bridge only. Web effects already carry the adjusted
+    /// radius. Preserve the authored device radius for each filtered effect
+    /// so native export applies its radius correction exactly once.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[serde(skip)]
+    pub device_layer_blurs: Vec<(usize, crate::effects::DeviceLayerBlur, f64)>,
+    /// Geometric right edge, before viewport clipping or integer rounding.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[serde(skip)]
+    pub export_backdrop_right: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub analytic_region: Option<analytic_regions::NodeRegion>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1344,7 +1290,7 @@ pub struct GpuScene {
     pub nodes: BTreeMap<String, GpuNode>,
     pub vertices: Vec<f32>,
 }
-mod frame_wire;
+use futureox_design_gpu_packet::frame_wire;
 mod analytic_regions;
 mod packet;
 pub(crate) use packet::FrameSceneContext;
@@ -2845,9 +2791,19 @@ impl Compiler<'_> {
             && n.background_fills().next().is_some_and(|paint| paint.kind == "linear")
             && prepared.and_then(|p| crate::coverage::rectangle(&p.fill)).is_some_and(|edges|
                 crate::sketch_gradient::SketchGradient::for_node(self.doc, n, matrix, edges).is_some());
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut device_layer_blurs = Vec::new();
         self.nodes.insert(
             id.to_owned(),
             GpuNode {
+                #[cfg(not(target_arch = "wasm32"))]
+                export_backdrop_right: if rgba8 && self.profile.is_export() && n.kind == "rectangle"
+                    && n.backdrop_effect().is_some()
+                {
+                    prepared.and_then(|p| crate::coverage::rectangle(&p.fill)).map(|edges| edges[2])
+                } else {
+                    None
+                },
                 analytic_region: analytic_region.clone(),
                 uniform_inner_shadow: uniform_shadow.is_some().then_some(true),
                 wide_image_gaussian,
@@ -2987,7 +2943,8 @@ impl Compiler<'_> {
                             !(omit_backdrop && e.kind == "background-blur") && !omit_filter
                     })
                     .cloned()
-                    .map(|mut e| {
+                    .enumerate()
+                    .map(|(_effect_index, mut e)| {
                         if e.kind == "shadow" && !rgba8 && self.doc.color_management.is_none() && scale > 0. {
                             let radius = n.text_shadow_radius(&e, scale);
                             if radius != e.radius * scale {
@@ -3001,6 +2958,14 @@ impl Compiler<'_> {
                         // native/WebGPU/WebGL2 consume the shared scene contract.
                         if e.kind == "blur" {
                             let device_radius = e.blur_radius() * scale;
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if e.gradient_blur.is_none()
+                                && let Some(plan) = crate::effects::DeviceLayerBlur::for_node(
+                                    n, self.profile, rgba8 && self.doc.color_management.is_none(),
+                                )
+                            {
+                                device_layer_blurs.push((_effect_index, plan, device_radius));
+                            }
                             if !crate::fidelity::layer_blur_active(
                                 device_radius,
                                 self.profile,
@@ -3025,6 +2990,8 @@ impl Compiler<'_> {
                         e
                     })
                     .collect(),
+                #[cfg(not(target_arch = "wasm32"))]
+                device_layer_blurs,
             },
         );
         for (fx_idx, fx) in n.effects.iter().enumerate().filter(|(_, e)| e.visible) {
@@ -3164,7 +3131,7 @@ impl Engine {
             painter_support || gaussian_regions || source_filter_fields ||
             tile_demand.is_some() || self.source_compile_context.is_some())
         {
-            return Err("POSE_LEAF_UNAVAILABLE".into());
+            return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
         }
         if let Some(demand) = tile_demand {
             let bounds = demand.bounds;
@@ -3743,9 +3710,88 @@ impl Engine {
                 local
             };
         }
+        let mut early_pose_leaf_chain: Option<(String, Vec<String>)> = if let Some(leaf_id) = pose_leaf {
+            if doc.color_management.is_some() || properties.has_zoom || metadata.noise_guard.is_some()
+                || unmanaged_tile || !wide_image_gaussians.is_empty()
+            {
+                return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
+            }
+            let Some(leaf_node) = doc.nodes.get(leaf_id) else {
+                return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
+            };
+            if !leaf_node.visible || leaf_node.mask
+                || leaf_node.outline_mask_node(false).is_some()
+                || crate::scene::selected_backdrop(&leaf_node.effects).is_some()
+            {
+                return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
+            }
+            let mut sub_stack: Vec<&str> = leaf_node.render_children().iter().map(String::as_str).collect();
+            let mut sub_seen = std::collections::HashSet::from([leaf_id]);
+            while let Some(sub_id) = sub_stack.pop() {
+                if sub_seen.len() >= 512 || !sub_seen.insert(sub_id) {
+                    return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
+                }
+                let Some(sub) = doc.nodes.get(sub_id) else {
+                    return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
+                };
+                if sub.outline_mask_node(false).is_some()
+                    || crate::scene::selected_backdrop(&sub.effects).is_some()
+                {
+                    return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
+                }
+                sub_stack.extend(sub.render_children().iter().map(String::as_str));
+            }
+            let chain: Vec<String> = if let Some(index) = self.render_index.as_ref().filter(|idx| !idx.has_instance_slots) {
+                let mut rev: Vec<String> = index.parents.ancestors(leaf_id).map(str::to_owned).collect();
+                rev.reverse();
+                let root_id = rev.first().map(String::as_str).unwrap_or(leaf_id);
+                if index.page_of_root.get(root_id).map(String::as_str) != Some(options.page_id.as_str()) {
+                    return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
+                }
+                let mut child = leaf_id;
+                for anc_id in rev.iter().rev() {
+                    let Some(anc) = doc.nodes.get(anc_id) else { return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into()); };
+                    if !anc.render_children().iter().any(|c| c == child) {
+                        return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
+                    }
+                    child = anc_id;
+                }
+                rev
+            } else {
+                fn find_ancestors<'a>(doc: &'a Document, children: &'a [String], target: &str, out: &mut Vec<&'a str>) -> bool {
+                    for id in children {
+                        if id == target { return true; }
+                        if let Some(n) = doc.nodes.get(id) {
+                            out.push(id.as_str());
+                            if find_ancestors(doc, n.render_children(), target, out) { return true; }
+                            out.pop();
+                        }
+                    }
+                    false
+                }
+                let mut raw = Vec::new();
+                if !find_ancestors(doc, &page.children, leaf_id, &mut raw) {
+                    return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
+                }
+                raw.into_iter().map(str::to_owned).collect()
+            };
+            for anc_id in &chain {
+                let Some(anc) = doc.nodes.get(anc_id) else { return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into()); };
+                if !anc.visible || anc.mask || doc.mask_child(anc).is_some()
+                    || anc.outline_mask_node(false).is_some()
+                    || anc.effects.iter().any(|e| e.visible)
+                    || !prepared.contains_key(anc_id)
+                {
+                    return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
+                }
+            }
+            Some((leaf_id.to_owned(), chain))
+        } else { None };
         let unmanaged_foreground = (analytic_regions && (0.25..32.).contains(&options.view.zoom) || source_filter_fields)
             && !compatible && doc.color_management.is_none()
             && options.pixel_preview.is_none() && options.animation.is_none() && !properties.has_zoom;
+        // Pose-leaf packets splice into the retained full capture. Keep the
+        // capture extent on the same lattice, including sibling effect halos.
         if has_region && !regional_foreground && (doc.color_management.is_some() || unmanaged_foreground)
             && metadata.noise_guard.is_none()
         {
@@ -4041,72 +4087,22 @@ impl Engine {
             warm_pose_area_programs(doc, &prepared, &mut programs, extent, emission_guard,
                 options.raster_profile != crate::fidelity::RasterProfile::Analytic, keep_program_phase, device_shift, !pose_samples)?;
         }
-        let pose_leaf_plan: Option<(String, Transform, Vec<(String, Rect)>)> = if let Some(leaf_id) = pose_leaf {
-            if doc.color_management.is_some() || properties.has_zoom || metadata.noise_guard.is_some()
-                || unmanaged_tile || analytic.is_some() || stages.is_some()
-                || !wide_image_gaussians.is_empty() || !backdrop_outputs.is_empty() || !shadow_outputs.is_empty()
+        let pose_leaf_plan: Option<(String, Transform, Vec<(String, Rect)>)> = if let Some((leaf_id, chain)) = early_pose_leaf_chain.take() {
+            if analytic.is_some() || stages.is_some()
+                || !backdrop_outputs.is_empty() || !shadow_outputs.is_empty()
             {
-                return Err("POSE_LEAF_UNAVAILABLE".into());
-            }
-            let Some(leaf_node) = doc.nodes.get(leaf_id) else {
-                return Err("POSE_LEAF_UNAVAILABLE".into());
-            };
-            if !leaf_node.visible || leaf_node.mask
-                || leaf_node.outline_mask_node(false).is_some()
-                || crate::scene::selected_backdrop(&leaf_node.effects).is_some()
-            {
-                return Err("POSE_LEAF_UNAVAILABLE".into());
-            }
-            // Validate a bounded, self-contained subtree: no internal node may
-            // depend on outside siblings (backdrop reads or outline projections).
-            let mut sub_stack: Vec<&str> = leaf_node.render_children().iter().map(String::as_str).collect();
-            let mut sub_seen = std::collections::HashSet::from([leaf_id]);
-            while let Some(sub_id) = sub_stack.pop() {
-                if sub_seen.len() >= 512 || !sub_seen.insert(sub_id) {
-                    return Err("POSE_LEAF_UNAVAILABLE".into());
-                }
-                let Some(sub) = doc.nodes.get(sub_id) else {
-                    return Err("POSE_LEAF_UNAVAILABLE".into());
-                };
-                if sub.outline_mask_node(false).is_some()
-                    || crate::scene::selected_backdrop(&sub.effects).is_some()
-                {
-                    return Err("POSE_LEAF_UNAVAILABLE".into());
-                }
-                sub_stack.extend(sub.render_children().iter().map(String::as_str));
-            }
-            fn find_ancestors<'a>(doc: &'a Document, children: &'a [String], target: &str, out: &mut Vec<&'a str>) -> bool {
-                for id in children {
-                    if id == target { return true; }
-                    if let Some(n) = doc.nodes.get(id) {
-                        out.push(id.as_str());
-                        if find_ancestors(doc, n.render_children(), target, out) { return true; }
-                        out.pop();
-                    }
-                }
-                false
-            }
-            let mut chain = Vec::new();
-            if !find_ancestors(doc, &page.children, leaf_id, &mut chain) {
-                return Err("POSE_LEAF_UNAVAILABLE".into());
+                return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
             }
             let mut parent_matrix = camera;
             let mut ancestor_rects = Vec::with_capacity(chain.len());
             for anc_id in chain {
-                let Some(anc) = doc.nodes.get(anc_id) else { return Err("POSE_LEAF_UNAVAILABLE".into()); };
-                if !anc.visible || anc.mask || doc.mask_child(anc).is_some()
-                    || anc.outline_mask_node(false).is_some()
-                    || anc.effects.iter().any(|e| e.visible)
-                {
-                    return Err("POSE_LEAF_UNAVAILABLE".into());
-                }
-                let Some(p) = prepared.get(anc_id) else { return Err("POSE_LEAF_UNAVAILABLE".into()); };
+                let Some(p) = prepared.get(&anc_id) else { return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into()); };
                 let rect = p.bounds.intersect(extent);
-                if rect.empty() { return Err("POSE_LEAF_UNAVAILABLE".into()); }
+                if rect.empty() { return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into()); }
                 parent_matrix = p.matrix;
-                ancestor_rects.push((anc_id.to_owned(), rect));
+                ancestor_rects.push((anc_id, rect));
             }
-            Some((leaf_id.to_owned(), parent_matrix, ancestor_rects))
+            Some((leaf_id, parent_matrix, ancestor_rects))
         } else { None };
         // A whole-frame compile still visits every offscreen root only to
         // reject it on prepared bounds. A leaf's rejection reads immutable
@@ -4206,7 +4202,7 @@ impl Engine {
                     cache.programs = compiler.programs;
                     cache.program_guard = Some(emission_guard);
                 }
-                return Err("POSE_LEAF_UNAVAILABLE".into());
+                return Err(crate::error_codes::POSE_LEAF_UNAVAILABLE.into());
             }
         } else {
             match &survivors {
@@ -4994,7 +4990,8 @@ mod incremental_prepare_tests {
             "pages":[{"id":"p","name":"p","background":"#ffffff","children":["board"]}],
             "nodes":{
                 "board":{"id":"board","kind":"frame","width":160,"height":120,"clip":true,"children":["bg","grp"]},
-                "bg":{"id":"bg","kind":"rectangle","width":160,"height":120,"fills":[{"kind":"solid","color":"#eeeeee"}]},
+                "bg":{"id":"bg","kind":"rectangle","width":160,"height":120,"fills":[{"kind":"solid","color":"#eeeeee"}],
+                    "effects":[{"kind":"blur","radius":12,"color":"#000000"}]},
                 "grp":{"id":"grp","kind":"group","width":100,"height":80,"children":["leaf"]},
                 "leaf":{"id":"leaf","kind":"ellipse","width":32,"height":24,"transform":[1,0,0,1,20.25,14.75],
                     "fills":[{"kind":"solid","color":"#3366cc"}]}

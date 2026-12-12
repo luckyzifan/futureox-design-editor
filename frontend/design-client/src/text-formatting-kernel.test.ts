@@ -66,6 +66,46 @@ test('whole-layer font-size history restores the original imported run overrides
   } finally { editor.dispose() }
 })
 
+test('a partial bold run changes real CPU text pixels', () => {
+  const engine = new VectorEngine()
+  try {
+    engine.load_font(readFileSync(new URL('../public/fonts/NotoSansSC.ttf', import.meta.url)))
+    const doc = blank('Partial bold'), text = node('text', 8, 8, 220, 48)
+    text.text = 'Hello 123'
+    text.fontSize = 28
+    text.fills = [paint('#000000')]
+    text.textStyle = { ...defaultTextStyle(), lineHeightAuto: true, wrap: false }
+    doc.schemaVersion = 4
+    doc.rasterProfile = 'analytic'
+    doc.nodes[text.id] = text
+    doc.pages[0].children = [text.id]
+    const raster = (runs?: typeof text.textRuns) => {
+      text.textRuns = runs
+      engine.load_document(JSON.stringify(doc))
+      return new Uint8Array(engine.render_rgba(JSON.stringify({
+        pageId: doc.pages[0].id, width: 240, height: 64,
+        view: { x: 0, y: 0, zoom: 1 }, transparent: true, grid: false, rasterProfile: 'analytic',
+      })))
+    }
+    const plain = raster([])
+    const bold = raster([{ start: 6, end: 9, weight: 700 }])
+    let diff = 0
+    for (let i = 0; i < plain.length; i += 4) {
+      if (plain[i] !== bold[i] || plain[i + 3] !== bold[i + 3]) diff++
+    }
+    expect(diff).toBeGreaterThan(8)
+    let ink = 0
+    for (let i = 3; i < plain.length; i += 4) if (plain[i] > 40) ink++
+    expect(ink).toBeGreaterThan(20)
+    let solid = 0
+    for (let y = 8; y < 56; y++) for (let x = 8; x < 120; x++) {
+      const i = (y * 240 + x) * 4
+      if (plain[i] < 8 && plain[i + 1] < 8 && plain[i + 2] < 8 && plain[i + 3] > 250) solid++
+    }
+    expect(solid).toBeLessThan(400)
+  } finally { engine.free() }
+})
+
 test('a layer fill edit changes real CPU text pixels that imported run colors otherwise override', () => {
   const engine = new VectorEngine()
   try {

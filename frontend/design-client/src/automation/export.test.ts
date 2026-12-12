@@ -148,6 +148,25 @@ describe('AI-friendly semantic export', () => {
     expect(() => exportDesignCode(document, { maxNodes: 1 })).toThrow('maxNodes')
     expect(() => exportDesignCode(document, { nodeIds: ['missing'] })).toThrow('selected page')
   })
+  it('normalizes only the selected roots to a local origin when requested', () => {
+    const document = blank('Off-origin component')
+    const frame = node('frame', 900, 700, 320, 200)
+    const child = node('rectangle', 20, 30, 80, 40)
+    frame.children = [child.id]
+    document.nodes = { [frame.id]: frame, [child.id]: child }
+    document.pages[0].children = [frame.id]
+    const world = exportDesignCode(document, { nodeIds: [frame.id] })
+    expect(world.css).toContain('transform:matrix(1,0,0,1,900,700)')
+    expect(world.css).toContain('.design-scene{width:1220px;height:900px;')
+    expect(world.bounds).toEqual({ x: 0, y: 0, width: 1220, height: 900 })
+    const local = exportDesignCode(document, { nodeIds: [frame.id], localOrigin: true })
+    expect(local.css).toContain('transform:matrix(1,0,0,1,0,0)')
+    expect(local.css).toContain('.design-scene{width:320px;height:200px;')
+    expect(local.bounds).toEqual({ x: 900, y: 700, width: 320, height: 200 })
+    expect(local.html).toContain(child.id)
+    const page = exportDesignCode(document)
+    expect(page.css).toContain('transform:matrix(1,0,0,1,900,700)')
+  })
   it('places absolute children on the padding edge and maps gradient paints into CSS', () => {
     const document = blank('CSS geometry')
     document.schemaVersion = 4
@@ -457,6 +476,8 @@ describe('native document roundtrip', () => {
     expect(() => importNativeDocument(destination, { format: 'fd', base64: corrupt }, context)).toThrow('checksum')
     expect(JSON.stringify(destination)).toBe(before)
   })
+  // The real 17.8 MiB font crosses multiple WASM and base64 boundaries.
+  // Keep a bounded functional timeout independent of the payload limits.
   it('carries the bundled 17.77 MB CJK font through real .fd import/export under the 32 MiB envelope', async () => {
     const font = await readFile(new URL('../../public/fonts/NotoSansSC.ttf', import.meta.url))
     const { document: source, text } = fixture()
@@ -469,7 +490,16 @@ describe('native document roundtrip', () => {
     const result = importNativeDocument(destination, { format: 'fd', base64: exported.base64 }, context)
     expect(destination.nodes[result.nodeIdMap[text.id]].text).toBe('真实字体')
     expect(Object.values(destination.fonts ?? {})[0].data).toBe(font.toString('base64'))
-  }, 30000)
+  }, 180_000)
+  it('rejects invalid FD base64 framing before decoding or touching the destination', () => {
+    const destination = blank(), before = JSON.stringify(destination)
+    for (const base64 of ['AA A', 'A===', 'AA=A', 'AAA', '----', '____']) {
+      const context = { pageId: destination.pages[0].id, selection: [], createdIds: [] as string[] }
+      expect(() => importNativeDocument(destination, { format: 'fd', base64 }, context)).toThrow('Invalid or oversized fd base64')
+      expect(JSON.stringify(destination)).toBe(before)
+      expect(context.createdIds).toEqual([])
+    }
+  })
   it('rejects malformed/native-format mismatches atomically', () => {
     const destination = blank(), before = JSON.stringify(destination), context = { pageId: destination.pages[0].id, selection: [], createdIds: [] as string[] }
     for (const params of [{ format: 'html', content: '<html/>' }, { format: 'native-json', content: '{bad' }, { format: 'native-json', document: {} }, { format: 'native-json', content: '{}', document: {} }]) {

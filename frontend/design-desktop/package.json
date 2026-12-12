@@ -11,7 +11,9 @@
     "build": "node scripts/build.mjs",
     "ffmpeg:windows": "node scripts/ffmpeg-fetch.mjs --download",
     "ffmpeg:windows:check": "node scripts/ffmpeg-fetch.mjs",
-    "build:host": "node --check src/main.mjs && node --check src/preload.cjs && node --check src/security.mjs && node --check src/sidecar.mjs && node --check src/ffmpeg-encode.mjs && node --check scripts/ffmpeg-bundle.mjs && node --check src/workspace-sqlite-worker.mjs && node --check src/workspace-sqlite-worker-host.mjs && node --check src/product-export.mjs && node --check src/process-tree.mjs && node --check src/font-fallbacks.mjs && node --check src/linux-mime.mjs",
+    "build:host": "node scripts/check-host-syntax.mjs",
+    "build:host:bun": "bun scripts/check-host-syntax.mjs",
+    "fastscan:build": "go build -C ../../tools/fastscan -o fastscan .",
     "start": "electron .",
     "test": "node --test test/*.test.mjs",
     "test:windows-ci": "node scripts/windows-ci-test.mjs",
@@ -30,7 +32,7 @@
   },
   "devDependencies": {
     "electron": "44.7.0",
-    "@electron/packager": "20.3.0",
-    "amaro": "1.1.11"
+    "@electron/packager": "20.3.1",
+    "amaro": "1.3.0"
   }
 }

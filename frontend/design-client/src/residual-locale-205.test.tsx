@@ -115,15 +115,14 @@ function sampleHome() {
 
 function sampleInspector() {
   const repeat = document.querySelector('.repeat-panel')
-  const componentHeading = [...document.querySelectorAll('section > h3')].find(element => ['组件', 'Component'].includes(element.textContent?.trim() || ''))
-  const componentButton = componentHeading?.parentElement?.querySelector('button')
+  const componentButton = document.querySelector('[data-testid="figma-quick-create-component"]')
   const exportPanel = document.querySelector('.node-export-panel')
   return {
     repeatLabel: repeat?.getAttribute('aria-label') ?? '',
     repeatTitle: repeat?.querySelector('h4')?.textContent?.trim() ?? '',
     repeatAction: repeat?.querySelector('button')?.textContent?.trim() ?? '',
-    componentTitle: componentHeading?.textContent?.trim() ?? '',
-    componentAction: componentButton?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
+    componentTitle: componentButton?.getAttribute('title') ?? '',
+    componentAction: componentButton?.getAttribute('aria-label') ?? '',
     exportLabel: exportPanel?.getAttribute('aria-label') ?? '',
     exportTitle: exportPanel?.querySelector('h3')?.textContent?.trim() ?? '',
     exportAction: exportPanel?.querySelector('button[aria-label="Add layer export setting"], button[aria-label="添加图层导出设置"]')?.getAttribute('aria-label') ?? '',
@@ -148,13 +147,11 @@ const chineseHome = {
 }
 const englishInspector = {
   repeatLabel: 'Non-destructive repeat', repeatTitle: 'Repeat', repeatAction: 'Add repeat',
-  componentTitle: 'Component', componentAction: '◇ Create component',
   exportLabel: 'Layer export', exportTitle: 'Export', exportAction: 'Add layer export setting',
   position: 'Position', layout: 'Layout', fill: 'Fill',
 }
 const chineseInspector = {
   repeatLabel: '非破坏性重复变换', repeatTitle: '重复变换', repeatAction: '添加重复变换',
-  componentTitle: '组件', componentAction: '◇ 创建组件',
   exportLabel: '图层导出设置', exportTitle: '导出', exportAction: '添加图层导出设置',
   position: '位置', layout: '布局', fill: '填充',
 }
@@ -240,8 +237,10 @@ test('English home and rectangle sections follow the locale while Chinese and au
     inspectorSamples[`${mode}-zh`] = sampleInspector()
   }
   for (const mode of modes) {
-    const english = { ...englishInspector, sliceAction: mode === 'sketch' ? 'Create Slice' : '', position: mode === 'figma' ? englishInspector.position : '' }
-    const chinese = { ...chineseInspector, sliceAction: mode === 'sketch' ? '创建切片' : '', position: mode === 'figma' ? chineseInspector.position : '' }
+    const english = { ...englishInspector,
+      componentTitle: mode === 'figma' ? 'Create component' : '', componentAction: mode === 'figma' ? 'Create component' : '', sliceAction: mode === 'sketch' ? 'Create Slice' : '', position: mode === 'figma' ? englishInspector.position : '' }
+    const chinese = { ...chineseInspector,
+      componentTitle: mode === 'figma' ? '创建组件' : '', componentAction: mode === 'figma' ? '创建组件' : '', sliceAction: mode === 'sketch' ? '创建切片' : '', position: mode === 'figma' ? chineseInspector.position : '' }
     for (const hit of diff(inspectorSamples[`${mode}-en`], english)) mismatches.push({ surface: `${mode}-inspector-en`, ...hit })
     for (const hit of diff(inspectorSamples[`${mode}-zh`], chinese)) mismatches.push({ surface: `${mode}-inspector-zh`, ...hit })
     expect(inspectorSamples[`${mode}-en`].nodeName).toBe('Frame A')

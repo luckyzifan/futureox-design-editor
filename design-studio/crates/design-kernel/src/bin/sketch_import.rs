@@ -1,6 +1,10 @@
 //! Import a real .sketch archive into the shared document model and emit a
 //! design-render request (`{"document": …, "options": …}`), so the native
 //! benchmark chain runs on user documents instead of synthetic scenes.
+#[cfg(not(target_arch = "wasm32"))]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use futureox_design_kernel::interop;
 use std::time::Instant;
 

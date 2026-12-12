@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { NativePreparationFrame } from '../src/preparation-frame.mjs'
+import { NativePreparationFrame, PREPARATION_BINARY_BYTES, PREPARATION_METADATA_BYTES, PREPARATION_TOTAL_BYTES } from '../src/preparation-frame.mjs'
 
 function header(metadata,binary){
  const bytes=Buffer.alloc(12)
@@ -118,10 +118,17 @@ test('FPR1 rejects announced metadata/binary budgets using only the header',()=>
 
 test('FPR1 retains the total received-byte budget',()=>{
  const frame=new NativePreparationFrame()
- // allocUnsafe does not initialize a 130 MiB test fixture; the size is rejected
- // before the parser reads or retains any bytes from it.
- assert.throws(()=>frame.append(Buffer.allocUnsafe(130*1024*1024+1)),/Native preparation frame exceeds limit/)
+ // allocUnsafe does not initialize the fixture; the size is rejected before
+ // the parser reads or retains any bytes from it.
+ assert.throws(()=>frame.append(Buffer.allocUnsafe(PREPARATION_TOTAL_BYTES+1)),/Native preparation frame exceeds limit/)
  assert.equal(frame.parts.length,0)
+})
+
+test('FPR1 accepts the exact per-field maxima its header declares',()=>{
+ const frame=new NativePreparationFrame()
+ assert.equal(frame.append(header(PREPARATION_METADATA_BYTES,PREPARATION_BINARY_BYTES)),false)
+ assert.equal(frame.expected.total,PREPARATION_TOTAL_BYTES)
+ assert.equal(PREPARATION_TOTAL_BYTES,12+PREPARATION_METADATA_BYTES+PREPARATION_BINARY_BYTES)
 })
 
 test('FPR1 rejects surplus bytes and concatenated replies instead of accepting out-of-order work',()=>{

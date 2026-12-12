@@ -6,6 +6,7 @@ import { FrameResources, equalBytes, frameResource, type FrameResource, type Res
 import {segmentedWitness,type CompilationWitness} from '../compilation-witness'
 import { inflateScenePacket } from './lz4-block.mjs'
 const decoded=new WeakMap<Uint8Array,GpuScene>()
+const immutablePacketNodeTables = new WeakSet<GpuScene['nodes']>()
 const witnesses=new WeakMap<Uint8Array,CompilationWitness>()
 const byteEstimates = new WeakMap<Uint8Array, number>()
 const transportStats = new WeakMap<Uint8Array, PacketTransportStats>()
@@ -252,6 +253,12 @@ export class CompiledScenePacket {
   }
 }
 export type ScenePacket = Uint8Array | CompiledScenePacket
+
+/** Only admitted packets prove that every node and its descendants are frozen. */
+export function isImmutablePacketNodeTable(nodes: GpuScene['nodes']): boolean {
+  return immutablePacketNodeTables.has(nodes)
+}
+
 function immutable<T>(value:T):T {
   if(value&&typeof value==='object'&&!Object.isFrozen(value)) {
     if(Array.isArray(value)){for(let i=0;i<value.length;i++)immutable(value[i])}
@@ -441,6 +448,7 @@ if(store&&lease){
     store.commit(resourceScope,incoming,lease,curveIds)
     for(const id of used)if(lease.scope===resourceScope&&lease.entries.has(id))store.touch(id)
   }
+  immutablePacketNodeTables.add(nodes)
   decoded.set(input,scene)
   if (curveResources !== undefined) wireCurveBytes.set(input, curveBytes)
   // Exact tile equivalence excludes retransmitted resource bodies, but includes

@@ -12,6 +12,7 @@ import { sketchFrameDistance } from './sketch-frame-distance'
 import { usePropertyText } from './property-interface-messages'
 import { vectorNetworkStats, vertexDegree } from './vector-editing-depth'
 import { editablePointCorner, pointNetworkPatch, setEditablePointCorner } from './vector-point-corners'
+import { hasClosedVectorPath, readVectorFillRule, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
 
 function PointGlyph({ mode }: { mode: CurveMode }) {
   return <svg width="21" height="19" viewBox="0 0 22 20" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden>
@@ -99,6 +100,24 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
           if (!ownsPoints() || value === corner.radius) return
           editor.update([node.id], target => setEditablePointCorner(target, corner, value), '修改矢量圆角')
         }} />
+    )}
+    {hasClosedVectorPath(node) && (
+      <label className="labeled-select" data-testid="vector-fill-rule">
+        {en ? 'Fill Rule' : '填充规则'}
+        <select
+          aria-label={en ? 'Fill Rule' : '填充规则'}
+          value={readVectorFillRule(node) ?? 'nonzero'}
+          disabled={!enabled || node.locked}
+          onChange={event => {
+            if (!ownsPoints()) return
+            const rule = event.currentTarget.value as VectorFillRule
+            setSelectionFillRule(editor, rule)
+          }}
+        >
+          <option value="nonzero">{en ? 'Non-Zero' : '非零'}</option>
+          <option value="evenodd">{en ? 'Even-Odd' : '奇偶'}</option>
+        </select>
+      </label>
     )}
     <div className="vector-quick-tools">
       <button type="button" data-testid="vector-tool-paint" disabled={!enabled} onClick={() => { if (commitPendingEdits(editor)) editor.set({ tool: 'paint-bucket' }) }}>

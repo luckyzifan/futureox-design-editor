@@ -52,7 +52,7 @@ static FORCED_FULL: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 #[cfg(test)]
 pub(super) fn force_volume_full_for_test(database: &Path, enabled: bool) {
-    let mut volumes = FORCED_FULL.lock().expect("forced volume set");
+    let mut volumes = FORCED_FULL.lock().unwrap_or_else(|e| e.into_inner());
     if enabled {
         if !volumes.iter().any(|path| path == database) {
             volumes.push(database.to_path_buf());

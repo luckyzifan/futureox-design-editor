@@ -157,7 +157,7 @@ test('Option+Command+F from the canvas focuses find and keeps layout, page, sele
   expect(tree()).toContain('image.png')
   expect(tree()).not.toContain('其他图层')
   expect(tree()).not.toContain('第二页图层')
-  expect(tree()).not.toContain('编组 36')
+  expect(tree()).toContain('编组 36')
   expect(editor.state.page).toBe(before.page)
   expect(editor.state.selection).toEqual(before.selection)
   expect(mode()).toBe('sketch')

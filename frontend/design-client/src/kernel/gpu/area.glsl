@@ -17,11 +17,12 @@ int compare64(uvec2 a,uvec2 b){
  bool less=a.y<b.y||(a.y==b.y&&a.x<b.x);
  if(negative){less=!less;}if(less){return -1;}return 1;
 }
-bool sampleInside(int pixel,float offset,vec4 range,uvec2 left,uvec2 right){
+// Only an endpoint pixel needs the corresponding binary64 residual.
+bool sampleInside(int pixel,float offset,vec4 range,uint firstEndpoint){
  int lo=int(range.x);int hi=int(range.y);
  if(pixel<lo||pixel>hi){return false;}
- if(pixel==lo&&compare64(sampleBits(offset,range.z),left)<0){return false;}
- if(pixel==hi&&compare64(sampleBits(offset,range.w),right)>=0){return false;}
+ if(pixel==lo&&compare64(sampleBits(offset,range.z),cvBits(cvFetch(firstEndpoint)))<0){return false;}
+ if(pixel==hi&&compare64(sampleBits(offset,range.w),cvBits(cvFetch(firstEndpoint+1u)))>=0){return false;}
  return true;
 }
 vec2 sampleOffset(uint index){
@@ -54,25 +55,28 @@ float sampleCoverage(ivec2 pixel,uint index){
  vec4 header=cvFetch(0u);vec2 offset=sampleOffset(index);
  if(header.x==5.){return compactSample(pixel,index,uint(header.z));}
  if(header.x==4.){
-  if(sampleInside(pixel.x,offset.x,cvFetch(1u),cvBits(cvFetch(3u)),cvBits(cvFetch(4u)))&&sampleInside(pixel.y,offset.y,cvFetch(2u),cvBits(cvFetch(5u)),cvBits(cvFetch(6u)))){return 1.;}return 0.;
+  if(sampleInside(pixel.x,offset.x,cvFetch(1u),3u)&&sampleInside(pixel.y,offset.y,cvFetch(2u),5u)){return 1.;}return 0.;
  }
  vec4 record=cvFetch(uint(header.y)+uint(pixel.y)*4u+index);
  for(uint span=firstSpan(pixel.x,uint(record.x),uint(record.y));span<uint(record.y);span=span+1u){
   uint at=uint(record.x)+span*3u;vec4 range=cvFetch(at);
   if(pixel.x<int(range.x)){break;}
   if(pixel.x>int(range.y)){continue;}
-  if(sampleInside(pixel.x,offset.x,range,cvBits(cvFetch(at+1u)),cvBits(cvFetch(at+2u)))){return 1.;}
+  if(sampleInside(pixel.x,offset.x,range,at+1u)){return 1.;}
  }
  return 0.;
 }
 // Analytic continuous interval-program coverage. Requires coverage64.wgsl,
 // sample-coverage.wgsl, and exact binary32 addRN.
-uvec3 cvAxis(int pixel,vec4 range,uvec2 left,uvec2 right){
+uvec3 cvAxis(int pixel,vec4 range,uint firstEndpoint){
  int lo=int(range.x);int hi=int(range.y);
  if(pixel<lo||pixel>hi){return uvec3(0);}
- if(pixel==lo&&pixel==hi){return cvWidth(uint(range.w-range.z),right,left);}
- if(pixel==lo){return cvWidth(uint(1.-range.z),uvec2(0),left);}
- if(pixel==hi){return cvWidth(uint(range.w),right,uvec2(0));}
+ if(pixel==lo){
+  uvec2 left=cvBits(cvFetch(firstEndpoint));
+  if(pixel==hi){return cvWidth(uint(range.w-range.z),cvBits(cvFetch(firstEndpoint+1u)),left);}
+  return cvWidth(uint(1.-range.z),uvec2(0),left);
+ }
+ if(pixel==hi){return cvWidth(uint(range.w),cvBits(cvFetch(firstEndpoint+1u)),uvec2(0));}
  return uvec3(0u,0x100000u,52u);
 }
 float areaCoverage(ivec2 pixel){
@@ -84,8 +88,10 @@ float areaCoverage(ivec2 pixel){
   return sum*0.25;
  }
  if(header.x==1.){
-  uvec3 x=cvAxis(pixel.x,cvFetch(1u),cvBits(cvFetch(3u)),cvBits(cvFetch(4u)));
-  uvec3 y=cvAxis(pixel.y,cvFetch(2u),cvBits(cvFetch(5u)),cvBits(cvFetch(6u)));
+  vec4 xr=cvFetch(1u);vec4 yr=cvFetch(2u);
+  if(pixel.x>int(xr.x)&&pixel.x<int(xr.y)&&pixel.y>int(yr.x)&&pixel.y<int(yr.y)){return 1.;}
+  uvec3 x=cvAxis(pixel.x,xr,3u);
+  uvec3 y=cvAxis(pixel.y,yr,5u);
   return cvProduct(x,y);
  }
  float sum=0.;
@@ -96,7 +102,9 @@ float areaCoverage(ivec2 pixel){
    uint index=first+span*3u;vec4 range=cvFetch(index);
    if(pixel.x<int(range.x)){break;}
    if(pixel.x>int(range.y)){continue;}
-   uvec3 width=cvAxis(pixel.x,range,cvBits(cvFetch(index+1u)),cvBits(cvFetch(index+2u)));
+   // A full interval contributes exactly one of eight rows. Keep its place in the sum.
+   if(pixel.x>int(range.x)&&pixel.x<int(range.y)){sum=addRN(sum,0.125);continue;}
+   uvec3 width=cvAxis(pixel.x,range,index+1u);
    sum=addRN(sum,cvScaled(width.xy,width.z+3u));
   }
  }

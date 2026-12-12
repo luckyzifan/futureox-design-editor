@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 
 // Exercise the real main module's registered handlers. Only OS/Electron/stdio boundaries
 // are replaced; no production test hooks or renderer privilege exceptions are shipped.
-async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuStartupMemory = {}, customRendererRoot = false, displays, prepare } = {}) {
+async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuStartupMemory = {}, tileFrameBudget, customRendererRoot = false, displays, prepare } = {}) {
   // macOS tmpdir is a /var -> /private/var symlink; resolved grant paths use it.
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-host-')))
   const key = `__formaHost_${randomUUID()}`
@@ -22,6 +22,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     root,
     gpuWorkingBudget,
     gpuStartupMemory,
+    tileFrameBudget,
     handlers: new Map(),
     open: [],
     save: [],
@@ -42,6 +43,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     platform,
     windows: [],
     recent: [],
+    userTasks: [],
     revealed: [],
     quitCalls: 0,
     stopCalls: 0,
@@ -54,8 +56,14 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   })
   const app = new EventEmitter()
   Object.assign(app, {
+    commandLine: {
+      switches: [],
+      appendSwitch(name, value) { this.switches.push([name, value]) },
+      getSwitchValue() { return '' },
+    },
     setName() {},
     setAppUserModelId() {},
+    setUserTasks(tasks) { state.userTasks = tasks },
     enableSandbox() {},
     isPackaged: false,
     requestSingleInstanceLock: () => true,
@@ -95,6 +103,8 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       return Boolean(this.destroyed)
     }
     setDocumentEdited() {}
+    setBackgroundColor(color) { this.backgroundColor = color }
+    getBounds() { return this.bounds }
     getNormalBounds() { return this.bounds }
     getMinimumSize() { return this.minimum || [this.options.minWidth, this.options.minHeight] }
     setMinimumSize(width, height) { this.minimum = [width, height] }
@@ -145,11 +155,30 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   }
   const screen = new EventEmitter()
   state.displays = displays ?? [{ id: 1, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }]
-  Object.assign(screen, { getAllDisplays: () => state.displays, getPrimaryDisplay: () => state.displays[0] })
+  Object.assign(screen, {
+    getAllDisplays: () => state.displays,
+    getPrimaryDisplay: () => state.displays[0],
+    // Nearest-display semantics reduced to "the rect center's display"; the
+    // refresh-rate push only needs the owning display's identity.
+    getDisplayMatching: bounds => {
+      const centerX = bounds.x + bounds.width / 2, centerY = bounds.y + bounds.height / 2
+      return state.displays.find(display => {
+        const area = display.workArea ?? display.bounds
+        return area !== undefined && centerX >= area.x && centerX < area.x + area.width &&
+          centerY >= area.y && centerY < area.y + area.height
+      }) ?? state.displays[0]
+    },
+  })
   state.screen = screen
+  const nativeTheme = Object.assign(new EventEmitter(), {
+    shouldUseDarkColors: false,
+    shouldUseHighContrastColors: false,
+  })
+  state.nativeTheme = nativeTheme
   state.electron = {
     app,
     screen,
+    nativeTheme,
     BrowserWindow: Window,
     dialog,
     ipcMain: {
@@ -212,7 +241,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       if (method === 'workspace.list') { if (state.workspaceFailure) throw Object.assign(new Error('Invalid workspace'), { code: state.workspaceFailure }); return { documents: [] } }
       if (method === 'catalog.list') return { projects: [], directories: [], files: [] }
       if (method === 'health') return { protocolVersion: 1, maxDocumentBytes: DOCUMENT_BYTE_LIMIT, documentTransferVersion: 1, documentCapacity: { memoryBytes: DOCUMENT_MEMORY_BYTES } }
-      if (method === 'fonts.list') return { fonts: [{ id: 'font-1' }], truncated: false }
+      if (method === 'fonts.list') return { fonts: [{ id: 'a'.repeat(64) }], truncated: false }
       if (method === 'fonts.read') {
         if (state.fontChanged) throw Object.assign(new Error('changed'), { code: 'FONT_CHANGED' })
         return { font: { id: params.id }, data: 'AA==' }
@@ -270,8 +299,8 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   const src = new URL('../src/main.mjs', import.meta.url)
   let source = await readFile(src, 'utf8')
   source = source.replace(
-    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell \} from 'electron'/,
-    `const { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } = globalThis[${JSON.stringify(key)}].electron`,
+    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell \} from 'electron'/,
+    `const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } = globalThis[${JSON.stringify(key)}].electron`,
   )
   source = source.replace("from './render-terminal-diagnostics.mjs'", `from ${JSON.stringify(new URL('../src/render-terminal-diagnostics.mjs', import.meta.url).href)}`)
   source = source.replace("from './pet/host.mjs'", `from ${JSON.stringify(new URL('../src/pet/host.mjs', import.meta.url).href)}`)
@@ -280,6 +309,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   source = source.replace("from './document-capacity.mjs'", `from ${JSON.stringify(new URL('../src/document-capacity.mjs', import.meta.url).href)}`)
   source = source.replace("from './gpu-working-budget.mjs'", `from ${JSON.stringify(new URL('../src/gpu-working-budget.mjs', import.meta.url).href)}`)
   source = source.replace('process.env.CORE_GPU_WORKING_BUDGET_MIB', `globalThis[${JSON.stringify(key)}].gpuWorkingBudget`)
+  source = source.replace('process.env.CORE_TILE_FRAME_BUDGET_MS', `globalThis[${JSON.stringify(key)}].tileFrameBudget`)
   source = source.replace('arch: process.arch, ...STARTUP_MEMORY', `arch: 'arm64', ...globalThis[${JSON.stringify(key)}].gpuStartupMemory`)
   source = source.replace("from './keyboard-shortcuts.mjs'", `from ${JSON.stringify(new URL('../src/keyboard-shortcuts.mjs', import.meta.url).href)}`)
   source = source.replace("from './figma-mcp-host.mjs'", `from ${JSON.stringify(new URL('../src/figma-mcp-host.mjs', import.meta.url).href)}`)
@@ -424,6 +454,68 @@ test('host forwards only the primary display capability Electron actually report
   } finally { await unreported.dispose() }
 })
 
+test('host forwards the launch display frequency and a validated tile frame budget', async () => {
+  const reported = await host({
+    displays: [{ id: 1, displayFrequency: 60, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }],
+    tileFrameBudget: '8',
+  })
+  try {
+    const arguments_ = reported.window.options.webPreferences.additionalArguments
+    assert.ok(arguments_.includes('--desktop-display-frequency=60'))
+    assert.ok(arguments_.includes('--core-tile-frame-budget-ms=8'))
+  } finally { await reported.dispose() }
+  const unreported = await host({ tileFrameBudget: 'auto' })
+  try {
+    const arguments_ = unreported.window.options.webPreferences.additionalArguments
+    assert.equal(arguments_.some(value => value.startsWith('--desktop-display-frequency')), false)
+    assert.equal(arguments_.some(value => value.startsWith('--core-tile-frame-budget-ms')), false)
+  } finally { await unreported.dispose() }
+  const unknownFrequency = await host({
+    displays: [{ id: 1, displayFrequency: 0, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }],
+  })
+  try {
+    assert.equal(unknownFrequency.window.options.webPreferences.additionalArguments
+      .some(value => value.startsWith('--desktop-display-frequency')), false)
+  } finally { await unknownFrequency.dispose() }
+})
+
+test('invalid tile frame budget launch values reject instead of clamping', async () => {
+  for (const value of ['', '0', '35', '08', '+8', '8.0', ' auto', 'auto '])
+    await assert.rejects(host({ tileFrameBudget: value }), /CORE_TILE_FRAME_BUDGET_MS.*1.*34/)
+})
+
+test('the window display frequency is re-reported on cross-display moves and metric changes', async () => {
+  const state = await host({
+    displays: [
+      { id: 1, workArea: { x: 0, y: 25, width: 1728, height: 1092 } },
+      { id: 2, displayFrequency: 120, workArea: { x: 1728, y: 0, width: 1728, height: 1117 } },
+    ],
+  })
+  try {
+    const sent = () => state.sent.filter(([channel]) => channel === 'design-desktop:display-frequency')
+    // A move inside the frequency-less primary display reports nothing.
+    state.window.emit('move')
+    assert.deepEqual(sent(), [])
+    // Dragging onto the 120 Hz display pushes exactly one validated update.
+    state.window.setBounds({ x: 1800, y: 0, width: 1280, height: 800 })
+    state.window.emit('move')
+    assert.deepEqual(sent(), [['design-desktop:display-frequency', 120]])
+    // An unchanged display stays silent.
+    state.window.emit('move')
+    assert.equal(sent().length, 1)
+    // A display metric change (e.g. a refresh-rate switch) re-reports.
+    state.displays[1].displayFrequency = 144
+    state.screen.emit('display-metrics-changed')
+    assert.deepEqual(sent(), [['design-desktop:display-frequency', 120], ['design-desktop:display-frequency', 144]])
+    // A new renderer always receives the current frequency, including on reload.
+    state.displays[1].displayFrequency = 120
+    state.window.webContents.emit('did-finish-load')
+    assert.deepEqual(sent().at(-1), ['design-desktop:display-frequency', 120])
+    state.window.webContents.emit('did-finish-load')
+    assert.deepEqual(sent().slice(2), Array(2).fill(['design-desktop:display-frequency', 120]))
+  } finally { await state.dispose() }
+})
+
 test('host forwards the automatic ceiling for a Mac with sufficient unified memory', async () => {
   const state = await host({ gpuWorkingBudget: 'auto', gpuStartupMemory: { total: 16 * 1024 ** 3, available: 4 * 1024 ** 3 } })
   try {
@@ -461,11 +553,14 @@ test('native modified clipboard shortcuts retain their meaning before menu dispa
   state.startupStopCalls = state.stopCalls
   state.stopCalls = 0
   state.sent=[]
-  for(const [key,shift,command] of [['c',false,'copy'],['r',true,'paste-to-replace']]){
+  for(const [key,extra,command] of [['c',{},'copy'],['v',{shift:true,alt:true,code:'KeyV'},'paste-to-replace']]){
    let prevented=false
-   state.window.webContents.emit('before-input-event',{preventDefault(){prevented=true}},{type:'keyDown',key,meta:true,control:false,alt:false,shift})
+   state.window.webContents.emit('before-input-event',{preventDefault(){prevented=true}},{type:'keyDown',key,meta:true,control:false,alt:false,shift:false,...extra})
    assert.equal(prevented,true);assert.deepEqual(state.sent.at(-1),['design-desktop:command',command])
   }
+  state.sent=[]
+  state.window.webContents.emit('before-input-event',{preventDefault(){assert.fail('Figma Shift+Command+R is not Paste to Replace')}},{type:'keyDown',key:'r',meta:true,control:false,alt:false,shift:true})
+  assert.deepEqual(state.sent,[])
  }finally{await state.dispose()}
 })
 
@@ -1066,17 +1161,24 @@ test('workspace bridge rejects paths, invalid revisions and untrusted senders be
   try {
     for (const [method, request] of [
       ['workspace-open',{id:'doc',path:'/private'}],
+      ['workspace-open',{id:'x'.repeat(40)}],
       ['workspace-commit',{documentJson:'{}',expectedRevision:0,mutationId:'m'}],
       ['workspace-commit',{documentJson:'{}',expectedRevision:null,mutationId:''}],
+      ['workspace-commit',{documentJson:'{}',expectedRevision:1,mutationId:'x'.repeat(129)}],
+      ['workspace-commit',{documentJson:'{}',expectedRevision:1,mutationId:'bad.id'}],
       ['workspace-trash',{id:'doc',expectedRevision:1.5,mutationId:'m'}],
       ['workspace-restore',{id:'doc',revision:-1,expectedRevision:1,mutationId:'m'}],
       ['workspace-list',{includeDeleted:'all'}],
       ['fonts-read',{id:'font',path:'/private'}],
+      ['fonts-read',{id:'f'.repeat(63)}],
     ]) {
       const before=state.requests.length
       assert.equal((await state.invoke(method,request)).status,'error')
       assert.equal(state.requests.length,before)
     }
+    const validId = randomUUID()
+    assert.equal((await state.invoke('workspace-open',{id:validId})).status,'ok')
+    assert.equal(state.requests.findLast(request => request.method === 'workspace.open').params.id, validId)
     await assert.rejects(state.invoke('workspace-list', undefined, {sender:state.window.webContents,senderFrame:{url:'design-app://app/index.html'}}),/Untrusted/)
     assert.equal((await state.invoke('text-command','exec')).status,'error')
     assert.equal((await state.invoke('text-command','copy')).status,'ok')
@@ -1210,7 +1312,7 @@ test('font listing is shared across repeated requests and invalidated by a chang
     assert.deepEqual(await state.invoke('fonts-list'), first)
     assert.equal(state.requests.filter(request => request.method === 'fonts.list').length, 1)
     state.fontChanged = true
-    assert.equal((await state.invoke('fonts-read', { id: 'font-1' })).code, 'FONT_CHANGED')
+    assert.equal((await state.invoke('fonts-read', { id: 'a'.repeat(64) })).code, 'FONT_CHANGED')
     await state.invoke('fonts-list')
     assert.equal(state.requests.filter(request => request.method === 'fonts.list').length, 2)
   } finally { await state.dispose() }
@@ -1379,7 +1481,7 @@ for (const platform of ['darwin', 'win32', 'linux']) {
       assert.ok(over, 'Paste Over Selection must be available in the native Edit menu')
       assert.equal(over.accelerator, 'CmdOrCtrl+Shift+V')
       assert.equal(inPlace.accelerator, undefined, 'Paste in Place must not compete for Shift+Mod+V')
-      assert.equal(replace.accelerator, 'CmdOrCtrl+Shift+R')
+      assert.equal(replace.accelerator, 'CmdOrCtrl+Shift+Alt+V')
       assert.equal(paste.accelerator, 'CmdOrCtrl+V')
       const menuItems = items => items.flatMap(item => [item, ...menuItems(item.submenu || [])])
       assert.deepEqual(menuItems(state.menu).filter(item => item.accelerator === 'CmdOrCtrl+Shift+V'), [over])
@@ -1412,16 +1514,21 @@ for (const platform of ['darwin', 'win32', 'linux']) {
         emit(extra)
         assert.equal(state.ignoreMenuShortcuts, true)
       }
-      for (const extra of [{ type: 'keyUp' }, { control: true, meta: true }, { alt: true }]) emit(extra)
+      for (const extra of [{ type: 'keyUp' }, { control: true, meta: true }]) emit(extra)
       assert.equal(state.sent.length, 1)
       assert.equal(prevented, 2)
+      emit({ alt: true })
+      if (platform === 'darwin') {
+        assert.deepEqual(state.sent.at(-1), ['design-desktop:command', 'paste-to-replace'])
+        assert.equal(prevented, 3)
+      } else {
+        assert.equal(state.sent.length, 1)
+        assert.equal(prevented, 2)
+      }
       emit({})
-      assert.deepEqual(state.sent, [
-        ['design-desktop:command', 'paste-over-selection'],
-        ['design-desktop:command', 'paste-over-selection'],
-      ])
+      assert.equal(state.sent.at(-1)[1], 'paste-over-selection')
       assert.equal(state.ignoreMenuShortcuts, false)
-      assert.equal(prevented, 3)
+      assert.equal(prevented, platform === 'darwin' ? 4 : 3)
     } finally { await state.dispose() }
   })
 }

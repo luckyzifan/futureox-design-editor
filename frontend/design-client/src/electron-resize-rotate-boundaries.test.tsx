@@ -434,6 +434,10 @@ for(const keyName of ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown']) for(const
   const {n,child}=autoFrame(),locked=node('rectangle',350,100,70,60),hidden=node('rectangle',450,100,70,60);locked.locked=true;hidden.visible=false
   await render([n,child,locked,hidden],[n.id,locked.id,hidden.id]);await act(async()=>editor.select([n.id,locked.id,hidden.id]));const before=editor.state.doc
   await act(async()=>key(keyName,{metaKey:true,shiftKey:large}));await act(async()=>key(keyName,{},'keyup'))
+  expect(editor.state.doc).toBe(before)
+  expect(editor.canUndo).toBe(false)
+  await act(async()=>editor.select([n.id,hidden.id]))
+  await act(async()=>key(keyName,{metaKey:true,shiftKey:large}));await act(async()=>key(keyName,{},'keyup'))
   const width=keyName==='ArrowLeft'||keyName==='ArrowRight',delta=(keyName==='ArrowLeft'||keyName==='ArrowUp'?-1:1)*(large?10:1),next=editor.state.doc.nodes[n.id]
   expect(selectionMetric(next,width?'width':'height',editor.state.doc)).toBeCloseTo((width?100:80)+delta,8)
   expect(next.sizing).toMatchObject(width?{width:'fixed',height:'hug'}:{width:'hug',height:'fixed'})

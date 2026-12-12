@@ -1,0 +1,99 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { createElectronMemoryCleaner } from '../src/memory-cleanup.mjs'
+
+test('Electron memory cleaner reclaims caches, sampler worker, large-doc scenes, and notifies renderer on manual/suspend/minimize', async () => {
+  const events = []
+  const powerMonitor = new EventEmitter()
+  const win = new EventEmitter()
+  win.isDestroyed = () => false
+
+  const session = {
+    async clearCache() { events.push('clearCache') },
+    async clearCodeCaches() { events.push('clearCodeCaches') },
+  }
+
+  const cleaner = createElectronMemoryCleaner({
+    getWindow: () => win,
+    getSession: () => session,
+    closeSourceBitmapSampler: async () => { events.push('closeSampler') },
+    trimLargeDocuments: async () => { events.push('trimLargeDocs') },
+    disposeLargeDocuments: async () => { events.push('disposeLargeDocs') },
+    disposeSketchSessions: async () => { events.push('disposeSketch') },
+    notifyRenderer: (reason) => { events.push(`notify:${reason}`) },
+    powerMonitor,
+    idleDelayMs: 5,
+    runGc: () => { events.push('gc') },
+  })
+
+  const waitFor = async (predicate, timeoutMs = 1000) => {
+    const deadline = Date.now() + timeoutMs
+    while (!predicate()) {
+      if (Date.now() > deadline) throw new Error('Timed out waiting for condition')
+      await new Promise(r => setTimeout(r, 10))
+    }
+  }
+
+  const detach = cleaner.attachWindow(win)
+
+  // Manual reclaim runs immediately and non-destructively
+  const res = await cleaner.reclaim('manual')
+  assert.equal(res.status, 'ok')
+  assert.equal(res.reason, 'manual')
+  assert.ok(events.includes('clearCache'))
+  assert.ok(events.includes('clearCodeCaches'))
+  assert.ok(events.includes('closeSampler'))
+  assert.ok(events.includes('trimLargeDocs'))
+  assert.ok(events.includes('notify:manual'))
+  assert.ok(events.includes('gc'))
+  assert.equal(events.includes('disposeLargeDocs'), false)
+
+  // Minimize followed quickly by restore cancels scheduled reclaim
+  events.length = 0
+  win.emit('minimize')
+  win.emit('restore')
+  await new Promise(r => setTimeout(r, 30))
+  assert.equal(events.length, 0)
+
+  // Minimize without restore triggers idle reclaim
+  win.emit('minimize')
+  await waitFor(() => events.includes('notify:window-minimize'))
+  assert.ok(events.includes('clearCache'))
+
+  // System suspend triggers immediate reclaim
+  events.length = 0
+  powerMonitor.emit('suspend')
+  await waitFor(() => events.includes('notify:power-suspend'))
+
+  // Window closed triggers destructive cleanup (disposes large-doc + sketch sessions) without notifying dead renderer
+  events.length = 0
+  await cleaner.onWindowClosed()
+  assert.ok(events.includes('disposeLargeDocs'))
+  assert.ok(events.includes('disposeSketch'))
+  assert.ok(events.includes('closeSampler'))
+  assert.equal(events.some(e => e.startsWith('notify:')), false)
+
+  // Dispose unregisters powerMonitor listeners and cleans up
+  detach()
+  await cleaner.dispose()
+  assert.equal(powerMonitor.listenerCount('suspend'), 0)
+  assert.equal(powerMonitor.listenerCount('lock-screen'), 0)
+})
+
+test('Electron memory cleaner tolerates individual subsystem errors without failing overall reclaim', async () => {
+  let notified = false
+  const cleaner = createElectronMemoryCleaner({
+    getWindow: () => ({ isDestroyed: () => false }),
+    getSession: () => ({
+      async clearCache() { throw new Error('cache locked') },
+      async clearCodeCaches() { throw new Error('code cache unavailable') },
+    }),
+    closeSourceBitmapSampler: async () => { throw new Error('sampler terminated') },
+    notifyRenderer: () => { notified = true },
+  })
+  const result = await cleaner.reclaim('manual')
+  assert.equal(result.status, 'ok')
+  assert.equal(notified, true)
+  await cleaner.dispose()
+})

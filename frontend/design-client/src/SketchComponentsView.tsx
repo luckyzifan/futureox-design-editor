@@ -78,12 +78,14 @@ function placementPoint(editor: Editor): Point {
   }
 }
 
-export function SketchComponentsView({ document: sourceDocument, editor: propEditor, category, onCategory, searchField, onInsert, commandRef }: {
+export function SketchComponentsView({ document: sourceDocument, editor: propEditor, category, onCategory, viewMode: controlledViewMode, onViewMode, searchField, onInsert, commandRef }: {
   commandRef?: AssetCommandRef
   document: DesignDocument
   editor?: Editor
   category: SketchComponentCategory
   onCategory: (category: SketchComponentCategory) => void
+  viewMode?: SketchComponentsViewMode
+  onViewMode?: (mode: SketchComponentsViewMode) => void
   searchField: RefObject<HTMLInputElement | null>
   onInsert: (id: string) => void
 }) {
@@ -97,7 +99,12 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
 
   const id = useId()
   const [query, setQuery] = useState('')
-  const [viewMode, setViewMode] = useState<SketchComponentsViewMode>('grid')
+  const [internalViewMode, setInternalViewMode] = useState<SketchComponentsViewMode>('grid')
+  const viewMode = controlledViewMode ?? internalViewMode
+  const setViewMode = (next: SketchComponentsViewMode) => {
+    setInternalViewMode(next)
+    onViewMode?.(next)
+  }
   const [creatingColor, setCreatingColor] = useState(false)
   const [colorName, setColorName] = useState('')
   const [colorValue, setColorValue] = useState('#007aff')
@@ -178,7 +185,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
       for (const targetId of selectedStyleTargetIds) {
         const node = draft.nodes[targetId]
         if (!node || node.locked || node.instance || node.instanceOrigin) continue
-        if (style.kind === 'paint') applySketchLayerStyle(node, styleId, style)
+        if (style.kind === 'paint') applySketchLayerStyle(node, styleId, style, draft)
         else {
           node.effects = cloneValue(style.value as Effect[])
           node.styleRefs = { ...node.styleRefs, effects: styleId }
@@ -197,7 +204,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
       const style = draft.designSystem?.styles[styleId]
       if (!style || (style.kind !== 'paint' && style.kind !== 'effect')) return
       layer.name = style.name
-      if (style.kind === 'paint') applySketchLayerStyle(layer, styleId, style)
+      if (style.kind === 'paint') applySketchLayerStyle(layer, styleId, style, draft)
       else {
         layer.effects = cloneValue(style.value as Effect[])
         layer.styleRefs = { effects: styleId }

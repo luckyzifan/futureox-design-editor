@@ -169,4 +169,12 @@ export class SketchSessionHost {
     try { return (await this.close({ owner: s.owner, expectedRevision: s.revision, discard: true })).status === 'ok' }
     catch { return false } // An uncertain or busy session never silently permits window close.
   }
+  async dispose() {
+    const active = this.#active
+    this.#active = undefined
+    if (!active) return
+    try {
+      await this.request('sketch.session.close', { owner: active.status.owner, expectedRevision: active.status.revision, discard: true })
+    } catch { /* Sidecar may already be stopping */ }
+  }
 }

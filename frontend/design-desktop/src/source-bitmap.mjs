@@ -2,15 +2,36 @@ import path from 'node:path'
 import {open,realpath} from 'node:fs/promises'
 import {Readable} from 'node:stream'
 import {Worker} from 'node:worker_threads'
-let service, sequence=0
+let service, sequence=0, idleTimer
 const requests=new Map()
 const SPAN_BUDGET=64*1024*1024
+const IDLE_TERMINATE_MS=60_000
 class SpanUnavailable extends Error {}
 let activeSpanBytes=0
 // unref only when no sample is queued. A short-lived node --test loop otherwise
 // looks idle and cancels the still-pending reply. Electron can still exit once
-// the queue is empty.
-function pinSampler(){if(service)requests.size?service.ref():service.unref()}
+// the queue is empty. Also auto-terminate after 60s idle so the worker thread
+// does not retain heap memory indefinitely between large-document sessions.
+function pinSampler(){
+  clearTimeout(idleTimer); idleTimer=undefined
+  if(!service)return
+  if(requests.size){
+    service.ref()
+  }else{
+    service.unref()
+    idleTimer=setTimeout(()=>{idleTimer=undefined;if(!requests.size&&service)void closeSourceBitmapSampler()},IDLE_TERMINATE_MS)
+    if(typeof idleTimer?.unref==='function')idleTimer.unref()
+  }
+}
+export async function closeSourceBitmapSampler(){
+  clearTimeout(idleTimer); idleTimer=undefined
+  const worker=service
+  service=undefined
+  for(const job of requests.values())job.reject(Error('Source sampler closed'))
+  requests.clear()
+  activeSpanBytes=0
+  if(worker){try{await worker.terminate()}catch{}}
+}
 function sample(file,iw,ih,body,pairs,span=false){
  if(requests.size>=8)throw Error('Source sampler busy')
  let spanBytes=0

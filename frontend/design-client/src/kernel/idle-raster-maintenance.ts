@@ -1,3 +1,5 @@
+import { isPreviewCancelledError } from './error-codes'
+
 type Cancel = () => void
 export type MaintenanceDriver = {
   delay: (run: () => void) => Cancel
@@ -40,7 +42,7 @@ export function scheduleRasterMaintenance<T>(
         cancelPending = undefined
         if (!live()) return
         void Promise.resolve().then(() => live() ? submit(jobs[index++]) : undefined).then(schedule, error => {
-          if (live() && !String(error).includes('PREVIEW_CANCELLED')) onError(error)
+          if (live() && !isPreviewCancelledError(error)) onError(error)
         })
       })
     })

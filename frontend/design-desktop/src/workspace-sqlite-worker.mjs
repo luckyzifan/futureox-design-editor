@@ -156,6 +156,13 @@ function assertValidJsonObjectBytes(buf, limit) {
   if (skipWs(i) !== len) throw Error('Invalid document')
 }
 
+function postOwnedFrame(id, wireBytes, frame) {
+  const transferable = frame.byteOffset === 0 && frame.byteLength === frame.buffer.byteLength && !(frame.buffer instanceof SharedArrayBuffer)
+    ? frame
+    : new Uint8Array(frame)
+  parentPort.postMessage({ id, wireBytes, frame: transferable }, [transferable.buffer])
+}
+
 parentPort.on('message', (message) => {
   try {
     if (message.op === 'encode-request') {
@@ -192,19 +199,28 @@ parentPort.on('message', (message) => {
         const total = prefix.length + rawDocumentBytes.length + suffix.length
         if (total > DOCUMENT_TRANSFER_BYTES) throw Error('Document exceeds the available working-memory allowance')
         const frame = Buffer.concat([prefix, rawDocumentBytes, suffix], total)
-        parentPort.postMessage({ id: message.id, wireBytes: total, frame }, [frame.buffer])
+        postOwnedFrame(message.id, total, frame)
         return
       }
       const envelope = { id: message.requestId, method: message.method, params, scheduling: true }
       const wireBytes = assertDocumentSerialization(envelope, DOCUMENT_TRANSFER_BYTES)
       const frame = Buffer.from(JSON.stringify(envelope))
       if (frame.length > DOCUMENT_TRANSFER_BYTES) throw Error('Document exceeds the available working-memory allowance')
-      parentPort.postMessage({ id: message.id, wireBytes, frame }, [frame.buffer])
+      postOwnedFrame(message.id, wireBytes, frame)
       return
     }
     if (message.op === 'decode-response') {
-      const bytes = Buffer.isBuffer(message.frame) ? message.frame : Buffer.from(message.frame)
-      if (bytes.length > DOCUMENT_TRANSFER_BYTES) throw Error('Document exceeds the available working-memory allowance')
+      const { parts } = message
+      if (!Array.isArray(parts) || !parts.length) throw Error('Invalid response')
+      let total = 0
+      for (const part of parts) {
+        if (!(part instanceof Uint8Array) || !part.byteLength) throw Error('Invalid response')
+        total += part.byteLength
+        if (total > DOCUMENT_TRANSFER_BYTES) throw Error('Document exceeds the available working-memory allowance')
+      }
+      const bytes = parts.length === 1
+        ? Buffer.from(parts[0].buffer, parts[0].byteOffset, total)
+        : Buffer.concat(parts, total)
       const text = bytes.toString('utf8')
       const response = JSON.parse(text)
       const document = response?.result?.document

@@ -111,7 +111,7 @@ try {
   for (const [source, packaged, filter] of [
     [path.join(desktop, 'assets'), path.join(temporary, 'assets')],
     [path.join(desktop, 'src'), path.join(temporary, 'src'), packageSourceFilter(path.join(desktop, 'src'))],
-    [path.join(desktop, 'dist/renderer'), path.join(temporary, 'renderer'), packageRendererFilter(path.join(desktop, 'dist/renderer'))],
+    [path.join(desktop, 'dist/renderer'), path.join(temporary, 'renderer'), packageRendererFilter(path.join(desktop, 'dist/renderer'), { externalizeNotoSansSc: true })],
   ]) {
     const names = await files(source, '', filter)
     assert.deepEqual(
@@ -186,10 +186,9 @@ try {
       })),
   )
   const requireClient = createRequire(path.join(core, 'frontend/design-client/package.json'))
+  // Only the release-sync QuickJS variant is a runtime dependency; the debug and
+  // asyncify variants are deduped out of the dependency graph and must never ship.
   for (const variant of [
-    '@jitl/quickjs-wasmfile-debug-asyncify',
-    '@jitl/quickjs-wasmfile-debug-sync',
-    '@jitl/quickjs-wasmfile-release-asyncify',
     '@jitl/quickjs-wasmfile-release-sync',
   ]) {
     const wasm = path.join(path.dirname(requireClient.resolve(`${variant}/package.json`)), 'dist/emscripten-module.wasm')
@@ -238,6 +237,15 @@ try {
     'frontend/design-desktop/scripts',
     'frontend/design-desktop/test',
     'frontend/design-client/src',
+    'design-studio/crates/design-foundation/src',
+    'design-studio/crates/design-noise/src',
+    'design-studio/crates/design-geometry/src',
+    'design-studio/crates/design-color/src',
+    'design-studio/crates/design-raster/src',
+    'design-studio/crates/design-native-accel/src',
+    'design-studio/crates/design-native-accel/csrc',
+    'design-studio/crates/design-runtime/src',
+    'design-studio/crates/design-formats/src',
     'design-studio/crates/design-kernel/src',
     'design-studio/crates/design-desktop-backend/src',
   ]) {

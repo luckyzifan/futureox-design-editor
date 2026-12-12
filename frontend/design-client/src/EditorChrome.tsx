@@ -6,8 +6,43 @@ import { createPortal } from 'react-dom'
 import { ChevronDown, FolderOpen, Layers, Shapes, SlidersHorizontal, Variable } from 'lucide-react'
 import { clampAnchoredMenu } from './anchored-menu'
 
-/** Canvas and toolbelt form a two-region F6 cycle. Text fields, open menus,
- * modal dialogs and active gestures retain ownership of their own input. */
+type F6Region = { root: HTMLElement; target: HTMLElement }
+const F6_FOCUSABLE = 'button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),summary,[tabindex]:not([tabindex="-1"])'
+function f6Visible(element: HTMLElement) {
+  if (element.closest('[hidden],[inert],[aria-hidden="true"],details:not([open])') || element.getAttribute('aria-disabled') === 'true') return false
+  const visibility = window.getComputedStyle(element).visibility
+  if (visibility === 'hidden' || visibility === 'collapse') return false
+  for (let ancestor: HTMLElement | null = element; ancestor; ancestor = ancestor.parentElement) {
+    if (window.getComputedStyle(ancestor).display === 'none') return false
+  }
+  return true
+}
+function f6Focusable(element: HTMLElement) {
+  return (element.dataset.testid === 'canvas' || element.matches(F6_FOCUSABLE)) && f6Visible(element)
+}
+function figmaF6Regions(toolbar: HTMLDivElement): F6Region[] {
+  const shell = toolbar.closest<HTMLElement>('.editor-shell')
+  if (!shell) return []
+  const regions: F6Region[] = []
+  const add = (root: HTMLElement | null, preferred?: string) => {
+    if (!root || !f6Visible(root)) return
+    const selected = preferred ? [...root.querySelectorAll<HTMLElement>(preferred)].find(f6Focusable) : undefined
+    const target = selected ?? (f6Focusable(root) ? root : [...root.querySelectorAll<HTMLElement>(F6_FOCUSABLE)].find(f6Focusable))
+    if (target) regions.push({ root, target })
+  }
+  add(shell.querySelector('.document-title .brand'))
+  add(shell.querySelector('.workspace-rail'), '[aria-pressed="true"]')
+  add(shell.querySelector('.header-right'))
+  add(shell.querySelector('.properties-workspace'), '[aria-selected="true"],[aria-pressed="true"]')
+  add(toolbar, '[aria-pressed="true"]')
+  add(shell.querySelector('[data-testid="figma-help-trigger"]'))
+  add(shell.querySelector('nav[data-workspace-tabs]'), '[role="tab"][aria-selected="true"]')
+  add(shell.querySelector('[data-testid="canvas"]'))
+  return regions
+}
+
+/** F6 moves through visible workspace regions; Shift+F6 reverses the cycle.
+ * Text fields, open menus, modal dialogs and active gestures retain input ownership. */
 export function DesignToolbar({ children, disabled = false, className = '' }: { children: ReactNode; disabled?: boolean; className?: string }) {
   const { locale } = useInterfacePreferences(), text = canvasText[locale]
   const host = useRef<HTMLDivElement>(null), tooltip = useRef<HTMLDivElement>(null), blocked = useRef(disabled)
@@ -22,21 +57,47 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
     const shell = toolbar.closest<HTMLElement>('.editor-shell')
     if (!shell) return
     let capsule: HTMLElement | null = null
+    let lastCapsuleSize = { width: 0, height: 0 }
+    let pendingPlace = 0
     const place = () => {
-      // This `left` value is the visual center and only matches a bottom toolbar
-      // shifted with translateX(-50%). This effect runs on the canvas toolbar.
+      pendingPlace = 0
+      // Batch all layout reads before any style writes so moving the toolbar
+      // never triggers a second forced synchronous layout in the same frame.
       const canvasBox = canvas.getBoundingClientRect()
       const toolBox = toolbar.getBoundingClientRect()
-      const half = toolBox.width / 2
-      const left = `${Math.max(half + 8, Math.min(window.innerWidth / 2 - canvasBox.left, canvasBox.width - half - 8))}px`
       const figma = shell.dataset.uiMode === 'figma'
-      const clearance = figma
-        ? figmaStatusClearance(Number.parseFloat(window.getComputedStyle(toolbar).bottom), toolBox.height)
-        : 0
+      const toolbarBottom = figma ? Number.parseFloat(window.getComputedStyle(toolbar).bottom) : 0
+      const capsuleBox = figma && capsule ? capsule.getBoundingClientRect() : null
+      if (capsuleBox) {
+        lastCapsuleSize = { width: Math.round(capsuleBox.width), height: Math.round(capsuleBox.height) }
+      }
+
+      const half = toolBox.width / 2
+      const centerPx = Math.max(half + 8, Math.min(window.innerWidth / 2 - canvasBox.left, canvasBox.width - half - 8))
+      const left = `${centerPx}px`
+      const clearance = figma ? figmaStatusClearance(toolbarBottom, toolBox.height) : 0
       const moved = toolbar.style.left !== left
+      const effectiveToolBox = moved
+        ? {
+            left: canvasBox.left + centerPx - half,
+            top: toolBox.top,
+            right: canvasBox.left + centerPx + half,
+            bottom: toolBox.bottom,
+            width: toolBox.width,
+            height: toolBox.height,
+          }
+        : toolBox
+      const helpBtn = figma && capsule ? canvas.querySelector<HTMLElement>(':scope > .figma-help-trigger') : null
+      const helpBox = helpBtn?.getBoundingClientRect()
+      const rightReserve = helpBox && helpBox.width > 0 ? Math.ceil(canvasBox.right - helpBox.left + 8) : 0
+      const offset = figma && capsule && capsuleBox
+        ? figmaViewCapsuleOffset(canvasBox, effectiveToolBox, capsuleBox, 16, 12, rightReserve,
+            shell.classList.contains('design-agent-open') || toolbar.querySelector('.draw-pencil-tools') ? 'corner' : 'above')
+        : null
+
+      // Write phase
       if (moved) toolbar.style.left = left
       if (figma && capsule) {
-        const offset = figmaViewCapsuleOffset(canvasBox, moved ? toolbar.getBoundingClientRect() : toolBox, capsule.getBoundingClientRect())
         const right = offset ? `${offset.right}px` : ''
         const bottom = offset ? `${offset.bottom}px` : ''
         if (capsule.style.right !== right) capsule.style.right = right
@@ -49,13 +110,25 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
         else shell.style.removeProperty(clearanceProperty)
       }
     }
-    const observer = new ResizeObserver(place)
+    const schedulePlace = (entries?: ResizeObserverEntry[]) => {
+      if (entries && entries.length === 1 && entries[0].target === capsule) {
+        const box = entries[0].borderBoxSize?.[0]
+        const w = Math.round(box ? box.inlineSize : entries[0].contentRect.width)
+        const h = Math.round(box ? box.blockSize : entries[0].contentRect.height)
+        if (Math.abs(w - lastCapsuleSize.width) < 2 && Math.abs(h - lastCapsuleSize.height) < 2) return
+      }
+      if (typeof requestAnimationFrame !== 'function') { place(); return }
+      if (pendingPlace) return
+      pendingPlace = requestAnimationFrame(place)
+    }
+    const observer = new ResizeObserver(schedulePlace)
     observer.observe(toolbar); observer.observe(canvas)
     const observeCapsule = () => {
       const next = toolbar.querySelector<HTMLElement>(':scope > .figma-view-tools')
       if (next === capsule) return
       if (capsule) observer.unobserve(capsule)
       capsule = next
+      lastCapsuleSize = { width: 0, height: 0 }
       if (capsule) observer.observe(capsule)
     }
     observeCapsule()
@@ -64,6 +137,7 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
     window.addEventListener('resize', place)
     place()
     return () => {
+      if (pendingPlace && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(pendingPlace)
       observer.disconnect(); mutations?.disconnect(); window.removeEventListener('resize', place)
       shell?.style.removeProperty('--floating-toolbar-status-clearance')
     }
@@ -83,13 +157,15 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
       if (event.key !== 'F6' || event.repeat || event.keyCode === 229 || event.isComposing || event.altKey || event.metaKey || event.ctrlKey || blocked.current) return
       const target = event.target as HTMLElement | null
       if (target?.closest('input,textarea,select,[contenteditable],[role="textbox"]') ||
-          document.querySelector('[role="dialog"],[role="alertdialog"],[aria-modal="true"],[role="menu"]')) return
+          [...document.querySelectorAll<HTMLElement>('[role="dialog"],[role="alertdialog"],[aria-modal="true"],[role="menu"],.file-menu,details[open].view-menu')].some(f6Visible)) return
+      if (!host.current) return
+      const regions = figmaF6Regions(host.current)
+      if (!regions.length) return
       event.preventDefault(); event.stopPropagation(); hide()
-      if (host.current?.contains(document.activeElement)) document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
-      else {
-        const enabled = buttons()
-        ;(enabled.find(button => button.getAttribute('aria-pressed') === 'true') || enabled[0])?.focus({ preventScroll: true })
-      }
+      const active = document.activeElement as HTMLElement | null
+      const at = regions.findIndex(region => region.root === active || region.root.contains(active))
+      const next = at < 0 ? (event.shiftKey ? regions.length - 1 : 0) : (at + (event.shiftKey ? -1 : 1) + regions.length) % regions.length
+      regions[next].target.focus({ preventScroll: true })
     }
     window.addEventListener('keydown', keydown, true)
     const dismiss = () => hide()
@@ -181,17 +257,17 @@ export function WorkspaceRail({ section, onSection, onFiles, onTools, onVariable
   variablesOpen?: boolean
   variablesTrigger?: Ref<HTMLButtonElement>
 }) {
-  const { locale } = useInterfacePreferences(), text = canvasText[locale]
+  const { locale, figmaPropertyLabels } = useInterfacePreferences(), text = canvasText[locale]
   return <nav className="workspace-rail" aria-label={text.workspaceNavigation} onKeyDown={event => event.stopPropagation()}>
     {onFiles && <>
-      <button type="button" onClick={onFiles} title={text.localDesignFiles}><FolderOpen size={19} aria-hidden="true" /><span>{text.files}</span></button>
+      <button type="button" onClick={onFiles} title={text.localDesignFiles} aria-label={text.files}><FolderOpen size={19} aria-hidden="true" />{figmaPropertyLabels && <span>{text.files}</span>}</button>
       <div className="workspace-rail-divider" role="separator" />
     </>}
-    <button type="button" title={text.pagesAndLayers} aria-pressed={!variablesOpen && !toolsOpen && section === 'layers'} onClick={() => onSection('layers')}><Layers size={19} aria-hidden="true" /><span>{text.layers}</span></button>
-    <button type="button" title={text.componentsAndAssets} aria-pressed={!variablesOpen && !toolsOpen && section === 'assets'} onClick={() => onSection('assets')}><Shapes size={19} aria-hidden="true" /><span>{text.assets}</span></button>
-    <button type="button" ref={toolsTrigger} title={text.designTools} aria-pressed={toolsOpen} onClick={onTools}><SlidersHorizontal size={19} aria-hidden="true" /><span>{text.tools}</span></button>
-    <button type="button" ref={variablesTrigger} title={text.localDesignVariables} aria-pressed={!!variablesOpen}
-      aria-controls={variablesOpen ? 'variables-workspace' : undefined} onClick={onVariables}><Variable size={19} aria-hidden="true" /><span>{text.variables}</span></button>
+    <button type="button" title={text.pagesAndLayers} aria-label={text.layers} aria-pressed={!variablesOpen && !toolsOpen && section === 'layers'} onClick={() => onSection('layers')}><Layers size={19} aria-hidden="true" />{figmaPropertyLabels && <span>{text.layers}</span>}</button>
+    <button type="button" title={text.componentsAndAssets} aria-label={text.assets} aria-pressed={!variablesOpen && !toolsOpen && section === 'assets'} onClick={() => onSection('assets')}><Shapes size={19} aria-hidden="true" />{figmaPropertyLabels && <span>{text.assets}</span>}</button>
+    <button type="button" ref={toolsTrigger} title={text.designTools} aria-label={text.tools} aria-pressed={toolsOpen} onClick={onTools}><SlidersHorizontal size={19} aria-hidden="true" />{figmaPropertyLabels && <span>{text.tools}</span>}</button>
+    <button type="button" ref={variablesTrigger} title={text.localDesignVariables} aria-label={text.variables} aria-pressed={!!variablesOpen}
+      aria-controls={variablesOpen ? 'variables-workspace' : undefined} onClick={onVariables}><Variable size={19} aria-hidden="true" />{figmaPropertyLabels && <span>{text.variables}</span>}</button>
     {agents}
   </nav>
 }

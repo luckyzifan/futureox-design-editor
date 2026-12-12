@@ -53,9 +53,14 @@ test('Figma digits use the latest selection and preserve both undo points', asyn
   } finally { editor.dispose() }
 })
 
-test('the Mac Figma flatten shortcut is advertised and resolves Option output', () => {
-  expect(shortcutLabel('flatten', figma)?.replaceAll(' ', '')).toBe('⌥⇧F')
-  expect(resolveShortcut(key('Ï', 'KeyF', { altKey: true, shiftKey: true }), figma)?.command).toBe('flatten')
+test('the Mac Figma flatten shortcut is advertised as Command+E and still accepts Option+Shift+F', () => {
+  expect(shortcutLabel('flatten', figma)?.replaceAll(' ', '')).toBe('⌘E')
   expect(resolveShortcut(key('e', 'KeyE', { metaKey: true }), figma)?.command).toBe('flatten')
+  expect(resolveShortcut(key('Ï', 'KeyF', { altKey: true, shiftKey: true }), figma)?.command).toBe('flatten')
   expect(resolveShortcut(key('Ï', 'KeyF', { altKey: true, shiftKey: true }), { ...figma, uiMode: 'sketch' })).toBeNull()
+  expect(shortcutLabel('paste-to-replace', figma)?.replaceAll(' ', '')).toBe('⌥⇧⌘V')
+  expect(resolveShortcut(key('◊', 'KeyV', { metaKey: true, altKey: true, shiftKey: true }), figma)?.command).toBe('paste-to-replace')
+  expect(resolveShortcut(key('r', 'KeyR', { metaKey: true, shiftKey: true }), figma)).toBeNull()
+  expect(shortcutLabel('outline-stroke', figma)?.replaceAll(' ', '')).toBe('⇧⌘O')
+  expect(shortcutLabel('toggle-outlines', figma)?.replaceAll(' ', '')).toBe('⇧O')
 })

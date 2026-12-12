@@ -60,6 +60,7 @@ fn main() {
     doc.nodes.insert("board1".into(), board);
     doc.nodes.insert("caption".into(), text);
     let bytes = interop::export_sketch(&doc).expect("export");
-    std::fs::write("/tmp/fxdk-export.sketch", &bytes).expect("write");
-    println!("wrote /tmp/fxdk-export.sketch ({} bytes)", bytes.len());
+    let path = std::env::temp_dir().join("fxdk-export.sketch");
+    std::fs::write(&path, &bytes).expect("write");
+    println!("wrote {} ({} bytes)", path.display(), bytes.len());
 }

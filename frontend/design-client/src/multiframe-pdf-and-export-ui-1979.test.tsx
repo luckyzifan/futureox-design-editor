@@ -175,3 +175,56 @@ test('ExportFramesPdfDialog exports checked frames into a downloadable multi-pag
   expect(downloads[0].name).toMatch(/\.pdf$/)
   expect(downloads[0].blob.size).toBeGreaterThan(200)
 })
+
+test('an explicitly cleared frame selection stays empty across page order and scope changes (#2421 #2423)', async () => {
+  let closed = 0
+  await act(async () => {
+    root.render(<ExportFramesPdfDialog editor={editor} onClose={() => { closed += 1 }} />)
+  })
+  const dialog = document.querySelector<HTMLElement>('[aria-label="Export frames to PDF"]')!
+  const submit = document.querySelector<HTMLButtonElement>('[data-testid="export-frames-pdf-submit"]')!
+  const findButton = (label: string) => [...dialog.querySelectorAll<HTMLButtonElement>('button')]
+    .find(button => button.textContent?.trim() === label)!
+  const checkedCount = () => dialog.querySelectorAll<HTMLInputElement>('input[type="checkbox"]:checked').length
+  expect(checkedCount()).toBe(3)
+  expect(submit.disabled).toBe(false)
+
+  await act(async () => { findButton('Clear').click() })
+  expect(checkedCount()).toBe(0)
+  expect(submit.textContent).toContain('Export 0-page PDF…')
+  expect(submit.disabled).toBe(true)
+  // The clicked button just became disabled. Focus must stay on an enabled
+  // control in the dialog so Escape still reaches the modal owner.
+  expect(dialog.contains(document.activeElement)).toBe(true)
+  expect(document.activeElement).not.toBe(document.body)
+  const selectAll = findButton('Select all')
+  expect(document.activeElement).toBe(selectAll)
+
+  const order = document.querySelector<HTMLSelectElement>('[aria-label="PDF page order"]')!
+  await act(async () => {
+    order.value = 'reverse-layer-order'
+    order.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(checkedCount()).toBe(0)
+  expect(submit.disabled).toBe(true)
+
+  const scope = document.querySelector<HTMLSelectElement>('[aria-label="Frame export scope"]')!
+  await act(async () => {
+    scope.value = 'all-pages'
+    scope.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(checkedCount()).toBe(0)
+  expect(submit.disabled).toBe(true)
+
+  await act(async () => { findButton('Select all').click() })
+  expect(checkedCount()).toBe(3)
+  expect(submit.disabled).toBe(false)
+  expect(dialog.contains(document.activeElement)).toBe(true)
+  expect(document.activeElement).toBe(findButton('Clear'))
+
+  await act(async () => { findButton('Clear').click() })
+  await act(async () => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  })
+  expect(closed).toBe(1)
+})
