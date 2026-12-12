@@ -285,6 +285,37 @@ test('Sketch layout and an explicit offset do not use the Figma top-level frame 
   expect(instance.transform).toEqual([1, 0, 0, 1, 10 + 100 + 40, 20])
 })
 
+test('Figma duplicates an aligned top-level frame after the last visible frame in its row', () => {
+  interfacePreference.set({ uiMode: 'figma' })
+  const doc = blank('Aligned frame row')
+  const alpha = node('frame', 24, 24, 178, 136)
+  alpha.name = 'Board Alpha'
+  const beta = node('frame', 240, 24, 130, 180)
+  beta.locked = true
+  const otherRow = node('frame', 840, 26, 130, 180)
+  const hidden = node('frame', 940, 24, 130, 180)
+  hidden.visible = false
+  const shape = node('rectangle', 1_040, 24, 50, 50)
+  const otherPage = node('frame', 1_140, 24, 130, 180)
+  doc.nodes = Object.fromEntries([alpha, beta, otherRow, hidden, shape, otherPage].map(layer => [layer.id, layer]))
+  doc.pages[0].children = [alpha.id, beta.id, otherRow.id, hidden.id, shape.id]
+  doc.pages.push({ id: uid(), name: 'Secondary', background: '#ffffff', children: [otherPage.id] })
+  const editor = new Editor(doc)
+  editors.push(editor)
+  editor.select([alpha.id])
+  const original = editor.authoredDocument
+  expect(editor.duplicate()).toMatchObject({ status: 'committed' })
+  const [id] = editor.state.selection
+  const copy = editor.authoredDocument.nodes[id]
+  expect(id).not.toBe(alpha.id)
+  expect(copy).toMatchObject({ name: 'Board Alpha', width: 178, height: 136, transform: [1, 0, 0, 1, 410, 24] })
+  expect(editor.authoredDocument.nodes[beta.id]).toEqual(original.nodes[beta.id])
+  editor.undo()
+  expect(editor.authoredDocument).toEqual(original)
+  expect(editor.state.selection).toEqual([alpha.id])
+  expect(editor.canUndo).toBe(false)
+})
+
 test('Figma ⌘D places a frame or nested section to the right and grows only the sections that must contain it', () => {
   interfacePreference.set({ uiMode: 'figma' })
   const doc = blank('section duplicate')
