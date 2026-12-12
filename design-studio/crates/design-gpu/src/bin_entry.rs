@@ -8,7 +8,7 @@ use crate::serve_protocol::{
     self, ChunkedLoadAssembler, ChunkedLoadOutcome, Correlation, Protocol, Reply,
 };
 use crate::{
-    Backends, DesktopAdmission, DesktopPrepare, NativeGpu, TileCache, TiledFrameHost, encode_png,
+    Backends, NativeGpu, TileCache, TiledFrameHost, encode_png,
 };
 use futureox_design_kernel::tiled_renderer::RenderFeatureFlags;
 use futureox_design_kernel::{
@@ -730,6 +730,7 @@ fn serve(a: Args) -> Result<(), String> {
 
 #[derive(Default)]
 struct NativeServeTiles {
+    pan_reuse: bool,
     cache: TileCache,
     tiles_rasterised: usize,
     tiles_cached: usize,
@@ -771,6 +772,22 @@ fn recover_lost_gpu(
     }
 }
 
+fn serve_pan_reuse_enabled(value: Option<&str>) -> bool {
+    value.is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"))
+}
+
+#[cfg(test)]
+#[test]
+fn serve_pan_reuse_requires_host_opt_in() {
+    assert!(!serve_pan_reuse_enabled(None));
+    for value in ["", "0", "off", "*", "default", "1,yes"] {
+        assert!(!serve_pan_reuse_enabled(Some(value)), "{value}");
+    }
+    for value in ["1", "true", "On", " YES "] {
+        assert!(serve_pan_reuse_enabled(Some(value)), "{value}");
+    }
+}
+
 fn serve_loop(
     mut gpu: Option<NativeGpu>,
     font: Option<Vec<u8>>,
@@ -787,7 +804,11 @@ fn serve_loop(
     let mut out = stdout.lock();
     let mut engine: Option<Engine> = None;
     let mut host: Option<TiledFrameHost> = None;
-    let mut native_tiles = NativeServeTiles::default();
+    // The host opts in once at launch. Documents and frame requests cannot enable reuse.
+    let mut native_tiles = NativeServeTiles {
+        pan_reuse: serve_pan_reuse_enabled(std::env::var("FUTUREOX_SERVE_PAN_REUSE").ok().as_deref()),
+        ..NativeServeTiles::default()
+    };
     let mut frames = 0_usize;
     let mut total_render_ms = 0_f64;
     let mut input = stdin.lock();
@@ -1100,54 +1121,20 @@ fn serve_frame(
     let frame = if let Some(host) = host.as_deref_mut() {
         host.render(engine, &options, damage.as_deref())?
     } else if let Some(gpu) = gpu {
-        let frame = match native_tiles.cache.prepare_desktop_draw(engine, &options)? {
-            // Identical static direct viewport: the prepared scene from the
-            // previous serve is replayed, so this call does not compile.
-            DesktopPrepare::Replay(frame) => {
-                let tiled = &native_tiles.cache.stats;
-                native_tiles.tiles_rasterised += tiled.tiles_rendered;
-                native_tiles.tiles_cached += tiled.tiles_cached;
-                native_tiles.unchanged_frames += usize::from(tiled.tiles_rendered == 0);
-                frame
-            }
-            DesktopPrepare::Miss { scene, admission } => {
-                let (frame, from_tiles) = if admission == DesktopAdmission::Partition {
-                    // Partitioned composition replaces cached tile bytes.
-                    // Drop the previous identity first so a failed rebuild
-                    // cannot replay another camera.
-                    native_tiles.cache.invalidate_desktop_retention();
-                    if let Ok(Some(frame)) = native_tiles
-                        .cache
-                        .render_oversized_scene(gpu, engine, &options, &scene)
-                    {
-                        (frame, true)
-                    } else {
-                        // An unsupported partition still receives the ordinary
-                        // native admission error.
-                        (gpu.render(&scene)?, false)
-                    }
-                } else {
-                    (gpu.render(&scene)?, false)
-                };
-                // The scene above was already compiled. Retain that presented
-                // frame unless admission rejected a resampled crop.
-                native_tiles
-                    .cache
-                    .finish_desktop_draw(engine, &options, admission, &frame);
-                if from_tiles {
-                    let tiled = &native_tiles.cache.stats;
-                    native_tiles.tiles_rasterised += tiled.tiles_rendered;
-                    native_tiles.tiles_cached += tiled.tiles_cached;
-                    native_tiles.unchanged_frames += usize::from(tiled.tiles_rendered == 0);
-                } else {
-                    native_tiles.full_frames += 1;
-                }
-                frame
-            }
-        };
+        let served = native_tiles.cache.draw_desktop(
+            gpu, engine, &options, damage.as_deref(), native_tiles.pan_reuse,
+        )?;
+        if served.from_tiles {
+            let tiled = &native_tiles.cache.stats;
+            native_tiles.tiles_rasterised += tiled.tiles_rendered;
+            native_tiles.tiles_cached += tiled.tiles_cached;
+            native_tiles.unchanged_frames += usize::from(tiled.tiles_rendered == 0);
+        } else {
+            native_tiles.full_frames += 1;
+        }
         desktop_scene_compiles = Some(native_tiles.cache.stats.scene_compiles);
         desktop_scene_reuses = Some(native_tiles.cache.stats.scene_reuses);
-        frame
+        served.frame
     } else {
         let started = Instant::now();
         let rgba = engine.render(&options)?;

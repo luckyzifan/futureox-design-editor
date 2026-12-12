@@ -48,6 +48,18 @@
 //! does not compile or draw again. A prepared scene that does get compiled is
 //! still retained after it is presented. A resampled crop is never inserted
 //! into this direct-viewport cache.
+//!
+//! [`TileCache::draw_desktop`] is the serve entry that adds the integer-pan
+//! lane in front of that compile: for a phase-locked whole-pixel camera move it
+//! shifts the previously presented frame and repaints only the exposed band
+//! plus effect support, exactly like the batch `--pan-step` flow. The pan
+//! source is recorded only for a direct-viewport (`DesktopAdmission::Present`)
+//! frame, and the shift additionally proves that the new camera would still be
+//! one direct native scene before it serves any reused pixel, so the
+//! partitioned lane keeps today's exact path. Callers route through
+//! [`TileCache::draw_desktop`] only when the host opted in
+//! (`FUTUREOX_SERVE_PAN_REUSE`); the full-frame path stays the default
+//! fallback on every refusal.
 use crate::device::{
     MAX_COMMANDS, MAX_SCENE_CURVE_WORDS, MAX_SCENE_NODES, NativeGpu, RenderedFrame,
     SCENE_WORK_BUDGET_ERROR, present_bytes,
@@ -59,7 +71,7 @@ use futureox_design_kernel::scene::selected_backdrop;
 use futureox_design_kernel::tile_stack::TILE_SIZE;
 use futureox_design_kernel::{
     Engine, RenderOptions,
-    renderer::{pan_repaint_rects, shift_viewport_bytes},
+    renderer::{pan_repaint_rects, shift_viewport_bytes_in_place},
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -147,6 +159,48 @@ pub enum DesktopPrepare {
     },
 }
 
+/// The serve entry's decision. Every returned frame is byte-identical to a
+/// full render at the requested camera; only the route differs.
+pub enum DesktopDraw {
+    /// Identical camera: presented bytes replayed without compiling.
+    Replay(RenderedFrame),
+    /// Phase-locked whole-pixel camera move: retained bytes shifted, only the
+    /// exposed band repainted. No scene was compiled for this camera.
+    PanShift(RenderedFrame),
+    /// The caller must run the ordinary prepared draw (compile already done).
+    Miss {
+        scene: Box<GpuScene>,
+        admission: DesktopAdmission,
+    },
+}
+
+/// Which lane produced a serve frame. Never changes bytes; carried for
+/// counters, diagnostics and the serve parity tests.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DesktopRoute {
+    Replay,
+    PanShift,
+    Present,
+    Partition,
+}
+
+impl DesktopRoute {
+    /// Frames assembled from tiled/cropped composition rather than one full
+    /// composition (replay, pan band, partition) update the per-tile counters.
+    pub fn reuses_tiles(self) -> bool {
+        !matches!(self, Self::Present)
+    }
+}
+
+/// One serve frame plus the lane that produced it.
+pub struct DesktopServeFrame {
+    pub frame: RenderedFrame,
+    pub route: DesktopRoute,
+    /// `true` when the frame came from tiled composition (partition/reuse)
+    /// rather than one full composition.
+    pub from_tiles: bool,
+}
+
 /// Presented desktop frame retained for an identical static request.
 struct RetainedDesktop {
     lineage: (u64, bool, bool),
@@ -170,6 +224,14 @@ struct PanFrame {
     transparent: bool,
     grid: bool,
     checkerboard: bool,
+    /// Upper bound on the full scene at this camera: curve words and nodes the
+    /// direct compile would install. Recorded from the actual full compile for
+    /// a served direct viewport and carried forward as `previous bound + band`
+    /// across a shift. `None` means no bound was recorded (the batch lane keeps
+    /// its historical behaviour); the serve pan lane refuses to shift without
+    /// it, because a camera that needs the partitioned lane must stay on
+    /// today's path.
+    budget: Option<(usize, usize)>,
     rgba: Vec<u8>,
     linear: Option<Vec<f32>>,
 }
@@ -1018,6 +1080,137 @@ impl TileCache {
         self.store_presented(engine, options, frame);
     }
 
+    /// Serve decision for one desktop frame, ordered by cost:
+    ///
+    /// 1. identical camera — replay the retained presented bytes;
+    /// 2. phase-locked whole-pixel pan — shift the retained frame and repaint
+    ///    only the exposed band (only when `pan_reuse` and a direct-viewport
+    ///    pan source with a recorded admission bound exists);
+    /// 3. otherwise compile once and hand the scene to the caller, exactly as
+    ///    [`Self::prepare_desktop_draw`] does.
+    ///
+    /// `damage` is accepted for protocol fidelity but deliberately not
+    /// consulted: caller-declared damage cannot prove that an unrepainted
+    /// region is unchanged, and execution policy is host-owned. The exposed
+    /// band of a camera move is derived from the shift itself, so correctness
+    /// never depends on the request's damage list.
+    pub fn render_desktop(
+        &mut self,
+        gpu: &mut NativeGpu,
+        engine: &mut Engine,
+        options: &RenderOptions,
+        _damage: Option<&[[f64; 4]]>,
+        pan_reuse: bool,
+    ) -> Result<DesktopDraw, String> {
+        if let Some(frame) = self.replay_retained(engine, options)? {
+            return Ok(DesktopDraw::Replay(frame));
+        }
+        if pan_reuse && self.pan_frame.is_some() {
+            // The shift lane reports its own tile counters; never inherit the
+            // previous frame's full-frame/key/compile counters.
+            self.stats = TileCacheStats::default();
+            if let Some(frame) = self.shift_pan_frame(gpu, engine, options, true)? {
+                // The shifted frame is a complete direct viewport. Retain it so
+                // an identical camera afterwards replays without compiling.
+                self.store_presented(engine, options, &frame);
+                return Ok(DesktopDraw::PanShift(frame));
+            }
+        }
+        match self.prepare_desktop_draw(engine, options)? {
+            // The replay above already answered an identical camera.
+            DesktopPrepare::Replay(frame) => Ok(DesktopDraw::Replay(frame)),
+            DesktopPrepare::Miss { scene, admission } => {
+                Ok(DesktopDraw::Miss { scene, admission })
+            }
+        }
+    }
+
+    /// Record the pan-shift source after a serve draw. Only a direct-viewport
+    /// (`Present`) admission with a recorded whole-scene budget becomes a pan
+    /// source; partitioned and rejected frames clear it so the next camera
+    /// change stays on the ordinary path. Colour-managed scenes pass `None`:
+    /// the kernel's pan halo fails closed for them, so a retained pan copy
+    /// could never be used (and would only hold a second linear buffer).
+    pub fn remember_desktop_pan(
+        &mut self,
+        engine: &Engine,
+        options: &RenderOptions,
+        admission: DesktopAdmission,
+        frame: &RenderedFrame,
+        budget: Option<(usize, usize)>,
+    ) {
+        if admission != DesktopAdmission::Present || budget.is_none() {
+            self.pan_frame = None;
+            return;
+        }
+        self.remember_pan_frame(engine, options, frame, budget);
+    }
+
+    /// One desktop serve frame: reuse lanes first, then today's exact draw.
+    ///
+    /// A partitioned admission keeps its historical ordering — retention is
+    /// dropped before the rebuild, an unsupported partition still receives the
+    /// ordinary native admission result, and the presented bytes are retained
+    /// afterwards. Only direct-viewport admissions record a pan source.
+    pub fn draw_desktop(
+        &mut self,
+        gpu: &mut NativeGpu,
+        engine: &mut Engine,
+        options: &RenderOptions,
+        damage: Option<&[[f64; 4]]>,
+        pan_reuse: bool,
+    ) -> Result<DesktopServeFrame, String> {
+        match self.render_desktop(gpu, engine, options, damage, pan_reuse)? {
+            DesktopDraw::Replay(frame) => Ok(DesktopServeFrame {
+                frame,
+                route: DesktopRoute::Replay,
+                from_tiles: true,
+            }),
+            DesktopDraw::PanShift(frame) => Ok(DesktopServeFrame {
+                frame,
+                route: DesktopRoute::PanShift,
+                from_tiles: true,
+            }),
+            DesktopDraw::Miss { scene, admission } => {
+                // Colour-managed scenes never pan-shift (the kernel's halo
+                // fails closed), so they record no pan source at all.
+                let budget = scene
+                    .color_management
+                    .is_none()
+                    .then(|| (scene.curves.len(), scene.nodes.len()));
+                let (frame, from_tiles) = if admission == DesktopAdmission::Partition {
+                    // Partitioned composition replaces cached tile bytes.
+                    // Drop the previous identity first so a failed rebuild
+                    // cannot replay another camera.
+                    self.invalidate_desktop_retention();
+                    match self.render_oversized_scene(gpu, engine, options, &scene) {
+                        Ok(Some(frame)) => (frame, true),
+                        // An unsupported partition still receives the ordinary
+                        // native admission error.
+                        _ => (gpu.render(&scene)?, false),
+                    }
+                } else {
+                    (gpu.render(&scene)?, false)
+                };
+                // The scene above was already compiled. Retain that presented
+                // frame unless admission rejected a resampled crop.
+                self.finish_desktop_draw(engine, options, admission, &frame);
+                if pan_reuse {
+                    self.remember_desktop_pan(engine, options, admission, &frame, budget);
+                }
+                Ok(DesktopServeFrame {
+                    frame,
+                    route: if admission == DesktopAdmission::Partition {
+                        DesktopRoute::Partition
+                    } else {
+                        DesktopRoute::Present
+                    },
+                    from_tiles,
+                })
+            }
+        }
+    }
+
     fn admit_desktop(&self, options: &RenderOptions, scene: &GpuScene) -> DesktopAdmission {
         // Pixel preview and export publish a resampled crop. Those scenes are
         // valid ordinary renders and are not direct-viewport cache entries.
@@ -1169,11 +1362,11 @@ impl TileCache {
         if let Some(frame) = self.replay_pan_frame(options, engine) {
             return Ok(frame);
         }
-        if let Some(frame) = self.shift_pan_frame(gpu, engine, options)? {
+        if let Some(frame) = self.shift_pan_frame(gpu, engine, options, false)? {
             return Ok(frame);
         }
         let frame = self.render_with_scene(gpu, engine, options, None)?;
-        self.remember_pan_frame(engine, options, &frame);
+        self.remember_pan_frame(engine, options, &frame, None);
         Ok(frame)
     }
 
@@ -1207,7 +1400,13 @@ impl TileCache {
         engine.gpu_scene_lineage()
     }
 
-    fn remember_pan_frame(&mut self, engine: &Engine, options: &RenderOptions, frame: &RenderedFrame) {
+    fn remember_pan_frame(
+        &mut self,
+        engine: &Engine,
+        options: &RenderOptions,
+        frame: &RenderedFrame,
+        budget: Option<(usize, usize)>,
+    ) {
         let Some(lineage) = Self::pan_identity(engine, options) else {
             self.pan_frame = None;
             return;
@@ -1233,6 +1432,7 @@ impl TileCache {
             transparent: options.transparent,
             grid: options.grid,
             checkerboard: options.checkerboard,
+            budget,
             rgba: frame.rgba.clone(),
             linear: frame.linear.clone(),
         });
@@ -1276,11 +1476,20 @@ impl TileCache {
 
     /// Shift the last presented frame and draw only the exposed band. `Ok(None)`
     /// leaves the cache untouched so the caller paints a full frame.
+    ///
+    /// `prove_admission` is set by the serve lane: the shift then only serves
+    /// pixels when the previous presented camera recorded its full-scene budget
+    /// and the new camera provably stays inside one direct native scene
+    /// (`previous bound + band <= the device's whole-scene limits`). Without
+    /// that proof the camera could need the partitioned lane, which must keep
+    /// today's exact path. The batch `--pan-step` lane passes `false` and keeps
+    /// its historical behaviour.
     fn shift_pan_frame(
         &mut self,
         gpu: &mut NativeGpu,
         engine: &mut Engine,
         options: &RenderOptions,
+        prove_admission: bool,
     ) -> Result<Option<RenderedFrame>, String> {
         let Some(saved) = self.pan_frame.as_ref() else {
             return Ok(None);
@@ -1301,6 +1510,10 @@ impl TileCache {
         {
             return Ok(None);
         }
+        let budget = saved.budget;
+        if prove_admission && budget.is_none() {
+            return Ok(None);
+        }
         let old_x = f64::from_bits(saved.x_bits);
         let old_y = f64::from_bits(saved.y_bits);
         let dx = options.view.x - old_x;
@@ -1309,8 +1522,8 @@ impl TileCache {
             || !dy.is_finite()
             || dx.fract() != 0.
             || dy.fract() != 0.
-            || old_x.fract() != options.view.x.fract()
-            || old_y.fract() != options.view.y.fract()
+            || old_x - old_x.floor() != options.view.x - options.view.x.floor()
+            || old_y - old_y.floor() != options.view.y - options.view.y.floor()
         {
             return Ok(None);
         }
@@ -1337,7 +1550,10 @@ impl TileCache {
             return Ok(None);
         }
         let started = Instant::now();
-        let mut rgba = shift_viewport_bytes(&saved.rgba, options.width, options.height, dx_i, dy_i);
+        let mut rgba = saved.rgba.clone();
+        if !shift_viewport_bytes_in_place(&mut rgba, options.width, options.height, dx_i, dy_i) {
+            return Ok(None);
+        }
         let mut linear = saved
             .linear
             .as_deref()
@@ -1348,11 +1564,29 @@ impl TileCache {
         }
         let prepare = chunks.iter().skip(1).fold(chunks[0], |acc, rect| acc.union(*rect));
         let mut totals = FrameTotals::default();
+        let mut band_curves = 0usize;
+        let mut band_nodes = 0usize;
         for chunk in chunks {
             let scene = match engine.compile_gpu_region(options, chunk, Some(prepare)) {
                 Ok(scene) => scene,
                 Err(_) => return Ok(None),
             };
+            // Whole-scene admission proof: every node the new full scene would
+            // paint either intersected the previous presented viewport (its
+            // words are in `budget`) or only exists inside this repaint band
+            // (its words are in the crop scenes). The sum is therefore an upper
+            // bound; a camera that could cross into the partitioned lane (or
+            // past the device's whole-scene limits) is refused and served by
+            // the ordinary full path instead.
+            if let Some((curve_bound, node_bound)) = budget {
+                band_curves = band_curves.saturating_add(scene.curves.len());
+                band_nodes = band_nodes.saturating_add(scene.nodes.len());
+                if curve_bound.saturating_add(band_curves) > MAX_SCENE_CURVE_WORDS
+                    || node_bound.saturating_add(band_nodes) > MAX_SCENE_NODES
+                {
+                    return Ok(None);
+                }
+            }
             let raw = match self.compose_and_read(gpu, &scene, chunk, &mut totals) {
                 Ok(raw) => raw,
                 Err(_) => return Ok(None),
@@ -1404,7 +1638,12 @@ impl TileCache {
             encode_ms: totals.encode_ms,
             readback_ms: totals.readback_ms,
         };
-        self.remember_pan_frame(engine, options, &frame);
+        // A shifted frame is still a complete direct viewport; carry the
+        // proven admission bound forward so the next pan step can reuse it.
+        let carried = budget.map(|(curves, nodes)| {
+            (curves.saturating_add(band_curves), nodes.saturating_add(band_nodes))
+        });
+        self.remember_pan_frame(engine, options, &frame, carried);
         self.stats.cache_bytes = frame.rgba.len() + frame.linear.as_ref().map_or(0, |v| v.len() * 4);
         Ok(Some(frame))
     }
@@ -2064,6 +2303,49 @@ mod tests {
                 assert_eq!(admission, DesktopAdmission::Reject);
             }
             DesktopPrepare::Replay(_) => panic!("export resolve entered the direct cache"),
+        }
+    }
+
+    #[test]
+    fn desktop_pan_source_requires_a_direct_admission_with_a_budget() {
+        let mut engine = Engine::new();
+        engine.load_document(&desktop_document()).unwrap();
+        let options = desktop_options(64, 48);
+        // Layout must be resolved before a scene lineage exists.
+        engine.compile_gpu(&options).unwrap();
+        let mut cache = TileCache::new();
+        let frame = presented(64, 48, 7);
+        cache.remember_desktop_pan(
+            &engine,
+            &options,
+            DesktopAdmission::Present,
+            &frame,
+            Some((1200, 12)),
+        );
+        let saved = cache.pan_frame.as_ref().expect("present admitted a pan source");
+        assert_eq!(saved.budget, Some((1200, 12)));
+        assert_eq!(saved.rgba, frame.rgba);
+        // A partitioned frame rebuilds tile bytes and must never seed the pan
+        // lane, and a rejected crop is not a direct viewport either. A
+        // colour-managed frame records no budget and is not a pan source.
+        for (admission, budget) in [
+            (DesktopAdmission::Partition, Some((3_000_000, 10))),
+            (DesktopAdmission::Reject, Some((0, 0))),
+            (DesktopAdmission::Present, None),
+        ] {
+            cache.remember_desktop_pan(&engine, &options, admission, &frame, budget);
+            assert!(
+                cache.pan_frame.is_none(),
+                "{admission:?} {budget:?} became a pan source"
+            );
+            cache.remember_desktop_pan(
+                &engine,
+                &options,
+                DesktopAdmission::Present,
+                &frame,
+                Some((0, 0)),
+            );
+            assert!(cache.pan_frame.is_some());
         }
     }
 

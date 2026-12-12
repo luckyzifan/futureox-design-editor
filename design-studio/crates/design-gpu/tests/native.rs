@@ -1844,3 +1844,391 @@ async fn figma_crop_shadow_behind_noise_and_effect_blends_match_cpu_on_real_gpu(
     let worst = cpu.iter().zip(&gpu_out.rgba).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
     assert!(worst <= 2, "GPU vs CPU max channel diff was {worst}");
 }
+
+// ---------------------------------------------------------------------------
+// Desktop serve pan reuse (`TileCache::draw_desktop`, the entry `design-render
+// serve` calls). Every frame — including every integer-pan reuse frame — must
+// be byte-identical to a fresh full render at the same camera, and the
+// `scene_compiles` counter must stay at zero after the first frame.
+// ---------------------------------------------------------------------------
+
+/// Deterministic serve fixture: a solid grid wider than the viewport so pans
+/// expose new content, a text leaf, a shadow crossing the 512-px tile seam at
+/// device x≈512, and a masked group crossing the seam at y≈512.
+fn serve_pan_document(managed: bool) -> String {
+    let mut nodes = serde_json::Map::new();
+    let mut roots = Vec::new();
+    for i in 0..72 {
+        let id = format!("n{i}");
+        let mut node = rect(
+            &id,
+            (i % 12) as f64 * 96.375 + 8.125,
+            (i / 12) as f64 * 78.5 + 6.25,
+            if i % 2 == 0 { "#4477dd" } else { "#cc8844" },
+        );
+        if i % 7 == 0 {
+            node["effects"] =
+                json!([{"kind":"shadow","color":"#000000","radius":9.5,"x":5.25,"y":4.5,"opacity":0.55}]);
+        }
+        nodes.insert(id.clone(), node);
+        roots.push(id);
+    }
+    // Shadow (radius 18 at the seam) centered on device x≈512 for the base
+    // camera: world x = 510 + 46.25 - 18 ≈ 538.
+    nodes.insert(
+        "seam_shadow".into(),
+        json!({"id":"seam_shadow","kind":"rectangle","width":90,"height":70,
+            "transform":[1,0,0,1,500.75,64.5],
+            "fills":[{"kind":"solid","color":"#882255","opacity":0.8}],
+            "effects":[{"kind":"shadow","color":"#001133","radius":18,"x":6.5,"y":5.5,"opacity":0.6}]}),
+    );
+    roots.push("seam_shadow".into());
+    // Masked group crossing the vertical 512 seam (device y≈512 for the base
+    // camera: world y = 512 + 19.375).
+    nodes.insert(
+        "clip_mask".into(),
+        json!({"id":"clip_mask","kind":"rectangle","width":260,"height":210,
+            "transform":[1,0,0,1,430.25,440.5],
+            "fills":[{"kind":"solid","color":"#ffffff"}],"mask":true,"opacity":0.85}),
+    );
+    nodes.insert(
+        "clip_body".into(),
+        json!({"id":"clip_body","kind":"rectangle","width":320,"height":260,
+            "transform":[1,0,0,1,450.75,454.75],
+            "fills":[{"kind":"solid","color":"#22aa66","opacity":0.9}]}),
+    );
+    nodes.insert(
+        "clip_group".into(),
+        json!({"id":"clip_group","kind":"group","width":1000,"height":800,
+            "transform":[1,0,0,1,0,0],
+            "children":["clip_mask","clip_body"],"opacity":0.95}),
+    );
+    roots.push("clip_group".into());
+    nodes.insert(
+        "label".into(),
+        json!({"id":"label","kind":"text","text":"Serve pan reuse 42","width":240,"height":40,
+            "transform":[1,0,0,1,44.5,208.25],
+            "textStyle":{"fontSize":24},"fills":[{"kind":"solid","color":"#111827"}]}),
+    );
+    roots.push("label".into());
+    let mut document = serde_json::from_str::<Value>(&doc(
+        Value::Object(nodes),
+        Value::Array(roots.into_iter().map(Value::String).collect()),
+    ))
+    .unwrap();
+    if managed {
+        document["schemaVersion"] = json!(5);
+        document["colorManagement"] =
+            json!({"documentSpace":"srgb","referenceWhiteNits":203,"peakLuminanceNits":1000});
+    }
+    document.to_string()
+}
+
+fn serve_pan_options(profile: &str) -> RenderOptions {
+    serde_json::from_value(json!({
+        "pageId":"p","width":1440,"height":640,"transparent":false,"grid":false,
+        "rasterProfile":profile,
+        "view":{"x":-37.25,"y":-19.375,"zoom":1.0}
+    }))
+    .unwrap()
+}
+
+/// Tiles whose rectangles intersect any repaint rectangle. Mirrors the grid
+/// `tile_cache` splits a frame into, written independently so the counter
+/// assertion is not a copy of the production expression.
+fn repaint_tile_count(width: u32, height: u32, rects: &[(u32, u32, u32, u32)]) -> usize {
+    let side = futureox_design_kernel::tile_stack::TILE_SIZE as u32;
+    let mut dirty = 0;
+    let mut y = 0;
+    while y < height {
+        let mut x = 0;
+        while x < width {
+            let w = side.min(width - x);
+            let h = side.min(height - y);
+            let touched = rects.iter().any(|(rx, ry, rw, rh)| {
+                x < *rx + *rw && *rx < x + w && y < *ry + *rh && *ry < y + h
+            });
+            dirty += usize::from(touched);
+            x += side;
+        }
+        y += side;
+    }
+    dirty
+}
+
+fn assert_serve_matches_full(
+    cache: &mut futureox_design_gpu::TileCache,
+    gpu: &mut NativeGpu,
+    engine: &mut Engine,
+    options: &RenderOptions,
+    expect: Option<futureox_design_gpu::DesktopRoute>,
+    label: &str,
+) -> futureox_design_gpu::DesktopServeFrame {
+    use futureox_design_gpu::DesktopRoute;
+    let served = cache
+        .draw_desktop(gpu, engine, options, None, true)
+        .unwrap_or_else(|error| panic!("{label}: serve draw failed: {error}"));
+    if let Some(expect) = expect {
+        assert_eq!(served.route, expect, "{label}: wrong serve lane");
+    }
+    let full = gpu
+        .render(&engine.compile_gpu(options).unwrap())
+        .unwrap_or_else(|error| panic!("{label}: full render failed: {error}"));
+    let served_frame = &served.frame;
+    assert_eq!(served_frame.width, full.width, "{label}: width");
+    assert_eq!(served_frame.height, full.height, "{label}: height");
+    assert_eq!(
+        served_frame.rgba.len(),
+        full.rgba.len(),
+        "{label}: pixel buffer length"
+    );
+    let differing = served_frame
+        .rgba
+        .iter()
+        .zip(&full.rgba)
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        differing, 0,
+        "{label}: {differing} serve bytes differ from the full render (route {:?})",
+        served.route
+    );
+    match (&served_frame.linear, &full.linear) {
+        (None, None) => {}
+        (Some(a), Some(b)) => {
+            assert_eq!(a.len(), b.len(), "{label}: linear length");
+            let differing = a.iter().zip(b).filter(|(x, y)| x.to_bits() != y.to_bits()).count();
+            assert_eq!(differing, 0, "{label}: linear words differ");
+        }
+        _ => panic!("{label}: linear payload presence differs from the full render"),
+    }
+    if served.route == DesktopRoute::PanShift {
+        assert_eq!(cache.stats.scene_compiles, 0, "{label}: a pan frame compiled a scene");
+        assert_eq!(cache.stats.scene_reuses, 0, "{label}: a pan frame reported a replay");
+        assert!(cache.stats.tiles_rendered > 0, "{label}: pan frame repainted nothing");
+        assert!(
+            cache.stats.tiles_rendered < cache.stats.tiles_total,
+            "{label}: pan frame repainted every tile"
+        );
+    }
+    // Load-sensitive timings are printed for the report only; the gates above
+    // are byte/count comparisons.
+    eprintln!(
+        "{label}: route={:?} serve_draws={} full_draws={} tiles {}/{} serve_ms={:.2} full_ms={:.2}",
+        served.route,
+        served_frame.draw_calls,
+        full.draw_calls,
+        cache.stats.tiles_rendered,
+        cache.stats.tiles_total,
+        served_frame.render_ms,
+        full.render_ms,
+    );
+    served
+}
+
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "hardware-tests"),
+    ignore = "run with --features hardware-tests on a GPU host"
+)]
+async fn desktop_serve_integer_pan_reuse_matches_full_render_byte_for_byte() {
+    use futureox_design_gpu::{DesktopRoute, TileCache};
+    let font = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+    ))
+    .expect("bundled UI font");
+    let mut engine = Engine::new();
+    engine.load_font(&font).unwrap();
+    engine.load_document(&serve_pan_document(false)).unwrap();
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let mut cache = TileCache::new();
+    let base = serve_pan_options("figmaSubpixel");
+    let base_x = base.view.x;
+    let base_y = base.view.y;
+
+    // Full pan sequence: identity, +-1 px, +-16/+-32 px steps, a single -512 px
+    // jump, combined axes, and more than 1024 px of cumulative travel so both
+    // 512-px tile seams are crossed in both directions.
+    let mut steps: Vec<(i32, i32)> = vec![(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)];
+    for i in 1..=32 {
+        steps.push((i * 32, 0));
+    }
+    steps.extend([
+        (1024, 96),
+        (512, 96),
+        (496, 80),
+        (560, 96),
+        (0, 96),
+        (-64, 96),
+        (-80, 112),
+        (-96, 96),
+    ]);
+    assert_eq!(steps.len(), 45);
+
+    let mut previous = (0i32, 0i32);
+    let mut pans = 0usize;
+    for (index, &(dx, dy)) in steps.iter().enumerate() {
+        let mut options = base.clone();
+        options.view.x = base_x + f64::from(dx);
+        options.view.y = base_y + f64::from(dy);
+        let step_dx = dx - previous.0;
+        let step_dy = dy - previous.1;
+        previous = (dx, dy);
+        let expect = if index == 0 {
+            DesktopRoute::Present
+        } else {
+            DesktopRoute::PanShift
+        };
+        let label = format!("figmaSubpixel step {index} (+{dx},+{dy})");
+        let served = assert_serve_matches_full(&mut cache, &mut gpu, &mut engine, &options, Some(expect), &label);
+        if index > 0 {
+            assert_eq!(cache.stats.scene_compiles, 0, "{label}: scene compiles");
+            assert_eq!(served.from_tiles, expect != DesktopRoute::Present, "{label}: tile lane");
+            assert!(cache.stats.tiles_rendered < cache.stats.tiles_total, "{label}: tiles served from cache");
+            // The counter must equal the tiles covering the exposed band plus
+            // halo, computed from the public repaint helper.
+            let halo = engine
+                .pan_translation_halo(&options, step_dx, step_dy)
+                .unwrap()
+                .expect("pan halo");
+            let rects = futureox_design_kernel::renderer::pan_repaint_rects(
+                options.width, options.height, step_dx, step_dy, halo,
+            );
+            let expected = repaint_tile_count(options.width, options.height, &rects);
+            assert_eq!(cache.stats.tiles_rendered, expected, "{label}: tiles rendered vs exposed+halo");
+            pans += 1;
+        }
+    }
+    assert_eq!(pans, steps.len() - 1, "the sequence must have exercised the pan lane");
+
+    // The analytic SDR profile is the other direct-viewport profile; pans must
+    // reuse there too, and the first analytic frame falls back (profile
+    // change) before the lane re-engages.
+    let mut analytic_cache = TileCache::new();
+    let analytic_base = serve_pan_options("analytic");
+    // Whole-pixel steps whose band plus halo stays within the shipped
+    // half-frame repaint guard (halo=48 for this scene) exercise reuse.
+    for (index, (dx, dy)) in [(0i32, 0i32), (32, 0), (64, 16), (512, 48), (768, 96)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut options = analytic_base.clone();
+        options.view.x += f64::from(dx);
+        options.view.y += f64::from(dy);
+        let expect = if index == 0 {
+            DesktopRoute::Present
+        } else {
+            DesktopRoute::PanShift
+        };
+        let label = format!("analytic step {index} (+{dx},+{dy})");
+        assert_serve_matches_full(
+            &mut analytic_cache,
+            &mut gpu,
+            &mut engine,
+            &options,
+            Some(expect),
+            &label,
+        );
+    }
+    // An identical camera replays the retained bytes without compiling.
+    let mut repeated = analytic_base.clone();
+    repeated.view.x += 768.0;
+    repeated.view.y += 96.0;
+    assert_serve_matches_full(
+        &mut analytic_cache,
+        &mut gpu,
+        &mut engine,
+        &repeated,
+        Some(DesktopRoute::Replay),
+        "identical camera replay",
+    );
+    assert_eq!(analytic_cache.stats.scene_reuses, 1, "identical camera must replay");
+
+    // Fractional camera moves and zoom changes fall back to the full path and
+    // stay byte-identical.
+    let mut options = base.clone();
+    options.view.x = base_x - 96.0 + 0.5;
+    options.view.y = base_y + 96.0;
+    assert_serve_matches_full(
+        &mut cache,
+        &mut gpu,
+        &mut engine,
+        &options,
+        Some(DesktopRoute::Present),
+        "fractional pan",
+    );
+    assert_eq!(cache.stats.scene_compiles, 1, "fractional pan must compile");
+
+    let mut zoomed = options.clone();
+    zoomed.view.zoom = 1.25;
+    assert_serve_matches_full(
+        &mut cache,
+        &mut gpu,
+        &mut engine,
+        &zoomed,
+        Some(DesktopRoute::Present),
+        "zoom change",
+    );
+    assert_eq!(cache.stats.scene_compiles, 1, "zoom change must compile");
+
+    // Host opt-out: every frame takes the ordinary prepared draw and still
+    // matches the full render byte for byte.
+    let mut opt_out = TileCache::new();
+    for (index, (dx, dy)) in [(0i32, 0i32), (32, 0), (64, 16), (96, 16)].into_iter().enumerate() {
+        let mut options = base.clone();
+        options.view.x = base_x + f64::from(dx);
+        options.view.y = base_y + f64::from(dy);
+        let label = format!("opt-out step {index}");
+        let served = opt_out
+            .draw_desktop(&mut gpu, &mut engine, &options, None, false)
+            .unwrap();
+        assert_eq!(served.route, DesktopRoute::Present, "{label}: opt-out lane");
+        let full = gpu.render(&engine.compile_gpu(&options).unwrap()).unwrap();
+        assert_eq!(served.frame.rgba, full.rgba, "{label}: opt-out bytes");
+        assert_eq!(opt_out.stats.scene_compiles, 1, "{label}: opt-out must compile");
+    }
+}
+
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "hardware-tests"),
+    ignore = "run with --features hardware-tests on a GPU host"
+)]
+async fn desktop_serve_color_managed_frames_stay_on_the_full_path() {
+    use futureox_design_gpu::{DesktopRoute, TileCache};
+    let font = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+    ))
+    .expect("bundled UI font");
+    let mut engine = Engine::new();
+    engine.load_font(&font).unwrap();
+    engine.load_document(&serve_pan_document(true)).unwrap();
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let mut cache = TileCache::new();
+    let base = serve_pan_options("analytic");
+    let (base_x, base_y) = (base.view.x, base.view.y);
+    // The kernel's pan halo fails closed for colour-managed documents, so
+    // every frame keeps the ordinary prepared draw and must still match a full
+    // render byte for byte (RGBA and the managed linear samples).
+    for (index, (dx, dy)) in [(0i32, 0i32), (32, 0), (64, 16), (512, 96), (1024, 240)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut options = base.clone();
+        options.view.x = base_x + f64::from(dx);
+        options.view.y = base_y + f64::from(dy);
+        let label = format!("managed step {index} (+{dx},+{dy})");
+        let served = assert_serve_matches_full(
+            &mut cache,
+            &mut gpu,
+            &mut engine,
+            &options,
+            Some(DesktopRoute::Present),
+            &label,
+        );
+        assert!(served.frame.linear.is_some(), "{label}: managed frames keep linear samples");
+        assert_eq!(cache.stats.scene_compiles, 1, "{label}: managed fallback must compile");
+    }
+}
