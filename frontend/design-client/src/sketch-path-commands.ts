@@ -1,3 +1,6 @@
+import { commitPendingEdits } from './pending-edits'
+import { deleteAndHealVertex } from './pen-geometry'
+import { splitEdge } from './vector'
 import type { Editor } from './engine'
 import { apply, inverse } from './geometry'
 import { uid, type DesignDocument, type DesignNode, type Edge, type Network, type Point } from './model'
@@ -199,6 +202,56 @@ function directedChain(network: Network) {
   }
   const end = network.vertices.find(vertex => vertex.id === id)
   if (end && edges.length === network.edges.length && !outgoing.has(id)) return { start, end, edges }
+}
+
+/** Backspace reconnects a single interior anchor in an open Sketch path and
+ * leaves the next anchor selected along the authored path direction. */
+export function deleteSketchInteriorAnchor(editor: Editor): boolean {
+  const { doc, selection, editingVertex, editingVertices } = editor.state
+  const vertex = editingVertices?.[0] ?? editingVertex
+  if (!vertex || selection.length !== 1 || (editingVertices?.length ?? 0) > 1) return false
+  const layer = doc.nodes[selection[0]]
+  if (layer?.kind !== 'vector' || !layer.network || layer.vectorGeometry) return false
+  const chain = directedChain(layer.network)
+  if (!chain) return false
+  const outgoing = chain.edges.findIndex(edge => edge.from === vertex)
+  if (outgoing <= 0) return false
+
+  // The eligible point owns Backspace even if a live edit blocks the commit.
+  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return true
+  if (editor.state.doc.nodes[layer.id] !== layer || editor.state.editingVertex !== editingVertex ||
+      editor.state.editingVertices !== editingVertices) return true
+  const healed = deleteAndHealVertex({ ...layer.network, edges: chain.edges }, vertex)
+  // The shared editor appends the bridge. Keep its position in the ordered
+  // contour so the original path direction and surviving handles are retained.
+  const bridge = healed.edges.pop()!
+  healed.edges.splice(outgoing - 1, 0, bridge)
+  editor.updatePointNetwork(layer.id, healed, [chain.edges[outgoing].to], '删除矢量节点')
+  return true
+}
+
+/** Split the hit segment at its midpoint while retaining the authored
+ * traversal order and the selected fill regions. */
+export function insertSketchSegmentMidpoint(editor: Editor, layer: DesignNode, edgeId: string): boolean {
+  if (layer.kind !== 'vector' || !layer.network || layer.vectorGeometry ||
+      editor.state.busy || editor.interactionActive || !commitPendingEdits(editor) ||
+      editor.state.doc.nodes[layer.id] !== layer) return false
+  const edgeIndex = layer.network.edges.findIndex(edge => edge.id === edgeId)
+  if (edgeIndex < 0) return false
+  const from = layer.network.edges[edgeIndex].from
+  const vertexIndex = layer.network.vertices.findIndex(vertex => vertex.id === from)
+  if (vertexIndex < 0) return false
+  const network = structuredClone(layer.network)
+  const midpoint = splitEdge(network, edgeId)
+  const vertex = network.vertices.pop()!
+  const [first, second] = network.edges.splice(-2)
+  network.vertices.splice(vertexIndex + 1, 0, vertex)
+  network.edges.splice(edgeIndex, 0, first, second)
+  if (network.filledFaces) {
+    network.filledFaces = network.filledFaces.map(face =>
+      face.flatMap(id => id === edgeId ? [first.id, second.id] : [id]))
+  }
+  return editor.updatePointNetwork(layer.id, network, [midpoint], '插入路径中点')
 }
 
 function plainPathStroke(layer: DesignNode) {

@@ -43,6 +43,7 @@ import { recordNavigationInput } from './kernel/navigation-input'
 import { desktopPet } from './desktop-pet'
 import { nudgePreference } from './nudge-preference'
 import { createKeyboardNudgeGesture, keyboardNudgeActive } from './keyboard-nudge-gesture'
+import { deleteSketchInteriorAnchor, insertSketchSegmentMidpoint } from './sketch-path-commands'
 import { isDimensionNudgeCommand, nudgeSelectionDimensions, rulersToggleEvent } from './canvas-workflow-shortcuts'
 import { canvasMarqueeSelection, marqueeReleasePlan, marqueeUsesMatchingSelection } from './canvas-selection-workflows'
 import { deepSelectChord, doubleClickFollowUp, enterKeyEditsOutline, enterKeyEditsText } from './figma-basic-ops'
@@ -2957,6 +2958,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       if (!mod && !e.altKey && !e.shiftKey && (e.key === 'Delete' || e.key === 'Backspace')) {
         e.preventDefault()
         if (editor.state.tool === 'vector' && editor.state.editingVertex) {
+          if (mode === 'sketch' && deleteSketchInteriorAnchor(editor)) return
           const vertices = new Set(editor.state.editingVertices?.length?editor.state.editingVertices:[editor.state.editingVertex])
           editor.update(
             editor.state.selection,
@@ -6640,6 +6642,14 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
                       if (!displayedSnapshot ||
                           e.button !== 0 || !e.isPrimary || drag.current || pencil.current ||
                           (e.ctrlKey && /Mac|iPhone|iPad/.test(navigator.platform))) return
+                      if (uiMode === 'sketch' && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
+                        if (exactOverlayMatches && !space.current &&
+                            insertSketchSegmentMidpoint(editor, state.doc.nodes[vectorNode.id], edge.id)) {
+                          e.preventDefault()
+                          host.current?.focus({ preventScroll: true })
+                        }
+                        return
+                      }
                       if (e.altKey)
                         editor.update(
                           [vectorNode.id],
