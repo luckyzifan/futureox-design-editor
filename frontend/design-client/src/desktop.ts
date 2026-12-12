@@ -331,6 +331,7 @@ export type DesignKnowledgeHit = {
 
 export type DesktopEditorMenuState = {
   mode: 'figma' | 'sketch'
+  sketchPathAction?: import('./sketch-path-commands').SketchPathAction
   enabled: Record<'undo' | 'redo' | 'copy' | 'cut' | 'delete' | 'group' | 'ungroup' |
     'detach-instance' | 'sketch-detach-all-contents' | 'copy-as-png' | 'copy-as-svg' |
     'copy-properties' | 'sketch-copy-css', boolean>

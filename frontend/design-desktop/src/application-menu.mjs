@@ -142,6 +142,7 @@ export function buildSketchMenus({
   sketchLibraryEdit,
   sketchFrameOrder,
   sketchSmartLayoutPause,
+  sketchPathAction = 'none',
   sendCommand,
 }) {
   const prototypeItems = family => Object.entries(sketchPrototypeMenu)
@@ -213,7 +214,10 @@ export function buildSketchMenus({
       { label: 'Path', submenu: [
         { label: 'Join', click: () => sendCommand('join-paths') },
         { type: 'separator' },
-        { label: 'Close Path', click: () => sendCommand('close-path') },
+        { label: sketchPathAction === 'open' ? 'Open Path' : 'Close Path',
+          enabled: sketchPathAction !== 'none',
+          accelerator: sketchPathAction === 'close' ? 'Alt+Command+O' : undefined, registerAccelerator: false,
+          click: () => sendCommand(sketchPathAction === 'open' ? 'open-path' : 'close-path') },
         { label: 'Scissors', click: () => sendCommand('set-tool-cut') },
         { label: 'Reverse Order', click: () => sendCommand('reverse-order') },
         { type: 'separator' },
@@ -238,7 +242,8 @@ export function buildSketchMenus({
         ] },
       ] },
       { label: 'Flatten Selection to Bitmap', click: () => sendCommand('flatten-to-bitmap') },
-      { label: 'Convert to Outlines', accelerator: 'CmdOrCtrl+Alt+O', click: () => sendCommand('outline-stroke') },
+      { label: 'Convert to Outlines', accelerator: sketchPathAction === 'close' ? undefined : 'CmdOrCtrl+Alt+O',
+        registerAccelerator: false, click: () => sendCommand('outline-stroke') },
       { label: 'Convert to Vector', click: () => sendCommand('convert-vector') },
       { type: 'separator' },
       { label: 'Select Containing Component', click: () => sendCommand('select-containing-symbol') },

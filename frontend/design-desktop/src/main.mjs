@@ -102,9 +102,19 @@ let figmaPropertyLabels = false
 let rebuildApplicationMenu = () => {}
 let editorMenuState
 let editorMenuItems = []
+let installedSketchPathAction = 'none'
+
+function sketchPathActionForMenu(focused) {
+  return focused && rendererReady && editorMenuState?.mode === 'sketch' ? editorMenuState.sketchPathAction : 'none'
+}
 
 function refreshEditorMenu(focused = window?.isFocused?.() === true) {
   if (process.platform !== 'darwin') return
+  if (interfaceMode === 'sketch' && installedSketchPathAction !== sketchPathActionForMenu(focused) &&
+      window && !window.isDestroyed()) {
+    rebuildApplicationMenu(focused)
+    return
+  }
   const enabled = focused && rendererReady && editorMenuState?.mode === interfaceMode
     ? editorMenuState.enabled : undefined
   for (const { item, command } of editorMenuItems) {
@@ -667,12 +677,14 @@ register('set-interface-mode', value => {
   return { status: 'ok' }
 }, false)
 register('set-editor-menu-state', value => {
-  const state = record(value, ['mode', 'enabled'])
+  const state = record(value, ['mode', 'enabled', 'sketchPathAction'])
   const enabled = record(state.enabled, editorMenuCommands)
+  const sketchPathAction = state.sketchPathAction ?? 'none'
   if ((state.mode !== 'figma' && state.mode !== 'sketch') ||
+      !['none', 'close', 'open'].includes(sketchPathAction) || (state.mode !== 'sketch' && sketchPathAction !== 'none') ||
       !editorMenuCommands.every(command => Object.hasOwn(enabled, command) && typeof enabled[command] === 'boolean'))
     throw new TypeError('Invalid editor menu state')
-  editorMenuState = { mode: state.mode, enabled }
+  editorMenuState = { mode: state.mode, enabled, sketchPathAction }
   refreshEditorMenu()
   return { status: 'ok' }
 }, false)
@@ -1974,9 +1986,10 @@ async function buildWindow() {
     ])
     if (process.platform !== 'darwin' || quitRequested) void shutdown()
   })
-  rebuildApplicationMenu = () => {
+  rebuildApplicationMenu = (focused = window?.isFocused?.() === true) => {
     const sketchMenu = interfaceMode === 'sketch' && process.platform === 'darwin'
     const figmaMenu = interfaceMode === 'figma'
+    const sketchPathAction = sketchMenu ? sketchPathActionForMenu(focused) : 'none'
     const viewMenu = buildViewMenu({
       guiTest,
       captureGuiScreenshot: async () => {
@@ -2107,6 +2120,7 @@ async function buildWindow() {
           sketchLibraryEdit,
           sketchFrameOrder,
           sketchSmartLayoutPause,
+          sketchPathAction,
           sendCommand,
         }) : figmaMenu ? [{
           label: 'Object',
@@ -2154,8 +2168,9 @@ async function buildWindow() {
         }),
       ], interfaceLocale))
     if (process.platform === 'darwin') {
+      installedSketchPathAction = sketchPathAction
       editorMenuItems = indexEditorMenuItems(menu)
-      refreshEditorMenu()
+      refreshEditorMenu(focused)
     }
     return Menu.setApplicationMenu(menu)
   }

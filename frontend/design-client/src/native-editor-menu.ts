@@ -5,6 +5,7 @@ import type { Editor } from './engine'
 import type { UiMode } from './interface-preference'
 import { editableOwnsKeyboard, modalOwnsKeyboard } from './modal-keyboard'
 import { shortcutPlatform } from './shortcut-profiles'
+import { sketchPathAction } from './sketch-path-commands'
 
 export function useNativeEditorMenu(editor: Editor, desktop: DesktopBridge | undefined, mode: UiMode,
   ownsCommands: boolean, canvasReady: boolean, textReady: boolean) {
@@ -24,7 +25,11 @@ export function useNativeEditorMenu(editor: Editor, desktop: DesktopBridge | und
       observed = { document: state.doc, selection: state.selection, flags }
       const enabled = nativeEditorMenuAvailability(editor, mode, canvas)
       if (text) Object.assign(enabled, { cut: true, copy: true, delete: true, undo: true, redo: true })
-      const next: DesktopEditorMenuState = { mode, enabled }
+      const next: DesktopEditorMenuState = {
+        mode,
+        enabled,
+        ...(mode === 'sketch' && { sketchPathAction: canvas ? sketchPathAction(editor) : 'none' }),
+      }
       const serialized = JSON.stringify(next)
       if (serialized === sent.current) return
       sent.current = serialized

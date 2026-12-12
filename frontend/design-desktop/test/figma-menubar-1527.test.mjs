@@ -211,6 +211,47 @@ test('native editor items track scoped state through window focus, layout change
   }
 })
 
+test('native Sketch Path menu updates its command, accelerator and label for the focused selection', async () => {
+  const state = await startDesktopHost('darwin')
+  const enabled = Object.fromEntries(editorMenuCommands.map(command => [command, false]))
+  const layer = () => state.menu.find(item => item.label === 'Layer').submenu
+  const pathItem = label => layer().find(item => item.label === 'Path').submenu.find(item => item.label === label)
+  const outline = () => layer().find(item => item.label === 'Convert to Outlines')
+  try {
+    await state.invoke('set-interface-locale', 'en')
+    await state.invoke('set-interface-mode', 'sketch')
+    assert.equal(pathItem('Close Path').enabled, false)
+    assert.deepEqual(await state.invoke('set-editor-menu-state', { mode: 'sketch', enabled, sketchPathAction: 'close' }), { status: 'ok' })
+    assert.equal(pathItem('Close Path').enabled, true)
+    assert.equal(pathItem('Close Path').accelerator, 'Alt+Command+O')
+    assert.equal(pathItem('Close Path').registerAccelerator, false)
+    assert.equal(outline().accelerator, undefined)
+    pathItem('Close Path').click()
+    assert.equal(state.sent.at(-1)[1], 'close-path')
+
+    assert.deepEqual(await state.invoke('set-editor-menu-state', { mode: 'sketch', enabled, sketchPathAction: 'open' }), { status: 'ok' })
+    assert.equal(pathItem('Close Path'), undefined)
+    assert.equal(pathItem('Open Path').enabled, true)
+    assert.equal(pathItem('Open Path').accelerator, undefined)
+    assert.equal(outline().accelerator, 'CmdOrCtrl+Alt+O')
+    assert.equal(outline().registerAccelerator, false)
+    pathItem('Open Path').click()
+    assert.equal(state.sent.at(-1)[1], 'open-path')
+    assert.equal((await state.invoke('set-editor-menu-state', { mode: 'sketch', enabled, sketchPathAction: 'invalid' })).status, 'error')
+
+    state.window.focused = false
+    state.window.emit('blur')
+    assert.equal(pathItem('Close Path').enabled, false)
+    state.window.focused = true
+    state.window.emit('focus')
+    assert.equal(pathItem('Open Path').enabled, true)
+    state.window.webContents.emit('did-start-navigation', {}, state.window.webContents.mainFrame.url, false, true)
+    assert.equal(pathItem('Close Path').enabled, false)
+  } finally {
+    await state.dispose()
+  }
+})
+
 function loadPreloadCommandFilter() {
   const events = new EventEmitter()
   let exposed
