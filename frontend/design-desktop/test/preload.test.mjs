@@ -542,12 +542,16 @@ test('native render API is frozen, maps the fixed native-render channels, and st
 test('video encode preload is frozen and does not accept a filesystem path', async () => {
   const { api, calls } = load()
   assert.equal(Object.isFrozen(api.videoEncode), true)
-  assert.deepEqual(Object.keys(api.videoEncode).sort(), ['encode', 'status'])
+  assert.deepEqual(Object.keys(api.videoEncode).sort(), ['decodeAudio', 'encode', 'status'])
   await api.videoEncode.status()
   await api.videoEncode.encode({ format: 'mp4', fps: 12, frames: [] })
-  assert.deepEqual(calls.map(call => call[0]), ['design-desktop:video-encode-status', 'design-desktop:video-encode'])
+  await api.videoEncode.decodeAudio({ format: 'mpa', bytes: new Uint8Array(12) })
+  assert.deepEqual(calls.map(call => call[0]), [
+    'design-desktop:video-encode-status', 'design-desktop:video-encode', 'design-desktop:video-decode-audio',
+  ])
   assert.equal(calls[1][1].format, 'mp4')
   assert.equal(Object.hasOwn(calls[1][1], 'ffmpegPath'), false)
+  assert.deepEqual(Object.keys(calls[2][1]).sort(), ['bytes', 'format'])
 })
 
 

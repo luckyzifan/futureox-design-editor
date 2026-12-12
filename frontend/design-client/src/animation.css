@@ -203,3 +203,30 @@
     width: 65px;
   }
 }
+.motion-extension {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  min-inline-size: 0;
+  margin: 6px 0;
+  padding: 5px 8px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 5px;
+}
+.motion-extension input[type="number"] { width: 60px; }
+.motion-text-effects { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 0; list-style: none; }
+.motion-text-effects li { display: flex; gap: 2px; align-items: center; }
+.motion-audio { position: relative; }
+.motion-audio-lanes { flex: 1 0 72%; min-width: 130px; border: 1px dashed var(--workspace-border); padding: 3px; }
+.motion-audio-lane { overflow: hidden; }
+.motion-audio-lane button {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left;
+  border: 1px solid var(--workspace-accent, #0d99ff); border-radius: 4px; padding-inline: 6px;
+  min-width: 18px; max-width: 100%;
+}
+.motion-audio-lane [aria-pressed="true"] { background: color-mix(in srgb, var(--workspace-accent, #0d99ff) 18%, var(--workspace-panel)); }
+.motion-audio-menu {
+  position: absolute; left: 8px; bottom: 30px; display: flex; gap: 4px; padding: 5px; z-index: 2;
+  background: var(--workspace-panel); border: 1px solid var(--workspace-border); border-radius: 6px;
+}

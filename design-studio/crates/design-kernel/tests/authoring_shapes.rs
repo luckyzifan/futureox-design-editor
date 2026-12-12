@@ -221,6 +221,7 @@ fn animation_preserves_arc_parameters_at_endpoints_and_interpolates_without_fram
         id: "clip".into(),
         name: "Arc".into(),
         page_id: "p".into(),
+        motion: None,
         duration_ms: 1000.,
         delay_ms: 0.,
         repeat: Repeat::Once,

@@ -1973,6 +1973,30 @@ test('actual main rejects unsupported locale and forged sender without changing 
   } finally { await state.dispose() }
 })
 
+test('motion video saves require a matching media type from the editor Blob', async () => {
+  const state = await host()
+  try {
+    const source = state.window.webContents
+    for (const [filename, mime, origin, allowed] of [
+      ['motion.mp4', 'video/mp4', 'design-app://app', true],
+      ['motion.webm', 'video/webm', 'design-app://app', true],
+      ['motion.webm', 'video/mp4', 'design-app://app', false],
+      ['motion.mp4', 'application/octet-stream', 'design-app://app', false],
+      ['motion.mp4', 'video/mp4', 'https://external.example', false],
+    ]) {
+      let blocked = false, save
+      const item = Object.assign(new EventEmitter(), {
+        getFilename: () => filename, getMimeType: () => mime,
+        getInitiatorOrigin: () => origin, getURL: () => 'blob:design-app://app/1234-abcd',
+        getTotalBytes: () => 1024, setSaveDialogOptions: options => { save = options },
+      })
+      state.session.emit('will-download', { preventDefault() { blocked = true } }, item, source)
+      assert.equal(blocked, !allowed)
+      assert.equal(save?.defaultPath, allowed ? filename : undefined)
+    }
+  } finally { await state.dispose() }
+})
+
 test('native filter display names follow locale while extensions, defaults and cancellation authority remain unchanged', async () => {
   const state = await host()
   try {

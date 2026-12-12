@@ -932,6 +932,7 @@ enum OutlineOutput {
     Measurement,
     Geometry,
     Spans,
+    MotionSpans,
     Svg,
 }
 /// Indent of one list level and the gap after its marker, in em of the node
@@ -1045,6 +1046,8 @@ pub struct TextSpan {
     pub link: Option<String>,
     #[serde(skip)]
     pub outline: Path,
+    #[serde(skip)]
+    motion_cluster: Option<usize>,
 }
 /// Insertion caret geometry for one UTF-16 boundary, in the node-local
 /// design space of `TextLayout::glyphs` (compose with `Node::transform`
@@ -1068,17 +1071,47 @@ pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Resu
         .values()
         .filter(|n| {
             n.kind == "text"
-                && n.text_runs
-                    .iter()
-                    .any(|r| r.color.is_some() || r.underline || r.strikethrough)
+                && (matches!(n.motion_sample.as_deref(), Some(crate::animation::MotionNodeSample::Text(_)))
+                    || n.text_runs.iter().any(|r| r.color.is_some() || r.underline || r.strikethrough))
         })
         .map(|n| n.id.clone())
         .collect();
     for id in ids {
         let original = doc.nodes[&id].clone();
-        let cached_spans = fonts.node_rich_text_spans_shared(&original)?;
+        if let Some(crate::animation::MotionNodeSample::Text(sample)) = original.motion_sample.as_deref() {
+            let layout = fonts.node_outline_layout(&original, Some(original.width), OutlineOutput::MotionSpans)?;
+            let placements = sample.group_placements(&original.text, &layout.lines);
+            let mut groups: Vec<(Option<String>, Path, [f64; 3])> = Vec::new();
+            for span in layout.spans {
+                let placement = crate::animation_text::placement(&placements, span.motion_cluster.unwrap_or(0));
+                if span.outline.commands.is_empty() || placement[0] == 0. {
+                    continue;
+                }
+                if let Some(last) = groups.last_mut().filter(|last| last.0 == span.color && last.2 == placement) {
+                    last.1.commands.extend(span.outline.commands);
+                } else {
+                    groups.push((span.color, span.outline, placement));
+                }
+            }
+            materialize_text_spans(doc, &original, groups.into_iter().map(|(color, path, placement)|
+                (color, Arc::new(path), placement)))?;
+        } else {
+            let cached_spans = fonts.node_rich_text_spans_shared(&original)?;
+            materialize_text_spans(doc, &original, cached_spans.iter().map(|(color, outline)|
+                (color.clone(), Arc::clone(outline), [1., 0., 0.])))?;
+        }
+    }
+    Ok(())
+}
+
+fn materialize_text_spans(
+    doc: &mut crate::scene::Document,
+    original: &crate::scene::Node,
+    spans: impl Iterator<Item = (Option<String>, Arc<Path>, [f64; 3])>,
+) -> Result<(), String> {
+        let id = &original.id;
         let mut children = Vec::new();
-        for (i, (color, outline)) in cached_spans.iter().enumerate() {
+        for (i, (color, outline, [opacity, dx, dy])) in spans.enumerate() {
             if outline.commands.is_empty() {
                 continue;
             }
@@ -1086,10 +1119,11 @@ pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Resu
             n.id = format!("{id}:text-span:{i}");
             n.kind = "vector".into();
             n.text_path = None;
-            n.transform = Default::default();
+            n.motion_sample = None;
+            n.transform = crate::math::Transform([1., 0., 0., 1., dx, dy]);
             n.children.clear();
             n.effects.clear();
-            n.opacity = 1.;
+            n.opacity = opacity;
             n.blend = "normal".into();
             n.mask = false;
             n.clip = false;
@@ -1104,7 +1138,7 @@ pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Resu
             n.constraints = None;
             n.text.clear();
             n.text_runs.clear();
-            n.derived_path = Some(Arc::clone(outline));
+            n.derived_path = Some(outline);
             n.network = Some(
                 (crate::scene::Network {
                     vertices: vec![],
@@ -1115,7 +1149,7 @@ pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Resu
                 })
                 .into(),
             );
-            if let Some(color) = color.clone() {
+            if let Some(color) = color {
                 n.fills = vec![crate::scene::Paint {
                     id: String::new(),
                     kind: "solid".into(),
@@ -1147,13 +1181,12 @@ pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Resu
             children.push(n.id.clone());
             doc.nodes.insert(n.id.clone(), n);
         }
-        let n = doc.nodes.get_mut(&id).unwrap();
+        let n = doc.nodes.get_mut(id).unwrap();
         n.kind = "group".into();
         n.derived_text_paint = true;
         n.fills.clear();
         n.strokes.clear();
         n.children = children;
-    }
     Ok(())
 }
 fn run_covering(runs: &[TextRun], cluster: usize) -> Option<&TextRun> {
@@ -4012,6 +4045,9 @@ impl Fonts {
             line.start = display.starts[line.start];
             line.end = display.ends[line.end];
         }
+        for span in &mut result.spans {
+            if let Some(cluster) = &mut span.motion_cluster { *cluster = display.starts[*cluster]; }
+        }
         Ok(result)
     }
     fn layout_raw(
@@ -4910,12 +4946,13 @@ impl Fonts {
             if output == OutlineOutput::Geometry {
                 path.commands.extend(outline.commands);
             } else {
-                if output != OutlineOutput::Spans {
+                if output != OutlineOutput::Spans && output != OutlineOutput::MotionSpans {
                     path.commands.extend(outline.commands.clone());
                 }
                 if let Some(span) = spans
                     .last_mut()
-                    .filter(|s| s.color == color && s.link == link)
+                    .filter(|s| s.color == color && s.link == link &&
+                        (output != OutlineOutput::MotionSpans || s.motion_cluster == Some(glyph.cluster)))
                 {
                     span.outline.commands.extend(outline.commands);
                 } else {
@@ -4924,6 +4961,7 @@ impl Fonts {
                         color,
                         link,
                         outline,
+                        motion_cluster: (output == OutlineOutput::MotionSpans).then_some(glyph.cluster),
                     });
                 }
             }

@@ -312,6 +312,9 @@ pub struct Node {
     /// Renderer-only glyph outlines; never serialized into authored documents.
     #[serde(skip)]
     pub(crate) derived_path: Option<std::sync::Arc<Path>>,
+    /// Transient motion effects. Authored geometry and text stay intact.
+    #[serde(skip)]
+    pub(crate) motion_sample: Option<Box<crate::animation::MotionNodeSample>>,
     #[serde(skip)]
     pub(crate) derived_text_paint: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1331,6 +1334,7 @@ impl Node {
             && self.network == other.network
             && self.vector_geometry == other.vector_geometry
             && self.derived_path == other.derived_path
+            && self.motion_sample == other.motion_sample
             && self.derived_text_paint == other.derived_text_paint
             && self.text == other.text
             && self.font_size == other.font_size
@@ -1616,6 +1620,9 @@ impl Node {
                 dyn_stroke,
                 self.dynamic_base_width(),
             )?;
+        }
+        if let Some(crate::animation::MotionNodeSample::PathTrim(interval)) = self.motion_sample.as_deref() {
+            stroke = crate::animation_path_trim::trim(&stroke, *interval)?;
         }
         Ok((fill, stroke))
     }
@@ -2491,7 +2498,7 @@ impl Document {
         {
             return Err("Ruler guide limit exceeded".into());
         }
-        if !(1..=39).contains(&self.schema_version)
+        if !(1..=crate::animation::MOTION_TRACKS_SCHEMA).contains(&self.schema_version)
             || self.name.trim().is_empty()
             || self.name.encode_utf16().count() > 200
             || self.fonts.len() > 32
