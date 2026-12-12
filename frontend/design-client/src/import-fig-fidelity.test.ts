@@ -780,6 +780,7 @@ function measuredClip(
   maskSize: { x: number; y: number } = { x: 0.5, y: 1 },
   mask = true,
   childTransform?: Record<string, number>,
+  maskType: 'ALPHA' | 'OUTLINE' = 'ALPHA',
 ) {
   const solid = (r: number, g: number, b: number) => [{ type: 'SOLID', color: { r, g, b, a: 1 } }]
   return encoded({
@@ -789,7 +790,7 @@ function measuredClip(
       parentIndex: { guid: guid(1), position: '!' } },
     { guid: guid(4), type: 'FRAME', resizeToFit: true, name: 'Clip path group',
       parentIndex: { guid: guid(3), position: 'a' }, size: { x: 0, y: 0 }, fillPaints: [] },
-    { guid: guid(5), type: 'FRAME', resizeToFit: true, name: 'left-half', mask, maskType: 'ALPHA',
+    { guid: guid(5), type: 'FRAME', resizeToFit: true, name: 'left-half', mask, maskType,
       parentIndex: { guid: guid(4), position: 'a' }, size: maskSize, transform: maskTransform, fillPaints: [] },
     { guid: guid(6), type: 'RECTANGLE', name: 'Mask fill', parentIndex: { guid: guid(5), position: 'a' },
       size: { x: 0.5, y: 1 }, fillPaints: solid(1, 1, 1), ...(childTransform ? { transform: childTransform } : {}) },
@@ -841,6 +842,23 @@ test('a singular normalized mask child stays inside the mapped mask', () => {
   const child = Object.values(result.document.nodes).find(node => node.name === 'Mask fill')!
   expect(child.transform).toEqual([1, 0, 0, 1, 0, 0])
   expect(result.warnings.some(warning => warning.includes('Mask fill') && warning.includes('userSpaceOnUse'))).toBe(true)
+})
+
+test('a singular outline inside a collapsed clip remains an empty mask after FD round-trip', () => {
+  const { document } = importFig(measuredClip(zeroMatrix, { x: 0.5, y: 1 }, true, undefined, 'OUTLINE'))
+  const mask = Object.values(document.nodes).find(layer => layer.name === 'left-half')!
+  expect(mask).toMatchObject({ mask: true, maskType: 'alpha', opacity: 0, transform: [1, 0, 0, 1, 0, 0] })
+  expect(mask.children).toHaveLength(1)
+  const reopened = validateDocument(JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(document)))))
+  const page = reopened.pages.find(item => item.name === 'Page')!
+  const engine = new VectorEngine()
+  try {
+    engine.load_document(JSON.stringify(reopened))
+    const rgba = engine.render_rgba(JSON.stringify({
+      pageId: page.id, width: 120, height: 80, view: { x: 0, y: 0, zoom: 1 }, transparent: true,
+    }))
+    expect(rgba.every((component, index) => index % 4 !== 3 || component === 0)).toBe(true)
+  } finally { engine.free() }
 })
 
 test('an editable page after the normalized mask can be changed and reopened', () => {

@@ -39,6 +39,8 @@ pub(crate) struct SingularRequest {
     pub transform: [f64; 6],
     pub parent_admitted_unit_mask: bool,
     #[serde(default)]
+    pub empty_outline: bool,
+    #[serde(default)]
     pub following: Vec<SiblingBox>,
 }
 
@@ -49,6 +51,8 @@ pub(crate) struct SingularFix {
     pub note: String,
     pub warning: String,
     pub role: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub empty_mask: Option<bool>,
 }
 
 pub(crate) fn singular_container_decision(request: &SingularRequest) -> Option<SingularFix> {
@@ -68,6 +72,7 @@ pub(crate) fn singular_container_decision(request: &SingularRequest) -> Option<S
                 "FIG 零尺寸组「{name}」的变换不可逆；已保留节点，线性部分按单位矩阵兼容编辑，原变换已记入源元数据。若它来自 objectBoundingBox 裁剪，请将源 SVG 的 clipPathUnits 改为 userSpaceOnUse，再经 Figma 保存新副本并重新导入；原文件未修改"
             ),
             role: "zero-size",
+            empty_mask: None,
         });
     }
     if container(&request.kind)
@@ -76,6 +81,18 @@ pub(crate) fn singular_container_decision(request: &SingularRequest) -> Option<S
         && unit_box(request.width, request.height)
     {
         let size = format!("{}×{}", num(request.width), num(request.height));
+        if request.empty_outline {
+            // A singular outline in a collapsed container covers no pixels.
+            // An alpha mask represents that coverage with an invertible
+            // editing transform and retains the original child geometry.
+            return Some(SingularFix {
+                transform: identity_linear(request.transform),
+                note: format!("empty outline mask '{name}': size={size}; original transform={matrix}; preserved as zero alpha coverage"),
+                warning: format!("FIG 蒙版「{name}」的轮廓裁切为空，已保留零覆盖、子图层和源变换"),
+                role: "unit-mask",
+                empty_mask: Some(true),
+            });
+        }
         if let Some([x, y, w, h]) = object_bounds(&request.following) {
             let transform = [w, 0., 0., h, x, y];
             return Some(SingularFix {
@@ -93,6 +110,7 @@ pub(crate) fn singular_container_decision(request: &SingularRequest) -> Option<S
                     num(h)
                 ),
                 role: "unit-mask",
+                empty_mask: None,
             });
         }
         return Some(SingularFix {
@@ -104,6 +122,7 @@ pub(crate) fn singular_container_decision(request: &SingularRequest) -> Option<S
                 "FIG 蒙版「{name}」尺寸 {size}，源变换不可逆；未找到可映射的对象包围盒，线性部分已按单位矩阵保留。请将源 SVG 的 clipPathUnits 改为 userSpaceOnUse，再经 Figma 保存新副本并重新导入；原文件未修改"
             ),
             role: "unit-mask",
+            empty_mask: None,
         });
     }
     if request.parent_admitted_unit_mask && unit_box(request.width, request.height) {
@@ -117,6 +136,7 @@ pub(crate) fn singular_container_decision(request: &SingularRequest) -> Option<S
                 "FIG 蒙版子层「{name}」尺寸 {size}，源变换不可逆；已按单位矩阵保留该形状，原变换已记入源元数据。请将源 SVG 的 clipPathUnits 改为 userSpaceOnUse，再经 Figma 保存新副本并重新导入；原文件未修改"
             ),
             role: "mask-child",
+            empty_mask: None,
         });
     }
     None
@@ -125,6 +145,7 @@ pub(crate) fn singular_container_decision(request: &SingularRequest) -> Option<S
 struct SourceGeom {
     kind: String,
     mask: bool,
+    outline: bool,
     visible: bool,
     width: f64,
     height: f64,
@@ -168,12 +189,15 @@ pub(super) fn admit(
         if !zero && !unit {
             continue;
         }
-        let following = if unit {
+        let empty_outline = source.outline && parent_of.get(id).and_then(|id| sources.get(id))
+            .is_some_and(|parent| container(&parent.kind) && parent.width == 0. && parent.height == 0.);
+        let following = if unit && !empty_outline {
             sibling_boxes(id, &parent_of, nodes, pages, &sources)
         } else {
             Vec::new()
         };
-        let request = request_from(source, false, following);
+        let mut request = request_from(source, false, following);
+        request.empty_outline = empty_outline;
         if let Some(fix) = singular_container_decision(&request) {
             if fix.role == "unit-mask" {
                 unit_masks.insert(id.clone());
@@ -202,6 +226,10 @@ pub(super) fn admit(
             continue;
         };
         node.transform = Transform(fix.transform);
+        if fix.empty_mask == Some(true) {
+            node.mask_type = Some("alpha".into());
+            node.opacity = 0.;
+        }
         append_note(node, &fix.note);
     }
 }
@@ -220,6 +248,7 @@ fn request_from(
         name: source.name.clone(),
         transform: source.transform,
         parent_admitted_unit_mask,
+        empty_outline: false,
         following,
     }
 }
@@ -255,6 +284,7 @@ fn source_geom(node: &Node, record: Option<&Value>) -> SourceGeom {
     SourceGeom {
         kind: node.kind.clone(),
         mask: node.mask,
+        outline: node.mask_type.as_deref() == Some("outline"),
         visible: node.visible,
         width,
         height,
