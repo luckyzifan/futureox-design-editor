@@ -14,6 +14,16 @@ test('unequal-size row spacing and reorder preserve geometry, hierarchy and one 
  expect(ns.map(n=>e.state.doc.nodes[n.id].transform[4])).toEqual([100,10,70]);expect(e.state.doc.pages[0].children).toEqual(before.pages[0].children)
  e.undo();expect(e.state.doc).toEqual(before);e.dispose()
 })
+test('dragging one gap handle moves later tracks by the pointer delta without ordinal amplification',()=>{
+ const d=blank(),ns=[node('rectangle',10,10,30,40),node('rectangle',50,10,50,30),node('rectangle',110,10,20,60)]
+ d.nodes=Object.fromEntries(ns.map(n=>[n.id,n]));d.pages[0].children=ns.map(n=>n.id)
+ const m=smartSelection(d,d.pages[0].id,ns.map(n=>n.id))!
+ const first=smartSpacing(d,m,'x',20,0)
+ expect(ns.map(n=>first[n.id].transform[4])).toEqual([10,60,120])
+ const all=smartSpacing(d,m,'x',20)
+ expect(ns.map(n=>all[n.id].transform[4])).toEqual([10,60,130])
+})
+
 test('grid spacing is independent on each axis; locked/auto-layout/irregular selections are excluded',()=>{
  const d=blank(),ns=[node('rectangle',0,0,20,20),node('rectangle',30,0,20,20),node('rectangle',0,40,20,20),node('rectangle',30,40,20,20)]
  d.nodes=Object.fromEntries(ns.map(n=>[n.id,n]));d.pages[0].children=ns.map(n=>n.id)

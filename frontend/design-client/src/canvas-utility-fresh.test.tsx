@@ -85,7 +85,8 @@ test('a selected Sketch layer exposes and edits the rest of its evenly spaced ro
     fire(overlay, 'pointermove', 50, 30)
     fire(overlay, 'pointerup', 50, 30)
   })
-  expect(shapes.map(shape => editor.state.doc.nodes[shape.id].transform[4])).toEqual([10, 55, 120])
+  // Only the grabbed first gap grows; the later gap keeps its authored value.
+  expect(shapes.map(shape => editor.state.doc.nodes[shape.id].transform[4])).toEqual([10, 55, 115])
   expect(editor.state.selection).toEqual([shapes[0].id])
   editor.undo()
   expect(editor.state.doc).toBe(before)
@@ -108,13 +109,14 @@ test('smart selection gap handle supports negative spacing without clamping to z
   const layer = host.querySelector('.canvas-smart-selection')!
   const handle = host.querySelector('[data-testid="smart-gap-x"]')!
   expect(handle).not.toBeNull()
-  // Initial gap is 20 (x=20..60, 80..120, 140..180); drag left by 30 -> gap = -10 -> x = 20, 50, 80.
+  // Initial gap is 20 (x=20..60, 80..120, 140..180); drag left by 30 changes
+  // only the grabbed gap to -10; the trailing gap stays 20 -> x = 20, 50, 110.
   await act(async () => {
     fire(handle, 'pointerdown', 70, 40)
     fire(layer, 'pointermove', 40, 40)
     fire(layer, 'pointerup', 40, 40)
   })
-  expect(nodes.map(n => editor.state.doc.nodes[n.id].transform[4])).toEqual([20, 50, 80])
+  expect(nodes.map(n => editor.state.doc.nodes[n.id].transform[4])).toEqual([20, 50, 110])
   await act(async () => root.render(<CanvasSmartSelection editor={editor} view={view} size={size} visible />))
   expect(host.querySelector('[data-testid="smart-gap-x"]')).not.toBeNull()
   editor.undo()

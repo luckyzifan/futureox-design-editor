@@ -58,7 +58,7 @@ import { pruneAnimations, promoteLayoutSpacingSchema } from './animation'
 import { prunePrototypeReferences, prototypeNeedsSchema12, prototypeNeedsSchema39 } from './prototype'
 import { invalidatedFlowStarts } from './prototype-flows'
 import { hasExtendedPrototypeTriggers, PROTOTYPE_FIXED_SCHEMA, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_STICKY_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA } from './model'
-import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, hasClipboardSemantics } from './clipboard-semantics'
+import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics } from './clipboard-semantics'
 import { editableNetwork } from './editable-network'
 import { defaultPencil, defaultBrush, defaultMarker, defaultTape, SKETCH_PENCIL_COLOR, type PencilSettings } from './freehand'
 import { drawBrushPresetId, reconcileDrawBrush } from './draw-brush-style'
@@ -82,6 +82,7 @@ import {
   uid,
   node,
   copyName,
+  duplicateName,
   paint,
   blank,
   demo,
@@ -2802,7 +2803,7 @@ export class Editor {
     if (!this.admitPageMutation() || !ownsDocument()) { action.result(ActionOutcome.blocked, this.interactionActive || this.state.busy ? ActionReason.busy : ActionReason.validation); return false }
     const source = this.state.doc, page = source.pages.find(value => value.id === id)
     if (!page) return false
-    let name = `${page.name} 副本`.slice(0, 200)
+    let name = duplicateName(page.name, interfacePreference.getSnapshot().locale)
     if (layout === 'figma') {
       const names = new Set(userPages(source).map(page => page.name))
       const numbered = /^(.*\S) (\d+)$/.exec(page.name)
@@ -3153,7 +3154,11 @@ export class Editor {
     this.copy()
     const content = this.clipboard
     if (!content?.roots.length) return null
-    const semantics = captureClipboardSemantics(content.document, Object.values(content.nodes), content.roots, { cut })
+    // Ordinary copy keeps the layer and drops links to uncopied destinations.
+    // Cut must reject because deleting the source would break that interaction.
+    const semantics = dropUnavailableClipboardTargets(
+      captureClipboardSemantics(content.document, Object.values(content.nodes), content.roots,
+        { cut, rejectExternalTargets: cut }))
     // Export selected nodes plus reachable component/font/style dependencies,
     // never unrelated pages or the whole source document to the OS clipboard.
     const document = blank('剪贴板')

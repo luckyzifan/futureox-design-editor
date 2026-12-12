@@ -198,7 +198,8 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
      <button type="button" role="menuitem" tabIndex={-1} disabled={current} title={current?text.renameCurrentDesignHint:undefined} aria-description={current?text.renameCurrentDesignHint:undefined}
       onClick={()=>{if(current)return;setRenaming({id:entry.id,name:entry.name});setMenuFor(null)}}>{text.renameDesignEntry}</button>
      <button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenuFor(null);void operate(()=>latest.current.ops!.duplicate(entry.id))}}>{text.duplicateDesignEntry}</button>
-     <button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenuFor(null);void operate(()=>latest.current.ops!.trash(entry.id,entry.revision))}}>{text.trashDesignEntry}</button>
+     <button type="button" role="menuitem" tabIndex={-1} disabled={current} title={current?text.trashCurrentDesignHint:undefined} aria-description={current?text.trashCurrentDesignHint:undefined}
+      onClick={()=>{if(current)return;setMenuFor(null);void operate(()=>latest.current.ops!.trash(entry.id,entry.revision))}}>{text.trashDesignEntry}</button>
     </div>}
    </div>})}{!visible.length&&!partial&&ready&&<p className="local-home-empty">{query?text.noMatchingDesigns:source.kind==='desktop-files'?text.desktopFilesEmpty:text.noSavedDesigns}</p>}</div>)}
   </div>

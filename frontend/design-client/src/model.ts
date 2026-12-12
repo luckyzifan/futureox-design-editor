@@ -933,6 +933,10 @@ export function validatePrototypeFlows(doc: DesignDocument, value: unknown) {
     starts.add(flow.startNode)
   }
 }
+/** Locale-specific duplicate suffix. The 200-character budget belongs to copyName. */
+export function duplicateName(name: string, locale: 'zh-CN' | 'en') {
+  return copyName(name, locale === 'en' ? ' copy' : ' 副本')
+}
 export function copyName(name: string, suffix: string) {
   let result = ''
   for (const character of name) {

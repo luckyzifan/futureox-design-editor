@@ -68,6 +68,18 @@ test('drag, key, and mouse down or up navigate independently of hover end', () =
   expect(released.overlays).toEqual([])
   expect(prototypeEvent(d, state, a.id, 'after-delay').current).toBe(b.id)
 })
+test('Back peels the top overlay before leaving the current page', () => {
+  const { d, a, b } = fixture()
+  const initial = initialPrototype(d)
+  const opened = prototypeEvent(d, initial, a.id, 'click', { trigger: 'click', actions: [{ kind: 'overlay', target: b.id }] })
+  expect(opened.current).toBe(a.id)
+  expect(opened.overlays).toEqual([b.id])
+  const closed = prototypeEvent(d, opened, a.id, 'click', { trigger: 'click', actions: [{ kind: 'back' }] })
+  expect(closed.current).toBe(a.id)
+  expect(closed.overlays).toEqual([])
+  expect(closed.history).toEqual([])
+})
+
 test('unbound hover events do not restart a transition or dirty the render document', () => {
   const { d, a } = fixture(), state = initialPrototype(d)
   expect(prototypeEvent(d, state, a.id, 'hover')).toBe(state)

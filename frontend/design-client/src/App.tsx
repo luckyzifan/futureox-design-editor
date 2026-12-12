@@ -189,7 +189,7 @@ import { OPEN_PLUGINS_EVENT, pluginLaunchGrant } from './plugins/open-plugins'
 import { DesktopCatalog } from './DesktopCatalog'
 import { DesktopLeaveDialog } from './DesktopLeaveDialog'
 import { DesktopSession, type DesktopStatus, type LeaveDecision, type LeaveReason } from './desktop-session'
-import { blankForLocale, demo, uid, copyName, type DesignDocument } from './model'
+import { blankForLocale, demo, uid, copyName, duplicateName, type DesignDocument } from './model'
 import {
   localOpen,
   localList,
@@ -320,6 +320,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [showHistory, setShowHistory] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
   const [pluginPanelView, setPluginPanelView] = useState<'plugins' | 'widgets' | null>(null)
+  const [pluginPanelMounted, setPluginPanelMounted] = useState(false)
+  useEffect(() => { if (pluginPanelView === 'plugins') setPluginPanelMounted(true) }, [pluginPanelView])
   const [showAutomation, setShowAutomation] = useState(false)
   const [pluginLaunch, setPluginLaunch] = useState<{ grant: string; token: number } | null>(null)
   const pluginLaunchToken = useRef(0)
@@ -1160,8 +1162,15 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (!event.repeat && prototypePlaybackReady(doc, editor.state.page)) setShowPrototype({ kind: 'present' })
         return
       }
-      const canvas = document.querySelector<HTMLElement>('[data-testid="canvas"]')
-      if (!canvas || (event.target !== canvas && document.activeElement !== canvas) ||
+      // The inline chord toggles its own preview even when focus moved into
+      // the floating card; only text fields and other modals keep ownership.
+      if (showPrototype && showPrototype.kind === 'inline') {
+        event.preventDefault()
+        event.stopPropagation()
+        if (!event.repeat) setShowPrototype(false)
+        return
+      }
+      if (modalOwnsKeyboard(document.activeElement) ||
           !pageHasFrame(doc, editor.state.page) || !prototypePlaybackReady(doc, editor.state.page)) return
       event.preventDefault()
       event.stopPropagation()
@@ -1169,7 +1178,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [uiMode, showHome, ready, largeDocument, switching, editor])
+  }, [uiMode, showHome, ready, largeDocument, switching, editor, showPrototype])
   const [importing, setImporting] = useState(false)
   const homeRenderIdle = showHome && ready && !switching && !importing && !workspaceFramePending &&
     !desktopStatus.busy && !desktopStatus.transitioning && (!openingActivity || openingActivity.phase === 'ready')
@@ -3122,7 +3131,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 if(source){setMenu(false);void source.exportFile()}
                 else if (desktopSession) { setMenu(false); void desktopSession.save(true) }
                 else void switchDocument(
-                  { ...structuredClone(s.doc), id: uid(), name: copyName(s.doc.name, ' 副本') },
+                  { ...structuredClone(s.doc), id: uid(), name: duplicateName(s.doc.name, locale === 'en' ? 'en' : 'zh-CN') },
                   undefined, false,
                 )
               }}
@@ -3251,7 +3260,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {showTools&&<DesignTools editor={editor} initialTab={showTools} allowPrototype={uiMode === 'figma'} onClose={()=>setShowTools(false)}
         onPresent={startNode => setShowPrototype({ kind: 'present', startNode })} />}
       {uiMode === 'figma' && showPrototype && <ErrorBoundary variant="panel" label="原型预览" onClose={() => setShowPrototype(false)}>
-        <DeferredPanel key={`${showPrototype.startNode || ''}:${s.doc.id}:${s.page}`}
+        <DeferredPanel key={`${showPrototype.kind}:${showPrototype.startNode || ''}:${s.doc.id}`}
         load={loadPrototypePlayer} locale={locale} component="prototype-player" fallback={null}
         panelProps={{ inline: showPrototype.kind === 'inline', inlineCanvas: previewCanvas,
           presentation: showPrototype.kind !== 'inline', document: s.doc, pageId: s.page,
@@ -3458,12 +3467,15 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         window.setTimeout(() => file.current?.click(), 0)
       }} />}
       {showAnimation && <ErrorBoundary variant="panel" label="动画面板" onClose={() => setShowAnimation(false)}><Suspense fallback={null}><AnimationPanel editor={editor} onClose={() => setShowAnimation(false)} /></Suspense></ErrorBoundary>}
-      {pluginPanelView && <ErrorBoundary variant="panel" label="插件面板" onClose={() => { setPluginPanelView(null); setPluginLaunch(null) }}>
+      {pluginPanelView === 'widgets' && <ErrorBoundary variant="panel" label="组件目录" onClose={() => setPluginPanelView(null)}>
         <Suspense fallback={null}>
-          {pluginPanelView === 'widgets' ? <WidgetCatalog desktop={desktop}
-            onOpenPlugins={() => setPluginPanelView('plugins')} onClose={() => setPluginPanelView(null)} />
-            : <PluginPanel editor={editor} desktop={desktop} launch={pluginLaunch} returnFocus={fileMenuTrigger.current}
-              onClose={() => { setPluginPanelView(null); setPluginLaunch(null) }} />}
+          <WidgetCatalog desktop={desktop} onOpenPlugins={() => setPluginPanelView('plugins')} onClose={() => setPluginPanelView(null)} />
+        </Suspense>
+      </ErrorBoundary>}
+      {pluginPanelMounted && <ErrorBoundary variant="panel" label="插件面板" onClose={() => { setPluginPanelView(null); setPluginLaunch(null) }}>
+        <Suspense fallback={null}>
+          <PluginPanel open={pluginPanelView === 'plugins'} editor={editor} desktop={desktop} launch={pluginLaunch}
+            returnFocus={fileMenuTrigger.current} onClose={() => { setPluginPanelView(null); setPluginLaunch(null) }} />
         </Suspense>
       </ErrorBoundary>}
       {specification && <ErrorBoundary variant="panel" label={specificationText[locale].edit} onClose={() => setSpecification(null)}>

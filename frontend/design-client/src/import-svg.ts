@@ -779,9 +779,10 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
         placeholderStroke.dash = '4 3'
         n.strokes = [placeholderStroke]
       } else {
-        const aspect = (el.getAttribute('preserveAspectRatio') || 'xMidYMid meet').trim()
-        if (!['none', 'xMidYMid', 'xMidYMid meet', 'xMidYMid slice'].includes(aspect))
-          throw new Error('SVG 图片的非居中对齐暂不能无损导入；原文件未修改')
+        const aspect = (el.getAttribute('preserveAspectRatio') || 'xMidYMid meet').trim().replace(/\s+/g, ' ').replace(/^defer /, '')
+        // Any standard <align> <meetOrSlice> pair maps to stretch/contain/cover.
+        if (!/^(?:none|(?:xMin|xMid|xMax)(?:YMin|YMid|YMax)(?: (?:meet|slice))?)$/.test(aspect))
+          throw new Error('SVG 图片的 preserveAspectRatio 无效；原文件未修改')
         n.fills = [
           {
             ...paint('#ffffff', 'image'),

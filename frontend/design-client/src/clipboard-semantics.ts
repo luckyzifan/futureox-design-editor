@@ -4,11 +4,17 @@ import { node, uid, type DesignDocument, type DesignNode, type Matrix, type Poin
 import { allParents, multiply, translate, worldMatrix } from './geometry'
 import { instanceReferences } from './components'
 import type { DesignDependencyMap } from './design-system'
-import type { Prototype } from './prototype'
+import type { Prototype, PrototypeAction } from './prototype'
 import type { AnimationClip } from './animation'
 
 export type ClipboardSemantics = { prototype?: Prototype; animations: AnimationClip[]; variables: Set<string>; retainedTargets: Set<string> }
-const nodeActions = new Set(['navigate', 'overlay', 'scroll-to'])
+/** Every action whose `target` is a node reference, not a variable id. */
+const nodeActions = new Set(['navigate', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility', 'media'])
+/** `set-variable` accepts three historical spellings of its variable id. */
+const variableTarget = (action: { target?: string; targetVariable?: string; targetVariableData?: { id?: string } }) =>
+  action.targetVariable || action.targetVariableData?.id || action.target
+const actionLists = (event: { actions: PrototypeAction[]; endActions?: PrototypeAction[] }) =>
+  event.endActions?.length ? [event.actions, event.endActions] : [event.actions]
 
 /** Mirrors the authored component dependency closure used by importDependencies,
  * without copying unrelated pages or resource dictionaries to the clipboard. */
@@ -45,7 +51,8 @@ function componentDependencies(source: DesignDocument, selected: DesignNode[]) {
  * This must execute before a system clipboard write (and before Cut removes it). */
 export function captureClipboardSemantics(
   source: DesignDocument, nodes: DesignNode[], roots: string[],
-  { cut = false, external = true }: { cut?: boolean; external?: boolean } = {},
+  { cut = false, external = true, rejectExternalTargets = external }:
+    { cut?: boolean; external?: boolean; rejectExternalTargets?: boolean } = {},
 ): ClipboardSemantics {
   const selected = new Set(nodes.map(n => n.id)), variables = new Set<string>(), retainedTargets = new Set<string>()
   if (cut) for (const n of Object.values(source.nodes)) if (!selected.has(n.id) && instanceReferences(source,n).some(id => selected.has(id)))
@@ -55,17 +62,22 @@ export function captureClipboardSemantics(
     if (selected.has(id)) {
       for (const event of events) {
         if (event.condition) variables.add(event.condition.variable)
-        for (const action of allActions(event.actions)) {
-          if (nodeActions.has(action.kind) && !selected.has(action.target!)) {
-            if (external) throw new Error('所选图层的原型指向选区外目标，请一并选择目标后再复制；原图层已保留')
-            retainedTargets.add(action.target!)
+        for (const list of actionLists(event)) for (const action of allActions(list)) {
+          const target = action.target
+          if (nodeActions.has(action.kind) && target && !selected.has(target)) {
+            if (rejectExternalTargets) throw new Error('所选图层的原型指向选区外目标，请一并选择目标后再复制；原图层已保留')
+            retainedTargets.add(target)
           }
-          if (action.kind === 'set-variable') variables.add(action.target!)
+          if (action.kind === 'set-variable') {
+            const id = variableTarget(action)
+            if (id) variables.add(id)
+          }
           for (const ref of expressionVariables(action.expression)) variables.add(ref.id)
         }
       }
       interactions[id] = cloneValue(events)
-    } else if (cut && events.some(event => allActions(event.actions).some(action => nodeActions.has(action.kind) && selected.has(action.target!)))) {
+    } else if (cut && events.some(event => actionLists(event).some(list =>
+      allActions(list).some(action => nodeActions.has(action.kind) && !!action.target && selected.has(action.target))))) {
       throw new Error('选区外的原型交互仍指向这些图层，剪切会破坏原型；请一并选择关联图层或改用复制')
     }
   }
@@ -97,6 +109,37 @@ export function captureClipboardSemantics(
     )) throw new Error('依赖的主组件带有原型或动画，请将主组件一并选中以保真复制')
   }
   return { prototype, animations, variables, retainedTargets }
+}
+
+/** An ordinary external copy cannot carry a link to a node that is not in the
+ * copied graph. Figma copies the layer and drops that link; only Cut, which
+ * would destroy the interaction, is rejected. */
+export function dropUnavailableClipboardTargets(semantics: ClipboardSemantics): ClipboardSemantics {
+  if (!semantics.prototype || !semantics.retainedTargets.size) return semantics
+  const prune = (actions: PrototypeAction[]): PrototypeAction[] => actions.flatMap(action => {
+    if (nodeActions.has(action.kind) && action.target && semantics.retainedTargets.has(action.target)) return []
+    const next: PrototypeAction = { ...action }
+    if (action.thenActions) next.thenActions = prune(action.thenActions)
+    if (action.elseActions) next.elseActions = prune(action.elseActions)
+    return [next]
+  })
+  for (const [id, events] of Object.entries(semantics.prototype.interactions)) {
+    const kept = events.flatMap(event => {
+      const actions = prune(event.actions)
+      const endActions = event.endActions ? prune(event.endActions) : undefined
+      if (!actions.length && !endActions?.length) return []
+      const next = { ...event, actions }
+      if (endActions?.length) next.endActions = endActions
+      else delete next.endActions
+      return [next]
+    })
+    if (kept.length) semantics.prototype.interactions[id] = kept
+    else delete semantics.prototype.interactions[id]
+  }
+  if (!Object.keys(semantics.prototype.interactions).length && !semantics.prototype.startNode && !semantics.prototype.flows?.length)
+    semantics.prototype = undefined
+  semantics.retainedTargets.clear()
+  return semantics
 }
 
 /** An ephemeral dependency carrier; it is never inserted into the authored graph.
@@ -140,9 +183,13 @@ export function applyClipboardSemantics(
     ]
     remapped.interactions = Object.fromEntries(Object.entries(remapped.interactions).map(([id, events]) => [ids.get(id)!, events.map(event => {
       if (event.condition) event.condition.variable = design.variables.get(event.condition.variable) || event.condition.variable
-      for (const action of allActions(event.actions)) {
-        if (nodeActions.has(action.kind) && !semantics.retainedTargets.has(action.target!)) action.target = ids.get(action.target!)!
-        else if (action.kind === 'set-variable') action.target = design.variables.get(action.target!) || action.target
+      for (const list of actionLists(event)) for (const action of allActions(list)) {
+        if (nodeActions.has(action.kind) && action.target && !semantics.retainedTargets.has(action.target)) action.target = ids.get(action.target) || action.target
+        else if (action.kind === 'set-variable') {
+          if (action.target) action.target = design.variables.get(action.target) || action.target
+          if (action.targetVariable) action.targetVariable = design.variables.get(action.targetVariable) || action.targetVariable
+          if (action.targetVariableData?.id) action.targetVariableData.id = design.variables.get(action.targetVariableData.id) || action.targetVariableData.id
+        }
         for (const ref of expressionVariables(action.expression)) ref.id = design.variables.get(ref.id) || ref.id
       }
       return event

@@ -21,7 +21,7 @@ import { documentStage, documentStageAsync, DocumentStage } from './document-lif
 import { nativeDesignJson } from './native-design-json'
 import { unwrapSourceError } from './source-error-text'
 import { interfacePreference } from './interface-preference'
-import { blankForLocale, copyName, type DesignDocument } from './model'
+import { blankForLocale, duplicateName, type DesignDocument } from './model'
 import { consumeDocumentJsonSyntaxFailure } from './document-admission'
 import { consumeDocumentPreparationSourceFailure } from './document-preparation-worker-client'
 import { documentPreparationRuntime } from './document-preparation-identity'
@@ -315,7 +315,7 @@ export class DesktopSession {
       assertDocumentJson(json)
       const document: DesignDocument = JSON.parse(json)
       if (document.id !== id) throw new Error('本机文档响应无效')
-      const copy: DesignDocument = { ...document, id: crypto.randomUUID(), name: `${document.name} 副本`.slice(0, 200) }
+      const copy: DesignDocument = { ...document, id: crypto.randomUUID(), name: duplicateName(document.name, interfacePreference.getSnapshot().locale) }
       const encoded = await this.encode(copy)
       const result = await store.commit({ documentJson: encoded, expectedRevision: null, mutationId: crypto.randomUUID() })
       if (result.status !== 'ok') { if (result.status === 'cancelled') return false; throw new Error(result.message) }
@@ -1004,7 +1004,7 @@ export class DesktopSession {
       !this.editor.interactionActive && !this.editor.propertyPreviewActive && !hasPendingEdits(this.editor)
     let submitted = this.workspaceCopyPending
     if (!submitted) {
-      const document = { ...this.currentDocument, id: crypto.randomUUID(), name: copyName(this.currentDocument.name, ' 副本') }
+      const document = { ...this.currentDocument, id: crypto.randomUUID(), name: duplicateName(this.currentDocument.name, interfacePreference.getSnapshot().locale) }
       const documentJson = await this.encode(document)
       if (!current()) return false
       // An uncertain acknowledgement can be retried with the same copy and mutation IDs.

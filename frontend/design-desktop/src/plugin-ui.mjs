@@ -92,6 +92,16 @@ export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPat
       if (!child || child.isDestroyed()) return
       child.webContents.send('design-desktop:plugin-ui-deliver', { pluginMessage: jsonPluginMessage(pluginMessage) })
     },
+    resize(width, height) {
+      if (!child || child.isDestroyed()) return
+      const size = pluginUiSize(width, height)
+      child.setSize?.(size.width, size.height)
+    },
+    setVisible(visible) {
+      if (!child || child.isDestroyed()) return
+      if (visible) child.show?.()
+      else child.hide?.()
+    },
     close() {
       if (!child || child.isDestroyed()) { child = null; return }
       silent.add(child)

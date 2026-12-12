@@ -90,11 +90,11 @@ test('tidyOffsets: a grid fills the original selection bounds with even row and 
   ])
 })
 
-test('tidyOffsets: a single row keeps its vertical bounds; a single column aligns and distributes', () => {
+test('tidyOffsets: a single row centers every layer in its band; a single column aligns and distributes', () => {
   const row = [rect(0, 0, 10, 10), rect(30, 5, 10, 10), rect(50, 2, 10, 10)]
   const d = tidyOffsets(row)!
   expect(d.map((p) => p.x)).toEqual([0, -5, 0])
-  expect(d.map((p) => p.y)).toEqual([0, 0, 0])
+  expect(d.map((p) => p.y)).toEqual([0, -5, -2])
   const column = [rect(0, 0, 10, 10), rect(4, 30, 10, 10), rect(1, 50, 10, 10)]
   const v = tidyOffsets(column)!
   expect(v.map((p) => p.y)).toEqual([0, -5, 0])
@@ -102,11 +102,19 @@ test('tidyOffsets: a single row keeps its vertical bounds; a single column align
   expect(tidyOffsets([rect(0, 0, 10, 10)])).toBeNull()
 })
 
+test('tidyOffsets: a single row aligns unequal Y values to the row band', () => {
+  const rects = [rect(40, 400, 10, 100), rect(130, 420, 10, 100), rect(240, 408, 10, 100)]
+  const d = tidyOffsets(rects)!
+  const moved = rects.map((r, i) => ({ ...r, y: r.y + d[i].y }))
+  expect(moved.map(r => r.y)).toEqual([400, 400, 400])
+  expect(d.map(p => p.x)).toEqual([0, 10, 0])
+})
+
 test('tidyOffsets: uneven heights in one row preserve the outer bounds and even horizontal gaps', () => {
   const rects = [rect(0, 0, 10, 10), rect(30, 5, 10, 10), rect(70, 1, 10, 14)]
   const d = tidyOffsets(rects)!
   const moved = rects.map((r, i) => ({ ...r, x: r.x + d[i].x, y: r.y + d[i].y }))
-  expect(moved).toEqual([rect(0, 0, 10, 10), rect(35, 5, 10, 10), rect(70, 1, 10, 14)])
+  expect(moved).toEqual([rect(0, 2, 10, 10), rect(35, 2, 10, 10), rect(70, 0, 10, 14)])
   expect(moved[1].x - moved[0].x - moved[0].width).toBe(25)
   expect(moved[2].x - moved[1].x - moved[1].width).toBe(25)
 })

@@ -15,7 +15,7 @@ export function planPasteOverSelection(before: DesignDocument, pageId: string, s
   try { return buildPlan(before, pageId, selection, serialized, profile) }
   finally { activateDocumentFonts(before) }
 }
-function buildPlan(before: DesignDocument, pageId: string, selection: readonly string[], serialized: string, profile: ShortcutProfile) {
+function buildPlan(before: DesignDocument, pageId: string, selection: readonly string[], serialized: string, _profile: ShortcutProfile) {
   const parents = allParents(before), unique = [...new Set(selection)]
   if (!unique.length) throw Error('请选择覆盖粘贴的目标图层')
   if (unique.length > MAX_TARGETS) throw Error('一次覆盖粘贴最多支持 64 个目标')
@@ -25,7 +25,7 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
     if (path.slice(0, -1).some(id => before.nodes[id].instance || before.nodes[id].instanceOrigin)) throw Error('不能向组件实例内部粘贴新结构')
   }
   const targets = unique.filter(id => !interactivePath(before, pageId, id, false, parents).slice(0, -1).some(parent => unique.includes(parent)))
-  if (profile === 'figma-like' && targets.length !== 1) throw Error('Figma 风格覆盖粘贴目前仅支持一个目标；请单选后重试')
+  // Figma paste-over expands to every outer selected target, as Sketch does.
   if (targets.length > MAX_TARGETS) throw Error('一次覆盖粘贴最多支持 64 个目标')
   const bytes = new TextEncoder().encode(serialized).byteLength
   if (bytes * targets.length > MAX_BYTES) throw Error('覆盖粘贴展开内容超过 32 MiB，请减少目标或剪贴板内容')

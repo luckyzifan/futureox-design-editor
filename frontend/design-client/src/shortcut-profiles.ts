@@ -56,6 +56,8 @@ const figmaBindings: ShortcutBinding[] = [
   { command: 'detach-instance', combo: 'Mod+Alt+B' },
   { command: 'toggle-pixel-grid', combo: "Shift+'", physicalCode: 'Quote' },
   { command: 'toggle-pixel-snapping', combo: "Mod+Shift+'", physicalCode: 'Quote' },
+  // Figma's View menu offers 1× and 2× pixel preview on Control+P.
+  { command: 'toggle-pixel-preview', combo: 'Ctrl+P', physicalCode: 'KeyP' },
   { command: 'select-parent', combo: '\\' },
 ]
 

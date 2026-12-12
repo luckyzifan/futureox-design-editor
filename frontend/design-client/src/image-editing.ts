@@ -130,7 +130,9 @@ export function imageCropSnapshot() {
 
 export function requestImageCrop(editor: Editor, nodeId: string, paintId?: string): boolean {
   const n = editor.state.doc.nodes[nodeId]
-  if (!n || n.locked || n.network) return false
+  // Image fills crop in node-local space; vector networks are equally valid
+  // fill hosts once the fill itself is an image.
+  if (!n || n.locked) return false
   const fill = n.fills.find(f => f.kind === 'image' && f.visible && f.image && (paintId === undefined || f.id === paintId))
   if (!fill) return false
   rememberCropBaseline(nodeId, fill)

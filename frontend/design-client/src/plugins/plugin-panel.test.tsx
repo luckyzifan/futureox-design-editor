@@ -62,6 +62,14 @@ test('declared plugin records keep the manifest identity and drop paths', () => 
   expect(acceptedDeclaredPlugins([{ grant, manifestText: figjam }], ['figma', 'figjam', 'dev', 'slides', 'buzz'])).toHaveLength(1)
 })
 
+test('the plugin manager floats without inerting or modality-blocking the canvas', async () => {
+  const desktop = { plugins: { list: async () => ({ status: 'ok' as const, plugins: [] }) } } as unknown as DesktopBridge
+  await act(async () => { root.render(<PluginPanel editor={editor} desktop={desktop} onClose={() => {}} />) })
+  expect(document.querySelector('.plugin-panel')?.getAttribute('aria-modal')).toBe('false')
+  expect(document.querySelector('[inert]')).toBeNull()
+  expect(document.body.style.overflow).not.toBe('hidden')
+})
+
 test('the live Dev toggle changes the plugin catalog and launches its inspection context', async () => {
   interfacePreference.set({ locale: 'en', uiMode: 'figma' })
   const dev = JSON.stringify({ ...JSON.parse(manifestText), name: 'Only Dev', editorType: ['dev'] })

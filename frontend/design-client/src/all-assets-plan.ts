@@ -118,6 +118,29 @@ function walkPage(doc: DesignDocument, pageId: string, pageName: string, revisio
   for (const id of page.children) visit(id, false)
 }
 
+/** A document-scope batch writes into one flat ZIP. Identical layer names on
+ * different pages are grouped by page name and, only when that still collides,
+ * numbered deterministically. Collisions within one page remain conflicts. */
+function disambiguateDocumentPaths(tasks: AllAssetTask[]) {
+  const key = (path: string) => path.normalize('NFC').toLocaleLowerCase('en-US')
+  const groups = new Map<string, AllAssetTask[]>()
+  for (const task of tasks) groups.set(key(task.path), [...(groups.get(key(task.path)) ?? []), task])
+  const used = new Set<string>()
+  for (const group of groups.values()) if (new Set(group.map(task => task.pageId)).size <= 1) used.add(key(group[0].path))
+  for (const group of groups.values()) {
+    if (new Set(group.map(task => task.pageId)).size <= 1) continue
+    for (const task of group) {
+      const base = `${filename(task.pageName)}-${task.path}`
+      let candidate = base
+      const extension = /\.[^./]+$/.exec(base)?.[0] ?? ''
+      const stem = extension ? base.slice(0, -extension.length) : base
+      for (let number = 2; used.has(key(candidate)); number++) candidate = `${stem} (${number})${extension}`
+      used.add(key(candidate))
+      task.path = candidate
+    }
+  }
+}
+
 export function planAllAssets(doc: DesignDocument, input: {
   scope: AllAssetScope; pageId: string; revision: number; nodeIds?: readonly string[]
 }): AllAssetPlan {
@@ -125,5 +148,6 @@ export function planAllAssets(doc: DesignDocument, input: {
   const pages = input.scope === 'document' ? doc.pages : doc.pages.filter(page => page.id === input.pageId)
   const selected = input.scope === 'selection' ? new Set(input.nodeIds) : undefined
   for (const page of pages) walkPage(doc, page.id, page.name, input.revision, tasks, selected)
+  if (input.scope === 'document') disambiguateDocumentPaths(tasks)
   return { documentId: doc.id, revision: input.revision, scope: input.scope, pageId: input.pageId, tasks }
 }

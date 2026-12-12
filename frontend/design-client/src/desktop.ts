@@ -44,6 +44,8 @@ export interface PluginBridge {
   openUi(request: { html: string; width?: number; height?: number; title?: string; allowedDomains?: string[] }): Promise<DesktopResult>
   postUi(request: { pluginMessage: unknown }): Promise<DesktopResult>
   closeUi(): Promise<DesktopResult>
+  resizeUi(request: { width: number; height: number }): Promise<DesktopResult>
+  setUiVisible(request: { visible: boolean }): Promise<DesktopResult>
   onUiMessage(callback: (message: { pluginMessage: unknown }) => void): () => void
   onUiClosed(callback: () => void): () => void
   onLaunch(callback: (message: { grant: string }) => void): () => void

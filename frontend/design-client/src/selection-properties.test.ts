@@ -1,8 +1,8 @@
 import { expect, test } from 'vitest'
 import { Editor } from './engine'
-import { blank, node, defaultSizing, defaultTextStyle, defaultLayout } from './model'
+import { blank, node, defaultSizing, defaultTextStyle, defaultLayout, type Matrix } from './model'
 import { resizeNodeDimension, resizedNode, selectionMetric } from './selection-properties'
-import { multiply } from './geometry'
+import { inverse, multiply } from './geometry'
 import { localBounds } from './canvas-view'
 import { componentFixture } from './component-fixtures'
 
@@ -67,6 +67,23 @@ test('canvas callers retain their existing dual-axis semantics, without guessing
   for (const [sx, sy] of [[2, 1], [1, 2], [2, 2], [1, 1], [2, 1 + 1e-12]]) {
     expect(resizedNode(n, multiply(n.transform, [sx, 0, 0, sy, 0, 0])).sizing).toMatchObject({ width: 'fixed', height: 'fixed' })
   }
+})
+
+test('non-uniform scale in a rotated selection basis does not permanently shear a rotated layer', () => {
+  const n = node('rectangle', 0, 0, 100, 80)
+  const angle = Math.PI / 4, c = Math.cos(angle), s = Math.sin(angle)
+  n.transform = [c, s, -s, c, 10, 20]
+  const basisAngle = Math.PI / 7, bc = Math.cos(basisAngle), bs = Math.sin(basisAngle)
+  const basis: Matrix = [bc, bs, -bs, bc, 0, 0]
+  const scale: Matrix = [1.2, 0, 0, 1, 0, 0]
+  const selectionScale = multiply(basis, multiply(scale, inverse(basis)))
+  const patch = resizedNode(n, multiply(selectionScale, n.transform))
+  const t = patch.transform!
+  // Orthogonal columns: no shear survives into the authored transform.
+  expect(t[0] * t[2] + t[1] * t[3]).toBeCloseTo(0, 12)
+  expect(Math.hypot(t[0], t[1])).toBeCloseTo(1, 12)
+  expect(Math.hypot(t[2], t[3])).toBeCloseTo(1, 12)
+  expect(patch.width).toBeCloseTo(100 * (1.1 + 0.2 * bc * bs), 9)
 })
 
 test('explicit same-value property writes fix the authored axis only', () => {

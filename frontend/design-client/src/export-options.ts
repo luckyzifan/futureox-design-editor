@@ -47,6 +47,12 @@ export function roundSvgCoordinates(source: string, precision?: number): string 
         return ` ${name}="${path.encode()}"`
       }
       if (name === 'transform' || name === 'gradientTransform') {
+        const translation = name === 'transform' && /^translate\(([^)]+)\)$/.exec(value)
+        if (translation) {
+          const values = svgNumberList(translation[1], name).map(round)
+          if (values.length < 1 || values.length > 2) throw new Error('SVG precision requires a valid translation')
+          return ` ${name}="translate(${values.join(' ')})"`
+        }
         const matrix = /^matrix\(([^)]+)\)$/.exec(value)
         if (!matrix) throw new Error('SVG precision requires a matrix transform')
         const values = svgNumberList(matrix[1], name).map(round)

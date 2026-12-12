@@ -106,6 +106,19 @@ test('added PNG presets use a free multiplier and preserve their suffix in long 
   expect(paths[2]).toMatch(/^icons\/.*@4x\.png$/)
 })
 
+test('document scope disambiguates identical layer names on different pages', () => {
+  const doc = blank('cross page'), first = node('rectangle', 0, 0, 40, 30), second = node('rectangle', 10, 10, 20, 20)
+  first.name = second.name = 'Card'
+  first.exportSettings = second.exportSettings = [{ id: 'png', format: 'png', scale: 1, suffix: '' }]
+  doc.schemaVersion = 10
+  doc.nodes = { [first.id]: first, [second.id]: second }
+  doc.pages[0].name = 'Page 1'; doc.pages[0].children = [first.id]
+  doc.pages.push({ id: uid(), name: 'Page 2', children: [second.id], background: '#ffffff' })
+  const plan = planAllAssets(doc, { scope: 'document', pageId: doc.pages[0].id, revision: 1 })
+  expect(plan.tasks.map(task => task.path)).toEqual(['Page 1-Card.png', 'Page 2-Card.png'])
+  expect(new Set(plan.tasks.map(task => task.path)).size).toBe(2)
+})
+
 test('All Assets keeps the Sketch shortcut and the shared file-menu label', () => {
   const base = { key: 'e', shiftKey: true, altKey: false, repeat: false, isComposing: false, metaKey: false, ctrlKey: false }
   expect(matchesAllAssetsShortcut({ ...base, metaKey: true }, 'mac')).toBe(true)

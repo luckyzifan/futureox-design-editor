@@ -94,11 +94,21 @@ test('plain master creates an instance with valid imported definition and indepe
   expect(n.instance).toBeDefined();expect(f.e.state.doc.nodes[n.instance!.componentId].component).toBeDefined();expect(n.children).toHaveLength(1)
   f.e.undo();expect(f.e.state.doc).toEqual(before)
 })
-test.each(['figma-multiple','locked','hidden','invalid','empty','instance-parent'] as const)('invalid %s target fails atomically, retaining history/selection/document',async kind=>{
+test('Figma paste-over expands to every outer selected target', async () => {
+  const f=fixture(),s=source(); f.e.select([f.a.id,f.b.id]); const before=f.e.state.doc
+  clipboard(s.packet); await dispatchEditorCommand(f.e,'paste-over-selection',{shortcutProfile:'figma-like'})
+  expect(f.e.state.selection).toHaveLength(4)
+  expect(new Set(f.e.state.selection).size).toBe(4)
+  expect(f.e.state.doc.nodes[f.a.id]).toBe(before.nodes[f.a.id])
+  expect(f.e.state.doc.nodes[f.b.id]).toBe(before.nodes[f.b.id])
+  expect(f.e.state.doc.nodes[f.parent.id].children).toHaveLength(6)
+  f.e.undo(); expect(f.e.state.doc).toEqual(before)
+})
+test.each(['locked','hidden','invalid','empty','instance-parent'] as const)('invalid %s target fails atomically, retaining history/selection/document',async kind=>{
   const f=fixture(),s=source()
   if(kind==='locked'||kind==='hidden')f.e.update([f.parent.id],kind==='locked'?{locked:true}:{visible:false})
   if(kind==='instance-parent') { const d=structuredClone(f.e.state.doc);d.nodes[f.parent.id].instanceOrigin={owner:f.parent.id,source:f.a.id} as never; expect(()=>planPasteOverSelection(d,d.pages[0].id,[f.a.id],s.packet,'sketch-like')).toThrow();return }
-  f.e.select(kind==='figma-multiple'?[f.a.id,f.b.id]:kind==='invalid'?['missing']:kind==='empty'?[]:[f.a.id]);const before=f.e.state.doc,selection=[...f.e.state.selection],undo=f.e.canUndo
+  f.e.select(kind==='invalid'?['missing']:kind==='empty'?[]:[f.a.id]);const before=f.e.state.doc,selection=[...f.e.state.selection],undo=f.e.canUndo
   clipboard(s.packet);await dispatchEditorCommand(f.e,'paste-over-selection')
   expect(f.e.state.doc).toBe(before);expect(f.e.state.selection).toEqual(selection);expect(f.e.canUndo).toBe(undo);expect(f.e.state.message).toMatch(/目标|锁定|隐藏|单选/)
 })

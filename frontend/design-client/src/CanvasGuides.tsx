@@ -80,6 +80,20 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   if(!shown)return null
   const screenPoint=(e:{clientX:number;clientY:number})=>{const b=host.current!.getBoundingClientRect();return {x:e.clientX-b.left,y:e.clientY-b.top}}
   const location=(e:{clientX:number;clientY:number},camera=view)=>screenToWorld(camera,screenPoint(e))
+  /** Nearest object edge or centre within 6 screen pixels, else null. */
+  const snapGuidePosition=(position:number,axis:'x'|'y',zoom:number):number|null=>{
+    if(!entries?.length||!Number.isFinite(position)||!Number.isFinite(zoom)||zoom<=0)return null
+    let best:number|null=null,bestDistance=6/zoom
+    for(const entry of entries){
+      const b=entry.bounds
+      const values=axis==='x'?[b.x,b.x+b.width/2,b.x+b.width]:[b.y,b.y+b.height/2,b.y+b.height]
+      for(const value of values){
+        const distance=Math.abs(value-position)
+        if(distance<=bestDistance){bestDistance=distance;best=value}
+      }
+    }
+    return best
+  }
   const measureHover=(e:React.PointerEvent,g:WorldGuide)=>{
     if(active.current)return
     const screen=screenPoint(e)
@@ -104,7 +118,14 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     a.action.sample({snapEnabled:!e.ctrlKey})
     a.moved ||= e.clientX!==a.start.x||e.clientY!==a.start.y
     if(!a.moved)return
-    let position=guidePosition(editor.state.doc,a.owner,a.axis,location(e,a.view));const proposed=position;if(!e.ctrlKey)position=Math.round(position);a.action.sample({snapChanged:position!==proposed,intentResolvedComparison:position===proposed?1:2})
+    const raw=guidePosition(editor.state.doc,a.owner,a.axis,location(e,a.view))
+    let position=raw
+    if(!e.ctrlKey){
+      // Ruler guides snap to object edges and centres, then to whole units.
+      const snapped=snapGuidePosition(raw,a.axis,a.view.zoom)
+      position=snapped ?? Math.round(raw)
+    }
+    const proposed=position;a.action.sample({snapChanged:position!==raw,intentResolvedComparison:position===raw?1:2})
     if(!Number.isFinite(position)||Math.abs(position)>1e7)return
     editor.change('移动参考线',d=>{const guide=guideOwner(d,a.owner)?.guides?.find(g=>g.id===a.id);if(guide)guide.position=position})
   }
@@ -186,11 +207,11 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
         {uiMode==='sketch'&&<button type="button" role="menuitem" disabled={rulerOrigin.x===0&&rulerOrigin.y===0} onClick={()=>{setRulerOrigin({x:0,y:0});setRulerMenu(null)}}>{tr('重置标尺原点')}</button>}
       </ActionContextMenu>
     })()}
-    {!guidesHidden&&selected&&selectedGuide&&<div className="guide-properties" onPointerDown={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
+    {!guidesHidden&&selected&&selectedGuide&&<fieldset className="guide-properties" disabled={guidesLocked} style={{margin:0}} onPointerDown={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
       <span>{tr(selected.owner===page?'页面参考线':'画板参考线')}</span>
       <NumberField label="参考线位置" value={selectedGuide.position} onChange={position=>runUtilityAction(editor,CanvasAction.guide,ActionSource.properties,()=>editor.change('设置参考线位置',d=>{const g=guideOwner(d,selected.owner)?.guides?.find(g=>g.id===selected.id);if(g)g.position=position}))}/>
       <button disabled={guidesLocked} onClick={()=>{if(guidesLocked)return;runUtilityAction(editor,CanvasAction.guide,ActionSource.properties,()=>editor.change('删除参考线',d=>{const o=guideOwner(d,selected.owner);if(o)o.guides=o.guides?.filter(g=>g.id!==selected.id)}));setSelected(null)}}>{tr('删除')}</button>
-    </div>}
+    </fieldset>}
   </div>
 }
 export const CanvasGuides = memo(CanvasGuidesImpl, (prev, next) =>

@@ -141,6 +141,16 @@ describe('image-editing (#1927)', () => {
     expect(requestImageCrop(editor, rect.id)).toBe(false)
   })
 
+  test('an image fill on a vector network can enter crop mode', () => {
+    const doc = blank('vector crop'), vector = node('vector', 0, 0, 200, 120)
+    vector.network = { vertices: [{ id: 'v', x: 0, y: 0 }], edges: [], fillRule: 'evenodd' }
+    vector.fills = [{ ...paint('#ffffff'), kind: 'image', image: PNG_1X1, fit: 'cover' }]
+    doc.nodes[vector.id] = vector; doc.pages[0].children = [vector.id]
+    const editor = new Editor(doc); editors.push(editor); editor.select([vector.id])
+    expect(requestImageCrop(editor, vector.id, vector.fills[0].id)).toBe(true)
+    cancelImageCropEdit(editor); closeImageCrop()
+  })
+
   test('batch place-image queue places sequential images, supports drag rect and filling existing shape with undo', () => {
     const { editor, rect } = makeEditor()
     const items = [

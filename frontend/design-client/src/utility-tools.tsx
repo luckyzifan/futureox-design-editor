@@ -80,7 +80,7 @@ export function useUtilityTools(
   cutMatrix?: (id: string) => Matrix | null,
 ) {
   const { tr } = useProfessionalDialogText()
-  const { uiMode, locale, sketchComments, sketchResolved, figmaComments, figmaAnnotations } = useInterfacePreferences()
+  const { uiMode, locale, sketchComments, sketchResolved, figmaComments, figmaAnnotations, figmaResolved } = useInterfacePreferences()
   const drag = useRef<Gesture | null>(null),
     [drawing, setDrawing] = useState<{ tool: Tool; points: Point[] } | null>(null)
   const [preview, setPreview] = useState<ReturnType<typeof boardObjects> | null>(null)
@@ -512,8 +512,9 @@ export function useUtilityTools(
   const pins = (
     <g data-testid="review-pins">
       {(editor.state.doc.reviews || [])
-        .filter(r => r.pageId === editor.state.page && (uiMode === 'sketch' && r.kind === 'comment'
-          ? sketchComments && (!r.resolved || sketchResolved) : !r.resolved))
+        .filter(r => r.pageId === editor.state.page && (uiMode === 'sketch'
+          ? (r.kind === 'comment' ? sketchComments && (!r.resolved || sketchResolved) : !r.resolved)
+          : r.resolved ? figmaResolved : true))
         .map((r, i) => {
           if (uiMode === 'figma' && !(r.kind === 'comment' ? figmaComments : figmaAnnotations)) return null
           const p = reviewPoint(editor, r),

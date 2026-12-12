@@ -10,6 +10,7 @@ import {
   resizeInBasis,
   resizeSnapEnd,
   rotateNode,
+  rotateNodeAroundWorld,
   parentBounds,
   rotationDegrees,
   vectorPointSnaps,
@@ -18,6 +19,7 @@ import { createSmartGuidesIndex } from './canvas-smart-guides'
 import { figmaFixture } from './figma-fixtures'
 import { scene, apply, boxPoints, bounds, multiply, rotate } from './geometry'
 import { Editor } from './engine'
+import { blank, node } from './model'
 import { localBounds } from './canvas-view'
 beforeAll(async () =>
   initializePicking({
@@ -73,6 +75,21 @@ test('rotated resize preserves its local axes and opposite corner, with whole-pi
   expect(Math.hypot(next[2], next[3]) * 10).toBeCloseTo(16, 9)
   expect(Math.atan2(next[1], next[0])).toBeCloseTo((-17 * Math.PI) / 180, 10)
 })
+test('a world rotation pivot is converted into the nested layer parent space', () => {
+  const doc = blank(), frame = node('frame', 400, 300, 300, 200), child = node('rectangle', 50, 50, 80, 60)
+  frame.children = [child.id]
+  doc.nodes = { [frame.id]: frame, [child.id]: child }
+  doc.pages[0].children = [frame.id]
+  rotateNodeAroundWorld(doc, child, 90, { x: 490, y: 380 })
+  const center = apply(frame.transform, apply(child.transform, { x: child.width / 2, y: child.height / 2 }))
+  expect(center.x).toBeCloseTo(490, 10)
+  expect(center.y).toBeCloseTo(380, 10)
+  expect(rotationDegrees(child)).toBeCloseTo(90, 10)
+  // The old raw-world pivot produced a translation near [830, -50].
+  expect(Math.abs(child.transform[4])).toBeLessThan(200)
+  expect(Math.abs(child.transform[5])).toBeLessThan(200)
+})
+
 test('pixel snap keeps a crossed edge mirrored and at least one pixel', () => {
   const basis = [1, 0, 0, 1, 0, 0] as [number, number, number, number, number, number]
   const box = { x: 0, y: 0, width: 100, height: 50 }

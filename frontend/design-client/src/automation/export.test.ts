@@ -305,6 +305,25 @@ describe('CSS export of paint, stroke, flow, text, and blur', () => {
     expect([...result.html.matchAll(/class="design-fallback-fill design-node-1-fill-(\d)"/g)].map(match => match[1])).toEqual(['0', '1', '2', '3'])
   })
 
+  it('exports solid fills, individual stroke widths and heterogeneous grid tracks explicitly', () => {
+    const document = blank('Dev fidelity')
+    document.schemaVersion = 38
+    const card = node('rectangle', 0, 0, 120, 80)
+    card.fills = [paint('#e11d48')]
+    card.strokes = [{ ...stroke('#112233', 2), sideWeights: [1, 2, 3, 4] }]
+    const grid = node('frame', 0, 100, 200, 100)
+    grid.layout = { ...defaultLayout(), mode: 'grid', columns: 2, gridColumns: [{ mode: 'fixed', value: 50 }, { mode: 'flex', value: 2 }], gridRows: [{ mode: 'hug' }] }
+    document.nodes = { [card.id]: card, [grid.id]: grid }
+    document.pages[0].children = [card.id, grid.id]
+    const result = exportDesignCode(document)
+    const cardRule = ruleFor(result.css, '#design-node-1'), gridRule = ruleFor(result.css, '#design-node-2')
+    expect(cardRule).toContain('background-color:#e11d48')
+    expect(cardRule).not.toContain('background-image:linear-gradient(#e11d48,#e11d48)')
+    expect(cardRule).toContain('border-width:1px 2px 3px 4px')
+    expect(gridRule).toContain('grid-template-columns:50px 2fr')
+    expect(gridRule).toContain('grid-template-rows:auto')
+  })
+
   it('places inside, center, and outside strokes on different sides of the box', () => {
     const styles = (['inside', 'center', 'outside'] as const).map(align => {
       const document = blank(align)

@@ -3,7 +3,7 @@ import type { Editor } from '../engine'
 import { desktopBridge, type DesktopBridge, type PluginStorageOrigin } from '../desktop'
 import { interfacePreference, useInterfacePreferences } from '../interface-preference'
 import { figmaDevMode, useFigmaDevMode } from '../figma-dev-mode'
-import { modalKeyDown, useModalOwnership } from '../modal-keyboard'
+import { modalKeyDown } from '../modal-keyboard'
 import { acceptedDeclaredPlugins, PLUGIN_HOST_EDITOR_TYPES, type DeclaredPlugin } from './catalog'
 import { PLUGIN_API_COVERAGE } from './rich-host/coverage'
 import { PluginApiError } from './rich-host/errors'
@@ -66,10 +66,12 @@ const copy = {
   },
 } as const
 
-export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, onClose, returnFocus = null }: {
+export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, open = true, onClose, returnFocus = null }: {
   editor: Editor
   desktop?: DesktopBridge
   launch?: { grant: string; token: number } | null
+  /** Closing hides the manager while a running plugin keeps its UI window. */
+  open?: boolean
   onClose: () => void
   returnFocus?: HTMLElement | null
 }) {
@@ -99,12 +101,39 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const endStorage = useRef<(() => void) | null>(null)
   const backdrop = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
-  useModalOwnership(backdrop, closeButton, returnFocus)
+  // The manager floats beside the canvas: it must not inert the page while a
+  // plugin watches selection, document changes or codegen.
+  useEffect(() => {
+    if (open) closeButton.current?.focus({ preventScroll: true })
+    else if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true })
+  }, [open, returnFocus])
+  useEffect(() => () => {
+    if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true })
+  }, [returnFocus])
+  // A disabled focused control drops focus to BODY. Re-home only that case;
+  // a deliberate canvas click focuses the canvas and must keep ownership.
+  useEffect(() => {
+    if (!open) return
+    const root = backdrop.current
+    if (!root) return
+    const retainAfterBlur = (event: FocusEvent) => {
+      if (!(event.target instanceof Node) || !root.contains(event.target)) return
+      queueMicrotask(() => {
+        if (!root.isConnected) return
+        const active = document.activeElement
+        if (active && active !== document.body && root.contains(active)) return
+        if (document.activeElement === document.body) closeButton.current?.focus({ preventScroll: true })
+      })
+    }
+    document.addEventListener('focusout', retainAfterBlur)
+    return () => document.removeEventListener('focusout', retainAfterBlur)
+  }, [open])
   const archive = useRef<HTMLInputElement>(null)
   const launchSeen = useRef<number | null>(null)
   const runListedRef = useRef<(plugin: DeclaredPlugin) => Promise<void>>(async () => {})
   const generation = useRef(0)
   const uiOpen = useRef(false)
+  const uiState = useRef<{ html: string; width: number; height: number; visible: boolean; closed?: boolean } | null>(null)
   const unlisten = useRef<(() => void) | null>(null)
   const stopRef = useRef<() => void>(() => {})
   const lastMode = useRef(mode)
@@ -118,9 +147,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     controller.current?.close()
     controller.current = null
     uiOpen.current = false
+    uiState.current = null
     unlisten.current?.()
     unlisten.current = null
-    void desktop?.plugins?.closeUi()
+    void desktop?.plugins?.closeUi?.()
     setCodegen([])
     setRunning(false)
   }
@@ -263,21 +293,45 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         } : undefined,
         onNotify: message => { if (token === generation.current) setStatus(message) },
         onUi: ui => {
-          if (token !== generation.current || !ui.visible) return
-          if (desktop?.plugins) {
-            if (uiOpen.current) return
-            uiOpen.current = true
-            // The host validates an exact record; visibility is handled here,
-            // so only the contracted keys cross the bridge.
-            void desktop.plugins.openUi({
-              html: ui.html, width: ui.width, height: ui.height, title: ui.title,
-              ...(manifest.uiNetworkDomains ? { allowedDomains: manifest.uiNetworkDomains } : {}),
-            }).then(opened => {
-              if (token !== generation.current) return
-              if (opened.status === 'error') setError(opened.message)
-              else setStatus(text.desktopUi)
-            })
-          } else setStatus(text.webUi)
+          if (token !== generation.current) return
+          const previous = uiState.current
+          if (ui.closed) {
+            uiState.current = null
+            uiOpen.current = false
+            if (desktop?.plugins) void desktop.plugins.closeUi()
+            return
+          }
+          uiState.current = { html: ui.html, width: ui.width, height: ui.height, visible: ui.visible }
+          if (!desktop?.plugins) { setStatus(text.webUi); return }
+          if (!ui.visible) {
+            // figma.ui.hide() keeps the sandbox alive; close() destroys it.
+            if (uiOpen.current && previous?.visible) void desktop.plugins.setUiVisible?.({ visible: false })
+            if (uiOpen.current && previous && (previous.width !== ui.width || previous.height !== ui.height))
+              void desktop.plugins.resizeUi?.({ width: ui.width, height: ui.height })
+            return
+          }
+          if (uiOpen.current && previous?.visible && previous.html === ui.html) {
+            if (previous.width !== ui.width || previous.height !== ui.height)
+              void desktop.plugins.resizeUi?.({ width: ui.width, height: ui.height })
+            return
+          }
+          if (uiOpen.current && previous && previous.html === ui.html) {
+            // figma.ui.show() after hide restores the existing sandbox.
+            const shown = desktop.plugins.setUiVisible?.({ visible: true })
+            void shown?.then(result => { if (result?.status === 'error') setError(result.message) })
+            return
+          }
+          uiOpen.current = true
+          // The host validates an exact record; visibility is handled here,
+          // so only the contracted keys cross the bridge.
+          void desktop.plugins.openUi({
+            html: ui.html, width: ui.width, height: ui.height, title: ui.title,
+            ...(manifest.uiNetworkDomains ? { allowedDomains: manifest.uiNetworkDomains } : {}),
+          }).then(opened => {
+            if (token !== generation.current) return
+            if (opened.status === 'error') setError(opened.message)
+            else setStatus(text.desktopUi)
+          })
         },
         onPostMessage: message => {
           if (token === generation.current) void desktop?.plugins?.postUi({ pluginMessage: message })
@@ -384,9 +438,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); stop() }
   }
 
+  if (!open) return null
   return (
-    <div ref={backdrop} className="plugin-panel-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
-      <section className="plugin-panel" role="dialog" aria-modal="true" aria-labelledby="plugin-panel-title" tabIndex={-1} onKeyDown={event => modalKeyDown(event, onClose)}>
+    <div ref={backdrop} className="plugin-panel-backdrop">
+      <section className="plugin-panel" role="dialog" aria-modal="false" aria-labelledby="plugin-panel-title" tabIndex={-1} onKeyDown={event => modalKeyDown(event, onClose)}>
         <header>
           <div className="dialog-header-title">
             <h2 id="plugin-panel-title">{text.title}</h2>

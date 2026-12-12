@@ -59,6 +59,7 @@ export function InteractiveCropSvg({
   viewport,
   onTransform,
   onGestureEnd,
+  onApply,
   screenToWorldPoint,
 }: {
   node: DesignNode
@@ -69,6 +70,8 @@ export function InteractiveCropSvg({
   viewport: Bounds
   onTransform: (next: Matrix) => void
   onGestureEnd: () => void
+  /** A click on the canvas outside the crop box applies the pending crop. */
+  onApply: () => void
   screenToWorldPoint: (clientX: number, clientY: number) => Point
 }) {
   const maskId = `image-crop-overflow-${useId().replace(/:/g, '')}`
@@ -130,6 +133,7 @@ export function InteractiveCropSvg({
         onPointerDown={event => {
           event.preventDefault()
           event.stopPropagation()
+          if (event.button === 0) onApply()
         }}
       />
       <g data-testid="interactive-crop-box" transform={matrixString(world)}>

@@ -736,6 +736,19 @@ test('Option Space repeats the keyboard pick measurement in the same live region
   expect(editor.state.selection).toEqual([first.id])
 })
 
+test('moving outside the measured gap clears the hover measurement', async () => {
+  const first = node('rectangle', 40, 40, 50, 40)
+  const second = node('rectangle', 140, 40, 40, 40)
+  await render([first, second])
+  await act(async () => editor.select([first.id]))
+  await act(async () => pointer('pointermove', 160, 55, { altKey: true }))
+  await flush()
+  expect(measurePills()).toContain('50')
+  await act(async () => pointer('pointermove', 115, 150, { altKey: true }))
+  await flush()
+  expect(measurePills()).toEqual([])
+})
+
 test('Option Space still opens keyboard selection when the pointer is on a hover measurement', async () => {
   const first = node('rectangle', 40, 40, 50, 40)
   const second = node('rectangle', 140, 40, 40, 40)
