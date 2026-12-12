@@ -452,7 +452,7 @@ export function TextStylePanel({
             <UnitNumberField unitDescription={styleDescription} historyLabel="首行缩进" diagnosticFamily={2} unit="number" unitScale={units.style} label={tr("首行缩进")} caption={uiMode === 'figma' ? '⇥' : undefined} value={style.paragraphIndent||0} min={-10000} max={10000} onChange={paragraphIndent=>update({paragraphIndent})}/>
           </div>
           <>
-            <label className="labeled-select">{tr('列表样式')}<select aria-label={tr('列表样式')} value={style.list ?? ''}
+            <label className="labeled-select">{tr('列表样式')}<select data-layer-list-type aria-label={tr('列表样式')} value={style.list ?? ''}
               onChange={event => update({ list: (event.target.value || undefined) as TextStyle['list'],
                 listLevel: event.target.value ? style.listLevel : undefined })}>
               <option value="">{tr('无')}</option>

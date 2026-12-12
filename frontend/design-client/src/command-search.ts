@@ -15,6 +15,7 @@ import { autoLinkLabel } from './sketch-auto-link'
 import { sketchToolbarSupportsTool } from './interface-layout'
 import { selectTopLevelCanvasIds } from './canvas-workflow-shortcuts'
 import { canMakeSketchGrid } from './sketch-make-grid'
+import { isTypographyCommand } from './sketch-typography'
 import { selectedPaintSwap } from './sketch-paint-commands'
 import { container, effect, paint, stroke, type Effect } from './model'
 import { createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
@@ -82,7 +83,7 @@ const groupLabels: Readonly<Record<string, readonly [string, string]>> = {
   text: ['文本', 'Text'],
   tools: ['工具', 'Tools'], arrange: ['排列', 'Arrange'], path: ['路径', 'Path'], prototype: ['原型', 'Prototype'],
   effects: ['效果', 'Effects'], style: ['样式', 'Style'], plugins: ['插件', 'Plugins'],
-  edit: ['编辑', 'Edit'],
+  edit: ['编辑', 'Edit'], typography: ['文字排版', 'Typography'],
 }
 
 export function commandSearchGroupLabel(group: string, locale: InterfaceLocale): string {
@@ -237,6 +238,7 @@ const catalog: readonly Spec[] = [
   { command: 'previous-page', zh: '上一页', en: 'Previous page', group: 'view' },
   { command: 'new-page', zh: '新建页面', en: 'New page', group: 'view' },
   { command: 'place-image', zh: '置入图片', en: 'Place image', group: 'edit', aliases: ['image', 'place image', '置入图片', '批量置入图片'] },
+  { command: 'toggle-text-underline', layout: 'sketch', zh: '下划线', en: 'Underline', group: 'typography' },
   { command: 'toggle-rulers', zh: '显示/隐藏标尺', en: 'Toggle Rulers', group: 'view', aliases: ['rulers', '标尺', '参考线'] },
   { command: 'toggle-layout-grids', zh: '显示/隐藏布局网格', en: 'Toggle Layout Grids', group: 'view', aliases: ['layout grid', '布局网格', '布局辅助线', '网格'] },
   { command: 'toggle-outlines', zh: '显示轮廓', en: 'Show Outlines', group: 'view', aliases: ['outlines', 'wireframe', '轮廓', '线框'] },
@@ -402,6 +404,8 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   const command = action.command
   if (command === 'check-designs') return page?.children.length ? undefined
     : phrase(locale, '当前页面没有图层', 'This page has no layers')
+  if (context.uiMode === 'sketch' && isTypographyCommand(command))
+    return nodes.some(node => node.kind === 'text') ? mutable() : phrase(locale, '请选择文本图层', 'Select text layers')
   if (command === 'make-grid') return canMakeSketchGrid(editor) ? undefined :
     phrase(locale, '请选择同一容器内可移动且已排齐的图层', 'Select movable, aligned layers in the same container')
   if (command === 'close-path') return canCloseSelectionPath(editor) ? undefined :
