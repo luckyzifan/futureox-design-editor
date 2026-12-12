@@ -729,6 +729,7 @@ fn apply_fig_text_flow(
     match str_of(change, "textWrapStyle") {
         None | Some("AUTO") => {}
         Some("BALANCE") => style.wrap_style = "balance".into(),
+        Some("PRETTY") => style.wrap_style = "pretty".into(),
         Some(other) => untranslated.push(format!("textWrapStyle={other}")),
     }
     match str_of(change, "textTruncation") {

@@ -1731,6 +1731,28 @@ mod conversion_tests {
     }
 
     #[test]
+    fn pretty_wrap_survives_the_fig_binary_round_trip() {
+        let mut changes = canvas_only();
+        let mut text = base_change("TEXT", 1, 2);
+        text["textData"] = json!({"characters":"Alpha delta gamma. Last word."});
+        text["textAutoResize"] = json!("HEIGHT");
+        text["fontSize"] = json!(12);
+        text["textWrapStyle"] = json!("PRETTY");
+        changes.push(text);
+        let doc =
+            document_from_canvas(&json!({"nodeChanges":changes}), BTreeMap::new(), Vec::new())
+                .unwrap();
+        let original = node_of(&doc, 1, 2);
+        assert!(doc.schema_version >= 37);
+        assert_eq!(original.text_style.as_ref().unwrap().wrap_style, "pretty");
+        let bytes = crate::fig::export_fig(&doc).unwrap();
+        let reopened = crate::fig::import_fig_native(&bytes).unwrap();
+        let body = reopened.nodes.values().find(|n| n.kind == "text").unwrap();
+        assert_eq!(body.text_style.as_ref().unwrap().wrap_style, "pretty");
+        assert_eq!(body.text, original.text);
+    }
+
+    #[test]
     fn balance_wrap_and_ending_truncation_stay_editable_on_the_full_string() {
         let mut changes = canvas_only();
         let mut balanced = base_change("TEXT", 1, 2);
@@ -1776,7 +1798,7 @@ mod conversion_tests {
         let mut changes = canvas_only();
         let mut unknown = base_change("TEXT", 1, 2);
         unknown["textData"] = json!({"characters": "x"});
-        unknown["textWrapStyle"] = json!("PRETTY");
+        unknown["textWrapStyle"] = json!("UNKNOWN");
         unknown["textTruncation"] = json!("MIDDLE");
         changes.push(unknown);
         let doc = document_from_canvas(
@@ -1790,7 +1812,7 @@ mod conversion_tests {
         assert!(style.wrap_style.is_empty());
         assert!(style.truncation.is_empty());
         let note = source_note(&doc, node, "figUntranslated").unwrap();
-        assert!(note.contains("textWrapStyle=PRETTY"), "{note}");
+        assert!(note.contains("textWrapStyle=UNKNOWN"), "{note}");
         assert!(note.contains("textTruncation=MIDDLE"), "{note}");
     }
 

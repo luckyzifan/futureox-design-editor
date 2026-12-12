@@ -2582,13 +2582,15 @@ impl Document {
     }
     pub fn requires_schema37(&self) -> bool {
         let marked = |style: &crate::font::TextStyle| {
-            style.wrap_style == "balance"
+            matches!(style.wrap_style.as_str(), "balance" | "pretty")
                 || style.truncation == "ending"
                 || style.max_lines.is_some()
         };
         let raw = |value: &serde_json::Value| {
-            value.get("wrapStyle").and_then(|item| item.as_str()) == Some("balance")
-                || value.get("truncation").and_then(|item| item.as_str()) == Some("ending")
+            matches!(
+                value.get("wrapStyle").and_then(|item| item.as_str()),
+                Some("balance" | "pretty")
+            ) || value.get("truncation").and_then(|item| item.as_str()) == Some("ending")
                 || value.get("maxLines").is_some_and(|item| !item.is_null())
         };
         self.nodes.values().any(|node| {
@@ -2899,7 +2901,7 @@ impl Document {
             return Err("Text lists require schema 33".into());
         }
         if self.schema_version < 37 && self.requires_schema37() {
-            return Err("Balanced wrapping and ending truncation require schema 37".into());
+            return Err("Text wrap styles and ending truncation require schema 37".into());
         }
         if self.schema_version < 20 && self.requires_schema20() {
             return Err("Paragraph and vertical text layout require schema 20".into());

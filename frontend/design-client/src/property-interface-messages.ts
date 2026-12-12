@@ -293,6 +293,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "按文本框宽度换行": "Wrap to text box width",
   "换行方式": "Wrap style",
   "平衡": "Balance",
+  "避免末行孤词": "Pretty",
   "末尾截断": "Truncate text",
   "对齐": "Alignment",
   "段落间距": "Paragraph spacing",

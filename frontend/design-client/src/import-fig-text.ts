@@ -78,14 +78,14 @@ function letterSpacingPixels(value: any, size: number): number | undefined {
   if (value.units === 'PIXELS') return value.value
   if (value.units === 'PERCENT' && size >= 1) return size * value.value / 100
 }
-/** Figma wrap Balance and ending truncation. The full string stays editable;
+/** Figma wrap styles and ending truncation. The full string stays editable;
  * layout recomputes the break and the ellipsis from the box. */
 export function applyFigTextLayout(style: TextStyle, record: any, warnings?: { add(message: string): unknown }) {
   const wrap = record?.textWrapStyle
-  if (wrap !== undefined && wrap !== 'AUTO') {
-    if (wrap === 'BALANCE') style.wrapStyle = 'balance'
-    else warnings?.add(`文字换行 ${wrap} 尚需核对`)
-  }
+  if (wrap === 'AUTO') delete style.wrapStyle
+  else if (wrap === 'BALANCE') style.wrapStyle = 'balance'
+  else if (wrap === 'PRETTY') style.wrapStyle = 'pretty'
+  else if (wrap !== undefined) warnings?.add(`文字换行 ${wrap} 尚需核对`)
   const truncation = record?.textTruncation
   if (truncation !== undefined) {
     if (truncation === 'DISABLED') {

@@ -1586,8 +1586,8 @@ fn apply_text(
                 style.wrap_style.clear();
                 changed = true;
             }
-            Some("BALANCE") => {
-                style.wrap_style = "balance".into();
+            Some(value @ ("BALANCE" | "PRETTY")) => {
+                style.wrap_style = value.to_ascii_lowercase();
                 changed = true;
             }
             Some(other) => {
@@ -2080,8 +2080,10 @@ pub(super) fn schema_floor(doc: &Document) -> u32 {
                 {
                     version = version.max(15);
                 }
-                if style.get("wrapStyle").and_then(Value::as_str) == Some("balance")
-                    || style.get("truncation").and_then(Value::as_str) == Some("ending")
+                if matches!(
+                    style.get("wrapStyle").and_then(Value::as_str),
+                    Some("balance" | "pretty")
+                ) || style.get("truncation").and_then(Value::as_str) == Some("ending")
                 {
                     version = version.max(37);
                 }

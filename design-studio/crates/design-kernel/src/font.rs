@@ -1,11 +1,6 @@
 //! Shared glyph shaping, Unicode wrapping and portable font resources.
 //! UAX #9 visual runs, UAX #14 break opportunities and UAX #29 graphemes
 //! delimit shaping; line breaks never split a shaped cluster.
-pub use crate::text_model::{
-    FontResource, SKETCH_UI_DISPLAY_ID, SKETCH_UI_TEXT_ID, SketchSourceNames, TextCase,
-    TextParagraph, TextRun, TextStyle, TextVariation, valid_run_variations, validate_node,
-};
-use crate::text_model::{TextMetrics, TextSize, sketch_source_names_by_node, valid_font_id};
 use crate::{
     math::Point,
     path::{Command, Path},
@@ -22,6 +17,12 @@ use std::{
     sync::{Arc, RwLock},
 };
 use unicode_segmentation::UnicodeSegmentation;
+mod pretty_wrap;
+pub use crate::text_model::{
+    FontResource, SKETCH_UI_DISPLAY_ID, SKETCH_UI_TEXT_ID, SketchSourceNames, TextCase,
+    TextParagraph, TextRun, TextStyle, TextVariation, valid_run_variations, validate_node,
+};
+use crate::text_model::{TextMetrics, TextSize, sketch_source_names_by_node, valid_font_id};
 
 /// Inspect only the selected file. Browser/local file imports use these face
 /// indices instead of assuming a collection's first face matches its name.
@@ -4618,7 +4619,7 @@ impl Fonts {
                         .map_or(paragraph.end, |entry: &(usize, f64)| entry.0);
                     breaks.contains(&byte)
                 };
-                let greedy = greedy_wrap_ranges(
+                let mut greedy = greedy_wrap_ranges(
                     &entries,
                     paragraph.clone(),
                     maximum,
@@ -4626,6 +4627,17 @@ impl Fonts {
                     &measure,
                     &can_break,
                 );
+                if style.wrap_style == "pretty" && style.writing_mode != "vertical" {
+                    pretty_wrap::avoid_orphan(
+                        text,
+                        &entries,
+                        &mut greedy,
+                        maximum,
+                        insets,
+                        measure,
+                        &breaks,
+                    );
+                }
                 ranges = if style.wrap_style == "balance"
                     && style.writing_mode != "vertical"
                     && greedy.len() > 1
@@ -8841,6 +8853,40 @@ mod fig_text_flow_tests {
             "fills": [{"kind": "solid", "color": "#111111"}]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn pretty_uses_shaped_advances_to_avoid_an_orphan_without_adding_lines() {
+        let fonts = fonts();
+        let text = "Alpha delta gamma theta sigma omega alpha delta gamma theta end.";
+        let auto = sample(
+            text,
+            serde_json::json!({"wrap":true,"fontId":"default"}),
+            80.,
+            120.,
+        );
+        let mut pretty = auto.clone();
+        pretty.text_style.as_mut().unwrap().wrap_style = "pretty".into();
+        let mut improved = false;
+        for width in (60..110).step_by(4) {
+            let width = f64::from(width);
+            let original = fonts.node_layout(&auto, Some(width)).unwrap();
+            let adjusted = fonts.node_layout(&pretty, Some(width)).unwrap();
+            assert_eq!(adjusted.lines.len(), original.lines.len());
+            let last = original.lines.last().unwrap();
+            let final_line = adjusted.lines.last().unwrap();
+            if text[last.start..last.end].split_whitespace().count() == 1
+                && text[final_line.start..final_line.end]
+                    .split_whitespace()
+                    .count()
+                    >= 2
+            {
+                assert!(final_line.width <= width + 1e-5);
+                assert_eq!(final_line.end, text.len());
+                improved = true;
+            }
+        }
+        assert!(improved);
     }
 
     #[test]

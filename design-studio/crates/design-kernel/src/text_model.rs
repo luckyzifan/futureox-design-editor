@@ -42,7 +42,8 @@ pub struct TextStyle {
     pub line_height_auto: bool,
     pub letter_spacing: f64,
     pub wrap: bool,
-    /// Empty and `auto` keep greedy wrapping. `balance` evens line lengths
+    /// Empty and `auto` keep greedy wrapping. `pretty` avoids a lone final
+    /// word when it fits. `balance` evens line lengths
     /// the way Figma Wrap → Balance does, without changing the line count.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub wrap_style: String,
@@ -391,7 +392,7 @@ impl TextStyle {
             || !self.paragraph_indent.is_finite()
             || self.paragraph_indent.abs() > 10000.
             || !["start", "center", "end", "justify"].contains(&self.align.as_str())
-            || !["", "auto", "balance"].contains(&self.wrap_style.as_str())
+            || !["", "auto", "balance", "pretty"].contains(&self.wrap_style.as_str())
             || !["", "none", "ending"].contains(&self.truncation.as_str())
             || self
                 .max_lines

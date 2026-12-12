@@ -30,7 +30,7 @@ const sizing = partial({ ...gridSizingInputs, width: enumeration('fixed', 'hug',
 const anchor = enumeration('start', 'center', 'end', 'stretch', 'scale')
 const constraints = partial({ horizontal: anchor, vertical: anchor, referenceWidth: { anyOf: [number(0), { type: 'null' }] }, referenceHeight: { anyOf: [number(0), { type: 'null' }] } })
 const textStyle = partial({ fontId: id, weight: number(1, 1000), lineHeight: number(0, 100), letterSpacing: number(), wrap: bool,
-  wrapStyle: enumeration('auto', 'balance'), truncation: enumeration('none', 'ending'),
+  wrapStyle: enumeration('auto', 'balance', 'pretty'), truncation: enumeration('none', 'ending'),
   align: enumeration('start', 'center', 'end', 'justify'), direction: enumeration('auto', 'ltr', 'rtl'), textCase: enumeration('original', 'upper', 'lower'),
   paragraphSpacing: number(0), paragraphIndent: number(), writingMode: enumeration('horizontal', 'vertical') })
 export const nodePatchSchema = partial({ name: { type: 'string', maxLength: 200 }, width: number(.01), height: number(.01),
