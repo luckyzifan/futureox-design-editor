@@ -10,7 +10,8 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { CanvasTextEditor } from './TextEditor'
 import { Editor } from './engine'
-import { blank, node, type Matrix } from './model'
+import { blank, defaultTextStyle, node, type Matrix } from './model'
+import { kernelTextLayout } from './kernel/picking'
 import { bundledTypefaceOptions } from './bundled-import-fonts'
 const bootstrapDom = await vi.hoisted(async () => {
   // @ts-expect-error jsdom is a test-only runtime dependency.
@@ -69,6 +70,78 @@ test('a newly chosen bundled face is rendered in the text draft and committed wi
   expect(editor.state.doc.nodes[text.id].textRuns?.some(run => run.fontId === face.id)).toBeFalsy()
   expect(editor.state.doc.fonts?.[face.id]).toBeUndefined()
 })
+test('a wrapped first glyph reports its own line for the caret and selection rectangle', async () => {
+  editor.update([text.id], n => {
+    n.text = 'Hello World'
+    n.width = 55
+    n.height = 120
+    n.fontSize = 16
+    n.textStyle = { ...defaultTextStyle(), wrap: true, lineHeight: 1.2 }
+  }, 'wrap fixture')
+  const wrapped = editor.state.doc.nodes[text.id]
+  const layout = kernelTextLayout(wrapped)
+  expect(layout.lines.length).toBeGreaterThan(1)
+  const boundary = layout.lines[1].start
+  await render([1, 0, 0, 1, 0, 0])
+  const area = input()
+  await act(async () => {
+    area.focus()
+    area.setSelectionRange(boundary, boundary + 1)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  const selectionRect = mount.querySelector('svg rect[fill="#0d99ff"]')!
+  expect(Number(selectionRect.getAttribute('y'))).toBeCloseTo(layout.lines[1].y, 3)
+  await act(async () => {
+    area.setSelectionRange(boundary, boundary)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  const caretRect = mount.querySelector('svg rect[fill="#7755dd"]')!
+  expect(Number(caretRect.getAttribute('y'))).toBeCloseTo(layout.lines[1].y, 3)
+})
+
+test('Tab indents the edited list instead of moving focus out and closing the editor', async () => {
+  editor.update([text.id], n => {
+    n.text = 'One\nTwo'
+    n.textStyle = { ...defaultTextStyle(), list: 'bullet' }
+  }, 'list fixture')
+  await render([1, 0, 0, 1, 0, 0])
+  const area = input()
+  area.setSelectionRange(0, 7)
+  const tab = new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true, cancelable: true })
+  await act(async () => area.dispatchEvent(tab))
+  expect(tab.defaultPrevented).toBe(true)
+  expect(close).not.toHaveBeenCalled()
+  expect(document.activeElement).toBe(area)
+  expect(editor.state.doc.nodes[text.id].textRuns?.every(run => run.paragraph?.listLevel === 1)).toBe(true)
+  const back = new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+  await act(async () => area.dispatchEvent(back))
+  expect(back.defaultPrevented).toBe(true)
+  expect(editor.state.doc.nodes[text.id].textRuns?.every(run => run.paragraph?.listLevel === 0)).toBe(true)
+  expect(close).not.toHaveBeenCalled()
+})
+
+test('floating underline toggles off and a collapsed caret formats without throwing', async () => {
+  await render([1, 0, 0, 1, 0, 0])
+  const area = input()
+  const underline = toolbar().querySelector<HTMLButtonElement>('button[title="下划线"]')!
+  await act(async () => {
+    area.focus()
+    area.setSelectionRange(1, 5)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  await act(async () => underline.click())
+  expect(preview.mock.calls.at(-1)![0].textRuns).toEqual(expect.arrayContaining([expect.objectContaining({ start: 1, end: 5, underline: true })]))
+  await act(async () => underline.click())
+  expect(preview.mock.calls.at(-1)![0].textRuns).toEqual(expect.arrayContaining([expect.objectContaining({ start: 1, end: 5, underline: undefined })]))
+  await act(async () => {
+    area.setSelectionRange(2, 2)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  const clear = Array.from(toolbar().querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent === '清除装饰')!
+  await act(async () => clear.click())
+  expect(mount.querySelector('[role="alert"]')).toBeNull()
+})
+
 test('a range bold shortcut previews partial weight before the edit is committed', async () => {
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Linux' })
   await render([1, 0, 0, 1, 40, 40])

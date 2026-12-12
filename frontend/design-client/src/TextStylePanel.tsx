@@ -212,7 +212,7 @@ export function TextStylePanel({
       editor,
       ids,
       selection.fontId,
-      { detachSharedStyle: detachFontStyle, weight: selection.weight },
+      { detachSharedStyle: detachFontStyle, weight: selection.weight, italic: selection.italic },
       selection.resource,
     )
     if (result.status === 'blocked' || result.status === 'rejected') editor.notify(result.message)

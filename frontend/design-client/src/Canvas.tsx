@@ -214,7 +214,7 @@ import { PrototypeFlowBadges, PrototypeWire } from './PrototypeWire'
 import { usePrototypeTab } from './prototype-chrome'
 import { authorSketchHotspot, isSketchHotspot } from './sketch-hotspot'
 import { canvasLayerFeedback } from './canvas-layer-feedback'
-import { applyWholeTextStyle } from './text'
+import { applyWholeTextStyle, inlineTextPreviewSchema } from './text'
 import { presentChrome } from './english-chrome'
 import { CanvasOutlines, createOutlineScene, outlineHits } from './CanvasOutlines'
 import type { DesignCheckVisual } from './check-designs-request'
@@ -2341,7 +2341,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
   const renderedDocument=useMemo(()=>{
     if (textEdit && textPreview?.node.id === textEdit && state.doc.nodes[textEdit]) {
       const { node, fonts } = textPreview
-      return kernelLayout({ ...state.doc, schemaVersion: node.textRuns?.some(run => run.italic) ? 27 : state.doc.schemaVersion,
+      return kernelLayout({ ...state.doc, schemaVersion: inlineTextPreviewSchema(state.doc.schemaVersion, node),
         fonts: fonts ?? state.doc.fonts, nodes: { ...state.doc.nodes, [node.id]: node } })
     }
     if(utility.preview){const preview=utility.preview;return kernelLayout({...state.doc,schemaVersion:Math.max(10,state.doc.schemaVersion) as typeof state.doc.schemaVersion,fonts:previewFonts,nodes:{...state.doc.nodes,...Object.fromEntries(preview.nodes.map(n=>[n.id,n]))},pages:state.doc.pages.map(p=>p.id===state.page?{...p,children:[...p.children,preview.root]}:p)})}

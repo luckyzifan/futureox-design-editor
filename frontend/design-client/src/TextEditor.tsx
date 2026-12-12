@@ -40,6 +40,19 @@ function comparableRuns(runs: DesignNode['textRuns']) {
     value !== undefined && !(value === false && ['underline', 'italic', 'strikethrough'].includes(name)))))
 }
 
+type TextLine = { start: number; end: number; width: number; y: number; height: number }
+/** Wrapped lines share a boundary (`line[0].end === line[1].start`). A caret at
+ * that boundary belongs to the line that starts there, never the previous one. */
+function lineAtOffset(lines: readonly TextLine[], offset: number): TextLine | undefined {
+  return lines.find(line => line.start === offset) ??
+    lines.find(line => line.start < offset && offset <= line.end) ??
+    lines.at(-1)
+}
+function lineIndexAtOffset(lines: readonly TextLine[], offset: number) {
+  const line = lineAtOffset(lines, offset)
+  return line ? lines.indexOf(line) : 0
+}
+
 export function TextInput({
   node,
   editor,
@@ -410,6 +423,18 @@ export function CanvasTextEditor({
       setError(String(e))
     }
   }
+  /** Collapsed carets style the next typed text instead of throwing from a
+   * zero-length grapheme range. */
+  const patchStyle = (patch: Partial<TextRun>, range = selection, resource?: FontResource) => {
+    if (range[0] < range[1]) {
+      style(patch, range, resource)
+      return
+    }
+    const existing = typingStyle.current?.offset === range[0] ? typingStyle.current.patch : {}
+    typingStyle.current = { offset: range[0], patch: { ...existing, ...patch } }
+    pendingEditsChanged(editor)
+    if (!blurred.current) select(...range)
+  }
   const chooseFont = async (id: string) => {
     fontRequests.invalidate()
     pendingFont.current = undefined
@@ -621,8 +646,7 @@ export function CanvasTextEditor({
     return bindInlineTypography(editor, { field, apply: command => applyTypography(command, field) })
   })
   const point = (offset: number) => {
-    const l =
-      layout?.lines.find((l) => l.start <= offset && offset <= l.end) || layout?.lines.at(-1)
+    const l = lineAtOffset(layout?.lines ?? [], offset)
     const g = layout?.glyphs.find((g) => g.cluster === offset),
       previous = layout?.glyphs.find((g) => g.clusterEnd === offset)
     const flat={x:g?.x??(previous?previous.x+previous.advance:0),y:l?.y||0}
@@ -673,10 +697,7 @@ export function CanvasTextEditor({
         next = e.key === 'ArrowLeft' ? selection[0] : selection[1]
       else next = adjacentGraphemeBoundary(draft.text, focus, e.key === 'ArrowLeft' ? -1 : 1)
     } else {
-      const i = Math.max(
-          0,
-          layout.lines.findIndex((l) => l.start <= focus && focus <= l.end),
-        ),
+      const i = lineIndexAtOffset(layout.lines, focus),
         line =
           layout.lines[
             Math.max(
@@ -708,6 +729,11 @@ export function CanvasTextEditor({
     input.current?.selectionDirection === 'backward' ? selection[0] : selection[1],
   ),
     fill = draft.fills[0]?.color || '#222222'
+  // Auto-width text grows past its authored box while typing. The edit surface
+  // must cover the laid-out glyphs so a click after the original width still
+  // lands in the editor instead of closing it.
+  const surfaceWidth = Math.max(draft.width, layout?.width || 0),
+    surfaceHeight = Math.max(draft.height, layout?.height || 0)
   // The run covering the selection start feeds the toolbar defaults; runs
   // without an explicit fontId/weight inherit the node's text style.
   const activeRun = draft.textRuns?.find(
@@ -761,16 +787,22 @@ export function CanvasTextEditor({
           if ((e.target as HTMLElement).closest('button')) e.preventDefault()
         }}
       >
-        <button type="button" title={tr('下划线')} onClick={() => style({ underline: true })}>
+        <button type="button" title={tr('下划线')} onClick={() => {
+          const field = input.current
+          if (field) formatShortcut('u', field)
+        }}>
           U̲
         </button>
-        <button type="button" title={tr('删除线')} onClick={() => style({ strikethrough: true })}>
+        <button type="button" title={tr('删除线')} onClick={() => {
+          const field = input.current
+          if (field) formatShortcut('x', field)
+        }}>
           S̶
         </button>
         <button
           type="button"
           onClick={() =>
-            style({ underline: false, strikethrough: false, color: undefined, link: undefined })
+            patchStyle({ underline: false, strikethrough: false, color: undefined, link: undefined })
           }
         >
           {tr('清除装饰')}
@@ -779,7 +811,7 @@ export function CanvasTextEditor({
           aria-label={tr('选中文字颜色')}
           type="color"
           defaultValue="#222222"
-          onChange={(e) => style({ color: e.target.value })}
+          onChange={(e) => patchStyle({ color: e.target.value })}
         />
         <input
           aria-label={tr('选中文字字号')}
@@ -788,7 +820,7 @@ export function CanvasTextEditor({
           max={4096 * propertyUnits(editor.state.doc, node.id).style}
           defaultValue={node.fontSize * propertyUnits(editor.state.doc, node.id).style}
           onChange={(e) => {
-            if (e.target.value) style({ fontSize: Number(e.target.value) / propertyUnits(editor.state.doc, node.id).style })
+            if (e.target.value) patchStyle({ fontSize: Number(e.target.value) / propertyUnits(editor.state.doc, node.id).style })
           }}
         />
         <FigmaFontPicker
@@ -842,7 +874,7 @@ export function CanvasTextEditor({
           max={1000}
           defaultValue={runWeight}
           onChange={(e) => {
-            if (e.target.value) style({ weight: Math.min(1000, Math.max(1, Number(e.target.value))) })
+            if (e.target.value) patchStyle({ weight: Math.min(1000, Math.max(1, Number(e.target.value))) })
           }}
         />
         <input
@@ -852,7 +884,7 @@ export function CanvasTextEditor({
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               const link = e.currentTarget.value
-              if (/^(https?:\/\/|mailto:)/.test(link)) style({ link })
+              if (/^(https?:\/\/|mailto:)/.test(link)) patchStyle({ link })
               else setError('请输入 HTTP(S) 或邮件链接')
             }
           }}
@@ -871,16 +903,16 @@ export function CanvasTextEditor({
         top: 0,
         transformOrigin: '0 0',
         transform: `matrix(${matrix.join(',')})`,
-        width: draft.width,
-        minHeight: Math.max(draft.height, layout?.height || 0),
+        width: surfaceWidth,
+        minHeight: surfaceHeight,
         zIndex: 20,
         background: 'transparent',
         pointerEvents: 'auto',
       }}
       >
       <svg
-        width={draft.width}
-        height={Math.max(draft.height, layout?.height || 0)}
+        width={surfaceWidth}
+        height={surfaceHeight}
         style={{ overflow: 'visible', display: 'block', outline: '1px solid #7755dd' }}
         onPointerDown={(e) => {
           e.preventDefault()
@@ -959,6 +991,16 @@ export function CanvasTextEditor({
             return
           }
           const snapshot = interfacePreference.getSnapshot()
+          if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+            const range: [number, number] = [e.currentTarget.selectionStart, e.currentTarget.selectionEnd]
+            // Tab inside a list indents its paragraphs. It must never move
+            // focus out of the editor and close the edit session.
+            if (!textSelectionIsList(latest.current, range)) return
+            e.preventDefault()
+            if (e.repeat || done.current || (isCurrent && !isCurrent())) return
+            if (flushDraft(e.currentTarget) && commitListIndent(editor, node.id, range, e.shiftKey ? -1 : 1)) adopt(range)
+            return
+          }
           if (primary && !e.altKey && letter === 'z') {
             e.preventDefault()
             if (!e.repeat && !draftChanged() && !done.current && (!isCurrent || isCurrent())) {

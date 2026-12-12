@@ -3,8 +3,8 @@ import { editableNetwork } from './editable-network'
 import type { Editor } from './engine'
 import { bounds, inverse, multiply, worldMatrix } from './geometry'
 import { interfacePreference } from './interface-preference'
-import { activateDocumentFonts, kernelSvgPaths, kernelTextLayout } from './kernel/picking'
-import { container, node, paint, type DesignNode, type Matrix, type Network, type Point } from './model'
+import { activateDocumentFonts, kernelTextLayout } from './kernel/picking'
+import { container, node, paint, uid, type DesignNode, type Matrix, type Network, type Paint, type Point } from './model'
 import { pathNetwork } from './path-network'
 
 function hasLockedAncestorOrSelf(editor: Editor): boolean {
@@ -169,6 +169,71 @@ export function canSketchConvertToOutlines(editor: Editor): boolean {
   return ids.every(id => canOutlineSingleInSketch(doc.nodes[id]))
 }
 
+type OutlinePlan = { network: Network; width: number; height: number; transform: Matrix; fillColor?: string }
+
+function outlineFill(base: Paint | undefined, color: string): Paint {
+  const fill = paint(color)
+  if (base) {
+    fill.opacity = base.opacity
+    fill.blend = base.blend
+  }
+  return fill
+}
+
+function applyOutlinePlan(target: DesignNode, plan: OutlinePlan) {
+  target.kind = 'vector'
+  target.network = plan.network
+  target.width = plan.width
+  target.height = plan.height
+  target.transform = plan.transform
+  if (plan.fillColor !== undefined) target.fills = [outlineFill(target.fills[0], plan.fillColor)]
+  target.text = ''
+  delete target.textStyle
+  delete target.textRuns
+  // A vector has no text baseline. Leaving the binding behind makes the kernel
+  // reject the converted node as a text-on-path layer.
+  delete target.textPath
+  delete target.vectorGeometry
+  delete target.arc
+  delete target.cornerRadius
+}
+
+/** Rich text spans are already grouped by effective fill color. One vector
+ * node can carry only one fill, so a multicolor run becomes several siblings
+ * instead of flattening every glyph into the last override color. */
+function textOutlinePlans(layer: DesignNode): OutlinePlan[] | null {
+  const layout = kernelTextLayout(layer)
+  const base = layer.fills.find(fill => fill.visible && fill.kind === 'solid')?.color
+  const groups = new Map<string, { color?: string; explicit: boolean; paths: string[] }>()
+  for (const span of layout.spans) {
+    if (!span.path.trim()) continue
+    const explicit = span.color !== undefined
+    const color = span.color ?? base
+    const key = `${explicit ? 'run' : 'base'}:${color?.toLowerCase() ?? ''}`
+    const group = groups.get(key)
+    if (group) group.paths.push(span.path)
+    else groups.set(key, { color, explicit, paths: [span.path] })
+  }
+  if (!groups.size) return null
+  const plans: OutlinePlan[] = []
+  for (const group of groups.values()) {
+    const rebased = rebaseNetwork(pathNetwork(group.paths.join(' ')))
+    if (!rebased) continue
+    const color = group.color
+    plans.push({
+      network: rebased.network,
+      width: rebased.width,
+      height: rebased.height,
+      transform: multiply(layer.transform, [1, 0, 0, 1, rebased.offset.x, rebased.offset.y]),
+      // The base fill may be a gradient or carry opacity. Keep it intact when
+      // this segment inherits the layer fill and only replace it for explicit
+      // run overrides.
+      fillColor: color !== undefined && (group.explicit || color.toLowerCase() !== base?.toLowerCase()) ? color : undefined,
+    })
+  }
+  return plans.length ? plans : null
+}
+
 export async function sketchConvertToOutlines(editor: Editor): Promise<void> {
   if (!canSketchConvertToOutlines(editor)) return
   const { doc } = editor.state
@@ -180,46 +245,55 @@ export async function sketchConvertToOutlines(editor: Editor): Promise<void> {
     return
   }
   activateDocumentFonts(doc)
-  const converted = new Map<string, { network: Network; width: number; height: number; transform: Matrix; fillColor?: string }>()
+  const parents = editor.parentMap(doc)
+  const converted = new Map<string, OutlinePlan[]>()
   for (const layer of layers) {
     if (layer.kind === 'text') {
-      const layout = kernelTextLayout(layer)
-      const pathData = layout.spans.map(span => span.path).filter(Boolean).join(' ') || kernelSvgPaths(layer)?.fill || ''
-      if (!pathData.trim()) continue
-      const rebased = rebaseNetwork(pathNetwork(pathData))
-      if (!rebased) continue
-      const runColors = [...new Set(layout.spans.map(span => span.color).filter((color): color is string => !!color))]
-      converted.set(layer.id, {
-        network: rebased.network,
-        width: rebased.width,
-        height: rebased.height,
-        transform: multiply(layer.transform, [1, 0, 0, 1, rebased.offset.x, rebased.offset.y]),
-        fillColor: runColors.length === 1 ? runColors[0] : undefined,
-      })
+      const plans = textOutlinePlans(layer)
+      if (plans) converted.set(layer.id, plans)
     } else if (layer.kind !== 'vector') {
-      converted.set(layer.id, {
+      converted.set(layer.id, [{
         network: editableNetwork(layer),
         width: layer.width,
         height: layer.height,
         transform: [...layer.transform] as Matrix,
-      })
+      }])
     }
   }
   if (!converted.size) return
-  editor.update(ids, draft => {
-    const plan = converted.get(draft.id)
-    if (!plan) return
-    draft.kind = 'vector'
-    draft.network = plan.network
-    draft.width = plan.width
-    draft.height = plan.height
-    draft.transform = plan.transform
-    if (plan.fillColor && draft.fills.length) draft.fills = [{ ...draft.fills[0], kind: 'solid', color: plan.fillColor, visible: true }]
-    draft.text = ''
-    delete draft.textStyle
-    delete draft.textRuns
-    delete draft.vectorGeometry
-    delete draft.arc
-    delete draft.cornerRadius
-  }, '转换为轮廓')
+  const extras = new Map<string, { id: string; node: DesignNode }[]>()
+  for (const [id, plans] of converted) {
+    if (plans.length < 2) continue
+    const source = layers.find(layer => layer.id === id)
+    if (!source) continue
+    const siblings: { id: string; node: DesignNode }[] = []
+    for (const plan of plans.slice(1)) {
+      const extra = structuredClone(source)
+      extra.id = uid()
+      extra.name = `${source.name} ${siblings.length + 2}`
+      applyOutlinePlan(extra, plan)
+      siblings.push({ id: extra.id, node: extra })
+    }
+    extras.set(id, siblings)
+  }
+  const createdIds = [...extras.values()].flatMap(list => list.map(extra => extra.id))
+  const nextSelection = [...ids, ...createdIds]
+  editor.change('转换为轮廓', draft => {
+    for (const [id, plans] of converted) {
+      const target = draft.nodes[id]
+      if (!target) continue
+      applyOutlinePlan(target, plans[0])
+      const siblings = extras.get(id)
+      if (!siblings?.length) continue
+      for (const extra of siblings) draft.nodes[extra.id] = extra.node
+      const parentId = parents.get(id)
+      const list = parentId
+        ? draft.nodes[parentId]?.children ?? draft.pages.find(page => page.id === parentId)?.children
+        : undefined
+      if (!list) continue
+      const at = list.indexOf(id)
+      if (at >= 0) list.splice(at + 1, 0, ...siblings.map(extra => extra.id))
+      else list.push(...siblings.map(extra => extra.id))
+    }
+  }, nextSelection, nextSelection)
 }

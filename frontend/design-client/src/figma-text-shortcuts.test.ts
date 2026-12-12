@@ -177,6 +177,21 @@ test('one paragraph can become a numbered list without changing the other paragr
   expect(node.textRuns?.some(run => run.start < 6 && run.paragraph?.list === 'ordered')).toBeFalsy()
 })
 
+test('a second list shortcut removes the list for the whole layer and for a partial range', () => {
+  const { editor, layer } = textDoc('Hello\nWorld')
+  expect(commitFigmaTextCommand(editor, layer.id, 'text-bullet-list', [0, 11])).toBe(true)
+  expect(editor.state.doc.nodes[layer.id].textStyle?.list).toBe('bullet')
+  expect(commitFigmaTextCommand(editor, layer.id, 'text-bullet-list', [0, 11])).toBe(true)
+  expect(editor.state.doc.nodes[layer.id].textStyle?.list).toBeUndefined()
+  expect(editor.state.doc.nodes[layer.id].textRuns ?? []).toEqual([])
+
+  expect(commitFigmaTextCommand(editor, layer.id, 'text-numbered-list', [6, 11])).toBe(true)
+  expect(editor.state.doc.nodes[layer.id].textRuns?.some(run => run.paragraph?.list === 'ordered' && run.start === 6)).toBe(true)
+  expect(commitFigmaTextCommand(editor, layer.id, 'text-numbered-list', [6, 11])).toBe(true)
+  expect(editor.state.doc.nodes[layer.id].textRuns?.some(run => run.paragraph?.list === 'none' && run.start === 6)).toBe(true)
+  expect(editor.state.doc.nodes[layer.id].textRuns?.some(run => run.start < 6 && run.paragraph?.list !== undefined)).toBeFalsy()
+})
+
 test('sketch and German layouts do not take the US Figma text chords', () => {
   const chord = key('<', 'Comma', { metaKey: true, shiftKey: true })
   expect(resolveShortcut(chord, { profile: 'sketch-like', platform: 'mac', uiMode: 'sketch' })).toBeNull()

@@ -130,12 +130,26 @@ function writeParagraph(node: DesignNode, paragraph: { start: number; end: numbe
 function paragraphOverride(node: DesignNode) {
   return (node.textRuns ?? []).some(run => run.paragraph?.list !== undefined || run.paragraph?.listLevel !== undefined)
 }
+function clearNodeList(node: DesignNode) {
+  const style = ensureStyle(node)
+  const changed = style.list !== undefined || style.listLevel !== undefined ||
+    !!node.textRuns?.some(run => run.paragraph?.list !== undefined || run.paragraph?.listLevel !== undefined)
+  delete style.list
+  delete style.listLevel
+  for (const run of node.textRuns ?? []) if (run.paragraph) {
+    delete run.paragraph.list
+    delete run.paragraph.listLevel
+  }
+  return changed
+}
 function setNodeList(node: DesignNode, kind: TextListStyle | 'none') {
+  if (kind === 'none') return clearNodeList(node)
   const style = ensureStyle(node)
   const dirty = paragraphOverride(node)
-  if ((style.list ?? 'none') === kind && !dirty) return false
-  if (kind === 'none') delete style.list
-  else style.list = kind
+  // A second press of the same list shortcut removes the whole-layer list,
+  // matching Figma/Sketch toggles instead of silently keeping the list.
+  if (style.list === kind && !dirty) return clearNodeList(node)
+  style.list = kind
   delete style.listLevel
   for (const run of node.textRuns ?? []) if (run.paragraph) {
     delete run.paragraph.list
@@ -147,12 +161,15 @@ function setList(node: DesignNode, kind: TextListStyle | 'none', range: 'all' | 
   const spans = range === 'all' ? paragraphSpans(node.text) : paragraphsOverlapping(node, range)
   if (!spans.length) return false
   if (spans.length === paragraphSpans(node.text).length) return setNodeList(node, kind)
+  const remove = spans.every(span => listKindAt(node, span.start) === kind)
   let changed = false
   for (const span of spans) {
     if (kind === 'none' && !listKindAt(node, span.start)) continue
     const existing = runAt(node, span.start)?.paragraph
-    if (existing?.list === kind && existing.listLevel === undefined) continue
-    changed = writeParagraph(node, span, { ...paragraphBase(node, existing), list: kind }) || changed
+    if (!remove && existing?.list === kind && existing.listLevel === undefined) continue
+    changed = writeParagraph(node, span, remove
+      ? { ...paragraphBase(node, existing), list: 'none' }
+      : { ...paragraphBase(node, existing), list: kind }) || changed
   }
   return changed
 }
