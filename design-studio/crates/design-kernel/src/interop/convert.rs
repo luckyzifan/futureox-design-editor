@@ -336,9 +336,15 @@ pub(crate) fn sketch_rectangle_style(
     style: &Value,
     notes: &mut Vec<String>,
 ) {
-    if style.pointer("/corners/style").and_then(Value::as_i64) == Some(0)
-        && node.radii.iter().any(|r| *r > 0.)
-    {
+    let circular_style = style.pointer("/corners/style").and_then(Value::as_i64) == Some(0);
+    // Older archives can describe the same circular rectangle using
+    // fixedRadius and point radii, before the style corners record exists.
+    let circular_legacy = style.get("corners").is_none()
+        && layer
+            .get("fixedRadius")
+            .and_then(Value::as_f64)
+            .is_some_and(|radius| radius > 0. && node.radii == [radius; 4]);
+    if (circular_style || circular_legacy) && node.radii.iter().any(|r| *r > 0.) {
         node.bindings
             .insert(crate::sketch_round::RECEIPT.into(), "true".into());
     }
