@@ -15,6 +15,7 @@ import { requestSketchWorkspaceAction } from './sketch-workspace-actions'
 import { startOrResumeAgentSession, toggleAgentDock } from './design-ai/design-agent-dock'
 export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
   const binding = resolveShortcut(event, context)
+  if (binding?.command === 'join-paths' && editor.state.tool !== 'vector') return null
   // In Sketch the vertical Arrange shortcuts also crop an eligible frame.
   // Keep the usual layer ordering action for every other selection.
   if (context.uiMode === 'sketch' && context.platform === 'mac' && context.profile === 'sketch-like' &&
@@ -150,7 +151,7 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
     if (layout.profile === 'figma-like') recordShortcutUse(binding)
     return true
   }
-  if (action === 'set-tool-cut' && editor.state.tool !== 'vector') return false
+  if ((action === 'set-tool-cut' || action === 'smooth-join') && editor.state.tool !== 'vector') return false
   if (action === 'keyboard-box-select' || binding.preserveFrameContents && !editableFrameCrop(editor)) return false
   event.preventDefault()
   if (!event.repeat && !editor.interactionActive && !editor.state.busy && layout.profile === 'figma-like') recordShortcutUse(binding)

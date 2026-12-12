@@ -48,6 +48,30 @@ function degree(network: Network) {
   return map
 }
 
+/** Join the two selected ends in one vector layer with a straight segment. */
+export function joinFigmaVectorEndpoints(editor: Editor): boolean {
+  if (editor.state.tool !== 'vector') return false
+  const node = vectorNode(editor)
+  if (!node?.network || node.vectorGeometry) return false
+  const selection = selectedVertices(editor)
+  if (selection.length !== 2) return false
+  const [first, second] = selection
+  const network = node.network
+  const degrees = degree(network)
+  if (degrees.get(first) !== 1 || degrees.get(second) !== 1) return false
+  const incident = (id: string) => network.edges.find(edge => edge.from === id || edge.to === id)
+  const startEdge = incident(first), endEdge = incident(second)
+  if (!startEdge || !endEdge || startEdge === endEdge) return false
+  const a = network.vertices.find(vertex => vertex.id === first)
+  const b = network.vertices.find(vertex => vertex.id === second)
+  if (!a || !b || (a.x === b.x && a.y === b.y)) return false
+
+  // Close a directed contour from its last point back to its first point.
+  const [from, to] = startEdge.from === first && endEdge.to === second ? [second, first] : [first, second]
+  const joined = { ...network, edges: [...network.edges, { id: uid(), from, to }] }
+  return editor.updatePointNetwork(node.id, joined, selection, '连接所选路径')
+}
+
 function smoothTargets(editor: Editor, node: DesignNode): string[] {
   const network = node.network
   if (!network) return []
@@ -57,8 +81,8 @@ function smoothTargets(editor: Editor, node: DesignNode): string[] {
   return network.vertices.filter(vertex => degrees.get(vertex.id) === 2).map(vertex => vertex.id)
 }
 
-/** Two selected open endpoints join with a curve whose handles continue each
- * existing tangent, rather than merely smoothing the anchors in place. */
+/** Join straight endpoints with a straight edge. Authored curves keep their
+ * tangents at the connection. */
 function joinEndpoints(network: Network, first: string, second: string): boolean {
   const degrees = degree(network)
   if (first === second || (degrees.get(first) ?? 0) !== 1 || (degrees.get(second) ?? 0) !== 1) return false
@@ -73,6 +97,10 @@ function joinEndpoints(network: Network, first: string, second: string): boolean
   const neighborB = vertex(edgeB.from === second ? edgeB.to : edgeB.from)
   const length = Math.hypot(b.x - a.x, b.y - a.y)
   if (length <= 1e-9) return false
+  if (!edgeA.c1 && !edgeA.c2 && !edgeB.c1 && !edgeB.c2) {
+    network.edges.push({ id: uid(), from: a.id, to: b.id })
+    return true
+  }
   const handle = (anchor: Point, neighbor: Point, existing: Point | undefined) => {
     const direction = existing
       ? { x: anchor.x - existing.x, y: anchor.y - existing.y }
@@ -91,9 +119,8 @@ function joinEndpoints(network: Network, first: string, second: string): boolean
   return true
 }
 
-/** Smooth Join Selection: two selected endpoints join with continuous curve
- * handles; a selected interior anchor gets mirrored handles. Without an anchor
- * selection the whole open path's joins become smooth. */
+/** Join selected endpoints or smooth interior anchors. With no selected anchor,
+ * smooth the interior joins of the open path. */
 export function canSmoothJoinSelection(editor: Editor): boolean {
   const node = vectorNode(editor)
   if (!node?.network) return false
@@ -106,44 +133,44 @@ export function smoothJoinSelection(editor: Editor): boolean {
   const node = vectorNode(editor)
   if (!node?.network) return false
   const chosen = selectedVertices(editor)
-  const before = editor.state.doc
+  const network = structuredClone(node.network)
   if (chosen.length === 2) {
-    editor.update([node.id], draft => {
-      if (draft.network) joinEndpoints(draft.network, chosen[0], chosen[1])
-    }, '平滑连接')
-  } else {
-    const ids = smoothTargets(editor, node)
-    if (!ids.length) return false
-    editor.update([node.id], draft => {
-      if (draft.network) changeCurveModes(draft.network, ids, 'mirrored')
-    }, '平滑连接')
+    if (!joinEndpoints(network, chosen[0], chosen[1])) return false
+    return editor.updatePointNetwork(node.id, network, [], '平滑连接')
   }
+  const targets = smoothTargets(editor, node)
+  if (!targets.length || !changeCurveModes(network, targets, 'mirrored')) return false
+  if (editor.state.tool === 'vector') return editor.updatePointNetwork(node.id, network, chosen, '平滑连接')
+  const before = editor.state.doc
+  editor.update([node.id], draft => { draft.network = network }, '平滑连接')
   return editor.state.doc !== before
 }
 
 export function canDeleteAndHealSelection(editor: Editor): boolean {
+  if (editor.state.tool !== 'vector') return false
   const node = vectorNode(editor)
   if (!node?.network) return false
   return selectedVertices(editor).some(id => node.network!.vertices.some(vertex => vertex.id === id))
 }
 
 export function deleteAndHealSelection(editor: Editor): boolean {
+  if (editor.state.tool !== 'vector') return false
   const node = vectorNode(editor)
   if (!node?.network) return false
   const ids = selectedVertices(editor).filter(id => node.network!.vertices.some(vertex => vertex.id === id))
   if (!ids.length) return false
-  const before = editor.state.doc
   // pen-geometry works on a plain graph; an Immer draft Proxy cannot be
   // structured-cloned. Compute the healed graph first, then assign it once.
   let network = structuredClone(node.network)
+  const removed = new Set(ids), reselect = new Set<string>()
   for (const id of ids) {
-    if (network.vertices.some(vertex => vertex.id === id))
-      network = deleteAndHealVertex(network, id)
+    if (!network.vertices.some(vertex => vertex.id === id)) continue
+    const next = network.edges.find(edge => edge.from === id && !removed.has(edge.to))?.to
+      ?? network.edges.find(edge => edge.to === id && !removed.has(edge.from))?.from
+    if (next) reselect.add(next)
+    network = deleteAndHealVertex(network, id)
   }
-  editor.update([node.id], draft => { draft.network = network }, '删除并修复')
-  if (editor.state.doc === before) return false
-  editor.set({ editingVertex: null, editingVertices: [] })
-  return true
+  return editor.updatePointNetwork(node.id, network, [...reselect], '删除并修复')
 }
 
 type Chain = { vertices: Network['vertices']; edges: Edge[] }

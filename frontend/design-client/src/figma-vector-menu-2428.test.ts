@@ -11,6 +11,8 @@ import {
   splitVectorSelection,
 } from './figma-vector-menu'
 import { dispatchEditorCommand } from './editor-commands'
+import { dispatchEditorShortcut } from './editor-shortcuts'
+import { shortcutLabel } from './shortcut-profiles'
 
 const previous = interfacePreference.getSnapshot()
 afterEach(() => interfacePreference.set(previous))
@@ -44,6 +46,45 @@ function openPathEditor(network = chainNetwork()) {
   return { editor, vector }
 }
 
+test('Join Selection closes the selected open ends without changing their handles or selection', async () => {
+  const { editor, vector } = openPathEditor(chainNetwork(true))
+  try {
+    editor.set({ editingVertex: 'd', editingVertices: ['a', 'd'] })
+    const before = editor.authoredDocument
+    await dispatchEditorCommand(editor, 'join-paths')
+    const closed = editor.authoredDocument
+    const edges = closed.nodes[vector.id].network!.edges
+    expect(edges.slice(0, 3)).toEqual(before.nodes[vector.id].network!.edges)
+    expect(edges[3]).toEqual({ id: expect.any(String), from: 'd', to: 'a' })
+    expect(editor.state.selection).toEqual([vector.id])
+    expect(editor.state.editingVertex).toBe('d')
+    expect(editor.state.editingVertices).toEqual(['a', 'd'])
+    expect(editor.state.tool).toBe('vector')
+    await dispatchEditorCommand(editor, 'join-paths')
+    expect(editor.authoredDocument).toBe(closed)
+    editor.undo()
+    expect(editor.authoredDocument).toEqual(before)
+    expect(editor.canUndo).toBe(false)
+    expect(editor.state.editingVertex).toBe('d')
+    expect(editor.state.editingVertices).toEqual(['a', 'd'])
+    editor.redo()
+    expect(editor.authoredDocument).toEqual(closed)
+    expect(editor.state.editingVertices).toEqual(['a', 'd'])
+  } finally { editor.dispose() }
+})
+
+test('Join Selection preserves geometry and history when a selected point is an interior anchor', async () => {
+  const { editor } = openPathEditor()
+  try {
+    editor.set({ editingVertex: 'b', editingVertices: ['a', 'b'] })
+    const before = editor.authoredDocument
+    await dispatchEditorCommand(editor, 'join-paths')
+    expect(editor.authoredDocument).toBe(before)
+    expect(editor.canUndo).toBe(false)
+    expect(editor.state.editingVertices).toEqual(['a', 'b'])
+  } finally { editor.dispose() }
+})
+
 test('#2428 Smooth Join Selection gives the selected join mirrored handles in one undo step', () => {
   const { editor, vector } = openPathEditor()
   try {
@@ -59,8 +100,8 @@ test('#2428 Smooth Join Selection gives the selected join mirrored handles in on
   } finally { editor.dispose() }
 })
 
-test('#2428 Smooth Join Selection connects two selected open endpoints with one smooth segment', () => {
-  const { editor, vector } = openPathEditor()
+test('Smooth Join Selection continues authored curves when joining two open endpoints', () => {
+  const { editor, vector } = openPathEditor(chainNetwork(true))
   try {
     editor.set({ editingVertex: null, editingVertices: ['a', 'd'] })
     const before = editor.authoredDocument
@@ -77,7 +118,42 @@ test('#2428 Smooth Join Selection connects two selected open endpoints with one 
   } finally { editor.dispose() }
 })
 
-test('#2428 Delete and Heal Selection removes the selected point, reconnects its neighbors, and undoes', () => {
+test('Figma Shift+Command+J closes a straight path and restores the endpoints on undo', async () => {
+  const triangle = chainNetwork()
+  triangle.vertices.length = 3
+  triangle.edges.length = 2
+  const { editor, vector } = openPathEditor(triangle)
+  const context = { profile: 'figma-like', platform: 'mac', uiMode: 'figma', desktop: true } as const
+  const shortcut = {
+    key: 'J', code: 'KeyJ', shiftKey: true, ctrlKey: false, metaKey: true, altKey: false,
+    repeat: false, isComposing: false, defaultPrevented: false, target: null, preventDefault() {},
+  }
+  try {
+    editor.set({ editingVertex: 'a', editingVertices: ['a', 'c'] })
+    const before = editor.authoredDocument
+    expect(await dispatchEditorShortcut(editor, shortcut, context)).toBe(true)
+    const network = editor.authoredDocument.nodes[vector.id].network!
+    expect(network.edges.slice(0, 2)).toEqual(triangle.edges)
+    expect(network.edges[2]).toEqual({ id: expect.any(String), from: 'a', to: 'c' })
+    expect(editor.state.tool).toBe('vector')
+    expect(editor.state.editingVertices).toEqual([])
+    editor.undo()
+    expect(editor.authoredDocument).toEqual(before)
+    expect(editor.state.tool).toBe('vector')
+    expect(editor.state.editingVertices).toEqual(['a', 'c'])
+    expect(editor.state.editingVertex).toBe('a')
+    editor.redo()
+    expect(editor.authoredDocument.nodes[vector.id].network).toEqual(network)
+    expect(editor.state.tool).toBe('vector')
+    expect(editor.state.editingVertices).toEqual([])
+    editor.undo()
+    editor.set({ tool: 'select' })
+    expect(await dispatchEditorShortcut(editor, shortcut, context)).toBe(false)
+    expect(editor.authoredDocument).toEqual(before)
+  } finally { editor.dispose() }
+})
+
+test('Delete and Heal Selection reconnects the path and restores point selections through undo and redo', () => {
   const { editor, vector } = openPathEditor()
   try {
     const before = editor.authoredDocument
@@ -85,10 +161,45 @@ test('#2428 Delete and Heal Selection removes the selected point, reconnects its
     const network = editor.authoredDocument.nodes[vector.id].network!
     expect(network.vertices.map(vertex => vertex.id)).toEqual(['a', 'c', 'd'])
     expect(network.edges.some(edge => edge.from === 'a' && edge.to === 'c')).toBe(true)
-    expect(editor.state.editingVertex).toBeNull()
-    expect(editor.state.editingVertices).toEqual([])
+    expect(editor.state.editingVertex).toBe('c')
+    expect(editor.state.editingVertices).toEqual(['c'])
     editor.undo()
     expect(editor.authoredDocument).toEqual(before)
+    expect(editor.state.tool).toBe('vector')
+    expect(editor.state.editingVertices).toEqual(['b'])
+    expect(editor.state.editingVertex).toBe('b')
+    editor.redo()
+    expect(editor.authoredDocument.nodes[vector.id].network).toEqual(network)
+    expect(editor.state.tool).toBe('vector')
+    expect(editor.state.editingVertices).toEqual(['c'])
+  } finally { editor.dispose() }
+})
+
+test('Figma Shift+Backspace heals the selected point on a closed path', async () => {
+  const triangle = chainNetwork()
+  triangle.vertices.length = 3
+  triangle.edges.length = 2
+  triangle.edges.push({ id: 'e3', from: 'c', to: 'a' })
+  const { editor, vector } = openPathEditor(triangle)
+  try {
+    const input = {
+      key: 'Backspace', code: 'Backspace', shiftKey: true, ctrlKey: false, metaKey: false, altKey: false,
+      repeat: false, isComposing: false, defaultPrevented: false, target: null, preventDefault() {},
+    }
+    expect(shortcutLabel('delete-and-heal', { profile: 'figma-like', platform: 'windows' })).toBe('Shift+Delete')
+    expect(shortcutLabel('delete-and-heal', { profile: 'sketch-like', platform: 'mac' })).toBeUndefined()
+    await dispatchEditorShortcut(editor, input, { profile: 'figma-like', platform: 'mac', uiMode: 'figma', desktop: true })
+    expect(editor.authoredDocument.nodes[vector.id].network?.vertices.map(v => v.id)).toEqual(['a', 'c'])
+    expect(editor.state.editingVertex).toBe('c')
+    editor.undo()
+    expect(editor.authoredDocument.nodes[vector.id].network).toEqual(triangle)
+    expect(editor.state.tool).toBe('vector')
+    expect(editor.state.editingVertex).toBe('b')
+
+    editor.set({ tool: 'select' })
+    await dispatchEditorShortcut(editor, input, { profile: 'figma-like', platform: 'mac', uiMode: 'figma', desktop: true })
+    expect(editor.authoredDocument.nodes[vector.id].network).toEqual(triangle)
+    expect(editor.canUndo).toBe(false)
   } finally { editor.dispose() }
 })
 

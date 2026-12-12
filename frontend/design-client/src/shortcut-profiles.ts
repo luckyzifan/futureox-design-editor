@@ -87,6 +87,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     combo: platform === 'mac' ? 'Mod+Ctrl+Alt+K' : 'Mod+Alt+Shift+K',
     physicalCode: 'KeyK',
   })
+  if (profile === 'figma-like' && platform === 'mac')
+    bindings.push({ command: 'smooth-join', combo: 'Mod+Shift+J' })
   // Figma Design: B selects Code (the code-block tool). The same account's Draw mode still uses B for the brush.
   // https://help.figma.com/hc/en-us/articles/44193259600535-Code-layers-in-Figma-Design
   if (profile === 'figma-like' && uiMode !== 'sketch' && !figmaDraw) {
@@ -217,9 +219,11 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       // edit, and the eraser inside vector edit. The outlines view and
       // conversion of strokes have separate shortcuts.
       { command: 'eraser-or-prototype', combo: 'Shift+E' },
+      { command: 'delete-and-heal', combo: platform === 'mac' ? 'Shift+Backspace' : 'Shift+Delete' },
       // Mac desktop Figma 126 Outline Stroke is Shift+Command+O.
       // Command+Option+O stays Sketch's Convert to Outlines.
       { command: 'outline-stroke', combo: 'Mod+Shift+O' },
+      { command: 'join-paths', combo: 'Mod+J' },
       // Mac desktop Figma "Remove stroke" is Shift+/. On a US keyboard that
       // chord reports key "?" and code Slash. Control is not part of it:
       // Control+Shift+? opens the shortcuts panel.
