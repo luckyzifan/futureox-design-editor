@@ -2333,9 +2333,13 @@ export class Editor {
     const createdName = sketch
       ? (pref.locale === 'en' ? 'Stack' : '层叠')
       : (pref.locale === 'en' ? 'Auto layout' : '自动布局')
+    const single = ids.length === 1 ? this.state.doc.nodes[ids[0]] : undefined
+    const singleContainer = !!single && container(single)
+    const singleSketchStack = sketch && !!single && !singleContainer && !single.booleanOperation && !single.mask &&
+      requestedMode !== 'grid'
     if (sketch && requestedMode !== 'none' && ids.length > 1 && ids.some(id => this.state.doc.nodes[id]?.kind === 'section'))
       throw new SelectionCommandError('invalid_parent', 'Sections cannot be nested in a frame')
-    if (requestedMode === undefined) {
+    if (requestedMode === undefined && !singleSketchStack) {
       // Infer the layout from authored geometry. A new Figma wrapper has no
       // outset, so an aligned selection starts with zero inferred padding.
       const admitted = layoutCommandAdmission(this.state.doc, ids), roots = admitted.ids
@@ -2424,9 +2428,11 @@ export class Editor {
       if (result.status === 'rejected') throw new Error(result.message)
       return result
     }
-    const options = { mode: requestedMode === 'vertical' ? 'vertical' as const : 'horizontal' as const }
-    const singleContainer = ids.length === 1 && !!this.state.doc.nodes[ids[0]] && container(this.state.doc.nodes[ids[0]])
-    const wrapperName = ids.length === 1 ? autoLayoutWrapperName(this.state.doc.nodes[ids[0]], createdName) : createdName
+    const options = {
+      mode: requestedMode === 'vertical' ? 'vertical' as const : 'horizontal' as const,
+      ...(singleSketchStack ? { gap: 0, padding: { top: 0, right: 0, bottom: 0, left: 0 } } : {}),
+    }
+    const wrapperName = singleSketchStack ? createdName : autoLayoutWrapperName(single, createdName)
     const named = singleContainer ? options : { ...options, name: wrapperName }
     const initial = prepareLayoutAdd(this.state.doc, ids, named, state, sketch)
     const wrapperId = initial.wrapper?.id
