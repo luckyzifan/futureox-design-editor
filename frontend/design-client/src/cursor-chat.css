@@ -1,0 +1,11 @@
+.cursor-chat-input {
+  position: fixed; z-index: 1150; width: min(240px, calc(100vw - 16px)); height: 32px;
+  box-sizing: border-box; padding: 5px 10px; border: 1px solid var(--workspace-accent);
+  border-radius: 8px; background: var(--workspace-panel); color: var(--workspace-text);
+  font: inherit; box-shadow: var(--workspace-shadow);
+}
+.canvas-peer-chat {
+  box-sizing: border-box; width: max-content; max-width: 240px; padding: 4px 8px;
+  border-radius: 7px; overflow-wrap: anywhere; background: var(--workspace-panel);
+  color: var(--workspace-text); border: 1px solid var(--workspace-border); font: 12px/1.35 system-ui, sans-serif;
+}

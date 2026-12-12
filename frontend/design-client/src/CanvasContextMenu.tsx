@@ -13,7 +13,7 @@ import { useShortcutProfile } from './shortcut-preference'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { desktopBridge } from './desktop'
 import { userPages } from './fig-document'
-import { pluginLaunchGrant, requestOpenPlugins } from './plugins/open-plugins'
+import { pluginLaunchGrant, requestOpenPlugins, requestOpenWidgetCatalog } from './plugins/open-plugins'
 import { commandSearchCopy } from './command-search'
 import { requestCommandSearch } from './command-search-session'
 
@@ -31,6 +31,7 @@ export type CanvasContextMenuProps = {
   onClose: () => void
   onEditText?: (id: string) => void
   onToggleUi?: () => void
+  onOpenCursorChat?: (point: Point) => void
   interfaceVisible?: boolean
   /** Figma layer rows. Collapses the tree; it does not edit the document. */
   onCollapseLayers?: () => void
@@ -48,7 +49,7 @@ const sketchBranches = {
   path: ['close-path', 'join-paths', 'reverse-order', 'outline-stroke', 'flatten', 'rotate-copies'],
 } satisfies Record<string, EditorCommand[]>
 type SketchBranch = keyof typeof sketchBranches
-type MenuBranch = SketchBranch | 'more' | 'pages' | 'plugins' | 'copy-as' | 'selection' | 'order' | 'transform' | 'geometry' | 'view'
+type MenuBranch = SketchBranch | 'more' | 'pages' | 'plugins' | 'widgets' | 'copy-as' | 'selection' | 'order' | 'transform' | 'geometry' | 'view'
 const sketchDirect: EditorCommand[] = [
   'cut', 'copy', 'paste', 'duplicate', 'duplicate-behind', 'delete',
   'auto-layout', 'remove-auto-layout',
@@ -87,7 +88,7 @@ function menuButtons(menu: HTMLElement) {
 
 export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.state.selection.length ? 'canvas' : 'empty-canvas',
   candidates = [], layerPickerOnly = false, onLayerPreview, onClose, onEditText, onToggleUi, interfaceVisible = true,
-  onCollapseLayers }: CanvasContextMenuProps) {
+  onCollapseLayers, onOpenCursorChat }: CanvasContextMenuProps) {
   const { locale, uiMode } = useInterfacePreferences(), text = canvasText[locale]
   const state = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const root = useRef<HTMLDivElement>(null), submenu = useRef<HTMLDivElement>(null), close = useRef(onClose)
@@ -117,6 +118,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     order: locale === 'en' ? 'Arrange' : '排列',
     geometry: locale === 'en' ? 'Geometry' : '几何',
     view: text.viewMenu,
+    widgets: text.widgets,
     layers: figma || layerPickerOnly ? text.selectLayer : locale === 'en' ? 'Select' : '选择', pages: send ? (locale === 'en' ? 'Send To' : '发送至') : text.moveToPage, plugins: text.plugins, 'copy-as': text.copyAs, selection: text.selectSame,
   }
   const items = layerPickerOnly ? [] : canvasContextItems(editor, { profile, platform: shortcutPlatform(), desktop: !!desktopBridge() }, uiMode, origin)
@@ -327,6 +329,12 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           {pluginRows.map(plugin => <button type="button" role="menuitem" key={plugin.grant} onClick={() => openPlugins(plugin.grant)}>
             <span className="context-label">{plugin.name}</span>
           </button>)}
+        </> : name === 'widgets' ? <>
+          <button type="button" role="menuitem" onClick={() => {
+            restoreFocus.current = true
+            close.current()
+            queueMicrotask(requestOpenWidgetCatalog)
+          }}>{text.manageWidgets}</button>
         </> : name === 'more' ? items.filter(item => !grouped.has(item.command)).map(menuCommand)
           : name in sketchBranches ? commandRows(sketchBranches[name as SketchBranch])
           : items.filter(item => item.group === name).map(menuCommand)}
@@ -417,7 +425,13 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           <button type="button" role="menuitem" onClick={() => { close.current(); requestCommandSearch(previousFocus.current) }}>
             {figma ? commandSearchCopy(uiMode, locale).label : text.commandBar}
           </button>
+          {figma && <button type="button" role="menuitem"
+            disabled={!onOpenCursorChat || state.busy || editor.interactionActive}
+            onClick={() => { close.current(); onOpenCursorChat?.({ x, y }) }}>
+            <span className="context-label">{text.cursorChat}</span><kbd>/</kbd>
+          </button>}
           {figma && pluginPicker}
+          {figma && branchButton('widgets', !desktopBridge()?.plugins?.list || state.busy || editor.interactionActive)}
         </>}
       </>}
     </div>

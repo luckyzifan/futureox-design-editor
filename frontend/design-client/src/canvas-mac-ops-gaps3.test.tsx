@@ -319,7 +319,7 @@ test('the selected rectangle menu follows the Mac order and opens plugins withou
     '添加自动布局', '创建组件',
     '展平', '轮廓化描边', '用作蒙版',
     '显示/隐藏', '锁定/解锁', '水平翻转', '垂直翻转',
-    '插件', '选择图层', '移动到页面',
+    '检查设计', '插件', '选择图层', '移动到页面',
   ])
   const outline = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(button => button.getAttribute('aria-label') === '轮廓化描边')
   expect(outline?.disabled).toBe(true)
@@ -346,7 +346,7 @@ test('mounted empty-canvas menus list the Mac Figma and Sketch rows', async () =
   await act(async () => root.render(<CanvasContextMenu editor={editor} x={40} y={40} worldPoint={{ x: 10, y: 10 }} origin="empty-canvas" onToggleUi={() => {}} onClose={() => {}} />))
   expect(document.querySelector('.canvas-context-menu')?.getAttribute('data-menu-origin')).toBe('empty-canvas')
   expect(commands()).toEqual([
-    'paste-here', 'select-all', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'zoom-fit', 'zoom-100',
+    'paste-here', 'select-all', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'figma-show-comments', 'zoom-fit', 'zoom-100',
   ])
   expect(labels()).toContain('快速操作')
   expect(labels()).toContain('插件')

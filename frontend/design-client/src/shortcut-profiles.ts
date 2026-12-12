@@ -50,6 +50,7 @@ const common: ShortcutBinding[] = [
 ]
 const figmaBindings: ShortcutBinding[] = [
   { command: 'copy-as-png', combo: 'Mod+Shift+C' },
+  { command: 'figma-show-comments', combo: 'Shift+C' },
   { command: 'toggle-outlines', combo: 'Shift+O' },
   { command: 'toggle-outlines', combo: 'Mod+Y' },
   { command: 'detach-instance', combo: 'Mod+Alt+B' },

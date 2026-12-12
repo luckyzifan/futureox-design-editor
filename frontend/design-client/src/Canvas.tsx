@@ -96,7 +96,8 @@ import { createBox, localClockwiseAfter, resizeAnchorPoint, resizeBasisIsAxisAli
 import { fitBounds, isNativePinch, revealInView, screenToWorld, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
 import { WheelCameraGesture, WheelModifierHistory } from './wheel-camera-gesture'
 import { PenPriority, TouchContacts, decidePointerDown, pairCentroid, pinchCamera, pointerKind } from './pointer-gestures'
-import { desktopBridge,type LocalPeer } from './desktop'
+import { desktopBridge, type LocalCursorChat, type LocalPeer } from './desktop'
+import { CursorChat } from './CursorChat'
 import {
   kernelLayout,
   kernelStrokeHandles,
@@ -599,12 +600,14 @@ function MoveGapGuides({ gaps, zoom, crisp }: { gaps: NonNullable<SmartSnapResul
     testId="canvas-gap-snap" pillPrefix="canvas-gap-pill" />
 }
 
-export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers = [], zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onToggleUi, interfaceVisible, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false }: {
+export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers = [], cursorChats, postCursorChat, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onToggleUi, interfaceVisible, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false }: {
   sketchPrototype?: boolean
   renderPaused?: boolean
   releaseRetainedSource?: boolean
   checkVisual?: DesignCheckVisual
   editor: Editor; vectorToolbarDocked?: boolean; peers?:LocalPeer[]; zoomControlsTarget?: HTMLElement | null; compactChrome?: boolean
+  cursorChats?: ReadonlyMap<string, LocalCursorChat>
+  postCursorChat?: (text: string) => void
   blurEffectIndex?: number; blurStopIndex?: number; onSelectBlurStop?: (index: number) => void; onExitBlurEdit?: () => void
   editTextRef?: React.Ref<(id: string) => void>
   onToggleUi?: () => void
@@ -1697,9 +1700,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
   }
   useEffect(() => () => { if (hoverTimer.current !== null) clearTimeout(hoverTimer.current) }, [])
   const [contextMenu, setContextMenu] = useState<Pick<CanvasContextMenuProps, 'x' | 'y' | 'worldPoint' | 'origin' | 'candidates' | 'layerPickerOnly'> | null>(null)
+  const [cursorChat, setCursorChat] = useState<Point | null>(null)
   const [layerMenuPreview, setLayerMenuPreview] = useState<string | null>(null)
   const hover = uiMode === 'sketch' && !sketchHighlights ? null : contextMenu && uiMode === 'sketch' ? layerMenuPreview : state.hover
   useEffect(() => setContextMenu(null), [state.page, editor.sessionGeneration])
+  useEffect(() => setCursorChat(null), [uiMode, state.page, state.tool, editor.sessionGeneration, postCursorChat])
   const [pen, setPen] = useState<Pen | null>(null)
   const [penShift, setPenShift] = useState(false)
   const prototypeTab = usePrototypeTab()
@@ -2550,6 +2555,17 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         keyboardBox.current.session !== editor.sessionGeneration)) closeKeyboardBox()
   }, [editor, uiMode, state.page, editor.sessionGeneration])
   useEffect(() => () => { cancelComponentPlacement(editor) }, [editor, uiMode, state.page, editor.sessionGeneration])
+  const openCursorChat = useCallback((point?: Point) => {
+    const canvas = host.current
+    if (!canvas || !postCursorChat || interfacePreference.getSnapshot().uiMode !== 'figma' ||
+        editor.state.busy || editor.interactionActive || drag.current || penRef.current || pencil.current ||
+        ownsTextEntry(textEntryOwner.current) || !commitPendingEdits(editor)) return false
+    const box = canvas.getBoundingClientRect()
+    const cursor = editor.pointerScreen ?? { x: box.width / 2, y: box.height / 2 }
+    setContextMenu(null)
+    setCursorChat(point ?? { x: box.left + cursor.x, y: box.top + cursor.y })
+    return true
+  }, [editor, ownsTextEntry, postCursorChat])
   useEffect(() => {
     const nudge = createKeyboardNudgeGesture(editor)
     const arrows = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']
@@ -2570,6 +2586,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         return
       }
       if (shortcutTargetOwnsKeyboard(e.target)) { nudge.finish(); return }
+      if (e.target === host.current && e.key === '/' && !e.altKey && !e.ctrlKey && !e.metaKey &&
+          !e.repeat && openCursorChat()) { e.preventDefault(); return }
       if (e.code === 'KeyD' && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !e.repeat &&
           interfacePreference.getSnapshot().uiMode === 'figma') {
         if (drag.current || pencil.current || penRef.current || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
@@ -3222,7 +3240,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
       document.removeEventListener('focusin', focus)
       unsubscribeLayout()
     }
-  }, [editor, gradientKeyboardTarget])
+  }, [editor, gradientKeyboardTarget, openCursorChat])
   useEffect(() => {
     const el = host.current!
     const wheelGesture=new WheelCameraGesture()
@@ -5910,8 +5928,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
       </div>}
       {contextMenu && <CanvasContextMenu key={`${contextMenu.origin ?? ''}:${contextMenu.layerPickerOnly ? 1 : 0}:${contextMenu.x}:${contextMenu.y}`} editor={editor} {...contextMenu} onEditText={editSelectedText}
         onLayerPreview={uiMode === 'sketch' ? setLayerMenuPreview : undefined}
-        onToggleUi={onToggleUi} interfaceVisible={interfaceVisible}
+        onToggleUi={onToggleUi} interfaceVisible={interfaceVisible} onOpenCursorChat={postCursorChat ? openCursorChat : undefined}
         onClose={() => { setContextMenu(null); setLayerMenuPreview(null) }} />}
+      {uiMode === 'figma' && cursorChat && host.current && postCursorChat && <CursorChat canvas={host.current}
+        point={cursorChat} label={canvasText[locale].cursorChat} placeholder={canvasText[locale].cursorChatPlaceholder}
+        onText={postCursorChat} onClose={restore => {
+          setCursorChat(null)
+          if (restore) host.current?.focus({ preventScroll: true })
+        }} />}
       {textEdit && state.doc.nodes[textEdit] && (
         <CanvasTextEditor
           viewport={size}
@@ -6307,7 +6331,18 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
             const peerEntries = currentScene.selected(p.selection)
             return peerEntries.map(e=><rect key={`${p.id}:${e.id}`} data-peer-selection={e.id} x={e.bounds.x} y={e.bounds.y} width={e.bounds.width} height={e.bounds.height} fill="none" stroke="#a355e8" strokeWidth={1.5/zoom} pointerEvents="none"/>)
           })}
-          {peers.filter(p=>p.documentId===state.doc.id&&p.pageId===state.page&&p.cursor).map(p=><g key={p.id} data-peer-id={p.id} pointerEvents="none" transform={`translate(${p.cursor![0]} ${p.cursor![1]}) scale(${1/zoom})`}><path d="M0 0 L0 16 L5 11 L10 21 L14 19 L9 9 L16 8 Z" fill="#a355e8" stroke="white"/><text x={16} y={24} fontSize={11} fill="#8b3ccd">{p.name}</text></g>)}
+          {peers.filter(p=>p.documentId===state.doc.id&&p.pageId===state.page&&p.cursor).map(p=>{
+            const chat = uiMode === 'figma' ? cursorChats?.get(p.id) : undefined
+            return <g key={p.id} data-peer-id={p.id} pointerEvents="none"
+              transform={`translate(${p.cursor![0]} ${p.cursor![1]}) scale(${1/zoom})`}>
+              <path d="M0 0 L0 16 L5 11 L10 21 L14 19 L9 9 L16 8 Z" fill="#a355e8" stroke="white"/>
+              <text x={16} y={24} fontSize={11} fill="#8b3ccd">{p.name}</text>
+              {chat?.documentId === state.doc.id && chat.pageId === state.page && chat.expiresAt > Date.now() &&
+                <foreignObject x={16} y={29} width={242} height={80}>
+                <div className="canvas-peer-chat" data-testid="peer-cursor-chat">{chat.text}</div>
+              </foreignObject>}
+            </g>
+          })}
           {!hidePanChrome && widthNode &&
             widthHandles.map((h) => {
               const st = widthNode.strokes[state.widthStroke],

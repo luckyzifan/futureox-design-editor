@@ -342,6 +342,7 @@ function emptyCanvasMenu(editor: Editor, context: ShortcutContext, uiMode: UiMod
       shortcut: menuShortcut('toggle-outlines', context, context.platform === 'mac' ? 'Mod+Shift+O' : 'Mod+Y'),
     }),
     row('toggle-pixel-snapping', '对齐像素网格', 'Snap to pixel grid', 'view', { checked: !!editor.state.snapPixels }),
+    row('figma-show-comments', '显示/隐藏评论', 'Show/Hide comments', 'view', { checked: interfacePreference.getSnapshot().figmaComments }),
     row('zoom-fit', '缩放至全部', 'Zoom to fit', 'zoom'),
     row('zoom-100', '缩放至 100%', 'Zoom to 100%', 'zoom'),
   ]

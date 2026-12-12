@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Users } from 'lucide-react'
 import { AnchoredMenu } from './anchored-menu'
 import type { Editor } from './engine'
 import type { DesktopSession } from './desktop-session'
-import { desktopBridge, type LocalPeer, type WorkspaceDocument } from './desktop'
+import { desktopBridge, type LocalCursorChat, type LocalPeer, type WorkspaceDocument } from './desktop'
 import { followLabel, localLinkStatus, localWindowTitle, stripInternalErrorPrefix, useProfessionalDialogText } from './professional-dialog-messages'
 
 function cleanCaughtError(error: unknown): string {
@@ -17,6 +17,41 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
     [error, setError] = useState(''),
     [following, setFollowing] = useState<string | null>(null),
     [multiWindowActive, setMultiWindowActive] = useState(false)
+  const [cursorChats, setCursorChats] = useState(() => new Map<string, LocalCursorChat>())
+  const chat = desktopBridge()?.cursorChat
+  const postCursorChat = useCallback((text: string) => {
+    const { doc, page } = editor.state
+    void chat?.post({ text, documentId: doc.id, pageId: page }).catch(() => {})
+  }, [chat, editor])
+  useEffect(() => {
+    setCursorChats(previous => previous.size ? new Map() : previous)
+    if (!ready || !session || !chat) return
+    const timers = new Map<string, ReturnType<typeof setTimeout>>()
+    const remove = (id: string) => {
+      timers.delete(id)
+      setCursorChats(previous => {
+        if (!previous.has(id)) return previous
+        const next = new Map(previous)
+        next.delete(id)
+        return next
+      })
+    }
+    const unsubscribe = chat.onMessage(message => {
+      const remaining = message.expiresAt - Date.now()
+      if (message.documentId !== editor.state.doc.id || message.pageId !== editor.state.page ||
+          remaining <= 0 || remaining > 5000) return
+      const id = message.sessionId
+      clearTimeout(timers.get(id))
+      if (!message.text) { remove(id); return }
+      if (timers.size >= 8 && !timers.has(id)) return
+      timers.set(id, setTimeout(() => remove(id), remaining))
+      setCursorChats(previous => new Map(previous).set(id, message))
+    })
+    return () => {
+      unsubscribe()
+      for (const timer of timers.values()) clearTimeout(timer)
+    }
+  }, [chat, editor, ready, session])
   const followingRef = useRef(following)
   followingRef.current = following
   const multiWindowRef = useRef(multiWindowActive)
@@ -114,7 +149,8 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
       clearTimeout(timer)
     }
   }, [editor, session, ready])
-  return { peers, error, following, setFollowing, multiWindowActive: multiWindowActive || peers.length > 0 }
+  return { peers, error, following, setFollowing, multiWindowActive: multiWindowActive || peers.length > 0,
+    cursorChats, postCursorChat: ready && session && chat ? postCursorChat : undefined }
 }
 export function LocalWindowControl({
   editor,

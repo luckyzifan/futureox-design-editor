@@ -17,6 +17,8 @@
 .plugin-panel .plugin-panel-primary { background: var(--workspace-accent); border-color: var(--workspace-accent); color: #fff; font-weight: 550; }
 .plugin-panel .plugin-panel-primary:hover:not(:disabled) { background: var(--workspace-accent-hover, var(--workspace-accent)); }
 .plugin-panel p { margin: 0; color: var(--workspace-muted); font-size: 12px; line-height: 1.45; }
+.widget-catalog-search { display: grid; gap: 6px; }
+.widget-catalog-search input { min-height: 30px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field); color: var(--workspace-text); padding: 4px 8px; }
 .plugin-panel > footer { border-top: 1px solid var(--workspace-border); flex-wrap: wrap; }
 .plugin-panel [role="alert"] { color: var(--workspace-danger, #b63a42); padding: 8px 10px; border-radius: 6px; background: #fef3f2; border: 1px solid #fecdca; }
 .plugin-running-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 8px; background: var(--workspace-selected); border: 1px solid color-mix(in srgb, var(--workspace-accent) 30%, transparent); }

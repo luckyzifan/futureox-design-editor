@@ -12,3 +12,8 @@ export function requestOpenPlugins(grant?: string) {
   const accepted = pluginLaunchGrant(grant)
   window.dispatchEvent(new window.CustomEvent(OPEN_PLUGINS_EVENT, { detail: accepted ? { grant: accepted } : {} }))
 }
+
+export function requestOpenWidgetCatalog() {
+  if (typeof window === 'undefined') return
+  window.dispatchEvent(new window.CustomEvent(OPEN_PLUGINS_EVENT, { detail: { view: 'widgets' } }))
+}
