@@ -3141,7 +3141,11 @@ export class Editor {
     // Sketch ordinary paste centers in each selected frame or group. In-place
     // paste keeps the copied container-local position and does not step it.
     const step = replace || inPlace ? 0 : this.duplicateOffset
-    const centerContainers = sketch && !replace && !inPlace && selectedContainers
+    // Foreign clipboard roots (external SVG, OS screenshot) carry no source
+    // placement: subtracting the container origin would hide them outside the
+    // clip. Center them inside the chosen container instead.
+    const externalContent = content.roots.some(id => !content.placements?.[id])
+    const centerContainers = (sketch || externalContent) && !replace && !inPlace && selectedContainers
     try {
       for(const target of targets) {
         const page=this.state.doc.pages.find(p=>p.id===this.state.page)!,existing=new Set(page.children)
@@ -3157,7 +3161,7 @@ export class Editor {
           const at=replace?list.indexOf(target):anchor?list.indexOf(anchor)+1:list.length
           list.splice(at<0?list.length:at,0,...roots)
           const parentWorld=d.nodes[destination]?worldMatrix(d,destination):[1,0,0,1,0,0] as Matrix
-          const centerBox = centerContainers && (box.kind === 'group' || box.kind === 'frame')
+          const centerBox = centerContainers && (box.kind === 'group' || box.kind === 'frame' || (!sketch && box.kind === 'section'))
             ? selectionLocalBounds(before, box.id) : undefined
           for(const [i,id] of roots.entries()) {
             const source=content.roots[i],placement=content.placements?.[source]

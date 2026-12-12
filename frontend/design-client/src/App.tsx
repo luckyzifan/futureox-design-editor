@@ -36,6 +36,7 @@ import { frameSizePresetGate } from './frame-presets'
 import { LocalHome, HomeCanvasGate } from './LocalHome'
 import { localHomeSource, admitHomeDocumentCommand } from './local-home-source'
 import { classifyEditorDrop } from './editor-drop'
+import { appendDroppedFiles, dropWorldPoint } from './append-drop-files'
 import { libraryHostKind, libraryRailVisible } from './library-chrome'
 import { ownedPropertyPreviewTarget } from './property-preview'
 import { hasCanvasColorPicker } from './canvas-color-picker'
@@ -756,6 +757,27 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         cancelled ? ActionReason.superseded : ActionReason.validation)
       if (cancelled) editor.notify('图片导入期间画布已变化，请重新导入')
       else { const detail = error instanceof Error ? error.message : String(error); const status = importInputStatus(error); editor.notify(status ? detail : `图片导入失败: ${detail}`, status || { key: 'imageImportFailed', error: detail }) }
+    } finally { setImporting(false); trace.finish() }
+  }
+  async function importDroppedFiles(files: File[], point: { x: number; y: number }) {
+    const trace = beginEditorAction(editor, CanvasAction.import, ActionSource.menu, 313)
+    const diagnostics: ImportDiagnostic[] = []
+    try {
+      if (!ready || editor.interactionActive) { trace.result(ActionOutcome.blocked, ActionReason.notReady); editor.notify('请结束当前操作后导入图片', { key: 'imageImportBlockedActiveOperation' }); return }
+      if (!commitPendingEdits(editor)) { trace.result(ActionOutcome.blocked, ActionReason.validation); return }
+      setImporting(true)
+      const maxPixels = editor.state?.doc?.colorManagement ? 8_388_608 : 16_777_216
+      const result = await appendDroppedFiles(editor, files, point, async file => {
+        const image = await imageData(file, maxPixels)
+        return { uri: image.data, width: image.width, height: image.height }
+      }, file => { const diagnostic = beginImportDiagnostic(file, 'append', trace); diagnostics.push(diagnostic); return diagnostic })
+      trace.result(result.status === 'committed' ? ActionOutcome.committed : result.status === 'rejected' ? ActionOutcome.rejected : ActionOutcome.unchanged, result.status === 'rejected' ? ActionReason.validation : ActionReason.none)
+    } catch (error) {
+      const cancelled = error instanceof StaleImageImport || (diagnostics.length > 0 && diagnostics.every(diagnostic => diagnostic.fail(error) === ImportFailure.cancelled))
+      trace.result(cancelled ? ActionOutcome.cancelled : ActionOutcome.rejected,
+        cancelled ? ActionReason.superseded : ActionReason.validation)
+      if (cancelled) editor.notify('图片导入期间画布已变化，请重新导入')
+      else { const detail = error instanceof Error ? error.message : String(error); const status = importInputStatus(error); editor.notify(status ? detail : `导入失败: ${detail}`, status || { key: 'imageImportFailed', error: detail }) }
     } finally { setImporting(false); trace.finish() }
   }
   async function placeVideoFiles(list: File[]) {
@@ -2678,7 +2700,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           else editor.notify(message,{key})
           return
         }
-        if(decision.kind==='import-images'){void importImageFiles(decision.indexes.map(index=>files[index]));return}
+        if(decision.kind==='import-layers'){
+          try { void importDroppedFiles(decision.indexes.map(index=>files[index]), dropWorldPoint(editor, e.clientX, e.clientY)) }
+          catch (error) { editor.notify(error instanceof Error ? error.message : String(error)) }
+          return
+        }
         void openDroppedDesign(files[decision.index])
       }}
       onPointerDownCapture={(e) => {

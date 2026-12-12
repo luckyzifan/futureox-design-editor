@@ -71,3 +71,18 @@ test('invalid clipboard placement is rejected before replacing existing clipboar
  const {e,n}=fixture();e.select([n.id]);const packet=JSON.parse(e.exportClipboard()!);packet.placements[n.id].transform=[1,0,0,0,0,0]
  const before=e.state.doc;expect(()=>e.importClipboard(JSON.stringify(packet))).toThrow();expect(e.state.doc).toBe(before)
 })
+test('foreign clipboard content without placements centers inside the selected clipped frame',()=>{
+ const {e,b}=fixture()
+ const source=blank('clipboard'),icon=node('rectangle',0,0,48,48)
+ source.nodes[icon.id]=icon;source.pages[0].children=[icon.id]
+ e.importClipboard(JSON.stringify({format:'forma-nodes',version:1,document:source,roots:[icon.id]}))
+ e.select([b.id]);const before=e.state.doc
+ e.pasteToSelection()
+ const pasted=e.state.doc.nodes[e.state.selection[0]]
+ expect(allParents(e.state.doc).get(pasted.id)).toBe(b.id)
+ expect(pasted.transform[4]).toBeGreaterThanOrEqual(0)
+ expect(pasted.transform[5]).toBeGreaterThanOrEqual(0)
+ expect(pasted.transform[4]+pasted.width).toBeLessThanOrEqual(b.width)
+ expect(pasted.transform[5]+pasted.height).toBeLessThanOrEqual(b.height)
+ e.undo();expect(e.state.doc).toEqual(before)
+})

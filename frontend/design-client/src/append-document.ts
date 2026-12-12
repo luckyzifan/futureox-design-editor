@@ -17,8 +17,9 @@ function authoredRootBounds(document: DesignDocument, page: Page) {
 }
 
 /** One atomic append. A static group per source page keeps authored coordinates,
- * clips and animation keyframes intact, and makes each import easy to move. */
-export function appendDocument(target: DesignDocument, source: DesignDocument, pageId: string) {
+ * clips and animation keyframes intact, and makes each import easy to move.
+ * `origin` places the first group at an explicit world point (canvas drops). */
+export function appendDocument(target: DesignDocument, source: DesignDocument, pageId: string, origin?: { x: number; y: number }) {
   assertFdAppendSupported(source)
   const page = target.pages.find(p => p.id === pageId)
   if (!page) throw new Error('追加导入的页面已不存在')
@@ -42,8 +43,8 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
   // Measure the destination while every node is still attached to a page.
   const existing = authoredRootBounds(target, page)
   const occupied = unionBounds(existing)
-  let x = existing.length ? occupied.x + occupied.width + 120 : 0
-  const y = existing.length ? occupied.y : 0
+  let x = origin ? origin.x : existing.length ? occupied.x + occupied.width + 120 : 0
+  const y = origin ? origin.y : existing.length ? occupied.y : 0
   const roots = sourcePages.flatMap(p => p.children), nodes = Object.values(source.nodes)
   const semantics = captureClipboardSemantics(source, nodes, roots)
   // A canvas has one default prototype start; keep it when appending another

@@ -1,0 +1,155 @@
+import { appendDocument } from './append-document'
+import { StaleImageImport, type DecodedImportImage, type DecodeImportImage } from './append-image-files'
+import { screenToWorld } from './canvas-camera'
+import { canvasDropFrame } from './canvas-drop'
+import { VECTOR_DROP_EXTENSION } from './editor-drop'
+import type { Editor } from './engine'
+import { inverse, multiply, worldMatrix } from './geometry'
+import { importDesignBytes } from './import-design-bytes'
+import { ImportStage, type ImportDiagnostic } from './import-diagnostics'
+import { assertImportInputBytes } from './import-input-policy'
+import { GIF_FIRST_FRAME_RULE, imageData } from './image-import'
+import { prepareDocumentForEditing } from './kernel/picking'
+import { node, paint, type DesignDocument, type Point } from './model'
+
+type DropItem =
+  | { kind: 'image'; name: string; uri: string; width: number; height: number }
+  | { kind: 'svg'; document: DesignDocument }
+
+/** World point of a canvas drop, using the same camera projection as the canvas. */
+export function dropWorldPoint(editor: Editor, clientX: number, clientY: number): Point {
+  const canvas = typeof document === 'undefined' ? null : document.querySelector<HTMLElement>('[data-testid=canvas]')
+  if (!canvas) throw new Error('画布尚未显示，请显示画布后再导入')
+  const rect = canvas.getBoundingClientRect()
+  const point = screenToWorld(editor.flushPendingView(), { x: clientX - rect.left, y: clientY - rect.top })
+  if (![point.x, point.y].every(Number.isFinite)) throw new Error('画布视图无效，请重试')
+  return point
+}
+
+function droppedLayerName(fileName: string): string {
+  const base = fileName.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '').trim()
+  return (base || '导入图层').slice(0, 200)
+}
+
+async function readDropImage(file: File, diagnostic?: ImportDiagnostic): Promise<DecodedImportImage> {
+  diagnostic?.stage(ImportStage.read)
+  const image = await imageData(file)
+  diagnostic?.stage(ImportStage.decode)
+  return { uri: image.data, width: image.width, height: image.height }
+}
+
+/** Parent one newly created page child into the frame hit at `point`, in frame
+ * local coordinates, so clip, auto layout and moving the frame all include it. */
+function nestDroppedLayer(doc: DesignDocument, pageId: string, nodeId: string, point: Point) {
+  const page = doc.pages.find(p => p.id === pageId)
+  const created = doc.nodes[nodeId]
+  if (!page || !created) return
+  // An appended SVG group is already a page child; a created image is not.
+  // A second page reference would fail document validation and reject the import.
+  if (!page.children.includes(nodeId)) page.children.push(nodeId)
+  const containerId = canvasDropFrame(doc, pageId, [nodeId], point, true)
+  if (!containerId) return
+  const container = doc.nodes[containerId]
+  if (!container || container.children.includes(nodeId)) return
+  created.transform = multiply(inverse(worldMatrix(doc, containerId)), created.transform)
+  page.children = page.children.filter(id => id !== nodeId)
+  container.children.push(nodeId)
+}
+
+/** Import dropped SVG and raster files as layers of the current page in one
+ * undoable transaction. The first layer lands on the drop point; every layer
+ * keeps its file name and joins the frame under that point, if any. */
+export async function appendDroppedFiles(
+  editor: Editor,
+  files: File[],
+  point: Point,
+  decode: DecodeImportImage = readDropImage,
+  diagnose?: (file: File) => ImportDiagnostic,
+) {
+  if (![point.x, point.y].every(Number.isFinite)) throw new Error('导入位置无效')
+  const intended = { ...point }
+  const session = editor.sessionGeneration, document = editor.state.doc, page = editor.state.page, version = editor.state.version
+  const assertCurrent = () => {
+    if (editor.sessionGeneration !== session || editor.state.doc !== document || editor.state.page !== page ||
+      editor.state.version !== version || editor.interactionActive || editor.state.busy) throw new StaleImageImport()
+  }
+  const diagnostics = files.map(file => diagnose?.(file))
+  for (const diagnostic of diagnostics) diagnostic?.bindCancellation(() => {
+    try { assertCurrent(); return false } catch { return true }
+  })
+  let activeIndex = -1
+  try {
+  assertCurrent()
+  for (let index = 0; index < files.length; index++) {
+    activeIndex = index
+    const diagnostic = diagnostics[index]
+    if (diagnostic) diagnostic.run(ImportStage.admission, () => assertImportInputBytes(files[index].size))
+    else assertImportInputBytes(files[index].size)
+  }
+  const items: DropItem[] = []
+  for (let index = 0; index < files.length; index++) {
+    activeIndex = index
+    const file = files[index], diagnostic = diagnostics[index]
+    if (VECTOR_DROP_EXTENSION.test(file.name)) {
+      diagnostic?.stage(ImportStage.read)
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      assertCurrent()
+      diagnostic?.stage(ImportStage.decode)
+      // The same shared admission readDesignFile uses for SVG: the large-SVG
+      // MIME rule, the bounded artifact import, SVGZ decoding and document
+      // validation stay owned by importDesignBytes, not a direct importSvg call.
+      const imported = await importDesignBytes(bytes, /\.svgz$/i.test(file.name) ? 'svgz' : 'svg', droppedLayerName(file.name), file.type)
+      assertCurrent()
+      diagnostic?.stage(ImportStage.validate)
+      items.push({ kind: 'svg', document: prepareDocumentForEditing(imported.document) })
+    } else {
+      const { uri, width, height } = await (decode === readDropImage ? readDropImage(file, diagnostic) : decode(file))
+      items.push({ kind: 'image', name: droppedLayerName(file.name), uri, width, height })
+    }
+    assertCurrent()
+  }
+
+  assertCurrent()
+  const start = { x: intended.x, y: intended.y }
+  const spacing = 20
+  activeIndex = -1
+  for (const diagnostic of diagnostics) diagnostic?.stage(ImportStage.commit)
+  const result = editor.change('导入图层', doc => {
+    const currentPage = doc.pages.find(p => p.id === page)
+    if (!currentPage) return
+    let cursorX = start.x, cursorY = start.y
+    for (const item of items) {
+      if (item.kind === 'image') {
+        const imageNode = node('rectangle', cursorX, cursorY, item.width, item.height)
+        imageNode.name = item.name
+        imageNode.fills = [{ ...paint('#ffffff'), kind: 'image', image: item.uri, fit: 'cover' }]
+        doc.nodes[imageNode.id] = imageNode
+        nestDroppedLayer(doc, page, imageNode.id, { x: cursorX, y: cursorY })
+        cursorY += item.height + spacing
+      } else {
+        const groups = appendDocument(doc, item.document, page, { x: cursorX, y: cursorY })
+        let atX = cursorX
+        for (const id of groups) {
+          const group = doc.nodes[id]
+          if (!group) continue
+          nestDroppedLayer(doc, page, id, { x: atX, y: cursorY })
+          atX += group.width + 120
+        }
+        const first = groups.length ? doc.nodes[groups[0]] : undefined
+        cursorY += (first?.height ?? 0) + spacing
+      }
+    }
+  })
+  const gif = files.some(file => file.type === 'image/gif' || /\.gif$/i.test(file.name))
+  if (result?.status === 'committed') editor.notify(gif ? `已导入 ${items.length} 个图层。${GIF_FIRST_FRAME_RULE}` : `已导入 ${items.length} 个图层`)
+  const status = result?.status ?? 'unchanged'
+  for (const diagnostic of diagnostics) diagnostic?.result(status === 'committed' ? 1 : status === 'rejected' ? 3 : 2, status === 'committed' ? 1 : 0)
+  return { count: items.length, status }
+  } catch (error) {
+    for (let index = 0; index < diagnostics.length; index++) {
+      const sibling = activeIndex >= 0 && index !== activeIndex
+      diagnostics[index]?.fail(sibling ? new DOMException('', 'AbortError') : error, sibling)
+    }
+    throw error
+  }
+}

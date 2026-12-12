@@ -5597,6 +5597,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
             locale={locale}
             hitNodeAt={point => displayedHit(point) ?? undefined}
             hostRect={() => host.current?.getBoundingClientRect() ?? null}
+            panActive={spaceHeld || state.tool === 'hand'}
           />
         </Suspense>
       )}
