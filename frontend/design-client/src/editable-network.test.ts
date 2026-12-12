@@ -1,8 +1,17 @@
-import { expect, test } from 'vitest'
+import { beforeAll, expect, test } from 'vitest'
+import { readFile } from 'node:fs/promises'
 import { editableNetwork, materializeEditableNetwork, ELLIPSE_EDIT_KAPPA } from './editable-network'
-import { blank, node, type DesignDocument } from './model'
+import { blank, node, stroke, type DesignDocument } from './model'
 import { Editor } from './engine'
 import { VectorEngine } from './generated/design-kernel/design_kernel'
+import { initializePicking } from './kernel/picking'
+
+beforeAll(async () =>
+  initializePicking({
+    wasm: new Uint8Array(await readFile(new URL('../public/kernel/design_kernel_bg.wasm', import.meta.url))),
+    font: new Uint8Array(await readFile(new URL('../public/fonts/NotoSansSC.ttf', import.meta.url))),
+  }),
+)
 
 function render(document: DesignDocument) {
   const engine = new VectorEngine()
@@ -86,4 +95,21 @@ test('one actual edit can be materialized as one transaction and undo restores t
   expect(editor.state.doc.nodes[ellipse.id].network).toBeUndefined()
   expect(render(editor.state.doc)).toEqual(pixels)
   expect(editor.canUndo).toBe(false)
+})
+
+test('#2618 rounded rectangles enter vector editing on their authored radii instead of sharp corners', () => {
+  const rounded = node('rectangle', 4, 6, 120, 80)
+  rounded.radii = [12, 12, 12, 12]
+  rounded.strokes = [stroke('#000000', 2)]
+  const draft = editableNetwork(rounded)
+  expect(draft.edges.length).toBeGreaterThan(4)
+  expect(draft.vertices.some(vertex => vertex.x === 0 && vertex.y === 0)).toBe(false)
+  expect(draft.vertices.some(vertex => Math.abs(vertex.x - 12) < 1e-6 && Math.abs(vertex.y) < 1e-6)).toBe(true)
+  // The first real edit keeps the rounded outline and keeps the layer's
+  // individual stroke widths; only the radius parameters stop being primary.
+  draft.vertices[0].x += 2
+  const edited = materializeEditableNetwork(rounded, draft)
+  expect(edited.kind).toBe('vector')
+  expect(edited.network!.vertices.length).toBe(draft.vertices.length)
+  expect(edited.strokeWeights).toEqual(rounded.strokeWeights)
 })

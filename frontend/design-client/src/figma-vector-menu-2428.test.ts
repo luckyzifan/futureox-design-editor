@@ -326,3 +326,44 @@ test('#2428 Simplify and Offset open a parameter target without mutation; apply 
     }
   } finally { editor.dispose() }
 })
+test('#2619 Simplify curves instead of skipping them, and accepts 0 as an unchanged command', () => {
+  const { editor, vector } = openPathEditor(chainNetwork(true))
+  try {
+    const target = figmaVectorOperationTarget(editor, 'simplify')!
+    const before = editor.authoredDocument
+    const zero = applyFigmaVectorOperation(editor, target, 0)
+    expect(zero?.status).toBe('unchanged')
+    expect(editor.authoredDocument).toBe(before)
+    applyFigmaVectorOperation(editor, target, 10)
+    const network = editor.authoredDocument.nodes[vector.id].network!
+    expect(network.edges).toHaveLength(3)
+    expect(network.edges.every(edge => !edge.c1 && !edge.c2)).toBe(true)
+    expect(network.vertices.length).toBeLessThanOrEqual(4)
+    editor.undo()
+    expect(editor.authoredDocument).toEqual(before)
+  } finally { editor.dispose() }
+})
+
+test('#2619 Simplify keeps a closed polygon loop closed and preserves three or more anchors', () => {
+  const { editor, vector } = openPathEditor({
+    vertices: [
+      { id: 'a', x: 0, y: 0 }, { id: 'm', x: 40, y: 0 }, { id: 'b', x: 80, y: 0 },
+      { id: 'n', x: 80, y: 40 }, { id: 'c', x: 80, y: 80 }, { id: 'o', x: 0, y: 80 },
+    ],
+    edges: [
+      { id: 'e1', from: 'a', to: 'm' }, { id: 'e2', from: 'm', to: 'b' }, { id: 'e3', from: 'b', to: 'n' },
+      { id: 'e4', from: 'n', to: 'c' }, { id: 'e5', from: 'c', to: 'o' }, { id: 'e6', from: 'o', to: 'a' },
+    ],
+    fillRule: 'evenodd',
+  })
+  try {
+    const target = figmaVectorOperationTarget(editor, 'simplify')!
+    applyFigmaVectorOperation(editor, target, 10)
+    const network = editor.authoredDocument.nodes[vector.id].network!
+    expect(network.vertices.map(vertex => vertex.id).sort()).toEqual(['a', 'b', 'c', 'o'])
+    expect(network.edges).toHaveLength(4)
+    const degree = new Map<string, number>()
+    for (const edge of network.edges) for (const id of [edge.from, edge.to]) degree.set(id, (degree.get(id) ?? 0) + 1)
+    expect([...degree.values()]).toEqual([2, 2, 2, 2])
+  } finally { editor.dispose() }
+})

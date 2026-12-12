@@ -1556,3 +1556,56 @@ fn fig_export_round_trips_progressive_blur_dynamic_stroke_variable_width_and_slo
     bad_slot_inst.pages[0].children.push("inst1".into());
     assert!(fig::export_fig(&bad_slot_inst).is_err());
 }
+
+#[test]
+fn vertical_and_diagonal_lines_keep_their_authored_endpoints_through_fig_export() {
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 10, "id": "d", "name": "Lines",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["vertical", "diagonal"]}],
+        "nodes": {
+            "vertical": {"id": "vertical", "kind": "line", "name": "Vertical arrow", "width": 1, "height": 200,
+                "transform": [1, 0, 0, 1, 10, 10],
+                "network": {"vertices": [{"id": "a", "x": 0, "y": 0}, {"id": "b", "x": 0, "y": 200}],
+                    "edges": [{"id": "ab", "from": "a", "to": "b"}], "fillRule": "evenodd"},
+                "strokes": [{"paint": {"kind": "solid", "color": "#111111"}, "width": 2, "endMarker": "arrow"}]},
+            "diagonal": {"id": "diagonal", "kind": "line", "name": "Diagonal arrow", "width": 120, "height": 90,
+                "transform": [1, 0, 0, 1, 40, 40],
+                "network": {"vertices": [{"id": "c", "x": 0, "y": 0}, {"id": "d", "x": 120, "y": 90}],
+                    "edges": [{"id": "cd", "from": "c", "to": "d"}], "fillRule": "evenodd"},
+                "strokes": [{"paint": {"kind": "solid", "color": "#111111"}, "width": 2, "endMarker": "arrow"}]}
+        }
+    })).unwrap();
+    doc.validate().unwrap();
+    let bytes = fig::export_fig(&doc).unwrap();
+    let reopened = fig::import_fig_native(&bytes).unwrap();
+    reopened.validate().unwrap();
+    for (name, expected) in [
+        ("Vertical arrow", [[0., 0.], [0., 200.]]),
+        ("Diagonal arrow", [[0., 0.], [120., 90.]]),
+    ] {
+        let layer = reopened.nodes.values().find(|node| node.name == name).unwrap();
+        let network = layer.network.as_ref().expect("authored endpoints round-trip");
+        assert_eq!(network.vertices.len(), 2);
+        for (vertex, point) in network.vertices.iter().zip(expected) {
+            assert!((vertex.x - point[0]).abs() < 1e-3, "{name} x={}", vertex.x);
+            assert!((vertex.y - point[1]).abs() < 1e-3, "{name} y={}", vertex.y);
+        }
+        assert_eq!(layer.strokes[0].end_marker, futureox_design_kernel::stroke::Marker::Arrow);
+    }
+}
+
+#[test]
+fn path_text_fails_closed_instead_of_silently_dropping_the_binding() {
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 10, "id": "d", "name": "Path text",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["label"]}],
+        "nodes": {"label": {"id": "label", "kind": "text", "name": "On a path", "width": 80, "height": 20,
+            "text": "Label",
+            "textPath": {"network": {"vertices": [{"id": "a", "x": 0, "y": 0}, {"id": "b", "x": 80, "y": 0}],
+                "edges": [{"id": "ab", "from": "a", "to": "b"}], "fillRule": "evenodd"},
+                "offset": 0, "normal": 0, "reverse": false}}}
+    })).unwrap();
+    doc.validate().unwrap();
+    let error = fig::export_fig(&doc).unwrap_err().to_string();
+    assert!(error.contains("path text"), "{error}");
+}

@@ -262,7 +262,7 @@ function connect(draft: PenDraft, network: Network, vertexId: string) {
       id: uid(), from: draft.last, to: vertexId,
       ...(draft.outgoing ? { c1: { x: draft.outgoing.x, y: draft.outgoing.y } } : {}),
     })
-    if (vertexId === draft.first && draft.last !== draft.first && network.vertices.length >= 3) closed = true
+    if (vertexId === draft.first && draft.last !== draft.first && network.vertices.length >= 2) closed = true
   }
   return closed
 }
@@ -302,8 +302,8 @@ export function penPointerDown(draft: PenDraft, point: Point, alt: boolean, hit:
   return { healed: false, dragVertex: vertex.id, draft: { network, last: vertex.id, first: draft.first || vertex.id, closed } }
 }
 
-/** A drag past the threshold sets the forward handle. Alt drops the incoming
- * mirror; returning inside the threshold keeps the last handle. */
+/** A drag past the threshold sets the forward handle. Alt only breaks the
+ * outgoing/incoming mirror; the authored incoming curve is retained. */
 export function penHandleMove<T extends PenDraft>(draft: T, vertexId: string, start: Point, point: Point, alt: boolean, shift: boolean, threshold: number): T {
   if (distance(point, start) <= threshold) return draft
   const next = structuredClone(draft)
@@ -313,11 +313,16 @@ export function penHandleMove<T extends PenDraft>(draft: T, vertexId: string, st
   const placed = shift ? constrainToAngles(vertex, handle) : handle
   next.outgoing = placed
   const previous = next.network.edges.find(edge => edge.to === vertexId)
-  if (previous) {
-    if (alt) delete previous.c2
-    else previous.c2 = mirrorAcross(vertex, placed)
-  }
+  if (previous && !alt) previous.c2 = mirrorAcross(vertex, placed)
   return next
+}
+
+/** Figma toggles an anchor between a sharp corner and mirrored smooth handles.
+ * A corner gets one mirrored pair; a handled anchor drops both handles. */
+export function toggleAnchorSmoothing(network: Network, vertexId: string): boolean {
+  const incident = network.edges.filter(edge => edge.from === vertexId || edge.to === vertexId)
+  const authored = incident.some(edge => (edge.from === vertexId && edge.c1) || (edge.to === vertexId && edge.c2))
+  return changeCurveModes(network, [vertexId], authored ? 'straight' : 'mirrored')
 }
 
 export function popPenPoint<T extends PenDraft>(pen: T): T {

@@ -2,15 +2,24 @@
 import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeAll, expect, test, vi } from 'vitest'
+import { readFile } from 'node:fs/promises'
 import { Editor } from './engine'
-import { blank, node } from './model'
+import { blank, node, paint } from './model'
 import { PendingEditContext } from './pending-edit-context'
 import { interfacePreference } from './interface-preference'
 import { FigmaVectorEditToolbar } from './FigmaVectorEditToolbar'
 import { FigmaVectorPointControls } from './FigmaVectorPointControls'
-import { rectangleAnchorCorner, vectorEditChrome } from './figma-vector-edit'
+import { rectangleAnchorCorner, selectAllVectorAnchors, vectorEditChrome } from './figma-vector-edit'
 import { editableNetwork } from './editable-network'
+import { initializePicking } from './kernel/picking'
+
+beforeAll(async () =>
+  initializePicking({
+    wasm: new Uint8Array(await readFile(new URL('../public/kernel/design_kernel_bg.wasm', import.meta.url))),
+    font: new Uint8Array(await readFile(new URL('../public/fonts/NotoSansSC.ttf', import.meta.url))),
+  }),
+)
 
 test('vector edit chrome stays only for tools entered from vector edit', () => {
   expect(vectorEditChrome('select', false)).toEqual({ active: false, latched: false })
@@ -33,6 +42,19 @@ test('a sharp rectangle anchor maps to one corner radius slot', () => {
   expect(rectangleAnchorCorner(shape, { x: 60, y: 40 })).toBeNull()
   shape.network = editableNetwork(shape)
   expect(rectangleAnchorCorner(shape, { x: 0, y: 0 })).toBeNull()
+})
+
+test('#2618 vector edit select-all targets every anchor of the edited vector, not the page', () => {
+  const shape = node('vector', 0, 0, 100, 80)
+  shape.network = {
+    fillRule: 'evenodd',
+    vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 100, y: 0 }, { id: 'c', x: 50, y: 80 }],
+    edges: [{ id: 'ab', from: 'a', to: 'b' }, { id: 'bc', from: 'b', to: 'c' }, { id: 'ca', from: 'c', to: 'a' }],
+  }
+  expect(selectAllVectorAnchors(shape)).toEqual(['a', 'b', 'c'])
+  expect(selectAllVectorAnchors(node('rectangle', 0, 0, 20, 20))).toHaveLength(4)
+  expect(selectAllVectorAnchors(node('frame', 0, 0, 20, 20))).toBeNull()
+  expect(selectAllVectorAnchors(undefined)).toBeNull()
 })
 
 const bootstrap = await vi.hoisted(async () => {
@@ -122,5 +144,38 @@ test('selecting a rectangle anchor edits that corner radius and its handle mode'
   expect(edited.kind).toBe('vector')
   expect(edited.network?.curveModes?.[topRight]).toBe('mirrored')
   expect(edited.network?.edges.some(edge => edge.c1 || edge.c2)).toBe(true)
+  editor.dispose()
+})
+
+test('#2618 a closed straight vector anchor exposes its radius and keeps the contour editable', async () => {
+  const shape = node('vector', 40, 30, 100, 80)
+  shape.fills = [paint('#ef4444')]
+  shape.network = {
+    fillRule: 'evenodd',
+    vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 100, y: 0 }, { id: 'c', x: 50, y: 80 }],
+    edges: [{ id: 'ab', from: 'a', to: 'b' }, { id: 'bc', from: 'b', to: 'c' }, { id: 'ca', from: 'c', to: 'a' }],
+  }
+  const doc = blank('Vector corner')
+  doc.nodes[shape.id] = shape
+  doc.pages[0].children = [shape.id]
+  const editor = new Editor(doc)
+  editor.select([shape.id])
+  editor.set({ tool: 'vector', editingVertex: 'a', editingVertices: ['a'] })
+  const mount = mountDom()
+  await act(async () => root!.render(<PendingEditContext.Provider value={editor}>
+    <FigmaVectorPointControls editor={editor} node={editor.state.doc.nodes[shape.id]} styleScale={1} />
+  </PendingEditContext.Provider>))
+  const radius = mount.querySelector<HTMLInputElement>('input[aria-label="顶点圆角"]')!
+  expect(radius.disabled).toBe(false)
+  await act(async () => {
+    radius.focus()
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(radius, '8')
+    radius.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => radius.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+  const edited = editor.state.doc.nodes[shape.id]
+  expect(edited.kind).toBe('vector')
+  expect(edited.vectorGeometry?.cornerSource?.radii[0]).toBe(8)
+  expect(edited.vectorGeometry?.fillRule).toBe('evenodd')
   editor.dispose()
 })

@@ -142,6 +142,27 @@ describe('vector network and strokes', () => {
     expect(g.edges).toHaveLength(2)
     expect(g.edges[0].c1).toEqual({ x: 0, y: 50 })
   })
+  it('splitEdge rewrites paint-bucket faces with both replacement edges (#2618)', () => {
+    const g: Network = {
+      vertices: [
+        { id: 'a', x: 0, y: 0 },
+        { id: 'b', x: 100, y: 0 },
+        { id: 'c', x: 100, y: 100 },
+      ],
+      edges: [
+        { id: 'ab', from: 'a', to: 'b' },
+        { id: 'bc', from: 'b', to: 'c' },
+        { id: 'ca', from: 'c', to: 'a' },
+      ],
+      fillRule: 'evenodd',
+      filledFaces: [['ab', 'bc', 'ca']],
+    }
+    splitEdge(g, 'ab', 0.5)
+    const first = g.edges.find(edge => edge.from === 'a')!
+    const second = g.edges.find(edge => edge.from === first.to)!
+    expect(g.filledFaces).toEqual([[first.id, second.id, 'bc', 'ca']])
+    expect(g.filledFaces![0].every(id => g.edges.some(edge => edge.id === id))).toBe(true)
+  })
   it.each(['butt', 'round', 'square'] as const)('outlines %s caps', (cap) => {
     const g: Network = {
       vertices: [

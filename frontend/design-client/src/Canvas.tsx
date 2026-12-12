@@ -113,7 +113,7 @@ import {
   pickingGeometryEpoch,
   type StrokeHandle,
 } from './kernel/picking'
-import { profileTopology } from './stroke-profile'
+import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import React, { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor, EditorState, Tool, View } from './engine'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
@@ -156,7 +156,6 @@ import {
   edgeD,
   vertexIndex,
   distance,
-  lerp,
   pointInContours,
   segmentDistance,
 } from './geometry'
@@ -189,16 +188,17 @@ import { addAdjacentFigmaFrame, hoveredAdjacentFrame } from './figma-adjacent-fr
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
 import { toggleSketchMaxRadius, sketchRadiiAfterDrag, cornerHandlePoint, cornerRadiiAfterDrag, canvasGradientEdit, firstGlass, glassHandleLocal, glassLightAngle, gradientAngleFromLocal, gradientAngleHandle, gradientCrossHandle, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientStopOffset, gradientStopPoint, gradientSupportsCrossAxis, insertGradientStop, readGradientCrossRadius, rectangleCornerTarget, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
 import { endGradientCanvasEdit, gradientCanvasEdit, gradientCanvasEditing, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
-import { ellipseArcClosed, ellipseHandlePoints, rectangleCornerIndices, shapeParameterCaption, showEllipseHandles, showPolygonStarHandles } from './shape-control-handles'
+import { beginArcDrag, cornerRadiusAfterScreenDrag, dragEllipseArc, ellipseArcClosed, ellipseHandlePoints, rectangleCornerIndices, shapeParameterCaption, showEllipseHandles, showPolygonStarHandles, type ArcDragState } from './shape-control-handles'
 import { CanvasContextMenu, type CanvasContextMenuProps } from './CanvasContextMenu'
 import { ArrangementPreview } from './ArrangementPreview'
 import { enclosedSketchFrameLayers } from './sketch-frame-creation'
 import { isAlignmentCommand } from './alignment-availability'
 import { editablePointNetwork } from './editable-network'
+import { selectAllVectorAnchors } from './figma-vector-edit'
 import { pointNetworkPatch } from './vector-point-corners'
 import {
   PEN_BLUE, PEN_HIT_PX, constrainToAngles, penAffordance, penCurvePath, penHandleMove, penHitsNetwork,
-  penPointerDown, popPenPoint, dragBezierHandle, changeCurveModes, explicitCurveMode, pruneCurveModes, anchorModeLabels, SKETCH_CURVE_MODES, type PenDraft,
+  penPointerDown, popPenPoint, dragBezierHandle, changeCurveModes, explicitCurveMode, pruneCurveModes, anchorModeLabels, SKETCH_CURVE_MODES, toggleAnchorSmoothing, type PenDraft,
 } from './pen-geometry'
 import { ERASER_SCREEN_PX } from './vector-eraser'
 import { dragThresholdPassed, selectedGroupDragIntent, selectedChildDragIntent, selectedOwnedDragIntent, selectionPointerDown, frameTitleHit } from './canvas-pointer-intent'
@@ -369,6 +369,8 @@ type Drag = {
    * by baking geometry (width/height/styles), never by a scale matrix. */
   scaleFactor?: number
   scaleAnchorWorld?: Point
+  /** Unwrapped ellipse angle state while an arc start/sweep handle is dragged. */
+  arcDrag?: ArcDragState
 }
 type Pen = PenDraft & {
   session: number
@@ -3069,6 +3071,15 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         }
         return
       }
+      if (shortcut?.command === 'select-all' && mode === 'figma' && editor.state.tool === 'vector' && editor.state.selection.length === 1) {
+        const anchors = selectAllVectorAnchors(editor.state.doc.nodes[editor.state.selection[0]])
+        if (anchors) {
+          e.preventDefault()
+          if (editor.state.busy || editor.interactionActive) return
+          editor.set({ editingVertex: anchors[0], editingVertices: anchors })
+          return
+        }
+      }
       if (shortcut && !(shortcut.command === 'delete' && editor.state.tool === 'vector' && editor.state.editingVertex)) {
         if (shortcut.command.startsWith('set-tool-') && ownsTextEntry(textEntryOwner.current)) return
         nudge.finish()
@@ -3080,6 +3091,16 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         if (editor.state.tool === 'vector' && editor.state.editingVertex) {
           if (mode === 'sketch' && deleteSketchInteriorAnchor(editor)) return
           const vertices = new Set(editor.state.editingVertices?.length?editor.state.editingVertices:[editor.state.editingVertex])
+          const selected = editor.state.selection.length === 1 ? editor.state.doc.nodes[editor.state.selection[0]] : undefined
+          const anchors = selectAllVectorAnchors(selected, uiMode === 'sketch')
+          const removesEveryVertex = !!anchors && anchors.length > 0 && anchors.every(vertex => vertices.has(vertex))
+          // Removing every anchor leaves no editable geometry. Delete the layer
+          // in one step instead of committing a zero-vertex ghost vector.
+          if (removesEveryVertex) {
+            editor.set({ editingVertex: null, editingVertices: [] })
+            void dispatchEditorCommand(editor, 'delete')
+            return
+          }
           editor.update(
             editor.state.selection,
             (n) => {
@@ -4489,19 +4510,24 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
       if (d.parameter?.startsWith('arc')) {
         const local = apply(inverse(d.matrices[d.node.id]), p)
         const origin = apply(inverse(d.matrices[d.node.id]), d.start)
-        const unit = (point: Point) => ({ x: (point.x - d.node!.width / 2) / (d.node!.width / 2), y: (point.y - d.node!.height / 2) / (d.node!.height / 2) })
-        const at = unit(local), from = unit(origin)
-        const arc = { startAngle: 0, sweepAngle: Math.PI * 2, innerRadius: 0, ...d.node.arc }
-        let delta = Math.atan2(at.y, at.x) - Math.atan2(from.y, from.x)
-        delta = Math.atan2(Math.sin(delta), Math.cos(delta))
-        if (e.shiftKey) delta = Math.round(delta / (Math.PI / 12)) * Math.PI / 12
-        if (d.parameter === 'arcStart') arc.startAngle += delta
-        if (d.parameter === 'arcSweep') arc.sweepAngle = Math.max(-Math.PI * 2, Math.min(Math.PI * 2, arc.sweepAngle + delta))
-        if (d.parameter === 'arcInner') arc.innerRadius = Math.max(0, Math.min(1, arc.innerRadius + Math.hypot(at.x, at.y) - Math.hypot(from.x, from.y)))
-        editor.preview({ [d.node.id]: { arc } }); return
+        const base = { startAngle: 0, sweepAngle: Math.PI * 2, innerRadius: 0, ...d.node.arc }
+        if (d.parameter === 'arcInner') {
+          const unit = (point: Point) => ({ x: (point.x - d.node!.width / 2) / (d.node!.width / 2), y: (point.y - d.node!.height / 2) / (d.node!.height / 2) })
+          const at = unit(local), from = unit(origin)
+          base.innerRadius = Math.max(0, Math.min(1, base.innerRadius + Math.hypot(at.x, at.y) - Math.hypot(from.x, from.y)))
+          editor.preview({ [d.node.id]: { arc: base } })
+          return
+        }
+        if (d.parameter === 'arcStart' || d.parameter === 'arcSweep') {
+          const state = d.arcDrag ?? beginArcDrag(base, d.node.width, d.node.height, origin)
+          const next = dragEllipseArc(state, d.node.width, d.node.height, local, d.parameter, e.shiftKey)
+          d.arcDrag = next
+          editor.preview({ [d.node.id]: { arc: next.arc } })
+          return
+        }
       }
       if (d.parameter === 'cornerRadius') {
-        editor.preview({ [d.node.id]: { cornerRadius: Math.max(0, (d.node.cornerRadius ?? 0) + (d.screen.y - pointerScreen.y) / d.view.zoom) } }); return
+        editor.preview({ [d.node.id]: { cornerRadius: cornerRadiusAfterScreenDrag(d.node.cornerRadius ?? 0, pointerScreen.y - d.screen.y, d.view.zoom) } }); return
       }
       if (d.node.sketchFade && (d.parameter === 'fade-from' || d.parameter === 'fade-to' ||
           d.parameter === 'fade-stop' || d.parameter === 'fade-aspect')) {
@@ -4630,13 +4656,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
       point[d.widthSide] = value
       if (e.shiftKey) point[d.widthSide === 'left' ? 'right' : 'left'] = value
       const ps = st.widthProfile!
-      if (
-        profileTopology(d.node).closed &&
-        ps[0].position === 0 &&
-        ps.at(-1)!.position === 1 &&
-        h.index === 0
-      )
-        ps[ps.length - 1] = { ...ps[0], position: 1 }
+      // Both seam handles (index 0 and the last) edit the same authored point.
+      if (profileTopology(d.node).closed) syncProfileSeamAt(ps, h.index)
       editor.preview({ [d.node.id]: { strokes } })
       return
     }
@@ -7117,19 +7138,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
                       [vectorNode.id],
                       (n) => {
                         const network = n.network ?? editablePointNetwork(n)
-                        for (const edge of network.edges) {
-                          if (edge.from === v.id) {
-                            const to = network.vertices.find((p) => p.id === edge.to)!
-                            edge.c1 = lerp(v, to, 0.33)
-                          }
-                          if (edge.to === v.id) {
-                            const from = network.vertices.find((p) => p.id === edge.from)!
-                            edge.c2 = lerp(v, from, 0.33)
-                          }
-                        }
+                        toggleAnchorSmoothing(network, v.id)
                         if (!n.network) Object.assign(n, pointNetworkPatch(n, network))
                       },
-                      '转换为曲线节点',
+                      '切换矢量锚点',
                     )
                   }}
                 >{mode && <title>{anchorModeLabels[mode][locale === 'en' ? 1 : 0]}</title>}</rect>

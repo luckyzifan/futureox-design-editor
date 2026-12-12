@@ -240,3 +240,20 @@ test('figma ruler right-click opens the ruler menu and does not bubble to the ca
  expect(labels.some(label=>label.includes('锁定参考线'))).toBe(true)
  expect(labels.some(label=>label.includes('重置标尺原点'))).toBe(false)
 })
+
+test('#2619 bend prefers the selected editable vector when the pointer reports no hit target', async () => {
+  const line = node('line', 20, 20, 80, 80)
+  line.fills = []
+  editor.change('fixture', d => { d.nodes[line.id] = line; d.pages[0].children.push(line.id) })
+  editor.select([line.id])
+  target = null
+  await renderUtility('bend')
+  const version = editor.state.version
+  await act(async () => {
+    utility.start(event(60, 60), { x: 60, y: 60 }, 1)
+    utility.end(event(80, 40), { x: 80, y: 40 })
+  })
+  expect(editor.state.version).toBeGreaterThan(version)
+  expect(editor.state.doc.nodes[line.id].network!.edges[0].c1).toBeDefined()
+  expect(outcomes(CanvasAction.bend).at(-1)?.actionOutcome).toBe(ActionOutcome.committed)
+})

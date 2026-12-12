@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { changeCurveModes, constrainToAngles, deleteAndHealVertex, dragBezierHandle, mirrorAcross, penHandleMove, penPointerDown, popPenPoint, type PenDraft } from './pen-geometry'
+import { changeCurveModes, constrainToAngles, deleteAndHealVertex, dragBezierHandle, mirrorAcross, penHandleMove, penPointerDown, popPenPoint, toggleAnchorSmoothing, type PenDraft } from './pen-geometry'
 import type { Network } from './model'
 
 const empty = (): PenDraft => ({ network: { vertices: [], edges: [], fillRule: 'evenodd' }, last: null, first: null })
@@ -123,4 +123,48 @@ test('delete and heal drops a branch point and its edges when more than two meet
   const healed = deleteAndHealVertex(network, 'a')
   expect(healed.vertices.map(vertex => vertex.id).sort()).toEqual(['b', 'c', 'd'])
   expect(healed.edges).toHaveLength(0)
+})
+
+test('#2618 option breaks only the forward mirror and keeps the authored incoming curve', () => {
+  let draft = empty()
+  draft = penPointerDown(draft, { x: 0, y: 0 }, false, 8).draft
+  draft = penHandleMove(draft, draft.last!, { x: 0, y: 0 }, { x: 0, y: 40 }, false, false, 2)
+  const second = penPointerDown(draft, { x: 100, y: 0 }, false, 8)
+  const mirrored = penHandleMove(second.draft, second.dragVertex!, { x: 100, y: 0 }, { x: 140, y: -30 }, false, false, 2)
+  const authored = mirrored.network.edges[0].c2
+  expect(authored).toBeDefined()
+  const broken = penHandleMove(mirrored, second.dragVertex!, { x: 100, y: 0 }, { x: 160, y: -10 }, true, false, 2)
+  expect(broken.network.edges[0].c2).toEqual(authored)
+  expect(broken.outgoing).toEqual({ x: 160, y: -10 })
+})
+
+test('#2618 a two-anchor curved path can close into a leaf', () => {
+  let draft = empty()
+  draft = penPointerDown(draft, { x: 0, y: 0 }, false, 8).draft
+  draft = penHandleMove(draft, draft.last!, { x: 0, y: 0 }, { x: 0, y: 60 }, false, false, 2)
+  const second = penPointerDown(draft, { x: 100, y: 0 }, false, 8)
+  draft = penHandleMove(second.draft, second.dragVertex!, { x: 100, y: 0 }, { x: 100, y: -60 }, false, false, 2)
+  const closing = penPointerDown(draft, { x: 0, y: 0 }, false, 8)
+  expect(closing.draft.closed).toBe(true)
+  expect(closing.draft.network.vertices).toHaveLength(2)
+  expect(closing.draft.network.edges).toHaveLength(2)
+  expect(closing.draft.network.edges.every(edge => edge.c1 || edge.c2)).toBe(true)
+})
+
+test('#2618 double-click toggles a corner anchor to mirrored handles and back', () => {
+  const network: Network = {
+    fillRule: 'evenodd',
+    vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 60, y: 40 }, { id: 'c', x: 120, y: 0 }],
+    edges: [{ id: 'ab', from: 'a', to: 'b' }, { id: 'bc', from: 'b', to: 'c' }],
+  }
+  expect(toggleAnchorSmoothing(network, 'b')).toBe(true)
+  const smooth = network.edges.find(edge => edge.id === 'ab')!.c2!
+  const outgoing = network.edges.find(edge => edge.id === 'bc')!.c1!
+  expect(smooth.x + outgoing.x).toBeCloseTo(120, 8)
+  expect(smooth.y + outgoing.y).toBeCloseTo(80, 8)
+  expect(network.curveModes?.b).toBe('mirrored')
+  expect(outgoing).toBeDefined()
+  expect(toggleAnchorSmoothing(network, 'b')).toBe(true)
+  expect(network.edges.every(edge => !edge.c1 && !edge.c2)).toBe(true)
+  expect(network.curveModes?.b).toBe('straight')
 })

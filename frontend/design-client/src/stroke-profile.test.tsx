@@ -10,7 +10,7 @@ import {
 import { strokeFixture } from './stroke-fixtures'
 import { Editor } from './engine'
 import { validateDocument, node, stroke, blank } from './model'
-import { profilePreset } from './stroke-profile'
+import { profilePreset, profilePresetName, syncProfileSeamAt } from './stroke-profile'
 import { svgSource } from './export'
 import { geometry_json, VectorEngine } from './generated/design-kernel/design_kernel'
 beforeAll(async () =>
@@ -125,4 +125,34 @@ test('closed endpoint mismatches fail in both frontend and Rust WASM', () => {
   const e = new VectorEngine()
   expect(() => e.load_document(JSON.stringify(doc))).toThrow()
   e.free()
+})
+
+test('#2619 the profile dropdown names the authored preset and both seam handles stay linked', () => {
+  expect(profilePresetName(undefined, true)).toBe('uniform')
+  for (const closed of [true, false]) {
+    for (const name of closed ? ['spindle', 'wave', 'one-side', 'custom'] : ['spindle', 'wave', 'one-side', 'taper', 'grow', 'custom'])
+      expect(profilePresetName(profilePreset(name, closed), closed)).toBe(name)
+  }
+  const seam = [{ position: 0, left: 0.5, right: 0.5 }, { position: 0.5, left: 1, right: 1 }, { position: 1, left: 0.5, right: 0.5 }]
+  seam[2] = { ...seam[2], left: 2 }
+  syncProfileSeamAt(seam, 2)
+  expect(seam[0]).toEqual({ position: 0, left: 2, right: 0.5 })
+  seam[0] = { ...seam[0], right: 3 }
+  syncProfileSeamAt(seam, 0)
+  expect(seam[2]).toEqual({ position: 1, left: 2, right: 3 })
+})
+
+test('#2619 the stroke inspector exposes a dynamic-stroke entry', async () => {
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { StrokeProfilePanel } = await import('./StrokeProfilePanel')
+  const doc = blank('dynamic'), shape = node('rectangle', 0, 0, 80, 40)
+  shape.strokes = [stroke('#000000', 2)]
+  doc.nodes[shape.id] = shape
+  doc.pages[0].children = [shape.id]
+  const editor = new Editor(doc)
+  try {
+    const html = renderToStaticMarkup(<StrokeProfilePanel n={shape} index={0} editor={editor} update={() => {}} />)
+    expect(html).toContain('data-testid="dynamic-stroke"')
+    expect(html).toContain('启用动态描边')
+  } finally { editor.dispose() }
 })

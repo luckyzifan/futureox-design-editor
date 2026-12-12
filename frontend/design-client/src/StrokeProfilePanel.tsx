@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { supportsIndividualStrokes, type DesignNode, type WidthPoint } from './model'
 import { NumberField } from './fields'
 import { UnitNumberField } from './UnitNumberField'
@@ -6,7 +6,7 @@ import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { propertyUnits, styleUnitDescription } from './property-units'
 import { useInterfacePreferences } from './interface-preference'
 import { usePropertyText } from './property-interface-messages'
-import { profilePreset, profileTopology } from './stroke-profile'
+import { profilePreset, profilePresetName, profileTopology, syncProfileSeamAt } from './stroke-profile'
 import type { Editor } from './engine'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 
@@ -71,6 +71,7 @@ export function StrokeProfilePanel({
   const { locale, tr: trProp } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
   const [customExpandedId, setCustomExpandedId] = useState<string | null>(null)
+  const [sideSelection, setSideSelection] = useState<IndividualStrokeSide | null>(null)
   const s = n.strokes[index],
     ps = s.widthProfile || [],
     topology = profileTopology(n)
@@ -78,11 +79,16 @@ export function StrokeProfilePanel({
   const detectedSide = individualStrokeSideOf(n.strokeWeights)
   const hasSideBindings = Object.keys(n.bindings || {}).some(k => k.startsWith('strokeWeights.'))
   const customOpen = customExpandedId === n.id || detectedSide === 'custom' || (hasSideBindings && n.strokeWeights !== undefined)
-  const activeSide: IndividualStrokeSide = customOpen && n.strokeWeights !== undefined ? 'custom' : detectedSide
+  const activeSide: IndividualStrokeSide = sideSelection
+    ?? (customOpen && n.strokeWeights !== undefined ? 'custom' : detectedSide)
+  // The chosen side owns the panel even while its weight is temporarily 0,
+  // where value inference alone would expand the four-side grid.
+  useEffect(() => { setSideSelection(null) }, [n.id, n.strokeWeights === undefined])
   const units = canUseIndividual ? propertyUnits(editor.state.doc, n.id, editor.parentMap()) : undefined
   const unitScale = units?.style ?? 1
   const unitDescription = canUseIndividual ? styleUnitDescription(editor.state.doc, [n.id], editor.parentMap()) : undefined
   const selectSide = (nextSide: IndividualStrokeSide) => {
+    setSideSelection(nextSide)
     if (nextSide === 'custom') setCustomExpandedId(n.id)
     else setCustomExpandedId(null)
     update((target) => {
@@ -125,8 +131,7 @@ export function StrokeProfilePanel({
   const change = (i: number, patch: Partial<WidthPoint>) => {
     const next = structuredClone(ps)
     next[i] = { ...next[i], ...patch }
-    if (topology.closed && i === ps.length - 1 && ps[0].position === 0 && next[i].position === 1)
-      next[0] = { ...next[i], position: 0 }
+    if (topology.closed) syncProfileSeamAt(next, i)
     replace(next)
   }
   const add = () => {
@@ -213,7 +218,7 @@ export function StrokeProfilePanel({
         {tr('宽度轮廓')}
         <select
           aria-label={tr('宽度轮廓')}
-          value={ps.length ? 'custom' : 'uniform'}
+          value={profilePresetName(ps, topology.closed)}
           disabled={topology.branched || n.kind === 'text'}
           onChange={(e) => replace(profilePreset(e.target.value, topology.closed))}
         >
@@ -231,6 +236,26 @@ export function StrokeProfilePanel({
         </select>
       </label>
       {topology.branched && <small>{tr('分叉路径需先拆分为独立路径')}</small>}
+      {!['text', 'slice'].includes(n.kind) && !n.booleanOperation && <details className="dynamic-stroke" data-testid="dynamic-stroke">
+        <summary>{trProp('动态描边')}</summary>
+        <label className="check-row">
+          <input type="checkbox" aria-label={trProp('启用动态描边')} checked={!!n.dynamicStroke}
+            onChange={event => update(target => {
+              if (['text', 'slice'].includes(target.kind) || target.booleanOperation) return
+              if (event.target.checked) target.dynamicStroke = { frequency: 4, wiggle: 2, smoothen: 0.5 }
+              else delete target.dynamicStroke
+            }, '动态描边')} />
+          {trProp('启用动态描边')}
+        </label>
+        {n.dynamicStroke && <div className="field-grid">
+          <NumberField label={trProp('频率')} value={n.dynamicStroke.frequency} min={0} max={100} step={1}
+            onChange={value => update(target => { if (target.dynamicStroke) target.dynamicStroke.frequency = value }, '动态描边频率')} />
+          <NumberField label={trProp('波动')} value={n.dynamicStroke.wiggle} min={0} max={100} step={1}
+            onChange={value => update(target => { if (target.dynamicStroke) target.dynamicStroke.wiggle = value }, '动态描边波动')} />
+          <NumberField label={trProp('平滑')} value={n.dynamicStroke.smoothen} min={0} max={1} step={0.05}
+            onChange={value => update(target => { if (target.dynamicStroke) target.dynamicStroke.smoothen = value }, '动态描边平滑')} />
+        </div>}
+      </details>}
       {!!ps.length && (
         <>
           <small>

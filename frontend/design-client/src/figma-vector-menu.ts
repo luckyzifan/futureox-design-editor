@@ -1,6 +1,6 @@
 import type { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
-import { multiply, translate } from './geometry'
+import { edgePoints, multiply, segmentDistance, strokeWalks, translate, vertexIndex } from './geometry'
 import { changeCurveModes, deleteAndHealVertex } from './pen-geometry'
 import { lockedSelectionIds } from './canvas-menu-model'
 import { splitVectorPaths } from './vector-split-paths'
@@ -293,10 +293,93 @@ export function validFigmaVectorValue(target: FigmaVectorOperationTarget, raw: n
   return Number.isFinite(raw) && (target.kind === 'simplify' ? raw >= 0 && raw <= 100 : Math.abs(raw) <= 10000)
 }
 
-function simplifyNetwork(network: Network, tolerance: number) {
+type SimplifiedSample = { x: number; y: number; id?: string }
+
+/** Ramer–Douglas–Peucker over flattened samples. Curve samples participate, so
+ * pencil and pen cubics simplify to a shorter approximation instead of being
+ * ignored wholesale. Endpoints are always kept. */
+function simplifySamples(samples: readonly SimplifiedSample[], tolerance: number): SimplifiedSample[] {
+  if (samples.length <= 2) return [...samples]
+  const keep = new Uint8Array(samples.length)
+  keep[0] = 1; keep[samples.length - 1] = 1
+  const stack: [number, number][] = [[0, samples.length - 1]]
+  while (stack.length) {
+    const [start, end] = stack.pop()!
+    if (end <= start + 1) continue
+    let best = -1, furthest = tolerance
+    for (let index = start + 1; index < end; index++) {
+      const distance = segmentDistance(samples[index], samples[start], samples[end])
+      if (distance > furthest) { furthest = distance; best = index }
+    }
+    if (best >= 0) {
+      keep[best] = 1
+      stack.push([start, best], [best, end])
+    }
+  }
+  return samples.filter((_, index) => keep[index] === 1)
+}
+
+function simplifyCurvedWalks(network: Network, tolerance: number): boolean {
+  if ([...degree(network).values()].some(value => value > 2)) return false
+  const points = vertexIndex(network)
+  const edges = new Map(network.edges.map(edge => [edge.id, edge]))
+  const removedVertices = new Set<string>()
+  const addedVertices: Network['vertices'] = []
+  const sampleTolerance = Math.min(0.25, tolerance / 2)
+  const maxSamples = 4096
+  let totalSamples = 0
+  let changed = false
+  for (const walk of strokeWalks(network)) {
+    if (!walk.edges.some(({ edge }) => edge.c1 || edge.c2)) continue
+    const samples: SimplifiedSample[] = []
+    for (const { edge, reverse } of walk.edges) {
+      const edgeSamples = edgePoints(network, edge, reverse, sampleTolerance, points)
+      if (edgeSamples.length < 2) return false
+      totalSamples += edgeSamples.length
+      if (totalSamples > maxSamples) return false
+      for (let at = samples.length ? 1 : 0; at < edgeSamples.length; at++) {
+        const id = at === 0 ? (reverse ? edge.to : edge.from)
+          : at === edgeSamples.length - 1 ? (reverse ? edge.from : edge.to) : undefined
+        samples.push({ ...edgeSamples[at], id })
+      }
+    }
+    const simplified = simplifySamples(samples, tolerance - sampleTolerance)
+    const vertices = walk.closed ? simplified.slice(0, -1) : simplified
+    const count = walk.closed ? vertices.length : vertices.length - 1
+    if (vertices.length < (walk.closed ? 3 : 2) || count > walk.edges.length) continue
+    for (const { edge } of walk.edges) {
+      edges.delete(edge.id)
+      removedVertices.add(edge.from)
+      removedVertices.add(edge.to)
+    }
+    const ids = vertices.map(point => {
+      if (point.id) {
+        removedVertices.delete(point.id)
+        return point.id
+      }
+      const id = uid()
+      addedVertices.push({ id, x: point.x, y: point.y })
+      return id
+    })
+    for (let index = 0; index < count; index++) {
+      const id = walk.edges[index].edge.id
+      edges.set(id, { id, from: ids[index], to: ids[(index + 1) % ids.length] })
+    }
+    changed = true
+  }
+  if (!changed) return false
+  network.vertices = [...network.vertices.filter(vertex => !removedVertices.has(vertex.id)), ...addedVertices]
+  network.edges = [...edges.values()]
+  for (const id of removedVertices) delete network.curveModes?.[id]
+  if (network.curveModes && !Object.keys(network.curveModes).length) delete network.curveModes
+  return true
+}
+
+function simplifyNetwork(network: Network, tolerance: number): boolean {
   if (network.filledFaces?.length) return false
   const limit = Math.max(0, Math.min(100, tolerance))
   if (limit <= 0) return false
+  if (network.edges.some(edge => edge.c1 || edge.c2)) return simplifyCurvedWalks(network, limit)
   const points = new Map(network.vertices.map((vertex, order) => [vertex.id, { vertex, order }]))
   const edges = new Map<string, Edge>()
   const adjacency = new Map<string, Edge[]>()
