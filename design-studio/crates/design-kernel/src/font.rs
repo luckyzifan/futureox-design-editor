@@ -3864,17 +3864,37 @@ impl Fonts {
     /// Cluster admission for one shaping face. Control and joiner code points
     /// never need a glyph. A COLR/CPAL color glyph is not admitted: this
     /// pipeline composites outlines only, so the outline-less base glyph of a
-    /// colored emoji would paint nothing. The cluster then falls through to a
-    /// monochrome sibling family (e.g. Segoe UI Symbol) and finally to the
-    /// embedded default's `.notdef` box instead of a silent blank. COLRv0
-    /// layer compositing remains a tracked gap; SVG/sbix color tables are
-    /// outside this check and still shape whatever outline they carry.
+    /// colored emoji would paint nothing. Bitmap-only emoji (sbix/CBDT) and
+    /// SVG-only glyphs have the same problem and are rejected by the outline
+    /// probe below. The cluster then falls through to a monochrome sibling
+    /// family (e.g. Segoe UI Symbol) and finally to the embedded default's
+    /// `.notdef` box instead of a silent blank. COLRv0 layer compositing
+    /// remains a tracked gap.
     fn face_covers_char(face: &ttf_parser::Face<'_>, c: char) -> bool {
-        if c.is_control() || matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0e}' | '\u{fe0f}') {
+        if c.is_control() || c.is_whitespace() || matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0e}' | '\u{fe0f}') {
             return true;
         }
-        face.glyph_index(c)
-            .is_some_and(|glyph| !face.is_color_glyph(glyph))
+        let Some(glyph) = face.glyph_index(c) else {
+            return false;
+        };
+        if face.is_color_glyph(glyph) {
+            return false;
+        }
+        // Only color-capable faces need an outline probe. Probing every glyph
+        // in an ordinary text face would add a shaping-time cost for no gain.
+        let color_tables = face.tables();
+        if color_tables.sbix.is_none()
+            && color_tables.cbdt.is_none()
+            && color_tables.ebdt.is_none()
+            && color_tables.bdat.is_none()
+            && color_tables.svg.is_none()
+        {
+            return true;
+        }
+        // A mapped glyph can still be bitmap/SVG-only. Admitting it would make
+        // the whole cluster paint nothing and shadow a later outline fallback.
+        let mut outline = crate::font_glyph_cache::Outline::default();
+        face.outline_glyph(glyph, &mut outline).is_some()
     }
     fn shape(
         &self,
@@ -8715,6 +8735,7 @@ mod fig_text_flow_tests {
         let noto = fallback_test_fonts().1;
         let face = ttf_parser::Face::parse(&noto, 0).unwrap();
         assert!(Fonts::face_covers_char(&face, '你'));
+        assert!(Fonts::face_covers_char(&face, ' '));
         assert!(Fonts::face_covers_char(&face, '\u{200d}'));
         assert!(Fonts::face_covers_char(&face, '\n'));
         assert!(!Fonts::face_covers_char(&face, '\u{e000}'));

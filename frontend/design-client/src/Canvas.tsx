@@ -1984,7 +1984,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       const timer = setTimeout(() => {
         if (pointer === hoverPoint.current && hover === editor.state.hover && hoverSource === editor.state.hoverSource)
           refreshHover.current()
-      }, 32)
+      }, hoverRefreshDelayMs(currentPowerSnapshot(), desktopBridge()?.displayFrequencyHz))
       return () => clearTimeout(timer)
     } else refreshHover.current()
   }, [editor, view, presented, eagerDisplayedIndex, displayedSnapshot?.document, textEdit, state.tool, measureKeys.deep, figmaHandHoverSuspended, devInspect])

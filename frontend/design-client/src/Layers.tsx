@@ -193,10 +193,10 @@ function subscribeWindowFocus(update: () => void) {
   }
 }
 
-export function Layers({ editor, section, onSection, showPages=true, documentTitle, documents, openSketchSidebar, sketchLayersAction, rememberDisclosures, drawThumbnails = false, railNavigation = false, onOpenLibraries }: {
+export function Layers({ editor, section, onSection, showPages=true, documentTitle, documents, openSketchSidebar, sketchLayersAction, rememberDisclosures, drawThumbnails = false, railNavigation = false, onOpenLibraries, pageLink }: {
   editor: Editor; section?: WorkspaceSection; onSection?: (section: WorkspaceSection) => void
   showPages?: boolean; documentTitle?: ReactNode; documents?: ReactNode; openSketchSidebar?: () => void; sketchLayersAction?: { current: ((action: SketchLayerAction) => void) | undefined }; rememberDisclosures?: {current: LayerDisclosures | undefined}; drawThumbnails?: boolean
-  railNavigation?: boolean; onOpenLibraries?: () => void
+  railNavigation?: boolean; onOpenLibraries?: () => void; pageLink?: import('./PageList').PageLinkResolver
 }) {
   const text = useInterfaceText()
   const { uiMode, locale } = useInterfacePreferences()
@@ -864,7 +864,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       {showPages && uiMode === 'figma' && <div className="layers-document-title" title={s.doc.name}>{documentTitle || s.doc.name}</div>}
       {pageNameDialog}
       {showPages && <PageList editor={editor} onRename={renameIntendedPage} layerDropPage={layerDropPage}
-        hidden={railNavigation && tab === 'assets'} defaultExpanded={railNavigation} />}
+        hidden={railNavigation && tab === 'assets'} defaultExpanded={railNavigation} pageLink={pageLink} />}
       {uiMode === 'sketch' && <div className="sketch-layers-heading">
         <span>{locale === 'en' ? 'Layers' : '图层'}</span>
         <button type="button" title={collapseTitle} aria-label={text.collapseAllLayers}

@@ -3258,6 +3258,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               if (!showLayers) setShowLayers(true)
             }} drawThumbnails={uiMode === 'figma' && figmaDraw}
             railNavigation={uiMode === 'figma' && !source}
+            pageLink={workspaceAvailable ? page => `futureox-design:${s.doc.id}?page-id=${encodeURIComponent(page.id)}` : undefined}
             onOpenLibraries={uiMode === 'figma' && !source ? openLibraries : undefined}
             documentTitle={figmaNameInSidebar ? <>{documentNameField}{uiCollapseButton}</> : undefined} />}
         </WorkspaceLayers>

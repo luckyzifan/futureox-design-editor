@@ -71,12 +71,29 @@ export function powerBudgets(snapshot: PowerSnapshot | undefined | null): PowerB
   return snapshot?.state === 'battery' && snapshot.adaptive === true ? BATTERY_POWER_BUDGETS : AC_POWER_BUDGETS
 }
 
-export function maintenanceDelayMs(snapshot?: PowerSnapshot | null): number {
-  return bounded(powerBudgets(snapshot).maintenanceDelayMs, 250, 1000)
+/** One host-reported display frame, in milliseconds. 60 Hz and unknown hosts
+ * keep the product's 16 ms frame so the previous wall-clock budgets below stay
+ * byte-identical. */
+export function refreshIntervalMs(displayFrequencyHz?: number): number {
+  const hz = displayFrequencyHz
+  return Number.isSafeInteger(hz) && hz !== undefined && hz > 0 && hz <= 1000 ? 1000 / hz : 1000 / 60
 }
 
-export function hoverRefreshDelayMs(snapshot?: PowerSnapshot | null): number {
-  return bounded(powerBudgets(snapshot).hoverRefreshMs, 32, 128)
+export function maintenanceDelayMs(snapshot?: PowerSnapshot | null, displayFrequencyHz?: number): number {
+  const budget = powerBudgets(snapshot).maintenanceDelayMs
+  // The quiet interval was a fixed wall-clock 250/500 ms: 15/30 frames at
+  // 60 Hz. At 120/144 Hz it follows the host refresh instead of waiting a
+  // constant wall time that no longer matches the display.
+  if (!(displayFrequencyHz !== undefined && Number.isSafeInteger(displayFrequencyHz) && displayFrequencyHz > 60 && displayFrequencyHz <= 1000))
+    return bounded(budget, 250, 1000)
+  return bounded(Math.ceil(1000 * (budget > 250 ? 30 : 15) / displayFrequencyHz), 60, 1000)
+}
+
+export function hoverRefreshDelayMs(snapshot?: PowerSnapshot | null, displayFrequencyHz?: number): number {
+  const budget = powerBudgets(snapshot).hoverRefreshMs
+  if (!(displayFrequencyHz !== undefined && Number.isSafeInteger(displayFrequencyHz) && displayFrequencyHz > 60 && displayFrequencyHz <= 1000))
+    return bounded(budget, 32, 128)
+  return bounded(Math.ceil(1000 * (budget > 32 ? 4 : 2) / displayFrequencyHz), 8, 128)
 }
 
 export function cancellationPollIntervalMs(snapshot?: PowerSnapshot | null): number {

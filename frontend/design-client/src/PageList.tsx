@@ -10,11 +10,18 @@ import { userPages } from './fig-document'
 import { requestAgentTarget } from './design-ai/target-event'
 import { clampAnchoredMenu } from './anchored-menu'
 import { clampContextMenu } from './canvas-menu-model'
+import { desktopBridge } from './desktop'
 import { dispatchEditorCommand } from './editor-commands'
+import { pageMenuActions, type PageMenuAction } from './page-menu'
 import './design-ai/design-agent.css'
 
-export function PageList({ editor, onRename, layerDropPage, hidden = false, defaultExpanded = false }: {
+export type PageLinkResolver = (page: { id: string; name: string }) => string | undefined
+
+export function PageList({ editor, onRename, layerDropPage, hidden = false, defaultExpanded = false, pageLink }: {
   editor: Editor; onRename: (id: string) => void; layerDropPage?: string; hidden?: boolean; defaultExpanded?: boolean
+  /** Host-owned reopenable route for one page. Absent for local-only documents,
+   * which must not publish an address that cannot be reopened. */
+  pageLink?: PageLinkResolver
 }) {
   const text = useInterfaceText()
   const { locale, uiMode } = useInterfacePreferences()
@@ -42,6 +49,19 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
   const filterInput = useRef<HTMLInputElement>(null), filterToggle = useRef<HTMLButtonElement>(null)
   const [menu, setMenu] = useState<{ id: string; session: number; document: string; x: number; y: number } | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
+  const menuReturnFocus = useRef<HTMLElement | null>(null)
+  const closeMenu = (restoreFocus = false) => {
+    setMenu(null)
+    if (!restoreFocus) return
+    const target = menuReturnFocus.current
+    const pageButton = target?.closest('.page-row')?.querySelector<HTMLButtonElement>('button.page')
+    if (target?.isConnected) target.focus({ preventScroll: true })
+    else pageButton?.focus({ preventScroll: true })
+  }
+  const openMenu = (target: HTMLElement, value: { id: string; x: number; y: number }) => {
+    menuReturnFocus.current = target
+    setMenu({ id: value.id, session: editor.sessionGeneration, document: editor.state.doc.id, x: value.x, y: value.y })
+  }
   const dragging = useRef<{ id: string; session: number; document: string } | null>(null)
   const valid = (value: { session: number; document: string }) => value.session === editor.sessionGeneration && value.document === editor.state.doc.id
   useEffect(() => {
@@ -69,7 +89,24 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
   const action = (fn: (id: string) => void, mutatesPages = false) => {
     if (menu && valid(menu) && (!mutatesPages || canMutatePages()) && commitPendingEdits(editor) &&
         valid(menu) && (!mutatesPages || canMutatePages())) fn(menu.id)
-    setMenu(null)
+    closeMenu(true)
+  }
+  const copyPageLink = async (id: string) => {
+    const page = editor.state.doc.pages.find(value => value.id === id)
+    const link = page && pageLink?.(page)
+    // Local-only documents and hosts without a route keep the item hidden.
+    if (!page || !link) return
+    try {
+      const native = desktopBridge()?.clipboard
+      if (native) {
+        const result = await native.write({ text: link })
+        if (result.status !== 'ok') throw new Error(result.status === 'cancelled' ? '复制已取消' : result.message)
+      } else if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(link)
+      else throw new Error('系统剪贴板不可用')
+      editor.notify(locale === 'en' ? 'Page link copied' : '已复制页面链接')
+    } catch (error) {
+      editor.notify(error instanceof Error ? error.message : String(error))
+    }
   }
   const current = state.doc.pages.find(page => page.id === state.page)
   const query = uiMode === 'figma' && filterOpen ? search.trim().toLocaleLowerCase() : ''
@@ -129,7 +166,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
             event.stopPropagation()
             if (!commitPendingEdits(editor)) return
             const next = clampContextMenu({ x: event.clientX, y: event.clientY }, { width: 180, height: 220 }, { width: window.innerWidth, height: window.innerHeight })
-            setMenu({ id: page.id, session: editor.sessionGeneration, document: state.doc.id, x: next.x, y: next.y })
+            openMenu(event.currentTarget.querySelector<HTMLButtonElement>('button.page') ?? event.currentTarget, { id: page.id, ...next })
           }}
           onDragStart={event => {
             if (!canMutatePages() || !commitPendingEdits(editor) || !canMutatePages()) { event.preventDefault(); return }
@@ -159,7 +196,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
             if (!commitPendingEdits(editor)) return
             const box = event.currentTarget.getBoundingClientRect()
             const next = clampAnchoredMenu(box, { width: 180, height: 180 }, { prefer: 'below' })
-            setMenu({ id: page.id, session: editor.sessionGeneration, document: state.doc.id, x: next.left, y: next.top })
+            openMenu(event.currentTarget, { id: page.id, x: next.left, y: next.top })
           }}><MoreHorizontal size={14} /></button>
         </div>
       })}
@@ -202,21 +239,44 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
             return
           }
         }
-        modalKeyDown(event, () => setMenu(null))
+        modalKeyDown(event, () => closeMenu(true))
       }}>
-      <button type="button" role="menuitem" onClick={() => action(onRename)}>{text.renamePage}</button>
-      <button type="button" role="menuitem" onClick={() => action(id => editor.duplicatePage(id), true)}>{text.duplicatePage}</button>
-      <button type="button" role="menuitem" disabled={userPages(state.doc)[0].id === menu.id} onClick={() => action(id => {
-        const visible = userPages(editor.state.doc), at = visible.findIndex(page => page.id === id)
-        if (at > 0) editor.reorderPage(id, visible[at - 1].id)
-      }, true)}>{text.movePageUp}</button>
-      <button type="button" role="menuitem" disabled={userPages(state.doc).at(-1)?.id === menu.id} onClick={() => action(id => {
-        const visible = userPages(editor.state.doc), at = visible.findIndex(page => page.id === id)
-        editor.reorderPage(id, visible[at + 2]?.id)
-      }, true)}>{text.movePageDown}</button>
-      <button type="button" role="menuitem" disabled={userPages(state.doc).length <= 1} onClick={() => action(id => {
-        if (confirm(text.deletePageConfirm) && valid(menu) && canMutatePages()) editor.removePage(id)
-      }, true)}>{text.deletePage}</button>
+      {(() => {
+        const visible = userPages(state.doc)
+        const at = visible.findIndex(page => page.id === menu.id)
+        if (at < 0) return null
+        const target = visible[at]
+        const items = pageMenuActions(uiMode, at, visible.length, !!pageLink?.(target))
+        const label = (action: PageMenuAction) => action === 'copy-link' ? text.copyPageLink
+          : action === 'rename' ? text.renamePage
+          : action === 'duplicate' ? text.duplicatePage
+          : action === 'move-up' ? text.movePageUp
+          : action === 'move-down' ? text.movePageDown
+          : action === 'move-to-top' ? text.movePageToTop
+          : text.deletePage
+        const run = (command: PageMenuAction) => {
+          if (command === 'copy-link') action(copyPageLink)
+          else if (command === 'rename') action(onRename)
+          else if (command === 'duplicate') action(id => editor.duplicatePage(id), true)
+          else if (command === 'move-up') action(id => {
+            const pages = userPages(editor.state.doc), index = pages.findIndex(page => page.id === id)
+            if (index > 0) editor.reorderPage(id, pages[index - 1].id)
+          }, true)
+          else if (command === 'move-down') action(id => {
+            const pages = userPages(editor.state.doc), index = pages.findIndex(page => page.id === id)
+            editor.reorderPage(id, pages[index + 2]?.id)
+          }, true)
+          else if (command === 'move-to-top') action(id => {
+            const pages = userPages(editor.state.doc)
+            if (pages[0] && pages[0].id !== id) editor.reorderPage(id, pages[0].id)
+          }, true)
+          else action(id => {
+            if (confirm(text.deletePageConfirm) && valid(menu) && canMutatePages()) editor.removePage(id)
+          }, true)
+        }
+        return items.map(item => <button key={item} type="button" role="menuitem" data-page-menu-action={item}
+          onClick={() => run(item)}>{label(item)}</button>)
+      })()}
     </div>, document.body)}
   </section>
 }
