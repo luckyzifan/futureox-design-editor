@@ -3,6 +3,7 @@ import { isKernelErrorCode, isPreviewCancelledError, KERNEL_ERROR_CODES } from '
 import { markRenderFailure, renderFailureFields } from './render-failure-telemetry'
 import { HandledTileDeliveryError } from './tile-admission'
 import { FrameMeasurements } from './frame-measurements'
+import { publishFrameHudWindow } from './frame-hud'
 import { bindCanvasGrid, GridMeasurements } from './grid-measurements'
 import { documentPatch } from '../document-patch'
 import { boundedPatchWire, prepareAuthoredPatchTransition, supportsExactTransformPatch } from './authored-patch-transition'
@@ -19,6 +20,7 @@ import type { DesignDocument } from '../model'
 import type { BackendPreference } from './gpu/types'
 import type { TextureAttribution } from './gpu/resource-ledger'
 import { hostRenderPolicy, effectiveBackend, allowsResidentSdr } from './render-policy'
+import { createTileSchedulePolicy, validDisplayFrequencyHz, type TileSchedulePolicy } from './tile-scheduler'
 import { hdrCompositingSetting as hostHdrCompositingSetting } from './host-display-policy'
 import { PREVIEW_SILENCE_MS, RetiredWorkerQuiesce, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, gpuColdStartReferenceEnabled as launchGpuColdStartReferenceEnabled, previewSilenceMs } from './gpu-cold-start'
 import {residentFrameMessage} from './gpu/resident-frame'
@@ -160,6 +162,27 @@ export const renderExecutionPolicy = hostRenderPolicy(
   // value other than `true` (absent on web/older bridges) stays off.
   desktopHost?.renderPolicy?.displayDither === true,
 )
+// Tile schedule budgets are execution policy (host-owned, never renderer or
+// document derived). The desktop bridge supplies the window display's refresh
+// rate plus an optional launch pin; a web host without a bridge keeps the
+// exact product defaults. The worker-pinned renderExecutionPolicy deliberately
+// stays free of the frequency bit: the host re-reports it when the window
+// moves to another display, and only this mutable main-thread policy follows.
+let tileSchedulePolicy = createTileSchedulePolicy({
+  displayFrequencyHz: desktopHost?.displayFrequencyHz,
+  tileFrameBudgetMs: desktopHost?.tileFrameBudgetMs,
+})
+desktopHost?.onDisplayFrequency?.((hz) => {
+  // The preload forwards only validated integers (or undefined). Anything
+  // else keeps the last trusted policy instead of applying unverified data.
+  if (hz === undefined || validDisplayFrequencyHz(hz))
+    tileSchedulePolicy = createTileSchedulePolicy({ ...tileSchedulePolicy, displayFrequencyHz: hz })
+})
+/** Current trusted host tile schedule policy, read per fill/plan so a
+ * cross-display move takes effect on the next fill without a reload. */
+export function currentTileSchedulePolicy(): TileSchedulePolicy {
+  return tileSchedulePolicy
+}
 export function backendPreference(): BackendPreference {
   // One product renderer. Legacy per-browser choices must not silently put a
   // returning document on another backend. Trusted CPU-only hosts and explicit
@@ -533,7 +556,12 @@ export class KernelClient {
     session: this.diagnosticSession, source: 'main', sink: record => console.log(PREFIX + JSON.stringify(record)),
   })
   private gridMeasurements = new GridMeasurements((event,fields)=>this.terminalDiagnostics.record(event,fields))
-  private frameMeasurements = new FrameMeasurements((event,fields)=>this.terminalDiagnostics.record(event,fields))
+  private frameMeasurements = new FrameMeasurements((event, fields) => {
+    this.terminalDiagnostics.record(event, fields)
+    // The opt-in HUD re-narrows each window record to three bounded numbers;
+    // measurements only run while the host render-diagnostics switch is on.
+    if (event === 'frame-window') publishFrameHudWindow(fields)
+  })
   private frameObservers = 0
   private stopFrameObservers?: () => void
   private observeFrames() {

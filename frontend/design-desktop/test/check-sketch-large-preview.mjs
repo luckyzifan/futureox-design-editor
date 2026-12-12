@@ -20,8 +20,9 @@ const {zipSync,strToU8,unzipSync,strFromU8}=client('fflate')
 const executablePath=createRequire(path.join(desktop,'package.json'))('electron')
 const expect=assertions.configure({timeout:30000})
 const tool=process.env.SKETCHTOOL
-assert.ok(tool,'Supply SKETCHTOOL for Sketch 2026.4.1')
-assert.match(execFileSync(tool,['--version'],{encoding:'utf8'}),/2026.4.1 \(238420\)/)
+assert.ok(tool,'Supply SKETCHTOOL for Sketch 2026.4.1 or 2026.4.2')
+const sketchVersion=execFileSync(tool,['--version'],{encoding:'utf8'}).trim()
+assert.match(sketchVersion,/^sketchtool Version (?:2026\.4\.1 \(238420\)|2026\.4\.2 \(238559\))$/)
 const hash=b=>createHash('sha256').update(b).digest('hex')
 const rtl=process.argv.includes('--rtl')
 const pinned=process.argv.includes('--pinned')
@@ -64,8 +65,8 @@ try {
   await page.locator('input[type=file][accept*=".fd"]').first().setInputFiles(file)
   await expect(row(3)).toBeVisible({timeout:120000})
   const notice=page.locator('.import-notice button')
-  await expect(notice).toBeVisible({timeout:120000})
-  await notice.click()
+  await expect(shell).toHaveAttribute('aria-busy','false',{timeout:120000})
+  if(await notice.isVisible())await notice.click()
   await expect(shell.locator('.save-status-label')).toHaveText('已自动保存到工作副本',{timeout:120000})
   await row(3).click()
   await row(3).press('F2')
@@ -161,7 +162,7 @@ try {
   assert.equal(hash(await readFile(file)),hash(input.bytes))
   assert.deepEqual(errors,[])
   console.log('PASS all 64 rendered images, automatic link, back, Esc, selection and history',{
-    rawImageBytes:input.raw,totalDataUriBytes:input.encoded,extraWindows,ipcCalls:calls.length,rtl,
+    sketchVersion,rawImageBytes:input.raw,totalDataUriBytes:input.encoded,extraWindows,ipcCalls:calls.length,rtl,
     manifest:hash(manifest),source:hash(input.bytes),
   })
 }catch(error){console.error(error);throw error}

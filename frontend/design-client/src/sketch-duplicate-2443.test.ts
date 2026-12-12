@@ -106,6 +106,11 @@ test('duplicate behind keeps the in-place nested copy and its native name', () =
   expect(editor.state.doc.nodes[copyId].name).toBe('Panel备份')
   expect(editor.state.doc.nodes[copyId].transform).toEqual(editor.state.doc.nodes[panel.id].transform)
   expect(editor.state.doc.nodes[frame.id].children.indexOf(copyId)).toBe(editor.state.doc.nodes[frame.id].children.indexOf(panel.id) - 1)
+  editor.undo()
+  expect(editor.state.selection).toEqual([])
+  expect(editor.state.doc.nodes[copyId]).toBeUndefined()
+  editor.redo()
+  expect(editor.state.selection).toEqual([copyId])
 })
 
 test('English Sketch copies use the localized Copy suffix and Figma keeps its own rule', () => {

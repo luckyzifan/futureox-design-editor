@@ -4,7 +4,7 @@ import { constants } from 'node:fs'
 import { copyFile, mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { closeTestElectron, createTestScratch } from '../../../../scripts/lib/test-scratch.mjs'
+import { closeTestElectron, createTestScratch, preserveAcceptanceError } from '../../../../scripts/lib/test-scratch.mjs'
 import { assertNativeZoomFrame, waitForNativeZoomFrame } from '../../scripts/lib/high-zoom-contract.mjs'
 
 export function reviewEnvironment(budgetMiB = 1024, env = process.env) {
@@ -29,11 +29,26 @@ export async function openBuild(root) {
   }
 }
 
-export async function withReviewWindow(build, { timeoutMs, budgetMiB = 1024 }, run) {
+export async function finishReviewWindow(lifecycle, close, priorError) {
+  lifecycle.assertions = priorError ? 'FAILED' : 'PASSED'
+  lifecycle.cleanup = 'RUNNING'
+  try {
+    await close()
+    lifecycle.cleanup = 'PASSED'
+  } catch (error) {
+    lifecycle.cleanup = error?.message === 'Owned Electron close timed out' ? 'ELECTRON_CLOSE_TIMEOUT' : 'ELECTRON_CLEANUP_FAILED'
+    throw preserveAcceptanceError(priorError, new Error(lifecycle.cleanup, { cause: error }))
+  }
+  if (priorError) throw priorError
+  if (lifecycle.renderer === 'CRASH_DURING_CLEANUP') throw new Error('RENDERER_CRASH_DURING_CLEANUP')
+}
+
+export async function withReviewWindow(build, { timeoutMs, budgetMiB = 1024 }, run, lifecycle = {}) {
   const scratch = await createTestScratch('desktop-review-')
   const { _electron, expect } = build.playwright
   const profile = path.join(scratch.root, 'profile')
-  let app
+  let app, child, priorError
+  lifecycle.renderer = 'NOT_STARTED'
   let timer
   let rejectInterrupted
   const interrupted = new Promise((_, reject) => { rejectInterrupted = reject })
@@ -57,12 +72,28 @@ export async function withReviewWindow(build, { timeoutMs, budgetMiB = 1024 }, r
       chromiumSandbox: true,
       timeout: Math.min(timeoutMs, 20_000),
     })
+    child = app.process()
     if (interruptedBeforeReady) throw new Error('REVIEW_INTERRUPTED')
     const deadline = new Promise((_, reject) => {
       timer = setTimeout(() => reject(new Error('CASE_DEADLINE_EXCEEDED')), Math.max(1, timeoutMs - (performance.now() - started)))
     })
     const execute = async () => {
       const page = await app.firstWindow({ timeout: 12_000 })
+      lifecycle.renderer = 'NO_EXIT_OBSERVED'
+      page.once('crash', () => {
+        if (lifecycle.cleanup) {
+          if (lifecycle.renderer === 'NO_EXIT_OBSERVED') lifecycle.renderer = 'CRASH_DURING_CLEANUP'
+        } else {
+          lifecycle.renderer = 'CRASH_DURING_ASSERTIONS'
+          rejectInterrupted(new Error('RENDERER_CRASHED'))
+        }
+      })
+      page.once('close', () => {
+        if (!lifecycle.cleanup && lifecycle.renderer === 'NO_EXIT_OBSERVED') {
+          lifecycle.renderer = 'CLOSED_DURING_ASSERTIONS'
+          rejectInterrupted(new Error('RENDERER_CLOSED'))
+        }
+      })
       const errors = []
       const localResourceFailures = []
       page.on('pageerror', () => { if (errors.length < 8) errors.push('PAGE_ERROR') })
@@ -106,11 +137,15 @@ export async function withReviewWindow(build, { timeoutMs, budgetMiB = 1024 }, r
       return { ...result, host: { window: window.content, gpuBudgetMiB: budgetMiB, gpuVendor: adapter.vendor.slice(0, 80) } }
     }
     return await Promise.race([execute(), deadline, interrupted])
+  } catch (error) {
+    priorError = error instanceof Error ? error : new Error('REVIEW_FAILED')
   } finally {
     clearTimeout(timer)
     process.off('SIGINT', interrupt)
     process.off('SIGTERM', interrupt)
-    await closeTestElectron(scratch, app, app?.process(), { closeTimeoutMs: 2500 })
+    // Use the shared graceful close deadline. The host still owns its save
+    // handshake and the helper still reaps the process tree on timeout.
+    await finishReviewWindow(lifecycle, () => closeTestElectron(scratch, app, child), priorError)
   }
 }
 

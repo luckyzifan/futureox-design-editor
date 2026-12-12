@@ -32,6 +32,31 @@ function exactBareHostSwitch(flag) {
 }
 const gpuColdStartReference = exactBareHostSwitch('--core-gpu-cold-start-reference')
 const gpuColdStartPrograms = exactBareHostSwitch('--core-gpu-cold-start-programs')
+
+// Same canonical numeric argument and launch bounds as the host's pure parser.
+const tileFrameBudgetPrefix = '--core-tile-frame-budget-ms='
+const tileFrameBudgetArguments = process.argv.filter(value => value.startsWith(tileFrameBudgetPrefix))
+let tileFrameBudgetMs
+if (tileFrameBudgetArguments.length) {
+  const raw = tileFrameBudgetArguments[0].slice(tileFrameBudgetPrefix.length)
+  const invalid = () => new TypeError('--core-tile-frame-budget-ms must occur once with a decimal integer from 1 to 34 ms')
+  if (tileFrameBudgetArguments.length !== 1 || !/^[1-9][0-9]*$/.test(raw)) throw invalid()
+  tileFrameBudgetMs = Number(raw)
+  if (!Number.isSafeInteger(tileFrameBudgetMs) || String(tileFrameBudgetMs) !== raw || tileFrameBudgetMs < 1 || tileFrameBudgetMs > 34) throw invalid()
+}
+// Refresh rate of the display hosting the editor window (integer Hz). The main
+// process re-sends validated updates over design-desktop:display-frequency;
+// the listener below forwards only integers 1..1000 or undefined.
+const displayFrequencyPrefix = '--desktop-display-frequency='
+const displayFrequencyArguments = process.argv.filter(value => value.startsWith(displayFrequencyPrefix))
+let displayFrequencyHz
+if (displayFrequencyArguments.length) {
+  const raw = displayFrequencyArguments[0].slice(displayFrequencyPrefix.length)
+  const invalid = () => new TypeError('--desktop-display-frequency must occur once with a decimal integer from 1 to 1000 Hz')
+  if (displayFrequencyArguments.length !== 1 || !/^[1-9][0-9]*$/.test(raw)) throw invalid()
+  displayFrequencyHz = Number(raw)
+  if (!Number.isSafeInteger(displayFrequencyHz) || String(displayFrequencyHz) !== raw || displayFrequencyHz < 1 || displayFrequencyHz > 1000) throw invalid()
+}
 const documentBudgetPrefix = '--core-document-memory-bytes='
 const documentBudgetArguments = process.argv.filter(value => value.startsWith(documentBudgetPrefix))
 let documentMemoryBytes
@@ -253,6 +278,7 @@ contextBridge.exposeInMainWorld(
     setInterfaceMode: mode => invoke('set-interface-mode', mode),
     setSketchViewOptions: value => invoke('set-sketch-view-options', value),
     setSketchSmartLayoutPause: value => invoke('set-sketch-smart-layout-pause', value),
+    setFigmaReviewVisibility: value => invoke('set-figma-review-visibility', value),
     setFigmaKeyboardLayout: layout => invoke('set-figma-keyboard-layout', layout),
     setFigmaPropertyLabels: visible => invoke('set-figma-property-labels', visible),
     rendererReady: () => invoke('renderer-ready'),
@@ -306,6 +332,12 @@ contextBridge.exposeInMainWorld(
     ...(gpuColdStartFallbackMs === undefined ? {} : { gpuColdStartFallbackMs }),
     ...(gpuColdStartReference ? { gpuColdStartReference: true } : {}),
     ...(gpuColdStartPrograms ? { gpuColdStartPrograms: true } : {}),
+    // Trusted host tile schedule inputs. tileFrameBudgetMs is a launch-only
+    // A/B pin; displayFrequencyHz updates over the validated push channel.
+    ...(tileFrameBudgetMs === undefined ? {} : { tileFrameBudgetMs }),
+    ...(displayFrequencyHz === undefined ? {} : { displayFrequencyHz }),
+    onDisplayFrequency: callback => subscribe('design-desktop:display-frequency', callback,
+      value => value === undefined || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= 1000)),
     preparation: Object.freeze({
       terminalPortV1: typeof window !== 'undefined' && typeof ipcRenderer.postMessage === 'function',
       canvasPatchPortV1: typeof window !== 'undefined' && typeof ipcRenderer.postMessage === 'function',
@@ -335,7 +367,7 @@ contextBridge.exposeInMainWorld(
     }),
     nativeRender: Object.freeze({
       load: (value) => ipcRenderer.invoke('native-render:load', value),
-      frame: (options, pan) => ipcRenderer.invoke('native-render:frame', options, pan),
+      frame: (options, pan, intent) => ipcRenderer.invoke('native-render:frame', options, pan, intent),
       stop: () => ipcRenderer.invoke('native-render:stop'),
       stats: () => ipcRenderer.invoke('native-render:stats'),
     }),
@@ -450,6 +482,7 @@ contextBridge.exposeInMainWorld(
           'sketch-send-to', 'sketch-send-new-page', 'sketch-send-components',
           'sketch-choose-smart-layout', 'sketch-toggle-smart-layout-pause', 'sketch-toggle-template', 'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group',
           'sketch-copy-css','sketch-open-workspace','sketch-document-settings','sketch-replace-library','sketch-replace-selected-library','sketch-find-color','sketch-collapse-layers', 'sketch-show-canvas', 'sketch-show-assets', 'sketch-show-selection',
+          'figma-show-comments', 'figma-show-annotations',
           'sketch-show-comments', 'sketch-include-resolved', 'sketch-show-prototyping', 'sketch-show-guides', 'sketch-show-highlight', 'sketch-select-next', 'sketch-select-previous', 'sketch-deselect',
           'sketch-assets-symbols', 'sketch-assets-text', 'sketch-assets-layer', 'sketch-assets-color', 'sketch-assets-frames', 'sketch-assets-graphics',
           'sketch-assets-view-grid', 'sketch-assets-view-list',

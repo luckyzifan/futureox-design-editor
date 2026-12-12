@@ -1,9 +1,21 @@
 import type { Editor } from './engine'
 import { stroke, uid, type DesignNode } from './model'
 
+function uniformTextRunColor(node: DesignNode): string | undefined | 'mixed' {
+  const runs = node.textRuns
+  if (!runs?.length) return undefined
+  let shared: string | undefined
+  for (const run of runs) {
+    if (run.color === undefined) continue
+    if (shared === undefined) shared = run.color
+    else if (shared !== run.color) return 'mixed'
+  }
+  return shared
+}
+
 function supportsPaintSwap(node: DesignNode) {
   return node.kind !== 'line' && node.kind !== 'slice' && !node.instanceOrigin &&
-    !node.styleRefs?.fills && !node.styleRefs?.strokes && !node.textRuns?.some(run => run.color !== undefined) &&
+    !node.styleRefs?.fills && !node.styleRefs?.strokes && uniformTextRunColor(node) !== 'mixed' &&
     !Object.keys(node.bindings ?? {}).some(path => /^(fills|strokes)(\.|$)/.test(path)) &&
     node.fills.every(fill => fill.kind !== 'image') && node.strokes.every(border => border.paint.kind !== 'image')
 }
@@ -22,15 +34,22 @@ export function swapSelectionPaints(editor: Editor, rejection: string) {
   editor.change('交换填充和描边', draft => {
     for (const node of targets) {
       const { fills, strokes } = node
+      const runColor = uniformTextRunColor(node)
+      const effectiveFills = runColor && runColor !== 'mixed' && fills.length
+        ? fills.map((fill, index) => index === 0 ? { ...fill, color: runColor } : fill)
+        : fills
       draft.nodes[node.id].fills = strokes.map((border, index) => ({
         ...border.paint,
-        id: fills[index]?.id ?? uid(),
+        id: effectiveFills[index]?.id ?? uid(),
         visible: border.visible && border.paint.visible,
       }))
-      draft.nodes[node.id].strokes = fills.map((fill, index) => {
+      draft.nodes[node.id].strokes = effectiveFills.map((fill, index) => {
         const border = strokes[index] ?? stroke()
         return { ...border, visible: fill.visible, paint: { ...fill, id: border.paint.id, visible: true } }
       })
+      if (draft.nodes[node.id].textRuns) {
+        for (const run of draft.nodes[node.id].textRuns!) delete run.color
+      }
     }
   })
 }

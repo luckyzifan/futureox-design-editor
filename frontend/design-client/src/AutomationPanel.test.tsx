@@ -156,6 +156,39 @@ describe('automation actual DOM controls (no browser/GPU)',()=>{
     expect(blobs).toHaveLength(0);expect(alert).toContain('ZIP');expect(alert).not.toContain('.fd')
   })
 
+  it('scopes HTML preview and ZIP to the selection on a page beyond the page budget',async()=>{
+    editor.dispose()
+    const d=blank('Selection export'),card=node('frame',900,700,320,200),a=node('rectangle',20,30,80,40),b=node('rectangle',120,30,80,40)
+    card.name='Hero Card';card.children=[a.id,b.id]
+    const backgrounds:Record<string,ReturnType<typeof node>>={}
+    for(let i=0;i<501;i++){const rect=node('rectangle',i%25*40,Math.floor(i/25)*40,20,20);backgrounds[rect.id]=rect}
+    d.nodes={[card.id]:card,[a.id]:a,[b.id]:b,...backgrounds}
+    d.pages[0].children=[card.id,...Object.values(backgrounds).map(rect=>rect.id)]
+    editor=new Editor(d);editor.select([card.id])
+    const blobs:Blob[]=[]
+    vi.spyOn(URL,'createObjectURL').mockImplementation(blob=>{blobs.push(blob as Blob);return 'blob:selection'})
+    vi.spyOn(URL,'revokeObjectURL').mockImplementation(()=>{})
+    vi.spyOn(dom.window.HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
+    await act(async()=>root.render(<AutomationDialog editor={editor} desktop={undefined} onClose={()=>{}}/>))
+    const scope=element.querySelector<HTMLSelectElement>('[aria-label="HTML 转化范围"]')!
+    expect(scope.value).toBe('selection')
+    await click('预览 HTML')
+    expect(element.querySelector('[role=alert]')).toBeNull()
+    const iframe=element.querySelector('iframe')!
+    expect(iframe.srcdoc).toContain('Hero Card')
+    expect(iframe.srcdoc).toContain('transform:matrix(1,0,0,1,0,0)')
+    expect(iframe.srcdoc).toContain('.design-scene{width:320px;height:200px;')
+    await click('导出 HTML / 素材 ZIP')
+    expect(element.querySelector('[role=alert]')).toBeNull();expect(blobs).toHaveLength(1)
+    const files=unzipSync(new Uint8Array(await blobs[0].arrayBuffer()))
+    expect(strFromU8(files['index.html'])).toContain('Hero Card')
+    const manifest=JSON.parse(strFromU8(files['design-manifest.json']))
+    expect(Object.keys(manifest.nodeIdMap)).toEqual([card.id,a.id,b.id])
+    await act(async()=>{scope.value='page';scope.dispatchEvent(new dom.window.Event('change',{bubbles:true}))})
+    await click('预览 HTML')
+    expect(element.querySelector('[role=alert]')?.textContent).toContain('maxNodes')
+  })
+
   it('reads and saves SQLite audit preferences only on explicit interaction',async()=>{
     const config={auditEnabled:false,retentionDays:30,maxAuditEntries:1000,preferredScope:'read' as const,updatedAt:0}
     const automation={status:async()=>({enabled:false,connectedClients:0,pendingRequests:0,journal:[]}),onStatus:()=>()=>{},config:vi.fn(async()=>config),configure:vi.fn(async()=>config),auditHistory:vi.fn(async()=>({entries:[],hasMore:false}))}

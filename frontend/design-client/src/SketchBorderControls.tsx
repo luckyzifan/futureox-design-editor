@@ -12,7 +12,11 @@ import {
 } from './StrokeProfilePanel'
 import './sketch-border-controls.css'
 
-const sides = [['all', '全部'], ['top', '上'], ['bottom', '下'], ['left', '左'], ['right', '右'], ['custom', '自定义']] as const
+// Sketch lists border sides top, left, bottom and right, and the per-side
+// fields below the menu follow the same order. sideWeights itself stays
+// [top, right, bottom, left].
+const sides = [['all', '全部'], ['top', '上'], ['left', '左'], ['bottom', '下'], ['right', '右'], ['custom', '自定义']] as const
+const fieldSides = [0, 3, 2, 1]
 
 function mode(n: DesignNode, index: number): IndividualStrokeSide {
   const s = n.strokes[index]
@@ -79,14 +83,15 @@ export function SketchBorderControls({ nodes, index, update, scale, widthField, 
         </label>
       </div>
       {custom && <div className="sketch-border-weights">
-        {INDIVIDUAL_STROKE_SIDE_LABELS.map((key, side) => {
+        {fieldSides.map((side, order) => {
+          const key = INDIVIDUAL_STROKE_SIDE_LABELS[side]
           const values = nodes.map(n => {
             const stroke = n.strokes[index]
             return (individualStrokeWeights(n, stroke)?.[side] ?? stroke.width) * scale(n)
           })
           return <MixedNumberField key={key} unit="length" diagnosticFamily={2}
             unitDescription={description} historyLabel={key} label={tr(key)}
-            caption={(locale === 'en' ? ['T', 'R', 'B', 'L'] : ['上', '右', '下', '左'])[side]}
+            caption={(locale === 'en' ? ['T', 'L', 'B', 'R'] : ['上', '左', '下', '右'])[order]}
             value={commonValue(values)} min={0} max={10000 * Math.min(...nodes.map(scale))}
             onChange={value => update(n => {
               const stroke = n.strokes[index]

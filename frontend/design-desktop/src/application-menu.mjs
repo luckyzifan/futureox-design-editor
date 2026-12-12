@@ -11,7 +11,7 @@ const SKETCH_ALIGNMENTS = [
   ['Bottom', 'align-bottom', 'Control+Command+Down'],
 ]
 
-export function buildViewMenu({ guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, sendCommand }) {
+export function buildViewMenu({ guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, sendCommand }) {
   return {
     label: 'View',
     submenu: [
@@ -24,6 +24,10 @@ export function buildViewMenu({ guiTest, captureGuiScreenshot, figmaMenu, sketch
         { label: 'Pixel Grid', accelerator: "Shift+'", registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
         { label: 'Layout Grids', accelerator: 'Shift+G', registerAccelerator: false, click: () => sendCommand('toggle-layout-grids') },
         { label: 'Rulers', accelerator: 'Shift+R', registerAccelerator: false, click: () => sendCommand('toggle-rulers') },
+        { label: 'Show Comments', type: 'checkbox', checked: figmaReview.comments,
+          click: item => { if (item) item.checked = figmaReview.comments; sendCommand('figma-show-comments') } },
+        { label: 'Show Annotations', type: 'checkbox', checked: figmaReview.annotations,
+          click: item => { if (item) item.checked = figmaReview.annotations; sendCommand('figma-show-annotations') } },
         { label: 'Outlines', accelerator: 'Shift+O', registerAccelerator: false, click: () => sendCommand('toggle-outlines') },
         { label: 'Additional labels', type: 'checkbox', checked: figmaPropertyLabels === true,
           click: item => { if (item) item.checked = figmaPropertyLabels === true; sendCommand('toggle-property-labels') } },

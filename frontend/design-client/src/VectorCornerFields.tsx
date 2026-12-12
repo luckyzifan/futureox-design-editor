@@ -30,14 +30,14 @@ export function VectorCornerFields({ geometry, styleScale, styleDescription, upd
       <DraftInput aria-label={tr('圆角')} placeholder={tr('混合')} value=""
         validate={value => value.trim() !== '' && Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 1e7 * scale}
         onCommit={value => apply(Number(value))}/>
-    </label> : <UnitNumberField label={tr('圆角')} historyLabel="圆角" diagnosticFamily={2}
+    </label> : <UnitNumberField label={tr('圆角')} caption="⌜" historyLabel="圆角" diagnosticFamily={2}
       unitDescription={styleDescription} unit="length" unitScale={scale} value={source.radii[0]}
       min={0} max={1e7} onChange={value => apply(value * scale)}/>}
     {source.radii.length === 4 && <details>
       <summary>{tr('独立圆角')}</summary>
       <div className="field-grid">
         {source.radii.map((radius, index) => <UnitNumberField
-          key={source.network.vertices[index].id} label={`${tr('顶点圆角')} ${index + 1}`}
+          key={source.network.vertices[index].id} label={`${tr('顶点圆角')} ${index + 1}`} caption={`V${index + 1}`}
           historyLabel="顶点圆角" diagnosticFamily={2} unit="length" value={radius}
           min={0} max={1e7} unitScale={scale} onChange={value => apply(value * scale, index)}/>)}
       </div>

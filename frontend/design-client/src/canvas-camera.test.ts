@@ -103,9 +103,9 @@ test('fine wheel samples retain the same total zoom as one coarse sample at the 
   closePoint(screenToWorld(fine, anchor), screenToWorld(original, anchor))
 })
 
-test('camera clamps to 2%–25600% while preserving the anchor', () => {
+test('camera clamps to 1%–25600% while preserving the anchor', () => {
   const view={x:10,y:20,zoom:1},anchor={x:400,y:300}
-  for(const [zoom,expected] of [[0.0001,.02],[.02,.02],[64,64],[256,256],[1000,256]]){const next=zoomAt(view,zoom,anchor);expect(next.zoom).toBe(expected);closePoint(screenToWorld(next,anchor),screenToWorld(view,anchor))}
+  for(const [zoom,expected] of [[0.0001,.01],[.01,.01],[.02,.02],[64,64],[256,256],[1000,256]]){const next=zoomAt(view,zoom,anchor);expect(next.zoom).toBe(expected);closePoint(screenToWorld(next,anchor),screenToWorld(view,anchor))}
 })
 
 test('CSS screen/world coordinates round trip across the range at large signed positions', () => {
@@ -203,7 +203,7 @@ test('fit centers tiny and huge scenes within the explicit zoom range', () => {
   expect(fitBounds({ x: 100, y: 200, width: 1, height: 1 }, size).zoom).toBe(256)
   const huge = { x: -1e7, y: -1e7, width: 2e7, height: 2e7 }
   const view = fitBounds(huge, size)
-  expect(view.zoom).toBe(.02)
+  expect(view.zoom).toBe(.01)
   // The center stays stable even when fitting would exceed the product range.
   closePoint(worldToScreen(view, { x: 0, y: 0 }), { x: 640, y: 480 })
   for (const bounds of [
@@ -405,7 +405,8 @@ test('keyboard zoom stops step through the Figma ladder and stay inside the came
   expect(zoomStep(1.5, 1)).toBe(2)
   expect(zoomStep(1.1, -1)).toBe(1)
   expect(zoomStep(1, -1)).toBe(0.75)
-  expect(zoomStep(0.02, -1)).toBe(0.02)
+  expect(zoomStep(0.02, -1)).toBe(0.01)
+  expect(zoomStep(0.01, -1)).toBe(0.01)
   expect(zoomStep(256, 1)).toBe(256)
   expect(zoomStep(Number.NaN, 1)).toBe(1)
 })

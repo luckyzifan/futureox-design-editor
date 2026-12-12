@@ -3,6 +3,8 @@ import { afterEach, expect, test } from 'vitest'
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { Inspector } from './Inspector'
+import { acceptCanvasColor } from './canvas-color-picker'
+import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { Editor } from './engine'
 import { blank, node, paint } from './model'
 import { interfacePreference } from './interface-preference'
@@ -95,4 +97,103 @@ test('switching to a linear gradient keeps the popover open and replaces the sol
   await act(async () => dialog!.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', metaKey: true, bubbles: true })))
   expect(editor.state.doc.nodes[rect.id].fills[0].stops.map(stop => stop.color)).toEqual(before)
   editor.dispose()
+})
+
+test('a full ellipse shows 360 sweep and compact arc captions', () => {
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  const doc = blank('Ellipse arc')
+  const ellipse = node('ellipse', 10, 10, 80, 80)
+  doc.nodes[ellipse.id] = ellipse
+  doc.pages[0].children = [ellipse.id]
+  const editor = new Editor(doc)
+  editor.select([ellipse.id])
+  const container = mount(editor)
+  const sweep = container.querySelector<HTMLInputElement>('input[aria-label="圆弧扫过 °"]')!
+  expect(sweep.value).toBe('360.00')
+  const fields = container.querySelector('.ellipse-arc-fields')!
+  expect(fields.querySelector('input[aria-label="圆弧起始 °"]')).not.toBeNull()
+  expect(fields.querySelector('input[aria-label="圆环内径 %"]')).not.toBeNull()
+  expect([...fields.querySelectorAll('.number-scrub')].map(item => item.textContent)).toEqual(['⌒', '◡', '◎'])
+  editor.dispose()
+})
+
+test('multi-select fill stays one row and applies sampled colors to the selection in one undo', async () => {
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  const doc = blank('Multi fill')
+  const nodes = [0, 1, 2].map(index => {
+    const rect = node('rectangle', index * 40, 0, 30, 30)
+    rect.fills = [paint('#d9d9d9')]
+    doc.nodes[rect.id] = rect
+    return rect
+  })
+  doc.pages[0].children = nodes.map(item => item.id)
+  const editor = new Editor(doc)
+  editor.select(nodes.map(item => item.id))
+  const container = mount(editor, <MultiSelectionInspector editor={editor} nodes={nodes.map(item => editor.state.doc.nodes[item.id])} />)
+  const row = container.querySelector('.multi-fill-row')!
+  expect(row.querySelector('.color-swatch-trigger')).not.toBeNull()
+  expect(row.querySelector<HTMLInputElement>('.multi-fill-hex')!.value).toBe('D9D9D9')
+  expect(row.querySelector('input[aria-label="填充 1不透明度 %"]')).not.toBeNull()
+  expect(row.querySelector('button[aria-label="隐藏填充 1"]')).not.toBeNull()
+  expect(row.querySelector('button[aria-label="删除填充 1"]')).not.toBeNull()
+  const blend = container.querySelector('select[aria-label="填充 1混合模式"]')!
+  expect(blend.parentElement!.querySelector('span')!.textContent).toBe('填充 1混合模式')
+  expect(container.querySelector('.multi-appearance-row input[aria-label="透明度 %"]')).not.toBeNull()
+  expect(container.querySelector('.multi-appearance-row .number-scrub')!.textContent).toBe('◐')
+  const before = editor.authoredDocument
+  await act(async () => row.querySelector<HTMLButtonElement>('.color-swatch-trigger')!.click())
+  await act(async () => button('从画布取色')!.click())
+  expect(editor.state.tool).toBe('eyedropper')
+  await act(async () => acceptCanvasColor(editor, '#cc2211'))
+  expect(nodes.map(n => editor.state.doc.nodes[n.id].fills[0].color)).toEqual(Array(3).fill('#cc2211'))
+  await act(async () => { editor.undo() })
+  expect(editor.authoredDocument).toEqual(before)
+  editor.dispose()
+})
+
+test.each(['figma', 'sketch'] as const)('%s gradient insertion and drag have independent history even on capture loss', async uiMode => {
+  interfacePreference.set({ uiMode, locale: 'zh-CN' })
+  const doc = blank(), rect = node('rectangle', 0, 0, 96, 72)
+  rect.fills = [{ ...paint('#ff0000'), kind: 'linear', stops: [0, .29, 1].map((offset, i) =>
+    ({ offset, color: ['#ff0000', '#00ff00', '#0000ff'][i] })) }]
+  doc.nodes[rect.id] = rect
+  doc.pages[0].children = [rect.id]
+  const editor = new Editor(doc)
+  editor.select([rect.id])
+  mount(editor)
+  const offsets = () => editor.state.doc.nodes[rect.id].fills[0].stops.map(stop => stop.offset)
+  const pointer = async (target: Element, type: string, clientX: number) => act(async () => {
+    const event = new MouseEvent(type, { clientX, button: 0, bubbles: true, cancelable: true })
+    Object.defineProperties(event, { isPrimary: { value: true }, pointerId: { value: 7 } })
+    target.dispatchEvent(event)
+  })
+  try {
+    await act(async () => button('颜色')!.click())
+    const bar = document.querySelector<HTMLElement>('[data-testid="popover-gradient-stops"]')!
+    bar.getBoundingClientRect = () => ({ left: 0, width: 100 } as DOMRect)
+    await pointer(bar, 'pointerdown', 82)
+    await pointer(bar, 'pointerup', 82)
+    expect(offsets()).toEqual([0, .29, .82, 1])
+    const thumb = bar.querySelectorAll('button')[1]
+    await pointer(thumb, 'pointerdown', 29)
+    await pointer(thumb, 'pointermove', 60)
+    await pointer(thumb, 'lostpointercapture', 60)
+    await pointer(thumb, 'pointerup', 60)
+    expect(offsets()).toEqual([0, .6, .82, 1])
+    await pointer(thumb, 'pointerdown', 60)
+    await pointer(thumb, 'pointermove', 85)
+    await pointer(thumb, 'pointercancel', 85)
+    expect(offsets()).toEqual([0, .6, .82, 1])
+    await pointer(thumb, 'pointerdown', 60)
+    await pointer(thumb, 'pointermove', 85)
+    await pointer(thumb, 'pointerup', 88)
+    await pointer(thumb, 'lostpointercapture', 88)
+    expect(offsets()).toEqual([0, .82, .88, 1])
+    await act(async () => { editor.undo() })
+    expect(offsets()).toEqual([0, .6, .82, 1])
+    await act(async () => { editor.undo() })
+    expect(offsets()).toEqual([0, .29, .82, 1])
+    await act(async () => { editor.undo() })
+    expect(offsets()).toEqual([0, .29, 1])
+  } finally { editor.dispose() }
 })

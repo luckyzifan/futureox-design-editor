@@ -30,6 +30,7 @@ vi.mock('./client', () => ({
     imageMips: false,
     imageAtlas: false,
   },
+  currentTileSchedulePolicy: () => ({}),
   KernelClient: class {
     onDamage?: (damage: any) => void
     cancelPreview = vi.fn()
@@ -54,7 +55,7 @@ vi.mock('./tile-plan-aligned', async original => {
   const actual = await original<typeof import('./tile-plan-aligned')>()
   return {
     ...actual,
-    tilePrefetchRingsFromHost: () => state.rings,
+    tilePrefetchRings: () => state.rings,
   }
 })
 vi.mock('./use-navigation-zoom', () => ({

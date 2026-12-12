@@ -115,7 +115,7 @@ test('a large camera jump keeps in-flight coverage of the empty viewport',async(
  }finally{await act(async()=>root.unmount());dom.window.close();vi.unstubAllGlobals();calls.defer=false;calls.error='Scene path budget exceeded'}
 })
 
-test.each(['Preparation response exceeds 128 MiB', 'GPU analytic interval program budget exceeded'])(
+test.each(['Preparation response exceeds 128 MiB', 'GPU analytic interval program budget exceeded', 'Native render queue full'])(
   'coarse bootstrap pan strip failure (%s) skips the strip and proceeds to exact viewport tiles without failing the surface',
   async stripError => {
     const dom = new JSDOM('<div id="root"></div>'), statuses: NativeSourceStatus[] = []

@@ -115,12 +115,13 @@ function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & 
       }
       if (!inside || event.isComposing || event.keyCode === 229) { event.preventDefault(); return }
       if (event.repeat && ['Enter', ' ', 'Escape'].includes(event.key)) { event.preventDefault(); return }
-      if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+      if (['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
         event.preventDefault()
         const at = active ? items.indexOf(active) : -1
+        const forward = event.key === 'ArrowDown' || event.key === 'ArrowRight'
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 :
-          at < 0 ? event.key === 'ArrowDown' ? 0 : items.length - 1 :
-            (at + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+          at < 0 ? forward ? 0 : items.length - 1 :
+            (at + (forward ? 1 : -1) + items.length) % items.length
         items[next]?.focus({ preventScroll: true }); items[next]?.scrollIntoView?.({ block: 'nearest' })
       } else if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault()

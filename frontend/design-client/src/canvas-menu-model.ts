@@ -309,7 +309,7 @@ function emptyCanvasMenu(editor: Editor, context: ShortcutContext, uiMode: UiMod
     row('select-all', '全选', 'Select All', 'selection', { disabled: !pageChildren }),
     row('zoom-100', '缩放至实际尺寸', 'Actual Size', 'zoom'),
     row('zoom-fit', '适应画布', 'Fit Canvas', 'zoom'),
-    row('toggle-rulers', '标尺', 'Rulers', 'view', { checked: !!editor.state.rulers }),
+    row('toggle-rulers', '显示标尺', 'Show Rulers', 'view', { checked: !!editor.state.rulers }),
     row('toggle-grid', '网格', 'Grid', 'view', { checked: !!editor.state.grid }),
     row('toggle-layout-grids', '布局', 'Layout', 'view', { checked: editor.state.showAuthoredLayout !== false, shortcut: layoutShortcut }),
     row('set-tool-frame', '插入画框', 'Insert Frame', 'insert'),

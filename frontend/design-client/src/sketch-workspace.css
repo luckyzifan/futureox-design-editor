@@ -222,6 +222,17 @@
   .inspector .number-field { padding-inline: 7px; gap: 2px; }
   .inspector .number-field input { text-align: right; font-size: 11.5px; }
   .inspector .number-field:focus-within { outline: 2px solid var(--workspace-accent); background: #fff; }
+  /* The border weight capsule shares its row with the position select. Keep the
+     full 粗细 label and let the editable value take the remaining width. */
+  .inspector .sketch-border-main .number-field { gap: 4px; }
+  .inspector .sketch-border-main .number-field > .number-scrub {
+    flex: none; min-width: max-content; overflow: visible; text-overflow: clip;
+  }
+  .inspector .sketch-border-main .number-field input { min-width: 16px; flex: 1 1 auto; }
+  /* A 25px row with the shared 7px select padding clipped 无 at the bottom. */
+  .inspector .sketch-smart-layout-editor select {
+    height: var(--sketch-row); padding-block: 0; line-height: calc(var(--sketch-row) - 2px);
+  }
   .inspector-scroll > section:has(.sketch-position-fields) {
     display: grid; grid-template-columns: minmax(0, 1fr) var(--sketch-pin); gap: 10px; align-items: start; padding-top: 6px;
   }
@@ -287,6 +298,24 @@
   .sketch-appearance-opacity:is(:hover,:focus-within) input[type=range] { opacity: 1; pointer-events: auto; }
   .sketch-appearance-opacity .number-field { width: 100%; }
   .sketch-style-row .sketch-style-header { padding-left: 2px; }
+  .inspector .paint-options .field-grid,
+  .inspector details .field-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .inspector .paint-options .labeled-select {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .inspector .paint-options .labeled-select select {
+    width: auto;
+    flex: 1;
+    min-width: 0;
+  }
+  .inspector .paint-options .number-field {
+    min-width: 0;
+  }
 }
 /* The available column changes independently of the window when either
    side panel is resized. Secondary commands are also in the popover menus. */
@@ -757,6 +786,10 @@
   }
 }
 
+.editor-shell[data-ui-mode=sketch] .properties-workspace .inspector .selection-spacing-fields.field-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 /* Shadow numbers stay inside the 25px capsule. The shared effect grid stacks
    the label above the input, and the Sketch row height clips that second row.
    One row per field keeps the full label beside the value in a 240px inspector. */
@@ -794,4 +827,47 @@
   flex: none;
   max-width: none;
   margin-right: 0;
+}
+
+.editor-shell[data-ui-mode=sketch] .canvas-workspace > .sketch-help-trigger {
+  position: absolute;
+  bottom: 12px;
+  right: 12px;
+  z-index: 12;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--workspace-border);
+  border-radius: 50%;
+  color: var(--workspace-muted);
+  background: var(--workspace-panel);
+}
+.editor-shell[data-ui-mode=sketch] .sketch-help-trigger[aria-pressed=true] { color: var(--workspace-accent); }
+
+/* The window toolbar collapses its secondary commands by its own width, not
+   the window's: either side panel can be resized. Tier 3 goes first and tier
+   4 last. Each threshold leaves room for the selection-dependent command in
+   the edit group, and every tiered command stays in the Insert, Group, Tools
+   or zoom menu. Popovers and tooltips portal to the body, so the size
+   container does not affect them. */
+.editor-header .floating-toolbar.sketch-window-tools { container-type: inline-size; min-width: 0; }
+@container (width < 910px) {
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-3 { display: none; }
+}
+@container (width < 700px) {
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-3,
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-2 { display: none; }
+}
+@container (width < 550px) {
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-3,
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-2,
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-1 { display: none; }
+}
+@container (width < 410px) {
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-4,
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-3,
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-2,
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-1 { display: none; }
 }

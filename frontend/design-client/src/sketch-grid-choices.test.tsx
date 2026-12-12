@@ -67,7 +67,7 @@ test('Sketch offers horizontal and vertical directions and preserves an existing
 test('Sketch suggestions offer wrapped rows for grid-shaped geometry', async () => {
   await switchMode('sketch')
   const { editor, frame } = await mount(false)
-  const show = Array.from(document.querySelectorAll('button')).find(el => el.textContent === '建议自动布局…')!
+  const show = Array.from(document.querySelectorAll('button')).find(el => el.textContent === '建议层叠…')!
   await act(async () => show.click())
   const preview = document.querySelector('[role="region"][aria-label="建议布局预览"]')!
   const proposals = Array.from(preview.querySelectorAll('button')).filter(el => el.textContent === '应用此方案')
