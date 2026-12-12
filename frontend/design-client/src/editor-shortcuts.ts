@@ -6,6 +6,7 @@ import { requestCommandSearch } from './command-search-session'
 import { requestLayerFind } from './layer-find-session'
 import { recordShortcutUse, requestShortcutReference } from './shortcut-reference-session'
 import { editableFrameCrop } from './selection-properties'
+import { canResizeKeepingContents, isDimensionNudgeCommand } from './canvas-workflow-shortcuts'
 import { resolveShortcut, shortcutContextForLayout, type ShortcutBinding, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
 import { applyFigmaTextShortcut, figmaTextCommandRepeats, isFigmaTextCommand } from './figma-text-shortcuts'
 import { applyWholeTextStyle, styleTextRange } from './text'
@@ -18,14 +19,6 @@ export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, contex
   const binding = resolveShortcut(event, context)
   if (binding?.command === 'set-tool-marquee' && editor.state.tool === 'vector') {
     return { ...binding, command: 'set-tool-cut' }
-  }
-  // In Sketch the vertical Arrange shortcuts also crop an eligible frame.
-  // Keep the usual layer ordering action for every other selection.
-  if (context.uiMode === 'sketch' && context.platform === 'mac' && context.profile === 'sketch-like' &&
-      (binding?.command === 'bring-forward' || binding?.command === 'send-backward') &&
-      (event.key === 'ArrowUp' || event.key === 'ArrowDown') && editableFrameCrop(editor)) {
-    return { ...binding, command: event.key === 'ArrowUp' ? 'resize-height-decrease' : 'resize-height-increase',
-      preserveFrameContents: true, repeat: true }
   }
   // Sketch also assigns this chord to a large frame crop. Nested layers which
   // cannot crop can use the Arrange command without stealing a frame resize.
@@ -157,7 +150,8 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
   if (action === 'set-tool-cut' && editor.state.tool !== 'vector') return false
   // The canvas distinguishes tapping X from holding it across pointer input.
   if (action === 'set-tool-marquee') return false
-  if (action === 'keyboard-box-select' || binding.preserveFrameContents && !editableFrameCrop(editor)) return false
+  if (action === 'keyboard-box-select' || binding.preserveFrameContents &&
+      (!isDimensionNudgeCommand(action) || !canResizeKeepingContents(editor, action))) return false
   event.preventDefault()
   if (!event.repeat && !editor.interactionActive && !editor.state.busy && layout.profile === 'figma-like') recordShortcutUse(binding)
   if (action === 'open-command-search' || action === 'open-quick-insert' || action === 'open-sketch-components' || action === 'open-layer-find' || action === 'open-shortcut-reference') {

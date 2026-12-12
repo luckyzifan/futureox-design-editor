@@ -1,7 +1,7 @@
 import { keyboardNudgeActive } from './keyboard-nudge-gesture'
 import { nudgePreference } from './nudge-preference'
 import type { Editor } from './engine'
-import type { DesignDocument } from './model'
+import { container, type DesignDocument } from './model'
 import { allParents } from './geometry'
 import { propertyUnits } from './property-units'
 import { excludeSelectionAncestors, interactivePath, marqueeScope } from './selection-hierarchy'
@@ -24,13 +24,24 @@ export function isDimensionNudgeCommand(command: string): command is DimensionNu
   return Object.hasOwn(dimensionNudges, command)
 }
 
+export function canResizeKeepingContents(editor: Editor, command: DimensionNudgeCommand): boolean {
+  if (editableFrameCrop(editor)) return true
+  if (dimensionNudges[command].large) return false
+  const ids = editor.topSelection()
+  return ids.length > 0 && ids.every(id => {
+    const node = editor.state.doc.nodes[id]
+    return node && !container(node) && !node.children.length && !node.instance &&
+      !node.instanceOrigin && !node.component && !node.componentSet
+  })
+}
+
 /** Keyboard dimensions share the Inspector/canvas resize contract. Compute all
  * values against one immutable snapshot before publishing a single history step.
  * This is per-layer sizing, not Scale-tool stretching or a multi-box transform. */
 export function nudgeSelectionDimensions(editor: Editor, command: DimensionNudgeCommand, ownedGesture = false, preserveFrameContents = false): void {
   if (editor.state.busy || (editor.interactionActive && !(ownedGesture && keyboardNudgeActive(editor))) || !['select', 'scale'].includes(editor.state.tool)) return
   const crop = preserveFrameContents || editor.state.frameCrop ? editableFrameCrop(editor) : undefined
-  if (preserveFrameContents && !crop) return
+  if (preserveFrameContents && !crop && !canResizeKeepingContents(editor, command)) return
   const { axis, direction, large } = dimensionNudges[command]
   const preference = nudgePreference.getSnapshot()
   const delta = direction * (large ? preference.big : preference.small)
@@ -48,7 +59,8 @@ export function nudgeSelectionDimensions(editor: Editor, command: DimensionNudge
   if (!edits.size) return
   editor.update([...edits.keys()], (node, draft) => {
     const { value, units } = edits.get(node.id)!
-    resizeNodeDimension(node, axis, value, document, units)
+    const anchor = preserveFrameContents && !crop ? node.constraints ?? 0 : 0
+    resizeNodeDimension(node, axis, value, document, units, anchor)
     if (node.id === crop) {
       const { transform, width, height } = node
       const patches = frameCropPatches(document, node.id, { transform, width, height })
