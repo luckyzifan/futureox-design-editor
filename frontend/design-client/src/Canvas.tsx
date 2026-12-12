@@ -2282,7 +2282,9 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
   const world = (e: { clientX: number; clientY: number }) => {
     return screenToWorld(displayViewRef.current, screenPoint(e))
   }
-  const utility=useUtilityTools(editor,state.tool,displayedHit,displayView.zoom)
+  const cutMatrix = (id: string) => displayedSnapshot?.document === editor.state.doc
+    ? getDisplayedScene()?.entry(id)?.matrix ?? null : null
+  const utility=useUtilityTools(editor,state.tool,displayedHit,displayView.zoom,cutMatrix)
   const previewFonts=useMemo(()=>utility.preview?.fonts?{...state.doc.fonts,...utility.preview.fonts}:state.doc.fonts,[state.doc.fonts,utility.preview?.fonts])
   const renderedDocument=useMemo(()=>{
     if (textEdit && textPreview?.node.id === textEdit && state.doc.nodes[textEdit]) {
@@ -5090,6 +5092,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
     hit: () => null,
     node: () => undefined,
     matrix: () => null,
+    cutMatrix: () => null,
   })
   useEffect(()=>{
     if(state.tool!=='vector'||state.selection.length!==1||vectorNode)return
@@ -5233,6 +5236,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
     hit: point => displayedHit(point, true),
     node: id => editor.state.doc.nodes[id],
     matrix: id => currentScene.entry(id)?.matrix ?? null,
+    cutMatrix,
   }
   // The camera-free shell serves navigation tools only. Anything that places
   // itself from the camera in render scope — text and title editing, placing,

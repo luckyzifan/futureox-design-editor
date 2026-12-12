@@ -2,6 +2,26 @@
 // Keep platform explicit via arguments so unit tests mocking process.platform
 // inside main.mjs continue to exercise darwin, win32, and linux branches.
 
+export const editorMenuCommands = Object.freeze([
+  'undo', 'redo', 'cut', 'copy', 'delete', 'group', 'ungroup', 'detach-instance', 'sketch-detach-all-contents',
+  'copy-as-png', 'copy-as-svg', 'copy-properties', 'sketch-copy-css', 'split-vector',
+])
+const editorMenuIds = new Map(editorMenuCommands.map(command =>
+  [command === 'sketch-copy-css' ? command : `editor-${command}`, command]))
+
+export function indexEditorMenuItems(menu) {
+  const found = []
+  const visit = items => {
+    for (const item of items) {
+      const command = editorMenuIds.get(item.id)
+      if (command) found.push({ item, command })
+      if (item.submenu) visit(item.submenu.items ?? item.submenu)
+    }
+  }
+  visit(menu.items ?? menu)
+  return found
+}
+
 const SKETCH_ALIGNMENTS = [
   ['Left', 'align-left', 'Control+Command+Left'],
   ['Horizontally', 'align-horizontal-center', 'Control+Command+H'],
@@ -167,8 +187,8 @@ export function buildSketchMenus({
         { id: 'sketch-send-components', label: 'Send to “Components” Page', click: () => sendCommand('sketch-send-components') },
         { id: 'sketch-show-in-assets', label: 'Show in Assets View', click: () => sendCommand('sketch-show-in-assets') },
         { id: 'sketch-reset-overrides', label: 'Reset Overrides', click: () => sendCommand('reset-instance') },
-        { label: 'Detach', accelerator: 'CmdOrCtrl+Shift+Y', registerAccelerator: false, click: () => sendCommand('detach-instance') },
-        { label: 'Detach All Contents', accelerator: 'CmdOrCtrl+Alt+Shift+Y', registerAccelerator: false, click: () => sendCommand('sketch-detach-all-contents') },
+        { id: 'editor-detach-instance', label: 'Detach', accelerator: 'CmdOrCtrl+Shift+Y', registerAccelerator: false, click: () => sendCommand('detach-instance') },
+        { id: 'editor-sketch-detach-all-contents', label: 'Detach All Contents', accelerator: 'CmdOrCtrl+Alt+Shift+Y', registerAccelerator: false, click: () => sendCommand('sketch-detach-all-contents') },
         { type: 'separator' },
         { id: 'sketch-unlink-from-library', label: 'Unlink from Library', click: () => sendCommand('sketch-unlink-from-library') },
         { id: 'sketch-view-external-components', label: 'View External Components…', click: () => sendCommand('sketch-view-external-components') },
@@ -344,16 +364,16 @@ export function buildSketchMenus({
         { label: 'Set as Template', click: () => sendCommand('sketch-toggle-template') },
       ] },
       { type: 'separator' },
-      { label: 'Group', accelerator: 'CmdOrCtrl+G', click: () => sendCommand('group') },
+      { id: 'editor-group', label: 'Group', accelerator: 'CmdOrCtrl+G', click: () => sendCommand('group') },
       { label: 'Group as Frame', accelerator: 'CmdOrCtrl+F', click: () => sendCommand('frame-selection') },
       { label: 'Group as Graphic', click: () => sendCommand('graphic-selection') },
       { label: 'Group as Section', accelerator: 'Control+S', registerAccelerator: false, click: () => sendCommand('section-selection') },
-      { label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', click: () => sendCommand('ungroup') },
+      { id: 'editor-ungroup', label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', click: () => sendCommand('ungroup') },
     ],
   }]
 }
 
-export function buildFigmaSecondaryMenus(sendCommand) {
+export function buildFigmaSecondaryMenus(sendCommand, platform) {
   return [{
     label: 'Text',
     submenu: [
@@ -392,8 +412,8 @@ export function buildFigmaSecondaryMenus(sendCommand) {
       { type: 'separator' },
       { label: 'Join Selection', click: () => sendCommand('join-paths') },
       { label: 'Smooth Join Selection', click: () => sendCommand('smooth-join') },
-      { label: 'Delete and Heal Selection', click: () => sendCommand('delete-and-heal') },
-      { label: 'Split Vector', click: () => sendCommand('split-vector') },
+      { label: 'Delete and Heal Selection', accelerator: platform === 'darwin' ? 'Shift+Backspace' : 'Shift+Delete', registerAccelerator: false, click: () => sendCommand('delete-and-heal') },
+      { id: 'editor-split-vector', label: 'Split Vector', click: () => sendCommand('split-vector') },
       { type: 'separator' },
       { label: 'Close Path', click: () => sendCommand('close-path') },
       { label: 'Simplify Vector', click: () => sendCommand('simplify-vector') },

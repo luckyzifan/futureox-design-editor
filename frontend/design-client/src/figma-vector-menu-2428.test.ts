@@ -1,16 +1,22 @@
 import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
 import { blank, node, paint, type Network } from './model'
+import { apply } from './geometry'
 import { interfacePreference } from './interface-preference'
+import { canvasContextItems, nativeEditorMenuAvailability } from './canvas-menu-model'
+import { splitVectorPaths } from './vector-split-paths'
 import {
   applyFigmaVectorOperation,
   bindFigmaVectorDialog,
+  canSplitVector,
   deleteAndHealSelection,
   figmaVectorOperationTarget,
   smoothJoinSelection,
   splitVectorSelection,
 } from './figma-vector-menu'
 import { dispatchEditorCommand } from './editor-commands'
+import { dispatchEditorShortcut } from './editor-shortcuts'
+import { shortcutLabel } from './shortcut-profiles'
 
 const previous = interfacePreference.getSnapshot()
 afterEach(() => interfacePreference.set(previous))
@@ -77,7 +83,7 @@ test('#2428 Smooth Join Selection connects two selected open endpoints with one 
   } finally { editor.dispose() }
 })
 
-test('#2428 Delete and Heal Selection removes the selected point, reconnects its neighbors, and undoes', () => {
+test('Delete and Heal Selection reconnects the path and restores point selections through undo and redo', () => {
   const { editor, vector } = openPathEditor()
   try {
     const before = editor.authoredDocument
@@ -85,29 +91,107 @@ test('#2428 Delete and Heal Selection removes the selected point, reconnects its
     const network = editor.authoredDocument.nodes[vector.id].network!
     expect(network.vertices.map(vertex => vertex.id)).toEqual(['a', 'c', 'd'])
     expect(network.edges.some(edge => edge.from === 'a' && edge.to === 'c')).toBe(true)
-    expect(editor.state.editingVertex).toBeNull()
-    expect(editor.state.editingVertices).toEqual([])
+    expect(editor.state.editingVertex).toBe('c')
+    expect(editor.state.editingVertices).toEqual(['c'])
     editor.undo()
     expect(editor.authoredDocument).toEqual(before)
+    expect(editor.state.tool).toBe('vector')
+    expect(editor.state.editingVertices).toEqual(['b'])
+    expect(editor.state.editingVertex).toBe('b')
+    editor.redo()
+    expect(editor.authoredDocument.nodes[vector.id].network).toEqual(network)
+    expect(editor.state.tool).toBe('vector')
+    expect(editor.state.editingVertices).toEqual(['c'])
   } finally { editor.dispose() }
 })
 
-test('#2428 Split Vector divides an open path at the selected anchor into two undoable layers', () => {
-  const { editor, vector } = openPathEditor()
+test('Figma Shift+Backspace heals the selected point on a closed path', async () => {
+  const triangle = chainNetwork()
+  triangle.vertices.length = 3
+  triangle.edges.length = 2
+  triangle.edges.push({ id: 'e3', from: 'c', to: 'a' })
+  const { editor, vector } = openPathEditor(triangle)
+  try {
+    const input = {
+      key: 'Backspace', code: 'Backspace', shiftKey: true, ctrlKey: false, metaKey: false, altKey: false,
+      repeat: false, isComposing: false, defaultPrevented: false, target: null, preventDefault() {},
+    }
+    expect(shortcutLabel('delete-and-heal', { profile: 'figma-like', platform: 'windows' })).toBe('Shift+Delete')
+    expect(shortcutLabel('delete-and-heal', { profile: 'sketch-like', platform: 'mac' })).toBeUndefined()
+    await dispatchEditorShortcut(editor, input, { profile: 'figma-like', platform: 'mac', uiMode: 'figma', desktop: true })
+    expect(editor.authoredDocument.nodes[vector.id].network?.vertices.map(v => v.id)).toEqual(['a', 'c'])
+    expect(editor.state.editingVertex).toBe('c')
+    editor.undo()
+    expect(editor.authoredDocument.nodes[vector.id].network).toEqual(triangle)
+    expect(editor.state.tool).toBe('vector')
+    expect(editor.state.editingVertex).toBe('b')
+
+    editor.set({ tool: 'select' })
+    await dispatchEditorShortcut(editor, input, { profile: 'figma-like', platform: 'mac', uiMode: 'figma', desktop: true })
+    expect(editor.authoredDocument.nodes[vector.id].network).toEqual(triangle)
+    expect(editor.canUndo).toBe(false)
+  } finally { editor.dispose() }
+})
+
+test('Split Vector leaves a simple path intact even with an interior node selected', () => {
+  const { editor } = openPathEditor()
   try {
     const before = editor.authoredDocument
+    expect(canSplitVector(editor)).toBe(false)
+    expect(nativeEditorMenuAvailability(editor, 'figma', true)['split-vector']).toBe(false)
+    expect(splitVectorSelection(editor)).toBe(false)
+    expect(editor.authoredDocument).toBe(before)
+    expect(editor.canUndo).toBe(false)
+  } finally { editor.dispose() }
+})
+
+test('Draw Split Vector separates a three-way junction and preserves every world-space edge', () => {
+  const network = chainNetwork(true)
+  network.edges[2] = { id: 'e3', from: 'b', to: 'd' }
+  const { editor, vector } = openPathEditor(network)
+  try {
+    editor.set({ tool: 'select' })
+    const before = editor.authoredDocument
+    const context = { profile: 'figma-like', platform: 'mac', figmaDraw: true } as const
+    expect(canvasContextItems(editor, context).find(item => item.command === 'split-vector')?.disabled).toBe(false)
+    expect(nativeEditorMenuAvailability(editor, 'figma', true)['split-vector']).toBe(true)
     expect(splitVectorSelection(editor)).toBe(true)
     const after = editor.authoredDocument
     const nodes = after.pages[0].children.map(id => after.nodes[id])
-    expect(nodes).toHaveLength(2)
-    expect(editor.state.selection).toHaveLength(2)
-    expect(nodes.reduce((count, layer) => count + (layer.network?.edges.length ?? 0), 0)).toBe(3)
-    expect(nodes.every(layer => layer.network && layer.network.vertices.length >= 2)).toBe(true)
-    expect(after.nodes[vector.id].network!.edges).toHaveLength(1)
+    expect(nodes).toHaveLength(3)
+    expect(editor.state.selection).toEqual(nodes.map(layer => layer.id))
+    expect(nodes.map(layer => layer.network!.edges[0].id).sort()).toEqual(['e1','e2','e3'])
+    for (const layer of nodes) {
+      expect(layer.network!.edges).toHaveLength(1)
+      for (const vertex of layer.network!.vertices) {
+        const original = network.vertices.find(item => item.id === vertex.id)!
+        expect(apply(layer.transform, vertex)).toEqual(apply(vector.transform, original))
+      }
+      const edge = layer.network!.edges[0], original = network.edges.find(item => item.id === edge.id)!
+      if (original.c1) expect(apply(layer.transform, edge.c1!)).toEqual(apply(vector.transform, original.c1))
+      if (original.c2) expect(apply(layer.transform, edge.c2!)).toEqual(apply(vector.transform, original.c2))
+    }
     editor.undo()
     expect(editor.authoredDocument).toEqual(before)
+    expect(editor.state.selection).toEqual([vector.id])
     expect(editor.canUndo).toBe(false)
   } finally { editor.dispose() }
+})
+
+test('Split Vector carries closed faces with their boundaries and rejects a divided face', () => {
+  const network = chainNetwork()
+  network.edges[2] = { id: 'e3', from: 'c', to: 'a' }
+  network.edges.push({ id: 'e4', from: 'b', to: 'd' })
+  network.filledFaces = [['e1', 'e2', 'e3']]
+  network.fillRule = 'evenodd'
+  const shape = node('vector')
+  shape.network = network
+  const paths = splitVectorPaths(shape)
+  expect(paths).toHaveLength(2)
+  expect(paths?.flatMap(path => path.filledFaces!)).toEqual(network.filledFaces)
+  expect(paths?.every(path => path.fillRule === 'evenodd')).toBe(true)
+  network.edges.push({ id: 'e5', from: 'a', to: 'd' })
+  expect(splitVectorPaths(shape)).toBeNull()
 })
 
 test('#2428 Simplify and Offset open a parameter target without mutation; apply is one undoable edit', async () => {

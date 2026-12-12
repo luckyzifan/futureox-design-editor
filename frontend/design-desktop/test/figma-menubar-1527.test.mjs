@@ -8,6 +8,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_MEMORY_BYTES } from '../src/document-capacity.mjs'
+import { editorMenuCommands, indexEditorMenuItems } from '../src/application-menu.mjs'
 
 async function startDesktopHost(platform = 'darwin') {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-figma-menu-1527-')))
@@ -61,6 +62,7 @@ async function startDesktopHost(platform = 'darwin') {
       state.windows.push(this)
     }
     isDestroyed() { return Boolean(this.destroyed) }
+    isFocused() { return this.focused !== false }
     setDocumentEdited() {}
     getNormalBounds() { return this.bounds }
     getMinimumSize() { return [this.options.minWidth, this.options.minHeight] }
@@ -174,6 +176,41 @@ async function startDesktopHost(platform = 'darwin') {
   return state
 }
 
+test('native editor items track scoped state through window focus, layout changes, and navigation', async () => {
+  const state = await startDesktopHost('darwin')
+  const item = command => indexEditorMenuItems(state.menu).find(entry => entry.command === command)?.item
+  const enabled = Object.fromEntries(editorMenuCommands.map(command => [command, command === 'copy']))
+  try {
+    assert.equal(item('copy').enabled, false)
+    assert.deepEqual(await state.invoke('set-editor-menu-state', { mode: 'figma', enabled }), { status: 'ok' })
+    assert.equal(item('copy').enabled, true)
+    assert.equal(item('group').enabled, false)
+    const menu = state.menu
+    const invalid = await state.invoke('set-editor-menu-state', { mode: 'figma', enabled: { ...enabled, group: 1 } })
+    assert.equal(invalid.status, 'error')
+    assert.equal(item('group').enabled, false)
+    state.window.focused = false
+    state.window.emit('blur')
+    assert.equal(item('copy').enabled, false)
+    state.window.focused = true
+    state.window.emit('focus')
+    assert.equal(item('copy').enabled, true)
+    assert.equal(state.menu, menu)
+    await state.invoke('set-interface-mode', 'sketch')
+    assert.equal(item('copy').enabled, false)
+    assert.equal(item('sketch-detach-all-contents').enabled, false)
+    await state.invoke('set-editor-menu-state', { mode: 'sketch',
+      enabled: { ...enabled, 'detach-instance': true, 'sketch-detach-all-contents': true } })
+    assert.equal(item('detach-instance').enabled, true)
+    assert.equal(item('sketch-detach-all-contents').enabled, true)
+    state.window.webContents.emit('did-start-navigation', {}, state.window.webContents.mainFrame.url, false, true)
+    assert.equal(item('copy').enabled, false)
+    assert.equal(item('detach-instance').enabled, false)
+  } finally {
+    await state.dispose()
+  }
+})
+
 function loadPreloadCommandFilter() {
   const events = new EventEmitter()
   let exposed
@@ -256,6 +293,7 @@ test('Figma Desktop native menu bar exposes Object, Text, Arrange, Vector, and V
     assert.equal(top('View').submenu.find(item => item.label === 'Show/Hide UI').accelerator, 'CmdOrCtrl+\\')
     assert.equal(top('Object').submenu.find(item => item.label === 'Outline Stroke').accelerator, 'CmdOrCtrl+Shift+O')
     assert.equal(top('Vector').submenu.find(item => item.label === 'Flatten').accelerator, 'CmdOrCtrl+E')
+    assert.equal(top('Vector').submenu.find(item => item.label === 'Delete and Heal Selection').accelerator, 'Shift+Backspace')
     assert.equal(top('Edit').submenu.find(item => item.label === 'Paste to Replace').accelerator, 'CmdOrCtrl+Shift+Alt+V')
     const viewLabels = top('View').submenu.filter(item => item.label && !item.role).map(item => item.label)
     for (const expected of [
