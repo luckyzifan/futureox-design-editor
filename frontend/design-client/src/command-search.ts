@@ -165,6 +165,7 @@ const catalog: readonly Spec[] = [
   { command: 'create-component', zh: '创建组件', en: 'Create component', group: 'component' },
   { command: 'sketch-detach-all-contents', layout:'sketch', zh: '分离全部内容', en: 'Detach All Contents', group: 'component' },
   { command: 'detach-instance', zh: '分离实例', en: 'Detach instance', group: 'component' },
+  { command: 'check-designs', layout: 'figma', zh: '检查设计', en: 'Check designs', group: 'component', aliases: ['设计系统检查', 'design system lint'] },
   { command: 'lock-selection', zh: '锁定图层', en: 'Lock layers', group: 'visibility' },
   { command: 'unlock-selection', zh: '解锁图层', en: 'Unlock layers', group: 'visibility' },
   { command: 'hide-selection', zh: '隐藏图层', en: 'Hide layers', group: 'visibility' },
@@ -356,6 +357,8 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     return wrap.ok ? undefined : wrap.message
   }
   const command = action.command
+  if (command === 'check-designs') return page?.children.length ? undefined
+    : phrase(locale, '当前页面没有图层', 'This page has no layers')
   if (command === 'make-grid') return canMakeSketchGrid(editor) ? undefined :
     phrase(locale, '请选择同一容器内可移动且已排齐的图层', 'Select movable, aligned layers in the same container')
   if (command === 'close-path') return canCloseSelectionPath(editor) ? undefined :

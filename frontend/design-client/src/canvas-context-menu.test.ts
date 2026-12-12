@@ -462,6 +462,7 @@ test('the canvas right-click list follows the Mac desktop order for a selected s
     'flatten', 'outline-stroke', 'mask-selection',
     'hide-selection', 'lock-selection',
     'flip-horizontal', 'flip-vertical',
+    'check-designs',
   ])
   expect(items.find(item => item.command === 'outline-stroke')?.disabled).toBe(true)
   expect(items.find(item => item.command === 'hide-selection')?.label).toBe('显示/隐藏')

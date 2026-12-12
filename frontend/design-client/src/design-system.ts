@@ -68,6 +68,32 @@ export const emptySystem = (): DesignSystem => ({
   styles: {},
   libraries: {},
 })
+
+export function componentLibraryOwners(system: DesignSystem): Map<string, string> {
+  const owners = new Map<string, string>()
+  for (const id of Object.keys(system.libraries).sort()) {
+    const library = system.libraries[id]
+    for (const component of library.componentIds) owners.set(component, id)
+    for (const component of Object.values(library.nodeMap)) owners.set(component, id)
+  }
+  return owners
+}
+
+/** Record a known source for local design checks after an explicit detach. */
+export function rememberDetachedLibraryComponents(draft: DesignDocument, nodeIds: readonly string[]) {
+  const system = draft.designSystem
+  if (!system || !Object.keys(system.libraries).length) return
+  const libraries = componentLibraryOwners(system)
+  for (const id of nodeIds) {
+    const component = draft.nodes[id]?.instance?.componentId
+    const library = component && libraries.get(component)
+    if (!library) continue
+    const containers = system.sketchContainers ??= {}
+    const previous = containers.detachedLibraryComponents
+    if (!previous || typeof previous !== 'object' || Array.isArray(previous)) containers.detachedLibraryComponents = {}
+    ;(containers.detachedLibraryComponents as Record<string, string>)[id] = library
+  }
+}
 export type DesignDependencyMap = {
   sketchDatasets?: Map<string, string>
   collections: Map<string, string>
