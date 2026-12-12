@@ -24,6 +24,7 @@ import {
   type ScissorsAnchorHit,
   type ScissorsHoverHit,
 } from './vector-editing-depth'
+import { useInterfacePreferences } from './interface-preference'
 
 export function useRotateCopiesPreview(editor: Editor): RotateCopiesPreviewState | null {
   const [preview, setPreview] = useState<RotateCopiesPreviewState | null>(() => getRotateCopiesPreview(editor))
@@ -177,6 +178,10 @@ export function VectorPathHover({
   const [scissors, setScissors] = useState<ScissorsHit | null>(null)
   const [bucket, setBucket] = useState<PaintBucketHover | null>(null)
   const tool = editor.state.tool
+  const { uiMode } = useInterfacePreferences()
+  useEffect(() => {
+    if (uiMode === 'sketch' && tool === 'cut') return editor.subscribeEdits(() => setScissors(null))
+  }, [editor, uiMode, tool])
   useEffect(() => {
     if (tool !== 'cut') setScissors(null)
     if (tool !== 'paint-bucket') setBucket(null)
