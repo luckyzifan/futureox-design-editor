@@ -2416,7 +2416,13 @@ export class Editor {
         return result
       }
       const parent = lowestCommonParent(this.state.doc, roots, admitted.parents, admitted.pageId)
-      const outset = interfacePreference.getSnapshot().uiMode === 'figma' ? 0 : 16
+      // Sketch wraps a single ordinary layer in a new Stack container that hugs
+      // it exactly: 208×190 stays 208×190 with zero spacing and padding. The
+      // rectangle remains an editable child, and the container takes the
+      // generic Stack name instead of the layer's name. Multi-selection keeps
+      // the measured outset/gap inference.
+      const singleSketchShape = sketch && roots.length === 1 && !container(this.state.doc.nodes[roots[0]])
+      const outset = singleSketchShape ? 0 : interfacePreference.getSnapshot().uiMode === 'figma' ? 0 : 16
       const chosen = new Set(roots)
       const entryBoxes = this.entries().filter(entry => chosen.has(entry.id)).map(entry => entry.bounds)
       const box = entryBoxes.length === roots.length
@@ -2427,10 +2433,13 @@ export class Editor {
             return bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(wm, point)))
           }))
       const pm = worldMatrix(this.state.doc, parent, admitted.parents), frame = node('frame', 0, 0, Math.max(1, box.width + 2 * outset), Math.max(1, box.height + 2 * outset))
-      frame.name = roots.length === 1 ? autoLayoutWrapperName(this.state.doc.nodes[roots[0]], createdName) : createdName
+      frame.name = singleSketchShape || roots.length > 1 ? createdName : autoLayoutWrapperName(this.state.doc.nodes[roots[0]], createdName)
       frame.fills = []
       frame.clip = false
-      frame.layout = defaultLayout(); frame.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+      frame.layout = singleSketchShape
+        ? { ...defaultLayout(), mode: 'horizontal', gap: 0, padding: [0, 0, 0, 0] }
+        : defaultLayout()
+      frame.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
       frame.transform = multiply(inverse(pm), translate(box.x - outset, box.y - outset))
       const result = this.change('创建自动布局', doc => {
         assertOwner(doc); layoutCommandAdmission(doc, ids)
@@ -2475,8 +2484,13 @@ export class Editor {
     }
     const options = { mode: requestedMode === 'vertical' ? 'vertical' as const : 'horizontal' as const }
     const singleContainer = ids.length === 1 && !!this.state.doc.nodes[ids[0]] && container(this.state.doc.nodes[ids[0]])
-    const wrapperName = ids.length === 1 ? autoLayoutWrapperName(this.state.doc.nodes[ids[0]], createdName) : createdName
-    const named = singleContainer ? options : { ...options, name: wrapperName }
+    const singleSketchShape = sketch && requestedMode !== 'grid' && ids.length === 1 && !!this.state.doc.nodes[ids[0]] && !container(this.state.doc.nodes[ids[0]])
+    const wrapperName = singleContainer ? undefined : singleSketchShape ? createdName
+      : ids.length === 1 ? autoLayoutWrapperName(this.state.doc.nodes[ids[0]], createdName) : createdName
+    const named = singleContainer ? options : {
+      ...options, name: wrapperName,
+      ...(singleSketchShape ? { gap: 0, padding: { top: 0, right: 0, bottom: 0, left: 0 } } : {}),
+    }
     const initial = prepareLayoutAdd(this.state.doc, ids, named, state, sketch)
     const wrapperId = initial.wrapper?.id
     const result = this.change('设置自动布局', doc => {

@@ -13,15 +13,37 @@ export const ZOOM_STOPS: readonly number[] = Object.freeze([
   0.01, 0.02, 0.03, 0.05, 0.08, 0.1, 0.15, 0.25, 0.33, 0.5, 0.67, 0.75,
   1, 1.25, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256,
 ])
-export function zoomStep(zoom: number, direction: 1 | -1): number {
+/** Sketch steps through whole-hundred percentages above Actual Size:
+ * 100% → 200% → 300% → 400% … The low end keeps the existing stops so
+ * fit-generated ratios still map reversibly.
+ * https://www.sketch.com/docs/shortcuts/mac/ */
+export const SKETCH_ZOOM_STOPS: readonly number[] = Object.freeze([
+  0.01, 0.02, 0.03, 0.05, 0.08, 0.1, 0.15, 0.25, 0.33, 0.5, 0.67, 0.75,
+  1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256,
+])
+function nextStop(stops: readonly number[], zoom: number, direction: 1 | -1): number {
+  if (direction > 0) {
+    const next = stops.find(stop => stop > zoom + 1e-9)
+    return next ?? stops[stops.length - 1]
+  }
+  for (let index = stops.length - 1; index >= 0; index--) if (stops[index] < zoom - 1e-9) return stops[index]
+  return stops[0]
+}
+export function zoomStep(zoom: number, direction: 1 | -1, sketch = false): number {
   if (!Number.isFinite(zoom) || zoom <= 0) return clampCanvasZoom(1)
   const clamped = clampCanvasZoom(zoom)
+  if (!sketch) return nextStop(ZOOM_STOPS, clamped, direction)
+  // A fit can land on a non-integer ratio. Zooming out returns to the next
+  // lower whole-percent level. Zooming in from a fitted ratio over 100% must
+  // not make a smaller jump than doubling: 148% → 300%, not 200%. From an
+  // exact Sketch level the next level is authoritative (200% → 300%, 100% →
+  // 200%). The 100% level itself stays exact.
   if (direction > 0) {
-    const next = ZOOM_STOPS.find(stop => stop > clamped + 1e-9)
-    return next ?? ZOOM_STOPS[ZOOM_STOPS.length - 1]
+    const exact = SKETCH_ZOOM_STOPS.find(stop => Math.abs(stop - clamped) <= 1e-9)
+    if (exact !== undefined) return nextStop(SKETCH_ZOOM_STOPS, clamped, direction)
+    return nextStop(SKETCH_ZOOM_STOPS, clamped > 1 ? clamped * 2 : clamped, direction)
   }
-  for (let index = ZOOM_STOPS.length - 1; index >= 0; index--) if (ZOOM_STOPS[index] < clamped - 1e-9) return ZOOM_STOPS[index]
-  return ZOOM_STOPS[0]
+  return nextStop(SKETCH_ZOOM_STOPS, clamped, direction)
 }
 
 // x/y and screen points are viewport-local CSS pixels, never device pixels.

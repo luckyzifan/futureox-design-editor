@@ -16,16 +16,9 @@ import { startOrResumeAgentSession, toggleAgentDock } from './design-ai/design-a
 import { paintRowOwnsKeyboard } from './paint-row-keyboard'
 export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
   const binding = resolveShortcut(event, context)
-  // In Sketch the vertical Arrange shortcuts also crop an eligible frame.
-  // Keep the usual layer ordering action for every other selection.
-  if (context.uiMode === 'sketch' && context.platform === 'mac' && context.profile === 'sketch-like' &&
-      (binding?.command === 'bring-forward' || binding?.command === 'send-backward') &&
-      (event.key === 'ArrowUp' || event.key === 'ArrowDown') && editableFrameCrop(editor)) {
-    return { ...binding, command: event.key === 'ArrowUp' ? 'resize-height-decrease' : 'resize-height-increase',
-      preserveFrameContents: true, repeat: true }
-  }
-  // Sketch also assigns this chord to a large frame crop. Nested layers which
-  // cannot crop can use the Arrange command without stealing a frame resize.
+  // Sketch also assigns Shift+Option+Command+Up to the large frame crop. Nested
+  // layers which cannot crop use the same chord for Arrange > Move Up. Plain
+  // Option+Command+arrows remain dimension chords and never reorder layers.
   if (context.uiMode === 'sketch' && binding?.preserveFrameContents && binding.command === 'resize-height-decrease-large'
       && !editableFrameCrop(editor) && editor.state.selection.some(id => editor.parentMap().get(id) !== editor.state.page))
     return { command: 'sketch-move-up', combo: binding.combo }
@@ -152,7 +145,7 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
     return true
   }
   if (action === 'set-tool-cut' && editor.state.tool !== 'vector') return false
-  if (action === 'keyboard-box-select' || binding.preserveFrameContents && !editableFrameCrop(editor)) return false
+  if (action === 'keyboard-box-select') return false
   event.preventDefault()
   if (!event.repeat && !editor.interactionActive && !editor.state.busy && layout.profile === 'figma-like') recordShortcutUse(binding)
   if (action === 'open-command-search' || action === 'open-quick-insert' || action === 'open-sketch-components' || action === 'open-layer-find' || action === 'open-shortcut-reference') {

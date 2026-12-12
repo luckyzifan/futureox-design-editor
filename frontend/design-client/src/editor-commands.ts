@@ -676,7 +676,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
             }
             return { x: width / 2, y: (inset + height) / 2 }
           })()
-        let next = zoomAt(view, command === 'zoom-100' ? 1 : zoomStep(view.zoom, command === 'zoom-in' ? 1 : -1), anchor)
+        let next = zoomAt(view, command === 'zoom-100' ? 1 : zoomStep(view.zoom, command === 'zoom-in' ? 1 : -1, uiMode === 'sketch'), anchor)
         if (command === 'zoom-100' && targetBox && !boundsVisibleInViewport(targetBox, next, width, height, inset)) {
           next = {
             zoom: 1,

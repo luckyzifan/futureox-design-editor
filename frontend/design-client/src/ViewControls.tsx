@@ -111,7 +111,7 @@ export function ViewControls({
     {(sketch ? [-1, 1] : [1, -1]).map(direction => {
       const title = direction === 1 ? text.zoomIn : text.zoomOut
       return <button type="button" key={direction} title={title}
-        onClick={() => zoom(zoomStep(editor.effectiveView().zoom, direction === 1 ? 1 : -1))}>
+        onClick={() => zoom(zoomStep(editor.effectiveView().zoom, direction === 1 ? 1 : -1, sketch))}>
         {sketch ? direction === 1 ? '＋' : '−' : title}
       </button>
     })}
@@ -139,7 +139,7 @@ export function ViewControls({
         }
       }}
     >
-      {!compact && <button type="button" title={text.zoomOut} onClick={() => zoom(zoomStep(editor.effectiveView().zoom, -1))}>
+      {!compact && <button type="button" title={text.zoomOut} onClick={() => zoom(zoomStep(editor.effectiveView().zoom, -1, sketch))}>
         −
       </button>}
       <details ref={menu} className="view-menu" onToggle={event => {
@@ -320,7 +320,7 @@ export function ViewControls({
           </details>}
         </div>
       </details>
-      {!compact && <><button type="button" title={text.zoomIn} onClick={() => zoom(zoomStep(editor.effectiveView().zoom, 1))}>
+      {!compact && <><button type="button" title={text.zoomIn} onClick={() => zoom(zoomStep(editor.effectiveView().zoom, 1, sketch))}>
         ＋
       </button>
       <i />

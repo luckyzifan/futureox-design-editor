@@ -288,16 +288,10 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
         : { command: 'paste-to-replace', combo: 'Mod+Shift+R' },
     )
   }
-  if (uiMode === 'sketch') {
-    const front = platform === 'mac' ? 'Ctrl+Alt+Mod+ArrowUp' : 'Alt+Shift+Mod+ArrowUp'
-    const back = platform === 'mac' ? 'Ctrl+Alt+Mod+ArrowDown' : 'Alt+Shift+Mod+ArrowDown'
-    for (const binding of bindings) {
-      if (binding.command === 'bring-forward') binding.combo = 'Alt+Mod+ArrowUp'
-      if (binding.command === 'send-backward') binding.combo = 'Alt+Mod+ArrowDown'
-      if (binding.command === 'bring-to-front') binding.combo = front
-      if (binding.command === 'send-to-back') binding.combo = back
-    }
-  }
+  // Sketch 2026.4.2 keeps layer order on Command+[ / ] and
+  // Option+Command+[ / ]. Option+Command+arrows stay free for the dimension
+  // chords below; they must never reorder layers. This matches the documented
+  // Sketch table and the observed macOS app.
   if (platform !== 'mac' && profile === 'sketch-like') bindings.push({ command: 'redo', combo: 'Mod+Y' })
   bindings.push({ command: 'mask-selection', combo: platform === 'mac' ? 'Mod+Ctrl+M' : 'Mod+Alt+M' })
   // Command+E is the chord menus and the shortcut panel advertise.

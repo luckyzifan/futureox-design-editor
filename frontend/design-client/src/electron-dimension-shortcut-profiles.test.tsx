@@ -213,11 +213,17 @@ for(const profile of ['figma-like','sketch-like'] as const){
   expect(editor.canUndo).toBe(false)
   expect(editor.interactionActive).toBe(false)
  })
- test(`mac ${profile} ordinary arrows still move rather than resize and exact extra modifiers do not resize`,async()=>{
+ test(`mac ${profile} ordinary arrows still move rather than resize and Option+Command resizes only the Sketch profile`,async()=>{
+  if (profile === 'sketch-like') interfacePreference.set({ uiMode: 'sketch' })
   const {a}=await dimensionFixture(profile),before=editor.state.doc
   await act(async()=>{key('ArrowRight');key('ArrowRight',{},'keyup')});delta(before,a.id,1,0);expect(editor.state.doc.nodes[a.id].width).toBe(60);await oneHistory(before)
   await act(async()=>editor.undo());const reset=editor.state.doc
-  await act(async()=>{key('ArrowRight',{metaKey:true,altKey:true});key('ArrowRight',{metaKey:true,altKey:true},'keyup')});expect(editor.state.doc).toBe(reset)
+  await act(async()=>{key('ArrowRight',{metaKey:true,altKey:true});key('ArrowRight',{metaKey:true,altKey:true},'keyup')})
+  if (profile === 'sketch-like') {
+    expect(editor.state.doc.nodes[a.id].width).toBe(61)
+    expect(editor.state.doc.nodes[a.id].transform).toEqual(reset.nodes[a.id].transform)
+    await oneHistory(reset)
+  } else expect(editor.state.doc).toBe(reset)
  })
 }
 test('Mac Sketch quick crop handles held and single arrows while retaining the child box', async () => {
@@ -261,9 +267,10 @@ test('Mac Sketch quick crop handles held and single arrows while retaining the c
   }
 })
 
-// Option+Command+Up/Down is both Sketch Arrange and a frame crop. Only a
-// selection that can crop resizes; the Arrange command stays for the rest.
-test('Mac Sketch Option+Command+Up/Down crop a croppable frame and arrange other selections', async () => {
+// Option+Command+Up/Down is a Sketch dimension chord on every layer kind.
+// A croppable frame keeps its contents in place; an ordinary shape resizes
+// without changing Arrange order (#2449).
+test('Mac Sketch Option+Command+Up/Down crop a croppable frame and resize ordinary selections', async () => {
   shortcutPreference.set('sketch-like')
   interfacePreference.set({ uiMode: 'sketch' })
   const frame = node('frame', 100, 100, 120, 80)
@@ -280,8 +287,7 @@ test('Mac Sketch Option+Command+Up/Down crop a croppable frame and arrange other
   await act(async () => editor.select([frame.id]))
   expect(resolveEditorShortcut(editor, press('ArrowDown'), sketch)).toMatchObject({ command: 'resize-height-increase', preserveFrameContents: true })
   expect(resolveEditorShortcut(editor, press('ArrowUp'), sketch)).toMatchObject({ command: 'resize-height-decrease', preserveFrameContents: true })
-  // The chord is still registered as Arrange; only the selection decides.
-  expect(resolveShortcut(press('ArrowDown'), sketch)).toMatchObject({ command: 'send-backward' })
+  expect(resolveShortcut(press('ArrowDown'), sketch)).toMatchObject({ command: 'resize-height-increase', preserveFrameContents: true })
   expect(resolveEditorShortcut(editor, press('ArrowDown'), figma)).toBeNull()
 
   await act(async () => { key('ArrowDown', chord); key('ArrowDown', { ...chord, repeat: true }) })
@@ -299,14 +305,20 @@ test('Mac Sketch Option+Command+Up/Down crop a croppable frame and arrange other
   await act(async () => editor.undo())
 
   await act(async () => editor.select([shape.id]))
-  expect(resolveEditorShortcut(editor, press('ArrowUp'), sketch)).toMatchObject({ command: 'bring-forward' })
-  expect(resolveEditorShortcut(editor, press('ArrowDown'), sketch)).toMatchObject({ command: 'send-backward' })
-  await act(async () => editor.select([shape.id, frame.id]))
-  expect(resolveEditorShortcut(editor, press('ArrowUp'), sketch)).toMatchObject({ command: 'bring-forward' })
-
-  await act(async () => { editor.select([shape.id]); key('ArrowUp', chord); key('ArrowUp', chord, 'keyup') })
-  expect(pageOrder()).toEqual([frame.id, shape.id])
+  expect(resolveEditorShortcut(editor, press('ArrowUp'), sketch)).toMatchObject({ command: 'resize-height-decrease', preserveFrameContents: true })
+  expect(resolveEditorShortcut(editor, press('ArrowDown'), sketch)).toMatchObject({ command: 'resize-height-increase', preserveFrameContents: true })
+  expect(pageOrder()).toEqual([shape.id, frame.id])
+  await act(async () => { key('ArrowUp', chord); key('ArrowUp', chord, 'keyup') })
+  expect(editor.state.doc.nodes[shape.id].height).toBe(39)
+  expect(pageOrder()).toEqual([shape.id, frame.id])
   await act(async () => { key('ArrowDown', chord); key('ArrowDown', chord, 'keyup') })
+  expect(editor.state.doc.nodes[shape.id].height).toBe(40)
+  expect(pageOrder()).toEqual([shape.id, frame.id])
+  await act(async () => editor.undo())
+
+  await act(async () => editor.select([shape.id, frame.id]))
+  expect(resolveEditorShortcut(editor, press('ArrowUp'), sketch)).toMatchObject({ command: 'resize-height-decrease', preserveFrameContents: true })
+  await act(async () => { key('ArrowUp', chord); key('ArrowUp', chord, 'keyup') })
   expect(pageOrder()).toEqual([shape.id, frame.id])
 })
 
@@ -450,7 +462,10 @@ test('Mac Sketch Shift+Command+Option does not fall back to a content resize whe
   await act(async () => editor.select([child.id]))
   const childBefore = editor.state.doc
   await act(async () => { key('ArrowRight', chord); key('ArrowRight', { ...chord, repeat: true }); key('ArrowRight', chord, 'keyup') })
-  expect(editor.state.doc).toBe(childBefore)
+  expect(editor.state.doc.nodes[child.id].width).toBeCloseTo(60, 8)
+  expect(editor.state.doc.nodes[frame.id].width).toBe(120)
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(childBefore)
   await act(async () => { key('ArrowRight', { metaKey: true, shiftKey: true }); key('ArrowRight', { metaKey: true, shiftKey: true }, 'keyup') })
   expect(editor.state.doc.nodes[child.id].width).toBeCloseTo(50, 8)
   expect(editor.state.doc.nodes[frame.id].width).toBe(120)

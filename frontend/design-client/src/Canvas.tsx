@@ -2973,7 +2973,6 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       }
       if (shortcut && isDimensionNudgeCommand(shortcut.command)) {
         const preserveFrameContents = !!shortcut.preserveFrameContents
-        if (preserveFrameContents && !editableFrameCrop(editor)) return
         e.preventDefault()
         if (['select', 'scale'].includes(editor.state.tool) && editor.topSelection().length && !editor.selectionSplitsLocked()) {
           if (mode === 'figma' && !e.repeat) recordShortcutUse(shortcut)
@@ -5071,7 +5070,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       const area=createBox(d.start,screenToWorld(d.view,release),false)
       editor.set({view:area.width*d.view.zoom>=3&&area.height*d.view.zoom>=3
         ?fitBounds(area,{width:size.width,height:size.height},{padding:0})
-        :zoomAt(d.view,zoomStep(d.view.zoom,e.altKey?-1:1),release)})
+        :zoomAt(d.view,zoomStep(d.view.zoom,e.altKey?-1:1,uiMode==='sketch'),release)})
     } else if (d.kind === 'marquee') {
       // A click on empty canvas already applied its selection on pointerdown.
       // Figma only commits a marquee after the same drag threshold as a move.

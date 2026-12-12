@@ -1,11 +1,13 @@
 import { keyboardNudgeActive } from './keyboard-nudge-gesture'
 import { nudgePreference } from './nudge-preference'
 import type { Editor } from './engine'
-import type { DesignDocument } from './model'
+import { container, type DesignDocument } from './model'
 import { allParents } from './geometry'
 import { propertyUnits } from './property-units'
 import { excludeSelectionAncestors, interactivePath, marqueeScope } from './selection-hierarchy'
 import { editableFrameCrop, frameCropPatches, resizeNodeDimension, selectionMetric } from './selection-properties'
+import { interfacePreference } from './interface-preference'
+import { canAutoPinChild } from './layout-constraints'
 import type { ShortcutContext, ShortcutProfile } from './shortcut-profiles'
 
 const dimensionNudges = {
@@ -30,12 +32,16 @@ export function isDimensionNudgeCommand(command: string): command is DimensionNu
 export function nudgeSelectionDimensions(editor: Editor, command: DimensionNudgeCommand, ownedGesture = false, preserveFrameContents = false): void {
   if (editor.state.busy || (editor.interactionActive && !(ownedGesture && keyboardNudgeActive(editor))) || !['select', 'scale'].includes(editor.state.tool)) return
   const crop = preserveFrameContents || editor.state.frameCrop ? editableFrameCrop(editor) : undefined
-  if (preserveFrameContents && !crop) return
   const { axis, direction, large } = dimensionNudges[command]
   const preference = nudgePreference.getSnapshot()
   const delta = direction * (large ? preference.big : preference.small)
-  const document = editor.state.doc, parents = editor.parentMap()
-  const edits = new Map(editor.topSelection().flatMap(id => {
+  const document = editor.state.doc, parents = editor.parentMap(), sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+  const ids = editor.topSelection()
+  // Sketch's Option+Command+arrows keep a frame's contents in place. They only
+  // resize ordinary layers or one editable frame; a group or another container
+  // cannot express that intent, so the whole chord fails closed.
+  if (preserveFrameContents && !crop && ids.some(id => document.nodes[id] && container(document.nodes[id]))) return
+  const edits = new Map(ids.flatMap(id => {
     if (!interactivePath(document, editor.state.page, id, false, parents).length) return []
     const node = document.nodes[id], units = propertyUnits(document, id, parents)
     const current = selectionMetric(node, axis, document, units)
@@ -48,7 +54,11 @@ export function nudgeSelectionDimensions(editor: Editor, command: DimensionNudge
   if (!edits.size) return
   editor.update([...edits.keys()], (node, draft) => {
     const { value, units } = edits.get(node.id)!
-    resizeNodeDimension(node, axis, value, document, units)
+    // Sketch resizes against the pinned edge, matching the Inspector's
+    // Sketch dimension fields. Figma keeps the shared top-left anchor.
+    const parent = sketch ? document.nodes[parents.get(node.id) ?? ''] : undefined
+    const pins = parent && canAutoPinChild(parent, node) ? node.constraints : undefined
+    resizeNodeDimension(node, axis, value, document, units, pins)
     if (node.id === crop) {
       const { transform, width, height } = node
       const patches = frameCropPatches(document, node.id, { transform, width, height })
