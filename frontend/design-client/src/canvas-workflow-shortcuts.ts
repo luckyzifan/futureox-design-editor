@@ -57,6 +57,14 @@ export function nudgeSelectionDimensions(editor: Editor, command: DimensionNudge
   }, '键盘调整图层尺寸')
 }
 
+export function rotateSelectionShortcutEvent(
+  event: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'code'>,
+  { profile, platform }: Pick<ShortcutContext, 'profile' | 'platform'>,
+): boolean {
+  return platform === 'mac' && profile === 'sketch-like' && event.code === 'KeyR' &&
+    event.metaKey && event.ctrlKey && !event.altKey && !event.shiftKey
+}
+
 /** Figma toggles rulers with ⇧R; the Sketch Mac app uses ⌃R. ⇧R stays valid in
  * both presets, while Control+R is admitted only for the Sketch-like preset.
  * Alt+R (origin) and any Cmd-variant are left to their own handlers. */

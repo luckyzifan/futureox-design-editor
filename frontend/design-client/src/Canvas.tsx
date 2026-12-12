@@ -43,7 +43,7 @@ import { recordNavigationInput } from './kernel/navigation-input'
 import { desktopPet } from './desktop-pet'
 import { nudgePreference } from './nudge-preference'
 import { createKeyboardNudgeGesture, keyboardNudgeActive } from './keyboard-nudge-gesture'
-import { isDimensionNudgeCommand, nudgeSelectionDimensions, rulersToggleEvent } from './canvas-workflow-shortcuts'
+import { isDimensionNudgeCommand, nudgeSelectionDimensions, rotateSelectionShortcutEvent, rulersToggleEvent } from './canvas-workflow-shortcuts'
 import { canvasMarqueeSelection, marqueeReleasePlan, marqueeUsesMatchingSelection } from './canvas-selection-workflows'
 import { deepSelectChord, doubleClickFollowUp, enterKeyEditsOutline, enterKeyEditsText } from './figma-basic-ops'
 import { selectionHasMatchingLayers, shiftMatchingClickTarget } from './selection-queries'
@@ -660,6 +660,13 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
     gpuMove.current?.end(paperDocument(editor.state.doc, editor.state.page, paper))
   }, [editor, paper])
   const drag = useRef<Drag | null>(null)
+  const rotationShortcut = useRef(false)
+  const [rotationShortcutActive, setRotationShortcutActive] = useState(false)
+  const setRotationShortcut = (active: boolean) => {
+    rotationShortcut.current = active
+    setRotationShortcutActive(active)
+  }
+  useEffect(() => { setRotationShortcut(false) }, [editor, uiMode, state.page, state.selection, editor.sessionGeneration])
   const gestureFollow = useRef<GestureFollowLayer | null>(null)
   const sourceRotation = useRef(false)
   const [sourceRotationPaint, setSourceRotationPaint] = useState(false)
@@ -2557,6 +2564,21 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       if(e.key==='Escape')cancelToolActivation(editor)
       const mode = interfacePreference.getSnapshot().uiMode
       const shortcutContext = { profile: shortcutProfileForUiMode(mode), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: mode, figmaDraw: mode === 'figma' && figmaDrawMode() }
+      if (e.key === 'Escape' && rotationShortcut.current && !drag.current) {
+        e.preventDefault()
+        setRotationShortcut(false)
+        return
+      }
+      if (rotateSelectionShortcutEvent(e, shortcutContext)) {
+        e.preventDefault()
+        if (e.repeat || rotationShortcut.current) return
+        const selection = editor.state.selection
+        const readOnly = canvasLayerFeedback(editor.state.doc, editor.state.page, selection, editor.parentMap()).readOnly
+        if (!drag.current && !pencil.current && !penRef.current && !editor.interactionActive && !editor.state.busy &&
+            editor.state.tool === 'select' && selection.length > 0 && !readOnly && !editor.selectionSplitsLocked() &&
+            !selection.some(id => editor.state.doc.nodes[id]?.kind === 'section') && commitPendingEdits(editor)) setRotationShortcut(true)
+        return
+      }
       if (shortcutContext.uiMode === 'sketch' && (e.key === '~' || e.key === '§') && !e.metaKey && !e.ctrlKey && !e.altKey) {
         if (editor.state.busy || editor.interactionActive || drag.current || pencil.current ||
             penRef.current || ownsTextEntry(textEntryOwner.current)) return
@@ -3051,6 +3073,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       clearMouseCaptureRecovery()
       closeKeyboardBox()
       releaseTemporaryZoom()
+      setRotationShortcut(false)
       editor.setLiveArrangement(null)
       desktopPet.stopNavigation()
       nudge.finish()
@@ -3354,7 +3377,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       host.current?.focus({ preventScroll: true })
       return
     }
-    if (e.button === 0 && e.ctrlKey && /Mac|iPhone|iPad/.test(navigator.platform)) return
+    if (e.button === 0 && e.ctrlKey && !rotationShortcut.current && /Mac|iPhone|iPad/.test(navigator.platform)) return
     const navigation = e.button === 1 || space.current || editor.state.tool === 'hand'
     if ((!navigation && (editor.state.busy || !geometryReady)) || (e.button !== 0 && e.button !== 1)) {
       actionTrace.event(CanvasAction.pointer, ActionSource.pointer, ActionOutcome.blocked, editor.state.busy ? ActionReason.busy : !geometryReady ? ActionReason.notReady : ActionReason.unsupported)
@@ -3400,6 +3423,11 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
     const screen = screenPoint(e),
       p = screenToWorld(capturedView, screen),
       s = editor.state
+    if (rotationShortcut.current) {
+      if (!kind && e.button === 0 && !space.current && s.tool === 'select' && editor.topSelection().length > 0 &&
+          !pointInContours(p, [selectionCorners])) kind = 'rotate'
+      setRotationShortcut(false)
+    }
     if (!navigation && uiMode === 'sketch' && s.tool === 'select' && e.button === 0 &&
         !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !selectionFeedback.readOnly &&
         (!kind || kind === 'resize' || kind === 'rotate') && s.selection.length === 1 && displayedSnapshot) {
@@ -5270,7 +5298,8 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       data-creation-kind={shapePreview?.kind}
       data-frame-crop={cropFrame || undefined}
       data-transform-gesture={drag.current?.kind}
-      style={marqueeKeyHeld ? { cursor: 'crosshair' } : drag.current?.kind==='rotate'?{cursor:transformHandles[drag.current.handle ?? 0]?.rotateCursor}:undefined}
+      data-rotation-shortcut={rotationShortcutActive ? 'armed' : undefined}
+      style={marqueeKeyHeld ? { cursor: 'crosshair' } : drag.current?.kind==='rotate'?{cursor:transformHandles[drag.current.handle ?? 0]?.rotateCursor}:rotationShortcutActive?{cursor:transformHandles[0]?.rotateCursor}:undefined}
       onPointerDownCapture={e => {
         // Pen priority and touch gestures claim the pointer before any handle,
         // chrome or ownership check on the canvas surface. Chrome keeps its own
