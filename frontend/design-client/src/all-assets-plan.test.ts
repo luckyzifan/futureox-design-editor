@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 import { ALL_ASSETS_HIDDEN_REASON, ALL_ASSETS_ROUND_TRIP_REASON, allAssetPath, planAllAssets } from './all-assets-plan'
-import { SKETCH_EPS_REASON } from './export-metadata'
+import { nextLayerExportSetting, SKETCH_EPS_REASON } from './export-metadata'
 import { matchesAllAssetsShortcut } from './all-assets-shortcut'
 import { fileMenuText } from './file-menu-messages'
 import { blank, node, paint, uid, type DesignDocument } from './model'
@@ -86,7 +86,24 @@ test('document scope includes another page and hidden or round-trip presets stay
   expect(whole.tasks.find(task => task.settingId === 'other-svg')).toMatchObject({ pageId: second.id, pageName: '页面 2', path: 'Other page@vector.svg', executable: true })
   expect(allAssetPath('图标', { format: 'jpg', scale: 1, suffix: '' })).toBe('图标.jpg')
   expect(allAssetPath('图标', { format: 'png', scale: 2, suffix: '' })).toBe('图标@2x.png')
-  expect(allAssetPath('a/b', { format: 'pdf-vector', scale: 1, suffix: '' })).toBe('a_b.pdf')
+  expect(allAssetPath('a/b', { format: 'pdf-vector', scale: 1, suffix: '' })).toBe('a/b.pdf')
+  expect(allAssetPath('/图标/../NUL/arrow', { format: 'png', scale: 2, suffix: '' })).toBe('图标/NUL_/arrow@2x.png')
+  expect(allAssetPath('kit/arrow', { format: 'png', scale: 1, suffix: 'small-' }, 'prefix')).toBe('kit/small-arrow.png')
+})
+
+test('added PNG presets use a free multiplier and preserve their suffix in long filenames', () => {
+  const { doc, rectId, pageId } = issueFixture()
+  const rect = doc.nodes[rectId]
+  rect.name = 'icons/' + '长'.repeat(190)
+  rect.exportSettings = [
+    { id: 'scale1', format: 'png', scale: 1, suffix: '@2X' },
+  ]
+  rect.exportSettings.push(nextLayerExportSetting(doc, rect))
+  rect.exportSettings.push(nextLayerExportSetting(doc, rect))
+  expect(rect.exportSettings.map(setting => [setting.scale, setting.suffix])).toEqual([[1, '@2X'], [3, '@3x'], [4, '@4x']])
+  const paths = planAllAssets(doc, { scope: 'selection', pageId, revision: 0, nodeIds: [rectId] }).tasks.map(task => task.path)
+  expect(new Set(paths.map(path => path.toLowerCase())).size).toBe(3)
+  expect(paths[2]).toMatch(/^icons\/.*@4x\.png$/)
 })
 
 test('All Assets keeps the Sketch shortcut and the shared file-menu label', () => {

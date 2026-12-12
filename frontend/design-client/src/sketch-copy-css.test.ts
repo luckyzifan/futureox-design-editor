@@ -1,7 +1,7 @@
 import {afterEach, expect, test, vi} from 'vitest'
 import {Editor} from './engine'
 import {interfacePreference} from './interface-preference'
-import {blank,node,paint,stroke} from './model'
+import {blank,node,paint,stroke,type DesignNode} from './model'
 import {dispatchEditorCommand} from './editor-commands'
 import {sketchCssAttributes} from './automation/export'
 import {cssCopyNotice} from './clipboard-export'
@@ -42,6 +42,33 @@ test('CSS copy includes only the selected appearance, corners and stroke with a 
     expect(sketchCssAttributes(editor.state.doc,editor.state.page,[a.id,b.id]).text).toContain('Unused')
   }finally{editor.dispose()}
 })
+const cornerCases: [string, Partial<DesignNode>, string[]][] = [
+  ['Rounded', {}, ['border-radius: 12px;']],
+  ['Angles', { cornerStyle: 'angled' }, ['border-radius: 12px;', 'corner-shape: bevel;']],
+  ['Inside Square', { cornerStyle: 'inside-square' }, ['border-radius: 12px;', 'corner-shape: notch;']],
+  ['Inside Arc', { cornerStyle: 'inside-arc' }, ['border-radius: 12px;', 'corner-shape: scoop;']],
+  ['Smooth', { smoothing: 0.5 }, ['border-radius: 12px; /* Smooth: 50% */']],
+  ['Smooth precision', { smoothing: 0.123456 }, ['border-radius: 12px; /* Smooth: 12.35% */']],
+  ['Mixed', {
+    radii: [12, 10, 8, 6],
+    smoothing: 0.375,
+    cornerStyle: 'inside-square',
+    cornerStyles: ['angled', 'inside-square', 'inside-arc', null],
+  }, ['border-radius: 12px 10px 8px 6px; /* Smooth: 37.5% */', 'corner-shape: bevel notch scoop round;']],
+  ['Zero radius', { radii: [0, 0, 0, 0], cornerStyle: 'inside-arc' }, []],
+]
+
+test.each(cornerCases)('Sketch copy CSS exports %s corner attributes', (name, style, expected) => {
+  const document = blank('Corner CSS'), rectangle = node('rectangle', 0, 0, 128, 84)
+  document.schemaVersion = 38
+  Object.assign(rectangle, { name, radii: [12, 12, 12, 12], ...style })
+  document.nodes[rectangle.id] = rectangle
+  const page = document.pages[0]
+  page.children.push(rectangle.id)
+  const { text } = sketchCssAttributes(document, page.id, [rectangle.id])
+  expect(text.split('\n').filter(line => /^border-radius:|^corner-shape:/.test(line))).toEqual(expected)
+})
+
 test('the CSS command does not change document or history, and is inert in Figma',async()=>{
   const {editor}=setup()
   const writeText=vi.fn()

@@ -83,6 +83,7 @@ import { prototypeFlowsOnPage } from './prototype-flows'
 import { resolveInitialFigmaStartNode } from './prototype-preview-layout'
 import { allParents } from './geometry'
 import { shortcutPlatform, toolShortcutLabel, shortcutLabel, shortcutLabels, formatShortcutCombo, resolveShortcut } from './shortcut-profiles'
+import { useNativeEditorMenu } from './native-editor-menu'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { NativeAutomationDialog } from './AutomationPanelLauncher'
 import { DesignAgentLauncher } from './design-ai/DesignAgentLauncher'
@@ -118,6 +119,7 @@ import { DesignTools, type DesignToolsTab } from './DesignTools'
 import { sketchPreviewStart } from './sketch-prototype-actions'
 import { SketchPrototypePopup } from './SketchPrototypePopup'
 import { bindExportSelectedRequest } from './export-request'
+import { bindCheckDesignsRequest, type DesignCheckScope, type DesignCheckVisual } from './check-designs-request'
 import { WorkspaceRail, DesignToolbar, ToolPopover, type WorkspaceSection } from './EditorChrome'
 import { WorkspaceTools, type WorkspaceToolGroup } from './WorkspaceTools'
 import { SketchDesktopPreview } from './SketchDesktopPreview'
@@ -253,9 +255,12 @@ const figmaDrawExtraTools = new Set<Tool>([...figmaDrawPaintTools, ...figmaDrawU
 // import (see ./deferred-panel). Only load timing changes — panel behavior,
 // props and rendered output are identical to the previous static imports.
 const loadExportPanel = () => import('./ExportPanel').then(module => ({ default: module.ExportPanel }))
+const loadCheckDesigns = () => import('./CheckDesignsPanel').then(module => ({ default: module.CheckDesignsPanel }))
 const loadVariablesWorkspace = () => import('./VariablesWorkspace').then(module => ({ default: module.VariablesWorkspace }))
 const loadAgentDock = () => import('./design-ai/DesignAgentDock').then(module => ({ default: module.DesignAgentDock }))
 export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWorkspace}={}) {
+  const workspaceCanvas = useRef<HTMLDivElement>(null)
+  const previewCanvas = source?.canvas ?? workspaceCanvas
   const { locale, uiMode, figmaKeyboardLayout, figmaPropertyLabels, figmaComments, figmaAnnotations } = useInterfacePreferences()
   const figmaDev = useFigmaDevMode() && uiMode === 'figma'
   const germanFigmaKeyboard = uiMode === 'figma' && figmaKeyboardLayout === 'de-qwertz'
@@ -864,6 +869,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     beginDesktopOpening,
   ) : undefined)
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  const pageMoveFeedback = uiMode === 'figma' && !s.busy && s.messagePresentation?.status.key === 'layersMovedToPage'
+  const statusMessage = operationStatusText(s.message, s.messagePresentation, locale)
   // Body-portaled backdrops read the shell's mode attributes through <body>
   // instead of document-wide body:has(...) selectors.
   useBodyWorkspaceState({ uiMode, insetWindowControls, colorPicking: s.tool === 'eyedropper' },
@@ -1884,6 +1891,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       exportDocument(editor.authoredDocument)
     }
   }, [source, desktopSession, editor])
+  const nativeCommandsReady = ready && !showHome && !largeDocument && !menu
+  useNativeEditorMenu(editor, desktop, uiMode, !source,
+    nativeCommandsReady && !switching && !desktopStatus.busy && !desktopStatus.transitioning,
+    nativeCommandsReady)
   useEffect(() => {
     const command = (name: DesktopCommand) => {
       if (name === 'reclaim-memory') {
@@ -2364,6 +2375,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const saveStatusTitle = saveStatusHelp && saveStatusHelp !== saveStatusText ? `${saveStatusText} — ${saveStatusHelp}` : saveStatusText
   const toolbarDisabled = !ready || switching || desktopStatus.transitioning || !!source?.nativeCanvas ||
     !!source?.openingPreview || (editor.interactionActive && !editor.propertyPreviewActive)
+  const [designCheck, setDesignCheck] = useState<DesignCheckScope>()
+  const [designCheckVisual, setDesignCheckVisual] = useState<DesignCheckVisual>()
+  const closeDesignCheck = useCallback(() => { setDesignCheck(undefined); setDesignCheckVisual(undefined) }, [])
+  const checkAvailable = uiMode === 'figma' && !showHome && !source && !largeDocument && !toolbarDisabled && !s.busy
+  useEffect(() => bindCheckDesignsRequest(editor, scope => {
+    if (checkAvailable && commitPendingEdits(editor) && !editor.interactionActive &&
+        editor.sessionGeneration === scope.session && editor.state.page === scope.pageId) setDesignCheck(scope)
+  }), [editor, checkAvailable])
+  const showDesignCheck = !!designCheck && checkAvailable && designCheck.session === editor.sessionGeneration &&
+    designCheck.pageId === s.page
+  useEffect(() => { if (designCheck && !showDesignCheck) closeDesignCheck() }, [designCheck, showDesignCheck, closeDesignCheck])
+  const checkVisual = showDesignCheck && designCheckVisual?.base === s.doc ? designCheckVisual : undefined
   const switchWorkspaceSection = (section: WorkspaceSection) => {
     if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
     setVariableWorkspace(null)
@@ -3151,7 +3174,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {uiMode === 'figma' && showPrototype && <ErrorBoundary variant="panel" label="原型预览" onClose={() => setShowPrototype(false)}>
         <DeferredPanel key={`${showPrototype.startNode || ''}:${s.doc.id}:${s.page}`}
         load={loadPrototypePlayer} locale={locale} component="prototype-player" fallback={null}
-        panelProps={{ inline: showPrototype.kind === 'inline', presentation: showPrototype.kind !== 'inline', document: s.doc, pageId: s.page,
+        panelProps={{ inline: showPrototype.kind === 'inline', inlineCanvas: previewCanvas,
+          presentation: showPrototype.kind !== 'inline', document: s.doc, pageId: s.page,
           startNode: resolveInitialFigmaStartNode(s.doc, s.page, s.selection, showPrototype.startNode, showPrototype.kind === 'inline'),
           onFollowFrame: showPrototype.kind === 'inline' ? (id: string) => {
             const doc = editor.state.doc, node = doc.nodes[id]
@@ -3252,7 +3276,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             groups={toolGroups} onClose={() => {
               setShowToolPanel(false)
               toolsRailTrigger.current?.focus({ preventScroll: true })
-            }} /> : (!source || source.showLayers) && <Layers editor={editor} section={workspaceSection} onSection={setWorkspaceSection} showPages={!source}
+            }} /> : (!source || source.showLayers) && <Layers editor={editor} checkHighlight={checkVisual?.ids} section={workspaceSection} onSection={setWorkspaceSection} showPages={!source}
             sketchLayersAction={sketchLayersAction} rememberDisclosures={layerDisclosures} documents={sketchDocuments} openSketchSidebar={() => {
               if (uiMinimized) setUiMinimized(false)
               if (!showLayers) setShowLayers(true)
@@ -3261,7 +3285,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             onOpenLibraries={uiMode === 'figma' && !source ? openLibraries : undefined}
             documentTitle={figmaNameInSidebar ? <>{documentNameField}{uiCollapseButton}</> : undefined} />}
         </WorkspaceLayers>
-        <div className="canvas-workspace" ref={source?.canvas} inert={variablesExpanded}>
+        <div className="canvas-workspace" ref={previewCanvas} inert={variablesExpanded}>
           {!showHome&&!uiMinimized&&!figmaChromeHidden&&<div className="canvas-panel-toggles" onKeyDown={event=>event.stopPropagation()}>
             <button type="button" ref={leftPanelToggle} className="canvas-panel-toggle left"
               title={`${showLayers?panelText.collapse:panelText.expand} · ${panelText.left}`} aria-label={panelText.left}
@@ -3279,7 +3303,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           <HomeCanvasGate home={showHome}><Canvas vectorToolbarDocked={!!dockedVector} sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
             suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
-            editTextRef={editText} onToggleUi={toggleShownChrome} interfaceVisible={!chromeCollapsed}
+            editTextRef={editText} onToggleUi={toggleShownChrome} interfaceVisible={!chromeCollapsed} checkVisual={checkVisual}
             onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
             blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex} onSelectBlurStop={selectBlurStop} onExitBlurEdit={exitBlurEdit}
             onSelectSourcePoint={source?.selectMaterialAt} selectedMaterialBox={source?.selectedMaterialBox} pickSourceMaterial={source?.pickMaterial} prepareSourceDisplay={source?.prepareSourceDisplay} nativeSource={source?.nativeCanvas?.snapshot} openingSource={source?.openingPreview} openingPage={source?.openingPage} focusedMaterial={source?.focusedMaterial} onSourceDetail={source?.onDetail} onSourceViewport={source?.onViewport} hideNative={source?.hideNative} parkNative={source?.parkNative} sourcePageBoxes={source?.pageBoxes} onSourcePresented={source?.onSourcePresented} onNativeSourceStatus={source?.nativeCanvas?.onStatus} onOpenSourcePoint={source?.nativeCanvas?.openPoint??source?.openPreviewPoint}
@@ -3337,6 +3361,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       <SketchMakeGridDialog editor={editor} />
       {uiMode === 'sketch' && <SketchRotateCopiesDialog editor={editor} />}
       {uiMode === 'figma' && <FigmaVectorOperationDialog editor={editor} />}
+      {showDesignCheck && <ErrorBoundary variant="panel" label="检查设计" onClose={closeDesignCheck}>
+        <DeferredPanel load={loadCheckDesigns} component="check-designs" locale={locale} fallback={null}
+          panelProps={{ editor, scope: designCheck, close: closeDesignCheck, onVisual: setDesignCheckVisual }} />
+      </ErrorBoundary>}
       {uiMode === 'sketch' && <SketchSmartLayoutDialog editor={editor} />}
       {uiMode === 'sketch' && <SketchDetachDialog editor={editor} />}
       {uiMode === 'sketch' && !showHome && !source && !sketchComponentsVisible &&
@@ -3429,13 +3457,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         </div>
       )}
       {showAutomation && desktop?.automation && !source && !largeDocument && <NativeAutomationDialog editor={editor} desktop={desktop} onDismiss={()=>setShowAutomation(false)} onHistory={()=>setShowHistory(true)} />}
-      <footer key={uiMode === 'sketch' ? `sketch-status-${s.message}` : 'status'}
-        data-dismiss={uiMode === 'sketch' && !s.busy &&
-          (s.messagePresentation?.status.key === 'designImportComplete' || /^(撤销|重做)：/.test(s.message) || ['调整淡化', '调整层叠顺序', '隐藏时留白', '修改选区颜色不透明度', '修改自动布局', '修改重叠顺序'].includes(s.message))}
+      <footer key={uiMode === 'sketch' ? `sketch-status-${s.message}` : pageMoveFeedback ? `page-move-${s.version}` : 'status'}
+        data-dismiss={pageMoveFeedback || (uiMode === 'sketch' && !s.busy &&
+          (s.messagePresentation?.status.key === 'designImportComplete' || /^(撤销|重做)：/.test(s.message) || ['调整淡化', '调整层叠顺序', '隐藏时留白', '修改选区颜色不透明度', '修改自动布局', '修改重叠顺序'].includes(s.message)))}
         hidden={!s.busy && (!s.message || ['就绪', '设计已打开', '已打开示例画布', '已加载示例设计', '示例设计已加载'].includes(s.message))}>
-        <span>
+        <span role={pageMoveFeedback ? 'status' : undefined}>
           {s.busy ? <span className="spinner" /> : <span className="footer-dot" />}
-          {translateProfessional(canvasStatusLabel(operationStatusText(s.message, s.messagePresentation, locale)), locale)}
+          {pageMoveFeedback ? statusMessage : translateProfessional(canvasStatusLabel(statusMessage), locale)}
         </span>
         {uiMode !== 'figma' && <div>
           {s.selection.length ? translateProfessional(`${s.selection.length} 个图层已选择`, locale) : translateProfessional('空格拖动画布 · Esc 选择 · V 钢笔', locale)}

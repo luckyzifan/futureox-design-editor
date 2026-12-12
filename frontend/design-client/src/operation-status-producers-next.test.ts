@@ -9,6 +9,7 @@ const fonts = readFileSync(new URL('./font-management.ts', import.meta.url), 'ut
 const sources: Record<OperationStatus['key'], string> = {
  exportPreviewGenerating: app, exportFileReady: app, sketchExportGenerating: app, sketchExportReadyCompatibility: app, sketchExportReadyStaticGrid: app,
  openBlockedActiveOperation: app, imageImportBlockedActiveOperation: app, singleDesignFileRequired: app, importedGroupsAppended: app, designImportComplete: app,
+ layersMovedToPage: commands,
  imageImportFailed: app, saveFailedCanvasRetained: app, kernelStartupFailed: app, recoveryFailedAutosavePaused: app, closeFailedDocumentRetained: app, workspaceSwitchFailedDocumentRetained: app,
  operationFailedCanvasRetained: readFileSync(new URL('./desktop-session.ts', import.meta.url), 'utf8'),
  finishOrCancelDrag: commands, propertiesCopied: commands, toolUnavailable: commands, unknownToolCommand: commands, sharedFontStyleNeedsLocalOverride: fonts,
@@ -21,7 +22,7 @@ const sources: Record<OperationStatus['key'], string> = {
 test.each(Object.keys(sources) as OperationStatus['key'][])('explicit producer %s localizes only tagged display; raw diagnostic/history APIs remain raw', key => {
  expect(sources[key]).toContain(`'${key}'`)
  const raw = '作者原文 <>& 已复制属性', error = '原错误 /file:文件 <>&'
- const status = { key, error, count: 3, commandId: 'set-tool-not-real' } as OperationStatus
+ const status = { key, error, count: 3, pageName: 'Page <>&', commandId: 'set-tool-not-real' } as OperationStatus
  const tagged = { raw, status }
  expect(operationStatusText(raw, tagged, 'zh-CN')).toBe(raw)
  expect(operationStatusText(raw, undefined, 'en')).toBe(raw)
@@ -36,5 +37,6 @@ test('raw failure/author boundaries stay explicit and errors are never globally 
  expect(app).toContain('setStartupError(`设计内核载入失败：${String(e)}`)')
  expect(fonts).toContain('return emptyResult(editor.state.message)')
  expect(commands).toContain('未知工具命令 ${command}')
- expect(app).toContain('{translateProfessional(canvasStatusLabel(operationStatusText(s.message, s.messagePresentation, locale)), locale)}')
+ expect(app).toContain('const statusMessage = operationStatusText(s.message, s.messagePresentation, locale)')
+ expect(app).toContain('{pageMoveFeedback ? statusMessage : translateProfessional(canvasStatusLabel(statusMessage), locale)}')
 })

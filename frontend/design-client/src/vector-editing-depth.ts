@@ -5,6 +5,8 @@ import { vector_fill_region_json, vector_tool_json } from './generated/design-ke
 import { commitPendingEdits } from './pending-edits'
 import { uid, type DesignNode, type Matrix, type Network, type Point } from './model'
 import { validRotateCopies, type SketchRotateCopiesTarget } from './sketch-rotate-copies'
+import { splitVectorPaths } from './vector-split-paths'
+import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
 
 export const VECTOR_EDITABLE_KINDS = new Set<DesignNode['kind']>([
   'vector', 'rectangle', 'line', 'ellipse', 'star', 'polygon',
@@ -154,6 +156,44 @@ export type ScissorsHoverHit = {
   d: string
   cutPointWorld: Point
   parameter: number
+}
+
+export type ScissorsAnchorHit = {
+  nodeId: string
+  vertexId: string
+  cutPointWorld: Point
+}
+
+export function findScissorsAnchor(
+  editor: Editor,
+  worldPoint: Point,
+  zoom: number,
+  matrixForNode: (id: string) => Matrix | null,
+): { hit: ScissorsAnchorHit; node: DesignNode; paths: Network[] } | null {
+  const { doc, selection, busy } = editor.state
+  if (busy || editor.interactionActive || selection.length !== 1 || !Number.isFinite(zoom) || zoom <= 0) return null
+  const node = doc.nodes[selection[0]]
+  if (!isVectorEditableNode(node) || node.kind !== 'vector' || !node.network ||
+      node.vectorGeometry || node.vectorBrush || node.dynamicStroke || node.connector ||
+      node.booleanOperation || node.maskChain || node.maskType || node.fills.some(fill => fill.visible)) return null
+  const parents = editor.parentMap(doc)
+  if (isEffectivelyLocked(doc, node.id, parents) || isEffectivelyHidden(doc, node.id, parents)) return null
+  const matrix = matrixForNode(node.id)
+  if (!matrix?.every(Number.isFinite)) return null
+  // The point editor draws 8 CSS px anchors. Probe in display space so the
+  // same tolerance applies at every zoom and under nonuniform transforms.
+  let distance = (4 / zoom) ** 2
+  let hit: ScissorsAnchorHit | null = null
+  for (const vertex of node.network.vertices) {
+    const point = apply(matrix, vertex)
+    const squared = (worldPoint.x - point.x) ** 2 + (worldPoint.y - point.y) ** 2
+    if (!(squared <= distance) || (hit && squared === distance)) continue
+    distance = squared
+    hit = { nodeId: node.id, vertexId: vertex.id, cutPointWorld: point }
+  }
+  if (!hit) return null
+  const paths = splitVectorPaths(node, hit.vertexId)
+  return paths ? { hit, node, paths } : null
 }
 
 type LocalBounds = { minX: number; minY: number; maxX: number; maxY: number }

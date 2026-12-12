@@ -112,7 +112,7 @@ export interface SourceFileBridge {
   open(request: { handle: string }): Promise<DesktopResult<DesktopFile>>
   reveal(request: { handle: string }): Promise<DesktopResult>
 }
-export type DesktopClipboard = { forma?: string; text?: string; svg?: string; image?: string }
+export type DesktopClipboard = { forma?: string; text?: string; svg?: string; image?: string; pngScale?: 2 }
 export type SketchSessionOwner = Readonly<{ kernel_id: 'sketch'; document_schema: 'sketch-native-v1'; document_id: string; session_epoch: number }>
 export type SketchSessionStatus = Readonly<{ owner: SketchSessionOwner; active: boolean; revision: number; savedRevision: number; saveUncertain: boolean; dirty: boolean; undoCount: number; redoCount: number; layers: { id: string; name: string; pageId: string; depth: number }[]; layersTruncated: boolean; persistence: 'memory-only-unsaved' | 'native-file-saved' }>
 export type SketchNativeFrame = { x: number; y: number; width: number; height: number }
@@ -338,6 +338,13 @@ export type DesignKnowledgeHit = {
   score: number
 }
 
+export type DesktopEditorMenuState = {
+  mode: 'figma' | 'sketch'
+  sketchPathAction?: import('./sketch-path-commands').SketchPathAction
+  enabled: Record<'undo' | 'redo' | 'copy' | 'cut' | 'delete' | 'group' | 'ungroup' |
+    'detach-instance' | 'sketch-detach-all-contents' | 'copy-as-png' | 'copy-as-svg' |
+    'copy-properties' | 'sketch-copy-css' | 'split-vector', boolean>
+}
 export interface DesktopBridge {
   readonly prototypePreview?: import('./prototype-window-contract').PrototypeHost
   readonly designAgent?: {
@@ -456,6 +463,7 @@ export interface DesktopBridge {
   }
   setInterfaceLocale?(locale: 'zh-CN' | 'en'): Promise<DesktopResult>
   setInterfaceMode?(mode: 'figma' | 'sketch'): Promise<DesktopResult>
+  setEditorMenuState?(state: DesktopEditorMenuState): Promise<DesktopResult>
   setSketchViewOptions?(options: { frameOrder?: 'ltr'|'rtl'; libraryEdit?: 'none' | 'available' | 'unavailable'; librarySwap?: 'none' | 'all' | 'selection'; commandBar: string; selection: boolean; highlight: boolean; guides: boolean; comments: boolean; resolved: boolean; prototyping?: boolean; renameFormat?: boolean }): Promise<DesktopResult>
   setSketchSmartLayoutPause?(paused: boolean | null): Promise<DesktopResult>
   setFigmaReviewVisibility?(options: { comments: boolean; annotations: boolean }): Promise<DesktopResult>
@@ -472,7 +480,7 @@ export interface DesktopBridge {
   /** Write, reload and reveal the disk file a document was opened from. The host resolves the path from the accepted native handle. */
   readonly source?: SourceFileBridge
   readonly cloud?: DesktopCloudBridge
-  readonly clipboard?: { read(): Promise<DesktopResult<DesktopClipboard>>; write(value: DesktopClipboard): Promise<DesktopResult> }
+  readonly clipboard?: { read(): Promise<DesktopResult<DesktopClipboard>>; write(value: Omit<DesktopClipboard, 'pngScale'>): Promise<DesktopResult> }
   readonly version: 1
   readonly pluginUi?: {
     publish(request: { html: string }): Promise<DesktopResult<{ id: string; url: string }>>
@@ -550,10 +558,17 @@ export interface DesktopBridge {
   }): Promise<DesktopResult<DesktopFile>>
   /** Writes one validated panel export. The host chooses the dialog and extension. */
   exportProductFile?(request: {
-    kind: 'fd' | 'html-zip' | 'assets-zip'
+    kind: 'fd' | 'html-zip' | 'assets-zip' | 'pdf'
     filename: string
     bytes: Uint8Array
   }): Promise<DesktopResult<{ displayName: string }>>
+  /** Saves one new folder of frame PDFs inside a native directory selection. */
+  exportPdfSet?(request: {
+    filename: string
+    files: Array<{ filename: string; bytes: Uint8Array }>
+  }): Promise<DesktopResult<{ displayName: string }>>
+  /** Save a validated asset bundle to a host-selected location. */
+  exportAssetFolder?(request: { filename: string; bytes: Uint8Array }): Promise<DesktopResult<{ displayName: string }>>
   readRecovery(): Promise<DesktopResult<{ documentJson: string; displayName: string; recoveryHandle: string }>>
   acceptRecovery(request: { recoveryHandle: string }): Promise<DesktopResult>
   writeRecovery(request: {

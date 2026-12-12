@@ -1,126 +1,225 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { zipSync } from 'fflate'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react'
+import { desktopBridge } from './desktop'
 import { desktopPet } from './desktop-pet'
 import type { Editor } from './engine'
 import {
   collectExportablePdfFrames,
   exportFramesToPdfBook,
+  exportFramesToPdfFiles,
+  FRAME_PDF_SCALES,
+  MAX_PDF_BOOK_FRAMES,
+  sortExportablePdfFrames,
+  type FramePdfBlock,
   type FramePdfOrder,
+  type FramePdfQuality,
 } from './export-frames-pdf'
 import { commitExportEdits } from './export-ownership'
 import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { download } from './persistence'
+import './export-frames-pdf.css'
 
-export function ExportFramesPdfDialog({
-  editor,
-  onClose,
-}: {
-  editor: Editor
-  onClose: () => void
-}) {
+const BLOCK_LABELS: Record<FramePdfBlock, readonly [string, string]> = {
+  bounds: ['页尺寸须在 1–14400 pt 之间', 'Page size must be between 1 and 14,400 pt'],
+  'extended-srgb': ['PDF 无法保留扩展 sRGB，请导出 PNG', 'PDF cannot preserve extended sRGB. Export PNG instead.'],
+  'linear-hdr': ['PDF 无法保留线性 HDR 合成，请导出 PNG', 'PDF cannot preserve linear HDR compositing. Export PNG instead.'],
+  inspection: ['无法确认此画框可导出 PDF', 'Could not verify that this frame can be exported to PDF'],
+}
+
+export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onClose: () => void }) {
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot)
   const { locale } = useInterfacePreferences()
-  const tx = (zh: string, en: string) => (locale === 'en' ? en : zh)
+  const tx = (zh: string, en: string) => locale === 'en' ? en : zh
+  const desktop = desktopBridge()
 
   const [scope, setScope] = useState<'current-page' | 'all-pages'>('current-page')
-  const [order, setOrder] = useState<FramePdfOrder>('reading-row')
+  const [automaticOrder, setAutomaticOrder] = useState<FramePdfOrder>('reading-row')
+  const [manualOrder, setManualOrder] = useState<string[] | null>(null)
+  const [query, setQuery] = useState('')
+  const [output, setOutput] = useState<'book' | 'separate'>('book')
+  const [quality, setQuality] = useState<FramePdfQuality>('high')
   const [includePageBackground, setIncludePageBackground] = useState(false)
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState('')
+  const [dropTarget, setDropTarget] = useState<string>()
+  const drag = useRef<{ frameId: string; pointerId: number } | null>(null)
+  const list = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
   const backdrop = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
+  const submitButton = useRef<HTMLButtonElement>(null)
+  const restoreExportFocus = useRef(false)
+  const selectAll = useRef<HTMLButtonElement>(null)
+  const clear = useRef<HTMLButtonElement>(null)
+  const focusAfterSelection = useRef<'select-all' | 'clear' | null>(null)
+  const selectionTouched = useRef(false)
   useModalOwnership(backdrop, closeButton)
 
-  const frames = useMemo(
-    () =>
-      collectExportablePdfFrames(s.doc, {
-        pageId: scope === 'current-page' ? s.page : undefined,
-        order,
-      }),
-    [s.doc, s.page, scope, order],
-  )
-
-  // The first frame list picks the initial selection from the canvas. After
-  // that, an empty checked set is a user decision: changing page order must
-  // not silently reselect every frame and re-enable export.
-  const selectionTouched = useRef(false)
-  const [checkedIds, setCheckedIds] = useState<string[]>(() => {
-    const selectedSet = new Set(s.selection)
-    const direct = frames.filter(frame => selectedSet.has(frame.id)).map(frame => frame.id)
-    return direct.length > 0 ? direct : frames.map(frame => frame.id)
+  const pageId = scope === 'current-page' ? s.page : undefined
+  const candidates = useMemo(() => collectExportablePdfFrames(s.doc, { pageId }), [s.doc, pageId])
+  const frames = useMemo(() => {
+    const sorted = automaticOrder === 'reading-row' ? candidates : sortExportablePdfFrames(candidates, automaticOrder)
+    if (!manualOrder) return sorted
+    const rank = new Map(manualOrder.map((id, index) => [id, index]))
+    return [...sorted].sort((a, b) => (rank.get(a.id) ?? manualOrder.length) - (rank.get(b.id) ?? manualOrder.length))
+  }, [candidates, automaticOrder, manualOrder])
+  const eligible = useMemo(() => new Set(candidates.filter(frame => !frame.blocked).map(frame => frame.id)), [candidates])
+  const needle = query.trim().normalize('NFC').toLowerCase()
+  const visible = useMemo(() => frames.filter(frame =>
+    !needle || [frame.name, frame.pageName].some(name => name.normalize('NFC').toLowerCase().includes(needle)),
+  ), [frames, needle])
+  const visibleEligible = visible.filter(frame => eligible.has(frame.id))
+  const [checkedIds, setCheckedIds] = useState(() => {
+    const direct = s.selection.filter(id => eligible.has(id))
+    return new Set(direct.length ? direct : eligible)
   })
-  const selectAllRef = useRef<HTMLButtonElement>(null)
-  const clearRef = useRef<HTMLButtonElement>(null)
-  const focusAfterSelection = useRef<'select-all' | 'clear' | null>(null)
+  const selectedCount = [...checkedIds].filter(id => eligible.has(id)).length
+  const visibleSelected = visibleEligible.filter(frame => checkedIds.has(frame.id)).length
 
   useEffect(() => {
-    const valid = new Set(frames.map(frame => frame.id))
-    setCheckedIds(prev => {
-      const kept = prev.filter(id => valid.has(id))
-      if (selectionTouched.current) return kept
-      return kept.length > 0 ? kept : frames.map(frame => frame.id)
+    setCheckedIds(previous => {
+      const kept = [...previous].filter(id => eligible.has(id))
+      if (kept.length === previous.size && (kept.length || selectionTouched.current)) return previous
+      return new Set(kept.length || selectionTouched.current ? kept : eligible)
     })
-  }, [frames])
+  }, [eligible])
 
-  // Clear/Select all disable the button that was activated. Move focus to the
-  // adjacent control after its enabled state commits, so Escape and Tab keep
-  // working instead of falling to the document body.
+  // A filter or bulk action can disable the focused button.
   useEffect(() => {
     const target = focusAfterSelection.current
     if (!target) return
     focusAfterSelection.current = null
-    const next = target === 'select-all' ? selectAllRef.current : clearRef.current
-    if (next && !next.disabled) next.focus({ preventScroll: true })
-    else if (!closeButton.current?.disabled) closeButton.current?.focus({ preventScroll: true })
-  }, [checkedIds, frames])
+    const button = target === 'select-all' ? selectAll.current : clear.current
+    if (button && !button.disabled) button.focus({ preventScroll: true })
+    else closeButton.current?.focus({ preventScroll: true })
+  }, [checkedIds])
 
   useEffect(() => () => {
     abortRef.current?.abort()
     abortRef.current = null
   }, [])
 
-  const selectedCount = useMemo(() => {
-    const set = new Set(checkedIds)
-    return frames.filter(frame => set.has(frame.id)).length
-  }, [frames, checkedIds])
+  useEffect(() => {
+    if (busy || !restoreExportFocus.current) return
+    restoreExportFocus.current = false
+    const modal = backdrop.current
+    if (!modal || modal.contains(modal.ownerDocument.activeElement)) return
+    const submit = submitButton.current
+    const target = submit && !submit.disabled ? submit : closeButton.current
+    target?.focus({ preventScroll: true })
+  }, [busy])
+
+  function checkFrames(ids: readonly string[], enabled: boolean) {
+    selectionTouched.current = true
+    setCheckedIds(previous => {
+      const next = new Set(previous)
+      for (const id of ids) {
+        if (enabled) next.add(id)
+        else next.delete(id)
+      }
+      return next
+    })
+  }
+
+  function moveFrame(source: string, target?: string) {
+    if (!target || source === target || !eligible.has(source)) return
+    const ids = frames.map(frame => frame.id)
+    const from = ids.indexOf(source)
+    const to = ids.indexOf(target)
+    if (from < 0 || to < 0) return
+    ids.splice(from, 1)
+    ids.splice(to, 0, source)
+    setManualOrder(ids)
+    setStatus('')
+  }
+
+  function frameAtPoint(event: PointerEvent) {
+    const row = event.currentTarget.ownerDocument.elementFromPoint(event.clientX, event.clientY)
+      ?.closest<HTMLElement>('[data-pdf-frame-id]')
+    return row && list.current?.contains(row) ? row.dataset.pdfFrameId : undefined
+  }
+
+  function finishDrag(event: PointerEvent, drop = false) {
+    const active = drag.current
+    if (active?.pointerId !== event.pointerId) return
+    drag.current = null
+    setDropTarget(undefined)
+    if (drop && !busy) moveFrame(active.frameId, frameAtPoint(event))
+  }
 
   async function runExport() {
-    if (busy || !selectedCount) return
-    if (!commitExportEdits(editor)) return
+    if (abortRef.current || !selectedCount || selectedCount > MAX_PDF_BOOK_FRAMES || !commitExportEdits(editor)) return
     const controller = new AbortController()
+    const { doc, page } = editor.state
+    const session = editor.sessionGeneration
+    const unsubscribe = editor.subscribe(() => {
+      if (editor.sessionGeneration !== session || editor.state.doc !== doc || editor.state.page !== page) controller.abort()
+    })
     abortRef.current = controller
+    restoreExportFocus.current = true
     setBusy(true)
-    setStatus(tx('正在合成多页 PDF…', 'Generating multi-page PDF…'))
+    setStatus(tx('正在生成 PDF…', 'Generating PDF…'))
     try {
-      const chosen = new Set(checkedIds)
-      const orderedIds = frames.filter(frame => chosen.has(frame.id)).map(frame => frame.id)
-      const result = await exportFramesToPdfBook(editor.state.doc, {
-        frameIds: orderedIds,
-        pageId: scope === 'current-page' ? editor.state.page : undefined,
-        order,
+      const options = {
+        frameIds: frames.filter(frame => eligible.has(frame.id) && checkedIds.has(frame.id)).map(frame => frame.id),
+        pageId,
+        order: manualOrder ? undefined : automaticOrder,
         includePageBackground,
+        rasterScale: FRAME_PDF_SCALES[quality],
         signal: controller.signal,
-      })
-      if (controller.signal.aborted) return
-      download(result.name, result.blob)
-      desktopPet.event('export')
-      setStatus(
-        result.rasterFallbackCount > 0
-          ? tx(
-              `已导出 ${result.name}（共 ${result.pageCount} 页：${result.vectorCount} 页矢量，${result.rasterFallbackCount} 页含位图效果回退）`,
-              `Exported ${result.name} (${result.pageCount} pages: ${result.vectorCount} vector, ${result.rasterFallbackCount} exact raster fallback).`,
-            )
-          : tx(
-              `已导出 ${result.name}（共 ${result.pageCount} 页矢量 PDF）`,
-              `Exported ${result.name} (${result.pageCount}-page vector PDF).`,
-            ),
-      )
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        setStatus(error instanceof Error ? error.message : String(error))
       }
+      let delivered: string
+      let rasterCount: number
+      if (output === 'book') {
+        const result = await exportFramesToPdfBook(doc, options)
+        controller.signal.throwIfAborted()
+        rasterCount = result.rasterFallbackCount
+        delivered = result.name
+        if (desktop) {
+          if (!desktop.exportProductFile) throw new Error(tx('桌面 PDF 保存入口不可用。', 'Desktop PDF saving is unavailable.'))
+          const bytes = new Uint8Array(await result.blob.arrayBuffer())
+          controller.signal.throwIfAborted()
+          const saved = await desktop.exportProductFile({ kind: 'pdf', filename: result.name, bytes })
+          if (saved.status === 'cancelled') { setStatus(''); return }
+          if (saved.status !== 'ok') throw new Error(saved.message)
+          delivered = saved.displayName
+        } else {
+          download(result.name, result.blob)
+        }
+      } else {
+        const result = await exportFramesToPdfFiles(doc, options)
+        controller.signal.throwIfAborted()
+        rasterCount = result.rasterFallbackCount
+        if (desktop) {
+          if (!desktop.exportPdfSet) throw new Error(tx('桌面 PDF 文件夹保存入口不可用。', 'Desktop PDF folder saving is unavailable.'))
+          const saved = await desktop.exportPdfSet({ filename: result.filename, files: result.files })
+          if (saved.status === 'cancelled') { setStatus(''); return }
+          if (saved.status !== 'ok') throw new Error(saved.message)
+          delivered = saved.displayName
+        } else {
+          delivered = result.filename.replace(/\.pdf$/, '-PDFs.zip')
+          const entries = Object.fromEntries(result.files.map(file => [file.filename, file.bytes]))
+          const archive = zipSync(entries, { level: 0, mtime: new Date('1980-01-01T00:00:00Z') })
+          download(delivered, new Blob([new Uint8Array(archive)], { type: 'application/zip' }))
+        }
+      }
+      if (abortRef.current !== controller) return
+      desktopPet.event('export')
+      const count = output === 'book'
+        ? tx(`${selectedCount} 页`, `${selectedCount} pages`)
+        : tx(`${selectedCount} 个 PDF 文件`, `${selectedCount} PDF files`)
+      const raster = rasterCount
+        ? tx(`，${rasterCount} 项使用 ${FRAME_PDF_SCALES[quality]}× 位图`, `, ${rasterCount} raster at ${FRAME_PDF_SCALES[quality]}×`)
+        : ''
+      setStatus(tx(`已导出 ${delivered}（${count}${raster}）`, `Exported ${delivered} (${count}${raster}).`))
+    } catch (error) {
+      if (abortRef.current !== controller) return
+      setStatus(controller.signal.aborted
+        ? tx('文档已切换，请重新导出。', 'The document changed. Export again.')
+        : error instanceof Error ? error.message : tx('PDF 导出失败。', 'PDF export failed.'))
     } finally {
+      unsubscribe()
       if (abortRef.current === controller) {
         abortRef.current = null
         setBusy(false)
@@ -142,7 +241,6 @@ export function ExportFramesPdfDialog({
         aria-modal="true"
         aria-label={tx('将画框导出为 PDF', 'Export frames to PDF')}
         tabIndex={-1}
-        style={{ width: 'min(540px, 94vw)', maxHeight: 'min(680px, 90vh)' }}
         onKeyDown={event => modalKeyDown(event, () => { if (!busy) onClose() })}
       >
         <header className="dialog-header">
@@ -170,7 +268,7 @@ export function ExportFramesPdfDialog({
                   aria-label={tx('导出画框范围', 'Frame export scope')}
                   value={scope}
                   onChange={event => {
-                    setScope(event.target.value as 'current-page' | 'all-pages')
+                    setScope(event.target.value as typeof scope)
                     setStatus('')
                   }}
                 >
@@ -178,14 +276,17 @@ export function ExportFramesPdfDialog({
                   <option value="all-pages">{tx('文档全部页面画框', 'All pages in document')}</option>
                 </select>
               </label>
-
               <label className="dialog-field">
                 <span>{tx('页面顺序', 'Page order')}</span>
                 <select
                   aria-label={tx('PDF 页面顺序', 'PDF page order')}
-                  value={order}
+                  value={manualOrder ? 'manual' : automaticOrder}
                   onChange={event => {
-                    setOrder(event.target.value as FramePdfOrder)
+                    if (event.target.value === 'manual') setManualOrder(frames.map(frame => frame.id))
+                    else {
+                      setAutomaticOrder(event.target.value as FramePdfOrder)
+                      setManualOrder(null)
+                    }
                     setStatus('')
                   }}
                 >
@@ -193,135 +294,181 @@ export function ExportFramesPdfDialog({
                   <option value="reading-column">{tx('从上到下、从左到右', 'Top to bottom, left to right')}</option>
                   <option value="layer-order">{tx('图层列表顺序', 'Layer list order')}</option>
                   <option value="reverse-layer-order">{tx('图层列表逆序', 'Reverse layer order')}</option>
+                  <option value="manual">{tx('手动排序', 'Manual order')}</option>
+                </select>
+              </label>
+              <label className="dialog-field">
+                <span>{tx('保存为', 'Save as')}</span>
+                <select value={output} onChange={event => {
+                  setOutput(event.target.value as typeof output)
+                  setStatus('')
+                }}>
+                  <option value="book">{tx('单个多页 PDF', 'One multi-page PDF')}</option>
+                  <option value="separate">{desktop
+                    ? tx('独立 PDF（保存到新文件夹）', 'Separate PDFs in a new folder')
+                    : tx('独立 PDF（ZIP 下载）', 'Separate PDFs in a ZIP')}</option>
+                </select>
+              </label>
+              <label className="dialog-field">
+                <span>{tx('位图回退分辨率', 'Raster fallback resolution')}</span>
+                <select value={quality} onChange={event => {
+                  setQuality(event.target.value as FramePdfQuality)
+                  setStatus('')
+                }}>
+                  <option value="high">{tx('高（2×）', 'High (2×)')}</option>
+                  <option value="medium">{tx('中（1.5×）', 'Medium (1.5×)')}</option>
+                  <option value="low">{tx('低（1×）', 'Low (1×)')}</option>
                 </select>
               </label>
             </div>
 
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, fontSize: 12 }}>
-              <input
-                type="checkbox"
-                checked={includePageBackground}
-                onChange={event => setIncludePageBackground(event.target.checked)}
-              />
-              <span>{tx('透明画框衬底页面背景色', 'Fill transparent frames with page background')}</span>
+            <label className="pdf-background">
+              <input type="checkbox" checked={includePageBackground}
+                onChange={event => setIncludePageBackground(event.target.checked)} />
+              {tx('透明画框衬底页面背景色', 'Fill transparent frames with page background')}
             </label>
           </fieldset>
 
           <fieldset className="dialog-card" disabled={busy}>
-            <div className="dialog-row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-              <strong style={{ fontSize: 12 }}>
-                {tx(`画框列表（已选 ${selectedCount} / ${frames.length}）`, `Frames (${selectedCount} / ${frames.length} selected)`)}
-              </strong>
-              <div style={{ display: 'flex', gap: 6 }}>
+            <label className="dialog-field">
+              <span>{tx('搜索画框或页面', 'Search frames or pages')}</span>
+              <input type="search" value={query} onChange={event => setQuery(event.target.value)} />
+            </label>
+            <div className="pdf-list-toolbar">
+              <span role="status" aria-live="polite">
+                {tx(`匹配 ${visible.length} / ${frames.length}，已选 ${selectedCount}`, `${visible.length} of ${frames.length} matched · ${selectedCount} selected`)}
+              </span>
+              <div>
                 <button
-                  ref={selectAllRef}
+                  ref={selectAll}
                   type="button"
                   className="dialog-btn"
-                  disabled={!frames.length || selectedCount === frames.length}
+                  disabled={visibleSelected === visibleEligible.length}
                   onClick={() => {
-                    selectionTouched.current = true
                     focusAfterSelection.current = 'clear'
-                    setCheckedIds(frames.map(frame => frame.id))
+                    checkFrames(visibleEligible.map(frame => frame.id), true)
                   }}
                 >
-                  {tx('全选', 'Select all')}
+                  {needle ? tx('选择匹配项', 'Select matches') : tx('全选', 'Select all')}
                 </button>
                 <button
-                  ref={clearRef}
+                  ref={clear}
                   type="button"
                   className="dialog-btn"
-                  disabled={!selectedCount}
+                  disabled={!visibleSelected}
                   onClick={() => {
-                    selectionTouched.current = true
                     focusAfterSelection.current = 'select-all'
-                    setCheckedIds([])
+                    checkFrames(visibleEligible.map(frame => frame.id), false)
                   }}
                 >
-                  {tx('清空', 'Clear')}
+                  {needle ? tx('清除匹配项', 'Clear matches') : tx('清空', 'Clear')}
                 </button>
               </div>
             </div>
 
-            {frames.length === 0 ? (
-              <p className="dialog-status-note" role="note">
-                {tx('当前范围内没有可见的顶层画框。请先创建画框（F）再导出多页 PDF。', 'No visible top-level frames in this scope. Create frames (F) first to export a multi-page PDF.')}
+            {visible.length === 0 ? (
+              <p className="dialog-status-note">
+                {frames.length
+                  ? tx('没有匹配的画框。', 'No frames match this search.')
+                  : tx('当前范围内没有可见的顶层画框。', 'No visible top-level frames in this scope.')}
               </p>
             ) : (
               <div
+                ref={list}
+                className="pdf-frames-list"
                 role="group"
                 aria-label={tx('待导出画框', 'Frames to export')}
-                style={{ maxHeight: 240, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}
+                onPointerMove={event => {
+                  const active = drag.current
+                  if (active?.pointerId !== event.pointerId) return
+                  const bounds = event.currentTarget.getBoundingClientRect()
+                  if (event.clientX >= bounds.left && event.clientX <= bounds.right) {
+                    if (event.clientY < bounds.top + 16) event.currentTarget.scrollTop -= 12
+                    else if (event.clientY > bounds.bottom - 16) event.currentTarget.scrollTop += 12
+                  }
+                  const target = frameAtPoint(event)
+                  setDropTarget(target === active.frameId ? undefined : target)
+                }}
+                onPointerUp={event => finishDrag(event, true)}
+                onPointerCancel={finishDrag}
+                onLostPointerCapture={finishDrag}
               >
-                {frames.map((frame, index) => {
-                  const checked = checkedIds.includes(frame.id)
-                  return (
-                    <label
-                      key={frame.id}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                        padding: '5px 8px',
-                        borderRadius: 6,
-                        background: 'var(--workspace-field)',
-                        fontSize: 12,
-                      }}
-                    >
-                      <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={event => {
-                            selectionTouched.current = true
-                            setCheckedIds(prev =>
-                              event.target.checked
-                                ? [...prev, frame.id]
-                                : prev.filter(id => id !== frame.id),
-                            )
-                          }}
-                        />
-                        <span style={{ color: 'var(--workspace-muted)', fontVariantNumeric: 'tabular-nums' }}>
-                          {index + 1}.
-                        </span>
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {scope === 'all-pages' ? `${frame.pageName} / ${frame.name}` : frame.name}
-                        </span>
-                      </span>
-                      <span style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 'none', fontSize: 11, color: 'var(--workspace-muted)' }}>
-                        <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-                          {frame.width} × {frame.height} pt
-                        </span>
-                        <span className="dialog-badge">
-                          {frame.vectorIssues.length === 0
-                            ? tx('矢量', 'Vector')
-                            : tx('精确位图', 'Exact raster')}
-                        </span>
+                {visible.map((frame, index) => (
+                  <div
+                    className="pdf-frame-row"
+                    key={frame.id}
+                    data-pdf-frame-id={frame.id}
+                    data-drop-target={dropTarget === frame.id || undefined}
+                  >
+                    <label className="pdf-frame-name">
+                      <input
+                        type="checkbox"
+                        disabled={!!frame.blocked}
+                        aria-label={frame.name}
+                        checked={eligible.has(frame.id) && checkedIds.has(frame.id)}
+                        onChange={event => checkFrames([frame.id], event.target.checked)}
+                      />
+                      <span>
+                        <strong>{frame.name}</strong>
+                        {scope === 'all-pages' && <small>{frame.pageName}</small>}
                       </span>
                     </label>
-                  )
-                })}
+                    <span className="pdf-frame-metadata">
+                      <span>{frame.width} × {frame.height} pt</span>
+                      <span className="dialog-badge">
+                        {frame.blocked ? tx('不可导出', 'Unavailable') : frame.vectorIssues.length
+                          ? tx('位图', 'Raster') : tx('矢量', 'Vector')}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      className="dialog-btn pdf-reorder"
+                      data-testid="pdf-frame-reorder"
+                      disabled={!!frame.blocked || visible.length < 2}
+                      title={tx('拖动排序，或用 ↑ / ↓ 移动', 'Drag to reorder, or press ↑ / ↓ to move')}
+                      aria-label={tx(`调整 ${frame.name} 的顺序，使用方向键`, `Reorder ${frame.name} with the arrow keys`)}
+                      onPointerDown={event => {
+                        if (busy || drag.current || event.button !== 0 || !event.isPrimary) return
+                        event.currentTarget.setPointerCapture(event.pointerId)
+                        drag.current = { frameId: frame.id, pointerId: event.pointerId }
+                      }}
+                      onKeyDown={event => {
+                        if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+                        event.preventDefault()
+                        moveFrame(frame.id, visible[index + (event.key === 'ArrowUp' ? -1 : 1)]?.id)
+                      }}
+                    >
+                      <span aria-hidden="true">⠿</span>
+                    </button>
+                    {frame.blocked && <p className="pdf-frame-block">{tx(...BLOCK_LABELS[frame.blocked])}</p>}
+                  </div>
+                ))}
               </div>
             )}
           </fieldset>
         </div>
 
         <footer className="dialog-footer">
-          <p className="dialog-status-note" role="status" aria-live="polite" style={{ flex: 1 }}>
-            {status}
+          <p className="dialog-status-note pdf-status" role="status" aria-live="polite">
+            {selectedCount > MAX_PDF_BOOK_FRAMES
+              ? tx(`每次最多可导出 ${MAX_PDF_BOOK_FRAMES} 个画框。`, `Select up to ${MAX_PDF_BOOK_FRAMES} frames per export.`)
+              : status}
           </p>
           <div className="dialog-footer-end">
             <button type="button" className="dialog-btn" disabled={busy} onClick={onClose}>
               {tx('取消', 'Cancel')}
             </button>
             <button
+              ref={submitButton}
               type="button"
               className="dialog-btn primary"
               data-testid="export-frames-pdf-submit"
-              disabled={busy || selectedCount === 0}
+              disabled={busy || !selectedCount || selectedCount > MAX_PDF_BOOK_FRAMES}
               onClick={() => void runExport()}
             >
-              {tx(`导出 ${selectedCount} 页 PDF…`, `Export ${selectedCount}-page PDF…`)}
+              {output === 'book'
+                ? tx(`导出 ${selectedCount} 页 PDF…`, `Export ${selectedCount}-page PDF…`)
+                : tx(`保存 ${selectedCount} 个 PDF…`, `Save ${selectedCount} PDFs…`)}
             </button>
           </div>
         </footer>

@@ -1,6 +1,7 @@
 // Electron 44 uses asynchronous ClipboardItem representations. MIME keys are
 // authored here; renderer payloads cannot select file/OS clipboard formats.
 const FORMA = 'web application/x-forma-nodes-v1'
+// The editor's Copy as PNG command writes this representation at 2×.
 const PNG = 'web application/x-forma-png-v1'
 const fail = () => Object.assign(new Error('Clipboard content exceeds limit'), {code:'CLIPBOARD_TOO_LARGE'})
 function pngBytes(value, nativeImage) {
@@ -45,7 +46,7 @@ export async function readDesignClipboard(clipboard,maxBytes) {
     if(item.types.includes(PNG)){
       const bytes=Buffer.from(await(await read(PNG)).arrayBuffer())
       if(bytes.length>24*1024*1024)throw fail()
-      return {image:'data:image/png;base64,'+bytes.toString('base64')}
+      return {image:'data:image/png;base64,'+bytes.toString('base64'),pngScale:2}
     }
     if(item.types.includes('image/svg+xml'))return{svg:await text('image/svg+xml')}
     if(item.types.includes('image/png')){

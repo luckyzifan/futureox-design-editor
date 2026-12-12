@@ -7,15 +7,22 @@ export const MAX_CANVAS_ZOOM = 256
 export const MAX_CANVAS_RASTER_SCALE = 4096
 export const clampCanvasZoom = (zoom: number) => Math.max(MIN_CANVAS_ZOOM, Math.min(MAX_CANVAS_ZOOM, zoom))
 
-/** Keyboard and click-zoom stops. Mac Figma steps through 100% → 125% → 150% →
- * 200% instead of doubling. Wheel and pinch stay continuous. */
+/** Figma keyboard and click-zoom stops. Wheel and pinch stay continuous. */
 export const ZOOM_STOPS: readonly number[] = Object.freeze([
   0.01, 0.02, 0.03, 0.05, 0.08, 0.1, 0.15, 0.25, 0.33, 0.5, 0.67, 0.75,
   1, 1.25, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256,
 ])
-export function zoomStep(zoom: number, direction: 1 | -1): number {
+export function zoomStep(zoom: number, direction: 1 | -1, mode: 'figma' | 'sketch' = 'figma'): number {
   if (!Number.isFinite(zoom) || zoom <= 0) return clampCanvasZoom(1)
   const clamped = clampCanvasZoom(zoom)
+  if (mode === 'sketch') {
+    // Sketch 2026.4.2 steps through actual size when crossing it. Above
+    // actual size it rounds the doubled or halved scale to a whole multiple.
+    const next = direction === 1
+      ? clamped < 1 ? Math.min(1, clamped * 2) : Math.round(clamped * 2)
+      : clamped <= 1 ? clamped / 2 : Math.max(1, Math.round(clamped / 2))
+    return clampCanvasZoom(next)
+  }
   if (direction > 0) {
     const next = ZOOM_STOPS.find(stop => stop > clamped + 1e-9)
     return next ?? ZOOM_STOPS[ZOOM_STOPS.length - 1]
@@ -69,6 +76,25 @@ export function fitBounds(
 // that margin before scaling also keeps handles on tiny layers accessible.
 export function fitSelectedBounds(bounds: Bounds, size: CanvasSize, mode: 'figma' | 'sketch'): CanvasCamera {
   return mode === 'sketch' ? fitBounds(bounds, size, { padding: 0, worldPadding: 25 }) : fitBounds(bounds, size)
+}
+
+/** Fit the same world bounds inside a usable viewport, reserving the actual
+ * screen-space overhang of the selection handles when any would be clipped. */
+export function fitSelectionWithHandles(bounds: Bounds, view: CanvasCamera, viewport: Bounds, handles: Bounds): CanvasCamera {
+  const right = viewport.x + viewport.width
+  const bottom = viewport.y + viewport.height
+  if (handles.x >= viewport.x && handles.y >= viewport.y &&
+      handles.x + handles.width <= right && handles.y + handles.height <= bottom) return view
+
+  const start = worldToScreen(view, bounds)
+  const end = worldToScreen(view, { x: bounds.x + bounds.width, y: bounds.y + bounds.height })
+  const left = viewport.x + Math.max(0, start.x - handles.x) + 1
+  const top = viewport.y + Math.max(0, start.y - handles.y) + 1
+  const width = right - left - Math.max(0, handles.x + handles.width - end.x) - 1
+  const height = bottom - top - Math.max(0, handles.y + handles.height - end.y) - 1
+  if (width <= 0 || height <= 0) return view
+  const fit = fitBounds(bounds, { width, height }, { padding: 0, maxZoom: view.zoom })
+  return { ...fit, x: fit.x + left, y: fit.y + top }
 }
 
 /** Sketch's ⌘4 preserves a wider 75pt context around the selected top-level frame. */

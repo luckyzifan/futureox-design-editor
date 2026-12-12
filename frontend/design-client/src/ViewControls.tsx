@@ -105,13 +105,14 @@ export function ViewControls({
     const view = editor.flushPendingView()
     editor.setViewFromCommand(zoomAt(view, value, { x: size.width / 2, y: size.height / 2 }))
   }
+  const stepZoom = (direction: 1 | -1) => zoom(zoomStep(editor.effectiveView().zoom, direction, uiMode))
   const preview = (value: 0 | 1 | 2) =>
     editor.set({ pixelPreview: value, ...(value ? { lastPixelPreview: value } : {}) })
   const zoomSteps = compact && <div className="zoom-steps">
     {(sketch ? [-1, 1] : [1, -1]).map(direction => {
       const title = direction === 1 ? text.zoomIn : text.zoomOut
       return <button type="button" key={direction} title={title}
-        onClick={() => zoom(zoomStep(editor.effectiveView().zoom, direction === 1 ? 1 : -1))}>
+        onClick={() => { stepZoom(direction === 1 ? 1 : -1); if (sketch) closeMenu(true) }}>
         {sketch ? direction === 1 ? '＋' : '−' : title}
       </button>
     })}
@@ -139,7 +140,7 @@ export function ViewControls({
         }
       }}
     >
-      {!compact && <button type="button" title={text.zoomOut} onClick={() => zoom(zoomStep(editor.effectiveView().zoom, -1))}>
+      {!compact && <button type="button" title={text.zoomOut} onClick={() => stepZoom(-1)}>
         −
       </button>}
       <details ref={menu} className="view-menu" onToggle={event => {
@@ -152,8 +153,8 @@ export function ViewControls({
           {sketch && zoomSteps}
           <PendingEditContext.Provider value={null}><NumberField
             label={text.zoomRatio}
-            // Preserve the existing numeric semantics independently of the translated label.
-            unit="number"
+            unit={sketch ? 'number' : 'percent'}
+            unitSuffix=""
             value={liveZoom * 100}
             min={MIN_CANVAS_ZOOM * 100}
             max={MAX_CANVAS_ZOOM * 100}
@@ -320,7 +321,7 @@ export function ViewControls({
           </details>}
         </div>
       </details>
-      {!compact && <><button type="button" title={text.zoomIn} onClick={() => zoom(zoomStep(editor.effectiveView().zoom, 1))}>
+      {!compact && <><button type="button" title={text.zoomIn} onClick={() => stepZoom(1)}>
         ＋
       </button>
       <i />

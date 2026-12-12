@@ -153,6 +153,56 @@ test('set-tool-cut: actual midpoint click splits a path into independent endpoin
   expect(new Set(net.vertices.map(v => v.id)).size).toBe(4); expect(editor.state.selection).toEqual([n.id])
   await history(before)
 })
+test.each([0, 1])('Figma Cut snaps at a %ipx anchor offset and restores the anchor on Undo', async offset => {
+  const group = node('group', 120, 130, 120, 80)
+  const n = node('vector', 8, 12, 98, 52)
+  n.fills = []; n.strokes = [stroke('#1358be', 3)]
+  n.network = {
+    vertices: [{ id: 'a', x: 0, y: 52 }, { id: 'b', x: 49, y: 0 }, { id: 'c', x: 98, y: 52 }],
+    edges: [{ id: 'ab', from: 'a', to: 'b', c1: { x: 0, y: 20 } }, { id: 'bc', from: 'b', to: 'c' }],
+    fillRule: 'nonzero',
+  }
+  group.children = [n.id]
+  const before = await render([group, n], [group.id])
+  const matrix = worldMatrix(before, n.id)
+  const anchor = apply(matrix, n.network.vertices[1])
+  await act(async () => editor.select([n.id]))
+  await act(async () => key('Enter'))
+  const handle = mount.querySelector('[data-testid="vector-anchor"][data-vertex-id="b"]')!
+  await act(async () => pointer('pointerdown', anchor.x, anchor.y, {}, handle))
+  await act(async () => pointer('pointerup', anchor.x, anchor.y))
+  expect(editor.state.editingVertex).toBe('b')
+  await activate('set-tool-cut')
+  await clickPoint(anchor.x + offset, anchor.y + offset)
+
+  const after = editor.state.doc
+  const pieces = after.nodes[group.id].children
+  expect(pieces).toHaveLength(2)
+  expect(editor.state.selection).toEqual(pieces)
+  expect(editor.state.tool).toBe('vector')
+  expect(editor.state.editingVertex).toBeNull()
+  expect(after.nodes[n.id].network?.edges.map(edge => edge.id)).toEqual(['ab'])
+  expect(after.nodes[pieces[1]].network?.edges.map(edge => edge.id)).toEqual(['bc'])
+  for (const child of pieces) {
+    const path = after.nodes[child]
+    expect(path.strokes).toEqual(n.strokes)
+    expect(path.network?.vertices).toHaveLength(2)
+    expect(apply(worldMatrix(after, child), path.network!.vertices.find(vertex => vertex.id === 'b')!)).toEqual(anchor)
+  }
+  expect(apply(worldMatrix(after, n.id), after.nodes[n.id].network!.edges[0].c1!))
+    .toEqual(apply(matrix, n.network.edges[0].c1!))
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.state.selection).toEqual([n.id])
+  expect(editor.state.tool).toBe('vector')
+  expect(editor.state.editingVertex).toBe('b')
+  expect(editor.state.editingVertices).toEqual(['b'])
+  expect(editor.canUndo).toBe(false)
+  await act(async () => editor.redo())
+  expect(editor.state.doc).toEqual(after)
+  expect(editor.state.selection).toEqual(pieces)
+  expect(editor.state.tool).toBe('vector')
+})
 test('Figma vector editing routes X to Cut only in context and preserves Escape, undo and clipboard Cut', async () => {
   const n = node('rectangle', 100, 100, 200, 160); n.radii = [12, 12, 12, 12]
   await render([n]); await act(async () => editor.select([n.id]))
@@ -190,6 +240,34 @@ test('Figma vector editing routes X to Cut only in context and preserves Escape,
   await act(async () => { key('z', { code: 'KeyZ', metaKey: true }); for (let i = 0; i < 6; i++) await Promise.resolve() })
   expect(editor.state.doc).toEqual(before); expect(editor.canUndo).toBe(false)
 })
+test.each([
+  ['bottom', 149, 152, ['a', 'b', 'c'], ['ab', 'bc']],
+  ['right', 174, 126, ['c', 'a', 'b'], ['ca', 'ab']],
+] as const)('Sketch Scissors removes the entire %s edge and preserves the remaining contour', async (_side, x, y, vertices, edges) => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+  const triangle = node('vector', 100, 100, 98, 52)
+  triangle.name = 'Triangle'
+  triangle.fills = []
+  triangle.strokes = [stroke('#1690e0', 3)]
+  triangle.network = {
+    vertices: [{ id: 'a', x: 0, y: 52 }, { id: 'b', x: 49, y: 0 }, { id: 'c', x: 98, y: 52 }],
+    edges: [{ id: 'ab', from: 'a', to: 'b' }, { id: 'bc', from: 'b', to: 'c' }, { id: 'ca', from: 'c', to: 'a' }],
+    fillRule: 'nonzero',
+  }
+  const before = await render([triangle])
+  await act(async () => editor.select([triangle.id]))
+  await activate('set-tool-cut')
+  await clickPoint(x, y)
+  const result = editor.state.doc.nodes[triangle.id]
+  expect(result.name).toBe('路径')
+  expect(result.network?.vertices.map(vertex => vertex.id)).toEqual(vertices)
+  expect(result.network?.edges.map(edge => edge.id)).toEqual(edges)
+  expect(result.strokes).toEqual(before.nodes[triangle.id].strokes)
+  expect(editor.state.selection).toEqual([triangle.id])
+  expect(editor.state.tool).toBe('cut')
+  await history(before)
+})
+
 test('set-tool-measure: actual Canvas final release reports distance and deltas without authored history', async () => {
   await render([]); const before = editor.state.doc
   await activate('set-tool-measure'); await cancelDrag(100, 100, 120, 120); unchanged(before)

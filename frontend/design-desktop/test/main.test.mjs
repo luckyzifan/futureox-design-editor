@@ -1594,7 +1594,7 @@ for (const platform of ['darwin', 'win32', 'linux']) {
       assert.ok(over, 'Paste Over Selection must be available in the native Edit menu')
       assert.equal(over.accelerator, 'CmdOrCtrl+Shift+V')
       assert.equal(inPlace.accelerator, undefined, 'Paste in Place must not compete for Shift+Mod+V')
-      assert.equal(replace.accelerator, 'CmdOrCtrl+Shift+Alt+V')
+      assert.equal(replace.accelerator, 'CmdOrCtrl+Shift+R')
       assert.equal(paste.accelerator, 'CmdOrCtrl+V')
       const menuItems = items => items.flatMap(item => [item, ...menuItems(item.submenu || [])])
       assert.deepEqual(menuItems(state.menu).filter(item => item.accelerator === 'CmdOrCtrl+Shift+V'), [over])

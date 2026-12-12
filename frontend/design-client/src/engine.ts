@@ -36,7 +36,8 @@ import { sameSelectionPivot, type SelectionPivot } from './selection-pivot'
 import { selectedTopLevelFrameId } from './canvas-navigation'
 import { pageMoveRoots } from './layer-drop'
 import { isEffectivelyLocked } from './layer-lock'
-import { interfacePreference } from './interface-preference'
+import { interfacePreference, type UiMode } from './interface-preference'
+import { sketchSourcePropertyFilter } from './sketch-source-overrides'
 import { CameraState, savedCamera } from './camera-state'
 import { zoomAt } from './canvas-camera'
 import { hasGradientBlur,hasLocalTools,hasRulerGuides,hasSchema12FrameProperties,hasImageAdjusts,hasPatternTiles } from './model'
@@ -79,6 +80,7 @@ import {
   type Stroke,
   uid,
   node,
+  copyName,
   paint,
   blank,
   demo,
@@ -256,6 +258,7 @@ export type Tool =
   | 'measure' | 'vector-lasso' | 'bend' | 'cut' | 'eraser' | 'eyedropper' | 'hotspot' | 'shape-builder'
   | 'slice'
   | 'select'
+  | 'marquee'
   | 'scale'
   | 'hand'
   | 'zoom'
@@ -335,7 +338,9 @@ export type CommittedEditReceipt = Readonly<{
   document: DesignDocument; documentId: string; session: number; revision: number; pageId: string
   selection: readonly string[]; canUndo: boolean; canRedo: boolean
 }>
-type History = { doc: DesignDocument; page: string; selection: string[]; label: string }
+type PointSelection = Pick<EditorState, 'editingVertex' | 'editingVertices'>
+type PointEditHistory = { layer: string; before: PointSelection; after: PointSelection; splitLayers?: string[] }
+type History = { doc: DesignDocument; page: string; selection: string[]; label: string; pointEdit?: PointEditHistory }
 type CanvasMoveIntent = {
   ids: string[]
   point: Point
@@ -1065,7 +1070,7 @@ export class Editor {
     renewComponentResolution(result.document)
     if (result.revision === revision) return
     if (amend) this.undoStack.pop()
-    this.undoStack.push({ page: h.page, selection: h.selection, label: h.label })
+    this.undoStack.push({ page: h.page, selection: h.selection, label: h.label, pointEdit: h.pointEdit })
     this.undoStack = this.undoStack.slice(-result.undoDepth)
     this.redoStack = []
     const repeat = this.repeatedDuplicate
@@ -1087,6 +1092,7 @@ export class Editor {
     // Sketch records the selection its own undo should restore. Omitting it
     // keeps the existing pre-change selection for every other command.
     historySelection?: readonly string[],
+    pointEdit?: PointEditHistory,
   ) {
     if(this.mutationRestriction){this.lastChangeOutcome='rejected';this.notify(this.mutationRestriction);return {status:'rejected' as const,revision:this.state.version,message:this.mutationRestriction}}
     if (!this.propertyPreviewWrite && !this.settleOwnedPropertyPreview('edit')) {
@@ -1095,6 +1101,7 @@ export class Editor {
     }
     const before = this.history(label)
     if (historySelection !== undefined) before.selection = [...historySelection]
+    if (pointEdit) before.pointEdit = pointEdit
     // Rebuild each color draft from the immutable lease base. Reverting an edit
     // also restores text-run colors and instance overrides, with no hidden diff.
     if (this.propertyPreviewWrite && this.propertyPreview) before.doc = this.propertyPreview.history.doc
@@ -1325,6 +1332,7 @@ export class Editor {
       const notificationFailure = this.publishCommittedState({
         doc: committed.document,
         selection: committedSelection,
+        ...(pointEdit ? { tool: 'vector' as const, ...pointEdit.after } : {}),
         version: editIdentity.revision,
         message: detached ? `${label}（相关实例已分离）` : label,
       })
@@ -1808,18 +1816,25 @@ export class Editor {
       this.set({ doc: h.doc, selection: h.selection })
     }
   }
-  private pointHistoryState(doc: DesignDocument, page: string, selection: string[]): Partial<EditorState> {
+  private pointHistoryState(doc: DesignDocument, page: string, selection: string[], edit?: PointEditHistory, redo = false): Partial<EditorState> {
     const state = this.state
     const id = selection[0]
-    if (interfacePreference.getSnapshot().uiMode !== 'sketch' || state.tool !== 'vector' ||
-        state.page !== page || selection.length !== 1 || state.selection.length !== 1 ||
-        id !== state.selection[0] || !doc.nodes[id]?.visible || doc.nodes[id].locked ||
+    const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+    const split = !sketch && redo ? edit?.splitLayers : undefined
+    if (split && selection.length === split.length && split.every((id, index) =>
+      selection[index] === id && doc.nodes[id]?.kind === 'vector' && doc.nodes[id].visible && !doc.nodes[id].locked))
+      return { tool: 'vector', editingVertex: null, editingVertices: [] }
+    const saved = !sketch && edit && edit.layer === id ? (redo ? edit.after : edit.before) : undefined
+    const current = sketch && state.tool === 'vector' && state.page === page &&
+      state.selection.length === 1 && id === state.selection[0]
+    if ((!saved && !current) || selection.length !== 1 || !doc.nodes[id]?.visible || doc.nodes[id].locked ||
         !['vector','rectangle','ellipse','line','polygon','star'].includes(doc.nodes[id].kind)) return {}
     let valid: Set<string>
-    try { valid = new Set(editableNetwork(doc.nodes[id],true).vertices.map(p => p.id)) }
+    try { valid = new Set(editableNetwork(doc.nodes[id],sketch).vertices.map(p => p.id)) }
     catch { return {} } // An unsupported source stays selected outside point edit.
-    const editingVertices = (state.editingVertices ?? []).filter(id => valid.has(id))
-    const editingVertex = state.editingVertex && valid.has(state.editingVertex) ? state.editingVertex : editingVertices[0] ?? null
+    const points = edit && edit.layer === id ? (redo ? edit.after : edit.before) : state
+    const editingVertices = (points.editingVertices ?? []).filter(id => valid.has(id))
+    const editingVertex = points.editingVertex && valid.has(points.editingVertex) ? points.editingVertex : editingVertices[0] ?? null
     return { tool: 'vector', editingVertices, editingVertex }
   }
   undo(source: EditorEditEvent['source'] = 'user') {
@@ -1843,18 +1858,20 @@ export class Editor {
       return
     }
     this.undoStack.pop()
-    this.redoStack.push({ page: this.state.page, selection: this.state.selection, label: h.label })
+    const splitLayers = h.pointEdit?.splitLayers
+    this.redoStack.push({ page: splitLayers ? h.page : this.state.page, selection: splitLayers ?? this.state.selection,
+      label: h.label, pointEdit: h.pointEdit })
     activateDocumentFonts(doc)
     const editIdentity = { documentId: doc.id, session: this.sessionGeneration, revision: this.state.version + 1 }
     const result = { status: 'committed' as const, revision: editIdentity.revision }
     this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: doc, pageId: h.page,
       selection: Object.freeze([...h.selection]), canUndo: this.canUndo, canRedo: this.canRedo }))
     const notificationFailure = this.publishCommittedState({
-      ...h,
+      page: h.page, selection: h.selection,
       doc,
       tool: 'select', commentSelection:undefined, commentDraft:undefined,
       editingVertex: null, editingVertices: [],
-      ...(source === 'user' ? this.pointHistoryState(doc, h.page, h.selection) : {}),
+      ...(source === 'user' ? this.pointHistoryState(doc, h.page, h.selection, h.pointEdit) : {}),
       version: editIdentity.revision,
       message: `撤销：${h.label}`,
     })
@@ -1884,18 +1901,18 @@ export class Editor {
       return
     }
     this.redoStack.pop()
-    this.undoStack.push({ page: this.state.page, selection: this.state.selection, label: h.label })
+    this.undoStack.push({ page: this.state.page, selection: this.state.selection, label: h.label, pointEdit: h.pointEdit })
     activateDocumentFonts(doc)
     const editIdentity = { documentId: doc.id, session: this.sessionGeneration, revision: this.state.version + 1 }
     const result = { status: 'committed' as const, revision: editIdentity.revision }
     this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: doc, pageId: h.page,
       selection: Object.freeze([...h.selection]), canUndo: this.canUndo, canRedo: this.canRedo }))
     const notificationFailure = this.publishCommittedState({
-      ...h,
+      page: h.page, selection: h.selection,
       doc,
       tool: 'select', commentSelection:undefined, commentDraft:undefined,
       editingVertex: null, editingVertices: [],
-      ...(source === 'user' ? this.pointHistoryState(doc, h.page, h.selection) : {}),
+      ...(source === 'user' ? this.pointHistoryState(doc, h.page, h.selection, h.pointEdit, true) : {}),
       version: editIdentity.revision,
       message: `重做：${h.label}`,
     })
@@ -2227,12 +2244,27 @@ export class Editor {
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
+  updatePointNetwork(id: string, network: Network, selected: string[], label: string) {
+    const state = this.state
+    if (state.tool !== 'vector' || state.selection.length !== 1 || state.selection[0] !== id ||
+        state.doc.nodes[id]?.kind !== 'vector' || state.busy || this.interactionActive ||
+        isEffectivelyLocked(state.doc, id, this.parentMap())) return false
+    const primary = state.editingVertex && selected.includes(state.editingVertex) ? state.editingVertex : selected[0] ?? null
+    const pointEdit: PointEditHistory = {
+      layer: id,
+      before: { editingVertex: state.editingVertex, editingVertices: [...(state.editingVertices ?? [])] },
+      after: { editingVertex: primary, editingVertices: [...selected] },
+    }
+    return this.change(label, doc => { doc.nodes[id].network = network },
+      undefined, [id], 'user', patchCategory({ network }), undefined, false, undefined, pointEdit).status === 'committed'
+  }
   update(
     ids: string[],
     patch: Partial<DesignNode> | ((n: DesignNode, document: DesignDocument) => void),
     label = '修改属性',
     source?: 'properties',
     amendLast = false,
+    admitResolved?: (document: DesignDocument) => void,
   ) {
     // Pointer previews are aggregated by their gesture owner, not logged per update.
     const commandCode = typeof patch !== 'function' && Object.hasOwn(patch, 'locked') ? 241 : typeof patch !== 'function' && Object.hasOwn(patch, 'visible') ? 242 : 240
@@ -2278,7 +2310,7 @@ export class Editor {
       ids,
       'user',
       (label === '编辑文字' || label === '编辑富文本') ? 'text' : patchCategory(patch),
-      undefined,
+      admitResolved,
       amendLast,
     )
     if (result?.status === 'rejected') action?.result(ActionOutcome.rejected, ActionReason.validation)
@@ -2382,9 +2414,13 @@ export class Editor {
     const createdName = sketch
       ? (pref.locale === 'en' ? 'Stack' : '层叠')
       : (pref.locale === 'en' ? 'Auto layout' : '自动布局')
+    const single = ids.length === 1 ? this.state.doc.nodes[ids[0]] : undefined
+    const singleContainer = !!single && container(single)
+    const singleSketchStack = sketch && !!single && !singleContainer && !single.booleanOperation && !single.mask &&
+      requestedMode !== 'grid'
     if (sketch && requestedMode !== 'none' && ids.length > 1 && ids.some(id => this.state.doc.nodes[id]?.kind === 'section'))
       throw new SelectionCommandError('invalid_parent', 'Sections cannot be nested in a frame')
-    if (requestedMode === undefined) {
+    if (requestedMode === undefined && !singleSketchStack) {
       // Infer the layout from authored geometry. A new Figma wrapper has no
       // outset, so an aligned selection starts with zero inferred padding.
       const admitted = layoutCommandAdmission(this.state.doc, ids), roots = admitted.ids
@@ -2473,9 +2509,11 @@ export class Editor {
       if (result.status === 'rejected') throw new Error(result.message)
       return result
     }
-    const options = { mode: requestedMode === 'vertical' ? 'vertical' as const : 'horizontal' as const }
-    const singleContainer = ids.length === 1 && !!this.state.doc.nodes[ids[0]] && container(this.state.doc.nodes[ids[0]])
-    const wrapperName = ids.length === 1 ? autoLayoutWrapperName(this.state.doc.nodes[ids[0]], createdName) : createdName
+    const options = {
+      mode: requestedMode === 'vertical' ? 'vertical' as const : 'horizontal' as const,
+      ...(singleSketchStack ? { gap: 0, padding: { top: 0, right: 0, bottom: 0, left: 0 } } : {}),
+    }
+    const wrapperName = singleSketchStack ? createdName : autoLayoutWrapperName(single, createdName)
     const named = singleContainer ? options : { ...options, name: wrapperName }
     const initial = prepareLayoutAdd(this.state.doc, ids, named, state, sketch)
     const wrapperId = initial.wrapper?.id
@@ -2620,7 +2658,18 @@ export class Editor {
     this.change('设置插槽内容', d => ComponentSlots.assignSlot(d, instanceId, slotId, roots))
   }
   setComponentProperty(id: string, key: string, value: string | boolean) {
-    this.change('修改组件属性', (d) => Components.setProperty(d, id, key, value))
+    this.change('修改组件属性', (d) => {
+      const instance = d.nodes[id]?.instance
+      const source = instance && d.nodes[instance.componentId]
+      const property = source?.component?.properties[key]
+      if (source && property && interfacePreference.getSnapshot().uiMode === 'sketch' &&
+          !sketchSourcePropertyFilter(d, source)(property)) {
+        throw new Error(interfacePreference.getSnapshot().locale === 'en'
+          ? 'This component property is disabled for overrides'
+          : '此组件属性已禁用覆写')
+      }
+      Components.setProperty(d, id, key, value)
+    })
   }
   exposeComponentProperty(target: string, kind: ComponentProperty['kind'], name: string) {
     this.change('定义组件属性', (d) => Components.defineProperty(d, target, kind, name))
@@ -2740,7 +2789,7 @@ export class Editor {
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
-  duplicatePage(id = this.state.page) {
+  duplicatePage(id = this.state.page, layout: UiMode = 'sketch') {
     const action = beginEditorAction(this, CanvasAction.page, ActionSource.unknown, 212)
     try {
     const session = this.sessionGeneration, documentId = this.state.doc.id
@@ -2748,15 +2797,28 @@ export class Editor {
     if (!this.admitPageMutation() || !ownsDocument()) { action.result(ActionOutcome.blocked, this.interactionActive || this.state.busy ? ActionReason.busy : ActionReason.validation); return false }
     const source = this.state.doc, page = source.pages.find(value => value.id === id)
     if (!page) return false
-    const content = this.copyGraph(page.children), copied = { ...cloneValue(page), id: uid(), name: `${page.name} 副本`.slice(0, 200), children: [] as string[] }
+    let name = `${page.name} 副本`.slice(0, 200)
+    if (layout === 'figma') {
+      const names = new Set(userPages(source).map(page => page.name))
+      const numbered = /^(.*\S) (\d+)$/.exec(page.name)
+      const suffix = Number(numbered?.[2])
+      const useNumber = !!numbered && Number.isSafeInteger(suffix) && suffix < Number.MAX_SAFE_INTEGER - names.size - 1
+      const base = useNumber ? numbered[1] : page.name
+      let next = useNumber ? Math.max(2, suffix + 1) : 2
+      name = copyName(base, ` ${next}`)
+      while (names.has(name)) name = copyName(base, ` ${++next}`)
+    }
+    const content = this.copyGraph(page.children), copied = { ...cloneValue(page), id: uid(), name, children: [] as string[] }
+    const target = layout === 'figma' ? page.id : copied.id
     const result = this.change('复制页面', d => {
       d.pages.splice(d.pages.findIndex(value => value.id === id) + 1, 0, copied)
       duplicateGraph(d, content, { page: copied.id })
     }, [])
     if (result.status !== 'committed') return false
-    if (!ownsDocument() || !this.state.doc.pages.some(page => page.id === copied.id)) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return false }
-    this.set({ page: copied.id })
-    return ownsDocument() && this.state.page === copied.id
+    if (!ownsDocument() || !this.state.doc.pages.some(page => page.id === copied.id) ||
+        !this.state.doc.pages.some(page => page.id === target)) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return false }
+    if (this.state.page !== target) this.set({ page: target })
+    return ownsDocument() && this.state.page === target
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
@@ -2842,8 +2904,10 @@ export class Editor {
       if (this.state.busy || this.interactionActive || !commitPendingEdits(this)) return
       if (!this.state.selection.length) return
       const base = this.state.doc, session = this.sessionGeneration, revision = this.state.version
+      const { uiMode, locale } = interfacePreference.getSnapshot()
       if (booleanOperation) {
-        const plan = prepareBooleanCreate(base, this.state.selection, { operation: booleanOperation }, { fresh: true }, 'existing-fill')
+        const name = uiMode === 'sketch' && !mask ? (locale === 'en' ? 'Combined Shape' : '形状结合') : undefined
+        const plan = prepareBooleanCreate(base, this.state.selection, { operation: booleanOperation, name }, { fresh: true }, 'existing-fill')
         if (mask && plan.wrap.ids.length < 2) throw new SelectionCommandError('invalid_params', 'Mask grouping requires at least two nodes')
         return this.change(mask ? '创建蒙版' : kind === 'frame' ? '创建选区画板' : '编组', draft => {
           if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
@@ -2858,7 +2922,6 @@ export class Editor {
           applyBooleanCreate(draft, plan)
         }, [plan.wrapper.id])
       }
-      const { uiMode, locale } = interfacePreference.getSnapshot()
       const section = kind === 'section'
       if (section && uiMode !== 'sketch') return
       const plan = prepareSelectionWrap(base, this.state.selection, { fresh: true }, undefined, { stack: options.stack, section })

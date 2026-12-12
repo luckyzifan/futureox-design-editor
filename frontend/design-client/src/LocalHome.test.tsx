@@ -13,6 +13,7 @@ import { admitHomeDocumentCommand, type HomeSource } from './local-home-source'
 import { modalOwnsKeyboard } from './modal-keyboard'
 import { interfacePreference } from './interface-preference'
 import { shortcutPreference } from './shortcut-preference'
+import { shortcutPlatform } from './shortcut-profiles'
 let dom:any,root:Root,mount:HTMLElement,editor:Editor,source:HomeSource,onNew:()=>Promise<boolean>,onOpenFile:()=>Promise<boolean|'pending'>,settings:ReturnType<typeof vi.fn<()=>void>>
 let mounts=0
 const records=[{id:'a',name:'Alpha',revision:1,updatedAt:1000,deleted:false},{id:'b',name:'Beta',revision:3,updatedAt:2000,deleted:false},{id:'c',name:'Trashed',revision:2,updatedAt:3000,deleted:true}]
@@ -130,6 +131,52 @@ test('per-entry menu opens from the corner button and from right-click, then ope
  await act(async()=>home()!.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})))
  expect(document.querySelector('[role="menu"]')).toBeNull();expect(home()).not.toBeNull()
 })
+test('the Home search shortcut focuses search and Escape clears the filter before resuming',async()=>{
+ const before=editor.state
+ await render()
+ const search=document.querySelector<HTMLInputElement>('[aria-label="搜索最近设计"]')!
+ const refresh=button('刷新')
+ refresh.focus()
+ const mac=shortcutPlatform()==='mac'
+ await act(async()=>refresh.dispatchEvent(new KeyboardEvent('keydown',{
+  key:'/',code:'Slash',metaKey:mac,ctrlKey:!mac,bubbles:true,cancelable:true,
+ })))
+ expect(document.activeElement).toBe(search)
+ await fill('Alpha')
+ expect(document.querySelectorAll('.local-home-file')).toHaveLength(1)
+ const escape=()=>search.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))
+ await act(async()=>escape())
+ expect(search.value).toBe('')
+ expect(home()).not.toBeNull()
+ expect(document.querySelectorAll('.local-home-file')).toHaveLength(2)
+ await act(async()=>escape())
+ expect(home()).toBeNull()
+ expect(source.open).not.toHaveBeenCalled()
+ expect(editor.state).toBe(before)
+})
+
+test('the recent document menu focuses its first action, skips unavailable actions and returns focus',async()=>{
+ source={...source,currentId:'a',ops:ops()}
+ await render()
+ const trigger=entryMenu('Alpha')
+ await act(async()=>trigger.click())
+ expect(document.activeElement).toBe(menuItem('打开'))
+ expect(trigger.closest('.local-home-entry')?.querySelector('.local-home-file')?.getAttribute('aria-current')).toBe('true')
+ const press=async(key:string)=>act(async()=>document.activeElement!.dispatchEvent(new KeyboardEvent('keydown',{
+  key,bubbles:true,cancelable:true,
+ })))
+ await press('ArrowDown')
+ expect(document.activeElement).toBe(menuItem('创建副本'))
+ await press('End')
+ expect(document.activeElement).toBe(menuItem('移入回收站'))
+ await press('ArrowDown')
+ expect(document.activeElement).toBe(menuItem('打开'))
+ await press('Escape')
+ expect(trigger.getAttribute('aria-expanded')).toBe('false')
+ expect(document.activeElement).toBe(trigger)
+ expect(home()).not.toBeNull()
+})
+
 test('inline rename commits through the source op and refreshes; blank or unchanged names never write',async()=>{
  const entryOps=ops();source={...source,ops:entryOps};await render();const lists=vi.mocked(source.list).mock.calls.length
  await act(async()=>entryMenu('Alpha').click());await act(async()=>menuItem('重命名').click())

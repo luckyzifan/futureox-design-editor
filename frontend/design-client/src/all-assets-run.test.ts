@@ -112,6 +112,29 @@ test('the same two-layer preset target delivers four separate files, not one mer
   expect(allAssetsManifest(run).complete).toBe(true)
 })
 
+test('nested preset paths distinguish a directory from an underscore and reject directory conflicts', async () => {
+  const { doc, rect, ellipse, pageId } = issueFixture()
+  rect.name = 'icons/arrow'
+  ellipse.name = 'icons_arrow'
+  rect.exportSettings = [{ id: 'rect', format: 'png', scale: 1, suffix: '' }]
+  ellipse.exportSettings = [{ id: 'ellipse', format: 'png', scale: 1, suffix: '' }]
+  const encode = vi.fn<AllAssetEncoder>(async task => ({ bytes: new TextEncoder().encode(task.path) }))
+  const run = () => {
+    const plan = planAllAssets(doc, { scope: 'page', pageId, revision: 1 })
+    return runAllAssets({ document: doc, plan, selectedIds: new Set(plan.tasks.map(task => task.id)), encoding: '', encode })
+  }
+  const delivered = await run()
+  expect(Object.keys(unzipSync(allAssetsZip(delivered))).sort()).toEqual(
+    ['icons/arrow.png', 'icons_arrow.png', 'manifest.json'])
+
+  rect.name = 'icons.png/arrow'
+  ellipse.name = 'icons'
+  encode.mockClear()
+  const conflict = await run()
+  expect(conflict.counts).toMatchObject({ delivered: 0, conflict: 2 })
+  expect(encode).not.toHaveBeenCalled()
+})
+
 test('name collisions, the pixel budget, cancellation, failure and retry stay per item', async () => {
   const doc = blank('batch')
   doc.schemaVersion = 10

@@ -9,6 +9,7 @@ import { createClip } from './animation'
 import { VectorEngine, geometry_json } from './generated/design-kernel/design_kernel'
 import { prepareDocumentForEditing } from './kernel/picking'
 import { alignmentAvailability, alignmentCommandIds } from './alignment-availability'
+import { operationStatusText } from './operation-status-messages'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -255,15 +256,41 @@ test.each(['figma', 'sketch'] as const)('%s Frame selection controls newly overf
 })
 
 test('Move to page keeps world placement, invalid targets are no-ops, and Undo restores source hierarchy', async () => {
+  const previous = interfacePreference.getSnapshot()
+  interfacePreference.set({ uiMode: 'figma' })
   const { editor, a, b } = rotatedFixture(), targetPage = uid()
-  editor.change('add page', d => { d.pages.push({ id: targetPage, name: 'Target', background: '#ffffff', children: [] }) })
-  const before = editor.state.doc, worlds = [a.id, b.id].map(id => worldMatrix(before, id))
-  await dispatchEditorCommand(editor, 'move-to-page', { pageId: 'missing' }); expect(editor.state.doc).toBe(before)
-  await dispatchEditorCommand(editor, 'move-to-page', { pageId: targetPage })
-  expect(editor.state.selection).toEqual([])
-  expect(editor.state.doc.pages.find(p => p.id === targetPage)!.children).toEqual([a.id, b.id])
-  for (const [index, id] of [a.id, b.id].entries()) worldMatrix(editor.state.doc, id).forEach((v, i) => expect(v).toBeCloseTo(worlds[index][i], 10))
-  editor.undo(); expect(editor.state.doc).toEqual(before); editor.dispose()
+  try {
+    editor.change('add page', d => { d.pages.push({ id: targetPage, name: 'Target', background: '#ffffff', children: [] }) })
+    const before = editor.state.doc, worlds = [a.id, b.id].map(id => worldMatrix(before, id))
+    const sourcePage = editor.state.page
+    await dispatchEditorCommand(editor, 'move-to-page', { pageId: 'missing' })
+    await dispatchEditorCommand(editor, 'move-to-page', { pageId: sourcePage })
+    expect(editor.state.doc).toBe(before)
+    expect(editor.state.messagePresentation).toBeUndefined()
+    await dispatchEditorCommand(editor, 'move-to-page', { pageId: targetPage })
+    expect(editor.state.page).toBe(sourcePage)
+    expect(editor.state.selection).toEqual([])
+    expect(editor.state.doc.pages.find(p => p.id === targetPage)!.children).toEqual([a.id, b.id])
+    expect(operationStatusText(editor.state.message, editor.state.messagePresentation, 'en')).toBe('2 layers moved to Target')
+    for (const [index, id] of [a.id, b.id].entries()) worldMatrix(editor.state.doc, id).forEach((v, i) => expect(v).toBeCloseTo(worlds[index][i], 10))
+    editor.undo()
+    expect(editor.state.doc).toEqual(before)
+    expect(editor.state.messagePresentation).toBeUndefined()
+
+    editor.select([a.id])
+    editor.setMutationRestriction('Read only')
+    await dispatchEditorCommand(editor, 'move-to-page', { pageId: targetPage })
+    expect(editor.state.doc).toEqual(before)
+    expect(editor.state.messagePresentation).toBeUndefined()
+    expect(editor.state.selection).toEqual([a.id])
+    editor.setMutationRestriction(undefined)
+    await dispatchEditorCommand(editor, 'move-to-page', { pageId: targetPage })
+    expect(operationStatusText(editor.state.message, editor.state.messagePresentation, 'en')).toBe(`${a.name} moved to Target`)
+    expect(editor.state.message).toBe(`已将 ${a.name} 移动到 Target`)
+  } finally {
+    editor.dispose()
+    interfacePreference.set(previous)
+  }
 })
 test('Context auto layout, remove layout, component and mask dispatch to native document operations', async () => {
   for (const command of ['auto-layout', 'create-component', 'mask-selection'] as const) {
@@ -474,6 +501,7 @@ test('the canvas right-click list follows the Mac desktop order for a selected s
     'flatten', 'outline-stroke', 'mask-selection',
     'hide-selection', 'lock-selection',
     'flip-horizontal', 'flip-vertical',
+    'check-designs',
   ])
   expect(items.find(item => item.command === 'outline-stroke')?.disabled).toBe(true)
   expect(items.find(item => item.command === 'hide-selection')?.label).toBe('显示/隐藏')
@@ -515,8 +543,10 @@ test('context origin and layout choose the menu while the shortcut preference su
   expect(sketch.slice(0, 6).map(item => item.command)).toEqual(['cut', 'copy', 'paste', 'paste-in-place', 'duplicate', 'delete'])
   expect(sketch.map(item => item.command)).not.toContain('paste-to-replace')
   expect(sketch.find(item => item.command === 'bring-forward')?.label).toBe('向前移动')
-  expect(sketch.find(item => item.command === 'bring-forward')?.shortcut).toBe('⌥⌘↑')
-  expect(sketch.find(item => item.command === 'bring-to-front')?.shortcut).toBe('⌃⌥⌘↑')
+  expect(sketch.find(item => item.command === 'bring-forward')?.shortcut).toBe('⌘]')
+  expect(sketch.find(item => item.command === 'bring-to-front')?.shortcut).toBe('⌥⌘]')
+  expect(sketch.find(item => item.command === 'send-backward')?.shortcut).toBe('⌘[')
+  expect(sketch.find(item => item.command === 'send-to-back')?.shortcut).toBe('⌥⌘[')
   expect(sketch.at(-1)?.command).toBe('export-selected')
   expect(sketch.find(item => item.command === 'ungroup')?.disabled).toBe(true)
   expect(sketchSelectionCommands(editor)).toMatchObject({ canBringForward: true, canSendBackward: false, canCombine: false })
@@ -660,7 +690,7 @@ test('blank canvas menus follow Mac Figma and Sketch and view toggles do not edi
     expect(figma.find(item => item.command === 'toggle-rulers')).toMatchObject({ label: '标尺', checked: false, shortcut: '⇧R' })
     expect(figma.find(item => item.command === 'toggle-layout-grids')).toMatchObject({ label: '布局参考线', checked: true, shortcut: '⇧G' })
     expect(figma.find(item => item.command === 'toggle-pixel-grid')).toMatchObject({ checked: false, shortcut: "⇧'" })
-    expect(figma.find(item => item.command === 'toggle-outlines')).toMatchObject({ label: '轮廓', checked: false, shortcut: '⌘Y' })
+    expect(figma.find(item => item.command === 'toggle-outlines')).toMatchObject({ label: '轮廓', checked: false, shortcut: '⇧⌘O' })
     expect(figma.find(item => item.command === 'toggle-pixel-snapping')).toMatchObject({ label: '对齐像素网格', checked: true })
     expect(figma.find(item => item.command === 'select-all')?.disabled).toBe(true)
     const before = editor.state.doc

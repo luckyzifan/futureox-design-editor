@@ -1,0 +1,94 @@
+import type { ComponentProperty, DesignDocument, DesignNode } from './model'
+import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+
+const binding = 'sketchOverrideProperties'
+const nativeField = { text: 'stringValue', boolean: 'isVisible', 'instance-swap': 'symbolID' } as const
+type InventoryEntry = Record<string, unknown> & { overrideName: string; canOverride: boolean }
+type OverrideRow = { key: string; name: string; field: string; targetKey: string; at: number; enabled: boolean }
+
+/** Resolve addresses only through the source's own authored template. A slash
+ * can cross a nested instance into that instance's source. */
+function addresses(document: DesignDocument) {
+  const byRoot = new Map<string, Map<string, { node: DesignNode; names: string[] }>>()
+  return (source: DesignNode, path: string) => {
+    let root = source
+    let names: string[] = []
+    let node: DesignNode | undefined
+    const parts = path.split('/')
+    if (parts.length > 32) return
+    for (const [index, id] of parts.entries()) {
+      let map = byRoot.get(root.id)
+      if (!map) {
+        map = new Map()
+        const visit = (target: DesignNode, names: string[]) => {
+          map!.set(target.id.toLowerCase(), { node: target, names })
+          if (target.componentKey) map!.set(target.componentKey.toLowerCase(), { node: target, names })
+          if (!target.instance) for (const childId of target.children) {
+            const child = document.nodes[childId]
+            if (child) visit(child, [...names, child.name])
+          }
+        }
+        visit(root, [])
+        byRoot.set(root.id, map)
+      }
+      const match = map.get(id.toLowerCase())
+      if (!match) return
+      node = match.node
+      names = [...names, ...match.names]
+      if (index === parts.length - 1) continue
+      const nestedSource = node.instance && document.nodes[node.instance.componentId]
+      if (!nestedSource?.component) return
+      root = nestedSource
+    }
+    return node ? { node, names } : undefined
+  }
+}
+
+export function sketchSourceOverrideInventory(document: DesignDocument, source: DesignNode) {
+  if (!source.component) return
+  const resolve = addresses(document)
+  const archived = readSketchNodeBinding(document, source, binding)
+  const entries: InventoryEntry[] = []
+  if (archived !== undefined) {
+    try {
+      const decoded: unknown = JSON.parse(archived)
+      if (!Array.isArray(decoded) || decoded.length > 10000 || decoded.some(item =>
+        !item || typeof item !== 'object' || typeof item.overrideName !== 'string' || typeof item.canOverride !== 'boolean')) return
+      entries.push(...decoded)
+    } catch { return }
+  } else {
+    const seen = new Set<string>()
+    for (const property of Object.values(source.component.properties)) {
+      for (const key of [property.targetKey, ...(property.alsoTargets ?? [])]) {
+        const target = resolve(source, key)
+        if (!target) continue
+        const overrideName = `${target.node.id}_${nativeField[property.kind]}`
+        if (seen.has(overrideName)) continue
+        seen.add(overrideName)
+        entries.push({ _class: 'overrideProperty', overrideName, canOverride: true })
+      }
+    }
+  }
+  const rows = entries.flatMap((entry, at): OverrideRow[] => {
+    const split = entry.overrideName.lastIndexOf('_')
+    if (split <= 0) return []
+    const target = resolve(source, entry.overrideName.slice(0, split))
+    if (!target) return []
+    const field = entry.overrideName.slice(split + 1)
+    return [{ key: JSON.stringify([target.names, field]), name: target.names.join(' / '), field,
+      targetKey: target.node.componentKey ?? target.node.id, at, enabled: entry.canOverride }]
+  })
+  return { entries, rows }
+}
+
+export function writeSketchSourceOverrides(document: DesignDocument, source: DesignNode, entries: InventoryEntry[]) {
+  setSketchNodeBinding(document, source, binding, JSON.stringify(entries))
+}
+
+export function sketchSourcePropertyFilter(document: DesignDocument, source: DesignNode) {
+  const inventory = sketchSourceOverrideInventory(document, source)
+  if (!inventory && readSketchNodeBinding(document, source, binding) !== undefined) return () => false
+  const disabled = new Set(inventory?.rows.filter(row => !row.enabled).map(row => `${row.targetKey}_${row.field}`))
+  return (property: ComponentProperty) => [property.targetKey, ...(property.alsoTargets ?? [])]
+    .every(key => !disabled.has(`${key}_${nativeField[property.kind]}`))
+}

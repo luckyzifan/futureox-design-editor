@@ -480,6 +480,10 @@ export type CurveCommand = {move:[number,number]}|{line:[number,number]}|{quad:[
 export type VectorCornerSource = { network: Network; radii: number[]; smoothing: number; scale: [number, number] }
 export type VectorGeometry = {fillRule:'evenodd'|'nonzero';fill:CurveCommand[];stroke?:CurveCommand[];cornerSource?:VectorCornerSource}
 export type ExportSetting = { id: string; format: 'png' | 'svg' | 'jpeg' | 'jpg' | 'webp' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic' | 'eps'; scale: number; suffix: string }
+
+export function defaultLayerExportSetting(): ExportSetting {
+  return { id: uid(), format: 'png', scale: 1, suffix: '' }
+}
 export function exportSuffixHasForbiddenCharacters(value: string): boolean {
   return Array.from(value).some(character => {
     const code = character.charCodeAt(0)

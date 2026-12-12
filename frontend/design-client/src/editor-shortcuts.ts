@@ -6,29 +6,29 @@ import { requestCommandSearch } from './command-search-session'
 import { requestLayerFind } from './layer-find-session'
 import { recordShortcutUse, requestShortcutReference } from './shortcut-reference-session'
 import { editableFrameCrop } from './selection-properties'
+import { canResizeKeepingContents, isDimensionNudgeCommand } from './canvas-workflow-shortcuts'
 import { resolveShortcut, shortcutContextForLayout, type ShortcutBinding, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
 import { applyFigmaTextShortcut, figmaTextCommandRepeats, isFigmaTextCommand } from './figma-text-shortcuts'
 import { applyWholeTextStyle, styleTextRange } from './text'
 import { commitPendingEdits } from './pending-edits'
 import { interfacePreference } from './interface-preference'
 import { requestSketchWorkspaceAction } from './sketch-workspace-actions'
+import { sketchPathAction } from './sketch-path-commands'
 import { startOrResumeAgentSession, toggleAgentDock } from './design-ai/design-agent-dock'
 import { paintRowOwnsKeyboard } from './paint-row-keyboard'
 export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
   const binding = resolveShortcut(event, context)
-  // In Sketch the vertical Arrange shortcuts also crop an eligible frame.
-  // Keep the usual layer ordering action for every other selection.
-  if (context.uiMode === 'sketch' && context.platform === 'mac' && context.profile === 'sketch-like' &&
-      (binding?.command === 'bring-forward' || binding?.command === 'send-backward') &&
-      (event.key === 'ArrowUp' || event.key === 'ArrowDown') && editableFrameCrop(editor)) {
-    return { ...binding, command: event.key === 'ArrowUp' ? 'resize-height-decrease' : 'resize-height-increase',
-      preserveFrameContents: true, repeat: true }
+  if (binding?.command === 'join-paths' && editor.state.tool !== 'vector') return null
+  if (binding?.command === 'set-tool-marquee' && editor.state.tool === 'vector') {
+    return { ...binding, command: 'set-tool-cut' }
   }
   // Sketch also assigns this chord to a large frame crop. Nested layers which
   // cannot crop can use the Arrange command without stealing a frame resize.
   if (context.uiMode === 'sketch' && binding?.preserveFrameContents && binding.command === 'resize-height-decrease-large'
       && !editableFrameCrop(editor) && editor.state.selection.some(id => editor.parentMap().get(id) !== editor.state.page))
     return { command: 'sketch-move-up', combo: binding.combo }
+  if (binding?.command === 'outline-stroke' && context.uiMode === 'sketch' && context.platform === 'mac' &&
+      sketchPathAction(editor) === 'close') return { ...binding, command: 'close-path' }
   return binding
 }
 
@@ -151,8 +151,11 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
     if (layout.profile === 'figma-like') recordShortcutUse(binding)
     return true
   }
-  if (action === 'set-tool-cut' && editor.state.tool !== 'vector') return false
-  if (action === 'keyboard-box-select' || binding.preserveFrameContents && !editableFrameCrop(editor)) return false
+  if ((action === 'set-tool-cut' || action === 'smooth-join') && editor.state.tool !== 'vector') return false
+  // The canvas distinguishes tapping X from holding it across pointer input.
+  if (action === 'set-tool-marquee') return false
+  if (action === 'keyboard-box-select' || binding.preserveFrameContents &&
+      (!isDimensionNudgeCommand(action) || !canResizeKeepingContents(editor, action))) return false
   event.preventDefault()
   if (!event.repeat && !editor.interactionActive && !editor.state.busy && layout.profile === 'figma-like') recordShortcutUse(binding)
   if (action === 'open-command-search' || action === 'open-quick-insert' || action === 'open-sketch-components' || action === 'open-layer-find' || action === 'open-shortcut-reference') {

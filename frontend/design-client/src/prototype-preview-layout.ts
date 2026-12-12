@@ -106,6 +106,30 @@ export function computeInitialInlineSize(
   }
 }
 
+type PreviewEdges = { left: number; top: number; right: number; bottom: number }
+export type InlinePreviewArea = PreviewEdges & { defaultBottom: number }
+
+/** Keep the floating controls inside the editor canvas, including when a
+ * sidebar changes width while the application window stays the same size. */
+export function computeInlinePreviewArea(width: number, height: number, canvas?: PreviewEdges): InlinePreviewArea {
+  const usable = canvas && Math.min(width, canvas.right) > Math.max(0, canvas.left) &&
+    Math.min(height, canvas.bottom) > Math.max(0, canvas.top) ? canvas : undefined
+  const left = Math.round(Math.max(0, usable?.left ?? 0)) + 12
+  const top = Math.max(54, Math.round(usable?.top ?? 0) + 12)
+  const right = Math.max(left + 1, Math.floor(Math.min(width, usable?.right ?? width)) - 12)
+  const bottom = Math.max(top + 1, Math.floor(Math.min(height, usable?.bottom ?? height)) - 12)
+  return { left, top, right, bottom, defaultBottom: Math.min(bottom, height - 78) }
+}
+
+export function fitInlinePreviewWindow(area: InlinePreviewArea, preferred: { width: number; height: number },
+  position: { left: number; top: number } | null) {
+  const width = Math.max(1, Math.min(preferred.width, area.right - area.left))
+  const height = Math.max(1, Math.min(preferred.height, area.bottom - area.top))
+  const left = Math.max(area.left, Math.min(area.right - width, position?.left ?? area.right - width))
+  const top = Math.max(area.top, Math.min(area.bottom - height, position?.top ?? area.defaultBottom - height))
+  return { left, top, width, height }
+}
+
 export type ScaledDeviceMetrics = {
   bezelPx: number
   outerRadius: number

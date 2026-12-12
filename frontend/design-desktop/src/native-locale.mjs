@@ -59,7 +59,7 @@ const menuLabels = {
   'Bring to Front': '移到最前面', 'Bring Forward': '前置一层', 'Send Backward': '后置一层', 'Send to Back': '移到最后面',
   'Move Forward': '前移一层', 'Move to Front': '移到最前', 'Move Backward': '后移一层', 'Move to Back': '移到最后',
   'Add Stack Layout': '添加层叠布局', 'Remove Stack Layout': '移除层叠布局', 'Make Grid…': '制作网格…',
-  'Close Path': '闭合路径', 'Join': '连接路径', 'Scissors': '剪刀', 'Reverse Order': '倒序', 'Rotate Copies…': '旋转副本…', 'Outline Stroke': '轮廓化描边', 'Convert to Vector': '转换为矢量',
+  'Close Path': '闭合路径', 'Open Path': '打开路径', 'Join': '连接路径', 'Scissors': '剪刀', 'Reverse Order': '倒序', 'Rotate Copies…': '旋转副本…', 'Outline Stroke': '轮廓化描边', 'Convert to Vector': '转换为矢量',
   'Smooth Join Selection': '平滑连接', 'Delete and Heal Selection': '删除并修复', 'Split Vector': '拆分矢量', 'Simplify Vector': '简化矢量', 'Offset Vector': '偏移矢量',
   'Combine Shapes': '结合形状', 'Union': '联集', 'Subtract': '减去顶层', 'Intersect': '交集', 'Exclude': '差集',
   'Insert Text': '插入文本', 'Run Command…': '运行命令…', 'Keyboard Shortcuts': '键盘快捷键',
@@ -143,7 +143,11 @@ const en = {
     const shown = /^\.[a-z0-9]+$/.test(ext) ? ext : '(no extension)'
     return `This export format ${shown} is not supported here.`
   },
+  choosePdfExportFolder: 'Choose where to save the frame PDFs',
+  chooseAssetExportFolder: 'Choose where to save the exported assets',
+  productExportBusy: 'Another export is in progress.',
   productExportRejected(kind) {
+    if (kind === 'pdf') return 'The PDF export failed validation and was not written.'
     if (kind === 'fd') return 'The .fd export failed validation and was not written.'
     if (kind === 'assets-zip') return 'The preset asset ZIP failed validation and was not written.'
     if (kind === 'html-zip') return 'The HTML / asset ZIP is not the fixed design export and was not written.'
@@ -189,7 +193,11 @@ const zhCN = {
     const shown = /^\.[a-z0-9]+$/.test(ext) ? ext : '（无扩展名）'
     return `此处不支持导出格式 ${shown}。`
   },
+  choosePdfExportFolder: '选择画框 PDF 的保存位置',
+  chooseAssetExportFolder: '选择素材导出的保存位置',
+  productExportBusy: '另一个导出仍在进行中。',
   productExportRejected(kind) {
+    if (kind === 'pdf') return 'PDF 未通过校验，未写入文件。'
     if (kind === 'fd') return '无法写入 .fd：内容未通过设计文件校验。'
     if (kind === 'assets-zip') return '无法写入预设资产 ZIP：压缩包未通过校验。'
     if (kind === 'html-zip') return '无法写入 HTML / 素材 ZIP：压缩包不是固定的设计导出内容。'

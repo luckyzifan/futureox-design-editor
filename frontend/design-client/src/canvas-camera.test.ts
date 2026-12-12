@@ -8,6 +8,7 @@ import { interfacePreference, interfaceText } from './interface-preference'
 import {
   fitBounds,
   fitSelectedBounds,
+  fitSelectionWithHandles,
   fitSketchTopLevelFrameBounds,
   revealInView,
   screenToWorld,
@@ -232,6 +233,31 @@ test('Sketch fits tiny, rotated and artboard selections with the native document
   }
 })
 
+test('the selection fit places screen-space handles below the toolbar and inside the viewport', () => {
+  const viewport = { x: 0, y: 52, width: 786, height: 608 }
+  const selection = { x: 130, y: 100, width: 1920, height: 12084 }
+  const fit = (box: typeof selection) => {
+    const result = fitSelectedBounds(box, viewport, 'sketch')
+    return { ...result, y: result.y + viewport.y }
+  }
+  const handles = (box: typeof selection, view: ReturnType<typeof fit>) => {
+    const start = worldToScreen(view, box)
+    return { x: start.x - 32, y: start.y - 32, width: box.width * view.zoom + 64, height: box.height * view.zoom + 64 }
+  }
+  const preferred = fit(selection)
+  const fitted = fitSelectionWithHandles(selection, preferred, viewport, handles(selection, preferred))
+  const screen = handles(selection, fitted)
+  expect(fitted.zoom).toBeLessThan(preferred.zoom)
+  expect(screen.y).toBeCloseTo(viewport.y + 1, 8)
+  expect(screen.y + screen.height).toBeCloseTo(659, 8)
+  const aboveScrollbar = fitSelectionWithHandles(selection, preferred, { ...viewport, height: 594 }, handles(selection, preferred))
+  const above = handles(selection, aboveScrollbar)
+  expect(above.y + above.height).toBeCloseTo(645, 8)
+  const ordinary = { ...selection, width: 320, height: 220 }
+  const ordinaryView = fit(ordinary)
+  expect(fitSelectionWithHandles(ordinary, ordinaryView, viewport, handles(ordinary, ordinaryView))).toBe(ordinaryView)
+})
+
 test('Sketch ⌘4 reserves 75pt around top-level frames without changing the ⌘2 selection fit', () => {
   const viewport = { width: 788, height: 608 }
   for (const [width, height, framePercentage, selectionPercentage] of [
@@ -409,6 +435,18 @@ test('keyboard zoom stops step through the Figma ladder and stay inside the came
   expect(zoomStep(0.01, -1)).toBe(0.01)
   expect(zoomStep(256, 1)).toBe(256)
   expect(zoomStep(Number.NaN, 1)).toBe(1)
+})
+
+test('Sketch steps honor actual size and round high zooms', () => {
+  for (const [start, next, previous] of [
+    [.38, .76, .19], [.74, 1, .37], [.82, 1, .41], [1, 2, .5],
+    [1.42, 3, 1], [2, 4, 1], [2.24, 4, 1], [2.53, 5, 1], [3, 6, 2], [5, 10, 3],
+  ]) {
+    expect(zoomStep(start, 1, 'sketch')).toBeCloseTo(next, 12)
+    expect(zoomStep(start, -1, 'sketch')).toBeCloseTo(previous, 12)
+  }
+  expect(zoomStep(.01, -1, 'sketch')).toBe(.01)
+  expect(zoomStep(256, 1, 'sketch')).toBe(256)
 })
 
 test('requestReveal publishes a discrete signal the canvas can consume and filters unknown ids', () => {

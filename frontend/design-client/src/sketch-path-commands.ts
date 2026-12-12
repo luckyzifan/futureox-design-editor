@@ -1,7 +1,13 @@
+import { commitPendingEdits } from './pending-edits'
+import { deleteAndHealVertex } from './pen-geometry'
+import { splitEdge } from './vector'
 import type { Editor } from './engine'
 import { apply, inverse } from './geometry'
+import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
 import { uid, type DesignDocument, type DesignNode, type Edge, type Network, type Point } from './model'
 import type { PrototypeAction } from './prototype'
+import { interactivePath } from './selection-hierarchy'
+import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 
 /** Open endpoints are vertices with degree one. A network with exactly two
  * endpoints is one open path; more endpoints means multiple open subpaths and
@@ -72,6 +78,22 @@ export function canCloseSelectionPath(editor: Editor): boolean {
   return closeablePath(editor.state.doc, ids) || openablePath(editor.state.doc, ids)
 }
 
+export type SketchPathAction = 'none' | 'close' | 'open'
+const pathActions = new WeakMap<Network, SketchPathAction>()
+
+export function sketchPathAction(editor: Editor): SketchPathAction {
+  const { doc, selection } = editor.state
+  const target = pathNode(doc, selection)
+  if (!target?.network || target.kind !== 'vector') return 'none'
+  const parents = editor.parentMap(doc)
+  if (isEffectivelyLocked(doc, target.id, parents) || isEffectivelyHidden(doc, target.id, parents)) return 'none'
+  const cached = pathActions.get(target.network)
+  if (cached) return cached
+  const action = closeablePath(doc, selection) ? 'close' : openablePath(doc, selection) ? 'open' : 'none'
+  pathActions.set(target.network, action)
+  return action
+}
+
 export function canReverseSelectionPath(editor: Editor): boolean {
   return reversiblePath(editor.state.doc, editor.topSelection())
 }
@@ -120,6 +142,58 @@ export function openSelectionPath(editor: Editor): boolean {
     }
   }, '开放路径')
   return editor.state.doc !== before
+}
+
+const scissorsContours = new WeakMap<Network, boolean>()
+
+export function canRemoveSketchScissorsSegment(editor: Editor, node?: DesignNode): boolean {
+  if (!node || node.kind !== 'vector' || !node.visible || node.locked ||
+      node.children.length || node.component || node.componentSet || node.instance || node.instanceOrigin ||
+      node.vectorGeometry || node.vectorBrush || node.dynamicStroke || node.booleanOperation ||
+      node.mask || node.maskChain || node.repeat || node.fills.some(fill => fill.visible) ||
+      !node.strokes.some(stroke => stroke.visible && stroke.paint.visible && stroke.width > 0)) return false
+  const { doc, page, selection } = editor.state
+  if (selection.length !== 1 || selection[0] !== node.id) return false
+  if (!interactivePath(doc, page, node.id, false, editor.parentMap(doc)).length) return false
+  const net = node.network
+  if (!net || net.vertices.length < 3 || net.edges.length !== net.vertices.length || net.filledFaces?.length) return false
+  const cached = scissorsContours.get(net)
+  if (cached !== undefined) return cached
+  const count = net.vertices.length
+  const sequential = net.edges.every((edge, index) =>
+    edge.from === net.vertices[index].id && edge.to === net.vertices[(index + 1) % count].id)
+  scissorsContours.set(net, sequential)
+  return sequential
+}
+
+/** Open the contour at an existing edge, keeping the surviving native
+ * point order so Sketch can export the result as an editable open path. */
+export function removeSketchScissorsSegment(editor: Editor, node: DesignNode, edgeId: string, name: string): boolean {
+  const { doc, busy } = editor.state
+  if (busy || editor.interactionActive || doc.nodes[node.id] !== node || !canRemoveSketchScissorsSegment(editor, node)) return false
+  const original = node.network!
+  const index = original.edges.findIndex(edge => edge.id === edgeId)
+  if (index < 0) return false
+  const start = index + 1
+  const network = {
+    ...original,
+    vertices: [...original.vertices.slice(start), ...original.vertices.slice(0, start)],
+    edges: [...original.edges.slice(start), ...original.edges.slice(0, index)],
+  }
+  const nativeRadii = readSketchNodeBinding(doc, node, 'sketchPointCornerRadii')
+  let radii: string | undefined
+  if (nativeRadii !== undefined) {
+    let values: unknown
+    try { values = JSON.parse(nativeRadii) } catch { return false }
+    if (!Array.isArray(values) || !values.every(value => typeof value === 'number' && Number.isFinite(value) && value >= 0)) return false
+    radii = JSON.stringify(network.vertices.map((_, at) => values[(start + at) % network.vertices.length] ?? 0))
+  }
+  return editor.change('剪除路径段', draft => {
+    const target = draft.nodes[node.id]
+    target.name = name
+    target.network = network
+    if (radii !== undefined) setSketchNodeBinding(draft, target, 'sketchPointCornerRadii', radii)
+  }, [node.id]).status === 'committed'
 }
 
 /** Sketch Path > Close/Open Path: join the two open ends with one straight edge,
@@ -199,6 +273,56 @@ function directedChain(network: Network) {
   }
   const end = network.vertices.find(vertex => vertex.id === id)
   if (end && edges.length === network.edges.length && !outgoing.has(id)) return { start, end, edges }
+}
+
+/** Backspace reconnects a single interior anchor in an open Sketch path and
+ * leaves the next anchor selected along the authored path direction. */
+export function deleteSketchInteriorAnchor(editor: Editor): boolean {
+  const { doc, selection, editingVertex, editingVertices } = editor.state
+  const vertex = editingVertices?.[0] ?? editingVertex
+  if (!vertex || selection.length !== 1 || (editingVertices?.length ?? 0) > 1) return false
+  const layer = doc.nodes[selection[0]]
+  if (layer?.kind !== 'vector' || !layer.network || layer.vectorGeometry) return false
+  const chain = directedChain(layer.network)
+  if (!chain) return false
+  const outgoing = chain.edges.findIndex(edge => edge.from === vertex)
+  if (outgoing <= 0) return false
+
+  // The eligible point owns Backspace even if a live edit blocks the commit.
+  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return true
+  if (editor.state.doc.nodes[layer.id] !== layer || editor.state.editingVertex !== editingVertex ||
+      editor.state.editingVertices !== editingVertices) return true
+  const healed = deleteAndHealVertex({ ...layer.network, edges: chain.edges }, vertex)
+  // The shared editor appends the bridge. Keep its position in the ordered
+  // contour so the original path direction and surviving handles are retained.
+  const bridge = healed.edges.pop()!
+  healed.edges.splice(outgoing - 1, 0, bridge)
+  editor.updatePointNetwork(layer.id, healed, [chain.edges[outgoing].to], '删除矢量节点')
+  return true
+}
+
+/** Split the hit segment at its midpoint while retaining the authored
+ * traversal order and the selected fill regions. */
+export function insertSketchSegmentMidpoint(editor: Editor, layer: DesignNode, edgeId: string): boolean {
+  if (layer.kind !== 'vector' || !layer.network || layer.vectorGeometry ||
+      editor.state.busy || editor.interactionActive || !commitPendingEdits(editor) ||
+      editor.state.doc.nodes[layer.id] !== layer) return false
+  const edgeIndex = layer.network.edges.findIndex(edge => edge.id === edgeId)
+  if (edgeIndex < 0) return false
+  const from = layer.network.edges[edgeIndex].from
+  const vertexIndex = layer.network.vertices.findIndex(vertex => vertex.id === from)
+  if (vertexIndex < 0) return false
+  const network = structuredClone(layer.network)
+  const midpoint = splitEdge(network, edgeId)
+  const vertex = network.vertices.pop()!
+  const [first, second] = network.edges.splice(-2)
+  network.vertices.splice(vertexIndex + 1, 0, vertex)
+  network.edges.splice(edgeIndex, 0, first, second)
+  if (network.filledFaces) {
+    network.filledFaces = network.filledFaces.map(face =>
+      face.flatMap(id => id === edgeId ? [first.id, second.id] : [id]))
+  }
+  return editor.updatePointNetwork(layer.id, network, [midpoint], '插入路径中点')
 }
 
 function plainPathStroke(layer: DesignNode) {

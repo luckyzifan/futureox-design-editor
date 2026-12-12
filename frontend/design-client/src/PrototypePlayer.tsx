@@ -55,6 +55,8 @@ import { formatOverlayBackdropCss, readAuthoredOverlayBackdropConfig, readProtot
 import {
   computeFigmaPreviewMetrics,
   computeInitialInlineSize,
+  computeInlinePreviewArea,
+  fitInlinePreviewWindow,
   nextFigmaScaleMode,
   orderedPageFrames,
   scaleDeviceMetrics,
@@ -101,6 +103,7 @@ function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: DesignDoc
 export function PrototypePlayer({
   document: liveDocument,
   inline = false,
+  inlineCanvas,
   presentation = false,
   sketch = false,
   nativePreview,
@@ -114,6 +117,7 @@ export function PrototypePlayer({
 }: {
   document: DesignDocument
   inline?: boolean
+  inlineCanvas?: import('react').RefObject<HTMLElement | null>
   presentation?: boolean
   sketch?: boolean
   previewNotice?: string
@@ -179,7 +183,7 @@ export function PrototypePlayer({
   }, [presentMode])
   const [viewport, setViewport] = useState({ width: 900, height: 720 })
   const stageViewportRef = useRef<HTMLDivElement>(null)
-  const [inlineSize, setInlineSize] = useState(() => {
+  const [preferredInlineSize, setInlineSize] = useState(() => {
     const init = initialPrototype(liveDocument, startNode, startPage, sketch)
     const startFrame = liveDocument.nodes[init.current]
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
@@ -187,6 +191,11 @@ export function PrototypePlayer({
     return computeInitialInlineSize(startFrame?.width || 400, startFrame?.height || 600, vw, vh)
   })
   const [inlinePos, setInlinePos] = useState<{ left: number; top: number } | null>(null)
+  const [inlineArea, setInlineArea] = useState(() => computeInlinePreviewArea(
+    typeof window === 'undefined' ? 1280 : window.innerWidth,
+    typeof window === 'undefined' ? 800 : window.innerHeight,
+  ))
+  const inlineSize = fitInlinePreviewWindow(inlineArea, preferredInlineSize, inlinePos)
   const inlineDragRef = useRef<{
     kind: 'move' | 'resize'
     pointerId: number
@@ -199,6 +208,25 @@ export function PrototypePlayer({
   } | null>(null)
   const inlineHostRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
+    if (!inline) return
+    const canvas = inlineCanvas?.current
+    const measure = () => {
+      const area = computeInlinePreviewArea(window.innerWidth, window.innerHeight, canvas?.getBoundingClientRect())
+      setInlineArea(previous => previous.left === area.left && previous.top === area.top &&
+        previous.right === area.right && previous.bottom === area.bottom &&
+        previous.defaultBottom === area.defaultBottom ? previous : area)
+    }
+    measure()
+    window.addEventListener('resize', measure)
+    const observer = canvas && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+    if (canvas) observer?.observe(canvas)
+    return () => {
+      window.removeEventListener('resize', measure)
+      observer?.disconnect()
+      inlineDragRef.current = null
+    }
+  }, [inline, inlineCanvas])
+  useLayoutEffect(() => {
     if (sketch) {
       const update = () => setViewport({
         width: Math.max(1, Math.min(4096, window.innerWidth - (native ? 0 : 64))),
@@ -208,21 +236,7 @@ export function PrototypePlayer({
       window.addEventListener('resize', update)
       return () => window.removeEventListener('resize', update)
     }
-    if (inline) {
-      const clampPosition = () => {
-        setInlinePos(prev => {
-          if (!prev) return prev
-          const maxLeft = Math.max(12, window.innerWidth - inlineSize.width - 12)
-          const maxTop = Math.max(54, window.innerHeight - inlineSize.height - 12)
-          return {
-            left: Math.max(12, Math.min(maxLeft, prev.left)),
-            top: Math.max(54, Math.min(maxTop, prev.top)),
-          }
-        })
-      }
-      window.addEventListener('resize', clampPosition)
-      return () => window.removeEventListener('resize', clampPosition)
-    }
+    if (inline) return
     const measureStage = () => {
       const el = stageViewportRef.current
       const rect = el?.getBoundingClientRect()
@@ -241,7 +255,7 @@ export function PrototypePlayer({
       window.removeEventListener('resize', measureStage)
       observer?.disconnect()
     }
-  }, [sketch, native, inline, hideToolbar, showSidebar, inlineSize.width, inlineSize.height])
+  }, [sketch, native, inline, hideToolbar, showSidebar])
   const [state, setState] = useState(() => initialPrototype(liveDocument, openingStart, startPage, sketch)),
     [error, setError] = useState(''),
     [exporting, setExporting] = useState(false),
@@ -997,8 +1011,8 @@ export function PrototypePlayer({
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
-      left: rect.left,
-      top: rect.top,
+      left: rect.width ? rect.left : inlineSize.left,
+      top: rect.height ? rect.top : inlineSize.top,
       width: rect.width || inlineSize.width,
       height: rect.height || inlineSize.height,
     }
@@ -1011,19 +1025,17 @@ export function PrototypePlayer({
     const dx = event.clientX - drag.startX
     const dy = event.clientY - drag.startY
     if (drag.kind === 'move') {
-      const maxLeft = Math.max(12, window.innerWidth - drag.width - 12)
-      const maxTop = Math.max(54, window.innerHeight - drag.height - 12)
-      setInlinePos({
-        left: Math.max(12, Math.min(maxLeft, Math.round(drag.left + dx))),
-        top: Math.max(54, Math.min(maxTop, Math.round(drag.top + dy))),
+      const { left, top } = fitInlinePreviewWindow(inlineArea, preferredInlineSize, {
+        left: Math.round(drag.left + dx), top: Math.round(drag.top + dy),
       })
+      setInlinePos({ left, top })
     } else {
-      const maxW = Math.max(300, Math.min(920, window.innerWidth - drag.left - 12))
-      const maxH = Math.max(240, Math.min(820, window.innerHeight - drag.top - 12))
-      setInlinePos({ left: Math.round(drag.left), top: Math.round(drag.top) })
+      const maxW = Math.max(1, Math.min(920, inlineArea.right - inlineSize.left))
+      const maxH = Math.max(1, Math.min(820, inlineArea.bottom - inlineSize.top))
+      setInlinePos({ left: inlineSize.left, top: inlineSize.top })
       setInlineSize({
-        width: Math.max(300, Math.min(maxW, Math.round(drag.width + dx))),
-        height: Math.max(240, Math.min(maxH, Math.round(drag.height + dy))),
+        width: Math.min(maxW, Math.max(300, Math.round(drag.width + dx))),
+        height: Math.min(maxH, Math.max(240, Math.round(drag.height + dy))),
       })
     }
   }
@@ -1049,18 +1061,12 @@ export function PrototypePlayer({
     if (!inline) return
     const authored = source.nodes[state.current]
     if (!authored) return
-    const maxW = Math.max(300, window.innerWidth - 24)
-    const maxH = Math.max(240, window.innerHeight - 96)
     setResponsive(false)
     setFigmaScaleMode('actual')
     setInlineSize({
-      width: Math.min(maxW, Math.max(300, Math.round(authored.width + 20 + devicePadW))),
-      height: Math.min(maxH, Math.max(240, Math.round(authored.height + 56 + devicePadH))),
+      width: Math.max(300, Math.round(authored.width + 20 + devicePadW)),
+      height: Math.max(240, Math.round(authored.height + 56 + devicePadH)),
     })
-    setInlinePos(prev => prev ? {
-      left: Math.max(12, Math.min(prev.left, Math.max(12, window.innerWidth - Math.min(maxW, authored.width + 20 + devicePadW) - 12))),
-      top: Math.max(54, Math.min(prev.top, Math.max(54, window.innerHeight - Math.min(maxH, authored.height + 56 + devicePadH) - 12))),
-    } : prev)
   }
   // Restore the authored frame aspect ratio after a freeform resize, keeping
   // the current width when it fits and falling back to the height otherwise.
@@ -1068,8 +1074,8 @@ export function PrototypePlayer({
     if (!inline) return
     const authored = source.nodes[state.current]
     if (!authored || authored.width <= 0 || authored.height <= 0) return
-    const maxW = Math.max(300, window.innerWidth - 24)
-    const maxH = Math.max(240, window.innerHeight - 96)
+    const maxW = inlineArea.right - inlineArea.left
+    const maxH = inlineArea.bottom - inlineArea.top
     const chromeW = 20 + devicePadW, chromeH = 56 + devicePadH
     const aspect = authored.width / authored.height
     let contentW = Math.max(1, inlineSize.width - chromeW)
@@ -1079,8 +1085,8 @@ export function PrototypePlayer({
       contentW = contentH * aspect
     }
     setInlineSize({
-      width: Math.max(300, Math.min(maxW, Math.round(contentW + chromeW))),
-      height: Math.max(240, Math.min(maxH, Math.round(contentH + chromeH))),
+      width: Math.min(maxW, Math.max(300, Math.round(contentW + chromeW))),
+      height: Math.min(maxH, Math.max(240, Math.round(contentH + chromeH))),
     })
   }
 
@@ -1458,8 +1464,8 @@ export function PrototypePlayer({
       style={
         presentMode
           ? { background: stageColor || '#1e1e1e' }
-          : inline && inlinePos
-            ? { left: inlinePos.left, top: inlinePos.top, right: 'auto', bottom: 'auto' }
+          : inline
+            ? { left: inlineSize.left, top: inlineSize.top }
             : undefined
       }
       onKeyDown={event => {

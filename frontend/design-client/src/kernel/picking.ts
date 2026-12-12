@@ -519,17 +519,28 @@ export function kernelPdfVectorPages(
   document: DesignDocument,
   pages: readonly KernelPdfBookPageSpec[],
 ): Uint8Array {
+  return kernelPdfVectorPageSets(document, [pages])[0]
+}
+export function kernelPdfVectorPageSets(
+  document: DesignDocument,
+  sets: readonly (readonly KernelPdfBookPageSpec[])[],
+  onPageSet?: (bytes: Uint8Array) => void,
+): Uint8Array[] {
   if (!ready || !layoutEngine) throw new Error('导出内核尚未就绪')
+  const engine = layoutEngine
   const trackedFonts = loadedFonts
-  if (loadedFonts !== document.fonts) {
-    layoutEngine.load_document_fonts(JSON.stringify(document.fonts || {}))
-    geometryEpoch = {}
-    loadedFonts = document.fonts
-  }
-  layoutEngine.load_document(JSON.stringify(document))
-  geometryEpoch = {}
   try {
-    return new Uint8Array(layoutEngine.export_pdf_vector_pages(JSON.stringify(pages)))
+    if (loadedFonts !== document.fonts) {
+      engine.load_document_fonts(JSON.stringify(document.fonts || {}))
+      loadedFonts = document.fonts
+    }
+    engine.load_document(JSON.stringify(document))
+    geometryEpoch = {}
+    return sets.map(pages => {
+      const bytes = new Uint8Array(engine.export_pdf_vector_pages(JSON.stringify(pages)))
+      onPageSet?.(bytes)
+      return bytes
+    })
   } finally { restoreResidentLayoutScene(trackedFonts) }
 }
 export function kernelTranscodeExportPngWithQuality(

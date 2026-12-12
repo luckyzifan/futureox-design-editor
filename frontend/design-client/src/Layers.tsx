@@ -193,10 +193,11 @@ function subscribeWindowFocus(update: () => void) {
   }
 }
 
-export function Layers({ editor, section, onSection, showPages=true, documentTitle, documents, openSketchSidebar, sketchLayersAction, rememberDisclosures, drawThumbnails = false, railNavigation = false, onOpenLibraries }: {
+export function Layers({ editor, section, onSection, showPages=true, documentTitle, documents, openSketchSidebar, sketchLayersAction, rememberDisclosures, drawThumbnails = false, railNavigation = false, onOpenLibraries, checkHighlight }: {
   editor: Editor; section?: WorkspaceSection; onSection?: (section: WorkspaceSection) => void
   showPages?: boolean; documentTitle?: ReactNode; documents?: ReactNode; openSketchSidebar?: () => void; sketchLayersAction?: { current: ((action: SketchLayerAction) => void) | undefined }; rememberDisclosures?: {current: LayerDisclosures | undefined}; drawThumbnails?: boolean
   railNavigation?: boolean; onOpenLibraries?: () => void
+  checkHighlight?: ReadonlySet<string>
 }) {
   const text = useInterfaceText()
   const { uiMode, locale } = useInterfacePreferences()
@@ -1006,7 +1007,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 }}
                 data-search-context={rows[start + offset]?.context || undefined}
                 data-testid={`layer-${id}`}
-                data-hovered={s.hover === id ? 'true' : 'false'}
+                data-hovered={s.hover === id || checkHighlight?.has(id) ? 'true' : 'false'}
                 data-drop-position={drop?.id === id ? drop.position : undefined}
                 onPointerEnter={() => editor.hoverLayer(id, 'layers')}
                 onPointerLeave={() => editor.hoverLayer(null, 'layers')}

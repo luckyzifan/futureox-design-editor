@@ -5,6 +5,7 @@ import { svgEmbeddedFonts } from './svg-font-embedding'
 import { expandRepeats, repeatSourceId, hasRepeats } from './repeat-transforms'
 import { prunePrototypeReferences } from './prototype'
 import { roundSvgCoordinates } from './export-options'
+import { filename } from './export-names'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Scene } from './Renderer'
 import {compatibleRamps, type CompatibleRamps} from './svg-perceptual'
@@ -18,6 +19,7 @@ import { clippedSiblingBounds, isSketchFrameFillIncludedInExport, orderedSketchM
 // Keep the existing synchronous public exports; UI-only metadata callers can
 // use the light module without pulling React's SVG serializer into startup.
 export { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
+export { filename, sanitizeWindowsReservedFilename } from './export-names'
 import {
   kernelBounds,
   kernelLayout,
@@ -440,20 +442,6 @@ function targetName(doc: DesignDocument, target: ExportTarget) {
   return ids.length === 1
     ? `${doc.name}-${doc.nodes[ids[0]].name || ids[0]}`
     : `${doc.name}-selection`
-}
-const WINDOWS_RESERVED_NAME_RE = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?=\.|$)/i
-
-export function sanitizeWindowsReservedFilename(name: string) {
-  return WINDOWS_RESERVED_NAME_RE.test(name) ? name.replace(WINDOWS_RESERVED_NAME_RE, '$1_') : name
-}
-
-export function filename(name: string) {
-  const cleaned = Array.from(name, (character) => (character.charCodeAt(0) < 32 ? '_' : character))
-    .join('')
-    .replace(/[\\/:*?"<>|]/g, '_')
-    .replace(/^[. ]+|[. ]+$/g, '')
-    .slice(0, 180)
-  return sanitizeWindowsReservedFilename(cleaned || 'design').slice(0, 180)
 }
 export function svgExportIssues(doc: DesignDocument, pageId: string) {
   return svgIssues(doc,pageId)

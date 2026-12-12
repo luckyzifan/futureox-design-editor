@@ -2,6 +2,26 @@
 // Keep platform explicit via arguments so unit tests mocking process.platform
 // inside main.mjs continue to exercise darwin, win32, and linux branches.
 
+export const editorMenuCommands = Object.freeze([
+  'undo', 'redo', 'cut', 'copy', 'delete', 'group', 'ungroup', 'detach-instance', 'sketch-detach-all-contents',
+  'copy-as-png', 'copy-as-svg', 'copy-properties', 'sketch-copy-css', 'split-vector',
+])
+const editorMenuIds = new Map(editorMenuCommands.map(command =>
+  [command === 'sketch-copy-css' ? command : `editor-${command}`, command]))
+
+export function indexEditorMenuItems(menu) {
+  const found = []
+  const visit = items => {
+    for (const item of items) {
+      const command = editorMenuIds.get(item.id)
+      if (command) found.push({ item, command })
+      if (item.submenu) visit(item.submenu.items ?? item.submenu)
+    }
+  }
+  visit(menu.items ?? menu)
+  return found
+}
+
 const SKETCH_ALIGNMENTS = [
   ['Left', 'align-left', 'Control+Command+Left'],
   ['Horizontally', 'align-horizontal-center', 'Control+Command+H'],
@@ -11,7 +31,7 @@ const SKETCH_ALIGNMENTS = [
   ['Bottom', 'align-bottom', 'Control+Command+Down'],
 ]
 
-export function buildViewMenu({ guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, sendCommand }) {
+export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, sendCommand }) {
   return {
     label: 'View',
     submenu: [
@@ -28,7 +48,7 @@ export function buildViewMenu({ guiTest, captureGuiScreenshot, figmaMenu, sketch
           click: item => { if (item) item.checked = figmaReview.comments; sendCommand('figma-show-comments') } },
         { label: 'Show Annotations', type: 'checkbox', checked: figmaReview.annotations,
           click: item => { if (item) item.checked = figmaReview.annotations; sendCommand('figma-show-annotations') } },
-        { label: 'Outlines', accelerator: 'Shift+O', registerAccelerator: false, click: () => sendCommand('toggle-outlines') },
+        { label: 'Outlines', accelerator: platform === 'darwin' ? 'Shift+Command+O' : 'Shift+O', registerAccelerator: false, click: () => sendCommand('toggle-outlines') },
         { label: 'Additional labels', type: 'checkbox', checked: figmaPropertyLabels === true,
           click: item => { if (item) item.checked = figmaPropertyLabels === true; sendCommand('toggle-property-labels') } },
         { label: 'Show/Hide UI', accelerator: 'CmdOrCtrl+\\', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
@@ -133,6 +153,7 @@ export function buildSketchMenus({
   sketchLibraryEdit,
   sketchFrameOrder,
   sketchSmartLayoutPause,
+  sketchPathAction = 'none',
   sendCommand,
 }) {
   const prototypeItems = family => Object.entries(sketchPrototypeMenu)
@@ -178,8 +199,8 @@ export function buildSketchMenus({
         { id: 'sketch-send-components', label: 'Send to “Components” Page', click: () => sendCommand('sketch-send-components') },
         { id: 'sketch-show-in-assets', label: 'Show in Assets View', click: () => sendCommand('sketch-show-in-assets') },
         { id: 'sketch-reset-overrides', label: 'Reset Overrides', click: () => sendCommand('reset-instance') },
-        { label: 'Detach', accelerator: 'CmdOrCtrl+Shift+Y', registerAccelerator: false, click: () => sendCommand('detach-instance') },
-        { label: 'Detach All Contents', accelerator: 'CmdOrCtrl+Alt+Shift+Y', registerAccelerator: false, click: () => sendCommand('sketch-detach-all-contents') },
+        { id: 'editor-detach-instance', label: 'Detach', accelerator: 'CmdOrCtrl+Shift+Y', registerAccelerator: false, click: () => sendCommand('detach-instance') },
+        { id: 'editor-sketch-detach-all-contents', label: 'Detach All Contents', accelerator: 'CmdOrCtrl+Alt+Shift+Y', registerAccelerator: false, click: () => sendCommand('sketch-detach-all-contents') },
         { type: 'separator' },
         { id: 'sketch-unlink-from-library', label: 'Unlink from Library', click: () => sendCommand('sketch-unlink-from-library') },
         { id: 'sketch-view-external-components', label: 'View External Components…', click: () => sendCommand('sketch-view-external-components') },
@@ -206,7 +227,10 @@ export function buildSketchMenus({
       { label: 'Path', submenu: [
         { label: 'Join', click: () => sendCommand('join-paths') },
         { type: 'separator' },
-        { label: 'Close Path', click: () => sendCommand('close-path') },
+        { label: sketchPathAction === 'open' ? 'Open Path' : 'Close Path',
+          enabled: sketchPathAction !== 'none',
+          accelerator: sketchPathAction === 'close' ? 'Alt+Command+O' : undefined, registerAccelerator: false,
+          click: () => sendCommand(sketchPathAction === 'open' ? 'open-path' : 'close-path') },
         { label: 'Scissors', click: () => sendCommand('set-tool-cut') },
         { label: 'Reverse Order', click: () => sendCommand('reverse-order') },
         { type: 'separator' },
@@ -231,7 +255,8 @@ export function buildSketchMenus({
         ] },
       ] },
       { label: 'Flatten Selection to Bitmap', click: () => sendCommand('flatten-to-bitmap') },
-      { label: 'Convert to Outlines', accelerator: 'CmdOrCtrl+Alt+O', click: () => sendCommand('outline-stroke') },
+      { label: 'Convert to Outlines', accelerator: sketchPathAction === 'close' ? undefined : 'CmdOrCtrl+Alt+O',
+        registerAccelerator: false, click: () => sendCommand('outline-stroke') },
       { label: 'Convert to Vector', click: () => sendCommand('convert-vector') },
       { type: 'separator' },
       { label: 'Select Containing Component', click: () => sendCommand('select-containing-symbol') },
@@ -313,10 +338,10 @@ export function buildSketchMenus({
   }, {
     label: 'Arrange',
     submenu: [
-      { label: 'Move Forward', accelerator: 'Alt+Command+Up', registerAccelerator: false, click: () => sendCommand('bring-forward') },
-      { label: 'Move to Front', accelerator: 'Control+Alt+Command+Up', registerAccelerator: false, click: () => sendCommand('bring-to-front') },
-      { label: 'Move Backward', accelerator: 'Alt+Command+Down', registerAccelerator: false, click: () => sendCommand('send-backward') },
-      { label: 'Move to Back', accelerator: 'Control+Alt+Command+Down', registerAccelerator: false, click: () => sendCommand('send-to-back') },
+      { label: 'Move Forward', accelerator: 'Command+]', registerAccelerator: false, click: () => sendCommand('bring-forward') },
+      { label: 'Move to Front', accelerator: 'Alt+Command+]', registerAccelerator: false, click: () => sendCommand('bring-to-front') },
+      { label: 'Move Backward', accelerator: 'Command+[', registerAccelerator: false, click: () => sendCommand('send-backward') },
+      { label: 'Move to Back', accelerator: 'Alt+Command+[', registerAccelerator: false, click: () => sendCommand('send-to-back') },
       { label: 'Move Up', accelerator: 'CmdOrCtrl+Alt+Shift+Up', registerAccelerator: false, click: () => sendCommand('sketch-move-up') },
       { label: 'Send To', submenu: [
         { id: 'sketch-send-to', label: 'Page or Section…', click: () => sendCommand('sketch-send-to') },
@@ -393,16 +418,16 @@ export function buildSketchMenus({
         { label: 'Set as Template', click: () => sendCommand('sketch-toggle-template') },
       ] },
       { type: 'separator' },
-      { label: 'Group', accelerator: 'CmdOrCtrl+G', click: () => sendCommand('group') },
+      { id: 'editor-group', label: 'Group', accelerator: 'CmdOrCtrl+G', click: () => sendCommand('group') },
       { label: 'Group as Frame', accelerator: 'CmdOrCtrl+F', click: () => sendCommand('frame-selection') },
       { label: 'Group as Graphic', click: () => sendCommand('graphic-selection') },
       { label: 'Group as Section', accelerator: 'Control+S', registerAccelerator: false, click: () => sendCommand('section-selection') },
-      { label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', click: () => sendCommand('ungroup') },
+      { id: 'editor-ungroup', label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', click: () => sendCommand('ungroup') },
     ],
   }]
 }
 
-export function buildFigmaSecondaryMenus(sendCommand) {
+export function buildFigmaSecondaryMenus(sendCommand, platform) {
   return [{
     label: 'Text',
     submenu: [
@@ -439,10 +464,10 @@ export function buildFigmaSecondaryMenus(sendCommand) {
     submenu: [
       { label: 'Flatten', accelerator: 'CmdOrCtrl+E', registerAccelerator: false, click: () => sendCommand('flatten') },
       { type: 'separator' },
-      { label: 'Join Selection', click: () => sendCommand('join-paths') },
-      { label: 'Smooth Join Selection', click: () => sendCommand('smooth-join') },
-      { label: 'Delete and Heal Selection', click: () => sendCommand('delete-and-heal') },
-      { label: 'Split Vector', click: () => sendCommand('split-vector') },
+      { label: 'Join Selection', accelerator: 'CmdOrCtrl+J', registerAccelerator: false, click: () => sendCommand('join-paths') },
+      { label: 'Smooth Join Selection', accelerator: platform === 'darwin' ? 'Shift+Command+J' : undefined, registerAccelerator: false, click: () => sendCommand('smooth-join') },
+      { label: 'Delete and Heal Selection', accelerator: platform === 'darwin' ? 'Shift+Backspace' : 'Shift+Delete', registerAccelerator: false, click: () => sendCommand('delete-and-heal') },
+      { id: 'editor-split-vector', label: 'Split Vector', click: () => sendCommand('split-vector') },
       { type: 'separator' },
       { label: 'Close Path', click: () => sendCommand('close-path') },
       { label: 'Simplify Vector', click: () => sendCommand('simplify-vector') },

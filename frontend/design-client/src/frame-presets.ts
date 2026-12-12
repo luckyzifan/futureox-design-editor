@@ -1,4 +1,4 @@
-import { interfacePreference } from './interface-preference'
+import { interfacePreference, type UiMode } from './interface-preference'
 import { sketchTemplateSection, tileSketchSection } from './sketch-sections'
 import { rememberFigmaFrameSize } from './figma-frame-size'
 import type { Editor } from './engine'
@@ -8,11 +8,15 @@ import { commitPendingEdits } from './pending-edits'
 import { createShapeSeed } from './shape-creation'
 import { canvasActions, CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
 
-export const frameCategories = { phone: '手机', tablet: '平板', desktop: '桌面', watch: '手表', social: '社交媒体', plugin: '插件' } as const
+export const sketchFrameCategories = { phone: '手机', tablet: '平板', desktop: '桌面', watch: '手表', social: '社交媒体', plugin: '插件' } as const
+export const frameCategories = {
+  phone: '手机', tablet: '平板', desktop: '桌面', presentation: '演示文稿', watch: '手表',
+  paper: '纸张', social: '社交媒体', plugin: 'Figma 社区', archive: '归档',
+} as const
 export type FrameCategory = keyof typeof frameCategories
 export type FramePreset = { id: string; category: FrameCategory; name: string; width: number; height: number }
-// Reference design-canvas dimensions, not physical screen pixels or hardware emulation.
-const groups: [FrameCategory, [string, number, number][]][] = [
+type PresetGroups = [FrameCategory, [name: string, width: number, height: number][]][]
+const sketchGroups: PresetGroups = [
   ['phone', [['iPhone 13 mini',375,812],['iPhone SE',320,568],['iPhone 13 Pro Max',428,926],['iPhone 13 / 13 Pro',390,844],['iPhone 11 Pro Max',414,896],['iPhone 11 Pro / X',375,812],['iPhone 8 Plus',414,736],['iPhone 8',375,667],['Android Small',360,640],['Android Large',360,800],['Google Pixel 2',411,731],['Google Pixel 2 XL',411,823],
     ['iPhone 17',402,874],['iPhone 17 Air',420,912],['iPhone 17 Pro',402,874],['iPhone 17 Pro Max',440,956]]],
   ['tablet', [['iPad mini 5',768,1024],['Surface Pro 4',1368,912]]],
@@ -21,10 +25,126 @@ const groups: [FrameCategory, [string, number, number][]][] = [
   ['social', [['Twitter header',1500,500],['Facebook post',1200,630],['Facebook cover',820,312],['Instagram post',1080,1350],['Instagram story',1080,1920],['Dribbble shot',400,300],['Dribbble shot HD',800,600],['LinkedIn cover',1584,396]]],
   ['plugin', [['Plugin icon',128,128],['Profile banner',1680,240],['Plugin / file cover',1920,1080]]],
 ]
-export const framePresets: readonly FramePreset[] = groups.flatMap(([category, entries]) => entries.map(([name,width,height], index) => ({ id: `${category}-${index}`, category, name, width, height })))
-export function filterFramePresets(query: string, category: FrameCategory | 'all') {
+export const sketchFramePresets: readonly FramePreset[] = sketchGroups.flatMap(([category, entries]) =>
+  entries.map(([name, width, height], index) => ({ id: `${category}-${index}`, category, name, width, height })))
+
+// Logical canvas sizes from Figma Desktop 126.12.8, in its panel order.
+const figmaGroups: PresetGroups = [
+  ['phone', [
+    ['iPhone Duo, Closed', 466, 678],
+    ['iPhone Duo, Open', 951, 669],
+    ['iPhone 18 Pro', 402, 874],
+    ['iPhone 18 Pro Max', 440, 956],
+    ['iPhone 17', 402, 874],
+    ['iPhone 16 & 17 Pro', 402, 874],
+    ['iPhone 16', 393, 852],
+    ['iPhone 16 & 17 Pro Max', 440, 956],
+    ['iPhone 16 Plus', 430, 932],
+    ['iPhone Air', 420, 912],
+    ['iPhone 14 & 15 Pro Max', 430, 932],
+    ['iPhone 14 & 15 Pro', 393, 852],
+    ['iPhone 13 & 14', 390, 844],
+    ['iPhone 14 Plus', 428, 926],
+    ['Android Compact', 412, 917],
+    ['Android Medium', 700, 840],
+  ]],
+  ['tablet', [
+    ['iPad mini 8.3', 744, 1133],
+    ['Surface Pro 8', 1440, 960],
+    ['iPad Pro 11"', 834, 1194],
+    ['iPad Pro 12.9"', 1024, 1366],
+    ['Android Expanded', 1280, 800],
+  ]],
+  ['desktop', [
+    ['MacBook Air', 1280, 832],
+    ['MacBook Pro 14"', 1512, 982],
+    ['MacBook Pro 16"', 1728, 1117],
+    ['Desktop', 1440, 1024],
+    ['Wireframes', 1440, 1024],
+    ['TV', 1280, 720],
+  ]],
+  ['presentation', [
+    ['Slide 16:9', 1920, 1080],
+    ['Slide 4:3', 1024, 768],
+  ]],
+  ['watch', [
+    ['Apple Watch Series 10 42mm', 187, 223],
+    ['Apple Watch Series 10 46mm', 208, 248],
+    ['Apple Watch 41mm', 176, 215],
+    ['Apple Watch 45mm', 198, 242],
+    ['Apple Watch 44mm', 184, 224],
+    ['Apple Watch 40mm', 162, 197],
+  ]],
+  ['paper', [
+    ['A4', 595, 842],
+    ['A5', 420, 595],
+    ['A6', 297, 420],
+    ['Letter', 612, 792],
+    ['Tabloid', 792, 1224],
+  ]],
+  ['social', [
+    ['X (Twitter) post', 1200, 675],
+    ['X (Twitter) header', 1500, 500],
+    ['Facebook post', 1200, 630],
+    ['Facebook cover', 820, 312],
+    ['Instagram post', 1080, 1350],
+    ['Instagram story', 1080, 1920],
+    ['Dribbble shot', 400, 300],
+    ['Dribbble shot HD', 800, 600],
+    ['LinkedIn cover', 1584, 396],
+  ]],
+  ['plugin', [
+    ['Plugin icon', 128, 128],
+    ['Profile banner', 1680, 240],
+    ['Plugin / file cover', 1920, 1080],
+  ]],
+  ['archive', [
+    ['iPhone 13 mini', 375, 812],
+    ['iPhone SE', 320, 568],
+    ['iPhone 13 Pro Max', 428, 926],
+    ['iPhone 13 / 13 Pro', 390, 844],
+    ['iPhone 11 Pro Max', 414, 896],
+    ['iPhone 11 Pro / X', 375, 812],
+    ['iPhone 8 Plus', 414, 736],
+    ['iPhone 8', 375, 667],
+    ['Android Small', 360, 640],
+    ['Android Large', 360, 800],
+    ['Google Pixel 2', 411, 731],
+    ['Google Pixel 2 XL', 411, 823],
+    ['iPad mini 5', 768, 1024],
+    ['Surface Pro 4', 1368, 912],
+    ['MacBook', 1152, 700],
+    ['MacBook Pro', 1440, 900],
+    ['Surface Book', 1500, 1000],
+    ['Apple Watch 42mm', 156, 195],
+    ['Apple Watch 38mm', 136, 170],
+    ['iMac', 1280, 720],
+    ['Macintosh 128k', 512, 342],
+  ]],
+]
+const previousPresetNames: Readonly<Record<string, string>> = {
+  'iPhone 16 & 17 Pro': 'iPhone 17 Pro',
+  'iPhone 16 & 17 Pro Max': 'iPhone 17 Pro Max',
+  'iPhone Air': 'iPhone 17 Air',
+  'X (Twitter) header': 'Twitter header',
+}
+const existingPresetIds = new Map(sketchFramePresets.map(preset => [preset.name, preset.id]))
+export const framePresets: readonly FramePreset[] = figmaGroups.flatMap(([category, entries]) =>
+  entries.map(([name, width, height]) => {
+    const previousName = previousPresetNames[name] ?? name
+    const id = existingPresetIds.get(previousName) ?? `figma-${category}-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-$/, '')}`
+    return { id, category, name, width, height }
+  }))
+
+export function filterFramePresets(query: string, category: FrameCategory | 'all', mode: UiMode = 'figma') {
   const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
-  return framePresets.filter(p => (category === 'all' || p.category === category) && terms.every(term => `${p.name} ${p.width} ${p.height}`.toLocaleLowerCase().includes(term)))
+  const presets = mode === 'figma' ? framePresets : sketchFramePresets
+  return presets.filter(preset => {
+    if (category !== 'all' && preset.category !== category) return false
+    const priorName = previousPresetNames[preset.name] ?? ''
+    const search = `${preset.name} ${priorName} ${preset.width} ${preset.height}`.toLocaleLowerCase()
+    return terms.every(term => search.includes(term))
+  })
 }
 export function validFrameSize(width: number, height: number) {
   return [width, height].every(value => Number.isInteger(value) && value >= 1 && value <= 100000)

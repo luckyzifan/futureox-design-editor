@@ -1,4 +1,5 @@
 import {defaultColorSettings,validColor} from './color'
+import {CSS_NAMED_COLORS} from './css-color-names'
 import {emptySystem} from './design-system'
 import type { DesignDocument } from './model'
 
@@ -52,7 +53,7 @@ export function svgStopOpacity(value:string,opacity:number) {
 /** One cache/context per import: no retained document state and no asset loads. */
 export function svgColorParser() {
   const cache = new Map<string, string>()
-  let context: CanvasRenderingContext2D | null | undefined
+  let context: Pick<CanvasRenderingContext2D, 'fillStyle'> | null | undefined
   return (value: string): string => {
     const cached = cache.get(value)
     if (cached !== undefined) return cached
@@ -67,22 +68,27 @@ export function svgColorParser() {
       result=canonical
     }
     else {
-      context ??= document.createElement('canvas').getContext('2d')
-      if (!context) throw new Error(`当前环境无法解析 SVG 颜色 ${value}`)
-      context.fillStyle = '#010203'
-      context.fillStyle = source
-      const first = context.fillStyle
-      context.fillStyle = '#030201'
-      context.fillStyle = source
-      if (context.fillStyle !== first) throw new Error(`不支持的 SVG 颜色 ${value}`)
-      if (/^#[0-9a-f]{6}$/i.test(first)) result = first
+      const keyword = source.toLowerCase()
+      if (Object.hasOwn(CSS_NAMED_COLORS, keyword)) result = CSS_NAMED_COLORS[keyword]
       else {
-        const match = String(first).match(/^rgba?\(([^)]+)\)$/)
-        if (!match) throw new Error(`不支持的 SVG 颜色 ${value}`)
-        const parts = match[1].split(',').map(Number)
-        if (parts[3] !== undefined && parts[3] !== 1) throw new Error('请使用 fill-opacity 表达透明颜色')
-        if (parts.length < 3 || !parts.every(Number.isFinite)) throw new Error(`不支持的 SVG 颜色 ${value}`)
-        result = '#' + parts.slice(0, 3).map(v => Math.round(v).toString(16).padStart(2, '0')).join('')
+        context ??= (typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d')) ??
+          (typeof OffscreenCanvas === 'undefined' ? null : new OffscreenCanvas(1, 1).getContext('2d'))
+        if (!context) throw new Error('无法解析 SVG 颜色，当前导入环境缺少 2D Canvas 上下文')
+        context.fillStyle = '#010203'
+        context.fillStyle = source
+        const first = context.fillStyle
+        context.fillStyle = '#030201'
+        context.fillStyle = source
+        if (context.fillStyle !== first) throw new Error(`不支持的 SVG 颜色 ${value}`)
+        if (/^#[0-9a-f]{6}$/i.test(first)) result = first
+        else {
+          const match = String(first).match(/^rgba?\(([^)]+)\)$/)
+          if (!match) throw new Error(`不支持的 SVG 颜色 ${value}`)
+          const parts = match[1].split(',').map(Number)
+          if (parts[3] !== undefined && parts[3] !== 1) throw new Error('请使用 fill-opacity 表达透明颜色')
+          if (parts.length < 3 || !parts.every(Number.isFinite)) throw new Error(`不支持的 SVG 颜色 ${value}`)
+          result = '#' + parts.slice(0, 3).map(v => Math.round(v).toString(16).padStart(2, '0')).join('')
+        }
       }
     }
     cache.set(value, result)

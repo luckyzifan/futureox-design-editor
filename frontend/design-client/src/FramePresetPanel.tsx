@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
-import { applyFrameSizePreset, createPresetFrame, filterFramePresets, frameCategories, validFrameSize, type FrameCategory } from './frame-presets'
+import { applyFrameSizePreset, createPresetFrame, filterFramePresets, frameCategories, sketchFrameCategories, validFrameSize, type FrameCategory } from './frame-presets'
 import { modalKeyDown } from './modal-keyboard'
 import './frame-presets.css'
 
@@ -40,7 +40,9 @@ export function FramePresetPanel({editor,onClose,intent='create'}:{editor:Editor
     const result = createPresetFrame(editor, sized)
     if (result.ok) onClose(); else setError(result.error || '画板未创建')
   }
-  const presets = filterFramePresets(query,category)
+  const categories = uiMode === 'sketch' ? sketchFrameCategories : frameCategories
+  const activeCategory = Object.hasOwn(categories, category) ? category : 'all'
+  const presets = filterFramePresets(query, activeCategory, uiMode)
   return createPortal(<div className="frame-preset-backdrop" ref={backdrop} onPointerDown={e => {e.stopPropagation(); if(e.target===e.currentTarget) onClose()}} onWheel={e => e.stopPropagation()}>
     <section role="dialog" aria-modal="true" aria-label={tr(title)} className="frame-preset-panel" ref={dialog} onKeyDown={e => modalKeyDown(e,onClose)}>
       <header>
@@ -50,7 +52,7 @@ export function FramePresetPanel({editor,onClose,intent='create'}:{editor:Editor
       <div className="frame-preset-body">
         <div className="frame-preset-toolbar">
           <input ref={search} aria-label={tr('搜索画板预设')} placeholder={tr('搜索名称或尺寸')} value={query} onChange={e=>setQuery(e.target.value)}/>
-          <select aria-label={tr('预设分类')} value={category} onChange={e=>setCategory(e.target.value as FrameCategory|'all')}><option value="all">{tr('全部分类')}</option>{Object.entries(frameCategories).map(([id,label])=><option key={id} value={id}>{tr(label)}</option>)}</select>
+          <select aria-label={tr('预设分类')} value={activeCategory} onChange={e=>setCategory(e.target.value as FrameCategory|'all')}><option value="all">{tr('全部分类')}</option>{Object.entries(categories).map(([id,label])=><option key={id} value={id}>{tr(label)}</option>)}</select>
         </div>
         <div className="frame-preset-subbar">
           <label><input type="checkbox" checked={swap} onChange={e=>setSwap(e.target.checked)}/>{tr('交换宽高（横竖方向）')}</label>

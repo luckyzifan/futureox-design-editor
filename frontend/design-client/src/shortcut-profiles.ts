@@ -50,8 +50,6 @@ const common: ShortcutBinding[] = [
 ]
 const figmaBindings: ShortcutBinding[] = [
   { command: 'copy-as-png', combo: 'Mod+Shift+C' },
-  // Mac desktop Figma 126: Shift+O and Command+Y show outlines.
-  // Shift+Command+O is Outline Stroke, not a third outlines chord.
   { command: 'toggle-outlines', combo: 'Shift+O' },
   { command: 'toggle-outlines', combo: 'Mod+Y' },
   { command: 'detach-instance', combo: 'Mod+Alt+B' },
@@ -74,6 +72,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   const cached = bindingCache.get(cacheKey)
   if (cached) return cached
   const tools = new Map<string, string | undefined>(TOOL_COMMANDS.filter(c => c.tool && c.shortcut).map(c => [c.id, c.shortcut]))
+  const sketchMarquee = uiMode === 'sketch' || (!uiMode && profile === 'sketch-like')
+  tools.delete(sketchMarquee ? 'set-tool-cut' : 'set-tool-marquee')
   tools.set('set-tool-arrow', 'Shift+L')
   tools.set('set-tool-pencil', 'Shift+P')
   const sketchMacSelection = uiMode === 'sketch' && profile === 'sketch-like' && platform === 'mac'
@@ -87,6 +87,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     combo: platform === 'mac' ? 'Mod+Ctrl+Alt+K' : 'Mod+Alt+Shift+K',
     physicalCode: 'KeyK',
   })
+  if (profile === 'figma-like' && platform === 'mac')
+    bindings.push({ command: 'smooth-join', combo: 'Mod+Shift+J' })
   // Figma Design: B selects Code (the code-block tool). The same account's Draw mode still uses B for the brush.
   // https://help.figma.com/hc/en-us/articles/44193259600535-Code-layers-in-Figma-Design
   if (profile === 'figma-like' && uiMode !== 'sketch' && !figmaDraw) {
@@ -204,6 +206,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     )
     if (desktop) bindings.unshift({ command: 'fit-frame-content', combo: 'Mod+Shift+F' }, { command: 'new-page', combo: 'Mod+Shift+N' }, { command: 'zoom-100', combo: 'Mod+0' }, { command: 'zoom-fit', combo: 'Mod+1' }, { command: 'zoom-selection', combo: 'Mod+2' }, { command: 'center-selection', combo: 'Mod+3' }, { command: 'frame-selection', combo: 'Mod+F' })
   } else {
+    if (platform === 'mac') bindings.unshift({ command: 'toggle-outlines', combo: 'Mod+Shift+O' })
     bindings.push(
       { command: 'auto-layout', combo: 'Shift+A' }, { command: 'remove-auto-layout', combo: 'Alt+Shift+A' },
       { command: 'align-left', combo: 'Alt+A' },
@@ -226,9 +229,9 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       // edit, and the eraser inside vector edit. The outlines view and
       // conversion of strokes have separate shortcuts.
       { command: 'eraser-or-prototype', combo: 'Shift+E' },
-      // Mac desktop Figma 126 Outline Stroke is Shift+Command+O.
-      // Command+Option+O stays Sketch's Convert to Outlines.
-      { command: 'outline-stroke', combo: 'Mod+Shift+O' },
+      { command: 'delete-and-heal', combo: platform === 'mac' ? 'Shift+Backspace' : 'Shift+Delete' },
+      { command: 'outline-stroke', combo: platform === 'mac' ? 'Mod+Alt+O' : 'Mod+Shift+O' },
+      { command: 'join-paths', combo: 'Mod+J' },
       // Mac desktop Figma "Remove stroke" is Shift+/. On a US keyboard that
       // chord reports key "?" and code Slash. Control is not part of it:
       // Control+Shift+? opens the shortcuts panel.
@@ -265,9 +268,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       const command = `resize-${dimension}-${direction}` as const
       bindings.push({ command, combo: `Mod+${key}`, repeat: true },
         { command: `resize-${dimension}-${direction}-large`, combo: `Mod+Shift+${key}`, repeat: true })
-      // Mac Sketch Option resizes only the container. Shift uses the large nudge.
-      // The chord stays bound when the frame cannot crop, so it does not fall
-      // through to a resize that moves the contents.
+      // Mac Sketch Option keeps contents fixed while resizing. Shift uses
+      // the large increment for a container.
       if (profile === 'sketch-like' && platform === 'mac') {
         bindings.push(
           { command, combo: `Mod+Alt+${key}`, repeat: true, preserveFrameContents: true },
@@ -278,24 +280,23 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   }
   if (desktop) bindings.push({ command: 'ungroup', combo: 'Mod+Backspace' }, { command: 'ungroup', combo: 'Mod+Delete' })
   if (desktop) {
-    // Figma 126 Paste to Replace is Shift+Option+Command+V.
-    // Sketch keeps Shift+Command+R so it does not take Paste as Rich Text.
-    const figmaReplace = profile === 'figma-like' && uiMode !== 'sketch'
     bindings.unshift(
       { command: 'rename', combo: 'Mod+R' },
-      figmaReplace
-        ? { command: 'paste-to-replace', combo: 'Shift+Alt+Mod+V', physicalCode: 'KeyV' }
-        : { command: 'paste-to-replace', combo: 'Mod+Shift+R' },
+      { command: 'paste-to-replace', combo: 'Mod+Shift+R' },
     )
   }
-  if (uiMode === 'sketch') {
-    const front = platform === 'mac' ? 'Ctrl+Alt+Mod+ArrowUp' : 'Alt+Shift+Mod+ArrowUp'
-    const back = platform === 'mac' ? 'Ctrl+Alt+Mod+ArrowDown' : 'Alt+Shift+Mod+ArrowDown'
+  if (uiMode === 'sketch' && platform === 'mac') {
+    // Option can change the character reported by the bracket key on macOS.
+    for (const binding of bindings) {
+      if (binding.command === 'bring-to-front') binding.physicalCode = 'BracketRight'
+      if (binding.command === 'send-to-back') binding.physicalCode = 'BracketLeft'
+    }
+  } else if (uiMode === 'sketch') {
     for (const binding of bindings) {
       if (binding.command === 'bring-forward') binding.combo = 'Alt+Mod+ArrowUp'
       if (binding.command === 'send-backward') binding.combo = 'Alt+Mod+ArrowDown'
-      if (binding.command === 'bring-to-front') binding.combo = front
-      if (binding.command === 'send-to-back') binding.combo = back
+      if (binding.command === 'bring-to-front') binding.combo = 'Alt+Shift+Mod+ArrowUp'
+      if (binding.command === 'send-to-back') binding.combo = 'Alt+Shift+Mod+ArrowDown'
     }
   }
   if (platform !== 'mac' && profile === 'sketch-like') bindings.push({ command: 'redo', combo: 'Mod+Y' })

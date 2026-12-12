@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
+  ALL_ASSETS_PATH_REASON,
   planAllAssets,
   type AllAssetScope,
   type AllAssetTask,
@@ -30,6 +31,7 @@ const messageEnglish: Record<string, string> = {
   '广色域 / HDR 或负值分量需要先明确选择输出编码；图层预设不会静默裁成 8 位': 'Wide-gamut, HDR, or negative channels need an output encoding first. Layer presets are not silently clipped to 8-bit.',
   '导出结果为空': 'The export was empty.',
   '图层不存在': 'The layer is missing.',
+  [ALL_ASSETS_PATH_REASON]: 'The export path is invalid or exceeds 200 characters.',
 }
 
 function formatLabel(format: AllAssetTask['format'], english: boolean): string {
@@ -111,7 +113,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
   const layerInputs = useRef(new Map<string, HTMLInputElement>())
   const request = useRef<AbortController | null>(null)
   const [links, setLinks] = useState<{ zip: string; files: ReadonlyMap<string, string> }>({ zip: '', files: new Map() })
-  const [savingZip, setSavingZip] = useState(false)
+  const [saving, setSaving] = useState(false)
   // A completed run belongs to the exact preset set and encoding it encoded.
   // Showing its ZIP after the user changes the set would write files that are
   // no longer selected, even when the new count happens to match.
@@ -145,19 +147,20 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     setLinks({ zip, files })
     return () => { for (const url of created) URL.revokeObjectURL(url) }
   }, [currentRun, desktop])
-  async function saveZip() {
-    if (!currentRun || savingZip) return
-    setSavingZip(true)
+  async function saveNativeAssets(destination: 'zip' | 'folder') {
+    if (!currentRun || saving) return
+    setSaving(true)
     try {
-      const publish = desktop?.exportProductFile
-      if (!publish) throw new Error(text('本机 ZIP 保存入口不可用', 'Local ZIP export is unavailable.'))
-      const result = await publish({
-        kind: 'assets-zip', filename: `${filenameBase(snap.doc.name)}-assets.zip`, bytes: allAssetsZip(currentRun),
-      })
-      if (result.status !== 'ok' && result.status !== 'cancelled') throw new Error(result.message)
+      const request = { filename: `${filenameBase(snap.doc.name)}-assets.zip`, bytes: allAssetsZip(currentRun) }
+      const result = destination === 'folder'
+        ? await desktop?.exportAssetFolder?.(request)
+        : await desktop?.exportProductFile?.({ kind: 'assets-zip', ...request })
+      if (!result) throw new Error(text('本机素材保存入口不可用', 'Local asset saving is unavailable.'))
+      if (result.status === 'ok') setProgress(text(`已保存 ${result.displayName}`, `Saved ${result.displayName}`))
+      else if (result.status !== 'cancelled') throw new Error(result.message)
     } catch (error) {
       setProgress(String(error instanceof Error ? error.message : error))
-    } finally { setSavingZip(false) }
+    } finally { setSaving(false) }
   }
   function toggleIds(tasks: readonly AllAssetTask[], on: boolean) {
     setChecked(previous => {
@@ -287,15 +290,19 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     {!!currentRun?.items.length && <ul className="all-assets-results dialog-card" style={{ maxHeight: 160, overflow: 'auto' }}>
       {currentRun.items.map(item => <li key={item.task.id} data-status={item.status} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
         <span>{item.task.path} · {item.status}{item.message ? ` · ${present(item.message)}` : ''}</span>
-        {item.status === 'delivered' && links.files.get(item.task.id) && <a href={links.files.get(item.task.id)} download={item.task.path}>{text('下载', 'Download')} {item.task.path}</a>}
+        {item.status === 'delivered' && links.files.get(item.task.id) && <a href={links.files.get(item.task.id)} download={item.task.path.split('/').at(-1)}>{text('下载', 'Download')} {item.task.path}</a>}
       </li>)}
     </ul>}
     <div className="dialog-row feature-row" style={{ margin: 0, paddingTop: 8, borderTop: '1px solid var(--workspace-border)' }}>
       <p className="dialog-status-note" role="status" aria-live="polite" style={{ flex: 1 }}>{progress || (currentRun ? allAssetsStatusText(currentRun, english) : '')}</p>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
         {!!currentRun?.counts.delivered && (desktop
-          ? <button type="button" className="dialog-btn" disabled={savingZip} onClick={() => void saveZip()}>{text(`保存 ZIP（${currentRun.counts.delivered} 个文件和清单）`, `Save ZIP (${currentRun.counts.delivered} files and manifest)`)}</button>
+          ? <button type="button" className="dialog-btn" disabled={saving} onClick={() => void saveNativeAssets('zip')}>{text(`保存 ZIP（${currentRun.counts.delivered} 个文件和清单）`, `Save ZIP (${currentRun.counts.delivered} files and manifest)`)}</button>
           : links.zip && <a className="dialog-btn" style={{ textDecoration: 'none' }} href={links.zip} download={`${filenameBase(snap.doc.name)}-assets.zip`}>{text(`下载 ZIP（${currentRun.counts.delivered} 个文件和清单）`, `Download ZIP (${currentRun.counts.delivered} files and manifest)`)}</a>)}
+        {!!currentRun?.counts.delivered && desktop?.exportAssetFolder &&
+          <button type="button" className="dialog-btn" disabled={saving} onClick={() => void saveNativeAssets('folder')}>
+            {text('保存到文件夹…', 'Save to folder…')}
+          </button>}
         {!!retryIds.size && !busy && <button type="button" className="dialog-btn" onClick={() => void execute(retryIds, currentRun)}>{text('重试失败和已取消项', 'Retry failed and cancelled')}</button>}
         {busy && <button type="button" className="dialog-btn" onClick={() => { request.current?.abort(); setProgress(text('已取消导出', 'Export cancelled')) }}>{text('取消导出', 'Cancel export')}</button>}
         <button type="button" className="dialog-btn primary" disabled={busy || !checked.size || waitingForEncoding} onClick={() => void execute(checked, null)}>{busy ? text('导出中…', 'Exporting…') : text('导出所选预设', 'Export selected presets')}</button>
@@ -305,5 +312,6 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
 }
 
 function filenameBase(name: string): string {
-  return name.replace(/[\\/:*?"<>|]/g, '_').replace(/[. ]+$/g, '').slice(0, 80) || 'assets'
+  return name.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_').slice(0, 69)
+    .replace(/[\ud800-\udbff]$/, '').replace(/[. ]+$/g, '') || 'assets'
 }

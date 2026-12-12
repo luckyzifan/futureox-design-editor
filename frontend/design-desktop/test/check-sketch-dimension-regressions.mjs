@@ -59,7 +59,12 @@ await withGhentWindow(async ({ inspector, expect, press, row, sel, canvas }) => 
   await sel(3)
   await sel(4)
   await press('Meta+Shift+ArrowRight')
-  // Mixed locked edits are refused atomically on the current main.
+  // Only the editable member changes, and the mixed edit is one undo step.
+  await row(3).click()
+  await size(218, 190)
+  await row(4).click()
+  await size(110, 65)
+  await press('Meta+z')
   await row(3).click()
   await size(208, 190)
   await row(4).click()

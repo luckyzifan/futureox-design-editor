@@ -341,6 +341,27 @@ test('rotation uses affine pose preview and pointerup commits its final input be
  expect(mount.querySelector<HTMLElement>('[data-testid="canvas-selection-outline"]')!.style.transform).toBe('')
  await act(async()=>editor.undo());expect(editor.state.doc).toEqual(before);expect(editor.canUndo).toBe(false)
 })
+test('Sketch Ctrl+Cmd+R rotates from outside without selecting or moving the layer beneath', async () => {
+ interfacePreference.set({ uiMode: 'sketch' })
+ const background=node('rectangle',0,0,600,500),rectangle=node('rectangle',160,116,136,84)
+ const before=await render([background,rectangle]);await act(async()=>editor.select([rectangle.id]))
+ let chord:ReturnType<typeof key>
+ await act(async()=>{chord=key('r',{code:'KeyR',ctrlKey:true,metaKey:true})})
+ expect(chord!.defaultPrevented).toBe(true);expect(host().dataset.rotationShortcut).toBe('armed');expect(host().style.cursor).toContain('url(')
+ await act(async()=>pointer('pointerdown',450,120,{buttons:1}))
+ expect(editor.state.selection).toEqual([rectangle.id])
+ await act(async()=>pointer('pointermove',450,220,{buttons:1}));await flushFrames()
+ await act(async()=>pointer('pointerup',450,220,{buttons:0}))
+ const after=editor.state.doc
+ expect(after.nodes[rectangle.id].transform).not.toEqual(before.nodes[rectangle.id].transform)
+ expect(after.nodes[background.id]).toBe(before.nodes[background.id]);expect(editor.interactionActive).toBe(false);expect(editor.canUndo).toBe(true)
+ await act(async()=>editor.undo());expect(editor.state.doc).toEqual(before);expect(editor.canUndo).toBe(false)
+ await act(async()=>{chord=key('r',{code:'KeyR',ctrlKey:true,metaKey:true})});expect(host().style.cursor).toContain('url(')
+ await act(async()=>key('Escape',{code:'Escape'}));expect(host().style.cursor).not.toContain('url(');expect(editor.state.selection).toEqual([rectangle.id])
+ await act(async()=>{chord=key('r',{code:'KeyR',ctrlKey:true,metaKey:true})});expect(host().style.cursor).toContain('url(')
+ await act(async()=>editor.select([background.id]));expect(host().style.cursor).not.toContain('url(')
+ expect(editor.state.doc).toEqual(before)
+})
 test.each(['figma', 'figmaSoftware'] as const)('rotation uses the document renderer during a %s drag', async rasterProfile => {
  const shape = node('rectangle', 100, 100, 100, 80)
  const before = await render([shape], [shape.id], [], rasterProfile)

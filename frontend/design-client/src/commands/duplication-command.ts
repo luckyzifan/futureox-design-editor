@@ -16,9 +16,8 @@ export type DuplicationIntent = { kind: 'default' } | { kind: 'world-offset'; x:
 /** Desktop Figma puts a duplicated top-level frame to the right of the source.
  * Help text states that direction and which objects, not the gap:
  * copy/paste (top-level frames), FD4B (top-level frames and sections), and
- * Frames (a frame duplicated inside a section grows that section). Desktop
- * reports from 2021 through 2024 measure 40px between the frames. This
- * environment did not run Figma 126.10.13 and does not substitute another gap.
+ * Frames (a frame duplicated inside a section grows that section). The native
+ * Figma comparison in #2539 measures 40px from the right edge of the row.
  * Ordinary objects, nested frames, groups, mixed selections, and Sketch layout
  * keep the +10,+10 step. */
 export const FIGMA_TOP_LEVEL_FRAME_DUPLICATE_GAP = 40
@@ -122,10 +121,7 @@ export function prepareDuplication(doc: DesignDocument, selected: readonly strin
   const figmaDefault = state.canvas === 'figma' && intent.kind === 'default'
   const sketchCopies = state.canvas === 'ordinary' && intent.kind === 'default'
   const copySuffix = state.copySuffix ?? '备份'
-  const frameShift = rightDuplicate ? unionBounds(index.ids.map(id => {
-    const n = doc.nodes[id], matrix = worldMatrix(doc, id, index.parents)
-    return bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(matrix, point)))
-  })).width + FIGMA_TOP_LEVEL_FRAME_DUPLICATE_GAP : null
+  const frameShift = rightDuplicate ? figmaDuplicateShift(doc, index) : null
   const transforms = new Map<string, Matrix>()
   for (const id of index.ids) {
     const delta = intent.kind === 'world-offset' ? translate(intent.x, intent.y) : repeat
@@ -138,6 +134,26 @@ export function prepareDuplication(doc: DesignDocument, selected: readonly strin
   }
   return { content: copyForDuplication(doc, index.ids, state.mutable, index.parents), transforms, pageId: index.pageId,
     figmaDefault, sketchCopies, copySuffix }
+}
+function figmaDuplicateShift(doc: DesignDocument, index: { ids: string[]; parents: ParentMap; pageId: string }) {
+  const box = unionBounds(index.ids.map(id => {
+    const n = doc.nodes[id], matrix = worldMatrix(doc, id, index.parents)
+    return bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(matrix, point)))
+  }))
+  const onRow = (node: DesignNode) => {
+    const [scaleX, skewY, skewX, scaleY, , y] = node.transform
+    return node.kind === 'frame' && node.visible && skewY === 0 && skewX === 0 && scaleX > 0 && scaleY > 0 && y === box.y
+  }
+  let rowWidth = box.width
+  // An aligned page row can contain unselected frames to the right.
+  if (index.ids.every(id => index.parents.get(id) === index.pageId && onRow(doc.nodes[id]))) {
+    const page = doc.pages.find(page => page.id === index.pageId)!
+    for (const id of page.children) {
+      const frame = doc.nodes[id]
+      if (onRow(frame)) rowWidth = Math.max(rowWidth, frame.transform[4] + frame.width * frame.transform[0] - box.x)
+    }
+  }
+  return rowWidth + FIGMA_TOP_LEVEL_FRAME_DUPLICATE_GAP
 }
 function activeFlow(node: DesignNode | undefined) {
   return !!node?.layout && node.layout.mode !== 'none'

@@ -3,6 +3,9 @@ import { blank, node, paint, stroke, effect, defaultLayout, defaultSizing, type 
 import { Editor } from '../engine'
 import { worldMatrix } from '../geometry'
 import { kernelLayout } from '../kernel/picking'
+import { dispatchEditorCommand } from '../editor-commands'
+import { interfacePreference } from '../interface-preference'
+import { sketchBooleanCommandIds, sketchBooleanCommands } from '../sketch-boolean-commands'
 import { prepareBooleanCreate, applyBooleanCreate, type LiveBooleanOperation } from './boolean-command'
 function fixture() {
   const doc = blank(), parent = node('frame', 30, 60, 500, 500), a = node('ellipse', 0, 0, 100, 100), b = node('ellipse', 40, 0, 100, 100)
@@ -42,6 +45,40 @@ test('UI legacy fill-only acceptance and bottom paint remain unchanged', () => {
   } finally { e.dispose() }
   expect(() => prepareBooleanCreate(f.doc, [f.a.id, f.b.id], { operation: 'union' }, { fresh: true }, 'verified-fill')).toThrow(/outline visible strokes/)
 })
+test.each([['zh-CN', '形状结合'], ['en', 'Combined Shape']] as const)(
+  'new Sketch combined shapes use their localized container name in %s',
+  async (locale, name) => {
+    const original = interfacePreference.getSnapshot()
+    interfacePreference.set({ uiMode: 'sketch', locale })
+    const f = fixture(), editor = new Editor(f.doc)
+    const operands = [f.a.id, f.b.id]
+    try {
+      for (const command of sketchBooleanCommandIds) {
+        editor.select(operands)
+        const before = editor.state.doc
+        await dispatchEditorCommand(editor, command)
+        const [id] = editor.state.selection
+        expect(editor.state.doc.nodes[id]).toMatchObject({
+          name, booleanOperation: sketchBooleanCommands[command].operation, children: operands,
+        })
+        editor.undo()
+        expect(editor.state.doc).toEqual(before)
+        expect(editor.state.selection).toEqual(operands)
+      }
+      await dispatchEditorCommand(editor, 'boolean-subtract')
+      const [id] = editor.state.selection
+      editor.update([id], { name: 'My combined layer' }, '重命名图层')
+      editor.update([id], { booleanOperation: 'union' }, '切换布尔运算')
+      expect(editor.state.doc.nodes[id].name).toBe('My combined layer')
+      editor.undo()
+      editor.redo()
+      expect(editor.state.doc.nodes[id].name).toBe('My combined layer')
+    } finally {
+      editor.dispose()
+      interfacePreference.set(original)
+    }
+  },
+)
 test('legacy frame input stays accepted by shared planner; verified admission explicitly rejects it', () => {
   const f = fixture(); f.a.kind = 'frame'
   expect(prepareBooleanCreate(f.doc, [f.a.id, f.b.id], { operation: 'subtract' }, { fresh: true }, 'existing-fill').wrap.ids).toEqual([f.a.id, f.b.id])
