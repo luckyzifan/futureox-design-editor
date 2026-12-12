@@ -8,6 +8,7 @@ import { interfacePreference, interfaceText } from './interface-preference'
 import {
   fitBounds,
   fitSelectedBounds,
+  fitSelectionWithHandles,
   fitSketchTopLevelFrameBounds,
   revealInView,
   screenToWorld,
@@ -230,6 +231,31 @@ test('Sketch fits tiny, rotated and artboard selections with the native document
     closePoint(worldToScreen(view, { x: bounds.x + width / 2, y: bounds.y + height / 2 }), { x: 393, y: 304 })
     expect(fitSelectedBounds(bounds, viewport, 'figma')).toEqual(fitBounds(bounds, viewport))
   }
+})
+
+test('the selection fit places screen-space handles below the toolbar and inside the viewport', () => {
+  const viewport = { x: 0, y: 52, width: 786, height: 608 }
+  const selection = { x: 130, y: 100, width: 1920, height: 12084 }
+  const fit = (box: typeof selection) => {
+    const result = fitSelectedBounds(box, viewport, 'sketch')
+    return { ...result, y: result.y + viewport.y }
+  }
+  const handles = (box: typeof selection, view: ReturnType<typeof fit>) => {
+    const start = worldToScreen(view, box)
+    return { x: start.x - 32, y: start.y - 32, width: box.width * view.zoom + 64, height: box.height * view.zoom + 64 }
+  }
+  const preferred = fit(selection)
+  const fitted = fitSelectionWithHandles(selection, preferred, viewport, handles(selection, preferred))
+  const screen = handles(selection, fitted)
+  expect(fitted.zoom).toBeLessThan(preferred.zoom)
+  expect(screen.y).toBeCloseTo(viewport.y + 1, 8)
+  expect(screen.y + screen.height).toBeCloseTo(659, 8)
+  const aboveScrollbar = fitSelectionWithHandles(selection, preferred, { ...viewport, height: 594 }, handles(selection, preferred))
+  const above = handles(selection, aboveScrollbar)
+  expect(above.y + above.height).toBeCloseTo(645, 8)
+  const ordinary = { ...selection, width: 320, height: 220 }
+  const ordinaryView = fit(ordinary)
+  expect(fitSelectionWithHandles(ordinary, ordinaryView, viewport, handles(ordinary, ordinaryView))).toBe(ordinaryView)
 })
 
 test('Sketch ⌘4 reserves 75pt around top-level frames without changing the ⌘2 selection fit', () => {
