@@ -75,6 +75,37 @@ test('the comment tool keeps a single pressed toolbar icon', async () => {
   expect(editor?.state.tool).toBe('comments')
 })
 
+test('Figma zoom accepts absolute percentages and keeps decimal percentages', async () => {
+  await openEditor()
+  const summary = readout()!
+  const menu = summary.closest('details')!
+  const field = menu.querySelector<HTMLInputElement>('input[aria-label="缩放比例"]')!
+  const original = editor!.authoredDocument
+  const setInput = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+
+  for (const [start, input, percent] of [
+    [200, '125%', 125],
+    [50, '125%', 125],
+    [200, '125.5%', 125.5],
+    [50, '125', 125],
+  ] as const) {
+    if (!menu.open) await act(async () => summary.click())
+    await act(async () => button(`缩放到 ${start}%`).click())
+    expect(summary.textContent).toBe(`${start}%`)
+    await act(async () => summary.click())
+    await act(async () => {
+      setInput.call(field, input)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(editor!.effectiveView().zoom).toBeCloseTo(percent / 100, 10)
+    expect(summary.textContent).toBe(`${percent}%`)
+    expect(field.value).toBe(String(percent))
+  }
+  expect(editor!.authoredDocument).toBe(original)
+  expect(editor!.canUndo).toBe(false)
+})
+
 test('Figma keeps canvas navigation above the toolbar with either inspector state and Sketch uses the header', async () => {
   await openEditor()
   expect(document.querySelector('.editor-shell')?.getAttribute('data-ui-mode')).toBe('figma')

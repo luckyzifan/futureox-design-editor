@@ -152,8 +152,8 @@ export function ViewControls({
           {sketch && zoomSteps}
           <PendingEditContext.Provider value={null}><NumberField
             label={text.zoomRatio}
-            // Preserve the existing numeric semantics independently of the translated label.
-            unit="number"
+            unit={sketch ? 'number' : 'percent'}
+            unitSuffix=""
             value={liveZoom * 100}
             min={MIN_CANVAS_ZOOM * 100}
             max={MAX_CANVAS_ZOOM * 100}
