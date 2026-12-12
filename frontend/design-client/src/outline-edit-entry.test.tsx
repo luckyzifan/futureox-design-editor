@@ -290,6 +290,44 @@ test.each([
   evidence({ mode, kind, anchors: draft.vertices.length, dx, dy, movedPixels, fdBytes: reopened.bytes, undoEntries: 1 })
 })
 
+test('Sketch vector snapping uses Mac Option digit keys while the canvas owns input', async () => {
+  useLayout('sketch')
+  const path = node('vector', 12, 20, 40, 16)
+  path.network = {
+    vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 20, y: 16 }, { id: 'c', x: 40, y: 0 }],
+    edges: [{ id: 'ab', from: 'a', to: 'b' }, { id: 'bc', from: 'b', to: 'c' }], fillRule: 'nonzero',
+  }
+  const before = await show(place([path]))
+  await act(async () => { editor.select([path.id]); key('Enter') })
+  const middle = mount.querySelectorAll('[data-testid="vector-anchor"]')[1]
+  await act(async () => { pointer('pointerdown', 32, 36, {}, middle); pointer('pointerup', 32, 36) })
+  expect(editor.state.editingVertex).toBe('b')
+
+  for (const [symbol, code, step] of [['™', 'Digit2', 1], ['£', 'Digit3', 0.5],
+    ['¢', 'Digit4', 0.25], ['¡', 'Digit1', 0]] as const) {
+    await act(async () => { expect(key(symbol, { code, altKey: true }).defaultPrevented).toBe(true) })
+    expect(editor.state.sketchPointSnap).toBe(step)
+    expect(editor.state.editingVertex).toBe('b')
+    quiet(before, path.id, 'vector')
+  }
+
+  const input = document.createElement('input')
+  mount.append(input)
+  await act(async () => {
+    input.focus()
+    expect(key('¢', { code: 'Digit4', altKey: true }, 'keydown', input).defaultPrevented).toBe(false)
+    host().focus()
+    key('£', { code: 'Digit3', altKey: true, isComposing: true })
+    key('™', { code: 'Digit2', altKey: true, repeat: true })
+    key('3', { code: 'Digit3', altKey: true, shiftKey: true })
+  })
+  expect(editor.state.sketchPointSnap).toBe(0)
+  await act(async () => { key('Escape'); key('Escape'); key('£', { code: 'Digit3', altKey: true }) })
+  expect(editor.state.tool).toBe('select')
+  expect(editor.state.sketchPointSnap).toBe(0)
+  quiet(before, path.id, 'vector')
+})
+
 test('network Enter moves one vertex and one undo restores that network', async () => {
   useLayout('figma')
   const path = node('vector', 12, 20, 40, 16)
