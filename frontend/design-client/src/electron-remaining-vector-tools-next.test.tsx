@@ -190,6 +190,34 @@ test('Figma vector editing routes X to Cut only in context and preserves Escape,
   await act(async () => { key('z', { code: 'KeyZ', metaKey: true }); for (let i = 0; i < 6; i++) await Promise.resolve() })
   expect(editor.state.doc).toEqual(before); expect(editor.canUndo).toBe(false)
 })
+test.each([
+  ['bottom', 149, 152, ['a', 'b', 'c'], ['ab', 'bc']],
+  ['right', 174, 126, ['c', 'a', 'b'], ['ca', 'ab']],
+] as const)('Sketch Scissors removes the entire %s edge and preserves the remaining contour', async (_side, x, y, vertices, edges) => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+  const triangle = node('vector', 100, 100, 98, 52)
+  triangle.name = 'Triangle'
+  triangle.fills = []
+  triangle.strokes = [stroke('#1690e0', 3)]
+  triangle.network = {
+    vertices: [{ id: 'a', x: 0, y: 52 }, { id: 'b', x: 49, y: 0 }, { id: 'c', x: 98, y: 52 }],
+    edges: [{ id: 'ab', from: 'a', to: 'b' }, { id: 'bc', from: 'b', to: 'c' }, { id: 'ca', from: 'c', to: 'a' }],
+    fillRule: 'nonzero',
+  }
+  const before = await render([triangle])
+  await act(async () => editor.select([triangle.id]))
+  await activate('set-tool-cut')
+  await clickPoint(x, y)
+  const result = editor.state.doc.nodes[triangle.id]
+  expect(result.name).toBe('路径')
+  expect(result.network?.vertices.map(vertex => vertex.id)).toEqual(vertices)
+  expect(result.network?.edges.map(edge => edge.id)).toEqual(edges)
+  expect(result.strokes).toEqual(before.nodes[triangle.id].strokes)
+  expect(editor.state.selection).toEqual([triangle.id])
+  expect(editor.state.tool).toBe('cut')
+  await history(before)
+})
+
 test('set-tool-measure: actual Canvas final release reports distance and deltas without authored history', async () => {
   await render([]); const before = editor.state.doc
   await activate('set-tool-measure'); await cancelDrag(100, 100, 120, 120); unchanged(before)
