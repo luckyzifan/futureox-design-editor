@@ -21,7 +21,13 @@ beforeEach(() => {
   editor.addPage()
   editor.switchPage(userPages(editor.state.doc)[0].id)
   mount = document.createElement('div')
-  document.body.append(mount)
+  const shell = document.createElement('main')
+  shell.className = 'editor-shell'
+  const canvas = document.createElement('div')
+  canvas.dataset.testid = 'canvas'
+  canvas.tabIndex = -1
+  shell.append(mount, canvas)
+  document.body.append(shell)
   root = createRoot(mount)
 })
 afterEach(async () => {
@@ -74,8 +80,63 @@ test('right-clicking a page row opens the page actions at the pointer', async ()
   await act(async () => { menu!.querySelectorAll<HTMLButtonElement>('button')[1].click() })
   expect(userPages(editor.state.doc)).toHaveLength(3)
   expect(editor.state.doc).not.toBe(before)
-  editor.undo()
+  expect(editor.state.page).toBe(userPages(editor.state.doc)[2].id)
+  expect(userPages(editor.state.doc)[2].name).toBe(`${pages[1].name} 副本`)
+  await act(async () => { editor.undo() })
   expect(editor.state.doc).toEqual(before)
+})
+
+test.each(['current', 'inactive'] as const)('Figma duplicates the %s page, focuses the source and supports undo', async which => {
+  interfacePreference.set({ uiMode: 'figma' })
+  const [overview, secondary] = userPages(editor.state.doc)
+  const overviewView = { x: 57, y: 63, zoom: 1.25 }
+  const secondaryView = { x: 80, y: 71, zoom: 1.5 }
+  editor.renamePage('Overview')
+  editor.switchPage(secondary.id)
+  editor.renamePage('Secondary')
+  editor.set({ view: secondaryView })
+  editor.switchPage(overview.id)
+  editor.set({ view: overviewView })
+  await renderPages()
+
+  const before = editor.state.doc
+  const source = which === 'current' ? overview.id : secondary.id
+  const row = document.querySelector(`[data-layer-drop-page="${source}"]`)!
+  await act(async () => {
+    row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }))
+  })
+  const duplicate = [...document.querySelectorAll<HTMLButtonElement>('.page-menu button')]
+    .find(item => item.textContent === '复制页面')!
+  await act(async () => { duplicate.click() })
+  const pages = userPages(editor.state.doc)
+  expect(pages.map(page => page.name)).toEqual(which === 'current'
+    ? ['Overview', 'Overview 2', 'Secondary']
+    : ['Overview', 'Secondary', 'Secondary 2'])
+  expect(editor.state.page).toBe(source)
+  expect(editor.state.view).toEqual(which === 'current' ? overviewView : secondaryView)
+  expect(document.activeElement).toBe(document.querySelector('[data-testid="canvas"]'))
+  expect(document.querySelector('.page-menu')).toBeNull()
+
+  await act(async () => { editor.undo() })
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.state.page).toBe(overview.id)
+  await act(async () => { editor.redo() })
+  expect(userPages(editor.state.doc)).toEqual(pages)
+  expect(editor.state.page).toBe(source)
+})
+
+test('Figma page copies continue a numeric suffix and skip occupied names', () => {
+  editor.renamePage('Overview')
+  const overview = editor.state.page
+  expect(editor.duplicatePage(overview, 'figma')).toBe(true)
+  const copy = userPages(editor.state.doc)[1]
+  expect(copy.name).toBe('Overview 2')
+  expect(editor.duplicatePage(overview, 'figma')).toBe(true)
+  expect(userPages(editor.state.doc)[1].name).toBe('Overview 3')
+  expect(editor.duplicatePage(copy.id, 'figma')).toBe(true)
+  expect(editor.state.page).toBe(copy.id)
+  expect(userPages(editor.state.doc).map(page => page.name).slice(0, 4))
+    .toEqual(['Overview', 'Overview 3', 'Overview 2', 'Overview 4'])
 })
 
 test('Figma layout leaves page keys to its own bindings', async () => {
