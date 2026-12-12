@@ -149,11 +149,12 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
             onClick={() => editor.switchPage(page.id)} onDoubleClick={() => onRename(page.id)}>
             <span className="page-name" title={page.name}>{page.name}</span>{state.page === page.id && <span className="page-dot" />}
           </button>
-          <button type="button" className={`page-ai${hoverPage === page.id ? ' visible' : ''}`} tabIndex={hoverPage === page.id ? 0 : -1} aria-hidden={hoverPage !== page.id || undefined} aria-label={`${locale === 'en' ? 'Edit with AI' : '用 AI 修改'} ${page.name}`} onMouseDown={event => event.stopPropagation()} onClick={event => {
+          <button type="button" className={`page-ai${hoverPage === page.id ? ' visible' : ''}`} tabIndex={0} aria-label={`${locale === 'en' ? 'Edit with AI' : '用 AI 修改'} ${page.name}`} onMouseDown={event => event.stopPropagation()} onClick={event => {
             event.stopPropagation()
             if (!canMutatePages() || !commitPendingEdits(editor)) return
+            const previousPageId = state.page
             editor.switchPage(page.id)
-            requestAgentTarget({ pageId: page.id, prompt: locale === 'en' ? `Refine: edit “${page.name}”` : `细节调整：修改「${page.name}」`, send: false })
+            requestAgentTarget({ pageId: page.id, previousPageId, prompt: locale === 'en' ? `Refine: edit “${page.name}”` : `细节调整：修改「${page.name}」`, send: false })
           }}>AI</button>
           <button type="button" className="page-options" aria-label={`${text.pageActions}${locale === 'en' ? ': ' : '：'}${page.name}`} onClick={event => {
             if (!commitPendingEdits(editor)) return

@@ -70,6 +70,12 @@ pub fn default_skills() -> &'static [SkillId] {
 /// user is looking at. A short edit on a page that already has a frame is
 /// detail adjustment, not a new page.
 pub fn route_skills(latest: &str, earlier: &str, ctx: &DesignContext) -> Vec<SkillId> {
+    // An explicit "answer only / do not modify" instruction always wins over
+    // incidental mutation words in the same sentence. The read-only turn must
+    // not route to a write tool just because it mentions 修改.
+    if looks_read_only(latest) {
+        return vec![SkillId::Critique];
+    }
     let mut picked = matches_in(latest);
     if picked.is_empty() {
         picked = matches_in(&format!("{earlier}\n{latest}"));
@@ -138,6 +144,22 @@ pub(crate) fn looks_like_mutation(text: &str) -> bool {
         .any(|needle| text.contains(needle))
 }
 
+/// Explicit read-only intent. These phrases are deliberately narrow: they
+/// describe the answer contract, not a permission policy. The caller still
+/// reads only; nothing here can widen access or turn a question into a write.
+pub(crate) fn looks_read_only(text: &str) -> bool {
+    const PHRASES: &[&str] = &[
+        "只回答", "只要答案", "只需要答案", "仅回答", "只读", "只看看", "只看不改",
+        "不要修改", "不要改动", "不要更改", "不要生成", "不要新建", "不要创建",
+        "不修改", "不改动", "无需修改", "不需要修改", "别修改", "别改",
+        "不做修改", "保持原样", "answer only", "read only", "read-only",
+        "do not modify", "don't modify", "do not change", "don't change",
+        "just answer", "no changes", "without changing",
+    ];
+    let lower = text.to_lowercase();
+    PHRASES.iter().any(|phrase| lower.contains(phrase))
+}
+
 pub(crate) fn looks_like_question(text: &str) -> bool {
     let trimmed = text.trim();
     trimmed.ends_with('?')
@@ -167,6 +189,25 @@ mod tests {
     fn critique_does_not_use_pointer_strokes() {
         let skills = route_skills("评价一下这一页", "", &DesignContext::default());
         assert_eq!(skills, vec![SkillId::Critique]);
+    }
+
+    #[test]
+    fn an_explicit_read_only_request_never_routes_to_a_write_tool() {
+        for prompt in [
+            "请问 Board Beta 当前的填充色是什么？只回答，不要修改图层。",
+            "Board Beta 是什么颜色？不要改动，只需要答案。",
+            "这个画框填充色多少？不要生成新页面。",
+            "告诉我这个按钮的颜色，保持原样。",
+            "What color is Board Beta? Answer only; do not modify anything.",
+        ] {
+            assert!(looks_read_only(prompt), "{prompt}");
+            assert_eq!(route_skills(prompt, "", &DesignContext::default()), vec![SkillId::Critique], "{prompt}");
+        }
+        // A real edit stays a write even when it mentions an object.
+        assert!(!looks_read_only("把 Board Beta 的填充色改成 #263DF1"));
+        assert!(route_skills("把 Board Beta 的填充色改成 #263DF1", "", &DesignContext::default())
+            .iter()
+            .any(|skill| *skill == SkillId::DetailAdjust));
     }
 
     #[test]

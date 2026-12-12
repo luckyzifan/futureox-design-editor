@@ -38,7 +38,80 @@ function isAgentApplyResult(value: unknown): value is AgentApplyResult {
     && (error.message === undefined || typeof error.message === 'string')
 }
 
-/** Submit an agent batch through the MCP operation backend into the live editor. */
+/** Human-readable, bounded description of what an agent batch will change.
+ * Used only for the visible plan / confirmation UI; it never decides policy. */
+export function summarizeAgentOperations(editor: Editor, operations: AgentOperation[], maxLines = 20): string[] {
+  const doc = editor.state.doc
+  const nameOf = (id: unknown) => {
+    const node = typeof id === 'string' ? doc.nodes[id] : undefined
+    return node ? (node.name || node.kind) : typeof id === 'string' ? id : '图层'
+  }
+  const idsOf = (params: Record<string, unknown>) => {
+    if (Array.isArray(params.ids)) return params.ids
+    if (typeof params.nodeId === 'string') return [params.nodeId]
+    if (typeof params.id === 'string') return [params.id]
+    return []
+  }
+  const colorOf = (params: Record<string, unknown>) => {
+    const fills = Array.isArray(params.fills) ? params.fills : []
+    const color = fills.find(fill => fill && typeof fill === 'object' && typeof (fill as { color?: unknown }).color === 'string')
+    return color ? String((color as { color: string }).color) : ''
+  }
+  const lines: string[] = []
+  for (const operation of operations) {
+    if (lines.length >= maxLines) {
+      lines.push(`…另有 ${operations.length - maxLines} 项改动`)
+      break
+    }
+    const params = operation.params || {}
+    const ids = idsOf(params)
+    const names = ids.map(nameOf)
+    const subject = names.length ? `「${names.slice(0, 3).join('」「')}」` : ''
+    switch (operation.method) {
+      case 'page.create':
+        lines.push(`新建页面「${String(params.name || '未命名')}」`)
+        break
+      case 'page.setCurrent':
+        lines.push(`切换目标页面`)
+        break
+      case 'selection.set':
+        break
+      case 'style.set': {
+        const color = colorOf(params)
+        lines.push(`${subject || '目标图层'} 填充${color ? `改为 ${color}` : '调整'}`)
+        break
+      }
+      case 'node.patch': {
+        const patch = params.patch && typeof params.patch === 'object' ? params.patch as Record<string, unknown> : {}
+        if (patch.radii !== undefined) {
+          const radii = patch.radii && typeof patch.radii === 'object' ? patch.radii as Record<string, unknown> : {}
+          const values = ['topLeft', 'topRight', 'bottomRight', 'bottomLeft'].map(key => typeof radii[key] === 'number' ? String(radii[key]) : '0')
+          const label = values.every(value => value === values[0]) ? values[0] : values.join('/')
+          lines.push(`${subject || '目标图层'} 圆角改为 ${label}`)
+        } else if (patch.fontSize !== undefined) lines.push(`${subject || '目标图层'} 字号改为 ${String(patch.fontSize)}`)
+        else if (patch.opacity !== undefined) lines.push(`${subject || '目标图层'} 不透明度调整`)
+        else lines.push(`${subject || '目标图层'} 属性调整`)
+        break
+      }
+      case 'node.update':
+        lines.push(`${subject || '目标图层'} 位置或尺寸调整`)
+        break
+      case 'node.create':
+        lines.push(`新建图层「${String(params.name || params.kind || '未命名')}」`)
+        break
+      case 'text.set':
+        lines.push(`${subject || '目标文字'} 文字改为「${String(params.text || '').slice(0, 80)}」`)
+        break
+      case 'text.replaceRange':
+        lines.push(`${subject || '目标文字'} 文字改为「${String(params.text || '').slice(0, 80)}」`)
+        break
+      default:
+        lines.push(`${subject ? `${subject} ` : ''}${operation.method}`)
+    }
+  }
+  return lines.length ? lines : ['画布属性调整']
+}
+
 export async function applyAgentOperations(editor: Editor, operations: AgentOperation[], label: string, mutationId: string, fence: AgentFence): Promise<AgentApplyResult> {
   if (!operations.length) return { ok: true, result: { skipped: true } }
   const api = createEditorDesignAutomation(editor)

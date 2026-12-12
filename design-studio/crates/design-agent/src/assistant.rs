@@ -74,7 +74,9 @@ fn provider_transport(error: reqwest::Error) -> ProviderFailure {
 
 pub fn local_turn(latest: &str, earlier: &str, items: &[TurnItem], skills: &[SkillId], ctx: &DesignContext) -> ModelTurn {
     let current_turn = items.iter().rev().take_while(|item| !matches!(item, TurnItem::UserMessage { .. }));
-    if skills.iter().all(|skill| *skill == SkillId::Critique) && !crate::skills::looks_like_mutation(latest) {
+    if skills.iter().all(|skill| *skill == SkillId::Critique)
+        && (crate::skills::looks_read_only(latest) || !crate::skills::looks_like_mutation(latest))
+    {
         return ModelTurn {
             plan: None,
             message: Some(answer_design_question(latest, items, ctx)),
@@ -523,6 +525,38 @@ mod tests {
         let user = messages.iter().find(|message| message["role"] == "user" && message["content"].as_array().is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_result"))).unwrap();
         let tool_result = user["content"].as_array().unwrap().iter().find(|block| block["type"] == "tool_result").unwrap();
         assert_eq!(tool_result["tool_use_id"], "call_gen_1");
+    }
+
+    #[test]
+    fn a_read_only_question_answers_without_tool_calls_even_when_it_mentions_modifying() {
+        let ctx = crate::operations::DesignContext {
+            current_page_id: "page-1".into(),
+            target_page_id: Some("page-1".into()),
+            pages: vec![crate::operations::PageRef { id: "page-1".into(), name: "Build".into() }],
+            nodes: vec![crate::operations::NodeRef {
+                id: "board".into(), page_id: "page-1".into(), parent_id: None, name: "Board Beta".into(), kind: "frame".into(),
+                x: 0.0, y: 0.0, width: 160.0, height: 100.0, text: None, fill: Some("#299bc0".into()),
+                stroke: None, stroke_width: None, stroke_align: None, stroke_cap: None, stroke_join: None,
+                stroke_dash: None, opacity: None, corner_radius: None, font_size: None, font_id: None,
+            }],
+            selection: vec!["board".into()],
+            ..crate::operations::DesignContext::default()
+        };
+        let items = vec![TurnItem::UserMessage {
+            id: "u1".into(),
+            text: "请问 Board Beta 当前的填充色是什么？只回答，不要修改图层。".into(),
+        }];
+        let turn = local_turn(
+            "请问 Board Beta 当前的填充色是什么？只回答，不要修改图层。",
+            "",
+            &items,
+            &[crate::skills::SkillId::Critique],
+            &ctx,
+        );
+        assert!(turn.tool_calls.is_empty(), "{:?}", turn.tool_calls);
+        let message = turn.message.unwrap();
+        assert!(message.contains("#299bc0"), "{message}");
+        assert!(message.contains("Board Beta"), "{message}");
     }
 
     #[test]

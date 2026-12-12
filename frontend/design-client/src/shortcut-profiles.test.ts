@@ -67,7 +67,7 @@ describe('bounded keyboard presets', () => {
   test.each(contexts)('$profile $platform desktop=$desktop has unique chords and existing commands only', context => {
     const bindings = shortcutBindings(context)
     expect(new Set(bindings.map(binding => binding.combo)).size).toBe(bindings.length)
-    for (const binding of bindings) expect([...editorCommands, 'opacity-digit', 'toggle-lock', 'toggle-visibility', 'open-command-search', 'open-quick-insert', 'open-sketch-components', 'open-layer-find', 'toggle-layout-guides', 'toggle-pixel-grid', 'toggle-pixel-snapping', 'select-parent', 'open-shortcut-reference', 'keyboard-box-select', 'decrease-font-size', 'increase-font-size', 'decrease-font-weight', 'increase-font-weight', 'decrease-letter-spacing', 'increase-letter-spacing', 'decrease-line-height', 'increase-line-height', 'toggle-text-underline', 'text-bullet-list', 'text-numbered-list']).toContain(binding.command)
+    for (const binding of bindings) expect([...editorCommands, 'opacity-digit', 'toggle-lock', 'toggle-visibility', 'open-command-search', 'open-quick-insert', 'open-sketch-components', 'open-layer-find', 'toggle-layout-guides', 'toggle-pixel-grid', 'toggle-pixel-snapping', 'select-parent', 'open-shortcut-reference', 'keyboard-box-select', 'decrease-font-size', 'increase-font-size', 'decrease-font-weight', 'increase-font-weight', 'decrease-letter-spacing', 'increase-letter-spacing', 'decrease-line-height', 'increase-line-height', 'toggle-text-underline', 'text-bullet-list', 'text-numbered-list', 'open-agent-entry']).toContain(binding.command)
     const layoutGuides = bindings.filter(binding => binding.command === 'toggle-layout-guides').map(binding => binding.combo)
     expect(layoutGuides).toEqual(context.profile === 'figma-like' ? ['Shift+G'] : context.platform === 'mac' ? ['Ctrl+L'] : [])
     const search = bindings.filter(binding => binding.command === 'open-command-search').map(binding => binding.combo).sort()
@@ -657,7 +657,7 @@ test('Sketch residual chords reach pages, matching, pixel grid, outlines and com
   expect(resolveShortcut(key('PageDown', { code: 'PageDown' }), figma)?.command).toBe('next-page')
   expect(resolveShortcut(key('m', { code: 'KeyM', metaKey: true, shiftKey: true }), figma)).toBeNull()
   expect(resolveShortcut(key('x', { code: 'KeyX', ctrlKey: true }), figma)).toBeNull()
-  expect(resolveShortcut(key('Enter', { code: 'Enter', metaKey: true }), figma)).toBeNull()
+  expect(resolveShortcut(key('Enter', { code: 'Enter', metaKey: true }), figma)?.command).toBe('open-agent-entry')
   expect(resolveShortcut(key('a', { code: 'KeyA', metaKey: true, altKey: true }), figma)?.command).toBe('select-matching')
   const optionA = key('æ', { code: 'KeyA', metaKey: true, altKey: true })
   expect(resolveShortcut(optionA, figma)?.command).toBe('select-matching')

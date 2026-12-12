@@ -11,6 +11,35 @@
    ========================================================================== */
 .design-agent-dock { display: flex; flex: 1; min-height: 0; min-width: 0; overflow: hidden; background: var(--workspace-panel); }
 .design-agent-dock[hidden] { display: none; }
+/* Detached chat: the same mounted panel is moved out of the sidebar flow with
+ * CSS so the conversation, draft, target and selection references survive a
+ * pop-out / dock round trip without another request. */
+.design-agent-dock.is-floating {
+  position: fixed;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  min-width: 320px;
+  min-height: 360px;
+  overflow: hidden;
+  border: 1px solid var(--workspace-border-strong, var(--workspace-border));
+  border-radius: 12px;
+  box-shadow: var(--workspace-shadow, 0 18px 50px rgba(0, 0, 0, 0.28));
+  background: var(--workspace-panel);
+}
+.design-agent-dock.is-floating .design-agent-panel { flex: 1; min-height: 0; height: auto; }
+.design-agent-dock.is-floating .design-agent-header { cursor: grab; touch-action: none; }
+.design-agent-dock.is-floating .design-agent-header:active { cursor: grabbing; }
+.nomi-float-resize {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  touch-action: none;
+  background: linear-gradient(135deg, transparent 50%, var(--cd-color-border-strong) 50%);
+}
 .design-agent-panel {
   width: 100%;
   max-height: none;
@@ -89,6 +118,7 @@
 .design-agent-mode.is-local { border-color: color-mix(in srgb, var(--cd-color-accent) 40%, var(--cd-color-border)); }
 .design-agent-mode.is-error { color: var(--cd-color-danger); border-color: var(--cd-color-danger); background: var(--cd-color-danger-soft); }
 .design-agent-target { font-size: 11px; color: var(--cd-color-text-subtle); line-height: 1.45; }
+.design-agent-context { margin: 4px 12px 0; font-size: 11px; color: var(--cd-color-text-subtle); line-height: 1.45; flex: none; }
 .design-agent-actor { margin: 4px 12px 0; font-size: 11px; color: var(--cd-color-text-subtle); flex: none; }
 
 .design-agent-panel p, .design-agent-panel li { line-height: 1.6; }
@@ -1046,6 +1076,33 @@
 .nomi-pending-meta { display: flex; align-items: center; justify-content: flex-end; gap: 6px; font-size: 10px; color: var(--cd-color-text-subtle); }
 .nomi-pending-cancel { border: 0; background: transparent; color: var(--cd-color-danger); font-size: 10px; cursor: pointer; padding: 0; }
 
+.nomi-edit-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--cd-color-border);
+  border-radius: var(--cd-radius-sm);
+  background: var(--cd-color-surface-sunken);
+  font-size: 11px;
+  color: var(--cd-color-text-muted);
+}
+.nomi-edit-banner span { flex: 1; min-width: 0; }
+.nomi-write-confirm {
+  margin: 0 0 8px;
+  padding: 10px;
+  border: 1px solid var(--cd-color-accent);
+  border-radius: var(--cd-radius-md);
+  background: var(--cd-color-surface-raised);
+  box-shadow: var(--cd-shadow-popover);
+  font-size: 11px;
+}
+.nomi-write-confirm-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.nomi-write-confirm ul { margin: 0 0 8px; padding-left: 18px; max-height: 160px; overflow: auto; display: flex; flex-direction: column; gap: 3px; }
+.nomi-write-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.nomi-write-confirm-actions .nomi-pending-cancel { min-height: 26px; padding: 3px 8px; border: 1px solid var(--cd-color-border); border-radius: var(--cd-radius-sm); color: var(--cd-color-text); font-size: 11px; }
+
 /* Nomi Searchable ModelPicker Popover */
 .nomi-model-picker { position: relative; }
 .nomi-model-trigger { max-width: 170px; }
@@ -1390,6 +1447,67 @@
 }
 .design-ai-variant-card.is-picked {
   border-color: var(--cd-color-accent);
+}
+.design-ai-local-op {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--cd-color-border);
+  border-radius: var(--cd-radius-md);
+  background: var(--cd-color-surface-sunken);
+}
+.design-ai-expand-preview {
+  position: relative;
+  width: 100%;
+  max-height: 260px;
+  overflow: hidden;
+  border: 1px dashed var(--cd-color-border-strong, var(--cd-color-border));
+  border-radius: var(--cd-radius-sm);
+  background:
+    linear-gradient(45deg, var(--cd-color-border) 25%, transparent 25%, transparent 75%, var(--cd-color-border) 75%) 0 0 / 12px 12px,
+    linear-gradient(45deg, var(--cd-color-border) 25%, transparent 25%, transparent 75%, var(--cd-color-border) 75%) 6px 6px / 12px 12px;
+}
+.design-ai-expand-preview img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.design-ai-trace-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.design-ai-trace-preview > img {
+  width: 100%;
+  height: auto;
+  max-height: 240px;
+  object-fit: contain;
+  border: 1px solid var(--cd-color-border);
+  border-radius: var(--cd-radius-sm);
+  background: var(--cd-color-surface);
+}
+.design-ai-palette {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.design-ai-palette-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 1px solid var(--cd-color-border);
+  border-radius: var(--cd-radius-full);
+  background: var(--cd-color-surface);
+  font-size: 10px;
+  color: var(--cd-color-text-muted);
+}
+.design-ai-palette-chip i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.2);
 }
 .design-ai-variant-check {
   display: flex;

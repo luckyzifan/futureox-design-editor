@@ -86,7 +86,8 @@ import { shortcutPlatform, toolShortcutLabel, shortcutLabel, shortcutLabels, for
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { NativeAutomationDialog } from './AutomationPanelLauncher'
 import { DesignAgentLauncher } from './design-ai/DesignAgentLauncher'
-import { getAgentDock, startOrResumeAgentSession, subscribeAgentDock, toggleAgentDock } from './design-ai/design-agent-dock'
+import { getAgentDock, openAgentDock, startOrResumeAgentSession, subscribeAgentDock, toggleAgentDock } from './design-ai/design-agent-dock'
+import { listenForAgentTargets } from './design-ai/agent-target-listener'
 import { bindSketchWorkspaceActions } from './sketch-workspace-actions'
 import { FigmaPropertiesWorkspace, SketchPropertiesWorkspace, workspaceLayoutHosts } from './WorkspaceLayoutHosts'
 import { editorBottomChrome } from './figma-toolbar-layout'
@@ -1083,6 +1084,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [startupPreview, setStartupPreview] = useState<StartupPreview>()
   const [localFiles, setLocalFiles] = useState<LocalEntry[] | null>(null)
   const [switching, setSwitching] = useState(false)
+  // Page-row AI entries must work on the very first click, before the lazily
+  // loaded dock module has ever been mounted. Listen at the shell level and
+  // let the dock pick up the target detail once it loads.
+  useEffect(() => listenForAgentTargets(
+    editor,
+    () => Boolean(ready && !switching && !showHome && !source),
+    detail => openAgentDock(detail),
+  ), [editor, ready, showHome, source, switching])
   useEffect(() => {
     if (uiMode !== 'figma') return
     const onKey = (event: KeyboardEvent) => {

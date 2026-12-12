@@ -226,8 +226,19 @@ fn build_page(spec: &PageSpec) -> ToolExpansion {
 
 fn build_adjust(tool: &str, arguments: &Value, message: &str, ctx: &DesignContext, target: &str) -> ToolExpansion {
     let nodes: Vec<&NodeRef> = ctx.nodes.iter().filter(|node| target.is_empty() || node.page_id == target).collect();
-    let title_node = nodes.iter().copied().find(|node| node.kind == "text" && (node.name == "标题" || node.name.contains("标题")));
-    let frame = nodes.iter().copied().find(|node| node.name == "画板" || node.kind == "frame");
+    let explicit = explicit_target(message, &nodes);
+    let explicit_node = match explicit {
+        TargetResolution::Ambiguous(matches) => return report_ambiguous_target(ctx, target, &matches),
+        TargetResolution::MissingReference(id) => return report_missing_reference(ctx, target, &id),
+        TargetResolution::Unique(node) => Some(node),
+        TargetResolution::None => None,
+    };
+    let title_node = match explicit_node {
+        Some(node) if node.kind == "text" => Some(node),
+        Some(node) => descendant_title(&nodes, node),
+        None => nodes.iter().copied().find(|node| node.kind == "text" && (node.name == "标题" || node.name.contains("标题"))),
+    };
+    let frame = explicit_node.or_else(|| nodes.iter().copied().find(|node| node.name == "画板" || node.kind == "frame"));
     let requested_text = arguments
         .get("text")
         .and_then(Value::as_str)
@@ -256,7 +267,7 @@ fn build_adjust(tool: &str, arguments: &Value, message: &str, ctx: &DesignContex
         if let Some(color) = arguments.get("fill").and_then(Value::as_str).and_then(normalize_color).or_else(|| color_from(message)) {
             if let Some(node) = frame {
                 operations.push(op("style.set", json!({ "ids": [node.id], "fills": [solid(&color)] })));
-                notes.push(format!("画板填充改为 {color}"));
+                notes.push(format!("「{}」填充改为 {color}", display_name(node)));
             }
         }
     }
@@ -264,7 +275,7 @@ fn build_adjust(tool: &str, arguments: &Value, message: &str, ctx: &DesignContex
         if let Some(node) = frame {
             let radius = radius.clamp(0.0, 200.0);
             operations.push(patch_radii(node, radius));
-            notes.push(format!("圆角改为 {radius}"));
+            notes.push(format!("「{}」圆角改为 {radius}", display_name(node)));
         }
     }
     if tool == "design_agent_layout" {
@@ -295,12 +306,123 @@ fn build_adjust(tool: &str, arguments: &Value, message: &str, ctx: &DesignContex
         operations.push(op("selection.set", json!({ "ids": [node.id], "pageId": target })));
     }
     let page_name = ctx.pages.iter().find(|page| page.id == target).map(|page| page.name.as_str()).unwrap_or("目标页");
+    let subject = explicit_node.or(frame).map(display_name).unwrap_or_else(|| page_name.to_string());
     let summary = if notes.is_empty() {
         format!("「{page_name}」上没有可改的标题或画板。")
     } else {
-        format!("正在修改「{page_name}」：{}", notes.join("，"))
+        format!("正在修改「{subject}」：{}", notes.join("，"))
     };
     ToolExpansion { summary, operations, target_page_id: target.to_string(), read_only: false }
+}
+
+/// A unique, explicitly named layer or `(layer:<ID>)` reference wins over the
+/// current selection. Duplicate names and unknown references fail closed so a
+/// request can never silently edit a different layer.
+enum TargetResolution<'a> {
+    None,
+    Unique(&'a NodeRef),
+    Ambiguous(Vec<&'a NodeRef>),
+    MissingReference(String),
+}
+
+const GENERIC_LAYER_NAMES: &[&str] = &[
+    "画板", "画框", "标题", "副标题", "按钮", "按钮文字", "导航", "页脚", "卡片", "背景", "文字",
+];
+
+fn explicit_target<'a>(message: &str, nodes: &[&'a NodeRef]) -> TargetResolution<'a> {
+    let ids = layer_ref_ids(message);
+    if ids.len() > 1 {
+        let matches = ids.iter().filter_map(|id| nodes.iter().copied().find(|node| node.id == *id)).collect::<Vec<_>>();
+        if let Some(missing) = ids.iter().find(|id| !matches.iter().any(|node| node.id == **id)) {
+            return TargetResolution::MissingReference(missing.clone());
+        }
+        return if matches.len() > 1 { TargetResolution::Ambiguous(matches) } else { TargetResolution::MissingReference(ids[0].clone()) };
+    }
+    if let Some(id) = ids.first() {
+        return match nodes.iter().copied().find(|node| node.id == *id) {
+            Some(node) => TargetResolution::Unique(node),
+            None => TargetResolution::MissingReference(id.clone()),
+        };
+    }
+    let mut best_len = 0;
+    let mut best: Vec<&'a NodeRef> = Vec::new();
+    for node in nodes {
+        let name = node.name.trim();
+        let len = name.chars().count();
+        if len < 2 || GENERIC_LAYER_NAMES.contains(&name) || !message.contains(name) {
+            continue;
+        }
+        if len > best_len {
+            best_len = len;
+            best.clear();
+            best.push(*node);
+        } else if len == best_len && !best.iter().any(|item| item.id == node.id) {
+            best.push(*node);
+        }
+    }
+    match best.len() {
+        0 => TargetResolution::None,
+        1 => TargetResolution::Unique(best[0]),
+        _ => TargetResolution::Ambiguous(best),
+    }
+}
+
+fn layer_ref_ids(message: &str) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    let mut rest = message;
+    while let Some(at) = rest.find("(layer:") {
+        let after = &rest[at + "(layer:".len()..];
+        let end = after.find(')').unwrap_or(after.len());
+        let id = after[..end].trim();
+        if !id.is_empty() && !ids.iter().any(|item| item == id) {
+            ids.push(id.to_string());
+        }
+        rest = &after[end..];
+        if !rest.is_empty() {
+            rest = &rest[1..];
+        } else {
+            break;
+        }
+    }
+    ids
+}
+
+fn descendant_title<'a>(nodes: &[&'a NodeRef], root: &NodeRef) -> Option<&'a NodeRef> {
+    nodes.iter().copied().find(|node| node.kind == "text" && is_descendant_of(node, root.id.as_str(), nodes))
+}
+
+fn is_descendant_of(node: &NodeRef, root_id: &str, nodes: &[&NodeRef]) -> bool {
+    let mut current = node.parent_id.as_deref();
+    for _ in 0..64 {
+        let Some(parent) = current else { return false };
+        if parent == root_id {
+            return true;
+        }
+        current = nodes.iter().find(|item| item.id == parent).and_then(|item| item.parent_id.as_deref());
+    }
+    false
+}
+
+fn display_name(node: &NodeRef) -> String {
+    let name = node.name.trim();
+    if name.is_empty() { node.kind.clone() } else { name.to_string() }
+}
+
+fn report_ambiguous_target(ctx: &DesignContext, target: &str, matches: &[&NodeRef]) -> ToolExpansion {
+    let page_name = ctx.pages.iter().find(|page| page.id == target).map(|page| page.name.as_str()).unwrap_or("目标页");
+    let names = matches.iter().map(|node| format!("「{}」", display_name(node))).collect::<Vec<_>>().join("、");
+    let summary = format!(
+        "「{page_name}」里有多个同名图层 {names}，无法确认要改哪一个。请改用图层引用（layer:<ID>）或先在画布选中目标图层。这次没有写入画布。"
+    );
+    ToolExpansion { summary, operations: Vec::new(), target_page_id: target.to_string(), read_only: true }
+}
+
+fn report_missing_reference(ctx: &DesignContext, target: &str, id: &str) -> ToolExpansion {
+    let page_name = ctx.pages.iter().find(|page| page.id == target).map(|page| page.name.as_str()).unwrap_or("目标页");
+    let summary = format!(
+        "引用的图层 {id} 不在「{page_name}」这次送出的有限上下文里，无法确认目标。请先在画布选中该图层或重新引用。这次没有写入画布。"
+    );
+    ToolExpansion { summary, operations: Vec::new(), target_page_id: target.to_string(), read_only: true }
 }
 
 fn report_missing_title(ctx: &DesignContext, target: &str) -> ToolExpansion {
@@ -669,5 +791,117 @@ mod tests {
         assert!(expanded.summary.contains("标题"), "{}", expanded.summary);
         assert!(expanded.summary.contains("没有修改"), "{}", expanded.summary);
         assert!(!expanded.summary.contains("圆角改为"), "{}", expanded.summary);
+    }
+
+    fn frame(id: &str, name: &str, page: &str, fill: &str) -> NodeRef {
+        NodeRef {
+            id: id.into(),
+            page_id: page.into(),
+            parent_id: None,
+            name: name.into(),
+            kind: "frame".into(),
+            x: 0.0,
+            y: 0.0,
+            width: 160.0,
+            height: 100.0,
+            text: None,
+            fill: Some(fill.into()),
+            stroke: None,
+            stroke_width: None,
+            stroke_align: None,
+            stroke_cap: None,
+            stroke_join: None,
+            stroke_dash: None,
+            opacity: None,
+            corner_radius: None,
+            font_size: None,
+            font_id: None,
+        }
+    }
+
+    fn named_frame_context(names: &[(&str, &str)]) -> DesignContext {
+        // snapshotContext emits the selected node before the rest of the page.
+        let mut ordered = names.iter().copied().collect::<Vec<_>>();
+        if let Some(index) = ordered.iter().position(|(id, _)| *id == "beta") {
+            let selected = ordered.remove(index);
+            ordered.insert(0, selected);
+        }
+        DesignContext {
+            current_page_id: "page-qa".into(),
+            target_page_id: Some("page-qa".into()),
+            pages: vec![PageRef { id: "page-qa".into(), name: "QA".into() }],
+            nodes: ordered.iter().map(|(id, name)| frame(id, name, "page-qa", "#299bc0")).collect(),
+            selection: vec!["beta".into()],
+            ..DesignContext::default()
+        }
+    }
+
+    #[test]
+    fn an_explicit_unique_layer_name_wins_over_the_current_selection() {
+        let ctx = named_frame_context(&[("alpha", "Alpha QA"), ("beta", "Beta QA")]);
+        let expanded = expand_tool(
+            "design_agent_adjust",
+            &json!({}),
+            "把 Alpha QA 的填充颜色改成 #263DF1。",
+            &ctx,
+        )
+        .unwrap();
+        let style = expanded.operations.iter().find(|op| op.method == "style.set").unwrap();
+        assert_eq!(style.params["ids"], json!(["alpha"]));
+        assert!(expanded.summary.contains("Alpha QA"), "{}", expanded.summary);
+        assert!(!style.params["ids"].as_array().unwrap().iter().any(|id| id == "beta"));
+        // One selection operation, still on the same target.
+        let selection = expanded.operations.iter().find(|op| op.method == "selection.set").unwrap();
+        assert_eq!(selection.params["ids"], json!(["alpha"]));
+    }
+
+    #[test]
+    fn a_layer_reference_wins_over_a_same_name_lookalike_and_duplicates_fail_closed() {
+        let ctx = named_frame_context(&[("alpha", "Alpha QA"), ("beta", "Beta QA")]);
+        let expanded = expand_tool(
+            "design_agent_adjust",
+            &json!({}),
+            "把 [Alpha QA](layer:alpha) 的填充颜色改成 #263DF1。",
+            &ctx,
+        )
+        .unwrap();
+        let style = expanded.operations.iter().find(|op| op.method == "style.set").unwrap();
+        assert_eq!(style.params["ids"], json!(["alpha"]));
+
+        let duplicate = named_frame_context(&[("alpha", "Board QA"), ("alpha-2", "Board QA"), ("beta", "Beta QA")]);
+        let ambiguous = expand_tool(
+            "design_agent_adjust",
+            &json!({}),
+            "把 Board QA 的填充颜色改成 #263DF1。",
+            &duplicate,
+        )
+        .unwrap();
+        assert!(ambiguous.operations.is_empty(), "{:?}", ambiguous.operations);
+        assert!(ambiguous.summary.contains("多个同名图层"), "{}", ambiguous.summary);
+        assert!(ambiguous.summary.contains("没有写入"), "{}", ambiguous.summary);
+    }
+
+    #[test]
+    fn an_unknown_layer_reference_fails_closed_without_writing() {
+        let ctx = named_frame_context(&[("alpha", "Alpha QA"), ("beta", "Beta QA")]);
+        let expanded = expand_tool(
+            "design_agent_adjust",
+            &json!({}),
+            "把 [Missing](layer:missing) 的填充颜色改成 #263DF1。",
+            &ctx,
+        )
+        .unwrap();
+        assert!(expanded.operations.is_empty(), "{:?}", expanded.operations);
+        assert!(expanded.summary.contains("missing"), "{}", expanded.summary);
+        assert!(expanded.summary.contains("没有写入"), "{}", expanded.summary);
+    }
+
+    #[test]
+    fn an_unnamed_fill_request_still_targets_the_selected_frame() {
+        let ctx = named_frame_context(&[("alpha", "Alpha QA"), ("beta", "Beta QA")]);
+        let expanded = expand_tool("design_agent_adjust", &json!({}), "把当前画框的填充色改成 #E4572E", &ctx).unwrap();
+        let style = expanded.operations.iter().find(|op| op.method == "style.set").unwrap();
+        assert_eq!(style.params["ids"], json!(["beta"]));
+        assert!(expanded.summary.contains("Beta QA"), "{}", expanded.summary);
     }
 }

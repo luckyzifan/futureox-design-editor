@@ -5,6 +5,8 @@ export type AgentTargetDetail = {
   prompt?: string
   /** False prefills the docked composer. Any other value sends the prompt. */
   send?: boolean
+  /** Page that owned the unsent draft before a page-row AI entry switched pages. */
+  previousPageId?: string
 }
 
 export function requestAgentTarget(detail: AgentTargetDetail) {

@@ -179,6 +179,8 @@ const catalog: readonly Spec[] = [
   { command: 'rotate-90-right', zh: '向右旋转 90°', en: 'Rotate 90° right', group: 'transform' },
   { command: 'ignore-underlying-mask', layout: 'sketch', zh: '忽略底层蒙版', en: 'Ignore Underlying Mask', group: 'geometry' },
   { command: 'convert-vector', zh: '转换为矢量', en: 'Convert to vector', group: 'geometry' },
+  { command: 'image-expand', zh: '按比例扩图…', en: 'Expand image…', group: 'geometry', aliases: ['expand', 'outpaint', '扩图', '扩展图片'] },
+  { command: 'image-vectorize', zh: '位图转可编辑矢量…', en: 'Vectorize bitmap…', group: 'geometry', aliases: ['vectorize', 'trace', '矢量化', '描摹位图'] },
   { command: 'outline-stroke', zh: '轮廓化描边', en: 'Outline stroke', group: 'geometry' },
   { command: 'mask-selection', zh: '用作蒙版', en: 'Use as mask', group: 'geometry' },
   { command: 'rename', zh: '重命名', en: 'Rename', group: 'naming' },
@@ -536,6 +538,13 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     if (owned) return owned
     if (nodes.some(node => container(node) || node.kind === 'text' || node.kind === 'slice')) return '请选择形状或矢量图层'
     if (!nodes.some(node => node.strokes.some(stroke => stroke.visible && stroke.width > 0))) return '所选图层没有可轮廓化的描边'
+    return undefined
+  }
+  if (command === 'image-expand' || command === 'image-vectorize') {
+    const owned = mutable()
+    if (owned) return owned
+    if (nodes.length !== 1 || nodes[0].fills.filter(fill => fill.visible && fill.kind === 'image' && typeof fill.image === 'string').length !== 1)
+      return phrase(locale, '请选择一个未锁定的图片图层', 'Select one unlocked image layer')
     return undefined
   }
   if (command === 'convert-vector') {
