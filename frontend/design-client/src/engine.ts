@@ -2184,6 +2184,7 @@ export class Editor {
     label = '修改属性',
     source?: 'properties',
     amendLast = false,
+    admitResolved?: (document: DesignDocument) => void,
   ) {
     // Pointer previews are aggregated by their gesture owner, not logged per update.
     const commandCode = typeof patch !== 'function' && Object.hasOwn(patch, 'locked') ? 241 : typeof patch !== 'function' && Object.hasOwn(patch, 'visible') ? 242 : 240
@@ -2229,7 +2230,7 @@ export class Editor {
       ids,
       'user',
       (label === '编辑文字' || label === '编辑富文本') ? 'text' : patchCategory(patch),
-      undefined,
+      admitResolved,
       amendLast,
     )
     if (result?.status === 'rejected') action?.result(ActionOutcome.rejected, ActionReason.validation)

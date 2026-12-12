@@ -2940,7 +2940,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
         const preserveFrameContents = !!shortcut.preserveFrameContents
         if (preserveFrameContents && !editableFrameCrop(editor)) return
         e.preventDefault()
-        if (['select', 'scale'].includes(editor.state.tool) && editor.topSelection().length && !editor.selectionSplitsLocked()) {
+        if (['select', 'scale'].includes(editor.state.tool) && editor.topSelection().length) {
           if (mode === 'figma' && !e.repeat) recordShortcutUse(shortcut)
           const command = shortcut.command
           nudge.step(e, preserveFrameContents ? '裁切画框' : '键盘调整图层尺寸',
