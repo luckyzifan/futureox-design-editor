@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promis
 import os from 'node:os'
 import path from 'node:path'
 import { writeDesktopFixture } from './desktop-build-fixture.mjs'
-import { assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, isCurrentDesktopBuild, BUILD_DIRECTORIES, BUILD_FILES } from '../scripts/build-inputs.mjs'
+import { assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, isCurrentDesktopBuild, renderExperiments, BUILD_DIRECTORIES, BUILD_FILES } from '../scripts/build-inputs.mjs'
 
 test('isolated desktop output is explicit and cannot erase an existing directory or symlink', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'forma-build-output-'))
@@ -142,7 +142,7 @@ test('desktop preflight requires a current manifest, both renderer entries and n
   }
 })
 
-test('isCurrentDesktopBuild enables --if-stale reuse and rejects profile, target, or feature drift', async () => {
+test('isCurrentDesktopBuild enables --if-stale reuse and rejects profile, target, or experiment drift', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'forma-stale-check-'))
   try {
     const { desktop, manifest } = await writeDesktopFixture(root)
@@ -173,6 +173,16 @@ test('isCurrentDesktopBuild enables --if-stale reuse and rejects profile, target
     })
     assert.equal(wrongFeatures.current, false)
     assert.match(wrongFeatures.reason, /feature/)
+
+    assert.deepEqual(renderExperiments({}), [])
+    assert.deepEqual(renderExperiments({ VITE_DESIGN_ADAPTIVE_PAN_TILES: 'true' }), [])
+    const wrongExperiment = await isCurrentDesktopBuild(desktop, {
+      core: root,
+      expectedRenderExperiments: renderExperiments({ VITE_DESIGN_ADAPTIVE_PAN_TILES: '1' }),
+      expectedInputs: inputs,
+    })
+    assert.equal(wrongExperiment.current, false)
+    assert.match(wrongExperiment.reason, /render experiment/)
 
     const stale = await isCurrentDesktopBuild(desktop, {
       core: root,
