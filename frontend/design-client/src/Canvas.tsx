@@ -87,7 +87,7 @@ import { lockedSelectionIds } from './canvas-menu-model'
 import { modalOwnsKeyboard } from './modal-keyboard'
 import { MemoizedViewControls } from './ViewControls'
 import { CanvasTextEditor } from './TextEditor'
-import { createBox, localClockwiseAfter, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, snapLocalClockwise, snapMove, selectionLocalBounds, vectorPointSnaps } from './canvas-view'
+import { createBox, localClockwiseAfter, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, SKETCH_POINT_SNAP_STEPS, snapLocalClockwise, snapMove, selectionLocalBounds, vectorPointSnaps } from './canvas-view'
 import { fitBounds, isNativePinch, revealInView, screenToWorld, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
 import { WheelCameraGesture, WheelModifierHistory } from './wheel-camera-gesture'
 import { PenPriority, TouchContacts, decidePointerDown, pairCentroid, pinchCamera, pointerKind } from './pointer-gestures'
@@ -2610,6 +2610,17 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       if (penRef.current || editor.state.tool === 'pen') rememberPenKeys(e.shiftKey, e.altKey)
       if (['Shift', 'Alt', 'Control', 'Meta'].includes(e.key) && replayDragModifiers(e)) return
       if(utility.active() && e.key!=='Escape'){e.preventDefault();return}
+      // macOS Option can turn the digit into a symbol in KeyboardEvent.key.
+      if (shortcutContext.uiMode === 'sketch' && shortcutContext.platform === 'mac' &&
+          editor.state.tool === 'vector' && e.target === host.current && /^Digit[1-4]$/.test(e.code) &&
+          e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !drag.current &&
+          !editor.state.busy && !editor.interactionActive && !ownsTextEntry(textEntryOwner.current)) {
+        e.preventDefault()
+        if (commitPendingEdits(editor)) {
+          editor.set({ sketchPointSnap: SKETCH_POINT_SNAP_STEPS[Number(e.code.slice(-1)) - 1] })
+        }
+        return
+      }
       const curveMode = /^[1-4]$/.test(e.key) ? SKETCH_CURVE_MODES[Number(e.key) - 1] : undefined
       if (curveMode && shortcutContext.uiMode === 'sketch' && editor.state.tool === 'vector' &&
           !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
