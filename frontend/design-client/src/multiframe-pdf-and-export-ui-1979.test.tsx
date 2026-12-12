@@ -3,12 +3,14 @@ import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { defaultColorSettings } from './color'
 import { ExportFramesPdfDialog } from './ExportFramesPdfDialog'
 import { ExportPanel } from './ExportPanel'
 import { Editor } from './engine'
 import {
   collectExportablePdfFrames,
   exportFramesToPdfBook,
+  exportFramesToPdfFiles,
 } from './export-frames-pdf'
 import { interfacePreference } from './interface-preference'
 import { kernelTranscodeExportPngWithQuality } from './kernel/picking'
@@ -153,6 +155,31 @@ test('ExportPanel separates image/vector vs design archive groups, hides Figma M
   expect(openedFramesPdf).toBe(1)
 
   expect(() => kernelTranscodeExportPngWithQuality(new Uint8Array([1, 2, 3]), 'jpeg', 1, 0)).toThrow(/between 1 and 100/)
+})
+
+test('independent PDFs preserve manual page order and unique names while rejecting blocked frames (#2183)', async () => {
+  const doc = structuredClone(editor.state.doc)
+  doc.schemaVersion = 3
+  doc.rasterProfile = 'figma'
+  const page = doc.pages[0]
+  const [wide, narrow, section] = page.children
+  const hdr = doc.nodes[section].children[0]
+  doc.nodes[wide].name = 'Cover'
+  doc.nodes[narrow].name = 'cover'
+  doc.colorManagement = { ...defaultColorSettings(), documentSpace: 'display-p3', compositingSpace: 'display-p3' }
+  doc.nodes[hdr].fills = [paint('color(display-p3 1.4 0 0)')]
+  const frames = collectExportablePdfFrames(doc, { pageId: page.id })
+  expect(frames.find(frame => frame.id === hdr)?.blocked).toBe('linear-hdr')
+  const { files, vectorCount } = await exportFramesToPdfFiles(doc, { frameIds: [wide, narrow], pageId: page.id })
+  expect(files.map(file => file.filename)).toEqual(['Cover.pdf', 'cover-2.pdf'])
+  expect(vectorCount).toBe(2)
+  for (const [index, width, height] of [[0, 480, 300], [1, 320, 200]]) {
+    const pdf = new TextDecoder('latin1').decode(files[index].bytes)
+    expect(pdf).toContain('/Count 1')
+    expect(pdf).toContain(`/MediaBox [0 0 ${width} ${height}]`)
+  }
+  await expect(exportFramesToPdfFiles(doc, { frameIds: [wide, hdr], pageId: page.id })).rejects.toThrow('HDR')
+  await expect(exportFramesToPdfBook(doc, { frameIds: [wide, 'missing'] })).rejects.toThrow('selection changed')
 })
 
 test('ExportFramesPdfDialog exports checked frames into a downloadable multi-page PDF (#1979)', async () => {

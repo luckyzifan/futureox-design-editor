@@ -457,6 +457,7 @@ contextBridge.exposeInMainWorld(
     saveDocumentDeflate: (value) => invoke('save', value),
     // FD and HTML/asset ZIP only. The main process checks the bytes and shows the save dialog.
     exportProductFile: value => invoke('export-product-file', value),
+    exportPdfSet: value => invoke('export-pdf-set', value),
     readRecovery: () => invoke('recovery-read'),
     acceptRecovery: (value) => invoke('recovery-accept', value),
     writeRecovery: (value) => invoke('recovery-write', value),

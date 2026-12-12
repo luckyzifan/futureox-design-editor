@@ -1,0 +1,117 @@
+.export-frames-pdf-dialog {
+  width: min(600px, 94vw);
+  max-height: min(720px, 90vh);
+}
+
+.export-frames-pdf-dialog .pdf-background,
+.export-frames-pdf-dialog .pdf-list-toolbar,
+.export-frames-pdf-dialog .pdf-list-toolbar > div,
+.export-frames-pdf-dialog .pdf-frame-metadata {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.export-frames-pdf-dialog .pdf-background,
+.export-frames-pdf-dialog .pdf-list-toolbar {
+  font-size: 12px;
+}
+
+.export-frames-pdf-dialog .pdf-list-toolbar {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.export-frames-pdf-dialog .pdf-frames-list {
+  display: grid;
+  gap: 4px;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.export-frames-pdf-dialog .pdf-frame-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--workspace-field);
+  font-size: 12px;
+}
+
+.export-frames-pdf-dialog .pdf-frame-row[data-drop-target] {
+  outline: 1px solid var(--workspace-accent, #0d99ff);
+  outline-offset: -1px;
+}
+
+.export-frames-pdf-dialog .pdf-frame-name {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.export-frames-pdf-dialog .dialog-card input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  flex: 0 0 16px;
+  margin: 0;
+}
+
+.export-frames-pdf-dialog .pdf-frame-name strong,
+.export-frames-pdf-dialog .pdf-frame-name small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.export-frames-pdf-dialog .pdf-frame-name small,
+.export-frames-pdf-dialog .pdf-frame-metadata,
+.export-frames-pdf-dialog .pdf-frame-block {
+  font-size: 11px;
+  color: var(--workspace-muted);
+}
+
+.export-frames-pdf-dialog .pdf-frame-metadata {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  font-variant-numeric: tabular-nums;
+}
+
+.export-frames-pdf-dialog .pdf-frame-block {
+  grid-column: 1 / -1;
+  margin: 0 0 0 24px;
+}
+
+.export-frames-pdf-dialog .pdf-reorder {
+  min-width: 26px;
+  padding: 2px 4px;
+}
+
+.export-frames-pdf-dialog .pdf-reorder:not(:disabled) {
+  cursor: grab;
+  touch-action: none;
+}
+
+.export-frames-pdf-dialog .pdf-status {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+  .export-frames-pdf-dialog .pdf-frame-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .export-frames-pdf-dialog .pdf-frame-metadata {
+    grid-row: 2;
+    justify-content: flex-start;
+    margin-inline-start: 24px;
+  }
+
+  .export-frames-pdf-dialog .pdf-reorder {
+    grid-row: 1;
+    grid-column: 2;
+  }
+}

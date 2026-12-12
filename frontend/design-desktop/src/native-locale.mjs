@@ -141,7 +141,10 @@ const en = {
     const shown = /^\.[a-z0-9]+$/.test(ext) ? ext : '(no extension)'
     return `This export format ${shown} is not supported here.`
   },
+  choosePdfExportFolder: 'Choose where to save the frame PDFs',
+  productExportBusy: 'Another export is in progress.',
   productExportRejected(kind) {
+    if (kind === 'pdf') return 'The PDF export failed validation and was not written.'
     if (kind === 'fd') return 'The .fd export failed validation and was not written.'
     if (kind === 'assets-zip') return 'The preset asset ZIP failed validation and was not written.'
     if (kind === 'html-zip') return 'The HTML / asset ZIP is not the fixed design export and was not written.'
@@ -187,7 +190,10 @@ const zhCN = {
     const shown = /^\.[a-z0-9]+$/.test(ext) ? ext : '（无扩展名）'
     return `此处不支持导出格式 ${shown}。`
   },
+  choosePdfExportFolder: '选择画框 PDF 的保存位置',
+  productExportBusy: '另一个导出仍在进行中。',
   productExportRejected(kind) {
+    if (kind === 'pdf') return 'PDF 未通过校验，未写入文件。'
     if (kind === 'fd') return '无法写入 .fd：内容未通过设计文件校验。'
     if (kind === 'assets-zip') return '无法写入预设资产 ZIP：压缩包未通过校验。'
     if (kind === 'html-zip') return '无法写入 HTML / 素材 ZIP：压缩包不是固定的设计导出内容。'
