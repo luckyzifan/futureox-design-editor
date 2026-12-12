@@ -1,5 +1,5 @@
 import React from 'react'
-import { blank, node, defaultTextStyle, validateDocument, hasSchema20Features, hasSchema21Features, type DesignDocument, type DesignNode } from './model'
+import { blank, node, defaultTextStyle, validateDocument, type DesignDocument, type DesignNode } from './model'
 import { kernelTextLayout } from './kernel/picking'
 import { cssFontStyle } from './svg-font-face'
 
@@ -70,9 +70,10 @@ export function readEditableSvgText(el: Element, target: DesignNode, fonts: Desi
   if (probe.textStyle) { probe.textStyle = {...probe.textStyle, fontId: resolve(probe.textStyle.fontId), fallbacks: Array.isArray(probe.textStyle.fallbacks) ? probe.textStyle.fallbacks.map(resolve) : probe.textStyle.fallbacks} }
   if (embeddedDefault && probe.textStyle && probe.textStyle.fontId !== '__svg_bundled_default' && !probe.textStyle.fallbacks.includes('__svg_bundled_default')) probe.textStyle.fallbacks = [...probe.textStyle.fallbacks, '__svg_bundled_default']
   if (Array.isArray(probe.textRuns)) probe.textRuns = probe.textRuns.map(r=>({...r,...(r.fontId ? {fontId:resolve(r.fontId)} : {})}))
-  const doc = blank(); doc.schemaVersion = 15; doc.fonts = fonts; doc.nodes[probe.id] = probe; doc.pages[0].children = [probe.id]
-  if (hasSchema20Features(doc)) doc.schemaVersion=20
-  if (hasSchema21Features(doc)) doc.schemaVersion=21
+  // The reader must validate its own exported italic (27), list (33) and
+  // ending-truncation (37) text. Use the newest schema for this admission
+  // probe; the target document keeps its authored version.
+  const doc = blank(); doc.schemaVersion = 39; doc.fonts = fonts; doc.nodes[probe.id] = probe; doc.pages[0].children = [probe.id]
   validateDocument(doc); supported(probe)
   if (el.textContent !== probe.text.replace(/\n/g,'')) throw new Error('Editable SVG text content does not match its model')
   for (const key of allowed) if (Object.hasOwn(value,key)) (target as unknown as Record<string,unknown>)[key] = (probe as unknown as Record<string,unknown>)[key]

@@ -1,6 +1,28 @@
 import { expect, test } from 'vitest'
-import { adjacentGraphemeBoundary, applyWholeTextStyle, clearWholeTextRunColor, graphemeBoundaries, replaceText, replaceTextRange, setWholeTextFontSize, styleTextRange } from './text'
+import { adjacentGraphemeBoundary, applyWholeTextStyle, clearWholeTextRunColor, graphemeBoundaries, inlineTextPreviewSchema, replaceText, replaceTextRange, setWholeTextFontSize, styleTextRange } from './text'
 import { node, validateDocument, blank, copyName, defaultTextStyle } from './model'
+test('inline text previews raise only italic schema and never lower authored versions', () => {
+  const n = node('text')
+  n.textRuns = [{ start: 0, end: 5, weight: 400 }]
+  expect(inlineTextPreviewSchema(38, n)).toBe(38)
+  expect(inlineTextPreviewSchema(10, n)).toBe(10)
+  n.textRuns = [{ start: 0, end: 5, italic: true }]
+  expect(inlineTextPreviewSchema(38, n)).toBe(38)
+  expect(inlineTextPreviewSchema(10, n)).toBe(27)
+  expect(inlineTextPreviewSchema(27, n)).toBe(27)
+})
+test('whole-layer line height and tracking edits clear per-run overrides', () => {
+  const n = node('text')
+  n.text = 'Hello'
+  n.textStyle = defaultTextStyle()
+  n.textRuns = [{ start: 0, end: 2, letterSpacing: 3, lineHeight: 2.5 }, { start: 2, end: 5, weight: 700 }]
+  applyWholeTextStyle(n, { letterSpacing: 1 })
+  expect(n.textRuns?.every(run => run.letterSpacing === undefined)).toBe(true)
+  expect(n.textRuns?.[0].lineHeight).toBe(2.5)
+  applyWholeTextStyle(n, { lineHeight: 1.8 })
+  expect(n.textRuns?.every(run => run.lineHeight === undefined)).toBe(true)
+  expect(n.textRuns?.[1].weight).toBe(700)
+})
 test('an explicit line height disables imported automatic metrics while other edits preserve them', () => {
   const n = node('text')
   n.textStyle = { ...defaultTextStyle(), lineHeightAuto: true }

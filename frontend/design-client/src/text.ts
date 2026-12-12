@@ -1,6 +1,16 @@
 import { defaultTextStyle, type DesignDocument, type DesignNode, type TextCase, type TextRun, type TextStyle } from './model'
 import { remapSourceFontRuns, type FontSourceRecord } from './font-matching'
 
+/** Inline text previews may raise the document schema for italic runs but must
+ * never lower an authored document. The kernel validates the previewed
+ * document, so a downgrade would reject lists, truncation and later fields. */
+export function inlineTextPreviewSchema(
+  version: DesignDocument['schemaVersion'],
+  node: DesignNode,
+): DesignDocument['schemaVersion'] {
+  return (node.textRuns?.some(run => run.italic) ? Math.max(27, version) : version) as DesignDocument['schemaVersion']
+}
+
 /** Inspector formatting applies to the entire layer; range formatting stays in styleTextRange. */
 export function applyWholeTextStyle(node: DesignNode, patch: Partial<TextStyle>) {
   if (node.kind !== 'text') return
@@ -22,7 +32,8 @@ export function applyWholeTextStyle(node: DesignNode, patch: Partial<TextStyle>)
     if (patch.fontId !== undefined) delete run.fontId
     if (patch.weight !== undefined) delete run.weight
     if (patch.textCase !== undefined) delete run.textCase
-    if (patch.lineHeightAuto !== undefined) delete run.lineHeight
+    if (patch.letterSpacing !== undefined) delete run.letterSpacing
+    if (patch.lineHeightAuto !== undefined || patch.lineHeight !== undefined || patch.lineHeightPixels !== undefined) delete run.lineHeight
     if (run.paragraph) {
       if (patch.align !== undefined) run.paragraph.align = patch.align
       if (patch.paragraphSpacing !== undefined) run.paragraph.spacing = patch.paragraphSpacing

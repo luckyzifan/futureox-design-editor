@@ -242,6 +242,18 @@ test('the shared whole-text helper preserves nested font settings and component 
   e.undo(); e.undo(); e.undo(); expect(e.state.doc).toEqual(before)
 })
 
+test('resolved roman face clears explicit run italics instead of leaving synthetic italic', () => {
+  const { doc, ids } = fixture(1); doc.schemaVersion = 27
+  doc.nodes[ids[0]].textRuns = [{ start: 0, end: 1, italic: true }, { start: 1, end: 5 }]
+  const e = editor(doc), before = e.state.doc
+  const result = applySelectionFont(e, [ids[0]], 'latin', { weight: 537, italic: false })
+  expect(result.status).toBe('committed')
+  expect(e.state.doc.nodes[ids[0]].textRuns).toEqual([{ start: 0, end: 1 }, { start: 1, end: 5 }])
+  expect(e.state.doc.schemaVersion).toBe(27)
+  e.undo()
+  expect(e.state.doc).toEqual(before)
+})
+
 test('source discovery filters ancestor locks, linked styles and inherited fields before native reads', async () => {
   const { unmatchedEditableSourceFonts } = await import('./font-management')
   const { doc, ids } = componentFixture(); doc.schemaVersion = 4; doc.designSystem = emptySystem()

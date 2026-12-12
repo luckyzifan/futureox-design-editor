@@ -26,6 +26,8 @@ export type FontEditOptions = {
   includeFallbacks?: boolean
   matchSourceFonts?: boolean
   weight?: number
+  /** Resolved face style. Absent leaves explicit run italics untouched. */
+  italic?: boolean
   extraResources?: ReadonlyArray<{ id: string; resource: FontResource }>
   extraSourceMatches?: Map<string, { id: string; resource: FontResource }>
 }
@@ -201,8 +203,10 @@ export function applySelectionFont(editor: Editor, ids: readonly string[], fontI
       visitedRuns += n.textRuns?.length || 0
       const resolvedSource = fontId === 'default' && resolveWholeLayerSourceFonts(doc, n) > 0
       const nextWeight = options.weight
+      const nextItalic = options.italic
       const weightChanged = nextWeight !== undefined && ((n.textStyle?.weight ?? 400) !== nextWeight || !!n.textRuns?.some(run => run.weight !== undefined))
-      if (!resolvedSource && !weightChanged && (n.textStyle?.fontId ?? 'default') === fontId && !n.textRuns?.some(run => run.fontId !== undefined) && !(options.detachSharedStyle && n.styleRefs?.textStyle)) continue
+      const italicChanged = nextItalic !== undefined && !!n.textRuns?.some(run => run.italic !== undefined)
+      if (!resolvedSource && !weightChanged && !italicChanged && (n.textStyle?.fontId ?? 'default') === fontId && !n.textRuns?.some(run => run.fontId !== undefined) && !(options.detachSharedStyle && n.styleRefs?.textStyle)) continue
       changedNodes++; changedReferences++
       if (options.detachSharedStyle) detachStyle(n)
       if (n.textStyle) {
@@ -215,6 +219,9 @@ export function applySelectionFont(editor: Editor, ids: readonly string[], fontI
         delete run.fontId
         delete run.variations
         if (nextWeight !== undefined) delete run.weight
+        // The chosen face carries the italic style; a stale per-run italic
+        // flag would keep synthetic italic after picking Regular.
+        if (nextItalic !== undefined) delete run.italic
       }
     }
     pruneReplacedBundledFonts(doc, replacedBundled, fontId)

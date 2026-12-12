@@ -3,7 +3,7 @@ import { editableNetwork } from './editable-network'
 import type { Editor } from './engine'
 import { bounds, inverse, multiply, worldMatrix } from './geometry'
 import { interfacePreference } from './interface-preference'
-import { activateDocumentFonts, kernelSvgPaths, kernelTextLayout } from './kernel/picking'
+import { activateDocumentFonts, kernelTextLayout } from './kernel/picking'
 import { container, node, paint, type DesignNode, type Matrix, type Network, type Point } from './model'
 import { pathNetwork } from './path-network'
 
@@ -169,6 +169,76 @@ export function canSketchConvertToOutlines(editor: Editor): boolean {
   return ids.every(id => canOutlineSingleInSketch(doc.nodes[id]))
 }
 
+type OutlinePlan = { network: Network; width: number; height: number; transform: Matrix; fillColor?: string }
+
+function clearOutlineSource(target: DesignNode) {
+  target.text = ''
+  delete target.textStyle
+  delete target.textRuns
+  delete target.textPath
+  delete target.styleRefs?.textStyle
+  for (const field of Object.keys(target.bindings ?? {})) {
+    if (field === 'text' || field === 'fontSize' || field.startsWith('textStyle.')) delete target.bindings![field]
+  }
+  delete target.vectorGeometry
+  delete target.arc
+  delete target.cornerRadius
+}
+
+function applyOutlinePlan(target: DesignNode, plan: OutlinePlan) {
+  clearOutlineSource(target)
+  target.kind = 'vector'
+  target.network = plan.network
+  target.width = plan.width
+  target.height = plan.height
+  target.transform = plan.transform
+  if (plan.fillColor !== undefined) {
+    target.fills = [paint(plan.fillColor)]
+    delete target.styleRefs?.fills
+    for (const field of Object.keys(target.bindings ?? {})) {
+      if (field.startsWith('fills.')) delete target.bindings![field]
+    }
+  }
+}
+
+function textOutlinePlans(layer: DesignNode): OutlinePlan[] {
+  const layout = kernelTextLayout(layer)
+  const spans = layout.spans.filter(span => span.path.trim())
+  if (!spans.length) return []
+  if (spans.length > 1 && spans.some(span => span.color != null)) {
+    // Match the kernel's rich-text span order and coordinate space. The source
+    // group owns compositing and the parent sees a single layout item.
+    return spans.map(span => ({
+      network: pathNetwork(span.path),
+      width: layer.width,
+      height: layer.height,
+      transform: [1, 0, 0, 1, 0, 0],
+      fillColor: span.color ?? undefined,
+    }))
+  }
+  const rebased = rebaseNetwork(pathNetwork(spans.map(span => span.path).join(' ')))
+  return rebased ? [{
+    network: rebased.network,
+    width: rebased.width,
+    height: rebased.height,
+    transform: multiply(layer.transform, [1, 0, 0, 1, rebased.offset.x, rebased.offset.y]),
+    fillColor: spans[0].color ?? undefined,
+  }] : []
+}
+
+function outlineGroupChildren(source: DesignNode, plans: OutlinePlan[]): DesignNode[] {
+  return plans.map((plan, index) => {
+    const child = node('vector')
+    child.name = `${source.name} ${index + 1}`
+    child.fills = structuredClone(source.fills)
+    child.strokes = structuredClone(source.strokes)
+    if (source.styleRefs?.fills) child.styleRefs = { fills: source.styleRefs.fills }
+    if (source.styleRefs?.strokes) (child.styleRefs ??= {}).strokes = source.styleRefs.strokes
+    applyOutlinePlan(child, plan)
+    return child
+  })
+}
+
 export async function sketchConvertToOutlines(editor: Editor): Promise<void> {
   if (!canSketchConvertToOutlines(editor)) return
   const { doc } = editor.state
@@ -180,46 +250,45 @@ export async function sketchConvertToOutlines(editor: Editor): Promise<void> {
     return
   }
   activateDocumentFonts(doc)
-  const converted = new Map<string, { network: Network; width: number; height: number; transform: Matrix; fillColor?: string }>()
+  const converted = new Map<string, OutlinePlan[]>()
   for (const layer of layers) {
     if (layer.kind === 'text') {
-      const layout = kernelTextLayout(layer)
-      const pathData = layout.spans.map(span => span.path).filter(Boolean).join(' ') || kernelSvgPaths(layer)?.fill || ''
-      if (!pathData.trim()) continue
-      const rebased = rebaseNetwork(pathNetwork(pathData))
-      if (!rebased) continue
-      const runColors = [...new Set(layout.spans.map(span => span.color).filter((color): color is string => !!color))]
-      converted.set(layer.id, {
-        network: rebased.network,
-        width: rebased.width,
-        height: rebased.height,
-        transform: multiply(layer.transform, [1, 0, 0, 1, rebased.offset.x, rebased.offset.y]),
-        fillColor: runColors.length === 1 ? runColors[0] : undefined,
-      })
+      const plans = textOutlinePlans(layer)
+      if (plans.length) converted.set(layer.id, plans)
     } else if (layer.kind !== 'vector') {
-      converted.set(layer.id, {
+      converted.set(layer.id, [{
         network: editableNetwork(layer),
         width: layer.width,
         height: layer.height,
         transform: [...layer.transform] as Matrix,
-      })
+      }])
     }
   }
   if (!converted.size) return
-  editor.update(ids, draft => {
-    const plan = converted.get(draft.id)
-    if (!plan) return
-    draft.kind = 'vector'
-    draft.network = plan.network
-    draft.width = plan.width
-    draft.height = plan.height
-    draft.transform = plan.transform
-    if (plan.fillColor && draft.fills.length) draft.fills = [{ ...draft.fills[0], kind: 'solid', color: plan.fillColor, visible: true }]
-    draft.text = ''
-    delete draft.textStyle
-    delete draft.textRuns
-    delete draft.vectorGeometry
-    delete draft.arc
-    delete draft.cornerRadius
-  }, '转换为轮廓')
+  const groups = new Map<string, DesignNode[]>()
+  for (const [id, plans] of converted) {
+    if (plans.length > 1) groups.set(id, outlineGroupChildren(doc.nodes[id], plans))
+  }
+  editor.change('转换为轮廓', draft => {
+    for (const [id, plans] of converted) {
+      const target = draft.nodes[id]
+      if (!target) continue
+      const children = groups.get(id)
+      if (!children) {
+        applyOutlinePlan(target, plans[0])
+        continue
+      }
+      clearOutlineSource(target)
+      target.kind = 'group'
+      target.fills = []
+      target.strokes = []
+      delete target.styleRefs?.fills
+      delete target.styleRefs?.strokes
+      for (const field of Object.keys(target.bindings ?? {})) {
+        if (field.startsWith('fills.') || field.startsWith('strokes.')) delete target.bindings![field]
+      }
+      target.children = children.map(child => child.id)
+      for (const child of children) draft.nodes[child.id] = child
+    }
+  }, ids, ids)
 }

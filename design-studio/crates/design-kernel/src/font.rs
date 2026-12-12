@@ -1208,6 +1208,45 @@ fn capital_height(face: &ttf_parser::Face<'_>) -> Option<i16> {
         face.glyph_bounding_box(face.glyph_index('H')?).map(|rect| rect.y_max)
     }).filter(|&height| height > 0)
 }
+/// Synthetic small caps for faces without `smcp`/`c2sc` (the bundled default
+/// Noto Sans SC has neither). Shaping already substituted the glyph when the
+/// font supports the feature; otherwise uppercase the glyph and scale its ink
+/// and advance to the conventional small-cap proportion while keeping the line
+/// box and authored UTF-16 offsets unchanged.
+const SYNTHETIC_SMALL_CAPS_SCALE: f64 = 0.8;
+fn synthetic_small_caps(
+    face: &ttf_parser::Face<'_>,
+    character: char,
+    glyph_id: u16,
+    case: TextCase,
+) -> Option<(u16, f64)> {
+    let cased = character.is_lowercase() || character.is_uppercase();
+    let applies = match case {
+        TextCase::SmallCaps => character.is_lowercase(),
+        TextCase::SmallCapsForced => cased,
+        _ => false,
+    };
+    if !applies {
+        return None;
+    }
+    // A different glyph means the shaper found smcp/c2sc (or a contextual
+    // substitution); leave the font's native small caps untouched.
+    if face.glyph_index(character).is_some_and(|glyph| glyph.0 == glyph_id) {
+        let upper = if character.is_lowercase() {
+            let mut chars = character.to_uppercase();
+            let value = chars.next()?;
+            if chars.next().is_some() {
+                return None;
+            }
+            value
+        } else {
+            character
+        };
+        let glyph = face.glyph_index(upper)?;
+        return Some((glyph.0, SYNTHETIC_SMALL_CAPS_SCALE));
+    }
+    None
+}
 #[derive(Clone, Serialize)]
 pub struct TextSpan {
     pub path: String,
@@ -4150,7 +4189,7 @@ impl Fonts {
                             raw_advance = advance * scale;
                         }
                     }
-                    let (width_scale, height_scale, ink_offset, advance) = if system_pingfang_ui {
+                    let (mut width_scale, mut height_scale, mut ink_offset, mut advance) = if system_pingfang_ui {
                         let (ui_upem, track_units) = pingfang_ui_track_units(size);
                         let ui_scale = 1000. / ui_upem;
                         let track_px = if last_in_cluster && p.x_advance > 0 {
@@ -4198,11 +4237,25 @@ impl Fonts {
                     } else {
                         (1., 1., Point::default(), raw_advance)
                     };
+                    let mut glyph_id = glyph.glyph_id as u16;
+                    if let Some((id, small)) = synthetic_small_caps(
+                        face.borrow_face(),
+                        text[byte..].chars().next().unwrap_or_default(),
+                        glyph_id,
+                        case,
+                    ) {
+                        glyph_id = id;
+                        width_scale *= small;
+                        height_scale *= small;
+                        ink_offset = Point::new(ink_offset.x * small, ink_offset.y * small);
+                        raw_advance *= small;
+                        advance *= small;
+                    }
                     let tracking = if last_in_cluster { cluster_tracking(runs, cluster, style) } else { 0. };
                     raw_advance += tracking;
                     glyphs.push(Glyph {
                         path_transform: None,
-                        id: glyph.glyph_id as u16,
+                        id: glyph_id,
                         font_id: id.to_owned(),
                         size,
                         weight,
@@ -5363,13 +5416,19 @@ impl Fonts {
                 break;
             }
         }
-        if lines.len() <= keep + 1 {
+        // A single unbreakable word can overflow a fixed-width line without
+        // producing a second wrapped line. Ending truncation still has to cut
+        // it and add the ellipsis, exactly like a hidden later line.
+        let single_line_overflow = lines.len() == keep + 1
+            && box_width.is_some_and(|width| lines[keep].width > width + EPS);
+        if !single_line_overflow && lines.len() <= keep + 1 {
             return Ok(());
         }
-        let hidden = lines
-            .iter()
-            .skip(keep + 1)
-            .any(|line| line.end > line.start)
+        let hidden = single_line_overflow
+            || lines
+                .iter()
+                .skip(keep + 1)
+                .any(|line| line.end > line.start)
             || lines.len() > keep + 2;
         glyphs.retain(|glyph| {
             lines
@@ -8066,6 +8125,52 @@ mod list_tests {
             .node_layout(&node("ab\ncd", serde_json::json!({"list":"bullet","direction":"rtl"}), 400.), None)
             .unwrap();
         assert!(rtl.list_markers.is_empty());
+    }
+
+    #[test]
+    fn small_caps_fall_back_to_synthetic_uppercase_when_the_face_has_no_smcp() {
+        let fonts = fonts();
+        let plain = fonts.node_layout(&node("small", serde_json::json!({}), 400.), None).unwrap();
+        let small = fonts
+            .node_layout(&node("small", serde_json::json!({"textCase":"smallCaps"}), 400.), None)
+            .unwrap();
+        let face = fonts.face("default", 400.).unwrap();
+        let face = face.borrow_face();
+        assert_eq!(plain.glyphs[0].id, face.glyph_index('s').unwrap().0);
+        assert_eq!(small.glyphs[0].id, face.glyph_index('S').unwrap().0);
+        assert!(small.glyphs[0].advance < plain.glyphs[0].advance);
+        assert!((small.glyphs[0].advance / plain.glyphs[0].advance - 0.8).abs() < 1e-9);
+        // The authored lowercase string and line box stay untouched.
+        assert_eq!(small.lines.len(), plain.lines.len());
+        assert_eq!(small.lines[0].height, plain.lines[0].height);
+    }
+
+    #[test]
+    fn ending_truncation_cuts_a_single_overlong_unbreakable_line() {
+        let fonts = fonts();
+        let text = "A".repeat(60);
+        let mut node = node(&text, serde_json::json!({
+            "wrap": false, "truncation": "ending", "maxLines": 1, "fontId": "default", "lineHeight": 1.25
+        }), 80.);
+        node.height = 24.;
+        let mut over = node.clone();
+        let over_style = over.text_style.as_mut().unwrap();
+        over_style.truncation.clear();
+        over_style.max_lines = None;
+        let plain = fonts.node_layout(&over, Some(80.)).unwrap();
+        assert_eq!(plain.lines.len(), 1, "an unbreakable word stays on one line");
+        assert!(plain.lines[0].width > 80., "fixture overflows: {}", plain.lines[0].width);
+        let layout = fonts.node_layout(&node, Some(80.)).unwrap();
+        assert_eq!(layout.lines.len(), 1);
+        assert!(layout.lines[0].width <= 82., "kept width {}", layout.lines[0].width);
+        assert!(layout.lines[0].end < text.encode_utf16().count());
+        let ellipsis = fonts
+            .face("default", 400.)
+            .unwrap()
+            .borrow_face()
+            .glyph_index('…')
+            .unwrap();
+        assert_eq!(layout.glyphs.last().unwrap().id, ellipsis.0);
     }
 }
 
