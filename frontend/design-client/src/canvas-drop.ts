@@ -3,12 +3,15 @@ import { kernelFillWorld } from './kernel/picking'
 import { interfacePreference } from './interface-preference'
 import { canNestSketchRoots } from './sketch-sections'
 import { interactivePath } from './selection-hierarchy'
-import type { DesignDocument, Point } from './model'
+import type { DesignDocument, DesignNode, Matrix, Point } from './model'
 import { immutableDocument } from './immutable-document'
 import { poseDocumentSource } from './pose-document'
 
 export type CanvasDropIndex = { document: string; page: string; parents: ParentMap; frames: { id:string; ancestors:string[] }[] }
 const immutableIndexSources = new WeakMap<CanvasDropIndex, WeakRef<DesignDocument>>()
+type DropFrameGeometry = { world: Matrix; inv: Matrix }
+type DropFrameProof = DropFrameGeometry & { path: readonly DesignNode[] }
+const dropFrameProofs = new WeakMap<CanvasDropIndex['frames'][number], DropFrameProof>()
 /** A gesture fixes hierarchy eligibility. Geometry and visibility remain live:
  * moving layout children can resize their stationary parent frame. */
 export function createCanvasDropIndex(doc: DesignDocument, page: string, parents: ParentMap = allParents(doc)): CanvasDropIndex {
@@ -40,11 +43,39 @@ export function releaseDropIndex(index: CanvasDropIndex | undefined, document: D
   const source = immutableIndexSources.get(index)?.deref()
   if (source && (document === source || poseDocumentSource(source, document))) return index
 }
+
+function dropFrameGeometry(doc: DesignDocument, page: string, node: DesignNode, parents: ParentMap,
+  entry?: CanvasDropIndex['frames'][number]): DropFrameGeometry | undefined {
+  const saved = entry && dropFrameProofs.get(entry)
+  if (entry && saved) {
+    let id: string | undefined = node.id
+    let i = saved.path.length - 1
+    while (i >= 0 && id && doc.nodes[id] === saved.path[i]) {
+      id = parents.get(id)
+      i--
+    }
+    if (i < 0 && id === page && !doc.nodes[page]) return saved
+    dropFrameProofs.delete(entry)
+  }
+  const path = interactivePath(doc, page, node.id, false, parents)
+  if (!path.length || path.some(id => doc.nodes[id].instance || doc.nodes[id].instanceOrigin)) return
+  const world = worldMatrix(doc, node.id, parents)
+  const inv = inverse(world)
+  // The same frozen records and parent links prove visibility, eligibility and
+  // the exact ordered affine operations. A page ID must terminate both walks.
+  if (entry && immutableDocument(node) && !doc.nodes[page]) {
+    const records = path.map(id => doc.nodes[id])
+    if (records.every(immutableDocument)) dropFrameProofs.set(entry, { path: records, world, inv })
+  }
+  return { world, inv }
+}
+
 /** Frame-local geometry handles rotation. The optional gesture index avoids a
  * full scene walk on every pointermove; it never caches camera-space pixels. */
 export function canvasDropFrame(doc: DesignDocument, page: string, roots: readonly string[], point: Point, force = false, index?: CanvasDropIndex,
   { pruneClippedRoots = false, allowOversize = false }: { pruneClippedRoots?: boolean; allowOversize?: boolean } = {}): string | undefined {
-  const indexed=index?.document===doc.id&&index.page===page?index:createCanvasDropIndex(doc,page)
+  const gesture = index?.document === doc.id && index.page === page ? index : undefined
+  const indexed = gesture ?? createCanvasDropIndex(doc, page)
   const moving=new Set(roots),parents=indexed.parents
   const sketchRoots = interfacePreference.getSnapshot().uiMode === 'sketch' ? roots.map(id => doc.nodes[id]) : undefined
   let lastRoot: string | undefined, outsideRoot = false
@@ -63,9 +94,10 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
     const n=doc.nodes[entry.id]
     if(!n || moving.has(n.id) || entry.ancestors.some(id=>moving.has(id)))continue
     if (sketchRoots && !canNestSketchRoots(n, sketchRoots)) continue
-    const path=interactivePath(doc,page,n.id,false,parents)
-    if(!path.length || path.some(id=>doc.nodes[id].instance || doc.nodes[id].instanceOrigin))continue
-    const world=worldMatrix(doc,n.id,parents),inv=inverse(world),local=apply(inv,point)
+    const geometry = dropFrameGeometry(doc, page, n, parents, gesture ? entry : undefined)
+    if (!geometry) continue
+    const { world, inv } = geometry
+    const local = apply(inv, point)
     if(local.x<0||local.y<0||local.x>n.width||local.y>n.height)continue
     if(!kernelFillWorld(n,point,world,1))continue
     if(entry.ancestors.some(id=>doc.nodes[id].clip&&!kernelFillWorld(doc.nodes[id],point,worldMatrix(doc,id,parents),1)))continue
