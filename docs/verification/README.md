@@ -13,6 +13,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-12 Figma 与 Sketch 桌面组件、文件往返及 Agent 性能](DESKTOP_COMPONENT_PARITY_20261212.zh-CN.md)
 - [2026-12-11 Rust 编译设置与休眠高性能特性优化](RUST_COMPILE_AND_FEATURE_OPTIMIZATION_20261211.zh-CN.md)（panic=abort、快速链接器、target-cpu、sonic/rkyv/thin-vec 转默认、持久扫描线池、现代 wasm-opt）
 - [2026-12-11 全栈火焰图 profiling 基础设施与构建 profile](FULL_STACK_FLAMEGRAPH_PROFILING_20261211.zh-CN.md)（`[profile.profiling]`、`scripts/profile-flame.mjs` 四目标入口、CDP tracing 默认关闭开关；基础设施记录，非实测结论）
 - [拖拽帧预算门禁（阈值与变体说明）](DRAG_FRAME_BUDGET_GATES.zh-CN.md)（基准脚本指标定义、§8 阈值表、变体运行方式；实测记录见文内引用）

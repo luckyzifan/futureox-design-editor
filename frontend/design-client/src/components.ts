@@ -734,46 +734,87 @@ export function resetInstance(d: DesignDocument, id: string) {
   }
 }
 
-/** Write an instance's authored overrides onto its main component, then clear them. */
+/** Promote transferable overrides and retain local changes that were not written. */
 export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
   const ownerId = instanceOwner(d, id)
-  const owner = ownerId ? d.nodes[ownerId] : undefined
-  const instance = owner?.instance
+  const instance = ownerId ? d.nodes[ownerId]?.instance : undefined
   if (!ownerId || !instance) return false
   const main = d.nodes[instance.componentId]
   if (!main?.component) return false
   const targets = templateMap(d, main.id)
   const allowed = new Set<string>(overrideFields)
   const patches = new Map<string, Record<string, unknown>>()
+  const swaps = new Map<string, string>()
+  const remaining = cloneValue(instance)
+  const addPatch = (targetId: string, field: string, value: unknown) => {
+    const patch = patches.get(targetId) ?? {}
+    patch[field] = cloneValue(value)
+    patches.set(targetId, patch)
+  }
+  const component = cloneValue(main.component)
+  const fieldForProperty = (prop: ComponentProperty) =>
+    prop.kind === 'text' ? 'text' : prop.kind === 'boolean' ? 'visible' : 'swapComponent'
+  const sharedFields = new Map<string, boolean>()
+  const promotedFields = new Map<string, string | boolean>()
+  for (const prop of Object.values(component.properties)) {
+    if (prop.unbound) continue
+    const field = fieldForProperty(prop)
+    const keys = [prop.targetKey, ...(prop.alsoTargets ?? [])]
+    for (const key of keys) {
+      const fieldKey = `${key}:${field}`
+      sharedFields.set(fieldKey, keys.length > 1 || sharedFields.has(fieldKey))
+    }
+  }
+  let properties = false
+  for (const [propId, value] of Object.entries(instance.propertyValues)) {
+    const prop = component.properties[propId]
+    if (!prop || prop.unbound) continue
+    const keys = [prop.targetKey, ...(prop.alsoTargets ?? [])]
+    const targetIds = keys.map(key => targets.get(key))
+    if (!targetIds.every((targetId): targetId is string => !!targetId && !!d.nodes[targetId])) continue
+    const field = fieldForProperty(prop)
+    if (field === 'swapComponent') {
+      if (typeof value !== 'string' || !d.nodes[value]?.component || targetIds.some(targetId => !d.nodes[targetId].instance)) continue
+      for (const targetId of targetIds) swaps.set(targetId, value)
+    } else {
+      if (typeof value !== (field === 'text' ? 'string' : 'boolean')) continue
+      for (const targetId of targetIds) addPatch(targetId, field, value)
+    }
+    prop.defaultValue = value
+    for (const key of keys) promotedFields.set(`${key}:${field}`, value)
+    delete remaining.propertyValues[propId]
+    properties = true
+  }
   for (const [key, values] of Object.entries(instance.overrides)) {
     const targetId = targets.get(key)
     if (!targetId || !d.nodes[targetId]) continue
     for (const [field, value] of Object.entries(values)) {
-      if (!allowed.has(field) || field === 'variableModes' || field === 'bindings') continue
-      const patch = patches.get(targetId) ?? {}
-      patch[field] = cloneValue(value)
-      patches.set(targetId, patch)
+      const fieldKey = `${key}:${field}`
+      // FIG may store a property and its identical explicit override.
+      if (promotedFields.has(fieldKey)) {
+        if (promotedFields.get(fieldKey) === value) delete remaining.overrides[key][field]
+        continue
+      }
+      // Keep per-layer edits when changing the default would edit other fields.
+      if (sharedFields.get(fieldKey)) continue
+      if (field === 'swapComponent') {
+        if (typeof value !== 'string' || !d.nodes[targetId].instance || !d.nodes[value]?.component) continue
+        swaps.set(targetId, value)
+      } else {
+        if (!allowed.has(field) || field === 'variableModes' || field === 'bindings') continue
+        addPatch(targetId, field, value)
+      }
+      delete remaining.overrides[key][field]
     }
+    if (!Object.keys(remaining.overrides[key]).length) delete remaining.overrides[key]
   }
-  const component = cloneValue(main.component)
-  let properties = false
-  for (const [propId, value] of Object.entries(instance.propertyValues)) {
-    const prop = component.properties[propId]
-    if (!prop || prop.kind === 'instance-swap') continue
-    const targetId = targets.get(prop.targetKey)
-    if (!targetId || !d.nodes[targetId]) continue
-    const patch = patches.get(targetId) ?? {}
-    if (prop.kind === 'text' && typeof value === 'string') patch.text = value
-    else if (prop.kind === 'boolean' && typeof value === 'boolean') patch.visible = value
-    else continue
-    patches.set(targetId, patch)
-    prop.defaultValue = value
-    properties = true
-  }
-  if (!patches.size && !properties) return false
+  if (!patches.size && !swaps.size) return false
   for (const [targetId, patch] of patches) d.nodes[targetId] = { ...d.nodes[targetId], ...patch }
+  for (const [targetId, replacement] of swaps) {
+    if (d.nodes[targetId].instance?.componentId !== replacement) swapInstance(d, targetId, replacement)
+  }
   if (properties) d.nodes[main.id] = { ...d.nodes[main.id], component }
-  resetInstance(d, ownerId)
+  d.nodes[ownerId] = { ...d.nodes[ownerId], instance: remaining }
   return true
 }
 export function setProperty(d: DesignDocument, id: string, key: string, value: string | boolean) {
