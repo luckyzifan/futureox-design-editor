@@ -303,6 +303,67 @@ test('a commit receipt without a fresh root key cannot rebind or close the dirty
  expect(document.querySelector('[role=alert]')!.textContent).toContain('保存回执缺少有效的源对象位置')
 })
 
+test('drawing and deleting inside a large Sketch board save across native root receipts', async () => {
+ const doc=blank('Board'), board=node('frame',0,0,300,240), child=node('rectangle',20,20,40,30)
+ board.children=[child.id]
+ doc.nodes[board.id]=board
+ doc.nodes[child.id]=child
+ doc.pages[0].children=[board.id]
+ const live={owner:{documentId:'source',sessionEpoch:1},revision:0,name:'large.sketch',format:'sketch',
+  expandedBytes:1082130432,maxExpandedBytes:4294967296,indexedObjects:4000,dirty:false,undoCount:0,redoCount:0}
+ const item={key:'1:0',id:board.id,name:'Board',kind:'artboard',bytes:34000,part:'page.json',hasChildren:true}
+ const scene=vi.fn(async()=>({status:'ok',json:JSON.stringify(doc),warnings:[],nodes:2,bytes:4000}))
+ const sceneCommit=vi.fn(async (_value:{json:string;key:string;expectedRevision:number})=>{
+  live.revision++
+  live.dirty=true
+  return {status:'ok',...live,key:live.revision===1?'1:7':'1:8'}
+ })
+ const bridge={open:async()=>({status:'ok',...live}),
+  children:async()=>({status:'ok',items:[item],total:1,hasMore:false}),scene,sceneCommit} as unknown as LargeDocumentBridge
+ await act(async()=>root.render(<LargeDocumentWorkspace renderWorkbench={workbench} bridge={bridge} parentEditor={parent} onExit={()=>{}} onWindowClose={async()=>{}}/>))
+ expect(document.querySelector('[aria-label="Shared canvas boundary"]')).not.toBeNull()
+ const editor=binding.editor!
+ let inserted=''
+ await act(async()=>{inserted=editor.add('rectangle',{x:65,y:35,width:26,height:31},board.id)})
+ await act(async()=>button('保存修改').click())
+ const first=sceneCommit.mock.calls[0][0]
+ expect(first).toMatchObject({key:'1:0',expectedRevision:0})
+ expect(JSON.parse(first.json).nodePatches[board.id]).toEqual({set:{children:[child.id,inserted]}})
+ expect(JSON.parse(first.json).subtree[inserted]).toMatchObject({kind:'rectangle',width:26})
+ await act(async()=>{editor.select([inserted]);editor.remove()})
+ await act(async()=>button('保存修改').click())
+ const second=sceneCommit.mock.calls[1][0]
+ expect(second).toMatchObject({key:'1:7',expectedRevision:1})
+ expect(JSON.parse(second.json).subtree[inserted]).toBeNull()
+ expect(JSON.parse(second.json).nodePatches[board.id]).toEqual({set:{children:[child.id]}})
+ expect(editor.authoredDocument.nodes[inserted]).toBeUndefined()
+ expect(document.querySelector('[role=alert]')).toBeNull()
+})
+
+test('a paged source sends visible root order for drawing and uses the new range receipt', async () => {
+ const doc=blank('Page window'), layer=node('rectangle',0,0,120,120)
+ doc.nodes[layer.id]=layer
+ doc.pages[0].children=[layer.id]
+ const status={owner:{documentId:'source',sessionEpoch:1},revision:0,name:'source.sketch',format:'sketch',
+  expandedBytes:1082130432,maxExpandedBytes:4294967296,indexedObjects:12000,dirty:false,undoCount:0,redoCount:0}
+ const row={key:'1:0',id:doc.pages[0].id,name:'Page window',kind:'page',bytes:1073741824,part:'page.json',hasChildren:true}
+ const sceneCommit=vi.fn(async(_value:{json:string;key:string})=>({status:'ok',...status,revision:1,key:'1:0',
+  pageRange:{offset:0,end:2,totalRoots:4,nextOffset:2}}))
+ const bridge={open:async()=>({status:'ok',...status}),children:async()=>({status:'ok',items:[row],total:1,hasMore:false}),
+  scene:async()=>({status:'ok',json:JSON.stringify(doc),warnings:[],nodes:1,bytes:1024,
+    pageRange:{offset:0,end:1,totalRoots:3,nextOffset:1}}),sceneCommit} as unknown as LargeDocumentBridge
+ await act(async()=>root.render(<LargeDocumentWorkspace renderWorkbench={workbench} bridge={bridge} parentEditor={parent} onExit={()=>{}} onWindowClose={async()=>{}}/>))
+ const editor=binding.editor!
+ let inserted=''
+ await act(async()=>{inserted=editor.add('rectangle',{x:170,y:20,width:20,height:20})})
+ await act(async()=>button('保存修改').click())
+ expect(sceneCommit).toHaveBeenCalledOnce()
+ const wire=JSON.parse(sceneCommit.mock.calls[0][0].json)
+ expect(wire.pageRoots).toEqual([layer.id,inserted])
+ expect(wire.subtree[inserted]).toMatchObject({kind:'rectangle'})
+ expect(document.querySelector('[role=alert]')).toBeNull()
+})
+
 test('automatic board entry and sidebar refresh never overlap the source operation lane',async()=>{
  const doc=blank('Board'),layer=node('rectangle',0,0,20,20);doc.nodes[layer.id]=layer;doc.pages[0].children=[layer.id]
  const status={owner:{documentId:'source',sessionEpoch:1},revision:0,name:'source.sketch',format:'sketch',expandedBytes:100,maxExpandedBytes:1e12,indexedObjects:2,dirty:false,undoCount:0,redoCount:0}

@@ -4,6 +4,57 @@
 use super::*;
 use std::sync::atomic::AtomicUsize;
 
+/// Bind references from the native baseline to the original archive's
+/// members. Resolve the member name through the ZIP directory so duplication
+/// does not need the bitmap's pixels or a new archive entry.
+pub(super) fn existing_links(
+    session: &Session,
+    document: &futureox_design_kernel::scene::Document,
+    cancel: &AtomicBool,
+) -> Result<futureox_design_kernel::interop::SketchImageLinks> {
+    let owner = session.directory.file_name().and_then(|name| name.to_str())
+        .ok_or_else(|| issue("Missing source image owner"))?;
+    let mut keys = BTreeMap::<&str, BTreeMap<&str, [u32; 2]>>::new();
+    for node in document.nodes.values() {
+        check_cancel(cancel).map_err(issue)?;
+        for paint in node.fills.iter().chain(node.strokes.iter().map(|stroke| &stroke.paint)) {
+            if let Some(uri) = paint.image.as_deref()
+                && let Some((key, extent)) = futureox_design_kernel::source_bitmap_pixels::archive_key(uri, owner).map_err(issue)?
+            {
+                keys.entry(key).or_default().insert(uri, extent);
+            }
+        }
+    }
+    let mut links = BTreeMap::new();
+    if keys.is_empty() {
+        return Ok(links);
+    }
+    let mut archive = zip::ZipArchive::new(File::open(session.directory.join("source")).map_err(issue)?)
+        .map_err(issue)?;
+    for i in 0..archive.len() {
+        check_cancel(cancel).map_err(issue)?;
+        let entry = archive.by_index_raw(i).map_err(issue)?;
+        let raw = entry.name_raw();
+        if !raw.starts_with(b"images/") || entry.is_dir() {
+            continue;
+        }
+        if let Some(uris) = keys.remove(digest(raw).as_str()) {
+            let member = std::str::from_utf8(raw).map_err(issue)?.to_owned();
+            for (uri, extent) in uris {
+                links.insert(uri.to_owned(), (member.clone(), extent));
+            }
+        }
+        if keys.is_empty() {
+            break;
+        }
+    }
+    if !keys.is_empty() {
+        return Err(issue("A source image is missing from its working archive"));
+    }
+    Ok(links)
+}
+
+
 fn publish(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     if path.is_file() {

@@ -3,6 +3,7 @@ import { equalValue, peekChangedNodes } from './document-patch'
 import { emptySystem } from './design-system'
 import { sketchPageColor } from './sketch-page-color'
 import { remapInstance } from './components'
+import { sketchExportPresetBindings } from './sketch-node-bindings'
 
 export type SourceNodeEdit={patch:Record<string,unknown>;geometryScale?:[number,number];variantCatalog?:{properties:string;inactive?:string}}
 // This is a transport proof, not a second mutation implementation. The native
@@ -150,4 +151,66 @@ export function sourceSceneEdits(before: DesignDocument, after: DesignDocument) 
   }
   if (!equalValue(old,next) && JSON.stringify(old)!==JSON.stringify(next)) throw Error(structureError)
   return changes
+}
+
+
+/** Structural saves contain changed authored nodes from the current view.
+ * A page edit also carries the order of roots owned by that window. */
+export function sourceSubtreeEdits(before: DesignDocument, after: DesignDocument, root: string, page = false) {
+  const oldRoots = before.pages[0]?.children
+  const nextRoots = after.pages[0]?.children
+  if (!oldRoots || !nextRoots || (!page && (oldRoots.length !== 1 || oldRoots[0] !== root)))
+    return undefined
+  const changes = peekChangedNodes(before, after)
+  const changedRoots = page && !equalValue(oldRoots, nextRoots)
+  if (!changedRoots && !Object.entries(changes).some(([id, node]) => !node || !before.nodes[id]))
+    return undefined
+  const { nodes: omittedBefore, ...beforeHeader } = before
+  const { nodes: omittedAfter, ...afterHeader } = after
+  if (page) {
+    beforeHeader.pages = beforeHeader.pages.map((entry, index) => index === 0 ? { ...entry, children: [] } : entry)
+    afterHeader.pages = afterHeader.pages.map((entry, index) => index === 0 ? { ...entry, children: [] } : entry)
+  }
+  const subtree: typeof changes = Object.create(null)
+  const nodePatches: Record<string, { set: Record<string, unknown>; remove?: string[] }> = Object.create(null)
+  const copiedExportMetadata: Record<string, Record<string, string>> = Object.create(null)
+  const metadata = afterHeader.designSystem?.sketchContainers?.nodeMetadata as Metadata | undefined
+  for (const [id, next] of Object.entries(changes)) {
+    const previous = before.nodes[id]
+    if (!previous || !next) {
+      subtree[id] = next
+      const entry = next && metadata?.[id]
+      if (entry?.bindings && Object.keys(entry).length === 1 &&
+          Object.keys(entry.bindings).every(key => sketchExportPresetBindings.some(allowed => allowed === key)))
+        copiedExportMetadata[id] = entry.bindings
+      continue
+    }
+    // Keep the native record's untouched fields, including values that
+    // received different serialization defaults in the working editor.
+    const oldFields = previous as Record<string, unknown>
+    const fields = next as Record<string, unknown>
+    const set: Record<string, unknown> = Object.create(null)
+    const remove: string[] = []
+    for (const field of new Set([...Object.keys(oldFields), ...Object.keys(fields)])) {
+      if (equalValue(oldFields[field], fields[field])) continue
+      if (fields[field] === undefined) remove.push(field)
+      else set[field] = fields[field]
+    }
+    if (Object.keys(set).length || remove.length)
+      nodePatches[id] = { set, ...(remove.length ? { remove } : {}) }
+  }
+  const copiedIds = Object.keys(copiedExportMetadata)
+  if (copiedIds.length) {
+    const baselineMetadata = beforeHeader.designSystem?.sketchContainers?.nodeMetadata
+    const remainingMetadata = { ...metadata }
+    for (const id of copiedIds) delete remainingMetadata[id]
+    const sketchContainers = { ...afterHeader.designSystem!.sketchContainers }
+    if (baselineMetadata || Object.keys(remainingMetadata).length) sketchContainers.nodeMetadata = remainingMetadata
+    else delete sketchContainers.nodeMetadata
+    afterHeader.designSystem = { ...afterHeader.designSystem!, sketchContainers }
+  }
+  if (!equalValue(beforeHeader, afterHeader))
+    throw Error('请在当前源对象内编辑图层，保留页面设置。')
+  return { subtree, ...(Object.keys(nodePatches).length ? { nodePatches } : {}),
+    ...(copiedIds.length ? { copiedExportMetadata } : {}), ...(page ? { pageRoots: nextRoots } : {}) }
 }

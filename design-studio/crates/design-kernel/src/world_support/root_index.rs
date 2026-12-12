@@ -1,5 +1,9 @@
 //! Broad-phase query over one immutable list of painter-ordered roots.
-use super::{Bounds, Entry, WorldSupport, outside, projected_entry};
+use super::{
+    Bounds, Entry, WorldSupport,
+    columns::{LANES, ProjectionBlock},
+    outside,
+};
 use crate::math::{Rect, Transform};
 use std::{mem::size_of, ops::Range};
 
@@ -8,13 +12,65 @@ const LEAF_ROOTS: usize = 8;
 pub(crate) struct RootIndex {
     ranks: Vec<usize>,
     fallback: Vec<usize>,
-    nodes: Vec<Branch>,
+    nodes: BranchColumns,
 }
 
+// Links stay compact and every geometric field is stored in the same
+// numeric column order as leaf proofs. u32::MAX identifies a leaf branch.
+#[repr(C)]
 struct Branch {
-    entry: Entry,
-    span: Range<usize>,
-    children: Option<[usize; 2]>,
+    start: u32,
+    end: u32,
+    children: [u32; 2],
+}
+
+struct BranchColumns {
+    links: Vec<Branch>,
+    support: Vec<ProjectionBlock>,
+}
+
+impl BranchColumns {
+    fn with_capacity(count: usize) -> Self {
+        Self {
+            links: Vec::with_capacity(count),
+            support: Vec::with_capacity(count.div_ceil(LANES)),
+        }
+    }
+
+    fn upper_bytes(count: usize) -> usize {
+        count.saturating_mul(size_of::<Branch>()).saturating_add(
+            count
+                .div_ceil(LANES)
+                .saturating_mul(size_of::<ProjectionBlock>()),
+        )
+    }
+
+    fn push(&mut self, span: Range<usize>, entry: &Entry) -> usize {
+        let index = self.links.len();
+        if index % LANES == 0 {
+            self.support.push(ProjectionBlock::default());
+        }
+        self.links.push(Branch {
+            start: span.start as u32,
+            end: span.end as u32,
+            children: [u32::MAX; 2],
+        });
+        self.write(index, entry);
+        index
+    }
+
+    fn write(&mut self, index: usize, entry: &Entry) {
+        self.support[index / LANES].write(index % LANES, entry);
+    }
+
+    #[inline]
+    fn project(&self, index: usize, camera: Transform) -> Bounds {
+        self.support[index / LANES].project(index % LANES, camera)
+    }
+
+    fn set_children(&mut self, index: usize, left: usize, right: usize) {
+        self.links[index].children = [left as u32, right as u32];
+    }
 }
 
 impl RootIndex {
@@ -24,7 +80,10 @@ impl RootIndex {
         budget: usize,
         checkpoint: impl Fn() -> Result<(), String>,
     ) -> Result<Option<Self>, String> {
-        if roots.len() <= LEAF_ROOTS || !support.has_certificates() {
+        if roots.len() <= LEAF_ROOTS
+            || roots.len() > u32::MAX as usize
+            || !support.has_certificates()
+        {
             return Ok(None);
         }
         // Median leaves contain at least half a leaf of roots. Charge both
@@ -33,7 +92,7 @@ impl RootIndex {
         let bytes = roots
             .len()
             .saturating_mul(size_of::<(usize, Entry)>() + 2 * size_of::<usize>())
-            .saturating_add(branches.saturating_mul(size_of::<Branch>()));
+            .saturating_add(BranchColumns::upper_bytes(branches));
         if bytes > super::LIMIT.min(budget).saturating_sub(support.bytes()) {
             return Ok(None);
         }
@@ -45,7 +104,7 @@ impl RootIndex {
             }
             match support.entries.get(id) {
                 Some(entry) if matches!(entry.bounds, Bounds::Box(_)) => {
-                    indexed.push((rank, *entry))
+                    indexed.push((rank, entry))
                 }
                 _ => fallback.push(rank),
             }
@@ -53,7 +112,7 @@ impl RootIndex {
         if indexed.len() <= LEAF_ROOTS {
             return Ok(None);
         }
-        let mut nodes = Vec::with_capacity(branches);
+        let mut nodes = BranchColumns::with_capacity(branches);
         Self::split(&mut indexed, 0, &mut nodes, &checkpoint)?;
         let ranks = indexed.into_iter().map(|(rank, _)| rank).collect();
         Ok(Some(Self {
@@ -66,7 +125,7 @@ impl RootIndex {
     fn split(
         roots: &mut [(usize, Entry)],
         offset: usize,
-        nodes: &mut Vec<Branch>,
+        nodes: &mut BranchColumns,
         checkpoint: &impl Fn() -> Result<(), String>,
     ) -> Result<usize, String> {
         checkpoint()?;
@@ -85,12 +144,7 @@ impl RootIndex {
             combined.path_halo = combined.path_halo.max(entry.path_halo);
             combined.fixed_path = combined.fixed_path.max(entry.fixed_path);
         }
-        let index = nodes.len();
-        nodes.push(Branch {
-            entry: combined,
-            span: offset..offset + roots.len(),
-            children: None,
-        });
+        let index = nodes.push(offset..offset + roots.len(), &combined);
         if roots.len() > LEAF_ROOTS {
             let Bounds::Box(bounds) = combined.bounds else {
                 unreachable!("indexed roots have boxes");
@@ -111,7 +165,7 @@ impl RootIndex {
             let (left, right) = roots.split_at_mut(middle);
             let left = Self::split(left, offset, nodes, checkpoint)?;
             let right = Self::split(right, offset + middle, nodes, checkpoint)?;
-            nodes[index].children = Some([left, right]);
+            nodes.set_children(index, left, right);
         }
         Ok(index)
     }
@@ -128,17 +182,18 @@ impl RootIndex {
         let mut pending = vec![0];
         while let Some(index) = pending.pop() {
             checkpoint()?;
-            let node = &self.nodes[index];
+            let node = &self.nodes.links[index];
             // Merged bounds and positive error terms are conservative.
             // An uncertain projection, including overflow, visits the leaves.
-            if outside(projected_entry(&node.entry, camera), guard) {
+            if outside(self.nodes.project(index, camera), guard) {
                 continue;
             }
-            if let Some(children) = node.children {
-                pending.extend(children);
+            if node.children[0] != u32::MAX {
+                pending.extend(node.children.map(|child| child as usize));
             } else {
+                let span = node.start as usize..node.end as usize;
                 visible.extend(
-                    self.ranks[node.span.clone()]
+                    self.ranks[span]
                         .iter()
                         .copied()
                         .filter(|&rank| !support.culls(id(rank), camera, guard)),

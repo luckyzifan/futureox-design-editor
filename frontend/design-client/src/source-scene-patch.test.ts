@@ -1,7 +1,37 @@
 import {expect,test} from 'vitest'
-import {node,type CurveCommand} from './model'
+import {blank,node,type CurveCommand} from './model'
 import {resizedNode} from './selection-properties'
 import {sourceNodeEdit} from './source-scene-patch'
+import { sourceSubtreeEdits } from './source-scene-patch'
+import { duplicateGraph } from './duplicate-graph'
+import { setSketchNodeBinding } from './sketch-node-bindings'
+
+test('a copied layer carries only its native export bindings in the source edit', () => {
+  const before = blank('Source')
+  const root = node('group'), bitmap = node('rectangle')
+  bitmap.exportSettings = [{ id: 'preset', format: 'png', scale: 0, suffix: '-wide' }]
+  const fields = JSON.stringify([{ index: 0, fields: { visibleScaleType: 1, absoluteSize: 96 } }])
+  setSketchNodeBinding(before, bitmap, 'sketchExportFormatFields', fields)
+  setSketchNodeBinding(before, bitmap, 'sketchTrimTransparentPixels', 'true')
+  setSketchNodeBinding(before, bitmap, 'sketchUserDescription', 'Source-only note')
+  before.nodes[root.id] = root
+  before.nodes[bitmap.id] = bitmap
+  root.children = [bitmap.id]
+  before.pages[0].children = [root.id]
+  const after = structuredClone(before)
+  const [copy] = duplicateGraph(after, {
+    nodes: { [bitmap.id]: bitmap }, roots: [bitmap.id], document: before,
+  }).roots
+  expect(sourceSubtreeEdits(before, after, root.id)).toMatchObject({
+    subtree: { [copy]: { exportSettings: bitmap.exportSettings } },
+    copiedExportMetadata: { [copy]: {
+      sketchExportFormatFields: fields,
+      sketchTrimTransparentPixels: 'true',
+    } },
+  })
+  setSketchNodeBinding(after, after.nodes[copy], 'sketchUserDescription', 'Unrelated metadata')
+  expect(() => sourceSubtreeEdits(before, after, root.id)).toThrow()
+})
 test('large unchanged paths stay out of placement updates; proven scale is sent as an operation',()=>{
   const shape=node('vector',0,0,20000,100)
   const fill:CurveCommand[]=[{move:[0,0]},...Array.from({length:12000},(_,i)=>({line:[i+0.123456789012345,20] as [number,number]})),{line:[0,0]},'close']
@@ -138,4 +168,22 @@ test('a local nested symbol replacement carries its own label across two sets an
     expect(editor.authoredDocument).toEqual(before)
     expect(sourceSceneEdits(after,before)).toEqual({[id(8)]:{patch:{instance:before.nodes[id(8)].instance}}})
   }finally{editor.dispose();interfacePreference.reset()}
+})
+
+test('a complete source root emits insert and delete deltas without page metadata', () => {
+  const root = node('group', 0, 0)
+  const old = node('rectangle', 0, 0)
+  const added = node('rectangle', 10, 10)
+  root.children = [old.id]
+  const before = blank('artboard')
+  before.pages[0].children = [root.id]
+  before.nodes[root.id] = root
+  before.nodes[old.id] = old
+  const nextRoot = { ...root, children: [added.id] }
+  const after = { ...before, nodes: { [root.id]: nextRoot, [added.id]: added } }
+  expect(sourceSubtreeEdits(before, after, root.id)).toEqual({
+    subtree: { [old.id]: null, [added.id]: added },
+    nodePatches: { [root.id]: { set: { children: [added.id] } } },
+  })
+  expect(sourceSubtreeEdits(before, after, old.id)).toBeUndefined()
 })

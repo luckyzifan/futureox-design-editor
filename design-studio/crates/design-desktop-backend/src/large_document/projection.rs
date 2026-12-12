@@ -419,6 +419,11 @@ fn sketch_roots_in(s:&Session,roots:Vec<Value>,facts:RootFacts,mut source_bytes:
     Ok((document,warnings))
 }
 
+pub(super) fn empty_sketch_page(s: &Session, context: &SketchContext) -> Result<(Document, Vec<String>)> {
+    import_source_roots(Vec::new(), BTreeMap::new(), HashSet::new(), &context.document,
+        &context.save_metadata, &s.directory.join("source"), false)
+}
+
 pub(super) fn preview_dependencies(root: &Value) -> (HashSet<String>, HashSet<String>) {
     let facts = RootFacts::scan(root);
     (facts.symbols, facts.images)
@@ -626,35 +631,44 @@ pub(super) fn project(s: &mut Session, request: Request) -> Result<Value> {
         json!({"owner":s.owner,"revision":s.revision,"key":request.key,"json":json,"warnings":warnings}),
     )
 }
-fn scene_layer(document: &Document) -> Result<Value> {
-    let bytes = interop::export_sketch(document).map_err(issue)?;
-    let mut archive = zip::ZipArchive::new(io::Cursor::new(bytes)).map_err(issue)?;
-    let mut metadata = String::new();
-    archive
-        .by_name("document.json")
-        .map_err(issue)?
-        .read_to_string(&mut metadata)
-        .map_err(issue)?;
-    let metadata: Value = serde_json::from_str(&metadata).map_err(issue)?;
-    let path = format!(
-        "{}.json",
-        metadata["pages"][0]["_ref"]
-            .as_str()
-            .ok_or_else(|| issue("Export page reference missing"))?
-            .trim_end_matches(".json")
-    );
-    let page: Value =
-        serde_json::from_reader(archive.by_name(&path).map_err(issue)?).map_err(issue)?;
-    let layers = page["layers"]
-        .as_array()
-        .ok_or_else(|| issue("Export has no working root"))?;
-    if layers.len() != 1 {
-        return Err(issue(
-            "Keep the selected working root; edit its descendants inside it",
-        ));
+fn source_layer_views(
+    session: &Session,
+    baseline: &Document,
+    edited: &Document,
+    cancel: &AtomicBool,
+) -> Result<(Vec<Value>, Vec<Value>)> {
+    let links = super::bitmaps::existing_links(session, baseline, cancel)?;
+    let before = interop::export_sketch_source_layers(baseline, &links).map_err(issue)?;
+    check_cancel(cancel).map_err(issue)?;
+    let after = interop::export_sketch_source_layers(edited, &links).map_err(issue)?;
+    let before_refs = report_image_links(&before);
+    let after_refs = report_image_links(&after);
+    if !after_refs.is_subset(&before_refs) {
+        return Err(issue("New Sketch image references require a source asset transaction"));
     }
-    Ok(layers[0].clone())
+    Ok((before, after))
 }
+
+fn report_image_links(roots: &[Value]) -> HashSet<&str> {
+    let mut references = HashSet::new();
+    let mut pending: Vec<_> = roots.iter().collect();
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Object(fields) => {
+                if let Some(reference) = fields.get("_ref").and_then(Value::as_str)
+                    .filter(|reference| reference.starts_with("images/"))
+                {
+                    references.insert(reference);
+                }
+                pending.extend(fields.values());
+            }
+            Value::Array(values) => pending.extend(values),
+            _ => {}
+        }
+    }
+    references
+}
+
 pub(super) fn equal(a: Option<&Value>, b: Option<&Value>) -> bool {
     // JS JSON transport normalizes 0.0 to 0 (and -0 to 0). Compare the bounded
     // working view by exact numeric value, keeping original raw source bytes
@@ -1136,6 +1150,262 @@ pub(super) fn preserve_point_order(
     Ok(())
 }
 
+/// A complete, selected Sketch object may move its existing children across
+/// parents. Match them against the original bytes by identity, not by their
+/// former parent, so regrouping retains fields that the editor never decoded.
+fn reconcile_layers(
+    originals: &[&serde_json::value::RawValue], baseline: &[Value], edited: &[Value], cancel: &AtomicBool,
+) -> Result<Vec<Box<serde_json::value::RawValue>>> {
+    use serde_json::value::RawValue;
+    #[derive(Deserialize)]
+    struct Layer<'a> {
+        #[serde(rename = "do_objectID")]
+        id: String,
+        #[serde(borrow, default)]
+        layers: Vec<&'a RawValue>,
+    }
+    fn layer_id(object: &Value) -> Result<String> {
+        object.get("do_objectID").and_then(Value::as_str).filter(|id| !id.is_empty())
+            .map(str::to_ascii_uppercase).ok_or_else(|| issue("Sketch subtree has a layer without identity"))
+    }
+    fn children(object: &Value) -> impl Iterator<Item = &Value> {
+        object.get("layers").and_then(Value::as_array).into_iter().flatten()
+    }
+    fn index_values<'a>(roots: &'a [Value], cancel: &AtomicBool) -> Result<HashMap<String, &'a Value>> {
+        let mut found = HashMap::new();
+        let mut todo: Vec<_> = roots.iter().collect();
+        while let Some(node) = todo.pop() {
+            check_cancel(cancel).map_err(issue)?;
+            if found.insert(layer_id(node)?, node).is_some() {
+                return Err(issue("Ambiguous Sketch layer identity in selected subtree"));
+            }
+            todo.extend(children(node));
+        }
+        Ok(found)
+    }
+    fn without_children(object: &Value) -> Result<Value> {
+        let fields = object.as_object().ok_or_else(|| issue("Invalid Sketch layer object"))?;
+        Ok(Value::Object(fields.iter().filter(|(field, _)| field.as_str() != "layers")
+            .map(|(field, value)| (field.clone(), value.clone())).collect()))
+    }
+    fn rebuild(
+        edited: &Value, baseline: &HashMap<String, &Value>,
+        original: &HashMap<String, &RawValue>, cancel: &AtomicBool,
+    ) -> Result<Box<RawValue>> {
+        check_cancel(cancel).map_err(issue)?;
+        let id = layer_id(edited)?;
+        if let (Some(before), Some(raw)) = (baseline.get(&id), original.get(&id)) {
+            if equal(Some(before), Some(edited)) {
+                return RawValue::from_string(raw.get().to_owned()).map_err(issue);
+            }
+        }
+        let after = without_children(edited)?;
+        let mut fields: BTreeMap<String, Box<RawValue>> =
+            if let (Some(before), Some(raw)) = (baseline.get(&id), original.get(&id)) {
+                let mut original_fields: BTreeMap<&str, &RawValue> = serde_json::from_str(raw.get()).map_err(issue)?;
+                original_fields.remove("layers");
+                let shallow = serde_json::to_vec(&original_fields).map_err(issue)?;
+                let patched = raw_object(&shallow, &without_children(before)?, &after)?;
+                serde_json::from_slice(&patched).map_err(issue)?
+            } else {
+                serde_json::from_slice(&serde_json::to_vec(&after).map_err(issue)?).map_err(issue)?
+            };
+        if edited.get("layers").is_some() {
+            let descendants = children(edited).map(|child| rebuild(child, baseline, original, cancel))
+                .collect::<Result<Vec<_>>>()?;
+            fields.insert("layers".into(), RawValue::from_string(serde_json::to_string(&descendants).map_err(issue)?).map_err(issue)?);
+        }
+        RawValue::from_string(serde_json::to_string(&fields).map_err(issue)?).map_err(issue)
+    }
+
+    let baseline_index = index_values(baseline, cancel)?;
+    index_values(edited, cancel)?;
+    let mut raw_index = HashMap::new();
+    let mut todo = originals.to_vec();
+    while let Some(raw) = todo.pop() {
+        check_cancel(cancel).map_err(issue)?;
+        let layer: Layer<'_> = serde_json::from_str(raw.get()).map_err(issue)?;
+        if raw_index.insert(layer.id.to_ascii_uppercase(), raw).is_some() {
+            return Err(issue("Ambiguous source layer identity"));
+        }
+        todo.extend(layer.layers);
+    }
+    if raw_index.len() != baseline_index.len() || !raw_index.keys().all(|id| baseline_index.contains_key(id)) {
+        return Err(issue("Source subtree is incomplete; reload a complete object before editing its structure"));
+    }
+    edited.iter().map(|node| rebuild(node, &baseline_index, &raw_index, cancel)).collect()
+}
+
+fn validate_topology_changes(
+    s: &Session, baseline: &Document, edited: &Document, cancel: &AtomicBool,
+) -> Result<(Vec<Value>, Vec<Value>)> {
+    if s.format != "sketch" || !s.state.group_placements.is_empty() {
+        return Err(issue("This source object does not support a structure commit"));
+    }
+    preserve_dependency_scope(baseline, edited)?;
+    edited.validate().map_err(issue)?;
+    let mut owned = HashSet::new();
+    let mut todo: Vec<_> = edited.pages[0].children.iter().map(String::as_str).collect();
+    while let Some(id) = todo.pop() {
+        check_cancel(cancel).map_err(issue)?;
+        if owned.insert(id) {
+            let node = edited.nodes.get(id).ok_or_else(|| issue("Missing edited source layer"))?;
+            todo.extend(node.children.iter().map(String::as_str));
+        }
+    }
+    let mut new = HashSet::new();
+    for (id, node) in &edited.nodes {
+        check_cancel(cancel).map_err(issue)?;
+        if let Some(old) = baseline.nodes.get(id) {
+            if !std::ptr::eq(old, node) && old != node {
+                preserve_point_order(old, node)?;
+                interop::export_sketch_layer_edit(baseline, edited, id).map_err(issue)?;
+            }
+        } else {
+            if !owned.contains(id.as_str()) || !new.insert(id.to_ascii_uppercase()) {
+                return Err(issue("New Sketch layer is outside the selected subtree or has an ambiguous identity"));
+            }
+            interop::validate_sketch_new_layer_in_source(node, baseline, edited).map_err(issue)?;
+        }
+    }
+    if s.parts.iter().flat_map(|part| &part.index.entries)
+        .any(|entry| new.contains(&entry.id.to_ascii_uppercase()))
+    {
+        return Err(issue("New working node conflicts with an unloaded source node"));
+    }
+    source_layer_views(s, baseline, edited, cancel)
+}
+
+pub(super) fn commit_scene_subtree(
+    s: &mut Session, key: &str, baseline: &Document, edited: &Document, cancel: &AtomicBool,
+) -> Result<(String, Value)> {
+    use serde_json::value::RawValue;
+    let (p, n) = location(s, Some(key))?;
+    let entry = &s.parts[p].index.entries[n];
+    let root = entry.id.clone();
+    let selected = baseline.pages.first().map(|page| page.children.as_slice());
+    if entry.kind == "page" || !matches!(selected, Some([only]) if only.eq_ignore_ascii_case(&root)) {
+        return Err(issue("Open one complete source object before editing its structure"));
+    }
+    if edited.pages[0].children != baseline.pages[0].children {
+        return Err(issue("Keep the selected source root while editing its descendants"));
+    }
+    let (before, after) = validate_topology_changes(s, baseline, edited, cancel)?;
+    if before.len() != 1 || after.len() != 1 {
+        return Err(issue("Keep the selected Sketch object as the working root"));
+    }
+    let bytes = read_window(s, p, entry.span, MAX_FRAGMENT_BYTES)?;
+    let original: &RawValue = serde_json::from_slice(&bytes).map_err(issue)?;
+    let mut result = reconcile_layers(&[original], &before, &after, cancel)?;
+    let bytes = result.pop().ok_or_else(|| issue("Edited Sketch root is missing"))?.get().as_bytes().to_vec();
+    let mut next = s.state.clone();
+    next.changes[p].replace(entry.span, bytes.clone(), s.parts[p].base_bytes).map_err(issue)?;
+    let index = branch_index(s, p, n, &bytes)?;
+    let mut roots = index.entries.iter().enumerate()
+        .filter(|(_, entry)| entry.id.eq_ignore_ascii_case(&root));
+    let Some((ordinal, _)) = roots.next() else {
+        return Err(issue("Selected source root is no longer present"));
+    };
+    if roots.next().is_some() {
+        return Err(issue("Source canvas identity is ambiguous"));
+    }
+    let next_key = format!("{p}:{ordinal}");
+    let mut undo = s.undo.clone();
+    undo.push(s.state.clone());
+    while undo.len() > HISTORY_LIMIT || undo.iter().map(State::retained_bytes).sum::<usize>() > HISTORY_BYTES {
+        undo.remove(0);
+    }
+    let mut receipt = commit(s, next, undo, Vec::new(), Some((p, index)), cancel)?;
+    receipt["key"] = json!(next_key);
+    Ok((next_key, receipt))
+}
+
+/// Save just the checked page window. Cold layer bodies and their delimiters
+/// keep their original ownership, including after a window becomes empty.
+pub(super) fn commit_scene_page_window(
+    s: &mut Session, key: &str, window: &super::scene::PageRange,
+    baseline: &Document, edited: &Document, cancel: &AtomicBool,
+) -> Result<(String, super::scene::PageRange, Value)> {
+    use serde_json::value::RawValue;
+    let (p, n) = location(s, Some(key))?;
+    let part = &s.parts[p];
+    let source = &part.index.entries[n];
+    if source.kind != "page" {
+        return Err(issue("Source edit range belongs to a different object"));
+    }
+    let page_id = source.id.clone();
+    let layers = part.index.entry(n, &s.directory)?.fields.into_iter()
+        .find(|field| field.key == "layers").ok_or_else(|| issue("Source page layers are missing"))?.value;
+    let roots: Vec<_> = part.index.entries.iter().filter(|entry| {
+        entry.parent == Some(n) && entry.span.start >= layers.start && entry.span.end <= layers.end
+    }).collect();
+    let old = roots.get(window.offset..window.end).ok_or_else(|| issue("Source page edit range is stale"))?;
+    if roots.len() != window.total_roots || old.len() != baseline.pages[0].children.len()
+        || !old.iter().zip(&baseline.pages[0].children).all(|(entry, id)| entry.id.eq_ignore_ascii_case(id))
+    {
+        return Err(issue("Source page edit identities changed"));
+    }
+    let (before, after) = validate_topology_changes(s, baseline, edited, cancel)?;
+    if old.iter().map(|entry| entry.span.end - entry.span.start).sum::<u64>()
+        > futureox_design_kernel::capacity::document_byte_limit() as u64
+    {
+        return Err(issue("Choose a smaller source page window for structural editing"));
+    }
+    let originals = old.iter().map(|entry| read_window(s, p, entry.span, MAX_FRAGMENT_BYTES))
+        .collect::<Result<Vec<_>>>()?;
+    let raw = originals.iter().map(|bytes| serde_json::from_slice::<&RawValue>(bytes).map_err(issue))
+        .collect::<Result<Vec<_>>>()?;
+    let new = reconcile_layers(&raw, &before, &after, cancel)?;
+    let mut replacement = Vec::new();
+    for (i, layer) in new.iter().enumerate() {
+        if i != 0 { replacement.push(b','); }
+        replacement.extend_from_slice(layer.get().as_bytes());
+    }
+    // An empty visible window can accept another insertion without a reload.
+    let edit = if let (Some(first), Some(last)) = (old.first(), old.last()) {
+        if !new.is_empty() {
+            Span { start: first.span.start, end: last.span.end }
+        } else if let Some(next) = roots.get(window.end) {
+            Span { start: first.span.start, end: next.span.start }
+        } else if window.offset > 0 {
+            Span { start: roots[window.offset - 1].span.end, end: last.span.end }
+        } else {
+            Span { start: first.span.start, end: last.span.end }
+        }
+    } else if let Some(next) = roots.get(window.offset) {
+        if !new.is_empty() { replacement.push(b','); }
+        Span { start: next.span.start, end: next.span.start }
+    } else if let Some(previous) = roots.last() {
+        if !new.is_empty() { replacement.insert(0, b','); }
+        Span { start: previous.span.end, end: previous.span.end }
+    } else {
+        let start = layers.start.checked_add(1).ok_or_else(|| issue("Invalid source layers span"))?;
+        Span { start, end: start }
+    };
+    let mut next = s.state.clone();
+    next.changes[p].splice(edit, replacement, part.base_bytes).map_err(issue)?;
+    let index = rebuild_index(s, p, &next.changes[p], cancel)?;
+    let mut pages = index.entries.iter().enumerate()
+        .filter(|(_, entry)| entry.kind == "page" && entry.id.eq_ignore_ascii_case(&page_id));
+    let Some((ordinal, _)) = pages.next() else { return Err(issue("Edited source page is missing")); };
+    if pages.next().is_some() { return Err(issue("Source page identity is ambiguous")); }
+    let key = format!("{p}:{ordinal}");
+    let end = window.offset + new.len();
+    let total_roots = roots.len() - old.len() + new.len();
+    let range = super::scene::PageRange {
+        offset: window.offset, end, total_roots, next_offset: (end < total_roots).then_some(end),
+    };
+    let mut undo = s.undo.clone();
+    undo.push(s.state.clone());
+    while undo.len() > HISTORY_LIMIT || undo.iter().map(State::retained_bytes).sum::<usize>() > HISTORY_BYTES {
+        undo.remove(0);
+    }
+    let mut receipt = commit(s,next,undo,Vec::new(),Some((p,index)),cancel)?;
+    receipt["key"] = json!(key);
+    receipt["pageRange"] = json!(range);
+    Ok((key, range, receipt))
+}
+
 pub(super) fn commit_canvas(
     s: &mut Session,
     request: Request,
@@ -1163,7 +1433,7 @@ pub(super) fn commit_canvas(
         // encoder, any source serialization, index construction or mutation.
         for (id, node) in &document.nodes {
             if !projection.document.nodes.contains_key(id) {
-                interop::validate_sketch_new_layer_for_source_save(node).map_err(issue)?;
+                interop::validate_sketch_new_layer_in_source(node, &projection.document, &document).map_err(issue)?;
             }
         }
         for (id, old) in &projection.document.nodes {
@@ -1203,10 +1473,12 @@ pub(super) fn commit_canvas(
                 "New working node conflicts with an unloaded source node",
             ));
         }
-        let before = scene_layer(&projection.document)?;
-        let after = scene_layer(&document)?;
+        let (before, after) = source_layer_views(s, &projection.document, &document, cancel)?;
+        let ([before], [after]) = (before.as_slice(), after.as_slice()) else {
+            return Err(issue("Keep the selected working root; edit its descendants inside it"));
+        };
         let original = read_span(s, p, s.parts[p].index.entries[n].span)?;
-        let bytes = raw_object(&original, &before, &after)?;
+        let bytes = raw_object(&original, before, after)?;
         next.changes[p]
             .replace(
                 s.parts[p].index.entries[n].span,

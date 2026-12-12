@@ -38,18 +38,23 @@ impl Fixture {
     }
 
     fn with_metadata(page: &str, metadata: &[u8]) -> (Self, Value) {
+        Self::with_assets(page, metadata, BTreeMap::new())
+    }
+
+    fn with_assets(page: &str, metadata: &[u8], assets: BTreeMap<String, Vec<u8>>) -> (Self, Value) {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!("futureox-source-roundtrip-{}-{}",
             std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         fs::create_dir(&root).unwrap();
         let source = root.join("modeled.sketch");
-        let members = BTreeMap::from([
+        let mut members = BTreeMap::from([
             ("meta.json".into(), metadata.to_vec()),
             ("document.json".into(), format!(r#"{{"colorSpace":1,"pages":[{{"_ref":"pages/{PAGE}"}}]}}"#).into_bytes()),
             (format!("pages/{PAGE}.json"), page.as_bytes().to_vec()),
             ("user.json".into(), br#"{ "opaque": -0.0 }"#.to_vec()),
             ("previews/preview.png".into(), vec![0, 1, 255, 128, 17]),
         ]);
+        members.extend(assets);
         let mut zip = zip::ZipWriter::new(File::create(&source).unwrap());
         for (name, bytes) in &members {
             zip.start_file(name, zip::write::SimpleFileOptions::default()
@@ -114,6 +119,115 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) { let _ = fs::remove_dir_all(&self.root); }
+}
+
+#[test]
+fn duplicate_file_backed_bitmap_keeps_the_original_member() {
+    const GROUP: &str = "10000000-0000-4000-8000-000000000030";
+    const COPY: &str = "10000000-0000-4000-8000-000000000031";
+    const MEMBER: &str = "images/source-photo.png";
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[11, 67, 139, 255]).unwrap();
+        writer.finish().unwrap();
+    }
+    let export_options = json!({"_class":"exportOptions","exportFormats":[{
+        "_class":"exportFormat","fileFormat":"png","scale":2.,"name":"@2x",
+        "originalVendorPreset":42
+    }]});
+    let bitmap_options = json!({"_class":"exportOptions","shouldTrim":true,"exportFormats":[{
+        "_class":"exportFormat","fileFormat":"png","scale":1.25,"name":"-proof",
+        "originalVendorPreset":7
+    }]});
+    let mut page: Value = serde_json::from_str(SOURCE_PAGE).unwrap();
+    page["layers"][0] = json!({
+        "_class":"group","do_objectID":GROUP,"name":"bitmap working set",
+        "exportOptions":export_options,
+        "frame":{"x":0,"y":0,"width":32,"height":32},
+        "layers":[{
+            "_class":"bitmap","do_objectID":RECT,"name":"owned bitmap",
+            "frame":{"x":0,"y":0,"width":32,"height":32},
+            "exportOptions":bitmap_options,
+            "image":{"_class":"MSJSONFileReference","_ref_class":"MSImageData","_ref":MEMBER}
+        }],
+    });
+    let (fixture, status) = Fixture::with_assets(
+        &page.to_string(), br#"{"version":136}"#, BTreeMap::from([
+            (MEMBER.into(), png.clone()),
+            // A large unrelated ZIP member selects the file-backed bitmap path.
+            ("images/cold-payload.bin".into(), vec![0x7b; 17 * 1024 * 1024]),
+        ]),
+    );
+    let working_key = fixture.key(GROUP);
+    fixture.call(&status, "large.scene", json!({"key":working_key})).unwrap();
+    let (mut children, mut duplicate, preset_bindings) = {
+        let lock = fixture.sessions.current.lock().unwrap();
+        let doc = &lock.as_ref().unwrap().scene.as_ref().unwrap().document;
+        assert!(!doc.nodes[GROUP].export_settings.is_empty());
+        let bindings = &doc.design_system.as_ref().unwrap()
+            .sketch_containers["nodeMetadata"][RECT]["bindings"];
+        let preset_bindings: BTreeMap<_, _> = interop::SKETCH_EXPORT_PRESET_BINDINGS.into_iter()
+            .map(|key| (key, bindings[key].as_str().unwrap().to_owned())).collect();
+        (doc.nodes[GROUP].children.clone(), doc.nodes[RECT].clone(), preset_bindings)
+    };
+    let original_uri = duplicate.fills[0].image.as_deref().unwrap().to_owned();
+    assert!(original_uri.starts_with("design-app://app/source-image/"));
+    duplicate.id = COPY.into();
+    duplicate.transform.0[4] = 48.;
+    duplicate.export_settings[0].id = "copied-preset".into();
+    children.push(COPY.into());
+
+    duplicate.fills[0].image = Some("design-app://app/source-image/foreign/foreign.png".into());
+    let before = fixture.snapshot();
+    let rejected = fixture.call(&status, "large.sceneCommit", json!({
+        "key":working_key, "requestId":"outside-source-bitmap",
+        "json":json!({"subtree":{COPY:duplicate},"nodePatches":{GROUP:{"set":{"children":children}}},
+            "copiedExportMetadata":{COPY:preset_bindings}}).to_string(),
+    }));
+    assert!(rejected.is_err());
+    assert_eq!(fixture.snapshot(), before, "rejection kept the working copy and history");
+
+    duplicate.fills[0].image = Some(original_uri.into());
+    let mut forged_preset = preset_bindings.clone();
+    forged_preset.insert("sketchTrimTransparentPixels", "false".into());
+    let rejected = fixture.call(&status, "large.sceneCommit", json!({
+        "key":working_key, "requestId":"unproven-bitmap-preset",
+        "json":json!({"subtree":{COPY:duplicate},"nodePatches":{GROUP:{"set":{"children":children}}},
+            "copiedExportMetadata":{COPY:forged_preset}}).to_string(),
+    }));
+    assert!(rejected.is_err());
+    assert_eq!(fixture.snapshot(), before, "unproven preset kept the working copy and history");
+
+    let committed = fixture.call(&status, "large.sceneCommit", json!({
+        "key":working_key, "requestId":"duplicate-source-bitmap",
+        "json":json!({"subtree":{COPY:duplicate},"nodePatches":{GROUP:{"set":{"children":children}}},
+            "copiedExportMetadata":{COPY:preset_bindings}}).to_string(),
+    })).unwrap();
+    assert_eq!(committed["revision"], 1);
+    let members = fixture.export_members(&committed, "duplicated.sketch");
+    let page: Value = serde_json::from_slice(&members[&format!("pages/{PAGE}.json")]).unwrap();
+    assert_eq!(page["layers"][0]["exportOptions"], export_options);
+    let layers = page["layers"][0]["layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 2);
+    assert_eq!(layers[0]["image"]["_ref"], MEMBER);
+    let exported_link = layers[1]["image"]["_ref"].as_str().or_else(|| {
+        layers[1].pointer("/style/fills").and_then(Value::as_array)?
+            .iter().find_map(|fill| fill["image"]["_ref"].as_str())
+    });
+    assert_eq!(exported_link, Some(MEMBER), "duplicate class: {}", layers[1]["_class"]);
+    assert_eq!(layers[1]["frame"]["x"], 48.);
+    let exported_options = &layers[1]["exportOptions"];
+    assert_eq!(exported_options["shouldTrim"], true);
+    let copied_preset = &exported_options["exportFormats"][0];
+    for (key, original) in bitmap_options["exportFormats"][0].as_object().unwrap() {
+        assert_eq!(&copied_preset[key], original, "preset field {key}");
+    }
+    assert_eq!(members[MEMBER], png);
+    assert_eq!(members["images/cold-payload.bin"], fixture.members["images/cold-payload.bin"]);
 }
 
 #[test]
@@ -735,6 +849,95 @@ fn json_subtree_commit_rebinds_root_after_a_preceding_indexed_child_is_removed()
     let again = f.call(&next, "large.commitCanvas", json!({"key":actual,"requestId":"json-after-rebind",
         "json":serde_json::to_string(&document).unwrap()})).unwrap();
     assert_eq!(again["key"], actual);
+}
+
+#[test]
+fn partial_source_page_edits_can_insert_reorder_and_clear_the_live_window() {
+    const ADDED: &str = "10000000-0000-4000-8000-000000000091";
+    const LATER: &str = "10000000-0000-4000-8000-000000000092";
+    let (f, status) = Fixture::new(SOURCE_PAGE);
+    let key = f.key(PAGE);
+    f.call(&status, "large.scene", json!({"key":key,"offset":1,"limit":1})).unwrap();
+    let rectangle = |id: &str| json!({"id":id,"name":"new root","kind":"rectangle","width":10,"height":20});
+    let commit = |status: &Value, key: &Value, id: &str, delta: Value| {
+        f.call(status, "large.sceneCommit",
+            json!({"key":key,"requestId":id,"json":delta.to_string()})).unwrap()
+    };
+    let inserted = commit(&status, &json!(key), "page-window-insert",
+        json!({"subtree": {ADDED:rectangle(ADDED)},"pageRoots":[ADDED,OTHER]}));
+    assert_eq!(inserted["pageRange"], json!({"offset":1,"end":3,"totalRoots":3,"nextOffset":null}));
+    let swapped = commit(&inserted,&inserted["key"],"page-window-reorder",
+        json!({"subtree":{},"pageRoots":[OTHER,ADDED]}));
+    let saved = f.export_members(&swapped,"page-window-reorder.sketch");
+    let page = std::str::from_utf8(&saved[&format!("pages/{PAGE}.json")]).unwrap();
+    assert!(page.contains(r#"{ "bytes":1e+02, "zero":-0.0 }"#));
+    let value: Value = serde_json::from_str(page).unwrap();
+    let ids = value["layers"].as_array().unwrap().iter().map(|layer|layer["do_objectID"].as_str().unwrap()).collect::<Vec<_>>();
+    assert_eq!(ids, [RECT,OTHER,ADDED]);
+    let empty = commit(&swapped,&swapped["key"],"page-window-clear",
+        json!({"subtree":{OTHER:null,ADDED:null},"pageRoots":[]}));
+    assert_eq!(empty["pageRange"], json!({"offset":1,"end":1,"totalRoots":1,"nextOffset":null}));
+    let rebuilt = commit(&empty,&empty["key"],"page-window-append",
+        json!({"subtree":{LATER:rectangle(LATER)},"pageRoots":[LATER]}));
+    assert_eq!(rebuilt["pageRange"], json!({"offset":1,"end":2,"totalRoots":2,"nextOffset":null}));
+    let latest = f.export_members(&rebuilt,"page-window-append.sketch");
+    let page = std::str::from_utf8(&latest[&format!("pages/{PAGE}.json")]).unwrap();
+    let value: Value = serde_json::from_str(page).unwrap();
+    let ids = value["layers"].as_array().unwrap().iter().map(|layer|layer["do_objectID"].as_str().unwrap()).collect::<Vec<_>>();
+    assert_eq!(ids, [RECT,LATER]);
+}
+#[test]
+fn source_subtree_edits_preserve_raw_children_across_regrouping() {
+    const GROUP: &str = "10000000-0000-4000-8000-000000000095";
+    const DUPLICATE: &str = "10000000-0000-4000-8000-000000000096";
+    let page = format!(
+        r#"{{"_class":"page","do_objectID":"{PAGE}","layers":[
+          {{"_class":"group","do_objectID":"{OTHER}","name":"root","frame":{{"x":0,"y":0,"width":120,"height":80}},
+            "layers":[{{"_class":"rectangle","do_objectID":"{RECT}","name":"keep","frame":{{"x":2,"y":4,"width":20,"height":20}},
+              "vendorInk": {{ "scaled":1e+02, "zero":-0.0 }} }}]}}
+        ]}}"#,
+    );
+    let (f, status) = Fixture::new(&page);
+    let key = f.key(OTHER);
+    f.call(&status, "large.scene", json!({"key":key})).unwrap();
+    let baseline = f.sessions.current.lock().unwrap().as_ref().unwrap().scene.as_ref().unwrap().document.clone();
+    let mut root = baseline.nodes[OTHER].clone();
+    root.children = vec![GROUP.into(), DUPLICATE.into()];
+    let mut duplicate = baseline.nodes[RECT].clone();
+    duplicate.id = DUPLICATE.into();
+    duplicate.name = "duplicated child".into();
+    let group = json!({"id":GROUP,"kind":"group","name":"regrouped", "width":40.,"height":40.,
+        "children":[RECT],"transform":[1.,0.,0.,1.,4.,6.]});
+    let request = json!({"key":key,"requestId":"native-subtree-edit","json":
+        json!({"subtree": {OTHER:root,GROUP:group,DUPLICATE:duplicate}}).to_string()});
+    let next = f.call(&status, "large.sceneCommit", request).unwrap();
+    assert_eq!(next["revision"], 1);
+    assert_eq!(next["key"], f.key(OTHER));
+    let saved = f.export_members(&next, "native-subtree-edit.sketch");
+    let page = std::str::from_utf8(&saved[&format!("pages/{PAGE}.json")]).unwrap();
+    assert_eq!(page.matches("vendorInk").count(), 1);
+    assert!(page.contains(r#"{ "scaled":1e+02, "zero":-0.0 }"#));
+    let exported = futureox_design_kernel::interop::import_sketch_report(
+        &fs::read(f.root.join("native-subtree-edit.sketch")).unwrap()).unwrap().document;
+    assert_eq!(exported.nodes[OTHER].children, [GROUP, DUPLICATE]);
+    assert_eq!(exported.nodes[GROUP].children, [RECT]);
+
+    let mut group = exported.nodes[GROUP].clone();
+    group.children.clear();
+    let delete = json!({"key":next["key"],"requestId":"native-delete-child","json":
+        json!({"subtree": {GROUP:group,RECT:null}}).to_string()});
+    let deleted = f.call(&next, "large.sceneCommit", delete).unwrap();
+    let property = f.call(&deleted, "large.sceneCommit", json!({"key":deleted["key"],"requestId":"native-property-after-topology",
+        "json":json!({DUPLICATE:{"patch":{"name":"property after delete"}}}).to_string()})).unwrap();
+    let newest = f.export_members(&property, "native-post-topology.sketch");
+    let latest = std::str::from_utf8(&newest[&format!("pages/{PAGE}.json")]).unwrap();
+    assert!(!latest.contains("vendorInk"));
+    assert!(latest.contains("property after delete"));
+    let undo_property = f.call(&property,"large.undo",json!({})).unwrap();
+    let undo_delete = f.call(&undo_property,"large.undo",json!({})).unwrap();
+    assert_eq!(f.export_members(&undo_delete,"native-undo-delete.sketch"), saved);
+    let undo_group = f.call(&undo_delete,"large.undo",json!({})).unwrap();
+    assert_eq!(f.export_members(&undo_group, "native-undo-group.sketch"), f.members);
 }
 
 #[test]

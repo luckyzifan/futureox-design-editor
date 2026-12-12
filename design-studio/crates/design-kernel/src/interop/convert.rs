@@ -8207,13 +8207,47 @@ fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
     Ok(SketchImportReport { document, warnings })
 }
 
+/// Handles bound by the native source session to existing archive members.
+/// The source layer codec can preserve a link without opening its pixels.
+pub type SketchImageLinks = BTreeMap<String, (String, [u32; 2])>;
+
 struct ExportedImages {
+    source_links: Option<SketchImageLinks>,
     archive_version: u32,
     flow_homes: BTreeSet<String>,
     font_weight_axes: BTreeMap<String, bool>,
     color_settings: Option<ColorSettings>,
     entries: Vec<(String, Vec<u8>)>,
     seen: std::collections::HashSet<String>,
+}
+
+impl ExportedImages {
+    fn image_extent(&self, uri: &str) -> Option<[f64; 2]> {
+        if let Some((_, extent)) = self.source_links.as_ref().and_then(|links| links.get(uri)) {
+            return Some(extent.map(f64::from));
+        }
+        data_uri_bytes(uri).and_then(|(_, bytes)| bitmap_extent(&bytes))
+    }
+
+    fn image_reference(&mut self, uri: &str) -> Result<Option<(String, Option<[f64; 2]>)>> {
+        if let Some(links) = self.source_links.as_ref() {
+            if let Some((member, extent)) = links.get(uri) {
+                return Ok(Some((member.clone(), Some(extent.map(f64::from)))));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if crate::source_bitmap_pixels::is_source(uri) {
+                return Err(Error::Unsupported("The image is outside the current source working set".into()));
+            }
+        }
+        let Some((_, bytes)) = data_uri_bytes(uri) else { return Ok(None) };
+        let extent = bitmap_extent(&bytes);
+        let name = sha1_hex(&bytes);
+        let member = format!("images/{name}");
+        if self.seen.insert(name) {
+            self.entries.push((member.clone(), bytes));
+        }
+        Ok(Some((member, extent)))
+    }
 }
 
 /// Export straight coordinates in the Sketch document's SDR profile. Alpha is
@@ -8510,11 +8544,11 @@ fn export_source_paint(
             let Some(uri) = paint.image.as_deref() else {
                 return Ok(None);
             };
-            let Some((mime, bytes)) = data_uri_bytes(uri) else {
+            let Some((member, extent)) = images.image_reference(uri)? else {
                 return Ok(None);
             };
             let pattern_scale = if paint.tile.as_ref().is_some_and(|t| t.is_active()) {
-                sketch_pattern_scale(paint, bitmap_extent(&bytes)).ok_or_else(|| {
+                sketch_pattern_scale(paint, extent).ok_or_else(|| {
                     Error::Unsupported(
                         "Sketch cannot preserve pattern spacing/offset/stagger".into(),
                     )
@@ -8522,12 +8556,6 @@ fn export_source_paint(
             } else {
                 1.
             };
-            let name = sha1_hex(&bytes);
-            if images.seen.insert(name.clone()) {
-                images.entries.push((format!("images/{name}"), bytes));
-            }
-            let ext = mime.rsplit('/').next().unwrap_or("png");
-            let _ = ext;
             // Inverse of the import mapping: tiling (Paint.tile) archives as
             // Tile(0) with a uniform authored cell scale; otherwise fit picks
             // Fill(1)/Stretch(2)/Fit(3). Never replay a stale imported scale
@@ -8544,7 +8572,7 @@ fn export_source_paint(
             Some(json!({
                 "_class": "fill", "isEnabled": paint.visible, "fillType": 4,
                 "color": hex_to_rgba("#000000", 1., images.color_settings.unwrap_or_default())?,
-                "image": {"_class": "MSJSONFileReference", "_ref_class": "MSImageData", "_ref": format!("images/{name}")},
+                "image": {"_class": "MSJSONFileReference", "_ref_class": "MSImageData", "_ref": member},
                 "noiseIndex": 0, "noiseIntensity": 0., "noiseFillType": 0,
                 "patternFillType": pattern_fill_type, "patternTileScale": pattern_scale,
                 "contextSettings": {"_class": "graphicsContextSettings", "blendMode": blend_code(&paint.blend), "opacity": paint.opacity.clamp(0., 1.), "isProgressive": false}
@@ -9874,11 +9902,7 @@ fn export_prepared_layer(
             && n.fills.len() == 1
         {
             let p = &n.fills[0];
-            let extent = p
-                .image
-                .as_deref()
-                .and_then(data_uri_bytes)
-                .and_then(|(_, b)| bitmap_extent(&b));
+            let extent = p.image.as_deref().and_then(|uri| images.image_extent(uri));
             let same_aspect = extent.is_some_and(|size| {
                 (n.width * size[1] - n.height * size[0]).abs()
                     <= 1e-10 * n.width.max(n.height) * size[0].max(size[1])
@@ -11659,16 +11683,12 @@ fn export_prepared_layer(
             "bitmap" => {
                 if let Some(paint) = bitmap_paint.and_then(|index| n.fills.get(index))
                     && let Some(uri) = paint.image.as_deref()
-                    && let Some((_, bytes)) = data_uri_bytes(uri)
+                    && let Some((member, _)) = images.image_reference(uri)?
                 {
-                    let name = sha1_hex(&bytes);
-                    if images.seen.insert(name.clone()) {
-                        images.entries.push((format!("images/{name}"), bytes));
-                    }
                     layer.insert(
                         "image".into(),
                         json!({"_class": "MSJSONFileReference",
-                                        "_ref_class": "MSImageData", "_ref": format!("images/{name}")}),
+                                        "_ref_class": "MSImageData", "_ref": member}),
                     );
                 }
             }
@@ -12477,6 +12497,7 @@ pub fn export_sketch_layer_fields(doc: &Document, id: &str) -> Result<Value> {
         ));
     }
     let mut images = ExportedImages {
+        source_links: None,
         flow_homes: start_points::ids(doc),
         // Field diffs must not migrate an existing source archive.
         archive_version: 0,
@@ -12609,6 +12630,36 @@ fn sketch_layer_edit(
 /// unrelated dormant UI defaults remain on the existing compatibility path.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn validate_sketch_new_layer_for_source_save(node: &Node) -> Result<()> {
+    validate_sketch_new_source_layer(node, !node.export_settings.is_empty())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub const SKETCH_EXPORT_PRESET_BINDINGS: [&str; 2] = ["sketchExportFormatFields", SKETCH_TRIM_EXPORT];
+
+/// A duplication can carry an existing export preset, including its retained
+/// native format fields. The baseline is the host's selected source graph.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn validate_sketch_new_layer_in_source(
+    node: &Node,
+    baseline: &Document,
+    edited: &Document,
+) -> Result<()> {
+    let metadata = SKETCH_EXPORT_PRESET_BINDINGS.map(|key| sketch_binding(edited, node, key));
+    let has_preset = !node.export_settings.is_empty() || metadata.iter().any(Option::is_some);
+    let unsupported_preset = has_preset && !baseline.nodes.values().any(|old| {
+        old.export_settings.len() == node.export_settings.len()
+            && old.export_settings.iter().zip(node.export_settings.iter()).all(|(old, new)| {
+                old.format == new.format
+                    && old.scale.to_bits() == new.scale.to_bits()
+                    && old.suffix == new.suffix
+            })
+            && SKETCH_EXPORT_PRESET_BINDINGS.map(|key| sketch_binding(baseline, old, key)) == metadata
+    });
+    validate_sketch_new_source_layer(node, unsupported_preset)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn validate_sketch_new_source_layer(node: &Node, unsupported_preset: bool) -> Result<()> {
     let unsupported = if sketch_smoothing_rejected(&node.kind, node.smoothing)
         || (node.instance.is_some() && node.smoothing != 0.)
     {
@@ -12632,7 +12683,7 @@ pub fn validate_sketch_new_layer_for_source_save(node: &Node) -> Result<()> {
         Some("textPath")
     } else if node.path_offset != 0. {
         Some("pathOffset")
-    } else if !node.export_settings.is_empty() {
+    } else if unsupported_preset {
         Some("exportSettings")
     } else {
         None
@@ -13172,6 +13223,31 @@ pub fn export_fig(doc: &Document) -> Result<Vec<u8>> {
 }
 
 pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
+    encode_sketch(doc, None)
+}
+
+/// Encode the editable page into Sketch layer objects. An admitted link keeps
+/// its original resource name. This returns layer objects only because the
+/// owning archive transaction supplies the referenced bitmap members.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn export_sketch_source_layers(doc: &Document, links: &SketchImageLinks) -> Result<Vec<Value>> {
+    let bytes = encode_sketch(doc, Some(links.clone()))?;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|error| Error::NotAZip(error.to_string()))?;
+    let header: Value = serde_json::from_reader(archive.by_name("document.json")
+        .map_err(|_| Error::MissingPart("document.json".into()))?)
+        .map_err(|error| Error::MalformedJson(error.to_string()))?;
+    let reference = header.pointer("/pages/0/_ref").and_then(Value::as_str)
+        .ok_or_else(|| Error::MissingPart("working page reference".into()))?;
+    let path = format!("{}.json", reference.trim_end_matches(".json"));
+    let page: Value = serde_json::from_reader(archive.by_name(&path)
+        .map_err(|_| Error::MissingPart("working page".into()))?)
+        .map_err(|error| Error::MalformedJson(error.to_string()))?;
+    page.get("layers").and_then(Value::as_array).cloned()
+        .ok_or_else(|| Error::MissingPart("working layers".into()))
+}
+
+fn encode_sketch(doc: &Document, source_links: Option<SketchImageLinks>) -> Result<Vec<u8>> {
     if crate::spatial::has_spatial(doc) {
         return Err(Error::Unsupported(
             "Sketch export cannot preserve editable 3D effects".into(),
@@ -13253,6 +13329,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
         160
     };
     let mut images = ExportedImages {
+        source_links,
         flow_homes: start_points::ids(doc),
         archive_version,
         font_weight_axes: BTreeMap::new(),

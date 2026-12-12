@@ -3,6 +3,7 @@ import { insertInstance, remapReferences } from './components'
 import { allParents, apply, inverse, multiply, worldMatrix } from './geometry'
 import { defaultNodeNames, identity, node, uid, type DesignDocument, type DesignNode, type Matrix } from './model'
 import { allActions } from './prototype-logic'
+import { readSketchNodeBinding, setSketchNodeBinding, sketchExportPresetBindings } from './sketch-node-bindings'
 
 export type GraphCopy = { nodes: Record<string, DesignNode>; roots: string[]; document: DesignDocument }
 export type Duplication = { roots: string[]; ids: Map<string, string>; sourceRoots: string[]; reference: Map<string, Matrix> }
@@ -86,6 +87,10 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     // Clipboard roots are in world coordinates; an in-document duplicate keeps
     // the original parent coordinate system, including animated ancestors.
     if (content.roots.includes(id)) copy.transform = cloneValue(source.nodes[id].transform)
+    for (const key of sketchExportPresetBindings) {
+      const binding = readSketchNodeBinding(source, value, key)
+      if (binding !== undefined) setSketchNodeBinding(target, copy, key, binding)
+    }
     target.nodes[copy.id] = copy
   }
   const roots: string[] = [], reference = new Map<string, Matrix>()
