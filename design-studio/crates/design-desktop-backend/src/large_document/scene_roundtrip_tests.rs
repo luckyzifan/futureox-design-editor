@@ -139,6 +139,10 @@ fn duplicate_file_backed_bitmap_keeps_the_original_member() {
         "_class":"exportFormat","fileFormat":"png","scale":2.,"name":"@2x",
         "originalVendorPreset":42
     }]});
+    let bitmap_options = json!({"_class":"exportOptions","shouldTrim":true,"exportFormats":[{
+        "_class":"exportFormat","fileFormat":"png","scale":1.25,"name":"-proof",
+        "originalVendorPreset":7
+    }]});
     let mut page: Value = serde_json::from_str(SOURCE_PAGE).unwrap();
     page["layers"][0] = json!({
         "_class":"group","do_objectID":GROUP,"name":"bitmap working set",
@@ -147,6 +151,7 @@ fn duplicate_file_backed_bitmap_keeps_the_original_member() {
         "layers":[{
             "_class":"bitmap","do_objectID":RECT,"name":"owned bitmap",
             "frame":{"x":0,"y":0,"width":32,"height":32},
+            "exportOptions":bitmap_options,
             "image":{"_class":"MSJSONFileReference","_ref_class":"MSImageData","_ref":MEMBER}
         }],
     });
@@ -169,6 +174,7 @@ fn duplicate_file_backed_bitmap_keeps_the_original_member() {
     assert!(original_uri.starts_with("design-app://app/source-image/"));
     duplicate.id = COPY.into();
     duplicate.transform.0[4] = 48.;
+    duplicate.export_settings[0].id = "copied-preset".into();
     children.push(COPY.into());
 
     duplicate.fills[0].image = Some("design-app://app/source-image/foreign/foreign.png".into());
@@ -181,6 +187,15 @@ fn duplicate_file_backed_bitmap_keeps_the_original_member() {
     assert_eq!(fixture.snapshot(), before, "rejection kept the working copy and history");
 
     duplicate.fills[0].image = Some(original_uri.into());
+    duplicate.export_settings[0].scale = 3.;
+    let rejected = fixture.call(&status, "large.sceneCommit", json!({
+        "key":working_key, "requestId":"unproven-bitmap-preset",
+        "json":json!({"subtree":{COPY:duplicate},"nodePatches":{GROUP:{"set":{"children":children}}}}).to_string(),
+    }));
+    assert!(rejected.is_err());
+    assert_eq!(fixture.snapshot(), before, "unproven preset kept the working copy and history");
+
+    duplicate.export_settings[0].scale = 1.25;
     let committed = fixture.call(&status, "large.sceneCommit", json!({
         "key":working_key, "requestId":"duplicate-source-bitmap",
         "json":json!({"subtree":{COPY:duplicate},"nodePatches":{GROUP:{"set":{"children":children}}}}).to_string(),
@@ -198,6 +213,12 @@ fn duplicate_file_backed_bitmap_keeps_the_original_member() {
     });
     assert_eq!(exported_link, Some(MEMBER), "duplicate class: {}", layers[1]["_class"]);
     assert_eq!(layers[1]["frame"]["x"], 48.);
+    let exported_options = &layers[1]["exportOptions"];
+    assert_eq!(exported_options["shouldTrim"], true);
+    let copied_preset = &exported_options["exportFormats"][0];
+    for (key, original) in bitmap_options["exportFormats"][0].as_object().unwrap() {
+        assert_eq!(&copied_preset[key], original, "preset field {key}");
+    }
     assert_eq!(members[MEMBER], png);
     assert_eq!(members["images/cold-payload.bin"], fixture.members["images/cold-payload.bin"]);
 }

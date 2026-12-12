@@ -12630,6 +12630,27 @@ fn sketch_layer_edit(
 /// unrelated dormant UI defaults remain on the existing compatibility path.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn validate_sketch_new_layer_for_source_save(node: &Node) -> Result<()> {
+    validate_sketch_new_source_layer(node, false)
+}
+
+/// A duplication can carry an existing export preset, including its retained
+/// native format fields. The baseline is the host's selected source graph.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn validate_sketch_new_layer_in_source(node: &Node, baseline: &Document) -> Result<()> {
+    let reused_presets = !node.export_settings.is_empty() && baseline.nodes.values().any(|old| {
+        old.export_settings.len() == node.export_settings.len()
+            && old.export_settings.iter().zip(node.export_settings.iter()).all(|(a, b)| {
+                a.format == b.format && a.scale.to_bits() == b.scale.to_bits() && a.suffix == b.suffix
+            })
+            && ["sketchExportFormatFields", SKETCH_TRIM_EXPORT].iter().all(|key| {
+                old.bindings.get(*key) == node.bindings.get(*key)
+            })
+    });
+    validate_sketch_new_source_layer(node, reused_presets)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn validate_sketch_new_source_layer(node: &Node, reused_presets: bool) -> Result<()> {
     let unsupported = if sketch_smoothing_rejected(&node.kind, node.smoothing)
         || (node.instance.is_some() && node.smoothing != 0.)
     {
@@ -12653,7 +12674,7 @@ pub fn validate_sketch_new_layer_for_source_save(node: &Node) -> Result<()> {
         Some("textPath")
     } else if node.path_offset != 0. {
         Some("pathOffset")
-    } else if !node.export_settings.is_empty() {
+    } else if !node.export_settings.is_empty() && !reused_presets {
         Some("exportSettings")
     } else {
         None

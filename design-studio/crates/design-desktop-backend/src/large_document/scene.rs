@@ -495,7 +495,7 @@ fn stage_subtree(current: &Document, patch: SourceSubtree, cancel: &AtomicBool) 
         return Err(issue("Empty source subtree transaction"));
     }
     let mut next = current.clone();
-    for (id, fields) in patch.node_patches {
+    for (id, mut fields) in patch.node_patches {
         check_cancel(cancel).map_err(issue)?;
         if patch.subtree.contains_key(&id)
             || fields.set.contains_key("id")
@@ -503,16 +503,21 @@ fn stage_subtree(current: &Document, patch: SourceSubtree, cancel: &AtomicBool) 
         {
             return Err(issue("Conflicting source node edits"));
         }
-        let previous = current.nodes.get(&id)
+        let mut node = current.nodes.get(&id).cloned()
             .ok_or_else(|| issue("Changed node is outside this editing window"))?;
-        let Value::Object(mut value) = serde_json::to_value(previous).map_err(issue)? else {
-            return Err(issue("Invalid source node baseline"));
-        };
-        for field in fields.remove {
-            value.remove(&field);
+        if let Some(children) = fields.set.remove("children") {
+            node.children = serde_json::from_value(children).map_err(issue)?;
         }
-        value.extend(fields.set);
-        let node = serde_json::from_value(Value::Object(value)).map_err(issue)?;
+        if !fields.remove.is_empty() || !fields.set.is_empty() {
+            let Value::Object(mut value) = serde_json::to_value(&node).map_err(issue)? else {
+                return Err(issue("Invalid source node baseline"));
+            };
+            for field in fields.remove {
+                value.remove(&field);
+            }
+            value.extend(fields.set);
+            node = serde_json::from_value(Value::Object(value)).map_err(issue)?;
+        }
         next.nodes.insert(id, node);
     }
     for (id, node) in patch.subtree {

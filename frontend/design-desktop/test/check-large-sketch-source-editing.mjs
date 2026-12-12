@@ -199,25 +199,32 @@ def digest(archive, name):
         for chunk in iter(lambda: data.read(1024 * 1024), b""):
             result.update(chunk)
     return result.hexdigest()
+def presets(layer):
+    return [(item.get("fileFormat", "png"), item.get("scale", 1), item.get("name", ""),
+             item.get("visibleScaleType", 0), item.get("absoluteSize", 0))
+            for item in layer.get("exportOptions", {}).get("exportFormats", [])]
 with zipfile.ZipFile(sys.argv[1]) as original, zipfile.ZipFile(sys.argv[2]) as exported:
     page = json.loads(exported.read(sys.argv[3]))
     shape = find(page, sys.argv[4])
     bitmap = find(page, sys.argv[5])
     member = sys.argv[6]
+    original_bitmap = find(json.loads(original.read(sys.argv[3])), sys.argv[7])
     references = [bitmap.get("image", {}).get("_ref")]
     references.extend(fill.get("image", {}).get("_ref") for fill in bitmap.get("style", {}).get("fills", []))
     print(json.dumps(dict(name=shape["name"], width=shape["frame"]["width"], x=shape["frame"]["x"],
         copyRefersToOriginal=set(ref for ref in references if ref is not None) == {member},
+        copyPresetsPreserved=presets(bitmap) == presets(original_bitmap),
         sourceAssetHashUnchanged=digest(original, member) == digest(exported, member))))
-`, source, exported, target.page, target.shape, bitmapCopy, target.bitmapMember)
+`, source, exported, target.page, target.shape, bitmapCopy, target.bitmapMember, target.bitmapTrail.at(-1))
   assert.deepEqual(proof, { name: title, width, x: target.x + 1,
-    copyRefersToOriginal: true, sourceAssetHashUnchanged: true })
+    copyRefersToOriginal: true, copyPresetsPreserved: true, sourceAssetHashUnchanged: true })
   await expect.poll(async () => status().then(current => current.dirty, () => undefined)).toBe(false)
   const original = await stat(source)
   assert.equal(original.size, file.size)
   assert.equal(original.mtimeMs, file.mtimeMs)
   console.log(JSON.stringify({ archiveBytes: file.size, expandedBytes: opened.expandedBytes,
-    indexedObjects: opened.indexedObjects, operations, suppliedBitmapReused: true, sourceAssetHashUnchanged: true }))
+    indexedObjects: opened.indexedObjects, operations, suppliedBitmapReused: true,
+    copyPresetsPreserved: true, sourceAssetHashUnchanged: true }))
 } catch (error) {
   const outcome = error?.name === 'TimeoutError' ? 'timeout' : 'failed'
   priorError = new Error(`Large source editing acceptance ${outcome} during ${action}`)
