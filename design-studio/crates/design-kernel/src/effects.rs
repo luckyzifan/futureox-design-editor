@@ -2234,6 +2234,73 @@ fn blur_owned<const CHANNELS: usize>(mut out: Surface, sigma: f64) -> Result<Sur
     }
     Ok(out)
 }
+// Compact into the start of the same allocation. Each row moves towards
+// the start of the buffer, so no write reaches an unread source row.
+fn retain_blur_rect(surface: &mut Surface, rect: Rect) -> Result<(), String> {
+    let original = surface.rect;
+    if rect == original {
+        return Ok(());
+    }
+    let offset = original
+        .index(rect.x, rect.y)
+        .ok_or("Invalid Gaussian crop origin")?;
+    let stride = original.w as usize;
+    let width = rect.w as usize;
+    if width == stride {
+        crate::render_cancellation::checkpoint()?;
+        surface.pixels.copy_within(offset..offset + rect.pixels(), 0);
+    } else {
+        for row in 0..rect.h as usize {
+            crate::render_cancellation::checkpoint()?;
+            let src = offset + row * stride;
+            surface.pixels.copy_within(src..src + width, row * width);
+        }
+    }
+    surface.pixels.truncate(rect.pixels());
+    surface.rect = rect;
+    Ok(())
+}
+
+// The sample rectangle needs only the input of the remaining box passes.
+// Removing exhausted support after each pass preserves the original filter
+// boundary and the exact per-pass rounding for every retained pixel.
+pub(crate) fn blur_owned_capture(
+    mut out: Surface,
+    samples: Rect,
+    sigma: f64,
+) -> Result<Surface, String> {
+    let samples = samples.intersect(out.rect);
+    if samples.empty() || samples == out.rect {
+        return blur_owned::<4>(out, sigma);
+    }
+    let capture = out.rect;
+    let radii = gaussian_box_radii(sigma)?;
+    let mut x_support = radii.into_iter().sum::<u32>() as i32;
+    let mut y_support = x_support;
+    let required = |x_support, y_support| {
+        let x = samples.x.saturating_sub(x_support).max(capture.x);
+        let y = samples.y.saturating_sub(y_support).max(capture.y);
+        let right = samples.right().saturating_add(x_support).min(capture.right());
+        let bottom = samples.bottom().saturating_add(y_support).min(capture.bottom());
+        Rect::new(x, y, (right - x) as u32, (bottom - y) as u32)
+    };
+    for radius in radii {
+        let radius = radius as i32;
+        if radius == 0 {
+            continue;
+        }
+        box_pass_in_place_domain::<4>(&mut out, radius, true, true)?;
+        x_support -= radius;
+        retain_blur_rect(&mut out, required(x_support, y_support))?;
+
+        box_pass_in_place_domain::<4>(&mut out, radius, false, true)?;
+        y_support -= radius;
+        retain_blur_rect(&mut out, required(x_support, y_support))?;
+    }
+    retain_blur_rect(&mut out, samples)?;
+    Ok(out)
+}
+
 /// Gaussian region with the same transparent boundary and binary32 result as
 /// full-domain evaluation. Each pass is a correctly rounded rational box;
 /// therefore cropping cannot change accumulation rounding. The summed support
@@ -3541,9 +3608,22 @@ mod gaussian_scanline_memory_tests {
             let reference = blur(&source, sigma).unwrap();
             for output in [Rect::new(-19,-27,13,11), Rect::new(-3,-4,17,19), Rect::new(40,29,12,7)] {
                 let actual = gaussian_region(&source, domain, output, sigma).unwrap();
-                for y in output.y..output.bottom() { for x in output.x..output.right() {
-                    assert_eq!(actual.at(x,y).0.map(f32::to_bits), reference.at(x,y).0.map(f32::to_bits), "sigma={sigma} ({x},{y})");
-                }}
+                let owned = copy_region(&source, actual.rect).unwrap();
+                let capacity = owned.pixels.capacity();
+                let owned = blur_owned_capture(owned, output, sigma).unwrap();
+                assert_eq!(owned.rect, output);
+                assert_eq!(owned.pixels.capacity(), capacity);
+                for y in output.y..output.bottom() {
+                    for x in output.x..output.right() {
+                        let expected = reference.at(x, y).0.map(f32::to_bits);
+                        assert_eq!(actual.at(x, y).0.map(f32::to_bits), expected);
+                        assert_eq!(
+                            owned.at(x, y).0.map(f32::to_bits),
+                            expected,
+                            "sigma={sigma} ({x},{y})",
+                        );
+                    }
+                }
             }
         }
     }
