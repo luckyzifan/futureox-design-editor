@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 import { stripTypeScriptTypes } from 'node:module'
-import { InitializationGate, readKernelAsset } from './initialization.ts'
+import { InitializationGate, compileKernelAssetStreaming, readKernelAsset } from './initialization.ts'
 import { loadKernelResourcePair } from './kernel-resources.ts'
 
 function deferred() {
@@ -25,7 +25,7 @@ function replaceExactly(source, from, to) {
   assert.equal(source.split(from).length, 2, `Source shape changed: ${from}`)
   return source.replace(from, to)
 }
-function moduleBoundary(compile, read = async () => { throw new Error('unexpected resource download') }, hash = async () => new Uint8Array(32).buffer, install = async module => module) {
+function moduleBoundary(compile, read = async () => { throw new Error('unexpected resource download') }, hash = async () => new Uint8Array(32).buffer, install = async module => module, stream = async () => undefined) {
   // Strip the actual typed module rather than matching obsolete pre-capacity
   // import/signature text. The previous harness already drifted in the baseline.
   const source = stripTypeScriptTypes(readFileSync(new URL('./module.ts', import.meta.url), 'utf8'))
@@ -34,7 +34,7 @@ function moduleBoundary(compile, read = async () => { throw new Error('unexpecte
   const clock = fakeClock(), admitted = [], installed = []
   const api = vm.runInNewContext(`${source}\n({ initializeKernelModule, validateKernelDocument, kernelModuleResourceIdentity })`, {
     InitializationGate: class extends InitializationGate { constructor() { super(30, clock) } },
-    WebAssembly: { compile }, readKernelAsset: read,
+    WebAssembly: { compile }, readKernelAsset: read, compileKernelAssetStreaming: stream,
     documentCapacity: () => ({ memoryBytes: 1024 * 1024 }), pinDocumentCapacity() {}, configure_document_capacity() {},
     crypto: hash === null ? undefined : { subtle: { digest: (_algorithm, bytes) => hash(bytes) } },
     initKernel: async ({ module_or_path }) => { installed.push(module_or_path); return install(module_or_path) },
@@ -101,6 +101,127 @@ test('a hung module download times out and aborts its owned fetch signal', async
   await assert.rejects(loading, /初始化超时/)
   assert.equal(signal.aborted, true)
   assert.deepEqual(api.installed, [])
+})
+
+test('streaming compilation publishes the tee-identity hash without a buffered download', async () => {
+  const reads = []
+  const api = moduleBoundary(
+    async () => { throw new Error('unexpected buffered compile') },
+    async (...args) => { reads.push(args); throw new Error('unexpected buffered download') },
+    async () => new Uint8Array(32).buffer,
+    async module => module,
+    async (path, limit, signal, sha256) => {
+      assert.equal(path, '/kernel/design_kernel_bg.wasm')
+      assert.equal(limit, 64 * 1024 * 1024)
+      assert.equal(typeof signal.aborted, 'boolean')
+      assert.equal(typeof sha256, 'function')
+      return { module: 'streamed-module', wasmSha256: 'ab'.repeat(32) }
+    },
+  )
+  await api.initializeKernelModule()
+  assert.deepEqual(reads, [])
+  assert.deepEqual(api.installed, ['streamed-module'])
+  const identity = api.kernelModuleResourceIdentity()
+  assert.equal(identity.wasmSha256, 'ab'.repeat(32))
+  assert.equal(identity.bundled, true)
+  api.validateKernelDocument('{}')
+})
+
+test('an unavailable streaming path falls back to the buffered compile+hash download', async () => {
+  const reads = []
+  const api = moduleBoundary(
+    async bytes => `compiled:${new Uint8Array(bytes)[0]}`,
+    async (...args) => { reads.push(args); return new Uint8Array([9]) },
+    async () => new Uint8Array(32).fill(9).buffer,
+  )
+  await api.initializeKernelModule()
+  assert.equal(reads.length, 1)
+  assert.deepEqual(api.installed, ['compiled:9'])
+  assert.equal(api.kernelModuleResourceIdentity().wasmSha256, '09'.repeat(32))
+})
+
+test('caller-supplied bytes never take the streaming fetch path', async () => {
+  const api = moduleBoundary(
+    async bytes => new Uint8Array(bytes)[0],
+    async () => { throw new Error('unexpected download') },
+    async () => new Uint8Array(32).buffer,
+    async module => module,
+    async () => { throw new Error('unexpected streaming fetch') },
+  )
+  await api.initializeKernelModule(new Uint8Array([3]))
+  assert.deepEqual(api.installed, [3])
+  assert.equal(api.kernelModuleResourceIdentity().bundled, false)
+})
+
+test('streaming compile hashes the exact tee\'d bytes and keeps the fixed same-origin fetch contract', async () => {
+  const previousFetch = globalThis.fetch
+  const calls = []
+  // Minimal valid WASM module (header + version), so the real compileStreaming
+  // accepts the streamed response in Node as it does in Chromium.
+  const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])
+  globalThis.fetch = async (path, options) => {
+    calls.push({ path, options })
+    return new Response(new ReadableStream({ start(controller) {
+      controller.enqueue(wasmBytes.slice(0, 4)); controller.enqueue(wasmBytes.slice(4)); controller.close()
+    } }), { headers: { 'Content-Type': 'application/wasm', 'Content-Length': String(wasmBytes.byteLength) } })
+  }
+  try {
+    const controller = new AbortController()
+    const streamed = await compileKernelAssetStreaming('/kernel/design_kernel_bg.wasm', 64, controller.signal,
+      async bytes => {
+        assert.deepEqual([...bytes], [...wasmBytes])
+        const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes)
+        return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('')
+      })
+    assert.ok(streamed)
+    assert.ok(streamed.module instanceof WebAssembly.Module)
+    assert.match(streamed.wasmSha256, /^[0-9a-f]{64}$/)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].options.mode, 'same-origin')
+    assert.equal(calls[0].options.redirect, 'error')
+    assert.equal(calls[0].options.signal, controller.signal)
+  } finally { globalThis.fetch = previousFetch }
+})
+
+test('wrong MIME and failed streaming compile use the bytes from the same bounded fetch', async () => {
+  const previousFetch = globalThis.fetch
+  const previousCompileStreaming = WebAssembly.compileStreaming
+  const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])
+  try {
+    let calls = 0
+    for (const mime of ['application/octet-stream', 'application/wasm']) {
+      globalThis.fetch = async () => { calls++; return new Response(wasmBytes, { headers: { 'Content-Type': mime } }) }
+      WebAssembly.compileStreaming = async () => { throw new Error('streaming unavailable') }
+      const result = await compileKernelAssetStreaming('/kernel/design_kernel_bg.wasm', 64, new AbortController().signal,
+        async bytes => { assert.deepEqual(bytes, wasmBytes); return 'x'.repeat(64) })
+      assert.ok(result.module instanceof WebAssembly.Module)
+      assert.equal(result.wasmSha256, 'x'.repeat(64))
+    }
+    assert.equal(calls, 2)
+    WebAssembly.compileStreaming = undefined
+    assert.equal(await compileKernelAssetStreaming('/kernel/design_kernel_bg.wasm', 64, new AbortController().signal, async () => 'x'.repeat(64)), undefined)
+    assert.equal(calls, 2)
+  } finally {
+    globalThis.fetch = previousFetch
+    WebAssembly.compileStreaming = previousCompileStreaming
+  }
+})
+
+test('streaming HTTP and byte-limit failures keep the canonical bounded errors', async () => {
+  const previousFetch = globalThis.fetch
+  try {
+    globalThis.fetch = async () => new Response('missing', { status: 404 })
+    await assert.rejects(compileKernelAssetStreaming('/kernel/design_kernel_bg.wasm', 64, new AbortController().signal, async () => undefined), /HTTP 404/)
+    globalThis.fetch = async () => new Response(new Uint8Array(8), { headers: { 'Content-Type': 'application/wasm', 'Content-Length': '65' } })
+    await assert.rejects(compileKernelAssetStreaming('/kernel/design_kernel_bg.wasm', 64, new AbortController().signal, async () => undefined), /大小限制/)
+    // The first request must reject an oversized actual body even when a
+    // later request for the same URL could return a different asset.
+    globalThis.fetch = async () => new Response(new ReadableStream({ start(controller) {
+      controller.enqueue(new Uint8Array(40)); controller.enqueue(new Uint8Array(40)); controller.close()
+    } }), { headers: { 'Content-Type': 'application/wasm', 'Content-Length': '1' } })
+    await assert.rejects(compileKernelAssetStreaming('/kernel/design_kernel_bg.wasm', 64, new AbortController().signal, async () => undefined), /大小限制/)
+    await assert.rejects(readKernelAsset('/kernel/design_kernel_bg.wasm', 64, new AbortController().signal), /大小限制/)
+  } finally { globalThis.fetch = previousFetch }
 })
 
 test('fixed same-origin asset reading enforces actual streamed bytes, not a small Content-Length claim', async () => {

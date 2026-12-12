@@ -1,6 +1,7 @@
+import './fixtures/pinned-document-allowance.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { selectDocumentMemoryBytes, DOCUMENT_BYTE_LIMIT, macosAvailableMemoryBytes } from '../src/document-capacity.mjs'
+import { selectDocumentMemoryBytes, DOCUMENT_BYTE_LIMIT, macosAvailableMemoryBytes, sampleMacosAvailableMemory } from '../src/document-capacity.mjs'
 import { documentFromString } from '../src/security.mjs'
 import { documentFrames, documentWrites, DocumentFrameAssembler, DOCUMENT_CHUNK_BYTES } from '../src/document-transport.mjs'
 const MIB=1024*1024
@@ -12,6 +13,21 @@ test('macOS counts reclaimable inactive memory without double-counting other que
  assert.equal(macosAvailableMemoryBytes(sample.replace('Pages inactive:','absent:')),undefined)
  assert.equal(macosAvailableMemoryBytes(sample.replace('16384','5000')),undefined)
  assert.equal(macosAvailableMemoryBytes('unavailable'),undefined)
+})
+test('async macOS sampler keeps free+inactive accounting and declines unavailable/timeout/invalid samples',async()=>{
+ const sample='Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 100.\nPages inactive: 200.\nPages speculative: 75.\nPages purgeable: 9.\nPages occupied by compressor: 999999.\n'
+ // Identical accounting to the former synchronous spawn and capacity.rs:
+ // speculative/purgeable stay excluded, so async sampling never widens admission.
+ assert.equal(await sampleMacosAvailableMemory(async()=>sample),300*16384)
+ assert.equal(await sampleMacosAvailableMemory(async()=>{throw Object.assign(new Error('spawn vm_stat ENOENT'),{code:'ENOENT'})}),undefined)
+ assert.equal(await sampleMacosAvailableMemory(async()=>{throw Object.assign(new Error('vm_stat timed out'),{killed:true,signal:'SIGTERM'})}),undefined)
+ assert.equal(await sampleMacosAvailableMemory(async()=>'unavailable'),undefined)
+ // The real fixed utility is bounded (1 s / 16 KiB); a parseable sample is a
+ // positive safe integer, and an unavailable/timed-out utility declines.
+ if(process.platform==='darwin'){
+  const available=await sampleMacosAvailableMemory()
+  assert.ok(available===undefined||(Number.isSafeInteger(available)&&available>0))
+ }
 })
 test('ordinary stream writes borrow the whole payload instead of copying it to add a newline',()=>{
  for(const length of [0,1,4096,MIB]){

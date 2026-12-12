@@ -194,8 +194,16 @@ export async function buildInputs(core) {
 // Read-only preflight for a local desktop build. This checks its compiler
 // inputs and mandatory runtime files. Package signature/byte verification is
 // a separate step; optional FFmpeg can be absent on an unvendored host.
+export const BUNDLED_HOST_ENTRIES = ['main.mjs', 'preload.cjs']
+
+export function hostBundleHashes(directory) {
+  return hashFiles(directory, BUNDLED_HOST_ENTRIES)
+}
+
 export function desktopRuntimeFiles(platform = process.platform) {
   return [
+    // Bundled host startup artifacts consumed by package.mjs staging.
+    ...BUNDLED_HOST_ENTRIES,
     ...RENDERER_DOCUMENTS.map(file => 'renderer/' + file),
     'renderer/kernel/design_kernel_bg.wasm',
     'renderer/fonts/NotoSansSC.ttf',
@@ -249,6 +257,7 @@ export async function assertCurrentDesktopBuild(
   if (expectedNativeFeatures !== undefined && !isDeepStrictEqual(manifest.nativeFeatures ?? [], expectedNativeFeatures))
     reject('Desktop build native feature mismatch')
   for (const file of desktopRuntimeFiles()) await check(file)
+  if (!isDeepStrictEqual(manifest.hostBundles, await hostBundleHashes(output))) reject('Desktop host bundle hash mismatch')
   const inputs = expectedInputs ?? await buildInputs(core)
   if (!isDeepStrictEqual(manifest.sources, inputs)) reject('Desktop build is stale relative to source')
   return manifest

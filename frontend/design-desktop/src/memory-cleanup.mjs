@@ -1,9 +1,12 @@
 // Host-owned Electron active memory reclamation coordinator (#2321).
-// Reclaims idle Chromium HTTP/code caches, background worker threads,
+// Reclaims the idle Chromium HTTP cache, background worker threads,
 // host-retained scene mirrors, and signals the renderer to trim idle GPU
 // surfaces and retained document buffers on minimize, hide, system suspend,
 // lock-screen, window close, shutdown, or explicit request — without imposing
 // any static cap on active GPU or document workloads.
+// The V8 bytecode (code) cache is a startup asset, not idle working memory:
+// clearing it on ordinary app switching would force a full re-parse/re-compile
+// on the next window or launch, so no reclaim reason ever destroys it.
 
 export const ALLOWED_RECLAIM_REASONS = Object.freeze([
   'manual',
@@ -48,11 +51,9 @@ export function createElectronMemoryCleaner({
             await targetSession.clearCache()
           }
         }),
-        safeRun(async () => {
-          if (targetSession && typeof targetSession.clearCodeCaches === 'function') {
-            await targetSession.clearCodeCaches({})
-          }
-        }),
+        // Never clearCodeCaches here: the design-app scheme registers codeCache
+        // for hashed immutable JS, and wiping it on minimize/hide (or even on
+        // window close/shutdown) would tax every later warm start.
         safeRun(closeSourceBitmapSampler),
         safeRun(destructive ? disposeLargeDocuments : trimLargeDocuments),
         ...(destructive ? [safeRun(disposeSketchSessions)] : []),

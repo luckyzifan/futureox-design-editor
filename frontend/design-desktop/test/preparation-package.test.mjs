@@ -16,6 +16,10 @@ test('desktop package staging includes the preparation worker and its frame deco
    await mkdir(path.join(root,directory),{recursive:true})
   await cp(new URL('../../../scripts/fastscan.mjs',import.meta.url),path.join(temporary,'scripts/fastscan.mjs'))
   await cp(new URL('../scripts/build-inputs.mjs',import.meta.url),path.join(root,'scripts/build-inputs.mjs'))
+  // build-inputs hashes through the shared repo-root scanner; the synthetic
+  // checkout needs it too (self-contained, Node builtins only).
+  await mkdir(path.join(temporary,'scripts'),{recursive:true})
+  await cp(new URL('../../../scripts/fastscan.mjs',import.meta.url),path.join(temporary,'scripts/fastscan.mjs'))
   await cp(new URL('../scripts/package.mjs',import.meta.url),path.join(root,'scripts/package.mjs'))
   await cp(new URL('../scripts/package-source.mjs',import.meta.url),path.join(root,'scripts/package-source.mjs'))
   await cp(new URL('../scripts/mcp-bundle.mjs',import.meta.url),path.join(root,'scripts/mcp-bundle.mjs'))

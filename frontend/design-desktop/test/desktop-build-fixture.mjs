@@ -2,7 +2,7 @@
 // temporary checkout. No Electron, native sidecar or GPU is run here.
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { BUILD_DIRECTORIES, BUILD_FILES, buildInputs } from '../scripts/build-inputs.mjs'
+import { BUILD_DIRECTORIES, BUILD_FILES, buildInputs, hostBundleHashes } from '../scripts/build-inputs.mjs'
 
 export async function writeDesktopFixture(core) {
   const desktop = path.join(core, 'frontend/design-desktop')
@@ -18,6 +18,7 @@ export async function writeDesktopFixture(core) {
   await mkdir(path.join(desktop, 'third-party-notices/cargo'), { recursive: true })
   const suffix = process.platform === 'win32' ? '.exe' : ''
   const files = [
+    'main.mjs', 'preload.cjs',
     'renderer/index.html', 'renderer/prototype.html', 'renderer/kernel/design_kernel_bg.wasm',
     'renderer/fonts/NotoSansSC.ttf', 'fonts/NotoSansSC.ttf', 'fonts/OFL.txt', 'fonts/source.json',
     'sidecar/futureox-design-desktop-backend' + suffix, 'bin/design-prepare' + suffix,
@@ -30,7 +31,8 @@ export async function writeDesktopFixture(core) {
     await writeFile(path.join(output, file), 'generated fixture', { flag: 'wx' })
   }
   const manifest = { format: 1, builtAt: new Date().toISOString(), platform: process.platform,
-    arch: process.arch, profile: 'debug', nativeFeatures: [], sources: await buildInputs(core) }
+    arch: process.arch, profile: 'debug', nativeFeatures: [], sources: await buildInputs(core),
+    hostBundles: await hostBundleHashes(output) }
   await writeFile(path.join(output, 'build-manifest.json'), JSON.stringify(manifest))
   return { desktop, output, files, manifest }
 }
